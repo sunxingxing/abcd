@@ -58,11 +58,16 @@ constexpr Example examples[] = {
                        "add x3,x19,#8\nbl wide_read\nldp x19,x30,[sp],#16\nret"},
     {"overlap_reads", "stp x19,x30,[sp,#-16]!\nmov x19,x1\nadd x3,x19,#8\nbl single_read\n"
                       "add x3,x19,#16\nbl wide_read\nldp x19,x30,[sp],#16\nret"},
-    // No new local subscript is introduced by either relay. A changed
-    // base coordinate must suppress the type while keeping the argument.
+    // The origin moves with the argument, independent of the stride.
     {"outer_elements", "mov x6,x5\nb relay_elements"},
     {"relay_elements", "mov x1,x6\nb independent_reads"},
     {"shifted_elements", "add x6,x5,#8\nb relay_elements"},
+    {"backward_header", "ldr w8,[x5]\nadd x6,x5,#8\nb relay_elements"},
+    {"header_outer", "ldr x8,[x5]\nadd x6,x5,#8\nb header_inner"},
+    {"header_inner", "ldr w8,[x6,#4]\nadd x1,x6,#8\nb forward_reads"},
+    {"forward_reads", "stp x19,x20,[sp,#-32]!\nstr x30,[sp,#16]\nmov x19,x1\nmov w20,w4\n"
+                      "add x3,x19,w2,uxtw #4\nbl single_read\nadd x3,x19,w20,uxtw #4\n"
+                      "bl wide_read\nldr x30,[sp,#16]\nldp x19,x20,[sp],#32\nret"},
     {"independent_reads", "stp x19,x20,[sp,#-32]!\nstr x30,[sp,#16]\nmov x19,x1\nmov w20,w4\n"
                           "add x3,x19,w2,uxtw #4\nbl single_read\nsub x3,x19,w20,sxtw #4\n"
                           "bl wide_read\nldr x30,[sp,#16]\nldp x19,x20,[sp],#32\nret"},
@@ -197,17 +202,31 @@ void CheckExport(const string& cli) {
     Require(row.at("address_arguments") == Json::array({actual}) &&
                 !row.contains("parameter_layouts") && !row.contains("address_steps") &&
                 !row.contains("address_fields") && !row.contains("indexed_accesses"), row.dump());
-    if (!displacement) {
-      auto expected = elements;
-      expected[0]["base_register"] = base;
-      Require(row.value("element_layouts", Json::array()) == expected, row.dump());
-    }
+    auto expected = elements;
+    expected[0]["base_register"] = base;
+    if (displacement) expected[0]["displacement"] = displacement;
+    Require(row.value("element_layouts", Json::array()) == expected, row.dump());
   };
   relay("outer_elements", 6, 5, 0);
   relay("relay_elements", 1, 6, 0);
   relay("shifted_elements", 6, 5, 8);
+  Require(rows.at("forward_reads").at("element_layouts") == elements, "forward element coordinates");
+  auto header = [&](const char* name, unsigned base, std::int64_t origin, const Json& prefix) {
+    const auto& row = rows.at(name);
+    auto expected = elements;
+    expected[0].update({{"base_register", base}, {"displacement", origin}, {"prefix", prefix}});
+    Require(row.value("element_layouts", Json::array()) == expected &&
+                row.at("address_fields").size() == 1 &&
+                row.at("address_arguments").at(0).at("displacement") == 8 &&
+                !row.contains("parameter_layouts") && !row.contains("address_steps") &&
+                !row.contains("indexed_accesses"), row.dump());
+  };
+  header("header_inner", 6, 8, Json::array({Member(4, 32, true, false)}));
+  header("header_outer", 5, 16, fields_by_element);
   for (const auto& [name, row] : rows)
-    if (name != "independent_reads" && name != "outer_elements" && name != "relay_elements")
+    if (name != "independent_reads" && name != "outer_elements" && name != "relay_elements" &&
+        name != "shifted_elements" && name != "forward_reads" &&
+        name != "header_outer" && name != "header_inner")
       Require(!row.contains("element_layouts"), row.dump());
 
   // Only the layer that combines its own observations with a call emits

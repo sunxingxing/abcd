@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -22,6 +23,22 @@ inline std::optional<ir::MemoryRange> MemberRange(const artifact::AddressMember&
   const auto range = ir::MemoryRange::Project(*offset, {1, member.bits / 8});
   if (!range || (index.width && std::uint64_t(range->end) > index.Stride())) return {};
   return range;
+}
+
+// The runs have already been checked for overlap and sorted. Validate
+// the translated endpoints without scanning either member list again.
+inline bool ElementCoordinatesFit(const artifact::ElementLayout& layout) {
+  if (!layout.members || layout.members->empty() || !layout.stride || layout.displacement < 0)
+    return false;
+  const auto last = MemberRange(layout.members->back(), layout.displacement, {});
+  if (!last || std::uint64_t(last->end - layout.displacement) > layout.stride) return false;
+  if (!layout.prefix) return true;
+  if (layout.prefix->empty() || !layout.forward_word_indices) return false;
+  const auto field = MemberRange(layout.prefix->back(), 0, {});
+  if (!field || field->end > layout.displacement) return false;
+  // The largest unsigned word must not wrap into the fixed prefix.
+  constexpr auto limit = std::numeric_limits<std::int64_t>::max();
+  return layout.stride <= std::uint64_t(limit - last->end) / UINT32_MAX;
 }
 
 // Both layouts refer to the caller's entry values. Only the forwarded

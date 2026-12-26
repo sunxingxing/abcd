@@ -38,19 +38,31 @@ struct CallLayouts {
   std::size_t position = 0, first = 0, last = 0;
   std::vector<ParameterLayout> sources;
   const ElementLayout* inherited = nullptr;
+  std::int64_t element_origin = 0;
+  std::vector<ParameterLayout> prefixes;
+  bool forward_words = true;
   bool direct_indices = true;
   bool different_terms = false;
 
-  // The callee already proved every interval fits inside one element.
-  // Reuse those immutable coordinates only for an unchanged base. The
-  // caller need not recover the indices that selected individual elements.
-  bool Inherit(unsigned base, const ElementLayout& shape) {
-    if (position || !shape.stride || !shape.members || shape.members->empty()) return false;
+  // Only the array origin and any fixed fields move. Even a translation
+  // by a whole stride must not change the element's member coordinates.
+  bool Inherit(const artifact::AddressArgument& argument, const ElementLayout& shape) {
+    const auto base = argument.base;
+    const auto delta = argument.displacement;
+    const auto origin = MemoryRange::Shift(delta, shape.displacement);
+    if (position || delta < 0 || shape.displacement < 0 || !origin || !shape.stride ||
+        !shape.members || shape.members->empty()) return false;
+    if (inherited && (element_origin != *origin || inherited->stride != shape.stride))
+      return false;
+    forward_words &= shape.forward_word_indices;
+    if (shape.prefix && (!inherited || inherited->prefix != shape.prefix ||
+                         inherited->displacement != shape.displacement))
+      prefixes.push_back({base, delta, {}, shape.prefix, true});
     if (!inherited) {
       inherited = &shape;
+      element_origin = *origin;
       return true;
     }
-    if (inherited->stride != shape.stride) return false;
     if (inherited->members == shape.members ||
         (!sources.empty() && sources.back().members == shape.members)) return true;
     // Only a heterogeneous union needs scratch runs. They all start at
@@ -61,6 +73,24 @@ struct CallLayouts {
     }
     sources.push_back({base, 0, {}, shape.members, true});
     return true;
+  }
+
+  std::optional<ElementLayout> ProjectElements(unsigned base, const ParameterLayout* local) {
+    const auto stride = inherited->stride;
+    auto members = sources.empty() ? inherited->members : MergeCallMembers(sources, 0);
+    if (!members) return {};
+    ElementLayout result{base, stride, std::move(members), element_origin, {}, forward_words};
+    if (local) {
+      if (local->index.width) return {};
+      prefixes.push_back(*local);
+    }
+    if (!prefixes.empty()) {
+      result.prefix = prefixes.size() == 1 && !prefixes.front().displacement
+                          ? prefixes.front().members : MergeCallMembers(prefixes, 0);
+      if (!result.prefix) return {};
+    }
+    if (!ElementCoordinatesFit(result)) return {};
+    return result;
   }
 
   void Add(const ParameterLayout& initial, std::int64_t anchor, const ParameterLayout& shape,
@@ -171,21 +201,24 @@ struct AddressDefinitions {
     return reg == entry && !layout.stateful.Aliases(reg) && layout.stateful.Reads(site, reg);
   }
 
-  void Arithmetic(const artifact::AddressArgument& argument, std::uint32_t name, unsigned reg) const {
+  // Return the stronger range proof only for an actual positive scaled
+  // addition of a zero-extended word. A symbolic modular coefficient or
+  // the reload of an already computed address cannot prove this alone.
+  bool Arithmetic(const artifact::AddressArgument& argument, std::uint32_t name, unsigned reg) const {
     const auto* op = Producer(name, reg);
-    if (!op || op->bits != 64 || op->left_extension.width) return;
+    if (!op || op->bits != 64 || op->left_extension.width) return false;
     auto& bindings = layout.scalars.bindings;
     ScalarBinding* member = nullptr;
     if (argument.displacement) {
       // The local displacement must be one exact operation. In particular,
       // never use a flattened callee offset or the last of two partial adds.
       if (argument.displacement < 0 || op->op != Op::kAdd || !op->immediate ||
-          op->value != static_cast<std::uint64_t>(argument.displacement)) return;
+          op->value != static_cast<std::uint64_t>(argument.displacement)) return false;
       member = &bindings[name - 1];
       if (!argument.index.width) {
         if (Input(name - 1, member->left, op->left, argument.base, 64))
           member->member_address = true;
-        return;
+        return false;
       }
       reg = op->left;
       name = member->left;
@@ -195,22 +228,23 @@ struct AddressDefinitions {
     if (!term.width || !op || op->bits != 64 || op->left_extension.width || op->immediate ||
         op->op != (term.Subtract() ? Op::kSub : Op::kAdd) ||
         op->distance >= 64 || term.Stride() != (std::uint64_t{1} << op->distance))
-      return;
+      return false;
     auto& element = bindings[name - 1];
     if (!Input(name - 1, element.left, op->left, argument.base, 64) ||
-        !Input(name - 1, element.right, op->right, term.input, term.width)) return;
+        !Input(name - 1, element.right, op->right, term.input, term.width)) return false;
     const auto extension = op->right_extension;
     if (extension.width) {
-      if (term.width != extension.width || (term.width < 64 && term.sign != extension.sign)) return;
+      if (term.width != extension.width || (term.width < 64 && term.sign != extension.sign)) return false;
     } else {
-      if (op->shift != Shift::kLeft || term.sign) return;
+      if (op->shift != Shift::kLeft || term.sign) return false;
       if (term.width != 64) {
         const auto* word = Producer(element.right, op->right);
-        if (term.width != 32 || !word || word->bits != 32) return;
+        if (term.width != 32 || !word || word->bits != 32) return false;
       }
     }
     element.element_address = true;
     if (member) member->member_address = true;
+    return term.width == 32 && !term.sign && op->op == Op::kAdd;
   }
 
   using FrameSources = RegisterFacts::FrameSources;
@@ -243,20 +277,21 @@ struct AddressDefinitions {
   // A call or a reached store supplies the actual data operand. Walk
   // immutable full-width copies only. A mutable name is never a proof
   // even when its current inputs all have the same address expression.
-  void Operand(const artifact::AddressArgument& argument, std::uint32_t name, unsigned reg) {
+  bool Operand(const artifact::AddressArgument& argument, std::uint32_t name, unsigned reg) {
+    bool forward_word = false;
     copies.clear();
     const auto& bindings = layout.scalars.bindings;
     for (;;) {
       const auto* op = Producer(name, reg);
-      if (!op || op->bits != 64) return;
+      if (!op || op->bits != 64) return false;
       const auto& binding = bindings[name - 1];
       if (binding.carried_address) break;
       if (op->RegisterMove(roles.zero)) {
-        if (!binding.right) return;
+        if (!binding.right) return false;
         // An immutable copy has exactly one producer. Do not chase a
         // failed chain again or accept a cyclic synthetic projection.
         if (traced_copies.empty()) traced_copies.resize(bindings.size());
-        if (traced_copies[name - 1]) return;
+        if (traced_copies[name - 1]) return false;
         traced_copies[name - 1] = true;
         copies.push_back(name);
         reg = op->right;
@@ -264,19 +299,20 @@ struct AddressDefinitions {
         continue;
       }
       if (op->op == Op::kLoad) {
-        if (!Reload(argument, name)) return;
+        if (!Reload(argument, name)) return false;
       } else {
-        Arithmetic(argument, name, reg);
-        if (!binding.member_address && !binding.element_address) return;
+        forward_word = Arithmetic(argument, name, reg);
+        if (!binding.member_address && !binding.element_address) return false;
       }
       break;
     }
     for (auto copy : copies) Carry(copy, argument.displacement);
+    return forward_word;
   }
 
-  void Mark(const artifact::AddressArgument& argument, std::uint32_t name) {
-    if (argument.displacement < 0) return;
-    Operand(argument, name, argument.argument);
+  bool Mark(const artifact::AddressArgument& argument, std::uint32_t name) {
+    if (argument.displacement < 0) return false;
+    const bool forward_word = Operand(argument, name, argument.argument);
     // Each row belongs to one settled address expression. Traverse the
     // shared slice once across all uses, never by enumerating CFG paths
     // or by matching other stores with the same slot or numeric offset.
@@ -295,6 +331,7 @@ struct AddressDefinitions {
         Operand(argument, layout.scalars.bindings[origin.store].left, store.dst);
       }
     }
+    return forward_word;
   }
 };
 }  // namespace
@@ -367,8 +404,8 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
     if (shape == shapes.end()) {
       const auto elements = call.element_layouts;
       const auto type = std::ranges::find(elements, argument.argument, &ElementLayout::base);
-      if (type == elements.end() || (shared & bit) || argument.displacement ||
-          argument.index.width || !argument.indexed || !group.Inherit(argument.base, *type))
+      if (type == elements.end() || argument.index.width || !argument.indexed ||
+          !group.Inherit(argument, *type))
         conflicts |= bit;
       else
         inherited |= bit;
@@ -425,20 +462,28 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
   }
   // Delay publication until the final call has had a chance to revoke
   // the entire base. An overlap cancels only this type, never a real use.
+  std::uint32_t promoted = 0;
   for (auto bits = inherited & ~conflicts; bits; bits &= bits - 1) {
     const unsigned base = std::countr_zero(bits);
-    const auto& group = groups[base];
-    auto members = group.sources.empty() ? group.inherited->members : MergeCallMembers(group.sources, 0);
-    if (members)
-      layout.element_layouts.push_back({base, group.inherited->stride, std::move(members)});
+    const auto bit = 1u << base;
+    const ParameterLayout* local_fields = nullptr;
+    if (shared & bit) {
+      auto fields = std::span(result).first(locals);
+      auto match = std::ranges::find(fields, base, &ParameterLayout::base);
+      if (match == fields.end()) continue;
+      local_fields = &*match;
+    }
+    if (auto element = groups[base].ProjectElements(base, local_fields)) {
+      layout.element_layouts.push_back(std::move(*element));
+      promoted |= provisional & bit;
+    }
   }
   if (layout.element_layouts.size() > 1)
     std::ranges::sort(layout.element_layouts, {}, &artifact::ElementLayout::base);
-  std::uint32_t promoted = 0;
   if (shared) {
     for (auto& item : std::span(result).first(locals)) {
       const auto bit = 1u << item.base;
-      if (!(shared & bit) || (conflicts & bit)) continue;
+      if (!(shared & bit) || ((conflicts | inherited) & bit)) continue;
       const auto position = groups[item.base].position;
       auto members = position ? MergeAddressMembers(item, result[position - 1]) : nullptr;
       if (!members) {
@@ -480,6 +525,7 @@ std::vector<artifact::AddressStep> PlanAddressSteps(
   for (const auto& shape : layout.element_layouts) elements |= 1u << shape.base;
   if (!(accepted | elements)) return {};
   std::vector<artifact::AddressStep> steps;
+  std::uint32_t proven_words = 0, unknown_range = 0;
   AddressDefinitions definitions{flow, roles, layout, facts.frame_sources.get()};
   auto calls = layout.state_calls;
   std::span<const LocalArgument> locals = layout.scalars.call_arguments;
@@ -496,15 +542,23 @@ std::vector<artifact::AddressStep> PlanAddressSteps(
     // Element layout evidence can name each real computation, but it
     // never certifies one shared object at a concrete argument path.
     if (accepted & base) steps.push_back({i, point.target});
-    if ((!argument.displacement && !argument.index.width) ||
-        (call.normal.references & (1u << argument.argument))) continue;
+    if (!argument.displacement && !argument.index.width) continue;
+    const auto selecting = argument.index.width ? elements & base : 0u;
+    if (call.normal.references & (1u << argument.argument)) {
+      unknown_range |= selecting;
+      continue;
+    }
     while (!locals.empty() && (locals.front().site < call.site ||
            (locals.front().site == call.site && locals.front().reg < argument.argument)))
       locals = locals.subspan(1);
-    if (!locals.empty() && locals.front().site == call.site && locals.front().reg == argument.argument)
-      definitions.Mark(argument, locals.front().definition);
-    else if (argument.displacement > 0 && (layout.complete_fields & (1u << argument.base)) &&
-             (flow.address_writebacks & (1u << argument.argument))) {
+    if (!locals.empty() && locals.front().site == call.site && locals.front().reg == argument.argument) {
+      if (definitions.Mark(argument, locals.front().definition)) proven_words |= selecting;
+      else unknown_range |= selecting;
+      continue;
+    }
+    unknown_range |= selecting;
+    if (argument.displacement > 0 && (layout.complete_fields & (1u << argument.base)) &&
+        (flow.address_writebacks & (1u << argument.argument))) {
       // A post-index operation loads or stores at the old address and
       // defines the next argument only on its normal edge. Reject an
       // accumulated offset, a second index or a different incoming value.
@@ -524,6 +578,11 @@ std::vector<artifact::AddressStep> PlanAddressSteps(
       layout.address_updates.push_back({static_cast<std::size_t>(*update), call.site, argument.argument});
     }
   }
+  // Check every use, including duplicates suppressed by member merging.
+  // A forwarding hop has no selecting operand and keeps the callee proof.
+  if (const auto proved = proven_words & ~unknown_range)
+    for (auto& shape : layout.element_layouts)
+      if (proved & (1u << shape.base)) shape.forward_word_indices = true;
   // Definitions cannot cross a call. Several bases used by the same call
   // may be updated in a different order from its argument slots.
   if (layout.address_updates.size() > 1)

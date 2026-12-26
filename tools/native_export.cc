@@ -311,9 +311,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             }
             for (const auto& element : source->element_layouts) {
               if (!element.members || element.members->empty()) continue;
-              row["element_layouts"].push_back({{"base_register", element.base},
-                                                {"stride_bytes", element.stride},
-                                                {"members", member_list(*element.members)}});
+              Json item{{"base_register", element.base}, {"stride_bytes", element.stride},
+                        {"members", member_list(*element.members)}};
+              if (element.displacement) item["displacement"] = element.displacement;
+              if (element.prefix) item["prefix"] = member_list(*element.prefix);
+              row["element_layouts"].push_back(std::move(item));
             }
             if (!source->address_fields.empty()) {
               auto fields = Json::array();

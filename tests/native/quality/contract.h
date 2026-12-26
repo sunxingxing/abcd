@@ -69,6 +69,11 @@ struct ElementForward {
   bool swap_indices;
   std::uint64_t increment;
 };
+// Source coordinates of a two-element subarray. Only the hop belongs
+// to the actual argument. The anchor includes all downstream prefixes.
+struct ElementProjection {
+  unsigned anchor, hop;
+};
 struct ExpectedStatefulCall {
   string symbol;
   std::uint32_t inputs, wide_inputs;
@@ -136,6 +141,7 @@ struct Example {
   bool Joined() const { return join != AddressJoin::kNone; }
   std::optional<ReadPair> read_pair{};
   std::optional<ElementForward> element_forward{};
+  std::optional<ElementProjection> projection{};
 };
 struct Catalog {
   string preamble;

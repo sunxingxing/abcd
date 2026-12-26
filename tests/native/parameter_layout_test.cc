@@ -32,6 +32,10 @@ struct Example {
   std::vector<artifact::AddressArgument> arguments{};
   std::shared_ptr<const Members> elements{};
   std::uint64_t stride = 16;
+  std::int64_t displacement = 0;
+  std::shared_ptr<const Members> prefix{};
+  bool forward_word_indices = false;
+  artifact::AddressField local{};
 };
 
 string Ordinary(const string& prepare, const string& callee) {
@@ -64,6 +68,7 @@ std::vector<Example> Examples() {
   const artifact::AddressIndex other{4, 64, false, 16};
   const artifact::AddressIndex backward{4, 64, false, std::uint64_t{0} - 16};
   const artifact::AddressIndex signed_word{4, 32, true, 16};
+  const artifact::AddressIndex unsigned_word{4, 32, false, 16};
   auto argument = [](std::size_t site, artifact::AddressIndex index,
                      std::int64_t offset = 0, bool write = false) {
     return artifact::AddressArgument{site, 3, 1, offset, index, !write, write, false};
@@ -78,6 +83,14 @@ std::vector<Example> Examples() {
   auto inherited = [](std::size_t site, unsigned base = 1, unsigned slot = 1) {
     return artifact::AddressArgument{site, slot, base, 0, {}, true, false, true};
   };
+  auto shifted = [](std::size_t site, unsigned base, unsigned slot, std::int64_t offset) {
+    return artifact::AddressArgument{site, slot, base, offset, {}, true, false, true};
+  };
+  const auto header = std::make_shared<const Members>(Members{{12, 32, true, false}});
+  const auto extended = std::make_shared<const Members>(
+      Members{{0, 64, true, false}, {20, 32, true, false}});
+  const auto translated = std::make_shared<const Members>(
+      Members{{12, 64, true, false}, {32, 32, true, false}});
   std::vector<Example> examples{
       // Recover the outermost caller first, before any leaf is cached.
       {"elements_outer", "mov x5,x7\nb elements_middle", {}, {inherited(4, 7, 5)}, relative},
@@ -90,8 +103,41 @@ std::vector<Example> Examples() {
       {"elements_same_index", "mov x4,x2\nb element_reads", {}, {inherited(4)}, relative},
       {"elements_unknown_index", "add x2,x2,#1\nb element_reads", {}, {inherited(4)}, relative},
       {"elements_truncated", "mov w1,w5\nb element_reads", {}},
+      {"elements_accumulated", Ordinary("add x5,x6,#12", "elements_shifted"), {},
+       {shifted(8, 6, 5, 12)}, relative, 16, 28},
       {"elements_shifted", "add x1,x5,#16\nb element_reads", {},
-       {{4, 1, 5, 16, {}, true, false, true}}},
+       {shifted(4, 5, 1, 16)}, relative, 16, 16},
+      {"elements_negative", "sub x1,x5,#8\nb element_reads", {}, {shifted(4, 5, 1, -8)}},
+      {"elements_underflow", "sub x5,x6,#24\nb elements_shifted", {}, {shifted(4, 6, 5, -24)}},
+      // Translate fixed fields exactly once per hop. The half-open field
+      // [12,16) ends at element zero and is physically loaded twice.
+      {"prefix_translated", "add x6,x7,#12\nb prefix_extended", {},
+       {shifted(4, 7, 6, 12)}, relative, 16, 36, translated, true},
+      {"prefix_extended", "ldr x8,[x6]\nadd x5,x6,#8\nb prefix_header", {},
+       {shifted(8, 6, 5, 8)}, relative, 16, 24, extended, true, {6, 64, 0, 1, 0}},
+      {"prefix_header", "ldr w8,[x5,#12]\nldr w9,[x5,#12]\nadd x1,x5,#16\nb element_words", {},
+       {shifted(12, 5, 1, 16)}, relative, 16, 16, header, true, {5, 32, 12, 2, 0}},
+      {"prefix_repeat", "ldr w8,[x5,#12]\nb prefix_header", {},
+       {inherited(4, 5, 5)}, relative, 16, 16, header, true, {5, 32, 12, 1, 0}},
+      {"prefix_overlap", "ldrh w8,[x6,#22]\nadd x5,x6,#8\nb prefix_header", {},
+       {shifted(8, 6, 5, 8)}, {}, 16, 0, {}, false, {6, 16, 22, 1, 0}},
+      {"prefix_crossing", "ldur x8,[x5,#12]\nadd x1,x5,#16\nb element_words", {},
+       {shifted(8, 5, 1, 16)}, {}, 16, 0, {}, false, {5, 64, 12, 1, 0}},
+      {"prefix_signed", "ldr w8,[x5]\nadd x1,x5,#16\nb element_signed", {},
+       {shifted(8, 5, 1, 16)}, {}, 16, 0, {}, false, {5, 32, 0, 1, 0}},
+      {"prefix_backward", "ldr w8,[x5]\nadd x1,x5,#16\nb element_backward", {},
+       {shifted(8, 5, 1, 16)}, {}, 16, 0, {}, false, {5, 32, 0, 1, 0}},
+      {"prefix_wide", "ldr w8,[x5]\nadd x1,x5,#16\nb element_reload", {},
+       {shifted(8, 5, 1, 16)}, {}, 16, 0, {}, false, {5, 32, 0, 1, 0}},
+      // Equal anchors and identical members cannot rescue a prefix when
+      // another path permits negative subscripts.
+      {"prefix_unsafe_join", "cbz x0,1f\nb prefix_header\n1: add x1,x5,#16\nb element_signed",
+       {}, {inherited(4, 5, 5), shifted(12, 5, 1, 16)}},
+      {"prefix_same_anchor", "cbz x0,1f\nb prefix_header\n1: add x1,x5,#16\nb element_words",
+       {}, {inherited(4, 5, 5), shifted(12, 5, 1, 16)}, relative, 16, 16, header, true},
+      {"prefix_late_anchor", "cbz x0,1f\nb prefix_header\n1: cbz x6,2f\n"
+                             "add x1,x5,#16\nb element_words\n2: add x1,x5,#32\nb element_words",
+       {}, {inherited(4, 5, 5), shifted(16, 5, 1, 16), shifted(24, 5, 1, 32)}},
       {"elements_dynamic", "add x1,x5,x6,lsl #4\nb element_reads", {},
        {{4, 1, 5, 0, {6, 64, false, 16}, true, false, true}}},
       {"elements_local", "ldr w8,[x1]\nb element_reads", {}, {inherited(4)}},
@@ -200,6 +246,24 @@ std::vector<Example> Examples() {
       {"element_arms", "cbz x0,1f\nadd x3,x1,x2,lsl #4\nb read_word\n"
                        "1: add x3,x1,w4,sxtw #4\nb read_wide",
        {}, {argument(8, forward), argument(16, signed_word)}, relative},
+      {"element_words", "cbz x0,1f\nadd x3,x1,w2,uxtw #4\nb read_word\n"
+                        "1: add x3,x1,w4,uxtw #4\nb read_wide",
+       {}, {argument(8, scaled), argument(16, unsigned_word)}, relative, 16, 0, {}, true},
+      // Both consume W20. Only a narrow definition already guarantees
+      // that the upper half is clear when the renderer widens its value.
+      {"element_wide_copy", sequence("add x3,x19,w2,uxtw #4\nbl read_word\n"
+                                     "add x3,x19,w20,uxtw #4\nbl read_wide"),
+       {}, {argument(20, scaled), argument(28, unsigned_word)}, relative, 16, 0, {}, true},
+      {"element_word_copy", "stp x19,x20,[sp,#-32]!\nstr x30,[sp,#16]\nmov x19,x1\nmov w20,w4\n"
+                            "add x3,x19,w2,uxtw #4\nbl read_word\nadd x3,x19,w20,uxtw #4\n"
+                            "bl read_wide\nldr x30,[sp,#16]\nldp x19,x20,[sp],#32\nret",
+       {}, {argument(20, scaled), argument(28, unsigned_word)}, relative, 16, 0, {}, true},
+      {"element_signed", "cbz x0,1f\nadd x3,x1,w2,uxtw #4\nb read_word\n"
+                         "1: add x3,x1,w4,sxtw #4\nb read_wide",
+       {}, {argument(8, scaled), argument(16, signed_word)}, relative},
+      {"element_backward", "cbz x0,1f\nadd x3,x1,w2,uxtw #4\nb read_word\n"
+                           "1: sub x3,x1,w4,uxtw #4\nb read_wide",
+       {}, {argument(8, scaled), argument(16, {4, 32, false, backward.coefficient})}, relative},
       {"element_update", "cbz x5,1f\nadd x3,x1,w2,uxtw #4\nb read_half\n"
                          "1: add x3,x1,w4,sxtw #4\nb write_half",
        {}, {argument(8, scaled), argument(16, signed_word, 0, true)},
@@ -295,15 +359,31 @@ void CheckElements(const Example& example, const artifact::Source& source,
   const auto& shape = source.element_layouts.front();
   const auto& first_argument = example.arguments.front();
   Require(shape.base == first_argument.base && shape.stride == example.stride &&
+              shape.displacement == example.displacement &&
+              shape.forward_word_indices == example.forward_word_indices &&
               shape.members && *shape.members == *example.elements,
           name + ": wrong element coordinates or member directions");
+  Require(example.prefix ? shape.prefix && *shape.prefix == *example.prefix : !shape.prefix,
+          name + ": shifted, missing or fabricated prefix");
   if (first_argument.indexed) {
-    const auto bit = 1u << shape.base;
+    // Only an unchanged pointer contributes to the identity-forwarding
+    // mask. A translated argument still carries the callee's indexed role.
+    const auto identity = std::ranges::any_of(example.arguments, [](const auto& argument) {
+      return !argument.displacement && !argument.index.width;
+    });
+    const auto bit = identity ? 1u << shape.base : 0u;
     const auto& forwarded = source.forwarded_addresses;
     Require(forwarded.reads == bit && forwarded.indexed == bit && !forwarded.writes,
             name + ": lost the inherited indexed role or invented a write");
     Require(!source.uses_local_address_array && source.text.find("AddressArray<") == string::npos,
             name + ": materialized a subscript belonging to another function");
+    for (const auto& argument : example.arguments) {
+      if (!argument.displacement) continue;
+      const auto member = "member_" + std::to_string(argument.displacement) + "_address";
+      Require(source.text.find(member) != string::npos,
+              name + ": expected a member name for this hop, not the accumulated anchor\n" +
+                  source.text);
+    }
     return;
   }
   // The store and multi-load targets do not require the single-load
@@ -321,6 +401,24 @@ void CheckElements(const Example& example, const artifact::Source& source,
   auto call = [&](const string& leaf, const string& operand) {
     return text.find("read_" + std::to_string(slots.at(leaf)) + "(s," + operand + ")");
   };
+  if (name == "element_wide_copy" || name == "element_word_copy") {
+    const auto start = text.find("element7_address=" + array);
+    const auto end = text.find(';', start);
+    const auto use = call("read_wide", "element7_address");
+    Require(start < end && end < use && use != string::npos &&
+                (text.find("&4294967295ull", start) < end) == (name == "element_wide_copy"),
+            name + ": wrong extension for the stored index width\n" + source.text);
+    return;
+  }
+  if (name == "element_words" || name == "element_signed" || name == "element_backward") {
+    const auto word = call("read_word", "element2_address");
+    const auto wide = call("read_wide", "element4_address");
+    Require(word != string::npos && wide != string::npos &&
+                text.find("element2_address=" + array) < word &&
+                text.find("element4_address=" + array) < wide,
+            name + ": lost an actual word subscript or its call operand\n" + source.text);
+    return;
+  }
   if (name == "element_arms") {
     // The layout engine may invert the guard, but each target must keep
     // its original index, including the signed W extension on the wide arm.
@@ -381,7 +479,20 @@ void Check(const Example& example, const artifact::Source& source) {
     Require(source.address_arguments.size() == 2, name + ": lost one of the two call sites");
   if (name == "read_record" || name == "update_fields" || name == "indexed_leaf")
     Require(source.address_fields.size() == 2, name + ": missing local fields");
-  if (name == "element_local" || name == "elements_local") {
+  if (example.local.loads) {
+    const auto& expected = example.local;
+    Require(source.addresses.reads == (1u << expected.base) && !source.addresses.writes &&
+                source.indexed_accesses.empty() && source.address_fields.size() <= 1,
+            name + ": imported a downstream access into the local record");
+    if (example.prefix || !source.address_fields.empty()) {
+      Require(source.address_fields.size() == 1, name + ": missing local prefix field");
+      const auto& field = source.address_fields.front();
+      Require(field.base == expected.base && field.displacement == expected.displacement &&
+                  field.bits == expected.bits && field.loads == expected.loads &&
+                  field.stores == expected.stores && field.index == expected.index,
+              name + ": incorrect local field range or physical access counts");
+    }
+  } else if (name == "element_local" || name == "elements_local") {
     Require(source.addresses.reads == 2 && !source.addresses.writes &&
                 source.address_fields.empty() && source.indexed_accesses.empty(),
             name + ": lost local access or imported remote fields");
@@ -398,6 +509,7 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
   std::shared_ptr<const Members> retained;
   std::shared_ptr<const Members> retained_elements;
   std::shared_ptr<const Members> retained_union;
+  std::shared_ptr<const Members> retained_prefix;
   const auto status = frontend->Visit(bytes, [&](const artifact::Backend& backend) {
     Require(backend.Describe().machine == "arm64", "expected ARM64 target");
     std::map<string, std::size_t> slots;
@@ -473,6 +585,8 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
             "copied element members along the call chain");
     const auto relay = std::get<artifact::Source>(backend.Recover(slots.at("elements_union_tail")));
     retained_union = relay.element_layouts.at(0).members;
+    const auto container = std::get<artifact::Source>(backend.Recover(slots.at("prefix_translated")));
+    retained_prefix = container.element_layouts.at(0).prefix;
     return 0;
   });
   if (const auto* failure = std::get_if<artifact::Failure>(&status))
@@ -487,6 +601,9 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
                                                        {4, 32, true, false},
                                                        {8, 64, true, false}},
           "forwarded union must outlive its cached callees");
+  Require(retained_prefix &&
+              *retained_prefix == Members{{12, 64, true, false}, {32, 32, true, false}},
+          "translated prefix must outlive its cached callees");
 }
 }  // namespace
 

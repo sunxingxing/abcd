@@ -152,6 +152,13 @@ struct ElementLayout {
   unsigned base;
   std::uint64_t stride;
   std::shared_ptr<const AddressMembers> members;
+  // Element zero relative to this function's entry, never reduced modulo
+  // the stride. Fixed fields use entry coordinates, unlike members above.
+  std::int64_t displacement = 0;
+  std::shared_ptr<const AddressMembers> prefix{};
+  // All selecting operations consume a zero-extended word and add the
+  // scaled value. This is not an array length or an alias guarantee.
+  bool forward_word_indices = false;
 };
 // Names of entry operands in the emitted interface, independent of the
 // proof that allows a particular memory operation to use one of them.

@@ -419,14 +419,15 @@ Json DescribeLayout(unsigned base, std::int64_t displacement, const AddressIndex
 }
 
 bool MatchesElementLayout(const Source& source, unsigned base, std::uint64_t stride,
-                          const AddressMembers& members) {
+                          const AddressMembers& members, unsigned anchor = 0) {
   const auto& layouts = source.element_layouts;
   return layouts.size() == 1 && layouts.front().base == base && layouts.front().stride == stride &&
+         layouts.front().displacement == anchor && (!layouts.front().prefix || layouts.front().prefix->empty()) &&
          layouts.front().members && *layouts.front().members == members;
 }
 
 void AssessElementLayouts(Json& report, const ReadPair* pair, const Source& source,
-                          const ElementForward* forward = nullptr) {
+                          const ElementForward* forward = nullptr, unsigned anchor = 0) {
   const bool local = pair && pair->IndependentElements();
   const bool expected = local || forward;
   const auto& layouts = source.element_layouts;
@@ -438,19 +439,22 @@ void AssessElementLayouts(Json& report, const ReadPair* pair, const Source& sour
                          !left.callee_stride && !right.callee_stride, "invalid independent element expectation");
     report["expected_element_layout"] = {{"base", left.base}, {"stride", left.stride},
                                          {"members", DescribeMembers(&pair->element_members)}};
-    match = MatchesElementLayout(source, left.base, left.stride, pair->element_members);
+    match = MatchesElementLayout(source, left.base, left.stride, pair->element_members, anchor);
     report["local_element_view"] = {{"uses_local_address_array", source.uses_local_address_array},
                                     {"address_arrays", source.address_arrays}};
   } else if (forward) {
     report["expected_element_layout"] = {{"base", forward->base}, {"stride", forward->stride},
                                          {"members", DescribeMembers(&forward->members)}};
-    match = MatchesElementLayout(source, forward->base, forward->stride, forward->members);
+    match = MatchesElementLayout(source, forward->base, forward->stride, forward->members, anchor);
   }
+  if (expected) report["expected_element_layout"]["displacement"] = anchor;
   if (expected || !layouts.empty()) {
     auto& actual = report["actual_element_layouts"];
     actual = Json::array();
     for (const auto& layout : layouts)
       actual.push_back({{"base", layout.base}, {"stride", layout.stride},
+                        {"displacement", layout.displacement}, {"prefix", DescribeMembers(layout.prefix.get())},
+                        {"forward_word_indices", layout.forward_word_indices},
                         {"members", DescribeMembers(layout.members.get())}});
   }
   auto& metrics = report["metrics"];
@@ -460,16 +464,21 @@ void AssessElementLayouts(Json& report, const ReadPair* pair, const Source& sour
       local && source.uses_local_address_array && !source.address_arrays, local}.Report();
 }
 
+string_view NextToken(string_view& text);
+
 void AssessElementForward(Json& report, const ElementForward& forward, const Source& source,
-                          std::optional<CallTarget> target, const std::vector<string_view>& calls) {
+                          std::optional<CallTarget> target, const std::vector<string_view>& calls,
+                          ElementProjection projection) {
   // An indexed role on the callee is independent of the affine term on
-  // this hop. Passing the complete array contributes no such term.
+  // this hop. A static prefix moves the base without selecting an element.
   const auto& arguments = source.address_arguments;
-  const bool identity = target && arguments.size() == 1 && arguments.front() ==
-      abcd::artifact::AddressArgument{target->offset, forward.slot, forward.base, 0, {}, true, false, true};
+  const bool argument = target && arguments.size() == 1 && arguments.front() ==
+      abcd::artifact::AddressArgument{target->offset, forward.slot, forward.base, projection.hop,
+                                      {}, true, false, true};
   const auto bit = std::uint32_t{1} << forward.base;
+  const auto identity = projection.hop ? 0u : bit;
   const auto roles = source.forwarded_addresses;
-  const bool indexed = roles.reads == bit && !roles.writes && roles.indexed == bit &&
+  const bool indexed = roles.reads == identity && !roles.writes && roles.indexed == identity &&
                        source.stateful_roles.addresses == bit;
   const auto& body = report.at("lexical").at("body");
   const bool no_position = source.parameter_layouts.empty() && source.address_steps.empty() &&
@@ -490,14 +499,34 @@ void AssessElementForward(Json& report, const ElementForward& forward, const Sou
         {"coefficient", arg.index.coefficient}, {"sign", arg.index.sign}, {"indexed", arg.indexed},
         {"read", arg.read}, {"write", arg.write}});
   auto& metrics = report["metrics"];
-  metrics["address_arguments"] = Score{identity, 1}.Report();
-  metrics["published_address_arguments"] = Score{identity, arguments.size()}.Report();
+  metrics["address_arguments"] = Score{argument, 1}.Report();
+  metrics["published_address_arguments"] = Score{argument, arguments.size()}.Report();
   metrics["forwarded_indexed_roles"] = Score{indexed, 1}.Report();
   metrics["no_invented_positions"] = Score{no_position, 1}.Report();
-  metrics["callee_element_layouts"] = Score{target && target->callee &&
-      MatchesElementLayout(*target->callee, forward.slot, forward.stride, forward.members), 1}.Report();
-  metrics["element_call_rendering"] = Score{target && calls.size() == 1 &&
-      calls.front() == "effect_" + std::to_string(target->index), 1}.Report();
+  const bool downstream = target && target->callee && projection.anchor >= projection.hop &&
+      MatchesElementLayout(*target->callee, forward.slot, forward.stride, forward.members,
+                           projection.anchor - projection.hop);
+  metrics["callee_element_layouts"] = Score{downstream, 1}.Report();
+  const string helper = target ? "effect_" + std::to_string(target->index) : string{};
+  const bool invoked = target && calls.size() == 1 && calls.front() == helper;
+  metrics["element_call_rendering"] = Score{invoked, 1}.Report();
+  if (projection.hop) {
+    const ReadArgument wanted{forward.slot, forward.base, projection.hop, 0};
+    ReadPairExpression use(wanted);
+    if (invoked && target->callee && !target->callee->stateful_references) {
+      std::vector<string_view> tokens;
+      string_view text = source.text;
+      while (!text.empty()) tokens.push_back(NextToken(text));
+      use.Inspect(tokens, helper, false, source.frame_slots, 2);
+    } else {
+      use.failure = "no_value_call";
+    }
+    evidence["member"] = {{"hop", projection.hop}, {"anchor", projection.anchor},
+                          {"definition", use.member}, {"actual", use.argument},
+                          {"reload", use.consumes_reload}, {"failure", use.failure}};
+    metrics["projected_member_arguments"] = Score{
+        argument && downstream && use.Matched() && use.named_member, 1}.Report();
+  }
 }
 
 void AssessLayouts(Json& report, const Example& example, const Source& source) {
@@ -957,6 +986,11 @@ void CheckReadExpressions() {
   check(prefix + "const u64 element7_address=abcd::native::AddressArray<32>{address0}[index2];" +
         offset + invoke + "}", false, true);
   check(prefix + subscript + "const u64 member_8_address8=element7_address+4ull;" + invoke + "}", false, true);
+  wanted.displacement = 0;
+  check(prefix + subscript + "return effect_3(s,element7_address);}", true, true);
+  check(prefix + subscript + "return effect_3(s,address0);}", false, true);
+  check(prefix + subscript + "return effect_3(s,element4_address);}", false, true);
+  wanted.displacement = 8;
 
   const abcd::artifact::FrameSlot slots[]{{-16, 64, 2, 1}, {-20, 32, 1, 1}};
   const string save = entry + "const auto stack_16_address=s.sp-16ull;"
@@ -1968,6 +2002,45 @@ void CheckElementForwardScoring() {
   check("element_layouts", true);
   source.text = "u64 effect_9(RegisterState& s, u64 a, u32 i, u32 j) { return effect_6(s, a, i, j); }";
   check("element_call_rendering", false);
+
+  // Two eight-byte prefixes compose to a full stride. The instruction
+  // still advances only eight bytes, and neither prefix was read.
+  example.projection = ElementProjection{16, 8};
+  source.forwarded_addresses = {};
+  argument.displacement = 8;
+  auto& shape = source.element_layouts.front();
+  shape.displacement = 16;
+  auto& downstream = callee.element_layouts.front();
+  downstream.stride = 16;
+  downstream.displacement = 8;
+  const string header = "u64 effect_9(RegisterState& s, const u64 address0, u32 i, u32 j) {";
+  const string member = "const u64 member_8_address3 = address0 + 8ull; s.x0 = member_8_address3;";
+  const string invoke = "return effect_7(s, member_8_address3, j, i);}";
+  source.text = header + member + invoke;
+  for (const auto* key : {"element_layouts", "callee_element_layouts", "address_arguments",
+                          "forwarded_indexed_roles", "no_invented_positions", "projected_member_arguments"})
+    check(key, true);
+  shape.displacement = 0;
+  check("element_layouts", false);
+  shape.displacement = 24;
+  check("element_layouts", false);
+  shape.displacement = 16;
+  shape.prefix = shape.members;
+  check("element_layouts", false);
+  shape.prefix.reset();
+  downstream.displacement = 0;
+  check("callee_element_layouts", false);
+  downstream.displacement = 8;
+  argument.displacement = 16;
+  check("address_arguments", false);
+  check("projected_member_arguments", false);
+  argument.displacement = 8;
+  source.text = header + member + "return effect_7(s, s.x0, j, i);}";
+  check("projected_member_arguments", false);
+  source.text = header + member + "return effect_7(s, address0, member_8_address3, i);}";
+  check("projected_member_arguments", false);
+  source.text = header + "const u64 member_8_address3 = address0 + 16ull;" + invoke;
+  check("projected_member_arguments", false);
 }
 
 void CheckForwardedScoring() {
@@ -2010,8 +2083,9 @@ Json Assess(const Example& example, const abcd::artifact::Source& recovered,
   AssessAccesses(report, example, recovered, example.Combined() || example.Joined() || example.read_pair
       ? recovered.addresses : signature.addresses);
   AssessLayouts(report, example, recovered);
+  const auto projection = example.projection.value_or(ElementProjection{});
   AssessElementLayouts(report, example.read_pair ? &*example.read_pair : nullptr, recovered,
-                       example.element_forward ? &*example.element_forward : nullptr);
+                       example.element_forward ? &*example.element_forward : nullptr, projection.anchor);
   if (example.read_pair) AssessReadPair(report, *example.read_pair, recovered, targets);
   else AssessAddressSteps(report, example, recovered, target, joined_slot);
   if (example.Joined()) AssessJoin(report, example, recovered);
@@ -2024,7 +2098,7 @@ Json Assess(const Example& example, const abcd::artifact::Source& recovered,
   report["lexical"] = Lexical(recovered.text, signature.kind != "state",
                               example.read_pair || example.element_forward ? &calls : nullptr);
   if (example.element_forward)
-    AssessElementForward(report, *example.element_forward, recovered, target, calls);
+    AssessElementForward(report, *example.element_forward, recovered, target, calls, projection);
   if (example.read_pair) {
     Score rendered;
     for (const auto& linked : targets) {

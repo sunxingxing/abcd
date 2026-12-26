@@ -1802,6 +1802,11 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
           value = "(" + value + ")";
       } else {
         value = LocalRead(function, definition, bits);
+        // Widening a named unsigned word already clears the high half.
+        // Use the storage width, not the use width or one arm of a Phi.
+        // Folded expressions above have no such storage guarantee.
+        if (bits == 64 && !extension.sign && extension.width == 32 &&
+            LocalWidth(function, definition) == 32) return value;
       }
     } else if (scalar.result_bits && o.op != Op::kConstant) {
       value = ScalarRead(function.layout.scalars, id, bits, pending);

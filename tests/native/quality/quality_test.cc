@@ -424,10 +424,22 @@ std::vector<Trial> Inputs(const Catalog& catalog, const Units& units) {
       const auto sample = example.Joined() ? i / 2 : i;
       const std::uint64_t second = array ? sample % count : words[(sample + 3) % std::size(words)];
       trial.arguments = {trial.pointer ? 0 : words[sample], second, words[std::size(words) - 1 - sample]};
+      // Only the subarray is shared by consecutive trials in the call
+      // chain. Independent sentinels protect the untouched prefix and tail.
+      std::span<std::uint8_t> payload = trial.memory;
+      if (example.projection) {
+        const auto [anchor, hop] = *example.projection;
+        const auto step = example.element_forward ? example.element_forward->stride
+                                                 : example.read_pair->calls.front().stride;
+        Require(hop <= anchor && anchor <= payload.size() && step && step <= (payload.size() - anchor) / 2,
+                "projected array exceeds the external test window");
+        trial.memory.fill(static_cast<std::uint8_t>(0xa5u ^ anchor ^ sample));
+        payload = payload.subspan(anchor, 2 * step);
+      }
       if (example.element_forward) {
         const auto& forward = *example.element_forward;
         Require(trial.pointer && example.stateful_call && example.inputs.size() == 3 &&
-                forward.stride == trial.memory.size() / 2, "invalid element forwarding trial");
+                forward.stride == payload.size() / 2, "invalid element forwarding trial");
         // Match the downstream trials by buffer contents, including the
         // two unequal index pairs that distinguish the argument order.
         trial.arguments[1] = i & 1u;
@@ -439,14 +451,14 @@ std::vector<Trial> Inputs(const Catalog& catalog, const Units& units) {
           if (!call.stride) continue;
           // Independent index slots vary at different rates. Two envelopes
           // fit exactly, including the final eight-byte total at byte 56.
-          const auto elements = trial.memory.size() / call.stride;
+          const auto elements = payload.size() / call.stride;
           Require(elements == 2 && call.index_slot > 0 && call.index_slot < example.inputs.size(),
                   "invalid array call trial");
           trial.arguments.at(call.index_slot) = (i >> (call.index_slot - 1)) % elements;
         }
       }
-      for (unsigned j = 0; j < trial.memory.size(); ++j)
-        trial.memory[j] = static_cast<std::uint8_t>(29 * j + 37 * sample + (j >> 2));
+      for (unsigned j = 0; j < payload.size(); ++j)
+        payload[j] = static_cast<std::uint8_t>(29 * j + 37 * sample + (j >> 2));
       if (example.join == AddressJoin::kDifferent) {
         auto& flags = trial.memory.at(static_cast<std::size_t>(example.accesses.front().displacement));
         flags = static_cast<std::uint8_t>((flags & 0xfeu) | (i & 1u));
@@ -719,10 +731,11 @@ void ScoreReadArguments(Json& row, const ReadPair& pair, bool recovered) {
   const bool indexed = pair.calls.front().stride != 0;
   const auto* uses = recovered ? &row.at("assessment").at("read_arguments") : nullptr;
   unsigned matched = 0, members = 0, requested = 0, reloads = 0;
-  unsigned arrays = 0, named = 0;
+  unsigned arrays = 0, named = 0, required_members = 0;
   for (std::size_t i = 0; i < pair.calls.size(); ++i) {
     const auto& expected = pair.calls[i];
     const bool member = optimized && !pair.Conflict() && expected.displacement != 0;
+    required_members += pair.IndependentElements() && expected.displacement != 0;
     requested += member;
     if (!uses) continue;
     const auto& use = uses->at(i);
@@ -737,7 +750,7 @@ void ScoreReadArguments(Json& row, const ReadPair& pair, bool recovered) {
     if (pair.IndependentElements() && correct && (optimized || reloaded) &&
         use.at("callee_layout_match").get<bool>()) {
       arrays += use.at("local_array").get<bool>();
-      named += use.at("named_member").get<bool>();
+      named += expected.displacement && use.at("named_member").get<bool>();
     }
   }
   const bool both = matched == pair.calls.size() && uses->at(0).at("element") != "" &&
@@ -752,8 +765,8 @@ void ScoreReadArguments(Json& row, const ReadPair& pair, bool recovered) {
   Count(metrics, "read_argument_reloads", reloads, optimized ? 0 : pair.calls.size());
   const auto required = pair.IndependentElements() ? pair.calls.size() : 0;
   Count(metrics, "independent_array_arguments", arrays, required);
-  Count(metrics, "independent_member_arguments", named, required);
-  Count(metrics, "independent_array_pairs", required && distinct && arrays == required && named == required,
+  Count(metrics, "independent_member_arguments", named, required_members);
+  Count(metrics, "independent_array_pairs", required && distinct && arrays == required && named == required_members,
         pair.IndependentElements());
 }
 
@@ -964,37 +977,78 @@ constexpr const char* element_forward_requirements[]{
 // The recorded scalar permutation belongs to the trial, never to the layout.
 void AssessElementTrials(Json& row, const Example& example, std::span<const Trial> trials,
                          std::string_view guest) {
-  const auto& forward = *example.element_forward;
-  const auto& symbol = example.stateful_call->symbol;
+  const auto [anchor, hop] = example.projection.value_or(ElementProjection{});
+  auto bytes = [](const Trial& trial) {
+    return std::string_view(reinterpret_cast<const char*>(trial.memory.data()), trial.memory.size());
+  };
   auto result = [&](std::size_t i) {
     const auto pos = i * record_size;
     return Word(guest, pos) | (std::uint64_t{Word(guest, pos + 4)} << 32);
   };
   std::array<unsigned, 4> pairs{};
-  std::size_t matched = 0;
+  std::size_t matched = 0, unchanged = 0;
   for (std::size_t i = 0; i < trials.size(); ++i) {
     const auto& input = trials[i];
     if (input.symbol != example.symbol) continue;
     auto args = input.arguments;
     Require(args[1] < 2 && args[2] < 2, "out-of-range element index");
     ++pairs[args[1] + 2 * args[2]];
+    const bool preserved = guest.substr(i * record_size + 8, input.memory.size()) == bytes(input);
+    unchanged += preserved;
+    if (!example.element_forward) continue;
+    const auto& forward = *example.element_forward;
+    const auto length = 2 * forward.stride;
     if (forward.swap_indices) std::swap(args[1], args[2]);
     const auto target = std::ranges::find_if(trials, [&](const Trial& other) {
-      return other.symbol == symbol && other.arguments == args && other.memory == input.memory;
+      return other.symbol == example.stateful_call->symbol && other.arguments == args &&
+             bytes(other).substr(anchor - hop, length) == bytes(input).substr(anchor, length);
     });
     if (target == trials.end()) continue;
     const auto index = static_cast<std::size_t>(target - trials.begin());
-    const std::string_view bytes(reinterpret_cast<const char*>(input.memory.data()), input.memory.size());
-    if (result(i) == result(index) + forward.increment &&
-        guest.substr(i * record_size + 8, bytes.size()) == bytes &&
-        guest.substr(index * record_size + 8, bytes.size()) == bytes)
+    if (preserved && result(i) == result(index) + forward.increment &&
+        guest.substr(index * record_size + 8, target->memory.size()) == bytes(*target))
       ++matched;
   }
-  row["forward_trials"] = {{"input_counts", pairs}, {"swap_indices", forward.swap_indices},
-                           {"increment", forward.increment}, {"target", symbol}};
+  auto& evidence = row["forward_trials"];
+  evidence = {{"input_counts", pairs}, {"anchor", anchor}, {"hop", hop}};
   auto& metrics = row["metrics"];
   Count(metrics, "element_input_pairs", std::ranges::count(pairs, 2u), pairs.size());
-  Count(metrics, "element_guest_transfers", matched, 8);
+  if (example.projection) Count(metrics, "projection_buffers", unchanged, 8);
+  if (example.element_forward) {
+    evidence["swap_indices"] = example.element_forward->swap_indices;
+    evidence["increment"] = example.element_forward->increment;
+    evidence["target"] = example.stateful_call->symbol;
+    Count(metrics, "element_guest_transfers", matched, 8);
+  }
+}
+
+void CheckProjectionTrials() {
+  Example example{"outer", "element_projection", "", {Type::kPointer, Type::kU32, Type::kU32}, Type::kU64};
+  example.stateful_call = ExpectedStatefulCall{"inner", 7, 1, 0, 64, 0};
+  example.element_forward = ElementForward{0, 0, 16, {{0, 64, true, false}}, true, 1};
+  example.projection = ElementProjection{16, 8};
+  std::array<Trial, 2> trials{{{"outer", {0, 0, 1}, true}, {"inner", {0, 1, 0}, true}}};
+  trials[0].memory.fill(1);
+  trials[1].memory.fill(2);
+  for (unsigned i = 0; i < 32; ++i)
+    trials[0].memory[16 + i] = trials[1].memory[8 + i] = static_cast<std::uint8_t>(i);
+  auto check = [&](bool match, bool corrupt_prefix = false) {
+    string records(2 * record_size, '\0');
+    records[0] = 1;
+    for (unsigned i = 0; i < trials.size(); ++i)
+      std::ranges::copy(trials[i].memory, records.begin() + i * record_size + 8);
+    if (corrupt_prefix) records[8] = 0;
+    Json row;
+    AssessElementTrials(row, example, trials, records);
+    Require(row.at("metrics").at("element_guest_transfers").at("matched") == (match ? 1 : 0), row.dump());
+  };
+  check(true);
+  check(false, true);
+  ++trials[1].memory[39];  // Last byte of the downstream array.
+  check(false);
+  --trials[1].memory[39];
+  std::swap(trials[1].arguments[1], trials[1].arguments[2]);
+  check(false);
 }
 
 void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const string& level, Json& report) {
@@ -1077,8 +1131,8 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
     auto& metrics = row["metrics"];
     Count(metrics, "symbol_present", present, 1);
     Count(metrics, "recovered", recovered, present);
+    if (example.element_forward || example.projection) AssessElementTrials(row, example, trials, expected);
     if (example.element_forward) {
-      AssessElementTrials(row, example, trials, expected);
       const bool linked = row.contains("linked_call") && row.at("linked_call").at("verified").get<bool>();
       const bool tail = linked && row.at("linked_call").at("tail").get<bool>();
       Count(metrics, "verified_element_transfers", linked && !(tail && example.element_forward->increment), 1);
@@ -1294,9 +1348,18 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
       Aggregate(report["joins"][language][row.at("join_case").get<string>()], row);
     } else if (example.read_pair) {
       AssessReadPairRow(row, *example.read_pair, recovered);
-      Aggregate(report["multiple_calls"][row.at("multiple_call_case").get<string>()], row);
+      if (!example.projection)
+        Aggregate(report["multiple_calls"][row.at("multiple_call_case").get<string>()], row);
     } else if (example.element_forward) {
       auto gaps = Json::array();
+      if (example.projection) {
+        if (!recovered) Count(metrics, "projected_member_arguments", 0, 1);
+        const bool consumed = metrics.at("projected_member_arguments").at("matched") == 1;
+        const bool reload = consumed && row.at("assessment").at("element_forward").at("member").at("reload") == true;
+        Count(metrics, "projected_member_reloads", level == "-O0" && reload, level == "-O0");
+        if (!consumed) gaps.push_back("projected_member_arguments");
+        if (level == "-O0" && !reload) gaps.push_back("projected_member_reloads");
+      }
       for (const auto* key : element_forward_requirements) {
         const auto& score = metrics.at(key);
         if (score.at("matched") != 1 || score.at("total") != 1) gaps.push_back(key);
@@ -1309,7 +1372,8 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
         std::cerr << language << " " << level << " " << symbol << " execution=" << row.at("status")
                   << " forwarding gaps=" << gaps << '\n';
       row["forwarding_gaps"] = std::move(gaps);
-      Aggregate(report["element_transfers"][language][row.at("element_transfer").get<string>()], row);
+      auto& transfers = report[example.projection ? "projection_transfers" : "element_transfers"];
+      Aggregate(transfers[language][row.at("element_transfer").get<string>()], row);
     } else {
       Aggregate(report["schema10"], row);
       if (!example.product_call) Aggregate(report["baseline"], row);
@@ -1318,7 +1382,12 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
       if (!example.Joined()) Aggregate(report["schema11"], row);
       Aggregate(report["schema14"], row);
     }
-    if (!example.element_forward) Aggregate(report["schema18"], row);
+    if (example.projection) {
+      Aggregate(report["projection_stages"][example.read_pair ? "array" : "forward"], row);
+    } else {
+      if (!example.element_forward) Aggregate(report["schema18"], row);
+      Aggregate(report["schema19"], row);
+    }
     Aggregate(report["overall"], row);
     Aggregate(report["groups"][language][level], row);
     Aggregate(report["categories"][example.category], row);
@@ -1338,6 +1407,7 @@ int Main(int argc, char** argv) {
   CheckWritebackScores();
   CheckReadTransfers();
   CheckReadArgumentScores();
+  CheckProjectionTrials();
   if constexpr (std::endian::native != std::endian::little) return 77;
   Json report;
   for (const auto* tool : {"ccache", "clang", "clang++", "aarch64-linux-gnu-ld",
@@ -1361,7 +1431,15 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 19;
+  report["schema"] = 20;
+  report["projection_contract"] = {
+      {"schema19", "Original 350 rows including identity forwarding."},
+      {"projection_stages", "Ten array rows and twenty wrapper rows. Each passes two independent indices."},
+      {"element_layouts", "Exact cumulative byte anchor, stride and relative members. No observed prefix fields."},
+      {"projected_member_arguments", "The local byte displacement names the actual first argument at the linked call."},
+      {"projected_member_reloads", "Unoptimized member arguments consume the saved pointer reload."},
+      {"projection_buffers", "The entire 64-byte input including header and trailing sentinels stays unchanged."},
+      {"element_guest_transfers", "Pair the two-element payload at caller and callee anchors and check both records."}};
   report["element_forward_contract"] = {
       {"schema18", "Original 330 rows, excluding the two forwarding wrappers."},
       {"verified_element_transfers", "Unique linked B or BL to the immediate target. A continuation requires BL."},
@@ -1641,7 +1719,7 @@ int Main(int argc, char** argv) {
   Require(published_elements.at("matched") == 10 && published_elements.at("total") == 10,
           "missing or unexpected element layouts: " + published_elements.dump());
   const auto& wrappers = report.at("categories").at("element_forward");
-  Require(report.at("overall").at("rows") == 350 && wrappers.at("rows") == 20 &&
+  Require(report.at("schema19").at("rows") == 350 && wrappers.at("rows") == 20 &&
           wrappers.at("statuses").value("matched", 0) == 20,
           "incomplete element forwarding execution, inspect forwarding_gaps");
   for (const auto* language : {"c17", "c++20"}) {
@@ -1658,6 +1736,39 @@ int Main(int argc, char** argv) {
   require_forward("element_guest_transfers", 160);
   require_forward("matching_trials", 160);
   for (const auto* key : element_forward_requirements) require_forward(key, 20);
+  const auto& projections = report.at("categories").at("element_projection");
+  const auto& array = report.at("projection_stages").at("array");
+  const auto& projected = report.at("projection_stages").at("forward");
+  Require(report.at("overall").at("rows") == 380 && projections.at("rows") == 30 &&
+          projections.at("statuses").value("matched", 0) == 30 && array.at("rows") == 10 &&
+          projected.at("rows") == 20, "incomplete array projection execution");
+  for (const auto* language : {"c17", "c++20"}) {
+    const auto& transfers = report.at("projection_transfers").at(language);
+    Require(transfers.contains("tail") && transfers.contains("ordinary") && !transfers.contains("unknown"),
+            string(language) + " needs both B and BL array projection evidence");
+  }
+  auto require_projection = [](const Json& group, const char* key, unsigned expected) {
+    const auto& score = group.at("metrics").at(key);
+    Require(score.at("matched") == expected && score.at("total") == expected,
+            string("incomplete array projection for ") + key + ": " + score.dump());
+  };
+  require_projection(projections, "matching_trials", 240);
+  require_projection(projections, "projection_buffers", 240);
+  require_projection(projections, "element_input_pairs", 120);
+  for (const auto* key : {"element_layouts", "published_element_layouts", "abi_signature", "machine_abi_signature"})
+    require_projection(projections, key, 30);
+  for (const auto* key : {"single_call_block", "multiple_call_rendering", "multiple_call_conflicts",
+                          "no_local_accesses", "local_element_views", "independent_array_pairs",
+                          "independent_member_arguments"})
+    require_projection(array, key, 10);
+  for (const auto* key : {"verified_read_calls", "rendered_read_calls", "address_arguments",
+                          "published_address_arguments", "callee_layouts", "independent_array_arguments"})
+    require_projection(array, key, 20);
+  require_projection(array, "read_argument_reloads", 4);
+  for (const auto* key : element_forward_requirements) require_projection(projected, key, 20);
+  require_projection(projected, "projected_member_arguments", 20);
+  require_projection(projected, "projected_member_reloads", 4);
+  require_projection(projected, "element_guest_transfers", 160);
   for (const auto& row : report.at("functions")) {
     const bool forwarded = row.contains("product_call");
     const bool joined = row.contains("join_case");

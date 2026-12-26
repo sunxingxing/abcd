@@ -45,6 +45,16 @@ struct Envelope {
   struct Window window;
 };
 
+struct PacketPair {
+  u64 epoch;
+  struct Packet entries[2];
+};
+
+struct PacketBatch {
+  u64 sequence;
+  struct PacketPair pair;
+};
+
 )";
   // Check the target compiler against the hand-computed ARM64 layout below.
   const string check = cpp ? "static_assert(" : "_Static_assert(";
@@ -58,6 +68,9 @@ struct Envelope {
 )";
   source += check + R"(sizeof(struct Envelope) == 32 && __builtin_offsetof(struct Envelope, window) == 8,
     "envelope layout");
+)";
+  source += check + R"(sizeof(struct PacketPair) == 40 && __builtin_offsetof(struct PacketPair, entries) == 8 &&
+    sizeof(struct PacketBatch) == 48 && __builtin_offsetof(struct PacketBatch, pair) == 8, "array prefixes");
 )";
   return source;
 }
@@ -304,6 +317,30 @@ Catalog Examples(bool cpp) {
       "  return q33(entries, right, left) + 1;\n", {kPointer, kU32, kU32}, kU64, 0);
   catalog.examples.back().stateful_call = ExpectedStatefulCall{"q33", 7, 1, 0, 64, 0};
   catalog.examples.back().element_forward = ElementForward{0, 0, 32, envelope_reads, true, 1};
+
+  // An array of two packets fits even behind both headers. Neither
+  // header is read. Their combined size is exactly one array stride.
+  add("q35", "element_projection", "u64 q35(const struct Packet* entries, u32 left, u32 right)",
+      R"(  const u64 first = q06(&entries[left]);
+  return first + q05(&entries[right].total);
+)", {kPointer, kU32, kU32}, kU64, 1, {}, true);
+  catalog.examples.back().read_pair = ReadPair{{
+      ReadArgument{0, 0, 0, 16, packet_reads, 0, 0, "q06"},
+      ReadArgument{0, 0, 8, 16, {{0, 64, true, false}}, 0, 0, "q05", 2}},
+      {}, packet_reads};
+  catalog.examples.back().projection = ElementProjection{0, 0};
+
+  add("q36", "element_projection", "u64 q36(const struct PacketPair* pair, u32 left, u32 right)",
+      "  return q35(pair->entries, left, right);", {kPointer, kU32, kU32}, kU64, 0, {}, true);
+  catalog.examples.back().stateful_call = ExpectedStatefulCall{"q35", 7, 1, 0, 64, 0};
+  catalog.examples.back().element_forward = ElementForward{0, 0, 16, packet_reads, false, 0};
+  catalog.examples.back().projection = ElementProjection{8, 8};
+
+  add("q37", "element_projection", "u64 q37(const struct PacketBatch* batch, u32 left, u32 right)",
+      "  return q36(&batch->pair, right, left) + 1;", {kPointer, kU32, kU32}, kU64, 0, {}, true);
+  catalog.examples.back().stateful_call = ExpectedStatefulCall{"q36", 7, 1, 0, 64, 0};
+  catalog.examples.back().element_forward = ElementForward{0, 0, 16, packet_reads, true, 1};
+  catalog.examples.back().projection = ElementProjection{16, 8};
   return catalog;
 }
 }  // namespace quality

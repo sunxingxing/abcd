@@ -365,6 +365,18 @@ constexpr Example examples[] = {
   and w2,w2,#3
   b independent_pair
 )", true},
+    // Each tail advances by eight. Only the two callers that actually
+    // read a header contribute fields, relative to their own entry.
+    {"pair_header", R"(
+  ldr x9,[x0]
+  add x0,x0,#8
+  b pair_prefix
+)", true},
+    {"pair_prefix", R"(
+  ldr w8,[x0]
+  add x0,x0,#8
+  b pair_shifted
+)", true},
     {"pair_shifted", R"(
   add x0,x0,#8
   b independent_pair
@@ -553,6 +565,8 @@ constexpr EffectCall effect_calls[] = {
     {"pair_outer", "pair_relay", 8},
     {"pair_relay", "independent_pair", 8, true},
     {"pair_computed", "independent_pair", 8, true},
+    {"pair_header", "pair_prefix", 8, true},
+    {"pair_prefix", "pair_shifted", 8, true},
     {"pair_shifted", "independent_pair", 4, true},
 };
 
@@ -600,6 +614,18 @@ void CheckEffect(const string& symbol, const artifact::Source& source,
   Require(invoke != string::npos && (expected->tail ? link == string::npos : link < invoke) &&
               source.text.find("function_" + suffix + "(s);") == string::npos,
           symbol + ": wrong direct call or link update\n" + source.text);
+  if (symbol == "pair_header" || symbol == "pair_prefix" || symbol == "pair_shifted") {
+    const bool reads = symbol != "pair_shifted";
+    const string member = reads ? "member_8_address2" : "member_8_address1";
+    string text = source.text;
+    std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; });
+    const auto definition = text.find("constu64" + member + "=address0+8ull;");
+    const auto publish = text.find("s.x0=" + member + ";");
+    const auto consume = text.find("effect_" + suffix + "(s," + member + ",");
+    Require((!reads || text.find("s.load_le<") < definition) &&
+                definition < publish && publish < consume && consume != string::npos,
+            symbol + ": expected the actual one-hop member address\n" + source.text);
+  }
   if (symbol == "call_loop" || symbol == "tail_loop") {
     const auto args = source.text.substr(invoke, source.text.find(';', invoke) - invoke);
     Require(call.references == 5 && callee.text.find("u64& inout0") != string::npos &&
@@ -755,19 +781,32 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
     return;
   }
   if (symbol == "pair_outer" || symbol == "pair_relay" ||
-      symbol == "pair_computed" || symbol == "pair_shifted") {
-    const bool shifted = symbol == "pair_shifted";
+      symbol == "pair_computed" || symbol == "pair_shifted" ||
+      symbol == "pair_prefix" || symbol == "pair_header") {
+    const bool header = symbol == "pair_header";
+    const bool reads = header || symbol == "pair_prefix";
+    const bool shifted = reads || symbol == "pair_shifted";
     const unsigned base = symbol == "pair_relay" ? 2 : 0;
     const unsigned slot = symbol == "pair_outer" ? 2 : 0;
     const unsigned inputs = symbol == "pair_outer" ? 3 : symbol == "pair_relay" ? 6 : 7;
     const std::vector<artifact::AddressArgument> arguments{
-        {shifted ? 4u : 8u, slot, base, shifted ? 8 : 0, {}, true, false, true}};
+        {symbol == "pair_shifted" ? 4u : 8u, slot, base, shifted ? 8 : 0, {}, true, false, true}};
     Require(source.address_arguments == arguments && source.parameter_layouts.empty() &&
                 source.address_steps.empty() && !source.address_arrays &&
                 !source.uses_local_address_array && !source.stateful_roles.indices &&
-                !source.addresses.Registers() && source.address_fields.empty() &&
                 source.indexed_accesses.empty(),
-            symbol + ": invented a local access, element location or index\n" + source.text);
+            symbol + ": invented an element location or index\n" + source.text);
+    if (reads) {
+      Require(source.addresses.reads == 1 && !source.addresses.writes && !source.addresses.indexed &&
+                  source.address_fields.size() == 1, symbol + ": incorrect local prefix reads");
+      const auto& field = source.address_fields.front();
+      Require(!field.base && !field.displacement && !field.index.width &&
+                  field.bits == (header ? 64u : 32u) && field.loads == 1 && !field.stores,
+              symbol + ": inherited fields counted as local reads");
+    } else {
+      Require(!source.addresses.Registers() && source.address_fields.empty(),
+              symbol + ": invented a local access");
+    }
     const auto forwarded = shifted ? 0u : (1u << base);
     Require(source.forwarded_addresses.reads == forwarded &&
                 source.forwarded_addresses.indexed == forwarded && !source.forwarded_addresses.writes,
@@ -775,14 +814,20 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
     Require(entry.inputs == inputs && entry.wide_inputs == (1u << base) &&
                 entry.result_register == 0 && entry.result_bits == 64,
             symbol + ": unexpected forwarding signature\n" + source.text);
-    if (shifted) {
-      Require(source.element_layouts.empty(), symbol + ": forwarded a displaced element shape");
+    Require(source.element_layouts.size() == 1, symbol + ": missing forwarded element type");
+    const auto& element = source.element_layouts.front();
+    const artifact::AddressMembers fields{{0, 32, true, false}, {8, 64, true, false}};
+    const int anchor = header ? 24 : reads ? 16 : shifted ? 8 : 0;
+    Require(element.base == base && element.stride == 16 && element.members &&
+                *element.members == fields && element.displacement == anchor &&
+                element.forward_word_indices, symbol + ": changed forwarded element shape");
+    if (reads) {
+      artifact::AddressMembers prefix;
+      if (header) prefix.push_back({0, 64, true, false});
+      prefix.push_back({header ? 8 : 0, 32, true, false});
+      Require(element.prefix && *element.prefix == prefix, symbol + ": incorrect prefix coordinates");
     } else {
-      Require(source.element_layouts.size() == 1, symbol + ": missing forwarded element type");
-      const auto& element = source.element_layouts.front();
-      const artifact::AddressMembers fields{{0, 32, true, false}, {8, 64, true, false}};
-      Require(element.base == base && element.stride == 16 && element.members &&
-                  *element.members == fields, symbol + ": changed forwarded element shape");
+      Require(!element.prefix, symbol + ": inferred a prefix without a read");
     }
     return;
   }
@@ -796,6 +841,7 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
     const auto& layout = source.element_layouts.front();
     const artifact::AddressMembers fields{{0, 32, true, false}, {8, 64, true, false}};
     Require(layout.base == 0 && layout.stride == 16 && layout.members && *layout.members == fields &&
+                !layout.displacement && !layout.prefix && layout.forward_word_indices &&
                 source.uses_local_address_array && !source.address_arrays,
             symbol + ": expected one shared element shape with local subscripts");
     string text = source.text;
@@ -1069,8 +1115,9 @@ void EmitPairProbe(std::ostream& out, const std::vector<quality::Translation>& f
 #include "abcd/native/address_array.h"
 namespace pair_probe {
 struct RegisterState : ::RegisterState {
-  bool outer = false;
+  bool outer = false, header = false;
   u64 frame() const { return outer ? 80 : 96; }
+  u64 first_address() const { return header ? 48 : 24; }
   u64 base = 0, index = 0;
   u64 second() const { return base + 16 * index + 8; }
 
@@ -1080,9 +1127,15 @@ struct RegisterState : ::RegisterState {
         std::abort();
       return;
     }
-    const unsigned site = accesses - unsigned(outer);
+    if (header && accesses < 2) {
+      if (address != (accesses ? 16u : 8u) || bits != (accesses ? 32u : 64u) ||
+          store || stack || !tag) std::abort();
+      return;
+    }
+    const unsigned site = accesses - unsigned(outer) - (header ? 2u : 0u);
     const auto start = frame();
-    const u64 addresses[]{start, start + 8, start + 16, 24, start + 16, start + 8, second(), start};
+    const u64 addresses[]{start, start + 8, start + 16, first_address(),
+                          start + 16, start + 8, second(), start};
     const unsigned widths[]{64, 64, 32, 32, 32, 64, 64, 64};
     if (site >= std::size(addresses) || address != addresses[site] ||
         bits != widths[site] || store != (site < 3) ||
@@ -1104,24 +1157,30 @@ struct RegisterState : ::RegisterState {
 };
 )cpp";
   for (const auto& fn : functions) {
-    if (fn.symbol == "reload_pair" || fn.symbol == "independent_pair" || fn.symbol == "pair_outer") {
+    if (fn.symbol == "reload_pair" || fn.symbol == "independent_pair" ||
+        fn.symbol == "pair_outer" || fn.symbol == "pair_header") {
       out << fn.text << "\nauto " << fn.symbol << " = function_" << fn.index << ";\n"
           << "constexpr u64 " << fn.symbol << "_pc = " << sample.at(fn.symbol).first << "ull;\n";
     } else if (fn.symbol == "word_leaf" || fn.symbol == "upper_leaf" ||
-               fn.symbol == "member_leaf" || fn.symbol == "pair_relay") {
+               fn.symbol == "member_leaf" || fn.symbol == "pair_relay" ||
+               fn.symbol == "pair_prefix" || fn.symbol == "pair_shifted") {
       out << fn.text << '\n';
     }
   }
   out << R"cpp(
-enum class Path { Shared, Independent, Outer };
+enum class Path { Shared, Independent, Outer, Header };
 bool check(u64 base, u64 index, Path path = Path::Shared) {
   const bool outer = path == Path::Outer;
+  const bool header = path == Path::Header;
   const bool independent = path != Path::Shared;
-  const auto run = outer ? pair_outer : independent ? independent_pair : reload_pair;
+  const auto run = header ? pair_header : outer ? pair_outer : independent ? independent_pair : reload_pair;
   const u64 pc = independent ? independent_pair_pc : reload_pair_pc;
   RegisterState initial;
   initial.outer = outer;
-  initial.base = base;
+  initial.header = header;
+  // The stored pointer already includes every hop. Inject a replacement
+  // in the same coordinates: the consumer must not add the prefix again.
+  initial.base = base + (header ? 24 : 0);
   initial.index = index;
   initial.x0 = 8;
   initial.x1 = 0x100000001ull;
@@ -1131,13 +1190,21 @@ bool check(u64 base, u64 index, Path path = Path::Shared) {
   initial.x30 = 0x12345678abcdef00ull;
   constexpr u64 first = 0x80000003ull;
   const u64 last = 0xfeed000000000000ull + initial.second();
-  initial.write<32, false>(24, first, false, true);
+  constexpr u64 outer_field = 0x1122334455667788ull;
+  constexpr u32 inner_field = 0x80000017u;
+  if (header) {
+    initial.x8 = initial.x9 = ~0ull;
+    initial.write<64, false>(8, outer_field, false, true);
+    initial.write<32, false>(16, inner_field, false, true);
+  }
+  initial.write<32, false>(initial.first_address(), first, false, true);
   initial.write<64, false>(initial.second(), last, false, true);
   initial.accesses = 0;
   auto expected = initial;
   auto matches = [&](const RegisterState& s) {
     return s.memory == expected.memory && s.sp == expected.sp && s.x30 == expected.x30 &&
-           s.x0 == expected.x0 && s.x1 == expected.x1 && s.x2 == expected.x2;
+           s.x0 == expected.x0 && s.x1 == expected.x1 && s.x2 == expected.x2 &&
+           s.x8 == expected.x8 && s.x9 == expected.x9;
   };
   auto fault = [&](int site) {
     auto s = initial;
@@ -1159,16 +1226,25 @@ bool check(u64 base, u64 index, Path path = Path::Shared) {
     // Its tail branch must preserve the link written by the outer BL.
     expected.x2 = u32(initial.x1);
   }
+  if (header) {
+    if (!fault(site++)) return false;
+    expected.x9 = outer_field;
+    expected.x0 = 16;
+    if (!fault(site++)) return false;
+    expected.x8 = inner_field;
+    // Two further tail hops commit +8 each, without touching LR.
+    expected.x0 = 32;
+  }
   const auto link = expected.x30;
   const auto caller_sp = expected.sp;
   if (!fault(site++)) return false;
   expected.sp = initial.frame();
   expected.write<64, false>(expected.sp, link, true, true);
   if (!fault(site++)) return false;
-  expected.write<64, false>(expected.sp + 8, initial.x0, true, false);
+  expected.write<64, false>(expected.sp + 8, expected.x0, true, false);
   if (!fault(site++)) return false;
   expected.write<32, false>(expected.sp + 16, independent ? expected.x2 : initial.x1, true, false);
-  expected.x0 = 24;
+  expected.x0 = initial.first_address();
   expected.x30 = pc + 20;
   if (!fault(site++)) return false;
   expected.x0 = first;
@@ -1177,7 +1253,7 @@ bool check(u64 base, u64 index, Path path = Path::Shared) {
   if (!fault(site++)) return false;
   // The independent caller computes the member offset itself. The
   // original caller leaves that displacement to upper_leaf.
-  expected.x0 = base + 16 * index + (independent ? 8 : 0);
+  expected.x0 = initial.base + 16 * index + (independent ? 8 : 0);
   expected.x30 = pc + (independent ? 40 : 36);
   if (!fault(site++)) return false;
   expected.x0 = last;
@@ -1191,7 +1267,7 @@ bool check(u64 base, u64 index, Path path = Path::Shared) {
   }
   auto s = initial;
   run(s);
-  return s.accesses == (outer ? 10u : 8u) && matches(s);
+  return s.accesses == (outer || header ? 10u : 8u) && matches(s);
 }
 }  // namespace pair_probe
 )cpp";
@@ -1707,6 +1783,7 @@ int main() {
       if (!pair_probe::check(base, index)) return 24;
       if (!pair_probe::check(base, index, pair_probe::Path::Independent)) return 30;
       if (!pair_probe::check(base, index, pair_probe::Path::Outer)) return 31;
+      if (!pair_probe::check(base, index, pair_probe::Path::Header)) return 32;
     }
   if (!saved_probe::check(8) || !saved_probe::check(32)) return 25;
   if (!check_pre(0x7fffffffu, 1, 0x80000000u, 9) ||
@@ -1755,10 +1832,12 @@ std::vector<quality::Trial> Inputs() {
           trial.arguments[1] = guard | (row % 4);
           trial.arguments[2] = value;
         }
-        if (trial.symbol == "pair_shifted") {
-          // Leave eight bytes of headroom for the displaced base.
-          trial.arguments[1] = row % 3;
-          trial.arguments[2] = (row + 1) % 3;
+        if (trial.symbol == "pair_shifted" || trial.symbol == "pair_prefix" ||
+            trial.symbol == "pair_header") {
+          // Each trial must leave room for the final eight-byte field.
+          const unsigned count = trial.symbol == "pair_header" ? 2 : 3;
+          trial.arguments[1] = row % count;
+          trial.arguments[2] = (row + 1) % count;
         }
         if (trial.symbol == "independent_pair") {
           const auto left = (row / 2) % 4;

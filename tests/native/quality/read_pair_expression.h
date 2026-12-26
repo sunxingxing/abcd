@@ -190,7 +190,7 @@ class ReadPairExpression {
   bool Matched() const { return failure.empty() && !argument.empty(); }
 
   void Inspect(Tokens tokens, Token helper, bool arithmetic,
-               std::span<const abcd::artifact::FrameSlot> slots = {}) {
+               std::span<const abcd::artifact::FrameSlot> slots = {}, unsigned trailing_inputs = 0) {
     auto reject = [&](const char* why) { failure = why; };
     std::size_t begin = 0;
     std::size_t interval = 1;
@@ -272,10 +272,25 @@ class ReadPairExpression {
             j + 5 >= statement.size() || statement[j + 3] != "," || statement.back() != ")")
           return reject("unexpected_call");
         const auto args = statement.subspan(j + 4, statement.size() - j - 5);
-        argument = Join(args);
+        // The first actual after state must be exactly one live name.
+        // A forwarding wrapper can also supply scalar inputs after it.
+        if (args.size() != 1 && (!trailing_inputs || args[1] != ","))
+          return reject("unproven_argument");
+        unsigned depth = 0, commas = 0;
+        for (const auto part : args) {
+          if (part == "(") ++depth;
+          if (part == ")") {
+            if (!depth) return reject("unexpected_call");
+            --depth;
+          }
+          if (part == "," && !depth) ++commas;
+        }
+        if (depth || commas != trailing_inputs || args.back() == ",") return reject("unexpected_call");
+        argument = args.front();
         const auto value = Lookup(args.front());
-        const auto kind = expected_.displacement ? Kind::kMember : Kind::kBase;
-        if (args.size() != 1 || value.kind != kind) return reject("unproven_argument");
+        const auto kind = expected_.displacement ? Kind::kMember :
+                          expected_.stride ? Kind::kElement : Kind::kBase;
+        if (value.kind != kind) return reject("unproven_argument");
         member = value.member;
         element = value.element;
         local_array = value.local_array;

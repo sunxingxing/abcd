@@ -39,6 +39,33 @@ ParameterLayout Forwarded(std::int64_t anchor, std::initializer_list<AddressMemb
   return layout;
 }
 
+void CheckElementCoordinates() {
+  using abcd::native::detail::ElementCoordinatesFit;
+  const auto prefix = Local({{0, 64, true, false}}).members;
+  const auto fields = Local({{8, 64, true, false}}).members;
+  abcd::artifact::ElementLayout shape{1, 16, fields, 8, prefix, true};
+  Check(ElementCoordinatesFit(shape));
+  shape.displacement = 7;
+  Check(!ElementCoordinatesFit(shape));
+  constexpr auto end = std::numeric_limits<std::int64_t>::max();
+  shape.displacement = end - 16 - 16ll * UINT32_MAX;
+  Check(ElementCoordinatesFit(shape));
+  ++shape.displacement;
+  Check(!ElementCoordinatesFit(shape));
+  shape.displacement = 8;
+  shape.forward_word_indices = false;
+  Check(!ElementCoordinatesFit(shape));
+  shape.prefix.reset();
+  Check(ElementCoordinatesFit(shape));
+  shape.displacement = end - 16;
+  Check(ElementCoordinatesFit(shape));
+  ++shape.displacement;
+  Check(!ElementCoordinatesFit(shape));
+  shape.displacement = 0;
+  shape.stride = 15;
+  Check(!ElementCoordinatesFit(shape));
+}
+
 void CheckUnion() {
   const auto local = Local({{1, 32, true, false}, {8, 64, false, true}, {20, 8, true, false}});
   const auto forwarded = Forwarded(5, {{0, 16, true, false}, {3, 64, true, false},
@@ -294,6 +321,7 @@ void CheckInvalid() {
 
 int main() {
   CheckUnion();
+  CheckElementCoordinates();
   CheckCalls();
   CheckCallBounds();
   CheckElements();
