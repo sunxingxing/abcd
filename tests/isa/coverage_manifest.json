@@ -14015,11 +14015,11 @@
     },
     {
       "test": "isa_throw_evidence_test",
-      "producer": "tests/isa/throw_evidence_test.py"
+      "producer": "tests/isa/throw_evidence_test.cc"
     },
     {
       "test": "isa_global_scripts_source_test",
-      "producer": "tests/isa/global_scripts_test.py"
+      "producer": "tests/isa/global_scripts_test.cc"
     },
     {
       "test": "isa_construct_spread_source_test",

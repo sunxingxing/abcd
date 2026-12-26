@@ -60,6 +60,15 @@ if(NOT ABCD_ES2ABC)
   set(ABCD_ES2ABC "${ABCD_SDK_COMPILER}")
 endif()
 
+# These C++ drivers pass workspace-relative paths, including under WSL.
+set(script_compiler "${ABCD_ES2ABC}")
+set(script_disassembler "${ABCD_SDK_DISASM}")
+if(ABCD_ES2ABC STREQUAL "${CMAKE_CURRENT_BINARY_DIR}/test-tools/es2abc" AND
+    EXISTS "${_win_compiler}")
+  set(script_compiler "${_win_compiler}")
+  set(script_disassembler "${_win_loader}/../../../toolchains/ark_disasm.exe")
+endif()
+
 function(abcd_test_environment)
   get_property(tests DIRECTORY PROPERTY TESTS)
   set(external switch_fallthrough_record_cli_test for_in_evaluation_cli_test
@@ -72,8 +81,12 @@ function(abcd_test_environment)
       set_property(TEST ${name} APPEND PROPERTY ENVIRONMENT "ABCD_APP_SAMPLES=${ABCD_APP_SAMPLES}")
       set_property(TEST ${name} PROPERTY SKIP_RETURN_CODE 77)
     elseif(name MATCHES "^(isa_|environment_renewal_scale|sendable_modules_cli|cell_parameter_defaults_cli|call_spread_source|readable_census|grouping_census|grouping_tokens)")
+      set(disassembler "${ABCD_SDK_DISASM}")
+      if(name STREQUAL "isa_throw_evidence_sdk_test")
+        set(disassembler "${script_disassembler}")
+      endif()
       set_property(TEST ${name} APPEND PROPERTY ENVIRONMENT
-        "ABCD_ES2ABC=${ABCD_ES2ABC}" "ABCD_SDK_DISASM=${ABCD_SDK_DISASM}"
+        "ABCD_ES2ABC=${ABCD_ES2ABC}" "ABCD_SDK_DISASM=${disassembler}"
         "ABCD_SDK_TYPESCRIPT=${ABCD_SDK_TYPESCRIPT}" "ABCD_SDK_COMPILER=${ABCD_SDK_COMPILER}")
       set_property(TEST ${name} PROPERTY SKIP_RETURN_CODE 77)
     endif()

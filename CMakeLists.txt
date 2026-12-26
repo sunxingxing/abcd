@@ -786,8 +786,6 @@ if(BUILD_TESTING)
     add_executable(isa_oracle_import_test tests/isa/oracle_import_test.cc)
     target_link_libraries(isa_oracle_import_test PRIVATE isa_coverage_support)
     add_test(NAME isa_oracle_import_test COMMAND isa_oracle_import_test)
-    add_test(NAME isa_throw_evidence_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/throw_evidence_test.py)
     add_test(NAME isa_environment_renewal_source_test COMMAND ${CMAKE_COMMAND} -E env
       "ABCD_STRUCTURE=$<TARGET_FILE:abc_structure>" ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/environment_renewal_test.py)
@@ -810,15 +808,23 @@ if(BUILD_TESTING)
                              phased_classes instance_fields object_methods for_of_scopes
                              loop_corridors phased_member_calls guarded_catch_payload iterator_continuation
                              phased_defaults array_patterns computed_literals construct_spread generators
-                             computed_names dynamic_import module_namespace normalized_protocols)
-        set(target "isa_${suite}_source_test")
+                             computed_names dynamic_import module_namespace normalized_protocols
+                             global_scripts global_evidence throw_evidence)
+        if(suite MATCHES "^(global|throw)_evidence$")
+          set(target "isa_${suite}_test")
+        else()
+          set(target "isa_${suite}_source_test")
+        endif()
         add_executable(${target} tests/isa/${suite}_test.cc)
         target_link_libraries(${target} PRIVATE isa_coverage_support)
         add_dependencies(${target} abc_structure isa_coverage_probe)
         set(module_args $<TARGET_FILE:abc_structure> $<TARGET_FILE:isa_coverage_probe>
           "${CMAKE_CURRENT_SOURCE_DIR}" "${ABCD_NODE_EXECUTABLE}")
         add_test(NAME ${target} COMMAND ${target} ${module_args})
-        if(suite MATCHES "^(construct_spread|computed_names|dynamic_import|module_namespace)$")
+        if(suite MATCHES "^(global|throw)_evidence$")
+          add_test(NAME isa_${suite}_sdk_test COMMAND ${target} ${module_args} --sdk-only)
+          set_tests_properties(isa_${suite}_sdk_test PROPERTIES SKIP_RETURN_CODE 77)
+        elseif(suite MATCHES "^(construct_spread|computed_names|dynamic_import|module_namespace|global_scripts)$")
           add_test(NAME isa_${suite}_scale_test COMMAND ${target} ${module_args} --scale-only)
           set_tests_properties(isa_${suite}_scale_test PROPERTIES SKIP_RETURN_CODE 77)
         endif()
@@ -852,12 +858,6 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/derived_phases.mjs $<TARGET_FILE:abc_structure>)
     add_test(NAME isa_misc_evidence_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/misc_evidence_test.py)
-    add_test(NAME isa_global_scripts_scale_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/global_scripts_test.py Scripts.test_scale)
-    add_test(NAME isa_global_scripts_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/global_scripts_test.py)
-    add_test(NAME isa_global_evidence_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/global_evidence_test.py)
     target_sources(isa_coverage_support PRIVATE tests/isa/node_evidence.cc)
     function(add_isa_recovery_test suite fixtures)
       set(target "isa_${suite}${ARGV2}_test")
@@ -2036,14 +2036,6 @@ if(BUILD_TESTING)
   target_link_libraries(parameter_expression_test PRIVATE abcd_source)
   add_test(NAME parameter_expression_test COMMAND parameter_expression_test)
   if(ABCD_BUILD_TOOLS AND ABCD_NODE_EXECUTABLE)
-    # The C++ driver passes workspace-relative paths, including under WSL.
-    set(script_compiler "${ABCD_ES2ABC}")
-    set(script_disassembler "${ABCD_SDK_DISASM}")
-    if(ABCD_ES2ABC STREQUAL "${CMAKE_CURRENT_BINARY_DIR}/test-tools/es2abc" AND
-        EXISTS "${_win_compiler}")
-      set(script_compiler "${_win_compiler}")
-      set(script_disassembler "${_win_loader}/../../../toolchains/ark_disasm.exe")
-    endif()
     if(EXISTS "${script_compiler}")
       add_executable(script_runtime_test tests/integration/script_runtime_test.cc)
       target_link_libraries(script_runtime_test PRIVATE cli_test_fixture abcd_json)
