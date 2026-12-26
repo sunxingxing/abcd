@@ -145,7 +145,7 @@ jobs:
               test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.34"
               work_dir=$(mktemp -d)
               tar -xzf "/workspace/stage/$ARTIFACT"-*.tar.gz -C "$work_dir"
-              for entry in LICENSE NOTICE licenses/llvm-19.1.7.txt licenses/nlohmann-json-MIT.txt; do
+              for entry in LICENSE NOTICE licenses/llvm-19.1.7.txt licenses/nlohmann-json-MIT.txt include/abcd/native/address_array.h; do
                 test -s "$work_dir/$entry"
               done
               "$work_dir/abcd" decompile \
@@ -269,9 +269,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $version = (Select-String -Path build/CMakeCache.txt -Pattern '^CMAKE_PROJECT_VERSION:STATIC=(.+)$').Matches[0].Groups[1].Value
           $package = "stage/abcd-windows-x64-$version.zip"
-          Compress-Archive -LiteralPath stage/bin/abcd.exe,stage/LICENSE,stage/NOTICE,stage/licenses -DestinationPath $package
+          Compress-Archive -LiteralPath stage/bin/abcd.exe,stage/LICENSE,stage/NOTICE,stage/licenses,stage/include -DestinationPath $package
           Expand-Archive -LiteralPath $package -DestinationPath unpacked
-          foreach ($entry in 'LICENSE','NOTICE','licenses/llvm-19.1.7.txt','licenses/nlohmann-json-MIT.txt','licenses/mimalloc-MIT.txt') {
+          foreach ($entry in 'LICENSE','NOTICE','licenses/llvm-19.1.7.txt','licenses/nlohmann-json-MIT.txt','licenses/mimalloc-MIT.txt','include/abcd/native/address_array.h') {
             if (!(Test-Path -LiteralPath "unpacked/$entry" -PathType Leaf)) { throw "Missing $entry in release" }
           }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -362,8 +362,9 @@ jobs:
           otool -L stage/abcd
           if otool -L stage/abcd | grep -E 'homebrew|/usr/local|@rpath'; then exit 1; fi
           version=$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' build/CMakeCache.txt)
-          (cd stage && zip -qr "abcd-macos-arm64-$version.zip" abcd LICENSE NOTICE licenses)
+          (cd stage && zip -qr "abcd-macos-arm64-$version.zip" abcd LICENSE NOTICE licenses include)
           unzip -q stage/*.zip -d unpacked
+          test -s unpacked/include/abcd/native/address_array.h
           test "$(unpacked/abcd --version)" = "abcd $version ($(git rev-parse --short=12 HEAD))"
           python3 tests/tools/release_pgo.py verify unpacked/abcd build/pgo.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -180,7 +180,8 @@ string CompareHost(std::ofstream& host, const char* compiler, const string& sour
 }
 )";
   host.close();
-  RunTo({"ccache", compiler, "-std=c++20", "-O2", "-c", "host.cc", "-o", "host.o"});
+  RunTo({"ccache", compiler, "-std=c++20", "-O2", "-I", ABCD_RUNTIME_INCLUDE,
+         "-c", "host.cc", "-o", "host.o"});
   RunTo({compiler, "host.o", "-o", "host"});
   RunTo({"./host"}, "actual");
   const auto bytes = Read("actual");
@@ -1080,8 +1081,8 @@ void CompareMemoryChain(const MemoryChain& test, bool writer, bool tail, const c
   const bool two_loads = test.loads != LoadOrder::Single;
   const bool x2_first = test.loads == LoadOrder::X2ThenX0;
   if (two_loads) {
-    const auto base = leaf.find("s.load_le<64>(address3,");
-    const auto offset = leaf.find("s.load_le<64>(address3 + 8ull,");
+    const auto base = leaf.find("s.load_le<64>(record3.field_0,");
+    const auto offset = leaf.find("s.load_le<64>(record3.field_8,");
     const auto second = x2_first ? base : offset;
     const auto first_write = x2_first ? publish : leaf.find("s.x0 = ");
     Require(access == (x2_first ? offset : base) && access < first_write && first_write < second &&

@@ -267,9 +267,11 @@ void AssessAccesses(Json& report, const Example& example, const Source& source,
 // projected interfaces. Count declarations inside braces, never parameters.
 struct LexicalCounts {
   std::size_t jumps = 0, registers = 0, aliases = 0, declarations = 0;
+  std::size_t views = 0, fields = 0, subscripts = 0;
   Json Report() const {
     return {{"goto", jumps}, {"state_registers", registers}, {"state_aliases", aliases},
-            {"local_declarations", declarations}};
+            {"local_declarations", declarations}, {"address_views", views},
+            {"field_references", fields}, {"array_subscripts", subscripts}};
   }
 };
 
@@ -310,24 +312,28 @@ string_view NextToken(string_view& text) {
 
 Json Lexical(string_view text, bool helper) {
   LexicalCounts body, wrapper;
+  auto numbered = [](string_view name, string_view prefix) {
+    return name.starts_with(prefix) && name.size() > prefix.size() &&
+           name.find_first_not_of("0123456789", prefix.size()) == name.npos;
+  };
   bool adapter = false;
   unsigned depth = 0;
   string_view older, previous;
   while (!text.empty()) {
     const auto token = NextToken(text);
     if (token == "{") {
+      if (depth && (numbered(previous, "array") || numbered(previous, "record")))
+        ++(adapter ? wrapper : body).views;
       ++depth;
     } else if (token == "}") {
       if (depth && --depth == 0) adapter = helper;
     } else if (depth) {
       auto& counts = adapter ? wrapper : body;
       counts.jumps += token == "goto";
-      if (older == "s" && previous == "." && token.starts_with('x') && token.size() > 1 &&
-          token.find_first_not_of("0123456789", 1) == token.npos)
-        ++counts.registers;
-      if (token.starts_with("inout") && token.size() > 5 &&
-          token.find_first_not_of("0123456789", 5) == token.npos)
-        ++counts.aliases;
+      counts.registers += older == "s" && previous == "." && numbered(token, "x");
+      counts.aliases += numbered(token, "inout");
+      counts.fields += previous == "." && numbered(older, "record") && numbered(token, "field_");
+      counts.subscripts += token == "[" && numbered(previous, "array");
       const bool type = older == "u32" || older == "u64" || older == "auto" || older == "bool" ||
                         older == "int32_t" || older == "int64_t" || older == "uint32_t" ||
                         older == "uint64_t" || older == "uint8_t" || older == "uint16_t";
@@ -373,6 +379,13 @@ void CheckScoring() {
     return Assess(input, result).at("metrics").at(name).at("matched") == 1;
   };
   const auto counts = Assess(input, result).at("lexical");
+  const auto views = Lexical("u64 f() { const AddressArray<8> array0{a};"
+                             "const struct { u64 field_0, field_4; } record0{a,b};"
+                             "/* record0.field_0 array0[x] */ return array0[i] + record0.field_4; }"
+                             "void adapter() { s.x0 = f(); }", true);
+  Require(views.at("body").at("address_views") == 2 && views.at("body").at("field_references") == 1 &&
+          views.at("body").at("array_subscripts") == 1 && views.at("body").at("local_declarations") == 0 &&
+          views.at("wrapper").at("state_registers") == 1, "address view counted as a source local");
   Require(matched("abi_signature") && matched("field_accesses") && matched("indexed_accesses") &&
           counts.at("body").at("goto") == 0 && counts.at("body").at("state_registers") == 1 &&
           counts.at("body").at("state_aliases") == 1 && counts.at("wrapper").at("state_aliases") == 0 &&

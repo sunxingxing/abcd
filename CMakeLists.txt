@@ -640,6 +640,19 @@ if(ABCD_BUILD_TOOLS)
     add_test(NAME native_call_layout_test COMMAND native_call_layout_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/memory_state.inc)
+    foreach(suite IN ITEMS call_layout tail_arguments)
+      target_compile_definitions(native_${suite}_test PRIVATE
+        ABCD_RUNTIME_INCLUDE="${CMAKE_CURRENT_SOURCE_DIR}/include")
+    endforeach()
+    add_executable(native_address_views_test
+      tests/native/address_views/driver.cc tests/native/address_views/fields.cc
+      tests/native/address_views/indices.cc tests/native/address_views/compare.cc)
+    target_include_directories(native_address_views_test PRIVATE include)
+    target_link_libraries(native_address_views_test PRIVATE cli_test_fixture abcd_json)
+    add_dependencies(native_address_views_test abc_structure)
+    add_test(NAME native_address_views_test COMMAND native_address_views_test
+      $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER} "${CMAKE_CURRENT_SOURCE_DIR}/include"
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/memory_state.inc)
     add_test(NAME native_system_registers_test COMMAND native_system_registers_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
     add_test(NAME native_sve_length_test COMMAND native_sve_length_test
@@ -647,7 +660,7 @@ if(ABCD_BUILD_TOOLS)
     add_test(NAME native_stateful_integer_test COMMAND native_stateful_integer_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
     set_tests_properties(native_tail_arguments_test native_frontend_dispatch_test native_system_registers_test
-      native_sve_length_test native_call_layout_test native_stateful_integer_test
+      native_sve_length_test native_call_layout_test native_stateful_integer_test native_address_views_test
       PROPERTIES SKIP_RETURN_CODE 77)
     add_library(native_execution_fixture STATIC
       tests/native/quality/guest.cc tests/native/quality/host.cc)
@@ -688,6 +701,7 @@ if(ABCD_BUILD_TOOLS)
       ABCD_BUILD_REVISION="${ABCD_BUILD_REVISION}")
   endforeach()
   install(TARGETS abc_structure RUNTIME DESTINATION bin)
+  install(FILES include/abcd/native/address_array.h DESTINATION include/abcd/native)
   install(FILES LICENSE NOTICE DESTINATION .)
   install(FILES docs/licenses/llvm-19.1.7.txt docs/licenses/nlohmann-json-MIT.txt
           DESTINATION licenses)

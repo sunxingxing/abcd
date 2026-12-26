@@ -169,6 +169,8 @@ struct Source {
   bool adapter_commits_result = false;
   std::vector<AddressArgument> address_arguments{};
   ParameterRoles stateful_roles{};
+  // Entry bases with an emitted guest address array, including arrays of records.
+  std::uint32_t address_arrays = 0;
 };
 using Result = std::variant<Source, Failure>;
 // An encoded operand, never evidence that the target is callable or bound.

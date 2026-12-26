@@ -1169,8 +1169,7 @@ string ElementAddress(unsigned reg) {
 }
 
 string FieldAddress(const artifact::AddressField& field) {
-  return "field" + to_string(field.base) + "_at_" +
-         to_string(field.displacement) + "_address";
+  return "record" + to_string(field.base) + ".field_" + to_string(field.displacement);
 }
 
 string InputIndex(unsigned reg) { return "index" + to_string(reg); }
@@ -1194,17 +1193,74 @@ string MemoryOperand(const artifact::MemoryParameters& inputs, unsigned reg, uns
   return value;
 }
 
+string IndexExpression(const artifact::AddressIndex& term) {
+  auto index = InputIndex(term.input);
+  if (term.width == 32 && !term.sign)
+    return "u64(u32(" + index + "))";
+  return Transfer(64, {0, 0, term.width}, term.sign, std::move(index));
+}
+
 string AddressExpression(unsigned input, const artifact::AddressIndex& term) {
   auto address = InputAddress(input);
   if (!term.width) return address;
-  auto index = InputIndex(term.input);
-  if (term.width == 32 && !term.sign)
-    index = "u64(u32(" + index + "))";
-  else
-    index = Transfer(64, {0, 0, term.width}, term.sign, std::move(index));
+  auto index = IndexExpression(term);
   if (term.Stride() != 1)
     index += " * " + Constant(term.Stride(), 64);
   return address + (term.Subtract() ? " - " : " + ") + index;
+}
+
+string Subscript(const native::ControlLayout& plan, unsigned input, const artifact::AddressIndex& term) {
+  // operator[] widens an unsigned word itself. Keep explicit truncation for
+  // a wide entry snapshot, including an index shared with an address.
+  const auto bit = 1u << term.input;
+  const bool word = term.width == 32 && !term.sign &&
+      ((plan.load_result && MemoryIndexBits(plan.memory_parameters) == 32) ||
+       (plan.stateful.signature.result_bits && (plan.stateful.roles.indices & bit) &&
+        !(plan.stateful.roles.addresses & bit) &&
+        plan.stateful.signature.ParameterBits(term.input) == 32));
+  return "array" + to_string(input) + "[" + (term.Subtract() ? "0ull - " : "") +
+         (word ? InputIndex(term.input) : IndexExpression(term)) + "]";
+}
+
+// Only pure guest address arithmetic can move into the prologue. Keep all
+// loads, stores, privilege checks and writebacks at their original sites.
+void DeclareAddressViews(string& body, const native::ControlLayout& plan) {
+  auto array = [&](unsigned base, std::uint64_t stride) {
+    body += "  const abcd::native::AddressArray<" + to_string(stride) + "> array" +
+            to_string(base) + "{" + InputAddress(base) + "};\n";
+  };
+  if (auto remaining = plan.element_arrays) {
+    for (const auto& access : plan.indexed_accesses) {
+      if (remaining & (1u << access.base)) {
+        array(access.base, access.index.Stride());
+        remaining &= ~(1u << access.base);
+        if (!remaining) break;
+      }
+    }
+  }
+  std::span<const artifact::AddressField> rest = plan.address_fields;
+  while (!rest.empty()) {
+    const auto& first = rest.front();
+    const auto base = first.base;
+    const auto origin = first.index.width ? ElementAddress(base) : InputAddress(base);
+    if (first.index.width) {
+      array(base, first.index.Stride());
+      body += "  const u64 " + origin + " = " + Subscript(plan, base, first.index) + ";\n";
+    }
+    body += "  const struct { u64 ";
+    string values;
+    do {
+      const auto& field = rest.front();
+      if (!values.empty()) {
+        body += ", ";
+        values += ", ";
+      }
+      body += "field_" + to_string(field.displacement);
+      values += Adjusted(origin, field.displacement);
+      rest = rest.subspan(1);
+    } while (!rest.empty() && rest.front().base == base);
+    body += "; } record" + to_string(base) + "{" + values + "};\n";
+  }
 }
 
 // Authentication, SP checks, target address arithmetic and the load form
@@ -1298,7 +1354,9 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const auto displacement = named && use ? use->displacement : std::uint64_t{0};
   const bool indexed = named && plan.NamedIndex(use);
   const auto term = indexed ? use->index : artifact::AddressIndex{};
-  auto origin = named ? AddressExpression(input, term)
+  const bool array = indexed && (plan.element_arrays & (1u << input));
+  auto origin = array ? Subscript(plan, input, term)
+                : named ? AddressExpression(input, term)
                 : access.stack ? string("s.sp")
                 : binding && binding->right ? LocalRead(function, binding->right, 64)
                 : plan.stateful.Reads(site, op.left) ? EntryValue(plan, op.left, 64)
@@ -1410,14 +1468,12 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       return std::pair{f.base, f.displacement};
     });
     if (it == fields.end() || it->base != input || it->displacement != key.second ||
-        it->index != term || (!term.width && it->loads + it->stores < 2))
+        it->index != term || it->bits != access.bits)
       return nullptr;
     return &*it;
   }();
   if (slot)
     call += SlotAddress(slot->range.begin);
-  else if (field && field->loads + field->stores == 1)
-    call += Adjusted(ElementAddress(input), field->displacement);
   else if (field)
     call += FieldAddress(*field);
   else
@@ -1898,6 +1954,7 @@ ScalarSyntax ScalarFunction(const artifact::ScalarInterface& scalar,
 }  // namespace
 
 void DefineFunction(Source& source, std::size_t index) {
+  const string prelude = source.address_arrays ? "#include \"abcd/native/address_array.h\"\n" : "";
   const auto& scalar = source.extra_outputs ? source.computation : source.scalar;
   const auto suffix = to_string(index);
   const auto adapter = "void function_" + suffix + "(RegisterState& s) {\n";
@@ -1905,7 +1962,7 @@ void DefineFunction(Source& source, std::size_t index) {
     const auto syntax = MemoryFunction(index, source.memory_parameters, MemorySyntax::kDefinition,
                                        {source.store_input, source.store_bits, source.load_bits});
     const auto commit = source.load_result ? Reg(*source.load_result, 64) + " = " : "";
-    source.text = syntax.declaration + " {\n" + source.text + "}\n" + adapter + "  " +
+    source.text = prelude + syntax.declaration + " {\n" + source.text + "}\n" + adapter + "  " +
                   commit + syntax.expression + ";\n}\n";
     return;
   }
@@ -1925,13 +1982,13 @@ void DefineFunction(Source& source, std::size_t index) {
       arguments += ", " + Reg(reg, bits);
     }
     const auto commit = source.adapter_commits_result ? Reg(signature.result_register, 64) + " = " : "";
-    source.text = (signature.result_bits == 64 ? "u64 " : "u32 ") + name + "(" + parameters +
+    source.text = prelude + (signature.result_bits == 64 ? "u64 " : "u32 ") + name + "(" + parameters +
                   ") {\n" + source.text + "}\n" + adapter + "  " + commit + name +
                   "(" + arguments + ");\n}\n";
     return;
   }
   if (!scalar.result_bits) {
-    source.text = "// Unsigned register-state semantics.\n" + adapter +
+    source.text = prelude + "// Unsigned register-state semantics.\n" + adapter +
                   source.text + "}\n";
     return;
   }
@@ -1962,7 +2019,10 @@ native::Result Render(const native::StructuredFunction& function) {
                     syntax.expression + ";\n", count};
     }
     const auto* use = plan.address_uses.empty() ? nullptr : &plan.address_uses.front();
-    return Source{"  " + MemoryStatement(op, order, 0, nullptr, function, use, 0) + "\n", count};
+    string body;
+    DeclareAddressViews(body, plan);
+    body += "  " + MemoryStatement(op, order, 0, nullptr, function, use, 0) + "\n";
+    return Source{std::move(body), count};
   }
   if (const auto value = plan.scalars.constant_result) {
     const auto& scalar = plan.scalars.interface_facts;
@@ -2143,20 +2203,7 @@ native::Result Render(const native::StructuredFunction& function) {
       emit("  const u64 " + InputIndex(reg) + " = " + Reg(reg, 64) + ";\n");
     }
   }
-  unsigned previous = 32;
-  for (const auto& field : plan.address_fields) {
-    const auto input = field.base;
-    if (field.index.width && previous != input)
-      emit("  const u64 " + ElementAddress(input) + " = " +
-           AddressExpression(input, field.index) + ";\n");
-    previous = input;
-    if (field.loads + field.stores > 1) {
-      const auto origin = field.index.width ? ElementAddress(input)
-                                            : InputAddress(input);
-      emit("  const u64 " + FieldAddress(field) + " = " +
-           Adjusted(origin, field.displacement) + ";\n");
-    }
-  }
+  DeclareAddressViews(body, plan);
   if (linear_read) {
     // Emit after shared field addresses are declared. Even coincident
     // offsets are separate reads and have separate fault points.

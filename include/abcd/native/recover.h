@@ -3,6 +3,7 @@
 
 #pragma once
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <map>
@@ -399,11 +400,19 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                       addresses.indexed & candidates};
   if (derived) {
     layout.address_uses = reads.address_uses;
+    // A conflict is permanent. Keep the individual terms (and their signed
+    // extensions) at the sites, sharing only the natural element stride.
+    std::array<std::uint8_t, 32> element_bits{};
+    std::uint32_t eligible_arrays = Policy::scalar.inputs;
     for (const auto& use : reads.address_uses) {
       const auto bit = Policy::scalar.inputs & (std::uint32_t{1} << use.input);
       const auto& point = flow.graph[use.site];
       const auto& op = *point.operation;
-      if (!bit || !use.CanNameBase(op, Policy::scalar.inputs)) continue;
+      if (!bit) continue;
+      if (!use.CanNameBase(op, Policy::scalar.inputs)) {
+        eligible_arrays &= ~bit;
+        continue;
+      }
       const auto index = Policy::scalar.inputs &
                          (std::uint32_t{1} << use.index.input);
       const auto offset = op.AccessDisplacement(use.displacement);
@@ -412,12 +421,28 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         layout.index_inputs |= index;
         layout.indexed_accesses.push_back(
             {point.Word(use.site) * 4, offset, use.input, op.memory.bits, use.index});
+        const auto& memory = op.memory;
+        auto& width = element_bits[use.input];
+        if (!offset && memory.bits && use.index.Stride() == memory.bits / 8 &&
+            (!width || width == memory.bits) &&
+            op.GeneralData() && (op.op == Op::kLoad || op.op == Op::kStore) &&
+            !memory.pair && !memory.exclusive && !memory.non_temporal &&
+            !memory.unprivileged_request && !memory.stack && !memory.Writeback() &&
+            memory.order == MemoryOrder::kPlain) {
+          width = memory.bits;
+          layout.element_arrays |= bit;
+        } else {
+          eligible_arrays &= ~bit;
+        }
+      } else {
+        eligible_arrays &= ~bit;
       }
       if (op.ReadsMemory()) layout.addresses.reads |= bit;
       if (op.WritesMemory()) layout.addresses.writes |= bit;
       if ((op.memory.Indexed() && !use.folded_offset) || use.index.width)
         layout.addresses.indexed |= bit;
     }
+    layout.element_arrays &= eligible_arrays;
   }
   if (distinct_offsets && layout.addresses.Registers())
     PlanAddressFields(flow.graph, layout, derived);
@@ -577,6 +602,9 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       if (argument.write) source->forwarded_addresses.writes |= bit;
       if (argument.indexed) source->forwarded_addresses.indexed |= bit;
     }
+    source->address_arrays = layout.element_arrays;
+    for (const auto& field : layout.address_fields)
+      if (field.index.width) source->address_arrays |= std::uint32_t{1} << field.base;
     source->address_fields = std::move(layout.address_fields);
     source->indexed_accesses = std::move(layout.indexed_accesses);
   }

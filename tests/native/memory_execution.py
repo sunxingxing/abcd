@@ -567,120 +567,10 @@ def execute():
     # Seed the backing bytes outside each measured function. A load cannot
     # hide an incorrect store, and a missing write differs from initial data.
     isolated = len(bodies)
-    # The guest index has high bits set to distinguish W from X. Compare
-    # equivalent folded and split forms, including negative strides.
     indexed = [
         ("str x0,[x3,w2,sxtw #3]", 0xffffffff, (0, 0, 32, True, False, 8)),
-        ("add x8,x3,w2,sxtw #3\nstr x0,[x8]", 0xffffffff, (4, 0, 32, True, False, 8)),
         ("str x0,[x3,w2,uxtw #3]", 0xf000000000000001, (0, 0, 32, False, False, 8)),
-        ("sub x8,x3,w2,uxtw #3\nstr x0,[x8,#8]", 0xf000000000000001, (4, 8, 32, False, True, 8)),
-        ("add x8,x3,x2,lsl #3\nadd x8,x8,#8\nstr x0,[x8]", 1, (8, 8, 64, False, False, 8)),
-        ("mov x9,x2\nadd x8,x3,w9,sxtw #3\nmov x2,#0\nstr x0,[x8]", 0xffffffff, (12, 0, 32, True, False, 8)),
-        ("cbz x0,1f\nadd x8,x3,x2,lsl #3\nb 2f\n1: add x8,x3,x2,lsl #3\n2: str x0,[x8]",
-         1, (16, 0, 64, False, False, 8)),
-        ("cbz x0,1f\nadd x8,x3,x2,lsl #3\nb 2f\n1: add x8,x3,x2,lsl #2\n2: str x0,[x8]", 1, None),
-        ("cbz x0,1f\nadd x8,x3,w2,uxtw #3\nb 2f\n1: add x8,x3,w2,sxtw #3\n2: str x0,[x8]", 1, None),
-        ("add x8,x3,x2,lsl #3\nadd x8,x8,x2,lsl #3\nstr x0,[x8]", 1, None),
     ]
-    indexed.extend([
-        ("add x8,x3,x2,lsl #3\nmov x9,#1\nstr x0,[x8,x9,lsl #3]",
-         0, (8, 8, 64, False, False, 8)),
-        ("add x8,x3,x2,lsl #3\nmov w9,#-1\nstr x0,[x8,w9,sxtw #3]",
-         1, (8, -8, 64, False, False, 8)),
-        ("mov x9,#1\nadd x8,x3,x2,lsl #3\nadd x8,x8,x9,lsl #3\nstr x0,[x8]",
-         0, (12, 8, 64, False, False, 8)),
-        ("mov x9,#8\nadd x8,x3,x2,lsl #3\nsub x8,x8,x9\nstr x0,[x8]",
-         1, (12, -8, 64, False, False, 8)),
-        ("add x8,x3,x2,lsl #3\nadd x9,x3,x2,lsl #3\ncsel x8,x8,x9,eq\nstr x0,[x8]",
-         1, (12, 0, 64, False, False, 8)),
-        ("add x8,x3,x2,lsl #3\nadd x9,x3,x2,lsl #2\ncsel x8,x8,x9,eq\nstr x0,[x8]",
-         0, None),
-    ])
-    # Normalize the same stride across fused, split and reordered forms.
-    # A physical index with a narrower view must still truncate *after*
-    # arithmetic. A changing loop-carried index loses its original identity.
-    indexed.extend([
-        ("lsl x8,x2,#3\nstr x0,[x3,x8]", 1, (4, 0, 64, False, False, 8)),
-        ("lsl x8,x2,#1\nadd x9,x3,x8,lsl #2\nstr x0,[x9]",
-         1, (8, 0, 64, False, False, 8)),
-        ("sxtw x8,w2\nlsl x8,x8,#3\nadd x9,x8,x3\nstr x0,[x9]",
-         0xffffffff, (12, 0, 32, True, False, 8)),
-        ("ubfx x8,x2,#0,#32\nsub x9,x3,x8,lsl #3\nstr x0,[x9]",
-         0xf000000000000001, (8, 0, 32, False, True, 8)),
-        ("sbfiz x8,x2,#3,#16\nstr x0,[x3,x8]",
-         0xffff, (4, 0, 16, True, False, 8)),
-        ("ubfiz x8,x2,#3,#8\nstr x0,[x3,x8]",
-         0x101, (4, 0, 8, False, False, 8)),
-        ("add x8,x2,#1\nstr x0,[x3,x8,lsl #3]",
-         0xffffffffffffffff, (4, 8, 64, False, False, 8)),
-        ("add x8,x2,#1\nsub x9,x3,x8,lsl #3\nstr x0,[x9]",
-         0, (8, -8, 64, False, True, 8)),
-        ("sxtw x8,w2\nadd x8,x8,#1\nlsl x8,x8,#3\nstr x0,[x3,x8]",
-         0xffffffff, (12, 8, 32, True, False, 8)),
-        ("cbz x0,1f\nadd x8,x3,w2,sxtw #3\nb 2f\n"
-         "1: sxtw x8,w2\nadd x8,x3,x8,lsl #3\n2: str x0,[x8]",
-         1, (20, 0, 32, True, False, 8)),
-        ("lsl x8,x2,#3\nmov x9,#2\n1: str x0,[x3,x8]\nadd x8,x8,#0\n"
-         "sub x9,x9,#1\ncbnz x9,1b", 1, (8, 0, 64, False, False, 8)),
-        ("lsl x8,x2,#3\nmov x9,#2\n1: str x0,[x3,x8]\nadd x8,x8,#8\n"
-         "sub x9,x9,#1\ncbnz x9,1b", 0, None),
-        ("add x8,x2,#1\nstr x0,[x3,w8,uxtw #3]", 0xffffffff, None),
-        ("add x8,x2,#1\nsxtw x8,w8\nstr x0,[x3,x8,lsl #3]", 0xffffffff, None),
-        ("lsl w8,w2,#3\nstr x0,[x3,x8]", 0x20000001, None),
-        ("lsl x8,x2,#63\nlsl x8,x8,#1\nstr x0,[x3,x8]", 1, None),
-        ("cbz x0,1f\nsxtw x8,w2\nb 2f\n1: ubfx x8,x2,#0,#32\n"
-         "2: str x0,[x3,x8,lsl #3]", 1, None),
-    ])
-    indexed.extend([
-        ("mov x9,#67\nlsl x8,x2,x9\nstr x0,[x3,x8]",
-         1, (8, 0, 64, False, False, 8)),
-        ("mov x9,#8\nmadd x8,x2,x9,x3\nstr x0,[x8]",
-         1, (8, 0, 64, False, False, 8)),
-        ("mov x9,#8\nmsub x8,x9,x2,x3\nstr x0,[x8]",
-         1, (8, 0, 64, False, True, 8)),
-        ("mov w9,#-8\nsmaddl x8,w2,w9,x3\nstr x0,[x8]",
-         0xffffffff, (8, 0, 32, True, True, 8)),
-        ("mov w9,#8\numaddl x8,w9,w2,x3\nstr x0,[x8]",
-         0xf000000000000001, (8, 0, 32, False, False, 8)),
-        ("mov x9,#8\nmul x8,x2,x9\nstr x0,[x3,x8]",
-         1, (8, 0, 64, False, False, 8)),
-        ("mov x9,#8\nadd x8,x2,#1\nmadd x8,x8,x9,x3\nstr x0,[x8]",
-         0, (12, 8, 64, False, False, 8)),
-        ("mov x9,#3\nmadd x8,x2,x9,x3\nstr x0,[x8]", 1, (8, 0, 64, False, False, 3)),
-        ("madd x8,x2,x1,x3\nstr x0,[x8]", 0, None),
-        ("mov x9,#8\nadd x8,x3,x2,lsl #3\nmadd x8,x2,x9,x8\nstr x0,[x8]", 0, None),
-    ])
-    # A stride need not be a power of two. Keep the full coefficient
-    # through widening, subtraction, modulo arithmetic and joins.
-    indexed.extend([
-        ("mov x9,#12\nmadd x8,x2,x9,x3\nstr x0,[x8]", 1, (8, 0, 64, False, False, 12)),
-        ("mov x9,#0x100000000\nadd x9,x9,#12\nmadd x8,x2,x9,x3\nstr x0,[x8]",
-         0, (12, 0, 64, False, False, 0x10000000c)),
-        ("mov x9,#0x8000000000000000\nmadd x8,x2,x9,x3\nstr x0,[x8]",
-         2, (8, 0, 64, False, False, 1 << 63)),
-        ("mov x9,#0x8000000000000000\nadd x9,x9,#3\nmul x8,x2,x9\n"
-         "add x8,x3,x8,lsl #2\nstr x0,[x8]", 1, (16, 0, 64, False, False, 12)),
-        ("mov x9,#24\nmsub x8,x9,x2,x3\nstr x0,[x8]", 0, (8, 0, 64, False, True, 24)),
-        ("mov w9,#-12\nsmaddl x8,w2,w9,x3\nstr x0,[x8]",
-         0xffffffff, (8, 0, 32, True, True, 12)),
-        ("mov w9,#12\numaddl x8,w2,w9,x3\nstr x0,[x8]",
-         0x100000001, (8, 0, 32, False, False, 12)),
-        ("add x8,x2,x2,lsl #1\nadd x8,x3,x8,lsl #2\nstr x0,[x8]",
-         1, (8, 0, 64, False, False, 12)),
-        ("add x8,x2,x2,lsl #1\nstr x0,[x3,x8,lsl #3]",
-         1, (4, 0, 64, False, False, 24)),
-        ("sub x8,x2,x2,lsl #2\nadd x8,x3,x8,lsl #2\nstr x0,[x8]",
-         1, (8, 0, 64, False, True, 12)),
-        ("mov x9,#3\nadd x8,x2,#1\nmul x8,x8,x9\nadd x8,x3,x8,lsl #2\nstr x0,[x8]",
-         0xffffffffffffffff, (16, 12, 64, False, False, 12)),
-        ("cbz x0,1f\nmov x9,#12\nmadd x8,x2,x9,x3\nb 2f\n"
-         "1: add x8,x2,x2,lsl #1\nadd x8,x3,x8,lsl #2\n2: str x0,[x8]",
-         1, (24, 0, 64, False, False, 12)),
-        ("cbz x0,1f\nmov x9,#12\nb 2f\n1: mov x9,#20\n2: madd x8,x2,x9,x3\nstr x0,[x8]",
-         1, None),
-        ("mov x9,#0\nmadd x8,x2,x9,x3\nstr x0,[x8]", 1, None),
-        ("add x8,x2,w2,sxtw #1\nstr x0,[x3,x8,lsl #3]", 1, None),
-    ])
     bodies.extend(body for body, _, _ in indexed)
     scalar_start = len(bodies)
     for suffix, reg in (("b","w"), ("h","w"), ("","w"), ("","x")):
@@ -719,62 +609,7 @@ def execute():
             bodies.append(f"{op}{suffix} {reg}0,[x3,#1]")
     for suffix, reg in (("b","w"), ("b","x"), ("h","w"), ("h","x"), ("w","x")):
         bodies.append(f"ldtrs{suffix} {reg}0,[x3,#7]")
-    # Static offsets are relative to a proven entry, even if the machine
-    # registers agree at runtime. All accesses execute in the original order.
     shared_index = len(bodies)
-    bodies.append("sub sp,sp,#16\nmov x8,sp\nmov x9,#1\nstr x0,[x8,x9,lsl #3]\n"
-                  "ldr x1,[x3,x9,lsl #3]\nldr x2,[x8,#8]\nadd sp,sp,#16")
-    folded_start = len(bodies)
-    bodies.extend([
-        "mov x9,#2\nstr w1,[x3,x9,lsl #2]\nldr x1,[x3,xzr]\nldr w0,[x3,#8]",
-        "mov w9,#-1\nadd x8,x3,#12\nstr w1,[x8,w9,sxtw #2]\nldr x1,[x3]\nldr w0,[x3,#8]",
-        "mov x9,#8\nstr w1,[x3,x9]\nldr x1,[x3]\nldr w9,[x3,x9]",
-        "cbz x0,1f\nmov x9,#2\nb 2f\n1: mov x9,#2\n2: str w1,[x3,w9,uxtw #2]\n"
-        "ldr x1,[x3]\nldr w0,[x3,#8]",
-    ])
-    dynamic_start = len(bodies)
-    bodies.extend([
-        "cbz x0,1f\nmov x9,#2\nb 2f\n1: mov x9,#3\n2: str w1,[x3,x9,lsl #2]\n"
-        "ldr x1,[x3]\nldr w0,[x3,#8]",
-        "mov x9,#2\n1: str w1,[x3,x9,lsl #2]\nsub x9,x9,#1\ncbnz x9,1b\n"
-        "ldr x1,[x3]\nldr w0,[x3,#8]",
-        "add x8,x3,x2,lsl #3\nstr w1,[x8,x2,lsl #2]\nldr w0,[x8,#4]",
-    ])
-    field_start = len(bodies)
-    bodies.extend([
-        "str w1,[x3,#8]\nldr x1,[x3]\nldr w0,[x3,#8]",
-        "add x8,x3,#8\nstr w1,[x8]\nldr x1,[x3]\nldr w0,[x3,#8]",
-        "mov x8,x3\nldr x1,[x8],#8\nstr w1,[x8]\nldr w0,[x3,#8]",
-        "mov x8,x3\nldr x1,[x3]\nstr w1,[x8,#8]!\nldr w0,[x8]",
-        "mov x8,x3\nmov x2,#2\n1: ldr w0,[x8],#4\nsub x2,x2,#1\ncbnz x2,1b\nldr w1,[x3]",
-        "ldr w0,[x3]\nldur w1,[x3,#3]\nldur w2,[x3,#6]\nldr w0,[x3,#12]",
-        "ldr w0,[x3]\nldr w1,[x3,#8]\nldp x0,x1,[x3]",
-        "ldr w0,[x3]\nldr w1,[x3,#8]\nldrb w0,[x3,x2]",
-        "ldr w0,[x3]\nldr w1,[x4,#8]",
-        "ldr w0,[x3]\nldar w1,[x3]\nldr w1,[x3,#8]",
-        "ldr x0,[x3]\nldr w1,[x3]\nldrh w1,[x3,#8]\nldrb w0,[x3,#10]",
-    ])
-    record_start = len(bodies)
-    for calculate in ("mov x9,#12\nmadd x8,x2,x9,x3",
-                      "add x8,x2,x2,lsl #1\nadd x8,x3,x8,lsl #2"):
-        bodies.append(calculate+"\nstr w1,[x8,#8]\nldr x0,[x8]\nldr w1,[x8,#8]")
-    bodies.append("mov x9,#12\nmadd x8,x2,x9,x3\nldr x0,[x8]\nldr x1,[x8,#8]")
-    element_start = len(bodies)
-    # X2 is one on entry. Distinguish static origin proofs from accidental
-    # runtime agreement of extension modes, base values and offsets.
-    bodies.extend([
-        "add x8,x3,x2,lsl #3\nstr w1,[x8,#4]\nldr w0,[x8]\nldr w1,[x8,#4]",
-        "add x8,x3,w2,sxtw #3\nmov x2,#0\nstr w1,[x8,#4]\nldr w0,[x8]\nldr w1,[x8,#4]",
-        "sub x8,x3,x2,lsl #3\nstr w1,[x8,#4]\nldr w0,[x8]\nldr w1,[x8,#4]",
-        "add x8,x3,x2,lsl #3\nldr w0,[x8]\nldrh w1,[x8,#4]\nldrh w2,[x8,#6]",
-        "add x8,x3,x2,lsl #3\nldr w0,[x8]\nldr w1,[x8,#4]\nldrb w2,[x8,#8]",
-        "add x8,x3,x2,lsl #3\nldr w0,[x8]\nldr w1,[x8,#4]\nldurh w2,[x8,#7]",
-        "add x8,x3,x2,lsl #3\nldr w0,[x8]\nldr w1,[x8,#4]\nldrb w2,[x3]",
-        "add x8,x3,w2,sxtw #3\nadd x9,x3,w2,uxtw #3\nldr w0,[x8]\nldr w1,[x9,#4]",
-        "add x8,x3,x2,lsl #3\nsub x9,x3,x2,lsl #3\nldr w0,[x8]\nldr w1,[x9,#4]",
-        "add x8,x3,x2,lsl #3\nadd x9,x3,x2,lsl #2\nldr w0,[x8]\nldr w1,[x9,#4]",
-        "add x8,x3,x2,lsl #3\nldr w0,[x8]\nldr w1,[x8,#4]\nldur w2,[x8,#1]",
-    ])
     cleared = len(bodies)
     for reg in ("w", "x"):
         for op in ("stxp", "stlxp"):
@@ -829,53 +664,6 @@ def execute():
         assert text.count("s.load_le<") == 1 and view+"s.load_le<" in text, text
         if "sxtw" in body:
             assert "u64(int(index2))" in text, text
-    def field(offset, bits, stores=0):
-        return dict(base_register=3, displacement=offset, bits=bits,
-                    loads=1, stores=stores)
-    shared = check_slots(shared_index, [slot(-8,64)])
-    assert "load_le<64>(address3 + 8ull," in shared, shared
-    for i in range(folded_start, dynamic_start):
-        row = rows[i]
-        assert row.get("address_fields") == [field(0,64),field(8,32,1)], row
-        assert "indexed_accesses" not in row and not row["address_inputs"][0]["indexed"], row
-        text = check_slots(i, [])
-        assert text.count("field3_at_8_address") == 3, text
-    for i in range(field_start, record_start):
-        row = rows[i]
-        text = (root/"memory-out"/row["source"]).read_text()
-        if i < field_start + 4:
-            assert row.get("address_fields") == [field(0,64),field(8,32,1)], row
-            assert text.count("field3_at_8_address") == 3, text
-            assert text.index("store_le<32>") < text.index("load_le<32>"), text
-        elif i == field_start + 4:
-            assert "address_fields" not in row and "load_le<32>(s.x8," in text, text
-        elif i == record_start - 1:
-            assert row.get("address_fields") == [field(8,16),field(10,8)], row
-        else:
-            assert "address_fields" not in row and "field3_at_" not in text, row
-    term = dict(index_register=2, index_bits=64, sign_extend=False,
-                subtract=False, stride_bytes=12)
-    for row in rows[record_start:element_start-1]:
-        fields = [field(0,64),field(8,32,1)]
-        assert row.get("address_fields") == [dict(item, **term) for item in fields], row
-        text = (root/"memory-out"/row["source"]).read_text()
-        assert text.count("field3_at_8_address") == 3 and "index2 * 12ull" in text, text
-    assert "address_fields" not in rows[element_start-1]  # Extends past byte 12.
-    for case, row in enumerate(rows[element_start:cleared]):
-        text = (root/"memory-out"/row["source"]).read_text()
-        if case >= 4:
-            assert "address_fields" not in row and "element3_address" not in text, row
-            continue
-        term = dict(index_register=2, index_bits=32 if case == 1 else 64,
-                    sign_extend=case == 1, subtract=case == 2, stride_bytes=8)
-        offsets = [field(0,32), field(4,32,1)] if case < 3 else [
-            field(0,32), field(4,16), field(6,16)]
-        assert row.get("address_fields") == [dict(x, **term) for x in offsets], row
-        assert text.count("const u64 element3_address = ") == 1, text
-        assert "load_le<32>(element3_address," in text, text
-        if case < 3:
-            assert text.count("field3_at_4_address") == 3, text
-            assert "field3_at_4_address = element3_address + 4ull;" in text, text
     def address(reg, read=False, write=False, indexed=False):
         return dict(register=reg, read=read, write=write, indexed=indexed)
     expected_addresses = [
@@ -904,25 +692,10 @@ def execute():
         assert "store_le<64>(" + address_expr + "," in text, text
     chain = check_slots(address_start+8, [])
     assert "address3 + 8ull" in chain and "address3 + index2 + 8ull" in chain, chain
-    for i, (body, _, desc) in enumerate(indexed, isolated):
-        row = rows[i]
-        text = check_slots(i, [])
-        if desc is None:
-            assert "indexed_accesses" not in row and "const u64 index2" not in text, (body,row)
-            continue
-        offset, displacement, width, sign, subtract, stride = desc
-        assert row.get("indexed_accesses") == [dict(
-            offset=offset, displacement=displacement, base_register=3,
-            index_register=2, index_bits=width, sign_extend=sign,
-            subtract=subtract, stride_bytes=stride, element_bits=64)], (body,row)
-        assert "const u64 index2 = s.x2;" in text and f" * {stride}ull" in text, text
-        assert text.count("s.store_le<64>(") == 1, text
     folded = check_slots(address_start+17, [])
     assert "load_le<64>(address3," in folded, folded
     nested = check_slots(address_start+18, [])
     assert "[&] {" in nested and "store_le<64>(address3," in nested, nested
-    post_copy = check_slots(address_start+14, [])
-    assert "s.x8 = address3 + 8ull;" in post_copy and "load_le<64>(address3 + 8ull," in post_copy, post_copy
     post = bodies.index("ldr x0,[x3],#-8")
     assert rows[post]["address_inputs"] == [address(3, read=True)]
     text = check_slots(post, [])

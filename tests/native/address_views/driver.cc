@@ -1,0 +1,123 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "contract.h"
+
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+
+#include "abcd/native/address_array.h"
+
+namespace {
+using namespace address_views;
+namespace fs = std::filesystem;
+using cli_fixture::Read;
+using cli_fixture::Require;
+using cli_fixture::RunChecked;
+
+static_assert(abcd::native::AddressArray<12>{4}[UINT64_MAX] == UINT64_MAX - 7);
+static_assert(abcd::native::AddressArray<8>{UINT64_MAX - 3}[1] == 4);
+
+void Assemble(std::span<const Probe> cases) {
+  std::ofstream out;
+  out.exceptions(std::ios::failbit | std::ios::badbit);
+  out.open("memory.S");
+  out << ".text\n";
+  for (std::size_t i = 0; i < cases.size(); ++i) {
+    const auto name = "memory" + std::to_string(i);
+    out << ".global " << name << "\n.type " << name << ",%function\n" << name << ":\n"
+        << cases[i].body << "\nret\n.size " << name << ",.-" << name << '\n';
+  }
+  out.close();
+  RunChecked({"ccache", "aarch64-linux-gnu-gcc", "-Wa,-march=armv8.5-a+fp16", "-c",
+              "memory.S", "-o", "memory.o"});
+}
+
+std::vector<Recovered> Export(const string& engine, std::size_t count) {
+  std::vector<Recovered> outputs;
+  for (bool lse : {true, false}) {
+    const fs::path dir = lse ? "enabled" : "disabled";
+    const auto profile = lse ? "arm64+lor+rcpc2+lse+sb+fp16" : "arm64+lor+rcpc2+sb+fp16";
+    const auto report = Json::parse(RunChecked({engine, "d", "--json", "memory.o", "-o",
+                                              dir.string(), "--require-complete", "--target-profile", profile}));
+    auto rows = Json::parse(Read(dir / "manifest.json")).at("entries");
+    Require(rows.size() == count && report.at("written") == count, "incomplete address view export");
+    for (std::size_t i = 0; i < count; ++i) {
+      auto& row = rows[i];
+      Require(row.at("symbol") == "memory" + std::to_string(i) &&
+              row.at("id") == "function_" + std::to_string(i), row.dump());
+      auto text = Read(dir / row.at("source").get<string>());
+      if (lse)
+        outputs.push_back({std::move(row), std::move(text)});
+      else
+        Require(text == outputs[i].text, "unrelated LSE profile changed " + row.dump());
+    }
+  }
+  return outputs;
+}
+}  // namespace
+
+int main(int argc, char** argv) try {
+  Require(argc == 5, "usage: native_address_views_test abcd host_cxx include_dir memory_state.inc");
+  for (const auto* tool : {"ccache", "aarch64-linux-gnu-gcc", "aarch64-linux-gnu-ld", "qemu-aarch64"})
+    if (!cli_fixture::Available(tool)) {
+      std::cerr << "missing " << tool << '\n';
+      return 77;
+    }
+  const auto engine = fs::absolute(argv[1]).string();
+  const fs::path compiler(argv[2]);
+  const auto host = compiler.has_parent_path() ? fs::absolute(compiler).string() : compiler.string();
+  const auto include = fs::absolute(argv[3]).string();
+  const auto state = Read(argv[4]);
+  cli_fixture::Workspace workspace;
+  auto probes = Fields();
+  const auto fields = probes.size();
+  auto indices = Indices();
+  probes.insert(probes.end(), std::make_move_iterator(indices.begin()), std::make_move_iterator(indices.end()));
+  Require(fields == 33 && indices.size() == 58, "incomplete address probe set");
+  const auto extra = probes.size();
+  probes.push_back({"mov x8,x3\nstr x0,[x8],#8\nldr x1,[x8]", 1, FaultOrder::PostStore});
+  probes.push_back({"ldrsw x0,[x3,w2,uxtw #2]", 0xf000000000000001ull});
+  probes.push_back({"str x0,[x3,x2,lsl #3]\nldr x1,[x3,x2,lsl #3]", 1, FaultOrder::ArrayStore});
+  probes.push_back({"str w0,[x3,x2,lsl #2]\nldr x1,[x3,x2,lsl #3]\nstr w1,[x3,x2,lsl #2]"});
+  probes.push_back({"ldr x0,[x3,x2,lsl #3]\nstr x1,[x3]\nldr x1,[x3,x2,lsl #3]"});
+  probes.push_back({"ldr w0,[x3,w2,sxtw #2]\nldr w1,[x3,w2,uxtw #2]"});
+  probes.push_back({"ldr w0,[x3,w2,sxtw #2]", 0xffffffffull});
+  probes.push_back({"ldr x1,[x3,#8]\nldr x0,[x3]", 1, FaultOrder::ReverseLoads});
+  Assemble(probes);
+  const auto output = Export(engine, probes.size());
+  CheckFields(Outputs(output).first(fields));
+  CheckIndices(Outputs(output).subspan(fields, indices.size()));
+  const auto& post = output[extra].text;
+  const auto publish = post.find("s.x8 = address3 + 8ull;");
+  const auto load = post.find("s.load_le<64>(record3.field_8,");
+  Require(post.find("s.store_le<64>(record3.field_0,") < publish && publish < load &&
+          load != string::npos && !output[extra].row.contains("frame_slots"), post);
+  const auto& word = output[extra + 1].text;
+  Require(word.find("AddressArray<4> array3{address3}") != string::npos &&
+          word.find("s.load_le<32>(array3[index2],") != string::npos, word);
+  const auto& same = output[extra + 2].text;
+  const auto store = same.find("s.store_le<64>(array3[index2],");
+  const auto reload = same.find("s.load_le<64>(array3[index2],");
+  Require(same.find("AddressArray<8>") < store && same.find("AddressArray<8>") ==
+          same.rfind("AddressArray<8>") && store < reload && reload != string::npos, same);
+  for (auto i : {extra + 3, extra + 4})
+    Require(output[i].text.find("AddressArray<") == string::npos, output[i].text);
+  const auto& mixed = output[extra + 5].text;
+  Require(mixed.find("AddressArray<4>") != string::npos &&
+          mixed.find("array3[u64(int(index2))]") < mixed.rfind("array3[") &&
+          mixed.find("array3[") != mixed.rfind("array3["), mixed);
+  const auto& negative = output[extra + 6].text;
+  Require(negative.find("s.load_le<32>(array3[u64(int(index2))],") != string::npos, negative);
+  const auto& reverse = output[extra + 7].text;
+  const auto low = reverse.find("s.load_le<64>(record3.field_0,");
+  Require(reverse.find("s.load_le<64>(record3.field_8,") < low && low != string::npos, reverse);
+  Compare(probes, output, host, state, include);
+  std::cout << probes.size() << " address programs match QEMU\n";
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << error.what() << '\n';
+  return 1;
+}

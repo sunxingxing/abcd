@@ -423,7 +423,8 @@ std::map<string, Code> Inspect(const string& image, std::vector<quality::Transla
 // A failure on the second access must distinguish a result already
 // published before a store from a result computed only after the store.
 void CheckFaults(const std::vector<quality::Translation>& functions,
-                 const std::map<string, Code>& sample, const string& compiler, const fs::path& state) {
+                 const std::map<string, Code>& sample, const string& compiler,
+                 const fs::path& state, const fs::path& include) {
   std::ofstream out;
   out.exceptions(std::ios::failbit | std::ios::badbit);
   out.open("faults.cc");
@@ -552,7 +553,8 @@ int main() {
 }
 )cpp";
   out.close();
-  cli_fixture::RunChecked({"ccache", compiler, "-std=c++20", "-c", "faults.cc", "-o", "faults.o"});
+  cli_fixture::RunChecked({"ccache", compiler, "-std=c++20", "-I", include.string(),
+                           "-c", "faults.cc", "-o", "faults.o"});
   cli_fixture::RunChecked({compiler, "faults.o", "-o", "faults"});
   cli_fixture::RunChecked({"./faults"});
 }
@@ -619,7 +621,7 @@ int main(int argc, char** argv) try {
             string(item.symbol) + ": guest address or code mismatch");
   }
 
-  CheckFaults(translations, sample, compiler, state);
+  CheckFaults(translations, sample, compiler, state, include_dir);
   const auto runs = quality::Host(trials, translations, compiler, include_dir, state);
   Require(runs.size() == translations.size(), "incomplete host batch");
   for (std::size_t i = 0; i < runs.size(); ++i) {

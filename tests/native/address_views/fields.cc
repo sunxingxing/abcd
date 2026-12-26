@@ -1,0 +1,254 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "contract.h"
+
+#include <cstddef>
+#include <initializer_list>
+#include <iterator>
+#include <span>
+#include <string_view>
+
+namespace address_views {
+namespace {
+using cli_fixture::Require;
+using std::string_view;
+using std::to_string;
+
+constexpr string_view shared =
+    "sub sp,sp,#16\nmov x8,sp\nmov x9,#1\nstr x0,[x8,x9,lsl #3]\n"
+    "ldr x1,[x3,x9,lsl #3]\nldr x2,[x8,#8]\nadd sp,sp,#16";
+
+constexpr string_view folded[]{
+    "mov x9,#2\nstr w1,[x3,x9,lsl #2]\nldr x1,[x3,xzr]\nldr w0,[x3,#8]",
+    "mov w9,#-1\nadd x8,x3,#12\nstr w1,[x8,w9,sxtw #2]\nldr x1,[x3]\nldr w0,[x3,#8]",
+    "mov x9,#8\nstr w1,[x3,x9]\nldr x1,[x3]\nldr w9,[x3,x9]",
+    "cbz x0,1f\nmov x9,#2\nb 2f\n1: mov x9,#2\n2: str w1,[x3,w9,uxtw #2]\n"
+    "ldr x1,[x3]\nldr w0,[x3,#8]",
+};
+
+constexpr string_view dynamic[]{
+    "cbz x0,1f\nmov x9,#2\nb 2f\n1: mov x9,#3\n2: str w1,[x3,x9,lsl #2]\n"
+    "ldr x1,[x3]\nldr w0,[x3,#8]",
+    "mov x9,#2\n1: str w1,[x3,x9,lsl #2]\nsub x9,x9,#1\ncbnz x9,1b\n"
+    "ldr x1,[x3]\nldr w0,[x3,#8]",
+    "add x8,x3,x2,lsl #3\nstr w1,[x8,x2,lsl #2]\nldr w0,[x8,#4]",
+};
+
+// Equal runtime addresses do not prove equal entry origins. Overlapping
+// ranges, pairs and ordered transfers also constrain eligible fields.
+constexpr string_view records[]{
+    "str w1,[x3,#8]\nldr x1,[x3]\nldr w0,[x3,#8]",
+    "add x8,x3,#8\nstr w1,[x8]\nldr x1,[x3]\nldr w0,[x3,#8]",
+    "mov x8,x3\nldr x1,[x8],#8\nstr w1,[x8]\nldr w0,[x3,#8]",
+    "mov x8,x3\nldr x1,[x3]\nstr w1,[x8,#8]!\nldr w0,[x8]",
+    "mov x8,x3\nmov x2,#2\n1: ldr w0,[x8],#4\nsub x2,x2,#1\ncbnz x2,1b\nldr w1,[x3]",
+    "ldr w0,[x3]\nldur w1,[x3,#3]\nldur w2,[x3,#6]\nldr w0,[x3,#12]",
+    "ldr w0,[x3]\nldr w1,[x3,#8]\nldp x0,x1,[x3]",
+    "ldr w0,[x3]\nldr w1,[x3,#8]\nldrb w0,[x3,x2]",
+    "ldr w0,[x3]\nldr w1,[x4,#8]",
+    "ldr w0,[x3]\nldar w1,[x3]\nldr w1,[x3,#8]",
+    "ldr x0,[x3]\nldr w1,[x3]\nldrh w1,[x3,#8]\nldrb w0,[x3,#10]",
+};
+
+constexpr string_view stride12[]{
+    "mov x9,#12\nmadd x8,x2,x9,x3\nstr w1,[x8,#8]\nldr x0,[x8]\nldr w1,[x8,#8]",
+    "add x8,x2,x2,lsl #1\nadd x8,x3,x8,lsl #2\nstr w1,[x8,#8]\nldr x0,[x8]\nldr w1,[x8,#8]",
+    "mov x9,#12\nmadd x8,x2,x9,x3\nldr x0,[x8]\nldr x1,[x8,#8]",
+};
+
+constexpr string_view stride8[]{
+    "add x8,x3,x2,lsl #3\nstr w1,[x8,#4]\nldr w0,[x8]\nldr w1,[x8,#4]",
+    "add x8,x3,w2,sxtw #3\nmov x2,#0\nstr w1,[x8,#4]\nldr w0,[x8]\nldr w1,[x8,#4]",
+    "sub x8,x3,x2,lsl #3\nstr w1,[x8,#4]\nldr w0,[x8]\nldr w1,[x8,#4]",
+    "add x8,x3,x2,lsl #3\nldr w0,[x8]\nldrh w1,[x8,#4]\nldrh w2,[x8,#6]",
+    "add x8,x3,x2,lsl #3\nldr w0,[x8]\nldr w1,[x8,#4]\nldrb w2,[x8,#8]",
+    "add x8,x3,x2,lsl #3\nldr w0,[x8]\nldr w1,[x8,#4]\nldurh w2,[x8,#7]",
+    "add x8,x3,x2,lsl #3\nldr w0,[x8]\nldr w1,[x8,#4]\nldrb w2,[x3]",
+    "add x8,x3,w2,sxtw #3\nadd x9,x3,w2,uxtw #3\nldr w0,[x8]\nldr w1,[x9,#4]",
+    "add x8,x3,x2,lsl #3\nsub x9,x3,x2,lsl #3\nldr w0,[x8]\nldr w1,[x9,#4]",
+    "add x8,x3,x2,lsl #3\nadd x9,x3,x2,lsl #2\nldr w0,[x8]\nldr w1,[x9,#4]",
+    "add x8,x3,x2,lsl #3\nldr w0,[x8]\nldr w1,[x8,#4]\nldur w2,[x8,#1]",
+};
+
+constexpr auto count = 1 + std::size(folded) + std::size(dynamic) + std::size(records) +
+                       std::size(stride12) + std::size(stride8);
+
+Json Field(unsigned displacement, unsigned bits, unsigned stores = 0) {
+  return {{"base_register", 3}, {"displacement", displacement}, {"bits", bits},
+          {"loads", 1}, {"stores", stores}};
+}
+
+std::size_t Count(string_view text, string_view token) {
+  std::size_t matches = 0;
+  for (auto at = text.find(token); at != text.npos; at = text.find(token, at + token.size()))
+    ++matches;
+  return matches;
+}
+
+void Ordered(const string& text, std::initializer_list<string_view> parts) {
+  std::size_t start = 0;
+  for (auto part : parts) {
+    const auto at = text.find(part, start);
+    Require(at != string::npos, text);
+    start = at + part.size();
+  }
+}
+
+void NoRecord(const Recovered& output, std::initializer_list<string_view> accesses) {
+  Require(!output.row.contains("address_fields"), output.row.dump());
+  const auto& text = output.text;
+  Require(text.find(".field_") == string::npos && text.find("field3_at_") == string::npos &&
+          text.find("element3_address") == string::npos, text);
+  Require(Count(text, "s.load_") + Count(text, "s.store_") == accesses.size(), text);
+  Ordered(text, accesses);
+}
+
+// A view binds addresses once. Every transfer remains a separate callback,
+// including the store and the later reload of the very same field.
+void CheckRecord(const Recovered& output, Json fields, unsigned stride = 0,
+                 bool sign = false, bool subtract = false) {
+  const auto& [row, text] = output;
+  if (stride) {
+    const Json term{{"index_register", 2}, {"index_bits", sign ? 32 : 64},
+                    {"sign_extend", sign}, {"subtract", subtract}, {"stride_bytes", stride}};
+    for (auto& field : fields) field.update(term);
+    const auto array = "abcd::native::AddressArray<" + to_string(stride) + ">";
+    const auto at = text.find("array3[");
+    Require(Count(text, array) == 1 && Count(text, "array3") == 2 && Count(text, "array3[") == 1 &&
+            text.find(array) < at && at < text.find("record3.field_"), text);
+    if (sign)
+      Require(text.find("array3[u64(int(index2))]") == at, text);
+    else if (subtract)
+      Require(text.find("array3[-index2]") == at || text.find("array3[0ull - index2]") == at, text);
+    else
+      Require(text.find("array3[index2]") == at, text);
+  }
+  Require(row.at("address_fields") == fields, row.dump());
+  std::size_t loads = 0, stores = 0;
+  for (const auto& field : fields) {
+    const auto name = "record3.field_" + to_string(field.at("displacement").get<unsigned>());
+    const auto bits = to_string(field.at("bits").get<unsigned>());
+    const auto reads = field.at("loads").get<unsigned>();
+    const auto writes = field.at("stores").get<unsigned>();
+    Require(Count(text, name) == reads + writes &&
+            Count(text, "s.load_le<" + bits + ">(" + name + ", false, true)") == reads &&
+            Count(text, "s.store_le<" + bits + ">(" + name + ", ") == writes, text);
+    loads += reads;
+    stores += writes;
+  }
+  Require(Count(text, "record3") == 1 + loads + stores &&
+          Count(text, "record3.field_") == loads + stores &&
+          text.find("record3") < text.find("record3.field_"), text);
+}
+
+void CheckPair(const Recovered& output, unsigned stride = 0) {
+  CheckRecord(output, Json::array({Field(0, 64), Field(8, 32, 1)}), stride);
+  Require(Count(output.text, "s.load_") == 2 && Count(output.text, "s.store_") == 1, output.text);
+}
+}  // namespace
+
+Cases Fields() {
+  Cases cases;
+  cases.reserve(count);
+  cases.push_back({string(shared)});
+  for (auto group : {std::span<const string_view>(folded), std::span<const string_view>(dynamic),
+                     std::span<const string_view>(records), std::span<const string_view>(stride12),
+                     std::span<const string_view>(stride8)})
+    for (auto body : group) cases.push_back({string(body)});
+  return cases;
+}
+
+void CheckFields(Outputs output) {
+  Require(output.size() == count, "wrong field probe count");
+  const auto& first = output.front();
+  const auto slots = Json::array({{{"entry_sp_offset", -8}, {"bits", 64}, {"stores", 1}, {"loads", 1}}});
+  Require(first.row.at("frame_slots") == slots, first.row.dump());
+  Require(Count(first.text, "stack_8_address") == 3, first.text);
+  Ordered(first.text, {"s.store_le<64>(stack_8_address,", "s.load_le<64>(address3 + 8ull,",
+                       "s.load_le<64>(stack_8_address,"});
+  output = output.subspan(1);
+
+  constexpr string_view store = "s.store_le<32>(record3.field_8,";
+  constexpr string_view load = "s.load_le<64>(record3.field_0,";
+  constexpr string_view reload = "s.load_le<32>(record3.field_8,";
+  for (const auto& probe : output.first(std::size(folded))) {
+    CheckPair(probe);
+    const auto& row = probe.row;
+    Require(!row.contains("indexed_accesses") && row.at("address_inputs").at(0).at("indexed") == false &&
+            row.value("frame_slots", Json::array()) == Json::array(), row.dump());
+    Ordered(probe.text, {store, load, reload});
+  }
+  output = output.subspan(std::size(folded));
+  constexpr string_view read32 = "s.load_le<32>(";
+  constexpr string_view read64 = "s.load_le<64>(";
+  constexpr string_view write32 = "s.store_le<32>(";
+  NoRecord(output[0], {write32, read64, read32});
+  NoRecord(output[1], {write32, read64, read32});
+  NoRecord(output[2], {write32, read32});
+  output = output.subspan(std::size(dynamic));
+
+  for (unsigned i = 0; i < std::size(records); ++i) {
+    const auto& probe = output[i];
+    const auto& text = probe.text;
+    if (i < 4) {
+      CheckPair(probe);
+      // Both post-index load and pre-index store update X8 only on success.
+      constexpr string_view writeback = "s.x8 = address3 + 8ull;";
+      if (i == 2) Ordered(text, {load, writeback, store, reload});
+      else if (i == 3) Ordered(text, {load, store, writeback, reload});
+      else Ordered(text, {store, load, reload});
+    } else if (i == 4) {
+      NoRecord(probe, {"s.load_le<32>(s.x8,", read32});
+    } else if (i == 5) {
+      NoRecord(probe, {read32, read32, read32, read32});
+    } else if (i == 6) {
+      NoRecord(probe, {read32, read32, "s.load_pair_le<64>("});
+    } else if (i == 7) {
+      NoRecord(probe, {read32, read32, "s.load_le<8>("});
+    } else if (i == 8) {
+      NoRecord(probe, {read32, read32});
+    } else if (i == 9) {
+      NoRecord(probe, {read32, "s.load_acquire_le<32>(", read32});
+    } else {
+      // Conflicting accesses at offset zero retain their original base.
+      CheckRecord(probe, Json::array({Field(8, 16), Field(10, 8)}));
+      Require(Count(text, "s.load_") == 4 && Count(text, "s.store_") == 0, text);
+      Ordered(text, {"s.load_le<64>(address3,", "s.load_le<32>(address3,",
+                     "s.load_le<16>(record3.field_8,", "s.load_le<8>(record3.field_10,"});
+    }
+  }
+  output = output.subspan(std::size(records));
+
+  for (const auto& probe : output.first(std::size(stride12) - 1)) {
+    CheckPair(probe, 12);
+    Ordered(probe.text, {store, load, reload});
+  }
+  // The second load crosses the element boundary.
+  NoRecord(output[std::size(stride12) - 1], {read64, read64});
+  output = output.subspan(std::size(stride12));
+
+  for (unsigned i = 0; i < output.size(); ++i) {
+    const auto& probe = output[i];
+    if (i >= 4) {
+      if (i == 4 || i == 6) NoRecord(probe, {read32, read32, "s.load_le<8>("});
+      else if (i == 5) NoRecord(probe, {read32, read32, "s.load_le<16>("});
+      else if (i == 10) NoRecord(probe, {read32, read32, read32});
+      else NoRecord(probe, {read32, read32});
+      continue;
+    }
+    const auto& text = probe.text;
+    Require(Count(text, "s.load_") == (i == 3 ? 3u : 2u) &&
+            Count(text, "s.store_") == (i == 3 ? 0u : 1u), text);
+    if (i == 3) {
+      CheckRecord(probe, Json::array({Field(0, 32), Field(4, 16), Field(6, 16)}), 8);
+      Ordered(text, {"s.load_le<32>(record3.field_0,", "s.load_le<16>(record3.field_4,",
+                     "s.load_le<16>(record3.field_6,"});
+    } else {
+      CheckRecord(probe, Json::array({Field(0, 32), Field(4, 32, 1)}), 8, i == 1, i == 2);
+      Ordered(text, {"s.store_le<32>(record3.field_4,", "s.load_le<32>(record3.field_0,",
+                     "s.load_le<32>(record3.field_4,"});
+    }
+  }
+}
+}  // namespace address_views

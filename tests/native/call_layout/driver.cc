@@ -87,7 +87,7 @@ void Verify(const std::vector<Layout>& layouts, bool big, const string& engine,
   std::ofstream host;
   host.exceptions(std::ios::badbit | std::ios::failbit);
   host.open("host.cc");
-  host << state << '\n' << harness;
+  host << "#include \"abcd/native/address_array.h\"\n" << state << '\n' << harness;
   std::vector<unsigned> cases;
   string errors;
   for (unsigned i = 0; i < layouts.size(); ++i) {
@@ -106,7 +106,8 @@ void Verify(const std::vector<Layout>& layouts, bool big, const string& engine,
   for (const auto i : cases) host << "layout_" << i << "::Run();\n";
   host << "}\n";
   host.close();
-  RunChecked({"ccache", compiler, "-std=c++20", "-O2", "-c", "host.cc", "-o", "host.o"});
+  RunChecked({"ccache", compiler, "-std=c++20", "-O2", "-I", ABCD_RUNTIME_INCLUDE,
+              "-c", "host.cc", "-o", "host.o"});
   RunChecked({compiler, "host.o", "-o", "host"});
   const auto output = RunChecked({"./host"});
   constexpr std::size_t record_size = 6 * 8 + 128;
