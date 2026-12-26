@@ -1671,17 +1671,21 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
 struct ScalarSyntax {
   string declaration, expression;
 };
+enum class MemorySyntax { kDefinition, kCall, kForward };
 struct MemorySignature {
   std::optional<unsigned> store_input;
   unsigned store_bits, load_bits;
-  bool signed_index;
 };
 
-ScalarSyntax MemoryFunction(std::size_t id, unsigned base, unsigned index, unsigned width,
-                            bool definition, MemorySignature signature,
+ScalarSyntax MemoryFunction(std::size_t id, artifact::MemoryParameters inputs,
+                            MemorySyntax syntax, MemorySignature signature,
                             const native::StructuredFunction* caller = nullptr,
                             std::size_t site = 0) {
-  const auto [store_input, store_bits, load_bits, signed_index] = signature;
+  const auto [store_input, store_bits, load_bits] = signature;
+  const auto [base, index, index_width, signed_index] = inputs;
+  unsigned width = index_width;
+  const bool definition = syntax == MemorySyntax::kDefinition;
+  const bool forward = syntax == MemorySyntax::kForward;
   const bool writer = store_bits != 0;
   const auto name = (writer ? "write_" : "read_") + to_string(id);
   string parameters = definition ? "RegisterState& s, const u64 " + InputAddress(base)
@@ -1693,7 +1697,7 @@ ScalarSyntax MemoryFunction(std::size_t id, unsigned base, unsigned index, unsig
     if (it == locals.end()) return Reg(reg, explicit_cast ? 64 : bits);
     return explicit_cast ? LocalName(*caller, it->definition) : LocalRead(*caller, it->definition, bits);
   };
-  string arguments = "s, " + operand(base, 64);
+  string arguments = "s, " + (forward ? InputAddress(base) : operand(base, 64));
   const bool shared_index = width && writer && store_input == index;
   if (width) {
     // W-index extension still happens in AddressExpression. A simultaneous
@@ -1702,8 +1706,12 @@ ScalarSyntax MemoryFunction(std::size_t id, unsigned base, unsigned index, unsig
     const bool signed_word = !writer && width == 32 && signed_index;
     const string type = signed_word ? "std::int32_t" : width == 32 ? "u32" : "u64";
     parameters += definition ? ", const " + type + " " + InputIndex(index) : ", " + type;
-    auto offset = operand(index, width, signed_word);
-    arguments += ", " + (signed_word ? type + "(" + offset + ")" : offset);
+    if (forward) {
+      arguments += ", " + InputIndex(index);
+    } else {
+      const auto offset = operand(index, width, signed_word);
+      arguments += ", " + (signed_word ? type + "(" + offset + ")" : offset);
+    }
   }
   if (writer && store_input && store_input != base && !shared_index) {
     const unsigned slot = *store_input;
@@ -1787,11 +1795,8 @@ void DefineFunction(Source& source, std::size_t index) {
   const auto suffix = to_string(index);
   const auto adapter = "void function_" + suffix + "(RegisterState& s) {\n";
   if (source.load_result || source.store_bits) {
-    const unsigned base = std::countr_zero(source.addresses.Registers());
-    const auto term = source.indexed_accesses.empty() ? artifact::AddressIndex{}
-                                                      : source.indexed_accesses.front().index;
-    const auto syntax = MemoryFunction(index, base, term.input, term.width, true,
-                                       {source.store_input, source.store_bits, source.load_bits, term.sign});
+    const auto syntax = MemoryFunction(index, source.memory_parameters, MemorySyntax::kDefinition,
+                                       {source.store_input, source.store_bits, source.load_bits});
     const auto commit = source.load_result ? Reg(*source.load_result, 64) + " = " : "";
     source.text = syntax.declaration + " {\n" + source.text + "}\n" + adapter + "  " +
                   commit + syntax.expression + ";\n}\n";
@@ -1814,6 +1819,15 @@ native::Result Render(const native::StructuredFunction& function) {
   using native::Transfer;
   const auto& [graph, plan, count, order, cleanups, cleanup_body] = function;
   const auto& layout = plan.points;
+  if (plan.load_result && graph.front().operation->op == Op::kTailCall) {
+    const auto& call = plan.address_calls.front();
+    const auto syntax = MemoryFunction(graph.front().target, plan.memory_parameters,
+                                       MemorySyntax::kForward, {{}, 0, call.load_bits});
+    Source source{"  " + syntax.declaration + ";\n  return " + syntax.expression + ";\n", count};
+    source.load_result = plan.load_result;
+    source.load_bits = call.load_bits;
+    return source;
+  }
   if (plan.load_result || plan.store_operand) {
     const auto& op = *graph.front().operation;
     const auto* use = plan.address_uses.empty() ? nullptr : &plan.address_uses.front();
@@ -2242,9 +2256,8 @@ native::Result Render(const native::StructuredFunction& function) {
         const auto access = std::ranges::lower_bound(plan.address_calls, i, {}, &native::AddressCall::site);
         if (access != plan.address_calls.end() && access->site == i &&
             (access->load_result || access->frame_store || (o.op == Op::kTailCall && access->store_bits))) {
-          const auto syntax = MemoryFunction(point.target, std::countr_zero(access->inputs.Registers()),
-              access->index_input, access->index_width, false,
-              {access->store_input, access->store_bits, access->load_bits, access->signed_index},
+          const auto syntax = MemoryFunction(point.target, access->Parameters(), MemorySyntax::kCall,
+              {access->store_input, access->store_bits, access->load_bits},
               &function, i);
           if (access->load_result && emit_local_call(syntax, *access->load_result)) continue;
           emit("  {\n    " + syntax.declaration + ";\n");

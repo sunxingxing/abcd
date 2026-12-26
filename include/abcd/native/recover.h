@@ -428,7 +428,12 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                   op.right != op.left && !use.folded_offset && !use.displacement &&
                   (use.index.width == 32 || use.index.width == 64);
         }
-        if (named) (load ? layout.load_result : layout.store_operand) = op.dst;
+        if (named) {
+          (load ? layout.load_result : layout.store_operand) = op.dst;
+          const auto term = layout.indexed_accesses.empty() ? artifact::AddressIndex{}
+                                                            : layout.indexed_accesses.front().index;
+          layout.memory_parameters = {static_cast<std::uint8_t>(op.left), term.input, term.width, term.sign};
+        }
       }
     }
     layout.scalar_calls = std::move(effects.scalar_calls);
@@ -437,10 +442,18 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     // A bare local jump forwards the entire proven interface. A relocation
     // guard or register-target computation still requires architectural state.
     const auto& point = flow.graph.front();
-    if (flow.instructions == 1 && !layout.scalar_calls.empty() &&
-        layout.scalar_calls.front().site == 0 &&
-        point.operation->op == Op::kTailCall && !point.operation->relocated_call &&
-        !point.operation->register_target) {
+    const bool bare_tail = flow.instructions == 1 && point.operation->op == Op::kTailCall &&
+                           point.operation->PlainDirectCall();
+    if (bare_tail && layout.scalar_calls.empty() && calls.size() == 1 &&
+        calls.front().site == 0 && calls.front().load_result &&
+        calls.front().ValidSignature(target.roles, Policy::scalar) &&
+        calls.front().retained == calls.front().inputs.reads) {
+      // No local transfer precedes this edge. Both base and index arrive
+      // unchanged, and the read can still fault before result publication.
+      layout.load_result = calls.front().load_result;
+      layout.memory_parameters = calls.front().Parameters();
+    } else if (bare_tail && !layout.scalar_calls.empty() &&
+               layout.scalar_calls.front().site == 0) {
       const auto& call = layout.scalar_calls.front();
       if (call.extra_outputs) {
         layout.scalars.computation = call.scalar;
@@ -476,6 +489,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   if (auto* source = std::get_if<Source>(&result)) {
     source->frame_slots = std::move(layout.frame.slots);
     source->addresses = layout.addresses;
+    source->memory_parameters = layout.memory_parameters;
     if (copies) {
       // Both lists follow instruction order. A sealed indirect-call solve
       // can precede callee discovery, so apply the actual demand here.
@@ -728,25 +742,25 @@ class CallIndex {
           (addresses.Registers() & UINT8_MAX) && !source.extra_outputs && !source.scalar.result_bits) {
         Published result(status);
         result.shape = address_shape;
-        if (source.load_result && *source.load_result < 32 && std::has_single_bit(addresses.reads) &&
-            !addresses.writes) {
+        const auto& params = source.memory_parameters;
+        if (source.load_result && *source.load_result < 32 && params.base < 8 &&
+            addresses.reads == (1u << params.base) && !addresses.writes &&
+            (source.load_bits == 32 || source.load_bits == 64)) {
           // Low byte is result + 1. High byte stores index + 1 and its
-          // width. The stride stays in the callee's expression.
-          if (!addresses.indexed) {
+          // width. A forwarding signature need not have a local access site.
+          if (!addresses.indexed && !params.index_width) {
             result.inputs = static_cast<std::uint16_t>(*source.load_result + 1);
-          } else if (source.indexed_accesses.size() == 1) {
-            const auto& term = source.indexed_accesses.front().index;
-            if (term.input < 32 && (term.width == 32 || term.width == 64))
-              result.inputs = static_cast<std::uint16_t>((*source.load_result + 1) |
-                  ((term.input + 1) << 8) | (term.width == 64 ? 0x8000 : 0));
+          } else if (addresses.indexed == addresses.reads && params.index < 32 &&
+                     (params.index_width == 32 || params.index_width == 64)) {
+            result.inputs = static_cast<std::uint16_t>((*source.load_result + 1) |
+                ((params.index + 1) << 8) | (params.index_width == 64 ? 0x8000 : 0));
           }
         }
         result.payload = (addresses.reads & UINT8_MAX) |
                          ((addresses.writes & UINT8_MAX) << 8) |
                          ((addresses.indexed & addresses.Registers() & UINT8_MAX) << 16);
         if (result.inputs && source.load_bits == 32) result.payload |= word_load;
-        if ((result.inputs >> 8) && source.indexed_accesses.front().index.sign &&
-            source.indexed_accesses.front().index.width == 32)
+        if ((result.inputs >> 8) && params.signed_index && params.index_width == 32)
           result.payload |= signed_index;
         return result;
       }

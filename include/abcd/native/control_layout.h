@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #pragma once
+#include <bit>
 #include <cstddef>
 #include <map>
 #include <optional>
@@ -195,6 +196,33 @@ struct AddressCall {
   std::int32_t store_displacement = 0;
   bool frame_store = false;  // Established by the caller's ABI transfer.
 
+  artifact::MemoryParameters Parameters() const {
+    return {static_cast<std::uint8_t>(std::countr_zero(inputs.Registers())),
+            index_input, index_width, signed_index};
+  }
+
+  bool ValidSignature(const RegisterRoles& roles, ScalarConvention convention) const {
+    if (load_result) {
+      if (store_bits || store_input || inputs.writes || frame_store ||
+          *load_result != convention.result || *load_result >= roles.size ||
+          (load_bits != 32 && load_bits != 64)) return false;
+    } else {
+      if (inputs.reads || (store_input && *store_input >= roles.size) ||
+          (store_bits != 8 && store_bits != 16 &&
+           store_bits != 32 && store_bits != 64)) return false;
+    }
+    const auto base = inputs.Registers();
+    if (!std::has_single_bit(base) ||
+        (index_width && index_width != 32 && index_width != 64) ||
+        inputs.indexed != (index_width ? base : 0u) ||
+        (signed_index && index_width != 32) ||
+        (!index_width && index_input) || index_input >= roles.size || index_input >= 32) return false;
+    const auto operands = OperandMask();
+    return !(operands & ~convention.inputs) &&
+           (roles.zero >= 32 || !(operands & (std::uint32_t{1} << roles.zero))) &&
+           (roles.size >= 32 || !(operands >> roles.size));
+  }
+
   // The indexed mask identifies base registers, not the offset operand.
   constexpr std::uint32_t OperandMask() const {
     return inputs.reads | inputs.writes |
@@ -260,6 +288,7 @@ struct ControlLayout {
   std::vector<ScalarCall> scalar_calls;
   std::span<const AddressCall> address_calls{};
   std::optional<unsigned> load_result{};
+  artifact::MemoryParameters memory_parameters{};
   // Physical source, including the target zero register when applicable.
   std::optional<unsigned> store_operand{};
   artifact::AddressInputs addresses{};
