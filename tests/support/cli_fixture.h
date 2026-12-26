@@ -31,6 +31,13 @@ struct Result {
   string output;
 };
 Result Run(const std::vector<string>& args);
+struct SeparateResult {
+  int status;
+  string output;
+  string error;
+};
+// Capture stdout and stderr independently in the test workspace.
+SeparateResult RunSeparate(const std::vector<string>& args);
 // Capture both streams from the child without redirecting the test process.
 Result RunCombined(const std::vector<string>& args);
 Result RunCombined(const std::vector<string>& args, std::chrono::milliseconds timeout);
