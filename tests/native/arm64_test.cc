@@ -3802,6 +3802,247 @@ int main(int argc, char** argv) {
   for (unsigned low = 1; low < 32; ++low)
     CHECK(std::holds_alternative<native::Failure>(
         arm64::Baseline(0xd43fffe0u | low, 4)));
+  const auto scalable = arm64::SelectDecoder("arm64+sve");
+  CHECK(scalable.has_value());
+  for (unsigned size = 0; size < 4; ++size) {
+    for (unsigned mul = 0; mul < 16; ++mul) {
+      for (unsigned pattern = 0; pattern < 32; ++pattern) {
+        for (unsigned rd = 0; rd < 32; ++rd) {
+          const auto w = 0x0420e000u | (size << 22) | (mul << 16) | (pattern << 5) | rd;
+          CHECK(std::get<native::Failure>(arm64::Baseline(w, 0)).reason == "requires_sve");
+          const auto decoded = (*scalable)(w, 0);
+          const auto* op = std::get_if<native::Operation>(&decoded);
+          CHECK(op && op->op == Op::kScalableElementCount && op->dst == rd && op->bits == 64);
+          CHECK(op->element_bits == (8u << size) && op->value == pattern && op->displacement == mul + 1);
+          CHECK(!op->flags && !op->AdjustsStack());
+          const auto effects = native::ProjectEffects(*op);
+          CHECK(effects.Observable() && effects.abrupt == ir::Completion::kMayFault);
+          CHECK(effects.Normal().reads_execution_state && !effects.Normal().memory.Accesses());
+          CHECK(effects.BeforeAbrupt().reads_execution_state && !effects.BeforeAbrupt().memory.Accesses());
+        }
+      }
+    }
+  }
+  for (int scale = -32; scale <= 31; ++scale) {
+    for (unsigned rd = 0; rd < 32; ++rd) {
+      const auto w = 0x04bf5000u | ((static_cast<unsigned>(scale) & 63) << 5) | rd;
+      CHECK(std::get<native::Failure>(arm64::Baseline(w, 0)).reason == "requires_sve");
+      const auto decoded = (*scalable)(w, 0);
+      const auto* op = std::get_if<native::Operation>(&decoded);
+      CHECK(op && op->op == Op::kScalableElementCount && op->dst == rd && op->bits == 64);
+      CHECK(op->element_bits == 8 && op->value == 31 && op->displacement == scale);
+      CHECK(!op->flags && !op->AdjustsStack());
+      const auto effects = native::ProjectEffects(*op);
+      CHECK(effects.Observable() && effects.abrupt == ir::Completion::kMayFault &&
+            effects.Normal().reads_execution_state && !effects.Normal().memory.Accesses());
+    }
+  }
+  for (const auto [opcode, width] : {std::pair{0x04205000u, 8u}, std::pair{0x04605000u, 64u}}) {
+    for (int scale = -32; scale < 32; ++scale) {
+      for (unsigned rn = 0; rn < 32; ++rn) {
+        for (unsigned rd = 0; rd < 32; ++rd) {
+          const auto w = opcode | (rn << 16) | ((static_cast<unsigned>(scale) & 63) << 5) | rd;
+          CHECK(std::get<native::Failure>(arm64::Baseline(w, 0)).reason == "requires_sve");
+          const auto decoded = (*scalable)(w, 0);
+          const auto* op = std::get_if<native::Operation>(&decoded);
+          CHECK(op && op->op == Op::kScalableLengthAdd && op->bits == 64);
+          CHECK(op->dst == rd && op->left == rn && op->left_stack == (rn == 31));
+          CHECK(op->destination_stack == (rd == 31) && op->AdjustsStack() == (rd == 31));
+          CHECK(op->value == 31 && op->element_bits == width && op->displacement == scale && !op->flags);
+          const auto effects = native::ProjectEffects(*op);
+          CHECK(effects.Observable() && effects.abrupt == ir::Completion::kMayFault &&
+                effects.Normal().reads_execution_state && !effects.Normal().memory.Accesses());
+        }
+      }
+    }
+  }
+  for (unsigned size = 0; size < 4; ++size) {
+    for (auto [opcode, direction] : {std::pair{0x0430e000u, 1}, std::pair{0x0430e400u, -1}}) {
+      for (int scale = 1; scale <= 16; ++scale) {
+        for (unsigned pattern = 0; pattern < 32; ++pattern) {
+          for (unsigned reg = 0; reg < 32; ++reg) {
+            const auto w = opcode | (size << 22) | (static_cast<unsigned>(scale - 1) << 16) |
+                           (pattern << 5) | reg;
+            CHECK(std::get<native::Failure>(arm64::Baseline(w, 0)).reason == "requires_sve");
+            const auto decoded = (*scalable)(w, 0);
+            const auto* op = std::get_if<native::Operation>(&decoded);
+            CHECK(op && op->op == Op::kScalableLengthAdd && op->bits == 64);
+            CHECK(op->dst == reg && op->left == reg && !op->AdjustsStack() && !op->left_stack);
+            CHECK(op->element_bits == (8u << size) && op->value == pattern &&
+                  op->displacement == direction * scale && !op->flags);
+            const auto effects = native::ProjectEffects(*op);
+            CHECK(effects.Observable() && effects.abrupt == ir::Completion::kMayFault &&
+                  effects.Normal().reads_execution_state && !effects.Normal().memory.Accesses());
+          }
+        }
+      }
+    }
+  }
+  // The adjacent Z-register forms are not scalar register updates.
+  for (auto w : {0x0470c000u, 0x0470c400u}) {
+    const auto decoded = (*scalable)(w, 0);
+    CHECK(std::holds_alternative<native::Failure>(decoded));
+  }
+  for (unsigned pd = 0; pd < 16; ++pd) {
+    const auto check_predicate = [&](std::uint32_t word, unsigned width,
+                                     unsigned pattern, bool set_flags) {
+      CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason == "requires_sve");
+      const auto decoded = (*scalable)(word, 0);
+      const auto* op = std::get_if<native::Operation>(&decoded);
+      CHECK(op && op->op == Op::kScalablePredicateInit && op->dst == pd && op->bits == 0);
+      CHECK(op->data_view == native::RegisterView::kScalablePredicate);
+      CHECK(!op->NoDataResult() && !op->HasFixedDataResult() && !op->GeneralData() &&
+            !op->PreservesRegisterFile());
+      CHECK(op->element_bits == width && op->value == pattern && !op->AdjustsStack());
+      CHECK(op->flags == set_flags);
+      const auto effects = native::ProjectEffects(*op);
+      CHECK(effects.Observable() && effects.abrupt == ir::Completion::kMayFault);
+      CHECK(effects.Normal().reads_execution_state && !effects.Normal().memory.Accesses());
+      CHECK(effects.BeforeAbrupt().reads_execution_state && !effects.BeforeAbrupt().memory.Accesses());
+      CHECK(effects.Normal().other == set_flags && !effects.BeforeAbrupt().other);
+    };
+    check_predicate(0x2518e400u | pd, 0, 0, false);
+    for (bool set_flags : {false, true})
+      for (unsigned size = 0; size < 4; ++size)
+        for (unsigned pattern = 0; pattern < 32; ++pattern) {
+          const auto opcode = set_flags ? 0x2519e000u : 0x2518e000u;
+          check_predicate(opcode | (size << 22) | (pattern << 5) | pd, 8u << size, pattern, set_flags);
+        }
+  }
+  // PN and unused encodings around PTRUE/PTRUES/PFALSE are not P initializers.
+  for (auto w : {0x25207810u, 0x2518e010u, 0x2519e010u, 0x2518e410u,
+                 0x2558e400u, 0x2598e400u, 0x25d8e400u})
+    CHECK(std::holds_alternative<native::Failure>((*scalable)(w, 0)));
+  for (unsigned pg = 0; pg < 16; ++pg) {
+    for (unsigned pn = 0; pn < 16; ++pn) {
+      const auto check_inputs = [&](std::uint32_t word, unsigned width, bool test) {
+        CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason == "requires_sve");
+        const auto decoded = (*scalable)(word, 0);
+        const auto* op = std::get_if<native::Operation>(&decoded);
+        CHECK(op && op->ReadsScalablePredicates() && op->left == pg && op->right == pn);
+        CHECK(op->left_view == native::RegisterView::kScalablePredicate && op->element_bits == width);
+        CHECK(op->op == (test ? Op::kScalablePredicateTest : Op::kScalablePredicateCount));
+        CHECK(op->flags == test && op->HasFixedDataResult() != test && !op->AdjustsStack());
+        CHECK(op->dst == (word & 31) && op->bits == (test ? 0u : 64u));
+        const auto effects = native::ProjectEffects(*op);
+        CHECK(effects.Observable() && effects.abrupt == ir::Completion::kMayFault);
+        CHECK(effects.Normal().reads_execution_state && !effects.Normal().memory.Accesses());
+        CHECK(effects.BeforeAbrupt().reads_execution_state && !effects.BeforeAbrupt().memory.Accesses());
+        CHECK(effects.Normal().other == test && !effects.BeforeAbrupt().other);
+      };
+      const auto inputs = (pg << 10) | (pn << 5);
+      check_inputs(0x2550c000u | inputs, 8, true);
+      for (unsigned size = 0; size < 4; ++size)
+        for (unsigned rd = 0; rd < 32; ++rd)
+          check_inputs(0x25208000u | (size << 22) | inputs | rd, 8u << size, false);
+    }
+  }
+  for (auto w : {0x25208200u, 0x2550c001u, 0x2550c010u, 0x2550c200u})
+    CHECK(std::holds_alternative<native::Failure>((*scalable)(w, 0)));
+  using Logic = native::PredicateLogic;
+  for (const auto [base, action] : {
+           std::pair{0x25004000u, Logic::kAnd}, std::pair{0x25004010u, Logic::kBitClear},
+           std::pair{0x25004200u, Logic::kXor}, std::pair{0x25004210u, Logic::kSelect},
+           std::pair{0x25804000u, Logic::kOr}, std::pair{0x25804010u, Logic::kOrNot},
+           std::pair{0x25804200u, Logic::kNor}, std::pair{0x25804210u, Logic::kNand}}) {
+    for (bool set_flags : {false, true}) {
+      const auto form = base | (static_cast<unsigned>(set_flags) << 22);
+      for (unsigned packed = 0; packed < (1u << 16); ++packed) {
+        const auto pd = packed & 15, pn = (packed >> 4) & 15;
+        const auto pg = (packed >> 8) & 15, pm = (packed >> 12) & 15;
+        const auto word = form | (pm << 16) | (pg << 10) | (pn << 5) | pd;
+        const auto decoded = (*scalable)(word, 0);
+        if (action == Logic::kSelect && set_flags) {
+          CHECK(std::get<native::Failure>(decoded).reason == "unknown_encoding");
+          continue;
+        }
+        CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason == "requires_sve");
+        const auto* op = std::get_if<native::Operation>(&decoded);
+        CHECK(op && op->op == Op::kScalablePredicateLogic && op->predicate_logic == action);
+        CHECK(op->dst == pd && op->left == pg && op->right == pn && op->extra == pm);
+        CHECK(op->bits == 0 && op->element_bits == 8 && op->flags == set_flags);
+        CHECK(op->data_view == native::RegisterView::kScalablePredicate &&
+              op->left_view == native::RegisterView::kScalablePredicate &&
+              !op->HasFixedDataResult() && !op->AdjustsStack());
+        if (packed == 0) {
+          const auto effects = native::ProjectEffects(*op);
+          CHECK(effects.Observable() && effects.abrupt == ir::Completion::kMayFault);
+          CHECK(effects.Normal().reads_execution_state && !effects.Normal().memory.Accesses());
+          CHECK(effects.BeforeAbrupt().reads_execution_state && !effects.BeforeAbrupt().memory.Accesses());
+          CHECK(effects.Normal().other == set_flags && !effects.BeforeAbrupt().other);
+        }
+      }
+    }
+  }
+  using Order = native::LanePermutation::Order;
+  for (const auto [base, order] : {std::pair{0x05204000u, Order::kZip},
+                                  std::pair{0x05204800u, Order::kUnzip},
+                                  std::pair{0x05205000u, Order::kTranspose}}) {
+    for (unsigned part = 0; part < 2; ++part) {
+      for (unsigned size = 0; size < 4; ++size) {
+        const auto form = base | (part << 10) | (size << 22);
+        for (unsigned packed = 0; packed < (1u << 12); ++packed) {
+          const auto pd = packed & 15, pn = (packed >> 4) & 15, pm = packed >> 8;
+          const auto word = form | (pm << 16) | (pn << 5) | pd;
+          CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason == "requires_sve");
+          const auto decoded = (*scalable)(word, 0);
+          const auto* op = std::get_if<native::Operation>(&decoded);
+          CHECK(op && op->PermutesScalablePredicates() && op->ReadsScalableLength());
+          CHECK(op->bits == 0 && op->element_bits == (8u << size) && !op->flags);
+          CHECK(op->dst == pd && op->left == pn && op->right == pm);
+          CHECK(op->left_view == native::RegisterView::kScalablePredicate && !op->HasFixedDataResult());
+          const auto map = op->Permutation();
+          CHECK(map.order == order && map.offset == part);
+          if (packed == 0) {
+            const auto effects = native::ProjectEffects(*op);
+            CHECK(effects.Observable() && effects.abrupt == ir::Completion::kMayFault);
+            CHECK(effects.Normal().reads_execution_state && !effects.Normal().memory.Accesses());
+            CHECK(effects.BeforeAbrupt().reads_execution_state && !effects.BeforeAbrupt().memory.Accesses());
+          }
+        }
+      }
+    }
+  }
+  for (auto w : {0x05204010u, 0x05205010u, 0x05344400u}) {
+    const auto decoded = (*scalable)(w, 0);
+    const auto* op = std::get_if<native::Operation>(&decoded);
+    CHECK(!op || !op->PermutesScalablePredicates());
+  }
+  for (bool load : {true, false}) {
+    const auto base = load ? 0x85800000u : 0xe5800000u;
+    for (int offset = -256; offset < 256; ++offset) {
+      const auto imm = static_cast<unsigned>(offset) & 511;
+      const auto form = base | ((imm >> 3) << 16) | ((imm & 7) << 10);
+      for (unsigned rn = 0; rn < 32; ++rn) {
+        for (unsigned pt = 0; pt < 16; ++pt) {
+          const auto word = form | (rn << 5) | pt;
+          CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason == "requires_sve");
+          const auto decoded = (*scalable)(word, 0);
+          const auto* op = std::get_if<native::Operation>(&decoded);
+          CHECK(op && op->ScalablePredicateMemory() && op->ReadsScalableLength());
+          CHECK(op->op == (load ? Op::kLoadScalablePredicate : Op::kStoreScalablePredicate));
+          CHECK(op->dst == pt && op->left == rn && op->displacement == offset);
+          CHECK(op->data_view == native::RegisterView::kScalablePredicate && !op->HasFixedDataResult());
+          CHECK(op->memory.mode == native::AddressMode::kRuntimeScaled && op->memory.stack == (rn == 31));
+          CHECK(!op->memory.Writeback() && !op->AdjustsStack() && !op->flags);
+          if (pt == 0) {
+            const auto effects = native::ProjectEffects(*op);
+            for (const auto phase : {effects.Normal(), effects.BeforeAbrupt()}) {
+              CHECK(phase.reads_execution_state && phase.memory.Reads() == load && phase.memory.Writes() != load);
+              CHECK(phase.memory.sequence.count_is_runtime && phase.memory.sequence.step_bytes == 1);
+              CHECK(!phase.memory.sequence.Bytes() && !phase.memory.sequence.At(0));
+            }
+            CHECK(effects.abrupt == ir::Completion::kMayFault && !effects.FaultAt(0));
+          }
+        }
+      }
+    }
+  }
+  for (auto w : {0x85800010u, 0xe5800010u, 0x85804000u, 0xe5804000u}) {
+    const auto decoded = (*scalable)(w, 0);
+    const auto* op = std::get_if<native::Operation>(&decoded);
+    CHECK(!op || !op->ScalablePredicateMemory());
+  }
   TestSystemAccess();
   TestSystemExceptions();
   TestScalarAddressing();

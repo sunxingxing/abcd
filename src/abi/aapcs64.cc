@@ -367,6 +367,12 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   const auto& access = op.memory;
   const auto transfer =
       op.AccessesMemory() ? op.DirectMemory() : ir::MemoryEffect{};
+  // Fixed frame proofs cannot certify a footprint with a runtime step count.
+  if (transfer.sequence.count_is_runtime && (access.stack || frame_base))
+    return "unproven_dynamic_stack_access";
+  // Dynamic SP offsets cannot be projected into the fixed frame domain.
+  if (op.destination_stack && op.op == Op::kScalableLengthAdd)
+    return "unproven_scalable_stack";
   // A byte offset alone cannot prove restoration of the caller's SP tag.
   if (op.destination_stack) return "unproven_stack_tag";
   StackAccess location{state.offset};
@@ -507,7 +513,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   } else if (op.ConditionalStore()) {
     if (auto error = write(access.status, 0, false); !error.empty())
       return error;
-  } else if (!op.NoDataResult() && !op.AdjustsStack()) {
+  } else if (op.HasFixedDataResult() && !op.AdjustsStack()) {
     for (unsigned i = 0; i < count; ++i)
       if (auto error =
               write(data_register(i), slot + i * stride,

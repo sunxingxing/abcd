@@ -3,6 +3,8 @@
 
 #include "native_export.h"
 
+#include <algorithm>
+#include <array>
 #include <fstream>
 #include <iostream>
 #include <nlohmann/json.hpp>
@@ -63,13 +65,25 @@ bool Write(const std::filesystem::path& path, const std::string& value) {
 }
 }  // namespace
 
-std::optional<int> TryNative(const corpus::AbcFile& file,
+DispatchResult DispatchInput(const corpus::AbcFile& file,
                              const std::filesystem::path* output, bool json,
-                             bool strict, std::string_view profile) {
+                             bool strict, std::string_view profile,
+                             std::string_view record_option) {
   const auto bytes = file.Snapshot();
-  const auto* factory = artifact::SelectFrontend(bytes);
+  std::array<std::uint8_t, abc::kMaxHeaderSize> prefix;
+  auto probe = bytes;
+  if (bytes.empty() && file.Size()) {
+    auto header = std::span(prefix).first(std::min<std::uint64_t>(prefix.size(), file.Size()));
+    if (file.ReadAt(0, header) || file.CheckUnchanged()) {
+      if (json) std::cout << Dump({{"error", "input_read_failed"}}) << '\n';
+      else std::cerr << "abcd: cannot read input header\n";
+      return 1;
+    }
+    probe = header;
+  }
+  const auto* factory = artifact::SelectFrontend(probe);
   if (!factory) {
-    if (profile.empty()) return std::nullopt;
+    if (profile.empty()) return AbcInput{};
     if (json)
       std::cout << Dump({{"error", "profile_requires_native_input"}}) << '\n';
     else
@@ -84,6 +98,14 @@ std::optional<int> TryNative(const corpus::AbcFile& file,
       std::cerr << "abcd: " << factory->Format() << ": " << reason << '\n';
     return 1;
   };
+  if (!record_option.empty()) {
+    if (json)
+      std::cout << Dump({{"error", "option_requires_abc_input"}, {"option", record_option}}) << '\n';
+    else
+      std::cerr << "abcd: " << record_option << " requires ABC input\n";
+    return 2;
+  }
+  if (bytes.empty()) return fail("snapshot_required");
   auto visit = factory->Visit(
       bytes,
       [&](const artifact::Backend& backend) {

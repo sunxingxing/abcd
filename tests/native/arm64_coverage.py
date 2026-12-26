@@ -116,7 +116,50 @@ for form in ATOMIC_PAIRS:
 FAULT_SCOPES = {"guarded_store_fault": ("SIGSEGV",10), "tag_block_fault": ("SIGILL",1),
                 "exception_return_fault": ("SIGILL",1)}
 
+SVE_LENGTH_FORMS = {f"cnt{width}_r_s_": 0x0420e000 | (size << 22)
+                    for size, width in enumerate("bhwd")}
+SVE_LENGTH_FORMS["rdvl_r_i_"] = 0x04bf5000
+SVE_ADDRESS_FORMS = {"addvl_r_ri_": 0x04205000, "addpl_r_ri_": 0x04605000}
+SVE_LENGTH_FORMS.update(SVE_ADDRESS_FORMS)
+SVE_LANE_UPDATES = {f"{form}{width}_r_rs_": base | (size << 22)
+                    for size, width in enumerate("bhwd")
+                    for form, base in (("inc", 0x0430e000), ("dec", 0x0430e400))}
+SVE_LENGTH_FORMS.update(SVE_LANE_UPDATES)
+SVE_PREDICATE_FORMS = {"ptrue_p_s_": 0x2518e000, "ptrues_p_s_": 0x2519e000,
+                       "pfalse_p_": 0x2518e400}
+SVE_PREDICATE_READ_FORMS = {"ptest__p_p_": (0x2550c000, "scalable_predicate_test"),
+                            "cntp_r_p_p_": (0x25208000, "scalable_predicate_count")}
+SVE_PREDICATE_LOGIC_FORMS = {
+    mnemonic + ("s" if flags else "") + ("_p_p_pp_" if mnemonic=="sel" else "_p_p_pp_z"):
+        (base | (flags << 22), "scalable_predicate_logic_flags" if flags else "scalable_predicate_logic")
+    for base, mnemonic in ((0x25004000, "and"), (0x25004010, "bic"), (0x25004200, "eor"), (0x25004210, "sel"),
+                           (0x25804000, "orr"), (0x25804010, "orn"), (0x25804200, "nor"), (0x25804210, "nand"))
+    for flags in ((False,) if mnemonic=="sel" else (False,True))}
+SVE_PREDICATE_PERMUTE_FORMS = {f"{kind}{part + 1}_p_pp_": base | (part << 10)
+                              for kind, base in (("zip",0x05204000),("uzp",0x05204800),("trn",0x05205000))
+                              for part in (0,1)}
+SVE_PREDICATE_MEMORY_FORMS = {"ldr_p_bi_": 0x85800000, "str_p_bi_": 0xe5800000}
+SVE_PREDICATE_CPUS = {"a64fx": [512], "neoverse-v1": [256], "neoverse-n2": [128]}
+SVE_UZP_ORACLE_LIMITS = {"max": {640,768,896,1664,1792,1920}}
+
+
+def scalable_predicate_scope(name):
+    return "scalable_predicate_flags" if name == "ptrues_p_s_" else "scalable_predicate_init"
+
+
 PROBES = {
+    "sve_count.le": "native_sve_length_test",
+    "sve_count.be": "native_sve_length_test",
+    "sve_predicate.le": "native_sve_predicate_test",
+    "sve_predicate.be": "native_sve_predicate_test",
+    "sve_predicate_reads.le": "native_sve_predicate_reads_test",
+    "sve_predicate_reads.be": "native_sve_predicate_reads_test",
+    "sve_predicate_logic.le": "native_sve_predicate_logic_test",
+    "sve_predicate_logic.be": "native_sve_predicate_logic_test",
+    "sve_predicate_permute.le": "native_sve_predicate_permute_test",
+    "sve_predicate_permute.be": "native_sve_predicate_permute_test",
+    "sve_predicate_memory.le": "native_sve_predicate_memory_test",
+    "sve_predicate_memory.be": "native_sve_predicate_memory_test",
     "tag_block_fault.le": "native_memory_execution_test",
     "tag_block_fault.be": "native_memory_execution_test",
     "traps.le": "native_call_execution_test",
@@ -680,6 +723,8 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             require(case["oracle"] in allowed, case)
             require(case["probe"] not in seen, case)
             seen.add(case["probe"])
+            if "case_id" in case:
+                require(re.fullmatch(r"[0-9a-f]{64}", case["case_id"]), case)
             candidates = lookup(word)
             if len(candidates) != 1:
                 unmatched.append(dict(case, test=test, candidates=candidates))
@@ -687,6 +732,8 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             name = candidates[0]
             runtime_object = obj.rsplit(".",1)[0] in {
                 "integer.o", "transfers.o", "stages", "pairs.o", "tag_mapping", "tagged.o",
+                "sve_count", "sve_predicate", "sve_predicate_reads", "sve_predicate_logic", "sve_predicate_permute",
+                "sve_predicate_memory",
                 "eret_fault", "system_return_fault", "mixed_guest", "bfloat.o", "floating.o", "structures.o",
                 "cpa_guest", "checked_guest", "rcpc3_guest", "lscp_guest", "lsui_guest", "compare_guest", "traps", "hint_state", "guarded_fault", "tag_block_fault", "calls0", "calls2", "pc", "pointer_guest", "load_guest", "branch_guest", "return_guest"}
             require(("runtime" in case)==runtime_object, (obj,case))
@@ -743,6 +790,26 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             elif obj.startswith("cpa_guest."):
                 require(rows[name]["features"]=="FEAT_CPA" and case["oracle"]=="qemu",(name,case))
                 case["scope"] = "pointer_arithmetic_guest"
+            elif obj.startswith("sve_predicate_memory."):
+                require(name in SVE_PREDICATE_MEMORY_FORMS and rows[name]["features"]=="FEAT_SVE || FEAT_SME"
+                        and case["oracle"]=="qemu", (name,case))
+                case["scope"] = "scalable_predicate_memory"
+            elif obj.startswith("sve_predicate_permute."):
+                require(name in SVE_PREDICATE_PERMUTE_FORMS and rows[name]["features"]=="FEAT_SVE || FEAT_SME"
+                        and case["oracle"]=="qemu", (name,case))
+                case["scope"] = "scalable_predicate_permute"
+            elif obj.startswith(("sve_predicate_reads.", "sve_predicate_logic.")):
+                forms = (SVE_PREDICATE_READ_FORMS if obj.startswith("sve_predicate_reads.")
+                         else SVE_PREDICATE_LOGIC_FORMS)
+                require(name in forms and rows[name]["features"]=="FEAT_SVE || FEAT_SME"
+                        and case["oracle"]=="qemu", (name,case))
+                case["scope"] = forms[name][1]
+            elif obj.startswith(("sve_count.", "sve_predicate.")):
+                predicate = obj.startswith("sve_predicate.")
+                require(name in (SVE_PREDICATE_FORMS if predicate else SVE_LENGTH_FORMS)
+                        and rows[name]["features"]=="FEAT_SVE || FEAT_SME"
+                        and case["oracle"]=="qemu", (name,case))
+                case["scope"] = scalable_predicate_scope(name) if predicate else "scalable_length_query"
             elif obj in ("compare_guest.le","compare_guest.be"):
                 require(rows[name]["features"]=="FEAT_CMPBR" and case["oracle"]=="qemu",(name,case))
                 case["scope"] = "compare_branch_guest"
@@ -894,6 +961,10 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
                 if case["disabled"] or name in ("ERET_64E_branch_reg","DRPS_64E_branch_reg",
                                                 "WFE_HI_hints","WFI_HI_hints"):
                     stages["negative"] = test if case["disabled"] else "native_arm64_test"
+            elif obj.startswith(("sve_count.", "sve_predicate.", "sve_predicate_reads.",
+                                 "sve_predicate_logic.", "sve_predicate_permute.", "sve_predicate_memory.")):
+                stages["execution"] = test
+                stages["negative"] = stages["effects"] = "native_arm64_test"
             elif accessible:
                 # Ordinary EL0 transfers cannot demonstrate LSUI permissions.
                 stages["effects"] = test
@@ -920,6 +991,133 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
     if boundary_lines is not None:
         check_recovery_boundaries(rows, evidence, lookup, boundary_lines)
     return evidence, unmatched
+
+
+def check_scalable_probes(name, probes, words, test, scope, *, other_cpus=None,
+                          samples=None, oracle_limits=None):
+    lengths = {"max": list(range(128, 2049, 128)), **(other_cpus or {})}
+    sample_axis, sample_count = samples or ("", 1)
+    sites = Counter()
+    for p in probes:
+        runtime = p["runtime"]
+        cpus = runtime["cpus"]
+        require(len(cpus)==1 and cpus[0] in lengths, (name,p))
+        cpu = cpus[0]
+        limited = runtime.get("oracle_limited_vector_bits", [])
+        require(limited == sorted(set(limited)) and set(limited) <= (oracle_limits or {}).get(cpu, set()),
+                (name,p,"unrecognized oracle limitation"))
+        observed_lengths = [bits for bits in lengths[cpu] if bits not in limited]
+        require(observed_lengths, (name,p,"no independent opcode evidence"))
+        require(p["test"]==test and p["scope"]==scope and runtime["environment"]=="linux-user"
+                and p["oracle"]=="qemu" and p["disabled"]=="requires_sve"
+                and (not sample_axis or runtime.get(sample_axis)==sample_count)
+                and p["executions"]==len(observed_lengths)*sample_count
+                and runtime["vector_bits"]==observed_lengths, (name,p))
+        sites[p["byte_order"],p["word"],cpu] += 1
+    require(sites == Counter((order,word,cpu) for order in ("le","be")
+                             for word in words for cpu in lengths), name)
+
+
+def check_scalable_lengths(rows):
+    for name, base in SVE_LENGTH_FORMS.items():
+        if name in SVE_ADDRESS_FORMS:
+            wanted = {base | (rn << 16) | (imm << 5) for rn in (0, 1, 31) for imm in range(64)}
+        elif name == "rdvl_r_i_":
+            wanted = {base | (imm << 5) for imm in range(64)} | {base | 31}
+        else:
+            wanted = {base | (mul << 16) | (pattern << 5)
+                      for mul in range(16) for pattern in range(32)}
+            if name in ("cntb_r_s_", "incb_r_rs_", "decd_r_rs_"):
+                wanted.add(base | (31 << 5) | 31)  # XZR still reads execution state.
+        check_scalable_probes(name, rows[name].get("probes", []), wanted,
+                              "native_sve_length_test", "scalable_length_query")
+
+
+def check_scalable_predicates(rows):
+    for name, base in SVE_PREDICATE_FORMS.items():
+        words = {base | pd for pd in range(16)}
+        if name != "pfalse_p_":
+            words = {word | (size << 22) | (pattern << 5)
+                     for word in words for size in range(4) for pattern in range(32)}
+        check_scalable_probes(name, rows[name].get("probes", []), words,
+                              "native_sve_predicate_test", scalable_predicate_scope(name),
+                              other_cpus=SVE_PREDICATE_CPUS)
+
+
+def scalable_predicate_read_words(name, destinations):
+    base, _ = SVE_PREDICATE_READ_FORMS[name]
+    words = {base | (pg << 10) | (pn << 5) for pg in range(16) for pn in range(16)}
+    if name == "cntp_r_p_p_":
+        words = {word | (size << 22) | rd for word in words
+                 for size in range(4) for rd in destinations}
+    return words
+
+
+def check_scalable_predicate_reads(rows):
+    for name, (_, scope) in SVE_PREDICATE_READ_FORMS.items():
+        words = scalable_predicate_read_words(name, (0, 17, 31))
+        check_scalable_probes(name, rows[name].get("probes", []), words,
+                              "native_sve_predicate_reads_test", scope,
+                              other_cpus=SVE_PREDICATE_CPUS, samples=("predicate_pairs", 7))
+
+
+def check_predicate_register_shapes(name, base, mask, words, fields, partitions):
+    shapes = defaultdict(list)
+    for word in words:
+        require(word & mask == base, (name,word))
+        regs = tuple((word >> shift) & 15 for shift in fields)
+        shapes[tuple(regs.index(reg) for reg in regs)].append(regs)
+    # Realize every register in every role of each equality partition,
+    # without claiming all physical assignments actually ran.
+    require(len(shapes)==partitions, (name,"incomplete register alias partitions"))
+    for shape, assignments in shapes.items():
+        require(len(assignments)==16 and all(len(set(role))==16 for role in zip(*assignments)),
+                (name,shape,"missing physical register"))
+
+
+def check_predicate_logic_shapes(name, base, words):
+    check_predicate_register_shapes(name, base, 0xfff0c210, words, (10,5,16,0), 15)
+
+
+def check_predicate_permute_shapes(name, base, words):
+    for size in range(4):
+        group = {word for word in words if (word >> 22) & 3 == size}
+        check_predicate_register_shapes((name,size), base, 0xff30fe10, group, (5,16,0), 5)
+
+
+def scalable_predicate_permute_words(base):
+    return {base | (size << 22) | (pm << 16) | (pn << 5) | pd
+            for size in range(4) for pm in range(16) for pn in range(16) for pd in range(16)}
+
+
+def check_scalable_predicate_permute(rows):
+    for name, base in SVE_PREDICATE_PERMUTE_FORMS.items():
+        probes = rows[name].get("probes", [])
+        words = {p["word"] for p in probes}
+        check_predicate_permute_shapes(name, base, words)
+        check_scalable_probes(name, probes, words, "native_sve_predicate_permute_test",
+                              "scalable_predicate_permute", other_cpus=SVE_PREDICATE_CPUS,
+                              samples=("predicate_inputs", 5),
+                              oracle_limits=SVE_UZP_ORACLE_LIMITS if name.startswith("uzp") else None)
+
+
+def check_scalable_predicate_logic(rows):
+    for name, (base, scope) in SVE_PREDICATE_LOGIC_FORMS.items():
+        probes = rows[name].get("probes", [])
+        words = {p["word"] for p in probes}
+        check_predicate_logic_shapes(name, base, words)
+        check_scalable_probes(name, probes, words, "native_sve_predicate_logic_test", scope,
+                              other_cpus=SVE_PREDICATE_CPUS, samples=("predicate_inputs", 5))
+
+
+def check_scalable_predicate_memory(rows):
+    for name, base in SVE_PREDICATE_MEMORY_FORMS.items():
+        words = {base | ((imm & 0x1f8) << 13) | ((imm & 7) << 10) | (rn << 5) | pt
+                 for rn in (0,8,17) for pt in range(16)
+                 for imm in (range(512) if rn==pt==0 else (0,1,255,256,511))}
+        check_scalable_probes(name, rows[name].get("probes", []), words,
+                              "native_sve_predicate_memory_test", "scalable_predicate_memory",
+                              other_cpus=SVE_PREDICATE_CPUS)
 
 
 def check_vector_transfers(rows):
@@ -1304,6 +1502,15 @@ SYSTEM_CONTROLS = {
 }
 
 
+PSTATE_WORD_GATES = {
+    base | (imm << 8): gate
+    for base, gate in {0xd500407f:"uao", 0xd500409f:"pan", 0xd503403f:"ssbs",
+                       0xd503405f:"dit", 0xd503409f:"mte", 0xd50340df:None, 0xd50340ff:None}.items()
+    for imm in (0, 1, 14, 15)
+}
+PSTATE_WORD_GATES.update({0xd501401f | (i << 8): "nmi" if i < 2 else "ebep" for i in range(4)})
+
+
 def check_system_access(rows):
     forms = {
         "MRRS_RS_systemmovepr": (0xd5700000,"sysreg128",(0,2)),
@@ -1316,11 +1523,7 @@ def check_system_access(rows):
     for key,(base,gate,regs) in forms.items():
         selectors = (0,0x24680,0xfffe0 if gate=="sysreg128" else 0x7ffe0)
         expected[key] = {base|selector|rt: gate for selector in selectors for rt in regs}
-    fields = {0xd500407f:"uao",0xd500409f:"pan",0xd503403f:"ssbs",0xd503405f:"dit",
-              0xd503409f:"mte",0xd50340df:None,0xd50340ff:None}
-    immediate = {base|(imm<<8):gate for base,gate in fields.items() for imm in (0,1,14,15)}
-    immediate.update({0xd501401f|(i<<8):"nmi" if i<2 else "ebep" for i in range(4)})
-    expected["MSR_SI_pstate"] = immediate
+    expected["MSR_SI_pstate"] = PSTATE_WORD_GATES
     for name,words in expected.items():
         require(name in rows and rows[name]["group"]=="system",name)
         probes = rows[name].get("probes",[])
@@ -2244,12 +2447,9 @@ PRIOR_LEVEL = {"flagm2":"flagm", "rcpc2":"rcpc", "rcpc3":"rcpc2", "ls64-v":"ls64
                "ls64-accdata":"ls64-v", "lse128":"lse", "mte2":"mte", "pauth-lr":"pauth"}
 
 
-@lru_cache(maxsize=None)
-def combined_profile(without=None, vector=False):
+def extension_profile(levels, without=None):
     # Disable the entire upper part of an implication chain. Otherwise
     # another token could silently restore the level under test.
-    levels = (set(VECTOR_EXTENSIONS.values()) | {"rcpc","rcpc2"} if vector else
-              set(GENERAL_EXTENSIONS.values()) | {"pcdphint","flagm2"})
     if without:
         disabled = {without}
         for token in levels:
@@ -2258,9 +2458,16 @@ def combined_profile(without=None, vector=False):
                 current = PRIOR_LEVEL[current]
                 if current == without:
                     disabled.add(token)
-        levels -= disabled
-    levels -= {PRIOR_LEVEL[t] for t in levels if t in PRIOR_LEVEL}
+        levels = levels - disabled
+    levels = levels - {PRIOR_LEVEL[t] for t in levels if t in PRIOR_LEVEL}
     return "arm64+"+"+".join(sorted(levels))
+
+
+@lru_cache(maxsize=None)
+def combined_profile(without=None, vector=False):
+    levels = (set(VECTOR_EXTENSIONS.values()) | {"rcpc","rcpc2"} if vector else
+              set(GENERAL_EXTENSIONS.values()) | {"pcdphint","flagm2"})
+    return extension_profile(levels, without)
 
 
 def profile_cases(name, features, word, group="general"):
@@ -2293,6 +2500,53 @@ def profile_cases(name, features, word, group="general"):
             yield target,"nop" if token=="rprfm" else "requires_"+token.replace("-","_")
 
 
+SYSTEM_EXTENSIONS = {
+    **{f"FEAT_{token.upper()}": token for token in
+       ("bti", "chk", "clrbhb", "cmh", "gcs", "pcdphint", "ras", "sb", "spe",
+        "sysinstr128", "sysreg128", "trf", "xs")},
+    "FEAT_PAuth":"pauth", "FEAT_PAuth_LR":"pauth-lr", "FEAT_FlagM":"flagm",
+    "FEAT_FlagM2":"flagm2", "FEAT_WFxT":"wfxt",
+}
+
+
+@lru_cache(maxsize=None)
+def combined_system_profile(without=None):
+    levels = set(SYSTEM_EXTENSIONS.values()) | {v for v in PSTATE_WORD_GATES.values() if v}
+    return extension_profile(levels, without)
+
+
+def system_profile_cases(name, features, word):
+    if name == "MSR_SI_pstate":
+        require(word in PSTATE_WORD_GATES, (name, hex(word)))
+        token = PSTATE_WORD_GATES[word]
+    elif features in ("unspecified", "FEAT_DGH"):
+        # DGH is retained as a semantic hint even with the project's baseline
+        # target. This check does not attest to hardware FEAT_DGH behavior.
+        token = None
+    else:
+        require(features in SYSTEM_EXTENSIONS, (name, features))
+        token = SYSTEM_EXTENSIONS[features]
+    if token == "chk":
+        yield "arm64+chk+gcs", "accepted"
+        yield combined_system_profile(), "accepted"
+        yield "arm64+chk", "nop"
+        yield combined_system_profile("gcs"), "nop"
+        yield "arm64+gcs", "requires_chk"
+        yield combined_system_profile("chk"), "requires_chk"
+    elif token:
+        yield "arm64+"+token, "accepted"
+        yield combined_system_profile(), "accepted"
+        lower = PRIOR_LEVEL.get(token)
+        for profile in ("arm64" + ("+"+lower if lower else ""), combined_system_profile(token)):
+            yield profile, "requires_"+token.replace("-", "_")
+    else:
+        # A generic unallocated hint is a NOP; known system operations must
+        # not silently collapse into it.
+        expected = "nop" if name in ("HINT_HM_hints", "NOP_HI_hints") else "accepted"
+        yield "arm64", expected
+        yield combined_system_profile(), expected
+
+
 def profile_decoder(build):
     metadata = subprocess.check_output(["ctest","--test-dir",str(build),"--show-only=json-v1",
                                         "-R","^native_arm64_test$"],text=True)
@@ -2303,13 +2557,28 @@ def profile_decoder(build):
 
 def check_decoder_profiles(rows, binary):
     cases = []
+    scalable_forms = (SVE_LENGTH_FORMS.keys() | SVE_PREDICATE_FORMS.keys() |
+                      SVE_PREDICATE_READ_FORMS.keys() | SVE_PREDICATE_LOGIC_FORMS.keys() |
+                      SVE_PREDICATE_PERMUTE_FORMS.keys())
     for name,row in rows.items():
-        if row["group"]!="general" and row["group"] not in VECTOR_GROUPS:
+        group = row["group"]
+        if name not in scalable_forms and group not in ("general", "system", *VECTOR_GROUPS):
             continue
         words = {p["word"] for p in row.get("probes",[])}
         require(words, ("missing profile words",name))
+        if name in SVE_PREDICATE_READ_FORMS:
+            words = scalable_predicate_read_words(name, range(32))
+        elif name in SVE_PREDICATE_PERMUTE_FORMS:
+            words = scalable_predicate_permute_words(SVE_PREDICATE_PERMUTE_FORMS[name])
         for word in words:
-            for profile,expected in profile_cases(name,row["features"],word,row["group"]):
+            if name in scalable_forms:
+                profiles = (("arm64", "requires_sve"), ("arm64+sve", "accepted"),
+                            (combined_profile()+"+sve", "accepted"))
+            elif group == "system":
+                profiles = system_profile_cases(name,row["features"],word)
+            else:
+                profiles = profile_cases(name,row["features"],word,group)
+            for profile,expected in profiles:
                 cases.append((profile,word,name,expected))
     cases.sort()
     commands = "".join(f"{profile} {word}\n" for profile,word,_,_ in cases)
@@ -2325,8 +2594,9 @@ def check_decoder_profiles(rows, binary):
                 ("inconsistent decoder profiles",name,hex(word),profile,actual))
         checks[name].append(dict(word=word,profile=profile,outcome=actual))
     for name,records in checks.items():
-        require(any(r["outcome"] in ("accepted","prefetch","range_prefetch") for r in records),
-                ("no active operation",name))
+        if name not in ("HINT_HM_hints", "NOP_HI_hints"):
+            require(any(r["outcome"] in ("accepted","prefetch","range_prefetch") for r in records),
+                    ("no active operation",name))
         rows[name]["decoder_profiles"] = records
         if name=="FCMLA_advsimd_elt":
             rows[name]["profile_policy"] = "project_element_width_differs_from_2026_03_pseudocode"
@@ -2352,10 +2622,26 @@ def check_regression(previous, current):
                 for p in row.get("probes", [])
                 if "byte_order" in p and "oracle" in p}
 
-    def runtimes(row):
-        return {(p["test"],p["byte_order"],p["runtime"]["environment"],cpu,
-                 runtime_kind(p),p["word"],p["probe"])
-                for p in row.get("probes",[]) for cpu in p.get("runtime",{}).get("cpus",[])}
+    def runtimes(row, *, current=False):
+        # Old reports only attest to an ordinal. Once a report records a
+        # full case identity, an ordinal alone cannot satisfy that evidence.
+        keys = Counter()
+        for p in row.get("probes", []):
+            if "runtime" not in p:
+                continue
+            sites = [("case", p["case_id"])] if "case_id" in p else []
+            if current or not sites:
+                sites.append(("probe", p["probe"]))
+            lengths = p["runtime"].get("vector_bits", ())
+            states = [(p.get("scope", ""), bits) for bits in lengths]
+            if current or not states:
+                states.append(("", 0))  # Legacy reports without a width or scope dimension.
+            for cpu in p["runtime"].get("cpus", []):
+                for site in sites:
+                    for state in states:
+                        keys[p["test"], p["byte_order"], p["runtime"]["environment"], cpu,
+                             runtime_kind(p), p["word"], site, state] += 1
+        return keys
 
     def profiles(row):
         return {(p["profile"],p["word"],p["outcome"]) for p in row.get("decoder_profiles",[])}
@@ -2371,7 +2657,7 @@ def check_regression(previous, current):
         removed = dimensions(old) - dimensions(new)
         removed.update(checks(old)-checks(new))
         removed.update(profiles(old)-profiles(new))
-        removed.update(runtimes(old)-runtimes(new))
+        removed.update(runtimes(old)-runtimes(new, current=True))
         if missing or removed:
             lost[name] = (sorted(missing), sorted(removed))
     require(not lost, f"lost stage evidence: {lost}")
@@ -2462,6 +2748,11 @@ if __name__ == "__main__":
             check_integer_runtime(rows, evidence)
             check_memory_runtime(rows)
             check_register_execution(rows)
+            check_scalable_lengths(rows)
+            check_scalable_predicates(rows)
+            check_scalable_predicate_reads(rows)
+            check_scalable_predicate_logic(rows)
+            check_scalable_predicate_permute(rows)
             check_decoder_profiles(rows, profile_decoder(args.build))
     data = report(rows, reserved, evidence, passed)
     require_general_execution(data,args.require_general_execution)

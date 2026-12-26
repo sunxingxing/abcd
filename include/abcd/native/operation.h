@@ -12,6 +12,8 @@
 #include "abcd/artifact/frontend.h"
 #include "abcd/ir/control_flow.h"
 #include "abcd/ir/effects.h"
+#include "abcd/native/predicate_logic.h"
+#include "abcd/native/predicate_memory.h"
 #include "abcd/native/vector_layout.h"
 
 namespace abcd::native {
@@ -71,6 +73,15 @@ enum class Op {
   kHypervisorCall,
   kMonitorCall,
   kFeatureCheck,
+  // Checked target-vector-length read with an architecture-owned selector.
+  kScalableElementCount,
+  kScalableLengthAdd,
+  kScalablePredicateInit,
+  kScalablePredicateTest,
+  kScalablePredicateCount,
+  kScalablePredicateLogic,
+  kLoadScalablePredicate,
+  kStoreScalablePredicate,
   kSetPointerModifierMode,
   kSystemReadPair,
   kSystemWritePair,
@@ -306,7 +317,8 @@ enum class RegisterView : std::uint8_t {
   kGeneral,
   kVectorLow,
   kVectorHigh,
-  kVectorFull
+  kVectorFull,
+  kScalablePredicate
 };
 enum class IntegerRelation : std::uint8_t {
   kEqual,
@@ -329,7 +341,8 @@ enum class AddressMode : std::uint8_t {
   kPreIndex,
   kPostIndex,
   kRegisterOffset,
-  kLiteral  // PC-relative load, possibly resolved to an absolute address.
+  kLiteral,  // PC-relative load, possibly resolved to an absolute address.
+  kRuntimeScaled  // Displacement is a multiplier, not a byte offset.
 };
 using MemoryOrder = ir::Ordering;
 enum class AtomicAction : std::uint8_t {
@@ -402,6 +415,24 @@ constexpr bool SynchronousTrap(Op op) {
 
 struct Operation {
   Op op;
+  bool PermutesScalablePredicates() const {
+    return data_view == RegisterView::kScalablePredicate &&
+           (op == Op::kZip || op == Op::kUnzip || op == Op::kTranspose);
+  }
+  // Permutations use Pn and Pm. The other readers use Pg and Pn,
+  // and logic adds Pm as extra. Neither fixed-width bank owns them.
+  bool ReadsScalablePredicates() const {
+    return op == Op::kScalablePredicateTest || op == Op::kScalablePredicateCount ||
+           op == Op::kScalablePredicateLogic || PermutesScalablePredicates();
+  }
+  bool ScalablePredicateMemory() const {
+    return op == Op::kLoadScalablePredicate || op == Op::kStoreScalablePredicate;
+  }
+  bool ReadsScalableLength() const {
+    return op == Op::kScalableElementCount || op == Op::kScalableLengthAdd ||
+           op == Op::kScalablePredicateInit || ReadsScalablePredicates() ||
+           ScalablePredicateMemory();
+  }
   bool Prefetch() const {
     return op == Op::kPrefetch || op == Op::kRangePrefetch;
   }
@@ -529,7 +560,7 @@ struct Operation {
   bool ReadsMemory() const {
     if (Bulk()) return bulk.Copies();
     return op == Op::kLoad || op == Op::kAtomic || op == Op::kRelativeLoad ||
-           TagLoad() || op == Op::kAtomicBlockLoad;
+           TagLoad() || op == Op::kAtomicBlockLoad || op == Op::kLoadScalablePredicate;
   }
   // Consecutive system-register pairs and encoded memory pairs share
   // destination invalidation, but only the latter have memory footprints.
@@ -539,8 +570,13 @@ struct Operation {
   unsigned SecondResult() const {
     return op == Op::kSystemReadPair ? dst + 1 : memory.second;
   }
+  // The fixed-width GPR and V projections do not own scalable predicates.
+  bool HasFixedDataResult() const {
+    return data_view != RegisterView::kScalablePredicate && !NoDataResult();
+  }
   bool NoDataResult() const {
-    return op == Op::kSystemWritePair || op == Op::kSystemInstruction ||
+    return op == Op::kScalablePredicateTest || op == Op::kStoreScalablePredicate ||
+           op == Op::kSystemWritePair || op == Op::kSystemInstruction ||
            op == Op::kSystemInstructionPair || op == Op::kWriteProcessorState ||
            op == Op::kStore || op == Op::kGuardedStore || TagStore() || BlockStore() ||
            (op == Op::kAtomic && memory.discard_result);
@@ -550,7 +586,7 @@ struct Operation {
   }
   bool WritesMemory() const {
     return op == Op::kStore || op == Op::kGuardedStore || op == Op::kAtomic ||
-           Bulk() || TagStore() || BlockStore();
+           Bulk() || TagStore() || BlockStore() || op == Op::kStoreScalablePredicate;
   }
   bool AccessesMemory() const { return ReadsMemory() || WritesMemory(); }
   unsigned bits;
@@ -608,6 +644,7 @@ struct Operation {
   // Memory bases and indices remain in the general register file.
   RegisterView data_view = RegisterView::kGeneral;
   RegisterView left_view = RegisterView::kGeneral;
+  PredicateLogic predicate_logic = PredicateLogic::kAnd;
   ir::BulkTransfer bulk{};
   LanePermutation Permutation() const {
     using Order = LanePermutation::Order;
@@ -684,6 +721,7 @@ struct Operation {
     return std::bit_cast<std::int64_t>(origin);
   }
   ir::MemorySequence TransferSequence() const {
+    if (ScalablePredicateMemory()) return kScalablePredicateMemorySequence;
     if (!AccessesMemory() || Bulk() || DynamicTagBlock()) return {};
     if (AtomicBlock()) return {1, register_count * (memory.bits / 8u)};
     // One runtime request, including any partial data and tag effects.
@@ -756,6 +794,7 @@ struct NativePhase {
   bool LocalControl() const { return op.op == Op::kReturn || Branch(op.op); }
   ir::Completion Completion() const {
     if (op.SystemAccess() || op.EnvironmentTransfer() || op.op == Op::kExceptionReturn ||
+        op.ReadsScalableLength() ||
         op.Waits() || op.op == Op::kErrorSyncBarrier ||
         op.op == Op::kProfileSyncBarrier || op.op == Op::kTraceSyncBarrier ||
         op.op == Op::kBranchTargetIdentification)
@@ -849,6 +888,7 @@ struct NativePhase {
   }
   ir::EffectPhase Describe() const {
     ir::EffectPhase phase{};
+    phase.reads_execution_state = op.ReadsScalableLength();
     if (op.UnknownStorageEffect()) {
       // External writes can be visible even if the operation faults.
       phase.other = true;

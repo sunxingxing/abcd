@@ -1615,6 +1615,135 @@ class Coverage(unittest.TestCase):
             with self.assertRaises(ValueError):
                 matrix.check_regression(snapshot(),snapshot(**change))
 
+    def test_stable_runtime_site_survives_ordinal_insertion(self):
+        def snapshot(probe, case=None, **changes):
+            p = dict(test="run", word=42, probe=probe, byte_order="le", oracle="qemu",
+                     runtime=dict(environment="linux-user", cpus=["max"]))
+            p.update(changes)
+            if case is not None:
+                p["case_id"] = case
+            return dict(sha256="same", forms={"A":dict(evidence={}, probes=[p])})
+        first, second = "1" * 64, "2" * 64
+        old = snapshot("probe7", first)
+        matrix.check_regression(old, snapshot("probe8", first))
+        matrix.check_regression(snapshot("probe7"), old)  # Legacy baseline, unchanged ordinal.
+        for removed in (snapshot("probe7", second), snapshot("probe7"),
+                        snapshot("probe8", first, word=43), snapshot("probe8", first, byte_order="be")):
+            with self.assertRaises(ValueError):
+                matrix.check_regression(old, removed)
+        duplicated = snapshot("probe7", first)
+        duplicated["forms"]["A"]["probes"].append(snapshot("probe8", first)["forms"]["A"]["probes"][0])
+        with self.assertRaises(ValueError):
+            matrix.check_regression(duplicated, old)
+
+    def test_system_profile_dependencies(self):
+        self.assertEqual(dict(matrix.system_profile_cases("CHKFEAT_HF_hints", "FEAT_CHK", 0xd503251f))[
+            "arm64+chk"], "nop")
+        for name, feature, word, gate in (
+                ("MSR_SI_pstate", "unspecified", 0xd503403f, "ssbs"),
+                ("CFINV_M_pstate", "FEAT_FlagM", 0xd500401f, "flagm"),
+                ("PACM_HI_hints", "FEAT_PAuth_LR", 0xd50324ff, "pauth-lr")):
+            cases = dict(matrix.system_profile_cases(name, feature, word))
+            self.assertEqual(cases["arm64+"+gate], "accepted")
+            self.assertEqual(cases["arm64+"+matrix.PRIOR_LEVEL[gate] if gate in matrix.PRIOR_LEVEL else "arm64"],
+                             "requires_"+gate.replace("-", "_"))
+        self.assertEqual(dict(matrix.system_profile_cases("HINT_HM_hints", "unspecified", 0xd503213f))["arm64"], "nop")
+        with self.assertRaises(ValueError):
+            list(matrix.system_profile_cases("NEW", "FEAT_unknown", 0))
+
+    def test_scalable_predicate_requires_all_destination_encodings_and_lengths(self):
+        name, base = "pfalse_p_", 0x2518e400
+        sizes = {"max": list(range(128, 2049, 128)), "a64fx": [512],
+                 "neoverse-v1": [256], "neoverse-n2": [128]}
+        sites = [dict(byte_order=order, word=base | pd, test="native_sve_predicate_test",
+                      scope="scalable_predicate_init", oracle="qemu", disabled="requires_sve",
+                      executions=len(lengths), runtime=dict(environment="linux-user", vector_bits=lengths, cpus=[cpu]))
+                 for order in ("le", "be") for pd in range(16) for cpu, lengths in sizes.items()]
+        with patch.object(matrix, "SVE_PREDICATE_FORMS", {name: base}):
+            matrix.check_scalable_predicates({name: {"probes": sites}})
+            wrong_length = dict(sites[-1]["runtime"], vector_bits=[256])
+            for changed in (sites[:-1], sites[:-1] + sites[:1],
+                            sites[:-1] + [dict(sites[-1], executions=15)],
+                            sites[:-1] + [dict(sites[-1], runtime=wrong_length)],
+                            sites[:-1] + [dict(sites[-1], scope="scalable_length_query")]):
+                with self.assertRaises(ValueError):
+                    matrix.check_scalable_predicates({name: {"probes": changed}})
+
+    def test_predicate_reads_distinguish_decoded_destinations_from_runtime_sites(self):
+        name = "cntp_r_p_p_"
+        all_words = matrix.scalable_predicate_read_words(name, range(32))
+        runtime = matrix.scalable_predicate_read_words(name, (0, 17, 31))
+        self.assertEqual(len(all_words), 4 * 16 * 16 * 32)
+        self.assertEqual({w & 31 for w in runtime}, {0, 17, 31})
+        self.assertLess(runtime, all_words)
+        lengths = list(range(128, 2049, 128))
+        word = min(runtime)
+        sites = [dict(byte_order=order, word=word, test="native_sve_predicate_reads_test",
+                      scope="scalable_predicate_count", oracle="qemu", disabled="requires_sve",
+                      executions=len(lengths)*7, runtime=dict(environment="linux-user", vector_bits=lengths,
+                                                             cpus=["max"], predicate_pairs=7))
+                 for order in ("le", "be")]
+        def check(records):
+            matrix.check_scalable_probes(name, records, {word}, "native_sve_predicate_reads_test",
+                                         "scalable_predicate_count", samples=("predicate_pairs", 7))
+        check(sites)
+        with self.assertRaises(ValueError):
+            check(sites[:-1] + [dict(sites[-1], runtime=dict(sites[-1]["runtime"], predicate_pairs=6))])
+
+    def test_predicate_logic_rejects_alias_coverage_replaced_at_equal_count(self):
+        from sve_predicate_logic import fixtures
+        name = "and_p_p_pp_z"
+        base, _ = matrix.SVE_PREDICATE_LOGIC_FORMS[name]
+        words = {case.word for case in fixtures() if case.kind=="and" and not case.flags}
+        matrix.check_predicate_logic_shapes(name, base, words)
+        missing_all_equal = words - {base}
+        extra_distinct = base | (3 << 16) | (1 << 5) | 2
+        self.assertNotIn(extra_distinct, words)
+        self.assertEqual(len(missing_all_equal | {extra_distinct}), len(words))
+        with self.assertRaises(ValueError):
+            matrix.check_predicate_logic_shapes(name, base, missing_all_equal | {extra_distinct})
+
+    def test_predicate_permutation_keeps_decode_and_oracle_limits_separate(self):
+        from sve_predicate_permute import fixtures
+        name = "uzp1_p_pp_"
+        base = matrix.SVE_PREDICATE_PERMUTE_FORMS[name]
+        words = {c.word for c in fixtures() if c.kind=="uzp" and c.part==0}
+        matrix.check_predicate_permute_shapes(name, base, words)
+        self.assertEqual(len(matrix.scalable_predicate_permute_words(base)), 4*16**3)
+        with self.assertRaises(ValueError):
+            matrix.check_predicate_permute_shapes(name, base, {w for w in words if (w >> 22) & 3 != 3})
+        lengths = [bits for bits in range(128,2049,128) if bits != 640]
+        sites = [dict(byte_order=order, word=base, test="native_sve_predicate_permute_test",
+                      scope="scalable_predicate_permute", oracle="qemu", disabled="requires_sve",
+                      executions=len(lengths)*5, runtime=dict(environment="linux-user", cpus=["max"],
+                          vector_bits=lengths, predicate_inputs=5, oracle_limited_vector_bits=[640]))
+                 for order in ("le", "be")]
+        def check(records, limits):
+            matrix.check_scalable_probes(name, records, {base}, "native_sve_predicate_permute_test",
+                                         "scalable_predicate_permute", samples=("predicate_inputs", 5),
+                                         oracle_limits=limits)
+        check(sites, matrix.SVE_UZP_ORACLE_LIMITS)
+        with self.assertRaises(ValueError):
+            check(sites, None)
+        with self.assertRaises(ValueError):
+            check(sites[:-1] + [dict(sites[-1], executions=len(lengths)*5 + 5)], matrix.SVE_UZP_ORACLE_LIMITS)
+
+    def test_regression_keeps_each_scalable_state(self):
+        def snapshot(lengths=None, scope="scalable_predicate_init"):
+            runtime = dict(environment="linux-user", cpus=["max"])
+            if lengths is not None:
+                runtime["vector_bits"] = lengths
+            probe = dict(test="run", byte_order="le", word=0x2518e000, probe="predicate", oracle="qemu",
+                         scope=scope, runtime=runtime)
+            return dict(sha256="same", forms={"A": dict(evidence={}, probes=[probe])})
+
+        old = snapshot([128, 256])
+        matrix.check_regression(old, snapshot([128, 256, 512]))
+        matrix.check_regression(snapshot(), old)
+        for changed in (snapshot([128]), snapshot(), snapshot([128, 256], "scalable_predicate_flags")):
+            with self.assertRaises(ValueError):
+                matrix.check_regression(old, changed)
+
     def test_stage_loss_despite_equal_totals(self):
         def snapshot(first, second):
             return {"sha256": "same", "forms": {

@@ -348,35 +348,15 @@ struct RecordTiming {
   std::int64_t recovery_ns = 0;
 };
 
-int Export(const std::filesystem::path& input,
+int ExportAbc(std::unique_ptr<corpus::AbcFile> owned, ExportClock::time_point started,
            std::filesystem::path output, SourceMode mode, source::SourceContract contract,
            const tools::ProcessLimit& limit, bool debug_artifacts, Shard shard,
            std::optional<abc::EntityOffset> performance_method, unsigned requested_workers, bool performance_summary,
            const tools::CpuPlan& cpu,
            abc::BundleDescriptor bundle_descriptor, const source::HostOperationBindings* host,
-           ResultFormat format, bool require_complete, std::string_view target_profile) {
-  const auto started = ExportClock::now();
-  // The value-tree route is the only source route; without it only record
-  // structure and declarations are exported.
+           ResultFormat format, bool require_complete) {
   const bool emit_source = mode == SourceMode::kValueTree;
-  if (output.filename().empty()) {
-    if (format == ResultFormat::kText)
-      WritePath(std::cerr << "abcd: choose a new output directory with -o (requested ", output) << ")\n";
-    return Fail(ExportError::kDestination);
-  }
-  auto opened = corpus::AbcFile::Open(input);
-  auto* owned = std::get_if<std::unique_ptr<corpus::AbcFile>>(&opened);
-  if (!owned) {
-    if (format == ResultFormat::kText)
-      WritePath(std::cerr << "abcd: cannot open input ", input) << '\n';
-    return Fail(ExportError::kOpen);
-  }
-  const auto& file = **owned;
-  // Shared input measurement is described in docs/design/export-timing.md.
-  if (const auto error = (*owned)->PrepareSnapshot())
-    return Fail(*error == corpus::FileError::kChanged ? ExportError::kChanged : ExportError::kRead);
-  if (auto native = tools::TryNative(file, &output, format != ResultFormat::kText, require_complete,
-                                     target_profile)) return *native;
+  const auto& file = *owned;
   const auto fingerprint = file.Fingerprint();
   const auto* hash = std::get_if<corpus::FileFingerprint>(&fingerprint);
   if (!hash) return Fail(ExportError::kHash);
@@ -396,7 +376,7 @@ int Export(const std::filesystem::path& input,
   // recovery result; the batch layer does not fabricate route refusals.
   auto identity = source::MakeRouteInputIdentity(*hash, *header);
   identity.contract = contract;
-  ABCContext abc_input(std::move(*owned), *header, debug_artifacts);
+  ABCContext abc_input(std::move(owned), *header, debug_artifacts);
   header = &abc_input.header;
   const auto& annotations = abc_input.annotations;
   const auto* index = std::get_if<abc::MetadataIndex>(&abc_input.metadata);
@@ -1156,7 +1136,7 @@ std::optional<Command> ParseCommand(std::string_view name) {
 
 void PrintHelp(std::ostream& out, Command command) {
   if (command == Command::kInspect) {
-    out << "usage: abcd inspect [--json] [--] <input.abc|input.elf>\n\n"
+    out << "usage: abcd inspect [--json] [--target-profile <name>] [--] <input.abc|input.elf>\n\n"
            "Alias: abcd i\n"
            "Report ABC metadata or ARM64 ELF function ranges.\n"
            "  --json      Print a machine-readable result\n"
@@ -1176,7 +1156,7 @@ void PrintHelp(std::ostream& out, Command command) {
          "      --cpu-policy <mode>  auto (default), performance, efficiency, balanced\n"
          "                       Auto uses system scheduling. Other modes request compute placement only.\n"
          "      --json          Print a machine-readable result\n"
-         "      --target-profile <name>  ELF profile arm64[+crc][+rdm][+dotprod][+i8mm][+fp16][+frintts][+fprcvt][+hbc][+sb][+lse|+lse128][+lsui][+lsfe][+lut][+faminmax][+fp8][+fp8dot2][+fp8dot4][+fp8fma][+f8f16mm][+f8f32mm][+bf16][+cssc][+flagm|+flagm2][+lor][+rcpc|+rcpc2|+rcpc3]\n"
+         "      --target-profile <name>  ELF profile arm64[+crc][+rdm][+dotprod][+i8mm][+fp16][+frintts][+fprcvt][+hbc][+sb][+lse|+lse128][+lsui][+lsfe][+lut][+faminmax][+fp8][+fp8dot2][+fp8dot4][+fp8fma][+f8f16mm][+f8f32mm][+bf16][+cssc][+flagm|+flagm2][+lor][+rcpc|+rcpc2|+rcpc3][+sve]\n"
          "      --require-complete  Exit 3 if source recovery is incomplete or empty\n"
          "      --debug-artifacts   Also write a manifest, structure, and source maps\n"
          "  -h, --help          Show this help\n"
@@ -1249,23 +1229,15 @@ std::filesystem::path ArgPath(std::string_view value) {
 #endif
 }
 
-int Inspect(const std::filesystem::path& input, ResultFormat format, const tools::ProcessLimit& limit) {
-  const auto opened = corpus::AbcFile::Open(input);
-  const auto* owned = std::get_if<std::unique_ptr<corpus::AbcFile>>(&opened);
-  if (!owned) {
-    WritePath(std::cerr << "abcd: cannot open input ", input) << '\n';
-    return Fail(ExportError::kOpen);
-  }
-  if (const auto error = (*owned)->PrepareSnapshot())
-    return Fail(*error == corpus::FileError::kChanged ? ExportError::kChanged : ExportError::kRead);
-  if (auto native = tools::TryNative(**owned, nullptr, format != ResultFormat::kText, false)) return *native;
-  const auto fingerprint = (*owned)->Fingerprint();
+int InspectAbc(const corpus::AbcFile& file, const std::filesystem::path& input,
+               ResultFormat format, const tools::ProcessLimit& limit) {
+  const auto fingerprint = file.Fingerprint();
   const auto* hash = std::get_if<corpus::FileFingerprint>(&fingerprint);
   if (!hash) return Fail(ExportError::kHash);
-  const auto detected = corpus::DetectAbc(**owned, *hash);
+  const auto detected = corpus::DetectAbc(file, *hash);
   const auto* detection = std::get_if<corpus::Detection>(&detected);
   if (!detection) return Fail(ExportError::kRead);
-  if ((*owned)->CheckUnchanged()) return Fail(ExportError::kChanged);
+  if (file.CheckUnchanged()) return Fail(ExportError::kChanged);
   std::string_view kind;
   switch (detection->kind) {
     case corpus::SampleKind::kDynamic: kind = "dynamic"; break;
@@ -1335,7 +1307,7 @@ int Run(std::span<const std::string_view> args) {
   std::optional<abc::EntityOffset> performance_method;
   bool performance_summary = false, paths_only = false, shard_set = false;
   bool require_complete = false;
-  std::string_view target_profile;
+  std::string_view target_profile, record_option;
   bool value_source = false, language_source = false;
   Shard shard;
   abc::BundleDescriptor bundle_descriptor;
@@ -1367,7 +1339,16 @@ int Run(std::span<const std::string_view> args) {
     if (takes_no_value && option == "--json") { format = json_format; continue; }
     if (const auto removed = tools::ClassifyRemovedSourceOption(option))
       return cli_error("option '" + std::string(option) + "' has been removed", legacy, command, removed);
+    if (option == "--target-profile") {
+      if (!target_profile.empty()) return error("target profile was specified twice");
+      target_profile = value();
+      if (target_profile.empty()) return error("--target-profile requires a name");
+      continue;
+    }
     if (inspect) return error("unknown option '" + std::string(token) + "'");
+    // Remember only explicit ABC options, not defaults or environment settings.
+    if (record_option.empty() && option != "--output" && option != "-o" &&
+        option != "--require-complete") record_option = option;
     if (option == "--output" || option == "-o") {
       if (output) return error("output directory was specified twice");
       const auto name = value();
@@ -1375,10 +1356,6 @@ int Run(std::span<const std::string_view> args) {
       output = ArgPath(name);
       if (output->filename().empty() && output->has_relative_path())
         *output = output->parent_path();
-    } else if (option == "--target-profile") {
-      if (!target_profile.empty()) return error("target profile was specified twice");
-      target_profile = value();
-      if (target_profile.empty()) return error("--target-profile requires a name");
     } else if (option == "--workers" || option == "-j") {
       unsigned count = 0;
       if (requested_workers) return error("worker count was specified twice");
@@ -1486,15 +1463,34 @@ int Run(std::span<const std::string_view> args) {
     tools::ReportLimitFailure(std::cerr, limit);
     return EXIT_FAILURE;
   }
-  if (inspect) return Inspect(*input, format, limit);
+  if (output && output->filename().empty()) {
+    if (format == ResultFormat::kText)
+      WritePath(std::cerr << "abcd: choose a new output directory with -o (requested ", *output) << ")\n";
+    return Fail(ExportError::kDestination);
+  }
   const auto policy = cpu_policy.value_or(tools::CpuPolicy::kAuto);
-  const auto cpu = tools::DetectCpuPlan(policy);
+  const auto cpu = inspect ? tools::CpuPlan{} : tools::DetectCpuPlan(policy);
+  // Export timing includes file opening, snapshot and format selection.
+  const auto started = ExportClock::now();
+  auto opened = corpus::AbcFile::Open(*input);
+  auto* owned = std::get_if<std::unique_ptr<corpus::AbcFile>>(&opened);
+  if (!owned) {
+    if (inspect || format == ResultFormat::kText)
+      WritePath(std::cerr << "abcd: cannot open input ", *input) << '\n';
+    return Fail(ExportError::kOpen);
+  }
+  if (const auto failure = (*owned)->PrepareSnapshot())
+    return Fail(*failure == corpus::FileError::kChanged ? ExportError::kChanged : ExportError::kRead);
+  const auto route = tools::DispatchInput(**owned, output ? &*output : nullptr,
+      format != ResultFormat::kText, require_complete, target_profile, record_option);
+  if (const auto* status = std::get_if<int>(&route)) return *status;
+  if (inspect) return InspectAbc(**owned, *input, format, limit);
   const auto workers = requested_workers.value_or(tools::AutomaticWorkers(cpu));
   const auto host = iterator_binding_names ? std::optional{iterator_binding_names->Bindings()}
                                            : std::nullopt;
-  return Export(*input, *output, mode, source::kSourceContract, limit, debug_artifacts, std::move(shard),
-      performance_method, workers, performance_summary, cpu, bundle_descriptor, host ? &*host : nullptr,
-      format, require_complete, target_profile);
+  return ExportAbc(std::move(*owned), started, *output, mode, source::kSourceContract, limit,
+      debug_artifacts, std::move(shard), performance_method, workers, performance_summary,
+      cpu, bundle_descriptor, host ? &*host : nullptr, format, require_complete);
 }
 }  // namespace
 

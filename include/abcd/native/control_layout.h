@@ -113,6 +113,7 @@ struct AddressUse {
   // A direct register-offset access can still use its physical index when
   // the origin is outside the ABI. A split calculation cannot drop a term.
   bool CanNameBase(const Operation& op, std::uint32_t inputs) const {
+    if (op.memory.mode == AddressMode::kRuntimeScaled) return false;
     return !index.width || (inputs & (std::uint32_t{1} << index.input)) ||
            (!folded_offset && op.memory.mode == AddressMode::kRegisterOffset);
   }

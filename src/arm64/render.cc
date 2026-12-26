@@ -164,6 +164,22 @@ const char* FloatingBinaryName(Op op) {
       return nullptr;
   }
 }
+string LanePermutationExpression(native::LanePermutation permutation) {
+  using Order = native::LanePermutation::Order;
+  const auto name = [](Order order) {
+    switch (order) {
+      case Order::kZip: return "kZip";
+      case Order::kUnzip: return "kUnzip";
+      case Order::kTranspose: return "kTranspose";
+      case Order::kExtract: return "kExtract";
+      case Order::kNone: return "kNone";
+    }
+    return "kNone";
+  };
+  return string("abcd::native::LanePermutation{abcd::native::LanePermutation::Order::") +
+         name(permutation.order) + ", " + to_string(permutation.offset) + "}";
+}
+
 string PackedExpression(const Operation& op) {
   string expr;
   bool third = false, writes_status = false;
@@ -296,29 +312,9 @@ string PackedExpression(const Operation& op) {
             to_string(op.source_lane) + ")}";
   }
   const auto sources = reg(op.left) + ", " + right;
-  if (const auto permutation = op.Permutation()) {
-    using Order = native::LanePermutation::Order;
-    const auto name = [](Order order) {
-      switch (order) {
-        case Order::kZip:
-          return "kZip";
-        case Order::kUnzip:
-          return "kUnzip";
-        case Order::kTranspose:
-          return "kTranspose";
-        case Order::kExtract:
-          return "kExtract";
-        case Order::kNone:
-          return "kNone";
-      }
-      return "kNone";
-    };
-    return prefix + "ShuffleLanes<" + shape +
-           ">(abcd::native::LanePermutation{abcd::native::LanePermutation::"
-           "Order::" +
-           name(permutation.order) + ", " + to_string(permutation.offset) +
-           "}, " + sources + ");";
-  }
+  if (const auto permutation = op.Permutation())
+    return prefix + "ShuffleLanes<" + shape + ">(" + LanePermutationExpression(permutation) +
+           ", " + sources + ");";
   if (op.immediate && (op.op == Op::kOr || op.op == Op::kAndNot))
     return prefix + "MapLanes<" + shape + ">([](auto a) { return a " +
            (op.op == Op::kOr ? "| " : "& ~") + Constant(op.value, 64) +
@@ -1891,6 +1887,97 @@ native::Result Render(const native::StructuredFunction& function) {
     }
     if (o.SystemAccess()) {
       emit("  " + SystemAccessStatement(o) + "\n");
+      continue;
+    }
+    if (o.op == Op::kScalablePredicateInit) {
+      const auto predicate =
+          "abcd::arm64::ScalablePredicate::Initialize(s.sve_vector_bits(), " +
+          to_string(o.element_bits) + ", " + to_string(o.value) + ")";
+      const auto write = "s.write_sve_predicate(" + to_string(o.dst) + ", ";
+      if (o.flags) {
+        // PredTest(result, result, esize): an initialized prefix is nonempty
+        // exactly when bit zero is set. Both writes follow the checked read.
+        emit("  {\n    const auto predicate = " + predicate +
+             ";\n    s.n = (predicate.Bytes().front() & 1) != 0;\n"
+             "    s.z = s.c = !s.n;\n    s.v = false;\n    " + write + "predicate);\n  }\n");
+      } else {
+        emit("  " + write + predicate + ");\n");
+      }
+      continue;
+    }
+    if (o.ReadsScalablePredicates()) {
+      if (o.op == Op::kScalablePredicateCount && o.dst == kRegisters.zero) {
+        emit("  (void)s.sve_vector_bits();\n");
+        continue;
+      }
+      const auto read = [](unsigned id) {
+        return "s.read_sve_predicate(" + to_string(id) + ", vector_bits)";
+      };
+      const auto predicate_flags = [&](const string& expression) {
+        emit("    const auto flags = " + expression + ";\n"
+             "    s.n = flags.n;\n    s.z = flags.z;\n    s.c = flags.c;\n    s.v = false;\n");
+      };
+      const bool permutation = o.PermutesScalablePredicates();
+      const string first = permutation ? "left" : "mask";
+      emit("  {\n    const auto vector_bits = s.sve_vector_bits();\n"
+           "    const auto " + first + " = " + read(o.left) + ";\n"
+           "    const auto operand = " + (o.left == o.right ? first : read(o.right)) + ";\n");
+      if (permutation) {
+        emit("    const auto result = abcd::arm64::ScalablePredicate::Permute(vector_bits, " +
+             to_string(o.element_bits) + ", " + LanePermutationExpression(o.Permutation()) +
+             ", left, operand);\n    s.write_sve_predicate(" + to_string(o.dst) + ", result);\n");
+      } else if (o.op == Op::kScalablePredicateLogic) {
+        constexpr std::array names{"kAnd", "kBitClear", "kXor", "kSelect", "kOr",
+                                   "kOrNot", "kNor", "kNand"};
+        const auto action = static_cast<unsigned>(o.predicate_logic);
+        if (action >= names.size())
+          return Failure{point.Word(i) * 4, "invalid_predicate_logic", artifact::Stage::kRender};
+        const auto other = o.extra == o.left ? "mask" : o.extra == o.right
+                               ? "operand" : read(o.extra);
+        emit("    const auto other = " + other + ";\n"
+             "    const auto result = abcd::arm64::ScalablePredicate::Logic(vector_bits, "
+             "abcd::native::PredicateLogic::" + names[action] + ", mask, operand, other);\n");
+        // Do not read the governing mask after committing an aliased Pd.
+        if (o.flags)
+          predicate_flags("abcd::arm64::ScalablePredicatePair(vector_bits, mask, result.Bytes()).Test()");
+        emit("    s.write_sve_predicate(" + to_string(o.dst) + ", result);\n");
+      } else {
+        emit("    const abcd::arm64::ScalablePredicatePair predicates(vector_bits, mask, operand);\n");
+        if (o.op == Op::kScalablePredicateTest) {
+          predicate_flags("predicates.Test()");
+        } else {
+          emit("    " + Reg(o.dst, 64) + " = predicates.CountActive(" +
+               to_string(o.element_bits) + ");\n");
+        }
+      }
+      emit("  }\n");
+      continue;
+    }
+    if (o.ScalablePredicateMemory()) {
+      const string action = o.ReadsMemory() ? "LoadScalablePredicate" : "StoreScalablePredicate";
+      const auto base = o.memory.stack ? string("s.sp") : Reg(o.left, 64);
+      emit("  {\n    const auto vector_bits = s.sve_vector_bits();\n"
+           "    abcd::arm64::" + action + "(s, vector_bits, " + to_string(o.dst) + ", " + base +
+           ", " + to_string(o.displacement) + (o.memory.stack ? ", true);\n" : ", false);\n") + "  }\n");
+      continue;
+    }
+    if (o.ReadsScalableLength()) {
+      const auto length = "abcd::arm64::CountScalableElements(s.sve_vector_bits(), " +
+                          to_string(o.element_bits) + ", " + to_string(o.value) + ", " +
+                          to_string(o.displacement) + ")";
+      if (o.destination_stack)
+        return Failure{point.Word(i) * 4, "unproven_scalable_stack", artifact::Stage::kRender};
+      if (o.dst == kRegisters.zero) {
+        // Even a discarded XZR result must perform the checked state read.
+        emit("  (void)" + length + ";\n");
+      } else if (o.op == Op::kScalableLengthAdd) {
+        const auto base = o.left_stack ? string("s.sp") : Reg(o.left, 64);
+        // Check the active length before reading the base and committing Rd.
+        emit("  {\n    const auto delta = " + length + ";\n    " +
+             Reg(o.dst, 64) + " = " + base + " + delta;\n  }\n");
+      } else {
+        emit("  " + Reg(o.dst, 64) + " = " + length + ";\n");
+      }
       continue;
     }
     if (o.EnvironmentTransfer()) {

@@ -32,6 +32,19 @@
 
 不指定 `-o` 时，输出目录位于输入文件旁，名称由完整文件名和时间戳组成。目标已存在时会另建目录，避免覆盖。以程序报告的实际路径为准，中断后已写出的文件仍会保留。
 
+## ELF64/arm64（`feat/elf`）
+
+此分支也能检查 arm64 ELF 的函数范围，并按函数导出 `.pseudo.c`。按内容选择格式，不依赖扩展名。`inspect` 和 `decompile` 接受同一个目标配置：
+
+```sh
+./abcd i app.elf --target-profile arm64+cssc --json
+./abcd d app.elf --target-profile arm64+cssc -o elf-output --json
+```
+
+`arm64+sve` 可恢复 `CNTB/CNTH/CNTW/CNTD` 与 `RDVL` 标量查询、以通用寄存器为目的的 `ADDVL/ADDPL`、标量 `INCB/H/W/D` 和 `DECB/H/W/D`。非流式谓词操作包括初始化、`PTEST`、基础 `CNTP`、布尔逻辑和 `ZIP/UZP/TRN` 排列。生成代码依赖目标执行上下文提供经检查的 SVE 向量长度；谓词使用独立的 P 寄存器。动态写 SP、未列出的 SVE 指令和 SME 流式模式不在上述范围内。
+
+ELF 导出要求新目录。`manifest.json` 区分已恢复和拒绝的函数；不保证还原原始类型和源码。未支持的变体调用约定不按普通 AAPCS64 恢复。ABC 专用的 `--shard`、`--entities`、`--workers`、`--performance-summary` 等选项不能用于 ELF。覆盖边界和测试要求见[多制品规格](docs/design/native-artifacts.md)与[统一入口和版本验证](docs/design/unified-frontend-phi.md)。
+
 ## 输出文件与后缀
 
 默认在输出目录中直接生成源码。**后缀表示导出的代码形式**，不能据此确定原文件的扩展名或恢复是否完整。

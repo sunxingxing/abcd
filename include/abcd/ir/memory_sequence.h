@@ -15,10 +15,25 @@ struct MemoryStep {
 struct MemorySequence {
   unsigned count = 0;
   unsigned step_bytes = 0;
+  bool count_is_runtime = false;
 
-  // An opaque effect (including a call) has no known extent or step.
+  static constexpr MemorySequence Runtime(unsigned step_bytes) {
+    return {0, step_bytes, true};
+  }
+
+  // Bind only to a count observed for this execution, not an estimated
+  // extent from another site. The static descriptor remains unchanged.
+  constexpr std::optional<MemorySequence> BindCount(unsigned observed) const {
+    if (!count_is_runtime) return {};
+    const MemorySequence bound{observed, step_bytes};
+    if (!bound.Bytes()) return {};
+    return bound;
+  }
+
+  // An opaque effect has no known step. A runtime sequence has a step
+  // but no projected extent (or fault ordinal) until it is bound.
   constexpr unsigned Bytes() const {
-    if (!count || step_bytes > std::numeric_limits<unsigned>::max() / count)
+    if (count_is_runtime || !count || step_bytes > std::numeric_limits<unsigned>::max() / count)
       return 0;
     return count * step_bytes;
   }

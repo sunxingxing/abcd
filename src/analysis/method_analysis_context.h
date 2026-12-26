@@ -5,6 +5,7 @@
 #define ABCD_ANALYSIS_METHOD_ANALYSIS_CONTEXT_H_
 
 #include <memory>
+#include "abcd/graph/phi_incoming.h"
 #include "phased_availability_scope.h"
 #include "value_phi.h"
 
@@ -20,12 +21,12 @@ std::variant<ValueUseTopology, ValueGraphError> VerifyValueUseTopology(
     const ValueProgram& program);
 
 // Materialized only when a normal-flow consumer asks for availability.
-// Predecessor counts are needed only for live phis.
+// Incoming-edge slots are needed only for live phis.
 struct NormalFlowAnalysis {
   DominatorTree dominators;
   std::shared_ptr<const DominatorTree> retained;
   const DominatorTree& Dominators() const { return retained ? *retained : dominators; }
-  std::vector<std::size_t> predecessors;
+  graph::PhiIncoming phi_incoming;
 };
 
 // Per active method occurrence. No cache lives on the worker between

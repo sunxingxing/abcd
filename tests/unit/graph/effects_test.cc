@@ -356,6 +356,23 @@ bool CheckNative() {
   op.op = Op::kNop;
   return !native::ProjectEffects(op).Observable() && ir::Effects{}.Observable();
 }
+constexpr bool CheckRuntimeMemorySequence() {
+  // A step width alone is not a byte extent or a valid fault ordinal.
+  const auto variable = ir::MemorySequence::Runtime(4);
+  if (variable.Bytes() || variable.At(0) || variable.BindCount(0) ||
+      variable.BindCount(std::numeric_limits<unsigned>::max()) ||
+      ir::MemorySequence{3, 4}.BindCount(3))
+    return false;
+  const auto bound = variable.BindCount(3);
+  if (!bound || bound->Bytes() != 12 || bound->At(3) || variable.Bytes()) return false;
+  for (unsigned ordinal = 0; ordinal < 3; ++ordinal) {
+    const auto step = bound->At(ordinal);
+    if (!step || step->offset != ordinal * 4 || step->bytes != 4) return false;
+  }
+  return true;
+}
+static_assert(CheckRuntimeMemorySequence());
+
 }  // namespace
 int main() {
   if (!CheckLanguage()) return 1;
