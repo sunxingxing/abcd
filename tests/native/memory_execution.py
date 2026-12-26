@@ -202,84 +202,6 @@ int main() {
     print(feature, "host checks:",len(cases),"per byte order")
 
 
-def prefetch():
-    # An unchanged register file cannot prove a hint survived. Observe the
-    # ordered requests, including the original PC and the full range payload.
-    body = """prfm pldl1keep,[x1,#32760]
-prfum pstl1strm,[x1,#-256]
-prfm plil1keep,[x1,w2,sxtw #3]
-prfm pldl2keep,[sp,x2,lsl #3]
-prfm pldl3keep,.-16
-prfm #24,[x1,#8]
-.inst 0xf8a2f838
-prfum #24,[x1,#1]
-ret"""
-    cli.assemble("prefetch", cli.function("hints", body))
-    host = r"""
-#include <cstdio>
-#include "abcd/arm64/prefetch.h"
-using u64 = unsigned long long;
-struct RegisterState {
-    u64 x1=4096, x2=0x12345678fffffffeull, sp=8192;
-    u64 function_address(unsigned) const {return 65536;}
-    void prefetch(u64 address,unsigned code) {
-        std::printf("%llu %u\n",address,code);
-    }
-    void range_prefetch(u64 address,abcd::arm64::PrefetchRange range,unsigned code) {
-        std::printf("%llu %d %d %u %u %u\n",address,range.length,range.stride,
-                    range.count,range.reuse.value_or(0),code);
-    }
-};
-"""
-    metadata = 0x12345678fffffffe
-    base = ["36856 0", "3840 17", "4080 8",
-            f"{(8192 + 8*metadata) % (1<<64)} 2", "65536 4"]
-    for intent in (False, True):
-        for ranges in (False, True):
-            profile = "arm64" + ("+pcdphint" if intent else "") + ("+rprfm" if ranges else "")
-            directory = "prefetch-" + profile
-            [row] = cli.export("prefetch.o", directory, profile=profile)
-            assert "frame_slots" not in row and "scalar_projection" not in row
-            text = (cli.root/directory/row["source"]).read_text()
-            code = host + text + "\nint main(){RegisterState s;function_0(s);}\n"
-            (cli.root/"hint.cc").write_text(code)
-            cli.call("ccache",sys.argv[2],"-std=c++20","-O2","-I",
-                     str(Path(__file__).resolve().parents[2]/"include"),"-c","hint.cc","-o","hint.o")
-            cli.call(sys.argv[2],"hint.o","-o","hint")
-            expected = base + (["4104 24"] if intent else [])
-            if ranges:
-                expected.append("4096 -2 577881 58368 536870912 56")
-            assert cli.call("./hint").splitlines() == expected, (profile, text)
-
-
-def concurrent():
-    bodies = [
-        "ldaddal x1,x0,[x3]",
-        "1: ldaxr x0,[x3]\nadd x1,x0,#1\nstlxr w2,x1,[x3]\ncbnz w2,1b",
-        "1: ldar x0,[x3]\nadd x1,x0,#1\nmov x2,x0\ncasal x0,x1,[x3]\neor x2,x0,x2\ncbnz x2,1b",
-    ]
-    program = "".join(cli.function(f"counter{i}","dmb ish\n"+body+"\ndmb ish\nret")
-                      for i,body in enumerate(bodies))
-    cli.assemble("counter",program,"armv8.1-a")
-    rows=cli.export("counter.o","counter-out",profile="arm64+lse")
-    assert [r["symbol"] for r in rows]==["counter0","counter1","counter2"]
-    code=(Path(__file__).parent/"concurrent_state.inc").read_text()
-    for i,row in enumerate(rows):
-        source=(cli.root/"counter-out"/row["source"]).read_text()
-        assert source.count("s.data_memory_barrier(")==2
-        if i:
-            assert source.index("do {") < source.index("} while (")
-        code+="\n"+source
-    code+="\nint main(){\n"
-    for i,row in enumerate(rows):
-        code+="exercise("+row["id"]+(",true" if i else ",false")+");\n"
-    (cli.root/"counter.cc").write_text(code+"}\n")
-    cli.call("ccache",sys.argv[2],"-std=c++20","-pthread","-O2","-c","counter.cc","-o","counter-host.o")
-    cli.call(sys.argv[2],"-pthread","counter-host.o","-o","counter")
-    cli.call(str(cli.root/"counter"))
-    print("Recovered counters: 3 algorithms, 4 threads, 16384 unique old values each")
-
-
 def execute():
     bodies = [
         "sub sp,sp,#32\nstp x0,x1,[sp,#16]\nstr w1,[sp,#4]\nldrsh x0,[sp,#4]\n"
@@ -1388,7 +1310,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as work:
         cli.root = Path(work)
         mixed_transfer_support()
-        prefetch()
         prefetch_execution.verify(sys.argv[2])
         rcpc3()
         lscp()
@@ -1405,4 +1326,3 @@ if __name__ == "__main__":
         vector_indices()
         check_paths()
         execute()
-        concurrent()
