@@ -373,28 +373,32 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         PlanFrameSlots(flow.graph, target.roles, std::move(frame_accesses));
   if (!effects.cleanup) {
     layout.address_calls = calls;
-    // Keep faulting reads out of the pure scalar interface. Only the ABI
-    // result may change, and only after the access succeeds.
+    // A single plain transfer can name its arguments without becoming a
+    // pure scalar call. External writes still require caller alias proofs.
     if (flow.instructions == 2 && flow.graph.size() >= 2 && flow.graph[0].operation &&
         flow.graph[1].operation && flow.graph[1].operation->PlainReturn() &&
         flow.graph[1].operation->left == target.roles.link) {
       const auto& op = *flow.graph[0].operation;
       const auto& access = op.memory;
-      if (op.op == Op::kLoad && op.GeneralData() && op.dst == Policy::scalar.result &&
-          op.left < 32 && layout.addresses.reads == (std::uint32_t{1} << op.left) &&
+      const bool load = op.op == Op::kLoad && op.dst == Policy::scalar.result;
+      const bool store = op.op == Op::kStore && op.dst < 32 && op.dst != op.left &&
+                         op.dst != target.roles.zero && (Policy::scalar.inputs & (1u << op.dst)) &&
+                         (access.bits == 8 || access.bits == 16 || access.bits == 32 || access.bits == 64);
+      if ((load || store) && op.GeneralData() && op.left < 32 &&
+          (load ? layout.addresses.reads : layout.addresses.writes) == (1u << op.left) &&
           !access.stack && !access.pair && !access.Authenticated() && !access.discard_result &&
           !access.exclusive && access.order == MemoryOrder::kPlain) {
-        if (access.mode == AddressMode::kOffset && !access.Indexed()) {
-          layout.load_result = op.dst;
-        } else if (access.mode == AddressMode::kRegisterOffset && !access.register_post_index &&
-                   layout.indexed_accesses.size() == 1 && layout.address_uses.size() == 1) {
+        bool named = access.mode == AddressMode::kOffset && !access.Indexed();
+        if (access.mode == AddressMode::kRegisterOffset && !access.register_post_index &&
+            layout.indexed_accesses.size() == 1 && layout.address_uses.size() == 1) {
           // Require a named ABI input, never the physical-register fallback.
           const auto& use = layout.address_uses.front();
-          if (!use.site && use.input == op.left && use.index.input == op.right &&
-              op.right != op.left && !use.folded_offset && !use.displacement &&
-              (use.index.width == 32 || use.index.width == 64))
-            layout.load_result = op.dst;
+          named = !use.site && use.input == op.left && use.index.input == op.right &&
+                  op.right != op.left && (!store || op.right != op.dst) &&
+                  !use.folded_offset && !use.displacement &&
+                  (use.index.width == 32 || use.index.width == 64);
         }
+        if (named) (load ? layout.load_result : layout.store_input) = op.dst;
       }
     }
     layout.scalar_calls = std::move(effects.scalar_calls);

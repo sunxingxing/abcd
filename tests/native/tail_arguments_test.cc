@@ -94,6 +94,19 @@ setup:
 .else
   mov x2,#0
 .endif
+.ifdef store_case
+  mov x1,#0x2211
+  movk x1,#0x4433,lsl #16
+  movk x1,#0x6655,lsl #32
+  movk x1,#0x8877,lsl #48
+  mov x2,#1
+.ifdef word_index
+  movk x2,#1,lsl #32
+.endif
+.ifdef negative_index
+  mov w2,#-1
+.endif
+.endif
   mov x19,#19
   mov x29,#29
   adr x30,finished
@@ -108,6 +121,32 @@ stack_top:
 string Function(const string& name, const string& body) {
   return ".text\n.global " + name + "\n.type " + name + ", %function\n" + name +
          ":\n" + body + "\n.size " + name + ", .-" + name + "\n";
+}
+
+nlohmann::json ExportGuest(const char* cli) {
+  RunTo({"ccache", "aarch64-linux-gnu-gcc", "-c", "guest.S", "-o", "guest.o"});
+  RunTo({"aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-o", "guest", "guest.o"});
+  RunTo({"qemu-aarch64", "guest"}, "expected");
+  RunTo({cli, "d", "--json", "guest", "-o", "out", "--require-complete"}, "report");
+  const auto entries = nlohmann::json::parse(Read("out/manifest.json")).at("entries");
+  Require(nlohmann::json::parse(Read("report")).at("written") == entries.size(), "incomplete export");
+  return entries;
+}
+
+string CompareHost(std::ofstream& host, const char* compiler, const string& source) {
+  host << R"(
+  u64 regs[]{s.x0,s.x1,s.x2,s.x19,s.x29,s.x30};
+  std::fwrite(regs, sizeof(regs), 1, stdout);
+  std::fwrite(s.memory.data(), 1, s.memory.size(), stdout);
+}
+)";
+  host.close();
+  RunTo({"ccache", compiler, "-std=c++20", "-O2", "-c", "host.cc", "-o", "host.o"});
+  RunTo({compiler, "host.o", "-o", "host"});
+  RunTo({"./host"}, "actual");
+  const auto bytes = Read("actual");
+  Require(bytes.size() == 176 && bytes == Read("expected"), "state mismatch\n" + source);
+  return bytes;
 }
 
 enum class Kind {
@@ -150,14 +189,9 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
                            << (test.kind == Kind::SignedIndex ? ".equ signed_index, 1\n" : "")
                            << (copied ? ".equ copied_address, 1\n" : "") << start
                            << (reverse ? leaf + worker + caller : caller + worker + leaf);
-  RunTo({"ccache", "aarch64-linux-gnu-gcc", "-c", "guest.S", "-o", "guest.o"});
-  RunTo({"aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-o", "guest", "guest.o"});
-  RunTo({"qemu-aarch64", "guest"}, "expected");
-  RunTo({cli, "d", "--json", "guest", "-o", "out", "--require-complete"}, "report");
-  const auto entries = nlohmann::json::parse(Read("out/manifest.json")).at("entries");
+  const auto entries = ExportGuest(cli);
   const auto count = wrapper ? 3u : 2u;
-  Require(entries.size() == count && nlohmann::json::parse(Read("report")).at("written") == count,
-          "incomplete export");
+  Require(entries.size() == count, "incomplete export");
   const auto& outer = entries.at(reverse ? count - 1 : 0);
   const auto worker_index = reverse ? count - 2 : 1;
   const auto& target = entries.at(worker_index);
@@ -392,21 +426,69 @@ template <class T> T ror_masked(T value, T count) {
   }
   host << outer.at("id").get<string>() << "(s);\n";
   if (address) host << "  if (s.x3 != 112) return 1;\n";
-  host << "  if (s.sp != " << (address ? 96 : 128) << ") return 1;" << R"(
-  u64 regs[]{s.x0,s.x1,s.x2,s.x19,s.x29,s.x30};
-  std::fwrite(regs, sizeof(regs), 1, stdout);
-  std::fwrite(s.memory.data(), 1, s.memory.size(), stdout);
-}
-)";
-  host.close();
-  RunTo({"ccache", compiler, "-std=c++20", "-O2", "-c", "host.cc", "-o", "host.o"});
-  RunTo({compiler, "host.o", "-o", "host"});
-  RunTo({"./host"}, "actual");
-  const auto bytes = Read("actual");
-  Require(bytes.size() == 176 && bytes == Read("expected"), "state mismatch\n" + source);
+  host << "  if (s.sp != " << (address ? 96 : 128) << ") return 1;\n";
+  const auto bytes = CompareHost(host, compiler, source);
   const std::array<std::uint64_t, 6> regs{test.x0, test.x1, test.x2, 19, 29, 0x400004};
   Require(std::memcmp(bytes.data(), regs.data(), sizeof(regs)) == 0, source);
 }
+
+struct StoreCase {
+  string instruction, type;
+  unsigned bytes, index_bits, offset;
+};
+
+void CompareStore(const StoreCase& test, const char* cli, const char* compiler, const string& state) {
+  const bool word = test.index_bits == 32;
+  const bool negative = test.offset < 112;
+  const auto index = negative ? 0xffffffffull : word ? 0x100000001ull : 1ull;
+  std::ofstream("guest.S") << ".equ entry_x0, 41\n.equ first_word, -2\n"
+                              ".equ address_case, 1\n.equ store_case, 1\n"
+                           << (word ? ".equ word_index, 1\n" : "")
+                           << (negative ? ".equ negative_index, 1\n" : "")
+                           << start << Function("outer", test.instruction + "\nret");
+  const auto entries = ExportGuest(cli);
+  Require(entries.size() == 1 && entries.at(0).at("id") == "function_0", entries.dump());
+  const auto& entry = entries.at(0);
+  const auto inputs = nlohmann::json::array({
+      {{"register", 3}, {"read", false}, {"write", true}, {"indexed", test.index_bits != 0}}});
+  Require(entry.at("address_inputs") == inputs, entry.dump());
+  const auto source = Read(fs::path("out") / entry.at("source").get<string>());
+  const string parameter = word ? ", const u32 index2" : test.index_bits ? ", const u64 index2" : "";
+  const string argument = word ? ", u32(s.x2)" : test.index_bits ? ", s.x2" : "";
+  const string signature = "void write_0(RegisterState& s, const u64 address3" + parameter +
+                           ", const " + test.type + " input1) {";
+  const string adapter = "void function_0(RegisterState& s) {\n  write_0(s, s.x3" + argument + ", ";
+  Require(source.find(signature) != string::npos && source.find(adapter) != string::npos, source);
+
+  std::ofstream host("host.cc");
+  host << state << '\n' << source << R"(
+int main() {
+  RegisterState s;
+  s.sp = 96; s.x0 = 41; s.x1 = 0x8877665544332211ull;
+  s.x2 = )" << index << R"(ull; s.x3 = 112; s.x30 = 0x400004;
+  s.write<64, false>(112, ~1ull, false, true);
+  s.write<64, false>(120, ~2ull, false, true);
+  auto failed = s;
+  failed.fault = failed.accesses;
+  try {
+    function_0(failed);
+    return 1;
+  } catch (int error) {
+    if (error != 1 || failed.accesses != s.accesses + 1 || failed.last_stack ||
+        !failed.last_tag_check || failed.memory != s.memory || failed.x0 != s.x0 ||
+        failed.x1 != s.x1 || failed.x2 != s.x2 || failed.x3 != s.x3 ||
+        failed.sp != s.sp || failed.x30 != s.x30) return 2;
+  }
+  auto expected = s.memory;
+  for (unsigned i = 0; i < )" << test.bytes << R"(; ++i)
+    expected[)" << test.offset << R"( + i] = s.x1 >> (8 * i);
+  function_0(s);
+  if (s.memory != expected || s.accesses != failed.accesses || s.last_stack ||
+      !s.last_tag_check || s.sp != 96 || s.x3 != 112) return 3;
+)";
+  CompareHost(host, compiler, source);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) try {
@@ -839,7 +921,21 @@ int main(int argc, char** argv) try {
       Compare(test, reverse, cli.c_str(), argv[2], state);
     }
   }
-  std::cout << 2 * std::size(cases) << " tail layouts matched 176 bytes of registers and stack each\n";
+  const StoreCase stores[] = {
+      {"str x1,[x3]", "u64", 8, 0, 112},
+      {"strb w1,[x3]", "std::uint8_t", 1, 0, 112},
+      {"strh w1,[x3]", "std::uint16_t", 2, 0, 112},
+      {"str w1,[x3]", "u32", 4, 0, 112},
+      {"str x1,[x3,x2,lsl #3]", "u64", 8, 64, 120},
+      {"str w1,[x3,w2,uxtw #2]", "u32", 4, 32, 116},
+      {"strh w1,[x3,w2,sxtw #1]", "std::uint16_t", 2, 32, 110},
+  };
+  for (const auto& test : stores) {
+    cli_fixture::Workspace workspace;
+    CompareStore(test, cli.c_str(), argv[2], state);
+  }
+  std::cout << 2 * std::size(cases) << " tail layouts and " << std::size(stores)
+            << " store leaves matched 176 bytes of registers and stack each\n";
   return 0;
 } catch (const std::exception& error) {
   std::cerr << fs::current_path() << ": " << error.what() << '\n';

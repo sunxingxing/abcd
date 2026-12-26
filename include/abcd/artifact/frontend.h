@@ -115,6 +115,9 @@ struct Source {
   AddressInputs forwarded_addresses{};
   // Single faulting read. The adapter commits this register on success only.
   std::optional<unsigned> load_result{};
+  // Stateful leaf only. Never authorizes a caller to assume private writes.
+  std::optional<unsigned> store_input{};
+  unsigned store_bits = 0;
 };
 using Result = std::variant<Source, Failure>;
 struct Description {
