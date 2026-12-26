@@ -138,6 +138,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         for (const auto& f : functions) {
           const auto id = "function_" + std::to_string(entries.size());
           Json row = {{"id", id}, {"symbol", f.name}, {"size", f.code.size()}};
+          if (!f.aliases.empty()) row["aliases"] = f.aliases;
           if (f.evidence == artifact::Evidence::kFrameRange)
             row["evidence"] = "frame_range";
           else if (f.evidence == artifact::Evidence::kEntry)

@@ -127,6 +127,8 @@ struct Function {
   std::shared_ptr<const ExceptionTable> exceptions{};
   // A linkage hint only. The runtime must confirm the actual binding.
   bool resume_candidate = false;
+  // Other function symbols at this exact location, excluding the primary name.
+  std::vector<std::string_view> aliases{};
 };
 enum class Architecture { kArm64 };
 enum class ByteOrder { kLittle, kBig };

@@ -182,6 +182,8 @@ void VariantCallingConvention(const string& cli) {
                               (big ? "be-" : "le-") + image;
         const auto entries = PartialExport(cli, image, output);
         Require(entries.at("plain").at("refused") == "unsupported_variant_pcs", output + ": plain");
+        Require(entries.at("plain").at("aliases") == Json::array({"alt"}),
+                output + ": variant alias lost");
         Require(entries.at("caller").at("refused") == "unresolved_call_target", output + ": caller");
         Require(entries.at("tail").at("refused") == "external_target", output + ": tail");
         Require(entries.at("other").contains("source"), output + ": other");

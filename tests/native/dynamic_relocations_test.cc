@@ -121,6 +121,55 @@ struct SharedObject {
     }
   }
 };
+#define CHECK(x)                                     \
+  do {                                               \
+    if (!(x)) {                                      \
+      std::cerr << "assertion " << __LINE__ << "\n"; \
+      std::exit(1);                                  \
+    }                                                \
+  } while (false)
+void CheckAliases(SharedObject image) {
+  image.Initialize();
+  // Relocate the dynamic symbol table to leave room for another entry.
+  constexpr unsigned symbols = 400;
+  image.Tag(3, 6, symbols);
+  image.Tag(2, 10, 5);
+  image.bytes[SharedObject::strings + 3] = 'g';
+  image.Put(SharedObject::hash + 4, 4, 3);
+  if (image.sections) {
+    image.Section(2, 3, 2, SharedObject::strings, 5, 0);
+    image.Section(3, 11, 2, symbols, 72, 24, 2, 1);
+  }
+  image.Put(SharedObject::rela, 8, SharedObject::slots);
+  image.Put(SharedObject::rela + 8, 8, 1027);
+  for (bool first : {false, true}) {
+    const auto primary = symbols + (first ? 48 : 24);
+    const auto alias = symbols + (first ? 24 : 48);
+    for (unsigned at : {primary, alias}) {
+      image.Put(at, 4, at == primary ? 1 : 3);
+      image.bytes[at + 4] = 0x12;
+      image.Put(at + 6, 2, 1);
+      image.Put(at + 8, 8, SharedObject::code);
+      image.Put(at + 16, 8, at == primary ? 8 : 0);
+    }
+    image.bytes[primary + 5] = 2;  // STV_HIDDEN
+    for (bool visible : {true, false}) {
+      image.bytes[alias + 5] = visible ? 0 : 2;
+      auto result =
+          SelectFrontend(image.bytes)
+              ->Visit(image.bytes, [&](const Backend& backend) {
+                CHECK(backend.Functions().size() == 1);
+                const auto& fn = backend.Functions().front();
+                CHECK(fn.name == "f");
+                CHECK(fn.aliases.size() == 1 && fn.aliases.front() == "g");
+                CHECK(fn.preemptible == visible);
+                CHECK(std::holds_alternative<Source>(backend.Recover(0)));
+                return 0;
+              });
+      CHECK(std::get<int>(result) == 0);
+    }
+  }
+}
 void Check(SharedObject image) {
   constexpr auto rejected = "dynamic_binding_unverified";
   constexpr auto overlap = "unresolved_relocation";
@@ -155,5 +204,8 @@ void Check(SharedObject image) {
 int main() {
   for (bool big : {false, true})
     for (bool sections : {false, true})
-      for (bool jump : {false, true}) Check({big, sections, jump});
+      for (bool jump : {false, true}) {
+        Check({big, sections, jump});
+        CheckAliases({big, sections, jump});
+      }
 }
