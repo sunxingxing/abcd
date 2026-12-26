@@ -568,6 +568,17 @@ Result CallIndex::Recover(std::size_t index) const {
     return *failure;
   }
   using Step = graph::ComponentStep<std::size_t>;
+  auto attach_store = [&](CallFrame& caller, std::size_t site, const Published& proof) {
+    const auto& op = *caller.flow.graph[site].operation;
+    // AAPCS validates a restored frame at the terminal transfer. No live
+    // save belongs to this caller afterwards. An enclosing BL still cannot
+    // assume the destination is disjoint from its own stack.
+    if (op.op != Op::kTailCall || !op.PlainDirectCall()) return false;
+    caller.effects.private_writes = false;
+    caller.effects.no_abrupt = false;
+    proof.Attach(caller.effects, site);
+    return true;
+  };
   auto advance = [&](std::size_t current) -> Step {
     auto& frame = at(current);
     while (frame.cursor < frame.flow.calls.size()) {
@@ -578,6 +589,10 @@ Result CallIndex::Recover(std::size_t index) const {
       if (summary.Status() == Summary::kPrivateNoAbrupt || summary.Status() == Summary::kPrivate) {
         frame.effects.no_abrupt &= summary.Status() == Summary::kPrivateNoAbrupt;
         summary.Attach(frame.effects, site);
+        continue;
+      }
+      if (summary.Status() == Summary::kSingleStore) {
+        if (!attach_store(frame, site, summary)) return {Step::kReject};
         continue;
       }
       if (summary.Status() == Summary::kUnproven) return {Step::kReject};
@@ -608,6 +623,25 @@ Result CallIndex::Recover(std::size_t index) const {
     if (recursive &&
         (!proven || !HasReturnPaths(root, frames, active, current)))
       return false;
+    if (!recursive && !proven && frame.effects.has_return_path &&
+        frame.flow.calls.empty() && !frame.effects.cleanup) {
+      const auto* leaf = std::get_if<Source>(&result);
+      if (leaf && leaf->store_bits) {
+        const auto proof = Published::From(Summary::kSingleStore, *leaf);
+        if (proof.Status() == Summary::kSingleStore) {
+          publish(frame.id, proof);
+          if (!current) {
+            output.emplace(std::move(result));
+            return true;
+          }
+          // Retire the proven leaf even if this caller cannot consume it.
+          // Otherwise reject() would poison later compatible tail sites.
+          frames.resize(current - 1);
+          auto& caller = at(parent);
+          return attach_store(caller, caller.flow.calls[caller.cursor - 1], proof);
+        }
+      }
+    }
     if (current && !proven) return false;
     // An abrupt effect propagates to every member of a strongly connected
     // component. Internal calls add no independent source of abrupt effects.

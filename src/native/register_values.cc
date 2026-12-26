@@ -586,7 +586,7 @@ class RegisterValues {
                                        std::span<const ScalarCall> tails,
                                        ScalarConvention convention, ScalarPlan& projection,
                                        JoinMode mode, std::span<const ScalarCall> ordinary,
-                                       std::span<const AddressCall> readers);
+                                       std::span<const AddressCall> memory_calls);
 
   RegisterFacts Run() {
     if (!SelectRegisters() || tracked_.Empty()) return {};
@@ -1688,7 +1688,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     std::uint32_t candidates, std::span<const ScalarCall> tails,
     ScalarConvention convention, ScalarPlan& projection,
     JoinMode mode, std::span<const ScalarCall> ordinary,
-    std::span<const AddressCall> readers) {
+    std::span<const AddressCall> memory_calls) {
   auto* computation = mode == JoinMode::kComputation ? &projection : nullptr;
   const bool state_leaf = (computation || mode == JoinMode::kStateLeaf) &&
                           tails.empty() && ordinary.empty();
@@ -1765,7 +1765,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     }
   };
   auto tail = tails.begin();
-  auto reader = readers.begin();
+  auto memory_call = memory_calls.begin();
   Lift([&](Id block, std::size_t i, const Operation& op) {
     if (flow_.graph[i].leader) pending = tracked_;
     if (Branch(op.op)) {
@@ -1798,13 +1798,14 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
                                ScalarMemoryData(op, roles_) && tracked_.Has(op.dst);
       if (scalar_data && op.op == Op::kStore) plan[i].left = read(block, op.dst);
       const AddressCall* load = nullptr;
-      if (reader != readers.end() && op.PlainDirectCall()) {
-        while (reader != readers.end() && reader->site < i) ++reader;
-        if (reader != readers.end() && reader->site == i && reader->load_result) {
-          load = &*reader;
-          // Capture operands before the result can replace its own base.
-          // Unlike a pure call, no argument can bypass publication.
-          capture(block, static_cast<Id>(i), load->OperandMask() & pending.core);
+      if (memory_call != memory_calls.end() && op.PlainDirectCall()) {
+        while (memory_call != memory_calls.end() && memory_call->site < i) ++memory_call;
+        if (memory_call != memory_calls.end() && memory_call->site == i &&
+            (memory_call->load_result || (memory_call->store_bits && op.op == Op::kTailCall))) {
+          // Capture base, index and data by value. A fault can observe all
+          // pre-call writes, even when the helper consumes only their low bits.
+          capture(block, static_cast<Id>(i), memory_call->OperandMask() & pending.core);
+          if (memory_call->load_result) load = &*memory_call;
         }
       }
       // An effect may observe the whole architectural file, including on
@@ -2522,7 +2523,7 @@ static bool ValidCallShape(const ScalarCall& call, const RegisterRoles& roles,
 ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                            ScalarConvention convention,
                            std::span<const ScalarCall> tails,
-                           std::span<const AddressCall> readers) {
+                           std::span<const AddressCall> memory_calls) {
   if (!roles.Valid() || roles.size > 32 || flow.graph.empty() ||
       flow.graph.size() > UINT32_MAX || !flow.leaders ||
       flow.leaders > flow.graph.size() || flow.has_register_jumps ||
@@ -2649,30 +2650,40 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       }
     }
   }
-  // Validate the sorted reader projection before creating any identities.
-  // A single site cannot simultaneously be a pure helper and a memory read.
+  // Only concrete helper signatures supply operands. Forwarded address
+  // evidence by itself does not describe a call's data or result registers.
   std::uint32_t loaded = 0;
-  std::size_t next_reader = 0;
+  std::size_t next_memory = 0;
   auto scalar_site = tails.begin();
-  for (const auto& reader : readers) {
-    if (reader.site < next_reader || reader.site >= flow.graph.size()) return {};
-    next_reader = reader.site + 1;
-    if (!reader.load_result) continue;
-    while (scalar_site != tails.end() && scalar_site->site < reader.site) ++scalar_site;
-    if ((scalar_site != tails.end() && scalar_site->site == reader.site) ||
-        *reader.load_result != convention.result || *reader.load_result >= roles.size ||
-        !std::has_single_bit(reader.inputs.reads) || reader.inputs.writes ||
-        (reader.load_bits != 32 && reader.load_bits != 64) ||
-        (reader.index_width && reader.index_width != 32 && reader.index_width != 64) ||
-        reader.inputs.indexed != (reader.index_width ? reader.inputs.reads : 0u) ||
-        (reader.signed_index && reader.index_width != 32) ||
-        (!reader.index_width && reader.index_input) ||
-        reader.index_input >= 32 || reader.index_input >= roles.size ||
-        (reader.OperandMask() & ~convention.inputs)) return {};
-    const auto& op = flow.graph[reader.site].operation;
-    if (!op || !op->PlainDirectCall()) continue;
-    consumed |= reader.OperandMask();
-    if (op->op == Op::kCall) loaded |= std::uint32_t{1} << *reader.load_result;
+  for (const auto& call : memory_calls) {
+    if (call.site < next_memory || call.site >= flow.graph.size()) return {};
+    next_memory = call.site + 1;
+    if (!call.load_result && !call.store_bits && !call.store_input) continue;
+    while (scalar_site != tails.end() && scalar_site->site < call.site) ++scalar_site;
+    if (scalar_site != tails.end() && scalar_site->site == call.site) return {};
+    if (call.load_result) {
+      if (call.store_bits || call.store_input || call.inputs.writes ||
+          *call.load_result != convention.result || *call.load_result >= roles.size ||
+          (call.load_bits != 32 && call.load_bits != 64)) return {};
+    } else {
+      if (call.inputs.reads || (call.store_input && *call.store_input >= roles.size) ||
+          (call.store_bits != 8 && call.store_bits != 16 &&
+           call.store_bits != 32 && call.store_bits != 64)) return {};
+    }
+    const auto base = call.inputs.Registers();
+    if (!std::has_single_bit(base) ||
+        (call.index_width && call.index_width != 32 && call.index_width != 64) ||
+        call.inputs.indexed != (call.index_width ? base : 0u) ||
+        (call.signed_index && call.index_width != 32) ||
+        (!call.index_width && call.index_input) || call.index_input >= roles.size) return {};
+    const auto operands = call.OperandMask();
+    if ((operands & ~convention.inputs) || (operands & (std::uint32_t{1} << roles.zero)) ||
+        (roles.size < 32 && (operands >> roles.size))) return {};
+    const auto& op = flow.graph[call.site].operation;
+    if (!op || !op->PlainDirectCall() || (call.store_bits && op->op != Op::kTailCall)) continue;
+    consumed |= operands;
+    if (call.load_result && op->op == Op::kCall)
+      loaded |= std::uint32_t{1} << *call.load_result;
   }
   // Consecutive calls can replace the same result without a scalar write.
   // Two terminal sites alone cannot feed one another.
@@ -2699,7 +2710,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                                    roles, std::nullopt)
                         .BindJoins(candidates, trace_tails || multi ? tails : tails.first(0),
                                    convention, plan, mode, replaced ? tails : tails.first(0),
-                                   readers);
+                                   memory_calls);
   // With only the primary result mutable, untouched outputs on bypass
   // paths must retain every entry bit, independent of callee input width.
   const auto preserved = tail_outputs & ~common_outputs;

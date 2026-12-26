@@ -7031,12 +7031,59 @@ void TestCallIndex() {
     const auto ordered = recover_leaf(ordered_store);
     CHECK(!ordered.store_input && ordered.store_bits == 0);
 
-    // STR X0,[X3] is still an external write, even with a known base.
+    // Only a direct tail can delegate the external write. The two BL
+    // callers target the leaf and its tail wrapper respectively.
     constexpr std::uint8_t store[] = {0x60, 0, 0, 0xf9, 0xc0, 3, 0x5f, 0xd6};
-    for (auto code : {Bytes{call}, Bytes{jump}}) {
+    constexpr std::uint8_t shared_base[] = {0x63, 0, 0, 0xf9, 0xc0, 3, 0x5f, 0xd6};
+    constexpr std::uint8_t shared_index[] = {0x61, 0x68, 0x21, 0xf8, 0xc0, 3, 0x5f, 0xd6};
+    constexpr std::uint8_t store_zero[] = {0x7f, 0, 0, 0xf9, 0xc0, 3, 0x5f, 0xd6};
+    auto to_leaf = std::to_array(call);
+    auto to_tail = std::to_array(call);
+    // BL at 36 targets 16 (-5 words). BL at 52 targets 0 (-13 words).
+    to_leaf[4] = 0xfb;
+    to_tail[4] = 0xf3;
+    for (auto* code : {&to_leaf, &to_tail}) {
+      (*code)[5] = (*code)[6] = 0xff;
+      (*code)[7] = 0x97;
+    }
+    auto check_writer = [&](Bytes code, std::string arguments) {
+      const Function functions[] = {
+          {VirtualAddress{0}, Evidence::kDefinedFunction, {}, jump, {}},
+          {VirtualAddress{16}, Evidence::kDefinedFunction, {}, code, {}},
+          {VirtualAddress{32}, Evidence::kDefinedFunction, {}, to_leaf, {}},
+          {VirtualAddress{48}, Evidence::kDefinedFunction, {}, to_tail, {}}};
+      for (bool warm : {false, true}) {
+        const native::CallIndex index(functions, native::AddressModel::kFixed, target, solve);
+        auto reject = [&](unsigned site) {
+          CHECK(std::get<Failure>(index.Recover(site)).reason == "unproven_callee");
+        };
+        if (warm) reject(2);  // A failed BL must not poison the leaf for a subsequent B.
+        auto recover_tail = [&] { return std::get<Source>(index.Recover(0)).text; };
+        auto concurrent = std::async(std::launch::async, recover_tail);
+        const auto body = recover_tail();
+        CHECK(concurrent.get() == body);
+        const auto prototype = body.find("void write_1(RegisterState&, u64");
+        const auto invocation = body.find("write_1(s, s.x3" + arguments + ");");
+        CHECK(prototype < invocation && invocation != std::string::npos);
+        CHECK(body.find("return;", invocation) != std::string::npos);
+        reject(2);
+        reject(3);
+        CHECK(std::get<Source>(index.Recover(1)).store_bits == 64);
+        CHECK(recover_tail() == body);
+      }
+    };
+    check_writer(store, ", s.x0");
+    check_writer(shared_base, "");        // STR X3,[X3]
+    check_writer(shared_index, ", s.x1");  // STR X1,[X3,X1]
+    check_writer(store_zero, "");         // STR XZR,[X3]
+
+    // A pair, writeback, or additional barrier exceeds the single-store contract.
+    constexpr std::uint8_t pair_store[] = {0x61, 8, 0, 0xa9, 0xc0, 3, 0x5f, 0xd6};
+    constexpr std::uint8_t post_store[] = {0x61, 0x84, 0, 0xf8, 0xc0, 3, 0x5f, 0xd6};
+    for (auto code : {Bytes{pair_store}, Bytes{post_store}, Bytes{ordered_store}}) {
       const Function writer[] = {
-          {VirtualAddress{0}, Evidence::kDefinedFunction, {}, code, {}},
-          {VirtualAddress{16}, Evidence::kDefinedFunction, {}, store, {}}};
+          {VirtualAddress{0}, Evidence::kDefinedFunction, {}, jump, {}},
+          {VirtualAddress{16}, Evidence::kDefinedFunction, {}, code, {}}};
       const native::CallIndex index(writer, native::AddressModel::kFixed, target, solve);
       for (unsigned run = 0; run < 2; ++run)
         CHECK(std::get<Failure>(index.Recover(0)).reason == "unproven_callee");
