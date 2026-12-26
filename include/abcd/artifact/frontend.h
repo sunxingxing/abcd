@@ -76,7 +76,7 @@ struct AddressInputs {
 struct MemoryParameters {
   std::uint8_t base = 0, index = 0, index_width = 0;
   bool signed_index = false;
-  // Entry slots read by the scalar suffix, including any reused address
+  // Entry slots read by the scalar computation, including reused address
   // operands. Each physical slot is passed once, at its widest use.
   std::uint8_t scalar_inputs = 0, wide_inputs = 0;
 };
@@ -126,9 +126,11 @@ struct Source {
   std::optional<unsigned> load_result{};
   // A single transfer or a proven forwarding tail. The caller must still
   // establish the write footprint in its own frame.
-  // Nonzero store_bits with no input denotes a constant zero. A shared
+  // A store with neither a direct input nor a computed output writes zero. A shared
   // base or index slot is one parameter with the widest required input.
   std::optional<unsigned> store_input{};
+  // A computed store commits this register before attempting the write.
+  std::optional<unsigned> store_output{};
   unsigned store_bits = 0;
   // Signed byte displacement of a proven, unindexed single store.
   std::int64_t store_displacement = 0;

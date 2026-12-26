@@ -628,7 +628,7 @@ Result CallIndex::Recover(std::size_t index) const {
     if (!op.PlainDirectCall()) return false;
     if (op.op == Op::kTailCall) {
       caller.effects.private_writes = false;
-    } else if (proof.shape != Published::offset_store_shape || !caller.flow.derives_stack) {
+    } else if (!proof.HasStoreOffset() || !caller.flow.derives_stack) {
       return false;
     }
     // Ordinary calls still need a footprint proof in the caller's ABI

@@ -135,7 +135,9 @@ struct ScalarPlan {
   // additional entry operands and the subset read at full width.
   // The address proof is separate and the load remains observable.
   std::uint8_t read_transform_bits = 0;
-  std::uint8_t read_inputs = 0, wide_read_inputs = 0;
+  // The dual case computes one observable register before the final store.
+  bool computed_store = false;
+  std::uint8_t memory_inputs = 0, wide_memory_inputs = 0;
   artifact::ScalarInterface interface_facts{};
   // A helper with extra writes cannot replace a call via interface_facts.
   artifact::ScalarInterface computation{};
@@ -202,6 +204,7 @@ struct AddressCall {
   std::optional<std::int32_t> store_displacement{};
   bool frame_store = false;  // Established by the caller's ABI transfer.
   std::uint8_t scalar_inputs = 0, wide_inputs = 0;
+  std::optional<unsigned> store_output{};
 
   artifact::MemoryParameters Parameters() const {
     return {static_cast<std::uint8_t>(std::countr_zero(inputs.Registers())),
@@ -209,17 +212,21 @@ struct AddressCall {
   }
 
   bool ValidSignature(const RegisterRoles& roles, ScalarConvention convention) const {
+    if (wide_inputs & ~scalar_inputs) return false;
     if (load_result) {
-      if (store_bits || store_input || inputs.writes || frame_store ||
+      if (store_bits || store_input || store_output || inputs.writes || frame_store ||
           *load_result != convention.result || *load_result >= roles.size || *load_result >= 32 ||
-          (wide_inputs & ~scalar_inputs) || (scalar_inputs & (std::uint32_t{1} << *load_result)) ||
+          (scalar_inputs & (std::uint32_t{1} << *load_result)) ||
           (load_bits != 32 && load_bits != 64)) return false;
     } else {
-      if (inputs.reads || scalar_inputs || wide_inputs || (store_input && *store_input >= roles.size) ||
+      if (inputs.reads || (!store_output && scalar_inputs) || (store_input && *store_input >= roles.size) ||
           (store_bits != 8 && store_bits != 16 &&
            store_bits != 32 && store_bits != 64)) return false;
     }
     const auto base = inputs.Registers();
+    if (store_output && (store_input || *store_output >= roles.size || *store_output >= 32 ||
+                         *store_output == roles.zero || (base & (1u << *store_output)) ||
+                         (index_width && index_input == *store_output))) return false;
     if (!std::has_single_bit(base) ||
         (index_width && index_width != 32 && index_width != 64) ||
         inputs.indexed != (index_width ? base : 0u) ||

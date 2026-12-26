@@ -1146,16 +1146,16 @@ string InputIndex(unsigned reg) { return "index" + to_string(reg); }
 
 // A shared X operand needs the whole slot. AddressExpression still applies
 // the encoded W extension independently of the parameter's storage width.
-unsigned ReaderIndexBits(const artifact::MemoryParameters& inputs) {
+unsigned MemoryIndexBits(const artifact::MemoryParameters& inputs) {
   return inputs.index_width && (inputs.wide_inputs & (1u << inputs.index))
              ? 64u : inputs.index_width;
 }
 
-string ReaderOperand(const artifact::MemoryParameters& inputs, unsigned reg, unsigned bits) {
+string MemoryOperand(const artifact::MemoryParameters& inputs, unsigned reg, unsigned bits) {
   const bool base = reg == inputs.base;
   const bool index = inputs.index_width && reg == inputs.index;
   auto value = base ? InputAddress(reg) : index ? InputIndex(reg) : "input" + to_string(reg);
-  const bool wide = base || (index ? ReaderIndexBits(inputs) == 64
+  const bool wide = base || (index ? MemoryIndexBits(inputs) == 64
                                    : (inputs.wide_inputs & (1u << reg)) != 0);
   // A signed W index is an unsigned bit pattern in integer expressions.
   if (bits == 32 && (wide || (index && inputs.signed_index))) return "u32(" + value + ")";
@@ -1417,9 +1417,10 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       if (access.pair) call += ", " + Reg(access.second, op.bits);
     }
   } else if (!load) {
-    if (!plan.store_operand && !plan.scalars.bindings.empty() && plan.scalars.bindings[site].left)
-      call += ", " + LocalRead(function, plan.scalars.bindings[site].left, op.bits);
-    else if (!plan.store_operand || op.dst == kRegisters.zero)
+    const bool parameter = plan.store_operand && !plan.scalars.computed_store;
+    if (!parameter && binding && binding->left)
+      call += ", " + LocalRead(function, binding->left, op.bits);
+    else if (!parameter || op.dst == kRegisters.zero)
       call += ", " + ReadBits(op.data_view, op.dst, op.bits);
     else if (op.dst == input)
       call += ", " + InputAddress(input);
@@ -1591,9 +1592,11 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
     string value;
     if (stack) {
       value = "s.sp";
-    } else if (!definition && function.layout.load_result && id < 8 &&
+    } else if (!definition && id < 8 &&
+               (function.layout.load_result ||
+                (function.layout.store_operand && function.layout.scalars.computed_store)) &&
                (function.layout.memory_parameters.scalar_inputs & (1u << id))) {
-      value = ReaderOperand(function.layout.memory_parameters, id, bits);
+      value = MemoryOperand(function.layout.memory_parameters, id, bits);
     } else if (extension.sign && extension.width && extension.width < bits) {
       value = definition ? LocalName(function, definition)
                          : ScalarStorage(&function.layout.scalars, id, pending);
@@ -1711,11 +1714,11 @@ ScalarSyntax MemoryFunction(std::size_t id, artifact::MemoryParameters inputs,
                             const native::StructuredFunction* caller = nullptr,
                             std::size_t site = 0) {
   const auto [store_input, store_bits, load_bits] = signature;
-  const auto [base, index, index_width, signed_index, scalar_inputs, wide_inputs] = inputs;
+  const auto base = inputs.base, index = inputs.index;
   const bool definition = syntax == MemorySyntax::kDefinition;
   const bool forward = syntax == MemorySyntax::kForward;
   const bool writer = store_bits != 0;
-  unsigned width = writer ? index_width : ReaderIndexBits(inputs);
+  unsigned width = MemoryIndexBits(inputs);
   const auto name = (writer ? "write_" : "read_") + to_string(id);
   string parameters = definition ? "RegisterState& s, const u64 " + InputAddress(base)
                                  : "RegisterState&, u64";
@@ -1732,7 +1735,7 @@ ScalarSyntax MemoryFunction(std::size_t id, artifact::MemoryParameters inputs,
     // W-index extension still happens in AddressExpression. A simultaneous
     // X-store needs the original high bits of the very same incoming value.
     if (shared_index && store_bits > width) width = store_bits;
-    const bool signed_word = !writer && width == 32 && signed_index;
+    const bool signed_word = !writer && width == 32 && inputs.signed_index;
     const string type = signed_word ? "std::int32_t" : width == 32 ? "u32" : "u64";
     parameters += definition ? ", const " + type + " " + InputIndex(index) : ", " + type;
     if (forward) {
@@ -1755,16 +1758,14 @@ ScalarSyntax MemoryFunction(std::size_t id, artifact::MemoryParameters inputs,
       arguments += ", " + (bits == 64 ? value : type + "(" + value + ")");
     }
   }
-  if (!writer) {
-    for (unsigned regs = scalar_inputs; regs; regs &= regs - 1) {
-      const unsigned reg = std::countr_zero(regs);
-      if (reg == base || (width && reg == index)) continue;
-      const bool wide = (wide_inputs & (1u << reg)) != 0;
-      const string type = wide ? "u64" : "u32";
-      const auto input = "input" + to_string(reg);
-      parameters += definition ? ", const " + type + " " + input : ", " + type;
-      arguments += ", " + (forward ? input : operand(reg, wide ? 64 : 32));
-    }
+  for (unsigned regs = inputs.scalar_inputs; regs; regs &= regs - 1) {
+    const unsigned reg = std::countr_zero(regs);
+    if (reg == base || (width && reg == index)) continue;
+    const bool wide = (inputs.wide_inputs & (1u << reg)) != 0;
+    const string type = wide ? "u64" : "u32";
+    const auto input = "input" + to_string(reg);
+    parameters += definition ? ", const " + type + " " + input : ", " + type;
+    arguments += ", " + (forward ? input : operand(reg, wide ? 64 : 32));
   }
   const auto result_type = writer ? "void " : load_bits == 32 ? "u32 " : "u64 ";
   return {result_type + name + "(" + parameters + ")", name + "(" + arguments + ")"};
@@ -1864,7 +1865,8 @@ native::Result Render(const native::StructuredFunction& function) {
   const auto& [graph, plan, count, order, cleanups, cleanup_body] = function;
   const auto& layout = plan.points;
   const bool transformed_read = plan.load_result && plan.scalars.read_transform_bits;
-  if ((plan.load_result && !transformed_read) || plan.store_operand) {
+  const bool computed_store = plan.store_operand && plan.scalars.computed_store;
+  if ((plan.load_result && !transformed_read) || (plan.store_operand && !computed_store)) {
     const auto& op = *graph.front().operation;
     if (op.op == Op::kTailCall) {
       const auto& call = plan.address_calls.front();
@@ -2027,13 +2029,16 @@ native::Result Render(const native::StructuredFunction& function) {
       emit("  output" + to_string(id) + " = " + ScalarStorage(&plan.scalars, id) + ";\n");
     }
   };
-  for (auto mask = plan.addresses.Registers(); mask; mask &= mask - 1) {
-    const unsigned reg = std::countr_zero(mask);
-    emit("  const u64 " + InputAddress(reg) + " = " + Reg(reg, 64) + ";\n");
-  }
-  for (auto mask = plan.index_inputs; mask; mask &= mask - 1) {
-    const unsigned reg = std::countr_zero(mask);
-    emit("  const u64 " + InputIndex(reg) + " = " + Reg(reg, 64) + ";\n");
+  // Computed writers already receive these snapshots as parameters.
+  if (!computed_store) {
+    for (auto mask = plan.addresses.Registers(); mask; mask &= mask - 1) {
+      const unsigned reg = std::countr_zero(mask);
+      emit("  const u64 " + InputAddress(reg) + " = " + Reg(reg, 64) + ";\n");
+    }
+    for (auto mask = plan.index_inputs; mask; mask &= mask - 1) {
+      const unsigned reg = std::countr_zero(mask);
+      emit("  const u64 " + InputIndex(reg) + " = " + Reg(reg, 64) + ";\n");
+    }
   }
   unsigned previous = 32;
   for (const auto& field : plan.address_fields) {
