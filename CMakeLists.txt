@@ -632,7 +632,7 @@ if(ABCD_BUILD_TOOLS)
   if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
     foreach(suite tail_arguments frontend_dispatch system_registers sve_length stateful_integer
                   atomic_pair_execution structure_execution stateful_call_export
-                  sve_predicate_memory floating_execution integer_parameter_export)
+                  sve_predicate_memory sve_predicate_reads floating_execution integer_parameter_export)
       add_executable(native_${suite}_test tests/native/${suite}_test.cc)
       target_link_libraries(native_${suite}_test PRIVATE cli_test_fixture abcd_json)
       add_dependencies(native_${suite}_test abc_structure)
@@ -650,6 +650,12 @@ if(ABCD_BUILD_TOOLS)
     add_test(NAME native_stateful_call_export_test COMMAND native_stateful_call_export_test
       $<TARGET_FILE:abc_structure>)
     target_link_libraries(native_sve_predicate_memory_test PRIVATE OpenSSL::Crypto)
+    target_link_libraries(native_sve_predicate_reads_test PRIVATE OpenSSL::Crypto)
+    add_executable(native_sve_predicate_versions_test tests/native/sve_predicate_versions_test.cc)
+    target_link_libraries(native_sve_predicate_versions_test PRIVATE cli_test_fixture)
+    add_test(NAME native_sve_predicate_versions_test COMMAND native_sve_predicate_versions_test)
+    add_test(NAME native_sve_predicate_reads_test COMMAND native_sve_predicate_reads_test
+      $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER} ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME native_sve_predicate_memory_test COMMAND native_sve_predicate_memory_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER} ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME native_floating_execution_test COMMAND native_floating_execution_test
@@ -664,7 +670,8 @@ if(ABCD_BUILD_TOOLS)
       $<TARGET_FILE:abc_structure>)
     set_tests_properties(native_atomic_pair_execution_test native_stateful_call_export_test
       native_sve_predicate_memory_test native_integer_parameter_test native_integer_parameter_export_test
-      native_floating_execution_test native_high_product_test
+      native_floating_execution_test native_high_product_test native_sve_predicate_reads_test
+      native_sve_predicate_versions_test
       native_structure_execution_test native_structure_big_endian_test
       PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME native_tail_arguments_test COMMAND native_tail_arguments_test
@@ -5744,9 +5751,6 @@ if(BUILD_TESTING)
       add_test(NAME native_sve_predicate_test COMMAND ${Python3_EXECUTABLE}
         -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/sve_predicate.py
         $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
-      add_test(NAME native_sve_predicate_reads_test COMMAND ${Python3_EXECUTABLE}
-        -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/sve_predicate_reads.py
-        $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
       add_test(NAME native_sve_predicate_logic_test COMMAND ${Python3_EXECUTABLE}
         -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/sve_predicate_logic.py
         $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
@@ -5754,7 +5758,7 @@ if(BUILD_TESTING)
         -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/sve_predicate_permute.py
         $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
       set_tests_properties(native_arm64_versions_test
-        native_sve_predicate_test native_sve_predicate_reads_test
+        native_sve_predicate_test
         native_sve_predicate_logic_test native_sve_predicate_permute_test
         PROPERTIES SKIP_RETURN_CODE 77)
       add_test(NAME native_elf_cli_test COMMAND ${Python3_EXECUTABLE}

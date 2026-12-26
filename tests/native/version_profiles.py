@@ -21,10 +21,6 @@ from version_exclusive import fixtures as exclusive_fixtures
 from version_pairs import fixtures as pair_fixtures
 from version_scalar import fixtures as scalar_fixtures
 from version_transfer import fixtures as transfer_fixtures
-from sve_predicate import fixtures as predicate_fixtures
-from sve_predicate_logic import fixtures as predicate_logic_fixtures
-from sve_predicate_permute import fixtures as predicate_permute_fixtures
-from sve_predicate_reads import fixtures as predicate_read_fixtures
 
 
 VERSIONS = {8: 10, 9: 8}
@@ -239,24 +235,6 @@ class Versions(unittest.TestCase):
             self.assertNotEqual(disabled.returncode, 0)
             lines = re.findall(r':(\d+):\d+: error: instruction requires: pauth-lr', disabled.stderr)
             self.assertEqual(list(map(int, lines)), list(range(1, len(keys)+1)), disabled.stderr)
-
-    def test_predicate_words_with_explicit_sve(self):
-        cases = [*predicate_fixtures(), *predicate_read_fixtures(range(32)),
-                 *predicate_logic_fixtures(), *predicate_permute_fixtures()]
-        expected = b''.join(struct.pack('<I', word) for _, _, word, *_ in cases)
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            source, output, image = (root / name for name in ('pred.S', 'pred.o', 'pred.bin'))
-            source.write_text('.text\n' + ''.join(asm + '\n' for _, asm, *_ in cases))
-            for major, versions in VERSIONS.items():
-                for minor in range(versions):
-                    arch = version(major, minor) + '+sve'
-                    with self.subTest(architecture=arch):
-                        result = assemble(arch, source, output)
-                        self.assertEqual(result.returncode, 0, result.stderr)
-                        self.assertEqual(encoded_text(output, image), expected)
-        print(f'{sum(VERSIONS.values())} explicit +sve versions x {len(cases)} predicate words '
-              '(assembler agreement, not execution coverage)')
 
 
 if __name__ == '__main__':
