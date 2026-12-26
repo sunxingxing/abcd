@@ -2105,11 +2105,11 @@ Linux x86-64 Release 关闭缓存、指定 8 线程定向复测此前缺源码�
 
 ### 类初始化组合的 O1 编译和回编译
 
-[组合测试](../../../tests/integration/class_initializer_composition.py) 为默认、O0、O1 分别编译，回编译复用输入参数。合并后重建工具与两个单元测试目标，10 项定向 CTest 通过。组合组 O1 的 14 个输入中，12 个通过语法检查、99 次 Node 行为对照和 SDK 回编译，2 个维持预期拒绝及原因。仅 3 个回编译结果的规范化汇编完全一致。独立所有者子集与组合组重叠，未重复计数。可选 ISA 证据回编译仍需核对。
+[组合测试](../../../tests/integration/class_initializer_composition_test.cc) 为默认、O0、O1 分别编译，回编译复用输入参数。合并后重建工具与两个单元测试目标，10 项定向 CTest 通过。组合组 O1 的 14 个输入中，12 个通过语法检查、99 次 Node 行为对照和 SDK 回编译，2 个维持预期拒绝及原因。仅 3 个回编译结果的规范化汇编完全一致。独立所有者子集与组合组重叠，未重复计数。可选 ISA 证据回编译仍需核对。
 
 ### O1 调用域与静态初始化覆盖
 
-[CMake 注册](../../../CMakeLists.txt)新增当前和 API 12 两种 O1 调用域输入，以及 O1 静态数据缓冲区初始化输入。已构建 local_joint_domains_test 和 environment_cleanup_test，含默认与 O0 对照的定向 CTest 共 8 项全部通过。尚未完成动态编译脚本的 O1 核对，续接点为 [类初始化组合测试](../../../tests/integration/class_initializer_composition.py) 的输入编译与回编译。未执行全量回归。
+[CMake 注册](../../../CMakeLists.txt)新增当前和 API 12 两种 O1 调用域输入，以及 O1 静态数据缓冲区初始化输入。已构建 local_joint_domains_test 和 environment_cleanup_test，含默认与 O0 对照的定向 CTest 共 8 项全部通过。尚未完成动态编译脚本的 O1 核对，续接点为 [类初始化组合测试](../../../tests/integration/class_initializer_composition_test.cc) 的输入编译与回编译。未执行全量回归。
 
 ### 复用初始化证明的入边统计
 
