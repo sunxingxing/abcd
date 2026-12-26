@@ -272,6 +272,23 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
     region("end_call", {4}, 1);
     region("later_decode", {4}, 1);
     region("later_abi", {4}, 1);
+    auto transfers = [&](const string& name) -> const Json& {
+      return entries.at(name).at("entry_region").at("transfers");
+    };
+    Require(transfers("split").size() == 2 &&
+                transfers("split")[0] == Json{{"byte_offset", 8}, {"kind", "call"},
+                                              {"target_register", 2}, {"requires_authentication", false}} &&
+                transfers("tail") == Json::array({Json{{"byte_offset", 4}, {"kind", "jump"},
+                                                     {"target_register", 5}, {"requires_authentication", false}}}),
+            "wrong indirect transfer operands");
+    const auto& linked = transfers("later_abi").at(0);
+    const auto delta = entries.at("helper").at("va").get<std::int64_t>() -
+                       entries.at("later_abi").at("va").get<std::int64_t>() - 4;
+    Require(linked == Json{{"byte_offset", 4}, {"kind", "call"}, {"displacement", delta},
+                           {"target_va", entries.at("helper").at("va")}} &&
+                transfers("split")[1].at("byte_offset") == 24 &&
+                transfers("split")[1].at("target_va") == transfers("end_call")[0].at("target_va"),
+            "wrong linked transfer destination");
     Require(entries.at("later_decode").at("byte_offset") == 8 &&
                 entries.at("later_abi").at("refused") == "preserved_register_modified",
             "lost full refusal " + manifest.dump());
@@ -285,6 +302,15 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
         {cli, "d", "--json", stem + ".so", "-o", stem + "-only"}, 3));
     Require(empty.at("written") == 0 && empty.at("refused") == 1 &&
                 empty.at("entry_regions") == 1, "fragment-only exit status");
+    Assemble(stem, Function("signed_jump", "add x0,x0,#2\nbraa x7,x8"), big, "armv8.3-a");
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared",
+                stem + ".o", "-o", stem + ".so"});
+    auto rows = Export(cli, stem + ".so", stem + "-auth", 3, "arm64+pauth");
+    const auto& jump = rows.at(0).at("entry_region").at("transfers").at(0);
+    Require(jump.at("requires_authentication") && jump.at("target_register") == 7 &&
+                !jump.contains("target_va") && jump.at("kind") == "jump", "authentication lost");
+    rows = Export(cli, stem + ".so", stem + "-disabled", 3);
+    Require(!rows.at(0).contains("entry_region"), "disabled feature created an exit");
   }
 }
 
