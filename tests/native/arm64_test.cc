@@ -3187,8 +3187,17 @@ void TestDecoder() {
       std::holds_alternative<native::Failure>(arm64::Baseline(0x5ac00c20, 0)));
   CHECK(std::get<native::Operation>(arm64::Baseline(0x92401c00, 0)).value ==
         255);
+  for (auto word : {0x110003ffu, 0x510003ffu, 0x1100063fu, 0x0b2353ffu}) {
+    const auto op = std::get<native::Operation>(arm64::Baseline(word, 0));
+    CHECK(op.op == (word == 0x1100063fu ? Op::kSetStack : Op::kAdjustStack));
+    CHECK(op.AdjustsStack() && op.TruncatesStack());
+  }
+  for (auto word : {0x910003ffu, 0x310003ffu}) {
+    const auto op = std::get<native::Operation>(arm64::Baseline(word, 0));
+    CHECK(!op.TruncatesStack() && op.AdjustsStack() == !op.flags);
+  }
   for (auto word : {0x52800000u | (2u << 21), 0xd503233fu, 0x0b008000u,
-                    0x1200fc00u, 0xd503245fu, 0xffffffffu, 0x110003ffu})
+                    0x1200fc00u, 0xd503245fu, 0xffffffffu, 0x0b2357ffu})
     CHECK(std::holds_alternative<native::Failure>(arm64::Baseline(word, 0)));
   CHECK(
       std::holds_alternative<native::Failure>(arm64::Baseline(0xd503201f, 2)));

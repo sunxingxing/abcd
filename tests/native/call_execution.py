@@ -2319,6 +2319,8 @@ def frame_aliases():
     }
     rejected = {
         "narrow_stack_value": ("add w8,wsp,#0\nmov sp,x8","unproven_stack_base"),
+        "narrow_stack_base": ("mov wsp,w29","stack_pointer_operand"),
+        "narrow_stack_index": ("add wsp,wsp,wzr,uxtw","stack_pointer_operand"),
         "narrow_stack_dest": ("add wsp,wsp,#0","stack_pointer_operand"),
         "stale_stack_flags": ("cmp xzr,xzr\nmov x10,#16\nadds x8,sp,#16\nstr x0,[x8]\n"
                               "csel x9,xzr,x10,eq\nsub sp,sp,x9\nmov sp,x29","unproven_stack_index"),

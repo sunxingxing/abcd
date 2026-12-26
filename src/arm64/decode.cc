@@ -731,11 +731,9 @@ using RegisterEncodings =
 
 // Rn can name SP in either form. Rd names SP only without flags, so
 // CMP/CMN with Rd=31 discard the result. Rm always uses the zero register.
-bool ClassifyStackArithmetic(Operation& op) {
+void ClassifyStackArithmetic(Operation& op) {
   const bool writes_sp = op.dst == 31 && !op.flags;
-  if (op.left != 31 && !writes_sp) return true;
-  // A write to WSP discards the high address bits and loses frame identity.
-  if (writes_sp && op.bits != 64) return false;
+  if (op.left != 31 && !writes_sp) return;
   op.subtract_offset = op.op == Op::kSub;
   if (op.immediate)
     op.displacement =
@@ -743,7 +741,6 @@ bool ClassifyStackArithmetic(Operation& op) {
   op.op = !writes_sp      ? Op::kStackAddress
           : op.left == 31 ? Op::kAdjustStack
                           : Op::kSetStack;
-  return true;
 }
 
 native::Decoded DecodeInteger(unsigned w, std::size_t pc, const Features& features,
@@ -845,7 +842,7 @@ native::Decoded DecodeInteger(unsigned w, std::size_t pc, const Features& featur
       op.immediate = encoding == IntegerForm::kAddImmediate;
       if (op.immediate)
         op.value = ((w >> 10) & 4095) << ((w & (1u << 22)) ? 12 : 0);
-      if (!ClassifyStackArithmetic(op)) return fail("stack_pointer_operand");
+      ClassifyStackArithmetic(op);
       if (op.immediate) return op;
       const auto option = (w >> 13) & 7;
       op.distance = (w >> 10) & 7;

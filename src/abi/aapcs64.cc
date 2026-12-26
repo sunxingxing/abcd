@@ -371,6 +371,8 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   if (transfer.sequence.count_is_runtime && (access.stack || frame_base))
     return "unproven_dynamic_stack_access";
   // Dynamic SP offsets cannot be projected into the fixed frame domain.
+  // The entry stack address has no proven zero high half.
+  if (op.TruncatesStack()) return "stack_pointer_operand";
   if (op.destination_stack && op.op == Op::kScalableLengthAdd)
     return "unproven_scalable_stack";
   // A byte offset alone cannot prove restoration of the caller's SP tag.

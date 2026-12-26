@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check two independent axes: GNU as bare revisions and explicit ABCD profiles."""
 from pathlib import Path
+import os
+import re
 import shutil
 import struct
 import subprocess
@@ -9,6 +11,9 @@ import sys
 import tempfile
 import unittest
 
+from version_extensions import fixtures as extension_fixtures
+from version_memory import fixtures as memory_fixtures
+from version_scalar import fixtures as scalar_fixtures
 from sve_predicate import fixtures as predicate_fixtures
 from sve_predicate_logic import fixtures as predicate_logic_fixtures
 from sve_predicate_permute import fixtures as predicate_permute_fixtures
@@ -56,7 +61,8 @@ def version(major, minor):
 
 def assemble(arch, source, output):
     return subprocess.run(['ccache', 'aarch64-linux-gnu-gcc', f'-Wa,-march={arch}',
-                           '-c', source, '-o', output], capture_output=True, text=True)
+                           '-c', source, '-o', output], capture_output=True, text=True,
+                          env=dict(os.environ, LC_ALL='C'))
 
 
 def encoded_text(output, image):
@@ -73,41 +79,86 @@ class Versions(unittest.TestCase):
             output = root / 'probe.o'
             image = root / 'probe.bin'
             source = root / 'test.S'
-            supported = []
+            # Keep the original per-revision probes; allow a generated
+            # fixture to supply an independent word for the same spelling.
+            boundaries = {'base': (0, 0), 'lse': (1, 0)}
+            cases = {}
+            for feature, asm, first in CASES:
+                self.assertEqual(boundaries.setdefault(feature, first), first)
+                cases[feature, asm] = None
+            generated = set()
+            for fixtures, count in ((scalar_fixtures, 395), (extension_fixtures, 135),
+                                    (memory_fixtures, 201)):
+                before = len(generated)
+                for feature, asm, word in fixtures():
+                    self.assertIn(feature, boundaries)
+                    self.assertNotIn(word, generated, (feature, asm, hex(word)))
+                    self.assertIsNone(cases.get((feature, asm)), (feature, asm))
+                    generated.add(word)
+                    cases[feature, asm] = word
+                self.assertEqual(len(generated) - before, count, fixtures.__module__)
+
+            observed = {}
             for major, versions in VERSIONS.items():
                 for minor in range(versions):
                     arch = version(major, minor)
-                    source.write_text('.text\nnop\n')
-                    baseline = assemble(arch, source, output)
-                    if baseline.returncode:
-                        self.fail(f'no assembler evidence for {arch}: {baseline.stderr}')
-                    supported.append((major, minor, arch))
-            for feature, mnemonic, boundaries in CASES:
-                source.write_text(f'.text\n{mnemonic}\nret\n')
-                words = set()
-                for major, minor, arch in supported:
-                    with self.subTest(feature=feature, architecture=arch):
-                        first = boundaries[major - 8]
+                    enabled, disabled = [], []
+                    for key in cases:
+                        first = boundaries[key[0]][major - 8]
                         active = first is not None and minor >= first
+                        (enabled if active else disabled).append(key)
+
+                    # Each fixture is exactly one word. A numeric branch
+                    # label immediately after the instruction is local.
+                    source.write_text('.text\n' + ''.join(asm + '\n' for _, asm in enabled) + 'ret\n')
+                    result = assemble(arch, source, output)
+                    self.assertEqual(result.returncode, 0, (arch, result.stderr))
+                    words = struct.unpack(f'<{len(enabled)+1}I', encoded_text(output, image))
+                    self.assertEqual(words[-1], 0xd65f03c0)
+                    for key, word in zip(enabled, words):
+                        expected = cases[key]
+                        if expected is not None:
+                            self.assertEqual(word, expected, (arch, key, hex(word), hex(expected)))
+                        self.assertEqual(observed.setdefault(key, word), word, (arch, key))
+
+                    if disabled:
+                        lines = ['.text']
+                        expected_lines = {}
+                        for key in disabled:
+                            expected_lines[len(lines) + 1] = key
+                            lines.extend(key[1].splitlines())
+                        source.write_text('\n'.join(lines) + '\n')
                         result = assemble(arch, source, output)
-                        self.assertEqual(result.returncode == 0, active, result.stderr)
-                        if active:
-                            word, ret = struct.unpack('<II', encoded_text(output, image))
-                            self.assertEqual(ret, 0xd65f03c0)
-                            words.add(word)
-                self.assertEqual(len(words), 1, feature)
-                word, = words
+                        self.assertNotEqual(result.returncode, 0, arch)
+                        rejected = set()
+                        for line in result.stderr.splitlines():
+                            if ': Error:' not in line:
+                                continue
+                            match = re.search(r':(\d+): Error: selected processor does not support ', line)
+                            self.assertIsNotNone(match, (arch, line))
+                            rejected.add(int(match[1]))
+                        self.assertEqual(rejected, set(expected_lines),
+                                         (arch, [key for n, key in expected_lines.items()
+                                                 if n not in rejected]))
+
+            self.assertEqual(observed.keys(), cases.keys())
+            for (feature, _), word in observed.items():
+                if feature == 'base':
+                    probes.append(('arm64', word, 'accepted'))
+                    continue
                 lower = {'rcpc2': 'arm64+rcpc', 'i8mm': 'arm64+dotprod',
                          'cmpbr': 'arm64+hbc', 'flagm2': 'arm64+flagm'}.get(feature, 'arm64')
                 probes += [(f'arm64+{feature}', word, 'accepted'),
                            (lower, word, f'requires_{feature}')]
-                if feature == 'rcpc':
-                    probes.append(('arm64+rcpc3', word, 'accepted'))
+                for higher in {'rcpc': ('rcpc2', 'rcpc3'), 'rcpc2': ('rcpc3',),
+                               'lse': ('lse128',), 'flagm': ('flagm2',)}.get(feature, ()):
+                    probes.append((f'arm64+{higher}', word, 'accepted'))
             # CHKFEAT has an architected NOP fallback. A blanket expectation
             # of acceptance or a decoder that always returns NOP is insufficient.
             probes += [('arm64', 0xd503251f, 'requires_chk'),
                        ('arm64+chk', 0xd503251f, 'nop'),
                        ('arm64+chk+gcs', 0xd503251f, 'accepted')]
+            probes.sort()
             requests = ''.join(f'{profile} {word}\n' for profile, word, _ in probes)
             responses = subprocess.run([decoder, '--probe-profiles'], input=requests,
                                        capture_output=True, text=True, check=True).stdout.splitlines()
@@ -115,7 +166,7 @@ class Versions(unittest.TestCase):
             for (profile, word, expected), actual in zip(probes, responses):
                 with self.subTest(profile=profile, word=hex(word)):
                     self.assertEqual(actual, expected)
-            print(f'{len(supported)} bare versions x {len(CASES)} encodings; '
+            print(f'{sum(VERSIONS.values())} bare versions x {len(cases)} fixtures, {len(set(observed.values()))} distinct words; '
                   f'{len(probes)} explicit profile probes (not execution coverage)')
 
     def test_predicate_words_with_explicit_sve(self):

@@ -667,6 +667,10 @@ struct Operation {
   bool AdjustsStack() const {
     return destination_stack || op == Op::kAdjustStack || op == Op::kSetStack;
   }
+  // A narrow stack write zero-extends even when the displacement is zero.
+  bool TruncatesStack() const {
+    return bits == 32 && (op == Op::kAdjustStack || op == Op::kSetStack);
+  }
   bool StackRegisterOffset() const {
     return (AdjustsStack() || op == Op::kStackAddress) && right_extension.width;
   }
