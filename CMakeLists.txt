@@ -635,7 +635,7 @@ if(ABCD_BUILD_TOOLS)
   if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
     foreach(suite tail_arguments call_transfer call_frame call_targets call_traps call_relocations
                   call_entries call_windows call_dynamic_entries call_dynamic_images call_relocatable_execution
-                  call_unwind_ranges
+                  call_unwind_ranges call_cleanup
                   frontend_dispatch system_registers
                   sve_length stateful_integer
                   atomic_pair_execution structure_execution stateful_call_export
@@ -711,11 +711,14 @@ if(ABCD_BUILD_TOOLS)
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
     add_test(NAME native_call_unwind_ranges_test COMMAND native_call_unwind_ranges_test
       $<TARGET_FILE:abc_structure>)
+    add_test(NAME native_call_cleanup_test COMMAND native_call_cleanup_test
+      $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
     add_test(NAME native_call_windows_test COMMAND native_call_windows_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
     set_tests_properties(native_call_transfer_test native_call_frame_test native_call_targets_test native_call_traps_test
       native_call_relocations_test native_call_entries_test native_call_windows_test native_call_dynamic_entries_test
       native_call_dynamic_images_test native_call_relocatable_execution_test native_call_unwind_ranges_test
+      native_call_cleanup_test
       PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(native_call_layout_test
       tests/native/call_layout/driver.cc tests/native/call_layout/programs.cc
