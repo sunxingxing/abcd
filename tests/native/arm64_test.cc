@@ -1436,6 +1436,57 @@ void TestScalarInlining() {
     check_chain(middle);
   }
 
+  // Skipped instructions do not renumber definitions. The last ADD reads
+  // the SUB at instruction three even though it is the second live operation.
+  for (unsigned bits : {32u, 64u}) {
+    std::array<native::Point, 6> spaced{};
+    spaced[0].operation.emplace(Op::kAdd, bits, 0, 0, 1);
+    spaced[1].operation.emplace(Op::kNop, 64);
+    spaced[2].operation.emplace(Op::kSub, bits, 0, 0, 2);
+    spaced[3].operation.emplace(Op::kNop, 64);
+    spaced[4].operation.emplace(Op::kAdd, bits, 0, 0, 3);
+    spaced[5].operation.emplace(Op::kReturn, 64);
+    const auto flat = analyze(spaced);
+    CHECK(flat.interface_facts.result_bits == bits);
+    const auto& links = flat.bindings;
+    CHECK(links.size() == spaced.size());
+    CHECK(links[0].inline_next && links[2].left == 1);
+    CHECK(links[2].inline_next && links[4].left == 3);
+    CHECK(!links[1].inline_next && !links[3].inline_next && !links[4].inline_next);
+
+    // MUL overwrites the intervening X0 without reading it. The first X2
+    // is private and feeds MUL before SUB publishes a different X2.
+    std::array<native::Point, 5> skipped{};
+    skipped[0].operation.emplace(Op::kAdd, bits, 2, 0, 1);
+    skipped[1].operation.emplace(Op::kAdd, bits, 0, 1, 1);
+    auto& mul = skipped[2].operation.emplace(Op::kMultiplyAdd, bits, 0, 2, 1, roles.zero);
+    auto& sub = skipped[3].operation.emplace(Op::kSub, bits, 2, 1);
+    sub.immediate = true;
+    sub.value = 1;
+    skipped[4].operation.emplace(Op::kReturn, 64);
+    auto check_gap = [&](bool substitute) {
+      const auto result = analyze(skipped);
+      CHECK(result.computation.result_bits == mul.bits && result.extra_outputs == 4);
+      const auto& bindings = result.bindings;
+      CHECK(bindings.size() == skipped.size());
+      CHECK(bindings[0].local && !bindings[0].publish && bindings[0].inline_next == substitute);
+      CHECK(bindings[1].dead && !bindings[1].inline_next);
+      CHECK(bindings[2].left == 1 && bindings[2].right == (mul.right == 2 ? 1u : 0u));
+      CHECK(bindings[2].publish && bindings[3].publish);
+    };
+    check_gap(true);
+    mul.right = 2;
+    check_gap(false);
+    mul.right = 1;
+    mul.bits = bits == 32 ? 64 : 32;
+    check_gap(false);
+    mul.bits = bits;
+    skipped[1].operation.emplace(Op::kStore, bits, 0, 1);
+    const auto blocked = analyze(skipped);
+    CHECK(!blocked.computation.result_bits);
+    for (const auto& binding : blocked.bindings) CHECK(!binding.inline_next);
+  }
+
   // Only the first X9 is private. X0 also has one adjacent use but must
   // remain available as a published result alongside the final X9.
   std::array<native::Point, 4> graph{};

@@ -1476,8 +1476,13 @@ string ConditionalCompare(const Operation& o, const string& compare) {
          "\n  } else {\n    set_nzcv(s, " + to_string(o.fallback_flags) +
          "u);\n  }";
 }
+struct FoldedExpression {
+  string text;
+  std::size_t definition = 0;
+};
+
 string Assignment(const Operation& o, const native::StructuredFunction& function,
-                  std::size_t index, std::uint32_t pending = 0, string* folded = nullptr) {
+                  std::size_t index, std::uint32_t pending = 0, FoldedExpression* folded = nullptr) {
   const auto& bindings = function.layout.scalars.bindings;
   const auto& scalar = function.layout.scalars.BodyInterface();
   auto binding = bindings.empty() ? native::ScalarBinding{} : bindings[index];
@@ -1514,9 +1519,9 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
       value = definition ? "value" + to_string(definition)
                          : ScalarStorage(&function.layout.scalars, id, pending);
     } else if (definition) {
-      if (folded && !folded->empty() && definition == index) {
-        value.swap(*folded);
-        if (binding.NeedsGrouping(function.graph[index - 1].operation->op, o.op,
+      if (folded && !folded->text.empty() && definition == folded->definition) {
+        value.swap(folded->text);
+        if (binding.NeedsGrouping(function.graph[definition - 1].operation->op, o.op,
                                   binding.right == definition))
           value = "(" + value + ")";
       } else {
@@ -1696,18 +1701,19 @@ native::Result Render(const native::StructuredFunction& function) {
       body += to_string(name) + " = ";
     };
     auto expression = [&](std::size_t first, std::size_t end, unsigned indent) {
-      string prefix;
+      FoldedExpression prefix;
       for (auto i = first; i < end; ++i) {
         auto value = Assignment(*graph[i].operation, function, i, 0, &prefix);
-        if (value.empty() || !prefix.empty()) return string{};
+        if (value.empty() || !prefix.text.empty()) return string{};
         if (i + 1 < end && !plan.scalars.bindings[i].inline_next) {
           declare(plan.scalars.bindings[i].destination, indent);
           body += value + ";\n";
         } else {
-          prefix = std::move(value);
+          prefix.text = std::move(value);
+          prefix.definition = i + 1;
         }
       }
-      return prefix;
+      return std::move(prefix.text);
     };
     const auto join = selection.join;
     const auto terminal = graph.size() - 1;
@@ -1781,7 +1787,7 @@ native::Result Render(const native::StructuredFunction& function) {
                                plan.ranges.front().first != 0))
     pending = 0;
   string publications;
-  string folded;
+  FoldedExpression folded;
   string return_statement =
       plan.scalars.result_storage_bits ? "return result;\n" : "return;\n";
   if (plan.scalars.result_storage_bits && !(pending & (std::uint32_t{1} << scalar.result_register))) {
@@ -2460,7 +2466,7 @@ native::Result Render(const native::StructuredFunction& function) {
     }
     if (o.dst == kRegisters.zero && !o.flags) continue;
     auto statement = Assignment(o, function, i, pending, &folded);
-    if (!folded.empty())
+    if (!folded.text.empty())
       return Failure{point.Word(i) * 4, "unconsumed_scalar", artifact::Stage::kRender};
     if (pending && (plan.scalars.bindings.empty() || !plan.scalars.bindings[i].destination))
       pending &= ~(std::uint32_t{1} << o.dst);
@@ -2468,7 +2474,8 @@ native::Result Render(const native::StructuredFunction& function) {
       return Failure{point.Word(i) * 4, "missing_effect",
                      artifact::Stage::kRender};
     if (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].inline_next) {
-      folded = std::move(statement);
+      folded.text = std::move(statement);
+      folded.definition = i + 1;
       continue;
     }
     emit("  " + statement + "\n");

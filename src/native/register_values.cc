@@ -2624,6 +2624,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     }
     std::uint64_t value = 0;
     std::array<std::uint32_t, 32> current{};
+    auto previous = end;
     for (auto i = first_local; i < end; ++i) {
       const auto& op = *graph[i].operation;
       if (op.op == Op::kNop || plan[i].dead) continue;
@@ -2635,12 +2636,15 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
         plan[i].local = true;
       }
       BindInputs(plan[i], inputs, [&](unsigned reg) { return current[reg]; });
-      if (i > first_local && plan[i - 1].inline_next) {
-        // Seal the candidate against the actual logical definition IDs.
+      if (previous != end && plan[previous].inline_next) {
+        // Keep physical definition IDs even across elided instructions.
         const bool helper = result.extra_outputs ||
                             (pure_result && !(demanded & ~convention.inputs));
-        plan[i - 1].inline_next = helper && ((plan[i].left == i) != (plan[i].right == i));
+        const auto definition = previous + 1;
+        plan[previous].inline_next =
+            helper && ((plan[i].left == definition) != (plan[i].right == definition));
       }
+      previous = i;
       current[op.dst] = plan[i].local ? static_cast<std::uint32_t>(i + 1) : 0;
       if (fold_result) {
         // The backward proof excludes all external inputs. Evaluate one
@@ -2665,6 +2669,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   // their consumers. Reuse the same backward walk for both projections.
   std::array<std::uint64_t, 32> needs;
   ShiftCounts counts;
+  auto next_live = end;
   for (auto i = graph.size() - 1; i-- > 0;) {
     if (!graph[i].operation || graph[i].leader) return {};
     const auto& op = *graph[i].operation;
@@ -2677,7 +2682,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       if (Branch(op.op) || op.op == Op::kReturn) return {};
       register_only = false;
       bind_run(false);
-      first_local = end = i;
+      first_local = next_live = end = i;
       overwritten = read = repeated = demanded = wide = cross_reads = 0;
       pure = false;
       continue;
@@ -2693,14 +2698,15 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       }
       first_local = i;
       plan[i].local = true;
-      if (!(repeated & bit) && i + 1 < end && !plan[i + 1].dead)
+      if (!(repeated & bit) && next_live < end)
         plan[i].inline_next = ScalarBinding::CanChain(
-            op, *graph[i + 1].operation, roles, plan[i + 1].inline_next);
+            op, *graph[next_live].operation, roles, plan[next_live].inline_next);
       connected_outputs |= (cross_reads & bit) != 0;
     } else {
       connected_outputs |= (read & bit) != 0;
       if (op.dst == convention.result) return_width = op.bits;
     }
+    next_live = i;
     cross_reads &= ~bit;
     register_only &= !inputs->reads_flags;
     if (inputs->reads_flags || op.dst != convention.result) pure = false;

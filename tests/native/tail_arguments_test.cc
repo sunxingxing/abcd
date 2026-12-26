@@ -443,6 +443,17 @@ int main(int argc, char** argv) try {
        2304, 4, 3, "value1 * value1;"},
       {Kind::Private, prepare, "add x2,x0,x1\nsub x0,x2,x1\nadd x2,x1,#1",
        44, 4, 5, "input0 + input1 - input1;"},
+      // A NOP between definition and use must preserve operand grouping.
+      {Kind::Expression, prepare, "add x0,x0,x1\nnop\nmul x0,x0,x1", 192, 4, 0,
+       "return (input0 + input1) * input1;"},
+      {Kind::Expression, prepare, "add x0,x0,x1\nnop\nsub x0,x1,x0", 0xffffffffffffffd4, 4, 0,
+       "return input1 - (input0 + input1);"},
+      {Kind::Expression, prepare,
+       "add x0,x0,x1\nnop\nsub x0,x0,#3\nnop\nadd x0,x0,x1\nnop\nmul x0,x0,x1", 196, 4, 0,
+       "return (input0 + input1 - 3ull + input1) * input1;"},
+      // The intervening X0 write dies before the private X2 sum is consumed.
+      {Kind::Private, prepare, "add x2,x0,x1\nadd x0,x1,x1\nsub x0,x2,x1\nadd x2,x1,#1",
+       44, 4, 5, "input0 + input1 - input1;"},
   };
   const auto state = Read(argv[3]);
   const auto cli = fs::absolute(argv[1]);
