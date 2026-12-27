@@ -384,7 +384,7 @@ ControlLayout BuildLayout(std::span<const Point> graph,
             result.ranges.pop_back();
           result.ranges.push_back({Kind::kEnd});
           if (control.LocalScope(event.block))
-            result.ranges.push_back({Kind::kEndScope});
+            result.ranges.push_back({Kind::kEndScope, event.block});
           continue;
         }
         if (event.kind == graph::Structure::kEnd ||

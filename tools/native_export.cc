@@ -579,6 +579,20 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               {"strict", facts.verification.closed}};
           if (facts.verification.refusal)
             row["semantic_verification"]["refusal"] = facts.verification.refusal->reason;
+          if (!facts.open_body.empty()) {
+            const auto path = id + ".open.inc";
+            if (!Write(*output / path,
+                       "// Body for void adapter(RegisterState& s, Environment& env).\n"
+                       "// call resumes only at PC+4 on true. All state is shared by reference.\n"
+                       "// tail and return_to are terminal. No ABI or normal return assumed.\n" +
+                       facts.open_body)) return fail("write_open_body");
+            row["open_adapter"] = {{"path", path}, {"state", "shared_machine_state"},
+                                   {"resume", "normal_pc_plus_4"}, {"address_model", "fixed"}};
+            row["semantic_verification"]["call_boundary"] = {
+                {"sites", summary.calls.size()}, {"site_coverage", "one_per_static_transfer"},
+                {"environment", "same_dynamic_events_and_completions"},
+                {"equivalence", "unverified"}};
+          }
           if (const auto* source = std::get_if<artifact::Source>(&recovered)) {
             return_uses.Observe(entries.size(), *source);
             callbacks.Observe(entries.size(), *source);

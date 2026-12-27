@@ -1,9 +1,51 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+// A callback outside the guarded set can change the very next edge in
+// the chain. The reference counts dynamic visits independently of the CFG.
+struct ScanEnvironment {
+  static constexpr u64 target = 0x1234000000000100ull;
+  unsigned mode, visits = 0;
+  bool returned = false;
+  bool call(RegisterState& s, u64 pc, u64 address) {
+    if (returned || pc != scan_site || s.x30 != pc + 4 || address != target ||
+        visits >= 2 || s.x0 != 1024 + visits * 24) throw 1;
+    ++visits;
+    s.store_le<32>(s.x0 + 4, visits, false, true);
+    if (mode == 1) s.store_le<64>(s.x0 + 16, 0, false, true);
+    s.x0 = visits == 1 ? 0xffffffffu : 7u;
+    if (mode == 3) throw 3;
+    return mode != 2;
+  }
+  void return_to(RegisterState& s, u64 address) {
+    if (returned || address != 30 || s.sp != 16384) throw 1;
+    returned = true;
+  }
+};
+
 // Replay the application's key stream through the recovered entry. The oracle
 // keeps array indices, independent of the generated code's pointer arithmetic.
 int main() {
+  for (unsigned mode = 0; mode < 5; ++mode) {
+    RegisterState s{};
+    s.sp = 16384;
+    s.x0 = 256;
+    s.x1 = ScanEnvironment::target;
+    if (mode != 4) s.store_le<64>(256, 1024, false, true);
+    s.store_le<64>(1040, 1048, false, true);
+    ScanEnvironment env{mode};
+    try {
+      open_scan(s, env);
+      if (mode == 3) return 31;
+    } catch (int error) {
+      if (error != 3 || mode != 3) return 32;
+    }
+    const unsigned visits = mode == 4 ? 0 : mode == 0 ? 2 : 1;
+    if (env.visits != visits || env.returned != (mode != 2 && mode != 3) ||
+        s.load_le<32>(1028, false, true) != (visits ? 1u : 0u) ||
+        s.load_le<32>(1052, false, true) != (visits == 2 ? 2u : 0u)) return 33;
+    if (env.returned && s.x0 != (visits == 2 ? 6u : visits ? 0xffffffffu : 0u)) return 34;
+  }
 #ifdef ABCD_TEST_POST
   // A miss still allocates a node before the call. Unknown actions must
   // preserve that insertion but never execute the event increment.

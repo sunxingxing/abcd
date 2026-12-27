@@ -806,10 +806,21 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
   return result;
 }
 
-std::string CallIndex::ReadControl(const Flow& flow, const artifact::CallSummary& summary) const {
-  if (!summary.decoded || summary.open_control || summary.calls.empty()) return {};
+void CallIndex::ReadControl(std::size_t index, const Flow& flow,
+                            artifact::RecoveryEvidence& evidence) const {
+  const auto& summary = evidence.summary;
+  if (!summary.decoded || summary.open_control || summary.calls.empty()) return;
   auto layout = PlanControl(flow.graph);
   layout.reading_calls = summary.calls;
+  // Share the structural plan, but expose all machine writes to the
+  // environment before introducing reading-only local substitutions.
+  {
+    layout.open_call_base = std::get<artifact::VirtualAddress>(functions_[index].start).value;
+    auto adapter = target_.render({flow.graph, layout, flow.instructions, target_.data_order});
+    if (auto* source = std::get_if<Source>(&adapter))
+      evidence.open_body = std::move(source->text);
+    layout.open_call_base.reset();
+  }
   // No call signatures or preserved registers are assumed. A nonempty
   // call set and empty summaries select state regions in the shared SSA
   // planner. Each opaque call observes the old state and kills all names.
@@ -820,9 +831,8 @@ std::string CallIndex::ReadControl(const Flow& flow, const artifact::CallSummary
       PlanValueReuse(layout, flow.graph, target_.roles);
   }
   auto rendered = target_.render({flow.graph, layout, flow.instructions, target_.data_order});
-  auto* source = std::get_if<Source>(&rendered);
-  if (!source) return {};
-  return std::move(source->text);
+  if (auto* source = std::get_if<Source>(&rendered))
+    evidence.reading = std::move(source->text);
 }
 
 Result CallIndex::Recover(std::size_t index, std::vector<artifact::FunctionArgument>* arguments,
@@ -1110,7 +1120,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   };
   if (auto failure = enter(root)) {
     publish(index, {Summary::kUnproven});
-    if (evidence) evidence->reading = ReadControl(root.flow, evidence->summary);
+    if (evidence) ReadControl(index, root.flow, *evidence);
     return *failure;
   }
   using Step = graph::ComponentStep<std::size_t>;
@@ -1342,7 +1352,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   if (evidence) {
     evidence->verification.local_abi_verified = root.effects.local_abi_verified;
     if (std::holds_alternative<Failure>(*output))
-      evidence->reading = ReadControl(root.flow, evidence->summary);
+      ReadControl(index, root.flow, *evidence);
   }
   return std::move(*output);
 }

@@ -3190,6 +3190,8 @@ native::Result Render(const native::StructuredFunction& function) {
   string return_statement =
       plan.scalars.result_storage_bits ? "return result;\n" : "return;\n";
   if (!plan.reading_calls.empty()) return_statement = "return_to(s.x30, s);\n";
+  if (plan.open_call_base) return_statement = "return env.return_to(s, s.x30);\n";
+  std::vector<bool> emitted_calls(plan.open_call_base ? plan.reading_calls.size() : 0);
   if (plan.dispatch_return_checks) {
     const auto condition = ReturnCondition(body, plan.dispatch_return_checks);
     return_statement = "return (" + condition + ") ? void() : s.incomplete_return();\n";
@@ -3366,6 +3368,8 @@ native::Result Render(const native::StructuredFunction& function) {
   for (std::size_t i = 0;; ++i) {
     while (i == end) {
       if (range == plan.ranges.size()) {
+        if (plan.open_call_base && std::ranges::find(emitted_calls, false) != emitted_calls.end())
+          return Failure{0, "omitted_open_call", artifact::Stage::kRender};
         if (argument_arrays.entries) {
           for (const auto& shape : plan.parameter_layouts)
             if (argument_arrays.entries & (1u << shape.base))
@@ -3396,7 +3400,8 @@ native::Result Render(const native::StructuredFunction& function) {
         end = part.end;
       } else if (part.kind == native::LayoutRange::Kind::kBeginScope) {
         if (!plan.reading_calls.empty()) {
-          emit("  loop_" + to_string(part.first) + ": {\n");
+          if (plan.open_call_base) emit("  {\n");
+          else emit("  loop_" + to_string(part.first) + ": {\n");
           enter_scope();
           continue;
         }
@@ -3408,8 +3413,10 @@ native::Result Render(const native::StructuredFunction& function) {
       } else if (part.kind == native::LayoutRange::Kind::kEndScope) {
         indent -= 2;
         emit(plan.reading_calls.empty() ? "  }();\n" : "  }\n");
+        if (plan.open_call_base) emit("  resume_" + to_string(part.first) + ": ;\n");
       } else if (part.kind == native::LayoutRange::Kind::kLeave) {
         if (plan.reading_calls.empty()) emit("  return;\n");
+        else if (plan.open_call_base) emit("  goto resume_" + to_string(part.first) + ";\n");
         else emit("  break loop_" + to_string(part.first) + ";\n");
       } else if (part.kind == native::LayoutRange::Kind::kLoop) {
         emit("  for (;;) {\n");
@@ -3592,6 +3599,26 @@ native::Result Render(const native::StructuredFunction& function) {
                                                    &artifact::ReadingCall::offset);
         if (call == plan.reading_calls.end() || call->offset != offset)
           return Failure{offset, "missing_reading_call", artifact::Stage::kRender};
+        if (plan.open_call_base) {
+          const auto slot = call - plan.reading_calls.begin();
+          const auto pc = *plan.open_call_base + offset;
+          if (emitted_calls[slot] || call->tail != (o.op == Op::kTailCall) ||
+              (o.register_target ? call->target_register != o.left
+                                 : !call->address || call->target_register.has_value() ||
+                                   call->address->value != pc + static_cast<std::uint64_t>(o.displacement)))
+            return Failure{offset, "inconsistent_open_call", artifact::Stage::kRender};
+          emitted_calls[slot] = true;
+          const auto target = o.register_target ? Reg(o.left, 64) : Constant(call->address->value, 64);
+          if (call->tail) {
+            emit("  return env.tail(s, " + Constant(pc, 64) + ", " + target + ");\n");
+          } else {
+            // BLR X30 must read the old target before publishing the link.
+            emit("  {\n    const u64 target = " + target + ";\n"
+                 "    s.x30 = " + Constant(pc + 4, 64) + ";\n"
+                 "    if (!env.call(s, " + Constant(pc, 64) + ", target)) return;\n  }\n");
+          }
+          continue;
+        }
         string destination;
         if (call->target_register) destination = Reg(*call->target_register, 64);
         else if (call->function) {

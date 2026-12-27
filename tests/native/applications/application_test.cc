@@ -155,7 +155,10 @@ void ReplayLookup(const Tools& tools, const std::vector<quality::Translation>& c
       out << "constexpr u64 " << found->symbol << "_address = " << action.at("address") << "ull;\n";
     }
   }
-  out << "constexpr auto recovered_lookup = function_" << index << ";\n"
+  out << "constexpr u64 scan_site = " << scan.at("va") << "ull + call_offset;\n"
+      << "template<class Environment> void open_scan(RegisterState& s, Environment& env) {\n"
+      << cli_fixture::Read(directory / scan.at("open_adapter").at("path").get<string>()) << "\n}\n"
+      << "constexpr auto recovered_lookup = function_" << index << ";\n"
       << cli_fixture::Read(tools.native / "applications/lookup_check.inc");
   out.close();
   RunChecked({"ccache", tools.compiler, "-std=c++20", "-I", tools.include.string(),
@@ -163,6 +166,7 @@ void ReplayLookup(const Tools& tools, const std::vector<quality::Translation>& c
   RunChecked({tools.compiler, "lookup.o", "-o", "lookup"});
   RunChecked({"./lookup"});
   scan["guarded_trials_matched"] = 6;
+  scan["open_trials_matched"] = 5;
   if (post.contains("guarded_dispatch")) post["guarded_trials_matched"] = 5;
 }
 
@@ -293,6 +297,11 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   Json mappings = Json::array();
   Json releases = Json::array();
   for (auto& entry : projected.at("entries")) {
+    if (entry.contains("open_adapter")) {
+      const auto path = entry.at("open_adapter").at("path").get<string>();
+      Require(cli_fixture::Read(fs::path(dir) / path) == cli_fixture::Read(fs::path(linux_dir) / path),
+              "environment changed open adapter " + path);
+    }
     if (entry.contains("reading")) {
       const auto path = entry.at("reading").at("path").get<string>();
       Require(cli_fixture::Read(fs::path(dir) / path) == cli_fixture::Read(fs::path(linux_dir) / path),
@@ -349,6 +358,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   std::set<string> runtime{"application_start", "allocate_pages", "release_pages"};
   std::vector<quality::Translation> code;
   Json functions = Json::object(), startup = Json::object();
+  string adapters;
   Json levels = {{"strict", 0}, {"interface", 0}, {"conservative", 0}, {"partial", 0}, {"none", 0}};
   unsigned index = 0, recovered = 0;
   for (const auto& entry : manifest.at("entries")) {
@@ -368,7 +378,17 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
             row.at("source_recovery").at("readability") == "unassessed", row.dump());
     if (row.contains("refused"))
       Require(verification.at("refusal") == row.at("refused"), row.dump());
+    if (row.contains("open_adapter")) {
+      const auto& boundary = verification.at("call_boundary");
+      Require(row.contains("refused") && boundary.at("equivalence") == "unverified" &&
+              boundary.at("sites") == row.at("call_summary").at("calls").size(), name);
+      const auto body = cli_fixture::Read(fs::path(dir) / row.at("open_adapter").at("path").get<string>());
+      adapters += "void open_" + std::to_string(index) +
+                  "(RegisterState& s, Environment& env) {\n" + body + "}\n";
+      row["open_adapter_compiled"] = true;
+    }
     if (row.contains("reading")) {
+      if (!system) Require(row.contains("open_adapter"), name + ": no open state adapter");
       const auto& reading = row.at("reading");
       const auto& summary = row.at("call_summary");
       Require(row.at("source_recovery").at("representation") == "opaque_calls" &&
@@ -428,6 +448,18 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   }
   Require(expected.empty() && runtime.empty() && report.at("written") == recovered &&
           report.at("refused") == index - recovered, report.dump());
+  if (!adapters.empty()) {
+    std::ofstream out;
+    out.exceptions(std::ios::failbit | std::ios::badbit);
+    out.open("adapters.cc");
+    out << quality::HostRuntime(tools.native / "memory_state.inc")
+        << "struct Environment { bool call(RegisterState&, u64, u64);"
+           " void tail(RegisterState&, u64, u64); void return_to(RegisterState&, u64); };\n"
+        << adapters;
+    out.close();
+    RunChecked({"ccache", tools.compiler, "-std=c++20", "-I", tools.include.string(),
+                "-c", "adapters.cc", "-o", "adapters.o"});
+  }
   const auto tables = manifest.value("callback_tables", Json::array());
   unsigned table_sites = 0;
   const bool ledger = app.name == "ledger";

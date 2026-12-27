@@ -633,6 +633,9 @@ struct RecoveryEvidence {
   CallSummary summary;
   SemanticVerification verification;
   std::string reading;
+  // Executable only with a matching external event environment. Never a
+  // closed Source or an input to ABI inference.
+  std::string open_body;
 };
 
 struct DispatchTarget {

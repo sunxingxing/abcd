@@ -326,6 +326,110 @@ void VariantCallingConvention(const string& cli) {
   }
 }
 
+void OpenCalls(const string& cli, const string& compiler) {
+  // The same BLR executes three times. The callback changes the next
+  // target, writes through an alias and clobbers a saved register.
+  Assemble("events", Function("drive",
+      "mov x5,x30\nmov x6,#0\n1: mov x30,x3\nmov x0,#0\nblr x30\n"
+      ".Lresume: add x6,x6,x0\nsub x4,x4,#1\ncbnz x4,1b\n"
+      "ldr x0,[x2]\nadd x0,x0,x6\nadd x0,x0,x19\nmov x30,x5\nb finish") +
+      Function("finish", "ret") +
+      Function("first", "adr x3,second\nmov x7,#2\nb update") +
+      Function("second", "mov x7,#3\nb update") +
+      Function("update", "adr x8,.Lresume\ncmp x8,x30\nb.ne bad\n"
+          "ldr x8,[x1]\nadd x8,x8,x7\nstr x8,[x1]\nadd x19,x19,x7\n"
+          "add x19,x19,#1\nmov x0,#4\nsub x0,x0,x4\nmov x8,#10\nmul x0,x0,x8\nret") +
+      Function("bad", "mov x0,#99\nmov x8,#93\nsvc #0") +
+      Function("entry", "sub sp,sp,#16\nmov x1,sp\nmov x2,sp\nmov x7,#7\nstr x7,[x1]\n"
+          "mov x19,#1\nmov x4,#3\nadr x3,first\nbl drive\nmov x8,#93\nsvc #0"));
+  RunChecked({"aarch64-linux-gnu-ld", "-e", "entry", "events.o", "-o", "events"});
+  if (cli_fixture::Available("qemu-aarch64")) RunChecked({"qemu-aarch64", "./events"}, 87);
+  const auto rows = PartialExport(cli, "events", "events-out");
+  const auto& drive = rows.at("drive");
+  Require(drive.at("refused") == "unproven_register_target" &&
+          drive.at("semantic_verification").at("call_boundary").at("sites") == 2, drive.dump());
+  const auto body = Read(fs::path("events-out") / drive.at("open_adapter").at("path").get<string>());
+  // Negative controls for the event oracle. Changing the order of target
+  // capture and link publication must fail even if event counts match.
+  const auto capture = body.find("const u64 target = ");
+  const auto link = body.find("s.x30 = ", capture);
+  const auto invoke = body.find("if (!env.call(", link);
+  Require(capture < link && link < invoke && invoke != string::npos, body);
+  auto reordered = body;
+  reordered.replace(capture, invoke - capture, body.substr(link, invoke - link) +
+                                               body.substr(capture, link - capture));
+  auto missing = body;
+  missing.erase(invoke, body.find('\n', invoke) - invoke);
+  auto duplicate = body;
+  duplicate.insert(invoke, body.substr(invoke, body.find('\n', invoke) - invoke + 1));
+  string addresses;
+  for (const auto& name : {"drive", "first", "second", "finish"})
+    addresses += string("constexpr u64 ") + name + " = " + rows.at(name).at("va").dump() + "ull;\n";
+  Write("events.cc", "using u64 = unsigned long long;\n" + addresses + R"(
+struct State {
+  u64 x0=0, x1=8, x2=8, x3=first, x4=3, x5=0, x6=0, x19=1, x30=55, memory=7;
+  template<unsigned bits> u64 load_le(u64 address, bool, bool) {
+    if (bits != 64 || address != x1) throw 1;
+    return memory;
+  }
+};
+struct Environment {
+  unsigned mode, events=0;
+  bool ended=false;
+  bool call(State& s, u64 pc, u64 target) {
+    if (pc != drive+16 || s.x30 != pc+4 || target != (events ? second : first) ||
+        s.x0 != 0 || s.x4 != 3-events || s.x1 != s.x2 || ended) throw 1;
+    ++events;
+    s.x3 = second;
+    s.memory += events == 1 ? 2 : 3;
+    s.x19 += events == 1 ? 3 : 4;
+    s.x0 = events*10;
+    if (events == 2 && mode == 2) throw 2;
+    return events != 2 || mode != 1;
+  }
+  void tail(State& s, u64 pc, u64 target) {
+    if (pc != drive+48 || target != finish || s.x30 != 55 || s.x0 != 87 ||
+        events != 3 || ended || mode) throw 1;
+    ended = true;
+  }
+};
+void adapter(State& s, Environment& env) {
+)" + body + R"(
+}
+void wrong_order(State& s, Environment& env) {
+)" + reordered + R"(
+}
+void deleted(State& s, Environment& env) {
+)" + missing + R"(
+}
+void repeated(State& s, Environment& env) {
+)" + duplicate + R"(
+}
+int main() {
+  void (*invalid[])(State&, Environment&) = {wrong_order, deleted, repeated};
+  for (auto run : invalid) {
+    State s;
+    Environment env{0};
+    try { run(s, env); return 4; }
+    catch (int code) { if (code != 1) return 5; }
+  }
+  for (unsigned mode=0; mode<3; ++mode) {
+    State s;
+    Environment env{mode};
+    try {
+      adapter(s, env);
+      if (mode == 2) return 1;
+    } catch (int e) { if (mode != 2 || e != 2) return 2; }
+    if (env.ended != (mode == 0) || env.events != (mode ? 2 : 3) ||
+        s.memory != (mode ? 12 : 15) || s.x6 != (mode ? 10 : 60)) return 3;
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "events.cc", "-o", "events-host.o"});
+  RunChecked({compiler, "events-host.o", "-o", "events-host"});
+  RunChecked({"./events-host"});
+}
+
 void ReadingLocals(const string& cli, const string& compiler) {
   Assemble("locals", Function("observer",
       "add w9,w0,#3\nadd w10,w9,w1\nadd w9,w10,#5\nmov w10,wzr\n"
@@ -669,6 +773,7 @@ int main(int argc, char** argv) try {
   TruncatedFormat(cli);
   IndirectCalls(cli);
   ReadingLocals(cli, argv[2]);
+  OpenCalls(cli, argv[2]);
   ExclusiveSave(cli);
   RecordOptions(cli);
   VariantCallingConvention(cli);
