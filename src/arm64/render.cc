@@ -3574,6 +3574,19 @@ native::Result Render(const native::StructuredFunction& function) {
       if (!o.symbolic_pc && !o.value)
         return Failure{point.Word(i) * 4, "unresolved_call",
                        artifact::Stage::kRender};
+      if (!plan.dispatch_targets.empty() && o.register_target) {
+        const auto offset = point.Word(i) * 4;
+        emit("  switch (" + Reg(o.left, 64) + ") {\n");
+        for (const auto& target : plan.dispatch_targets) {
+          const auto name = "function_" + to_string(target.function);
+          emit("    case " + Constant(target.address, 64) + ": {\n");
+          emit("      void " + name + "(RegisterState&);\n");
+          emit("      s.x30 = " + ProgramAddress(o, offset + 4) + ";\n");
+          emit("      " + name + "(s);\n      break;\n    }\n");
+        }
+        emit("    default: return s.incomplete_before(" + to_string(offset) + ");\n  }\n");
+        continue;
+      }
       if (o.relocated_call)
         emit(string(o.op == Op::kTailCall ? "  s.require_direct_jump("
                                           : "  s.require_direct_call(") +

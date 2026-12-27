@@ -56,6 +56,12 @@ class CallbackProjections {
   std::map<std::size_t, Candidates> candidates_;
 
  public:
+  std::vector<std::size_t> Targets(std::size_t receiver) const {
+    const auto it = candidates_.find(receiver);
+    if (it == candidates_.end()) return {};
+    return {it->second.functions.begin(), it->second.functions.end()};
+  }
+
   explicit CallbackProjections(std::size_t count) : shapes_(count) {}
   void Observe(std::size_t index, const Source& source) { shapes_.at(index) = Shape::From(source); }
   void Include(std::size_t receiver, std::size_t target) {

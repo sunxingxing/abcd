@@ -606,6 +606,18 @@ struct FunctionArgument {
   unsigned slot;
   std::optional<std::uint64_t> file_slot;
 };
+struct DispatchTarget {
+  std::size_t function;
+  std::uint64_t address;
+};
+
+struct GuardedDispatch {
+  std::string text;
+  std::size_t offset;
+  unsigned target_register;
+  std::vector<DispatchTarget> targets;
+};
+
 class Backend {
  public:
   Backend() = default;
@@ -621,6 +633,8 @@ class Backend {
   virtual std::string RenderReturnView(const ReturnUseSummary&) const { return {}; }
   virtual std::optional<CheckedSource> RecoverChecked(std::size_t) const { return {}; }
   virtual std::optional<EntryRegion> RecoverEntry(std::size_t index) const = 0;
+  virtual std::optional<GuardedDispatch> RecoverDispatch(
+      std::size_t, std::span<const std::size_t>) const { return {}; }
 };
 using Visitor = std::function<int(const Backend&)>;
 using VisitResult = std::variant<int, Failure>;

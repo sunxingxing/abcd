@@ -4,6 +4,35 @@
 // Replay the application's key stream through the recovered entry. The oracle
 // keeps array indices, independent of the generated code's pointer arithmetic.
 int main() {
+  // Equal low halves must not turn an unknown pointer into a known target.
+  const auto unknown = net_address ^ (1ull << 48);
+  for (auto target : {net_address, fingerprint_address, unknown}) {
+    for (bool empty : {false, true}) {
+      DispatchState s{};
+      s.sp = 16384;
+      s.x0 = 256;
+      s.x1 = target;
+      u32 expected = 0;
+      if (!empty) {
+        s.store_le<64>(256, 1024, false, true);
+        s.store_le<64>(256 + 30 * 8, 1072, false, true);
+        for (u32 i = 1; i <= 3; ++i) {
+          const auto node = 1024 + 24 * (i - 1);
+          s.store_le<32>(node, i, false, true);
+          s.store_le<32>(node + 4, i * 7, false, true);
+          s.store_le<32>(node + 8, i * 11, false, true);
+          s.store_le<32>(node + 12, i * i, false, true);
+          s.store_le<64>(node + 16, i == 1 ? 1048 : 0, false, true);
+          const u32 net = i * 7 - i * 11;
+          expected += target == net_address ? net : (i * 65537u + net) ^ (i * i * 8191u);
+        }
+      }
+      recovered_scan(s);
+      if (!empty && target == unknown) {
+        if (s.stop != call_offset || s.x0 != 1024 || s.x30 != 30 || s.sp >= 16384) return 11;
+      } else if (s.stop != ~0u || s.x0 != expected || s.sp != 16384 || s.x30 != 30) return 12;
+    }
+  }
   constexpr u64 base = 256, storage = 1024;
   for (u32 batch = 0; batch < 16; ++batch) {
     RegisterState state{};

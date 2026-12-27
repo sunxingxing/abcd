@@ -652,6 +652,56 @@ std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) 
                                std::move(stops), std::move(source->mapping_requests)};
 }
 
+std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
+    std::size_t index, std::span<const std::size_t> candidates) const {
+  if (!summaries_ || model_ != AddressModel::kFixed || index >= functions_.size()) return {};
+  auto unique_entry = [&](std::size_t id) -> const artifact::VirtualAddress* {
+    if (id >= functions_.size()) return nullptr;
+    const auto& fn = functions_[id];
+    const auto* address = std::get_if<artifact::VirtualAddress>(&fn.start);
+    if (!address || fn.preemptible || !fn.refusal.empty() || fn.fragmented_instructions ||
+        fn.exceptions || fn.code.size() > UINT64_MAX - address->value) return nullptr;
+    auto* entry = FindAddress({0, address->value});
+    return entry && entry->index == id ? address : nullptr;
+  };
+  const auto* start = unique_entry(index);
+  if (!start || !functions_[index].calls.empty()) return {};
+  std::vector<artifact::DispatchTarget> targets;
+  for (auto id : candidates) {
+    const auto* address = unique_entry(id);
+    if (!address || id == index) continue;
+    const auto status = summaries_[id].load(std::memory_order_acquire).Status();
+    if (status == Summary::kPrivate || status == Summary::kPrivateNoAbrupt)
+      targets.push_back({id, address->value});
+  }
+  if (targets.empty()) return {};
+  std::ranges::sort(targets, {}, &artifact::DispatchTarget::address);
+  auto duplicates = std::ranges::unique(targets, {}, &artifact::DispatchTarget::address);
+  targets.erase(duplicates.begin(), duplicates.end());
+
+  const auto& fn = functions_[index];
+  Flow flow;
+  if (DecodeFlow(fn.code, target_.decode, flow, *start, {}, fn.embedded_data) ||
+      flow.calls.size() != 1 || flow.has_register_jumps || flow.has_authenticated_calls ||
+      flow.supervisor_calls) return {};
+  const auto site = flow.calls.front();
+  auto& point = flow.graph[site];
+  auto& op = *point.operation;
+  if (op.op != Op::kCall || !op.register_target || op.AuthenticatesTarget() ||
+      op.left >= 32 || op.left == target_.roles.zero) return {};
+  const auto offset = point.Word(site) * 4;
+  op.value = start->value + offset + 4;
+  // Only matched arms can continue. Never publish this open-world projection
+  // as a summary, or use a candidate's signature to specialize the caller.
+  detail::CallEffects effects;
+  effects.entry_region = true;
+  effects.dispatch_targets = targets;
+  auto result = solve_(flow, target_, effects);
+  auto* source = std::get_if<Source>(&result);
+  if (!source || !effects.has_return_path) return {};
+  return artifact::GuardedDispatch{std::move(source->text), offset, op.left, std::move(targets)};
+}
+
 Result CallIndex::Recover(std::size_t index, std::vector<artifact::FunctionArgument>* arguments,
                           std::uint32_t inputs, std::span<const artifact::DataWindow> windows) const {
   return RecoverRoot(index, nullptr, arguments, inputs, windows);

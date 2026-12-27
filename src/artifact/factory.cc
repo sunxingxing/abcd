@@ -57,6 +57,10 @@ class NativeBackend final : public Backend {
   std::optional<EntryRegion> RecoverEntry(std::size_t index) const override {
     return Calls().RecoverEntry(index);
   }
+  std::optional<GuardedDispatch> RecoverDispatch(
+      std::size_t index, std::span<const std::size_t> candidates) const override {
+    return Calls().RecoverDispatch(index, candidates);
+  }
 
  private:
   const native::CallIndex& Calls() const {

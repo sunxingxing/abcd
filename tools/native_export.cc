@@ -758,6 +758,18 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             item["register_projection"] = std::move(shape);
           }
           entries.at(receiver)["callback_projection"] = std::move(item);
+          if (auto body = backend.RecoverDispatch(receiver, callbacks.Targets(receiver))) {
+            const auto path = "function_" + std::to_string(receiver) + ".dispatch.inc";
+            if (!Write(*output / path, "// Partial body. Unknown targets stop before the call.\n" +
+                                           body->text))
+              return fail("write_guarded_dispatch");
+            Json targets = Json::array();
+            for (const auto& target : body->targets)
+              targets.push_back({{"function", target.function}, {"address", target.address}});
+            entries.at(receiver)["guarded_dispatch"] = {
+                {"path", path}, {"offset", body->offset}, {"target_register", body->target_register},
+                {"targets", std::move(targets)}, {"unknown_target", "incomplete_before"}};
+          }
         }
         for (const auto& summary : std::move(return_uses).Finish()) {
           if (summary.target >= entries.size()) return fail("invalid_return_target");

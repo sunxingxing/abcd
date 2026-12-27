@@ -164,7 +164,7 @@ void CallbackArguments(const Tools& tools, bool big) {
       Function("pass_mixed", "adr x2,first_target\nbl conflicting\nadr x2,wide_target\nbl conflicting\nret") +
       Function("pass_unknown", "adr x2,first_target\nbl missing\nadr x2,unknown_shape\nbl missing\nret") +
       Function("pass_table", "adrp x8,table\nadd x8,x8,:lo12:table\nldr x2,[x8,x1,lsl #3]\nbl table_only\nret") +
-      Function("dispatch", "mov x9,x2\nblr x9\nret") +
+      Function("dispatch", "stp x29,x30,[sp,#-16]!\nmov x9,x2\nblr x9\nldp x29,x30,[sp],#16\nret") +
       Function("via_address", "adr x2,first_target\nbl dispatch\nadr x2,second_target\nbl dispatch\nret") +
       Function("via_data", "adrp x8,slot\nldr x2,[x8,:lo12:slot]\nbl dispatch\nret") +
       Function("wrong_input", "adr x1,first_target\nbl dispatch\nret") +
@@ -215,6 +215,16 @@ void CallbackArguments(const Tools& tools, bool big) {
   const auto& uses = dispatch.at("callback_table_uses");
   const auto& first = rows.at("first_target").at("id");
   const auto& second = rows.at("second_target").at("id");
+  const auto& guarded = dispatch.at("guarded_dispatch");
+  const auto body = cli_fixture::Read(fs::path(output) / guarded.at("path").get<string>());
+  Require(guarded.at("target_register") == 9 && guarded.at("offset") == 8 &&
+          guarded.at("targets").size() == 2 &&
+          guarded.at("targets")[0].at("address") == rows.at("first_target").at("va") &&
+          guarded.at("targets")[1].at("address") == rows.at("second_target").at("va") &&
+          body.find("switch (s.x9)") != string::npos &&
+          body.find("default: return s.incomplete_before(8)") != string::npos, body);
+  // Same complete projection, but BLR overwrites the only copy of the return address.
+  Require(!rows.at("table_only").contains("guarded_dispatch"), rows.at("table_only").dump());
   Require(tables.size() == 1 && tables[0].at("stride") == 8 &&
               tables[0].at("initial_targets") == Json::array({first, second, first}) &&
               uses.size() == 2, output + ": " + tables.dump() + uses.dump());

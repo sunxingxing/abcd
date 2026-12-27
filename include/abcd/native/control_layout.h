@@ -523,6 +523,7 @@ struct SubobjectUse {
   bool operator==(const SubobjectUse&) const = default;
 };
 struct ControlLayout {
+  std::span<const artifact::DispatchTarget> dispatch_targets{};
   // Disjoint, in lexical order. Each consumes its predicate exactly once.
   std::vector<LocalSelection> local_selections;
   std::vector<SelectionValue> selection_values;

@@ -259,6 +259,7 @@ struct CallEffects {
   const artifact::MappingRequest* tail_unmap = nullptr;
   ParameterWrites parameter_writes;
   bool entry_region = false;
+  std::span<const artifact::DispatchTarget> dispatch_targets{};
   std::vector<ScalarCall> scalar_calls;
   std::vector<StateCall> state_calls;
   bool private_writes = true;
@@ -570,6 +571,13 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     return *failure;
   if (rejected_cleanup) return *rejected_cleanup;
   auto layout = PlanControl(flow.graph);
+  if (!effects.dispatch_targets.empty()) {
+    // An early return inside a local lambda would resume the enclosing body.
+    for (const auto& range : layout.ranges)
+      if (range.kind == LayoutRange::Kind::kBeginScope)
+        return Failure{0, "nested_dispatch_scope", artifact::Stage::kControl};
+    layout.dispatch_targets = effects.dispatch_targets;
+  }
   std::uint32_t three_or_more = 0;
   layout.addresses = {addresses.reads & candidates, addresses.writes & candidates,
                       addresses.indexed & candidates};
@@ -1090,6 +1098,8 @@ class CallIndex {
                  std::uint32_t inputs = 0, std::span<const artifact::DataWindow> windows = {}) const;
   std::optional<artifact::CheckedSource> RecoverChecked(std::size_t index) const;
   std::optional<artifact::EntryRegion> RecoverEntry(std::size_t index) const;
+  std::optional<artifact::GuardedDispatch> RecoverDispatch(
+      std::size_t index, std::span<const std::size_t> candidates) const;
   std::vector<std::size_t> InitialFunctionTable(const artifact::DataWindow& object) const;
 
  private:

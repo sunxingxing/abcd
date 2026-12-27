@@ -115,7 +115,7 @@ unsigned Count(std::string_view text, std::string_view token) {
 }
 
 void ReplayLookup(const Tools& tools, const std::vector<quality::Translation>& code,
-                  unsigned index) {
+                  unsigned index, Json& scan, const fs::path& directory) {
   std::ofstream out;
   out.exceptions(std::ios::failbit | std::ios::badbit);
   out.open("lookup.cc");
@@ -124,6 +124,21 @@ void ReplayLookup(const Tools& tools, const std::vector<quality::Translation>& c
   for (const auto& item : code)
     out << "void function_" << item.index << "(RegisterState&);\n";
   for (const auto& item : code) out << item.text << '\n';
+  const auto& dispatch = scan.at("guarded_dispatch");
+  Require(scan.contains("refused") && dispatch.at("targets").size() == 2 &&
+          dispatch.at("unknown_target") == "incomplete_before", scan.dump());
+  out << "struct DispatchState : RegisterState { unsigned stop = ~0u;"
+         " void incomplete_before(unsigned at) { stop = at; } };\n"
+      << "void recovered_scan(DispatchState& s) {\n"
+      << cli_fixture::Read(directory / dispatch.at("path").get<string>()) << "\n}\n"
+      << "constexpr unsigned call_offset = " << dispatch.at("offset") << ";\n";
+  for (const auto& target : dispatch.at("targets")) {
+    const auto id = target.at("function").get<unsigned>();
+    const auto found = std::ranges::find(code, id, &quality::Translation::index);
+    Require(found != code.end() && (found->symbol == "net" || found->symbol == "fingerprint"),
+            target.dump());
+    out << "constexpr u64 " << found->symbol << "_address = " << target.at("address") << "ull;\n";
+  }
   out << "constexpr auto recovered_lookup = function_" << index << ";\n"
       << cli_fixture::Read(tools.native / "applications/lookup_check.inc");
   out.close();
@@ -131,10 +146,11 @@ void ReplayLookup(const Tools& tools, const std::vector<quality::Translation>& c
               "-c", "lookup.cc", "-o", "lookup.o"});
   RunChecked({tools.compiler, "lookup.o", "-o", "lookup"});
   RunChecked({"./lookup"});
+  scan["guarded_trials_matched"] = 6;
 }
 
 void Compare(const Tools& tools, const Application& app, Json& functions,
-             const std::vector<quality::Translation>& code) {
+             const std::vector<quality::Translation>& code, const fs::path& directory) {
   std::vector<quality::Trial> trials;
   for (const auto& item : code) {
     const auto& name = item.symbol;
@@ -183,7 +199,7 @@ void Compare(const Tools& tools, const Application& app, Json& functions,
     row["trials"] = total;
     row["matched"] = matched;
     if (name == "lookup") {
-      ReplayLookup(tools, code, code[i].index);
+      ReplayLookup(tools, code, code[i].index, functions.at("scan"), directory);
       row["model_batches_matched"] = 16;
     } else if (!total) {
       row["unassessed"] = "requires_application_context";
@@ -205,6 +221,11 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   Json mappings = Json::array();
   Json releases = Json::array();
   for (auto& entry : projected.at("entries")) {
+    if (entry.contains("guarded_dispatch")) {
+      const auto path = entry.at("guarded_dispatch").at("path").get<string>();
+      Require(cli_fixture::Read(fs::path(dir) / path) == cli_fixture::Read(fs::path(linux_dir) / path),
+              "environment changed guarded body " + path);
+    }
     if (entry.contains("entry_region")) {
       auto& region = entry.at("entry_region");
       const auto path = region.at("path").get<string>();
@@ -380,7 +401,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
     ++signatures;
   }
   if (level != "-O0") Require(groups == 2 && signatures == 1, "lost observed callback shapes");
-  Compare(tools, app, functions, code);
+  Compare(tools, app, functions, code, dir);
   for (const auto* group : {&app.scalars, &app.actions, &app.readers})
     for (const auto& name : *group)
       Require(functions.at(name).value("matched", 0) == (name == "merge_summary" ? 30 : 6) ||
