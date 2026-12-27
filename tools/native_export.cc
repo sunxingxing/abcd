@@ -61,17 +61,25 @@ Json DescribeReturnUses(const artifact::ReturnUseSummary& result) {
   using Layout = artifact::ReturnLayout;
   switch (result.layout) {
     case Layout::kFixed:
-    case Layout::kArray:
+    case Layout::kArray: {
       observation["layout"] = result.layout == Layout::kArray ? "array" : "fixed";
       observation["stride_bytes"] = result.stride;
-      if (result.outer_stride) observation["outer_stride_bytes"] = result.outer_stride;
-      observation["members"] = DescribeMembers(result.members);
-      for (const auto& child : result.pointees)
-        observation["pointees"].push_back({{"parent", child.parent}, {"offset", child.offset},
-                                            {"members", DescribeMembers(child.members)}});
-      if (result.displacement) observation["displacement"] = result.displacement;
-      if (!result.prefix.empty()) observation["prefix"] = DescribeMembers(result.prefix);
+      const auto describe = [](Json& out, const auto& layout) {
+        out["members"] = DescribeMembers(layout.members);
+        if (layout.outer_stride) out["outer_stride_bytes"] = layout.outer_stride;
+        if (layout.displacement) out["displacement"] = layout.displacement;
+        if (!layout.prefix.empty()) out["prefix"] = DescribeMembers(layout.prefix);
+      };
+      describe(observation, result);
+      for (const auto& child : result.pointees) {
+        Json link{{"parent", child.parent}, {"offset", child.offset}};
+        describe(link, child);
+        if (child.in_header) link["in_header"] = true;
+        if (child.stride) link["stride_bytes"] = child.stride;
+        observation["pointees"].push_back(std::move(link));
+      }
       break;
+    }
     case Layout::kIncompatible: observation["layout"] = "incompatible"; break;
     case Layout::kIncomplete: observation["layout"] = "incomplete"; break;
   }

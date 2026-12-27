@@ -15,5 +15,6 @@ bool ValidReturnView(std::uint64_t stride, const artifact::AddressMembers& membe
                      std::int64_t displacement, const artifact::AddressMembers& prefix,
                      std::uint64_t outer_stride);
 bool ValidReturnPointees(const artifact::AddressMembers& root,
+                         const artifact::AddressMembers& prefix,
                          std::span<const artifact::ReturnPointee> pointees);
 }  // namespace abcd::native

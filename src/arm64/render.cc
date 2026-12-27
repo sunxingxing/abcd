@@ -2755,13 +2755,14 @@ std::string DefineReturnView(std::size_t index, unsigned result_register,
                              std::uint64_t outer_stride, std::span<const artifact::ReturnPointee> pointees) {
   if (result_register >= kRegisters.zero ||
       !native::ValidReturnView(stride, members, displacement, prefix, outer_stride) ||
-      (!pointees.empty() && (stride || !native::ValidReturnPointees(members, pointees)))) return {};
+      (!pointees.empty() && !native::ValidReturnPointees(members, prefix, pointees))) return {};
   const auto suffix = to_string(index);
   const auto record = "ReturnView" + suffix;
   auto type = stride ? "ReturnArray" + suffix : record;
   string body = "\n// Optional projection of observed uses. No guest memory is read by the view.\n"
                 "#include \"abcd/native/guest_field.h\"\n";
-  if (stride) body += "#include \"abcd/native/address_array.h\"\n";
+  if (stride || std::ranges::any_of(pointees, &artifact::ReturnPointee::stride))
+    body += "#include \"abcd/native/address_array.h\"\n";
   // Children precede parents in source. IDs are stable regardless of
   // caller discovery order. Each edge participates in exactly one range.
   const auto child_prefix = record + "Child";
@@ -2769,26 +2770,38 @@ std::string DefineReturnView(std::size_t index, unsigned result_register,
   for (auto node = end + 1; node-- > 0;) {
     auto begin = end;
     while (begin && pointees[begin - 1].parent == node) --begin;
-    body += DeclareRecord(node ? child_prefix + to_string(node) : record,
-                          node ? pointees[node - 1].members : members, "",
-                          pointees.subspan(begin, end - begin), begin + 1, child_prefix);
+    const auto* child = node ? &pointees[node - 1] : nullptr;
+    const auto step = child ? child->stride : stride;
+    const auto outer = child ? child->outer_stride : outer_stride;
+    const auto delta = child ? child->displacement : displacement;
+    const auto& fields = child ? child->members : members;
+    const auto& head = child ? child->prefix : prefix;
+    const auto name = node ? child_prefix + to_string(node) : type;
+    const auto element = node ? (step ? name + "Element" : name) : record;
+    auto split = begin;
+    while (split < end && !pointees[split].in_header) ++split;
+    body += DeclareRecord(element, fields, "", pointees.subspan(begin, split - begin),
+                          begin + 1, child_prefix);
+    if (step) {
+      const auto header = node ? name + "Header" : "ReturnHeader" + suffix;
+      if (!head.empty())
+        body += DeclareRecord(header, head, "", pointees.subspan(split, end - split),
+                              split + 1, child_prefix);
+      const auto array = node && outer ? name + "Array" : name;
+      body += "using " + array + " = abcd::native::RecordArray<" + StrideLiteral(step) + ", " + element;
+      if (delta || !head.empty()) body += ", " + to_string(delta);
+      if (!head.empty()) body += ", " + header;
+      body += ">;\n";
+      if (outer) {
+        const auto slices = node ? name : "ReturnSlices" + suffix;
+        body += "// Supply extended, direction-adjusted indices. Slices may overlap.\n"
+                "using " + slices + " = " + ArrayType(outer, array) + ";\n";
+        if (!node) type = slices;
+      }
+    }
     end = begin;
   }
   const auto values = Reg(result_register, 64);
-  if (stride) {
-    const auto header = "ReturnHeader" + suffix;
-    if (!prefix.empty()) body += DeclareRecord(header, prefix, "");
-    body += "using " + type + " = abcd::native::RecordArray<" + StrideLiteral(stride) + ", " + record;
-    if (displacement || !prefix.empty()) body += ", " + to_string(displacement);
-    if (!prefix.empty()) body += ", " + header;
-    body += ">;\n";
-  }
-  if (outer_stride) {
-    const auto slices = "ReturnSlices" + suffix;
-    body += "// Supply extended, direction-adjusted indices. Slices may overlap.\n"
-            "using " + slices + " = " + ArrayType(outer_stride, type) + ";\n";
-    type = slices;
-  }
   return body + "[[nodiscard]] " + type + " function_" + suffix + "_view(RegisterState& s) {\n"
          "  function_" + suffix + "(s);\n  return {" + values + "};\n}\n";
 }

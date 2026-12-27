@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -26,6 +27,13 @@ struct ReturnPointee {
   std::size_t parent;
   std::int64_t offset;
   AddressMembers members;
+  // Selects the parent's coordinate space. Remaining fields describe
+  // the target of the load, independently of the parent's dimensions.
+  bool in_header = false;
+  std::uint64_t stride = 0;
+  std::int64_t displacement = 0;
+  AddressMembers prefix{};
+  std::uint64_t outer_stride = 0;
   bool operator==(const ReturnPointee&) const = default;
 };
 
@@ -70,8 +78,10 @@ class ReturnUseIndex {
   };
   // Allocate paths only for results followed through a loaded pointer.
   struct Paths {
-    std::map<std::pair<std::size_t, std::int64_t>, Group> children;
-    Group& Child(const Group& parent, std::int64_t offset);
+    // Indexed slots precede fixed ones. Final layout decides whether a
+    // single selector identifies an array element or a slice header.
+    std::map<std::tuple<std::size_t, bool, std::int64_t>, Group> children;
+    Group& Child(const Group& parent, const LocalDereference& edge);
     void Publish(ReturnUseSummary& root);
   };
   std::unordered_map<std::size_t, Paths> paths_;

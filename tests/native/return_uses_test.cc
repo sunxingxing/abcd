@@ -194,7 +194,57 @@ void CheckNestedResults() {
   a.local_dereferences.push_back({28, 32, right});
   Check(Summarize({a}).pointees.size() == 3);
   a.local_dereferences.front().index = forward;
-  Check(Summarize({a}).pointees.size() == 2);
+  const auto indexed = Summarize({a});
+  Check(indexed.pointees.size() == 3 && indexed.pointees.back().stride == 16);
+}
+
+void CheckNestedArrays() {
+  constexpr AddressMember slot{0, 64, true, false, {.address = true}};
+  Source chain{};
+  chain.returned_addresses = {{0, 0, 0}};
+  chain.local_dereferences = {{12, 16, word, backward}, {0, 8, slot, forward, 4},
+                              {8, 12, slot}};
+  auto render = [](const ReturnUseSummary& row) {
+    return CompactView(abcd::arm64::DefineReturnView(
+        5, 0, row.stride, row.members, row.displacement, row.prefix, row.outer_stride, row.pointees));
+  };
+  auto row = Summarize({chain});
+  Check(row.stride == 16 && row.pointees.size() == 2 && !row.pointees[0].in_header &&
+        row.pointees[1].parent == 1 && row.pointees[1].stride == 16);
+  Check(render(row).find("usingReturnView5Child2=abcd::native::RecordArray<16,ReturnView5Child2Element>;")
+        != std::string::npos);
+  row.pointees[0].in_header = true;
+  Check(render(row).empty());
+  row.pointees[0].in_header = false;
+  row.pointees[1].stride = 2;
+  Check(render(row).empty());
+
+  // Header and element both contain a pointer at zero. Only the header
+  // pointer's target is known, even if the slot was indexed by a slice.
+  const ElementLayout table{1, 16, Fields(0, {slot}).members, 16, {}, true};
+  Source head{};
+  head.returned_addresses = {{0, 0, 0}};
+  head.local_dereferences = {{0, 8, slot}, {8, 12, total}};
+  row = Summarize({head, Forwarded(table)});
+  Check(row.prefix == row.members && row.pointees.size() == 1 && row.pointees[0].in_header);
+  const auto text = render(row);
+  Check(text.find("structReturnHeader5{u64address;abcd::native::GuestPointerField<ReturnView5Child1>") !=
+        std::string::npos && text.find("structReturnView5{u64address;abcd::native::GuestAddressField") !=
+        std::string::npos);
+  head.local_dereferences.front().index = forward;
+  const auto slices = Summarize({Forwarded(table, forward), head});
+  Check(slices.outer_stride == 16 && slices.pointees == row.pointees && !render(slices).empty());
+  auto nested = Forwarded(table, forward);
+  nested.local_address_uses.front().definition = 4;
+  nested.local_address_uses.front().index_offset = 8;
+  nested.local_address_uses.front().offset = 20;
+  nested.local_dereferences = {{0, 4, slot}, {4, 12, slot, forward}, {12, 16, word}};
+  row = Summarize({nested});
+  Check(row.pointees.size() == 2 && row.pointees[0].outer_stride == 16 && row.pointees[1].in_header);
+  Check(render(row).find("usingReturnView5Child1=abcd::native::AddressArray<16,ReturnView5Child1Array>;")
+        != std::string::npos);
+  chain.local_dereferences.push_back({12, 24, word, {3, 64, false, 8}});
+  Check(Summarize({chain}).pointees.size() == 1);
 }
 
 struct Memory {
@@ -581,6 +631,7 @@ void CheckRepeatedCalls() {
 
 int main() {
   CheckNestedResults();
+  CheckNestedArrays();
   CheckPointerField();
   CheckFixed();
   CheckArrays();

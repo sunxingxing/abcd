@@ -118,6 +118,8 @@ constexpr Example examples[] = {
     {"tail_fetch", "b fetch_pointer"},
     {"returned_nested", "str x30,[sp,#-16]!\nbl fetch_pointer\nldr x8,[x0,#24]\n"
                         "ldr w0,[x8,#4]\nldr x30,[sp],#16\nret"},
+    {"returned_vector", "str x30,[sp,#-16]!\nbl fetch_pointer\nldr x8,[x0,#32]\n"
+                        "mov w2,#-1\nldr w0,[x8,w2,sxtw #2]\nldr x30,[sp],#16\nret"},
     // Two independent consumers read a four-byte element. Only one
     // sign-extends the word, and both accesses have a signed W index.
     {"array_base", "add x0,x0,#32\nret"},
@@ -411,13 +413,20 @@ void CheckReturnView(std::size_t target, const Json* summary, string code) {
   string expected = declaration(view, summary->at("members"));
   auto first_record = record;
   if (summary->contains("pointees")) {
-    const auto child = view + "Child1";
-    const auto& link = summary->at("pointees").at(0);
-    const auto field = expected.find("GuestAddressFieldfield_" + link.at("offset").dump() + "{");
-    Require(field != string::npos, code);
-    expected.replace(field, string("GuestAddressField").size(), "GuestPointerField<" + child + ">");
-    expected = declaration(child, link.at("members")) + expected;
-    first_record = code.find("struct" + child + "{");
+    unsigned id = 0;
+    for (const auto& link : summary->at("pointees")) {
+      const auto child = view + "Child" + std::to_string(++id);
+      const auto field = expected.find("GuestAddressFieldfield_" + link.at("offset").dump() + "{");
+      Require(field != string::npos && link.at("parent") == 0, code);
+      expected.replace(field, string("GuestAddressField").size(), "GuestPointerField<" + child + ">");
+      const bool indexed = link.contains("stride_bytes");
+      const auto element = indexed ? child + "Element" : child;
+      if (indexed)
+        expected = "using" + child + "=abcd::native::RecordArray<" + link.at("stride_bytes").dump() +
+                   "," + element + ">;" + expected;
+      expected = declaration(element, link.at("members")) + expected;
+      first_record = code.find("struct" + element + "{");
+    }
   }
   Require(adapter < first_record && first_record == code.find("structReturnView"), code);
   const auto header = "ReturnHeader" + id;
@@ -457,6 +466,8 @@ struct RegisterState {
       case 1: if (Bits == 64 && address == 8) return 128; break;
       case 2: if (Bits == 64 && address == 152) return 256; break;
       case 3: if (Bits == 32 && address == 260) return 42; break;
+      case 4: if (Bits == 64 && address == 160) return 512; break;
+      case 5: if (Bits == 32 && address == 508) return 71; break;
     }
     std::abort();
   }
@@ -465,7 +476,11 @@ struct RegisterState {
   if (s.reads != 1 || s.x0 != 128) return 1;
   const auto child = root.field_24.load_view_le(s);
   if (s.reads != 2 || child.address != 256) return 2;
-  return child.field_4.load_le(s) == 42 && s.reads == 3 ? 0 : 3;
+  if (child.field_4.load_le(s) != 42 || s.reads != 3) return 3;
+  const auto array = root.field_32.load_view_le(s);
+  const auto item = array[UINT64_MAX];
+  if (s.reads != 4 || item.address != 508) return 4;
+  return item.field_0.load_le(s) == 71 && s.reads == 5 ? 0 : 5;
 }
 )cpp";
   out.close();
@@ -490,6 +505,7 @@ void CheckExport(const string& cli, const string& compiler) {
   };
   const std::map<string, Json> returned{
       {"returned_nested", Json::array({result(4, "fetch_pointer")})},
+      {"returned_vector", Json::array({result(4, "fetch_pointer")})},
       {"returned_fields", Json::array({result(4, "fetch_pointer")})},
       {"returned_index", Json::array({result(4, "advance_pointer")})},
       {"returned_forward", Json::array({result(4, "fetch_pointer")})},
@@ -568,9 +584,13 @@ void CheckExport(const string& cli, const string& compiler) {
   indexed_word.update({{"index_register", 2}, {"index_bits", 32}, {"index_role", "physical"},
                        {"sign_extend", true}, {"subtract", false}, {"stride_bytes", 4}});
   auto signed_word = indexed_word;
+  auto vector_item = indexed_word;
+  vector_item["definition"] = 8;
+  vector_item["offset"] = 16;
   signed_word["uses"]["sign_to_64"] = true;
   const std::map<string, Json> sites{
       {"returned_nested", Json::array({site(4, 8, field(24, 64, "address")), site(8, 12, field(4, 32))})},
+      {"returned_vector", Json::array({site(4, 8, field(32, 64, "address")), vector_item})},
       {"nested_pointer", Json::array({site(0, 4, field(8, 64, "address"))})},
       {"returned_fields", Json::array({site(4, 8, field(0, 32)), site(4, 12, field(8, 64))})},
       {"header_count", Json::array({site(4, 8, field(0, 32))})},
@@ -597,7 +617,7 @@ void CheckExport(const string& cli, const string& compiler) {
     return {{"caller", targets.at(caller)}, {"definition", definition}, {"result_register", 0}};
   };
   const auto fixed = Json::array({field(0, 32), field(4, 32), field(8, 64), field(16, 64),
-                                  field(24, 64, "address")});
+                                  field(24, 64, "address"), field(32, 64, "address")});
   auto half = field(6, 16, "zero_to_32");
   half["uses"]["sign_to_64"] = true;
   const auto prefix = Json::array({field(4, 32)});
@@ -606,8 +626,10 @@ void CheckExport(const string& cli, const string& compiler) {
       {"fetch_pointer",
        {{"sites", Json::array({observation("returned_fields", 4), observation("returned_forward", 4),
                                observation("returned_twice", 8), observation("returned_shifted", 4),
-                               observation("returned_nested", 4)})},
-        {"pointees", Json::array({{{"parent", 0}, {"offset", 24}, {"members", Json::array({field(4, 32)})}}})},
+                               observation("returned_nested", 4), observation("returned_vector", 4)})},
+        {"pointees", Json::array({{{"parent", 0}, {"offset", 24}, {"members", Json::array({field(4, 32)})}},
+                                  {{"parent", 0}, {"offset", 32}, {"stride_bytes", 4},
+                                   {"members", Json::array({field(0, 32)})}}})},
         {"unclassified", 2}, {"layout", "fixed"}, {"stride_bytes", 0}, {"members", fixed}}},
       // An indexed word and a fixed pointer load cannot share a layout.
       {"advance_pointer",
@@ -673,7 +695,8 @@ void CheckExport(const string& cli, const string& compiler) {
               body.dump() + text);
     } else {
       Require(body.value("returned_addresses", Json::array()) == returns &&
-                  (name == "returned_nested" || text.find("loaded_address") == string::npos), body.dump() + text);
+                  (name == "returned_nested" || name == "returned_vector" ||
+                   text.find("loaded_address") == string::npos), body.dump() + text);
       std::size_t pos = 0;
       for (const auto& item : returns) {
         const auto target = item.at("target").get<std::size_t>();
@@ -689,7 +712,18 @@ void CheckExport(const string& cli, const string& compiler) {
       Require(body.at("local_dereferences") == it->second, body.dump());
     else
       Require(!body.contains("local_dereferences"), body.dump());
-    if (name == "returned_nested") {
+    if (name == "returned_vector") {
+      const Json slot{{"definition", 4}, {"stride_bytes", 0},
+                      {"members", Json::array({field(32, 64, "address")})}};
+      const Json items{{"definition", 8}, {"stride_bytes", 4},
+                       {"members", Json::array({field(0, 32)})}};
+      Require(body.at("pointee_layouts") == Json::array({slot, items}), body.dump());
+      const auto view = text.find("GuestAddressField cell2{returned_address2 + 32ull};");
+      const auto load = text.find("loaded_address3 = cell2.load_le(s);");
+      const auto array = text.find("GuestArray<32> elements3{loaded_address3};");
+      Require(view < load && load < array && array < text.find("elements3[") &&
+                  text.find("elements3[") != string::npos, text);
+    } else if (name == "returned_nested") {
       const Json layout{{"definition", 4}, {"stride_bytes", 0},
                         {"members", Json::array({field(24, 64, "address")})}};
       Require(body.at("pointee_layouts") == Json::array({layout}), body.dump());
@@ -748,6 +782,10 @@ void CheckExport(const string& cli, const string& compiler) {
     }
     const auto found = expected.find(name);
     if (found == expected.end()) {
+      if (name == "returned_vector") {
+        Require(!body.contains("local_address_uses") && text.find("].load_le(s)") != string::npos, text);
+        continue;
+      }
       const bool nested = name == "returned_nested";
       Require(!body.contains("local_address_uses") &&
                   (nested ? text.find("s.load_le<32>(loaded_address3 + 4ull, false, true)") != string::npos

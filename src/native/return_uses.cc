@@ -33,13 +33,19 @@ bool ValidReturnView(std::uint64_t stride, const artifact::AddressMembers& membe
       stride, members, displacement, prefix.empty() ? nullptr : &prefix);
 }
 bool ValidReturnPointees(const artifact::AddressMembers& root,
+                         const artifact::AddressMembers& prefix,
                          std::span<const artifact::ReturnPointee> pointees) {
+  const auto key = [](const auto& child) {
+    return std::tuple{child.parent, child.in_header, child.offset};
+  };
   for (std::size_t i = 0; i < pointees.size(); ++i) {
     const auto& child = pointees[i];
-    if (child.parent > i || !ValidReturnView(0, child.members, 0, {}, 0)) return false;
-    if (i && std::pair{child.parent, child.offset} <=
-                 std::pair{pointees[i - 1].parent, pointees[i - 1].offset}) return false;
-    const auto& parent = child.parent ? pointees[child.parent - 1].members : root;
+    if (child.parent > i || !ValidReturnView(child.stride, child.members, child.displacement,
+                                             child.prefix, child.outer_stride)) return false;
+    if (i && key(child) <= key(pointees[i - 1])) return false;
+    const auto& parent = child.in_header
+        ? (child.parent ? pointees[child.parent - 1].prefix : prefix)
+        : (child.parent ? pointees[child.parent - 1].members : root);
     const auto field = std::ranges::lower_bound(parent, child.offset, {}, &artifact::AddressMember::displacement);
     if (field == parent.end() || field->displacement != child.offset || field->bits != 64 ||
         !field->read || !field->uses.address) return false;
@@ -121,8 +127,9 @@ void ReturnUseIndex::Group::Forward(const LocalAddressUse& use) {
   if (elements.prefix) append(prefixes, elements.prefix, 0);
 }
 
-auto ReturnUseIndex::Paths::Child(const Group& parent, std::int64_t offset) -> Group& {
-  auto [it, inserted] = children.try_emplace(std::pair{parent.node, offset});
+auto ReturnUseIndex::Paths::Child(const Group& parent, const LocalDereference& edge) -> Group& {
+  auto [it, inserted] = children.try_emplace(std::tuple{parent.node, !edge.index.width,
+                                                       edge.member.displacement});
   if (inserted) {
     it->second.node = children.size();
     it->second.summary.target = parent.summary.target;
@@ -159,8 +166,8 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
   // definitions need not precede consumers in physical block order.
   std::unordered_map<std::size_t, const LocalDereference*> links;
   for (const auto& use : source.local_dereferences) {
-    if (!use.member.uses.address || use.index.width || use.index_offset ||
-        !native::detail::MemberRange(use.member, 0, {})) continue;
+    if (!use.member.uses.address || (!use.index.width && use.index_offset) ||
+        !native::detail::MemberRange(use.member, 0, use.index)) continue;
     auto [it, unique] = links.emplace(use.offset, &use);
     if (!unique) it->second = nullptr;
   }
@@ -181,7 +188,7 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
     auto* parent = found->second.group;
     auto& paths = paths_[parent->summary.target];
     for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-      parent = &paths.Child(*parent, (*it)->member.displacement);
+      parent = &paths.Child(*parent, **it);
       found = origins.emplace((*it)->offset, Origin{parent}).first;
     }
     return found;
@@ -296,17 +303,26 @@ void ReturnUseIndex::Group::FinishLayout() {
 }
 
 void ReturnUseIndex::Paths::Publish(ReturnUseSummary& root) {
-  if (root.layout != ReturnLayout::kFixed) return;
+  if (root.layout != ReturnLayout::kFixed && root.layout != ReturnLayout::kArray) return;
   // Translate discovery IDs into stable IDs without recursive traversal.
   // A conflict only cuts off its own descendants.
   std::vector<std::size_t> pending{0};
   for (std::size_t parent = 0; parent < pending.size(); ++parent) {
     const auto id = pending[parent];
-    for (auto it = children.lower_bound({id, 0}); it != children.end() && it->first.first == id; ++it) {
+    const auto stride = parent ? root.pointees[parent - 1].stride : root.stride;
+    const auto outer = parent ? root.pointees[parent - 1].outer_stride : root.outer_stride;
+    for (auto it = children.lower_bound({id, false, 0});
+         it != children.end() && std::get<0>(it->first) == id; ++it) {
       auto& child = it->second;
       child.FinishLayout();
-      if (child.summary.layout != ReturnLayout::kFixed) continue;
-      root.pointees.push_back({parent, it->first.second, std::move(child.summary.members)});
+      auto& row = child.summary;
+      if (row.layout != ReturnLayout::kFixed && row.layout != ReturnLayout::kArray) continue;
+      // With two selectors, a direct indexed load is relative to the
+      // selected slice. A fixed load cannot coexist with a slice selector.
+      const bool header = stride && (outer || std::get<1>(it->first));
+      root.pointees.push_back({parent, std::get<2>(it->first), std::move(row.members),
+                               header, row.stride, row.displacement, std::move(row.prefix),
+                               row.outer_stride});
       pending.push_back(child.node);
     }
   }
