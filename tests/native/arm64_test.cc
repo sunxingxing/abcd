@@ -8867,6 +8867,28 @@ void TestLoadedScalarArrays() {
   // Both transfers use the upper half of an element. The address is
   // expressed once relative to the element, not once per instruction.
   constexpr auto step16 = 0x8b021068u;  // ADD X8,X3,X2,LSL #4
+  // Reload the base and index separately. The element address must use
+  // both actual reloads, even if the field itself has a parameter view.
+  auto reload = [&](std::uint32_t operation, std::uint32_t consumer) {
+    return CompactMemoryText(recover({
+        0xd10043ffu,  // SUB SP,SP,#16
+        0xf90007e0u,  // STR X0,[SP,#8]
+        0xb90007e1u,  // STR W1,[SP,#4]
+        0xf94007e8u,  // LDR X8,[SP,#8]
+        0xb94007e9u,  // LDR W9,[SP,#4]
+        operation, consumer, 0x910043ffu, ret}).text);
+  };
+  constexpr auto select = 0x8b091108u;  // ADD X8,X8,X9,LSL #4
+  constexpr auto read_field = 0xf9400500u;  // LDR X0,[X8,#8]
+  const auto reloaded = reload(select, read_field);
+  CHECK(reloaded.find("AddressArray<16>{stack_8_value4}[stack_12_value5]") != std::string::npos);
+  const auto smaller = reload(0x8b090d08u, 0xf9400100u);  // LSL #3, LDR X0,[X8]
+  CHECK(smaller.find("AddressArray<8>{stack_8_value4}[stack_12_value5]") != std::string::npos);
+  const auto flagged = reload(0xab091108u, read_field);  // ADDS
+  CHECK(flagged.find("add_flags(") != std::string::npos &&
+        flagged.find("AddressArray<16>{") == std::string::npos);
+  const auto integer = reload(select, 0xaa0803e0u);  // MOV X0,X8
+  CHECK(integer.find("AddressArray<") == std::string::npos);
   constexpr auto step32 = 0x8b021468u;  // ADD X8,X3,X2,LSL #5
   constexpr auto put = 0xf9000501u;     // STR X1,[X8,#8]
   constexpr auto get = 0xf9400500u;     // LDR X0,[X8,#8]

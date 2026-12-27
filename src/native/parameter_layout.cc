@@ -262,11 +262,12 @@ struct AddressDefinitions {
   const RegisterRoles& roles;
   ControlLayout& layout;
 
-  const Operation* Producer(std::uint32_t name, unsigned reg) const {
+  const Operation* Producer(std::uint32_t name, unsigned reg, bool adjacent_write = false) const {
     const auto& bindings = layout.scalars.bindings;
     if (!name || name > bindings.size()) return nullptr;
     const auto& binding = bindings[name - 1];
-    if ((!binding.local && !binding.initialize) || binding.dead || binding.entry_value ||
+    if ((!binding.local && !binding.initialize && !(adjacent_write && !binding.destination)) ||
+        binding.dead || binding.entry_value ||
         binding.selected || binding.inline_next || (binding.destination && binding.destination != name))
       return nullptr;
     const auto& op = flow.graph[name - 1].operation;
@@ -329,25 +330,11 @@ struct AddressDefinitions {
       name = member->left;
       op = Producer(name, reg);
     }
-    const auto& term = argument.index;
-    if (!term.width || !op || op->bits != 64 || op->left_extension.width || op->immediate ||
-        op->op != (term.Subtract() ? Op::kSub : Op::kAdd) ||
-        op->distance >= 64 || term.Stride() != (std::uint64_t{1} << op->distance))
+    bool entry_base = false;
+    if (!op || !Subscript(name, *op, argument.base, argument.index, entry_only, entry_base))
       return false;
     auto& element = bindings[name - 1];
-    if (!Input(name - 1, element.left, op->left, argument.base, 64, entry_only)) return false;
-    const bool entry_base = entry_only;
-    if (!Input(name - 1, element.right, op->right, term.input, term.width, entry_only)) return false;
-    const auto extension = op->right_extension;
-    if (extension.width) {
-      if (term.width != extension.width || (term.width < 64 && term.sign != extension.sign)) return false;
-    } else {
-      if (op->shift != Shift::kLeft || term.sign) return false;
-      if (term.width != 64) {
-        const auto* word = Producer(element.right, op->right);
-        if (term.width != 32 || !word || word->bits != 32) return false;
-      }
-    }
+    const auto& term = argument.index;
     const auto base = argument.base;
     const auto& entry = layout.stateful;
     if (entry_base && base < first_subscript.size() &&
@@ -370,6 +357,60 @@ struct AddressDefinitions {
       origin = entry_only ? Origin::kEntry : Origin::kReload;
     }
     return term.ForwardWord();
+  }
+
+  // An indexed transfer and a call argument must agree with the same
+  // physical scale, direction and extension. Keep the original operands
+  // even when frame analysis proves their entry origins.
+  bool Subscript(std::uint32_t name, const Operation& op, unsigned base,
+                 const artifact::AddressIndex& term, bool& entry_only, bool& entry_base) const {
+    if (!term.width || op.bits != 64 || op.left_extension.width || op.immediate ||
+        op.op != (term.Subtract() ? Op::kSub : Op::kAdd) ||
+        op.distance >= 64 || term.Stride() != (std::uint64_t{1} << op.distance))
+      return false;
+    const auto& element = layout.scalars.bindings[name - 1];
+    if (!Input(name - 1, element.left, op.left, base, 64, entry_only)) return false;
+    entry_base = entry_only;
+    if (!Input(name - 1, element.right, op.right, term.input, term.width, entry_only)) return false;
+    const auto extension = op.right_extension;
+    if (extension.width) {
+      if (term.width != extension.width || (term.width < 64 && term.sign != extension.sign)) return false;
+    } else {
+      if (op.shift != Shift::kLeft || term.sign) return false;
+      if (term.width != 64) {
+        const auto* word = Producer(element.right, op.right);
+        if (term.width != 32 || !word || word->bits != 32) return false;
+      }
+    }
+    return true;
+  }
+
+  void DirectElements() const {
+    auto& bindings = layout.scalars.bindings;
+    if (bindings.empty() || layout.indexed_accesses.empty()) return;
+    for (const auto& use : layout.address_uses) {
+      if (!use.index.width || !use.site || use.site >= bindings.size()) continue;
+      const auto& point = flow.graph[use.site];
+      const auto& access = *point.operation;
+      if (!access.PlainFieldTransfer() || access.memory.mode != AddressMode::kOffset) continue;
+      // A projected field can consume its base without a local SSA read.
+      // Only an adjacent definition in the same block can then witness it.
+      auto name = bindings[use.site].right;
+      if (!name) {
+        if (point.leader) continue;
+        name = static_cast<std::uint32_t>(use.site);
+      }
+      if (name > use.site) continue;
+      const auto* producer = Producer(name, access.left, !bindings[use.site].right);
+      auto& binding = bindings[name - 1];
+      // Entry bases already have their own projection. Do not rename a
+      // mutable Phi or retrace a producer shared by several field uses.
+      if (!producer || !binding.left || binding.element_address ||
+          (binding.destination && !binding.initialize)) continue;
+      bool entry_only = true, entry_base = false;
+      if (Subscript(name, *producer, use.input, use.index, entry_only, entry_base))
+        binding.element_address = true;
+    }
   }
 
   using FrameSources = RegisterFacts::FrameSources;
@@ -576,6 +617,7 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
       }
     }
     if (result.size() > 1) std::ranges::sort(result, {}, &ParameterLayout::base);
+    AddressDefinitions{flow, roles, layout, nullptr}.DirectElements();
     return std::move(result);
   };
   if (arguments.empty()) return finish();
