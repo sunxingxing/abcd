@@ -8329,6 +8329,33 @@ void TestObservedScalarUpdates() {
   }
 }
 
+void TestPairLoadScopes() {
+  // The first LDP overwrites its base. The second one must take a new
+  // snapshot using the updated register, even for identical instructions.
+  std::array<native::Point, 4> graph{};
+  constexpr unsigned words[]{0xb4000042u, 0xa9400400u, 0xa9400400u, 0xd65f03c0u};
+  for (unsigned i = 0; i < graph.size(); ++i)
+    graph[i].operation = std::get<native::Operation>(arm64::Baseline(words[i], i * 4));
+  graph[0].target = 2;
+  native::ControlLayout plan;
+  plan.points.resize(graph.size());
+  plan.points[2].label = true;
+  const auto render = [&] {
+    const native::StructuredFunction function{graph, plan, graph.size(), artifact::ByteOrder::kLittle};
+    return CompactMemoryText(std::get<artifact::Source>(arm64::Render(function)).text);
+  };
+  const auto jumped = render();
+  CHECK(jumped.find("gotoblock_2;{constautopair=s.load_pair_le<64>") != std::string::npos);
+  CHECK(jumped.find("s.x0=pair[0];s.x1=pair[1];}block_2:;constautopair2=s.load_pair_le<64>") !=
+        std::string::npos);
+  CHECK(jumped.find("s.x0=pair2[0];s.x1=pair2[1];return;") != std::string::npos);
+  graph[0].target = 1;
+  plan.points[2].label = false;
+  const auto linear = render();
+  CHECK(linear.find("{constautopair") == std::string::npos);
+  CHECK(linear.find("s.x1=pair[1];constautopair2=s.load_pair_le<64>(s.x0,") != std::string::npos);
+}
+
 void TestPairStoreIdentity() {
   using namespace artifact;
   const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
@@ -11326,6 +11353,7 @@ int main(int argc, char** argv) {
   TestLoopPublications();
   TestLoopResultPredicate();
   TestObservedScalarUpdates();
+  TestPairLoadScopes();
   TestPairStoreIdentity();
   TestStatefulCopyNames();
   TestPrivateStatefulCopies();

@@ -1861,10 +1861,31 @@ string NamedResult(const native::StatefulPlan& plan, const string& value,
   return statement;
 }
 
+// Pair transfers take one snapshot even when the first destination
+// aliases the address register. A forward jump must not cross a new
+// initialized local. Inspect labels once, only for functions with pairs.
+struct PairLoadNames {
+  std::size_t emitted = 0;
+  std::size_t last_label = 0;
+
+  string Next(const native::ControlLayout& plan, std::size_t site) {
+    if (!emitted && plan.ranges.empty()) {
+      for (auto i = plan.points.size(); i > site + 1; --i) {
+        if (plan.points[i - 1].label) {
+          last_label = i - 1;
+          break;
+        }
+      }
+    }
+    ++emitted;
+    return emitted == 1 ? "pair" : "pair" + to_string(emitted);
+  }
+};
+
 string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                        std::size_t offset, const native::FrameAccess* slot,
                        const native::StructuredFunction& function,
-                       const native::AddressUse* use, std::size_t site) {
+                       const native::AddressUse* use, std::size_t site, PairLoadNames& pairs) {
   const auto& plan = function.layout;
   const auto& access = op.memory;
   if (access.Authenticated()) return AuthenticatedLoad(op, order);
@@ -2147,12 +2168,16 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   if (op.ConditionalStore() && access.status != kRegisters.zero) {
     statement = Reg(access.status, 64) + " = u32(" + call + ");";
   } else if (load && access.pair) {
-    statement = "{\n    const auto pair = " + call + ";";
+    const auto name = pairs.Next(plan, site);
+    const bool scoped = site < pairs.last_label;
+    const auto line = scoped ? "\n    " : "\n  ";
+    if (scoped) statement = "{\n    ";
+    statement += "const auto " + name + " = " + call + ";";
     if (!op.GeneralData() || op.dst != kRegisters.zero)
-      statement += "\n    " + assign(op.dst, "pair[0]");
+      statement += line + assign(op.dst, name + "[0]");
     if (!op.GeneralData() || access.second != kRegisters.zero)
-      statement += "\n    " + assign(access.second, "pair[1]");
-    statement += "\n  }";
+      statement += line + assign(access.second, name + "[1]");
+    if (scoped) statement += "\n  }";
   } else
     statement = load && !access.discard_result ? assign(op.dst, call) : call + ";";
   // Keep the faulting access before writeback. Aliasing a writeback
@@ -2976,6 +3001,7 @@ native::Result Render(const native::StructuredFunction& function) {
   using native::Transfer;
   native::PredicateCursor predicate_cursor(function, kRegisters);
   const auto& [graph, plan, count, order, cleanups, cleanup_body] = function;
+  PairLoadNames pairs;
   const auto& layout = plan.points;
   const bool transformed_read = plan.load_result && plan.scalars.read_transform_bits;
   const bool structured_read = transformed_read && !plan.points.empty();
@@ -2994,7 +3020,7 @@ native::Result Render(const native::StructuredFunction& function) {
     const auto* use = plan.address_uses.empty() ? nullptr : &plan.address_uses.front();
     string body;
     DeclareAddressViews(body, plan);
-    body += "  " + MemoryStatement(op, order, 0, nullptr, function, use, 0) + "\n";
+    body += "  " + MemoryStatement(op, order, 0, nullptr, function, use, 0, pairs) + "\n";
     return Source{std::move(body), count};
   }
   if (const auto value = plan.scalars.constant_result) {
@@ -3221,7 +3247,7 @@ native::Result Render(const native::StructuredFunction& function) {
     for (unsigned i = 0; i < reads; ++i) {
       const auto* use = i < plan.address_uses.size() ? &plan.address_uses[i] : nullptr;
       emit("  " + MemoryStatement(*graph[i].operation, order, graph[i].Word(i) * 4, nullptr,
-                                   function, use, i) + "\n");
+                                   function, use, i, pairs) + "\n");
     }
     auto result = expression(reads, graph.size() - 1, 2);
     if (result.empty())
@@ -3965,7 +3991,7 @@ native::Result Render(const native::StructuredFunction& function) {
       const auto* use = !uses.empty() && uses.front().site == i
                             ? &uses.front()
                             : nullptr;
-      emit("  " + MemoryStatement(o, order, point.Word(i) * 4, slot, function, use, i) +
+      emit("  " + MemoryStatement(o, order, point.Word(i) * 4, slot, function, use, i, pairs) +
            "\n");
       if (plan.LoadedAddress(i)) emit_view(i, slot);
       continue;
