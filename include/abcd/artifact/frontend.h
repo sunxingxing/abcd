@@ -266,7 +266,8 @@ struct ReturnedAddress {
   unsigned result_register;
 };
 // Preserve the physical reload and its fault boundary. Only the observed
-// address uses are attributed to the defining call in this same function.
+// address uses are attributed to reaching calls in this same function.
+// Sorted by (reload, call). Equal reloads are alternatives, not copies.
 struct ReloadedResult {
   std::size_t reload, call;
 };

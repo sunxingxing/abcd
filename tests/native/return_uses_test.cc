@@ -263,6 +263,47 @@ struct Memory {
   }
 };
 
+void CheckJoinedReloads() {
+  constexpr AddressMember slot{8, 64, true, false, {.address = true}};
+  Source source{};
+  source.returned_addresses = {{16, 7, 0}, {0, 7, 0}};
+  const auto summarize = [&] {
+    ReturnUseIndex index;
+    index.Observe(3, source);
+    auto rows = std::move(index).Finish();
+    Check(rows.size() == 1 && rows.front().target == 7);
+    return std::move(rows.front());
+  };
+  source.reloaded_results = {{20, 0}, {20, 16}, {36, 0}, {36, 16}};
+  // Resolve the child first. Its parent is a reload, not either BL.
+  source.local_dereferences = {{24, 28, word, forward}, {20, 24, slot}, {36, 40, word}};
+  const auto row = summarize();
+  Check(row.sites.size() == 2 && row.members == AddressMembers{word, slot} &&
+        row.pointees.size() == 1 && row.pointees[0].stride == 16 &&
+        row.pointees[0].members == AddressMembers{word});
+  source.local_dereferences.clear();
+  source.local_address_uses = {{20, 44, 9, Fields(0, {word})}};
+  const auto forwarded = summarize();
+  Check(forwarded.members == AddressMembers{word} && forwarded.sites.size() == 2);
+  // Even a successfully resolved alias is not a physical call.
+  auto alias = source;
+  alias.reloaded_results.back().call = 20;
+  alias.local_dereferences = {{20, 24, word}, {36, 40, total}};
+  ReturnUseIndex aliases;
+  aliases.Observe(3, alias);
+  const auto alias_rows = std::move(aliases).Finish();
+  Check(alias_rows.size() == 1 && alias_rows.front().members == AddressMembers{word});
+  source.reloaded_results[1].call = 12;
+  Check(summarize().layout == ReturnLayout::kIncomplete);
+  source.reloaded_results[1].call = 16;
+  source.returned_addresses[0].target = 8;
+  ReturnUseIndex index;
+  index.Observe(3, source);
+  const auto mixed = std::move(index).Finish();
+  Check(mixed.size() == 2 && mixed[0].layout == ReturnLayout::kIncomplete &&
+        mixed[1].layout == ReturnLayout::kIncomplete);
+}
+
 void CheckForwardedResults() {
   auto relay = [](std::size_t target, bool tail = false) {
     Source source{};
@@ -725,6 +766,7 @@ void CheckRepeatedCalls() {
 int main() {
   CheckNestedResults();
   CheckNestedArrays();
+  CheckJoinedReloads();
   CheckForwardedResults();
   CheckPointerField();
   CheckFixed();

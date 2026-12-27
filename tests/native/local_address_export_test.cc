@@ -269,6 +269,15 @@ void CheckReloadOrigins(const string& cli) {
   expected.push_back(72);
   expected.push_back(76);
   expected.push_back(84);
+  const string spilled = split + "str x0,[sp,#8]\nb 2f\n1: bl ";
+  emit("joined_reads", spilled + "producer\nstr x0,[sp,#8]\n2: ldr x8,[sp,#8]\n"
+       "ldr w2,[x8,#92]\nldr x9,[sp,#8]\nldr w0,[x9,#96]" + restore);
+  emit("mixed_reads", spilled + "other_producer\nstr x0,[sp,#8]\n2: ldr x8,[sp,#8]\n"
+       "ldr w0,[x8,#100]" + restore);
+  emit("partial_reads", spilled + "producer\nstr w0,[sp,#8]\n2: ldr x8,[sp,#8]\n"
+       "ldr w0,[x8,#104]" + restore);
+  expected.push_back(92);
+  expected.push_back(96);
   out.close();
   LinkSample("producer");
   RunChecked({cli, "d", "--json", "sample", "-o", "origins"});
@@ -287,9 +296,22 @@ void CheckReloadOrigins(const string& cli) {
   const auto& producer = entries.at(ids.at("producer")).at("return_address_uses");
   Json fields = Json::array();
   for (const auto& member : producer.at("members")) fields.push_back(member.at("displacement"));
-  // One incompatible producer arm and both overwritten loop inputs remain unclassified.
-  Require(fields == expected && producer.at("unclassified") == std::size(paths) - forwarded + 3 &&
-              producer.at("sites").size() == forwarded + 11, producer.dump());
+  const auto& joined = entries.at(ids.at("joined_reads"));
+  Require(!joined.contains("reloaded_results") &&
+          joined.value("joined_reloaded_results", Json::array()) ==
+              Json::array({{{"reload", 28}, {"calls", Json::array({8, 20})}},
+                           {{"reload", 36}, {"calls", Json::array({8, 20})}}}) &&
+          joined.at("returned_addresses").size() == 2 &&
+          joined.at("local_dereferences")[0].at("definition") == 28 &&
+          joined.at("local_dereferences")[1].at("definition") == 36, joined.dump());
+  for (const auto* name : {"mixed_reads", "partial_reads"}) {
+    const auto& rejected = entries.at(ids.at(name));
+    Require(!rejected.contains("reloaded_results") && !rejected.contains("joined_reloaded_results"),
+            rejected.dump());
+  }
+  // Two mixed arms, two revoked loop inputs and two partial-slot paths.
+  Require(fields == expected && producer.at("unclassified") == std::size(paths) - forwarded + 6 &&
+              producer.at("sites").size() == forwarded + 13, producer.dump());
   Require(!entries.at(ids.at("joined_slot")).contains("reloaded_results"), producer.dump());
   Json tails = Json::array(), returns = Json::array();
   for (const auto& site : producer.at("sites")) {

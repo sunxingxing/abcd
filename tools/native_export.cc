@@ -91,8 +91,19 @@ Json DescribeReturnUses(const artifact::ReturnUseSummary& result) {
 }
 
 void DescribeLocalAddressUses(Json& row, const artifact::Source& source) {
-  for (const auto& link : source.reloaded_results)
-    row["reloaded_results"].push_back({{"reload", link.reload}, {"call", link.call}});
+  const auto& links = source.reloaded_results;
+  for (std::size_t i = 0; i < links.size();) {
+    const auto first = i++;
+    const auto reload = links[first].reload;
+    while (i < links.size() && links[i].reload == reload) ++i;
+    if (i == first + 1) {
+      row["reloaded_results"].push_back({{"reload", reload}, {"call", links[first].call}});
+    } else {
+      auto calls = Json::array();
+      for (auto j = first; j < i; ++j) calls.push_back(links[j].call);
+      row["joined_reloaded_results"].push_back({{"reload", reload}, {"calls", std::move(calls)}});
+    }
+  }
   for (const auto& result : source.returned_addresses)
     row["returned_addresses"].push_back({{"definition", result.definition}, {"target", result.target},
                                          {"result_register", result.result_register}});

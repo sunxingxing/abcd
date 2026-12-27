@@ -177,6 +177,7 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
   // different target; its defining call owns the return observation.
   struct Origin {
     Group* group;
+    bool physical_call = false;
     bool used = false;
   };
   std::unordered_map<std::size_t, Origin> origins;
@@ -187,7 +188,7 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
     row.target = result.target;
     if (!row.sites.empty() && row.sites.front().result_register != result.result_register)
       group.conflict = true;
-    const auto [it, inserted] = origins.emplace(result.definition, Origin{&group});
+    const auto [it, inserted] = origins.emplace(result.definition, Origin{&group, true});
     if (!inserted) {
       if (it->second.group != &group) it->second.group->conflict = group.conflict = true;
       continue;
@@ -204,15 +205,28 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
     if (!unique) it->second = nullptr;
   }
   std::vector<const LocalDereference*> chain;
-  auto physical_origin = [&](std::size_t definition) {
+  // A joined reload has one layout but several physical producers. Check
+  // the entire relation before crediting any call, then cache the alias.
+  auto lookup = [&](std::size_t definition) {
+    auto found = origins.find(definition);
     const auto& reloads = source.reloaded_results;
-    if (reloads.empty()) return definition;
-    const auto slot = std::ranges::lower_bound(reloads, definition, {}, &ReloadedResult::reload);
-    return slot != reloads.end() && slot->reload == definition ? slot->call : definition;
+    if (found != origins.end() || reloads.empty()) return found;
+    const auto first = std::ranges::lower_bound(reloads, definition, {}, &ReloadedResult::reload);
+    if (first == reloads.end() || first->reload != definition) return found;
+    auto end = first;
+    for (; end != reloads.end() && end->reload == definition; ++end) {
+      const auto call = origins.find(end->call);
+      if (call == origins.end() || !call->second.physical_call ||
+          (end != first && (end[-1].call >= end->call || found->second.group != call->second.group)))
+        return origins.end();
+      found = call;
+    }
+    if (end == first + 1) return found;
+    for (auto it = first; it != end; ++it) origins.at(it->call).used = true;
+    return origins.emplace(definition, Origin{found->second.group}).first;
   };
   auto resolve = [&](std::size_t definition) {
-    definition = physical_origin(definition);
-    auto found = origins.find(definition);
+    auto found = lookup(definition);
     if (found != origins.end() || links.empty()) return found;
     chain.clear();
     while (found == origins.end()) {
@@ -221,8 +235,8 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
       const auto* edge = link->second;
       links.erase(link);  // Consume once. Cycles cannot resolve themselves.
       chain.push_back(edge);
-      definition = physical_origin(edge->definition);
-      found = origins.find(definition);
+      definition = edge->definition;
+      found = lookup(definition);
     }
     auto* parent = found->second.group;
     auto& paths = paths_[parent->summary.target];

@@ -99,7 +99,7 @@ struct CallVersions : Versions {
 
   void Transfer(std::size_t site, const Operation& op, const RegisterRoles& roles,
                 const FramePlan& plan, StatefulPlan& output, unsigned width, std::uint32_t killed,
-                std::size_t site_count) {
+                std::vector<CallOrigin>& reloads) {
     // Read the old sources before killing destinations, including an
     // in-place move. Never identify a truncated value with its input.
     CallOrigin origin;
@@ -120,10 +120,8 @@ struct CallVersions : Versions {
       } else if (slot && op.memory.bits == 64 && op.bits == 64) {
         origin = frame.Load(*slot);
         // Replace the provisional observation on every block replay.
-        auto& origins = output.reload_origins;
-        const auto unique = origin.site < site_count ? origin.site : SIZE_MAX;
-        if (unique != SIZE_MAX && origins.empty()) origins.resize(plan.accesses.size(), SIZE_MAX);
-        if (!origins.empty()) origins[slot - plan.accesses.data()] = unique;
+        if (origin.Known() && reloads.empty()) reloads.resize(plan.accesses.size());
+        if (!reloads.empty()) reloads[slot - plan.accesses.data()] = origin;
       }
     } else if (op.AdjustsStack() || op.WritesMemory() || op.UnknownStorageEffect()) {
       frame.Forget();
@@ -222,6 +220,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
   // committing its own result prevents a uniform caller-side commit.
   bool pending_tail = false, committed_exit = false;
   OriginSets origins{flow};
+  std::vector<CallOrigin> reloads;
   bool lost_origin = false;
   auto observe_exit = [&](std::size_t origin) {
     if (lost_origin) return;
@@ -385,7 +384,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
     state.incoming &= ~(writes | clobbers);
     state.written |= writes;
     if constexpr (requires { state.registers; })
-      state.Transfer(site, op, roles, layout.frame, plan, width, writes | clobbers, flow.graph.size());
+      state.Transfer(site, op, roles, layout.frame, plan, width, writes | clobbers, reloads);
     if (writes & result) {
       state.result_bits = width;
       if (joinable) {
@@ -468,6 +467,13 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
     }
   }
   plan.forward_tail_result = pending_tail && !committed_exit;
+  // Address consumers are projected later. Preserve converged physical
+  // origins here and never export solver-local set IDs.
+  for (std::size_t i = 0; i < reloads.size(); ++i) {
+    const auto load = layout.frame.accesses[i].site;
+    if (!reloads[i].Known()) continue;
+    for (auto call : origins.Sites(reloads[i])) plan.reload_origins.push_back({load, call});
+  }
   return plan;
 }
 }  // namespace abcd::native
