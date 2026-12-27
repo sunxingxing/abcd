@@ -302,8 +302,8 @@ struct LocalDereference {
   AddressIndex index{};
   std::optional<std::size_t> index_offset{};
 };
-// A register join has no single defining instruction. Calls identify
-// possible origins, while each access uses the live base at its own site.
+// Calls identify possible origins. A slice may also have one producer.
+// Each access uses the live base at its own site.
 struct JoinedPointee {
   struct Access {
     std::size_t offset;
@@ -318,6 +318,7 @@ struct JoinedPointee {
   // Zero for a fixed record or an unproven layout. A nonzero step
   // separates guest elements and does not establish array length.
   std::uint64_t stride = 0;
+  std::vector<ReturnSelection> slices{};
   bool LeadingField() const {
     return stride && members.size() == 1 && !members.front().displacement;
   }

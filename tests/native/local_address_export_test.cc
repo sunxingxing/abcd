@@ -283,11 +283,27 @@ void CheckRegisterJoins(const string& cli, const string& compiler) {
        "subs w6,w6,#1\nb.ne 1b\nmov x0,x4" + end);
   emit("alternative_selection", select_base + "tbz x0,#7,1f\nadd x0,x4,x3,lsl #2\nb 2f\n"
        "1: add x0,x4,x3,lsl #2\n2: nop" + end);
+  emit("direct_cell", select_base + "ldr x30,[sp],#32\nmov x3,#3\nldr w0,[x4,x3,lsl #2]\nret");
+  emit("grid_records", "ldr x0,[x0,#48]\nret");
+  const string grid = "str x30,[sp,#-32]!\nbl grid_records\nldr x30,[sp],#32\n"
+                      "mov x3,#2\nadd x4,x0,x3,lsl #7\nmov x3,#3\n";
+  emit("update_grid", grid + "add x5,x4,x3,lsl #4\nmov x3,#7\nldr w2,[x5,#4]\n"
+       "str w2,[x5,#8]\nldrsw x0,[x5,#12]\nret");
+  emit("lost_grid", grid + "mov w4,w4\nadd x5,x4,x3,lsl #4\nldr w0,[x5,#4]\nret");
   assembly.close();
   LinkSample("make");
   RunChecked({cli, "d", "--json", "sample", "-o", "registers"});
   const auto rows = Json::parse(Read("registers/manifest.json")).at("entries");
-  Require(rows.size() == 43, rows.dump());
+  Require(rows.size() == 47, rows.dump());
+  const auto& grid_layout = rows[44].at("return_address_uses");
+  Require(grid_layout.at("outer_stride_bytes") == 128 && grid_layout.at("stride_bytes") == 16 &&
+          grid_layout.at("members").size() == 3 && grid_layout.at("sites").size() == 1 &&
+          grid_layout.at("unclassified") == 1, grid_layout.dump());
+  const auto& fields_view = rows[45].at("joined_pointees").front();
+  Require(fields_view.at("slices").size() == 1 && fields_view.at("slices")[0].at("offset") == 16 &&
+          fields_view.at("members") == grid_layout.at("members") && fields_view.at("accesses").size() == 3,
+          fields_view.dump());
+  Require(rows[46].contains("source") && !rows[46].contains("joined_pointees"), rows[46].dump());
   const auto& steps = rows[37].at("return_selection").at("steps");
   Require(steps.size() == 2 && steps[0].at("offset") == 12 && steps[0].at("stride_bytes") == 64 &&
           steps[1].at("offset") == 24 && steps[1].at("stride_bytes") == 4 &&
@@ -303,7 +319,7 @@ void CheckRegisterJoins(const string& cli, const string& compiler) {
           volume.at("sites").size() == 2 && volume.at("unclassified") == 0, volume.dump());
   const auto& matrix = rows[29].at("return_address_uses");
   Require(matrix.value("outer_stride_bytes", 0) == 64 && matrix.at("stride_bytes") == 4 &&
-          matrix.at("unclassified") == 2 && matrix.at("sites").size() == 2 &&
+          matrix.at("unclassified") == 2 && matrix.at("sites").size() == 3 &&
           matrix.at("members") == rows[30].at("return_address_uses").at("members"), matrix.dump());
   const auto& result = rows[25].at("return_selection");
   Require(result.at("offset") == 32 && result.at("index_register") == 3 &&
@@ -357,8 +373,14 @@ void CheckRegisterJoins(const string& cli, const string& compiler) {
           record.find("item9.field_8.store_le(s,") != string::npos &&
           record.find("item9.field_12.load_signed_le<64>(s)") != string::npos, record);
   Require(!rows[16].at("joined_pointees").front().contains("members"), rows[16].dump());
-  for (auto i : {17, 18})
-    Require(rows[i].contains("source") && !rows[i].contains("joined_pointees"), rows[i].dump());
+  for (auto i : {17, 43}) {
+    const auto& direct = rows[i].at("joined_pointees").front();
+    Require(direct.at("calls").size() == (i == 17 ? 2 : 1) && direct.at("stride_bytes") == 4 &&
+            direct.at("slices").front().at("stride_bytes") == (i == 17 ? 16 : 64) &&
+            code(rows[i]).find("GuestArray<32>") != string::npos, direct.dump());
+  }
+  Require(code(rows[45]).find("AddressArray<16, JoinedRecord") != string::npos, code(rows[45]));
+  Require(rows[18].contains("source") && !rows[18].contains("joined_pointees"), rows[18].dump());
   const auto copy = code(rows[19]);
   Require(rows[19].contains("joined_pointees"), copy);
   const auto& copied = rows[19].at("joined_pointees").front();
@@ -397,14 +419,22 @@ using u64 = std::uint64_t;
 using u32 = std::uint32_t;
 struct RegisterState {
   u64 x0 = 8, x1 = 0, x2 = 0, x3 = 0, x4 = 0, x5 = 0, x6 = 0, x30 = 71, sp = 256;
-  bool indexed = false, records = false, selected = false;
+  bool indexed = false, records = false, selected = false, grid = false;
   unsigned step = 0, fault = 0;
   u64 base() const { return x1 ? 128 : 512; }
   template<unsigned Bits> u64 load_le(u64 address, bool stack, bool tagged) {
-    if (Bits == 64 && (address == 40 || address == 48) && !stack && tagged &&
+    if (Bits == 64 && (grid ? address == 56 : address == 40 || address == 48) && !stack && tagged &&
         step == (selected ? 1u : 0u)) {
       ++step;
       return 1024;
+    }
+    if (selected && step == 3 && !stack && tagged && Bits == 32 && address == (grid ? 1332 : 1164)) {
+      ++step;
+      return 42;
+    }
+    if (grid && step == 5 && !stack && tagged && Bits == 32 && address == 1340) {
+      if (++step == fault) throw step;
+      return 99;
     }
     switch (++step) {
       case 2: if (!stack && tagged && Bits == 64 &&
@@ -423,6 +453,10 @@ struct RegisterState {
   }
   template<unsigned Bits> void store_le(u64 address, u64 value, bool stack, bool tagged) {
     if (++step == 1 && stack && tagged && Bits == 64 && address == 224 && value == 71) return;
+    if (grid && step == 5 && !stack && tagged && Bits == 32 && value == 42 && address == 1336) {
+      if (step == fault) throw step;
+      return;
+    }
     if (step == 5 && !stack && tagged && Bits == 32 && address == base() + (records ? 40 : indexed ? 8 : 16) &&
         value == 42) {
       if (fault == 5) throw step;
@@ -433,8 +467,26 @@ struct RegisterState {
 };
 )cpp" << code(rows[0]) << '\n' << body << '\n' << code(table) << '\n' << update
       << '\n' << code(rows[14]) << '\n' << record << '\n' << copy << '\n' << code(rows[29])
-      << '\n' << code(rows[32]) << '\n' << code(rows[37]) << '\n' << code(rows[39]) << R"cpp(
+      << '\n' << code(rows[32]) << '\n' << code(rows[37]) << '\n' << code(rows[39])
+      << '\n' << code(rows[43]) << '\n' << code(rows[44]) << '\n' << code(rows[45]) << R"cpp(
 int main() {
+  RegisterState direct;
+  direct.selected = true;
+  function_43(direct);
+  if (direct.x0 != 42 || direct.step != 4 || direct.x4 != 1152) return 10;
+  for (unsigned fault : {0u, 5u, 6u}) {
+    RegisterState grid;
+    grid.grid = grid.selected = true;
+    grid.fault = fault;
+    try {
+      function_45(grid);
+      if (fault || grid.step != 6 || grid.x0 != 99) return 11;
+    } catch (unsigned step) {
+      if (step != fault || grid.x0 != 1024) return 12;
+    }
+    if (grid.x3 != 7 || grid.x4 != 1280 || grid.x5 != 1328 || grid.x2 != 42 ||
+        grid.sp != 256 || grid.x30 != 71) return 13;
+  }
   RegisterState volume;
   const auto data = function_32_view(volume);
   if (data[1][2][3][4].field_0.address != 1024 + 16384 + 2048 + 192 + 16 ||

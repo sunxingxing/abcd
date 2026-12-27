@@ -351,6 +351,14 @@ void CheckJoinedReloads() {
   const auto by_register = summarize();
   Check(by_register.sites.size() == 2 && by_register.members == AddressMembers{word, slot} &&
         by_register.pointees.size() == 1 && by_register.pointees[0].stride == 16);
+  auto& view = source.joined_pointees.front();
+  view.slices = {{{2, 32, true, 1024}, 8}, {{3, 64, false, 128}, 20}};
+  for (auto& access : view.accesses) access.index = forward;
+  const auto sliced = summarize();
+  Check(sliced.slice_strides == Steps{1024, 128} && sliced.stride == 16 &&
+        sliced.pointees == by_register.pointees && sliced.members == by_register.members);
+  view.slices[0].index.coefficient = 0;
+  Check(summarize().layout == ReturnLayout::kIncomplete);
   source.joined_pointees.clear();
   source.reloaded_results = {{20, 0}, {20, 16}, {36, 0}, {36, 16}};
   // Resolve the child first. Its parent is a reload, not either BL.

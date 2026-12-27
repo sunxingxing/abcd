@@ -1129,7 +1129,7 @@ static void ProjectJoinedBases(const Flow& flow, const RegisterRoles& roles, Con
   AddressDefinitions definitions{flow, roles, layout, nullptr};
   const auto& bindings = layout.scalars.bindings;
   std::vector<const Access*> order;
-  for (const auto& group : layout.stateful.joined_bases) {
+  for (auto& group : layout.stateful.joined_bases) {
     artifact::JoinedPointee view;
     for (const auto& [site, selection] : group.uses) {
       const auto& point = flow.graph[site];
@@ -1154,7 +1154,7 @@ static void ProjectJoinedBases(const Flow& flow, const RegisterRoles& roles, Con
         // address, not the earlier local name, owns the actual access.
         through_copy = bindings[site].right != selection + 1;
       }
-      if (!index) continue;
+      if (!index || (!group.slices.empty() && !index->width)) continue;
       const bool read = op.op == Op::kLoad;
       auto uses = read ? artifact::MemberUses::Read(op.memory.bits, op.bits, op.memory.sign)
                        : artifact::MemberUses{};
@@ -1163,6 +1163,7 @@ static void ProjectJoinedBases(const Flow& flow, const RegisterRoles& roles, Con
                                *index, step, through_copy});
     }
     if (view.accesses.empty()) continue;
+    view.slices = std::move(group.slices);
     for (auto site : group.calls) {
       const auto& point = flow.graph[site];
       const auto offset = point.Word(site) * 4;

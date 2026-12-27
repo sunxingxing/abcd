@@ -229,23 +229,32 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
     for (const auto& item : calls) origins.at(offset(item)).used = true;
     return group;
   };
-  auto observe_field = [](Group& group, const auto& use) {
-    group.ObserveIndex(use.index);
+  auto observe_field = [](Group& group, const auto& use, std::span<const AddressIndex> slices = {}) {
+    if (slices.empty()) group.ObserveIndex(use.index);
+    else if (!ValidIndex(use.index) || !use.index.width) group.conflict = true;
+    else group.ArrayCoordinates(use.index.Stride(), 0, use.index.ForwardWord(), slices);
     if (!native::detail::MemberRange(use.member, 0, use.index)) group.conflict = true;
     if (!group.conflict) {
       auto& fields = use.index.width ? group.summary.members : group.summary.prefix;
       fields.push_back(use.member);
     }
   };
+  std::vector<AddressIndex> slices;
   for (const auto& view : source.joined_pointees) {
-    if (view.calls.size() < 2 || view.accesses.empty()) continue;
+    if ((view.calls.size() < 2 && view.slices.empty()) || view.accesses.empty()) continue;
+    slices.clear();
+    for (const auto& step : view.slices) {
+      if (!step.index.width || !ValidIndex(step.index) || step.offset == SIZE_MAX) break;
+      slices.push_back(step.index);
+    }
+    if (slices.size() != view.slices.size()) continue;
     auto* group = joined_group(std::span(view.calls), std::identity{});
     if (!group) continue;
     for (const auto& access : view.accesses) {
-      observe_field(*group, access);
+      observe_field(*group, access, slices);
       if (!access.member.uses.address || group->conflict) continue;
       const auto target = group->summary.target;
-      const Paths::Slot slot{access.index.width != 0};
+      const Paths::Slot slot{slices.size() + (access.index.width != 0)};
       auto& child = paths_[target].Child(target, group->node, slot, access.member.displacement);
       origins.emplace(access.offset, Origin{&child});
     }

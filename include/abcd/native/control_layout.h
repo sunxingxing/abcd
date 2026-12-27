@@ -442,6 +442,7 @@ struct StatefulPlan {
     struct Use { std::size_t site, selection; };
     std::vector<std::size_t> calls;
     std::vector<Use> uses;
+    std::vector<artifact::ReturnSelection> slices{};
   };
   std::vector<JoinedBase> joined_bases;
   bool AdapterCommitsResult() const {
