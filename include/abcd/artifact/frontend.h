@@ -400,6 +400,18 @@ struct HighProductResult {
   bool operator==(const HighProductResult&) const = default;
 };
 
+// Full-width factors of proven callee products, even if the caller later
+// transforms the result. Both roles may hold for a single entry slot.
+struct HighProductInputs {
+  static_assert(ScalarInterface::detailed_slots <= 8);
+  std::uint8_t signed_inputs = 0, unsigned_inputs = 0;
+  constexpr unsigned Slots() const { return signed_inputs | unsigned_inputs; }
+  constexpr void Include(HighProductInputs other) {
+    signed_inputs |= other.signed_inputs;
+    unsigned_inputs |= other.unsigned_inputs;
+  }
+};
+
 struct Source {
   std::string text;
   std::size_t instructions;
@@ -455,6 +467,7 @@ struct Source {
   // Local operand interpretations, never a declaration or a caller contract.
   std::vector<IntegerParameterUse> integer_parameter_uses{};
   std::optional<HighProductResult> high_product_result{};
+  HighProductInputs forwarded_product_inputs{};
   // Callee uses projected back to this function's entry slots. Do not
   // conflate these observations with instructions in this function.
   std::vector<IntegerParameterUse> forwarded_integer_uses{};

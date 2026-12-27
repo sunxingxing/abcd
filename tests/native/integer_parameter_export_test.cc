@@ -40,6 +40,8 @@ constexpr Example examples[] = {
                        "lsr x5,x1,#63\nmsub x0,x5,x4,x0\nret"},
     {"tail_corrected", "b corrected_high"},
     {"tail_again", "b tail_corrected"},
+    {"changed_result", "str x30,[sp,#-16]!\nbl corrected_high\nadd x0,x0,#1\nldr x30,[sp],#16\nret"},
+    {"relay_changed", "b changed_result"},
     {"incomplete_high", "umulh x0,x4,x1\nlsr x5,x4,#63\nmsub x0,x5,x1,x0\nret"},
     {"supervisor", "umulh x0,x4,x1\nsvc #0\nret"},
     {"copy_word", "mov w0,w2\nsdiv w0,w0,w1\nret"},
@@ -145,12 +147,19 @@ void CheckExport(const string& cli) {
     check(name, Json::array({Use(1, 64, false, true), Use(4, 64, false, true)}));
   for (const auto& [name, row] : rows) {
     const bool corrected = name == "tail_corrected" || name == "tail_again";
+    const bool changed = name == "changed_result" || name == "relay_changed";
+    if (corrected || changed) {
+      Require(row.at("forwarded_high_product_inputs") ==
+              Json::array({Use(1, 64, true, false), Use(4, 64, true, false)}), row.dump());
+    } else {
+      Require(!row.contains("forwarded_high_product_inputs"), row.dump());
+    }
     if (name == "tail_before" || name == "tail_after" || name == "ordinary") {
       Require(row.at("forwarded_integer_uses") == rows.at("signed_divide").at("integer_parameter_uses"),
               row.dump());
     } else if (name == "forward_half") {
       Require(row.at("forwarded_integer_uses") == Json::array({Use(1, 16, true, false)}), row.dump());
-    } else if (corrected) {
+    } else if (corrected || changed) {
       Require(!row.contains("integer_parameter_uses") &&
                   row.at("forwarded_integer_uses") == rows.at("corrected_high").at("integer_parameter_uses"),
               row.dump());

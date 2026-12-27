@@ -523,6 +523,14 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             };
             integer_uses("integer_parameter_uses", source->integer_parameter_uses);
             integer_uses("forwarded_integer_uses", source->forwarded_integer_uses);
+            const auto factors = source->forwarded_product_inputs;
+            for (auto mask = factors.Slots(); mask; mask &= mask - 1) {
+              const auto slot = std::countr_zero(mask);
+              const auto bit = 1u << slot;
+              row["forwarded_high_product_inputs"].push_back({
+                  {"register", slot}, {"bits", 64}, {"signed", bool(factors.signed_inputs & bit)},
+                  {"unsigned", bool(factors.unsigned_inputs & bit)}});
+            }
             if (const auto& product = source->high_product_result)
               row["high_product_result"] = {{"first", product->first}, {"second", product->second},
                                             {"bits", 64}, {"signed", product->is_signed}};

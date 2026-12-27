@@ -3202,6 +3202,15 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
 namespace {
 using IntegerParameterUses = std::array<ir::IntegerUses, artifact::ScalarInterface::detailed_slots>;
 
+struct ForwardedIntegerUses {
+  IntegerParameterUses uses{};
+  artifact::HighProductInputs factors{};
+  void Include(const auto& other) {
+    for (unsigned slot = 0; slot < uses.size(); ++slot) uses[slot].Include(other.uses[slot]);
+    factors.Include(other.factors);
+  }
+};
+
 // Operation width and incoming register width differ for operands
 // extended before arithmetic. Use the same rule on both memory paths
 // and for the general scalar-read description.
@@ -3244,7 +3253,7 @@ struct IntegerOrigins {
   // Bind every argument before any return, reference or link write. A
   // tail edge consumes the same normal result without installing a local.
   Origin Call(std::size_t site, const Operation& op, const RegisterRoles& roles,
-              const ControlLayout& layout, IntegerParameterUses* forwarded) {
+              const ControlLayout& layout, ForwardedIntegerUses* forwarded) {
     const auto scalar = std::ranges::lower_bound(layout.scalar_calls, site, {}, &ScalarCall::site);
     const bool explicit_scalar = scalar != layout.scalar_calls.end() && scalar->site == site;
     Origin returned;
@@ -3253,8 +3262,7 @@ struct IntegerOrigins {
       const auto mapped = detail::MapIntegerCall(signature, facts, [&](unsigned reg) {
         return Parameter(reg, roles);
       });
-      for (unsigned slot = 0; slot < mapped.uses.size(); ++slot)
-        (*forwarded)[slot].Include(mapped.uses[slot]);
+      forwarded->Include(mapped);
       if constexpr (Products) {
         if (const auto& product = mapped.product) {
           using Expression = ir::HighProductExpression;
@@ -3364,7 +3372,8 @@ struct ProductUseRow : IntegerUseRow {
 };
 
 struct IntegerProjection {
-  IntegerParameterUses local{}, forwarded{};
+  IntegerParameterUses local{};
+  ForwardedIntegerUses forwarded{};
   std::optional<artifact::HighProductResult> product;
 };
 
@@ -3385,7 +3394,7 @@ IntegerProjection ProjectIntegerUses(const Flow& flow, const ControlLayout& layo
   const bool linear = flow.leaders == 1 && layout.points.empty();
   std::vector<Row> rows(linear ? 0 : flow.leaders);
   IntegerProjection projection;
-  std::vector<IntegerParameterUses> forwarding(has_forwarding ? rows.size() : 0);
+  std::vector<ForwardedIntegerUses> forwarding(has_forwarding ? rows.size() : 0);
   auto* forwarded = has_forwarding ? &projection.forwarded : nullptr;
   auto* row = &result;
   auto transfer = [&](std::size_t site, const Operation& op, State& state) -> std::string_view {
@@ -3452,9 +3461,7 @@ IntegerProjection ProjectIntegerUses(const Flow& flow, const ControlLayout& layo
         result.uses[slot].Include(block.uses[slot]);
       if constexpr (Products) result.exit.Include(block.exit);
     }
-    for (const auto& block : forwarding)
-      for (unsigned slot = 0; slot < block.size(); ++slot)
-        projection.forwarded[slot].Include(block[slot]);
+    for (const auto& block : forwarding) projection.forwarded.Include(block);
   }
   if constexpr (Products) projection.product = result.exit.result;
   projection.local = result.uses;
@@ -3499,7 +3506,8 @@ void PublishIntegerUses(const Flow& flow, const ControlLayout& layout,
       : ProjectIntegerUses<false>(flow, layout, roles, inputs, signature.result_register, forwarding);
   source.high_product_result = projection.product;
   ExportIntegerUses(projection.local, source.integer_parameter_uses);
-  ExportIntegerUses(projection.forwarded, source.forwarded_integer_uses);
+  ExportIntegerUses(projection.forwarded.uses, source.forwarded_integer_uses);
+  source.forwarded_product_inputs = projection.forwarded.factors;
 }
 
 static bool ValidCallShape(const ScalarCall& call, const RegisterRoles& roles,

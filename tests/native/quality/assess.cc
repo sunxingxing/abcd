@@ -2248,6 +2248,14 @@ void AssessIntegerUses(Json& report, const Example& example, const Source& sourc
   }), "unsorted forwarded integer uses");
   const auto forwarded = Interpretations(source.forwarded_integer_uses);
   const auto expected = example.product_call ? example.product_call->Uses() : std::vector<IntegerUse>{};
+  std::vector<IntegerUse> factors;
+  const auto roles = source.forwarded_product_inputs;
+  for (auto mask = roles.Slots(); mask; mask &= mask - 1) {
+    const auto slot = static_cast<unsigned>(std::countr_zero(mask));
+    if (roles.signed_inputs & (1u << slot)) factors.push_back({slot, 64, true});
+    if (roles.unsigned_inputs & (1u << slot)) factors.push_back({slot, 64, false});
+  }
+  ScoreIntegerUses(report, "forwarded_product_inputs", "published_forwarded_product_inputs", expected, factors);
   ScoreIntegerUses(report, "forwarded_integer_uses", "published_forwarded_integer_uses", expected, forwarded);
   ScoreIntegerUses(report, "machine_forwarded_integer_uses", "machine_published_forwarded_integer_uses",
                    forwarded_machine_uses, forwarded);

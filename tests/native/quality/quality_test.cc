@@ -2104,6 +2104,7 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
         std::cerr << language << " " << level << " " << symbol << " " << proof.dump() << '\n';
       if (!recovered) {
         Count(metrics, "forwarded_integer_uses", 0, requested);
+        Count(metrics, "forwarded_product_inputs", 0, requested);
         Count(metrics, "machine_forwarded_integer_uses", 0, requested);
         Count(metrics, "forwarded_source_agreement", 0, 1);
       }
@@ -2678,6 +2679,8 @@ int Main(int argc, char** argv) {
       {"forwarded_verified_operands", "Caller inputs independently traced through the linked transfer."},
       {"forwarded_integer_uses", "Recall against source interpretations in the called function."},
       {"published_forwarded_integer_uses", "Unique forwarded uses matching the source interpretation."},
+      {"forwarded_product_inputs", "Proven callee product factors matching source operand roles."},
+      {"published_forwarded_product_inputs", "Correct roles among published callee product factors."},
       {"machine_forwarded_integer_uses", "Recall against linked operand uses mapped to caller slots."},
       {"machine_published_forwarded_integer_uses", "Unique verified uses out of all forwarded publications."},
       {"forwarded_source_agreement", "Calls matching the independent source and machine intersection."}};
@@ -2853,6 +2856,8 @@ int Main(int argc, char** argv) {
           metrics.at("forwarded_verified_operands").at("matched") == 70 &&
           metrics.at("forwarded_source_agreement").at("matched") == 40 &&
           metrics.at("forwarded_integer_uses").at("total") == 70 &&
+          metrics.at("forwarded_product_inputs").at("total") == 70 &&
+          metrics.at("published_forwarded_product_inputs").at("total") == 70 &&
           metrics.at("published_forwarded_integer_uses").at("total") == 70 &&
           metrics.at("machine_forwarded_integer_uses").at("total") == 70 &&
           metrics.at("machine_published_forwarded_integer_uses").at("total") == 70 &&
@@ -3110,6 +3115,7 @@ int Main(int argc, char** argv) {
                             forwarded ? "forwarded_high_product_results" : "high_product_results",
                             forwarded ? "published_forwarded_high_product_results" : "published_high_product_results",
                             "machine_forwarded_integer_uses", "machine_published_forwarded_integer_uses",
+                            "forwarded_product_inputs", "published_forwarded_product_inputs",
                             "machine_integer_uses", "machine_published_integer_uses"}) {
       if (std::string_view(key) == "abi_signature" &&
           row.at("signature_status") == "selector_eliminated")

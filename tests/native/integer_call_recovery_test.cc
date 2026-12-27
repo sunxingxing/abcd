@@ -193,6 +193,13 @@ void Check(const Example& example, const artifact::Source& source) {
   }
   CheckUses(name + " local", source.integer_parameter_uses, example.local);
   CheckUses(name + " forwarded", source.forwarded_integer_uses, example.forwarded);
+  const auto factors = source.forwarded_product_inputs;
+  if (name == "corrected_tail" || name == "outer" || name == "effect_call")
+    Require(factors.signed_inputs == 3 && !factors.unsigned_inputs, name + ": lost signed factors");
+  if (name == "corrected_return" || name == "rename")
+    Require(factors.unsigned_inputs == example.inputs && !factors.signed_inputs, name + ": wrong factors");
+  if (name == "merged_other" || name == "word_copy")
+    Require(factors.signed_inputs == 2 && !factors.unsigned_inputs, name + ": stale factor");
   Require(source.high_product_result == example.result, name + ": incorrect high product result");
 }
 

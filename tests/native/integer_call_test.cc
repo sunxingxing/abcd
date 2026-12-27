@@ -36,6 +36,7 @@ void CheckPublication() {
     source.forwarded_integer_uses.push_back({0, bits, false, true});
   }
   source.high_product_result = HighProductResult{0, 1, false};
+  source.forwarded_product_inputs = {1, 1};
   for (unsigned demand = 1; demand <= 64; ++demand) {
     source.computation = {7, demand > 32 ? 3u : 2u, 0, 64};
     source.computation.input_widths[0] = static_cast<std::uint8_t>(demand);
@@ -47,6 +48,8 @@ void CheckPublication() {
       Check(facts->uses[0].Has(width, kUnsigned) == (width <= demand));
     }
     Check(facts->product.has_value() == (demand == 64));
+    Check(facts->factors.signed_inputs == (demand == 64) &&
+          facts->factors.unsigned_inputs == (demand == 64));
   }
 }
 
@@ -132,6 +135,7 @@ void CheckProduct() {
   callee.uses[0].Observe(64, kUnsigned);
   callee.uses[2].Observe(64, kUnsigned);
   const auto signed_result = map();
+  Check(signed_result.factors.signed_inputs == 65 && !signed_result.factors.unsigned_inputs);
   Check(signed_result.product == HighProductResult{0, 6, true});
   Check(signed_result.uses[0].Has(64, kUnsigned) && !signed_result.uses[0].Has(64, kSigned));
   callee.product->is_signed = false;
@@ -142,6 +146,7 @@ void CheckProduct() {
     second = missing;
     const auto partial = map();
     Check(!partial.product && partial.uses[6].Has(64, kUnsigned));
+    Check(partial.factors.unsigned_inputs == 64 && !partial.factors.signed_inputs);
     Check(partial.uses[0].Empty());
   }
   second = ParameterOrigin::Entry(0);
@@ -152,6 +157,14 @@ void CheckProduct() {
   signature = {5, 5, 0, 64};
   callee.product = HighProductResult{0, 255, false};
   Check(!map().product && map().uses == signed_result.uses);
+  Check(!map().factors.Slots());
+  callee = {};
+  callee.factors = {1, 4};
+  second = ParameterOrigin::Entry(6);
+  const auto both = map();
+  Check(both.factors.signed_inputs == 64 && both.factors.unsigned_inputs == 64 && !both.product);
+  second = second.LowBits(32);
+  Check(map().factors.signed_inputs == 64 && !map().factors.unsigned_inputs);
 }
 }  // namespace
 

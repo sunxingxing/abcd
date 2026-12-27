@@ -17,6 +17,7 @@ namespace abcd::native::detail {
 struct IntegerCallFacts {
   std::array<ir::IntegerUses, artifact::ScalarInterface::detailed_slots> uses{};
   std::optional<artifact::HighProductResult> product{};
+  artifact::HighProductInputs factors{};
 };
 
 inline const artifact::ScalarInterface& IntegerInterface(const artifact::Source& source) {
@@ -45,6 +46,14 @@ inline std::optional<IntegerCallFacts> CollectIntegerCallFacts(const artifact::S
   };
   include(source.integer_parameter_uses);
   include(source.forwarded_integer_uses);
+  for (auto mask = source.forwarded_product_inputs.Slots(); mask; mask &= mask - 1) {
+    const auto slot = std::countr_zero(mask);
+    if (!covers(slot, 64)) continue;
+    if (!result) result.emplace();
+    const auto bit = 1u << slot;
+    result->factors.signed_inputs |= source.forwarded_product_inputs.signed_inputs & bit;
+    result->factors.unsigned_inputs |= source.forwarded_product_inputs.unsigned_inputs & bit;
+  }
   if (const auto& product = source.high_product_result;
       product && signature.result_bits == 64 && covers(product->first, 64) && covers(product->second, 64)) {
     if (!result) result.emplace();
@@ -67,7 +76,8 @@ IntegerCallFacts MapIntegerCall(const artifact::ScalarInterface& signature,
   for (unsigned slot = 0; slot < callee.uses.size(); ++slot) {
     if (!(signature.inputs & (std::uint32_t{1} << slot))) continue;
     const bool factor = check_product && (slot == product->first || slot == product->second);
-    if (!factor && callee.uses[slot].Empty()) continue;
+    const auto bit = 1u << slot;
+    if (!factor && callee.uses[slot].Empty() && !(callee.factors.Slots() & bit)) continue;
     const ParameterOrigin origin = read(slot);
     if (!origin.Known() || origin.IsZero()) continue;
     // Storage width rounds up. Evidence requires every bit of an
@@ -75,7 +85,14 @@ IntegerCallFacts MapIntegerCall(const artifact::ScalarInterface& signature,
     const unsigned bits = std::bit_floor(std::min(signature.DemandWidth(slot), origin.Bits()));
     const auto input = static_cast<std::uint8_t>(origin.Slot());
     mapped.uses[input].Include(callee.uses[slot].LowBits(bits));
-    if (factor && bits == 64) {
+    if (bits != 64) continue;
+    // The use of one known factor survives an unknown sibling. Proving
+    // the entire returned product below still requires both origins.
+    if (callee.factors.signed_inputs & bit) mapped.factors.signed_inputs |= 1u << input;
+    if (callee.factors.unsigned_inputs & bit) mapped.factors.unsigned_inputs |= 1u << input;
+    if (factor) {
+      auto& mask = product->is_signed ? mapped.factors.signed_inputs : mapped.factors.unsigned_inputs;
+      mask |= 1u << input;
       if (slot == product->first) first = input;
       if (slot == product->second) second = input;
     }
