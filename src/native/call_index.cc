@@ -671,6 +671,8 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks) c
       frame.flow.derives_stack = sparse.derives_stack;
       frame.flow.address_bases = sparse.address_bases;
       frame.flow.address_definitions = sparse.address_definitions;
+      frame.flow.pointer_loads = sparse.pointer_loads;
+      frame.flow.split_address_bases = sparse.split_address_bases;
       frame.flow.address_writebacks = sparse.address_writebacks;
       frame.flow.word_definitions = sparse.word_definitions;
       frame.flow.has_exit = true;

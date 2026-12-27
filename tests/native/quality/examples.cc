@@ -591,6 +591,34 @@ Catalog Examples(bool cpp) {
   const u64 total = second->total;
   return total + code;
 )", {kPointer}, kU64, 4, {{0, 64, 0}, {0, 64, 16}});
+  // Keep the two observations in different functions. The reader's
+  // scalar operand forces the local read to precede the transfer.
+  add("q67", "pointee_calls", "u64 q67(const volatile struct Packet* packet, u32 code)",
+      R"(  return packet->total + code;
+)", {kPointer, kU32}, kU64, 0, {{0, 64, 8}});
+  add("q68", "pointee_calls", "u64 q68(const volatile struct PacketLink* link)",
+      R"(  const volatile struct Packet* packet = link->packet;
+  const u32 code = packet->code;
+  return q67(packet, code);
+)", {kPointer}, kU64, 2, {{0, 64, 8}});
+  add("q69", "pointee_calls", "u64 q69(const volatile struct PacketSources* sources)",
+      R"(  const volatile struct Packet* first = sources->first;
+  const volatile struct Packet* second = sources->second;
+  const u32 code = first->code;
+  return q67(second, code);
+)", {kPointer}, kU64, 3, {{0, 64, 0}, {0, 64, 16}});
+  add("q70", "pointee_calls", "u64 q70(const volatile struct PacketLink* link)",
+      R"(  const volatile struct Packet* packet = link->packet;
+  const u32 code = packet->code;
+  return q67(packet, code) ^ 3ull;
+)", {kPointer}, kU64, 2, {{0, 64, 8}});
+  // The byte is part of the callee's 64-bit member. Treating both
+  // observations as disjoint fields would invent a layout.
+  add("q71", "pointee_calls", "u64 q71(const volatile struct PacketLink* link)",
+      R"(  const volatile struct Packet* packet = link->packet;
+  const u32 code = *((const volatile unsigned char*)packet + 9);
+  return q67(packet, code);
+)", {kPointer}, kU64, 2, {{0, 64, 8}});
   return catalog;
 }
 }  // namespace quality

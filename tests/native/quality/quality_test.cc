@@ -10,6 +10,7 @@
 #include "local_address.h"
 #include "member_uses.h"
 #include "pointee_evidence.h"
+#include "pointee_calls.h"
 #include "pointee_examples.h"
 #include "relocation.h"
 #include "writeback_evidence.h"
@@ -1257,7 +1258,8 @@ void ScorePointeeTrials(Json& row, const Example& example, std::span<const Trial
   for (std::size_t i = 0; i < trials.size(); ++i) {
     if (trials[i].symbol != example.symbol) continue;
     auto oracle = trials[i];
-    Require(!oracle.relocations.empty(), "missing pointer relocation " + example.symbol);
+    Require((example.symbol == "q67") == oracle.relocations.empty(),
+            "unexpected pointer relocation count for " + example.symbol);
     const auto result = pointee_examples::Oracle(example, oracle);
     const auto record = guest.substr(i * record_size, record_size);
     const bool narrow = example.result == Type::kU32 || example.result == Type::kI32;
@@ -2073,8 +2075,19 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
       for (std::size_t i = 0; i + 4 <= code.size(); i += 4)
         row["linked_words"].push_back(Word(code, i));
       const auto* source = present ? std::get_if<artifact::Source>(&unit->second.result) : nullptr;
-      pointee_evidence::Score(row, code, source);
-      auto& group = report["pointees"];
+      if (!example.PointeeCall()) {
+        pointee_evidence::Score(row, code, source);
+      } else if (symbol != "q67") {
+        const auto& target = units.at("q67");
+        const auto call = present ? DirectTransfer(unit->second, target) : std::nullopt;
+        row["linked_call"] = {{"verified", call.has_value()}, {"target", "q67"}};
+        if (call) {
+          row["linked_call"]["offset"] = call->offset;
+          row["linked_call"]["tail"] = call->tail;
+        }
+        pointee_calls::Score(row, code, target.code, target.index, call ? call->offset : SIZE_MAX, source);
+      }
+      auto& group = report[example.PointeeCall() ? "pointee_calls" : "pointees"];
       Aggregate(group, row);
       Aggregate(group["groups"][language][level], row);
       Aggregate(group["symbols"][symbol], row);
@@ -2254,7 +2267,13 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 30;
+  report["schema"] = 31;
+  report["pointee_calls"]["contract"] = {
+      {"verified_pointee_calls", "Linked argument, field operand and independent callee observation."},
+      {"exact_pointee_calls", "Every local and remote use and layout agrees, including rejection cases."},
+      {"call_pointee_layouts", "One pointer identity supports disjoint local and callee fields."},
+      {"published_call_pointee_layouts", "Published definitions, operand indices, fields and write agree."},
+      {"rendered_call_pointees", "Local field and by-value argument use their own materialized views."}};
   report["pointees"]["contract"] = {
       {"verified_pointees", "Independent instruction walk covers all memory bases in the function."},
       {"local_dereferences", "Physical load, transfer, access interpretation and original index definition."},
@@ -2480,6 +2499,7 @@ int Main(int argc, char** argv) {
     CheckMemberEvidence();
     relocation::Check();
     pointee_evidence::Check();
+    pointee_calls::Check();
     for (bool cpp : {false, true}) {
       const auto catalog = Examples(cpp);
       report["preamble"][cpp ? "c++20" : "c17"] = catalog.preamble;
@@ -2493,6 +2513,18 @@ int Main(int argc, char** argv) {
   }
   Write(output, report.dump(2) + "\n");
   const auto& pointees = report.at("pointees");
+  const auto& pointee_calls = report.at("pointee_calls");
+  Require(pointee_calls.at("rows") == 50 && pointee_calls.at("statuses").value("matched", 0) == 50,
+          "incomplete cross-function pointer corpus");
+  for (const auto& [key, total] : std::initializer_list<std::pair<const char*, unsigned>>{
+           {"guest_pointee_returns", 400}, {"guest_pointee_buffers", 400}, {"matching_trials", 400},
+           {"recompiled", 50}, {"executed", 50}, {"abi_signature", 50}, {"machine_abi_signature", 50},
+           {"verified_pointee_calls", 40}, {"exact_pointee_calls", 40}, {"call_pointee_layouts", 20},
+           {"published_call_pointee_layouts", 20}, {"rendered_call_pointees", 20}}) {
+    const auto& score = pointee_calls.at("metrics").at(key);
+    Require(score.at("matched") == total && score.at("total") == total,
+            string("incomplete cross-function evidence for ") + key + ": " + score.dump());
+  }
   std::cout << "pointees " << pointees.at("statuses") << '\n';
   Require(pointees.at("rows") == 60 && pointees.at("statuses").value("matched", 0) == 60,
           "incomplete pointer corpus");

@@ -446,6 +446,7 @@ struct ControlLayout {
   std::uint32_t complete_fields = 0;
   std::vector<artifact::ParameterLayout> parameter_layouts;
   std::vector<artifact::LocalDereference> local_dereferences;
+  std::vector<artifact::LocalAddressUse> local_address_uses;
   std::vector<artifact::PointeeLayout> pointee_layouts;
   // One row per materialized address, not per field access.
   struct PointeeSite {
@@ -456,6 +457,8 @@ struct ControlLayout {
   std::vector<artifact::ReloadedPointeeLayout> reloaded_pointee_layouts;
   // Index by physical reload offset for declaration and use sites alike.
   std::vector<PointeeSite> reloaded_pointees;
+  std::vector<artifact::CallPointeeLayout> call_pointee_layouts;
+  std::vector<PointeeSite> call_pointees;
   std::vector<artifact::ElementLayout> element_layouts;
   std::vector<artifact::ArgumentLayout> argument_layouts;
   std::vector<artifact::SubobjectLayout> subobjects;

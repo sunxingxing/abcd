@@ -597,7 +597,7 @@ using Dereferences = std::span<const artifact::LocalDereference* const>;
 
 // Sorted by field offset. Both an individual load and a shared record must
 // prove exactly the same width, extent, alias and use constraints.
-AddressMembers PointeeMembers(Dereferences rows, std::uint64_t stride) {
+AddressMembers CollectPointeeMembers(Dereferences rows, std::uint64_t stride) {
   AddressMembers members;
   std::int64_t end = 0;
   for (const auto* use : rows) {
@@ -614,7 +614,6 @@ AddressMembers PointeeMembers(Dereferences rows, std::uint64_t stride) {
       end = range->end;
     }
   }
-  if (members.size() == 1 && members.front().bits / 8 != stride) return {};
   return members;
 }
 
@@ -668,13 +667,15 @@ class UniqueFrameStore {
   }
 };
 
-void PlanReloadedPointees(const Flow& flow, const RegisterFacts::FrameSources& paths,
-                          ControlLayout& layout, Dereferences order) {
-  struct Reload {
-    const FrameAccess* store;
-    std::size_t definition;
-  };
-  std::vector<Reload> reloads;
+// Resolve each slot origin once. Non-frame pointers keep their individual
+// identities. The sorted access and argument streams remain unmodified.
+struct PointerRoot {
+  const FrameAccess* store;
+  std::size_t definition;
+};
+
+void CollectReloads(const Flow& flow, const RegisterFacts::FrameSources& paths,
+                    const ControlLayout& layout, std::vector<PointerRoot>& roots) {
   UniqueFrameStore unique(paths);
   for (const auto& reload : paths.reloads) {
     if (!layout.LoadedAddress(reload.site)) continue;
@@ -683,47 +684,112 @@ void PlanReloadedPointees(const Flow& flow, const RegisterFacts::FrameSources& p
     const auto* store = layout.frame.At(unique(reload.origin));
     if (!store || store->range.begin != load->range.begin || store->range.end != load->range.end)
       continue;
-    reloads.push_back({store, flow.graph[reload.site].Word(reload.site) * 4});
+    roots.push_back({store, flow.graph[reload.site].Word(reload.site) * 4});
   }
-  if (reloads.size() < 2) return;
-  std::ranges::sort(reloads, {}, [](const Reload& row) {
-    return std::pair{row.store->site, row.definition};
+}
+
+// A callee's slot name has no meaning in its caller. Normalize only
+// after proving all arguments belong to this group. Keep the original
+// callee tables shared, including their use flags and anchor offsets.
+void PlanCallRecord(ControlLayout& layout, std::optional<std::size_t> store,
+                    std::vector<std::size_t>& definitions, std::vector<std::size_t>& arguments,
+                    AddressMembers members) {
+  std::vector<ParameterLayout> runs;
+  runs.reserve(arguments.size() + 1);
+  runs.push_back({0, 0, {}, std::make_shared<const AddressMembers>(std::move(members)), false});
+  for (const auto index : arguments) {
+    const auto& use = layout.local_address_uses[index];
+    const auto* shape = std::get_if<ParameterLayout>(&use.layout);
+    if (!shape || shape->index.width) return;
+    runs.push_back({0, shape->displacement, {}, shape->members, true});
+  }
+  auto combined = MergeCallMembers(runs, 0);
+  if (!combined || combined->size() < 2) return;
+  for (const auto index : arguments)
+    definitions.push_back(layout.local_address_uses[index].definition);
+  std::ranges::sort(definitions);
+  definitions.erase(std::unique(definitions.begin(), definitions.end()), definitions.end());
+  if (definitions.size() == 1) store.reset();
+  std::ranges::sort(arguments);
+  layout.call_pointee_layouts.push_back(
+      {std::move(definitions), std::move(arguments), std::move(combined), store});
+}
+
+void PlanSharedPointees(const Flow& flow, const RegisterFacts& facts,
+                         ControlLayout& layout, Dereferences order) {
+  std::vector<PointerRoot> roots;
+  if (!layout.frame.slots.empty() && facts.frame_sources && facts.frame_sources->reloads.size() > 1)
+    CollectReloads(flow, *facts.frame_sources, layout, roots);
+
+  const auto& calls = layout.local_address_uses;
+  if (roots.size() < 2 && calls.empty()) return;
+  // Reloads are already ordered by physical site. Add at most one
+  // independent root per distinct non-frame call operand.
+  const auto reload_count = roots.size();
+  std::vector<std::size_t> by_definition;
+  auto definition = [&](std::size_t index) { return calls[index].definition; };
+  by_definition.reserve(calls.size());
+  for (std::size_t i = 0; i < calls.size(); ++i) by_definition.push_back(i);
+  std::ranges::sort(by_definition, {}, definition);
+  for (std::size_t i = 0; i < by_definition.size(); ++i) {
+    const auto offset = definition(by_definition[i]);
+    if (i && definition(by_definition[i - 1]) == offset) continue;
+    if (!std::ranges::binary_search(std::span(roots).first(reload_count), offset, {},
+                                    &PointerRoot::definition))
+      roots.push_back({nullptr, offset});
+  }
+  std::ranges::sort(roots, {}, [](const PointerRoot& row) {
+    return std::pair{row.store ? row.store->site : SIZE_MAX, row.definition};
   });
+
   std::vector<const artifact::LocalDereference*> fields;
-  std::vector<std::size_t> definitions;
-  for (std::size_t first = 0; first < reloads.size();) {
-    const auto* store = reloads[first].store;
+  std::vector<std::size_t> definitions, arguments;
+  for (std::size_t first = 0; first < roots.size();) {
+    const auto* store = roots[first].store;
     auto next = first + 1;
-    while (next < reloads.size() && reloads[next].store == store) ++next;
-    const auto group = std::span(reloads).subspan(first, next - first);
+    if (store)
+      while (next < roots.size() && roots[next].store == store) ++next;
+    const auto group = std::span(roots).subspan(first, next - first);
     first = next;
-    if (group.size() < 2) continue;
+    if (group.size() < 2 && calls.empty()) continue;
     fields.clear();
     definitions.clear();
-    for (const auto& reload : group) {
-      const auto uses = std::ranges::equal_range(order, reload.definition, {},
+    arguments.clear();
+    bool independent = false;
+    for (const auto& root : group) {
+      const auto args = std::ranges::equal_range(by_definition, root.definition, {}, definition);
+      arguments.insert(arguments.end(), args.begin(), args.end());
+      const auto uses = std::ranges::equal_range(order, root.definition, {},
           [](const auto* use) { return use->definition; });
       if (uses.empty()) continue;
-      // Never replace an independent array or a richer local record.
-      if (std::ranges::binary_search(layout.pointee_layouts, reload.definition, {},
-                                     &artifact::PointeeLayout::definition)) {
-        definitions.clear();
-        break;
-      }
+      independent |= std::ranges::binary_search(layout.pointee_layouts, root.definition, {},
+                                                &artifact::PointeeLayout::definition);
       fields.insert(fields.end(), uses.begin(), uses.end());
-      definitions.push_back(reload.definition);
+      definitions.push_back(root.definition);
     }
-    if (definitions.size() < 2) continue;
-    std::ranges::sort(fields, {}, [](const auto* row) { return row->member.displacement; });
-    auto members = PointeeMembers(fields, 0);
+    if (fields.empty() || (arguments.empty() && (independent || definitions.size() < 2))) continue;
+    if (definitions.size() > 1)
+      std::ranges::sort(fields, {}, [](const auto* row) { return row->member.displacement; });
+    auto members = CollectPointeeMembers(fields, 0);
     if (members.empty()) continue;
-    for (const auto definition : definitions)
-      layout.reloaded_pointees.push_back({definition, layout.reloaded_pointee_layouts.size()});
-    layout.reloaded_pointee_layouts.push_back({
-        flow.graph[store->site].Word(store->site) * 4, store->range.begin,
-        std::move(definitions), std::move(members)});
+    std::optional<std::size_t> writer;
+    if (store) writer = flow.graph[store->site].Word(store->site) * 4;
+    if (writer && !independent && definitions.size() > 1 && members.size() > 1) {
+      // Preserve the existing direct-only evidence and presentation.
+      for (const auto offset : definitions)
+        layout.reloaded_pointees.push_back({offset, layout.reloaded_pointee_layouts.size()});
+      layout.reloaded_pointee_layouts.push_back({
+          *writer, store->range.begin, std::move(definitions), std::move(members)});
+    } else if (!arguments.empty()) {
+      PlanCallRecord(layout, writer, definitions, arguments, std::move(members));
+    }
   }
   std::ranges::sort(layout.reloaded_pointees, {}, &ControlLayout::PointeeSite::offset);
+  auto& records = layout.call_pointee_layouts;
+  std::ranges::sort(records, {}, [](const auto& record) { return record.definitions.front(); });
+  for (std::size_t i = 0; i < records.size(); ++i)
+    for (const auto offset : records[i].definitions) layout.call_pointees.push_back({offset, i});
+  std::ranges::sort(layout.call_pointees, {}, &ControlLayout::PointeeSite::offset);
 }
 
 // Preserve the physical use stream. Only the index is grouped, and only
@@ -732,7 +798,8 @@ void PlanReloadedPointees(const Flow& flow, const RegisterFacts::FrameSources& p
 void PlanPointees(const Flow& flow, const RegisterFacts& facts, ControlLayout& layout) {
   using artifact::LocalDereference;
   const auto& uses = layout.local_dereferences;
-  if (uses.empty() || (uses.size() == 1 && !uses.front().index.width)) return;
+  if (uses.empty() || (uses.size() == 1 && !uses.front().index.width &&
+                       layout.local_address_uses.empty())) return;
   std::vector<const LocalDereference*> order;
   order.reserve(uses.size());
   for (const auto& use : uses) order.push_back(&use);
@@ -746,8 +813,8 @@ void PlanPointees(const Flow& flow, const RegisterFacts& facts, ControlLayout& l
     while (last < order.size() && order[last]->definition == start.definition) ++last;
     const auto stride = start.index.Stride();
     if (stride || last - first > 1) {
-      auto members = PointeeMembers(Dereferences(order).subspan(first, last - first), stride);
-      if (!members.empty()) {
+      auto members = CollectPointeeMembers(Dereferences(order).subspan(first, last - first), stride);
+      if (members.size() > 1 || (members.size() == 1 && members.front().bits / 8 == stride)) {
         for (auto i = first; i < last; ++i)
           if (const auto index = order[i]->index_offset)
             layout.pointee_elements.push_back({*index, layout.pointee_layouts.size()});
@@ -756,8 +823,7 @@ void PlanPointees(const Flow& flow, const RegisterFacts& facts, ControlLayout& l
     }
     first = last;
   }
-  if (!layout.frame.slots.empty() && facts.frame_sources && facts.frame_sources->reloads.size() > 1)
-    PlanReloadedPointees(flow, *facts.frame_sources, layout, order);
+  PlanSharedPointees(flow, facts, layout, order);
   auto& elements = layout.pointee_elements;
   if (elements.size() > 1) {
     std::ranges::sort(elements, {}, &ControlLayout::PointeeSite::offset);
@@ -782,7 +848,7 @@ std::optional<AddressIndex> LocalIndex(const Operation& op, const RegisterRoles&
 }
 }  // namespace
 
-std::vector<artifact::LocalAddressUse> ProjectLocalAddressUses(
+void ProjectLocalAddressUses(
     const Flow& flow, const RegisterFacts& facts, const RegisterRoles& roles, ControlLayout& layout,
     std::span<const artifact::AddressArgument> arguments) {
   // A load names a new value even when the same frame address was used
@@ -827,7 +893,7 @@ std::vector<artifact::LocalAddressUse> ProjectLocalAddressUses(
   // All three projections are already ordered by physical site. Prefer
   // an established entry origin for the same operand. Do not infer one
   // from an unrelated argument or from a numerically equal displacement.
-  std::vector<artifact::LocalAddressUse> result;
+  auto& result = layout.local_address_uses;
   std::span<const LocalArgument> locals = layout.scalars.call_arguments;
   for (const auto& call : layout.state_calls) {
     if (locals.empty()) break;
@@ -901,7 +967,6 @@ std::vector<artifact::LocalAddressUse> ProjectLocalAddressUses(
   for (std::size_t i = 0; i < uses.size(); ++i)
     uses[i].member.uses.address = layout.LoadedAddress(sites[i]);
   PlanPointees(flow, facts, layout);
-  return result;
 }
 
 std::vector<artifact::AddressStep> PlanAddressSteps(

@@ -147,7 +147,8 @@ struct Example {
   std::optional<ElementProjection> projection{};
   FieldMutation mutation = FieldMutation::kNone;
   bool MemberProbe() const { return category == "member_uses"; }
-  bool PointeeProbe() const { return category == "pointees"; }
+  bool PointeeCall() const { return category == "pointee_calls"; }
+  bool PointeeProbe() const { return category == "pointees" || PointeeCall(); }
 };
 struct Catalog {
   string preamble;

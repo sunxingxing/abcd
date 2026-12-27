@@ -271,6 +271,15 @@ struct ReloadedPointeeLayout {
   std::vector<std::size_t> definitions;
   AddressMembers members;
 };
+// A local access and one or more by-value calls observe the same
+// pointer shape. Arguments index Source::local_address_uses. A shared
+// frame write is required only for multiple physical load definitions.
+struct CallPointeeLayout {
+  std::vector<std::size_t> definitions;
+  std::vector<std::size_t> arguments;
+  std::shared_ptr<const AddressMembers> members;
+  std::optional<std::size_t> store;
+};
 // Names of entry operands in the emitted interface, independent of the
 // proof that allows a particular memory operation to use one of them.
 struct ParameterRoles {
@@ -370,6 +379,7 @@ struct Source {
   std::vector<LocalDereference> local_dereferences{};
   std::vector<PointeeLayout> pointee_layouts{};
   std::vector<ReloadedPointeeLayout> reloaded_pointee_layouts{};
+  std::vector<CallPointeeLayout> call_pointee_layouts{};
 };
 using Result = std::variant<Source, Failure>;
 

@@ -17,7 +17,9 @@ inline void Prepare(const Example& example, Trial& trial, unsigned i) {
   if (!example.PointeeProbe() || !trial.pointer || !trial.relocations.empty())
     throw std::invalid_argument("invalid pointee trial");
 
-  if (example.symbol == "q61" || example.symbol == "q64") {
+  if (example.symbol == "q67") return;  // Direct leaf with no pointer slot.
+  if (example.symbol == "q61" || example.symbol == "q64" || example.symbol == "q68" ||
+      example.symbol == "q70" || example.symbol == "q71") {
     trial.relocations = {{8, 16 + 8 * (i % 5)}};
   } else if (example.symbol == "q62") {
     // Include both signed extremes and the two sides of zero. Leave the
@@ -40,7 +42,7 @@ inline void Prepare(const Example& example, Trial& trial, unsigned i) {
     // packet in the window when the two-element array starts at byte 32.
     trial.relocations = {{8, 16 + 8 * ((i / 2) % 3)}};
     trial.arguments[1] = i & 1u;
-  } else if (example.symbol == "q66") {
+  } else if (example.symbol == "q66" || example.symbol == "q69") {
     const unsigned low = (i & 2u) ? 32 : 24;
     trial.relocations = {{0, (i & 1u) ? 48u : low}, {16, (i & 1u) ? low : 48u}};
   } else {
@@ -77,10 +79,15 @@ inline std::uint64_t Oracle(const Example& example, Trial& copy) {
     const auto packet = target(target(0) + 8);
     return read(packet + 8, 8) ^ read(packet, 4);
   }
-  if (example.symbol == "q66")
+  if (example.symbol == "q67") return read(8, 8) + argument;
+  if (example.symbol == "q66" || example.symbol == "q69")
     return read(target(16) + 8, 8) + read(target(0), 4);
 
   const auto base = target(8);
+  if (example.symbol == "q68" || example.symbol == "q70" || example.symbol == "q71") {
+    const auto code = example.symbol == "q71" ? read(base + 9, 1) : read(base, 4);
+    return (read(base + 8, 8) + code) ^ (example.symbol == "q70" ? 3u : 0u);
+  }
   if (example.symbol == "q65") {
     if (argument >= 2) throw std::out_of_range("packet array index");
     const auto packet = base + 16 * argument;

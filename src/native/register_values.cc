@@ -3189,6 +3189,17 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
 
 namespace {
 using IntegerParameterUses = std::array<ir::IntegerUses, artifact::ScalarInterface::detailed_slots>;
+
+// Operation width and incoming register width differ for operands
+// extended before arithmetic. Use the same rule on both memory paths
+// and for the general scalar-read description.
+bool ReadsUpperWord(const Operation& op, unsigned operand) {
+  const auto bits = operand == 1 ? op.RightRegisterBits() : op.bits;
+  const auto extension = operand == 0 ? op.left_extension.width
+                       : operand == 1 ? op.right_extension.width : 0;
+  return bits == 64 && (!extension || extension > 32);
+}
+
 // Keep the identity of the low bits, not the width of the storage location.
 // Joins can narrow a surviving input, but never restore lost upper bits.
 template <bool Products>
@@ -3796,7 +3807,7 @@ void RegisterValues::PlanMemoryTransfer(ScalarPlan& plan, std::span<const Scalar
         const auto bit = std::uint32_t{1} << reg;
         live |= bit;
         if (!names[j]) unbound |= bit;
-        if ((j == 1 ? op.RightRegisterBits() : op.bits) == 64) wide |= bit;
+        if (ReadsUpperWord(op, j)) wide |= bit;
       }
     }
   };
@@ -4143,7 +4154,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       if (!(read & source)) needs[reg] = 0;
       repeated |= read & source;
       read |= source;
-      if (memory_chain && (j == 1 ? op.RightRegisterBits() : op.bits) == 64)
+      if (memory_chain && ReadsUpperWord(op, j))
         wide_reads |= source;
       if (!register_only) continue;
       const auto required = ScalarTransfer::RequiredBits(op, j, output);
@@ -4245,10 +4256,7 @@ std::optional<ScalarReads> DescribeScalarReads(const Operation& op,
       return {};
     } else if (reg != roles.zero) {
       reads.registers |= std::uint32_t{1} << reg;
-      const auto bits = i == 1 ? op.RightRegisterBits() : op.bits;
-      const auto extension = i == 0 ? op.left_extension.width
-                           : i == 1 ? op.right_extension.width : 0;
-      if (bits == 64 && (!extension || extension > 32))
+      if (ReadsUpperWord(op, i))
         reads.wide |= std::uint32_t{1} << reg;
     }
   }

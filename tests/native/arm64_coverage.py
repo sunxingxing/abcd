@@ -213,16 +213,16 @@ PROBES = {
     "eret_controls.le": "native_call_execution_test",
     "modifier.o.le": "native_call_execution_test",
     "modifier.o.be": "native_call_execution_test",
-    "guarded_controls.le": "native_memory_execution_test",
-    "guarded_controls.be": "native_memory_execution_test",
+    "guarded_controls.le": "native_guarded_store_execution_test",
+    "guarded_controls.be": "native_guarded_store_execution_test",
     "block_sequence.le": "native_memory_execution_test",
     "block_sequence.be": "native_memory_execution_test",
     "block_controls.le": "native_memory_execution_test",
     "block_controls.be": "native_memory_execution_test",
-    "guarded_fault.le": "native_memory_execution_test",
-    "guarded_fault.be": "native_memory_execution_test",
-    "guarded.o.le": "native_memory_execution_test",
-    "guarded.o.be": "native_memory_execution_test",
+    "guarded_fault.le": "native_guarded_store_execution_test",
+    "guarded_fault.be": "native_guarded_store_execution_test",
+    "guarded.o.le": "native_guarded_store_execution_test",
+    "guarded.o.be": "native_guarded_store_execution_test",
     "block.o.le": "native_memory_execution_test",
     "block.o.be": "native_memory_execution_test",
     "tag_mapping.le": "native_memory_execution_test",
@@ -2128,7 +2128,8 @@ def check_pointer_arithmetic(rows):
         require(executed[order]<len(seen) or len(modes)==1, ("ambiguous full CPA suite",order))
 
 
-def control_words(name, row, gate, calls, *, fault_scope=None, model_calls=8192):
+def control_words(name, row, gate, calls, *, fault_scope=None, model_calls=8192,
+                  producer="native_memory_execution_test"):
     variants = defaultdict(list)
     for p in row.get("probes", []):
         variants[p["word"]].append(p)
@@ -2141,7 +2142,7 @@ def control_words(name, row, gate, calls, *, fault_scope=None, model_calls=8192)
                     check_guest_profile(name,p,["max"],["fault_pc","signal","si_code","si_addr"])
                     require(p.get("scope")==fault_scope and
                             (p.get("signal"),p.get("code"))==FAULT_SCOPES[fault_scope],(name,p))
-        memory_evidence(name, probes, gate, counts)
+        memory_evidence(name, probes, gate, counts, producer)
     return set(variants)
 
 
@@ -2150,7 +2151,8 @@ def check_guarded_stores(rows):
         name = mnemonic+"_64_ldst_gcs"
         require(name in rows and rows[name]["features"]=="FEAT_GCS",name)
         expected = {0xd91f0c00 | i<<12 | operands for operands in (0x20,0x21,0x3ff)}
-        words = control_words(name, rows[name], "requires_gcs", 2, fault_scope="guarded_store_fault")
+        words = control_words(name, rows[name], "requires_gcs", 2, fault_scope="guarded_store_fault",
+                              producer="native_guarded_store_execution_test")
         require(words==expected, ("guarded store operand coverage", name, words))
 
 

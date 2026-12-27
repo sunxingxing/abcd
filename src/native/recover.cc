@@ -324,6 +324,18 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& d
       flow.derives_stack = true;
       if (o.dst < 32) flow.address_definitions |= std::uint32_t{1} << o.dst;
     }
+    // Discovery order is not execution order. Check both directions
+    // before recording this site's operands, so LDR Xn,[Xn] alone is
+    // still a simple entry read. A subsequent dereference is not.
+    if (!flow.split_address_bases) {
+      if (o.ReadsAddressBase() && o.left < 32 && (flow.pointer_loads & (1u << o.left)))
+        flow.split_address_bases = true;
+      if (o.op == Op::kLoad && o.dst < 32 && o.memory.bits == 64 && o.PlainScalarTransfer()) {
+        const auto bit = std::uint32_t{1} << o.dst;
+        if (flow.address_bases & bit) flow.split_address_bases = true;
+        flow.pointer_loads |= bit;
+      }
+    }
     ObserveAddress(flow, o);
     // Cheap demand filter only. The sealed SSA transfer validates the
     // zero register, extensions, actual dependencies and all predecessors.

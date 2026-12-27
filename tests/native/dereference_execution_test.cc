@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -34,7 +35,7 @@ constexpr std::array<std::uint64_t, 16> memory{
     base + 64, base + 80, 2, 3, 4, 5, 6, 7, base + 96, 0x8192839485968798,
     0x9182938495869788, 0x0123456789abcdef, 0xfedcba9887654321,
     0x1122334455667788, 0x90abcdef11223344, 0xaabbccddeeff0011};
-constexpr auto register_bytes = registers.size() * 8;
+constexpr auto register_bytes = (registers.size() + 1) * 8;  // X0-X9 and X30.
 constexpr auto record_bytes = register_bytes + memory.size() * 8;
 // Only framed probes reserve [112,128). Both possible pointees end before it.
 constexpr auto entry_sp = base + memory.size() * 8;
@@ -47,14 +48,27 @@ struct Step {
   bool stack = false;
 };
 
+// A single-access leaf occupies one step in the execution trace. The
+// linked caller branches to it, while a fault prefix stops inside it.
+struct Call {
+  std::size_t step;
+  unsigned offset;
+  unsigned definition;
+  Json sites;
+  Json layouts;
+  bool writer = false;
+  Json independent = Json::array();
+};
+
 struct Probe {
   string name;
   std::vector<Step> steps;
-  std::vector<string> ordered;
+  std::vector<string> ordered{};
   std::vector<string> forbidden{};
   bool frame = false;
   Json reloaded = Json::array();
   std::vector<std::uint64_t> inputs4{registers[4]};
+  std::optional<Call> call{};
 };
 
 std::vector<Probe> Probes(bool big) {
@@ -197,6 +211,63 @@ std::vector<Probe> Probes(bool big) {
   };
 }
 
+std::vector<Probe> CallProbes() {
+  const Step pointer{"ldr x3,[x3,#8]"};
+  const Step read{"ldrsw x0,[x3,#8]"};
+  const Step save{"str x30,[sp]", "", true};
+  const Step restore{"ldr x30,[sp]", "", true};
+  const Json word{{"displacement", 0}, {"bits", 32}, {"read", true}, {"write", false}};
+  const Json signed_word{{"displacement", 8}, {"bits", 32}, {"read", true}, {"write", false},
+                         {"uses", {{"sign_to_64", true}}}};
+  const Json byte_store{{"displacement", 0}, {"bits", 8}, {"read", false}, {"write", true}};
+  auto sites = [](unsigned definition, unsigned offset, Json member) {
+    member["definition"] = definition;
+    member["offset"] = offset;
+    return Json::array({member});
+  };
+  auto layout = [](unsigned definition, const Json& field, const Json& remote) {
+    return Json::array({{{"definitions", Json::array({definition})}, {"arguments", Json::array({0})},
+                         {"members", Json::array({field, remote})}}});
+  };
+  auto spilled = layout(16, word, signed_word);
+  spilled[0]["store"] = 12;
+  spilled[0]["definitions"] = {16, 24};
+  const Json half_store{{"displacement", 8}, {"bits", 16}, {"read", false}, {"write", true}};
+  const Json wide{{"displacement", 8}, {"bits", 64}, {"read", true}, {"write", false}};
+  auto overlapping = sites(0, 4, word);
+  overlapping.push_back(sites(0, 8, wide).at(0));
+  const Json independent = Json::array({
+      {{"definition", 0}, {"stride_bytes", 0}, {"members", Json::array({word, wide})}}});
+  return {
+      {.name = "tail_field", .steps = {pointer, {"ldr w2,[x3]"}, read},
+       .call = Call{2, 8, 0, sites(0, 4, word), layout(0, word, signed_word)}},
+      // The full-width copy remains observable even if the leaf faults.
+      {.name = "copy_field",
+       .steps = {save, {"ldr x6,[x3,#8]"}, {"ldr w2,[x6]"}, {read.access, "mov x3,x6"}, restore},
+       .frame = true, .call = Call{3, 20, 8, sites(8, 12, word), layout(8, word, signed_word)}},
+      // A byte write commits before the signed remote read. No link
+      // slot is live across this potentially aliasing external write.
+      {.name = "store_then_tail", .steps = {pointer, {"strb w1,[x3]"}, read},
+       .call = Call{2, 8, 0, sites(0, 4, byte_store), layout(0, byte_store, signed_word)}},
+      {.name = "tail_store", .steps = {pointer, {"ldr w2,[x3]"}, {"strh w1,[x3,#8]"}},
+       .call = Call{2, 8, 0, sites(0, 4, word), layout(0, word, half_store), true}},
+      // Two physical reloads: only the first supplies the local read,
+      // only the second is passed. The link occupies the other half.
+      {.name = "spill_call",
+       .steps = {save, {"ldr x6,[x3,#8]"}, {"str x6,[sp,#8]", "", true}, {"ldr x7,[sp,#8]", "", true},
+                 {"ldr w2,[x7]"}, {"ldr x3,[sp,#8]", "", true}, read, restore},
+       .frame = true, .call = Call{6, 28, 24, sites(16, 20, word), spilled}},
+      // The leaf reads [8,12), which conflicts with [8,16). The two
+      // independent local fields must keep their existing layout.
+      {.name = "overlapping_call", .steps = {pointer, {"ldr w2,[x3]"}, {"ldr x8,[x3,#8]"}, read},
+       .forbidden = {"CallRecord"}, .call = Call{3, 12, 0, overlapping, Json::array(), false, independent}},
+      // The first object is at 80, the second at 64. Both observations
+      // survive, but neither forms a record with the other.
+      {.name = "replaced_call", .steps = {{"ldr x6,[x3,#8]"}, {"ldr w2,[x6]"}, {"ldr x3,[x3]"}, read},
+       .forbidden = {"CallRecord"}, .call = Call{3, 12, 8, sites(0, 4, word), Json::array()}},
+  };
+}
+
 void Assemble(const string& name, bool big) {
   RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
               "-Wa,-march=armv8-a", "-c", name + ".S", "-o", name + ".o"});
@@ -207,10 +278,60 @@ void Emit(std::ostream& out, const Probe& probe, std::size_t completed) {
   for (std::size_t i = 0; i < probe.steps.size(); ++i) {
     const auto& step = probe.steps[i];
     out << step.before << '\n';
+    if (probe.call && probe.call->step == i) {
+      if (completed == probe.steps.size()) {
+        out << ".if (. - " << probe.name << ") != " << probe.call->offset
+            << "\n.error \"unexpected call offset\"\n.endif\n";
+        out << (probe.frame ? "bl " : "b ") << probe.name << "_leaf\n";
+        continue;
+      }
+      // BL commits the actual next PC before the leaf accesses memory.
+      if (probe.frame) out << "ldr x30,=" << probe.name << "+" << probe.call->offset + 4 << '\n';
+    }
     if (i == completed) return;
     out << step.access << '\n';
   }
   if (probe.frame) out << "add sp,sp,#16\n";
+}
+
+void CheckCall(const Probe& probe, const Json& row, std::size_t target, const string& text,
+               const string& order) {
+  const auto& call = *probe.call;
+  const Json argument{{"definition", call.definition}, {"offset", call.offset}, {"target", target},
+                      {"argument_register", 3}, {"elements", false}};
+  Require(row.at("local_dereferences") == call.sites &&
+          row.at("local_address_uses") == Json::array({argument}) &&
+          row.value("call_pointee_layouts", Json::array()) == call.layouts &&
+          row.value("pointee_layouts", Json::array()) == call.independent &&
+          !row.contains("address_arguments"), row.dump());
+  string code = text;
+  std::erase_if(code, [](char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; });
+  const auto argument_id = to_string(call.definition / 4 + 1);
+  const auto helper = (call.writer ? "write_" : "read_") + to_string(target) + "(s,";
+  if (call.layouts.empty()) {
+    Require(code.find(helper + "loaded_address" + argument_id + ")") != string::npos, text);
+    return;
+  }
+  const auto& definitions = call.layouts.at(0).at("definitions");
+  const auto type = "CallRecord" + to_string(definitions.at(0).get<unsigned>() / 4 + 1);
+  Require(code.find("struct" + type + "{") != string::npos, text);
+  std::size_t pos = 0;
+  for (const auto& definition : definitions) {
+    const auto id = to_string(definition.get<unsigned>() / 4 + 1);
+    const auto load = code.find("constu64loaded_address" + id + "=s.load_" + order + "<64>(", pos);
+    const auto view = code.find("const" + type + "pointee" + id + "{loaded_address" + id + "};", load);
+    Require(load < view && view != string::npos, text);
+    pos = view;
+    for (const auto& site : call.sites) {
+      if (definition != site.at("definition")) continue;
+      const auto field = "pointee" + id + ".field_" + to_string(site.at("displacement").get<unsigned>());
+      const bool write = site.at("write").get<bool>();
+      pos = code.find(field + (write ? ".store_" : ".load_") + order + (write ? "(s," : "(s)"), pos);
+      Require(pos != string::npos, text);
+    }
+  }
+  const string invoke = helper + "pointee" + argument_id + ".address" + (call.writer ? "," : ")");
+  Require(code.find(invoke, pos) != string::npos, text);
 }
 
 std::vector<string> Export(const string& cli, const std::vector<Probe>& probes, bool big) {
@@ -218,26 +339,45 @@ std::vector<string> Export(const string& cli, const std::vector<Probe>& probes, 
   out.exceptions(std::ios::failbit | std::ios::badbit);
   out.open("probes.S");
   out << ".text\n";
+  std::size_t leaves = 0;
   for (const auto& probe : probes) {
     const auto& name = probe.name;
     out << ".global " << name << "\n.type " << name << ",%function\n" << name << ":\n";
     Emit(out, probe, probe.steps.size());
-    out << "ret\n.size " << name << ",.-" << name << '\n';
+    if (!probe.call || probe.frame) out << "ret\n";
+    out << ".size " << name << ",.-" << name << '\n';
+  }
+  for (const auto& probe : probes) {
+    if (!probe.call) continue;
+    const auto name = probe.name + "_leaf";
+    out << ".global " << name << "\n.type " << name << ",%function\n" << name << ":\n"
+        << probe.steps.at(probe.call->step).access << "\nret\n.size " << name << ",.-" << name << '\n';
+    ++leaves;
   }
   out.close();
   Assemble("probes", big);
-  const auto report = Json::parse(RunChecked({cli, "d", "--json", "probes.o", "-o", "out",
+  if (leaves)
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-static", "-Ttext=0x30000",
+                "-e", probes.front().name, "-o", "linked", "probes.o"});
+  const auto report = Json::parse(RunChecked({cli, "d", "--json", leaves ? "linked" : "probes.o", "-o", "out",
                                              "--require-complete"}));
   const auto rows = Json::parse(Read("out/manifest.json")).at("entries");
-  Require(report.at("byte_order") == (big ? "big" : "little") && report.at("written") == probes.size() &&
-          rows.size() == probes.size(), report.dump());
+  Require(report.at("byte_order") == (big ? "big" : "little") && report.at("written") == rows.size() &&
+          rows.size() == probes.size() + leaves, report.dump());
   std::vector<string> sources;
-  for (std::size_t i = 0; i < probes.size(); ++i) {
+  std::size_t target = probes.size();
+  for (std::size_t i = 0; i < rows.size(); ++i) {
     const auto& row = rows.at(i);
+    const auto& text = sources.emplace_back(Read(fs::path("out") / row.at("source").get<string>()));
+    if (i >= probes.size()) continue;
     const auto& probe = probes[i];
     Require(row.at("symbol") == probe.name && row.at("id") == "function_" + to_string(i), row.dump());
     Require(row.value("reloaded_pointee_layouts", Json::array()) == probe.reloaded, row.dump());
-    const auto& text = sources.emplace_back(Read(fs::path("out") / row.at("source").get<string>()));
+    if (probe.call) {
+      Require(rows.at(target).at("symbol") == probe.name + "_leaf", rows.at(target).dump());
+      CheckCall(probe, row, target, text, big ? "be" : "le");
+      ++target;
+    }
     for (const auto& layout : probe.reloaded) {
       const auto store = layout.at("store").get<std::size_t>();
       Require(text.find("struct StoredRecord" + to_string(store / 4 + 1) + " ") != string::npos, text);
@@ -265,9 +405,9 @@ std::vector<string> Export(const string& cli, const std::vector<Probe>& probes, 
   return sources;
 }
 
-// Success runs the very object passed to the CLI. For a fault on access k,
-// run the prefix ending just before k on QEMU. These plain transfers have
-// no writeback or partial destination update on a synchronous fault.
+// Link probes.o first at the same text address as the exported calls.
+// For a fault on access k, run the prefix ending just before k on QEMU.
+// None of these transfers has writeback or partial destination updates.
 string Guest(const std::vector<Probe>& probes, bool big) {
   std::ofstream out;
   out.exceptions(std::ios::failbit | std::ios::badbit);
@@ -284,7 +424,14 @@ string Guest(const std::vector<Probe>& probes, bool big) {
         const bool success = completed == probe.steps.size();
         if (success) {
           out << "bl " << probe.name << "\n1: adr x16,1b\ncmp x30,x16\nb.ne failed\n";
+          // Verify the guest return address before normalizing both its
+          // restored value and saved bytes to the host's incoming X30.
+          if (probe.call && probe.frame)
+            out << "ldr x17,[x19,#" << spill_slot - base << "]\ncmp x17,x30\nb.ne failed\n"
+                << "mov x17,#30\nstr x17,[x19,#" << spill_slot - base << "]\n";
+          out << "mov x30,#30\n";
         } else {
+          out << "mov x30,#30\n";
           Emit(out, probe, completed);
         }
         // Fault prefixes still own the frame. Check SP before restoring
@@ -292,7 +439,7 @@ string Guest(const std::vector<Probe>& probes, bool big) {
         if (probe.frame)
           out << "add x16,x19,#" << (success ? entry_sp : spill_slot) - base
               << "\ncmp sp,x16\nb.ne failed\nmov sp,x21\n";
-        out << "bl snapshot\n";
+        out << "mov x15,x30\nbl snapshot\n";
         bytes += record_bytes;
       }
     }
@@ -318,6 +465,7 @@ reset:
   out << "ret\nsnapshot:\ncmp sp,x21\nb.ne failed\n";
   for (std::size_t i = 0; i < registers.size(); i += 2)
     out << "stp x" << i << ",x" << i + 1 << ",[x20,#" << i * 8 << "]\n";
+  out << "str x15,[x20,#" << registers.size() * 8 << "]\n";
   for (std::size_t i = 0; i < memory.size() * 8; i += 16)
     out << "ldp x16,x17,[x19,#" << i << "]\nstp x16,x17,[x20,#" << register_bytes + i << "]\n";
   out << "add x20,x20,#" << record_bytes << "\nret\n.ltorg\n.data\n.balign 16\nbuffer:\n.skip "
@@ -374,13 +522,13 @@ bool capture(Procedure run, int count, const char* symbol, const char* accesses,
     const bool stack = accesses[inject ? completed : count - 1] == 'S';
     const auto expected_sp = inject && frame ? entry_sp - 16 : entry_sp;
     if (faulted != inject || s.accesses != unsigned(completed + inject) ||
-        s.last_stack != stack || s.last_tag_check == stack || s.sp != expected_sp || s.x30 != 30 ||
+        s.last_stack != stack || s.last_tag_check == stack || s.sp != expected_sp ||
         s.x19 != 19 || s.x20 != 20 || s.x29 != 29 || s.n || s.z || s.c || s.v) {
       std::fprintf(stderr, "%s X4=%llu after %d accesses: fault=%d requests=%u stack=%d tag=%d SP=%llu\n",
                    symbol, input4, completed, faulted, s.accesses, s.last_stack, s.last_tag_check, s.sp);
       return false;
     }
-    for (u64 value : {s.x0, s.x1, s.x2, s.x3, s.x4, s.x5, s.x6, s.x7, s.x8, s.x9}) {
+    for (u64 value : {s.x0, s.x1, s.x2, s.x3, s.x4, s.x5, s.x6, s.x7, s.x8, s.x9, s.x30}) {
       unsigned char bytes[8];
       encode(bytes, value);
       if (std::fwrite(bytes, 1, 8, stdout) != 8) return false;
@@ -410,9 +558,9 @@ int main() {
   return RunChecked({"./host"});
 }
 
-void Compare(const string& cli, const fs::path& native, const string& compiler, bool big) {
+void Compare(const string& cli, const fs::path& native, const string& compiler, bool big,
+             const std::vector<Probe>& probes) {
   cli_fixture::Workspace workspace;
-  const auto probes = Probes(big);
   const auto sources = Export(cli, probes, big);
   const auto expected = Guest(probes, big);
   const auto actual = Host(probes, sources, native, compiler, big);
@@ -426,8 +574,8 @@ void Compare(const string& cli, const fs::path& native, const string& compiler, 
       for (std::size_t completed = 0; completed <= probe.steps.size(); ++completed) {
         for (std::size_t i = 0; i < record_bytes; ++i, ++pos) {
           if (actual[pos] == expected[pos]) continue;
-          const auto location = i < register_bytes ? "X" + to_string(i / 8)
-                                                   : "buffer+" + to_string(i - register_bytes);
+          const auto location = i < registers.size() * 8 ? "X" + to_string(i / 8)
+                                : i < register_bytes ? "X30" : "buffer+" + to_string(i - register_bytes);
           const auto point = completed == probe.steps.size() ? "return" : probe.steps[completed].access;
           Require(false, order + " " + probe.name + " X4=" + to_string(input4) + " at " + point +
                          " " + location + " expected byte " + to_string(std::uint8_t(expected[pos])) +
@@ -454,7 +602,10 @@ int main(int argc, char** argv) try {
       return 77;
     }
   }
-  for (bool big : {false, true}) Compare(cli, native, compiler, big);
+  for (bool big : {false, true}) {
+    Compare(cli, native, compiler, big, Probes(big));
+    Compare(cli, native, compiler, big, CallProbes());
+  }
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

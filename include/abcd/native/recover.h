@@ -23,6 +23,10 @@ struct FlowStorage {
   std::uint32_t stack_indices = 0;
   std::uint32_t link_modifiers = 0;
   std::uint32_t address_bases = 0, address_definitions = 0;
+  // A load defines a fresh pointer, never a copy of the entry argument.
+  // Only a distinct use of that register as a base needs site-level SSA.
+  std::uint32_t pointer_loads = 0;
+  bool split_address_bases = false;
   // A successful pre/post-index access can define a later argument. This
   // demand alone must not force full register analysis of ordinary leaves.
   std::uint32_t address_writebacks = 0;
@@ -37,7 +41,7 @@ struct FlowStorage {
   bool TrackBases() const {
     return derives_stack && (address_bases || unwind_frame);
   }
-  bool TrackInputs() const { return address_bases & address_definitions; }
+  bool TrackInputs() const { return split_address_bases || (address_bases & address_definitions); }
   bool NeedsRegisterFacts() const {
     return stack_indices || link_modifiers || TrackBases() || TrackInputs();
   }
@@ -257,7 +261,7 @@ std::vector<artifact::ParameterLayout> ProjectParameterLayouts(
 std::vector<artifact::AddressStep> PlanAddressSteps(
     const Flow& flow, const RegisterFacts& facts, const RegisterRoles& roles, ControlLayout& layout,
     std::span<const artifact::AddressArgument> arguments);
-std::vector<artifact::LocalAddressUse> ProjectLocalAddressUses(
+void ProjectLocalAddressUses(
     const Flow& flow, const RegisterFacts& facts, const RegisterRoles& roles, ControlLayout& layout,
     std::span<const artifact::AddressArgument> arguments);
 template <class Policy>
@@ -655,10 +659,9 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     arguments = ProjectAddressArguments(flow, reads, Policy::scalar.inputs, layout, roles);
   // Resolve the operand identity before collecting field uses. Only the
   // use of the loaded bits can flow back into the enclosing layout.
-  std::vector<artifact::LocalAddressUse> local_uses;
   if (!effects.entry_region && !effects.cleanup && !layout.scalars.bindings.empty() &&
       (!layout.scalars.local_base_sites.empty() || (forwarded && !layout.scalars.call_arguments.empty())))
-    local_uses = ProjectLocalAddressUses(flow, reads, target.roles, layout, arguments);
+    ProjectLocalAddressUses(flow, reads, target.roles, layout, arguments);
   if (!effects.entry_region && !effects.cleanup &&
       (layout.addresses.Registers() || !arguments.empty()))
     layout.parameter_layouts = ProjectParameterLayouts(flow, reads, target.roles, Policy::scalar.inputs,
@@ -728,7 +731,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     }
     source->address_arguments = std::move(arguments);
     source->address_steps = std::move(steps);
-    source->local_address_uses = std::move(local_uses);
+    source->local_address_uses = std::move(layout.local_address_uses);
+    source->call_pointee_layouts = std::move(layout.call_pointee_layouts);
     source->local_dereferences = std::move(layout.local_dereferences);
     source->pointee_layouts = std::move(layout.pointee_layouts);
     source->reloaded_pointee_layouts = std::move(layout.reloaded_pointee_layouts);

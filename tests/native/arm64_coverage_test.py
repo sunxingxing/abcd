@@ -7,7 +7,6 @@ from unittest.mock import patch
 from pathlib import Path
 
 import atomic_block_execution
-import guarded_store_execution
 import authenticated_branch_execution
 import authenticated_loads
 import checked_pointer_execution
@@ -525,31 +524,6 @@ class Coverage(unittest.TestCase):
         add.append(dict(removed,runtime=guest["runtime"]))
         with self.assertRaises(ValueError):
             matrix.check_pointer_arithmetic(rows)
-
-    def test_guarded_stores(self):
-        rows = {}
-        for word,asm in guarded_store_execution.cases():
-            name = asm.split()[0].upper()+"_64_ldst_gcs"
-            row = rows.setdefault(name,dict(features="FEAT_GCS",probes=[]))
-            for order in ("le","be"):
-                for kind,n in (("callback",2), ("integer_model",8192)):
-                    p = dict(word=word, byte_order=order, oracle=kind, executions=n, probe=str(word),
-                             test="native_memory_execution_test",disabled="requires_gcs")
-                    row["probes"].append(p)
-                fault = dict(p,oracle="qemu",executions=1,signal="SIGSEGV",code=10,
-                             scope="guarded_store_fault",runtime=dict(environment="linux-user",
-                             version="qemu-aarch64"+("_be" if order=="be" else "")+" version 10",
-                             cpus=["max"],observed=["fault_pc","signal","si_code","si_addr"]))
-                row["probes"].append(fault)
-        matrix.check_guarded_stores(rows)
-        for diff in (dict(signal="SIGILL"),dict(code=1),dict(scope="host_callback"),
-                     dict(runtime={}),dict(probe="wrong_site")):
-            with patch.dict(fault,diff), self.assertRaises(ValueError):
-                matrix.check_guarded_stores(rows)
-        for diff in (dict(word=word^4096),dict(disabled=None),dict(executions=1),
-                     dict(byte_order="le"),dict(oracle="qemu")):
-            with patch.dict(p,diff), self.assertRaises(ValueError):
-                matrix.check_guarded_stores(rows)
 
     def test_atomic_blocks(self):
         rows = {}

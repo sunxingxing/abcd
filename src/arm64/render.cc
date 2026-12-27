@@ -781,6 +781,10 @@ const artifact::ReloadedPointeeLayout* ReloadAt(const native::ControlLayout& pla
   return LayoutAt(plan.reloaded_pointees, plan.reloaded_pointee_layouts, offset);
 }
 
+const artifact::CallPointeeLayout* CallRecordAt(const native::ControlLayout& plan, std::size_t offset) {
+  return LayoutAt(plan.call_pointees, plan.call_pointee_layouts, offset);
+}
+
 string ElementName(std::size_t offset) {
   return "item" + to_string(offset / 4 + 1);
 }
@@ -1480,6 +1484,10 @@ string StoredType(const artifact::ReloadedPointeeLayout& layout) {
   return "StoredRecord" + to_string(layout.store / 4 + 1);
 }
 
+string CallRecordType(const artifact::CallPointeeLayout& layout) {
+  return "CallRecord" + to_string(layout.definitions.front() / 4 + 1);
+}
+
 string DeclareRecord(const string& type, const artifact::AddressMembers& members) {
   string declaration = "  struct " + type + " {\n    u64 address;\n";
   for (const auto& member : members)
@@ -1600,14 +1608,15 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const bool named = plan.NamedBase(op, use);
   const artifact::PointeeLayout* pointee = nullptr;
   std::optional<std::size_t> index_offset;
-  std::optional<std::size_t> reloaded;
-  if ((!plan.pointee_layouts.empty() || !plan.reloaded_pointees.empty()) &&
+  std::optional<std::size_t> record;
+  if ((!plan.pointee_layouts.empty() || !plan.reloaded_pointees.empty() || !plan.call_pointees.empty()) &&
       binding && binding->right && !named && !slot) {
     const auto& rows = plan.local_dereferences;
     const auto row = std::ranges::lower_bound(rows, offset, {}, &artifact::LocalDereference::offset);
     if (row != rows.end() && row->offset == offset) {
       pointee = PointeeAt(plan, row->definition);
-      if (!pointee && ReloadAt(plan, row->definition)) reloaded = row->definition;
+      if (!pointee && (ReloadAt(plan, row->definition) || CallRecordAt(plan, row->definition)))
+        record = row->definition;
       index_offset = row->index_offset;
     }
   }
@@ -1665,12 +1674,12 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       !literal && (!access.stack || access.Writeback() || access.Indexed());
   const auto* field = named && !slot ? plan.TransferField(op, use) : nullptr;
   const bool local_field = pointee && (!pointee->stride || (index_offset && pointee->members.size() > 1));
-  const bool typed = field || local_field || reloaded;
+  const bool typed = field || local_field || record;
   const bool signed_field = typed && load && access.sign && access.bits < op.bits;
   string call;
   if (typed) {
-    if (local_field || reloaded) {
-      call = reloaded ? RecordName(*reloaded)
+    if (local_field || record) {
+      call = record ? RecordName(*record)
                       : index_offset ? ElementName(*index_offset) : PointeeName(*pointee);
       call += ".field_" + to_string(op.AccessDisplacement());
     } else {
@@ -2025,7 +2034,14 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
       if (!extension.sign && extension.width >= function.layout.stateful.signature.ParameterBits(id))
         return value;
     } else if (!definition && HasMemoryInput(function.layout, id)) {
-      value = MemoryOperand(function.layout.memory_parameters, id, bits);
+      const auto& inputs = function.layout.memory_parameters;
+      // Only a separately declared u32 scalar proves the implicit zero
+      // extension. Address and shared index parameters have their own views.
+      if (bits == 64 && !extension.sign && extension.width == 32 &&
+          id != inputs.base && (!inputs.index_width || id != inputs.index) &&
+          !(inputs.wide_inputs & (1u << id)))
+        return "u64(input" + to_string(id) + ")";
+      value = MemoryOperand(inputs, id, bits);
     } else if (extension.sign && extension.width && extension.width < bits) {
       value = definition ? LocalName(function, definition)
                          : ScalarStorage(&function.layout.scalars, id, pending);
@@ -2204,6 +2220,24 @@ struct ScalarSyntax {
 // Produce definitions and direct invocations from the same ordered ABI
 // signature. Reference operands always alias the actual state slot. Only
 // snapshots may use a reaching local or a narrowed entry value.
+// Use the proof for this operand only. Copies, state writes and checks
+// preceding the call are still emitted at their own physical sites.
+string LocalCallInput(const native::StructuredFunction& caller, const native::LocalArgument& local,
+                      unsigned bits) {
+  const auto& plan = caller.layout;
+  if (bits == 64 && !plan.call_pointees.empty()) {
+    const auto offset = caller.graph[local.site].Word(local.site) * 4;
+    const auto& uses = plan.local_address_uses;
+    auto it = std::ranges::lower_bound(uses, offset, {}, &artifact::LocalAddressUse::offset);
+    for (; it != uses.end() && it->offset == offset; ++it) {
+      const auto* shape = std::get_if<artifact::ParameterLayout>(&it->layout);
+      if (shape && shape->base == local.reg && CallRecordAt(plan, it->definition))
+        return RecordName(it->definition) + ".address";
+    }
+  }
+  return LocalRead(caller, local.definition, bits);
+}
+
 ScalarSyntax EffectFunction(std::size_t id, const artifact::ScalarInterface& signature,
                             std::uint32_t references, artifact::ParameterRoles roles,
                             const native::StructuredFunction* caller = nullptr,
@@ -2226,7 +2260,7 @@ ScalarSyntax EffectFunction(std::size_t id, const artifact::ScalarInterface& sig
                     StateParameter(reg, roles.addresses, roles.indices);
     }
     if (!reference && !locals.empty() && locals.front().reg == reg) {
-      arguments += ", " + LocalRead(*caller, locals.front().definition, bits);
+      arguments += ", " + LocalCallInput(*caller, locals.front(), bits);
       locals = locals.subspan(1);
     } else if (const auto updated = caller && !reference && bits == 64 && !caller->layout.address_updates.empty()
                    ? UpdatedArgument(*caller, site, reg) : string{}; !updated.empty()) {
@@ -2276,7 +2310,7 @@ ScalarSyntax MemoryFunction(std::size_t id, artifact::MemoryParameters inputs,
         return EntryValue(caller->layout, reg, bits);
       return Reg(reg, explicit_cast ? 64 : bits);
     }
-    return explicit_cast ? LocalName(*caller, it->definition) : LocalRead(*caller, it->definition, bits);
+    return explicit_cast ? LocalName(*caller, it->definition) : LocalCallInput(*caller, *it, bits);
   };
   string arguments = "s, " + (forward ? InputAddress(base) : operand(base, 64));
   const bool shared_index = width && writer && store_input == index;
@@ -2390,6 +2424,7 @@ string SourcePrelude(const Source& source) {
       std::ranges::any_of(source.pointee_layouts, [](const auto& layout) { return layout.stride; }))
     prelude += "#include \"abcd/native/address_array.h\"\n";
   if (!source.address_fields.empty() || !source.reloaded_pointee_layouts.empty() ||
+      !source.call_pointee_layouts.empty() ||
       std::ranges::any_of(source.pointee_layouts, [](const auto& layout) { return layout.members.size() > 1; }))
     prelude += "#include \"abcd/native/guest_field.h\"\n";
   if (!source.subobject_instances.empty())
@@ -2674,6 +2709,8 @@ native::Result Render(const native::StructuredFunction& function) {
   DeclareAddressViews(body, plan);
   for (const auto& layout : plan.reloaded_pointee_layouts)
     body += DeclareRecord(StoredType(layout), layout.members);
+  for (const auto& layout : plan.call_pointee_layouts)
+    body += DeclareRecord(CallRecordType(layout), *layout.members);
   const auto prologue = body.size();
   ArgumentArrays argument_arrays;
   if (linear_read) {
@@ -3400,7 +3437,10 @@ native::Result Render(const native::StructuredFunction& function) {
            "\n");
       if (plan.LoadedAddress(i)) {
         const auto definition = point.Word(i) * 4;
-        if (const auto* pointee = PointeeAt(plan, definition))
+        if (const auto* shared = CallRecordAt(plan, definition))
+          emit("  const " + CallRecordType(*shared) + " " + RecordName(definition) + "{" +
+               LocalName(function, i + 1, slot) + "};\n");
+        else if (const auto* pointee = PointeeAt(plan, definition))
           emit(DeclarePointee(*pointee, LocalName(function, i + 1, slot)));
         else if (const auto* shared = ReloadAt(plan, definition))
           emit("  const " + StoredType(*shared) + " " + RecordName(definition) + "{" +
