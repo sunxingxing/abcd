@@ -578,9 +578,10 @@ void Suite::Shared(const string& shared) {
     const auto result = Export(name, overlap(ops, second));
     const auto& code = result.code;
     Require(result.Root().at("cleanup_calls") == 2 && result.Root().at("instructions") == count, result.rows.dump());
+    const auto selectors = Count(code, "if (landing ==") + Count(code, "if (landing !=");
     Require(Count(code, "s.enter_cleanup(") == 1 && Count(code, "s.prepare_resume(") == 1 &&
                 Count(code, "s.store_") == 2 && code.find("goto ") == string::npos &&
-                (code.find("landing ==") != string::npos) == (name != "suffix"), code);
+                selectors == (name == "suffix" ? 0u : 1u), code);
     Execute(result, {.link = to_string(link), .expected = name == "suffix" ? normal : alternate, .second = second});
   }
   Export("undefined_prefix", overlap("add x2,x0,x1\nb 1f\nnop\n" + common, 28), cleanup);

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <bit>
 #include <span>
+#include <unordered_set>
 #include <utility>
 
 #include "abcd/arm64/decode.h"
@@ -3207,6 +3208,12 @@ native::Result Render(const native::StructuredFunction& function) {
   for (const auto& layout : plan.call_pointee_layouts)
     body += DeclareRecord(CallRecordType(layout), *layout.members);
   const auto prologue = body.size();
+  // Keep top-level prototypes at first use. Only a nested first use
+  // needs a declaration in the prologue for sibling branches. Remember
+  // the first signature without allocating a hash table for one callee.
+  string declarations;
+  string first_prototype;
+  std::unordered_set<string> other_prototypes;
   if (linear_read) {
     // Emit after shared field addresses are declared. Even coincident
     // offsets are separate reads and have separate fault points.
@@ -3293,15 +3300,14 @@ native::Result Render(const native::StructuredFunction& function) {
     while (i == end) {
       if (range == plan.ranges.size()) {
         if (argument_arrays.entries) {
-          string declarations;
           for (const auto& shape : plan.parameter_layouts)
             if (argument_arrays.entries & (1u << shape.base))
               declarations += DeclareArray(shape.base, shape.index.Stride());
           for (const auto& shape : plan.element_layouts)
             if (argument_arrays.entries & (1u << shape.base))
               declarations += DeclareArray(shape.base, shape.stride);
-          body.insert(prologue, declarations);
         }
+        if (!declarations.empty()) body.insert(prologue, declarations);
         Source source{std::move(body), count, cleanups ? cleanups->edges.size() : 0,
                       plan.scalars.interface_facts};
         source.address_arrays = argument_arrays.entries;
@@ -3508,12 +3514,21 @@ native::Result Render(const native::StructuredFunction& function) {
       if (!o.symbolic_pc && !o.value)
         return Failure{point.Word(i) * 4, "unresolved_call",
                        artifact::Stage::kRender};
-      const auto name = "function_" + to_string(point.target);
       if (o.relocated_call)
         emit(string(o.op == Op::kTailCall ? "  s.require_direct_jump("
                                           : "  s.require_direct_call(") +
              ProgramAddress(o, point.Word(i) * 4) + ", s.function_address(" +
              to_string(point.target) + "));\n");
+      auto begin_call = [&](const string& declaration) {
+        if (first_prototype.empty() ||
+            (first_prototype != declaration && other_prototypes.insert(declaration).second)) {
+          if (first_prototype.empty()) first_prototype = declaration;
+          auto& output = indent ? declarations : body;
+          output.append("  ").append(declaration).append(";\n");
+        }
+        if (o.op == Op::kCall)
+          emit("  s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
+      };
       auto emit_local_call = [&](const ScalarSyntax& syntax, unsigned result, bool commit = true) {
         if (o.op != Op::kCall) return false;
         const bool named = plan.stateful.named_result == i;
@@ -3524,8 +3539,7 @@ native::Result Render(const native::StructuredFunction& function) {
         }
         // The link changes before a possible fault. Publish the result
         // only on the normal path, keeping it in scope for later reads.
-        emit("  " + syntax.declaration + ";\n");
-        emit("  s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
+        begin_call(syntax.declaration);
         if (named) {
           // An effect helper may already have published its normal result.
           emit("  " + NamedResult(plan.stateful, syntax.expression, i, commit) + "\n");
@@ -3552,16 +3566,13 @@ native::Result Render(const native::StructuredFunction& function) {
           const auto& normal = access->normal;
           const auto syntax = EffectFunction(point.target, normal.Signature(), normal.references, {}, &function, i);
           if (emit_local_call(syntax, normal.result_register, normal.commit)) continue;
-          emit("  {\n    " + syntax.declaration + ";\n");
-          if (o.op == Op::kCall)
-            emit("    s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
+          begin_call(syntax.declaration);
           const bool forward = o.op == Op::kTailCall && stateful.result_bits &&
                                (!normal.commit || plan.stateful.forward_tail_result);
           const auto prefix = forward ? "return " :
                               normal.commit ? Reg(normal.result_register, 64) + " = " : "";
-          emit("    " + prefix + syntax.expression + ";\n");
-          if (!forward && o.op == Op::kTailCall) emit("    " + return_statement);
-          emit("  }\n");
+          emit("  " + prefix + syntax.expression + ";\n");
+          if (!forward && o.op == Op::kTailCall) emit("  " + return_statement);
           continue;
         }
         if (access != plan.state_calls.end() && access->site == i &&
@@ -3570,15 +3581,12 @@ native::Result Render(const native::StructuredFunction& function) {
               {access->store_input, access->store_bits, access->load_bits},
               &function, i);
           if (access->load_result && emit_local_call(syntax, *access->load_result)) continue;
-          emit("  {\n    " + syntax.declaration + ";\n");
-          if (o.op == Op::kCall)
-            emit("    s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
+          begin_call(syntax.declaration);
           const bool forward = o.op == Op::kTailCall && plan.stateful.forward_tail_result;
           const auto commit = forward ? "return " :
                               access->load_result ? Reg(*access->load_result, 64) + " = " : "";
-          emit("    " + commit + syntax.expression + ";\n");
-          if (!forward && o.op == Op::kTailCall) emit("    " + return_statement);
-          emit("  }\n");
+          emit("  " + commit + syntax.expression + ";\n");
+          if (!forward && o.op == Op::kTailCall) emit("  " + return_statement);
           continue;
         }
       }
@@ -3590,47 +3598,41 @@ native::Result Render(const native::StructuredFunction& function) {
             call->scalar, point.target, forwarding ? &plan.scalars : nullptr,
             call->extra_outputs, &function, i);
         if (emit_local_call(syntax, call->scalar.result_register)) continue;
-        emit("  {\n    " + syntax.declaration + ";\n");
-        if (o.op == Op::kCall)
-          emit("    s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
+        begin_call(syntax.declaration);
         if (forwarding) {
-          indent += 2;
           publish(call->extra_outputs);
-          indent -= 2;
-          emit("    return " + syntax.expression + ";\n");
+          emit("  return " + syntax.expression + ";\n");
         } else {
-          emit("    " + Reg(call->scalar.result_register, 64) + " = " +
+          emit("  " + Reg(call->scalar.result_register, 64) + " = " +
                syntax.expression + ";\n");
-          if (o.op == Op::kTailCall) emit("    return;\n");
+          if (o.op == Op::kTailCall) emit("  return;\n");
         }
-        emit("  }\n");
         continue;
       }
+      const auto name = "function_" + to_string(point.target);
+      begin_call("void " + name + "(RegisterState&)");
       if (o.op == Op::kTailCall) {
-        emit("  {\n    void " + name + "(RegisterState&);\n    return " + name +
-             "(s);\n  }\n");
+        emit("  return " + name + "(s);\n");
         continue;
       }
-      emit("  {\n    void " + name + "(RegisterState&);\n    s.x30 = " +
-           ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
       const native::CleanupEdge* cleanup = nullptr;
       if (cleanups) {
         auto it = cleanups->edges.find(i);
         if (it != cleanups->edges.end()) cleanup = &it->second;
       }
       if (!cleanup) {
-        emit("    " + name + "(s);\n  }\n");
+        emit("  " + name + "(s);\n");
         continue;
       }
-      emit("    try {\n      " + name +
+      emit("  try {\n    " + name +
            "(s);\n"
-           "    } catch (const RegisterState::Unwind& unwind) {\n"
-           "      cleanup_" +
+           "  } catch (const RegisterState::Unwind& unwind) {\n"
+           "    cleanup_" +
            to_string(cleanup->path->landing) + "(unwind" +
            (cleanup->path->entry_count > 1
                 ? ", " + Constant(cleanup->landing, 64)
                 : "") +
-           ");\n    }\n  }\n");
+           ");\n  }\n");
       continue;
     }
     if (o.op == Op::kResume) {

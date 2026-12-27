@@ -635,6 +635,16 @@ void Check(const Example& test, const artifact::Source& source, const Slots& slo
       name == "mixed_half" || name == "mixed_runs")
     Require(!source.scalar_fields && source.text.find(" field0{") == string::npos,
             name + ": invented a standalone field\n" + source.text);
+  if (name == "same_anchor_calls" || name == "branch_separate") {
+    const auto reader = "read_" + std::to_string(slots.at("narrow")) + "(";
+    const auto prototype = reader + "RegisterState&";
+    const auto call = reader + "s,";
+    const auto& text = source.text;
+    Require(text.find(prototype) == text.rfind(prototype) &&
+                text.find(prototype) < text.find(call) && text.find(call) < text.rfind(call) &&
+                text.rfind(call) != string::npos,
+            name + ": expected one declaration dominating two separate calls\n" + text);
+  }
   if (name == "prior_half" || name == "prior_split_half") {
     const bool direct = name == "prior_half";
     Require(source.scalar_fields == 1 &&

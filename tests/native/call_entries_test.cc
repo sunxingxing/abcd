@@ -85,7 +85,7 @@ void CheckTail(const Tools& tools, bool big, const string& tag, const string& pr
       Require(adapter.find("const u64 " + argument + " = " + callee + "(") < publish,
               name + ": wrong reaching call result\n" + adapter);
     }
-    Require(adapter.find("s.x0 = " + target + "(" + argument + ");\n    return;", tail) != string::npos,
+    Require(adapter.find("s.x0 = " + target + "(" + argument + ");\n  return;", tail) != string::npos,
             name + ": state adapter\n" + adapter);
   }
 
