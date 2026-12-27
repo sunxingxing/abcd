@@ -163,8 +163,22 @@ void PlanNamedResult(const Flow& flow, const ControlLayout& layout, StatefulPlan
   const auto end = flow.graph.size();
   if (!after_last_write || after_last_write >= end || !flow.graph.back().operation ||
       !flow.graph.back().operation->PlainReturn()) return;
+  // Leaders in the prefix do not affect the lifetime of a definition
+  // after a join. For physical-order layouts prove that the suffix stays
+  // in the defining scope. A close at the definition precedes the write.
+  const bool ordered = layout.ranges.empty() && layout.points.size() == end;
+  bool same_scope = flow.leaders == 1 && !flow.graph.front().leader;
+  if (ordered) {
+    const auto& definition = layout.points[after_last_write - 1];
+    same_scope = definition.loop == LoopKind::kNone && definition.transfer == Transfer::kOriginal;
+  }
   for (auto site = end - 1; site >= after_last_write; --site) {
     if (flow.graph[site].leader) return;
+    if (ordered && same_scope) {
+      const auto& point = layout.points[site];
+      same_scope = !point.closes && !point.label && point.loop == LoopKind::kNone &&
+                   point.transfer == Transfer::kOriginal;
+    }
     if (site == end - 1) continue;
     const auto& suffix = flow.graph[site].operation;
     if (!suffix || Branch(suffix->op) || suffix->op == Op::kReturn) return;
@@ -182,7 +196,6 @@ void PlanNamedResult(const Flow& flow, const ControlLayout& layout, StatefulPlan
   }
   publish |= op.flags;
   if (publish && plan.Aliases(result)) return;
-  const bool linear = flow.leaders == 1 && !flow.graph.front().leader;
   if (!layout.scalars.bindings.empty()) {
     const auto& binding = layout.scalars.bindings[site];
     // A later consumer can already require an immutable local for the
@@ -193,7 +206,7 @@ void PlanNamedResult(const Flow& flow, const ControlLayout& layout, StatefulPlan
     const bool call_result = op.op == Op::kCall && binding.initialize &&
                              binding.destination == site + 1 && !binding.entry_value &&
                              binding.call_result_bits == plan.signature.result_bits;
-    if (linear && publish && (local_result || call_result) && binding.write_state &&
+    if (same_scope && publish && (local_result || call_result) && binding.write_state &&
         !binding.dead && !binding.discard_result && !binding.inline_next && !binding.selected) {
       plan.named_result = site;
       plan.publish_at_definition = true;
@@ -208,9 +221,9 @@ void PlanNamedResult(const Flow& flow, const ControlLayout& layout, StatefulPlan
   plan.publish_at_definition = publish;
   // The suffix can only change SP. Keep faulting loads at their original
   // evaluation point even when the adapter owns the final register write.
-  plan.direct_return = linear && !publish && !plan.Aliases(result) &&
+  plan.direct_return = same_scope && !publish && !plan.Aliases(result) &&
                        detail::ScalarTransfer::Describe(op, roles).has_value();
-  plan.declare_at_definition = linear && !plan.direct_return;
+  plan.declare_at_definition = same_scope && !plan.direct_return;
 }
 }  // namespace
 

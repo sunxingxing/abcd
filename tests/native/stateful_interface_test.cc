@@ -695,6 +695,17 @@ constexpr Example examples[] = {
   subs w0,w0,w1
   ret
 )", false},
+    // Both arms feed one definition before the faultable restore.
+    {"result_after_join", R"(
+  str x30,[sp,#-16]!
+  mov x8,x1
+  cbz x2,1f
+  add x8,x1,#2
+1:
+  add x0,x8,#1
+  ldr x30,[sp],#16
+  ret
+)", false},
     // The branch bypasses the final ADD and enters the restore directly.
     {"result_join", R"(
   str x30,[sp,#-16]!
@@ -1202,18 +1213,18 @@ void CheckPublishedResult(const string& symbol, const artifact::Source& source) 
 }
 
 void CheckCallResult(const string& symbol, const artifact::Source& source, const string& helper,
-                     unsigned bits, bool publish, bool joined = false) {
+                     unsigned bits, bool publish) {
   const auto& text = source.text;
   const string type = bits == 32 ? "u32 " : "u64 ";
   const auto prototype = text.find(type + helper + "(");
   const auto link = text.find("s.x30 = ");
   const auto assignment = text.find("result = " + helper + "(");
-  const auto declaration = text.find(joined ? type + "result;" : "const " + type + "result = ");
+  const auto declaration = text.find("const " + type + "result = ");
   const auto restore = text.find("s.load_le<64>(", assignment);
   const auto finish = text.find("return result;");
   Require(source.stateful.result_register == 0 && source.stateful.result_bits == bits &&
               !source.adapter_commits_result && prototype < link && link < assignment &&
-              (joined ? declaration < prototype : link < declaration && declaration < assignment) &&
+              link < declaration && declaration < assignment &&
               assignment < restore && restore < finish && finish != string::npos &&
               text.find(helper + "(", prototype + type.size() + helper.size()) ==
                   text.rfind(helper + "("),
@@ -1258,7 +1269,7 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
                 source.stateful_calls.front().adapter_commits_result == publish,
             symbol + ": incorrect callee commit contract");
     CheckCallResult(symbol, source, "effect_" + std::to_string(source.stateful_calls.front().target),
-                    64, publish, symbol == "reloaded_address");
+                    64, publish);
   }
   if (symbol == "call_loop")
     Require(source.text.find("result = effect_") == string::npos,
@@ -1281,6 +1292,12 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
                 next < finish && finish != string::npos && text.find("s.x0 = ") == publish &&
                 text.rfind("s.x0 = ") == publish,
             symbol + ": expected result publication before both later field accesses\n" + text);
+  }
+  if (symbol == "result_after_join") {
+    CheckPublishedResult(symbol, source);
+    Require(source.text.find("const u64 result = ") != string::npos &&
+                source.text.find("u64 result;") == string::npos,
+            symbol + ": expected immutable result after the join\n" + source.text);
   }
   if (symbol == "result_join") {
     const auto& text = source.text;
@@ -2736,7 +2753,7 @@ bool check_field_result(Procedure run) {
 
 bool check_result_restore(Procedure run, u64 selector) {
   const bool pair = run == result_pair;
-  const bool join = run == result_join || run == result_mixed_join;
+  const bool join = run == result_join || run == result_mixed_join || run == result_after_join;
   RegisterState initial;
   initial.x0 = pair ? 16 : 0x1111222233334444ull;
   initial.x1 = run == result_mixed_join ? 0x12345678fffffffeull : 0xfffffffffffffffeull;
@@ -2748,7 +2765,8 @@ bool check_result_restore(Procedure run, u64 selector) {
   auto expected = initial;
   auto matches = [&](const RegisterState& s) {
     return s.memory == expected.memory && s.sp == expected.sp && s.x30 == expected.x30 &&
-           s.x19 == expected.x19 && s.x0 == expected.x0 && s.x1 == initial.x1 && s.x2 == selector;
+           s.x19 == expected.x19 && s.x0 == expected.x0 && s.x1 == initial.x1 &&
+           s.x2 == selector && s.x8 == expected.x8;
   };
   auto fault = [&](bool stack, bool tag) {
     auto s = initial;
@@ -2784,6 +2802,7 @@ bool check_result_restore(Procedure run, u64 selector) {
     expected.write<64, false>(join ? frame : frame + 8, initial.x30, true, join);
     expected.sp = frame;
     expected.x0 = initial.x1 + (join ? (selector ? 3 : 1) : selector);
+    if (run == result_after_join) expected.x8 = initial.x1 + (selector ? 2 : 0);
     if (run == result_mixed_join && selector) expected.x0 = u32(expected.x0);
     if (!fault(true, join)) return false;
   }
@@ -2899,6 +2918,7 @@ bool check_stack_call(Procedure run, u64 link) {
 int main() {
   for (u64 selector : {0ull, 0x100000003ull}) {
     if (!check_result_restore(result_single, selector) ||
+        !check_result_restore(result_after_join, selector) ||
         !check_result_restore(result_join, selector) ||
         !check_result_restore(result_mixed_join, selector)) return 44;
   }

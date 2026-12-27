@@ -9695,8 +9695,7 @@ void TestStatefulRestoredResults() {
 // The call is the reaching definition of X0. The link is observable on
 // failure, and the result must be committed before the faulting LR restore.
 void CheckStatefulCallResult(const artifact::Source& source, unsigned bits,
-                             const std::string& invocation, bool commit = true,
-                             bool straight = true) {
+                             const std::string& invocation, bool commit = true) {
   CHECK(source.stateful.result_bits == bits && !source.adapter_commits_result);
   const auto body = CompactMemoryText(source.text);
   const std::string type = bits == 64 ? "u64" : "u32";
@@ -9704,20 +9703,17 @@ void CheckStatefulCallResult(const artifact::Source& source, unsigned bits,
   const auto name = call.substr(0, call.find('(') + 1);
   const auto prototype = body.find(type + name);
   const auto link = body.find("s.x30=");
-  const auto assignment = body.find((straight ? "const" + type : "") + "result=" + call);
+  const auto assignment = body.find("const" + type + "result=" + call);
   const auto invoke = body.find(call);
   CHECK(prototype < link && link < assignment && assignment < invoke && invoke != std::string::npos);
   CHECK(body.find(name, prototype + type.size() + 1) == invoke && invoke == body.rfind(name));
   CHECK(body.find(';', prototype) + 1 == link && body.find(';', link) + 1 == assignment);
-  if (!straight) {
-    const auto save = body.find("s.store_le<64>(");
-    CHECK(body.find(type + "result;") < save && save < prototype);
-  }
+  CHECK(body.find(type + "result;") == std::string::npos);
   const auto after = invoke + call.size();
   const auto restore = body.find("s.x30=s.load_le<64>(", after);
   const auto finish = body.find("returnresult;");
   CHECK(restore < finish && finish != std::string::npos);
-  if (straight) CHECK(body.find('}', prototype) > finish);
+  CHECK(body.find('}', prototype) > finish);
   if (commit) {
     CHECK(body.find("s.x0=result;") == after);
     CHECK(body.find("s.x0=") == after && body.rfind("s.x0=") == after);
@@ -9760,12 +9756,12 @@ void TestStatefulCallResults() {
           std::string::npos);
   }
 
-  // CBZ X2 skips ADD X8,X2,#1. Both paths reach BL, so result lives at function scope.
+  // Both paths reach BL after the guard. Declare its immutable result there.
   constexpr auto branch = 0xb4000042u;
   constexpr auto call = 0x94000005u;  // BL 32 from byte 12
   const auto reader = MemoryCode({0xf9400060u, ret});  // LDR X0,[X3]
   const auto joined = MemoryCode({save, branch, 0x91000448u, call, restore, ret});
-  CheckStatefulCallResult(recover(joined, reader), 64, "read_1(s, address3);", true, false);
+  CheckStatefulCallResult(recover(joined, reader), 64, "read_1(s, address3);");
 
   // CBZ X2 skips BL instead. The bypass returns the preceding ADD X0,X2,#1.
   const auto bypass = MemoryCode({save, 0x91000440u, branch, call, restore, ret});
@@ -9942,7 +9938,8 @@ void TestCallIndex() {
     CHECK(merged.text.find("value5 = s.load_le<64>(stack_16_address,") != std::string::npos);
     CHECK(merged.text.find("value5 = s.load_le<64>(stack_8_address,") != std::string::npos);
     CHECK(merged.stateful.inputs == 0x1a && merged.adapter_commits_result);
-    CHECK(merged.text.find("result = value5 * value5;") != std::string::npos);
+    CHECK(merged.text.find("s.sp = s.sp + 16ull;\n  return value5 * value5;") != std::string::npos);
+    CHECK(merged.text.find("u64 result;") == std::string::npos);
     CHECK(merged.text.find("stack_16_value") == std::string::npos);
     CHECK(merged.text.find("stack_8_value") == std::string::npos);
     // LDR X2,[X3]; STR X2,[X4]; RET. Commit X2 before the faulting store.
