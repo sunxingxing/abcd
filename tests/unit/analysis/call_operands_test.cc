@@ -23,6 +23,8 @@ void FixedCalls() {
   instruction.origin = abc::CodeOffset{8};
   instruction.effects.exceptional = ExceptionalCompletion::kMayThrow;
   const auto view = plan.View(instruction);
+  Check(view.Unresolved().ReadsTarget() && !view.Unresolved().ExactTransfer());
+  Check(view.Unresolved().linkage == ir::TargetOwner::kUnknown);
   Check(view.site.position == 16 && view.MatchesTransfer(8, ir::TargetSource::kIndirect, false));
   Check(!view.MatchesTransfer(16, ir::TargetSource::kIndirect, false));
   Check(view.HasLocalContinuation() && view.effects.abrupt == ir::Completion::kMayThrow);
@@ -87,6 +89,17 @@ void Ranges() {
         CallOperandError::kCount);
 }
 void SuperCalls() {
+  SemanticInstruction explicit_super{{0}, SuperRange{{1}, 0, 7}, {}};
+  std::get<SuperRange>(explicit_super.operation).callee = SuperCalleeSource::kAccumulator;
+  auto& reads = explicit_super.effects.normal_registers;
+  reads.read_count = 1;
+  reads.reads[0] = Accumulator{};
+  reads.write = Accumulator{};
+  const auto direct_input = std::get<CallOperands>(CallOperands::Build(explicit_super));
+  Check(direct_input.View(explicit_super).Unresolved().ReadsTarget());
+  Check(direct_input.At(0)->role == OperandRole::kConstructor);
+  reads.reads[0] = abc::RegisterId{1};
+  Check(std::get<CallOperandError>(CallOperands::Build(explicit_super)) == CallOperandError::kSlot);
   for (const std::uint16_t count : {0, 1, 200, 201, 402, 65535}) {
     SemanticInstruction instruction{{0}, SuperRange{{1}, count, 7}, {}};
     auto& effect = instruction.effects.normal_registers;
@@ -94,6 +107,7 @@ void SuperCalls() {
     const auto plan = std::get<CallOperands>(CallOperands::Build(instruction));
     Check(plan.Count() == count && !plan.At(count));
     Check(plan.View(instruction).source == ir::TargetSource::kImplicit);
+    Check(!plan.View(instruction).Unresolved().ReadsTarget());
     for (std::uint32_t i = 0; i < count; ++i) {
       const auto operand = *plan.At(i);
       Check(operand.role == OperandRole::kArgument && operand.read_ordinal == i);

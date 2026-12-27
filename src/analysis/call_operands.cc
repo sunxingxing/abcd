@@ -94,7 +94,12 @@ std::variant<CallOperands, CallOperandError> CallOperands::Build(
     return Error::kCount;
   if (!effect.write || !std::holds_alternative<Accumulator>(*effect.write)) return Error::kWrite;
   const auto call = plan->View(instruction);
+  const auto binding = call.Unresolved();
+  if (!count && binding.ReadsTarget()) return Error::kCount;
   const bool valid = call.MatchReads(count, [&](std::uint32_t i, const InputOperand& expected) {
+    if (!i && binding.ReadsTarget() !=
+        (expected.role == OperandRole::kCallee || expected.role == OperandRole::kConstructor))
+      return false;
     ScalarSlot actual;
     if (i < effect.read_count) actual = effect.reads[i];
     else {

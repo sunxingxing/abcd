@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "abcd/artifact/callback_projection.h"
+#include "abcd/artifact/call_binding.h"
 #include "abcd/artifact/frontend.h"
 #include "abcd/artifact/return_uses.h"
 #include "abcd/artifact/stack_aliases.h"
@@ -554,20 +555,21 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               Json edge{{"byte_offset", call.offset}, {"tail", call.tail}};
               // Only describe the first transfer here. A local veneer
               // does not establish the identity of its final implementation.
-              edge["target_source"] = call.target_register ? "indirect" : "direct";
-              edge["transfer_owner"] = call.function || call.preemptible || call.imported
-                  ? "internal" : "unknown";
-              edge["transfer_resolution"] = call.address || call.section_target ? "exact" : "unknown";
-              edge["target_evidence"] = call.relocation ? "relocation"
-                  : !call.target_register ? "encoded_displacement"
-                  : call.address || call.section_target ? "register_dataflow" : "unresolved";
-              edge["implementation"] = call.preemptible ? "preemptible"
-                  : call.function ? "local_entry" : "unknown";
+              const auto binding = artifact::DescribeBinding(call);
+              edge["target_source"] = binding.source;
+              edge["transfer_owner"] = binding.owner;
+              edge["transfer_resolution"] = binding.resolution;
+              edge["target_evidence"] = binding.evidence;
+              edge["implementation"] = binding.implementation;
+              if (binding.conflicting) {
+                calls.push_back(std::move(edge));
+                continue;
+              }
               if (!call.symbol.empty()) edge["entry_symbol"] = call.symbol;
               if (call.imported) {
                 edge["link_symbol"] = {{"table", "dynamic"}, {"index", call.imported->symbol_index},
                                        {"slot_va", call.imported->destination.value},
-                                       {"linkage", "external"}, {"evidence", "procedure_linkage_table"}};
+                                       {"linkage", binding.linkage}, {"evidence", "procedure_linkage_table"}};
               }
               if (call.relocation && call.relocation->symbol_table)
                 edge["link_symbol"] = {{"table", call.relocation->symbol_table},

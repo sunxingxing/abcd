@@ -6,6 +6,7 @@
 #include <bit>
 #include <unordered_map>
 
+#include "abcd/artifact/call_binding.h"
 #include "abcd/graph/strong_components.h"
 #include "abcd/ir/call_contract.h"
 #include "abcd/ir/exception_routes.h"
@@ -16,8 +17,43 @@
 #include "integer_call.h"
 #include "scalar_transfer.h"
 
+namespace abcd::artifact {
+BindingDescription DescribeBinding(const ReadingCall& call) {
+  const auto facts = native::ProjectBinding(call);
+  if (!facts) return {"unknown", "unknown", "unknown", "conflict", "unknown", "unknown", true};
+  using Proof = ir::AddressProof;
+  return {facts->source == ir::TargetSource::kIndirect ? "indirect" : "direct",
+          facts->first_hop == ir::TargetOwner::kInternal ? "internal" : "unknown",
+          facts->ExactTransfer() ? "exact" : "unknown",
+          facts->address == Proof::kRelocation ? "relocation"
+          : facts->address == Proof::kDataFlow ? "register_dataflow"
+          : facts->source == ir::TargetSource::kDirect ? "encoded_displacement" : "unresolved",
+          call.preemptible ? "preemptible" : call.function ? "local_entry" : "unknown",
+          facts->linkage == ir::TargetOwner::kExternal ? "external" : "unknown"};
+}
+}  // namespace abcd::artifact
+
 namespace abcd::native {
 using artifact::Stage;
+
+std::optional<ir::CallBinding> ProjectBinding(const artifact::ReadingCall& call) {
+  const bool local = call.function.has_value() || call.preemptible;
+  if ((call.section_target && (call.address || call.image_relative)) ||
+      (call.function && call.preemptible) || (local && !call.address && !call.section_target) ||
+      (call.imported && (local || !call.address))) return {};
+  ir::CallBinding facts{call.target_register ? ir::TargetSource::kIndirect : ir::TargetSource::kDirect};
+  if (const auto* fixup = call.relocation) {
+    if (call.target_register || !call.section_target || fixup->offset != call.offset ||
+        fixup->tail != call.tail || fixup->target.section != call.section_target->section ||
+        fixup->target.offset != call.section_target->offset) return {};
+    facts.address = ir::AddressProof::kRelocation;
+  } else if (call.address || call.section_target) {
+    facts.address = call.target_register ? ir::AddressProof::kDataFlow : ir::AddressProof::kEncoded;
+  }
+  if (local || call.imported) facts.first_hop = ir::TargetOwner::kInternal;
+  if (call.imported) facts.linkage = ir::TargetOwner::kExternal;
+  return facts;
+}
 
 std::optional<OpenTransfer> BindOpenTransfer(std::span<const Point> graph, std::size_t site,
                                              const artifact::ReadingCall& call,
@@ -25,12 +61,12 @@ std::optional<OpenTransfer> BindOpenTransfer(std::span<const Point> graph, std::
   if (site >= graph.size() || graph[site].Word(site) > (UINT64_MAX - base) / 4 ||
       call.image_relative || call.section_target || call.relocation) return {};
   const auto view = ProjectCall(graph[site], site);
-  const auto kind = call.target_register ? ir::TargetSource::kIndirect : ir::TargetSource::kDirect;
-  if (!view || !view->MatchesTransfer(call.offset, kind, call.tail)) return {};
+  const auto binding = ProjectBinding(call);
+  if (!view || !binding || !view->MatchesTransfer(call.offset, binding->source, call.tail)) return {};
   const auto& op = view->inputs;
   if (op.AuthenticatesTarget() || op.relocated_call || op.symbolic_pc) return {};
   OpenTransfer event{base + call.offset, {}, {}};
-  if (op.register_target) {
+  if (binding->ReadsTarget()) {
     if (op.left >= roles.size || op.left == roles.zero || call.target_register != op.left) return {};
     event.target = op.left;
   } else {

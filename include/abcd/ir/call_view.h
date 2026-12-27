@@ -33,6 +33,19 @@ constexpr CallRoute RouteCall(CallTransfer transfer, CallOutcome outcome) {
 }
 enum class TargetOwner : std::uint8_t { kUnknown, kInternal, kExternal };
 
+// A resolved first hop is not an exhaustive set of implementations.
+// These facts carry no effect, termination or calling-convention guarantees.
+enum class AddressProof : std::uint8_t { kUnknown, kEncoded, kRelocation, kDataFlow };
+struct CallBinding {
+  TargetSource source;
+  AddressProof address = AddressProof::kUnknown;
+  TargetOwner first_hop = TargetOwner::kUnknown;
+  TargetOwner linkage = TargetOwner::kUnknown;
+
+  constexpr bool ExactTransfer() const { return address != AddressProof::kUnknown; }
+  constexpr bool ReadsTarget() const { return source == TargetSource::kIndirect; }
+};
+
 // The target records retain their own identities and binding domains.
 // An empty, closed set differs from an unresolved lookup. In particular,
 // observing one address never establishes that it is the only possibility.
@@ -56,6 +69,9 @@ struct CallView {
   CallTransfer transfer;
   const Inputs& inputs;
   EffectView<Phase> effects;
+
+  // The instruction alone does not supply a resolver or a binding environment.
+  constexpr CallBinding Unresolved() const { return {source}; }
 
   // Verify by occurrence, never by a set of operand identities.
   template<class Match>

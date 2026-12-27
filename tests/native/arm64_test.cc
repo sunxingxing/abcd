@@ -21,6 +21,7 @@
 #include "abcd/arm64/memory_controls.h"
 #include "abcd/arm64/tag_block.h"
 #include "abcd/arm64/tagged_address.h"
+#include "abcd/artifact/call_binding.h"
 #include "abcd/elf/image.h"
 #include "abcd/ir/call_contract.h"
 #include "abcd/native/call_view.h"
@@ -49,6 +50,36 @@ void CallViews() {
   point.target_observed = true;
   const auto call = native::ProjectCall(point, 2);
   CHECK(call && call->site.position == 2 && call->HasLocalContinuation());
+  CHECK(call->Unresolved().ReadsTarget() && !call->Unresolved().ExactTransfer());
+  artifact::ReadingCall edge{68, false, 9, artifact::VirtualAddress{512}};
+  const auto imported = artifact::ImportWrite{4, {2048}, 0, 8, 0};
+  edge.imported = &imported;
+  const auto binding = native::ProjectBinding(edge);
+  CHECK(binding && binding->ReadsTarget() && binding->ExactTransfer());
+  CHECK(binding->first_hop == ir::TargetOwner::kInternal &&
+        binding->linkage == ir::TargetOwner::kExternal);
+  CHECK(artifact::DescribeBinding(edge).implementation == "unknown");
+  edge.function = 0;
+  CHECK(!native::ProjectBinding(edge) && artifact::DescribeBinding(edge).conflicting);
+  edge.imported = nullptr;
+  edge.preemptible = true;
+  CHECK(!native::ProjectBinding(edge));
+  edge.function.reset();
+  CHECK(artifact::DescribeBinding(edge).implementation == "preemptible");
+  edge.preemptible = false;
+  const artifact::DirectCallFixup fixup{68, {3, 16}, false};
+  edge.relocation = &fixup;
+  edge.section_target = fixup.target;
+  CHECK(!native::ProjectBinding(edge));
+  edge.address.reset();
+  CHECK(!native::ProjectBinding(edge));
+  edge.target_register.reset();
+  CHECK(artifact::DescribeBinding(edge).evidence == "relocation");
+  edge.section_target->section = 4;
+  CHECK(!native::ProjectBinding(edge));
+  edge.section_target = fixup.target;
+  edge.tail = true;
+  CHECK(!native::ProjectBinding(edge));
   CHECK(call->MatchesTransfer(68, ir::TargetSource::kIndirect, false));
   CHECK(!call->MatchesTransfer(68, ir::TargetSource::kDirect, false));
   CHECK(call->effects.Normal().memory.Writes() && call->effects.BeforeAbrupt().memory.Reads());
@@ -1409,6 +1440,11 @@ void TestOpenControlReplay() {
     };
     const auto event = bind();
     CHECK(event && std::get<unsigned>(event->target) == 30 && event->resume == 260);
+    call.function = 0;
+    call.preemptible = true;
+    CHECK(!bind());
+    call.function.reset();
+    call.preemptible = false;
     const std::array<std::uint8_t, 8> raw{0xc0, 3, 0x3f, 0xd6, 0xc0, 3, 0x5f, 0xd6};
     arm64::OpenStateChecks bypass(raw, points, 256);
     bypass.Record(0);

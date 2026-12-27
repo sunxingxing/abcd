@@ -10,6 +10,7 @@ namespace abcd::native {
 // The operation owns the physical target operand. Other machine inputs
 // remain implicit until a calling convention supplies an argument contract.
 using MachineCall = ir::CallView<Operation, NativePhase>;
+std::optional<ir::CallBinding> ProjectBinding(const artifact::ReadingCall& call);
 inline std::optional<MachineCall> ProjectCall(const Point& point, std::size_t index) {
   if (!point.operation) return {};
   const auto& op = *point.operation;
