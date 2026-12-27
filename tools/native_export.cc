@@ -607,6 +607,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                        "// Body for void adapter(RegisterState& s, Environment& env).\n"
                        "// call resumes only at PC+4 on true. All state is shared by reference.\n"
                        "// tail and return_to are terminal. No ABI or normal return assumed.\n" +
+                       std::string("// Optional env.observe_memory_site(pc, count) observes plain accesses without changing state.\n") +
                        facts.open_body)) return fail("write_open_body");
             row["open_adapter"] = {{"path", path}, {"state", "shared_machine_state"},
                                    {"resume", "normal_pc_plus_4"}, {"address_model", "fixed"}};
@@ -638,7 +639,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     {"fault_points", paths.memory_steps},
                     {"requires", {"equal_pre_access_state", "same_ordered_memory_primitive",
                                   "same_fault_ordinal_and_effects", "terminal_fault_no_local_handler"}},
-                    {"observes", {"completed_store_prefix", "no_load_commit", "no_base_update"}}};
+                    {"observes", {"instruction_pc", "access_ordinal", "completed_store_prefix",
+                                  "no_load_commit", "no_base_update"}}};
               }
               row["semantic_verification"]["call_boundary"]["adapter_relation"] = {
                   {"scope", "open_adapter_only"}, {"kind", "conditional_trace_equivalence"},

@@ -59,7 +59,7 @@ struct RegisterState {
   int fault = -1;
 #ifdef ABCD_TEST_ACCESS_TRACE
   struct AccessObserver {
-    virtual void Before(const RegisterState&, u64, unsigned, bool) = 0;
+    virtual void Before(const RegisterState&, u64, unsigned, bool, std::array<u64, 2>) = 0;
   };
   AccessObserver* observer = nullptr;
 #endif
@@ -80,7 +80,7 @@ struct RegisterState {
   template <unsigned bits, bool Big>
   Data<bits> read(u64 address, bool stack, bool tag) {
 #ifdef ABCD_TEST_ACCESS_TRACE
-    if (observer) observer->Before(*this, address, bits / 8, false);
+    if (observer) observer->Before(*this, address, bits / 8, false, {});
 #endif
     check(address, bits / 8, stack, tag);
     Data<bits> result{};
@@ -97,7 +97,12 @@ struct RegisterState {
   template <unsigned bits, bool Big>
   void write(u64 address, Data<bits> value, bool stack, bool tag) {
 #ifdef ABCD_TEST_ACCESS_TRACE
-    if (observer) observer->Before(*this, address, bits / 8, true);
+    if (observer) {
+      std::array<u64, 2> data{};
+      if constexpr (bits == 128) data = value;
+      else data[0] = value;
+      observer->Before(*this, address, bits / 8, true, data);
+    }
 #endif
     check(address, bits / 8, stack, tag);
     for (unsigned i = 0; i < bits / 8; ++i) {

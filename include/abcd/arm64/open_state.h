@@ -225,6 +225,12 @@ class OpenMemoryOrder {
  public:
   explicit OpenMemoryOrder(const native::Operation& op) : op_(op) {}
 
+  void Site(std::uint64_t pc, unsigned count) {
+    if (pc_ || issued_ || next_ || count != Count()) valid_ = false;
+    pc_ = pc;
+  }
+  bool At(std::uint64_t pc) const { return valid_ && pc_ == pc; }
+
   void StoreInput(unsigned id) {
     if (issued_ || op_.op != native::Op::kStore || next_ >= Count() || Register(next_) != id)
       valid_ = false;
@@ -271,6 +277,7 @@ class OpenMemoryOrder {
       while (next_ < Count() && Register(next_) == kRegisters.zero) ++next_;
   }
   const native::Operation& op_;
+  std::optional<std::uint64_t> pc_;
   unsigned next_ = 0;
   bool valid_ = true, issued_ = false, updated_ = false;
 };
@@ -302,6 +309,7 @@ class OpenStateChecks {
     if (native::Branch(op.op) || op.op == native::Op::kCall || op.op == native::Op::kTailCall) return;
     const auto pc = base_ && 4 * site <= UINT64_MAX - *base_
                         ? std::optional{*base_ + 4 * site} : std::nullopt;
+    if (memory && (!pc || !memory->At(*pc))) return;
     if (MatchesStateStep(Word(site), op, pc)) MarkLocal(site, false);
   }
   artifact::OpenEntryEvidence Evidence() const {

@@ -454,6 +454,14 @@ void OpenCalls(const string& cli, const string& compiler) {
   missing.erase(invoke, body.find('\n', invoke) - invoke);
   auto duplicate = body;
   duplicate.insert(invoke, body.substr(invoke, body.find('\n', invoke) - invoke + 1));
+  // The final two byte loads have identical effective addresses. Swapping
+  // their site identities must still be observable.
+  auto moved = body;
+  const auto last = moved.rfind("memory_site(env, ");
+  Require(last != string::npos && last, body);
+  const auto prior = moved.rfind("memory_site(env, ", last - 1);
+  Require(prior != string::npos, body);
+  moved.replace(last, moved.find(';', last) - last, body.substr(prior, body.find(';', prior) - prior));
   string addresses;
   for (const auto& name : {"drive", "first", "second", "finish", "first_stop", "terminate_event",
                            "first_fault", "fault_event"})
@@ -472,6 +480,11 @@ struct State {
 struct Environment {
   unsigned mode, events=0;
   bool ended=false;
+  unsigned accesses=0;
+  void observe_memory_site(u64 pc, unsigned count) {
+    constexpr u64 offsets[] = {36, 52, 56};
+    if (events != 3 || accesses >= 3 || pc != drive + offsets[accesses++] || count != 1) throw 1;
+  }
   bool call(State& s, u64 pc, u64 target) {
     const auto expected = mode == 4 ? (events ? fault_event : first_fault)
                         : mode == 3 ? (events ? terminate_event : first_stop) : (events ? second : first);
@@ -495,7 +508,7 @@ struct Environment {
   void tail(State& s, u64 pc, u64 target) {
     if (pc != drive+60 || target != finish || s.x30 != 55 || s.x0 != 87 ||
         s.x9 != 0xffffffffffffff80ull || s.x10 != 0xffffff80ull ||
-        events != 3 || ended || mode) throw 1;
+        events != 3 || accesses != 3 || ended || mode) throw 1;
     ended = true;
   }
 };
@@ -510,6 +523,9 @@ void deleted(State& s, Environment& env) {
 }
 void repeated(State& s, Environment& env) {
 )" + duplicate + R"(
+}
+void moved_site(State& s, Environment& env) {
+)" + moved + R"(
 }
 int main(int argc, char**) {
   if (argc == 3) {
@@ -536,7 +552,7 @@ int main(int argc, char**) {
     adapter(s, env);
     return 6;
   }
-  void (*invalid[])(State&, Environment&) = {wrong_order, deleted, repeated};
+  void (*invalid[])(State&, Environment&) = {wrong_order, deleted, repeated, moved_site};
   for (auto run : invalid) {
     State s;
     Environment env{0};

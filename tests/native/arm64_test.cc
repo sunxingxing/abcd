@@ -1309,6 +1309,7 @@ void TestOpenControlReplay() {
           CHECK(checks.Request(i, {4 * i, false, op.left}).has_value());
         } else if (op.ReadsMemory()) {
           arm64::OpenMemoryOrder memory(op);
+          memory.Site(4 * i, op.TransferSequence().count);
           memory.Issue(true, op.memory.bits, op.memory.pair);
           memory.Publish(0, op.dst);
           if (op.memory.pair) memory.Publish(1, op.memory.second);
@@ -1413,15 +1414,25 @@ void TestOpenControlReplay() {
     std::array<native::Point, 3> points{};
     points[0].operation = std::get<native::Operation>(arm64::Baseline(0xa9bf7bfdu, 0));
     points[2].operation = std::get<native::Operation>(arm64::Baseline(0xd65f03c0u, 8));
-    arm64::OpenStateChecks prefix(code, points);
+    arm64::OpenStateChecks prefix(code, points, 0x4000);
     arm64::OpenStateChecks missing_order(code, points);
     missing_order.Record(0);
     CHECK(!missing_order.Evidence().words);
     arm64::OpenMemoryOrder store(*points[0].operation);
+    store.Site(0x4000, 2);
     store.StoreInput(29);
     store.StoreInput(30);
     store.Issue(false, 64, true);
     store.Writeback(31);
+    arm64::OpenStateChecks relocated(code, points, 0x4004);
+    relocated.Record(0, &store);
+    CHECK(!relocated.Evidence().words);
+    auto repeated = store;
+    repeated.Site(0x4000, 2);
+    CHECK(!repeated.At(0x4000));
+    arm64::OpenMemoryOrder truncated(*points[0].operation);
+    truncated.Site(0x4000, 1);
+    CHECK(!truncated.At(0x4000));
     prefix.Record(0, &store);
     prefix.Record(2);
     CHECK(prefix.Evidence().words == 1 && !prefix.Evidence().terminal);

@@ -72,6 +72,18 @@ struct AccessTrace final : RegisterState::AccessObserver {
   unsigned current = 0, fail = 0;
   unsigned calls = 0;
   Snapshot before{};
+  u64 actual_pc = 0;
+  unsigned issued = 0, expected = 0;
+  void Boundary() const {
+    if (issued != expected) throw "unfinished memory instruction";
+  }
+  void Start(u64 pc, unsigned count) {
+    Boundary();
+    if (!count || count > 2) throw "invalid access count";
+    actual_pc = pc;
+    issued = 0;
+    expected = count;
+  }
   explicit AccessTrace(const std::string& path) {
     std::ifstream input(path + ".access");
     if (!input) throw "missing access trace";
@@ -88,9 +100,17 @@ struct AccessTrace final : RegisterState::AccessObserver {
       events.push_back(row);
     }
   }
-  void Before(const RegisterState& s, u64 address, unsigned bytes, bool write) override {
+  void Before(const RegisterState& s, u64 address, unsigned bytes, bool write,
+              std::array<u64, 2> data) override {
     if (current >= events.size()) throw "extra memory access";
     const auto& event = events[current++];
+    const auto half = issued++;
+    if (actual_pc != event.pc || half >= expected || half != event.half)
+      throw "wrong instruction or memory ordinal";
+    if (write)
+      for (unsigned i = 0; i < event.bytes; ++i)
+        if (((data[i / 8] ^ event.data[i / 8]) >> (8 * (i % 8))) & 255)
+          throw "wrong store request";
     if (calls != event.calls) throw "access crossed an external call";
     if (event.address != address || event.bytes != bytes || event.write != write)
       throw "wrong memory transfer";
@@ -102,8 +122,8 @@ struct AccessTrace final : RegisterState::AccessObserver {
       before.flags = event.flags;
       before.vectors = event.vectors;
       before.destination = event.pc;
-      Match(before, Observe(s, event.pc));
-      if (fail) throw MemoryFault{event.pc, event.half};
+      Match(before, Observe(s, actual_pc));
+      if (fail) throw MemoryFault{actual_pc, half};
     }
     if (write) {
       const auto offset = address - visible;
@@ -128,13 +148,20 @@ struct Environment {
   std::set<u64> sites;
   u64 finish = 0, tail_site = 0;
   u64 interrupted_pc = 0, interrupted_target = 0;
+  void observe_memory_site(u64 pc, unsigned count) {
+    if (ended) throw "memory after terminal event";
+    trace.Start(pc, count);
+  }
   void Interrupt(RegisterState& s, u64 pc, u64 target) {
     interrupted_pc = pc;
     interrupted_target = target;
     s.x30 = target;
     s.sp -= 16;
     s.z = !s.z;
+    auto* observer = s.observer;
+    s.observer = nullptr;
     s.store_le<64>(visible + 3072, pc ^ stop, false, true);
+    s.observer = observer;
     interrupted = Observe(s, 0);
     ended = true;
     if (mode == Trial::kThrow) throw Exception{stop, pc};
@@ -146,6 +173,9 @@ struct Environment {
     return row;
   }
   void Crossing(std::optional<u64> pc, u64 target) {
+    trace.Boundary();
+    if (trace.current < trace.events.size() && trace.events[trace.current].calls <= calls)
+      throw "missing memory before transfer";
     u64 source, destination;
     if (!(edges >> source >> destination) || (pc && *pc != source) || target != destination)
       throw "guest control transfer";
@@ -218,8 +248,9 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter) {
     Environment env{input, edges, trace, memory ? 0 : stop, mode};
     trace.calls = 0;
     trace.current = 0;
+    trace.issued = trace.expected = 0;
     trace.fail = memory ? stop : 0;
-    s.observer = memory || !stop ? &trace : nullptr;
+    s.observer = &trace;
     try {
       const auto row = env.Read();
       if (row.destination != entry) throw "wrong function";
@@ -235,6 +266,7 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter) {
       std::copy(row.memory.begin(), row.memory.end(), s.memory.begin() + visible);
       try {
         adapter(s, env);
+        trace.Boundary();
         if (memory || (!stop && trace.current != trace.events.size())) throw "missing memory event";
         if (mode == Trial::kThrow || mode == Trial::kFault) throw "lost abrupt completion";
       } catch (MemoryFault fault) {

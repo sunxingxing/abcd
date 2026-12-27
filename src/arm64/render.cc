@@ -3366,6 +3366,7 @@ native::Result Render(const native::StructuredFunction& function) {
   // needs a declaration in the prologue for sibling branches. Remember
   // the first signature without allocating a hash table for one callee.
   string declarations;
+  bool memory_observer = false;
   string first_prototype;
   std::unordered_set<string> other_prototypes;
   if (linear_read) {
@@ -4224,6 +4225,22 @@ native::Result Render(const native::StructuredFunction& function) {
                             ? &uses.front()
                             : nullptr;
       OpenMemoryOrder memory(o);
+      if (open && plan.open_call_base && o.PlainDataTransfer()) {
+        // One observation per dynamic instruction, before either half.
+        // The environment may consume it without touching machine state.
+        if (!memory_observer) {
+          declarations +=
+              "  const auto memory_site = [](auto& context, u64 pc, unsigned count) {\n"
+              "    if constexpr (requires { context.observe_memory_site(pc, count); })\n"
+              "      context.observe_memory_site(pc, count);\n"
+              "  };\n";
+          memory_observer = true;
+        }
+        const auto pc = *plan.open_call_base + point.Word(i) * 4;
+        const auto steps = o.TransferSequence().count;
+        memory.Site(pc, steps);
+        emit("  memory_site(env, " + Constant(pc, 64) + ", " + to_string(steps) + ");\n");
+      }
       emit_statement(MemoryStatement(o, order, point.Word(i) * 4, slot, function, use, i, pairs,
                                      open ? &memory : nullptr));
       if (open) state_checks.Record(i, &memory);

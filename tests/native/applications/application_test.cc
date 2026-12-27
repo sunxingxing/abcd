@@ -410,6 +410,8 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
           Require(faults.at("fault_points") == memory_steps &&
                   faults.at("kind") == "conditional_memory_prefix" &&
                   faults.at("scope") == "open_adapter_only" &&
+                  faults.at("observes").at(0) == "instruction_pc" &&
+                  faults.at("observes").at(1) == "access_ordinal" &&
                   !faults.at("requires").empty() && boundary.at("equivalence") == "unverified",
                   name + ": incomplete local memory proof");
         }
