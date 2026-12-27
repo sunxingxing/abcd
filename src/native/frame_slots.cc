@@ -213,6 +213,21 @@ const artifact::AddressField* ControlLayout::TransferField(const Operation& op, 
 }
 
 namespace {
+// The first member is present only when the complete pair survived
+// overlap checks. Both members are adjacent in displacement order.
+const artifact::AddressField* FirstPairField(const ControlLayout& layout,
+                                             const Operation& op, const AddressUse* use) {
+  const auto base = use ? use->input : op.left;
+  if (base >= 32 || !(layout.complete_fields & (1u << base))) return nullptr;
+  const auto* first = layout.Field(base, op.AccessDisplacement(use ? use->displacement : 0),
+                                   layout.NamedIndex(use) ? use->index : artifact::AddressIndex{});
+  if (!first || first == &layout.address_fields.back() || first->bits != op.memory.bits) return nullptr;
+  const auto& second = first[1];
+  if (second.base != base || second.index != first->index || second.bits != first->bits ||
+      second.displacement != first->displacement + first->bits / 8) return nullptr;
+  return first;
+}
+
 // Slice just the stored bits inside one basic block. Each bit in 'live'
 // names the reaching version at this point, before Phi names are coalesced
 // for printing. Addition, subtraction and XOR are bijective in either input
@@ -220,11 +235,11 @@ namespace {
 // version could cancel, so never merge them. No graph or path expansion.
 std::optional<std::size_t> UpdateLoad(std::span<const Point> graph, const ControlLayout& layout,
                                       const RegisterRoles& roles, std::size_t store,
-                                      const artifact::AddressField& field) {
+                                      const artifact::AddressField& field, unsigned stored) {
   auto bit = [&](unsigned reg) -> std::uint32_t {
     return reg < 32 && reg != roles.zero ? std::uint32_t{1} << reg : 0;
   };
-  auto live = bit(graph[store].operation->dst);
+  auto live = bit(stored);
   bool transformed = false;
   for (auto site = store; live && site && !graph[site].leader;) {
     const auto& point = graph[--site];
@@ -232,7 +247,8 @@ std::optional<std::size_t> UpdateLoad(std::span<const Point> graph, const Contro
     const auto& op = *point.operation;
     if (op.op == Op::kNop) continue;
     const auto dst = bit(op.dst);
-    if (op.op == Op::kLoad && op.PlainFieldTransfer() && !op.memory.Writeback()) {
+    if (op.op == Op::kLoad && !op.memory.Writeback() &&
+        (op.PlainFieldTransfer() || op.PlainFieldPair())) {
       const AddressUse* use = nullptr;
       if (!layout.address_uses.empty()) {
         const auto uses = layout.address_uses;
@@ -241,14 +257,16 @@ std::optional<std::size_t> UpdateLoad(std::span<const Point> graph, const Contro
         use = &*at;
       }
       if (!layout.NamedBase(op, use) || layout.frame.At(site)) break;
-      const auto* input = layout.TransferField(op, use);
+      const auto* input = op.memory.pair ? FirstPairField(layout, op, use) : layout.TransferField(op, use);
       if (!input || input->base != field.base || input->index != field.index) break;
-      if (input == &field) {
-        if (transformed && (live & dst)) return site;
+      const auto second = op.memory.pair ? bit(op.memory.second) : 0u;
+      if (dst & second) break;
+      if (input == &field || (op.memory.pair && input + 1 == &field)) {
+        if (transformed && (live & (input == &field ? dst : second))) return site;
         break;
       }
       // A sibling field has a disjoint footprint in the same coordinates.
-      live &= ~dst;
+      live &= ~(dst | second);
       continue;
     }
     // Includes calls, control transfers, any intervening write and all
@@ -287,19 +305,27 @@ void CollectFieldUses(std::span<const Point> graph, ControlLayout& layout, const
   auto observe = [&](std::size_t site, const AddressUse* use) {
     const auto& op = *graph[site].operation;
     if (!layout.NamedBase(op, use) || layout.frame.At(site)) return;
-    const auto* field = layout.TransferField(op, use);
+    if (op.memory.pair && (op.op != Op::kStore || !op.PlainFieldPair())) return;
+    const auto* field = op.memory.pair ? FirstPairField(layout, op, use) : layout.TransferField(op, use);
     if (!field) return;
-    auto& uses = layout.address_fields[field - layout.address_fields.data()].uses;
+    auto* first = &layout.address_fields[field - layout.address_fields.data()];
     if (op.op == Op::kLoad) {
       if (field->bits < op.bits) {
-        uses.Include(artifact::MemberUses::Read(field->bits, op.bits, op.memory.sign));
+        first->uses.Include(artifact::MemberUses::Read(field->bits, op.bits, op.memory.sign));
         layout.field_sites.push_back({site, site, field->base});
       }
-    } else if (field->loads) {
-      if (auto load = UpdateLoad(graph, layout, roles, site, *field)) {
-        uses.update = true;
-        layout.field_sites.push_back({site, *load, field->base});
-      }
+      return;
+    }
+    std::optional<std::size_t> previous;
+    for (unsigned i = 0; i < (op.memory.pair ? 2u : 1u); ++i) {
+      auto& member = first[i];
+      if (!member.loads) continue;
+      const auto load = UpdateLoad(graph, layout, roles, site, member, i ? op.memory.second : op.dst);
+      if (!load) continue;
+      member.uses.update = true;
+      // Site evidence names instruction pairs, member evidence names fields.
+      if (load != previous) layout.field_sites.push_back({site, *load, member.base});
+      previous = load;
     }
   };
   if (!layout.address_uses.empty()) {

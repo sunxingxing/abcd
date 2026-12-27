@@ -326,6 +326,10 @@ int main(int argc, char** argv) try {
   probes.push_back({"stur w0,[x3,#-4]\nldur w1,[x3,#-4]"});
   // Equal runtime addresses do not combine different entry slots.
   probes.push_back({"str w0,[x3]\nldr w1,[x4]"});
+  const auto pair_updates = probes.size();
+  probes.push_back({"ldp x0,x1,[x3]\nadd x0,x0,#1\nsub x1,x1,#2\nstp x0,x1,[x3]"});
+  probes.push_back({"ldp w0,w1,[x3]\neor w1,w1,w2\nstr w1,[x3,#4]"});
+  probes.push_back({"ldp x0,x1,[x3]\nadd x0,x0,#1\nsub x1,x1,#2\nstp x1,x0,[x3]"});
   const auto pairs = probes.size();
   const Cases pair_transfers{
       {.body = "ldp x0,x1,[x3]", .faults = FaultOrder::PairLoad, .field_bits = 64, .result_bits = 64},
@@ -495,6 +499,12 @@ int main(int argc, char** argv) try {
   const auto& distinct = output[single + 6];
   Require(distinct.text.find("GuestField<") == string::npos && !distinct.row.contains("address_fields"),
           distinct.text);
+  for (unsigned i : {0u, 1u}) {
+    const auto& row = output[pair_updates + i].row;
+    Require(row.at("field_updates") == Json::array({
+                {{"load_offset", 0}, {"store_offset", i ? 8 : 12}}}), row.dump());
+  }
+  Require(!output[pair_updates + 2].row.contains("field_updates"), "swapped pair is not an update");
   const auto check_pairs = [&](Outputs results, bool big_endian) {
     for (std::size_t i = 0; i < pair_transfers.size(); ++i) {
       const auto& probe = pair_transfers[i];

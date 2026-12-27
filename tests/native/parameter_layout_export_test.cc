@@ -128,6 +128,13 @@ constexpr Example examples[] = {
     {"paired_signed", "ldpsw x1,x2,[x0,#4]\nadd x0,x1,x2\nret"},
     {"paired_overlap", "ldp x1,x2,[x0]\nldr w0,[x0,#4]\nret"},
     {"paired_merge", "ldp x1,x2,[x0]\nstr x1,[x0,#8]\nret"},
+    {"pair_update", "ldp x8,x9,[x3]\nadd x8,x8,#1\nsub x9,x9,#1\nstp x8,x9,[x3]\nret"},
+    {"pair_right", "ldp w8,w9,[x3]\neor w0,w9,w1\nstr w0,[x3,#4]\nret"},
+    {"pair_left", "ldr x8,[x3]\nadd x8,x8,#1\nstp x8,x1,[x3],#16\nret"},
+    {"pair_split", "ldr x8,[x3]\nldr x9,[x3,#8]\nadd x8,x8,#1\nadd x9,x9,#2\nstp x8,x9,[x3]\nret"},
+    {"pair_swap", "ldp x8,x9,[x3]\nadd x8,x8,#1\nsub x9,x9,#1\nstp x9,x8,[x3]\nret"},
+    {"pair_kill", "ldr x9,[x3]\nldp x8,x9,[x3,#8]\nadd x9,x9,#1\nstr x9,[x3]\nret"},
+    {"pair_cancel", "ldp x8,x9,[x3]\neor x8,x8,x8\nstp x8,x9,[x3]\nret"},
     {"paired_stream", "ldnp x1,x2,[x0]\nret"},
     {"paired_post", "ldp x1,x2,[x0],#16\nret"},
     {"paired_pre_negative", "ldp x1,x2,[x0,#-8]!\nret"},
@@ -417,6 +424,26 @@ void CheckExport(const string& cli) {
       Member(4, 32, true, false, {"sign_to_64"}), Member(8, 32, true, false, {"sign_to_64"})}))}));
   check("paired_merge", Json::array({Layout(0, 0, false, Json::array({
       Member(0, 64, true, false), Member(8, 64, true, true)}))}));
+  const auto updated_pair = Json::array({Layout(3, 0, false, Json::array({
+      Member(0, 64, true, true, {"update"}), Member(8, 64, true, true, {"update"})}))});
+  check("pair_update", updated_pair);
+  check("pair_split", updated_pair);
+  check("pair_right", Json::array({Layout(3, 0, false, Json::array({
+      Member(0, 32, true, false), Member(4, 32, true, true, {"update"})}))}));
+  check("pair_left", Json::array({Layout(3, 0, false, Json::array({
+      Member(0, 64, true, true, {"update"}), Member(8, 64, false, true)}))}));
+  for (auto name : {"pair_update", "pair_right", "pair_left", "pair_split"}) {
+    const auto& row = rows.at(name);
+    const string key = name;
+    const unsigned store = key == "pair_split" ? 16 : key == "pair_update" ? 12 : 8;
+    Json sites = Json::array({{{"load_offset", 0}, {"store_offset", store}}});
+    if (key == "pair_split") sites.push_back({{"load_offset", 4}, {"store_offset", store}});
+    Require(row.at("field_updates") == sites, row.dump());
+  }
+  for (auto name : {"pair_swap", "pair_kill", "pair_cancel"}) {
+    const auto& row = rows.at(name);
+    Require(row.contains("address_fields") && !row.contains("field_updates"), row.dump());
+  }
   check("paired_post", Json::array({Layout(0, 0, false, Json::array({
       Member(0, 64, true, false), Member(8, 64, true, false)}))}));
   for (auto name : {"paired_overlap", "paired_stream", "paired_pre_negative", "paired_cross"}) {
