@@ -853,6 +853,11 @@ string SliceName(std::size_t name) {
 }
 
 string VariableName(const native::ControlLayout& plan, std::size_t name) {
+  if (!plan.reading_calls.empty() && name > plan.scalars.bindings.size()) {
+    // Reading observations are single-definition and densely numbered.
+    const auto& output = plan.scalars.call_outputs[name - plan.scalars.bindings.size() - 1];
+    return "base_x" + to_string(output.reg) + "_after_call" + to_string(output.site + 1);
+  }
   // A selection can reuse one arm's ID for a synthetic join with an entry value.
   if (name && name != plan.scalars.selection.phi && name <= plan.scalars.bindings.size()) {
     const auto& binding = plan.scalars.bindings[name - 1];
@@ -3267,13 +3272,24 @@ native::Result Render(const native::StructuredFunction& function) {
     return Source{std::move(body), count, 0, plan.scalars.interface_facts};
   }
   std::size_t indent = 0;
-  auto begin_address_line = [&](std::string_view prefix, std::uint64_t address) {
-    body.append(indent, ' ');
-    body += prefix;
+  auto append_number = [&](std::uint64_t address) {
     char digits[20];  // decimal UINT64_MAX
     const auto end = std::to_chars(digits, digits + sizeof digits, address).ptr;
     body.append(digits, end);
+  };
+  auto begin_address_line = [&](std::string_view prefix, std::uint64_t address) {
+    body.append(indent, ' ');
+    body += prefix;
+    append_number(address);
     body += "ull";
+  };
+  auto emit_copy = [&](std::string_view target, std::string_view value, bool initialize = false) {
+    body.append(indent + 2, ' ');
+    if (initialize) body += "const u64 ";
+    body += target;
+    body += " = ";
+    body += value;
+    body += ";\n";
   };
   auto emit = [&](std::string_view lines) {
     if (!indent) {
@@ -3453,6 +3469,7 @@ native::Result Render(const native::StructuredFunction& function) {
     emit("  const auto " + SlotAddress(slot.offset) + " = " +
          Adjusted("s.sp", slot.offset) + ";\n");
   auto declare = [&](std::uint32_t name) {
+    if (plan.scalars.inline_observations && name > plan.scalars.bindings.size()) return;
     if (name <= plan.scalars.bindings.size()) {
       const auto& binding = plan.scalars.bindings[name - 1];
       if (binding.selected || binding.declared_in_body || binding.reuse_name) return;
@@ -3801,27 +3818,32 @@ native::Result Render(const native::StructuredFunction& function) {
           }
           continue;
         }
-        string destination;
-        if (call->target_register) destination = Reg(*call->target_register, 64);
-        else if (call->function) {
-          destination = "function_" + to_string(*call->function);
-          if (!call->symbol.empty() && call->symbol.find_first_not_of(
-                  "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == string::npos)
-            destination += "[" + string(call->symbol) + "]";
-        } else destination = Constant(call->address->value, 64);
         // The operand is read before BLR replaces LR, including BLR X30.
-        const auto site = ", site=+" + to_string(offset) + ");\n";
-        if (call->tail) emit("  tail_transfer(" + destination + ", s" + site);
-        else {
-          emit("  s = normal_return_of(" + destination + ", s" + site);
-          if (!plan.scalars.bindings.empty()) {
-            const auto& observation = plan.scalars.bindings[i];
-            if (observation.call_result_bits && observation.destination) {
-              const string prefix = observation.initialize ? "  const u64 " : "  ";
-              emit(prefix + VariableName(plan, observation.destination) + " = " +
-                   Reg(plan.reading_register, 64) + ";\n");
-            }
+        body.append(indent + 2, ' ');
+        body += call->tail ? "tail_transfer(" : "s = normal_return_of(";
+        if (call->target_register) body += Reg(*call->target_register, 64);
+        else if (call->function) {
+          body += "function_";
+          append_number(*call->function);
+          if (!call->symbol.empty() && call->symbol.find_first_not_of(
+                  "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == string::npos) {
+            body += '[';
+            body += call->symbol;
+            body += ']';
           }
+        } else body += Constant(call->address->value, 64);
+        body += ", s, site=+";
+        append_number(offset);
+        body += ");\n";
+        if (!call->tail && !plan.scalars.bindings.empty()) {
+          const auto& observation = plan.scalars.bindings[i];
+          if (observation.call_result_bits && observation.destination)
+            emit_copy(VariableName(plan, observation.destination), Reg(plan.reading_register, 64),
+                      observation.initialize);
+          if (plan.scalars.output_names)
+            for (const auto& base : plan.scalars.OutputsAt(i))
+              emit_copy(VariableName(plan, base.definition), Reg(base.reg, 64),
+                        plan.scalars.inline_observations);
         }
         continue;
       }
@@ -4395,7 +4417,7 @@ native::Result Render(const native::StructuredFunction& function) {
       // A private definition contributes only its SSA identity. Mirrored values
       // still commit here, before any subsequent fault or external call.
       if (plan.scalars.bindings[i].write_state)
-        emit("  " + Reg(o.dst, 64) + " = " + LocalName(function, i + 1) + ";\n");
+        emit_copy(Reg(o.dst, 64), LocalName(function, i + 1));
       continue;
     }
     const bool direct_return =
@@ -4428,7 +4450,7 @@ native::Result Render(const native::StructuredFunction& function) {
       if (plan.stateful.Joins(o.dst))
         emit("  " + NamedResult(plan.stateful, value, i) + "\n");
       else
-        emit("  " + output + " = " + value + ";\n");
+        emit_copy(output, value);
     }
     if (plan.scalars.extra_outputs && !plan.scalars.bindings.empty() &&
         plan.scalars.bindings[i].publish) {

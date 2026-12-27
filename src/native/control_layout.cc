@@ -805,6 +805,7 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
   layout.selection_values.clear();
   layout.local_declarations.clear();
   bool candidates = layout.scalars.output_names != 0;
+  layout.scalars.inline_observations = false;
   for (auto& binding : bindings) {
     binding.initialize = binding.selected = false;
     binding.declares_mutable = binding.declared_in_body = false;
@@ -991,10 +992,19 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
     }
   }
   // Keep the common lexical scope until every selection is proved.
+  if (!layout.reading_calls.empty() && layout.scalars.output_names) {
+    const auto outputs = std::span(names).subspan(bindings.size());
+    layout.scalars.inline_observations = std::ranges::all_of(outputs,
+        [](const auto& slot) { return slot.initialize && slot.definitions == 1; });
+  }
   std::size_t count = 0;
   bool nested = false;
   for (auto i = names.size(); i-- > 0;) {
     auto& placement = names[i];
+    if (i >= bindings.size() && layout.scalars.inline_observations) {
+      placement.scope = UINT32_MAX;
+      continue;
+    }
     if (placement.scope == UINT32_MAX) continue;
     if (i < bindings.size() && bindings[i].destination != i + 1) continue;
     if (i < bindings.size() && bindings[i].entry_value) {

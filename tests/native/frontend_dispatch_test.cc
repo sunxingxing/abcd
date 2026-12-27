@@ -590,6 +590,16 @@ void ReadingLocals(const string& cli, const string& compiler) {
       Function("unchecked_suffix", "blr x3\nsbfx x0,x0,#3,#9\nret") +
       Function("checked_suffix", "blr x3\nrev x0,x0\nret") +
       Function("word_moves", "mov w1,w0\nmov x2,x0\nblr x3\nmov w0,w0\nret") +
+      Function("reply_bases", "1: blr x3\nstr x0,[x19]\nstr x1,[x20]\n"
+               "str x0,[x19,#8]\nstr x1,[x20,#16]\ncbnz w2,1b\nret") +
+      Function("reply_changed", "blr x3\nstr x0,[x19],#8\nstr x1,[x19]\nret") +
+      Function("reply_bypass", "cbz w2,1f\nblr x3\n1: str x0,[x19]\nstr x1,[x19,#8]\nret") +
+      Function("reply_split", "blr x3\nstr x0,[x19]\nblr x3\nstr x1,[x19,#8]\nret") +
+      Function("reply_guard", "blr x3\ncbz w2,1f\nstr x0,[x19]\nstr x1,[x19,#8]\n1: ret") +
+      Function("reply_merge", "cbz w2,1f\nblr x3\nb 2f\n1: blr x4\n"
+               "2: str x0,[x19]\nstr x1,[x19,#8]\nret") +
+      Function("reply_replace", "blr x3\ncbz w2,1f\nmov x19,x4\n"
+               "1: str x0,[x19]\nstr x1,[x19,#8]\nret") +
       Function("two_replies", "blr x3\nadd x4,x0,#1\nadd w5,w0,#2\n"
                "blr x3\nadd x6,x0,#3\nadd w7,w0,#4\nret") +
       Function("bypass_reply", "cbz w1,1f\nblr x3\n1: add x4,x0,#1\nadd w5,w0,#2\nret") +
@@ -740,6 +750,60 @@ int main() {
             invalid.find("s.x1 < s.x2") == string::npos, invalid);
   }
   const auto moves = read_view("word_moves");
+  const auto bases = read_view("reply_bases");
+  Require(bases.find("const u64 base_x19_after_call1 = s.x19;") != string::npos &&
+          bases.find("const u64 base_x20_after_call1 = s.x20;") != string::npos &&
+          bases.find("base_x19_after_call1 + 8ull") != string::npos &&
+          bases.find("base_x20_after_call1 + 16ull") != string::npos, bases);
+  const auto guarded_base = read_view("reply_guard");
+  Require(guarded_base.find("base_x19_after_call1 + 8ull") != string::npos, guarded_base);
+  for (auto name : {"reply_changed", "reply_bypass", "reply_split", "reply_merge", "reply_replace"}) {
+    const auto view = read_view(name);
+    Require(view.find("base_x19_after_call") == string::npos, view);
+  }
+  Write("bases.cc", R"(
+using u32 = unsigned;
+using u64 = unsigned long long;
+static unsigned calls, stores, fault;
+static bool done;
+struct State {
+  u64 x0=0,x1=0,x2=0,x3=11,x19=7,x20=13,x30=9;
+  template<unsigned bits> void store_le(u64 address, u64 value, bool stack, bool) {
+    const unsigned i = stores % 4;
+    const u64 expected = calls*256 + (i%2 ? 64 : 0) + (i<2 ? 0 : i==2 ? 8 : 16);
+    if (bits != 64 || stack || calls != stores/4+1 || address != expected ||
+        value != 10*calls+i%2 || x19 != calls*256 || x20 != x19+64) throw 1;
+    if (++stores == fault) throw 2;
+  }
+};
+State normal_return_of(u64 target, State s, unsigned site) {
+  if (site || target != 11 || stores != 4*calls || ++calls > 2) throw 3;
+  s.x0 = 10*calls; s.x1 = s.x0+1; s.x2 = 2-calls;
+  s.x19 = calls*256; s.x20 = s.x19+64;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (target != 9 || calls != 2 || stores != 8 || s.x19 != 512 || s.x20 != 576) throw 4;
+  done = true;
+}
+void run(State s) {
+  unsigned site;
+)" + bases + R"(
+}
+int main() {
+  for (fault=0; fault<=8; ++fault) {
+    calls = stores = 0; done = false;
+    try { run({}); } catch (int error) {
+      if (error != 2 || done || !fault || stores != fault || calls != (fault+3)/4) return 1;
+      continue;
+    }
+    if (!done || fault) return 2;
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "bases.cc", "-o", "bases.o"});
+  RunChecked({compiler, "bases.o", "-o", "bases"});
+  RunChecked({"./bases"});
   const auto replies = read_view("two_replies");
   Require(replies.find("const u64 x0_after_call1 = s.x0;") != string::npos &&
           replies.find("const u64 x0_after_call4 = s.x0;") != string::npos &&

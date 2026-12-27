@@ -207,6 +207,8 @@ struct ScalarPlan {
   // Phi groups get dense names following the instruction-backed names.
   std::vector<LocalArgument> call_outputs;
   std::uint32_t output_names = 0;
+  // Reading-only outputs have one normal-edge definition per name.
+  bool inline_observations = false;
   std::span<const LocalArgument> OutputsAt(std::size_t site) const;
   std::vector<ScalarBinding> bindings;
   bool Elided(std::size_t site, const Operation& op) const {
