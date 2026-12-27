@@ -3343,6 +3343,23 @@ void TestIndexedBaseIdentity() {
   points[4].leader = 3;
   flow.leaders = 4;
   CHECK(definition() == 0);
+  // Split after a single ADD. The same definition reaches both arms,
+  // even when one arm has its own fallthrough Phi.
+  select(0);
+  points[1].operation.emplace(Op::kZero, 64, 0, 2);
+  points[1].target = 3;
+  points[1].leader = 0;
+  points[2].leader = 1;
+  points[3].operation.emplace(Op::kNop, 64);
+  CHECK(definition() == 1);
+  // A self-edge is neutral only while the external definition agrees.
+  points[1].leader = 1;
+  points[1].target = 1;
+  points[2].leader = 2;
+  points[2].operation.emplace(Op::kNop, 64);
+  points[3].leader = points[4].leader = 0;
+  flow.leaders = 3;
+  CHECK(definition() == 1);
 }
 
 void TestSpilledAddressInputs() {
@@ -8939,6 +8956,20 @@ void TestLoadedScalarArrays() {
   CHECK(subscript != std::string::npos && subscript < preserved.find("s.x9=7ull;"));
   const auto killed = separated(0xaa0203e8u);  // MOV X8,X2
   CHECK(killed.find("AddressArray<16>{") == std::string::npos);
+  // Only the index register changes on the two arms. The address must
+  // still be captured once before the branch and the load after it.
+  const auto diamond = CompactMemoryText(recover({
+      0xd10043ffu, 0xf90007e0u, 0xb90007e1u, 0xf94007e8u, 0xb94007e9u, select,
+      0xb4000062u,  // CBZ X2,.+12
+      0xd2800129u,  // MOV X9,#9
+      0x14000002u,  // B .+8
+      0xd28000e9u,  // MOV X9,#7
+      read_field, 0x910043ffu, ret}).text);
+  const auto captured = diamond.find("AddressArray<16>{stack_8_value4}[stack_12_value5]");
+  const auto branch = diamond.find("if(");
+  const auto field_read = diamond.find("array0[index1].field_8.load_le(s)");
+  CHECK(captured < branch && branch < field_read && field_read != std::string::npos);
+  CHECK(captured == diamond.rfind("AddressArray<16>{"));
   constexpr auto step32 = 0x8b021468u;  // ADD X8,X3,X2,LSL #5
   constexpr auto put = 0xf9000501u;     // STR X1,[X8,#8]
   constexpr auto get = 0xf9400500u;     // LDR X0,[X8,#8]

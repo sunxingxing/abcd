@@ -12,6 +12,7 @@
 #include <type_traits>
 
 #include "abcd/graph/disjoint_sets.h"
+#include "abcd/graph/unique_phi_origin.h"
 #include "abcd/graph/value_dependents.h"
 #include "abcd/graph/value_flow.h"
 #include "abcd/ir/control_flow.h"
@@ -301,6 +302,29 @@ static_assert(std::is_trivially_copyable_v<Phi>);
 struct Use {
   Id definition;
   Id consumer;
+};
+// A converged affine address proves the coordinates, not its evaluation
+// site. Query the original sealed register operands only for such reads.
+struct AddressOrigins {
+  std::span<const Definition> values;
+  std::span<const Use> uses;
+
+  auto size() const { return values.size(); }
+  ir::PhiOrigin Origin(Id value) const {
+    const auto& node = values[value];
+    if (node.site != SIZE_MAX) return {value};
+    if (node.first_use == absent || node.vector || node.flag_set) return {};
+    return {absent, value};
+  }
+  ir::PhiRow Row(Id value) const {
+    // GPR operands are contiguous. Flag filters may add interleaved
+    // uses but can never provide an indexed address.
+    const auto first = values[value].first_use;
+    auto end = first;
+    while (end < uses.size() && uses[end].consumer == value) ++end;
+    return {first, end - first};
+  }
+  ir::PhiOrigin Input(Id input) const { return Origin(uses[input].definition); }
 };
 using Purpose = RegisterFacts::Purpose;
 struct Read {
@@ -812,6 +836,8 @@ class RegisterValues {
     Seal([&](Id block, unsigned reg) { return ReadValue(block, reg); });
     SealSpills();
     Solve();
+    const AddressOrigins origins{values_, uses_};
+    graph::PhiOriginSearch unique(origins, &memory_);
     RegisterFacts result;
     if (flow_.track_inputs && !flow_.track_bases && !flow_.stack_indices &&
         !flow_.unwind_frame && !flow_.link_modifiers && !calls_)
@@ -867,9 +893,14 @@ class RegisterValues {
             !(fact.index && op.memory.register_post_index)) {
           result.address_uses.push_back(
               {read.instruction, fact.origin, fact.bits, Term(fact.index)});
-          const auto site = values_[read.value].site;
-          if (fact.index && site < read.instruction && site < UINT32_MAX)
-            result.address_uses.back().base_definition = static_cast<Id>(site + 1);
+          if (fact.index) {
+            const auto definition = unique(origins.Origin(read.value));
+            if (definition != absent) {
+              const auto site = values_[definition].site;
+              if (site < read.instruction && site < UINT32_MAX)
+                result.address_uses.back().base_definition = static_cast<Id>(site + 1);
+            }
+          }
         }
       }
       if (read.purpose == Purpose::kLinkSite) {
@@ -1167,7 +1198,7 @@ class RegisterValues {
     if (values_.size() >= absent)
       throw std::length_error("register value overflow");
     const auto id = static_cast<Id>(values_.size());
-    values_.push_back({fact, static_cast<Id>(uses_.size()), flag_set, vector,
+    values_.push_back({fact, site == SIZE_MAX ? absent : static_cast<Id>(uses_.size()), flag_set, vector,
                        false, false, false, false, 0, site});
     return id;
   }
@@ -2211,6 +2242,9 @@ class RegisterValues {
         // Reacquire by index after read() may have grown the queue.
         const auto row = ir::PhiRow::At(first, uses_.size() - first, uses_.size());
         std::construct_at(&phis_[i].row, row.value_or(ir::PhiRow{}));
+      } else if (first < uses_.size()) {
+        // Record the sealed start, not the operand cursor at Phi creation.
+        values_[consumer].first_use = static_cast<Id>(first);
       }
     }
   }

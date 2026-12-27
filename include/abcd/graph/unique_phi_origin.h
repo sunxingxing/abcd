@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory_resource>
 #include <span>
 #include <vector>
 
@@ -14,7 +15,10 @@
 namespace abcd::graph {
 // Borrows one sealed projection with validated row and occurrence IDs.
 // Resolve only demanded rows, caching both successful and failed proofs.
-class UniquePhiOrigin {
+// The projection supplies dense join IDs, row slices and an origin for
+// each input occurrence. It need not materialize a separate operand table.
+template<class Projection>
+class PhiOriginSearch {
   using Id = std::uint32_t;
   using Step = ComponentStep<Id>;
   static constexpr Id absent = UINT32_MAX;
@@ -23,7 +27,7 @@ class UniquePhiOrigin {
   };
   struct Frame {
     Id id;
-    std::span<const ir::PhiOrigin> remaining;
+    ir::PhiRow remaining;
     Id definition = absent;
     bool conflict = false;
 
@@ -32,24 +36,23 @@ class UniquePhiOrigin {
       else definition = other;
     }
   };
-  std::span<const ir::PhiRow> rows_;
-  std::span<const ir::PhiOrigin> inputs_;
-  std::vector<Node> nodes_;
-  std::vector<Frame> search_;
-  std::vector<Id> active_;
+  Projection projection_;
+  std::pmr::vector<Node> nodes_;
+  std::pmr::vector<Frame> search_;
+  std::pmr::vector<Id> active_;
   Id next_ = 0;
 
   void Enter(Id id) {
     nodes_[id].number = nodes_[id].low = next_++;
     active_.push_back(id);
-    search_.push_back({id, rows_[id].Inputs(inputs_)});
+    search_.push_back({id, projection_.Row(id)});
   }
 
   Step Advance() {
     auto& frame = search_.back();
-    while (!frame.remaining.empty()) {
-      const auto input = frame.remaining.front();
-      frame.remaining = frame.remaining.subspan(1);
+    while (frame.remaining.count) {
+      const auto input = projection_.Input(frame.remaining.first++);
+      --frame.remaining.count;
       if (input.join == absent) {
         frame.Include(input.definition);
         continue;
@@ -90,12 +93,13 @@ class UniquePhiOrigin {
   }
 
  public:
-  UniquePhiOrigin(std::span<const ir::PhiRow> rows, std::span<const ir::PhiOrigin> inputs)
-      : rows_(rows), inputs_(inputs) {}
+  explicit PhiOriginSearch(Projection projection,
+                           std::pmr::memory_resource* memory = std::pmr::get_default_resource())
+      : projection_(projection), nodes_(memory), search_(memory), active_(memory) {}
 
   Id operator()(ir::PhiOrigin origin) {
     if (origin.join == absent) return origin.definition;
-    if (nodes_.empty()) nodes_.resize(rows_.size());
+    if (nodes_.empty()) nodes_.resize(projection_.size());
     if (nodes_[origin.join].number == absent) {
       Enter(origin.join);
       (void)VisitComponentTree(origin.join, [&](Id) { return Advance(); },
@@ -105,5 +109,19 @@ class UniquePhiOrigin {
     }
     return nodes_[origin.join].result;
   }
+};
+
+struct PhiOriginTable {
+  std::span<const ir::PhiRow> rows;
+  std::span<const ir::PhiOrigin> inputs;
+  auto size() const { return rows.size(); }
+  auto Row(std::uint32_t id) const { return rows[id]; }
+  auto Input(std::uint32_t id) const { return inputs[id]; }
+};
+
+class UniquePhiOrigin : public PhiOriginSearch<PhiOriginTable> {
+ public:
+  UniquePhiOrigin(std::span<const ir::PhiRow> rows, std::span<const ir::PhiOrigin> inputs)
+      : PhiOriginSearch(PhiOriginTable{rows, inputs}) {}
 };
 }  // namespace abcd::graph
