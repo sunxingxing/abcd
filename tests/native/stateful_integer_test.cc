@@ -41,6 +41,16 @@ struct Probe {
 // layout, only the ordinary exit executes the subtraction before the join.
 std::vector<Probe> IntegerProbes() {
   std::vector<Probe> result{
+    // Read the same immutable word through a copy and a wider register
+    // view. Both physical writes and the carry out remain observable.
+    {"mov w9,#-1\nmov w1,w9\nadds x0,x0,x1",
+     {"s.x9 = 4294967295u;", "s.x1 = 4294967295u;", "add_flags("},
+     {"value1", "value2"}},
+    {"mov x9,#7\nadd x0,x0,x9\nmov x9,#11\nadds x0,x0,x9",
+     {"7ull", "11ull", "add_flags("}, {"const u64 value1 =", "const u64 value3 ="}},
+    // Separate definitions require the selector, even for two literals.
+    {"cbz x1,1f\nmov x9,#7\nb 2f\n1: mov x9,#11\n2: adds x0,x0,x9",
+     {"(input1 == 0) ? 11ull : 7ull;", "s.x9 = value2;", "add_flags("}, {}},
     {"mov x1,#4\nb 2f\n1: add x0,x0,#1\nsub x1,x1,#1\n2: cbnz x1,1b\nadds x0,x0,#9",
      {"while (countdown1 != 0)", "--countdown1;", "s.x1 = countdown1;", "u64& inout0"},
      {"goto ", "block_", "break;"}},

@@ -1237,31 +1237,40 @@ void PlanLocalDeclarations(ControlLayout& layout, std::span<const Point> graph,
 }
 
 // Run after placement and address proofs. The original operand IDs still
-// identify physical reads. Only the name of a redundant copy is shared.
-void PlanCopyNames(ControlLayout& layout, std::span<const Point> graph, const RegisterRoles& roles) {
+// identify physical reads. Only the expression naming the value changes.
+void PlanValueReuse(ControlLayout& layout, std::span<const Point> graph, const RegisterRoles& roles) {
   auto& bindings = layout.scalars.bindings;
   const auto& entry = layout.stateful;
   auto immutable = [](const ScalarBinding& binding) {
-    return binding.initialize && !binding.selected && !binding.inline_next &&
-           !binding.entry_value && !binding.publish && !binding.dead;
+    return (binding.initialize || binding.local) && !binding.selected && !binding.inline_next &&
+           !binding.entry_value && !binding.publish && !binding.dead &&
+           !binding.direct_return && !binding.discard_result;
   };
   for (std::size_t i = 0; i < bindings.size(); ++i) {
     auto& copy = bindings[i];
-    if (copy.destination != i + 1 || !immutable(copy) ||
+    // Straight-line locals use the physical definition ID implicitly.
+    if (!immutable(copy) || (copy.destination && copy.destination != i + 1) ||
         copy.carried_address || copy.member_address || copy.element_address ||
         entry.named_result == i || entry.Joins(graph[i].operation->dst)) continue;
     const auto& op = *graph[i].operation;
-    if (!op.RegisterMove(roles.zero) || op.flags || !op.GeneralData() ||
+    if (op.flags || !op.GeneralData() ||
         op.left_stack || op.right_stack || op.left_extension.width ||
         op.LogicalStackWrite() || entry.Aliases(op.dst)) continue;
+    if (op.op == Op::kConstant) {
+      // A literal has no register or memory dependency. Never substitute a
+      // symbolic address or the storage shared by several reaching values.
+      copy.reuse_name = !op.symbolic_pc && (op.bits == 32 || op.bits == 64);
+      continue;
+    }
+    if (!op.RegisterMove(roles.zero)) continue;
     if (copy.right) {
       // Literal width equality matters even for a W write to an X alias.
       // Mutable Phi names and helper reference outputs are never snapshots.
       if (copy.right > i) continue;
       const auto& source = bindings[copy.right - 1];
-      if (!immutable(source) || (!source.reuse_name && source.destination != copy.right) ||
+      if (!immutable(source) || (!source.reuse_name && source.destination && source.destination != copy.right) ||
           source.DefinitionBits(graph[copy.right - 1].operation->bits) != op.bits) continue;
-      copy.destination = source.destination;
+      copy.destination = source.destination ? source.destination : copy.right;
     } else if (!entry.Reads(i, op.right) || entry.Aliases(op.right) ||
                !(entry.signature.inputs & (1u << op.right)) ||
                entry.signature.ParameterBits(op.right) != op.bits) {
@@ -1333,7 +1342,8 @@ PredicateCursor::FlagInputs PredicateCursor::Resolve(std::size_t site, bool bran
       if (repeat || name > i) return false;
       const auto& input = bindings[name - 1];
       return (input.local || input.initialize) && !input.inline_next && !input.selected &&
-             !input.dead && !input.entry_value && !input.direct_return && !input.reuse_name &&
+             !input.dead && !input.entry_value && !input.direct_return &&
+             (!input.reuse_name || graph[name - 1].operation->op == Op::kConstant) &&
              (!input.destination || input.destination == name);
     };
     if (op.op == Op::kSub && !op.left_stack && !op.right_stack && !op.distance &&

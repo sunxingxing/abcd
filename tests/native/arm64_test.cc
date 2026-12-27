@@ -10216,10 +10216,9 @@ void TestCallIndex() {
     const native::CallIndex aliases(pair, native::AddressModel::kFixed, target, solve);
     const auto caller = std::get<Source>(aliases.Recover(0));
     forwarded(caller, x3, 0);
-    CHECK(caller.text.find("const u64 value3 = 1ull;\n  s.x3 = value3;\n  "
-                           "const u64 result = s.load_le<64>(value3,") != std::string::npos);
+    CHECK(caller.text.find("s.x3 = 1ull;\n  const u64 result = s.load_le<64>(1ull,") != std::string::npos);
     CHECK(caller.stateful.result_bits == 64 && !caller.adapter_commits_result);
-    const auto address_load = caller.text.find("result = s.load_le<64>(value3,");
+    const auto address_load = caller.text.find("result = s.load_le<64>(1ull,");
     CHECK(caller.text.find(";\n  s.x0 = result;", address_load) == caller.text.find(';', address_load));
     const auto read = caller.text.find("read_1(s, address3)");
     CHECK(read < address_load && read == caller.text.rfind("read_1(s, address3)"));

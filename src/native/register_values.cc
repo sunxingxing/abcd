@@ -2830,8 +2830,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     }
     binding.write_state = group.storage == Storage::kMirrored &&
                           (mode != JoinMode::kStateRegions || info[binding.destination].observed);
-    if (!projection.named_moves && flow_.graph[i].operation->RegisterMove(roles_.zero))
-      projection.named_moves = true;
+    if (!projection.has_reusable_values) {
+      const auto& op = *flow_.graph[i].operation;
+      projection.has_reusable_values = op.op == Op::kConstant || op.RegisterMove(roles_.zero);
+    }
     // Only a role shared by every live definition can name the SSA web.
     const auto role = binding.integer_role == Role::kUnknown
                           ? IntegerResultRole(*flow_.graph[i].operation)
@@ -4167,6 +4169,8 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
         continue;
       }
       const auto& inputs = *transfer;
+      if (state_locals && !result.has_reusable_values)
+        result.has_reusable_values = op.op == Op::kConstant || op.RegisterMove(roles.zero);
       if (result.extra_outputs) {
         // The backward walk marked private definitions. The remaining
         // definitions must be committed even if the ABI permits clobbering.

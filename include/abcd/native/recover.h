@@ -695,8 +695,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   std::vector<artifact::AddressStep> steps;
   if (!arguments.empty() && (!layout.parameter_layouts.empty() || !layout.element_layouts.empty()))
     steps = PlanAddressSteps(flow, reads, target.roles, layout, arguments);
-  if (layout.scalars.named_moves && layout.stateful.signature.result_bits)
-    PlanCopyNames(layout, flow.graph, target.roles);
+  if (layout.scalars.has_reusable_values && layout.stateful.signature.result_bits)
+    PlanValueReuse(layout, flow.graph, target.roles);
   if (!layout.points.empty() && !layout.scalars.bindings.empty())
     PlanLoopPublications(layout, flow.graph, target.roles);
   auto result = target.render({flow.graph, layout, instructions, target.data_order,

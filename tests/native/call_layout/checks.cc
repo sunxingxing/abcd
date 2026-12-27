@@ -273,10 +273,10 @@ void CheckSource(unsigned i, const Layout& layout, const Json& rows, const std::
     Require(Count(caller, "s.x1") == 2, caller);
   } else {
     effect(64, {32, 64});
-    Ordered(caller, {"const u64 value3 = 7ull;",
-                     "const u32 call_result4 = " + scalar("middle") + "(input0, u32(value2));",
+    Require(caller.find("value3") == string::npos, caller);
+    Ordered(caller, {"const u32 call_result4 = " + scalar("middle") + "(input0, u32(value2));",
                      "const u64 call_result5 = " + scalar("worker") + "(u64(call_result4), value2);",
-                     "const u64 result = call_result5 + value3;", "s.x0 = result;",
+                     "const u64 result = call_result5 + 7ull;", "s.x0 = result;",
                      "s.x1 = 17ull;", "s.x2 = 19ull;", "return result;"});
     Require(Count(caller, "s.x1") == 2 && Count(caller, "s.x2") == 1, caller);
   }

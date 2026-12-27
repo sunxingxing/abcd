@@ -112,8 +112,8 @@ struct ScalarBinding {
   // a naming fact only, never a license to substitute its original base.
   bool loaded_address : 1 = false;
   bool returned_address : 1 = false;
-  // The immutable copy shares its source name. Destination points directly
-  // to the defining local or the first copy of a by-value parameter.
+  // Destination points directly to a defining local, a literal producer
+  // or the first copy of a by-value parameter. No intermediate storage.
   bool reuse_name : 1 = false;
   // Identifies the operation producing a local, not its storage type.
   enum class IntegerRole : std::uint8_t {
@@ -197,8 +197,8 @@ struct ScalarPlan {
   // be visible to the next fault site, even for the eventual result slot.
   std::uint8_t read_transform_bits = 0, read_count = 0;
   bool publish_last_read = false;
-  // Live register copies may have a private name even without a state write.
-  bool named_moves = false;
+  // Live moves and literals may have private names even without state writes.
+  bool has_reusable_values = false;
   // The dual case computes a value before the final store.
   bool computed_store = false;
   std::uint8_t memory_inputs = 0, wide_memory_inputs = 0;
@@ -254,7 +254,7 @@ struct ScalarPlan {
   std::optional<std::uint64_t> constant_result;
 };
 struct ControlLayout;
-void PlanCopyNames(ControlLayout& layout, std::span<const Point> graph, const RegisterRoles& roles);
+void PlanValueReuse(ControlLayout& layout, std::span<const Point> graph, const RegisterRoles& roles);
 ScalarPlan PlanScalarLocals(std::span<const Point> graph,
                             const RegisterRoles& roles,
                             ScalarConvention convention,

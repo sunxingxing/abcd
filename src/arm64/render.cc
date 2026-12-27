@@ -841,10 +841,11 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
   const auto& plan = function.layout;
   if (name && name <= plan.scalars.bindings.size()) {
     if (const auto& copy = plan.scalars.bindings[name - 1]; copy.reuse_name) {
-      name = copy.destination;
+      if (copy.destination) name = copy.destination;
       if (plan.scalars.bindings[name - 1].reuse_name) {
-        const auto& move = *function.graph[name - 1].operation;
-        return EntryValue(plan, move.right, move.bits);
+        const auto& source = *function.graph[name - 1].operation;
+        if (source.op == Op::kConstant) return Constant(source.value, source.bits);
+        return EntryValue(plan, source.right, source.bits);
       }
     }
     const auto& binding = plan.scalars.bindings[name - 1];
@@ -4063,7 +4064,7 @@ native::Result Render(const native::StructuredFunction& function) {
     if (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].reuse_name) {
       if (!folded.text.empty())
         return Failure{point.Word(i) * 4, "unconsumed_scalar", artifact::Stage::kRender};
-      // A private move contributes only its SSA identity. Mirrored moves
+      // A private definition contributes only its SSA identity. Mirrored values
       // still commit here, before any subsequent fault or external call.
       if (plan.scalars.bindings[i].write_state)
         emit("  " + Reg(o.dst, 64) + " = " + LocalName(function, i + 1) + ";\n");
