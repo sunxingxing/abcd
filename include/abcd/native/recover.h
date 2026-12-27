@@ -1102,7 +1102,8 @@ class CallIndex {
   CallIndex(CallIndex&&) noexcept;
   CallIndex& operator=(CallIndex&&) noexcept;
   Result Recover(std::size_t index, std::vector<artifact::FunctionArgument>* arguments = nullptr,
-                 std::uint32_t inputs = 0, std::span<const artifact::DataWindow> windows = {}) const;
+                 std::uint32_t inputs = 0, std::span<const artifact::DataWindow> windows = {},
+                 artifact::ReadingBody* reading = nullptr) const;
   std::optional<artifact::CheckedSource> RecoverChecked(std::size_t index) const;
   std::optional<artifact::EntryRegion> RecoverEntry(std::size_t index) const;
   std::optional<artifact::GuardedDispatch> RecoverDispatch(
@@ -1431,7 +1432,9 @@ class CallIndex {
   const AddressEntry* FindAddress(Location key) const;
   Result RecoverRoot(std::size_t index, detail::CheckedReturns* checked,
                      std::vector<artifact::FunctionArgument>* arguments = nullptr,
-                     std::uint32_t inputs = 0, std::span<const artifact::DataWindow> windows = {}) const;
+                     std::uint32_t inputs = 0, std::span<const artifact::DataWindow> windows = {},
+                     artifact::ReadingBody* reading = nullptr) const;
+  artifact::ReadingBody ReadControl(std::size_t index, const Flow& flow) const;
   void PlanCleanups(std::size_t index, const Flow& flow,
                     detail::CallEffects& effects) const;
   std::optional<Failure> Resolve(std::size_t index, Flow& flow,

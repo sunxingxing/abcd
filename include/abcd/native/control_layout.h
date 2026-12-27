@@ -523,6 +523,7 @@ struct SubobjectUse {
   bool operator==(const SubobjectUse&) const = default;
 };
 struct ControlLayout {
+  std::span<const artifact::ReadingCall> reading_calls{};
   std::span<const artifact::DispatchTarget> dispatch_targets{};
   std::uint32_t dispatch_return_checks = 0;
   std::span<const std::size_t> checked_dependencies{};

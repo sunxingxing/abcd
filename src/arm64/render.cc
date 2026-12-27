@@ -3189,6 +3189,7 @@ native::Result Render(const native::StructuredFunction& function) {
   FoldedExpression folded;
   string return_statement =
       plan.scalars.result_storage_bits ? "return result;\n" : "return;\n";
+  if (!plan.reading_calls.empty()) return_statement = "return_to(s.x30, s);\n";
   if (plan.dispatch_return_checks) {
     const auto condition = ReturnCondition(body, plan.dispatch_return_checks);
     return_statement = "return (" + condition + ") ? void() : s.incomplete_return();\n";
@@ -3394,6 +3395,11 @@ native::Result Render(const native::StructuredFunction& function) {
         i = part.first;
         end = part.end;
       } else if (part.kind == native::LayoutRange::Kind::kBeginScope) {
+        if (!plan.reading_calls.empty()) {
+          emit("  loop_" + to_string(part.first) + ": {\n");
+          enter_scope();
+          continue;
+        }
         emit(plan.addresses.Registers() || plan.index_inputs || scalar.result_bits ||
                      stateful.result_bits || !plan.frame.slots.empty() || !plan.scalars.bindings.empty()
                  ? "  [&] {\n"
@@ -3401,9 +3407,10 @@ native::Result Render(const native::StructuredFunction& function) {
         enter_scope();
       } else if (part.kind == native::LayoutRange::Kind::kEndScope) {
         indent -= 2;
-        emit("  }();\n");
+        emit(plan.reading_calls.empty() ? "  }();\n" : "  }\n");
       } else if (part.kind == native::LayoutRange::Kind::kLeave) {
-        emit("  return;\n");
+        if (plan.reading_calls.empty()) emit("  return;\n");
+        else emit("  break loop_" + to_string(part.first) + ";\n");
       } else if (part.kind == native::LayoutRange::Kind::kLoop) {
         emit("  for (;;) {\n");
         enter_scope();
@@ -3579,6 +3586,26 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.op == Op::kCall || o.op == Op::kTailCall) {
+      if (!plan.reading_calls.empty()) {
+        const auto offset = point.Word(i) * 4;
+        const auto call = std::ranges::lower_bound(plan.reading_calls, offset, {},
+                                                   &artifact::ReadingCall::offset);
+        if (call == plan.reading_calls.end() || call->offset != offset)
+          return Failure{offset, "missing_reading_call", artifact::Stage::kRender};
+        string destination;
+        if (call->target_register) destination = Reg(*call->target_register, 64);
+        else if (call->function) {
+          destination = "function_" + to_string(*call->function);
+          if (!call->symbol.empty() && call->symbol.find_first_not_of(
+                  "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == string::npos)
+            destination += "[" + string(call->symbol) + "]";
+        } else destination = Constant(call->address->value, 64);
+        // The operand is read before BLR replaces LR, including BLR X30.
+        const auto site = ", site=+" + to_string(offset) + ");\n";
+        if (call->tail) emit("  tail_transfer(" + destination + ", s" + site);
+        else emit("  s = normal_return_of(" + destination + ", s" + site);
+        continue;
+      }
       if (!o.symbolic_pc && !o.value)
         return Failure{point.Word(i) * 4, "unresolved_call",
                        artifact::Stage::kRender};

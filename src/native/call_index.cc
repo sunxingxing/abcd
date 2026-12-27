@@ -762,9 +762,54 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
                                    checks, std::move(dependencies)};
 }
 
+artifact::ReadingBody CallIndex::ReadControl(std::size_t index, const Flow& flow) const {
+  const auto& fn = functions_[index];
+  if (model_ != AddressModel::kFixed || fn.exceptions || fn.fragmented_instructions ||
+      !fn.calls.empty() || flow.calls.empty() || flow.has_register_jumps ||
+      flow.has_authenticated_calls || flow.supervisor_calls) return {};
+  const auto* start = std::get_if<artifact::VirtualAddress>(&fn.start);
+  if (!start || fn.code.size() > UINT64_MAX - start->value) return {};
+  // No ABI facts from a failed solve survive. Only use the decoded operands
+  // and local control edges. In particular, op.value may now contain a link.
+  artifact::ReadingBody result;
+  result.calls.reserve(flow.calls.size());
+  for (std::size_t i = 0; i < flow.graph.size(); ++i) {
+    const auto& point = flow.graph[i];
+    if (!point.operation) continue;
+    const auto& op = *point.operation;
+    if (op.TransformsLink() || (op.op == Op::kReturn && op.left != target_.roles.link)) return {};
+    if (op.op != Op::kCall && op.op != Op::kTailCall) continue;
+    artifact::ReadingCall call{point.Word(i) * 4, op.op == Op::kTailCall};
+    if (op.register_target) {
+      if (op.left >= target_.roles.size || op.left == target_.roles.zero) return {};
+      call.target_register = op.left;
+    } else {
+      const auto address = detail::RelativeTarget(start->value + call.offset, op.displacement);
+      if (!address) return {};
+      call.address = artifact::VirtualAddress{*address};
+      if (const auto* entry = FindAddress({0, *address});
+          entry && !functions_[entry->index].preemptible) {
+        call.function = entry->index;
+        call.symbol = functions_[entry->index].name;
+      }
+    }
+    result.calls.push_back(call);
+  }
+  if (result.calls.size() != flow.calls.size()) return {};
+  auto layout = PlanControl(flow.graph);
+  layout.reading_calls = result.calls;
+  auto rendered = target_.render({flow.graph, layout, flow.instructions, target_.data_order});
+  auto* source = std::get_if<Source>(&rendered);
+  if (!source) return {};
+  result.text = std::move(source->text);
+  return result;
+}
+
 Result CallIndex::Recover(std::size_t index, std::vector<artifact::FunctionArgument>* arguments,
-                          std::uint32_t inputs, std::span<const artifact::DataWindow> windows) const {
-  return RecoverRoot(index, nullptr, arguments, inputs, windows);
+                          std::uint32_t inputs, std::span<const artifact::DataWindow> windows,
+                          artifact::ReadingBody* reading) const {
+  if (reading) *reading = {};
+  return RecoverRoot(index, nullptr, arguments, inputs, windows, reading);
 }
 
 std::optional<artifact::CheckedSource> CallIndex::RecoverChecked(std::size_t index) const {
@@ -809,12 +854,14 @@ std::vector<std::size_t> CallIndex::InitialFunctionTable(const artifact::DataWin
 
 Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked,
                               std::vector<artifact::FunctionArgument>* arguments, std::uint32_t inputs,
-                              std::span<const artifact::DataWindow> windows) const {
+                              std::span<const artifact::DataWindow> windows,
+                              artifact::ReadingBody* reading) const {
   if (index >= functions_.size())
     return Failure{0, "invalid_function", Stage::kRange};
   // Iterative Tarjan traversal. Completed children of an open component
   // retain their graph until its root closes. Ordinary leaves stay local.
   CallFrame root{index};
+  bool decoded = false;
   auto* return_checks = checked ? &checked->registers : nullptr;
   root.effects.checked = checked;
   root.effects.return_checks = return_checks;
@@ -877,6 +924,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       if (auto failure = DecodeFlow(fn.code, target_.decode, frame.flow, base,
                                     fn.calls, fn.embedded_data))
         return failure;
+      if (&frame == &root) decoded = true;
       if (frame.flow.has_register_targets) {
         const auto* section = std::get_if<artifact::SectionOffset>(&fn.start);
         const auto start =
@@ -1038,6 +1086,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   };
   if (auto failure = enter(root)) {
     publish(index, {Summary::kUnproven});
+    if (reading && decoded) *reading = ReadControl(index, root.flow);
     return *failure;
   }
   using Step = graph::ComponentStep<std::size_t>;
@@ -1264,7 +1313,9 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   if (!graph::VisitComponentTree(
           std::size_t{0}, advance, [](auto slot) { return slot; },
           [&](auto slot) -> auto& { return at(slot).low; }, finish))
-    return reject();
+    output.emplace(reject());
+  if (reading && decoded && std::holds_alternative<Failure>(*output))
+    *reading = ReadControl(index, root.flow);
   return std::move(*output);
 }
 }  // namespace abcd::native

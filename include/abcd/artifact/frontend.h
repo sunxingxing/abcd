@@ -606,6 +606,20 @@ struct FunctionArgument {
   unsigned slot;
   std::optional<std::uint64_t> file_slot;
 };
+// Reading evidence has no callable contract. Names borrow the current image.
+struct ReadingCall {
+  std::size_t offset;
+  bool tail;
+  std::optional<unsigned> target_register{};
+  std::optional<VirtualAddress> address{};
+  std::optional<std::size_t> function{};
+  std::string_view symbol{};
+};
+struct ReadingBody {
+  std::string text;
+  std::vector<ReadingCall> calls;
+};
+
 struct DispatchTarget {
   std::size_t function;
   std::uint64_t address;
@@ -628,7 +642,8 @@ class Backend {
   virtual ~Backend() = default;
   virtual Description Describe() const = 0;
   virtual std::span<const Function> Functions() const = 0;
-  virtual Result Recover(std::size_t index, std::vector<FunctionArgument>* arguments = nullptr) const = 0;
+  virtual Result Recover(std::size_t index, std::vector<FunctionArgument>* arguments = nullptr,
+                         ReadingBody* reading = nullptr) const = 0;
   virtual std::vector<std::size_t> InitialFunctionTable(VirtualAddress) const { return {}; }
   // Optional companion for a strict definition. Only pass the finished
   // observation for that target from this backend's current module.

@@ -46,6 +46,47 @@ void Check(const Json& row, const char* refusal, const string& output) {
           output + ": expected refusal " + expected.dump() + ", got " + row.dump());
 }
 
+void ReadingControl(const Tools& tools, bool big) {
+  const auto program =
+      Function("opaque", "blr x1\nstr w0,[x2]\nret") +
+      Function("caller", "bl opaque\ncbz w0,1f\nstr w0,[x3]\n1: ret") +
+      Function("wrapper", "b caller") +
+      Function("cycle", "bl cycle\nbl opaque\nret") +
+      Function("outside", "bl unnamed\nret") +
+      Function("jump", "br x1") +
+      Function("ordinary", "mov w0,#7\nret") +
+      "unnamed:\n  ret\n";
+  Link("reading", program, big);
+  const string output = big ? "reading-be" : "reading-le";
+  const auto rows = Entries(tools, "reading", output);
+  auto body = [&](const char* name) {
+    const auto& row = rows.at(name);
+    Require(row.contains("refused") && !row.contains("source") &&
+            row.at("recovery_level") == "conservative", row.dump());
+    const auto& reading = row.at("reading");
+    Require(!reading.at("executable").get<bool>() && reading.at("effects") == "unknown" &&
+            reading.at("continuation") == "normal_return_only", reading.dump());
+    return cli_fixture::Read(fs::path(output) / reading.at("path").get<string>());
+  };
+  const auto child = body("opaque");
+  Require(child.find("normal_return_of(s.x1") < child.find("s.store_") &&
+          child.find("s.store_") < child.find("return_to(s.x30"), child);
+  const auto caller = body("caller");
+  Require(caller.find("[opaque]") < caller.find("if (") && caller.find("if (") < caller.find("s.store_") &&
+          caller.find("s.store_") != string::npos, caller);
+  const auto tail = body("wrapper");
+  Require(tail.find("tail_transfer(") != string::npos && tail.find("[caller]") != string::npos &&
+          tail.find("normal_return_of(") == string::npos, tail);
+  const auto recursive = body("cycle");
+  Require(recursive.find("[cycle]") < recursive.find("[opaque]") &&
+          recursive.find("[opaque]") != string::npos, recursive);
+  const auto& calls = rows.at("outside").at("reading").at("calls");
+  Require(calls.size() == 1 && calls.front().contains("target_va") &&
+          !calls.front().contains("function"), calls.dump());
+  Require(!rows.at("jump").contains("reading") && !rows.at("ordinary").contains("reading") &&
+          rows.at("ordinary").at("recovery_level") == "strict", output);
+}
+
 void SealedReads(const Tools& tools, bool big) {
   struct Case {
     string name, body;
@@ -309,6 +350,7 @@ int main(int argc, char** argv) try {
   cli_fixture::Workspace workspace;
   for (bool big : {false, true}) {
     SealedReads(tools, big);
+    ReadingControl(tools, big);
     CallbackArguments(tools, big);
     RegisterJumps(tools, big);
   }

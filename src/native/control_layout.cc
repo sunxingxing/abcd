@@ -346,13 +346,13 @@ ControlLayout BuildLayout(std::span<const Point> graph,
         using Kind = LayoutRange::Kind;
         using Action = graph::Structure;
         if (event.kind == Action::kLeave) {
-          result.ranges.push_back({Kind::kLeave});
+          result.ranges.push_back({Kind::kLeave, event.block});
           continue;
         }
         bool pretest = false;
         if (event.kind == Action::kLoop) {
           if (control.LocalScope(event.block))
-            result.ranges.push_back({Kind::kBeginScope});
+            result.ranges.push_back({Kind::kBeginScope, event.block});
           // A verified header with only a predicate and a direct local
           // exit can express its complementary arm as the loop condition.
           // Never move a computation prefix or an enclosing-loop exit.

@@ -293,6 +293,11 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   Json mappings = Json::array();
   Json releases = Json::array();
   for (auto& entry : projected.at("entries")) {
+    if (entry.contains("reading")) {
+      const auto path = entry.at("reading").at("path").get<string>();
+      Require(cli_fixture::Read(fs::path(dir) / path) == cli_fixture::Read(fs::path(linux_dir) / path),
+              "environment changed reading body " + path);
+    }
     if (entry.contains("guarded_dispatch")) {
       const auto path = entry.at("guarded_dispatch").at("path").get<string>();
       Require(cli_fixture::Read(fs::path(dir) / path) == cli_fixture::Read(fs::path(linux_dir) / path),
@@ -344,6 +349,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   std::set<string> runtime{"application_start", "allocate_pages", "release_pages"};
   std::vector<quality::Translation> code;
   Json functions = Json::object(), startup = Json::object();
+  Json levels = {{"strict", 0}, {"interface", 0}, {"conservative", 0}, {"partial", 0}, {"none", 0}};
   unsigned index = 0, recovered = 0;
   for (const auto& entry : manifest.at("entries")) {
     const auto name = entry.at("symbol").get<string>();
@@ -352,6 +358,20 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
     Require(entry.at("id") == "function_" + std::to_string(index), "function index");
     auto& row = (system ? startup : functions)[name];
     row = entry;
+    const auto level = row.at("recovery_level").get<string>();
+    if (!system) levels.at(level) = levels.at(level).get<unsigned>() + 1;
+    Require((level == "strict") == row.contains("source"), row.dump());
+    if (row.contains("reading")) {
+      const auto& reading = row.at("reading");
+      Require(row.contains("refused") && reading.at("executable") == false &&
+              reading.at("effects") == "unknown", row.dump());
+      const auto text = cli_fixture::Read(fs::path(dir) / reading.at("path").get<string>());
+      for (const auto& edge : reading.at("calls")) {
+        const auto site = "site=+" + edge.at("byte_offset").dump() + ");";
+        Require(Count(text, site) == 1, name + ": missing or repeated transfer " + site);
+      }
+      row["reading_text"] = text;
+    }
     if (entry.contains("source")) {
       Require(!entry.contains("refused"), name);
       auto source = cli_fixture::Read(fs::path(dir) / entry.at("source").get<string>());
@@ -473,6 +493,14 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
     ++signatures;
   }
   if (level != "-O0") Require(groups == 2 && signatures == 1, "lost observed callback shapes");
+  Require(levels.at("partial") == 0 && levels.at("none") == 0, levels.dump());
+  if (!ledger && level == "-Os") {
+    const auto& text = functions.at("build_region").at("reading_text").get_ref<const string&>();
+    const auto leave = text.find("break loop_");
+    Require(leave != string::npos, text);
+    const auto label = text.substr(leave + 6, text.find(';', leave) - leave - 6);
+    Require(text.find(label + ": {") < leave, text);
+  }
   Compare(tools, app, functions, code, dir);
   if (!ledger && level != "-O0") ReplayRoutes(tools, functions, dir);
   if (ledger && level != "-O0")
@@ -486,6 +514,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   if (app.name == "ledger" && level != "-O0")
     Require(functions.at("lookup").at("model_batches_matched") == 16, "lost lookup coverage");
   return {{"language", language}, {"optimization", level}, {"original_batches_matched", 16},
+          {"business_levels", std::move(levels)},
           {"indirect_boundaries", indirect}, {"verified_callback_origins", origins},
           {"unresolved_register_targets", unresolved}, {"abi_callback_origins", full_origins},
           {"distinct_callback_origins", covered},

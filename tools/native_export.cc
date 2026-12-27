@@ -555,7 +555,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             row["offset"] = rel->offset;
           } else
             row["va"] = std::get<artifact::VirtualAddress>(f.start).value;
-          const auto recovered = backend.Recover(entries.size(), &function_arguments);
+          artifact::ReadingBody reading;
+          const auto recovered = backend.Recover(entries.size(), &function_arguments, &reading);
           if (const auto* source = std::get_if<artifact::Source>(&recovered)) {
             return_uses.Observe(entries.size(), *source);
             callbacks.Observe(entries.size(), *source);
@@ -622,6 +623,25 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           } else {
             auto failure = std::get<artifact::Failure>(recovered);
             row["refused"] = failure.reason;
+            if (!reading.text.empty()) {
+              const auto path = id + ".reading.txt";
+              if (!Write(*output / path,
+                         "// Reading only. State s includes registers, flags and memory.\n"
+                         "// Calls have unknown signatures and effects. Targets are read before setting LR.\n"
+                         "// Only a normal return reaches the next statement. A call may throw or never return.\n"
+                         "// return_to and tail_transfer end this path without proving an ABI return.\n" +
+                         reading.text)) return fail("write_reading_body");
+              Json calls = Json::array();
+              for (const auto& call : reading.calls) {
+                Json edge{{"byte_offset", call.offset}, {"tail", call.tail}};
+                if (call.target_register) edge["target_register"] = *call.target_register;
+                if (call.address) edge["target_va"] = call.address->value;
+                if (call.function) edge["function"] = *call.function;
+                calls.push_back(std::move(edge));
+              }
+              row["reading"] = {{"path", path}, {"calls", std::move(calls)}, {"executable", false},
+                                {"effects", "unknown"}, {"continuation", "normal_return_only"}};
+            }
             if (failure.call_origin) {
               const auto& origin = *failure.call_origin;
               callback_inputs.emplace(entries.size(), origin.entry_register);
@@ -792,6 +812,25 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               !Write(*output / entry.at("source").get<std::string>(), view, std::ios::app))
             return fail("write_return_view");
         }
+        // Evidence levels describe the strongest available representation.
+        // Human readability and differential execution are separate metrics.
+        Json levels = {{"strict", 0}, {"interface", 0}, {"conservative", 0},
+                       {"partial", 0}, {"none", 0}};
+        for (auto& entry : entries) {
+          const auto level = entry.contains("source") ? "strict"
+              : entry.contains("checked_return") ? "interface"
+              : entry.contains("reading") ? "conservative"
+              : entry.contains("entry_region") || entry.contains("guarded_dispatch") ? "partial" : "none";
+          entry["recovery_level"] = level;
+          levels.at(level) = levels.at(level).get<std::size_t>() + 1;
+          if (!entry.contains("reading")) continue;
+          for (auto& edge : entry.at("reading").at("calls")) {
+            if (!edge.contains("function")) continue;
+            const auto& callee = entries.at(edge.at("function").get<std::size_t>());
+            if (callee.contains("refused")) edge["target_refusal"] = callee.at("refused");
+          }
+        }
+        report["recovery_levels"] = std::move(levels);
         report["written"] = emitted;
         if (checked_returns) report["checked_returns"] = checked_returns;
         if (regions) report["entry_regions"] = regions;
