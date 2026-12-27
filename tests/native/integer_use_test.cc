@@ -273,6 +273,46 @@ void CheckFieldPrefixes() {
   }
 }
 
+void CheckShiftedPrefixes() {
+  using abcd::native::Shift;
+  Operation op{};
+  op.left = 1;
+  for (unsigned bits : {32u, 64u}) {
+    op.bits = bits;
+    for (Op kind : {Op::kAdd, Op::kSub, Op::kOr, Op::kXor, Op::kAndNot,
+                    Op::kAnd, Op::kOrNot, Op::kXorNot, Op::kAddCarry}) {
+      op.op = kind;
+      const bool copies = kind == Op::kAdd || kind == Op::kSub || kind == Op::kOr ||
+                          kind == Op::kXor || kind == Op::kAndNot;
+      for (auto shift : {Shift::kLeft, Shift::kRight, Shift::kArithmetic, Shift::kRotate}) {
+        op.shift = shift;
+        for (unsigned distance = 0; distance <= bits; ++distance) {
+          op.distance = distance;
+          for (unsigned rhs : {1u, 2u}) {
+            op.right = rhs;
+            const auto copy = ScalarTransfer::PreservedPrefix(op);
+            const unsigned width = distance >= 32 ? 32 : distance >= 16 ? 16 : distance >= 8 ? 8 : 0;
+            Check(copy.bits == (copies && shift == Shift::kLeft && distance < bits ? width : 0));
+            if (!copy.bits) continue;
+            Check(copy.reg == op.left);
+            const auto mask = UINT64_MAX >> (64 - copy.bits);
+            const auto data = std::array<std::uint64_t, 5>{0, 1, mask, ~mask, UINT64_MAX};
+            for (auto left : data) {
+              for (auto right : data) {
+                if (rhs == op.left && left != right) continue;
+                const auto result = ScalarTransfer::Evaluate(op, left, right);
+                Check(!((result ^ left) & mask));
+                if (!left && copy.preserves_zero) Check(!result);
+              }
+            }
+            Check(copy.preserves_zero == (kind == Op::kAndNot || rhs == op.left));
+          }
+        }
+      }
+    }
+  }
+}
+
 void CheckArithmetic() {
   Operation op{};
   op.left = op.extra = 1;
@@ -355,6 +395,7 @@ int main() {
   CheckOrigins();
   CheckFrameOrigins();
   CheckFieldPrefixes();
+  CheckShiftedPrefixes();
   CheckArithmetic();
   CheckPredicates();
 }

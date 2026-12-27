@@ -716,6 +716,12 @@ struct Operation {
                : bits;
   }
   bool GeneralData() const { return data_view == RegisterView::kGeneral; }
+  // A zero prefix of the right operand leaves the same prefix of the
+  // left operand intact. This says nothing about flag side effects.
+  bool PreservesLeftPrefix() const {
+    return op == Op::kAdd || op == Op::kSub || op == Op::kOr ||
+           op == Op::kXor || op == Op::kAndNot;
+  }
   // A zero-register OR moves one register at the encoded operand width.
   // Only the full-width form is also a pointer identity.
   bool RegisterMove(unsigned zero) const {

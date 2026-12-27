@@ -201,7 +201,6 @@ struct ScalarTransfer {
   // every bit in that prefix survives. This is stronger than dependence.
   static LowCopy PreservedPrefix(const Operation& op) {
     if (op.left_stack || op.right_stack || op.symbolic_pc ||
-        (op.distance && op.op != Op::kInsert) ||
         op.left_extension.width || op.right_extension.width ||
         op.left_view != RegisterView::kGeneral || !op.GeneralData() ||
         (op.bits != 32 && op.bits != 64)) return {};
@@ -214,6 +213,15 @@ struct ScalarTransfer {
       source = op.dst;
       width = op.distance;
       preserves_zero = !op.value;
+    } else if (op.distance) {
+      // The shifted register contributes zero below the shift distance.
+      // No carry or borrow can enter this prefix from above. BIC also
+      // preserves a complete zero regardless of the other register.
+      if (op.immediate || op.shift != Shift::kLeft || op.distance >= op.bits ||
+          !op.PreservesLeftPrefix())
+        return {};
+      width = op.distance;
+      preserves_zero = op.op == Op::kAndNot || op.left == op.right;
     } else if (BitFieldTransfer(op.op)) {
       const auto field = op.field;
       if (op.immediate || !field.width || field.source + field.width > op.bits ||

@@ -2353,21 +2353,23 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
   const auto accumulator = o.op == Op::kMultiplyAdd || o.op == Op::kMultiplySub
                                ? operand(o.extra, {}, binding.accumulator, o.bits)
                                : string{};
-  // Only an ignored entry operand is free to take the representative
-  // distance zero. Never erase a locally redefined count or a Phi.
-  const bool identity_shift = (o.op == Op::kAsr || o.op == Op::kRor ||
-                               o.op == Op::kLsl || o.op == Op::kLsr) &&
-      !o.immediate && !binding.right && scalar.result_bits && o.right < 32 &&
-      o.right != scalar.result_register &&
-      !(plan.scalars.local_outputs & (1u << o.right)) &&
-      (plan.scalars.ignored_inputs & (1u << o.right));
+  // A dead entry input can take the representative zero. A local
+  // definition or Phi in the same register is a different operand.
+  const bool identity = scalar.result_bits && plan.scalars.ignored_inputs &&
+      !binding.right && !o.immediate && !o.flags && !o.right_stack &&
+      o.right < 32 && o.right != scalar.result_register &&
+      ((plan.scalars.ignored_inputs & ~plan.scalars.local_outputs) & (1u << o.right)) &&
+      (o.op == Op::kAsr || o.op == Op::kRor || o.op == Op::kLsl || o.op == Op::kLsr ||
+       (o.PreservesLeftPrefix() && o.distance && o.shift == native::Shift::kLeft &&
+        !o.left_extension.width && !o.right_extension.width && !o.left_stack &&
+        !o.symbolic_pc && !commute && !element && !local_element && !computed));
   // A chain transfers its growing buffer through every left operand. Flag
   // writers still need the original operand below, even when Rd aliases it.
   auto value = child ? SubobjectAddress(plan, child->view)
                : binding.reuse_field_address
                    ? FieldName(plan, *plan.Field(o.left, static_cast<std::int64_t>(o.value), {})) + ".address"
                : carry ? carry_value()
-               : identity_shift ? std::move(left)
+               : identity ? std::move(left)
                : element || local_element || computed ? std::move(right)
                : factor ? std::move(left) + " * " + Constant(factor, o.bits)
                : o.DerivesFrameAddress() && !o.flags && !o.StackRegisterOffset()

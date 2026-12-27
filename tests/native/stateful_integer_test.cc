@@ -102,6 +102,13 @@ std::vector<Probe> IntegerProbes() {
   }
   result.push_back({"sbfx x0,x0,#32,#8\nasrv x0,x0,x1\nlsr x0,x0,#63",
                     {" >> 63"}, {"input1", "s.x1", "asr_masked"}, false, true, 64});
+  // A shifted contribution starts immediately above or at the sign
+  // bit. Only the former permits the second argument to disappear.
+  for (const string op : {"add", "sub", "orr", "eor", "bic"}) {
+    const auto start = op + " x0,x0,x1,lsl #";
+    result.push_back({start + "16\nsxth x0,w0", {"short("}, {"input1", "s.x1", " << 16"}, false, true});
+    result.push_back({start + "15\nsxth x0,w0", {"short(", "input1", " << 15"}, {}, false, true});
+  }
   // CMP is the final consumer of the first result. One layout bypasses
   // the flag update, but both paths overwrite the register before RET.
   result.push_back({"add x0,x0,x1\ncmp x0,x1\nmov x0,x1",
