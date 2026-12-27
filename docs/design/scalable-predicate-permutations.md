@@ -4,7 +4,21 @@
 
 非流式 SVE 的 `REV Pd.T, Pn.T` 对应 Arm ARM64 指令清单 2026-03 的 `rev_p_p_`。掩码为 `0xff3ffe10`，匹配值为 `0x05344000`。位 23 至 22 选择 B、H、S、D。只读取一个 P 源，按当前向量长度反转元素顺序，组内各位顺序保持不变。复用 `native::LanePermutation`，源索引为元素数减一再减目标索引。读取长度或输入失败时不写目标。就地操作先完成所有读取再写回，不修改条件标志或同编号的其他寄存器组。
 
-[解码测试](../../tests/native/arm64_test.cc)枚举 4 × 16 × 16 个合法编码，核对特性启禁、状态效果和相邻编码隔离。[执行测试](../../tests/native/sve_predicate_reverse_test.cc)以独立逐位模型和 QEMU 11.1.4 原指令对照回编译结果。128 个不同编码覆盖所有编号、同源目标和异源目标，使用 5 组输入、两种端序以及 19 组 CPU 与向量长度，共 24320 次匹配。设置 `ABCD_ARM64_EVIDENCE` 可生成 `sve_predicate_reverse.le.json` 与 `sve_predicate_reverse.be.json`。该证据尚未纳入历史聚合报告，未验证流式模式。
+[解码测试](../../tests/native/arm64_test.cc)枚举 4 × 16 × 16 个合法编码，核对特性启禁、状态效果和相邻编码隔离。[执行测试](../../tests/native/sve_predicate_reverse_test.cc)以独立逐位模型和 QEMU 11.1.4 原指令对照回编译结果。128 个不同编码覆盖所有编号、同源目标和异源目标，使用 5 组输入、两种端序以及 19 组 CPU 与向量长度，共 24320 次匹配。设置 `ABCD_ARM64_EVIDENCE` 可生成 `sve_predicate_reverse.le.json` 与 `sve_predicate_reverse.be.json`。
+
+### 用 C++ 扩展覆盖报告
+
+在已配置交叉工具链、QEMU 和 ccache 的环境中运行以下命令。最后两个参数为已有报告和待创建的新文件。省略两者只运行检查。
+
+```sh
+"$build/native_sve_predicate_reverse_test" "$build/abcd" clang++ "$PWD/include" \
+  "$base/logs/arm64-coverage-sve-predicate-permute-11426893.json" \
+  "$base/logs/arm64-coverage-sve-predicate-reverse-1a892174.json"
+```
+
+程序在本次大小端执行成功后才导入现场记录，验证指令字、输入摘要、模拟器版本、CPU、向量长度及执行次数。另对 1024 个合法机器字分别验证基线、显式 SVE 和组合特性配置。只接受指定 2026-03 清单中未验证的目标行，拒绝重复导入。按规范形式更新指令组、架构修订、特性三个维度，各 CPU 和端序只计一次。该扩展独立于旧版聚合脚本，不能用旧脚本重新生成的基础报告覆盖它。
+
+从历史报告增量更新后，4331 项中部分验证 2207 项，未验证 2124 项。SVE 组共 829 项，其中部分验证 42 项。REV P 仍缺完整运行状态证明，未验证流式模式。其他 4330 行沿用输入报告，没有重新执行。独立版本测试在 18 个显式启用 SVE 的架构修订下各比较 43680 个谓词机器字，仅证明汇编一致性。
 
 ## 双源排列
 

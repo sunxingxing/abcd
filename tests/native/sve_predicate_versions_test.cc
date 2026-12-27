@@ -105,6 +105,12 @@ string EncodingBytes() {
                base | (size << 22) | (pm << 16) | (part << 10) | (pn << 5) | pd);
         });
   Require(unique.size() == 4112 + 33024 + 3600 + 1920, "predicate permutation inventory");
+  for (unsigned size = 0; size < 4; ++size)
+    for (unsigned pn = 0; pn < 16; ++pn)
+      for (unsigned pd = 0; pd < 16; ++pd)
+        emit("rev " + Predicate(pd, size) + "," + Predicate(pn, size),
+             0x05344000u | (size << 22) | (pn << 5) | pd);
+  Require(unique.size() == 43680, "predicate reverse inventory");
   source.close();
   return expected;
 }
