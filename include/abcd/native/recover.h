@@ -263,7 +263,7 @@ std::vector<artifact::AddressStep> PlanAddressSteps(
     std::span<const artifact::AddressArgument> arguments);
 void ProjectLocalAddressUses(
     const Flow& flow, const RegisterFacts& facts, const RegisterRoles& roles, ControlLayout& layout,
-    std::span<const artifact::AddressArgument> arguments);
+    std::span<const artifact::AddressArgument> arguments, unsigned result_register);
 template <class Policy>
 Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   if (!target.roles.Valid())
@@ -661,7 +661,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   // use of the loaded bits can flow back into the enclosing layout.
   if (!effects.entry_region && !effects.cleanup && !layout.scalars.bindings.empty() &&
       (!layout.scalars.local_base_sites.empty() || (forwarded && !layout.scalars.call_arguments.empty())))
-    ProjectLocalAddressUses(flow, reads, target.roles, layout, arguments);
+    ProjectLocalAddressUses(flow, reads, target.roles, layout, arguments, Policy::scalar.result);
   if (!effects.entry_region && !effects.cleanup &&
       (layout.addresses.Registers() || !arguments.empty()))
     layout.parameter_layouts = ProjectParameterLayouts(flow, reads, target.roles, Policy::scalar.inputs,
@@ -731,6 +731,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     }
     source->address_arguments = std::move(arguments);
     source->address_steps = std::move(steps);
+    source->returned_addresses = std::move(layout.returned_addresses);
     source->local_address_uses = std::move(layout.local_address_uses);
     source->call_pointee_layouts = std::move(layout.call_pointee_layouts);
     source->local_dereferences = std::move(layout.local_dereferences);

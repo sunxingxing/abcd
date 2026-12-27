@@ -60,6 +60,7 @@ struct Call {
   Json independent = Json::array();
   Json index = Json::object();
   std::size_t accesses = 1;
+  bool returns_address = false;
 };
 
 struct Probe {
@@ -262,6 +263,13 @@ std::vector<Probe> CallProbes() {
   const Json single = Json::array({
       {{"displacement", 0}, {"bits", 64}, {"read", true}, {"write", false}}});
   return {
+      // The first fault is in the leaf, the next two can observe its
+      // committed result. Only the caller knows that the result is a base.
+      {.name = "returned_record",
+       .steps = {save, {"ldr x0,[x3,#8]"}, {"ldr w2,[x0]"}, {"ldrsw x0,[x0,#8]"}, restore},
+       .frame = true,
+       .call = Call{.step = 1, .offset = 8, .definition = 8, .sites = Json::array(),
+                    .layouts = array(8, 0, fields), .returns_address = true}},
       // Both fields are read by the leaf. The caller must never perform
       // either access while constructing its typed view.
       {.name = "callee_record", .steps = {pointer, {"ldr w2,[x3]"}, read},
@@ -407,6 +415,23 @@ void CheckElementCall(const Call& call, const string& code, const string& helper
 void CheckCall(const Probe& probe, const Json& row, std::size_t target, const string& text,
                const string& order) {
   const auto& call = *probe.call;
+  if (call.returns_address) {
+    const auto expected = Json::array({{{"definition", call.definition}, {"target", target},
+                                        {"result_register", 0}}});
+    Require(row.at("returned_addresses") == expected && row.at("pointee_layouts") == call.layouts &&
+            !row.contains("local_address_uses") && row.at("local_dereferences").size() == 2, row.dump());
+    const auto& sites = row.at("local_dereferences");
+    for (unsigned i = 0; i < 2; ++i)
+      Require(sites.at(i).at("definition") == call.definition &&
+              sites.at(i).at("offset") == call.offset + 4 * (i + 1), row.dump());
+    const auto result = text.find("const u64 returned_address3 = read_" + to_string(target) + "(");
+    const auto first = text.find("pointee3.field_0.load_" + order, result);
+    const auto last = text.find("pointee3.field_8.load_signed_" + order, first);
+    Require(text.find("s.x30 = ") < result && result < first && first < last &&
+            last != string::npos && text.find("loaded_address3") == string::npos, text);
+    return;
+  }
+  Require(!row.contains("returned_addresses"), row.dump());
   Json argument{{"definition", call.definition}, {"offset", call.offset}, {"target", target},
                 {"argument_register", 3}, {"elements", false}};
   argument.update(call.index);

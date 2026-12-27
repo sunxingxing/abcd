@@ -103,6 +103,7 @@ struct ScalarBinding {
   // The actual loaded value supplies a proved pointer operand. This is
   // a naming fact only, never a license to substitute its original base.
   bool loaded_address : 1 = false;
+  bool returned_address : 1 = false;
   // The immutable copy shares its source name. Destination points directly
   // to the defining local or the first copy of a by-value parameter.
   bool reuse_name : 1 = false;
@@ -446,6 +447,7 @@ struct ControlLayout {
   std::uint32_t complete_fields = 0;
   std::vector<artifact::ParameterLayout> parameter_layouts;
   std::vector<artifact::LocalDereference> local_dereferences;
+  std::vector<artifact::ReturnedAddress> returned_addresses;
   std::vector<artifact::LocalAddressUse> local_address_uses;
   std::vector<artifact::PointeeLayout> pointee_layouts;
   // One row per materialized address, not per field access.

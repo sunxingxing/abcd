@@ -52,6 +52,9 @@ Json DescribeMembers(const artifact::AddressMembers& fields) {
 }
 
 void DescribeLocalAddressUses(Json& row, const artifact::Source& source) {
+  for (const auto& result : source.returned_addresses)
+    row["returned_addresses"].push_back({{"definition", result.definition}, {"target", result.target},
+                                         {"result_register", result.result_register}});
   // A closed target has at most one layout per base in each table. Refer
   // to its existing manifest entry so even large member lists are emitted
   // only there. Both the base and any index name the target's input slots.

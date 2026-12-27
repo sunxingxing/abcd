@@ -239,10 +239,15 @@ struct ElementLayout {
   // scaled value. This is not an array length or an alias guarantee.
   bool forward_word_indices = false;
 };
-// The pointer was loaded at definition and passed by value at offset.
-// Both are instruction byte offsets in this body. The shape is expressed
-// in target's argument coordinates, including any independent array index.
-// It describes a use, not a contract on the caller or on the load's base.
+// An address use on the normal continuation of this particular call.
+// The target may have other consumers that interpret the result as bits.
+struct ReturnedAddress {
+  std::size_t definition, target;
+  unsigned result_register;
+};
+// The pointer was loaded or returned at definition and passed by value at
+// offset. Both are instruction byte offsets in this body. The shape is in
+// target argument coordinates, including any independent array index.
 struct LocalAddressUse {
   std::size_t definition, offset, target;
   std::variant<ParameterLayout, ElementLayout> layout;
@@ -378,6 +383,7 @@ struct Source {
   std::vector<ArgumentLayout> argument_layouts{};
   std::vector<SubobjectLayout> subobjects{};
   std::vector<SubobjectInstance> subobject_instances{};
+  std::vector<ReturnedAddress> returned_addresses{};
   std::vector<LocalAddressUse> local_address_uses{};
   std::vector<LocalDereference> local_dereferences{};
   std::vector<PointeeLayout> pointee_layouts{};

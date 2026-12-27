@@ -902,7 +902,7 @@ std::optional<AddressIndex> LocalIndex(const Operation& op, const RegisterRoles&
 
 void ProjectLocalAddressUses(
     const Flow& flow, const RegisterFacts& facts, const RegisterRoles& roles, ControlLayout& layout,
-    std::span<const artifact::AddressArgument> arguments) {
+    std::span<const artifact::AddressArgument> arguments, unsigned result_register) {
   // A load names a new value even when the same frame address was used
   // before. Only follow immutable copies of that value, never a reaching
   // store. Compress shared copy paths, including those ending at a Phi.
@@ -912,8 +912,22 @@ void ProjectLocalAddressUses(
   auto origin = [&](std::uint32_t name, unsigned reg) {
     definitions.copies.clear();
     std::uint32_t root = 0;
-    while (const auto* op = definitions.Producer(name, reg)) {
+    while (name && name <= bindings.size()) {
       const auto& binding = bindings[name - 1];
+      // A call has no instruction destination or GPR operand width.
+      // Its sealed normal result must own a distinct immutable local.
+      if (binding.call_result_bits) {
+        const auto& call = flow.graph[name - 1].operation;
+        if (reg == result_register && binding.call_result_bits == 64 &&
+            binding.initialize && binding.destination == name &&
+            !binding.discard_result && !binding.dead && !binding.entry_value &&
+            !binding.selected && !binding.inline_next && call &&
+            call->op == Op::kCall && call->PlainDirectCall())
+          root = name;
+        break;
+      }
+      const auto* op = definitions.Producer(name, reg);
+      if (!op) break;
       if (op->bits != 64 || binding.discard_result) break;
       if (!op->RegisterMove(roles.zero)) {
         root = name;
@@ -933,9 +947,18 @@ void ProjectLocalAddressUses(
     for (const auto copy : definitions.copies) roots[copy - 1] = root;
     return root;
   };
-  auto loaded = [&](std::uint32_t name) {
+  auto accept_origin = [&](std::uint32_t name) {
     if (!name) return false;
-    const auto& op = *flow.graph[name - 1].operation;
+    const auto& point = flow.graph[name - 1];
+    const auto& op = *point.operation;
+    if (op.op == Op::kCall) {
+      auto& binding = bindings[name - 1];
+      if (!binding.returned_address) {
+        layout.returned_addresses.push_back({point.Word(name - 1) * 4, point.target, result_register});
+        binding.returned_address = true;
+      }
+      return true;
+    }
     if (op.op != Op::kLoad || !op.PlainScalarTransfer() ||
         op.memory.bits != 64 || op.memory.Writeback()) return false;
     bindings[name - 1].loaded_address = true;
@@ -944,14 +967,14 @@ void ProjectLocalAddressUses(
 
   auto resolve_address = [&](std::uint32_t& root, AddressIndex& index,
                              std::optional<std::size_t>& index_offset) {
-    if (loaded(root)) return true;
+    if (accept_origin(root)) return true;
     if (!root || index.width) return false;
     const auto step = root - 1;
     const auto& address = *flow.graph[step].operation;
     const auto term = LocalIndex(address, roles);
     if (!term) return false;
     root = origin(bindings[step].left, address.left);
-    if (!loaded(root)) return false;
+    if (!accept_origin(root)) return false;
     index = *term;
     index_offset = flow.graph[step].Word(step) * 4;
     return true;
@@ -1028,6 +1051,8 @@ void ProjectLocalAddressUses(
   // A load can itself supply a later base, including across blocks.
   for (std::size_t i = 0; i < uses.size(); ++i)
     uses[i].member.uses.address = layout.LoadedAddress(sites[i]);
+  // Calls and direct accesses are visited in separate physical streams.
+  std::ranges::sort(layout.returned_addresses, {}, &artifact::ReturnedAddress::definition);
   PlanPointees(flow, facts, layout);
 }
 

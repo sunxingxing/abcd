@@ -43,6 +43,8 @@ constexpr unsigned spacing = 64;
 constexpr unsigned word_reader = 1, total_reader = 2, wide_reader = 3, signed_reader = 4;
 constexpr unsigned shifted_reader = 5, indexed_reader = 6, pair_reader = 7;
 constexpr unsigned record_reader = 8;
+constexpr unsigned advance_pointer = 9;
+constexpr unsigned result_reader = 10;
 constexpr unsigned Branch(unsigned site, unsigned target, bool link = false, unsigned from = 0) {
   const auto delta = (target - from) * spacing - site;
   return (link ? 0x94000000u : 0x14000000u) | (delta & 0x03ffffffu);
@@ -86,6 +88,8 @@ void Exercise(const Code& caller, Verify verify) {
       Words({0xb8625860, ret}),  // LDR W0,[X3,W2,UXTW #2]
       Words({0xb9400028, 0xf9400460, 0x8b080000, ret}),  // W8=[X1]; X0=[X3+8]; X0+=X8
       Words({read_code, 0xf9400460, 0x8b080000, ret}),  // Both fields come from X3.
+      Words({0x91004000, ret}),  // ADD X0,X0,#16
+      Words({0xb9400000, ret}),  // LDR W0,[X0]
   };
   std::vector<artifact::Function> functions;
   for (const auto& body : bodies)
@@ -130,7 +134,7 @@ void Argument(const Source& source, std::size_t row, std::size_t definition, std
 
 void Shared(const Source& source, std::size_t row, const std::vector<std::size_t>& definitions,
             const std::vector<std::size_t>& arguments, const AddressMembers& members,
-            std::optional<std::size_t> store = {},
+            std::optional<std::size_t> store = {}, const string& origin = "loaded_address",
             std::source_location where = std::source_location::current()) {
   const auto& layout = source.call_pointee_layouts.at(row);
   Check(layout.definitions == definitions && layout.arguments == arguments &&
@@ -142,8 +146,8 @@ void Shared(const Source& source, std::size_t row, const std::vector<std::size_t
   Check(declared != string::npos && declared == text.rfind(declaration), where);
   for (auto definition : definitions) {
     const auto id = std::to_string(definition / 4 + 1);
-    const auto load_name = "constu64loaded_address" + id + "=";
-    const auto instance = "const" + type + "pointee" + id + "{loaded_address" + id + "};";
+    const auto load_name = "constu64" + origin + id + "=";
+    const auto instance = "const" + type + "pointee" + id + "{" + origin + id + "};";
     const auto loaded = text.find(load_name);
     const auto bound = text.find(instance);
     Check(loaded < bound && declared < bound && bound != string::npos &&
@@ -487,6 +491,107 @@ void CheckElementCalls() {
   });
 }
 
+// All callers below save LR, then call at byte 8. The normal result is
+// a distinct origin, even when the callee itself reads a pointer field.
+void Returned(const Source& source, unsigned target,
+              std::source_location where = std::source_location::current()) {
+  Check(source.returned_addresses.size() == 1, where);
+  const auto& result = source.returned_addresses.front();
+  Check(result.definition == 8 && result.target == target && result.result_register == 0, where);
+  const auto& text = source.text;
+  const auto declaration = "constu64returned_address3=";
+  const auto call = string(target == advance_pointer ? "scalar_" : "read_") +
+                    std::to_string(target) + "(";
+  const auto start = text.find(declaration + call);
+  Check(text.find("s.x30=") < start && start != string::npos && start == text.rfind(declaration), where);
+  Check(text.find("loaded_address3=") == string::npos, where);
+}
+
+void CheckReturnedAddresses() {
+  constexpr unsigned copy = 0xaa0003e3;  // MOV X3,X0
+  constexpr unsigned advance = Branch(2, advance_pointer, true);
+  constexpr unsigned reader = Branch(2, wide_reader, true);
+  // The last load overwrites X0, but its address still reads the call result.
+  Exercise(Words({allocate, save_link, advance, 0xb9400008, 0xf9400400,
+                  restore_link, release, ret}), [](const Source& s) {
+    Returned(s, advance_pointer);
+    Check(s.local_address_uses.empty() && s.local_dereferences.size() == 2);
+    Direct(s, 0, 8, 12, code);
+    Direct(s, 1, 8, 16, total);
+    Check(s.pointee_layouts.size() == 1);
+    const auto& layout = s.pointee_layouts.front();
+    Check(layout.definition == 8 && !layout.stride && layout.members == AddressMembers{code, total});
+    const auto first = s.text.find("pointee3.field_0.load_le(s)");
+    const auto last = s.text.find("pointee3.field_8.load_le(s)");
+    Check(s.text.find("constu64returned_address3=") < first && first < last && last != string::npos);
+  });
+
+  // An immutable copy reaches both a direct field and another BL.
+  Exercise(Words({allocate, save_link, reader, copy, read_total, Branch(5, word_reader, true),
+                  restore_link, release, ret}), [](const Source& s) {
+    Returned(s, wide_reader);
+    Check(s.local_dereferences.size() == 1 && s.local_address_uses.size() == 1 &&
+          s.pointee_layouts.empty() && s.call_pointee_layouts.size() == 1);
+    Direct(s, 0, 8, 16, total);
+    Argument(s, 0, 8, 20, word_reader, 3, code);
+    Shared(s, 0, {8}, {0}, {code, total}, {}, "returned_address");
+    const auto record = s.text.find("constCallRecord3pointee3{returned_address3};");
+    const auto field = s.text.find("pointee3.field_8.load_le(s)");
+    const auto call = s.text.find("read_1(s,pointee3.address)");
+    Check(s.text.find("constu64returned_address3=") < record && record < field &&
+          field < call && call != string::npos);
+  });
+
+  // The by-value argument alone proves an address use, but not a record.
+  Exercise(Words({allocate, save_link, advance, restore_link, release, Branch(5, result_reader)}),
+           [](const Source& s) {
+    Returned(s, advance_pointer);
+    Check(s.local_dereferences.empty() && s.local_address_uses.size() == 1 &&
+          s.pointee_layouts.empty());
+    Argument(s, 0, 8, 20, result_reader, 0, code);
+    Absent(s);
+    Check(s.text.find("read_10(s,returned_address3)") != string::npos);
+  });
+
+  // ADD X3,X3,X4,LSL #4 selects one element before the read and tail transfer.
+  Exercise(Words({allocate, save_link, advance, copy, 0x8b041063, read_total,
+                  restore_link, release, Branch(8, word_reader)}), [](const Source& s) {
+    Returned(s, advance_pointer);
+    constexpr artifact::AddressIndex index{4, 64, false, 16};
+    Check(s.local_dereferences.size() == 1 && s.local_address_uses.size() == 1);
+    const auto& read = s.local_dereferences.front();
+    Check(read.definition == 8 && read.offset == 20 && read.index_offset == 16 &&
+          read.index == index && read.member == total);
+    Argument(s, 0, 8, 32, word_reader, 3, code, 0, {}, index, 16);
+    Absent(s);
+    Check(s.pointee_layouts.size() == 1);
+    const auto& layout = s.pointee_layouts.front();
+    Check(layout.definition == 8 && layout.stride == 16 && layout.members == AddressMembers{code, total});
+    const auto array = s.text.find("AddressArray<16>elements3{returned_address3};");
+    const auto item = s.text.find("item5{elements3[");
+    const auto field = s.text.find("item5.field_8.load_le(s)");
+    const auto call = s.text.find("read_1(s,item5.address)");
+    Check(array < item && item < field && field < call && call != string::npos);
+    Check(s.text.find("elements3[") == s.text.rfind("elements3["));
+  });
+
+  auto rejected = [](const Source& s) {
+    Check(s.returned_addresses.empty() && s.text.find("returned_address") == string::npos);
+    Check(s.local_dereferences.empty() && s.local_address_uses.empty() && s.pointee_layouts.empty());
+    Absent(s);
+  };
+  // Returning a number, even a full-width one, supplies no address evidence.
+  Exercise(Words({allocate, save_link, advance, 0x91000400, restore_link, release, ret}), rejected);
+  // W0 result used as X0, and a wide result narrowed by MOV W3,W0.
+  Exercise(Words({allocate, save_link, Branch(2, word_reader, true), 0xf9400400,
+                  restore_link, release, ret}), rejected);
+  Exercise(Words({allocate, save_link, advance, 0x2a0003e3, read_total,
+                  restore_link, release, Branch(7, word_reader)}), rejected);
+  // CBZ X2 skips MOV X0,X1. The joined address has two possible origins.
+  Exercise(Words({allocate, save_link, advance, 0xb4000042, 0xaa0103e0, 0xf9400400,
+                  restore_link, release, ret}), rejected);
+}
+
 void CheckRejections() {
   Exercise(Words({load, read_code, Branch(2, word_reader)}), [](const Source& s) {
     Absent(s);  // One interval, despite two independent observations.
@@ -520,6 +625,7 @@ int main() try {
   CheckExistingLayouts();
   CheckReloads();
   CheckElementCalls();
+  CheckReturnedAddresses();
   CheckRejections();
   return 0;
 } catch (const std::exception& error) {

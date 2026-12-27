@@ -821,6 +821,7 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
     }
     if (binding.element_address) return "element" + to_string(name) + "_address";
     if (binding.loaded_address) return "loaded_address" + to_string(name);
+    if (binding.returned_address) return "returned_address" + to_string(name);
     if (!plan.frame.accesses.empty() && (binding.local || binding.initialize) &&
         function.graph[name - 1].operation->op == Op::kLoad) {
       if (!access) access = plan.frame.At(name - 1);
@@ -2633,6 +2634,17 @@ native::Result Render(const native::StructuredFunction& function) {
       lines.remove_prefix(newline + 1);
     }
   };
+  auto emit_view = [&](std::size_t site, const native::FrameAccess* slot = nullptr) {
+    const auto definition = graph[site].Word(site) * 4;
+    if (const auto* shared = CallRecordAt(plan, definition))
+      emit("  const " + CallRecordType(*shared) + " " + RecordName(definition) + "{" +
+           LocalName(function, site + 1, slot) + "};\n");
+    else if (const auto* pointee = PointeeAt(plan, definition))
+      emit(DeclarePointee(*pointee, LocalName(function, site + 1, slot)));
+    else if (const auto* shared = ReloadAt(plan, definition))
+      emit("  const " + StoredType(*shared) + " " + RecordName(definition) + "{" +
+           LocalName(function, site + 1, slot) + "};\n");
+  };
   const auto& scalar = plan.scalars.BodyInterface();
   // A layout that wraps the entry in a nested scope cannot expose a
   // declaration there to the entire function. Keep prologue storage.
@@ -3025,9 +3037,11 @@ native::Result Render(const native::StructuredFunction& function) {
         const string type = binding.initialize
                                 ? (binding.call_result_bits == 32 ? "const u32 " : "const u64 ")
                                 : "";
-        const auto value = "value" + to_string(binding.destination);
+        const auto value = binding.returned_address ? LocalName(function, i + 1)
+                                                    : "value" + to_string(binding.destination);
         emit("  " + type + value + " = " + syntax.expression + ";\n");
         if (commit && binding.write_state) emit("  " + Reg(result, 64) + " = " + value + ";\n");
+        if (binding.returned_address) emit_view(i);
         return true;
       };
       if (!plan.state_calls.empty() && o.PlainDirectCall()) {
@@ -3438,17 +3452,7 @@ native::Result Render(const native::StructuredFunction& function) {
                             : nullptr;
       emit("  " + MemoryStatement(o, order, point.Word(i) * 4, slot, function, use, i) +
            "\n");
-      if (plan.LoadedAddress(i)) {
-        const auto definition = point.Word(i) * 4;
-        if (const auto* shared = CallRecordAt(plan, definition))
-          emit("  const " + CallRecordType(*shared) + " " + RecordName(definition) + "{" +
-               LocalName(function, i + 1, slot) + "};\n");
-        else if (const auto* pointee = PointeeAt(plan, definition))
-          emit(DeclarePointee(*pointee, LocalName(function, i + 1, slot)));
-        else if (const auto* shared = ReloadAt(plan, definition))
-          emit("  const " + StoredType(*shared) + " " + RecordName(definition) + "{" +
-               LocalName(function, i + 1, slot) + "};\n");
-      }
+      if (plan.LoadedAddress(i)) emit_view(i, slot);
       continue;
     }
     if (o.op == Op::kRelativeAddress) {

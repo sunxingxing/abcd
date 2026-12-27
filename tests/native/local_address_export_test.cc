@@ -91,6 +91,24 @@ constexpr Example examples[] = {
     {"mixed_sites", "stp x19,x30,[sp,#-16]!\nldr x19,[x6]\nmov x3,x19\nbl signed_byte\n"
                     "mov x1,x19\nbl unsigned_half\nmov x3,x19\nmov w2,#1\nbl indexed\n"
                     "ldp x19,x30,[sp],#16\nret"},
+
+    {"fetch_pointer", "ldr x0,[x0]\nret"},
+    {"advance_pointer", "add x0,x0,#16\nret"},
+    {"advance_word", "add w0,w0,#16\nret"},
+    {"returned_fields", "str x30,[sp,#-16]!\nbl fetch_pointer\nldr w8,[x0]\n"
+                        "ldr x0,[x0,#8]\nldr x30,[sp],#16\nret"},
+    {"returned_index", "str x30,[sp,#-16]!\nbl advance_pointer\nmov w2,#-1\n"
+                       "ldr w0,[x0,w2,sxtw #2]\nldr x30,[sp],#16\nret"},
+    {"returned_forward", "str x30,[sp,#-16]!\nbl fetch_pointer\nmov x3,x0\n"
+                         "bl record_reader\nldr x30,[sp],#16\nret"},
+    // The second BL consumes and replaces X0. Only its own result is
+    // the base of the final load, even though both calls return addresses.
+    {"returned_twice", "str x30,[sp,#-16]!\nbl advance_pointer\nbl fetch_pointer\n"
+                       "ldr w0,[x0]\nldr x30,[sp],#16\nret"},
+    {"result_arithmetic", "str x30,[sp,#-16]!\nbl fetch_pointer\nadd x0,x0,#1\nldr x30,[sp],#16\nret"},
+    {"result_narrow", "str x30,[sp,#-16]!\nbl advance_word\nldr w0,[x0]\nldr x30,[sp],#16\nret"},
+    {"result_join", "str x30,[sp,#-16]!\ncbz x1,1f\nbl fetch_pointer\nb 2f\n"
+                    "1: bl advance_pointer\n2: ldr w0,[x0]\nldr x30,[sp],#16\nret"},
 };
 
 void Assemble() {
@@ -199,9 +217,16 @@ void CheckSourceLayouts(const Json& entries, const std::map<string, std::size_t>
   }
 }
 
+string AddressName(unsigned definition, const Json& returns) {
+  const auto number = std::to_string(definition / 4 + 1);
+  for (const auto& result : returns)
+    if (result.at("definition") == definition) return "returned_address" + number;
+  return "loaded_address" + number;
+}
+
 // All the record consumers in this fixture take only address arguments.
 // Group operands by instruction so two slots cannot pass as two calls.
-void CheckConsumption(const Json& layout, const Json& uses, string code) {
+void CheckConsumption(const Json& layout, const Json& uses, const Json& returns, string code) {
   std::erase_if(code, [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; });
   auto id = [](const Json& offset) { return std::to_string(offset.get<unsigned>() / 4 + 1); };
   const auto& definitions = layout.at("definitions");
@@ -218,8 +243,10 @@ void CheckConsumption(const Json& layout, const Json& uses, string code) {
   }
   for (const auto& definition : definitions) {
     const auto number = id(definition);
-    const auto load = code.find("constu64loaded_address" + number + "=s.load_le<64>(", pos);
-    const string view = "const" + type + "pointee" + number + "{loaded_address" + number + "};";
+    const auto address = AddressName(definition.get<unsigned>(), returns);
+    const auto load = code.find("constu64" + address + "=" +
+                                (address.starts_with("loaded_") ? "s.load_le<64>(" : ""), pos);
+    const string view = "const" + type + "pointee" + number + "{" + address + "};";
     pos = code.find(view, load);
     Require(load < pos && pos != string::npos && pos == code.rfind(view), code);
   }
@@ -251,12 +278,23 @@ void CheckExport(const string& cli) {
     Require(targets.emplace(row.at("symbol").get<string>(), targets.size()).second, row.dump());
   CheckSourceLayouts(entries, targets);
 
+  auto result = [&](unsigned definition, const char* producer) -> Json {
+    return {{"definition", definition}, {"target", targets.at(producer)}, {"result_register", 0}};
+  };
+  const std::map<string, Json> returned{
+      {"returned_fields", Json::array({result(4, "fetch_pointer")})},
+      {"returned_index", Json::array({result(4, "advance_pointer")})},
+      {"returned_forward", Json::array({result(4, "fetch_pointer")})},
+      {"returned_twice", Json::array({result(4, "advance_pointer"), result(8, "fetch_pointer")})},
+  };
   auto use = [&](unsigned definition, unsigned offset, const char* target, unsigned slot,
                  bool elements = false) -> Json {
     return {{"definition", definition}, {"offset", offset}, {"target", targets.at(target)},
             {"argument_register", slot}, {"elements", elements}};
   };
   const std::map<string, Json> expected{
+      {"returned_forward", Json::array({use(4, 12, "record_reader", 3)})},
+      {"returned_twice", Json::array({use(4, 8, "fetch_pointer", 0)})},
       {"field_tail", Json::array({use(0, 4, "signed_byte", 3)})},
       {"two_sites", Json::array({use(4, 12, "signed_byte", 3), use(4, 20, "unsigned_half", 1)})},
       {"nested_pointer", Json::array({use(4, 8, "record_reader", 3)})},
@@ -284,14 +322,30 @@ void CheckExport(const string& cli) {
   const auto narrow = Json::array({field(4, 8, "sign_to_64"), field(6, 16, "zero_to_32")});
   const auto record = Json::array({field(4, 32), field(8, 64)});
   const auto pair = Json::array({field(0, 32), field(8, 64)});
+  auto site = [](unsigned definition, unsigned offset, Json member) {
+    member["definition"] = definition;
+    member["offset"] = offset;
+    return member;
+  };
+  auto indexed_word = site(4, 12, field(0, 32));
+  indexed_word.update({{"index_register", 2}, {"index_bits", 32}, {"index_role", "physical"},
+                       {"sign_extend", true}, {"subtract", false}, {"stride_bytes", 4}});
+  const std::map<string, Json> sites{
+      {"nested_pointer", Json::array({site(0, 4, field(8, 64, "address"))})},
+      {"returned_fields", Json::array({site(4, 8, field(0, 32)), site(4, 12, field(8, 64))})},
+      {"returned_index", Json::array({indexed_word})},
+      {"returned_twice", Json::array({site(8, 12, field(0, 32))})},
+  };
   const auto translated = Json::array({field(16, 64), field(24, 64, "address")});
   const std::map<string, Json> records{
+      {"returned_forward", {{"definitions", {4}}, {"arguments", {0}}, {"members", record}}},
       {"two_sites", {{"definitions", {4}}, {"arguments", {0, 1}}, {"members", narrow}}},
       {"nested_pointer", {{"definitions", {4}}, {"arguments", {0}}, {"members", record}}},
       {"loaded_container", {{"definitions", {0}}, {"arguments", {0}}, {"members", translated}}},
       {"two_slots", {{"definitions", {0}}, {"arguments", {0, 1}}, {"members", pair}}},
       {"two_reloads", {{"definitions", {12, 16}}, {"arguments", {0, 1}}, {"members", pair}, {"store", 8}}},
   };
+  const Json no_returns = Json::array();
   for (const auto& example : examples) {
     const string name = example.name;
     const auto& row = entries.at(targets.at(name));
@@ -303,18 +357,51 @@ void CheckExport(const string& cli) {
     const auto& body = checked ? row.at("checked_return") : row;
     const auto path = body.at(checked ? "path" : "source").get<string>();
     const auto text = Read(std::filesystem::path("out") / path);
-    if (name == "nested_pointer") {
-      auto pointer = field(8, 64, "address");
-      pointer["definition"] = 0;
-      pointer["offset"] = 4;
-      Require(body.at("local_dereferences") == Json::array({pointer}), body.dump());
+    const auto producer = returned.find(name);
+    const auto& returns = producer == returned.end() ? no_returns : producer->second;
+    if (returns.empty()) {
+      Require(!body.contains("returned_addresses") && text.find("returned_address") == string::npos,
+              body.dump() + text);
     } else {
-      Require(!body.contains("local_dereferences"), body.dump());
+      Require(body.value("returned_addresses", Json::array()) == returns &&
+                  text.find("loaded_address") == string::npos, body.dump() + text);
+      std::size_t pos = 0;
+      for (const auto& item : returns) {
+        const auto target = item.at("target").get<std::size_t>();
+        const auto local = AddressName(item.at("definition").get<unsigned>(), returns);
+        const auto declaration = "const u64 " + local + " = ";
+        const string helper = target == targets.at("fetch_pointer") ? "read_" : "scalar_";
+        pos = text.find(declaration + helper + std::to_string(target) + "(", pos);
+        Require(pos != string::npos && pos == text.rfind(declaration) &&
+                    text.find(local, pos + declaration.size()) != string::npos, text);
+      }
     }
-    Require(!body.contains("pointee_layouts") && !body.contains("reloaded_pointee_layouts"), body.dump());
+    if (const auto it = sites.find(name); it != sites.end())
+      Require(body.at("local_dereferences") == it->second, body.dump());
+    else
+      Require(!body.contains("local_dereferences"), body.dump());
+    if (name == "returned_fields" || name == "returned_index") {
+      const bool array = name == "returned_index";
+      const Json layout{{"definition", 4}, {"stride_bytes", array ? 4 : 0},
+                        {"members", array ? Json::array({field(0, 32)}) : pair}};
+      Require(body.at("pointee_layouts") == Json::array({layout}), body.dump());
+      if (array) {
+        const auto view = text.find("AddressArray<4> elements2{returned_address2};");
+        const auto load = text.find("s.load_le<32>(elements2[");
+        Require(view < load && load != string::npos, text);
+      } else {
+        const auto view = text.find("pointee2{{returned_address2}, {returned_address2 + 8ull}};");
+        const auto first = text.find("pointee2.field_0.load_le(s)");
+        const auto last = text.find("pointee2.field_8.load_le(s)");
+        Require(view < first && first < last && last != string::npos, text);
+      }
+    } else {
+      Require(!body.contains("pointee_layouts"), body.dump());
+    }
+    Require(!body.contains("reloaded_pointee_layouts"), body.dump());
     if (const auto it = records.find(name); it != records.end()) {
       Require(body.value("call_pointee_layouts", Json::array()) == Json::array({it->second}), body.dump());
-      CheckConsumption(it->second, expected.at(name), text);
+      CheckConsumption(it->second, expected.at(name), returns, text);
     } else {
       Require(!body.contains("call_pointee_layouts") && text.find("CallRecord") == string::npos,
               body.dump() + text);
@@ -325,11 +412,26 @@ void CheckExport(const string& cli) {
               row.dump() + text);
       continue;
     }
-    Require(body.at("local_address_uses") == found->second && !body.contains("address_arguments") &&
-                !body.contains("argument_layouts") && !body.contains("address_steps"), row.dump());
+    Require(body.at("local_address_uses") == found->second, row.dump());
+    if (name == "returned_forward") {
+      // X0 at the first call still denotes the entry pointer. Its result
+      // supplies X3 at the second call, never a second entry projection.
+      const auto& args = body.at("address_arguments");
+      const auto& steps = body.at("address_steps");
+      const auto& layouts = body.at("argument_layouts");
+      Require(args.size() == 1 && args[0].at("offset") == 4 &&
+              args[0].at("argument_register") == 0 && args[0].at("base_register") == 0 &&
+              args[0].at("displacement") == 0 && steps.size() == 1 && layouts.size() == 1 &&
+              steps[0].at("argument_index") == 0 && layouts[0].at("argument_index") == 0 &&
+              steps[0].at("target") == targets.at("fetch_pointer") &&
+              layouts[0].at("target") == targets.at("fetch_pointer"), row.dump());
+    } else {
+      Require(!body.contains("address_arguments") && !body.contains("argument_layouts") &&
+              !body.contains("address_steps"), row.dump());
+    }
     for (const auto& item : body.at("local_address_uses")) {
       const auto definition = item.at("definition").get<unsigned>();
-      const auto local = "loaded_address" + std::to_string(definition / 4 + 1);
+      const auto local = AddressName(definition, returns);
       const auto declaration = "const u64 " + local + " = ";
       const auto where = text.find(declaration);
       Require(where != string::npos && where == text.rfind(declaration) &&
@@ -357,6 +459,15 @@ void CheckExport(const string& cli) {
       Require(layouts.size() == 1 && layouts.at(0).at("base_register") == item.at("argument_register"),
               target.dump());
       const auto& layout = layouts.at(0);
+      if (target.at("symbol") == "fetch_pointer") {
+        const auto invoke = "const u64 returned_address3 = read_" + std::to_string(id) +
+                            "(s, returned_address2);";
+        const auto load = text.find("s.load_le<32>(returned_address3,");
+        Require(text.find(invoke) < load && load != string::npos, text);
+        Require(layout.at("members") == Json::array({field(0, 64)}) &&
+                    layout.at("displacement") == 0, layout.dump());
+        continue;
+      }
       if (target.at("symbol") == "record_reader") {
         Require(layout.at("members") == record && layout.at("displacement") == 0, layout.dump());
         continue;
