@@ -1,0 +1,262 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+#include <algorithm>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <stdexcept>
+
+#include "../quality/contract.h"
+#include "cli_fixture.h"
+
+namespace open_trace {
+using cli_fixture::Require;
+using cli_fixture::RunChecked;
+using quality::Json;
+using std::string;
+using Address = std::uint64_t;
+struct Entry {
+  string name;
+  Address bytes;
+};
+using Entries = std::map<Address, Entry>;
+constexpr Address text = 0x400000;
+
+// Only for our own statically linked, single-.text test applications.
+// Obtain the instruction extent independently of the recovery manifest.
+inline Entries Symbols(const string& image) {
+  std::istringstream symbols(RunChecked({"aarch64-linux-gnu-nm", "-S", "--defined-only", image}));
+  Entries entries;
+  string line;
+  while (std::getline(symbols, line)) {
+    std::istringstream row(line);
+    Address address, bytes;
+    string kind, name;
+    if (row >> std::hex >> address >> bytes >> kind >> name && kind == "T" && bytes)
+      Require(entries.emplace(address, Entry{name, bytes}).second, "ambiguous fixture entry");
+  }
+  return entries;
+}
+
+// Each probe retains one complete original body at its linked address.
+// Every other entry transfers without linking to a distinct observation
+// point. No call sites, conditional branches or return instructions change.
+inline void Inputs(std::ostream& out, const string& name) {
+  out << R"(
+  mov x0,#0x10000
+  add x0,x0,#8192
+  add x1,x0,#256
+  add x2,x0,#512
+  add x3,x0,#768
+  add sp,x0,#4096
+  mov x4,#2
+  mov x5,#11
+  mov x6,#17
+  mov x7,#23
+)";
+  if (name == "scan") {
+    out << "  str x2,[x0]\n  add x4,x2,#24\n  str x4,[x2,#16]\n  adr x1,visitor\n";
+  } else if (name == "post" || name == "relax") {
+    if (name == "post") out << "  str x2,[x0,#248]\n  str w4,[x0,#260]\n  mov x1,#3\n";
+    out << "  mov x2,#7\n  adr x3,visitor\n";
+  } else if (name == "shortest_paths") {
+    // One queued city with one road and a terminal link.
+    out << "  stp x2,x3,[x0]\n  str x2,[x1,#16]\n  mov w4,#1\n  str w4,[x1,#24]\n"
+           "  mov w4,#-1\n  str w4,[x3,#12]\n  mov x2,#0\n  adr x3,visitor\n";
+  } else if (name == "summarize") {
+    out << "  str x2,[x0,#16]\n  str w4,[x0,#28]\n  stp w5,w6,[x2]\n  adr x2,visitor\n";
+  } else if (name == "rise" || name == "sink" || name == "improve" || name == "take_nearest") {
+    // Two children exercise both heap comparisons before the swap.
+    if (name == "sink") out << "  mov w4,#3\n";
+    out << "  stp x1,x2,[x0]\n  str x3,[x0,#16]\n  str w4,[x0,#24]\n"
+           "  str w5,[x3]\n  mov x2,#3\n  mov x1,#" << (name == "rise") << '\n';
+  } else if (name == "build_region" || name == "process") {
+    if (name == "build_region")
+      out << "  stp x2,x3,[x0]\n  str w5,[x0,#16]\n  str w7,[x0,#24]\n";
+    out << "  mov x1,#1\n  mov x2,#2\n";
+  } else if (name == "open_ledger" || name == "network_open" || name == "frontier_open") {
+    out << "  mov x1,#4\n";
+  } else if (name == "network_close" || name == "frontier_close") {
+    out << "  stp x1,x2,[x0]\n  str w4,[x0,#16]\n";
+  } else if (name == "plan_routes" || name == "populate") {
+    out << "  str w4,[x0,#16]\n";
+  }
+}
+
+inline void Capture(std::ostream& out, const Entries& entries, Address subject) {
+  // Private observation stack below the test's entire visible memory.
+  // X0 and X1 have already been saved before materializing the destination.
+  out << "capture:\n";
+  for (unsigned i = 2; i < 30; i += 2)
+    out << "  stp x" << i << ",x" << i + 1 << ",[sp,#" << i * 8 << "]\n";
+  out << R"(
+  add x1,sp,#8192
+  stp x30,x1,[sp,#240]
+  mrs x1,nzcv
+  stp x1,x0,[sp,#256]
+)";
+  for (unsigned i = 0; i < 32; i += 2)
+    out << "  stp q" << i << ",q" << i + 1 << ",[sp,#" << 272 + i * 16 << "]\n";
+  out << R"(
+  mov x0,#1
+  mov x1,sp
+  mov x2,#784
+  mov x8,#64
+  svc #0
+  cmp x0,#784
+  b.ne failed
+  mov x0,#1
+  mov x1,#0x10000
+  add x1,x1,#8192
+  mov x2,#4096
+  mov x8,#64
+  svc #0
+  cmp x0,#4096
+  b.ne failed
+  adr x0,finished
+  ldr x1,[sp,#264]
+  cmp x1,x0
+  b.eq exit_ok
+  adr x2,subject
+  cmp x1,x2
+  b.eq start_body
+  cmp x30,x0
+  b.eq exit_ok
+  // Ordinary external completion. Leave a visible write, destroy
+  // volatile registers, flags and V0, then resume at the actual link.
+  mov x0,#0x10000
+  add x0,x0,#8192
+  ldr x2,[x0,#3072]
+  str x30,[x0,#3072]
+)";
+  for (const auto& [address, entry] : entries) {
+    if (address == subject) continue;
+    const auto& name = entry.name;
+    if (name == "lookup" || name == "allocate_pages" || name == "take_nearest" || name == "populate")
+      out << "  adr x8,target" << address << "\n  cmp x1,x8\n  b.eq reply_" << name << '\n';
+  }
+  out << R"(
+  mov x0,#1
+  b resume
+reply_populate:
+  // Success followed by failure exercises both normal and cleanup paths.
+  ldr x2,[x0,#3080]
+  str x30,[x0,#3080]
+  cmp x2,#0
+  cset x0,eq
+  b resume
+reply_take_nearest:
+  str wzr,[x0,#280]
+  mov x0,#0
+  b resume
+reply_allocate_pages:
+  cbz x2,reply_lookup
+  mov x0,#0
+  b resume
+reply_lookup:
+  add x0,x0,#512
+resume:
+  mov x1,#41
+  mov x2,#42
+  mov x8,#48
+  mov x9,#0x90000000
+  msr nzcv,x9
+  movi v0.16b,#0x5a
+  add sp,sp,#8192
+  ret
+start_body:
+  ldr x0,[sp,#256]
+  msr nzcv,x0
+  ldp x0,x1,[sp]
+  ldr x2,[sp,#16]
+  ldr x8,[sp,#64]
+  add sp,sp,#8192
+  b subject
+failed:
+  mov x0,#1
+  b stop
+exit_ok:
+  mov x0,#0
+stop:
+  mov x8,#93
+  svc #0
+)";
+}
+
+inline void Probe(const Entries& entries, const string& bytes, const Json& row, const string& path) {
+  const auto at = row.at("va").get<Address>();
+  const auto name = row.at("symbol").get<string>();
+  const auto& entry = entries.at(at);
+  Require(entry.name == name && entry.bytes == row.at("size") && at >= text &&
+              at - text <= bytes.size() && entry.bytes <= bytes.size() - (at - text), name);
+  std::ofstream out;
+  out.exceptions(std::ios::failbit | std::ios::badbit);
+  out.open("boundary.S");
+  out << R"(
+.section .arena,"aw",%nobits
+.space 12288
+.text
+.macro observe destination
+  sub sp,sp,#8192
+  stp x0,x1,[sp]
+  adr x0,\destination
+  b capture
+.endm
+)";
+  auto emit = [&](Address first, Address last) {
+    Require(first <= last && last <= bytes.size(), "invalid trace image extent");
+    for (Address i = first; i < last; ++i)
+      out << ((i - first) % 16 ? "," : "\n.byte ") << unsigned(static_cast<unsigned char>(bytes[i]));
+    out << '\n';
+  };
+  Address end = 0;
+  for (const auto& [address, target] : entries) {
+    end = address - text + target.bytes;
+    out << ".org " << address - text << "\n";
+    if (address != at) {
+      out << "target" << address << ": b observe" << address << "\n";
+      continue;
+    }
+    out << "subject:\n";
+    emit(at - text, end);
+  }
+  // Preserve the linked literal pools and data tables, including alignment.
+  out << ".org " << end << '\n';
+  for (Address i = end; i < bytes.size();) {
+    if (!bytes[i]) {
+      ++i;
+      continue;
+    }
+    out << ".org " << i << '\n';
+    const auto last = std::min<Address>(i + 32, bytes.size());
+    emit(i, last);
+    i = last;
+  }
+  out << ".balign 16\nvisitor: observe visitor\nfinished: observe finished\n";
+  for (const auto& [address, target] : entries)
+    if (address != at) out << "observe" << address << ": observe target" << address << '\n';
+  out << ".global begin_trial\nbegin_trial:\n";
+  Inputs(out, name);
+  out << "  adr x30,finished\n  observe subject\n";
+  Capture(out, entries, at);
+  out.close();
+  RunChecked({"ccache", "clang", "--target=aarch64-linux-gnu", "-c", "boundary.S", "-o", "boundary.o"});
+  RunChecked({"aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "--section-start=.arena=0x10000",
+              "-e", "begin_trial", "-o", "boundary", "boundary.o"});
+  const auto run = [&] {
+    try {
+      return cli_fixture::Run({"qemu-aarch64", "./boundary"});
+    } catch (const std::exception& error) {
+      throw std::runtime_error(name + " boundary execution: " + error.what());
+    }
+  }();
+  Require(run.status == 0 && !run.output.empty(), "boundary execution: " + name);
+  std::ofstream trace;
+  trace.exceptions(std::ios::failbit | std::ios::badbit);
+  trace.open(path, std::ios::binary);
+  trace.write(run.output.data(), run.output.size());
+}
+}  // namespace open_trace

@@ -1,0 +1,162 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include <algorithm>
+#include <memory>
+#include <set>
+#include <vector>
+
+struct Snapshot {
+  std::array<u64, 31> registers;
+  u64 sp, flags, destination;
+  std::array<std::array<u64, 2>, 32> vectors;
+  std::array<unsigned char, 4096> memory;
+};
+static_assert(sizeof(Snapshot) == 784 + 4096);
+constexpr unsigned visible = 0x12000;
+constexpr unsigned image = 0x400000;
+const auto linked = [] {
+  std::vector<unsigned char> bytes(ABCD_TEST_MEMORY_BYTES - image);
+  auto* file = std::fopen("linked.bin", "rb");
+  if (!file || std::fread(bytes.data(), 1, bytes.size(), file) != bytes.size()) std::abort();
+  std::fclose(file);
+  return bytes;
+}();
+constexpr u64 RegisterState::* registers[] = {
+    &RegisterState::x0, &RegisterState::x1, &RegisterState::x2, &RegisterState::x3,
+    &RegisterState::x4, &RegisterState::x5, &RegisterState::x6, &RegisterState::x7,
+    &RegisterState::x8, &RegisterState::x9, &RegisterState::x10, &RegisterState::x11,
+    &RegisterState::x12, &RegisterState::x13, &RegisterState::x14, &RegisterState::x15,
+    &RegisterState::x16, &RegisterState::x17, &RegisterState::x18, &RegisterState::x19,
+    &RegisterState::x20, &RegisterState::x21, &RegisterState::x22, &RegisterState::x23,
+    &RegisterState::x24, &RegisterState::x25, &RegisterState::x26, &RegisterState::x27,
+    &RegisterState::x28, &RegisterState::x29, &RegisterState::x30};
+
+Snapshot Observe(const RegisterState& s, u64 destination) {
+  Snapshot result;
+  for (unsigned i = 0; i < 31; ++i) result.registers[i] = s.*registers[i];
+  result.sp = s.sp;
+  result.flags = u64(8 * s.n + 4 * s.z + 2 * s.c + s.v) << 28;
+  result.destination = destination;
+  result.vectors = s.vectors;
+  std::copy_n(s.memory.begin() + visible, result.memory.size(), result.memory.begin());
+  return result;
+}
+void Match(const Snapshot& expected, const Snapshot& actual) {
+  if (actual.destination != expected.destination) throw "destination";
+  for (unsigned i = 0; i < 31; ++i)
+    if (actual.registers[i] != expected.registers[i]) {
+      std::fprintf(stderr, "X%u expected %llx actual %llx ", i, expected.registers[i], actual.registers[i]);
+      throw "integer register";
+    }
+  if (actual.flags != expected.flags) throw "NZCV";
+  if (actual.sp != expected.sp) throw "SP";
+  if (actual.vectors != expected.vectors) throw "SIMD";
+  if (actual.memory != expected.memory) throw "visible memory";
+}
+struct Abrupt {};
+struct Environment {
+  std::FILE* input;
+  unsigned stop, mode, calls = 0;
+  bool ended = false;
+  Snapshot interrupted{};
+  std::set<u64> sites;
+  u64 finish = 0, tail_site = 0;
+  Snapshot Read() {
+    Snapshot row;
+    if (ended || std::fread(&row, sizeof(row), 1, input) != 1) throw "unexpected event";
+    return row;
+  }
+  bool call(RegisterState& s, u64 pc, u64 target) {
+    if (s.x30 != pc + 4 || s.x30 == finish) throw "invalid resume";
+    Match(Read(), Observe(s, target));
+    if (!stop) sites.insert(pc);
+    if (target == populate_entry) {
+      s.x0 = s.load_le<64>(visible + 3080, false, true) == 0;
+      s.store_le<64>(visible + 3080, s.x30, false, true);
+    } else if (target == take_nearest_entry) {
+      s.store_le<32>(visible + 280, 0, false, true);
+      s.x0 = 0;
+    } else if (target == allocate_pages_entry) {
+      s.x0 = calls == 0 ? visible + 512 : 0;
+    } else s.x0 = target == lookup_entry ? visible + 512 : 1;
+    s.store_le<64>(visible + 3072, s.x30, false, true);
+    s.x1 = 41;
+    s.x2 = 42;
+    s.x8 = 48;
+    s.x9 = 0x90000000;
+    s.n = s.v = true;
+    s.c = s.z = false;
+    s.vectors[0].fill(0x5a5a5a5a5a5a5a5aull);
+    if (++calls != stop) return true;
+    interrupted = Observe(s, 0);
+    ended = true;
+    if (mode == 2) throw Abrupt{};
+    return false;
+  }
+  void tail(RegisterState& s, u64 pc, u64 target) {
+    if (target == finish || s.x30 != finish) throw "invalid tail";
+    tail_site = pc;
+    Match(Read(), Observe(s, target));
+    ended = true;
+  }
+  void return_to(RegisterState& s, u64 target) {
+    if (target != finish) throw "wrong return";
+    Match(Read(), Observe(s, target));
+    ended = true;
+  }
+};
+using Adapter = void (*)(RegisterState&, Environment&);
+void Replay(const char* name, const char* path, u64 entry, Adapter adapter) {
+  std::FILE* input = std::fopen(path, "rb");
+  if (!input) std::abort();
+  unsigned total = 0;
+  auto storage = std::make_unique<RegisterState>();
+  auto& s = *storage;
+  std::copy(linked.begin(), linked.end(), s.memory.begin() + image);
+  auto run = [&](unsigned stop, unsigned mode) {
+    std::rewind(input);
+    Environment env{input, stop, mode};
+    try {
+      const auto row = env.Read();
+      if (row.destination != entry) throw "wrong function";
+      env.finish = row.registers[30];
+      for (unsigned i = 0; i < 31; ++i) s.*registers[i] = row.registers[i];
+      s.sp = row.sp;
+      s.n = row.flags & (1ull << 31);
+      s.z = row.flags & (1ull << 30);
+      s.c = row.flags & (1ull << 29);
+      s.v = row.flags & (1ull << 28);
+      s.vectors = row.vectors;
+      std::copy(row.memory.begin(), row.memory.end(), s.memory.begin() + visible);
+      try {
+        adapter(s, env);
+        if (mode == 2) throw "lost exception";
+      } catch (Abrupt) {
+        if (mode != 2) throw "unexpected exception";
+      }
+      if (!env.ended) throw "missing completion";
+      if (!std::equal(linked.begin(), linked.end(), s.memory.begin() + image)) throw "image write";
+      if (stop) {
+        if (env.calls != stop) throw "wrong event";
+        Match(env.interrupted, Observe(s, 0));
+      } else {
+        if (std::fgetc(input) != EOF || std::ferror(input)) throw "unconsumed events";
+        total = env.calls;
+        std::printf("%s %u %llu %zu", name, total, env.tail_site ? env.tail_site - entry + 1 : 0,
+                    env.sites.size());
+        for (auto site : env.sites) std::printf(" %llu", site - entry);
+        std::puts("");
+      }
+    } catch (const char* why) {
+      std::fprintf(stderr, "%s after %u calls: %s\n", name, env.calls, why);
+      std::exit(1);
+    }
+  };
+  run(0, 0);
+  for (unsigned i = 1; i <= total; ++i) {
+    run(i, 1);
+    run(i, 2);
+  }
+  std::fclose(input);
+}

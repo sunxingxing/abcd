@@ -3,6 +3,7 @@
 
 #include "../quality/contract.h"
 #include "cli_fixture.h"
+#include "open_trace.h"
 #include "route_reference.h"
 
 #include <array>
@@ -362,7 +363,12 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   std::set<string> runtime{"application_start", "allocate_pages", "release_pages"};
   std::vector<quality::Translation> code;
   Json functions = Json::object(), startup = Json::object();
-  string adapters;
+  string adapters, replay;
+  const auto symbols = open_trace::Symbols(app.name);
+  // The statically linked data includes resolved callback tables and
+  // global offset table entries, not just the literal pool in .rodata.
+  RunChecked({"aarch64-linux-gnu-objcopy", "-O", "binary", app.name, "linked.bin"});
+  const auto bytes = cli_fixture::Read("linked.bin");
   Json levels = {{"strict", 0}, {"interface", 0}, {"conservative", 0}, {"partial", 0}, {"none", 0}};
   unsigned index = 0, recovered = 0;
   for (const auto& entry : manifest.at("entries")) {
@@ -391,6 +397,12 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
       adapters += "void open_" + std::to_string(index) +
                   "(RegisterState& s, Environment& env) {\n" + body + "}\n";
       row["open_adapter_compiled"] = true;
+      if (!system) {
+        const string trace = "event-" + std::to_string(index) + ".bin";
+        open_trace::Probe(symbols, bytes, row, trace);
+        replay += "Replay(\"" + name + "\", \"" + trace + "\", " + row.at("va").dump() +
+                  "ull, open_" + std::to_string(index) + ");\n";
+      }
     }
     if (row.contains("reading")) {
       if (!system) Require(row.contains("open_adapter"), name + ": no open state adapter");
@@ -460,13 +472,46 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
     std::ofstream out;
     out.exceptions(std::ios::failbit | std::ios::badbit);
     out.open("adapters.cc");
-    out << quality::HostRuntime(tools.native / "memory_state.inc")
-        << "struct Environment { bool call(RegisterState&, u64, u64);"
-           " void tail(RegisterState&, u64, u64); void return_to(RegisterState&, u64); };\n"
-        << adapters;
+    out << "#define ABCD_TEST_MEMORY_BYTES " << open_trace::text + bytes.size() << "\n"
+        << quality::HostRuntime(tools.native / "memory_state.inc");
+    for (const auto* name : {"allocate_pages", "take_nearest", "lookup", "populate"}) {
+      const auto found = std::ranges::find_if(symbols, [&](const auto& pair) { return pair.second.name == name; });
+      out << "\nconstexpr u64 " << name << "_entry = " << (found == symbols.end() ? 0 : found->first) << "ull;\n";
+    }
+    out << cli_fixture::Read(tools.native / "applications/open_trace_check.inc")
+        << '\n' << adapters << "int main() {\n" << replay << "}\n";
     out.close();
     RunChecked({"ccache", tools.compiler, "-std=c++20", "-I", tools.include.string(),
                 "-c", "adapters.cc", "-o", "adapters.o"});
+    RunChecked({tools.compiler, "adapters.o", "-o", "adapters"});
+    std::istringstream results(RunChecked({"./adapters"}));
+    string symbol;
+    unsigned calls, tail, count;
+    while (results >> symbol >> calls >> tail >> count) {
+      auto& record = functions.at(symbol);
+      Require(!record.contains("boundary_trace"), "repeated trace " + symbol);
+      std::set<unsigned> observed;
+      auto check_site = [&](unsigned offset, bool terminal) {
+        const auto& edges = record.at("call_summary").at("calls");
+        Require(observed.insert(offset).second &&
+                std::ranges::any_of(edges, [&](const Json& edge) {
+                  return edge.at("byte_offset") == offset && edge.at("tail") == terminal;
+                }), "unexpected trace site " + symbol);
+      };
+      for (unsigned i = 0; i < count; ++i) {
+        unsigned offset;
+        Require(bool(results >> offset), "truncated event offsets");
+        check_site(offset, false);
+      }
+      if (tail) check_site(tail - 1, true);
+      Require(observed.size() == record.at("call_summary").at("calls").size(),
+              symbol + ": missing dynamic call site");
+      record["boundary_trace"] = {{"qemu_matched", true}, {"ordinary_calls", calls},
+                                  {"observed_offsets", observed}, {"tail", tail != 0},
+                                  {"stop_trials", calls}, {"exception_trials", calls}};
+    }
+    for (const auto& record : functions)
+      Require(record.contains("open_adapter") == record.contains("boundary_trace"), "missing trace");
   }
   const auto tables = manifest.value("callback_tables", Json::array());
   unsigned table_sites = 0;
@@ -580,7 +625,8 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
 
 int main(int argc, char** argv) try {
   Require(argc == 7, "expected cli compiler include native report application");
-  for (auto tool : {"ccache", "clang", "aarch64-linux-gnu-ld", "qemu-aarch64"})
+  for (auto tool : {"ccache", "clang", "aarch64-linux-gnu-ld", "aarch64-linux-gnu-nm",
+                    "aarch64-linux-gnu-objcopy", "qemu-aarch64"})
     if (!cli_fixture::Available(tool)) {
       std::cerr << "missing " << tool << '\n';
       return 77;
