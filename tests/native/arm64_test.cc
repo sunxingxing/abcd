@@ -8716,6 +8716,71 @@ void TestMemoryReturns() {
   CHECK(skipped.find("s.store_le<64>") != std::string::npos);
 }
 
+void TestStatefulTailResults() {
+  using namespace artifact;
+  const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
+  constexpr auto ret = 0xd65f03c0u;
+  constexpr auto save = 0xf81f0ffeu;     // STR X30,[SP,#-16]!
+  constexpr auto restore = 0xf84107feu;  // LDR X30,[SP],#16
+  constexpr auto add = 0x91000480u;      // ADD X0,X4,#1
+  constexpr auto prepare = 0x91000448u;  // ADD X8,X2,#1, visible even if a reader faults
+  constexpr auto select = 0xb4000042u;   // CBZ X2,.+8
+  constexpr auto first = 0x14000006u;    // B 32 from byte 8
+  constexpr auto second = 0x14000009u;   // B 48 from byte 12
+  const auto tails = MemoryCode({prepare, select, first, second});
+  const auto mixed = MemoryCode({prepare, select, first, add, ret});
+  const auto reader = MemoryCode({0xf9400060u, ret});  // LDR X0,[X3]
+  const auto other = MemoryCode({0xf9400080u, ret});   // LDR X0,[X4]
+  // Moving the ADD before the faulting restore forces the callee to publish X0.
+  const auto deferred = MemoryCode({save, restore, add, ret});
+  const auto published = MemoryCode({save, add, restore, ret});
+  enum class Exit { kReader, kDeferred, kPublished, kReturn };
+  for (auto exit : {Exit::kReader, Exit::kDeferred, Exit::kPublished, Exit::kReturn}) {
+    const bool commit = exit == Exit::kReader || exit == Exit::kDeferred;
+    const auto& leaf = exit == Exit::kDeferred ? deferred :
+                       exit == Exit::kPublished ? published : other;
+    const Function functions[] = {
+        {VirtualAddress{0}, Evidence::kDefinedFunction, {}, exit == Exit::kReturn ? mixed : tails, {}},
+        {VirtualAddress{32}, Evidence::kDefinedFunction, {}, reader, {}},
+        {VirtualAddress{48}, Evidence::kDefinedFunction, {}, leaf, {}}};
+    const native::CallIndex calls(functions, native::AddressModel::kFixed, target,
+                                  native::detail::Solve<abi::Aapcs64>);
+    for (unsigned run = 0; run < 2; ++run) {
+      auto source = std::get<Source>(calls.Recover(0));
+      CHECK(!source.load_result && source.stateful.result_bits == 64);
+      CHECK(source.stateful.inputs == 0x1c && source.stateful.wide_inputs == 0x1c);
+      CHECK(source.adapter_commits_result == commit);
+      const auto body = CompactMemoryText(source.text);
+      CHECK(body.find("s.x30=") == std::string::npos);
+      const auto write = body.find("s.x8=input2+1ull;");
+      const auto read = body.find(commit ? "returnread_1(s,address3);" : "s.x0=read_1(s,address3);");
+      CHECK(write < read && read != std::string::npos);
+      CHECK((body.find("s.x0=") == std::string::npos) == commit);
+      CHECK((body.find("returns.x0;") == std::string::npos) == commit);
+      if (exit == Exit::kReader) {
+        const auto alternate = body.find("returnread_2(s,address4);");
+        CHECK(write < alternate && alternate != std::string::npos);
+      } else if (exit == Exit::kReturn) {
+        CHECK(body.find("s.x0=input4+1ull;") != std::string::npos);
+        CHECK(body.find("read_2(") == std::string::npos);
+      } else {
+        CHECK(source.stateful_calls.size() == 1);
+        const auto& call = source.stateful_calls.front();
+        CHECK(call.tail && call.offset == 12 && call.target == 2);
+        CHECK(call.adapter_commits_result == commit);
+        const auto alternate = body.find("returneffect_2(s,input4);");
+        CHECK(write < alternate && alternate != std::string::npos);
+        CHECK(body.find("s.x0=effect_2(") == std::string::npos);
+      }
+      arm64::DefineFunction(source, 0);
+      const auto adapter = CompactMemoryText(source.text);
+      const std::string entry = "voidfunction_0(RegisterState&s){";
+      CHECK(adapter.find(entry + (commit ? "s.x0=" : "") + "effect_0(s,s.x2,s.x3,s.x4);}") !=
+            std::string::npos);
+    }
+  }
+}
+
 void TestCallIndex() {
   using namespace artifact;
   // str x30,[sp,#-16]!; bl next; ldr x30,[sp],#16; ret
@@ -8903,6 +8968,7 @@ void TestCallIndex() {
             forwarded(caller, x3, mask);
             CHECK(!caller.load_result);
             if (!tail_first) {
+              CHECK(!caller.adapter_commits_result);
               CHECK(caller.stateful.inputs == (indexed_load ? 24u : 8u));
               CHECK(caller.stateful_roles.addresses == x3);
               CHECK(caller.stateful_roles.indices == (indexed_load ? 16u : 0u));
@@ -8980,14 +9046,17 @@ void TestCallIndex() {
         auto wrapper = std::get<Source>(index.Recover(0));
         forwarded(wrapper, reads, 0);
         CHECK(!wrapper.load_result);
-        CHECK(wrapper.stateful.result_bits == 64 && !wrapper.adapter_commits_result);
+        CHECK(wrapper.stateful.result_bits == 64 && wrapper.adapter_commits_result);
+        CHECK(wrapper.text.find("return read_1(s, ") != std::string::npos);
+        CHECK(wrapper.text.find("s.x0 =") == std::string::npos);
         CHECK(wrapper.stateful_roles.addresses == bases);
         CHECK((wrapper.stateful.wide_inputs & bases) == bases);
         arm64::DefineFunction(wrapper, 0);
         CHECK((wrapper.text.find("const u64 address1") != std::string::npos) == bool(bases & (1u << 1)));
         CHECK((wrapper.text.find("const u64 address3") != std::string::npos) == bool(bases & x3));
         CHECK(wrapper.text.find("s.x30 = ") == std::string::npos);
-        CHECK(wrapper.text.find("return s.x0;") != std::string::npos);
+        CHECK(wrapper.text.find("return s.x0;") == std::string::npos);
+        CHECK(wrapper.text.find("s.x0 = effect_0(s, ") != std::string::npos);
       }
     };
     constexpr std::uint8_t copy[] = {0xe3, 3, 1, 0xaa, 7, 0, 0, 0x14};  // MOV X3,X1
@@ -10248,6 +10317,7 @@ int main(int argc, char** argv) {
   TestMemoryLoops();
   TestMemoryReturns();
   TestScheduledMemoryJoins();
+  TestStatefulTailResults();
   TestCallIndex();
   TestCleanupOwnership();
   constexpr native::RegisterRoles roles{4, 5, 6, 8, 9, 10, 8};

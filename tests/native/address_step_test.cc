@@ -222,7 +222,7 @@ void CheckRendering(const string& name, const artifact::Source& source, const Sl
              actual.result_register == 0;
     };
     Require(signature(source.stateful) && !source.stateful_references &&
-                !source.adapter_commits_result && !source.scalar.result_bits && !source.load_result &&
+                source.adapter_commits_result == !outer && !source.scalar.result_bits && !source.load_result &&
                 source.stateful_roles.addresses == 1 && source.stateful_roles.indices == 2 &&
                 !source.addresses.Registers() && source.indexed_accesses.empty(),
             name + ": wrong stateful reader boundary");
@@ -235,18 +235,18 @@ void CheckRendering(const string& name, const artifact::Source& source, const Sl
       const auto target = slots.at(sign ? "tail_signed" : "tail_scaled");
       const auto& site = source.stateful_calls.at(0);
       Require(source.stateful_calls.size() == 1 && site.target == target && site.offset == 4 &&
-                  !site.tail && !site.references && !site.adapter_commits_result &&
+                  !site.tail && !site.references && site.adapter_commits_result &&
                   signature(site.signature) && source.forwarded_addresses.reads == 1 &&
                   source.forwarded_addresses.indexed == 1, name + ": wrong BL summary");
-      ordered({"s.x30=", "effect_" + std::to_string(target) + "(s,address0,index1);",
+      ordered({"s.x30=", "s.x0=effect_" + std::to_string(target) + "(s,address0,index1);",
                big ? "s.load_be<64>" : "s.load_le<64>"});
     } else {
       Require(source.stateful_calls.empty() && !source.forwarded_addresses.Registers() &&
                   text.find("s.x30=") == string::npos, name + ": invented tail effect");
       const auto target = slots.at(sign ? "word_leaf" : "leaf");
       ordered({"AddressArray<16>array0{address0}", "constu64element1_address=array0[", "index1",
-               "s.x3=element1_address;", "s.x0=read_" + std::to_string(target) + "(s,element1_address);",
-               sign ? "returnu32(s.x0);" : "returns.x0;"});
+               "s.x3=element1_address;", "returnread_" + std::to_string(target) + "(s,element1_address);",
+               "s.x0=effect_" + std::to_string(slots.at(name)) + "(s,s.x0,u32(s.x1));"});
     }
   } else if (name == "middle") {
     ordered({"constu64member_8_address2=", "+8ull;", "s.x3=member_8_address2;", "s.x30=",
@@ -359,7 +359,7 @@ void Check(const Example& example, const artifact::Source& source, const Slots& 
   } else if (name == "tail_conflict") {
     Require(source.stateful.inputs == 7 && source.stateful.wide_inputs == 5 &&
                 source.stateful.result_bits == 64 && source.stateful_calls.empty() &&
-                !source.load_result && !source.adapter_commits_result,
+                !source.load_result && source.adapter_commits_result,
             "conflicting layouts must not erase the proven machine interface");
   } else if (name == "tail_scratch" || name == "tail_writer") {
     Require(!source.stateful.result_bits && !source.load_result && !source.store_bits &&

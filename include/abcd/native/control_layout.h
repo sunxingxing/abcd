@@ -389,6 +389,11 @@ struct StatefulPlan {
   std::vector<std::uint32_t> entry_reads;
   std::uint32_t references = 0;
   std::optional<std::size_t> deferred_result;
+  // Every normal exit transfers its pending result to the same adapter.
+  bool forward_tail_result = false;
+  bool AdapterCommitsResult() const {
+    return deferred_result.has_value() || forward_tail_result;
+  }
   bool Aliases(unsigned reg) const {
     return reg < 32 && (references & (1u << reg));
   }

@@ -141,15 +141,37 @@ void CheckExport(const string& cli) {
   target("call_loop", Json::array({Input(0, 64, true), Input(1, 64), Input(2, 64)}), 64, false);
 
   // Only the outer BL and the second scaled tail invoke an effect body.
-  // The inner B calls a typed reader and publishes W0 on successful return.
+  // Both tail helpers forward the result. The outer BL must commit before reloading LR.
   const auto inputs = Json::array({Input(0, 64), Input(1, 32)});
-  const auto element = target("tail_element", inputs, 32, false);
+  const auto element = target("tail_element", inputs, 32, true);
   target("call_element", inputs, 32, false);
   check("call_element", Json::array({site(element, 4)}));
   const auto three = Json::array({Input(0, 64), Input(1, 32), Input(2, 64)});
   target("mixed_exits", three, 64, false);
-  target("two_terms", three, 32, false);
+  target("two_terms", three, 32, true);
   check("two_terms", Json::array({site(element, 4, true)}));
+
+  auto body = [&](const char* name) {
+    return cli_fixture::Read(std::filesystem::path("out") / entry(name).at("source").get<string>());
+  };
+  auto effect = [&](const char* name) {
+    return "effect_" + std::to_string(indices.at(name)) + "(s, ";
+  };
+  const auto reader = "read_" + std::to_string(indices.at("field_reader")) + "(s, ";
+  const auto inner = body("tail_element");
+  const auto chained = body("two_terms");
+  Require(inner.find("return " + reader) != string::npos &&
+              inner.find("s.x0 = " + effect("tail_element")) != string::npos, inner);
+  Require(chained.find("return " + effect("tail_element")) != string::npos &&
+              chained.find("s.x0 = " + effect("two_terms")) != string::npos, chained);
+  const auto ordinary = body("call_element");
+  Require(ordinary.find("s.x0 = " + effect("tail_element")) < ordinary.find("s.load_le<64>") &&
+              ordinary.find("s.load_le<64>") != string::npos, ordinary);
+  // A callee that already commits its own result must not cause a second commit.
+  const auto word_tail = body("tail_word");
+  Require(entry("tail_word").at("stateful_interface").at("adapter_commits_result") == false &&
+              word_tail.find("s.x0 = " + effect("tail_word")) == string::npos &&
+              word_tail.find("return " + effect("word_result")) != string::npos, word_tail);
 
   const Json term{{"index_register", 1}, {"index_bits", 32}, {"sign_extend", true},
                   {"subtract", false}, {"stride_bytes", 8}};

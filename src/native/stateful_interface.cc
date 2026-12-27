@@ -84,12 +84,16 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
   const auto arguments = convention.inputs & ~Bit(roles.zero);
   const auto saved = roles.PreservedMask();
   bool effect = false, earlier_return = false, forwards_entry = false;
+  // Monotone across worklist revisits. A regular return or a callee
+  // committing its own result prevents a uniform caller-side commit.
+  bool pending_tail = false, committed_exit = false;
   std::uint32_t entry_initializers = 0;
   auto transfer = [&](std::size_t site, const Operation& op, Versions& state) -> std::string_view {
     if (!layout.scalars.bindings.empty() && layout.scalars.bindings[site].entry_value)
       entry_initializers |= Bit(op.dst);
     if (layout.scalars.Elided(site, op)) return {};
     if (op.PlainReturn()) {
+      committed_exit = true;
       earlier_return |= site + 1 != flow.graph.size();
       forwards_entry |= (state.incoming & result) != 0;
       signature.result_bits = std::max(signature.result_bits, state.result_bits);
@@ -139,6 +143,8 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
         writes = result;
         if (op.op == Op::kTailCall) {
           earlier_return = true;
+          if (reader->load_result || reader->normal.commit) pending_tail = true;
+          else committed_exit = true;
           signature.result_bits = std::max(signature.result_bits, width);
         } else {
           writes |= Bit(roles.link);
@@ -245,6 +251,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
       (plan.references & (layout.addresses.Registers() | layout.index_inputs | entry_initializers)))
     return {};
   if (!earlier_return) plan.deferred_result = DeferredResult(flow, layout, convention.result);
+  plan.forward_tail_result = pending_tail && !committed_exit;
   return plan;
 }
 }  // namespace abcd::native

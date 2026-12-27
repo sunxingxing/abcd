@@ -3096,9 +3096,10 @@ native::Result Render(const native::StructuredFunction& function) {
           emit("  {\n    " + syntax.declaration + ";\n");
           if (o.op == Op::kCall)
             emit("    s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
-          const bool forward = o.op == Op::kTailCall && stateful.result_bits && !normal.commit;
-          const auto prefix = normal.commit ? Reg(normal.result_register, 64) + " = " :
-                              forward ? "return " : "";
+          const bool forward = o.op == Op::kTailCall && stateful.result_bits &&
+                               (!normal.commit || plan.stateful.forward_tail_result);
+          const auto prefix = forward ? "return " :
+                              normal.commit ? Reg(normal.result_register, 64) + " = " : "";
           emit("    " + prefix + syntax.expression + ";\n");
           if (!forward && o.op == Op::kTailCall) emit("    " + return_statement);
           emit("  }\n");
@@ -3113,9 +3114,11 @@ native::Result Render(const native::StructuredFunction& function) {
           emit("  {\n    " + syntax.declaration + ";\n");
           if (o.op == Op::kCall)
             emit("    s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
-          const auto commit = access->load_result ? Reg(*access->load_result, 64) + " = " : "";
+          const bool forward = o.op == Op::kTailCall && plan.stateful.forward_tail_result;
+          const auto commit = forward ? "return " :
+                              access->load_result ? Reg(*access->load_result, 64) + " = " : "";
           emit("    " + commit + syntax.expression + ";\n");
-          if (o.op == Op::kTailCall) emit("    " + return_statement);
+          if (!forward && o.op == Op::kTailCall) emit("    " + return_statement);
           emit("  }\n");
           continue;
         }

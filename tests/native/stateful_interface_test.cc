@@ -490,6 +490,22 @@ constexpr Example examples[] = {
   ldr x0,[x0,x1,lsl #3]
   ret
 )", true},
+    // The word reader and the wide effect both leave X0 for the adapter.
+    {"forward_tails", R"(
+  cbz x1,1f
+  add x0,x0,#8
+  b word_leaf
+1:
+  b dynamic_read_tail
+)", true},
+    // Identical reader arm, but address_target commits before restoring LR.
+    {"committed_tail", R"(
+  cbz x1,1f
+  add x0,x0,#8
+  b word_leaf
+1:
+  b address_target
+)", true},
     // The selector comes from memory, not an ABI index. Neither selected
     // record is a unique static argument of the tail call.
     {"dynamic_read_tail", R"(
@@ -702,6 +718,8 @@ struct EffectCall {
 };
 
 constexpr EffectCall effect_calls[] = {
+    {"forward_tails", "dynamic_read_tail", 12, true},
+    {"committed_tail", "address_target", 12, true},
     {"update_outer", "update_relay", 0, true},
     {"update_relay", "signed_update", 0, true},
     {"reset_relay", "signed_reset", 0, true},
@@ -746,8 +764,9 @@ void CheckEffect(const string& symbol, const artifact::Source& source,
   const auto target = std::ranges::find(functions, expected->target, &artifact::Function::name);
   Require(target != functions.end(), symbol + ": missing stateful target");
   const auto index = static_cast<std::size_t>(target - functions.begin());
+  const bool reader_arm = symbol == "forward_tails" || symbol == "committed_tail";
   Require(source.stateful_calls.size() == 1 && !source.load_result &&
-              source.text.find("read_") == string::npos,
+              (source.text.find("read_") != string::npos) == reader_arm,
           symbol + ": expected one direct stateful call\n" + source.text);
   const auto& call = source.stateful_calls.front();
   const auto callee = std::get<artifact::Source>(backend.Recover(index));
@@ -771,6 +790,25 @@ void CheckEffect(const string& symbol, const artifact::Source& source,
   Require(invoke != string::npos && (expected->tail ? link == string::npos : link < invoke) &&
               source.text.find("function_" + suffix + "(s);") == string::npos,
           symbol + ": wrong direct call or link update\n" + source.text);
+  if (reader_arm) {
+    const bool forward = symbol == "forward_tails";
+    const auto reader = std::ranges::find(functions, std::string_view("word_leaf"), &artifact::Function::name);
+    Require(reader != functions.end(), symbol + ": missing reader arm");
+    const auto read = "read_" + std::to_string(reader - functions.begin()) + "(s, ";
+    const auto& text = source.text;
+    Require(source.stateful.result_bits == 64 && source.stateful.result_register == 0 &&
+                source.stateful.inputs == 3 && source.stateful.wide_inputs == 3 &&
+                call.adapter_commits_result == forward && source.adapter_commits_result == forward &&
+                text.find((forward ? "return " : "s.x0 = ") + read) != string::npos &&
+                text.find(read) == text.rfind(read) &&
+                text.find("effect_" + suffix + "(s, ") == text.rfind("effect_" + suffix + "(s, ") &&
+                // The committed callee already wrote X0. Its helper value
+                // can be returned directly, with no second publication.
+                text.find("return effect_" + suffix + "(s, ") != string::npos &&
+                (text.find("return s.x0;") != string::npos) == !forward &&
+                (text.find("return read_") != string::npos) == forward,
+            symbol + ": inconsistent publication across tail exits\n" + text);
+  }
   if (symbol == "pair_header" || symbol == "pair_prefix" || symbol == "pair_shifted") {
     const bool reads = symbol != "pair_shifted";
     const string member = reads ? "member_8_address2" : "member_8_address1";
@@ -1050,8 +1088,9 @@ void CheckIndexCopy(const string& symbol, const artifact::Source& source) {
   auto element = text.find("array0[u64(" + operand + ")]");
   if (element == string::npos) element = text.find("array0[" + operand + "]");
   const auto write = text.find("s.x8=");
-  const auto invoke = text.find("s.x0=read_");
-  Require(element < invoke && write < invoke && invoke != string::npos &&
+  const auto invoke = text.find("returnread_");
+  Require(source.adapter_commits_result && text.find("s.x0=read_") == string::npos &&
+              element < invoke && write < invoke && invoke != string::npos &&
               write == text.rfind("s.x8=") && (narrow ? copy < element : text.find("value1=") == string::npos),
           symbol + ": wrong subscript copy or publication count\n" + source.text);
   Require(visible ? write < element && text.find("s.x8=index1;") == write : element < write,
@@ -1063,6 +1102,19 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
   const auto& entry = source.stateful;
   Require(!source.scalar.result_bits && !source.computation.result_bits,
           symbol + ": effects exposed as pure computation");
+  if (CopyIndex(symbol) || symbol == "dynamic_read_tail" || symbol == "forward_tails" ||
+      symbol == "committed_tail") {
+    const auto self = std::ranges::find(functions, symbol, &artifact::Function::name);
+    Require(self != functions.end(), symbol + ": missing tail caller");
+    const auto id = std::to_string(self - functions.begin());
+    const auto adapter = source.text.find("void function_" + id + "(RegisterState& s)");
+    const auto invoke = "effect_" + id + "(s, ";
+    const auto commit = source.text.find("s.x0 = " + invoke);
+    Require(adapter < source.text.find(invoke) && source.text.find(invoke) != string::npos &&
+                source.text.find(invoke) == source.text.rfind(invoke) &&
+                (commit != string::npos) == (symbol != "committed_tail"),
+            symbol + ": wrong tail adapter publication\n" + source.text);
+  }
   constexpr std::string_view instance_header = "#include \"abcd/native/guest_subobject.h\"";
   const auto instance = source.text.find(instance_header);
   const bool forwarding = symbol == "forward_nested" || symbol == "reload_nested";
@@ -1166,13 +1218,14 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
     const auto invoke = source.text.find(name + "(s, ");
     Require(invoke != string::npos && source.text.find("s.x30 = ") == string::npos &&
                 !source.load_result && !source.store_bits && source.address_arguments.empty() &&
-                source.address_steps.empty() && !source.adapter_commits_result,
+                source.address_steps.empty() && source.adapter_commits_result == read,
             symbol + ": invalid memory tail or invented static argument\n" + source.text);
     if (read) {
       Require(entry.inputs == 1 && entry.wide_inputs == 1 && entry.ParameterBits(0) == 64 &&
                   entry.result_register == 0 && entry.result_bits == 64 &&
                   !source.stateful_references &&
-                  source.text.find("s.x0 = " + name + "(s, ") != string::npos,
+                  source.text.find("return " + name + "(s, ") != string::npos &&
+                  source.text.find("s.x0 = " + name + "(s, ") == string::npos,
               symbol + ": missing dynamic read interface or result publication\n" + source.text);
     } else {
       Require(!entry.inputs && !entry.result_bits && !source.stateful_references,
@@ -2087,6 +2140,7 @@ void CheckFaults(const std::vector<quality::Translation>& functions,
     const bool caller = ReaderFor(fn.symbol) || AddressCaller(fn.symbol) ||
                         fn.symbol == "call_low_word" || fn.symbol == "call_loop";
     if (!caller && !DynamicTail(fn.symbol) && !CopyIndex(fn.symbol) && !fn.symbol.starts_with("flags_") &&
+        fn.symbol != "forward_tails" && fn.symbol != "committed_tail" &&
         fn.symbol != "packet_reader" &&
         fn.symbol != "packet_writer" && !fn.symbol.starts_with("load_") &&
         fn.symbol != "update_outer" && fn.symbol != "update_relay" && fn.symbol != "reset_relay" &&
@@ -2097,6 +2151,8 @@ void CheckFaults(const std::vector<quality::Translation>& functions,
     out << fn.text << "\nauto " << fn.symbol << " = function_" << fn.index << ";\n";
     if (fn.symbol == "dynamic_read_tail")
       out << "u64 (*read_tail_effect)(RegisterState&, u64) = effect_" << fn.index << ";\n";
+    if (fn.symbol == "forward_tails")
+      out << "u64 (*forward_effect)(RegisterState&, u64, u64) = effect_" << fn.index << ";\n";
     if (caller)
       out << "constexpr u64 " << fn.symbol << "_pc = " << sample.at(fn.symbol).first << "ull;\n";
   }
@@ -2266,7 +2322,7 @@ bool check_signed_update(Procedure run, u64 updated) {
 bool check_memory_tail(Procedure run, bool read, u64 selector) {
   RegisterState initial;
   initial.x0 = 16;
-  initial.x1 = 0xabcdef0123456789ull;
+  initial.x1 = run == forward_tails ? 0 : 0xabcdef0123456789ull;
   initial.x2 = 0x100000002ull;
   initial.x3 = 0x7777777777777777ull;
   initial.x8 = 81;
@@ -2311,16 +2367,46 @@ bool check_memory_tail(Procedure run, bool read, u64 selector) {
   auto s = initial;
   run(s);
   if (!matches(s, read ? 3 : 2)) return false;
-  // The adapter discards the helper's return once X0 is already committed.
+  // Calling just the helper leaves the prepared address visible in X0.
+  // Only the adapter commits the successful result, even through two tails.
   if (!read) return true;
   auto direct = initial;
-  return read_tail_effect(direct, initial.x0) == expected.x0 && matches(direct, 3);
+  const auto result = run == forward_tails ? forward_effect(direct, initial.x0, initial.x1)
+                                           : read_tail_effect(direct, initial.x0);
+  if (result != expected.x0) return false;
+  expected.x0 = address;
+  return matches(direct, 3);
 }
 
-bool check_reader(Procedure run, u64 link, u64 base, u64 index, u64 result, u64 after_restore = 0) {
+bool check_word_tail(Procedure run) {
   RegisterState initial;
   initial.x0 = 16;
-  initial.x1 = 5;
+  initial.x1 = 1ull << 32;  // Only the full X1 selects the word reader.
+  initial.write<64, false>(24, 0xdeadbeef80000001ull, false, true);
+  initial.accesses = 0;
+  for (int fault : {0, -1}) {
+    auto s = initial;
+    s.fault = fault;
+    try {
+      run(s);
+      if (fault == 0 || s.x0 != 0x80000001ull) return false;
+    } catch (int error) {
+      if (fault != 0 || error != 1 || s.x0 != 24) return false;
+    }
+    if (s.accesses != 1 || s.last_stack || !s.last_tag_check || s.memory != initial.memory ||
+        s.sp != initial.sp || s.x30 != initial.x30 || s.x1 != initial.x1) return false;
+  }
+  if (run != forward_tails) return true;
+  auto direct = initial;
+  return forward_effect(direct, initial.x0, initial.x1) == 0x80000001ull &&
+         direct.x0 == 24 && direct.accesses == 1 && direct.x30 == initial.x30;
+}
+
+bool check_reader(Procedure run, u64 link, u64 base, u64 index, u64 result, u64 after_restore = 0,
+                  u64 initial_index = 5) {
+  RegisterState initial;
+  initial.x0 = 16;
+  initial.x1 = initial_index;
   initial.x2 = 0x100000002ull;
   initial.x30 = 0x12345678abcdef00ull;
   initial.sp = 128;
@@ -2544,8 +2630,14 @@ int main() {
       !check_carry(0, 0, 1, 0)) return 29;
   for (u64 selector : {0ull, 1ull}) {
     if (!check_memory_tail(dynamic_read_tail, true, selector)) return 22;
+    if (!check_memory_tail(forward_tails, true, selector)) return 41;
     if (!check_memory_tail(dynamic_write_tail, false, selector)) return 23;
   }
+  if (!check_word_tail(forward_tails) || !check_word_tail(committed_tail)) return 42;
+  // X1 == 0 selects address_target. Its own X0 write precedes the
+  // faultable link restore, and the incoming link survives the tail.
+  if (!check_reader(committed_tail, 0x12345678abcdef00ull, 16, 0, 0xaaaaaaaa80000001ull, 0, 0))
+    return 43;
 }
 )cpp";
   out.close();

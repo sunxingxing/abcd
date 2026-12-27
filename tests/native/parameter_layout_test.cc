@@ -665,6 +665,10 @@ void CheckElements(const Example& example, const artifact::Source& source,
   if (name == "element_arms") {
     // The layout engine may invert the guard, but each target must keep
     // its original index, including the signed W extension on the wide arm.
+    Require(source.stateful.result_bits == 64 && source.adapter_commits_result &&
+                text.find("returnread_" + std::to_string(slots.at("read_word")) + "(") != string::npos &&
+                text.find("returnread_" + std::to_string(slots.at("read_wide")) + "(") != string::npos,
+            name + ": both reader exits must forward their result to the adapter\n" + source.text);
     const auto word = text.find("element2_address=" + array + "{address1}[index2];");
     const auto wide = text.find("element4_address=" + array + "{address1}[u64(int(");
     const auto sign = text.find("index4", wide);
