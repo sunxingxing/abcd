@@ -8136,11 +8136,13 @@ void TestLoopResultPredicate() {
   };
   for (unsigned condition : {0u, 1u, 2u}) {
     const auto body = loop(condition);
-    const auto write = body.find("s.x8=value");
+    const auto write = body.find(condition == 1 ? "s.x8=countdown" : "s.x8=value");
     CHECK(write != std::string::npos);
     const auto name = body.substr(write + 5, body.find(';', write) - write - 5);
     const auto enter = body.find("if(" + name + "!=0)");
     const auto update = body.find("sub_flags(s," + name + ",1ull);");
+    if (condition == 1) CHECK(body.find("sub_flags(s," + name + ",1ull);--" + name + ";") == update);
+    else CHECK(body.find("countdown") == std::string::npos);
     const auto repeat = body.find("while(" + (condition == 2 ? "s.c" :
         name + (condition ? "!=0" : "==0")) + ");");
     CHECK(body.find("logical_flags(") < write && write < enter && enter < update &&

@@ -270,6 +270,19 @@ std::vector<Probe> IntegerProbes() {
                         width + "9," + width + "1,#1\nmov x1,x9\n" + branch + "\nadd x0,x0,x9\n2:",
                         {"do {", "} while (", "s.x9 = value", "s.x1 = value1;"},
                         {"goto ", "while (s.x9", "while ((s.x9"}, false});
+  // The condition consumes the new counter. The flag helper must see
+  // the old one, including for the final subtraction and the zero bypass.
+  for (const string width : {"w", "x"}) {
+    const auto counter = width + "9";
+    result.push_back({"ands " + counter + "," + width + "1,#15\nb.eq 2f\n"
+                      "1: add x0,x0,x9\nsubs " + counter + "," + counter + ",#1\nb.ne 1b\n2:",
+                      {"sub_flags(s, countdown", "--countdown", "while (countdown"},
+                      {"goto ", "while (s.z", "while (!s.z"}});
+  }
+  result.push_back({"mov x9,#4\n1: add x0,x0,x9\nsubs x9,x9,#2\nb.ne 1b",
+                    {"sub_flags(", "while ("}, {"--countdown", "goto "}});
+  result.push_back({"mov x9,#4\nmovk x9,#1,lsl #32\n1: add x0,x0,x9\nsubs w9,w9,#1\nb.ne 1b",
+                    {"while (", "u32(", "sub_flags("}, {"--countdown", "goto "}});
   return result;
 }
 const auto probes = IntegerProbes();

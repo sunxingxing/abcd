@@ -47,6 +47,7 @@ const char* IntegerName(native::ScalarBinding::IntegerRole role) {
     case Role::kUnsignedHighProduct: return "unsigned_high_product";
     case Role::kSignedQuotient: return "signed_quotient";
     case Role::kUnsignedQuotient: return "unsigned_quotient";
+    case Role::kCountdown: return "countdown";
     case Role::kUnknown: return nullptr;
   }
   return nullptr;
@@ -2556,6 +2557,7 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
   if (binding.destination || binding.local || binding.initialize) {
     if (!result.empty()) result += "\n  ";
     const auto name = binding.destination ? binding.destination : index + 1;
+    if (binding.decrement) return result + "--" + LocalName(function, name) + ";";
     // Keep the address and its fields in a single local. Physical register
     // publication and any non-field consumers read this same address.
     if (slice) return "const auto " + SliceName(index + 1) + " = " + value + ";";

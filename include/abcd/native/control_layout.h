@@ -117,9 +117,12 @@ struct ScalarBinding {
   bool reuse_name : 1 = false;
   // Identifies the operation producing a local, not its storage type.
   enum class IntegerRole : std::uint8_t {
-    kUnknown, kSignedHighProduct, kUnsignedHighProduct, kSignedQuotient, kUnsignedQuotient
+    kUnknown, kSignedHighProduct, kUnsignedHighProduct, kSignedQuotient, kUnsignedQuotient,
+    kCountdown
   };
   IntegerRole integer_role : 3 = IntegerRole::kUnknown;
+  // This site alone decrements the same-width mutable loop counter.
+  bool decrement : 1 = false;
   // One-based index in the finalized element layouts (at most eight
   // entry slots). A positive remaining offset identifies the enclosing
   // record. Only zero denotes the actual array base.

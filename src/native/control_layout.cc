@@ -1090,7 +1090,8 @@ void PlanLoopPublications(ControlLayout& layout, std::span<const Point> graph,
     // Physical sites are one-based. SSA names can refer to a different
     // site when the preheader and backedge share a mutable Phi local.
     std::array<std::uint32_t, 32> latest{}, incoming{};
-    std::uint32_t writes = 0, excluded = 1u << roles.zero;
+    std::uint32_t writes = 0, repeated = 0, excluded = 1u << roles.zero;
+    std::size_t flag_writer = end;
     auto observe = [&](std::size_t i, const detail::ScalarTransfer& transfer) {
       const auto& binding = bindings[i];
       const std::uint32_t inputs[]{binding.left, binding.right, binding.accumulator};
@@ -1129,12 +1130,41 @@ void PlanLoopPublications(ControlLayout& layout, std::span<const Point> graph,
       const auto bit = 1u << op.dst;
       if (layout.stateful.named_result == i) excluded |= bit;
       latest[op.dst] = static_cast<std::uint32_t>(i + 1);
+      if (op.flags) flag_writer = i;
+      repeated |= writes & bit;
       writes |= bit;
     }
     if (i != end) continue;
     // The exit test executes before publication, including on the last
     // iteration. A raw predicate operand must still see its register.
     observe(end, predicate);
+    // A single physical update must consume and define the same SSA
+    // storage. Keep the flag computation in place, reading the old value.
+    auto countdown = [&](std::size_t site) {
+      const auto& op = *graph[site].operation;
+      auto& update = bindings[site];
+      const auto name = update.destination;
+      if (op.op != Op::kSub || !op.immediate || op.value != 1 || op.left != op.dst ||
+          op.left_stack || op.right_stack || op.left_extension.width || op.distance ||
+          op.dst == roles.zero || (repeated & (1u << op.dst)) || !name || name > end ||
+          update.left != name || update.local || update.initialize || update.dead ||
+          update.reuse_name || update.inline_next || update.declares_mutable ||
+          update.direct_return || update.discard_result) return;
+      auto& owner = bindings[name - 1];
+      const auto& definition = graph[name - 1].operation;
+      if (!definition || definition->dst != op.dst || owner.destination != name ||
+          owner.entry_value || owner.selected || owner.initialize || owner.reuse_name ||
+          owner.DefinitionBits(definition->bits) != op.bits) return;
+      owner.integer_role = ScalarBinding::IntegerRole::kCountdown;
+      update.decrement = true;
+    };
+    if (latch.op == Op::kConditional && latch.condition == 1 && flag_writer != end)
+      countdown(flag_writer);
+    if (latch.op == Op::kNonzero && latch.left < roles.size && latest[latch.left]) {
+      const auto site = latest[latch.left] - 1;
+      if (bindings[end].left == bindings[site].destination && latch.bits == graph[site].operation->bits)
+        countdown(site);
+    }
     // Decide per register before suppressing even one intermediate write.
     auto pending = writes & ~excluded;
     for (auto bits = pending; bits; bits &= bits - 1) {

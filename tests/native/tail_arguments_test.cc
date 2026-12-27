@@ -652,8 +652,9 @@ string CheckPublishedX2(const string& source, const PreservedX0Case& test, bool 
   Require(first != string::npos, source);
   const auto begin = first + prefix.size();
   const auto name = source.substr(begin, source.find(';', begin) - begin);
-  Require(name.starts_with("value") && name.size() > 5 &&
-          name.find_first_not_of("0123456789", 5) == string::npos, source);
+  const string role = writes == 1 ? "value" : "countdown";
+  Require(name.starts_with(role) && name.size() > role.size() &&
+          name.find_first_not_of("0123456789", role.size()) == string::npos, source);
   if (!test.selection.empty()) Require(name == "value4" && writes == 1, source);
   const bool linear = writes == 1;
   const string declaration = linear ? (wide ? "const u64 " : "const u32 ") + name + " = "
@@ -661,13 +662,13 @@ string CheckPublishedX2(const string& source, const PreservedX0Case& test, bool 
   Require(source.find(declaration) < first, source);
   if (!linear) {
     const auto loop = source.find("do {");
-    const auto update = source.find(name + " = " + name + " - 1ull;");
+    const auto update = source.find("--" + name + ";");
     Require(first < loop && loop < update && update != string::npos &&
             source.find("u64 " + name + ";") == string::npos, source);
   }
   std::size_t cursor = 0;
   for (unsigned i = 0; i < writes; ++i) {
-    const auto definition = source.find(name + " = ", cursor);
+    const auto definition = source.find(i ? "--" + name + ";" : name + " = ", cursor);
     const auto mirror = source.find(prefix, cursor);
     Require(definition < mirror && mirror != string::npos, source);
     auto next = source.find_first_not_of(" \t\n", source.find(';', definition) + 1);
@@ -1646,7 +1647,7 @@ void CheckMemoryBindings(const char* cli) {
                                 "value3 = field3.load_le(s);",
                                 "result = value3 - 1ull + input1;"});
   Require(reload.find("s.x0 = value3;") == string::npos, reload);
-  check(5, {"value1 = value1 - 1ull;", "while (value1 != 0);", "s.store_le"});
+  check(5, {"u64 countdown1 = 3ull;", "--countdown1;", "while (countdown1 != 0);", "s.store_le"});
   check(6, {"value1 = value1 - 1ull;", "s.x2 = value1;", "s.store_le<64>(address3, value1,",
             "while (value1 != 0);", "s.x2 = 7ull;"});
 }
