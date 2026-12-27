@@ -43,7 +43,7 @@ struct CallLayouts {
   std::vector<ParameterLayout> prefixes;
   bool forward_words = true;
   bool same_subobjects = true;
-  bool direct_indices = true;
+  bool element_coordinates = true;
   bool different_terms = false;
   artifact::ElementIndexUses index_uses;
 
@@ -597,7 +597,11 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
       conflicts |= bit;
       continue;
     }
-    group.direct_indices &= argument.index.width != 0;
+    // A callee can select its own element from the unchanged array base.
+    // Its mapped term describes the member coordinates only. Do not
+    // move that selection into the caller's actual argument.
+    group.element_coordinates &= argument.index.width ||
+        (shape->index.width && argument.indexed && !argument.displacement);
     if (index.width)
       (index.width == 32 ? group.index_uses.word : group.index_uses.wide) |= 1u << index.input;
     if (!group.position) {
@@ -606,10 +610,10 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
       group.first = call.site;
     } else {
       const auto& prior = result[group.position - 1];
-      // A term introduced inside a callee has no local operand here.
-      // Mixed local and forwarded fields still need one exact address.
+      // Local fields still need one exact address. Independent selectors
+      // may only share a stride and compatible element-relative members.
       if ((prior.index != index || group.different_terms) &&
-          ((shared & bit) || !group.direct_indices || prior.index.Stride() != index.Stride())) {
+          ((shared & bit) || !group.element_coordinates || prior.index.Stride() != index.Stride())) {
         conflicts |= bit;
         continue;
       }
@@ -1206,6 +1210,9 @@ std::vector<artifact::AddressStep> PlanAddressSteps(
     if (accepted & base) steps.push_back({i, point.target});
     const bool projected = parents[argument.base].Project(call, argument, i, point.target,
                                                           layout.argument_layouts);
+    // A local word selection cannot certify the range of an independent
+    // selection performed inside a callee. Inherited proofs stay intact.
+    if (!argument.index.width && argument.indexed) unknown_range |= elements & base;
     if (!argument.displacement && !argument.index.width) continue;
     const auto selecting = argument.index.width ? elements & base : 0u;
     if (call.normal.references & (1u << argument.argument)) {

@@ -33,6 +33,7 @@ string Guest(std::span<const Probe> cases, bool big) {
   mov x29,#29
   add x3,x20,#48
   mov x4,x3
+  mov x5,#0
   mvn x2,x0
 )";
     // compare() seeds the same raw bytes for both guest byte orders.

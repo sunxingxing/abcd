@@ -528,10 +528,21 @@ std::vector<Example> Examples() {
       {"element_local", "ldr w8,[x1]\ncbz x0,1f\nadd x3,x1,x2,lsl #4\nb read_word\n"
                         "1: add x3,x1,x4,lsl #4\nb read_wide",
        {}, {argument(12, forward), argument(20, other)}},
-      // The second index belongs to the callee, not to the address passed
-      // at this site. Even identical record shapes cannot bridge that gap.
+      // Only the first arm computes an element here. The second arm
+      // forwards the original array base and the callee selects X4.
       {"element_inherited", "cbz x0,1f\nadd x3,x1,w2,uxtw #4\nb read_record\n"
                             "1: mov x3,x1\nmov x2,x4\nb indexed_leaf",
+       {}, {argument(8, scaled), {20, 3, 1, 0, {}, true, false, true}}, record},
+      {"element_callees", "mov x3,x1\ncbz x0,1f\nb indexed_leaf\n"
+                           "1: mov w2,w4\nb indexed_leaf",
+       {}, {{8, 3, 1, 0, {}, true, false, true}, {16, 3, 1, 0, {}, true, false, true}}, record},
+      {"element_remapped", "mov w4,w5\nb element_callees",
+       {}, {{4, 1, 1, 0, {}, true, false, true}}, record},
+      {"element_shifted_origin", "cbz x0,1f\nadd x3,x1,w2,uxtw #4\nb read_record\n"
+                                 "1: add x3,x1,#4\nmov x2,x4\nb indexed_leaf",
+       {}, {argument(8, scaled), {20, 3, 1, 4, {}, true, false, true}}},
+      {"element_unknown_term", "cbz x0,1f\nadd x3,x1,w2,uxtw #4\nb read_record\n"
+                               "1: mov x3,x1\nadd x2,x4,#1\nb indexed_leaf",
        {}, {argument(8, scaled), {20, 3, 1, 0, {}, true, false, true}}},
       {"element_stride", sequence("add x3,x19,x2,lsl #4\nbl read_word\n"
                                   "add x3,x19,x20,lsl #5\nbl read_wide"),
@@ -643,6 +654,17 @@ void CheckElements(const Example& example, const artifact::Source& source,
           name + ": wrong element coordinates or member directions");
   Require(example.prefix ? shape.prefix && *shape.prefix == *example.prefix : !shape.prefix,
           name + ": shifted, missing or fabricated prefix");
+  if (name == "element_inherited" || name == "element_callees" || name == "element_remapped") {
+    const auto expected = (1u << 2) | (1u << (name == "element_remapped" ? 5 : 4));
+    Require(shape.index_uses.word == expected && !shape.index_uses.wide &&
+                !shape.forward_word_indices, name + ": lost an index or invented a range proof");
+    if (name == "element_inherited") {
+      Require(source.text.find("[index2]") != string::npos &&
+                  source.text.find("[index4]") == string::npos,
+              name + ": moved a callee selection into its caller\n" + source.text);
+      return;
+    }
+  }
   if (first_argument.indexed) {
     // Only an unchanged pointer contributes to the identity-forwarding
     // mask. A translated argument still carries the callee's indexed role.
@@ -980,7 +1002,12 @@ void CheckProjections(const string& name, const artifact::Source& source,
                 actual.observed_members == observed && actual.elements == elements,
             name + ": wrong argument layout for " + target + " at " + std::to_string(index));
   };
-  if (name == "window_word" || name == "window_half") {
+  if (name == "element_inherited" || name == "element_callees") {
+    edge(0, name == "element_inherited" ? "read_record" : "indexed_leaf", 0, 0, 2, 2);
+    edge(1, "indexed_leaf", 0, 0, 2, 2);
+  } else if (name == "element_remapped") {
+    edge(0, "element_callees", 0, 0, 2, 2, true);
+  } else if (name == "window_word" || name == "window_half") {
     edge(0, "common_reads", 8, 0, 3, 2);
   } else if (name == "window_twice") {
     Require(arguments.size() == 2 && arguments[0].offset == 24 && arguments[1].offset == 32 &&
