@@ -385,6 +385,9 @@ struct Source {
   // An array view built at the instruction from live local values does
   // not imply a named array at the function's entry.
   bool uses_local_address_array = false;
+  // Subset of address_arrays with a proven natural-width scalar view.
+  // Address-only forwarding and indexed records do not establish this.
+  std::uint32_t scalar_arrays = 0;
   // Distinct elements never publish a single concrete parameter layout.
   std::vector<ElementLayout> element_layouts{};
   std::vector<ArgumentLayout> argument_layouts{};

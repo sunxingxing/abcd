@@ -149,8 +149,7 @@ bool MatchesAddress(const Access& access, std::string_view address, const string
   // Every probe stores one 64-bit element. A nonzero displacement or a
   // different byte stride must stay visible in the address arithmetic.
   if (!access.displacement && access.stride == 8) {
-    if (!address.starts_with("array3[") ||
-        text.find("abcd::native::AddressArray<8>") == string::npos)
+    if (text.find("const abcd::native::GuestArray<64> array3{address3};") == string::npos)
       return false;
     if (!access.subtract) return address == "array3[" + index + "]";
     return address == "array3[-" + index + "]" || address == "array3[-(" + index + ")]" ||
@@ -162,7 +161,8 @@ bool MatchesAddress(const Access& access, std::string_view address, const string
     expected += " + " + std::to_string(access.displacement) + "ull";
   if (access.displacement < 0)
     expected += " - " + std::to_string(-access.displacement) + "ull";
-  return address == expected && text.find("AddressArray<") == string::npos;
+  return address == expected && text.find("AddressArray<") == string::npos &&
+         text.find("GuestArray<") == string::npos;
 }
 }  // namespace
 
@@ -175,15 +175,19 @@ Cases Indices() {
 
 void CheckIndices(Outputs output) {
   Require(output.size() == std::size(stores), "incomplete indexed store set");
-  constexpr std::string_view store = "s.store_le<64>(";
+  constexpr std::string_view raw = "s.store_le<64>(";
+  constexpr std::string_view typed = ".store_le(s, ";
   for (std::size_t i = 0; i < output.size(); ++i) {
     const auto& [row, text] = output[i];
     const auto& access = stores[i].expected;
     const string context = "indexed store " + std::to_string(i) + "\n" + stores[i].body + "\n";
     Require(row.value("frame_slots", Json::array()) == Json::array(), context + row.dump());
+    const auto store = text.find(".store_");
+    Require(store != string::npos && store == text.rfind(".store_"), context + text);
     if (!access.width) {
       Require(!row.contains("indexed_accesses") && text.find("const u64 index2") == string::npos &&
-                  text.find("AddressArray<") == string::npos,
+                  text.find("AddressArray<") == string::npos && text.find("GuestArray<") == string::npos &&
+                  text.find(raw) != string::npos,
               context + row.dump() + "\n" + text);
       continue;
     }
@@ -207,13 +211,19 @@ void CheckIndices(Outputs output) {
                             string::npos &&
                         text.find("(s, s.x3, u32(s.x2), s.x0);") != string::npos;
     Require(writer || text.find("const u64 index2 = s.x2;") != string::npos, context + text);
-    const auto site = text.find(store);
-    Require(site != string::npos && site == text.rfind(store), context + text);
-    const auto begin = site + store.size();
-    const auto end = text.find(',', begin);
-    Require(end != string::npos &&
-                MatchesAddress(access, std::string_view(text).substr(begin, end - begin), text),
-            context + text);
+    const std::string_view code = text;
+    if (!access.displacement && access.stride == 8) {
+      const auto begin = code.find("array3[");
+      Require(begin < store && begin == code.rfind("array3[") && code.substr(store).starts_with(typed) &&
+                  MatchesAddress(access, code.substr(begin, store - begin), text), context + text);
+    } else {
+      const auto site = code.find(raw);
+      Require(site != code.npos, context + text);
+      const auto begin = site + raw.size();
+      const auto end = code.find(',', begin);
+      Require(end != code.npos && MatchesAddress(access, code.substr(begin, end - begin), text),
+              context + text);
+    }
   }
 }
 }  // namespace address_views

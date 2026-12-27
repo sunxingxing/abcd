@@ -911,6 +911,63 @@ std::size_t ArgumentFields(const Source& source, AddressExpression::Tokens token
   return 0;
 }
 
+// A scalar subscript is not a record field. Verify its entry coordinates
+// and its actual transfer before attributing the shared header to this view.
+bool GuestArrayAccess(AddressExpression::Tokens tokens, const Access& access, const Source& source) {
+  if (access.base >= 32 || source.scalar_arrays != (1u << access.base) ||
+      source.address_arrays != source.scalar_arrays || source.indexed_accesses.size() != 1 ||
+      !source.address_fields.empty()) return false;
+  const auto& site = source.indexed_accesses.front();
+  if (site.base != access.base || site.displacement || site.element_bits != access.bits ||
+      !ValidIndex(site.index) || site.index.Stride() != access.stride) return false;
+  const auto slot = std::to_string(access.base);
+  const auto name = "array" + slot;
+  const auto base = "address" + slot;
+  const auto declaration = "const abcd::native::GuestArray<" + std::to_string(access.bits) +
+                           "> " + name + "{" + base + "};";
+  const string method = access.signed_result
+      ? "load_signed_le<" + std::to_string(access.signed_result) + ">(s)" : "load_le(s)";
+  auto matches = [](AddressExpression::Tokens input, string_view expected) {
+    while (!expected.empty()) {
+      if (input.empty() || input.front() != NextToken(expected)) return false;
+      input = input.subspan(1);
+    }
+    return true;
+  };
+  unsigned depth = 0;
+  bool declared = false, used = false, narrow = false, pointer = false, index_input = false;
+  for (std::size_t i = 0; i < tokens.size(); ++i) {
+    const auto token = tokens[i];
+    if (token == "{") ++depth;
+    if (token == "}" && depth && --depth == 0) break;  // Never credit the adapter.
+    if (i && token == "index1" && !depth) {
+      narrow = tokens[i - 1] == "u32";
+      index_input = narrow || tokens[i - 1] == "u64";
+    }
+    if (depth == 1 && token == "const" && matches(tokens.subspan(i), "const u64 index1 = s.x1;"))
+      index_input = true;
+    if (i && token == base && tokens[i - 1] == "u64")
+      pointer = !depth || matches(tokens.subspan(i), base + " = s.x" + slot + ";");
+    if (depth == 1 && token == "const" && matches(tokens.subspan(i), declaration)) {
+      if (!pointer || declared) return false;
+      declared = true;
+    }
+    if (token != name || (i && tokens[i - 1] == ">")) continue;
+    if (!declared || used || !index_input || depth != 1 || i + 1 >= tokens.size() || tokens[i + 1] != "[")
+      return false;
+    auto end = i + 2;
+    while (end < tokens.size() && tokens[end] != "]") ++end;
+    if (end + 2 >= tokens.size() || tokens[end + 1] != ".") return false;
+    const auto index = AddressExpression::Join(tokens.subspan(i + 2, end - i - 2));
+    if (index != "u64(u32(index1))" && !(narrow && index == "index1")) return false;
+    const auto call = tokens.subspan(end + 2);
+    if (access.write ? !GuestStore(call) : !matches(call, method)) return false;
+    used = true;
+    i = end;
+  }
+  return used;
+}
+
 ChildDeclarations InspectGuestFields(Json& row, const Example& example, string_view source,
                                      const subobjects::Forest& forest = {}, const Source* facts = nullptr) {
   const auto expected = ExpectedRecords(example);
@@ -1070,6 +1127,18 @@ ChildDeclarations InspectGuestFields(Json& row, const Example& example, string_v
     }
     declarations.Observe(exact);
   }
+  const auto arrays = static_cast<std::size_t>(std::ranges::count(tokens, string_view("GuestArray")));
+  const bool scalar = expected.empty() && example.accesses.size() == 1 &&
+      example.accesses.front().stride && !example.accesses.front().displacement &&
+      example.accesses.front().stride * 8ull == example.accesses.front().bits;
+  const bool exact_array = scalar && arrays == 1 && facts && !types && !records && !accesses &&
+      includes == 1 && prefix.starts_with(header) && array_first && array_includes == 1 &&
+      GuestArrayAccess(tokens, example.accesses.front(), *facts);
+  row["metrics"]["guest_arrays"] = Score{exact_array, scalar}.Report();
+  const auto slots = facts ? static_cast<std::size_t>(std::popcount(facts->scalar_arrays)) : 0;
+  row["metrics"]["published_guest_arrays"] = Score{exact_array, arrays}.Report();
+  row["metrics"]["published_scalar_array_slots"] = Score{exact_array, slots}.Report();
+  if (exact_array) includes = 0;
   if (!arguments.empty() && expected.empty() && !types && !records && !accesses &&
       includes == 1 && prefix.starts_with(header) && array_includes == std::size_t(array_first))
     includes = 0;
@@ -2103,6 +2172,74 @@ void CheckAddressStepScoring() {
   check("address_passthrough", {1, 1});
   source.text = entry + element + member + "return effect_7(s, address0, index1);}";
   check("address_passthrough", {0, 1});
+}
+
+void CheckGuestArrayScoring() {
+  Example example{"probe", "array", "", {Type::kPointer, Type::kU32}, Type::kU32, 0, {{0, 32, 0, 4}}};
+  Source source{};
+  source.address_arrays = source.scalar_arrays = 1;
+  source.indexed_accesses.push_back({0, 0, 0, 32, {1, 32, false, 4}});
+  const string headers = "#include \"abcd/native/address_array.h\"\n#include \"abcd/native/guest_field.h\"\n";
+  const string entry = headers + "u32 read_2(RegisterState& s, const u64 address0, const u32 index1) {";
+  const string view = "const abcd::native::GuestArray<32> array0{address0};";
+  const string load = "return u32(array0[index1].load_le(s));}";
+  const string body = entry + view + load;
+  auto check = [&](const string& text, bool expected) {
+    Json row;
+    InspectGuestFields(row, example, text, {}, &source);
+    const auto& metrics = row.at("metrics");
+    cli_fixture::Require(metrics.at("guest_arrays") == Score{expected, 1}.Report() &&
+        (!expected || (metrics.at("published_guest_arrays") == Score{1, 1}.Report() &&
+                       metrics.at("published_scalar_array_slots") == Score{1, 1}.Report() &&
+                       metrics.at("published_guest_field_headers") == Score{0, 0}.Report())),
+        text + row.dump());
+  };
+  check(body, true);
+  check(headers + "void f(RegisterState& s) {const u64 address0 = s.x0; const u64 index1 = s.x1;" +
+        view + "s.x0 = array0[u64(u32(index1))].load_le(s);}", true);
+  auto reject = [&](string_view from, string_view to) {
+    auto changed = body;
+    changed.replace(changed.find(from), from.size(), to);
+    check(changed, false);
+  };
+  reject(headers, "");
+  reject(headers, "#include \"abcd/native/guest_field.h\"\n#include \"abcd/native/address_array.h\"\n");
+  reject(headers, headers + headers);
+  reject("GuestArray<32>", "GuestArray<64>");
+  reject("{address0}", "{address1}");
+  reject("[index1]", "[index2]");
+  reject("u32 index1", "u64 index1");
+  reject("load_le(s)", "address");
+  reject("load_le(s)", "load_be(s)");
+  reject("load_le(s)", "load_le(other)");
+  reject("load_le(s)", "load_signed_le<64>(s)");
+  check(entry + view + "array0[index1].load_le(s);" + load, false);
+  check(entry + view + "return 0;} void adapter() {" + load, false);
+  source.address_arrays = 0;
+  check(body, false);
+  source.address_arrays = 1;
+  source.scalar_arrays = 0;
+  check(body, false);
+  source.scalar_arrays = 2;
+  check(body, false);
+  source.scalar_arrays = 1;
+  source.indexed_accesses.front().index.sign = true;
+  check(body, false);
+  source.indexed_accesses.front().index.sign = false;
+  source.indexed_accesses.front().index.coefficient = 8;
+  check(body, false);
+  source.indexed_accesses.front().index.coefficient = 4;
+  example.accesses.front().signed_result = 64;
+  check(body, false);
+  check(entry + view + "return array0[index1].load_signed_le<64>(s);}", true);
+  example.accesses.front().signed_result = 0;
+  example.accesses.front().write = true;
+  check(body, false);
+  check(entry + view + "array0[index1].store_le(s, 1u); return 0;}", true);
+  const auto counts = Lexical(body, true).at("body");
+  cli_fixture::Require(counts.at("address_views") == 1 && counts.at("array_subscripts") == 1 &&
+                       counts.at("field_references") == 0 && counts.at("local_declarations") == 0,
+                       "scalar array counted as a record or scalar local");
 }
 
 void CheckGuestFieldScoring() {
@@ -3208,6 +3345,7 @@ void CheckScoring() {
   CheckElementForwardScoring();
   CheckReadExpressions();
   CheckAddressStepScoring();
+  CheckGuestArrayScoring();
   CheckGuestFieldScoring();
   CheckSubobjectScoring();
   CheckInstanceScoring();

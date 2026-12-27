@@ -52,6 +52,8 @@ const std::vector<Example> examples{
     {"conditional_update", "cbz x0,1f\nldr x8,[x3],#8\n1:", "ldr x0,[x3]", false, {}, {}, 8},
     {"scaled", "add x3,x1,x2,lsl #3", "ldr x0,[x3]", false,
      {{4, 3, 1, 0, {2, 64, false, 8}, true, false, false}}},
+    {"read_then_forward", "ldr x9,[x1,x2,lsl #3]\nadd x3,x1,x2,lsl #3", "ldr x0,[x3]", false,
+     {{8, 3, 1, 0, {2, 64, false, 8}, true, false, false}}, {}, 2},
     {"signed_index", "add x3,x1,w2,sxtw #2", "ldr w0,[x3]", true,
      {{8, 3, 1, 0, {2, 32, true, 4}, true, false, false}}},
     {"scaled_field", "add x3,x1,w2,uxtw #4\nadd x3,x3,#8", "ldr x0,[x3]", true,
@@ -142,8 +144,17 @@ void Check(const Example& example, const artifact::Source& source) {
   Require(actual.reads == expected.reads && actual.writes == expected.writes &&
               actual.indexed == expected.indexed,
           example.symbol + ": incorrect identity forwarding");
+  const bool shared = example.symbol == "read_then_forward";
+  if (shared) {
+    const auto load = source.text.find("array1[index2].load_le(s)");
+    const auto forward = source.text.find("array1[index2].address");
+    Require(source.scalar_arrays == 2 && source.address_arrays == 2 &&
+                source.text.find("GuestArray<64> array1{address1}") < load &&
+                load < forward && forward != string::npos &&
+                source.text.find("AddressArray<") == string::npos, source.text);
+  }
   Require(source.addresses.reads == example.local_reads && !source.addresses.writes &&
-              !source.addresses.indexed,
+              source.addresses.indexed == (shared ? 2u : 0u),
           example.symbol + ": attributed a callee access to the caller");
 }
 

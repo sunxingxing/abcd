@@ -126,7 +126,7 @@ std::vector<Recovered> Export(const string& engine, std::size_t count, bool big)
         CheckView(outputs.back(), big);
       } else {
         Require(text == outputs[i].text, "unrelated LSE profile changed " + row.dump());
-        for (const auto* key : {"field_extensions", "field_updates"}) {
+        for (const auto* key : {"field_extensions", "field_updates", "indexed_accesses"}) {
           const auto& original = outputs[i].row;
           Require(original.contains(key) == row.contains(key) &&
                       (!row.contains(key) || original.at(key) == row.at(key)), row.dump());
@@ -135,6 +135,36 @@ std::vector<Recovered> Export(const string& engine, std::size_t count, bool big)
     }
   }
   return outputs;
+}
+
+// The transfer oracle uses X2=0, X3=17 and X4=16. Store the extended
+// value at X3+8 through X4 so X3 has only natural, indexed accesses.
+// The QEMU comparison also exercises a nonzero index with X4 aliasing X3.
+const Cases array_transfers{
+    {"strb w0,[x3,x2]\nldrsb w1,[x3,x2]\nstur x1,[x4,#9]", 1, FaultOrder::None, 8, 32},
+    {"strh w0,[x3,x2,lsl #1]\nldrsh x1,[x3,x2,lsl #1]\nstur x1,[x4,#9]", 1, FaultOrder::None, 16, 64},
+    {"str w0,[x3,x2,lsl #2]\nldrsw x1,[x3,x2,lsl #2]\nstur x1,[x4,#9]", 1, FaultOrder::None, 32, 64},
+    {"str x0,[x3,x2,lsl #3]\nldr x1,[x3,x2,lsl #3]\nstur x1,[x4,#9]", 1, FaultOrder::None, 64, 64},
+};
+
+void CheckArrayTransfers(Outputs output, bool big) {
+  Require(output.size() == array_transfers.size(), "incomplete scalar array transfers");
+  const string order = big ? "be" : "le";
+  for (std::size_t i = 0; i < output.size(); ++i) {
+    const auto& probe = array_transfers[i];
+    const auto& [row, text] = output[i];
+    const auto& sites = row.at("indexed_accesses");
+    Require(sites.size() == 2 && sites.front().at("offset") == 0 && sites.back().at("offset") == 4 &&
+                sites.front().at("element_bits") == probe.field_bits, row.dump());
+    const auto store = text.find("array3[index2].store_" + order + "(s, ");
+    const auto load = text.find(probe.field_bits == 64 ? "array3[index2].load_" + order + "(s)"
+        : "array3[index2].load_signed_" + order + "<" + std::to_string(probe.result_bits) + ">(s)");
+    const auto publish = text.find("s.store_" + order + "<64>(");
+    Require(store < load && load < publish && publish != string::npos &&
+                text.find("array3[") == store && text.find("array3[", store + 1) == load &&
+                text.rfind("array3[") == load &&
+                text.find(".load_") == text.rfind(".load_"), text);
+  }
 }
 
 // Visit the higher field first to distinguish instruction order from layout order.
@@ -221,13 +251,25 @@ int main(int argc, char** argv) try {
   probes.push_back({"ldr x1,[x3,#8]\nldr x0,[x3]", 1, FaultOrder::ReverseLoads});
   probes.push_back({"sub sp,sp,#16\nstr x3,[sp]\nstr x2,[x3]\nldr x8,[sp]\n"
                     "ldrsb x0,[x8,#8]\nadd sp,sp,#16", 32, FaultOrder::AliasedReload});
-  const Cases transfers{
+  // Same nominal stride, but different widths, transfer ordering or
+  // privilege. None is a uniform array of ordinary scalar elements.
+  const auto incompatible = probes.size();
+  probes.push_back({"add x8,x3,x2,lsl #2\nldr w0,[x8]\nldrh w1,[x8]"});
+  probes.push_back({"add x8,x3,x2,lsl #2\nldr w0,[x8]\nldar w1,[x8]"});
+  probes.push_back({"add x8,x3,x2,lsl #2\nldr w0,[x8]\nldtr w1,[x8]"});
+  Cases transfers{
       {"strb w0,[x3]\nldrsb w1,[x3]\nstr x1,[x3,#8]", 1, FaultOrder::None, 8, 32},
       {"strb w0,[x3]\nldrsb x1,[x3]\nstr x1,[x3,#8]", 1, FaultOrder::None, 8, 64},
       {"strh w0,[x3]\nldrsh w1,[x3]\nstr x1,[x3,#8]", 1, FaultOrder::None, 16, 32},
       {"strh w0,[x3]\nldrsh x1,[x3]\nstr x1,[x3,#8]", 1, FaultOrder::None, 16, 64},
       {"str w0,[x3]\nldrsw x1,[x3]\nstr x1,[x3,#8]", 1, FaultOrder::None, 32, 64},
       {"str x0,[x3]\nldr x1,[x3]\nstr x1,[x3,#8]", 1, FaultOrder::None, 64, 64},
+  };
+  const auto field_count = transfers.size();
+  transfers.insert(transfers.end(), array_transfers.begin(), array_transfers.end());
+  const auto check_transfers = [&](Outputs results, bool big) {
+    CheckTransfers(std::span<const Probe>(transfers).first(field_count), results.first(field_count), big);
+    CheckArrayTransfers(results.subspan(field_count), big);
   };
   // A local label keeps the tail edge relocation-free in the object file.
   // The first element overlaps the seeded bytes, so a doubled child offset is observable.
@@ -244,7 +286,7 @@ int main(int argc, char** argv) try {
   const auto output = Export(engine, probes.size(), false);
   CheckNested(Outputs(output).subspan(nested_start, update_start - nested_start));
   CheckUpdates(Outputs(output).subspan(update_start, updates.size()));
-  CheckTransfers(transfers, Outputs(output).last(transfers.size()), false);
+  check_transfers(Outputs(output).last(transfers.size()), false);
   CheckFields(Outputs(output).first(fields));
   CheckIndices(Outputs(output).subspan(fields, indices.size()));
   const auto& post = output[extra].text;
@@ -253,34 +295,44 @@ int main(int argc, char** argv) try {
   Require(post.find("record3.field_0.store_le(s, ") < publish && publish < load &&
           load != string::npos && !output[extra].row.contains("frame_slots"), post);
   const auto& word = output[extra + 1].text;
-  Require(word.find("AddressArray<4> array3{address3}") != string::npos &&
-          word.find("s.load_le<32>(array3[index2],") != string::npos, word);
+  Require(word.find("GuestArray<32> array3{address3}") != string::npos &&
+          word.find("array3[index2].load_signed_le<64>(s)") != string::npos, word);
   const auto& same = output[extra + 2].text;
-  const auto store = same.find("s.store_le<64>(array3[index2],");
-  const auto reload = same.find("s.load_le<64>(array3[index2],");
-  Require(same.find("AddressArray<8>") < store && same.find("AddressArray<8>") ==
-          same.rfind("AddressArray<8>") && store < reload && reload != string::npos, same);
+  const auto store = same.find("array3[index2].store_le(s, ");
+  const auto reload = same.find("array3[index2].load_le(s)");
+  Require(same.find("GuestArray<64>") < store && same.find("GuestArray<64>") ==
+          same.rfind("GuestArray<64>") && store < reload && reload != string::npos, same);
   for (auto i : {extra + 3, extra + 4})
-    Require(output[i].text.find("AddressArray<") == string::npos, output[i].text);
+    Require(output[i].text.find("AddressArray<") == string::npos &&
+            output[i].text.find("GuestArray<") == string::npos, output[i].text);
   const auto& mixed = output[extra + 5].text;
-  Require(mixed.find("AddressArray<4>") != string::npos &&
-          mixed.find("array3[u64(int(index2))]") < mixed.rfind("array3[") &&
-          mixed.find("array3[") != mixed.rfind("array3["), mixed);
+  const auto signed_index = mixed.find("array3[u64(int(index2))].load_le(s)");
+  const auto unsigned_index = mixed.find("const u32 index2") == string::npos
+      ? mixed.find("array3[u64(u32(index2))].load_le(s)")
+      : mixed.find("array3[index2].load_le(s)");
+  Require(mixed.find("GuestArray<32>") < signed_index && signed_index < unsigned_index &&
+          unsigned_index != string::npos && mixed.rfind("array3[") == unsigned_index, mixed);
   const auto& negative = output[extra + 6].text;
-  Require(negative.find("s.load_le<32>(array3[u64(int(index2))],") != string::npos, negative);
+  Require(negative.find("array3[u64(int(index2))].load_le(s)") != string::npos, negative);
   const auto& reverse = output[extra + 7].text;
   const auto low = reverse.find("record3.field_0.load_le(s)");
   Require(reverse.find("record3.field_8.load_le(s)") < low && low != string::npos, reverse);
   const auto& uncertain = output[extra + 8];
   Require(!uncertain.row.contains("address_fields") && !uncertain.row.contains("field_extensions") &&
               uncertain.text.find("GuestField") == string::npos, uncertain.text);
+  auto position = incompatible;
+  for (const auto* method : {"s.load_le<16>(", "s.load_acquire_le<32>(", "s.load_unprivileged_le<32>("}) {
+    const auto& text = output[position++].text;
+    Require(text.find("GuestArray<") == string::npos && text.find("AddressArray<") == string::npos &&
+                text.find("s.load_le<32>(") < text.find(method) && text.find(method) != string::npos, text);
+  }
   Compare(probes, output, host, state, include);
   Assemble(transfers, true);
   const auto big = Export(engine, transfers.size(), true);
-  CheckTransfers(transfers, big, true);
+  check_transfers(big, true);
   Compare(transfers, big, host, state, include, true);
   std::cout << probes.size() << " little-endian address programs match QEMU\n"
-            << transfers.size() << " big-endian field programs match the byte oracle"
+            << transfers.size() << " big-endian field and array programs match the byte oracle"
             << (cli_fixture::Available("qemu-aarch64_be") ? " and QEMU\n" : " (qemu-aarch64_be missing)\n");
   return 0;
 } catch (const std::exception& error) {

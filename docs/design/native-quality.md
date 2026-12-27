@@ -739,6 +739,8 @@ const u64 value4 = array0[u64(value2)];
 
 以 q08 的 C17 `-O1` 版本为例，原地址 `address0 + u64(u32(index1)) * 4ull` 变为 `array0[index1]`。这里的 `index1` 已是无符号 32 位参数。q09 每个元素只写一次下标表达式，两个访存位置分别使用 `record0.field_0` 和 `record0.field_8`。q07 的三个偏移依然是平铺字段，尚未推断出嵌套边界。
 
+后续的入口标量数组验证将下标和实际传输一起评分。例如 q08 的读取恢复成 `array0[index1].load_le(s)`。主基准中仅有一次自然步长、零偏移标量访问的源码样例计入 `guest_arrays`。另以输出的 `GuestArray` 声明数和分析发布的入口槽数为分母，分别统计 `published_guest_arrays` 与 `published_scalar_array_slots`。三项均核对基址、步长、元素宽度、下标和读写方法。当前覆盖 q08 的 C17、C++20 各五档优化，三项均为 10/10。多次读写及故障行为由独立的执行差分测试验证。
+
 报告的 `lexical` 按主体和适配器单列 `address_views`、`field_references` 和 `array_subscripts`。这些是语法计数。50 个地址视图不计入源码局部量。70 个字段引用和 20 次下标表达式对应的底层访问事实在基线已存在，结构体数组的一次下标可以服务多个访问。主体直接引用寄存器 930 次，适配器 400 次，局部声明 590 个，goto 为零，均与基线一致。
 
 ## 跨调用地址参数

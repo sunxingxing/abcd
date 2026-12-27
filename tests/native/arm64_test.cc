@@ -7526,6 +7526,21 @@ void TestCleanupOwnership() {
   }
 }
 
+void CheckEntryLoad(const std::string& body, unsigned bits, bool natural_array) {
+  const auto width = std::to_string(bits);
+  const auto load = body.find(".load_le");
+  CHECK(load != std::string::npos && load == body.rfind(".load_le"));
+  if (natural_array) {
+    const auto array = body.find("const abcd::native::GuestArray<" + width + "> array3{address3};");
+    const auto index = body.find("array3[");
+    CHECK(array < index && index < load && index == body.rfind("array3["));
+    CHECK(body.find("].load_le(s)") != std::string::npos);
+  } else {
+    CHECK(body.find("s.load_le<" + width + ">(") != std::string::npos);
+    CHECK(body.find("GuestArray<") == std::string::npos);
+  }
+}
+
 void TestScalarReaderChains() {
   using namespace artifact;
   const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
@@ -7555,9 +7570,7 @@ void TestScalarReaderChains() {
       CHECK(source.text.find("index0") != std::string::npos);
     }
     const auto& body = source.text;
-    const auto read = body.find("s.load_le<" + std::to_string(transfer) + ">(");
-    CHECK(read != std::string::npos && body.find("s.load_le<") == read);
-    CHECK(body.find("s.load_le<", read + 1) == std::string::npos);
+    CheckEntryLoad(body, transfer, index);
     CHECK(body.find("address3") != std::string::npos && body.find("s.x0") == std::string::npos);
     CHECK(body.find("return ") != std::string::npos);
   };
@@ -7656,8 +7669,7 @@ void TestScalarReaderChains() {
       signature(leaf, 2);
       CHECK(leaf.addresses.reads == 8 && !leaf.addresses.writes);
       const auto& text = leaf.text;
-      const auto read = text.find("s.load_le<64>(");
-      CHECK(read != std::string::npos && text.find("s.load_le<") == text.rfind("s.load_le<"));
+      CheckEntryLoad(text, 64, indexed_input);
       CHECK(text.find("s.x") == std::string::npos && text.find("return ") != std::string::npos);
       CHECK(text.find("input3") == std::string::npos && text.find("input4") == std::string::npos);
       if (inputs & 2) CHECK(text.find("input1") != std::string::npos);
@@ -8073,11 +8085,16 @@ void TestScalarWriterChains() {
       const auto body = compact(source.text);
       if (id) {
         const auto commit = body.find("s.x2=");
-        const auto effect = body.find("s.store_le<" + std::to_string(bits) + ">(");
+        const auto width = std::to_string(bits);
+        const auto effect = body.find(indexed ? "].store_le(s," : "s.store_le<" + width + ">(");
         CHECK(commit < effect && effect != std::string::npos);
         const auto published = body.find(';', commit);
         CHECK(published < effect && body.rfind("s.x2=") == commit);
-        CHECK(body.find("s.store_le<") == body.rfind("s.store_le<"));
+        CHECK(body.find(".store_le") == body.rfind(".store_le"));
+        if (indexed) {
+          CHECK(body.find("constabcd::native::GuestArray<" + width + ">array3{address3};") < commit);
+          CHECK(published < body.find("array3[") && body.find("array3[") < effect);
+        }
         CHECK(body.find("address3") != std::string::npos);
         if (guard) {
           const auto slot = std::to_string(*guard);
@@ -8093,7 +8110,7 @@ void TestScalarWriterChains() {
       } else {
         CHECK(!source.addresses.Registers() && source.indexed_accesses.empty());
         CHECK(body.find("write_1(" + forwarded + ");") != std::string::npos);
-        CHECK(body.find("s.store_le<") == std::string::npos);
+        CHECK(body.find(".store_le") == std::string::npos && body.find("GuestArray<") == std::string::npos);
       }
       arm64::DefineFunction(source, id);
       const auto definition = compact(source.text);
@@ -8324,15 +8341,45 @@ void TestLoadedScalarArrays() {
         address < extract && extract < load && load != std::string::npos &&
         text.find("elements1[") == text.rfind("elements1["));
 
-  // A partial element and a direct ABI argument have no loaded scalar array view.
+  // A partial element cannot give the loaded pointer a scalar array view.
   const auto partial = recover({pointer, scaled, word, ret});
   CHECK(partial.local_dereferences.size() == 1 && partial.pointee_layouts.empty());
   CHECK(partial.text.find("GuestArray<") == std::string::npos &&
         partial.text.find("s.load_le<32>(") != std::string::npos);
   const auto entry = recover({indexed, ret});
   CHECK(entry.local_dereferences.empty() && entry.pointee_layouts.empty());
-  CHECK(entry.text.find("GuestArray<") == std::string::npos &&
-        entry.text.find("s.load_le<32>(") != std::string::npos);
+  CHECK(entry.address_arrays == 8 && entry.text.find("array3[index4].load_le(s)") != std::string::npos);
+  CheckEntryLoad(entry.text, 32, true);
+
+  // STRH W1 followed by LDRSH W0/X0. The subscript selects a halfword
+  // regardless of which width the signed result is extended to.
+  constexpr auto put_half = 0x78227861u;  // STRH W1,[X3,X2,LSL #1]
+  for (bool narrow : {false, true}) {
+    const auto get_half = narrow ? 0x78e27860u : 0x78a27860u;
+    const auto source = recover({put_half, get_half, ret});
+    CHECK(source.address_arrays == 8 && source.address_fields.empty() &&
+          source.indexed_accesses.size() == 2 && source.field_extensions.empty());
+    for (const auto& access : source.indexed_accesses) {
+      CHECK(access.base == 3 && access.element_bits == 16 && !access.displacement);
+      CHECK(access.index.input == 2 && access.index.width == 64 && access.index.coefficient == 2);
+    }
+    const auto& code = source.text;
+    const auto declaration = code.find("const abcd::native::GuestArray<16> array3{address3};");
+    const auto store = code.find("array3[index2].store_le(s, ");
+    const auto reload = code.find(narrow ? "array3[index2].load_signed_le<32>(s)"
+                                         : "array3[index2].load_signed_le<64>(s)");
+    CHECK(declaration < store && store < reload && reload != std::string::npos);
+    CHECK(code.find(".store_le") == code.rfind(".store_le") && code.find(".load_") == code.rfind(".load_"));
+  }
+
+  // A natural word access in between two halfword stores invalidates
+  // the entire base, even when the last width matches the first.
+  const auto mixed = recover({put_half, 0xb8627860u, put_half, ret});
+  CHECK(mixed.indexed_accesses.size() == 3 && !mixed.address_arrays && mixed.address_fields.empty());
+  CHECK(mixed.text.find("GuestArray<") == std::string::npos);
+  const auto middle = mixed.text.find("s.load_le<32>(");
+  const auto last = mixed.text.rfind("s.store_le<16>(");
+  CHECK(mixed.text.find("s.store_le<16>(") < middle && middle < last && last != std::string::npos);
 }
 
 void TestConsecutiveMemoryReads() {
@@ -9187,6 +9234,7 @@ void TestCallIndex() {
     constexpr std::uint8_t sxtw[] = {0x60, 0xd8, 0x64, 0xf8, 0xc0, 3, 0x5f, 0xd6};
     auto check_index = [&](Bytes code, unsigned width, bool sign, unsigned stride) {
       const auto leaf = recover_leaf(code);
+      CheckEntryLoad(leaf.text, 64, stride == 8);
       CHECK(leaf.load_result == 0 && leaf.indexed_accesses.size() == 1);
       const auto& access = leaf.indexed_accesses.front();
       CHECK(access.base == 3 && access.element_bits == 64);

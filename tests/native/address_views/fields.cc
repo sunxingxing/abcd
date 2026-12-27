@@ -152,12 +152,35 @@ void CheckView(const Recovered& output, bool big) {
   const auto& [row, text] = output;
   constexpr string_view header = "#include \"abcd/native/guest_field.h\"";
   constexpr string_view array = "#include \"abcd/native/address_array.h\"";
+  const string suffix = big ? "be" : "le";
   if (!row.contains("address_fields")) {
     Require(!row.contains("field_extensions") && !row.contains("field_updates"), row.dump());
-    Require(!Count(text, header) && !Count(text, "GuestField<") && !Count(text, ".field_") &&
+    Require(!Count(text, "GuestField<") && !Count(text, ".field_") &&
                 !Count(text, "InputElement3"), text);
+    if (!Count(text, "GuestArray<")) {
+      Require(!Count(text, header), text);
+      return;
+    }
+    // These probes have one entry base. Different index extensions may
+    // share its element width, but each transfer keeps its own subscript.
+    const auto& accesses = row.at("indexed_accesses");
+    Require(!accesses.empty(), row.dump());
+    const auto bits = accesses.front().at("element_bits").get<unsigned>();
+    for (const auto& access : accesses)
+      Require(access.at("base_register") == 3 && access.at("index_register") == 2 &&
+                  access.at("displacement") == 0 &&
+                  access.at("element_bits") == bits && access.at("stride_bytes") == bits / 8,
+              row.dump());
+    const auto declaration = "const abcd::native::GuestArray<" + to_string(bits) + "> array3{address3};";
+    Require(Count(text, header) == 1 && Count(text, "GuestArray<") == 1 &&
+                Count(text, declaration) == 1 && !Count(text, "AddressArray<"), text);
+    Ordered(text, {header, declaration, "array3["});
+    Require(Count(text, "].load_" + suffix + "(s)") + Count(text, "].store_" + suffix + "(s, ") +
+                Count(text, "].load_signed_" + suffix + "<32>(s)") +
+                Count(text, "].load_signed_" + suffix + "<64>(s)") == accesses.size(), text);
     return;
   }
+  Require(!Count(text, "GuestArray<"), text);
   // Check each translation unit before concatenation can hide a missing include.
   const auto& fields = row.at("address_fields");
   const auto include = text.find(header);
@@ -165,7 +188,6 @@ void CheckView(const Recovered& output, bool big) {
               Count(text, "GuestField<") == fields.size(), text);
   if (text.find("AddressArray<") != string::npos)
     Require(Count(text, array) == 1 && text.find(array) < include, text);
-  const string suffix = big ? "be" : "le";
   std::size_t signed_loads = 0;
   if (row.contains("field_extensions")) {
     const auto& extensions = row.at("field_extensions");

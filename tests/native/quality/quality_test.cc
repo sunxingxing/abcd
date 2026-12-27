@@ -2443,6 +2443,9 @@ int Main(int argc, char** argv) {
       {"subobject_reloads", "Unoptimized calls retain the reloaded base and any reloaded index."}};
   report["guest_field_contract"] = {
       {"scope", "All 380 rows. Source accesses establish the denominators even for missing translations."},
+      {"guest_arrays", "Natural scalar array views with a verified base, index, element width and transfer."},
+      {"published_guest_arrays", "Verified scalar array views among emitted GuestArray declarations."},
+      {"published_scalar_array_slots", "Verified scalar array views among published scalar array base slots."},
       {"guest_field_headers", "Each field-bearing translation includes guest_field.h after any array header."},
       {"published_guest_field_headers", "Correctly placed required includes among all guest field includes."},
       {"guest_field_records", "Separate typed fields in byte-offset order with aggregate address initializers."},
@@ -2925,6 +2928,9 @@ int Main(int argc, char** argv) {
   require_layout("context_members", 70);
   require_layout("parameter_paths", 50);
   require_layout("element_paths", 80);
+  require_layout("guest_arrays", 10);
+  require_layout("published_guest_arrays", 10);
+  require_layout("published_scalar_array_slots", 10);
   for (const auto* key : {"guest_field_headers", "published_guest_field_headers",
                           "guest_field_records", "published_guest_field_records"})
     require_layout(key, 70);

@@ -1365,6 +1365,10 @@ string DeclareArray(unsigned base, std::uint64_t stride, const string& element =
          to_string(base) + "{" + InputAddress(base) + "};\n";
 }
 
+string DeclareScalarArray(unsigned bits, const string& name, const string& origin) {
+  return "  const abcd::native::GuestArray<" + to_string(bits) + "> " + name + "{" + origin + "};\n";
+}
+
 void AppendField(string& body, unsigned bits, std::int64_t offset, bool relative) {
   body += "abcd::native::GuestField<" + to_string(bits) + "> field_" + to_string(offset);
   if (relative) body += "{" + Adjusted("address", offset) + "}";
@@ -1449,7 +1453,8 @@ void DeclareAddressViews(string& body, const native::ControlLayout& plan) {
   if (auto remaining = plan.element_arrays) {
     for (const auto& access : plan.indexed_accesses) {
       if (remaining & (1u << access.base)) {
-        body += DeclareArray(access.base, access.index.Stride());
+        body += DeclareScalarArray(access.element_bits, "array" + to_string(access.base),
+                                   InputAddress(access.base));
         remaining &= ~(1u << access.base);
         if (!remaining) break;
       }
@@ -1538,7 +1543,7 @@ string ElementType(const artifact::PointeeLayout& layout) {
 string DeclarePointee(const artifact::PointeeLayout& layout, const string& origin) {
   const auto name = PointeeName(layout);
   if (const auto bits = layout.ScalarElementBits())
-    return "  const abcd::native::GuestArray<" + to_string(bits) + "> " + name + "{" + origin + "};\n";
+    return DeclareScalarArray(bits, name, origin);
   if (layout.stride) {
     const auto type = ElementType(layout);
     return DeclareRecord(type, layout.members) + "  const " + ArrayType(layout.stride, type) +
@@ -1716,13 +1721,14 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const auto* field = named && !slot ? plan.TransferField(op, use) : nullptr;
   const bool local_field = pointee && (!pointee->stride || (index_offset && pointee->members.size() > 1));
   const auto element_bits = pointee ? pointee->ScalarElementBits() : 0;
-  const bool typed = field || local_field || record || element_bits;
+  const bool typed = field || local_field || record || element_bits || array;
   const bool signed_field = typed && load && access.sign && access.bits < op.bits;
   string call;
   if (typed) {
-    if (element_bits) {
-      // Reuse the selected field, even if the physical index has changed.
-      call = index_offset ? ElementName(*index_offset) : adjusted;
+    if (array || element_bits) {
+      // Natural element accesses have zero combined displacement. A
+      // previously selected local remains valid across index changes.
+      call = index_offset ? ElementName(*index_offset) : std::move(adjusted);
     } else if (local_field || record) {
       call = record ? RecordName(*record)
                       : index_offset ? ElementName(*index_offset) : PointeeName(*pointee);
@@ -2160,6 +2166,7 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
       if (!(function.layout.element_arrays & bit)) argument_arrays->entries |= bit;
       right = binding.right ? Subscript(element->base, element->index, std::move(right))
                             : Subscript(function.layout, element->base, element->index);
+      if (function.layout.element_arrays & bit) right += ".address";
     } else {
       right = ElementAddress(element->base);
     }
@@ -2471,7 +2478,7 @@ string SourcePrelude(const Source& source) {
   if (source.address_arrays || source.uses_local_address_array ||
       std::ranges::any_of(source.pointee_layouts, [](const auto& layout) { return layout.stride; }))
     prelude += "#include \"abcd/native/address_array.h\"\n";
-  if (!source.address_fields.empty() || !source.reloaded_pointee_layouts.empty() ||
+  if (source.scalar_arrays || !source.address_fields.empty() || !source.reloaded_pointee_layouts.empty() ||
       !source.call_pointee_layouts.empty() ||
       !source.pointee_layouts.empty())
     prelude += "#include \"abcd/native/guest_field.h\"\n";

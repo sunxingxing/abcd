@@ -509,12 +509,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
             {point.Word(use.site) * 4, offset, use.input, op.memory.bits, use.index});
         const auto& memory = op.memory;
         auto& width = element_bits[use.input];
-        if (!offset && memory.bits && use.index.Stride() == memory.bits / 8 &&
-            (!width || width == memory.bits) &&
-            op.GeneralData() && (op.op == Op::kLoad || op.op == Op::kStore) &&
-            !memory.pair && !memory.exclusive && !memory.non_temporal &&
-            !memory.unprivileged_request && !memory.stack && !memory.Writeback() &&
-            memory.order == MemoryOrder::kPlain) {
+        if (!offset && op.PlainFieldTransfer() && !memory.Writeback() &&
+            use.index.Stride() == memory.bits / 8 && (!width || width == memory.bits)) {
           width = memory.bits;
           layout.element_arrays |= bit;
         } else {
@@ -755,6 +751,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       if (argument.write) source->forwarded_addresses.writes |= bit;
       if (argument.indexed) source->forwarded_addresses.indexed |= bit;
     }
+    source->scalar_arrays = layout.element_arrays;
     source->address_arrays |= layout.element_arrays;
     for (const auto& field : layout.address_fields)
       if (field.index.width) source->address_arrays |= std::uint32_t{1} << field.base;
