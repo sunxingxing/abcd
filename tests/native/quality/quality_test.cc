@@ -246,12 +246,21 @@ void CheckLocalAddress(const argument_layouts::Edge& edge) {
   const string load = "const u64 loaded_address5 = s.load_le<64>(stack_24_address, true, false);\n";
   const string call = "s.x0 = effect_3(s, loaded_address5);\n";
   artifact::Source source{};
-  source.text = store + load + call;
+  const string field = "const abcd::native::PointeeField<4, 8> pointee5{loaded_address5};\n";
+  const string via_field = "s.x0 = effect_3(s, pointee5.address);\n";
+  source.text = store + load + field + via_field;
   auto members = std::make_shared<artifact::AddressMembers>(edge.child.members);
   source.local_address_uses.push_back({16, 20, 3, artifact::ParameterLayout{0, 0, {}, members, false}});
   auto inspect = [&] { return local_address::Compare(source, *reload, edge.argument.argument, edge.child, 8); };
   const auto valid = inspect();
   Require(valid.site && valid.shape && valid.uses && valid.rendering.consumed, "missed local argument");
+  for (const auto& wrong : {store + field + load + via_field, store + load + field + call,
+                            store + load + "const abcd::native::PointeeField<4, 32> pointee5{loaded_address5};\n" + via_field,
+                            store + load + "const abcd::native::PointeeField<4, 8> pointee5{address0};\n" + via_field}) {
+    source.text = wrong;
+    Require(!inspect().rendering.consumed, "accepted a displaced or misbound pointer field");
+  }
+  source.text = store + load + field + via_field;
   source.address_arguments.push_back(edge.argument);
   source.address_arguments.back().offset = reload->call;
   Require(!inspect().site, "credited both entry and reloaded identities at one call slot");
@@ -2421,9 +2430,11 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 35;
+  report["schema"] = 36;
   report["pointee_calls"]["contract"] = {
       {"verified_pointee_calls", "Linked argument, field operand and independent callee observation."},
+      {"isolated_call_fields", "Only the argument's physical definition supplies the callee field base."},
+      {"published_isolated_call_fields", "Correct argument projections among all emitted PointeeField views."},
       {"record_pointer_fields", "Physical pointer fields consumed locally or at a linked call."},
       {"published_record_pointer_fields", "Confirmed fields among emitted address members."},
       {"pointer_fields", "Single entry field load used directly for a local access and a call."},
@@ -2705,7 +2716,8 @@ int Main(int argc, char** argv) {
            {"verified_pointee_calls", 40}, {"exact_pointee_calls", 40}, {"call_pointee_layouts", 20},
            {"published_call_pointee_layouts", 20}, {"rendered_call_pointees", 20},
            {"pointer_fields", 24}, {"published_pointer_fields", 24},
-           {"record_pointer_fields", 16}, {"published_record_pointer_fields", 16}}) {
+           {"record_pointer_fields", 16}, {"published_record_pointer_fields", 16},
+           {"isolated_call_fields", 10}, {"published_isolated_call_fields", 10}}) {
     const auto& score = pointee_calls.at("metrics").at(key);
     Require(score.at("matched") == total && score.at("total") == total,
             string("incomplete cross-function evidence for ") + key + ": " + score.dump());

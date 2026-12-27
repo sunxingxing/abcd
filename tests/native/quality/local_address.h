@@ -51,7 +51,8 @@ struct Rendering {
 // A linked reader after a proven frame join or an intervening external
 // store. A prototype, register mirror or adapter cannot supply the operand.
 inline Rendering InspectText(string_view text, const Reload& reload, std::optional<unsigned> store_bits,
-                             bool record = false, const Access* scalar = nullptr) {
+                             bool record = false, const Access* scalar = nullptr,
+                             string_view field_type = {}) {
   const auto id = to_string(reload.definition / 4 + 1);
   const auto name = "loaded_address" + id;
   const auto type = "CallRecord" + id;
@@ -61,7 +62,8 @@ inline Rendering InspectText(string_view text, const Reload& reload, std::option
   const auto declare = "constu64" + name + "=s.load_le<64>(";
   const auto reader = "read_" + to_string(reload.target) + "(s,";
   const auto effect = "effect_" + to_string(reload.target) + "(s,";
-  const auto operand = (record ? view + ".address" : name) + ");";
+  const bool projected = record || !field_type.empty();
+  const auto operand = (projected ? view + ".address" : name) + ");";
   const auto write = "s.store_le<" + to_string(store_bits.value_or(0)) + ">(";
   bool named_slot = false, written = false, typed = false, constructed = false;
   bool selected = false;
@@ -103,6 +105,11 @@ inline Rendering InspectText(string_view text, const Reload& reload, std::option
           statement != "const" + type + view + "{" + name + "};") return {};
       constructed = true;
     }
+    if (statement.starts_with("constabcd::native::PointeeField")) {
+      if (field_type.empty() || constructed || !result.declared || result.consumed ||
+          statement != "constabcd::native::" + string(field_type) + view + "{" + name + "};") return {};
+      constructed = true;
+    }
     if (statement.starts_with("constu64loaded_address")) {
       if ((store_bits && !written) || result.declared ||
           (statement != declare + raw + ",true,false);" &&
@@ -112,7 +119,7 @@ inline Rendering InspectText(string_view text, const Reload& reload, std::option
       return {};
     }
     if (statement.find(reader) != string::npos || statement.find(effect) != string::npos) {
-      if (!result.declared || result.consumed || record != constructed ||
+      if (!result.declared || result.consumed || projected != constructed ||
           !(statement.ends_with("=" + reader + operand) || statement.ends_with("=" + effect + operand) ||
             statement == effect + operand)) return {};
       result.consumed = true;
@@ -132,7 +139,15 @@ inline Evidence Compare(const Source& source, const Reload& reload, unsigned slo
   Evidence result;
   const bool record_expected = child.members.size() > 1;
   if (scalar && (scalar->base >= 32 || source.scalar_fields != (1u << scalar->base))) return {};
-  result.rendering = InspectText(source.text, reload, store_bits, record_expected, scalar);
+  string field_type;
+  if (child.members.size() == 1 && !child.index.width) {
+    const auto& member = child.members.front();
+    if (member.displacement < 0 || child.anchor > std::numeric_limits<std::int64_t>::max() -
+        member.displacement || child.anchor + member.displacement < 0) return {};
+    field_type = "PointeeField<" + to_string(child.anchor + member.displacement) + "," +
+                 to_string(member.bits) + ">";
+  }
+  result.rendering = InspectText(source.text, reload, store_bits, record_expected, scalar, field_type);
   const bool consumed = result.rendering.consumed;
   if (record_expected || !source.call_pointee_layouts.empty()) result.rendering.consumed = false;
   if (source.local_address_uses.size() != 1) return result;

@@ -835,12 +835,31 @@ void CollectReloads(const Flow& flow, const RegisterFacts::FrameSources& paths,
   }
 }
 
+// A call-only root needs no synthesized record for one fixed interval.
+// Keep the physical definition even for equal values reloaded from one slot.
+void PlanCallField(ControlLayout& layout, const artifact::LocalAddressUse& use,
+                   const ParameterLayout& shape) {
+  if (use.index_offset || shape.index.width || shape.members->size() != 1) return;
+  const auto& member = shape.members->front();
+  const auto bits = member.bits;
+  if (bits != 8 && bits != 16 && bits != 32 && bits != 64) return;
+  const auto range = MemberRange(member, shape.displacement, {});
+  if (range)
+    layout.call_pointees.push_back({use.definition, ControlLayout::CallView::Field{range->begin, bits}});
+}
+
 // A callee's slot name has no meaning in its caller. Normalize only
 // after proving all arguments belong to this group. Keep the original
 // callee tables shared, including their use flags and anchor offsets.
 void PlanCallRecord(ControlLayout& layout, std::optional<std::size_t> store,
                     std::vector<std::size_t>& definitions, std::vector<std::size_t>& arguments,
                     AddressMembers members) {
+  if (definitions.empty() && arguments.size() == 1) {
+    const auto& use = layout.local_address_uses[arguments.front()];
+    const auto* shape = std::get_if<ParameterLayout>(&use.layout);
+    if (!shape) return;
+    if (shape->members->size() == 1) return PlanCallField(layout, use, *shape);
+  }
   std::vector<ParameterLayout> runs;
   runs.reserve(arguments.size() + 1);
   if (!members.empty())
@@ -854,7 +873,19 @@ void PlanCallRecord(ControlLayout& layout, std::optional<std::size_t> store,
   // Even a single target can prove a complete record. The merge checks
   // translated intervals and reuses an unchanged immutable member table.
   auto combined = MergeCallMembers(runs, 0);
-  if (!combined || combined->size() < 2) return;
+  if (!combined || combined->empty()) return;
+  if (combined->size() == 1) {
+    if (!definitions.empty()) return;
+    // All participating calls agree on this field. Emit once per definition.
+    std::optional<std::size_t> previous;
+    for (const auto index : arguments) {
+      const auto& use = layout.local_address_uses[index];
+      if (previous != use.definition)
+        PlanCallField(layout, use, std::get<ParameterLayout>(use.layout));
+      previous = use.definition;
+    }
+    return;
+  }
   for (const auto index : arguments)
     definitions.push_back(layout.local_address_uses[index].definition);
   std::ranges::sort(definitions);
@@ -942,7 +973,7 @@ void PlanSharedPointees(const Flow& flow, const RegisterFacts& facts,
   std::ranges::sort(records, {}, [](const auto& record) { return record.definitions.front(); });
   for (std::size_t i = 0; i < records.size(); ++i)
     for (const auto offset : records[i].definitions) layout.call_pointees.push_back({offset, i});
-  std::ranges::sort(layout.call_pointees, {}, &ControlLayout::PointeeSite::offset);
+  std::ranges::sort(layout.call_pointees, {}, &ControlLayout::CallView::offset);
 }
 
 // Translate fixed callee fields into the caller's element coordinates.
@@ -978,7 +1009,8 @@ void PlanPointees(const Flow& flow, const RegisterFacts& facts, ControlLayout& l
   if (uses.empty() && !indexed_calls && calls.size() < 2) {
     if (calls.empty()) return;
     const auto* shape = std::get_if<ParameterLayout>(&calls.front().layout);
-    if (!shape || shape->index.width || shape->members->size() < 2) return;
+    if (!shape || shape->index.width) return;
+    if (shape->members->size() == 1) return PlanCallField(layout, calls.front(), *shape);
   }
   if (uses.size() == 1 && !uses.front().index.width && !uses.front().member.uses.address &&
       calls.empty()) return;
@@ -1049,7 +1081,7 @@ void PlanPointees(const Flow& flow, const RegisterFacts& facts, ControlLayout& l
       const auto& view = views[i];
       if (view.ScalarCell() &&
           (std::ranges::binary_search(layout.reloaded_pointees, view.definition, {}, &ControlLayout::PointeeSite::offset) ||
-           std::ranges::binary_search(layout.call_pointees, view.definition, {}, &ControlLayout::PointeeSite::offset)))
+           std::ranges::binary_search(layout.call_pointees, view.definition, {}, &ControlLayout::CallView::offset)))
         continue;
       while (site != elements.end() && site->layout == i) (site++)->layout = kept;
       if (kept != i) views[kept] = std::move(views[i]);

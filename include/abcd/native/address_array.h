@@ -22,6 +22,10 @@ struct FieldBase {
 template <std::int64_t ByteOffset, unsigned Bits>
 using ElementField = FieldBase<ByteOffset, 0, Bits>;
 
+// The argument already points at the base. Only its consumer accesses the field.
+template <std::int64_t FieldOffset, unsigned Bits>
+using PointeeField = FieldBase<0, FieldOffset, Bits>;
+
 // An element address in the guest address space. Subscripts do not access
 // memory, assert object bounds, or turn guest addresses into host pointers.
 // The stride belongs to the guest. Element may be an address, a field,

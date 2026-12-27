@@ -145,7 +145,9 @@ void CheckLoads() {
            [](const Source& s) {
     CHECK(s.local_address_uses.size() == 1 && s.address_arguments.empty());
     Use(s, 0, 12, 20, word_reader);
-    CHECK(s.text.find("read_1(s, loaded_address4)") != string::npos);
+    const auto view = s.text.find("PointeeField<0, 32> pointee4{loaded_address4};");
+    const auto call = s.text.find("read_1(s, pointee4.address)");
+    CHECK(view < call && call != string::npos);
     CHECK(s.address_steps.empty());
     const AddressMembers byte_store{{0, 8, false, true}};
     CHECK(s.parameter_layouts.size() == 1 && s.parameter_layouts.front().base == 2 &&
@@ -200,9 +202,11 @@ void CheckSeparateUses() {
     CHECK(s.parameter_layouts.size() == 1 && s.parameter_layouts.front().members &&
           *s.parameter_layouts.front().members == plain);
     Use(s, 1, 24, 28, word_reader);
-    const auto first = s.text.find("read_1(s, loaded_address5)");
+    const auto first = s.text.find("read_1(s, pointee5.address)");
     const auto second = s.text.find("const u64 loaded_address7 = ");
-    const auto last = s.text.find("read_1(s, loaded_address7)");
+    const auto last = s.text.find("read_1(s, pointee7.address)");
+    CHECK(s.text.find("PointeeField<0, 32> pointee5{loaded_address5};") < first);
+    CHECK(s.text.find("PointeeField<0, 32> pointee7{loaded_address7};", second) < last);
     CHECK(first < second && second < last && last != string::npos);
   });
 }

@@ -726,8 +726,12 @@ void CheckExport(const string& cli) {
         Require(first < second && second == where && text.find("loaded_address1") == string::npos, text);
       }
       if (checked || name == "field_tail" || name == "container" || name == "pointer_table" ||
-          name == "repeated")
-        Require(text.find("read_" + std::to_string(id) + "(s, " + local + ")", where) != string::npos, text);
+          name == "repeated") {
+        const auto view = "pointee" + std::to_string(definition / 4 + 1);
+        const auto construct = text.find("PointeeField<4, 8> " + view + "{" + local + "};", where);
+        const auto call = text.find("read_" + std::to_string(id) + "(s, " + view + ".address)", where);
+        Require(construct < call && call != string::npos, text);
+      }
       const auto& target = entries.at(id);
       const auto table = item.at("elements").get<bool>() ? "element_layouts" : "parameter_layouts";
       const auto& layouts = target.at(table);
@@ -742,7 +746,8 @@ void CheckExport(const string& cli) {
       const auto& layout = layouts.at(0);
       if (target.at("symbol") == "fetch_pointer") {
         const auto invoke = "const u64 returned_address3 = read_" + std::to_string(id) +
-                            "(s, returned_address2);";
+                            "(s, pointee2.address);";
+        Require(text.find("PointeeField<0, 64> pointee2{returned_address2};") < text.find(invoke), text);
         const auto load = text.find("s.load_le<32>(returned_address3,");
         Require(text.find(invoke) < load && load != string::npos, text);
         Require(layout.at("members") == Json::array({field(0, 64)}) &&

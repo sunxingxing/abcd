@@ -302,6 +302,28 @@ inline void Score(Json& row, std::string_view code, std::string_view callee, std
       verified && e.entry_reads.size() == 1 && e.entry_reads.front() == e.local.definition &&
       e.local.definition == e.argument.definition, {e.local.definition, e.argument.definition});
   count("exact_pointee_calls", exact, 1);
+  // Distinct roots supply the local read and the isolated argument.
+  // Do not project through two reloads of a single conflicting store.
+  const bool isolated = verified && e.argument.definition != e.local.definition &&
+      (!e.argument.store || e.argument.store != e.local.store);
+  string text = source ? source->text : "";
+  std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; });
+  const string prefix = "constabcd::native::PointeeField<";
+  std::size_t views = 0;
+  for (auto i = text.find(prefix); i != string::npos; i = text.find(prefix, i + prefix.size())) ++views;
+  bool bound = false;
+  if (isolated && exact) {
+    const auto id = std::to_string(e.argument.definition / 4 + 1);
+    const auto address = "loaded_address" + id;
+    const auto view = "pointee" + id;
+    const auto init = text.find(prefix + std::to_string(e.remote.displacement) + "," +
+        std::to_string(e.remote.bits) + ">" + view + "{" + address + "};");
+    const auto args = std::to_string(target_index) + "(s," + view + ".address,";
+    const auto call = std::min(text.find("read_" + args), text.find("effect_" + args));
+    bound = text.find("constu64" + address + "=") < init && init < call && call != string::npos;
+  }
+  count("isolated_call_fields", bound, isolated);
+  count("published_isolated_call_fields", bound, views);
   count("call_pointee_layouts", matched, expected.has_value());
   count("published_call_pointee_layouts", matched, published);
   count("rendered_call_pointees", exact && expected && Rendered(source->text, e, *expected, target_index),
@@ -412,6 +434,14 @@ inline void Check() {
   auto distinct = good;
   distinct.local_address_uses.front().definition = 8;
   negative(words({0xf9400009, 0xb9400521, 0xf9400400, tail}), distinct);
+  const auto separate = words({0xf9400009, 0xb9400521, 0xf9400400, tail});
+  distinct.call_pointee_layouts.clear();
+  distinct.text = "const u64 loaded_address3 = record0.field_8.load_le(s);"
+                  "const abcd::native::PointeeField<16, 64> pointee3{loaded_address3};"
+                  "return read_3(s, pointee3.address, value2);";
+  check(score(separate, 12, distinct), "isolated_call_fields", 1);
+  distinct.text.replace(distinct.text.find("{loaded_address3"), 16, "{loaded_address1");
+  check(score(separate, 12, distinct), "isolated_call_fields", 0);
   auto overlap = good;
   overlap.local_dereferences.front().member = {17, 8, true, false, {.zero_to_32 = true}};
   negative(words({0xf9400009, 0x39404521, 0xaa0903e0, tail}), overlap);

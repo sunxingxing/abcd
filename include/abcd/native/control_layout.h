@@ -8,6 +8,7 @@
 #include <map>
 #include <optional>
 #include <span>
+#include <variant>
 #include <vector>
 
 #include "abcd/graph/predicate_graph.h"
@@ -510,7 +511,17 @@ struct ControlLayout {
   // Index by physical reload offset for declaration and use sites alike.
   std::vector<PointeeSite> reloaded_pointees;
   std::vector<artifact::CallPointeeLayout> call_pointee_layouts;
-  std::vector<PointeeSite> call_pointees;
+  // Indexed by physical definition. A scalar projection needs no record
+  // declaration, member vector or second index of its own.
+  struct CallView {
+    struct Field {
+      std::int64_t displacement;
+      unsigned bits;
+    };
+    std::size_t offset;
+    std::variant<std::size_t, Field> projection;  // Record index or sole field.
+  };
+  std::vector<CallView> call_pointees;
   std::vector<artifact::ElementLayout> element_layouts;
   std::vector<artifact::ArgumentLayout> argument_layouts;
   std::vector<artifact::SubobjectLayout> subobjects;

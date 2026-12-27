@@ -1250,8 +1250,11 @@ ChildDeclarations InspectGuestFields(Json& row, const Example& example, string_v
   if (expected.empty()) stable = example.accesses;
   const bool single = ExpectedScalarField(stable);
   const auto field_slots = facts ? static_cast<std::size_t>(std::popcount(facts->scalar_fields)) : 0;
+  const bool argument_view = facts && facts->uses_field_base && !facts->local_address_uses.empty() &&
+                             std::ranges::find(tokens, "PointeeField") != tokens.end();
   const bool exact_field = single && facts && standalone == 1 && types == 1 && !records && !accesses &&
-      includes == 1 && prefix.starts_with(header) && !array_includes &&
+      includes == 1 && prefix.starts_with(header) && array_first == argument_view &&
+      array_includes == std::size_t(argument_view) &&
       ScalarFieldAccess(tokens, stable, *facts);
   row["metrics"]["guest_scalar_fields"] = Score{exact_field, single}.Report();
   row["metrics"]["published_guest_scalar_fields"] = Score{exact_field, standalone}.Report();

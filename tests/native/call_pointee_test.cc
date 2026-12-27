@@ -334,7 +334,9 @@ void CheckCallOnlyRecords() {
     Absent(s);
     Check(s.local_dereferences.empty() && s.local_address_uses.size() == 1);
     Argument(s, 0, 0, 4, word_reader, 3, code);
-    Check(s.text.find("read_1(s,loaded_address1)") != string::npos);
+    const auto view = s.text.find("PointeeField<0,32>pointee1{loaded_address1};");
+    const auto call = s.text.find("read_1(s,pointee1.address)");
+    Check(view < call && call != string::npos);
   });
 }
 
@@ -360,6 +362,7 @@ void CheckExistingLayouts() {
     Argument(s, 0, 0, 12, wide_reader, 3, wide);
     Check(s.text.find("pointee1.field_4.load_le(s)") != string::npos &&
           s.text.find("read_3(s,loaded_address1)") != string::npos);
+    Check(s.text.find("PointeeField<") == string::npos);
   });
 }
 
@@ -587,7 +590,9 @@ void CheckReturnedAddresses() {
           s.pointee_layouts.empty());
     Argument(s, 0, 8, 20, result_reader, 0, code);
     Absent(s);
-    Check(s.text.find("read_10(s,returned_address3)") != string::npos);
+    const auto view = s.text.find("PointeeField<0,32>pointee3{returned_address3};");
+    const auto call = s.text.find("read_10(s,pointee3.address)");
+    Check(s.text.find("constu64returned_address3=") < view && view < call && call != string::npos);
   });
 
   // ADD X3,X3,X4,LSL #4 selects one element before the read and tail transfer.
@@ -648,6 +653,9 @@ void CheckRejections() {
   });
   Exercise(Words({load, read_total, load, Branch(3, word_reader)}), [](const Source& s) {
     Absent(s);  // A second LDR of the same field is a new physical root.
+    const auto view = s.text.find("PointeeField<0,32>pointee3{loaded_address3};");
+    const auto call = s.text.find("read_1(s,pointee3.address)");
+    Check(view < call && call != string::npos && s.text.find("pointee1{") == string::npos);
     Direct(s, 0, 0, 4, total);
     Argument(s, 0, 8, 12, word_reader, 3, code);
   });

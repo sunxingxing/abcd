@@ -783,8 +783,10 @@ const artifact::ReloadedPointeeLayout* ReloadAt(const native::ControlLayout& pla
   return LayoutAt(plan.reloaded_pointees, plan.reloaded_pointee_layouts, offset);
 }
 
-const artifact::CallPointeeLayout* CallRecordAt(const native::ControlLayout& plan, std::size_t offset) {
-  return LayoutAt(plan.call_pointees, plan.call_pointee_layouts, offset);
+const native::ControlLayout::CallView* CallViewAt(const native::ControlLayout& plan, std::size_t offset) {
+  const auto& views = plan.call_pointees;
+  const auto it = std::ranges::lower_bound(views, offset, {}, &native::ControlLayout::CallView::offset);
+  return it != views.end() && it->offset == offset ? &*it : nullptr;
 }
 
 string ElementName(std::size_t offset) {
@@ -1787,7 +1789,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     const auto row = std::ranges::lower_bound(rows, offset, {}, &artifact::LocalDereference::offset);
     if (row != rows.end() && row->offset == offset) {
       pointee = PointeeAt(plan, row->definition);
-      if (!pointee && (ReloadAt(plan, row->definition) || CallRecordAt(plan, row->definition)))
+      if (!pointee && (ReloadAt(plan, row->definition) || CallViewAt(plan, row->definition)))
         record = row->definition;
       index_offset = row->index_offset;
     }
@@ -2500,9 +2502,11 @@ string LocalCallInput(const native::StructuredFunction& caller, const native::Lo
     for (; it != uses.end() && it->offset == offset; ++it) {
       const auto* shape = std::get_if<artifact::ParameterLayout>(&it->layout);
       if (it->index_offset || !shape || shape->base != local.reg) continue;
-      const auto* record = CallRecordAt(plan, it->definition);
+      const auto* view = CallViewAt(plan, it->definition);
+      if (!view) continue;
+      const auto* record = std::get_if<std::size_t>(&view->projection);
       const auto argument = static_cast<std::size_t>(it - uses.begin());
-      if (record && std::ranges::binary_search(record->arguments, argument))
+      if (!record || std::ranges::binary_search(plan.call_pointee_layouts[*record].arguments, argument))
         return RecordName(it->definition) + ".address";
     }
   }
@@ -2935,12 +2939,21 @@ native::Result Render(const native::StructuredFunction& function) {
       lines.remove_prefix(newline + 1);
     }
   };
+  ArgumentArrays argument_arrays;
   auto emit_view = [&](std::size_t site, const native::FrameAccess* slot = nullptr) {
     const auto definition = graph[site].Word(site) * 4;
-    if (const auto* shared = CallRecordAt(plan, definition))
-      emit("  const " + CallRecordType(*shared) + " " + RecordName(definition) + "{" +
+    if (const auto* view = CallViewAt(plan, definition)) {
+      string type;
+      if (const auto* field = std::get_if<native::ControlLayout::CallView::Field>(&view->projection)) {
+        type = "abcd::native::PointeeField<" + to_string(field->displacement) + ", " +
+               to_string(field->bits) + ">";
+        argument_arrays.field_base = true;
+      } else {
+        type = CallRecordType(plan.call_pointee_layouts[std::get<std::size_t>(view->projection)]);
+      }
+      emit("  const " + type + " " + RecordName(definition) + "{" +
            LocalName(function, site + 1, slot) + "};\n");
-    else if (const auto* pointee = PointeeAt(plan, definition))
+    } else if (const auto* pointee = PointeeAt(plan, definition))
       emit(DeclarePointee(*pointee, LocalName(function, site + 1, slot)));
     else if (const auto* shared = ReloadAt(plan, definition))
       emit("  const " + StoredType(*shared) + " " + RecordName(definition) + "{" +
@@ -3029,7 +3042,6 @@ native::Result Render(const native::StructuredFunction& function) {
   for (const auto& layout : plan.call_pointee_layouts)
     body += DeclareRecord(CallRecordType(layout), *layout.members);
   const auto prologue = body.size();
-  ArgumentArrays argument_arrays;
   if (linear_read) {
     // Emit after shared field addresses are declared. Even coincident
     // offsets are separate reads and have separate fault points.
