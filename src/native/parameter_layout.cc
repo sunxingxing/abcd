@@ -49,11 +49,12 @@ struct CallLayouts {
 
   // Only the array origin and any fixed fields move. Even a translation
   // by a whole stride must not change the element's member coordinates.
-  bool Inherit(const artifact::AddressArgument& argument, const ElementLayout& shape) {
+  bool Inherit(const artifact::AddressArgument& argument, const ElementLayout& shape,
+               const ParameterLayout* initial) {
     const auto base = argument.base;
     const auto delta = argument.displacement;
     const auto origin = MemoryRange::Shift(delta, shape.displacement);
-    if (position || delta < 0 || shape.displacement < 0 || !origin || !shape.stride ||
+    if (delta < 0 || shape.displacement < 0 || !origin || !shape.stride ||
         !shape.members || shape.members->empty()) return false;
     if (inherited && (element_origin != *origin || inherited->stride != shape.stride))
       return false;
@@ -64,6 +65,16 @@ struct CallLayouts {
     if (!inherited) {
       inherited = &shape;
       element_origin = *origin;
+      if (initial) {
+        // A downstream array already proves independent element selection.
+        // Convert earlier position evidence once, without changing any operand.
+        if (sources.empty()) sources.push_back(*initial);
+        for (auto& run : sources) {
+          if (!CompatibleSelection(run.index)) return false;
+          run.index = {};
+        }
+        sources.push_back({base, 0, {}, shape.members, true});
+      }
       return true;
     }
     if (same_subobjects && inherited->subobjects &&
@@ -78,6 +89,14 @@ struct CallLayouts {
       sources.push_back({base, 0, {}, inherited->members, true});
     }
     sources.push_back({base, 0, {}, shape.members, true});
+    return true;
+  }
+
+  bool CompatibleSelection(AddressIndex index) {
+    // A direct selection cannot carry a prefix or prove forward-only indices.
+    if (!element_coordinates || element_origin || !index.width ||
+        index.Stride() != inherited->stride) return false;
+    forward_words = false;
     return true;
   }
 
@@ -563,7 +582,8 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
       const auto elements = call.element_layouts;
       const auto type = std::ranges::find(elements, argument.argument, &ElementLayout::base);
       if (type == elements.end() || argument.index.width || !argument.indexed ||
-          !group.Inherit(argument, *type))
+          (group.position && (shared & bit)) ||
+          !group.Inherit(argument, *type, group.position ? &result[group.position - 1] : nullptr))
         conflicts |= bit;
       else {
         inherited |= bit;
@@ -577,7 +597,7 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
       }
       continue;
     }
-    if (group.inherited || (shape->index.width && argument.index.width)) {
+    if (shape->index.width && argument.index.width) {
       conflicts |= bit;
       continue;
     }
@@ -604,7 +624,15 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
         (shape->index.width && argument.indexed && !argument.displacement);
     if (index.width)
       (index.width == 32 ? group.index_uses.word : group.index_uses.wide) |= 1u << index.input;
-    if (!group.position) {
+    if (group.inherited) {
+      if ((shared & bit) || !group.CompatibleSelection(index)) {
+        conflicts |= bit;
+        continue;
+      }
+      if (group.sources.empty())
+        group.sources.push_back({argument.base, 0, {}, group.inherited->members, true});
+      group.sources.push_back({argument.base, *anchor, {}, shape->members, true});
+    } else if (!group.position) {
       result.push_back({argument.base, *anchor, index, shape->members, true});
       group.position = result.size();
       group.first = call.site;
@@ -627,7 +655,8 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
     const auto bit = 1u << item.base;
     if (conflicts & bit) continue;
     const auto& group = groups[item.base];
-    if (!group.Resolve(flow, item, layout.element_layouts)) conflicts |= bit;
+    if (group.inherited) independent |= bit;
+    else if (!group.Resolve(flow, item, layout.element_layouts)) conflicts |= bit;
     else if (group.different_terms) independent |= bit;
   }
   // Delay publication until the final call has had a chance to revoke

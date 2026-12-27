@@ -348,8 +348,12 @@ int main(int argc, char** argv) try {
   probes.push_back({"6: add x9,x3,w5,uxtw #3\nldr w0,[x9]\nldr w8,[x9,#4]\nadd w0,w0,w8"});
   const auto mixed_sites = probes.size();
   for (unsigned index : {1u, 2u})
-    probes.push_back({.body = "tbz w2,#0,1f\nadd x3,x3,w2,uxtw #3\nb 5b\n1:",
+    probes.push_back({.body = "8: tbz w2,#0,1f\nadd x3,x3,w2,uxtw #3\nb 5b\n1:",
                       .index = index, .terminator = "b 6b"});
+  // The even arm passes the whole array to an already indexed wrapper.
+  for (unsigned index : {1u, 2u})
+    probes.push_back({.body = "tbz w2,#0,1f\nadd x3,x3,w2,uxtw #3\nb 5b\n1:",
+                      .index = index, .terminator = "b 8b"});
   // A local label keeps the tail edge relocation-free in the object file.
   // The first element overlaps the seeded bytes, so a doubled child offset is observable.
   probes.push_back({"7: ldr w0,[x3]\nldr w8,[x3,#4]\nadd w0,w0,w8"});
@@ -363,7 +367,7 @@ int main(int argc, char** argv) try {
   probes.insert(probes.end(), transfers.begin(), transfers.end());
   Assemble(probes, false);
   const auto output = Export(engine, probes.size(), false);
-  for (const auto& [row, text] : Outputs(output).subspan(mixed_sites, 2)) {
+  for (const auto& [row, text] : Outputs(output).subspan(mixed_sites, 4)) {
     Require(row.contains("element_layouts") && row.at("element_layouts").size() == 1 &&
                 row.at("element_layouts").at(0).at("stride_bytes") == 8 &&
                 text.find("[index2]") != string::npos && text.find("[index5]") == string::npos,

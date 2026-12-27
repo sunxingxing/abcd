@@ -319,6 +319,14 @@ std::vector<Example> Examples() {
        {inherited(4), argument(12, {})}},
       {"elements_mixed_reverse", "cbz x0,1f\nmov x3,x1\nb read_word\n1: b element_reads", {},
        {argument(8, {}), inherited(12)}},
+      {"mixed_summary", "cbz x0,1f\nb element_reads\n1: add x3,x1,x6,lsl #4\nb read_word", {},
+       {inherited(4), argument(12, {6, 64, false, 16})}, relative},
+      {"mixed_reverse", "cbz x0,1f\nadd x3,x1,x6,lsl #4\nb read_word\n1: b element_reads", {},
+       {argument(8, {6, 64, false, 16}), inherited(12)}, relative},
+      {"mixed_stride", "cbz x0,1f\nb element_reads\n1: add x3,x1,x6,lsl #5\nb read_word", {},
+       {inherited(4), argument(12, {6, 64, false, 32})}},
+      {"mixed_overlap", "cbz x0,1f\nadd x3,x1,x6,lsl #4\nb read_record\n1: b element_reads", {},
+       {argument(8, {6, 64, false, 16}), inherited(12)}},
       {"elements_union", "cbz x0,1f\nb element_reads\n1: b element_offsets", {},
        {inherited(4), inherited(8)}, merged},
       {"elements_union_tail", "b elements_union", {}, {inherited(0)}, merged},
@@ -664,6 +672,14 @@ void CheckElements(const Example& example, const artifact::Source& source,
               name + ": moved a callee selection into its caller\n" + source.text);
       return;
     }
+  }
+  if (name == "mixed_summary" || name == "mixed_reverse") {
+    Require(shape.index_uses.wide == ((1u << 2) | (1u << 4) | (1u << 6)) &&
+                !shape.index_uses.word && source.text.find("[index6]") != string::npos &&
+                source.text.find("[index2]") == string::npos &&
+                source.text.find("[index4]") == string::npos,
+            name + ": changed the owner of an element selection\n" + source.text);
+    return;
   }
   if (first_argument.indexed) {
     // Only an unchanged pointer contributes to the identity-forwarding
@@ -1029,6 +1045,10 @@ void CheckProjections(const string& name, const artifact::Source& source,
     edge(0, "shifted", 16, 0, 2, 2);
   } else if (name == "shifted") {
     edge(0, "read_record", 0, 0, 2, 2);
+  } else if (name == "mixed_summary" || name == "mixed_reverse") {
+    const auto array = name == "mixed_summary" ? 0u : 1u;
+    edge(array, "element_reads", 0, 0, 2, 2, true);
+    edge(1 - array, "read_word", 0, 0, 1, 1);
   } else if (name == "elements_union") {
     edge(0, "element_reads", 0, 0, 3, 2, true);
     edge(1, "element_offsets", 0, 1, 2, 2, true);
