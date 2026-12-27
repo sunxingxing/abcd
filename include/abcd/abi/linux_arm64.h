@@ -39,5 +39,5 @@ inline void PublishLinuxMappings(std::span<const native::Point> graph,
   }
 }
 inline constexpr native::EnvironmentConvention linux_arm64{
-    (1u << 8) | 0x3fu, PublishLinuxMappings};
+    (1u << 8) | 0x3fu, PublishLinuxMappings, 8};
 }  // namespace abcd::abi

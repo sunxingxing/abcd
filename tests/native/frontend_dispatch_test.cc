@@ -253,6 +253,67 @@ int main() {
   RunChecked({"./execute-region"});
 }
 
+void SupervisorRegions(const string& cli, const string& compiler) {
+  Assemble("service", Function("split_service", "mov w8,#215\nsvc #0\ncbnz x0,1f\nret\n"
+                                               "1: mov x0,#7\nmov w8,#94\nsvc #0") +
+                      Function("pending", "mov x8,#222\nsvc #0") +
+                      Function("opaque", "mov x8,#93\nsvc #3") +
+                      Function("mixed", "mov x8,#93\ncbz x1,1f\nmov x8,#94\n1: svc #0") +
+                      Function("overwritten", "mov x8,#215\nsvc #0\nsvc #0") +
+                      Function("empty_stop", "svc #0"));
+  RunChecked({"aarch64-linux-gnu-ld", "-e", "split_service", "service.o", "-o", "service"});
+  Entries rows;
+  for (const auto& item : Export(cli, "service", "services", 3, "linux-arm64")) {
+    Require(item.at("refused") == "fallthrough_outside" && !item.contains("source") &&
+            !item.contains("mapping_requests"), item.dump());
+    rows.emplace(item.at("symbol").get<string>(), item);
+  }
+  Require(!rows.at("empty_stop").contains("entry_region"), "empty prefix");
+  const auto region = [&](const string& name) -> const Json& { return rows.at(name).at("entry_region"); };
+  for (const auto* name : {"opaque", "mixed", "overwritten"})
+    Require(!region(name).at("transfers").at(0).contains("service_number"), name);
+  Require(region("opaque").at("transfers").at(0).at("immediate") == 3, "immediate lost");
+  Require(!region("pending").contains("mapping_requests") &&
+          region("pending").at("transfers").at(0).at("service_number") == 222,
+          "unexecuted mapping");
+  const auto& split = region("split_service");
+  const auto& stop = split.at("transfers").at(0);
+  Require(stop.at("kind") == "supervisor_call" && stop.at("service_number") == 94 &&
+          stop.at("byte_offset") == 24 && split.at("instructions") == 6 &&
+          split.at("mapping_requests").size() == 1 &&
+          split.at("mapping_requests").at(0).at("action") == "unmap", split.dump());
+  const auto body = Read(fs::path("services") / split.at("path").get<string>());
+  Write("service.cc", R"cpp(
+#include <cstdint>
+using u32 = std::uint32_t;
+using u64 = std::uint64_t;
+struct State {
+  u64 x0 = 4096, x1 = 8192, x8 = 0, result = 0;
+  unsigned calls = 0, stop = 0;
+  void supervisor_call(unsigned imm) {
+    if (imm || x8 != 215 || x0 != 4096 || x1 != 8192) throw 1;
+    ++calls;
+    x0 = result;
+  }
+  void incomplete_before(unsigned offset) { stop = offset; }
+};
+void run(State& s) {
+)cpp" + body + R"cpp(
+}
+int main() {
+  State success, error;
+  error.result = ~u64{0};
+  run(success);
+  run(error);
+  return success.calls != 1 || success.stop || success.x0 || success.x8 != 215 ||
+         error.calls != 1 || error.stop != 24 || error.x0 != 7 || error.x8 != 94;
+}
+)cpp");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "service.cc", "-o", "service-host.o"});
+  RunChecked({compiler, "service-host.o", "-o", "execute-service"});
+  RunChecked({"./execute-service"});
+}
+
 void IncompleteEntryRegions(const string& cli, const string& compiler) {
   for (bool big : {false, true}) {
     const string stem = big ? "regions_be" : "regions_le";
@@ -439,6 +500,7 @@ int main(int argc, char** argv) try {
   RecordOptions(cli);
   VariantCallingConvention(cli);
   IncompleteEntryRegions(cli, argv[2]);
+  SupervisorRegions(cli, argv[2]);
   DynamicNames(cli);
   return 0;
 } catch (const std::exception& error) {

@@ -572,11 +572,20 @@ std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) 
   using Stop = artifact::EntryStop;
   std::vector<Stop> stops;
   std::uint32_t target_registers = 0;
+  const auto service = target_.environment.service_register;
   bool has_body = false;
   const Decoder bounded = [&](std::uint32_t word, std::size_t offset) -> Decoded {
     auto decoded = target_.decode(word, offset);
     const auto* op = std::get_if<Operation>(&decoded);
     if (!op) return decoded;
+    // A resuming supervisor may leave the known extent. Stop *before*
+    // the transfer, without manufacturing a no-return edge or a callee.
+    if (op->op == Op::kSupervisorCall && fn.code.size() - offset == 4) {
+      stops.push_back({offset, Stop::Kind::kSupervisor, artifact::SupervisorDestination{op->value}});
+      if (!op->value && service && *service < 32)
+        flow.stop_selector = static_cast<std::uint8_t>(*service);
+      return Operation{Op::kRegionExit};
+    }
     if (op->op == Op::kBranch && !op->register_target) {
       const auto destination = detail::RelativeTarget(offset, op->displacement);
       if (destination && *destination < fn.code.size()) return decoded;
@@ -608,12 +617,20 @@ std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) 
     return {};
   detail::CallEffects effects;
   effects.entry_region = true;
-  if (target_registers) {
+  if (target_registers || flow.stop_selector) {
     // Use only the prefix projection, including its own Phi and stack
     // definitions. The ABI walk consumes the same sealed register facts.
+    const auto environment = flow.supervisor_calls ? target_.environment.registers : 0u;
+    const auto stop_registers = flow.stop_selector ? 1u << *flow.stop_selector : 0u;
     const auto& facts = flow.sealed_reads.emplace(
-        ProveRegisterReads(flow, target_.roles, {}, target_registers));
+        ProveRegisterReads(flow, target_.roles, {}, target_registers, {}, environment | stop_registers));
     for (auto& stop : stops) {
+      if (auto* supervisor = std::get_if<artifact::SupervisorDestination>(&stop.destination)) {
+        if (flow.stop_selector)
+          supervisor->service = facts.At(stop.offset / 4, RegisterFacts::Purpose::kStopConstant,
+                                         *flow.stop_selector);
+        continue;
+      }
       auto* reg = std::get_if<artifact::RegisterDestination>(&stop.destination);
       if (!reg || reg->authenticated) continue;
       if (const auto origin = facts.At(stop.offset / 4, RegisterFacts::Purpose::kEntryTarget))
@@ -625,7 +642,7 @@ std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) 
   if (!source) return {};
   std::ranges::sort(stops, {}, &Stop::offset);
   return artifact::EntryRegion{std::move(source->text), flow.instructions - stops.size(),
-                               std::move(stops)};
+                               std::move(stops), std::move(source->mapping_requests)};
 }
 
 Result CallIndex::Recover(std::size_t index, std::vector<artifact::FunctionArgument>* arguments,

@@ -203,7 +203,24 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   RunChecked({tools.cli, "d", "--json", app.name, "-o", linux_dir, "--target-profile", "linux-arm64"});
   auto projected = Json::parse(cli_fixture::Read(fs::path(linux_dir) / "manifest.json"));
   Json mappings = Json::array();
+  Json releases = Json::array();
   for (auto& entry : projected.at("entries")) {
+    if (entry.contains("entry_region")) {
+      auto& region = entry.at("entry_region");
+      const auto path = region.at("path").get<string>();
+      Require(cli_fixture::Read(fs::path(dir) / path) == cli_fixture::Read(fs::path(linux_dir) / path),
+              "environment changed entry region " + path);
+      if (entry.at("symbol") == "release_pages") {
+        Require(entry.at("refused") == "fallthrough_outside" && region.at("instructions") == 6,
+                entry.dump());
+        auto& stop = region.at("transfers").at(0);
+        Require(stop.at("kind") == "supervisor_call" && stop.at("service_number") == 93 &&
+                stop.at("byte_offset") == 24, stop.dump());
+        stop.erase("service_number");
+        releases = region.at("mapping_requests");
+        region.erase("mapping_requests");
+      }
+    }
     if (entry.contains("mapping_requests")) {
       Require(entry.at("symbol") == "allocate_pages", entry.dump());
       mappings = entry.at("mapping_requests");
@@ -216,6 +233,10 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
     }
   }
   Require(projected.at("entries") == manifest.at("entries"), "environment changed recovery");
+  Require(releases.size() == 1 && releases[0].at("action") == "unmap" &&
+          releases[0].at("address").at("entry_register") == 0 &&
+          releases[0].at("length").at("entry_register") == 1 &&
+          releases[0].at("offset") == 4, releases.dump());
   Require(mappings.size() == 1 && mappings[0].at("action") == "map" &&
           mappings[0].at("length").at("entry_register") == 0 &&
           mappings[0].at("flags").at("constant") == 34, mappings.dump());
@@ -349,7 +370,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
           {"callback_tables", tables}, {"callback_table_sites", table_sites},
           {"whole_image", report}, {"business_recovered", code.size()},
           {"business_total", functions.size()}, {"functions", functions}, {"runtime", startup},
-          {"linux_mapping_requests", mappings}};
+          {"linux_mapping_requests", mappings}, {"linux_entry_mapping_requests", releases}};
 }
 }  // namespace
 

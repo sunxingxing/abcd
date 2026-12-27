@@ -12,6 +12,7 @@
 #include <map>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <span>
 #include <system_error>
 #include <variant>
 #include <vector>
@@ -188,6 +189,26 @@ void DescribeLocalAddressUses(Json& row, const artifact::Source& source) {
   }
 }
 
+void DescribeMappings(Json& row, std::span<const artifact::MappingRequest> requests) {
+  for (const auto& request : requests) {
+    const bool map = request.action == artifact::MappingRequest::Action::kMap;
+    Json item{{"offset", request.offset}, {"action", map ? "map" : "unmap"}};
+    const auto operand = [&](const char* name, const auto& value) {
+      if (value.constant) item[name]["constant"] = *value.constant;
+      if (value.entry_register) item[name]["entry_register"] = *value.entry_register;
+    };
+    operand("address", request.address);
+    operand("length", request.length);
+    if (map) {
+      operand("protection", request.protection);
+      operand("flags", request.flags);
+      operand("descriptor", request.descriptor);
+      operand("file_offset", request.file_offset);
+    }
+    row["mapping_requests"].push_back(std::move(item));
+  }
+}
+
 void DescribeMemoryEvidence(Json& row, const artifact::Source& source) {
   auto address_inputs = [&](const char* key, const artifact::AddressInputs& addresses) {
     if (!addresses.Registers()) return;
@@ -269,23 +290,7 @@ void DescribeMemoryEvidence(Json& row, const artifact::Source& source) {
     }
     row["element_layouts"].push_back(std::move(item));
   }
-  for (const auto& request : source.mapping_requests) {
-    const bool map = request.action == artifact::MappingRequest::Action::kMap;
-    Json item{{"offset", request.offset}, {"action", map ? "map" : "unmap"}};
-    const auto operand = [&](const char* name, const auto& value) {
-      if (value.constant) item[name]["constant"] = *value.constant;
-      if (value.entry_register) item[name]["entry_register"] = *value.entry_register;
-    };
-    operand("address", request.address);
-    operand("length", request.length);
-    if (map) {
-      operand("protection", request.protection);
-      operand("flags", request.flags);
-      operand("descriptor", request.descriptor);
-      operand("file_offset", request.file_offset);
-    }
-    row["mapping_requests"].push_back(std::move(item));
-  }
+  DescribeMappings(row, source.mapping_requests);
   if (!source.address_fields.empty()) {
     auto fields = Json::array();
     for (const auto& field : source.address_fields) {
@@ -630,6 +635,13 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 auto transfers = Json::array();
                 for (const auto& stop : region->stops) {
                   offsets.push_back(stop.offset);
+                  if (const auto* supervisor = std::get_if<artifact::SupervisorDestination>(&stop.destination)) {
+                    Json item{{"byte_offset", stop.offset}, {"kind", "supervisor_call"},
+                              {"immediate", supervisor->immediate}};
+                    if (supervisor->service) item["service_number"] = *supervisor->service;
+                    transfers.push_back(std::move(item));
+                    continue;
+                  }
                   const bool call = stop.kind == artifact::EntryStop::Kind::kCall;
                   Json item{{"byte_offset", stop.offset}, {"kind", call ? "call" : "jump"}};
                   if (auto* direct = std::get_if<artifact::RelativeDestination>(&stop.destination)) {
@@ -646,6 +658,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 row["entry_region"] = {{"path", path}, {"instructions", region->instructions},
                                        {"stop_offsets", std::move(offsets)},
                                        {"transfers", std::move(transfers)}};
+                DescribeMappings(row["entry_region"], region->mapping_requests);
                 ++regions;
               }
             }

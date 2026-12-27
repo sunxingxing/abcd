@@ -546,11 +546,16 @@ struct RegisterDestination {
   // Full-width identity at the stop, not an address or a callable proof.
   std::optional<unsigned> entry_register{};
 };
+struct SupervisorDestination {
+  std::uint64_t immediate;
+  // Only the requested service at this boundary. The transfer has not run.
+  std::optional<std::uint64_t> service{};
+};
 struct EntryStop {
-  enum class Kind { kCall, kJump };
+  enum class Kind { kCall, kJump, kSupervisor };
   std::size_t offset;
   Kind kind;
-  std::variant<RelativeDestination, RegisterDestination> destination;
+  std::variant<RelativeDestination, RegisterDestination, SupervisorDestination> destination;
 };
 // A verified body fragment. Execution stops before the listed operations.
 // It has no callable interface and cannot be published as a callee proof.
@@ -558,6 +563,7 @@ struct EntryRegion {
   std::string text;
   std::size_t instructions;
   std::vector<EntryStop> stops;
+  std::vector<MappingRequest> mapping_requests{};
 };
 struct Description {
   std::string_view format, machine, coverage, profile;

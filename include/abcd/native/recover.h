@@ -60,7 +60,7 @@ struct RegisterFacts {
     kStackIndex, kCallTarget, kFrameBase, kUnwindFrame, kAddressIndex, kLinkSite, kForwardedAddress,
     kFrameArgument, kStoredInput, kDerivedArgument, kForwardedWord, kAddressUpdate, kEntryTarget,
     kCodeArgument, kPointerSlot, kPointerIndex, kPointerTable,
-    kEnvironmentConstant, kEnvironmentInput
+    kEnvironmentConstant, kEnvironmentInput, kStopConstant
   };
   struct Read {
     std::size_t instruction;
@@ -86,6 +86,8 @@ struct RegisterFacts {
                                   Purpose purpose, unsigned argument = 0) const;
 };
 struct Flow : FlowStorage<std::vector<Point>> {
+  // Only the final, unexecuted supervisor boundary may request a selector.
+  std::optional<std::uint8_t> stop_selector{};
   // Only for sealed control flow. Resolving symbolic callees preserves
   // register reads and call clobbers. No edge changes are legal afterwards.
   std::optional<RegisterFacts> sealed_reads;
@@ -310,7 +312,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   const auto copies = (forwarded | index_arguments) & flow.ArgumentDefinitions(index_arguments);
   const auto frame_calls = effects.cleanup || effects.entry_region
                                ? FrameCallProofs{} : FrameCallProofs{effects.scalar_calls, calls};
-  const auto environment = flow.supervisor_calls && !effects.cleanup && !effects.entry_region
+  const auto environment = flow.supervisor_calls && !effects.cleanup
                                ? target.environment.registers : 0u;
   const auto local = (flow.NeedsRegisterFacts() || copies || environment) && !flow.sealed_reads
                          ? ProveRegisterReads(flow, target.roles, {}, copies, frame_calls, environment)

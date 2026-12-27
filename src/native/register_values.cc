@@ -349,6 +349,7 @@ struct RegisterProjection {
   std::uint32_t address_arguments = 0;
   FrameCallProofs frame_calls{};
   std::uint32_t environment_registers = 0;
+  std::optional<std::uint8_t> stop_selector{};
   bool TrackExpressions() const { return track_inputs || address_arguments || environment_registers; }
 };
 
@@ -881,6 +882,11 @@ class RegisterValues {
         continue;
       }
       const auto fact = values_[read.value].fact;
+      if (read.purpose == Purpose::kStopConstant) {
+        if (fact.kind == Kind::kExact)
+          result.reads.push_back({read.instruction, fact.bits, read.purpose, read.argument});
+        continue;
+      }
       if (read.purpose == Purpose::kEnvironmentConstant) {
         if (fact.kind == Kind::kExact)
           result.reads.push_back({read.instruction, fact.bits, read.purpose, read.argument});
@@ -1679,6 +1685,11 @@ class RegisterValues {
   }
 
   void LiftOperation(Id block, std::size_t i, const Operation& op) {
+    if (op.op == Op::kRegionExit && flow_.stop_selector && i + 1 == flow_.graph.size()) {
+      const auto reg = *flow_.stop_selector;
+      if (reg < roles_.size && tracked_.Has(reg))
+        reads_.push_back({i, ReadValue(block, reg), Purpose::kStopConstant, reg});
+    }
     if (op.op == Op::kSupervisorCall && !op.value) {
       for (auto mask = flow_.environment_registers; mask; mask &= mask - 1) {
         const auto reg = static_cast<std::uint8_t>(std::countr_zero(mask));
@@ -4548,7 +4559,7 @@ RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,
                          flow.TrackInputs(), flow.link_modifiers, address_arguments,
                          calls ? FrameCallProofs{} : frame_calls,
                          environment_registers & (UINT32_MAX >> (32 - roles.size)) &
-                             ~(std::uint32_t{1} << roles.zero)},
+                             ~(std::uint32_t{1} << roles.zero), flow.stop_selector},
                         roles, calls)
       .Run();
 }
@@ -4596,7 +4607,7 @@ std::optional<std::uint64_t> RegisterFacts::At(std::size_t instruction,
         ((purpose != Purpose::kFrameArgument && purpose != Purpose::kForwardedAddress &&
           purpose != Purpose::kDerivedArgument && purpose != Purpose::kForwardedWord &&
           purpose != Purpose::kAddressUpdate && purpose != Purpose::kEnvironmentConstant &&
-          purpose != Purpose::kEnvironmentInput) ||
+          purpose != Purpose::kEnvironmentInput && purpose != Purpose::kStopConstant) ||
          it->argument == argument))
       return it->value;
   return {};

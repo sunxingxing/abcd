@@ -1033,6 +1033,7 @@ struct RegisterFacts;
 struct EnvironmentConvention {
   std::uint32_t registers = 0;
   void (*publish)(std::span<const Point>, const RegisterFacts&, artifact::Source&) = nullptr;
+  std::optional<unsigned> service_register{};
 };
 struct Target {
   Decoder decode;
