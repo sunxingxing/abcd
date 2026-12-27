@@ -536,6 +536,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         artifact::CallbackProjections callbacks(functions.size());
         std::vector<artifact::FunctionArgument> function_arguments;
         std::map<std::size_t, unsigned> callback_inputs;
+        std::vector<std::size_t> checked_entries;
         for (const auto& f : functions) {
           const auto id = "function_" + std::to_string(entries.size());
           Json row = {{"id", id}, {"symbol", f.name}, {"size", f.code.size()}};
@@ -634,7 +635,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             row["byte_offset"] = failure.offset;
             row["stage"] = static_cast<unsigned>(failure.stage);
             // Keep the strict refusal and its accounting. An independently
-            // checked return is never a callable dependency of another body.
+            // checked return is never a strict dependency of another body.
             if (failure.reason == "preserved_register_modified" ||
                 failure.reason == "link_register_modified" ||
                 failure.reason == "unproven_callee") {
@@ -658,6 +659,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                       checked->body.stateful, checked->body.stateful_references);
                 DescribeMemoryEvidence(observations, checked->body);
                 ++checked_returns;
+                checked_entries.push_back(entries.size());
               }
             }
             // A failure beyond a transfer says nothing about its prefix.
@@ -758,7 +760,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             item["register_projection"] = std::move(shape);
           }
           entries.at(receiver)["callback_projection"] = std::move(item);
-          if (auto body = backend.RecoverDispatch(receiver, callbacks.Targets(receiver))) {
+          if (auto body = backend.RecoverDispatch(receiver, callbacks.Targets(receiver), checked_entries)) {
             const auto path = "function_" + std::to_string(receiver) + ".dispatch.inc";
             if (!Write(*output / path, "// Partial body. Unknown targets stop before the call.\n" +
                                            body->text))
@@ -773,6 +775,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               auto& dispatch = entries.at(receiver)["guarded_dispatch"];
               dispatch["invalid_return"] = "incomplete_return";
               dispatch["check_sp"] = true;
+              for (const auto id : body->checked_dependencies)
+                dispatch["checked_dependencies"].push_back(entries.at(id).at("checked_return").at("entry"));
               for (auto mask = body->checked_registers; mask; mask &= mask - 1)
                 dispatch["checked_registers"].push_back(std::countr_zero(mask));
             }

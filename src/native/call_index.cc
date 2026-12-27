@@ -463,7 +463,8 @@ const CallIndex::AddressEntry* CallIndex::FindAddress(Location key) const {
     return nullptr;
   return &*pos;
 }
-std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
+std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow,
+                                         std::size_t guarded_site) const {
   const auto& fixups = functions_[index].calls;
   for (const auto& fixup : fixups) {
     const auto site = fixup.offset / 4;
@@ -490,6 +491,11 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
     auto& op = *point.operation;
     const auto at = point.Word(i) * 4;
     const auto pc = start + at;  // Entire function checked by the index.
+    if (i == guarded_site) {
+      // The target stays dynamic. Only the link address is known here.
+      op.value = pc + 4;
+      continue;
+    }
     const auto fixup = std::lower_bound(
         fixups.begin(), fixups.end(), at,
         [](const auto& item, auto offset) { return item.offset < offset; });
@@ -657,13 +663,14 @@ static bool SupportsCheckedReturn(const Operation& op, bool dispatch) {
       op.TransformsLink() || op.relocated_call || op.UnknownStorageEffect() ||
       (op.register_target && !dispatch)) return false;
   if (!op.WritesMemory() || op.memory.stack) return true;
-  // Pair writes still kill all outstanding save proofs in the ABI transfer.
-  // They can precede a new frame, but cannot defer a live pair to a check.
+  // Dispatch bodies check the actual restored state even after a pair write.
+  // Ordinary checked entries also need a separately modeled write footprint.
   return !op.memory.Writeback() && (op.PlainFieldTransfer() || (dispatch && op.PlainFieldPair()));
 }
 
 std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
-    std::size_t index, std::span<const std::size_t> candidates) const {
+    std::size_t index, std::span<const std::size_t> candidates,
+    std::span<const std::size_t> checked_entries) const {
   if (!summaries_ || model_ != AddressModel::kFixed || index >= functions_.size()) return {};
   auto unique_entry = [&](std::size_t id) -> const artifact::VirtualAddress* {
     if (id >= functions_.size()) return nullptr;
@@ -677,16 +684,19 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   const auto* start = unique_entry(index);
   if (!start || !functions_[index].calls.empty()) return {};
   std::vector<artifact::DispatchTarget> targets;
-  bool writes = false;
+  auto supported = [&](std::size_t id, bool& writes) {
+    const auto status = summaries_[id].load(std::memory_order_acquire).Status();
+    if (status == Summary::kPrivate || status == Summary::kPrivateNoAbrupt) return true;
+    if (status != Summary::kLeafWriter && status != Summary::kSingleStore &&
+        status != Summary::kTailWriter) return false;
+    writes = true;
+    return true;
+  };
+  bool callback_writes = false;
   for (auto id : candidates) {
     const auto* address = unique_entry(id);
     if (!address || id == index) continue;
-    const auto status = summaries_[id].load(std::memory_order_acquire).Status();
-    const bool writer = status == Summary::kLeafWriter || status == Summary::kSingleStore ||
-                        status == Summary::kTailWriter;
-    writes |= writer;
-    if (writer || status == Summary::kPrivate || status == Summary::kPrivateNoAbrupt)
-      targets.push_back({id, address->value});
+    if (supported(id, callback_writes)) targets.push_back({id, address->value});
   }
   if (targets.empty()) return {};
   std::ranges::sort(targets, {}, &artifact::DispatchTarget::address);
@@ -696,22 +706,45 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   const auto& fn = functions_[index];
   Flow flow;
   if (DecodeFlow(fn.code, target_.decode, flow, *start, {}, fn.embedded_data) ||
-      flow.calls.size() != 1 || flow.has_register_jumps || flow.has_authenticated_calls ||
+      flow.has_register_jumps || flow.has_authenticated_calls ||
       flow.supervisor_calls) return {};
-  const auto site = flow.calls.front();
+  std::size_t site = SIZE_MAX;
+  for (const auto call : flow.calls) {
+    const auto& instruction = *flow.graph[call].operation;
+    if (instruction.op != Op::kCall || instruction.AuthenticatesTarget()) return {};
+    if (!instruction.register_target) continue;
+    if (site != SIZE_MAX || instruction.left >= 32 || instruction.left == target_.roles.zero)
+      return {};
+    site = call;
+  }
+  if (site == SIZE_MAX || Resolve(index, flow, site)) return {};
   auto& point = flow.graph[site];
   auto& op = *point.operation;
-  if (op.op != Op::kCall || !op.register_target || op.AuthenticatesTarget() ||
-      op.left >= 32 || op.left == target_.roles.zero) return {};
   const auto offset = point.Word(site) * 4;
-  op.value = start->value + offset + 4;
   // Only matched arms can continue. Never publish this open-world projection
   // as a summary, or use a candidate's signature to specialize the caller.
   detail::CallEffects effects;
   effects.entry_region = true;
   effects.dispatch_targets = targets;
+  if (callback_writes) effects.external_write_sites.push_back(site);
+  std::vector<std::size_t> dependencies;
+  for (const auto call : flow.calls) {
+    if (call == site) continue;
+    const auto id = flow.graph[call].target;
+    bool writes = false;
+    if (id == index || !unique_entry(id)) return {};
+    if (!supported(id, writes)) {
+      if (!std::ranges::binary_search(checked_entries, id)) return {};
+      dependencies.push_back(id);
+      writes = true;
+    }
+    if (writes) effects.external_write_sites.push_back(call);
+  }
+  std::ranges::sort(dependencies);
+  dependencies.erase(std::ranges::unique(dependencies).begin(), dependencies.end());
+  effects.checked_dependencies = dependencies;
   std::uint32_t checks = 0;
-  if (writes) {
+  if (!effects.external_write_sites.empty()) {
     // The callee itself returns normally, but may overwrite any live save
     // in this frame. Keep real loads and validate the enclosing return.
     if (target_.roles.link >= 32) return {};
@@ -721,12 +754,12 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
     }
     checks = std::uint32_t{1} << target_.roles.link;
     effects.return_checks = &checks;
-    effects.dispatch_writes = true;
   }
   auto result = solve_(flow, target_, effects);
   auto* source = std::get_if<Source>(&result);
   if (!source || !effects.has_return_path) return {};
-  return artifact::GuardedDispatch{std::move(source->text), offset, op.left, std::move(targets), checks};
+  return artifact::GuardedDispatch{std::move(source->text), offset, op.left, std::move(targets),
+                                   checks, std::move(dependencies)};
 }
 
 Result CallIndex::Recover(std::size_t index, std::vector<artifact::FunctionArgument>* arguments,
@@ -1054,6 +1087,14 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     caller.effects.state_calls.back().parameter_writes = ranges;
     return true;
   };
+  auto attach_leaf_writer = [](CallFrame& caller, std::size_t site) {
+    const auto& op = *caller.flow.graph[site].operation;
+    if (!caller.effects.return_checks || op.op != Op::kCall || !op.PlainDirectCall()) return false;
+    caller.effects.external_write_sites.push_back(site);
+    caller.effects.private_writes = false;
+    caller.effects.no_abrupt = false;
+    return true;
+  };
   auto advance = [&](std::size_t current) -> Step {
     auto& frame = at(current);
     while (frame.cursor < frame.flow.calls.size()) {
@@ -1076,7 +1117,11 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         if (!attach_store(frame, site, summary)) return {Step::kReject};
         continue;
       }
-      if (status == Summary::kUnproven || status == Summary::kLeafWriter) return {Step::kReject};
+      if (status == Summary::kLeafWriter) {
+        if (!attach_leaf_writer(frame, site)) return {Step::kReject};
+        continue;
+      }
+      if (status == Summary::kUnproven) return {Step::kReject};
       if (const auto it = active.find(id); it != active.end()) {
         frame.self_edge |= current == it->second;
         return {Step::kActive, it->second};
@@ -1143,6 +1188,15 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         return attach_store(caller, caller.flow.calls[caller.cursor - 1], attached);
       }
     }
+    const bool leaf_writer = !proven && !recursive && frame.flow.calls.empty() &&
+        frame.effects.has_return_path && !frame.flow.supervisor_calls &&
+        !frame.effects.table && std::holds_alternative<Source>(result);
+    if (current && leaf_writer) {
+      publish(frame.id, {Summary::kLeafWriter});
+      frames.resize(current - 1);
+      auto& caller = at(parent);
+      return attach_leaf_writer(caller, caller.flow.calls[caller.cursor - 1]);
+    }
     if (current && !proven) return false;
     // An abrupt effect propagates to every member of a strongly connected
     // component. Internal calls add no independent source of abrupt effects.
@@ -1184,9 +1238,6 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       }
     }
     if (current) at(parent).effects.no_abrupt &= no_abrupt;
-    const bool leaf_writer = !proven && !recursive && frame.flow.calls.empty() &&
-        frame.effects.has_return_path && !frame.flow.supervisor_calls &&
-        !frame.effects.table && std::holds_alternative<Source>(result);
     const auto summary = leaf_writer ? Summary::kLeafWriter
                          : !proven     ? Summary::kUnproven
                          : no_abrupt ? Summary::kPrivateNoAbrupt

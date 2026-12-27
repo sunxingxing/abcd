@@ -260,7 +260,9 @@ struct CallEffects {
   ParameterWrites parameter_writes;
   bool entry_region = false;
   std::span<const artifact::DispatchTarget> dispatch_targets{};
-  bool dispatch_writes = false;
+  // Sorted physical call sites with no private-frame guarantee.
+  std::vector<std::size_t> external_write_sites;
+  std::span<const std::size_t> checked_dependencies{};
   std::vector<ScalarCall> scalar_calls;
   std::vector<StateCall> state_calls;
   bool private_writes = true;
@@ -323,6 +325,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     return Failure{0, "invalid_register_roles",
                    artifact::Stage::kCallingConvention};
   auto& calls = effects.state_calls;
+  std::ranges::sort(effects.external_write_sites);
   if (!effects.cleanup && !effects.entry_region)
     effects.preserved_writes = effects.callee_preserved_writes;
   if (calls.size() > 1) std::ranges::sort(calls, {}, &StateCall::site);
@@ -396,7 +399,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     bool first_writer_visit = false;
     if (flow.calls.empty() && op.WritesMemory() && !op.memory.stack)
       effects.parameter_writes.Observe(i, op, state.entry_inputs, reads.address_uses);
-    bool external_writer = effects.dispatch_writes && op.op == Op::kCall && op.register_target;
+    bool external_writer = op.op == Op::kCall && !effects.external_write_sites.empty() &&
+        std::ranges::binary_search(effects.external_write_sites, i);
     if (!calls.empty() && op.PlainDirectCall()) {
       auto call = std::ranges::lower_bound(calls, i, {}, &StateCall::site);
       if (call != calls.end() && call->site == i) {
@@ -578,6 +582,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       if (range.kind == LayoutRange::Kind::kBeginScope)
         return Failure{0, "nested_dispatch_scope", artifact::Stage::kControl};
     layout.dispatch_targets = effects.dispatch_targets;
+    layout.checked_dependencies = effects.checked_dependencies;
     if (effects.return_checks) layout.dispatch_return_checks = *effects.return_checks;
   }
   std::uint32_t three_or_more = 0;
@@ -1101,7 +1106,8 @@ class CallIndex {
   std::optional<artifact::CheckedSource> RecoverChecked(std::size_t index) const;
   std::optional<artifact::EntryRegion> RecoverEntry(std::size_t index) const;
   std::optional<artifact::GuardedDispatch> RecoverDispatch(
-      std::size_t index, std::span<const std::size_t> candidates) const;
+      std::size_t index, std::span<const std::size_t> candidates,
+      std::span<const std::size_t> checked_entries) const;
   std::vector<std::size_t> InitialFunctionTable(const artifact::DataWindow& object) const;
 
  private:
@@ -1428,6 +1434,7 @@ class CallIndex {
                      std::uint32_t inputs = 0, std::span<const artifact::DataWindow> windows = {}) const;
   void PlanCleanups(std::size_t index, const Flow& flow,
                     detail::CallEffects& effects) const;
-  std::optional<Failure> Resolve(std::size_t index, Flow& flow) const;
+  std::optional<Failure> Resolve(std::size_t index, Flow& flow,
+                                 std::size_t guarded_site = SIZE_MAX) const;
 };
 }  // namespace abcd::native

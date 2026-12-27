@@ -2,6 +2,50 @@
 // SPDX-License-Identifier: Apache-2.0
 
 int main() {
+  // The direct frontier helpers mutate the queue before and after each
+  // dynamic cost query. City 2 can be reached directly or via city 1.
+  constexpr u32 end = ~0u;
+  constexpr u32 roads[][4] = {{1,3,4,1}, {2,9,0,end}, {2,2,0,3}, {3,20,0,end}, {3,5,1,end}};
+  constexpr u32 heads[] = {0,2,4,end};
+  constexpr u32 expected[][4] = {{0,3,5,10}, {0,19,9,18}, {0,end,9,end}};
+  constexpr u64 costs[] = {travel_time_address, economical_address, avoid_tolls_address,
+                           economical_address ^ (1ull << 48), travel_time_address};
+  for (unsigned test = 0; test != path_trials; ++test) {
+    DispatchState s{};
+    s.sp = 16384;
+    s.x0 = 256;
+    s.x1 = 512;
+    s.x2 = 0;
+    s.x3 = costs[test];
+    s.store_le<64>(256, 768, false, true);
+    s.store_le<64>(264, 1024, false, true);
+    s.store_le<64>(512, 2048, false, true);
+    // With size optimization, the position array aliases the saved X19
+    // in take_nearest, just below the 64-byte outer frame.
+    s.store_le<64>(520, test == 4 ? s.sp - 80 : 3072, false, true);
+    s.store_le<64>(528, 4096, false, true);
+    s.store_le<32>(540, 4, false, true);
+    for (unsigned i = 0; i < 4; ++i)
+      s.store_le<32>(768 + i * 4, heads[i], false, true);
+    for (unsigned i = 0; i < 5; ++i)
+      for (unsigned j = 0; j < 4; ++j)
+        s.store_le<32>(1024 + i * 16 + j * 4, roads[i][j], false, true);
+    recovered_paths(s);
+    if (test == 4) {
+      if (!s.invalid || s.stop != end || s.sp != 16384 - 64 || u32(s.x19) != end) return 14;
+      continue;
+    }
+    if (s.invalid || s.load_le<32>(536, false, true) != 0) return 10;
+    if (test == 3) {
+      if (s.stop != cost_offset || s.x0 != 1024 || s.sp >= 16384 ||
+          s.load_le<32>(4096, false, true) != 0 || s.load_le<32>(4100, false, true) != end) return 11;
+      continue;
+    }
+    if (s.stop != end || s.sp != 16384 || s.x30 != 30) return 12;
+    for (unsigned i = 0; i < 4; ++i)
+      if (s.load_le<32>(4096 + 4 * i, false, true) != expected[test][i] ||
+          s.load_le<32>(3072 + 4 * i, false, true) != end) return 13;
+  }
   DispatchState initial{};
   initial.sp = 16384;
   initial.x0 = 256;

@@ -525,6 +525,7 @@ struct SubobjectUse {
 struct ControlLayout {
   std::span<const artifact::DispatchTarget> dispatch_targets{};
   std::uint32_t dispatch_return_checks = 0;
+  std::span<const std::size_t> checked_dependencies{};
   // Disjoint, in lexical order. Each consumes its predicate exactly once.
   std::vector<LocalSelection> local_selections;
   std::vector<SelectionValue> selection_values;

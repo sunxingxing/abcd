@@ -161,6 +161,10 @@ void CallbackArguments(const Tools& tools, bool big) {
       Function("wide_target", "ldr x0,[x0]\nret") + Function("unknown_shape", "ret") +
       Function("conflicting", "blr x2\nret") + Function("missing", "blr x2\nret") +
       Function("table_only", "blr x2\nret") +
+      Function("broken_direct", "mov x19,x0\nret") +
+      Function("mixed_calls", "stp x29,x30,[sp,#-16]!\nblr x2\nbl broken_direct\n"
+                              "ldp x29,x30,[sp],#16\nret") +
+      Function("pass_broken", "adr x2,first_target\nbl mixed_calls\nret") +
       Function("pass_mixed", "adr x2,first_target\nbl conflicting\nadr x2,wide_target\nbl conflicting\nret") +
       Function("pass_unknown", "adr x2,first_target\nbl missing\nadr x2,unknown_shape\nbl missing\nret") +
       Function("pass_table", "adrp x8,table\nadd x8,x8,:lo12:table\nldr x2,[x8,x1,lsl #3]\nbl table_only\nret") +
@@ -225,6 +229,9 @@ void CallbackArguments(const Tools& tools, bool big) {
           body.find("default: return s.incomplete_before(8)") != string::npos, body);
   // Same complete projection, but BLR overwrites the only copy of the return address.
   Require(!rows.at("table_only").contains("guarded_dispatch"), rows.at("table_only").dump());
+  const auto& broken = rows.at("mixed_calls");
+  Require(broken.contains("callback_projection") && !broken.contains("guarded_dispatch") &&
+          !rows.at("broken_direct").contains("checked_return"), broken.dump());
   Require(tables.size() == 1 && tables[0].at("stride") == 8 &&
               tables[0].at("initial_targets") == Json::array({first, second, first}) &&
               uses.size() == 2, output + ": " + tables.dump() + uses.dump());

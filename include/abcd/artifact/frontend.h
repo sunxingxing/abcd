@@ -617,6 +617,7 @@ struct GuardedDispatch {
   unsigned target_register;
   std::vector<DispatchTarget> targets;
   std::uint32_t checked_registers = 0;
+  std::vector<std::size_t> checked_dependencies;
 };
 
 class Backend {
@@ -634,8 +635,10 @@ class Backend {
   virtual std::string RenderReturnView(const ReturnUseSummary&) const { return {}; }
   virtual std::optional<CheckedSource> RecoverChecked(std::size_t) const { return {}; }
   virtual std::optional<EntryRegion> RecoverEntry(std::size_t index) const = 0;
+  // Last argument lists emitted checked entries in ascending directory
+  // order from this same backend. They can only be used behind a guard.
   virtual std::optional<GuardedDispatch> RecoverDispatch(
-      std::size_t, std::span<const std::size_t>) const { return {}; }
+      std::size_t, std::span<const std::size_t>, std::span<const std::size_t> = {}) const { return {}; }
 };
 using Visitor = std::function<int(const Backend&)>;
 using VisitResult = std::variant<int, Failure>;

@@ -18,10 +18,12 @@ int main() {
     s.store_le<64>(256 + 248, 1024, false, true);
     s.store_le<32>(256 + 260, target ? 1u : 0u, false, true);
     recovered_post(s);
-    if (s.invalid || s.x30 != 30) return 20;
+    if (s.invalid) return 20;
     if (target == missing) {
       if (s.stop != post_offset || s.x0 != 1028 || s.x1 != 19) return 21;
-    } else if (s.stop != ~0u || s.x0 != (target != 0) || s.sp != 16384) return 22;
+      // A preceding direct lookup may already have updated the link.
+      if (s.x30 != 30 && (s.x30 < post_va || s.x30 > post_va + post_offset)) return 24;
+    } else if (s.stop != ~0u || s.x0 != (target != 0) || s.sp != 16384 || s.x30 != 30) return 22;
     if (s.load_le<32>(256 + 256, false, true) != (target != 0) ||
         s.load_le<32>(1024, false, true) != (target ? 7u : 0u) ||
         s.load_le<32>(1028, false, true) != (target == credit_address ? 19 : target == rebate_address ? 4 : 0) ||

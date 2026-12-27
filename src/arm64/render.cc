@@ -3694,6 +3694,12 @@ native::Result Render(const native::StructuredFunction& function) {
         continue;
       }
       const auto name = "function_" + to_string(point.target);
+      if (!plan.checked_dependencies.empty() &&
+          std::ranges::binary_search(plan.checked_dependencies, point.target)) {
+        begin_call("bool checked_" + name + "(RegisterState&)");
+        emit("  if (!checked_" + name + "(s)) return s.incomplete_return();\n");
+        continue;
+      }
       begin_call("void " + name + "(RegisterState&)");
       if (o.op == Op::kTailCall) {
         emit("  return " + name + "(s);\n");

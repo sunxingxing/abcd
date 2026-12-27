@@ -146,7 +146,8 @@ void ReplayLookup(const Tools& tools, const std::vector<quality::Translation>& c
             actions.dump());
     out << "#define ABCD_TEST_POST\nvoid recovered_post(DispatchState& s) {\n"
         << cli_fixture::Read(directory / actions.at("path").get<string>()) << "\n}\n"
-        << "constexpr unsigned post_offset = " << actions.at("offset") << ";\n";
+        << "constexpr unsigned post_offset = " << actions.at("offset") << ";\n"
+        << "constexpr u64 post_va = " << post.at("va") << "ull;\n";
     for (const auto& action : actions.at("targets")) {
       const auto id = action.at("function").get<unsigned>();
       const auto found = std::ranges::find(code, id, &quality::Translation::index);
@@ -165,7 +166,12 @@ void ReplayLookup(const Tools& tools, const std::vector<quality::Translation>& c
   if (post.contains("guarded_dispatch")) post["guarded_trials_matched"] = 5;
 }
 
-void ReplaySummary(const Tools& tools, Json& functions, const fs::path& directory) {
+void ReplayRoutes(const Tools& tools, Json& functions, const fs::path& directory) {
+  auto& paths = functions.at("shortest_paths");
+  Require(paths.contains("guarded_dispatch") && paths.contains("refused"), paths.dump());
+  const auto& costs = paths.at("guarded_dispatch");
+  Require(costs.at("targets").size() == 3 && costs.at("check_sp") &&
+          costs.at("invalid_return") == "incomplete_return", costs.dump());
   auto& row = functions.at("summarize");
   const auto& visitor = functions.at("record_distance");
   Require(row.contains("guarded_dispatch") && row.contains("refused"), row.dump());
@@ -185,7 +191,26 @@ void ReplaySummary(const Tools& tools, Json& functions, const fs::path& director
          " void incomplete_before(unsigned at) { stop = at; }"
          " void incomplete_return() { invalid = true; } };\n"
       << "void recovered_summary(DispatchState& s) {\n"
-      << cli_fixture::Read(directory / dispatch.at("path").get<string>()) << "\n}\n"
+      << cli_fixture::Read(directory / dispatch.at("path").get<string>()) << "\n}\n";
+  Json dependencies = Json::array();
+  for (const auto* name : {"travel_time", "economical", "avoid_tolls", "frontier_reset",
+                           "improve", "take_nearest", "safe_sum"}) {
+    const auto& callee = functions.at(name);
+    if (callee.contains("checked_return")) {
+      const auto& checked = callee.at("checked_return");
+      dependencies.push_back(checked.at("entry"));
+      out << functions.at(string(name) == "improve" ? "rise" : "sink").at("recovered_source").get<string>()
+          << '\n' << cli_fixture::Read(directory / checked.at("path").get<string>()) << '\n';
+    } else {
+      out << callee.at("recovered_source").get<string>() << '\n';
+    }
+    out << "constexpr u64 " << name << "_address = " << callee.at("va") << "ull;\n";
+  }
+  Require(costs.value("checked_dependencies", Json::array()) == dependencies, costs.dump());
+  out << "constexpr unsigned path_trials = " << (dependencies.empty() ? 4 : 5) << ";\n";
+  out << "constexpr unsigned cost_offset = " << costs.at("offset") << ";\n"
+      << "void recovered_paths(DispatchState& s) {\n"
+      << cli_fixture::Read(directory / costs.at("path").get<string>()) << "\n}\n"
       << cli_fixture::Read(tools.native / "applications/summary_check.inc");
   out.close();
   RunChecked({"ccache", tools.compiler, "-std=c++20", "-I", tools.include.string(),
@@ -193,6 +218,7 @@ void ReplaySummary(const Tools& tools, Json& functions, const fs::path& director
   RunChecked({tools.compiler, "summary.o", "-o", "summary"});
   RunChecked({"./summary"});
   row["guarded_trials_matched"] = 3;
+  paths["guarded_trials_matched"] = dependencies.empty() ? 4 : 5;
 }
 
 void Compare(const Tools& tools, const Application& app, Json& functions,
@@ -448,8 +474,8 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   }
   if (level != "-O0") Require(groups == 2 && signatures == 1, "lost observed callback shapes");
   Compare(tools, app, functions, code, dir);
-  if (!ledger && level != "-O0") ReplaySummary(tools, functions, dir);
-  if (ledger && level == "-O1")
+  if (!ledger && level != "-O0") ReplayRoutes(tools, functions, dir);
+  if (ledger && level != "-O0")
     Require(functions.at("post").at("guarded_trials_matched") == 5, "lost action dispatch");
   for (const auto* group : {&app.scalars, &app.actions, &app.readers})
     for (const auto& name : *group)
