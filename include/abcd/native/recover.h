@@ -208,7 +208,33 @@ std::optional<Failure> Propagate(const Graph& flow, State initial, Join join,
   }
   return {};
 }
+// A may-write envelope never establishes initialization. A join or loop
+// replay can widen the interval or permanently revoke its entry origin.
+struct ParameterWrites {
+  std::uint32_t input = 0;
+  ir::MemoryRange bytes{};
+  void Observe(const Operation& op, std::uint32_t available) {
+    if (input == UINT32_MAX) return;
+    const auto bit = op.left < 8 ? 1u << op.left : 0u;
+    if (!(available & bit) || (input && bit != input) || !op.PlainFieldTransfer() ||
+        op.memory.mode != AddressMode::kOffset) {
+      input = UINT32_MAX;
+      return;
+    }
+    const auto start = op.AccessDisplacement();
+    const auto end = ir::MemoryRange::Shift(start, op.memory.bits / 8);
+    if (!end || *end <= start) {
+      input = UINT32_MAX;
+      return;
+    }
+    bytes = input ? ir::MemoryRange{std::min(bytes.begin, start), std::max(bytes.end, *end)}
+                  : ir::MemoryRange{start, *end};
+    input = bit;
+  }
+};
+
 struct CallEffects {
+  ParameterWrites parameter_writes;
   bool entry_region = false;
   std::vector<ScalarCall> scalar_calls;
   std::vector<StateCall> state_calls;
@@ -335,14 +361,18 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     // Observe before ABI transfer clears caller-saved registers. A replay
     // after a join can revoke provenance at this site, not at other sites.
     StateCall* writer = nullptr;
+    bool first_writer_visit = false;
+    if (flow.calls.empty() && op.WritesMemory() && !op.memory.stack)
+      effects.parameter_writes.Observe(op, state.entry_inputs);
     bool external_writer = false;
     if (!calls.empty() && op.PlainDirectCall()) {
       auto call = std::ranges::lower_bound(calls, i, {}, &StateCall::site);
       if (call != calls.end() && call->site == i) {
         call->retained = (call->observed ? call->retained : forwarded | index_arguments) &
                          state.entry_inputs;
+        first_writer_visit = !call->observed;
         call->observed = true;
-        if (call->store_bits && op.op == Op::kCall) writer = &*call;
+        if ((call->store_bits || call->parameter_writes) && op.op == Op::kCall) writer = &*call;
         if (effects.return_checks && op.op == Op::kCall && !call->preserves_caller_frame &&
             call->normal.bits && call->inputs.writes) {
           // A stateful writer has no exact footprint. Never turn an
@@ -437,20 +467,31 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       // offset is usable only when all incoming definitions agree.
       const auto origin = reads.At(i, Purpose::kFrameArgument,
                                    std::countr_zero(writer->inputs.writes));
-      if (!origin || !writer->store_displacement || writer->index_width || effects.cleanup)
+      if (!origin || writer->index_width || effects.cleanup)
         return std::string_view{"unproven_callee"};
-      const auto begin = ir::MemoryRange::Shift(std::bit_cast<std::int64_t>(*origin),
-                                                *writer->store_displacement);
-      const auto end = begin ? ir::MemoryRange::Shift(*begin, writer->store_bits / 8) : std::nullopt;
-      if (!end) return std::string_view{"unproven_callee"};
+      ir::MemoryRange relative{};
+      if (writer->parameter_writes) {
+        relative = *writer->parameter_writes;
+      } else if (writer->store_displacement) {
+        relative.begin = *writer->store_displacement;
+        relative.end = relative.begin + writer->store_bits / 8;
+      } else {
+        return std::string_view{"unproven_callee"};
+      }
+      const auto offset = std::bit_cast<std::int64_t>(*origin);
+      const auto begin = ir::MemoryRange::Shift(offset, relative.begin);
+      const auto end = ir::MemoryRange::Shift(offset, relative.end);
+      if (!begin || !end) return std::string_view{"unproven_callee"};
       const auto failure = apply();
       if (!failure.empty()) return failure;
       const ir::MemoryRange written{*begin, *end};
-      if (!Policy::ApplyFrameStore(state, written)) return std::string_view{"unproven_callee"};
+      if (writer->parameter_writes ? !Policy::AllowsFrameWrites(state, written)
+                                   : !Policy::ApplyFrameStore(state, written))
+        return std::string_view{"unproven_callee"};
       // A call is not a plain local store. Block only overlapping frame
       // slot candidates while preserving disjoint scalar promotion.
-      if (!writer->frame_store) frame_accesses.push_back({i, written});
-      writer->frame_store = true;
+      if (first_writer_visit) frame_accesses.push_back({i, written});
+      writer->frame_store = !writer->parameter_writes;
       return std::string_view{};
     }
     if (op.ReadsLinkSite()) return apply(nullptr, reads.At(i, Purpose::kLinkSite));
@@ -479,6 +520,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   };
   auto entry = Policy::Entry(effects.cleanup && effects.cleanup->reads_stack);
   entry.entry_inputs = candidates | forwarded | index_arguments;
+  if (flow.calls.empty()) entry.entry_inputs |= flow.address_bases & Policy::scalar.inputs;
   if (auto failure = Propagate(flow, std::move(entry), Policy::Join, transfer,
                                artifact::Stage::kCallingConvention))
     return *failure;
@@ -1016,7 +1058,7 @@ class CallIndex {
     // has one base and no writes. Its optional index is already encoded
     // in inputs, freeing two masks for arithmetic operands and widths.
     static constexpr unsigned address_shape = 1, offset_store_shape = 2, reader_shape = 3;
-    // The status distinguishes a private body from a tail-only writer.
+    // A writer needs a tail transfer or a separate caller-side range proof.
     static constexpr unsigned stateful_shape = 6;
     // This state bit is free only on closed readers and stateful bodies.
     // Scalar summaries use the same bit as part of their input encoding.
@@ -1043,6 +1085,9 @@ class CallIndex {
       return static_cast<Summary>(state & ((1u << status_bits) - 1));
     }
 
+    std::uint32_t StatefulWrites() const {
+      return shape == stateful_shape ? (payload >> 16) & UINT8_MAX : 0u;
+    }
     bool HasStoreOffset() const {
       return Status() == Summary::kSingleStore &&
              (shape == offset_store_shape || (shape & store_shape_mask) == computed_offset);
@@ -1206,7 +1251,7 @@ class CallIndex {
           (Status() == Summary::kPrivate || Status() == Summary::kPrivateNoAbrupt ||
            Status() == Summary::kTailWriter)) {
         auto& call = effects.state_calls.emplace_back(StateCall{
-            site, {(payload >> 8) & UINT8_MAX, (payload >> 16) & UINT8_MAX, payload >> 24}});
+            site, {(payload >> 8) & UINT8_MAX, StatefulWrites(), payload >> 24}});
         call.normal = {inputs, static_cast<std::uint8_t>(payload & 31u),
                        static_cast<std::uint8_t>(payload & wide_result ? 64 : 32)};
         call.normal.commit = payload & deferred_result;

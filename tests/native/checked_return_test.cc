@@ -99,6 +99,18 @@ begin call_writer
   restore
 finish call_writer
 
+begin frame_writer
+  sub sp,sp,#16
+  str x30,[sp,#8]
+  strb w2,[sp,#7]
+  add x0,sp,#7
+  bl writer
+  ldrb w0,[sp,#7]
+  ldr x30,[sp,#8]
+  add sp,sp,#16
+  ret
+finish frame_writer
+
 begin writer
   ldrb w8,[x0]
   add w8,w8,w1
@@ -190,6 +202,28 @@ bool same(const RegisterState& a, const RegisterState& b) {
 }
 
 int main() {
+  for (int fault = -1; fault < 6; ++fault) {
+    RegisterState initial;
+    initial.fault = fault;
+    initial.x2 = 245;
+    auto expected = initial, actual = initial;
+    const auto want = outcome(expected, [](RegisterState& s) {
+      s.sp -= 16;
+      s.store_le<64>(s.sp + 8, s.x30, true, false);
+      s.store_le<8>(s.sp + 7, s.x2, true, false);
+      s.x0 = s.sp + 7;
+      reference_writer(s, local_return_pc);
+      s.x0 = s.load_le<8>(s.sp + 7, true, false);
+      s.x30 = s.load_le<64>(s.sp + 8, true, false);
+      s.sp += 16;
+      return true;
+    });
+    const auto got = outcome(actual, [](RegisterState& s) { run_local(s); return true; });
+    if (want != (fault < 0 ? 1 : -1) || want != got || !same(expected, actual)) {
+      std::fprintf(stderr, "frame writer mismatch at fault %d\n", fault);
+      return 5;
+    }
+  }
   // The return checks all pass even though the store changes the pointer
   // spill. Substituting the old X3 here would read the wrong byte.
   for (int fault = -1; fault < 6; ++fault) {
@@ -332,6 +366,14 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
       slots.emplace(string(fn.name), slots.size());
     const auto caller = slots.at("call_writer");
     const auto writer = slots.at("writer");
+    const auto local = slots.at("frame_writer");
+    auto local_body = [&] {
+      const auto result = backend.Recover(local);
+      const auto* body = std::get_if<artifact::Source>(&result);
+      Require(body != nullptr, "local writer rejected");
+      return body->text;
+    };
+    if (strict_first) bodies.emplace("frame_writer", local_body());
     auto check = [&](const string& name, const string& entry) {
       const auto id = slots.at(name);
       auto strict = [&] {
@@ -407,9 +449,13 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
     const auto leaf = backend.Recover(writer);
     const auto* source = std::get_if<artifact::Source>(&leaf);
     Require(source && source->stateful.result_bits == 64, "missing independently proven writer");
+    Require(local_body() == bodies.at("frame_writer"), "frame writer changed after summary reuse");
     if (!strict_first) {
       const auto start = std::get<artifact::VirtualAddress>(backend.Functions()[caller].start).value;
       out << source->text << "\nconstexpr u64 return_pc = " << start + 20 << "ull;\n";
+      const auto local_start = std::get<artifact::VirtualAddress>(backend.Functions()[local].start).value;
+      out << bodies.at("frame_writer") << "\nconstexpr auto run_local = function_" << local
+          << ";\nconstexpr u64 local_return_pc = " << local_start + 20 << "ull;\n";
       const auto reader = backend.Recover(slots.at("read_byte"));
       const auto read_start = std::get<artifact::VirtualAddress>(
           backend.Functions()[slots.at("reload_call")].start).value;

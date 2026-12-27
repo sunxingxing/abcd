@@ -324,6 +324,9 @@ struct StateCall {
   std::span<const artifact::ParameterLayout> parameter_layouts{};
   std::span<const artifact::ElementLayout> element_layouts{};
   const detail::IntegerCallFacts* integers = nullptr;
+  // Bounds all possible writes through the sole writable argument of a
+  // stateful leaf. Borrowed from the same published record as its signature.
+  const ir::MemoryRange* parameter_writes = nullptr;
 
   // The callee uses the architectural state even when it has an explicit
   // signature. Neither address demands alone nor a reader prove this shape.

@@ -37,6 +37,7 @@ struct Aapcs64 {
   };
   static State Entry(bool track_stack_reads = false);
   // Apply a proven helper write on normal return, relative to the caller's entry SP.
+  static bool AllowsFrameWrites(const State& state, ir::MemoryRange range);
   static bool ApplyFrameStore(State& state, ir::MemoryRange range);
   static bool VerifyCleanup(State state, const native::RegisterRoles& roles,
                             const native::CleanupPath& path,

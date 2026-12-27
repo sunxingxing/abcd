@@ -30,6 +30,7 @@ struct CallIndex::ProofDirectory {
     std::vector<artifact::ParameterLayout> parameters;
     std::vector<artifact::ElementLayout> elements;
     std::optional<detail::IntegerCallFacts> integers;
+    ir::MemoryRange parameter_writes;
   };
   static constexpr std::size_t page_size = 64;
   struct Page {
@@ -50,7 +51,8 @@ struct CallIndex::ProofDirectory {
   const Record& Install(std::size_t id, Published proof, std::uint16_t narrow, std::uint16_t references,
                         std::uint32_t preserved_writes,
                         const Source& source,
-                        const std::optional<detail::IntegerCallFacts>& integers) {
+                        const std::optional<detail::IntegerCallFacts>& integers,
+                        ir::MemoryRange parameter_writes) {
     auto& slot = pages[id / page_size];
     auto* page = slot.load(std::memory_order_acquire);
     if (!page) {
@@ -63,7 +65,7 @@ struct CallIndex::ProofDirectory {
     if (!record) {
       auto fresh = std::make_unique<const Record>(
           Record{proof, narrow, references, preserved_writes, source.parameter_layouts,
-                 source.element_layouts, integers});
+                 source.element_layouts, integers, parameter_writes});
       if (entry.compare_exchange_strong(record, fresh.get(), std::memory_order_acq_rel))
         record = fresh.release();
     }
@@ -757,7 +759,7 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks) c
     }
   };
   auto publish = [&](std::size_t id, Published result, const Source* source = nullptr,
-                     std::uint32_t writes = UINT32_MAX) -> Proof {
+                     std::uint32_t writes = UINT32_MAX, ir::MemoryRange parameter_writes = {}) -> Proof {
     if (!summaries_ || (return_checks && id == index)) return {result};
     const bool stateful = source && result.shape == Published::stateful_shape;
     const auto narrow = stateful ? result.inputs & ~source->stateful.wide_inputs : 0u;
@@ -768,11 +770,12 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks) c
       integers = detail::CollectIntegerCallFacts(*source);
     if (!result.TracksPreservedWrites()) writes = UINT32_MAX;
     const bool partial = writes && writes != UINT32_MAX;
-    if (source && (partial || narrow || refs || integers || !source->parameter_layouts.empty() ||
+    if (source && (parameter_writes.begin < parameter_writes.end ||
+                   partial || narrow || refs || integers || !source->parameter_layouts.empty() ||
                    !source->element_layouts.empty())) {
       const auto& record = proofs_->Install(id, result, static_cast<std::uint16_t>(narrow),
                                            static_cast<std::uint16_t>(refs), writes,
-                                           *source, integers);
+                                           *source, integers, parameter_writes);
       Published tag(record.abi.Status());
       tag.shape = Published::extended_shape;
       summaries_[id].store(tag, std::memory_order_release);
@@ -827,6 +830,15 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks) c
       // The callee itself returns normally, but can modify a caller save.
       // It has no disjoint footprint or private-frame guarantee.
       caller.effects.private_writes = false;
+    } else if (proof.abi.Status() == Summary::kTailWriter && proof.record &&
+               proof.record->parameter_writes.begin < proof.record->parameter_writes.end &&
+               caller.flow.derives_stack) {
+      // Do not change the callable interface or the callee's global status.
+      // Only the caller can establish the actual destination at this site.
+      proof.Attach(caller.effects, site);
+      caller.effects.state_calls.back().parameter_writes = &proof.record->parameter_writes;
+      caller.effects.no_abrupt = false;
+      return true;
     } else if (!proof.abi.HasStoreOffset() || !caller.flow.derives_stack) {
       return false;
     }
@@ -896,7 +908,11 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks) c
       else if (writer->stateful.result_bits && PlainTailWriter(frame))
         proof = Published::From(Summary::kTailWriter, *writer);
       if (proof.Status() != Summary::kUnproven) {
-        const auto attached = publish(frame.id, proof, writer);
+        const auto& footprint = frame.effects.parameter_writes;
+        const bool bounded = proof.Status() == Summary::kTailWriter && frame.flow.calls.empty() &&
+            std::has_single_bit(footprint.input) && footprint.input == proof.StatefulWrites();
+        const auto attached = publish(frame.id, proof, writer, UINT32_MAX,
+                                      bounded ? footprint.bytes : ir::MemoryRange{});
         if (!current) {
           output.emplace(std::move(result));
           return true;

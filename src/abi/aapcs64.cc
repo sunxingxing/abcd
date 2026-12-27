@@ -55,9 +55,12 @@ std::optional<Offset> Aapcs64::State::FirstOverlappingSave(ir::MemoryRange range
   return it->first;
 }
 
+bool Aapcs64::AllowsFrameWrites(const State& state, ir::MemoryRange range) {
+  return ir::MemoryRange{state.offset, 0}.Contains(range) && !state.FirstOverlappingSave(range);
+}
+
 bool Aapcs64::ApplyFrameStore(State& state, ir::MemoryRange range) {
-  if (!ir::MemoryRange{state.offset, 0}.Contains(range) || state.FirstOverlappingSave(range))
-    return false;
+  if (!AllowsFrameWrites(state, range)) return false;
   ir::MemoryEffect store{};
   store.writes = ir::Storage::kStack;
   state.initialized.Commit(state.offset, state.offset, true, range.begin, range.end, store);
