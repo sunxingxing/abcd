@@ -8425,6 +8425,22 @@ void TestLoadedScalarArrays() {
     CHECK(code.find(".store_le") == code.rfind(".store_le") && code.find(".load_") == code.rfind(".load_"));
   }
 
+  // Both transfers use the upper half of an element. The address is
+  // expressed once relative to the element, not once per instruction.
+  constexpr auto step16 = 0x8b021068u;  // ADD X8,X3,X2,LSL #4
+  constexpr auto step32 = 0x8b021468u;  // ADD X8,X3,X2,LSL #5
+  constexpr auto put = 0xf9000501u;     // STR X1,[X8,#8]
+  constexpr auto get = 0xf9400500u;     // LDR X0,[X8,#8]
+  const auto interior = recover({step16, put, get, ret});
+  CHECK(interior.address_arrays == 8 && interior.strided_fields == 8 && !interior.scalar_arrays);
+  const auto first = interior.text.find("array3[index2].field_8.store_le(s, ");
+  const auto second = interior.text.find("array3[index2].field_8.load_le(s)");
+  CHECK(interior.text.find("GuestField<64> field_8{address + 8ull};") < first &&
+        first < second && second != std::string::npos);
+  const auto mismatch = recover({step16, put, step32, get, step16, put, ret});
+  CHECK(!mismatch.address_arrays && !mismatch.strided_fields && !mismatch.scalar_arrays);
+  CHECK(mismatch.text.find("array3[") == std::string::npos);
+
   // A natural word access in between two halfword stores invalidates
   // the entire base, even when the last width matches the first.
   const auto mixed = recover({put_half, 0xb8627860u, put_half, ret});

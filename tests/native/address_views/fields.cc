@@ -155,6 +155,25 @@ void CheckView(const Recovered& output, bool big) {
   const string suffix = big ? "be" : "le";
   if (!row.contains("address_fields")) {
     Require(!row.contains("field_extensions") && !row.contains("field_updates"), row.dump());
+    if (row.contains("indexed_accesses") && Count(text, "GuestField<")) {
+      const auto& accesses = row.at("indexed_accesses");
+      const auto& first = accesses.at(0);
+      const auto bits = first.at("element_bits").get<unsigned>();
+      const auto stride = first.at("stride_bytes").get<std::uint64_t>();
+      const auto offset = first.at("displacement").get<std::int64_t>();
+      Require(offset >= 0 && stride > bits / 8 && std::uint64_t(offset) <= stride - bits / 8, row.dump());
+      for (const auto& access : accesses)
+        Require(access.at("base_register") == 3 && access.at("displacement") == offset &&
+                    access.at("element_bits") == bits && access.at("stride_bytes") == stride, row.dump());
+      const auto member = offset ? "].field_" + to_string(offset) : "]";
+      Require(Count(text, header) == 1 && Count(text, array) == 1 && !Count(text, "record3") &&
+                  !Count(text, "GuestArray<") && Count(text, "GuestField<" + to_string(bits) + ">") == 1 &&
+                  Count(text, "array3[") == accesses.size() &&
+                  Count(text, member + ".load_" + suffix) + Count(text, member + ".store_" + suffix) +
+                      Count(text, member + ".load_signed_" + suffix) == accesses.size(), text);
+      Ordered(text, {array, header, "AddressArray<", "array3["});
+      return;
+    }
     Require(!Count(text, ".field_") && !Count(text, "InputElement3"), text);
     if (Count(text, "GuestField<") || Count(text, "field3.")) {
       // A scalar view is anchored at the entry itself, with its offset
@@ -355,7 +374,11 @@ void CheckFields(Outputs output) {
   constexpr string_view write32 = "s.store_le<32>(";
   NoRecord(output[0], {write32, read64, read32});
   NoRecord(output[1], {write32, read64, read32});
-  NoRecord(output[2], {write32, read32});
+  // Only the load has a single proven affine index. Do not move or
+  // reinterpret the store through the other computed address.
+  Require(!output[2].row.contains("address_fields") && Count(output[2].text, ".store_") == 1 &&
+              Count(output[2].text, ".load_") == 1, output[2].text);
+  Ordered(output[2].text, {write32, "array3[index2].field_4.load_le(s)"});
   output = output.subspan(std::size(dynamic));
 
   for (unsigned i = 0; i < std::size(records); ++i) {

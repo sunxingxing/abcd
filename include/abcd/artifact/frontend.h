@@ -400,6 +400,8 @@ struct Source {
   // Subset of address_arrays with a proven natural-width scalar view.
   // Address-only forwarding and indexed records do not establish this.
   std::uint32_t scalar_arrays = 0;
+  // A consistent field within a larger step. No element size is inferred.
+  std::uint32_t strided_fields = 0;
   // Fixed scalar views reuse the sole member of the parameter layout.
   std::uint32_t scalar_fields = 0;
   // Distinct elements never publish a single concrete parameter layout.

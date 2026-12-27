@@ -1365,8 +1365,10 @@ string DeclareArray(unsigned base, std::uint64_t stride, const string& element =
          to_string(base) + "{" + InputAddress(base) + "};\n";
 }
 
-string DeclareScalarArray(unsigned bits, const string& name, const string& origin) {
-  return "  const abcd::native::GuestArray<" + to_string(bits) + "> " + name + "{" + origin + "};\n";
+string DeclareFieldArray(std::uint64_t stride, unsigned bits, const string& name, const string& origin) {
+  const auto type = stride == bits / 8 ? "abcd::native::GuestArray<" + to_string(bits) + ">"
+      : ArrayType(stride, "abcd::native::GuestField<" + to_string(bits) + ">");
+  return "  const " + type + " " + name + "{" + origin + "};\n";
 }
 
 void AppendField(string& body, unsigned bits, std::int64_t offset, bool relative) {
@@ -1461,8 +1463,15 @@ void DeclareAddressViews(string& body, const native::ControlLayout& plan) {
   if (auto remaining = plan.element_arrays) {
     for (const auto& access : plan.indexed_accesses) {
       if (remaining & (1u << access.base)) {
-        body += DeclareScalarArray(access.element_bits, "array" + to_string(access.base),
-                                   InputAddress(access.base));
+        if (access.displacement) {
+          const auto type = "InputElement" + to_string(access.base);
+          body += "  struct " + type + " {\n    u64 address;\n    ";
+          AppendField(body, access.element_bits, access.displacement, true);
+          body += "  };\n" + DeclareArray(access.base, access.index.Stride(), type);
+        } else {
+          body += DeclareFieldArray(access.index.Stride(), access.element_bits,
+                                    "array" + to_string(access.base), InputAddress(access.base));
+        }
         remaining &= ~(1u << access.base);
         if (!remaining) break;
       }
@@ -1556,12 +1565,8 @@ string DeclarePointee(const artifact::PointeeLayout& layout, const string& origi
     return "  const abcd::native::GuestField<" + to_string(field.bits) + "> " + name +
            "{" + Adjusted(origin, field.displacement) + "};\n";
   }
-  if (const auto bits = layout.ScalarElementBits())
-    return DeclareScalarArray(bits, name, origin);
-  if (const auto bits = layout.LeadingFieldBits()) {
-    const auto field = "abcd::native::GuestField<" + to_string(bits) + ">";
-    return "  const " + ArrayType(layout.stride, field) + " " + name + "{" + origin + "};\n";
-  }
+  if (const auto bits = layout.LeadingFieldBits())
+    return DeclareFieldArray(layout.stride, bits, name, origin);
   if (layout.stride) {
     const auto type = ElementType(layout);
     return DeclareRecord(type, layout.members) + "  const " + ArrayType(layout.stride, type) +
@@ -1694,7 +1699,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                 : binding && binding->right ? LocalRead(function, binding->right, 64)
                 : plan.stateful.Reads(site, op.left) ? EntryValue(plan, op.left, 64)
                                             : Reg(op.left, 64);
-  const auto base = displacement
+  const auto base = displacement && !array
                         ? Adjusted(origin, std::bit_cast<std::int64_t>(displacement))
                         : std::move(origin);
   auto writeback = [&] { return access.stack ? string("s.sp") : Reg(op.left, 64); };
@@ -1710,7 +1715,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     return TagStatement(op, order, base, writeback());
   const bool literal = access.mode == native::AddressMode::kLiteral;
   auto adjusted =
-      literal ? ProgramAddress(op, offset)
+      array ? base
+      : literal ? ProgramAddress(op, offset)
       : named && displacement && op.displacement
           ? Adjusted(origin,
                      std::bit_cast<std::int64_t>(displacement + op.displacement))
@@ -1750,6 +1756,10 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       // Leading field accesses have zero combined displacement. A
       // previously selected local remains valid across index changes.
       call = index_offset ? ElementName(*index_offset) : std::move(adjusted);
+      if (array) {
+        const auto member = op.AccessDisplacement(displacement);
+        if (member) call += ".field_" + to_string(member);
+      }
     } else if (local_field || record) {
       call = record ? RecordName(*record)
                       : index_offset ? ElementName(*index_offset) : PointeeName(*pointee);
@@ -2499,7 +2509,7 @@ string SourcePrelude(const Source& source) {
   if (source.address_arrays || source.uses_local_address_array ||
       std::ranges::any_of(source.pointee_layouts, [](const auto& layout) { return layout.stride; }))
     prelude += "#include \"abcd/native/address_array.h\"\n";
-  if (source.scalar_arrays || source.scalar_fields || !source.address_fields.empty() ||
+  if (source.scalar_arrays || source.strided_fields || source.scalar_fields || !source.address_fields.empty() ||
       !source.reloaded_pointee_layouts.empty() ||
       !source.call_pointee_layouts.empty() ||
       !source.pointee_layouts.empty())

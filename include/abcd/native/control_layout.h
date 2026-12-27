@@ -483,9 +483,10 @@ struct ControlLayout {
   std::vector<std::optional<std::size_t>> field_parents;
   std::vector<AddressUpdate> address_updates;
   std::vector<CarriedAddress> carried_addresses;
-  // All scalar accesses per entry base agree on a natural element width. Indexed
-  // groups of disjoint fields have their own stride proof in address_fields.
+  // One interval per entry base, with a common displacement and stride.
+  // Groups of disjoint fields have their own proof in address_fields.
   std::uint32_t element_arrays = 0;
+  std::uint32_t strided_fields = 0;
   // One fixed local interval read and written through this entry. Its
   // coordinates belong to the final parameter layout, not a record.
   std::uint32_t scalar_fields = 0;

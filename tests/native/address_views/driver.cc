@@ -288,7 +288,7 @@ int main(int argc, char** argv) try {
   const auto fields = probes.size();
   auto indices = Indices();
   probes.insert(probes.end(), std::make_move_iterator(indices.begin()), std::make_move_iterator(indices.end()));
-  Require(fields == 33 && indices.size() == 58, "incomplete address probe set");
+  Require(fields == 33 && indices.size() == 62, "incomplete address probe set");
   const auto extra = probes.size();
   probes.push_back({"mov x8,x3\nstr x0,[x8],#8\nldr x1,[x8]", 1, FaultOrder::PostStore});
   probes.push_back({"ldrsw x0,[x3,w2,uxtw #2]", 0xf000000000000001ull});

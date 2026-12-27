@@ -133,8 +133,12 @@ constexpr IndexedStore stores[] = {
      1, {}},
     {"mov x9,#0\nmadd x8,x2,x9,x3\nstr x0,[x8]", 1, {}},
     {"add x8,x2,w2,sxtw #1\nstr x0,[x3,x8,lsl #3]", 1, {}},
+    {"add x8,x3,x2,lsl #4\nstr x0,[x8,#8]", 0, {4, 8, 64, false, false, 16}},
+    {"sub x8,x3,x2,lsl #4\nadd x8,x8,#8\nstr x0,[x8]", 1, {8, 8, 64, false, true, 16}},
+    {"add x8,x3,x2,lsl #4\nadd x8,x8,#4\nstur x0,[x8,#4]", 0, {8, 8, 64, false, false, 16}},
+    {"add x8,x3,x2,lsl #4\nstur x0,[x8,#12]", 0, {4, 12, 64, false, false, 16}},
 };
-static_assert(std::size(stores) == 58);
+static_assert(std::size(stores) == 62);
 
 string IndexOperand(const Access& access) {
   if (access.width == 64) return "index2";
@@ -144,13 +148,25 @@ string IndexOperand(const Access& access) {
   return "(index2 & 255ull)";
 }
 
+bool FitsStep(const Access& access) {
+  return access.displacement >= 0 && std::uint64_t(access.displacement) + 8 <= access.stride;
+}
+
 bool MatchesAddress(const Access& access, std::string_view address, const string& text) {
   const auto index = IndexOperand(access);
-  // Every probe stores one 64-bit element. A nonzero displacement or a
-  // different byte stride must stay visible in the address arithmetic.
-  if (!access.displacement && access.stride == 8) {
-    if (text.find("const abcd::native::GuestArray<64> array3{address3};") == string::npos)
-      return false;
+  if (FitsStep(access)) {
+    const auto stride = std::to_string(access.stride) + (access.stride > INT64_MAX ? "ull" : "");
+    const auto type = access.displacement ? "InputElement3" : "abcd::native::GuestField<64>";
+    const string array = access.stride == 8 ? "GuestArray<64>" : "AddressArray<" + stride + ", " + type + ">";
+    if (text.find("const abcd::native::" + array + " array3{address3};") == string::npos) return false;
+    if (access.displacement) {
+      const auto delta = std::to_string(access.displacement);
+      const auto suffix = ".field_" + delta;
+      if (!address.ends_with(suffix) ||
+          text.find("GuestField<64> field_" + delta + "{address + " + delta + "ull};") == string::npos)
+        return false;
+      address.remove_suffix(suffix.size());
+    }
     if (!access.subtract) return address == "array3[" + index + "]";
     return address == "array3[-" + index + "]" || address == "array3[-(" + index + ")]" ||
            address == "array3[0ull - " + index + "]";
@@ -212,7 +228,7 @@ void CheckIndices(Outputs output) {
                         text.find("(s, s.x3, u32(s.x2), s.x0);") != string::npos;
     Require(writer || text.find("const u64 index2 = s.x2;") != string::npos, context + text);
     const std::string_view code = text;
-    if (!access.displacement && access.stride == 8) {
+    if (FitsStep(access)) {
       const auto begin = code.find("array3[");
       Require(begin < store && begin == code.rfind("array3[") && code.substr(store).starts_with(typed) &&
                   MatchesAddress(access, code.substr(begin, store - begin), text), context + text);

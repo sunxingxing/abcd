@@ -485,8 +485,9 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   if (derived) {
     layout.address_uses = reads.address_uses;
     // A conflict is permanent. Keep the individual terms (and their signed
-    // extensions) at the sites, sharing only the natural element stride.
-    std::array<std::uint8_t, 32> element_bits{};
+    // extensions) at the sites. Remember the first interval by index so
+    // vector growth cannot invalidate it.
+    std::array<std::size_t, 32> first_access;
     std::uint32_t eligible_arrays = Policy::scalar.inputs;
     for (std::size_t slot = 0; slot < reads.address_uses.size(); ++slot) {
       const auto& use = reads.address_uses[slot];
@@ -508,13 +509,19 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         layout.indexed_accesses.push_back(
             {point.Word(use.site) * 4, offset, use.input, op.memory.bits, use.index});
         const auto& memory = op.memory;
-        auto& width = element_bits[use.input];
-        if (!offset && op.PlainFieldTransfer() && !memory.Writeback() &&
-            use.index.Stride() == memory.bits / 8 && (!width || width == memory.bits)) {
-          width = memory.bits;
-          layout.element_arrays |= bit;
-        } else {
+        const auto stride = use.index.Stride();
+        if (!op.PlainFieldTransfer() || memory.Writeback() || offset < 0 ||
+            std::uint64_t(offset) >= stride || memory.bits / 8 > stride - std::uint64_t(offset)) {
           eligible_arrays &= ~bit;
+        } else if (!(layout.element_arrays & bit)) {
+          first_access[use.input] = layout.indexed_accesses.size() - 1;
+          layout.element_arrays |= bit;
+          if (stride != memory.bits / 8) layout.strided_fields |= bit;
+        } else {
+          const auto& first = layout.indexed_accesses[first_access[use.input]];
+          if (first.element_bits != memory.bits || first.displacement != offset ||
+              first.index.Stride() != stride)
+            eligible_arrays &= ~bit;
         }
       } else {
         eligible_arrays &= ~bit;
@@ -751,7 +758,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       if (argument.write) source->forwarded_addresses.writes |= bit;
       if (argument.indexed) source->forwarded_addresses.indexed |= bit;
     }
-    source->scalar_arrays = layout.element_arrays;
+    source->strided_fields = layout.strided_fields & layout.element_arrays;
+    source->scalar_arrays = layout.element_arrays & ~layout.strided_fields;
     source->scalar_fields = layout.scalar_fields;
     source->address_arrays |= layout.element_arrays;
     for (const auto& field : layout.address_fields)
