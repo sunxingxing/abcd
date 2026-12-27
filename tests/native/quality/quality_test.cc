@@ -2307,18 +2307,17 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
     } else if (example.element_forward) {
       auto gaps = Json::array();
       if (example.projection) {
+        const auto* view = example.projection->anchor == example.projection->hop
+                               ? "typed_array_origins" : "typed_array_containers";
         if (!recovered) {
           Count(metrics, "projected_member_arguments", 0, 1);
-          if (example.projection->anchor == example.projection->hop)
-            Count(metrics, "typed_array_origins", 0, 1);
+          Count(metrics, view, 0, 1);
         }
         const bool consumed = metrics.at("projected_member_arguments").at("matched") == 1;
         const bool reload = consumed && row.at("assessment").at("element_forward").at("member").at("reload") == true;
         Count(metrics, "projected_member_reloads", level == "-O0" && reload, level == "-O0");
         if (!consumed) gaps.push_back("projected_member_arguments");
-        if (example.projection->anchor == example.projection->hop &&
-            metrics.at("typed_array_origins").at("matched") != 1)
-          gaps.push_back("typed_array_origins");
+        if (metrics.at(view).at("matched") != 1) gaps.push_back(view);
         if (level == "-O0" && !reload) gaps.push_back("projected_member_reloads");
       }
       for (const auto* key : element_forward_requirements) {
@@ -2548,7 +2547,8 @@ int Main(int argc, char** argv) {
       {"forwarded_index_inputs", "Both u32 indices retain their independent entry roles."},
       {"forwarded_element_structure", "Exact element-relative member slices and parents, without local instances."},
       {"callee_element_layouts", "Immediate callee shape checked against the source member list."},
-      {"no_invented_positions", "No invented element, address step or local access. Only an exact array origin may have a view."},
+      {"no_invented_positions", "No invented element, address step or local access in a forwarding view."},
+      {"typed_array_containers", "The linked call receives the enclosing record with the correct residual array offset."},
       {"typed_array_origins", "A proven stride and local byte offset supply the array base at the linked call."},
       {"element_input_pairs", "Both equal and both unequal index combinations, each twice."},
       {"element_guest_transfers", "Guest return and unmodified bytes checked against a separate callee run."}};
@@ -2993,6 +2993,7 @@ int Main(int argc, char** argv) {
   for (const auto* key : element_forward_requirements) require_projection(projected, key, 20);
   require_projection(projected, "projected_member_arguments", 20);
   require_projection(projected, "typed_array_origins", 10);
+  require_projection(projected, "typed_array_containers", 10);
   require_projection(projected, "projected_member_reloads", 4);
   require_projection(projected, "element_guest_transfers", 160);
   const auto& layouts = report.at("overall").at("metrics");

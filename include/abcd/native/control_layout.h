@@ -110,8 +110,9 @@ struct ScalarBinding {
   // to the defining local or the first copy of a by-value parameter.
   bool reuse_name : 1 = false;
   // One-based index in the finalized element layouts (at most eight
-  // entry slots). Only an exact producer of the array origin qualifies.
-  std::uint8_t array_origin : 4 = 0;
+  // entry slots). A positive remaining offset identifies the enclosing
+  // record. Only zero denotes the actual array base.
+  std::uint8_t array_view : 4 = 0;
   // One-based immutable ABI input shared by distinct subscript producers.
   // Only the base is common. Each site still evaluates its own index.
   std::uint8_t entry_array : 4 = 0;

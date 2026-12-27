@@ -886,10 +886,12 @@ void CheckEffect(const string& symbol, const artifact::Source& source,
   }
   if (symbol == "pair_header" || symbol == "pair_prefix" || symbol == "pair_shifted") {
     const bool reads = symbol != "pair_shifted";
-    const string member = reads ? "member_8_address2" : "entries1.base";
+    const string member = reads ? "container2.address" : "entries1.base";
     string text = source.text;
     std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; });
-    const auto definition = text.find(reads ? "constu64" + member + "=address0+8ull;"
+    const string remaining = symbol == "pair_header" ? "16" : "8";
+    const auto definition = text.find(reads ? "constabcd::native::RecordArray<16,u64," + remaining +
+                                                ">container2{{address0+8ull}};"
                                             : "constabcd::native::AddressArray<16>entries1{address0+8ull};");
     const auto publish = text.find("s.x0=" + member + ";");
     const auto consume = text.find("effect_" + suffix + "(s," + member + ",");
@@ -1502,7 +1504,7 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
         {symbol == "pair_shifted" ? 4u : 8u, slot, base, shifted ? 8 : 0, {}, true, false, true}};
     Require(source.address_arguments == arguments && source.parameter_layouts.empty() &&
                 source.address_steps.empty() && !source.address_arrays &&
-                source.uses_local_address_array == (symbol == "pair_shifted") &&
+                source.uses_local_address_array == shifted &&
                 !source.stateful_roles.indices && source.indexed_accesses.empty() &&
                 source.text.find("entries1[") == string::npos,
             symbol + ": invented an element location or index\n" + source.text);

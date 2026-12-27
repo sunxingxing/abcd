@@ -500,11 +500,12 @@ void AssessElementForward(Json& report, const ElementForward& forward, const Sou
                        source.stateful_roles.addresses == bit;
   const auto& body = report.at("lexical").at("body");
   const bool array_origin = projection.hop && projection.hop == projection.anchor;
+  const bool translated = projection.hop && projection.anchor >= projection.hop;
   const bool no_position = source.parameter_layouts.empty() && source.address_steps.empty() &&
       !source.addresses.Registers() && !source.addresses.indexed && source.address_fields.empty() &&
       source.indexed_accesses.empty() && !source.stateful_roles.indices &&
-      !source.address_arrays && source.uses_local_address_array == array_origin &&
-      body.at("address_views") == (array_origin ? 1 : 0) &&
+      !source.address_arrays && source.uses_local_address_array == translated &&
+      body.at("address_views") == (translated ? 1 : 0) &&
       body.at("field_references") == 0 && body.at("array_subscripts") == 0;
   auto& evidence = report["element_forward"];
   evidence = {{"slot", forward.slot}, {"base", forward.base}, {"calls", calls},
@@ -557,7 +558,8 @@ void AssessElementForward(Json& report, const ElementForward& forward, const Sou
       std::vector<string_view> tokens;
       string_view text = source.text;
       while (!text.empty()) tokens.push_back(NextToken(text));
-      use.Inspect(tokens, helper, false, source.frame_slots, 2, array_origin ? forward.stride : 0);
+      use.Inspect(tokens, helper, false, source.frame_slots, 2, forward.stride,
+                  translated ? projection.anchor - projection.hop : 0);
     } else {
       use.failure = "no_value_call";
     }
@@ -566,8 +568,8 @@ void AssessElementForward(Json& report, const ElementForward& forward, const Sou
                           {"reload", use.consumes_reload}, {"failure", use.failure}};
     const bool consumed = argument && downstream && use.Matched() && use.named_member;
     metrics["projected_member_arguments"] = Score{consumed, 1}.Report();
-    if (array_origin)
-      metrics["typed_array_origins"] = Score{consumed && use.array_base && no_position, 1}.Report();
+    metrics[array_origin ? "typed_array_origins" : "typed_array_containers"] =
+        Score{translated && consumed && use.array_base && no_position, 1}.Report();
   }
 }
 
@@ -2076,7 +2078,7 @@ Json Lexical(string_view text, bool helper, std::vector<string_view>* read_calls
       if (depth && (numbered(previous, "array") || numbered(previous, "record") ||
                     (older == ">" && numbered(previous, "field")) ||
                     numbered(previous, "elements") || numbered(previous, "pointee") ||
-                    (older == ">" && numbered(previous, "entries")) ||
+                    (older == ">" && (numbered(previous, "entries") || numbered(previous, "container"))) ||
                     (numbered(older, "Element") && numbered(previous, "item"))))
         ++(adapter ? wrapper : body).views;
       // A child declaration replaces an existing scalar local, even
@@ -3452,11 +3454,14 @@ void CheckElementForwardScoring() {
   downstream.stride = 16;
   downstream.displacement = 8;
   const string header = "u64 effect_9(RegisterState& s, const u64 address0, u32 i, u32 j) {";
-  const string member = "const u64 member_8_address3 = address0 + 8ull; s.x0 = member_8_address3;";
-  const string invoke = "return effect_7(s, member_8_address3, j, i);}";
+  const string member = "const abcd::native::RecordArray<16, u64, 8> container3{{address0 + 8ull}};"
+                        "s.x0 = container3.address;";
+  const string invoke = "return effect_7(s, container3.address, j, i);}";
+  source.uses_local_address_array = true;
   source.text = header + member + invoke;
   for (const auto* key : {"element_layouts", "callee_element_layouts", "address_arguments",
-                          "forwarded_indexed_roles", "no_invented_positions", "projected_member_arguments"})
+                          "forwarded_indexed_roles", "no_invented_positions", "projected_member_arguments",
+                          "typed_array_containers"})
     check(key, true);
   shape.displacement = 0;
   check("element_layouts", false);
@@ -3475,15 +3480,18 @@ void CheckElementForwardScoring() {
   argument.displacement = 8;
   source.text = header + member + "return effect_7(s, s.x0, j, i);}";
   check("projected_member_arguments", false);
-  source.text = header + member + "return effect_7(s, address0, member_8_address3, i);}";
+  source.text = header + member + "return effect_7(s, address0, container3.address, i);}";
   check("projected_member_arguments", false);
-  source.text = header + "const u64 member_8_address3 = address0 + 16ull;" + invoke;
+  source.text = header + "const abcd::native::RecordArray<16,u64,8> container3{{address0 + 16ull}};" + invoke;
   check("projected_member_arguments", false);
+  source.text = header + "const abcd::native::RecordArray<16,u64,16> container3{{address0 + 8ull}};" + invoke;
+  check("typed_array_containers", false);
+  source.text = header + member + "return effect_7(s, container3.base, j, i);}";
+  check("typed_array_containers", false);
   const string view = "const abcd::native::AddressArray<16> entries3{address0 + 8ull};";
   const string forward_call = "return effect_7(s, entries3.base, j, i);}";
   source.text = header + view + forward_call;
-  source.uses_local_address_array = true;
-  check("no_invented_positions", false);
+  check("typed_array_containers", false);
   example.projection = ElementProjection{8, 8};
   shape.displacement = 8;
   downstream.displacement = 0;

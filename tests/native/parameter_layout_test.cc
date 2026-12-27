@@ -654,6 +654,7 @@ void CheckElements(const Example& example, const artifact::Source& source,
     Require(forwarded.reads == bit && forwarded.indexed == bit && !forwarded.writes,
             name + ": lost the inherited indexed role or invented a write");
     bool array_origin = false;
+    bool container = false;
     for (const auto& argument : example.arguments) {
       if (!argument.displacement) continue;
       if (argument.displacement == example.displacement) {
@@ -663,12 +664,16 @@ void CheckElements(const Example& example, const artifact::Source& source,
                 name + ": missing typed array origin\n" + source.text);
         continue;
       }
-      const auto member = "member_" + std::to_string(argument.displacement) + "_address";
-      Require(source.text.find(member) != string::npos,
-              name + ": expected a member name for this hop, not the accumulated anchor\n" +
-                  source.text);
+      container = true;
+      const auto type = "const abcd::native::RecordArray<" + std::to_string(example.stride) +
+                        ", u64, " + std::to_string(example.displacement - argument.displacement) + "> container";
+      Require(source.text.find(type) != string::npos &&
+                  source.text.find(" + " + std::to_string(argument.displacement) + "ull}};") != string::npos &&
+                  source.text.find(".address") != string::npos,
+              name + ": wrong local hop or residual displacement\n" + source.text);
     }
-    Require(source.uses_local_address_array == array_origin &&
+    Require(source.uses_local_address_array == (array_origin || container) &&
+                (source.text.find("RecordArray<") != string::npos) == container &&
                 (source.text.find("AddressArray<") != string::npos) == array_origin &&
                 source.text.find('[') == string::npos,
             name + ": invented an element or misclassified a container\n" + source.text);

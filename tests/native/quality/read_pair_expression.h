@@ -54,7 +54,7 @@ class ReadPairExpression {
     // Distinct scopes may each declare a pair-load scratch. Address
     // definitions, however, must remain unambiguous across both calls.
     if ((name.starts_with("element") || name.starts_with("member_") || name.starts_with("value") ||
-         name.starts_with("child") || name.starts_with("entries")) &&
+         name.starts_with("child") || name.starts_with("entries") || name.starts_with("container")) &&
         !identities_.insert(name).second) return false;
     value.depth = scope_;
     return values_.emplace(name, value).second;
@@ -196,7 +196,7 @@ class ReadPairExpression {
 
   void Inspect(Tokens tokens, Token helper, bool arithmetic,
                std::span<const abcd::artifact::FrameSlot> slots = {}, unsigned trailing_inputs = 0,
-               std::uint64_t origin_stride = 0) {
+               std::uint64_t origin_stride = 0, std::uint64_t remaining = 0) {
     auto reject = [&](const char* why) { failure = why; };
     std::size_t begin = 0;
     std::size_t interval = 1;
@@ -259,15 +259,21 @@ class ReadPairExpression {
           value = {loaded, {}, {}, 0, interval};
         if (!Declare(name, value)) return reject("shadowed_definition");
       } else if (statement.size() > 5 && statement.front() == "const" && statement.back() == "}") {
-        if (origin_stride && statement.size() >= 8 && statement[statement.size() - 5] == "{") {
-          const auto pos = statement.size() - 6;
+        if (origin_stride) {
+          const auto suffix = remaining ? 8u : 6u;
+          if (statement.size() < suffix + 2) return reject("short_array_view");
+          const auto pos = statement.size() - suffix;
           const auto name = statement[pos];
-          const auto base = Lookup(statement[pos + 2]);
-          if (!Numbered(name, "entries", {}) ||
-              Join(statement.subspan(1, pos - 1)) !=
-                  "abcd::native::AddressArray<" + std::to_string(origin_stride) + ">" ||
-              base.kind != Kind::kBase || statement[pos + 3] != "+" ||
-              statement[pos + 4] != offset_ + "ull" ||
+          const auto open = pos + (remaining ? 2 : 1);
+          const auto base = Lookup(statement[open + 1]);
+          const auto type = remaining ? "abcd::native::RecordArray<" + std::to_string(origin_stride) +
+                                           ",u64," + std::to_string(remaining) + ">"
+                                      : "abcd::native::AddressArray<" + std::to_string(origin_stride) + ">";
+          if (!Numbered(name, remaining ? "container" : "entries", {}) ||
+              Join(statement.subspan(1, pos - 1)) != type || statement[pos + 1] != "{" ||
+              statement[open] != "{" || statement[open + 4] != "}" ||
+              base.kind != Kind::kBase || statement[open + 2] != "+" ||
+              statement[open + 3] != offset_ + "ull" ||
               !Declare(name, {Kind::kMember, {}, name, 0, base.reload}))
             return reject("invalid_array_origin");
           continue;
@@ -303,8 +309,9 @@ class ReadPairExpression {
         // An instance supplies its address, never the aggregate itself.
         const bool instance_argument = !instance.name.empty() && args.size() == 3 &&
             args.front() == instance.name && args[1] == "." && args[2] == "address";
-        array_base = origin_stride && args.size() > 3 && Numbered(args[0], "entries", {}) &&
-                     args[1] == "." && args[2] == "base" && args[3] == ",";
+        array_base = origin_stride && args.size() > 3 &&
+                     Numbered(args[0], remaining ? "container" : "entries", {}) &&
+                     args[1] == "." && args[2] == (remaining ? "address" : "base") && args[3] == ",";
         if (origin_stride && !array_base) return reject("missing_array_origin");
         if (!instance_argument && !array_base && args.size() != 1 &&
             (!trailing_inputs || args.size() < 2 || args[1] != ","))

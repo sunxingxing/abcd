@@ -815,7 +815,12 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
                                 : "element" + to_string(name) + "_address";
     }
     if (binding.member_address) {
-      if (binding.array_origin) return "entries" + to_string(name) + ".base";
+      if (binding.array_view) {
+        const auto& layout = plan.element_layouts[binding.array_view - 1];
+        if (static_cast<std::uint64_t>(layout.displacement) != function.graph[name - 1].operation->value)
+          return "container" + to_string(name) + ".address";
+        return "entries" + to_string(name) + ".base";
+      }
       if (const auto* use = plan.SubobjectAt(name - 1);
           use && use->kind != native::SubobjectUse::Kind::kRecord)
         return ChildValue(name) + ".address";
@@ -2343,9 +2348,12 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
     // publication and any non-field consumers read this same address.
     if (computed)
       return "const auto " + ElementName(function.graph[index].Word(index) * 4) + " = " + value + ";";
-    if (binding.array_origin) {
-      const auto& layout = plan.element_layouts[binding.array_origin - 1];
+    if (binding.array_view) {
+      const auto& layout = plan.element_layouts[binding.array_view - 1];
       if (argument_arrays) argument_arrays->local = true;
+      if (const auto remaining = static_cast<std::uint64_t>(layout.displacement) - o.value)
+        return "const abcd::native::RecordArray<" + StrideLiteral(layout.stride) + ", u64, " +
+               StrideLiteral(remaining) + "> container" + to_string(name) + "{{" + value + "}};";
       return "const " + ArrayType(layout.stride) + " entries" + to_string(name) + "{" + value + "};";
     }
     if (binding.local || binding.initialize) {

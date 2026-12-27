@@ -1,5 +1,11 @@
 # ARM64 源码恢复质量基准
 
+## 包含数组的外层记录
+
+以 `fe72230b` 为基线，q37 的 C17、C++20 在五档优化下共 10 份输出发生变化。原先的 `const u64 member_8_address3 = address0 + 8ull;` 变为 `const abcd::native::RecordArray<16, u64, 8> container3{{address0 + 8ull}};`。发布寄存器和调用都使用 `container3.address`。-O0 使用原栈加载值。撤销这一表示变化及配套头文件后，380 份源码摘要与基线一致。
+
+`typed_array_containers` 逐一核验步长、剩余偏移、基址来源、当前加法及调用实参，10/10 通过。直接传递数组起点的 `typed_array_origins` 同样为 10/10。反例包括将两次偏移在当前函数提前相加、把总偏移写入类型参数、传递错误成员。独立的多跳测试另外覆盖 12 + 16 和 12 + 24 字节的组合。主基准 380 份全部回编译并执行，3040 次差分匹配。
+
 ## 独立下标共享入口数组
 
 相对 `beacf646`，主基准 380 份源码中，只有 q32 和 q35 的 C17、C++20 在 -O1、-O2、-O3、-Os 下共 16 份发生变化。以 q32 为例，两次构造 `abcd::native::AddressArray<32>{address0}` 改为一次声明 `const abcd::native::AddressArray<32> array0{address0};`，两个求值点分别使用 `array0[u64(index1)]` 和 `array0[u64(index2)]`。对变化文件仅展开该声明后，源码摘要与原版一致。380 份全部回编译并执行，3040 次行为差分匹配。

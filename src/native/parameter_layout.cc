@@ -398,14 +398,15 @@ struct AddressDefinitions {
         forward_word = Arithmetic(argument, name, reg, origin);
         if (projected && origin) {
           const auto& edge = layout.argument_layouts.back();
-          // A wrapper passing the enclosing record still owes the next
-          // hop's offset. Only the actual array origin gets a typed view.
-          if (edge.elements && !edge.displacement && !argument.index.width &&
+          // Preserve both coordinates. The local add produces the call
+          // operand, while the callee owns any remaining displacement.
+          if (edge.elements && edge.displacement >= 0 && !argument.index.width &&
               binding.member_address && !binding.direct_return) {
             const auto& shapes = layout.element_layouts;
             const auto shape = std::ranges::find(shapes, argument.base, &ElementLayout::base);
-            if (shape != shapes.end() && shape->displacement == argument.displacement)
-              binding.array_origin = 1 + (shape - shapes.begin());
+            const auto anchor = MemoryRange::Shift(argument.displacement, edge.displacement);
+            if (anchor && shape != shapes.end() && shape->displacement == *anchor)
+              binding.array_view = 1 + (shape - shapes.begin());
           } else if (!edge.elements && edge.observed_members >= 2) {
             members.push_back({layout.argument_layouts.size() - 1, name - 1, *origin});
           }
