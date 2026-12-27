@@ -245,6 +245,9 @@ Bodies Calls(unsigned i) {
   if (i < 74)
     return {SavedLink("orr x1,x1,#0x180000000\nbl worker\nadd x0,x0,x1\nmovz x1,#17"),
             "add w0,w0,w1\nret"};
+  if (i >= 76)
+    return {SavedLink("bl worker\nadd x2,x0,x1"),
+            i < 78 ? "add w0,w0,w1\nret" : "add x0,x0,x1\nret"};
   return {SavedLink("orr x1,x1,#0x180000000\nmovz x2,#7\nbl middle\nbl worker\n"
                     "add x0,x0,x2\nmovz x1,#17\nmovz x2,#19"),
           "add x0,x0,x1\nret", "add w0,w0,w1\nret"};
@@ -260,7 +263,7 @@ void Append(Layout& layout, const string& name, const string& body) {
 
 std::vector<Layout> Programs() {
   std::vector<Layout> layouts;
-  constexpr unsigned count = 76;
+  constexpr unsigned count = 80;
   layouts.reserve(count);
   for (unsigned i = 0; i < count; ++i) {
     const auto bodies = Calls(i);

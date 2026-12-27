@@ -829,6 +829,8 @@ string VariableName(const native::ControlLayout& plan, std::size_t name) {
     const auto& binding = plan.scalars.bindings[name - 1];
     if (!binding.entry_value && !binding.selected && (binding.local || binding.destination == name)) {
       if (const auto* role = IntegerName(binding.integer_role)) return role + to_string(name);
+      // A mutable join can share the call's ID with non-call definitions.
+      if (binding.initialize && binding.call_result_bits) return "call_result" + to_string(name);
     }
   }
   return "value" + to_string(name);
@@ -3178,7 +3180,8 @@ native::Result Render(const native::StructuredFunction& function) {
         emit(stateful.result_bits == 64 ? "  u64 result;\n" : "  u32 result;\n");
       return_statement = "return result;\n";
       if (const auto site = plan.stateful.named_result;
-          site && !plan.scalars.bindings.empty() && plan.scalars.bindings[*site].local)
+          site && !plan.scalars.bindings.empty() &&
+          (plan.scalars.bindings[*site].local || plan.scalars.bindings[*site].initialize))
         return_statement = "return " + LocalName(function, *site + 1) + ";\n";
     } else {
       const auto reg = stateful.result_register;
@@ -3571,7 +3574,10 @@ native::Result Render(const native::StructuredFunction& function) {
       };
       auto emit_local_call = [&](const ScalarSyntax& syntax, unsigned result, bool commit = true) {
         if (o.op != Op::kCall) return false;
-        const bool named = plan.stateful.named_result == i;
+        // Keep the original immutable definition when other consumers
+        // already refer to its SSA name, including typed address views.
+        const bool named = plan.stateful.named_result == i &&
+                           (plan.scalars.bindings.empty() || !plan.scalars.bindings[i].initialize);
         if (!named) {
           if (plan.scalars.bindings.empty()) return false;
           const auto& binding = plan.scalars.bindings[i];

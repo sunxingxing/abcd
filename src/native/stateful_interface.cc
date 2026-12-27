@@ -188,9 +188,13 @@ void PlanNamedResult(const Flow& flow, const ControlLayout& layout, StatefulPlan
     // A later consumer can already require an immutable local for the
     // final result. Give that definition the return name, keeping the
     // original publication before any following observable operation.
-    if (linear && publish && binding.local && binding.write_state && !binding.destination &&
-        !binding.dead && !binding.discard_result && !binding.inline_next && !binding.selected &&
-        detail::ScalarTransfer::Describe(op, roles)) {
+    const bool local_result = binding.local && !binding.destination &&
+                              detail::ScalarTransfer::Describe(op, roles).has_value();
+    const bool call_result = op.op == Op::kCall && binding.initialize &&
+                             binding.destination == site + 1 && !binding.entry_value &&
+                             binding.call_result_bits == plan.signature.result_bits;
+    if (linear && publish && (local_result || call_result) && binding.write_state &&
+        !binding.dead && !binding.discard_result && !binding.inline_next && !binding.selected) {
       plan.named_result = site;
       plan.publish_at_definition = true;
       plan.declare_at_definition = true;

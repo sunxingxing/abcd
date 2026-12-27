@@ -142,7 +142,7 @@ int main(int argc, char** argv) try {
   const auto* directory = std::getenv("ABCD_ARM64_EVIDENCE");
   const auto evidence = directory ? fs::absolute(*directory ? directory : ".") : fs::path{};
   const auto layouts = call_layout::Programs();
-  Require(layouts.size() == 76, "incomplete call layout catalog");
+  Require(layouts.size() == 80, "incomplete call layout catalog");
   const auto engine = fs::absolute(argv[1]).string();
   const fs::path cxx(argv[2]);
   const auto compiler = cxx.has_parent_path() ? fs::absolute(cxx).string() : cxx.string();

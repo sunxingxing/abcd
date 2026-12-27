@@ -55,7 +55,8 @@ void PrivateArguments(const string& caller, const string& call, unsigned count) 
 // The stack reload after BL can fault. The body must publish X0 before
 // returning, and the adapter must not defer or duplicate that publication.
 void CheckEffect(const Json& row, const string& caller, std::size_t id,
-                 unsigned result, std::initializer_list<unsigned> widths, bool alias, bool named) {
+                 unsigned result, std::initializer_list<unsigned> widths, bool alias, bool named,
+                 const string& local = {}) {
   Json inputs = Json::array();
   string parameters = "RegisterState& s", arguments = "s";
   unsigned slot = 0;
@@ -71,7 +72,8 @@ void CheckEffect(const Json& row, const string& caller, std::size_t id,
                       {"result_on_normal_return", true}, {"adapter_commits_result", false}};
   Require(!row.contains("scalar_projection") && row.at("stateful_interface") == expected, row.dump());
   const auto effect = "effect_" + to_string(id);
-  const string returned = named ? "result" : alias ? "inout0" : result == 32 ? "u32(s.x0)" : "s.x0";
+  const string returned = !local.empty() ? local : named ? "result" : alias ? "inout0"
+                                                                      : result == 32 ? "u32(s.x0)" : "s.x0";
   Ordered(caller, {"u" + to_string(result) + " " + effect + "(" + parameters + ") {",
                    "return " + returned + ";", "void function_" + to_string(id) + "(RegisterState& s) {",
                    "\n  " + effect + "(" + arguments + ");"});
@@ -157,6 +159,17 @@ void CheckSource(unsigned i, const Layout& layout, const Json& rows, const std::
     const bool named = i < 26 || (i >= 34 && i < 58) || (i >= 60 && i < 68) || i >= 72;
     CheckEffect(row, caller, outer, bits, inputs, alias, named);
   };
+  if (i >= 76) {
+    const unsigned bits = i < 78 ? 32 : 64;
+    CheckEffect(row, caller, outer, bits, {bits, 64}, false, false, "call_result2");
+    const auto call = scalar("worker") + (bits == 32 ? "(input0, u32(input1));" : "(input0, input1);");
+    Ordered(caller, {link(8), "const u" + to_string(bits) + " call_result2 = " + call,
+                     "s.x0 = call_result2;",
+                     bits == 32 ? "s.x2 = u64(call_result2) + input1;" : "s.x2 = call_result2 + input1;",
+                     "s.x30 = s.load_le<64>(", "return call_result2;"});
+    Require(Count(caller, call) == 1 && Count(caller, "s.x0 =") == 1, caller);
+    return;
+  }
   if (i < 32) {
     const unsigned width = i < 30 ? 32 : 64;
     const Json projection{{"inputs", Json::array({{{"register", 0}, {"bits", width}},
@@ -195,8 +208,8 @@ void CheckSource(unsigned i, const Layout& layout, const Json& rows, const std::
       effect(64, {64, 64});
       Require(Count(caller, "s.x0 =") == 1, caller);
       Ordered(caller, {select, "const u64 value6 = value3 + 2ull;", link(28),
-                       "const u64 value7 = " + scalar("middle") + "(value6, input1);",
-                       "result = value7 + 7ull - input1;", "s.x0 = result;",
+                       "const u64 call_result7 = " + scalar("middle") + "(value6, input1);",
+                       "result = call_result7 + 7ull - input1;", "s.x0 = result;",
                        "s.x30 = s.load_le<64>(", "return result;"});
     } else {
       Require(caller.find("s.x0 = scalar_") == string::npos, caller);
@@ -234,15 +247,15 @@ void CheckSource(unsigned i, const Layout& layout, const Json& rows, const std::
     const string from = i < 62 ? "u32" : "u64";
     const string to = i < 62 ? "u64" : "u32";
     effect(i < 62 ? 64 : 32, {i < 62 ? 32u : 64u});
-    Ordered(caller, {link(8), "const " + from + " value2 = " + scalar("middle") + "(input0);",
+    Ordered(caller, {link(8), "const " + from + " call_result2 = " + scalar("middle") + "(input0);",
                      link(12)});
-    CheckFinalCall(caller, to, link(12), scalar("worker"), to + "(value2)");
+    CheckFinalCall(caller, to, link(12), scalar("worker"), to + "(call_result2)");
   } else if (i < 68) {
     // The reference output follows the six instruction-based names.
     effect(i < 66 ? 64 : 32, {64, 64});
-    const auto call = "const u64 value2 = " + worker + "(input0, input1, value7);";
-    Ordered(caller, {"u64 value7;", call, i < 66 ? "const u64 result = value2 + value7;"
-                                                 : "const u32 result = u32(u32(value2) + u32(value7));",
+    const auto call = "const u64 call_result2 = " + worker + "(input0, input1, value7);";
+    Ordered(caller, {"u64 value7;", call, i < 66 ? "const u64 result = call_result2 + value7;"
+                                                 : "const u32 result = u32(u32(call_result2) + u32(value7));",
                      "s.x0 = result;", "s.x1 = 17ull;", "return result;"});
     Ordered(caller, {link(8), call});
     Require(Count(caller, "s.x1") == 2, caller);
@@ -254,16 +267,16 @@ void CheckSource(unsigned i, const Layout& layout, const Json& rows, const std::
   } else if (i < 74) {
     effect(64, {32, 64});
     Ordered(caller, {"const u64 value2 = input1 | ", link(12),
-                     "const u32 value3 = " + scalar("worker") + "(input0, u32(value2));",
-                     "const u64 result = u64(value3) + value2;", "s.x0 = result;",
+                     "const u32 call_result3 = " + scalar("worker") + "(input0, u32(value2));",
+                     "const u64 result = u64(call_result3) + value2;", "s.x0 = result;",
                      "s.x1 = 17ull;", "return result;"});
     Require(Count(caller, "s.x1") == 2, caller);
   } else {
     effect(64, {32, 64});
     Ordered(caller, {"const u64 value3 = 7ull;",
-                     "const u32 value4 = " + scalar("middle") + "(input0, u32(value2));",
-                     "const u64 value5 = " + scalar("worker") + "(u64(value4), value2);",
-                     "const u64 result = value5 + value3;", "s.x0 = result;",
+                     "const u32 call_result4 = " + scalar("middle") + "(input0, u32(value2));",
+                     "const u64 call_result5 = " + scalar("worker") + "(u64(call_result4), value2);",
+                     "const u64 result = call_result5 + value3;", "s.x0 = result;",
                      "s.x1 = 17ull;", "s.x2 = 19ull;", "return result;"});
     Require(Count(caller, "s.x1") == 2 && Count(caller, "s.x2") == 1, caller);
   }
@@ -284,7 +297,8 @@ void CheckResults(unsigned i, std::string_view actual) {
       ++reg;
     }
   };
-  if (i >= 74) check({0x200000032ull, 17, 19});
+  if (i >= 76) check({42, 1, 43});
+  else if (i >= 74) check({0x200000032ull, 17, 19});
   else if (i >= 72) check({0x20000002bull, 17});
   else if (i >= 68) check({i < 70 ? 0x20000002bull : 50, 17});
   else if (i >= 64) check({i < 66 ? 0x20000002bull : 43, 17});

@@ -10500,11 +10500,12 @@ void TestCallIndex() {
     const auto caller = std::get<Source>(index.Recover(0));
     CHECK(caller.stateful.inputs == 3 && caller.stateful.wide_inputs == 2);
     CHECK(!caller.adapter_commits_result);
-    CHECK(caller.text.find("value2 = scalar_1(input0, u32(input1));\n  s.x0 = value2;") !=
+    CHECK(caller.text.find("call_result2 = scalar_1(input0, u32(input1));\n  s.x0 = call_result2;") !=
           std::string::npos);
-    CHECK(caller.text.find("s.x2 = u64(value2) + input1;") != std::string::npos);
-    CHECK(caller.text.find("return u32(s.x0);") != std::string::npos);
-    CHECK(caller.text.find("result = scalar_1(") == std::string::npos);
+    CHECK(caller.text.find("s.x2 = u64(call_result2) + input1;") != std::string::npos);
+    CHECK(caller.text.find("return call_result2;") != std::string::npos);
+    CHECK(caller.text.find("return u32(s.x0);") == std::string::npos);
+    CHECK(caller.text.find("= scalar_1(") == caller.text.rfind("= scalar_1("));
 
     // The index extension and the architectural destination independently
     // determine the reader signature. LDRSB W0 still returns a 32-bit value.
@@ -10535,9 +10536,9 @@ void TestCallIndex() {
         CHECK(!caller_source.stateful.result_bits);
         const auto& body = caller_source.text;
         CHECK(body.find(signature) != std::string::npos);
-        CHECK(body.find("const " + result + " value2 = " + invocation + "\n  s.x0 = value2;") !=
+        CHECK(body.find("const " + result + " call_result2 = " + invocation + "\n  s.x0 = call_result2;") !=
               std::string::npos);
-        const auto operand = result == "u32" ? "u64(value2)" : "value2";
+        const auto operand = result == "u32" ? "u64(call_result2)" : "call_result2";
         CHECK(body.find(std::string("s.x2 = ") + operand + " + s.x1;") != std::string::npos);
         leaf();
         CHECK(std::get<Source>(readers.Recover(0)).text == body);

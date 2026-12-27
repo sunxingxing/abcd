@@ -341,14 +341,14 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
       before(forward, commit);
       Require(source.find(call) == string::npos, source);
     } else if (observable_read) {
-      const string result = "const " + type + "value2 = " + helper + "(s, s.x3);";
+      const string result = "const " + type + "call_result2 = " + helper + "(s, s.x3);";
       once(helper + "(s, s.x3);");
       once("s.x0 = ");
       check(result);
       const auto publish = source.find_first_not_of(" \t\n", source.find(result) + result.size());
-      Require(publish == source.find("s.x0 = value2;"), source);
-      before("s.x0 = value2;", test.load_bits == 32 ? "s.x2 = u64(value2) + s.x1;" :
-                                                      "s.x2 = value2 + s.x1;");
+      Require(publish == source.find("s.x0 = call_result2;"), source);
+      before("s.x0 = call_result2;", test.load_bits == 32 ? "s.x2 = u64(call_result2) + s.x1;" :
+                                                            "s.x2 = call_result2 + s.x1;");
     } else {
       const string offset = !indexed ? "" : test.kind == Kind::SignedIndex
                                              ? ", std::int32_t(index1)" : ", index1";
@@ -731,7 +731,7 @@ void CompareObservableCall(bool word, bool prepare, const char* cli, const char*
   const auto worker = Read(fs::path("out") / entries.at(1).at("source").get<string>());
   string code = source;
   std::erase_if(code, [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; });
-  const string name = prepare ? "value3" : "value2";
+  const string name = prepare ? "call_result3" : "call_result2";
   const auto& signature = entries.at(0).at("stateful_interface");
   Require(!entries.at(0).contains("scalar_projection") &&
           signature.at("requires_register_state") && signature.at("preserves_effects") &&
@@ -750,6 +750,7 @@ void CompareObservableCall(bool word, bool prepare, const char* cli, const char*
   const auto result = code.find(call + "s.x0=" + name + ";");
   const string operand = word ? "u64(" + name + ")" : name;
   const auto use = code.find("s.x2=" + operand + (prepare ? "+1ull;" : "+input1;"));
+  Require(code.find("return" + name + ";") != string::npos, source);
   Require(code.find("s.x30=") < result && result < use && use < code.rfind("s.x30=") &&
           code.rfind("s.x30=") != string::npos && code.find("s.x0=") == code.rfind("s.x0="), source);
 
