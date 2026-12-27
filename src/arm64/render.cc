@@ -2485,7 +2485,8 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
       (o.field.width == 8 || o.field.width == 16 || o.field.width == 32);
   auto operand = [&](unsigned id, native::Extension extension,
                      std::uint32_t definition, unsigned bits, bool stack = false,
-                     bool subscript = false, bool* register_word = nullptr) {
+                     bool subscript = false, bool* register_word = nullptr,
+                     bool* widened_word = nullptr) {
     // Guest array operators widen an unsigned word to u64. Require
     // actual word storage, not just a word view of a wide register.
     const bool word_index = subscript && bits == 64 && !extension.sign &&
@@ -2537,6 +2538,9 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
           return word_index ? std::move(name) : "u64(" + name + ")";
         }
         value = LocalRead(function, definition, bits);
+        if (widened_word && bits == 64 && !extension.width &&
+            o.op == Op::kUnsignedField && !function.layout.reading_calls.empty())
+          *widened_word = LocalWidth(function, definition) == 32;
         // LocalRead already narrows wider storage to the requested word.
         if (register_word && bits == 32 && !function.layout.reading_calls.empty())
           *register_word = true;
@@ -2551,10 +2555,12 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
     return Transfer(bits, {0, 0, extension.width}, extension.sign,
                     std::move(value));
   };
+  bool widened_word = false;
   auto left = o.op == Op::kStackAddress
                         ? (o.bits == 32 ? "u32(s.sp)" : "s.sp")
                         : operand(o.op == Op::kInsert ? o.dst : o.left,
-                                  o.left_extension, binding.left, o.bits, o.left_stack);
+                                  o.left_extension, binding.left, o.bits, o.left_stack,
+                                  false, nullptr, &widened_word);
   const auto& plan = function.layout;
   const auto* child = binding.member_address ? plan.SubobjectAt(index) : nullptr;
   if (child && child->kind != native::SubobjectUse::Kind::kRecord)
@@ -2696,8 +2702,7 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
     // LocalRead has widened the unsigned snapshot before the shift.
     // An inlined expression has no such storage guarantee.
     if (o.op == Op::kUnsignedField && o.bits == 64 && !o.field.source &&
-        o.field.width == 32 && o.field.destination && binding.left > function.graph.size() &&
-        LocalWidth(function, binding.left) == 32)
+        o.field.width == 32 && o.field.destination && widened_word)
       return "(" + left + " << " + to_string(o.field.destination) + ")";
     if (right_word && !commute && o.RegisterMove(kRegisters.zero)) {
       narrow_result = false;

@@ -3052,18 +3052,22 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const bool multiply = op.op == Op::kMultiplyAdd || op.op == Op::kMultiplySub;
       const bool scale = op.op == Op::kUnsignedField && op.bits == 64 &&
                          !op.field.source && op.field.destination;
-      // Keep the load at its original fault site while giving its
-      // widened length computation a directly traceable source.
-      bool scaled_load = false;
+      // Expose the word boundary before a wide scale. Keep arithmetic
+      // wraparound and faulting loads at their original evaluation sites.
+      bool scaled_input = false;
       if (scale && layout && !layout->reading_calls.empty() && binding.left > zero) {
         const auto& input = info[binding.left];
         if (!input.count && input.first != absent) {
           const auto& source = *flow_.graph[input.first].operation;
-          scaled_load = source.op == Op::kLoad && source.PlainScalarTransfer() &&
-                        source.bits == 32 && source.memory.bits == 32;
+          const bool word_load = source.op == Op::kLoad && source.PlainScalarTransfer() &&
+                                 source.memory.bits == 32;
+          const bool arithmetic = op.field.width >= 32 && !source.AccessesMemory() &&
+                                  source.GeneralData() && source.op != Op::kConstant &&
+                                  !source.RegisterMove(roles_.zero);
+          scaled_input = source.bits == 32 && (word_load || arithmetic);
         }
       }
-      consume(binding.left, scaled_load || (compare && op.dst == op.left), multiply, &op);
+      consume(binding.left, scaled_input || (compare && op.dst == op.left), multiply, &op);
       consume(binding.right, compare && !op.immediate && op.dst == op.right, multiply);
       consume(binding.accumulator);
     }

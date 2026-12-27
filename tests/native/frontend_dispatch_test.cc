@@ -596,6 +596,8 @@ void ReadingLocals(const string& cli, const string& compiler) {
       Function("reply_wide", "blr x3\nubfiz x1,x19,#4,#32\nstr w19,[x6]\nmov x4,x19\nret") +
       Function("length_split", "blr x3\nubfiz x1,x19,#4,#32\nblr x3\nstr w19,[x6]\nret") +
       Function("length_reload", "blr x3\nldr w4,[x6]\nldr x0,[x6,#8]\nlsl x1,x4,#4\nret") +
+      Function("length_product", "add w4,w1,w1,lsl #1\nubfiz x1,x4,#4,#32\nblr x3\nret") +
+      Function("wide_product", "add x4,x1,x1,lsl #1\nlsl x1,x4,#4\nblr x3\nret") +
       Function("reply_bases", "1: blr x3\nstr x0,[x19]\nstr x1,[x20]\n"
                "str x0,[x19,#8]\nstr x1,[x20,#16]\ncbnz w2,1b\nret") +
       Function("reply_changed", "blr x3\nstr x0,[x19],#8\nstr x1,[x19]\nret") +
@@ -764,6 +766,45 @@ int main() {
   for (const auto& view : {address, split, read_view("reply_wide")})
     Require(view.find("word_w19_after_call") == string::npos, view);
   Require(loaded.find("u64(value2) << 4") != string::npos, loaded);
+  const auto product = read_view("length_product"), wide = read_view("wide_product");
+  Require(product.find("u64(value1) << 4") != string::npos, product);
+  Require(wide.find("u32(") == string::npos, wide);
+  Write("product.cc", R"(
+using u32 = unsigned;
+using u64 = unsigned long long;
+struct State { u64 x1, x3=11, x4=0, x30=9; };
+static u64 expected;
+static int phase;
+State normal_return_of(u64 target, State s, unsigned site) {
+  if (phase++ || target != 11 || site != 8 || s.x4 != expected ||
+      s.x1 != (expected << 4)) throw 1;
+  s.x4 = 13;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (phase++ != 1 || target != 9 || s.x4 != 13) throw 2;
+}
+void run(State s, bool narrow) {
+  unsigned site;
+  if (narrow) {
+)" + product + R"(
+  } else {
+)" + wide + R"(
+  }
+}
+int main() {
+  constexpr u64 input = 0x10000000ffffffffull;
+  for (int narrow = 0; narrow < 2; ++narrow) {
+    expected = narrow ? 0xfffffffdull : input * 3;
+    phase = 0;
+    run({input}, narrow);
+    if (phase != 2) return 1;
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "product.cc", "-o", "product.o"});
+  RunChecked({compiler, "product.o", "-o", "product"});
+  RunChecked({"./product"});
   Write("length.cc", R"(
 using u32 = unsigned;
 using u64 = unsigned long long;
