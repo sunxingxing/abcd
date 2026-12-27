@@ -65,9 +65,10 @@ void DescribeLocalAddressUses(Json& row, const artifact::Source& source) {
     auto item = DescribeMember(use.member);
     item["definition"] = use.definition;
     item["offset"] = use.offset;
-    // The index is the physical register at this instruction, even if
-    // an earlier definition in the same register supplied another index.
+    // A computed subscript belongs to the address instruction. Its
+    // register can hold an unrelated value by the time memory is read.
     DescribeIndex(item, use.index);
+    if (use.index_offset) item["index_offset"] = *use.index_offset;
     if (use.index.width) item["index_role"] = "physical";
     row["local_dereferences"].push_back(std::move(item));
   }

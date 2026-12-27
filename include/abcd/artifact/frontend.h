@@ -247,13 +247,13 @@ struct LocalAddressUse {
   std::size_t definition, offset, target;
   std::variant<ParameterLayout, ElementLayout> layout;
 };
-// One physical access through a previously loaded address. Both offsets
-// are byte positions in this function. An index is a register read here,
-// never a promise that the same register held this value at entry.
+// Offsets are byte positions in this function. The physical index is read
+// at index_offset if the address was formed earlier, else at the transfer.
 struct LocalDereference {
   std::size_t definition, offset;
   AddressMember member;
   AddressIndex index{};
+  std::optional<std::size_t> index_offset{};
 };
 // A fixed record has at least two disjoint fields. A nonzero stride
 // describes one element observed at independently evaluated subscripts.

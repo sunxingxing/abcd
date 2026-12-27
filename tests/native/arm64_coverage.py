@@ -164,10 +164,10 @@ PROBES = {
     "tag_block_fault.be": "native_memory_execution_test",
     "traps.le": "native_call_traps_test",
     "traps.be": "native_call_traps_test",
-    "hint_state.le": "native_memory_execution_test",
-    "hint_state.be": "native_memory_execution_test",
-    "requests.o.le": "native_memory_execution_test",
-    "requests.o.be": "native_memory_execution_test",
+    "hint_state.le": "native_prefetch_execution_test",
+    "hint_state.be": "native_prefetch_execution_test",
+    "requests.o.le": "native_prefetch_execution_test",
+    "requests.o.be": "native_prefetch_execution_test",
     "pairs.o.le": "native_atomic_pair_execution_test",
     "pairs.o.be": "native_atomic_pair_execution_test",
     "calls0.le": "native_call_execution_test",
@@ -1476,7 +1476,7 @@ def check_prefetch(rows):
         require(name in rows, name)
         observed = {}
         for p in rows[name].get("probes", []):
-            require(p["test"]=="native_memory_execution_test" and p["disabled"] is None,
+            require(p["test"]=="native_prefetch_execution_test" and p["disabled"] is None,
                     ("prefetch evidence",name,p))
             if p["oracle"]=="qemu":
                 check_guest_profile(name,p,["cortex-a53","max"],["x1","x2","sp","nzcv"])

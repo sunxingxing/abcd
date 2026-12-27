@@ -619,8 +619,7 @@ void PlanPointees(ControlLayout& layout) {
         const auto& use = *order[i];
         const auto& item = use.member;
         const auto range = MemberRange(item, 0, use.index);
-        if (!range || use.index.Stride() != stride ||
-            (stride && (item.displacement || item.bits / 8 != stride))) {
+        if (!range || use.index.Stride() != stride) {
           valid = false;
           break;
         }
@@ -635,11 +634,38 @@ void PlanPointees(ControlLayout& layout) {
           end = range->end;
         }
       }
-      if (valid && (stride || members.size() > 1))
+      // A partial scalar is not enough to infer a record. Every range
+      // must fit the stride, including fields formed by separate adds.
+      if (valid && (members.size() > 1 || (stride && members.front().bits / 8 == stride))) {
+        for (auto i = first; i < last; ++i)
+          if (const auto index = order[i]->index_offset)
+            layout.pointee_elements.push_back({*index, layout.pointee_layouts.size()});
         layout.pointee_layouts.push_back({start.definition, stride, std::move(members)});
+      }
     }
     first = last;
   }
+  auto& elements = layout.pointee_elements;
+  if (elements.size() > 1) {
+    std::ranges::sort(elements, {}, &ControlLayout::PointeeElement::offset);
+    elements.erase(std::unique(elements.begin(), elements.end()), elements.end());
+  }
+}
+
+// Preserve the extension and the original index evaluation point. A
+// right shift, a flag-producing operation or a second index cannot be
+// represented by one affine subscript.
+std::optional<AddressIndex> LocalIndex(const Operation& op, const RegisterRoles& roles) {
+  if ((op.op != Op::kAdd && op.op != Op::kSub) || op.immediate || op.bits != 64 ||
+      op.flags || op.left_extension.width || op.distance >= 64 ||
+      op.right == roles.zero || op.right >= roles.size ||
+      op.left == roles.zero || op.left >= roles.size) return {};
+  const auto ext = op.right_extension;
+  if (ext.width ? (ext.width != 32 && ext.width != 64) : op.shift != Shift::kLeft) return {};
+  const auto step = std::uint64_t{1} << op.distance;
+  return AddressIndex{static_cast<std::uint8_t>(op.right),
+                      static_cast<std::uint8_t>(ext.width ? ext.width : 64),
+                      ext.sign, op.op == Op::kSub ? 0 - step : step};
 }
 }  // namespace
 
@@ -652,18 +678,17 @@ std::vector<artifact::LocalAddressUse> ProjectLocalAddressUses(
   AddressDefinitions definitions{flow, roles, layout, nullptr};
   auto& bindings = layout.scalars.bindings;
   std::vector<std::uint32_t> roots;
-  auto loaded = [&](std::uint32_t name, unsigned reg) {
+  auto origin = [&](std::uint32_t name, unsigned reg) {
     definitions.copies.clear();
     std::uint32_t root = 0;
     while (const auto* op = definitions.Producer(name, reg)) {
       const auto& binding = bindings[name - 1];
       if (op->bits != 64 || binding.discard_result) break;
-      if (op->op == Op::kLoad) {
-        if (op->PlainScalarTransfer() && op->memory.bits == 64 && !op->memory.Writeback())
-          root = name;
+      if (!op->RegisterMove(roles.zero)) {
+        root = name;
         break;
       }
-      if (!op->RegisterMove(roles.zero) || op->left_extension.width ||
+      if (op->left_extension.width ||
           !binding.right || binding.right >= name) break;
       if (roots.empty()) roots.resize(bindings.size(), UINT32_MAX);
       if (roots[name - 1] != UINT32_MAX) {
@@ -675,8 +700,15 @@ std::vector<artifact::LocalAddressUse> ProjectLocalAddressUses(
       name = binding.right;
     }
     for (const auto copy : definitions.copies) roots[copy - 1] = root;
-    if (root) bindings[root - 1].loaded_address = true;
     return root;
+  };
+  auto loaded = [&](std::uint32_t name) {
+    if (!name) return false;
+    const auto& op = *flow.graph[name - 1].operation;
+    if (op.op != Op::kLoad || !op.PlainScalarTransfer() ||
+        op.memory.bits != 64 || op.memory.Writeback()) return false;
+    bindings[name - 1].loaded_address = true;
+    return true;
   };
 
   // All three projections are already ordered by physical site. Prefer
@@ -703,7 +735,7 @@ std::vector<artifact::LocalAddressUse> ProjectLocalAddressUses(
       auto project = [&](const auto& shapes) {
         for (const auto& shape : shapes) {
           if (shape.base != local.reg || !shape.members || shape.members->empty()) continue;
-          if (const auto root = loaded(local.definition, local.reg))
+          if (const auto root = origin(local.definition, local.reg); loaded(root))
             result.push_back({flow.graph[root - 1].Word(root - 1) * 4, offset, point.target, shape});
           return true;
         }
@@ -730,14 +762,26 @@ std::vector<artifact::LocalAddressUse> ProjectLocalAddressUses(
       index = {static_cast<std::uint8_t>(op.right), static_cast<std::uint8_t>(op.right_extension.width),
                op.right_extension.sign, op.subtract_offset ? 0 - step : step};
     }
-    const auto root = loaded(bindings[site].right, op.left);
+    auto root = origin(bindings[site].right, op.left);
     if (!root) continue;
+    std::optional<std::size_t> index_offset;
+    if (!loaded(root)) {
+      if (index.width) continue;
+      const auto step = root - 1;
+      const auto& address = *flow.graph[step].operation;
+      const auto term = LocalIndex(address, roles);
+      if (!term) continue;
+      root = origin(bindings[step].left, address.left);
+      if (!loaded(root)) continue;
+      index = *term;
+      index_offset = flow.graph[step].Word(step) * 4;
+    }
     const bool read = op.op == Op::kLoad;
     const auto interpretation = read ? artifact::MemberUses::Read(op.memory.bits, op.bits, op.memory.sign)
                                      : artifact::MemberUses{};
     sites[uses.size()] = site;
     uses.push_back({flow.graph[root - 1].Word(root - 1) * 4, point.Word(site) * 4,
-                    {op.AccessDisplacement(), op.memory.bits, read, !read, interpretation}, index});
+                    {op.AccessDisplacement(), op.memory.bits, read, !read, interpretation}, index, index_offset});
   }
   sites.resize(uses.size());
   // A load can itself supply a later base, including across blocks.

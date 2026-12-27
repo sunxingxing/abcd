@@ -1759,13 +1759,16 @@ Json Lexical(string_view text, bool helper, std::vector<string_view>* read_calls
     const auto token = NextToken(text);
     const bool state_register = depth && older == "s" && previous == "." && numbered(token, "x");
     if (token == "{") {
-      if (depth && (numbered(previous, "array") || numbered(previous, "record")))
+      if (depth && (numbered(previous, "array") || numbered(previous, "record") ||
+                    numbered(previous, "elements") || numbered(previous, "pointee") ||
+                    (numbered(older, "Element") && numbered(previous, "item"))))
         ++(adapter ? wrapper : body).views;
       // A child declaration replaces an existing scalar local, even
       // though the guest address is initialized with braces.
       if (depth && older == ">" && numbered(previous, "child"))
         ++(adapter ? wrapper : body).declarations;
-      if (!record_depth && previous == "struct") record_depth = depth + 1;
+      if (!record_depth && (previous == "struct" || (older == "struct" && numbered(previous, "Element"))))
+        record_depth = depth + 1;
       ++depth;
     } else if (token == "}") {
       if (depth == record_depth) record_depth = 0;
@@ -1794,9 +1797,10 @@ Json Lexical(string_view text, bool helper, std::vector<string_view>* read_calls
       // reference argument is a lexical read here, regardless of the callee.
       counts.register_writes += previous_register && token == "=" && !text.starts_with('=');
       counts.aliases += numbered(token, "inout");
-      counts.fields += previous == "." && (numbered(older, "record") || numbered(older, "child_")) &&
-                       numbered(token, "field_");
-      counts.subscripts += token == "[" && numbered(previous, "array");
+      counts.fields += previous == "." && numbered(token, "field_") &&
+                       (numbered(older, "record") || numbered(older, "child_") ||
+                        numbered(older, "pointee") || numbered(older, "item"));
+      counts.subscripts += token == "[" && (numbered(previous, "array") || numbered(previous, "elements"));
       // A declaration starts with the state type. Only an invocation
       // passes the live state as the first actual argument.
       if (token == "s" && previous == "(") {
@@ -3008,6 +3012,14 @@ void CheckScoring() {
                                    "return Other<8>{p}[i]; }", false).at("body");
   Require(inline_view.at("address_views") == 1 && inline_view.at("array_subscripts") == 1 &&
           inline_view.at("local_declarations") == 1, "incorrect inline array counts");
+  const auto indirect = Lexical("u64 f() { const AddressArray<16> elements1{base};"
+                                "struct Element1 { u64 address; GuestField<32> field_0{address}; };"
+                                "const Element1 item2{elements1[i]}; const struct { u64 field_8; } pointee4{a};"
+                                "/* item2.field_8 elements1[i] */"
+                                "return item2.field_0.load_le(s) + pointee4.field_8; }", false).at("body");
+  Require(indirect.at("address_views") == 3 && indirect.at("field_references") == 2 &&
+          indirect.at("array_subscripts") == 1 && indirect.at("local_declarations") == 0,
+          "incorrect pointer field or subscript counts");
   Require(matched("abi_signature") && matched("field_accesses") && matched("indexed_accesses") &&
           counts.at("body").at("goto") == 0 && counts.at("body").at("state_registers") == 1 &&
           counts.at("body").at("state_aliases") == 1 && counts.at("wrapper").at("state_aliases") == 0 &&

@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "cli_fixture.h"
+#include "relocation.h"
 
 namespace quality {
 namespace {
@@ -239,7 +240,12 @@ std::vector<Execution> Host(std::span<const Trial> trials, Batch translations,
           auto arguments = trial->arguments;
           if (trial->pointer) arguments[0] = stack_bytes;
           for (auto argument : arguments) write_word(argument);
-          input.write(reinterpret_cast<const char*>(trial->memory.data()), trial->memory.size());
+          if (trial->relocations.empty()) {
+            input.write(reinterpret_cast<const char*>(trial->memory.data()), trial->memory.size());
+          } else {
+            const auto memory = relocation::HostMemory(*trial, stack_bytes);
+            input.write(reinterpret_cast<const char*>(memory.data()), memory.size());
+          }
           expected += record_size;
         }
       }
@@ -251,8 +257,9 @@ std::vector<Execution> Host(std::span<const Trial> trials, Batch translations,
                                  to_string(output.size()));
       size_t offset = 0;
       for (size_t i = first; i < first + count; ++i) {
-        const auto bytes = rows.at(translations[i].symbol).size() * record_size;
-        results[i] = {true, true, output.substr(offset, bytes), {}};
+        const auto& selected = rows.at(translations[i].symbol);
+        const auto bytes = selected.size() * record_size;
+        results[i] = relocation::HostResult(selected, output.substr(offset, bytes), stack_bytes);
         offset += bytes;
       }
     } catch (const std::exception& error) {

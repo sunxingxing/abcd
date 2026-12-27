@@ -69,6 +69,17 @@ struct Snapshot {
   struct Counters counters;
 };
 
+struct PacketLink {
+  u64 tag;
+  volatile struct Packet* packet;
+};
+
+struct PacketSources {
+  const volatile struct Packet* first;
+  u64 tag;
+  const volatile struct Packet* second;
+};
+
 )";
   // Check the target compiler against the hand-computed ARM64 layout below.
   const string check = cpp ? "static_assert(" : "_Static_assert(";
@@ -94,6 +105,11 @@ struct Snapshot {
 )";
   source += check + R"(sizeof(struct Snapshot) == 32 && __builtin_offsetof(struct Snapshot, counters) == 8,
     "snapshot layout");
+)";
+  source += check + R"(sizeof(void*) == 8 && sizeof(struct PacketLink) == 16 &&
+    __builtin_offsetof(struct PacketLink, packet) == 8 && sizeof(struct PacketSources) == 24 &&
+    __builtin_offsetof(struct PacketSources, first) == 0 && __builtin_offsetof(struct PacketSources, second) == 16,
+    "pointer slots");
 )";
   return source;
 }
@@ -526,6 +542,55 @@ Catalog Examples(bool cpp) {
   catalog.examples.back().mutation = FieldMutation::kWrite;
   catalog.examples.back().read_argument = ReadArgument{0, 0, 0, 0, signed_byte, 0, 0, "q48"};
   catalog.examples.back().combined_members = {{4, 8, true, true, {.sign_to_32 = true}}};
+
+  // Only the pointer slots belong to the entry object. Keep the reads
+  // through each loaded pointer observable as separate scalar accesses.
+  add("q61", "pointees", "u64 q61(const volatile struct PacketLink* link)",
+      R"(  const volatile struct Packet* packet = link->packet;
+  const u32 code = packet->code;
+  const u64 total = packet->total;
+  return total + code;
+)", {kPointer}, kU64, 3, {{0, 64, 8}});
+
+  add("q62", "pointees", "i64 q62(const volatile short* const volatile* source, u32 index)",
+      R"(  const volatile short* samples = *source;
+  return samples[index];
+)", {kPointer, kU32}, kI64, 1, {{0, 64, 0}});
+
+  add("q63", "pointees", "u64 q63(const volatile struct PacketLink* const volatile* source)",
+      R"(  const volatile struct PacketLink* link = *source;
+  const volatile struct Packet* packet = link->packet;
+  const u32 code = packet->code;
+  const u64 total = packet->total;
+  return total ^ code;
+)", {kPointer}, kU64, 4, {{0, 64, 0}});
+
+  add("q64", "pointees", "u64 q64(const volatile struct PacketLink* link, u32 increment, u64 mask)",
+      R"(  volatile struct Packet* packet = link->packet;
+  const u32 code = packet->code;
+  const u64 total = packet->total;
+  packet->code = code + increment;
+  packet->total = total ^ mask;
+  const u32 current_code = packet->code;
+  const u64 current_total = packet->total;
+  return current_total + current_code;
+)", {kPointer, kU32, kU64}, kU64, 5, {{0, 64, 8}});
+
+  add("q65", "pointees", "u64 q65(const volatile struct PacketLink* link, u32 index)",
+      R"(  const volatile struct Packet* packet = &link->packet[index];
+  const u32 code = packet->code;
+  const u64 total = packet->total;
+  return total - code;
+)", {kPointer, kU32}, kU64, 3, {{0, 64, 8}});
+
+  // Match q61's field widths and arithmetic, but never share a base.
+  add("q66", "pointees", "u64 q66(const volatile struct PacketSources* sources)",
+      R"(  const volatile struct Packet* first = sources->first;
+  const volatile struct Packet* second = sources->second;
+  const u32 code = first->code;
+  const u64 total = second->total;
+  return total + code;
+)", {kPointer}, kU64, 4, {{0, 64, 0}, {0, 64, 16}});
   return catalog;
 }
 }  // namespace quality

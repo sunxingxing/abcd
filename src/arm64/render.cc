@@ -766,6 +766,17 @@ string UpdatedArgument(const native::StructuredFunction& function, std::size_t s
 
 // Only a single immutable definition can carry the origin of its load.
 // The canonical name of a mutable Phi may also receive unrelated values.
+const artifact::PointeeLayout* ElementAt(const native::ControlLayout& plan, std::size_t offset) {
+  const auto& elements = plan.pointee_elements;
+  const auto found = std::ranges::lower_bound(elements, offset, {},
+                                              &native::ControlLayout::PointeeElement::offset);
+  return found != elements.end() && found->offset == offset ? &plan.pointee_layouts[found->layout] : nullptr;
+}
+
+string ElementName(std::size_t offset) {
+  return "item" + to_string(offset / 4 + 1);
+}
+
 string LocalName(const native::StructuredFunction& function, std::size_t name,
                  const native::FrameAccess* access = nullptr) {
   const auto& plan = function.layout;
@@ -778,6 +789,11 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
       }
     }
     const auto& binding = plan.scalars.bindings[name - 1];
+    if (!plan.pointee_elements.empty() && binding.left) {
+      const auto offset = function.graph[name - 1].Word(name - 1) * 4;
+      if (const auto* element = ElementAt(plan, offset); element && element->members.size() > 1)
+        return ElementName(offset) + ".address";
+    }
     if (binding.carried_address) {
       const auto& names = plan.carried_addresses;
       const auto it = std::ranges::lower_bound(names, name, {}, &native::CarriedAddress::definition);
@@ -1448,12 +1464,27 @@ string PointeeName(const artifact::PointeeLayout& layout) {
   return (layout.stride ? "elements" : "pointee") + to_string(layout.definition / 4 + 1);
 }
 
+string ElementType(const artifact::PointeeLayout& layout) {
+  return "Element" + to_string(layout.definition / 4 + 1);
+}
+
 // Construct a pure address view only after the defining load succeeds.
 // No element index or guest memory request is evaluated here.
 string DeclarePointee(const artifact::PointeeLayout& layout, const string& origin) {
   const auto name = PointeeName(layout);
-  if (layout.stride)
-    return "  const " + ArrayType(layout.stride) + " " + name + "{" + origin + "};\n";
+  if (layout.stride) {
+    string declaration = "  const " + ArrayType(layout.stride) + " " + name + "{" + origin + "};\n";
+    if (layout.members.size() > 1) {
+      // Define each record type once, independently of the number of
+      // subscript calculations. Its fields hold addresses, not snapshots.
+      declaration += "  struct " + ElementType(layout) + " {\n    u64 address;\n";
+      for (const auto& member : layout.members)
+        declaration += "    abcd::native::GuestField<" + to_string(member.bits) + "> field_" +
+                       to_string(member.displacement) + "{" + Adjusted("address", member.displacement) + "};\n";
+      declaration += "  };\n";
+    }
+    return declaration;
+  }
   string body = "  const struct {\n", values;
   for (const auto& member : layout.members) DeclareField(body, values, origin, member, 0, 4);
   return body + "  } " + name + "{" + values + "};\n";
@@ -1548,10 +1579,14 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const auto* binding = plan.scalars.bindings.empty() ? nullptr : &plan.scalars.bindings[site];
   const bool named = plan.NamedBase(op, use);
   const artifact::PointeeLayout* pointee = nullptr;
+  std::optional<std::size_t> index_offset;
   if (!plan.pointee_layouts.empty() && binding && binding->right && !named && !slot) {
     const auto& rows = plan.local_dereferences;
     const auto row = std::ranges::lower_bound(rows, offset, {}, &artifact::LocalDereference::offset);
-    if (row != rows.end() && row->offset == offset) pointee = PointeeAt(plan, row->definition);
+    if (row != rows.end() && row->offset == offset) {
+      pointee = PointeeAt(plan, row->definition);
+      index_offset = row->index_offset;
+    }
   }
   const auto displacement = named && use ? use->displacement : std::uint64_t{0};
   const bool indexed = named && plan.NamedIndex(use);
@@ -1587,7 +1622,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   if (access.Indexed() && !term.width && !(named && use && use->folded_offset)) {
     auto raw = binding && binding->accumulator ? LocalRead(function, binding->accumulator, 64)
                : plan.stateful.Reads(site, op.right) ? EntryValue(plan, op.right, 64) : string{};
-    if (pointee && pointee->stride)
+    if (pointee && pointee->stride && !index_offset)
       adjusted = PointeeName(*pointee) + "[" + (op.subtract_offset ? "0ull - " : "") +
                  MemoryIndex(op, std::move(raw)) + "]";
     else
@@ -1606,12 +1641,13 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const bool tagged =
       !literal && (!access.stack || access.Writeback() || access.Indexed());
   const auto* field = named && !slot ? plan.TransferField(op, use) : nullptr;
-  const bool local_field = pointee && !pointee->stride;
+  const bool local_field = pointee && (!pointee->stride || (index_offset && pointee->members.size() > 1));
   const bool typed = field || local_field;
   const bool signed_field = typed && load && access.sign && access.bits < op.bits;
   string call;
   if (typed) {
-    call = local_field ? PointeeName(*pointee) + ".field_" + to_string(op.AccessDisplacement())
+    call = local_field ? (index_offset ? ElementName(*index_offset) : PointeeName(*pointee)) +
+                             ".field_" + to_string(op.AccessDisplacement())
                        : FieldName(plan, *field);
     call += load ? ".load" : ".store";
   } else {
@@ -2020,7 +2056,14 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
   const bool local_element = !element && scaled && binding.element_address && argument_arrays &&
                              !o.flags && !o.left_stack && !o.right_stack &&
                              !o.left_extension.width;
-  if (element) {
+  const auto* computed = !plan.pointee_elements.empty() && binding.left
+                             ? ElementAt(plan, function.graph[index].Word(index) * 4) : nullptr;
+  if (computed) {
+    // Evaluate the index here even if the first transfer is in another
+    // block or the same register is subsequently defined again.
+    if (o.op == Op::kSub) right = "0ull - (" + right + ")";
+    right = PointeeName(*computed) + "[" + right + "]";
+  } else if (element) {
     const auto bit = 1u << element->base;
     const bool record = function.layout.complete_fields & bit;
     // ElementProjection admits an immutable word copy of the same
@@ -2065,7 +2108,7 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
                : binding.reuse_field_address
                    ? FieldName(plan, *plan.Field(o.left, static_cast<std::int64_t>(o.value), {})) + ".address"
                : carry ? "add_carry_flags(s, " + left + ", " + right + ", s.c)"
-               : element || local_element ? std::move(right)
+               : element || local_element || computed ? std::move(right)
                : o.DerivesFrameAddress() && !o.flags && !o.StackRegisterOffset()
                    ? Adjusted("s.sp", o.displacement)
                    : Expression(o, o.flags ? string(left) : std::move(left), right, accumulator);
@@ -2089,6 +2132,11 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
   if (binding.destination || binding.local || binding.initialize) {
     if (!result.empty()) result += "\n  ";
     const auto name = binding.destination ? binding.destination : index + 1;
+    // Keep the address and its fields in a single local. Physical register
+    // publication and any non-field consumers read this same address.
+    if (computed && computed->members.size() > 1)
+      return "const " + ElementType(*computed) + " " + ElementName(function.graph[index].Word(index) * 4) +
+             "{" + value + "};";
     if (binding.local || binding.initialize) {
       result += o.bits == 32 ? "const u32 " : "const u64 ";
     } else if (o.bits == 32) {
@@ -2315,7 +2363,7 @@ string SourcePrelude(const Source& source) {
       std::ranges::any_of(source.pointee_layouts, [](const auto& layout) { return layout.stride; }))
     prelude += "#include \"abcd/native/address_array.h\"\n";
   if (!source.address_fields.empty() ||
-      std::ranges::any_of(source.pointee_layouts, [](const auto& layout) { return !layout.stride; }))
+      std::ranges::any_of(source.pointee_layouts, [](const auto& layout) { return layout.members.size() > 1; }))
     prelude += "#include \"abcd/native/guest_field.h\"\n";
   if (!source.subobject_instances.empty())
     prelude += "#include \"abcd/native/guest_subobject.h\"\n";

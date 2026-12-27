@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "cli_fixture.h"
+#include "quality/contract.h"
 
 #include <array>
 #include <cstdint>
@@ -95,6 +96,58 @@ std::vector<Probe> Probes(bool big) {
       {"truncated",
        {{"ldr x6,[x3,#8]"}, {"ldr w0,[x7]", "mov w7,w6"}, {"str w1,[x7,#8]"}},
        {}, {"loaded_address", "pointee", "elements"}},
+
+      // W4 is +1 despite X4's high bits. Capture element [96,112)
+      // before changing W4. The final load replaces its own address register.
+      {"add_unsigned_element",
+       {{"ldr x6,[x3,#8]"}, {"ldr x0,[x7]", "add x7,x6,w4,uxtw #4\nadd w4,w4,#1"},
+        {"str w4,[x7,#8]"}, {"ldr w7,[x7,#8]"}},
+       {"AddressArray<16>", ".field_0.load_" + order, ".field_8.store_" + order,
+        ".field_8.load_" + order}},
+      // Overwrite the pointer itself. The next memory operation must see
+      // the computed base at 64 even if it faults before storing anything.
+      {"sub_unsigned_element",
+       {{"ldr x6,[x3,#8]"}, {"str x1,[x6,#8]", "sub x6,x6,w4,uxtw #4"}, {"ldr x0,[x6]"}},
+       {"AddressArray<16>", ".field_8.store_" + order, ".field_0.load_" + order}},
+      // SXTW reads -1. An unrelated load separates the ADD from both
+      // field uses and replaces the original base while X7 stays live.
+      {"add_signed_element",
+       {{"ldr x6,[x3,#8]"}, {"ldr x6,[x3,#16]", "add x7,x6,w2,sxtw #4"},
+        {"ldrsh x0,[x7,#8]"}, {"str x6,[x7]"}},
+       {"AddressArray<16>", ".field_8.load_signed_" + order + "<64>(s)", ".field_0.store_" + order}},
+      // 80 - (-1 * 16) = 96. The store must use the new X2 as data
+      // while retaining the original address computed with W2 = -1.
+      {"sub_signed_element",
+       {{"ldr x6,[x3,#8]"}, {"ldr x0,[x7]", "sub x7,x6,w2,sxtw #4"},
+        {"str x2,[x7,#8]", "add w2,w2,#2"}, {"ldr x8,[x7,#8]"}},
+       {"AddressArray<16>", ".field_0.load_" + order, ".field_8.store_" + order,
+        ".field_8.load_" + order}},
+      // X9 is 3. Both eight-byte fields fit exactly in the final element
+      // [112,128), including the store at the end of the window.
+      {"add_shifted_element",
+       {{"ldr x6,[x3]"}, {"ldr x0,[x7]", "add x7,x6,x9,lsl #4"}, {"str x0,[x7,#8]"}},
+       {"AddressArray<16>", ".field_0.load_" + order, ".field_8.store_" + order}},
+      // A zero-register offset must reuse X7. Reapplying it as the
+      // subscript of X6 would incorrectly load element zero.
+      {"indexed_zero_offset",
+       {{"ldr x6,[x3]"}, {"ldr x0,[x7,xzr]", "add x7,x6,x9,lsl #3"}},
+       {"AddressArray<8>"}},
+      {"sub_shifted_element",
+       {{"ldr x6,[x3,#8]"}, {"ldr x0,[x7,#8]", "sub x7,x6,x9,lsl #4\nsub x9,x9,#1"},
+        {"str x9,[x7]"}},
+       {"AddressArray<16>", ".field_8.load_" + order, ".field_0.store_" + order}},
+
+      // [104,120) needs more than one eight-byte stride. The independent
+      // word array rooted at 64 still has a valid indexed read at 76.
+      {"short_stride",
+       {{"ldr x6,[x3,#8]"}, {"ldr x0,[x7]", "add x7,x6,x9,lsl #3"}, {"str x1,[x7,#8]"},
+        {"ldr x8,[x3]"}, {"ldr w5,[x8,x9,lsl #2]"}},
+       {"AddressArray<4>"}, {"AddressArray<8>"}},
+      // Both transfers are aligned and in bounds, but +16 is the start
+      // of the next element. Reject only the spurious stride-16 view.
+      {"next_element",
+       {{"ldr x6,[x3,#8]"}, {"ldr x0,[x7]", "add x7,x6,w4,uxtw #4"}, {"str x1,[x7,#16]"}},
+       {}, {"AddressArray<16>"}},
   };
 }
 
@@ -218,7 +271,7 @@ string Host(const std::vector<Probe>& probes, const std::vector<string>& sources
   out.exceptions(std::ios::failbit | std::ios::badbit);
   out.open("host.cc");
   out << "#define ABCD_TEST_MEMORY_BYTES " << base + memory.size() * 8 << '\n'
-      << Read(native / "memory_state.inc") << '\n';
+      << quality::HostRuntime(native / "memory_state.inc") << '\n';
   for (const auto& text : sources) out << text << '\n';
   out << "constexpr u64 base = " << base << ";\nconstexpr bool big = " << big << ";\n"
          "constexpr u64 memory_words[] = {";

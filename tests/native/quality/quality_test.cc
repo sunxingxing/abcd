@@ -9,6 +9,9 @@
 #include "join_signature.h"
 #include "local_address.h"
 #include "member_uses.h"
+#include "pointee_evidence.h"
+#include "pointee_examples.h"
+#include "relocation.h"
 #include "writeback_evidence.h"
 
 #include <algorithm>
@@ -716,6 +719,7 @@ std::vector<Trial> Inputs(const Catalog& catalog, const Units& units) {
       } else if (example.Joined()) {
         trial.arguments.at(example.inputs.size() - 1) = i & 1u;
       }
+      if (example.PointeeProbe()) pointee_examples::Prepare(example, trial, i);
       trials.push_back(std::move(trial));
     }
   }
@@ -1243,6 +1247,32 @@ void ScoreExecution(Json& row, const Example& example, std::span<const Trial> tr
   Count(metrics, "matching_trials", correct, total);
   Count(metrics, "behavior", correct == total, 1);
   row["status"] = correct == total ? "matched" : "mismatch";
+}
+
+// Check the actual machine result separately from the translated source.
+// The object model works on logical offsets, with no host or guest pointers.
+void ScorePointeeTrials(Json& row, const Example& example, std::span<const Trial> trials,
+                        std::string_view guest) {
+  std::size_t seen = 0, returns = 0, buffers = 0;
+  for (std::size_t i = 0; i < trials.size(); ++i) {
+    if (trials[i].symbol != example.symbol) continue;
+    auto oracle = trials[i];
+    Require(!oracle.relocations.empty(), "missing pointer relocation " + example.symbol);
+    const auto result = pointee_examples::Oracle(example, oracle);
+    const auto record = guest.substr(i * record_size, record_size);
+    const bool narrow = example.result == Type::kU32 || example.result == Type::kI32;
+    const bool same = Word(record, 0) == static_cast<std::uint32_t>(result) &&
+                      (narrow || Word(record, 4) == (result >> 32));
+    const bool buffer_matches = record.substr(8) == std::string_view(
+        reinterpret_cast<const char*>(oracle.memory.data()), oracle.memory.size());
+    if (!same || !buffer_matches)
+      row["oracle_mismatches"].push_back({{"trial", seen}, {"return", !same}, {"memory", !buffer_matches}});
+    returns += same;
+    buffers += buffer_matches;
+    ++seen;
+  }
+  Count(row["metrics"], "guest_pointee_returns", returns, 8);
+  Count(row["metrics"], "guest_pointee_buffers", buffers, 8);
 }
 
 constexpr const char* element_forward_requirements[]{
@@ -1843,7 +1873,10 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
     auto& metrics = row["metrics"];
     Count(metrics, "symbol_present", present, 1);
     Count(metrics, "recovered", recovered, present);
-    if (example.MemberProbe()) {
+    if (example.PointeeProbe()) {
+      Count(metrics, "matching_trials", 0, 8);
+      ScorePointeeTrials(row, example, trials, expected);
+    } else if (example.MemberProbe()) {
       Count(metrics, "matching_trials", 0, 8);
       ScoreMemberTrials(row, catalog, example, trials, expected);
     } else if (example.mutation != FieldMutation::kNone) {
@@ -2035,6 +2068,19 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
     if (!machine_match)
       std::cerr << language << " " << level << " " << symbol << " signature=" << row.at("signature_status")
                 << " evidence=" << row.at("signature_evidence") << '\n';
+    if (example.PointeeProbe()) {
+      const auto code = present ? std::string_view(unit->second.code) : std::string_view{};
+      for (std::size_t i = 0; i + 4 <= code.size(); i += 4)
+        row["linked_words"].push_back(Word(code, i));
+      const auto* source = present ? std::get_if<artifact::Source>(&unit->second.result) : nullptr;
+      pointee_evidence::Score(row, code, source);
+      auto& group = report["pointees"];
+      Aggregate(group, row);
+      Aggregate(group["groups"][language][level], row);
+      Aggregate(group["symbols"][symbol], row);
+      group["functions"].push_back(std::move(row));
+      continue;
+    }
     if (example.MemberProbe()) {
       const auto frame = ScoreMemberRow(report["member_uses"], row, units, example, read_targets, paths);
       // The linked live frame, not availability of a checked translation,
@@ -2208,7 +2254,15 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 28;
+  report["schema"] = 29;
+  report["pointees"]["contract"] = {
+      {"verified_pointees", "Independent instruction walk covers all memory bases in the function."},
+      {"local_dereferences", "Physical load, transfer, access interpretation and original index definition."},
+      {"pointee_layouts", "Disjoint member intervals and stride per observed pointer definition."},
+      {"exact_pointees", "Every observed site and layout matches with no extras or duplicates."},
+      {"guest_pointee_returns", "Guest ABI return agrees with independent logical object model."},
+      {"guest_pointee_buffers", "All external bytes agree after each pointer slot was verified and restored."},
+      {"matching_trials", "Recompiled result and full external buffer agree with QEMU."}};
   report["checked_returns"]["contract"] = {
       {"scope", "Separate replay of linked live-save conflicts. No strict recovery or execution credit."},
       {"strict_unchanged", "Same strict refusal stage, site and reason before and after checked recovery."},
@@ -2420,6 +2474,8 @@ int Main(int argc, char** argv) {
   try {
     CheckMutationEvidence();
     CheckMemberEvidence();
+    relocation::Check();
+    pointee_evidence::Check();
     for (bool cpp : {false, true}) {
       const auto catalog = Examples(cpp);
       report["preamble"][cpp ? "c++20" : "c17"] = catalog.preamble;
@@ -2432,6 +2488,28 @@ int Main(int argc, char** argv) {
     throw;
   }
   Write(output, report.dump(2) + "\n");
+  const auto& pointees = report.at("pointees");
+  std::cout << "pointees " << pointees.at("statuses") << '\n';
+  Require(pointees.at("rows") == 60 && pointees.at("statuses").value("matched", 0) == 60,
+          "incomplete pointer corpus");
+  auto require_pointees = [&](const char* key, unsigned count) {
+    const auto& score = pointees.at("metrics").at(key);
+    Require(score.at("matched") == count && score.at("total") == count,
+            string("incomplete pointee evidence for ") + key + ": " + score.dump());
+  };
+  for (const auto* key : {"guest_pointee_returns", "guest_pointee_buffers", "matching_trials"})
+    require_pointees(key, 480);
+  for (const auto* key : {"abi_signature", "machine_abi_signature", "recompiled", "executed",
+                          "verified_pointees", "exact_pointees"})
+    require_pointees(key, 60);
+  for (const auto* key : {"local_dereferences", "published_local_dereferences"})
+    require_pointees(key, 160);
+  for (const auto* key : {"pointee_layouts", "published_pointee_layouts"})
+    require_pointees(key, 42);
+  const auto& syntax = pointees.at("lexical").at("body");
+  Require(syntax.at("goto") == 0 && syntax.at("array_subscripts") == 18 &&
+              syntax.at("field_references") == 116,
+          "unexpected pointer view syntax " + syntax.dump());
   const auto& mutations_group = report.at("field_mutations");
   std::cout << "field_mutations " << mutations_group.at("statuses") << '\n';
   Require(mutations_group.at("rows") == 100 && mutations_group.at("statuses").value("matched", 0) == 100,

@@ -58,7 +58,17 @@ Examples Cases() {
   const auto put_word = Member(8, 32, false, true);
   const auto wide = Member(8, 64, true, false);
   const auto signed_word = Member(4, 32, true, false, "sign_to_64");
+  auto element = [](unsigned use, const Json& field) {
+    auto site = Indexed(Site(0, use, field), 4, 32, true, 16);
+    site["index_offset"] = 4;
+    site["subtract"] = true;
+    return site;
+  };
   return {
+      {"computed", {"ldr x8,[x3,#8]\nsub x8,x8,w4,sxtw #4\nadd w4,w4,#1\n"
+                    "ldr w9,[x8]\nldr x0,[x8,#8]\nret",
+                    Json::array({element(12, word), element(16, wide)}),
+                    Json::array({Layout(0, 16, Json::array({word, wide}))})}},
       // The X9 load reads a field of X8. Dereferences of X9 have their
       // own coordinates, even where the offsets coincide with X8's.
       {"nested", {"ldr x8,[x3,#16]\nldr w4,[x8]\nldr x9,[x8,#8]\nmov x10,x9\n"
@@ -158,7 +168,13 @@ void CheckBody(const Json& row, const Example& example) {
                 text.find("pointee3.field_8.store_le(s,") < text.find("pointee3.field_0.load_le(s)") &&
                 text.find("pointee3.field_0.load_le(s)") != string::npos, row.dump() + text);
   }
-  if (array) {
+  if (row.at("symbol") == "computed") {
+    const auto index = text.find("elements1[");
+    const auto first = text.find(".field_0.load_le(s)");
+    const auto last = text.find(".field_8.load_le(s)");
+    Require(index == text.rfind("elements1[") && index < first && first < last && last != string::npos &&
+                !row.contains("indexed_accesses"), row.dump() + text);
+  } else if (array) {
     // Only the first load indexes an entry argument. The pointer read
     // there is indexed twice through W12, with no new ABI input.
     const Json source{{"base_register", 3}, {"through_call", false}, {"displacement", 0},

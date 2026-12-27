@@ -147,6 +147,7 @@ struct Example {
   std::optional<ElementProjection> projection{};
   FieldMutation mutation = FieldMutation::kNone;
   bool MemberProbe() const { return category == "member_uses"; }
+  bool PointeeProbe() const { return category == "pointees"; }
 };
 struct Catalog {
   string preamble;
@@ -154,6 +155,11 @@ struct Catalog {
 };
 Catalog Examples(bool cpp);
 
+// Positions inside one external buffer. Pointer bytes must be restored
+// to their original sentinels only after checking the relocated values.
+struct Relocation {
+  unsigned slot, target;
+};
 // Registers use small virtual offsets in the host memory model. The guest
 // harness relocates pointer argument 0 to the corresponding real address.
 struct Trial {
@@ -161,6 +167,7 @@ struct Trial {
   std::array<std::uint64_t, 3> arguments{};
   bool pointer = false;
   std::array<std::uint8_t, 64> memory{};
+  std::vector<Relocation> relocations{};
 };
 struct Translation {
   string symbol;

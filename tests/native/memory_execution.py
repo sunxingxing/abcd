@@ -16,7 +16,6 @@ import tag_execution
 import bulk_execution
 import checked_execution
 import floating_atomics
-import prefetch_execution
 
 
 def execute():
@@ -685,7 +684,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as work:
         cli.root = Path(work)
         mixed_transfer_support()
-        prefetch_execution.verify(sys.argv[2])
         authenticated_loads.verify(sys.argv[2])
         atomic_block_execution.verify(sys.argv[2])
         guarded_store_execution.verify(sys.argv[2])

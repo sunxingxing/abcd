@@ -6,6 +6,7 @@
 #include <fstream>
 
 #include "cli_fixture.h"
+#include "relocation.h"
 
 namespace quality {
 namespace {
@@ -32,6 +33,7 @@ _start:
 }
 
 void EmitTrial(std::ostream& out, const Trial& trial, std::size_t index) {
+  relocation::Validate(trial);
   // Three argument slots and the result precede a private aligned buffer.
   // The result and buffer are contiguous, ready for a single write.
   const string row = ".Ltrial" + std::to_string(index);
@@ -39,10 +41,26 @@ void EmitTrial(std::ostream& out, const Trial& trial, std::size_t index) {
       << trial.arguments[1] << ',' << trial.arguments[2] << ",0\n  .byte ";
   for (std::size_t i = 0; i < trial.memory.size(); ++i)
     out << (i ? "," : "") << static_cast<unsigned>(trial.memory[i]);
-  out << "\n.text\n  adrp x9," << row << "\n  add x9,x9,:lo12:" << row << '\n'
-      << (trial.pointer ? "  add x0,x9,#32\n" : "  ldr x0,[x9]\n")
+  out << "\n.text\n  adrp x9," << row << "\n  add x9,x9,:lo12:" << row << '\n';
+  for (const auto& [slot, target] : trial.relocations)
+    out << "  add x10,x9,#" << 32 + target << "\n  str x10,[x9,#" << 32 + slot << "]\n";
+  out << (trial.pointer ? "  add x0,x9,#32\n" : "  ldr x0,[x9]\n")
       << "  ldp x1,x2,[x9,#8]\n  bl \"" << trial.symbol << "\"\n"
-      << "  adrp x1," << row << "\n  add x1,x1,:lo12:" << row << "\n  bl .Lrecord\n";
+      << "  adrp x1," << row << "\n  add x1,x1,:lo12:" << row << '\n';
+  // Recompute each expected address from the row label, never from the
+  // callee's return registers. Validate the entire set before restoring it.
+  for (const auto& [slot, target] : trial.relocations)
+    out << "  add x10,x1,#" << 32 + target << "\n  ldr x11,[x1,#" << 32 + slot
+        << "]\n  cmp x11,x10\n  b.ne .Lfailed\n";
+  for (const auto& item : trial.relocations) {
+    // Use the original bytes as immediates, outside guest-writable memory.
+    for (unsigned i = 0; i < relocation::pointer_bytes; i += 2) {
+      const auto half = trial.memory[item.slot + i] | (trial.memory[item.slot + i + 1] << 8);
+      out << (i ? "  movk" : "  movz") << " x10,#" << half << ",lsl #" << i * 8 << '\n';
+    }
+    out << "  str x10,[x1,#" << 32 + item.slot << "]\n";
+  }
+  out << "  bl .Lrecord\n";
 }
 
 void EmitRecord(std::ostream& out) {

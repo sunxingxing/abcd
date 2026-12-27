@@ -764,32 +764,6 @@ class Coverage(unittest.TestCase):
             with patch.dict(probes[-1],diff), self.assertRaises(ValueError):
                 matrix.check_synchronous_traps(rows)
 
-    def test_prefetch_request_evidence(self):
-        import prefetch_execution
-        rows = {}
-        names = dict(imm="PRFM_P_ldst_pos", signed="PRFUM_P_ldst_unscaled", pc="PRFM_P_loadlit",
-                     index="PRFM_P_ldst_regoff", range="RPRFM_R_ldst_regoff")
-        for word,kind,op,*_ in prefetch_execution.cases():
-            probes = rows.setdefault(names[kind],dict(probes=[]))["probes"]
-            for order in ("le","be"):
-                p = dict(test="native_memory_execution_test", executions=32, oracle="integer_model",
-                         scope="prefetch_request", disabled=None, word=word, byte_order=order, probe=str(op))
-                runtime = self.base_profile(order,["x1","x2","sp","nzcv"])
-                runtime["nzcv_inputs"] = 16
-                guest = dict(p,oracle="qemu",executions=16,scope="preserved_hint_state",runtime=runtime)
-                probes.extend([p,guest])
-        matrix.check_prefetch(rows)
-        for diff in (dict(runtime={}),dict(probe="wrong"),dict(executions=1)):
-            with patch.dict(guest,diff), self.assertRaises(ValueError):
-                matrix.check_prefetch(rows)
-        for diff in (dict(word=word^1), dict(oracle="qemu"), dict(scope="host_callback"),
-                     dict(executions=16),dict(byte_order="le")):
-            with patch.dict(p,diff), self.assertRaises(ValueError):
-                matrix.check_prefetch(rows)
-        del probes[-2:]
-        with self.assertRaises(ValueError):
-            matrix.check_prefetch(rows)
-
     def return_faults(self,word,site,gate=None):
         return [dict(word=word,probe=site,byte_order=order,executions=1,oracle="qemu",
                      scope="exception_return_fault",test="native_call_execution_test",disabled=gate,

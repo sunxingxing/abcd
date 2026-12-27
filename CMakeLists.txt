@@ -99,7 +99,7 @@ if(BUILD_TESTING)
   target_include_directories(graph_components_test PRIVATE include)
   add_test(NAME graph_components_test COMMAND graph_components_test)
   foreach(suite arm64 dynamic_relocations integer_effects integer_use integer_call high_product_algebra member_composition frame_definitions
-                local_address dereference
+                local_address dereference element_dereference
                 recovery_boundaries frontend logical_masks branch_offsets immediate_forms single_offsets pair_offsets memory_alias)
     add_executable(native_${suite}_test tests/native/${suite}_test.cc)
     target_link_libraries(native_${suite}_test PRIVATE abcd_native Threads::Threads)
@@ -639,7 +639,7 @@ if(ABCD_BUILD_TOOLS)
                   call_unwind_ranges call_cleanup elf_frontend_cli constrained_returns memory_observers frame_paths
                   frontend_dispatch system_registers checked_return_export ordered_memory
                   local_address_export stack_index_execution
-                  dereference_export dereference_execution unprivileged_execution
+                  dereference_export dereference_execution unprivileged_execution prefetch_execution
                   sve_length stateful_integer
                   atomic_pair_execution structure_execution stateful_call_export
                   sve_predicate_memory sve_predicate sve_predicate_reads sve_predicate_logic
@@ -737,6 +737,8 @@ if(ABCD_BUILD_TOOLS)
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
     add_test(NAME native_unprivileged_execution_test COMMAND native_unprivileged_execution_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
+    add_test(NAME native_prefetch_execution_test COMMAND native_prefetch_execution_test
+      $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
     add_test(NAME native_call_windows_test COMMAND native_call_windows_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
     set_tests_properties(native_call_transfer_test native_call_frame_test native_call_targets_test native_call_traps_test
@@ -746,6 +748,7 @@ if(ABCD_BUILD_TOOLS)
       native_frame_paths_test native_checked_return_export_test native_ordered_memory_test
       native_local_address_export_test native_stack_index_execution_test
       native_dereference_export_test native_dereference_execution_test native_unprivileged_execution_test
+      native_prefetch_execution_test
       PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(native_call_layout_test
       tests/native/call_layout/driver.cc tests/native/call_layout/programs.cc
@@ -780,6 +783,7 @@ if(ABCD_BUILD_TOOLS)
     add_library(native_execution_fixture STATIC
       tests/native/quality/guest.cc tests/native/quality/host.cc)
     target_link_libraries(native_execution_fixture PUBLIC abcd_native cli_test_fixture abcd_json)
+    target_link_libraries(native_dereference_execution_test PRIVATE native_execution_fixture)
     add_executable(native_address_argument_test tests/native/address_argument_test.cc)
     target_link_libraries(native_address_argument_test PRIVATE abcd_native cli_test_fixture)
     add_test(NAME native_address_argument_test COMMAND native_address_argument_test)
