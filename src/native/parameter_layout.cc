@@ -538,17 +538,17 @@ struct AddressDefinitions {
         forward_word = Arithmetic(argument, name, reg, origin);
         if (projected && origin) {
           const auto& edge = layout.argument_layouts.back();
-          // Check the actual ADD, even behind copies. A reload must use
+          // Check the actual ADD or SUB behind copies. A reload must use
           // its returned value. Match the call operand before any offset
           // applied by the callee, not the final address it reads.
-          if (*origin == Origin::kEntry && argument.displacement > 0 &&
+          if (*origin == Origin::kEntry && argument.displacement &&
               !argument.index.width && !argument.indexed && binding.member_address &&
               !binding.left && op->left == argument.base) {
             if (layout.scalar_fields & (1u << argument.base)) {
               if (!projected->origin && projected->fields->size() == 1 &&
                   projected->fields->front().displacement == argument.displacement)
                 binding.reuse_field_address = true;
-            } else if (layout.Field(argument.base, argument.displacement, {})) {
+            } else if (argument.displacement > 0 && layout.Field(argument.base, argument.displacement, {})) {
               binding.reuse_field_address = true;
             }
           }
@@ -569,7 +569,8 @@ struct AddressDefinitions {
             // Include direct accesses so they can veto a conflicting offset.
             const auto width = (*projected->fields)[edge.first_member].bits;
             const auto offset = MemoryRange::Shift(edge.displacement, edge.first_displacement);
-            if (offset && (width == 8 || width == 16 || width == 32 || width == 64)) {
+            if (offset && !binding.reuse_field_address &&
+                (width == 8 || width == 16 || width == 32 || width == 64)) {
               layout.field_bases.push_back({name, width, *offset});
               if (argument.index.width && !edge.displacement && !edge.first_displacement)
                 binding.element_field_bits = width;

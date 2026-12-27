@@ -201,6 +201,10 @@ std::vector<Example> Examples() {
        {{0, 16, true, false, {.sign_to_64 = true, .zero_to_32 = true}}}, {}, {"unsigned_half"}},
       {"local_unsigned_half", "ldrh w8,[x0,#8]\nadd x3,x0,#8\nb signed_half",
        {{8, 16, true, false, {.sign_to_64 = true, .zero_to_32 = true}}}, {}, {"signed_half"}},
+      {"prior_half", "ldrh w8,[x0,#-8]\nsub x3,x0,#8\nb signed_half",
+       {{-8, 16, true, false, {.sign_to_64 = true, .zero_to_32 = true}}}, {}, {"signed_half"}},
+      {"prior_split_half", "ldrh w8,[x0,#-8]\nsub x3,x0,#10\nb shifted_half",
+       {{-8, 16, true, false, {.sign_to_64 = true, .zero_to_32 = true}}}, {}, {"shifted_half"}},
       {"copied_half", "ldrh w8,[x0,#8]\nadd x9,x0,#8\nmov x3,x9\nb signed_half",
        {{8, 16, true, false, {.sign_to_64 = true, .zero_to_32 = true}}}, {}, {"signed_half"}},
       {"split_half", "ldrh w8,[x0,#8]\nadd x3,x0,#6\nb shifted_half",
@@ -424,6 +428,14 @@ byte_advance:
   add x3,x3,#8
   b byte_signed
 .size byte_advance,.-byte_advance
+.type byte_prior,%function
+byte_prior:
+  ldurb w8,[x3,#-8]
+  add w8,w8,#1
+  sturb w8,[x3,#-8]
+  sub x3,x3,#8
+  b byte_signed
+.size byte_prior,.-byte_prior
 .type byte_signed,%function
 byte_signed:
   ldrsb x0,[x3]
@@ -623,6 +635,14 @@ void Check(const Example& test, const artifact::Source& source, const Slots& slo
       name == "mixed_half" || name == "mixed_runs")
     Require(!source.scalar_fields && source.text.find(" field0{") == string::npos,
             name + ": invented a standalone field\n" + source.text);
+  if (name == "prior_half" || name == "prior_split_half") {
+    const bool direct = name == "prior_half";
+    Require(source.scalar_fields == 1 &&
+                source.text.find("GuestField<16> field0{address0 - 8ull};") != string::npos &&
+                (source.text.find("= field0.address;") != string::npos) == direct &&
+                (direct || source.text.find("FieldBase<-10, 2, 16>") != string::npos),
+            name + ": incorrect field before the input pointer\n" + source.text);
+  }
   if (name == "local_unsigned_half" || name == "copied_half") {
     const auto& text = source.text;
     Require(text.find("= field0.address;") != string::npos &&
@@ -736,12 +756,14 @@ std::vector<string> ByteUses(const artifact::Backend& backend, const Slots& slot
     }
     definitions.push_back(std::move(source.text));
   }
-  auto advance = backend.Recover(slots.at("byte_advance"));
-  if (const auto* error = std::get_if<artifact::Failure>(&advance))
-    throw std::runtime_error("byte_advance: " + string(error->reason));
-  auto& text = std::get<artifact::Source>(advance).text;
-  Require(text.find("= field3.address;") != string::npos, "missing forwarded byte field\n" + text);
-  definitions.push_back(std::move(text));
+  for (const string name : {"byte_advance", "byte_prior"}) {
+    auto recovered = backend.Recover(slots.at(name));
+    if (const auto* error = std::get_if<artifact::Failure>(&recovered))
+      throw std::runtime_error(name + ": " + string(error->reason));
+    auto& text = std::get<artifact::Source>(recovered).text;
+    Require(text.find("= field3.address;") != string::npos, "missing forwarded byte field\n" + text);
+    definitions.push_back(std::move(text));
+  }
   return definitions;
 }
 
@@ -781,7 +803,7 @@ struct RegisterState {
 )";
   for (const auto& definition : definitions) out << definition << '\n';
   out << R"(
-bool check(void (*run)(RegisterState&), bool update, unsigned offset = 0) {
+bool check(void (*run)(RegisterState&), bool update, int offset = 0) {
   for (unsigned initial = 0; initial < 256; ++initial) {
     for (unsigned fault = 0; fault <= 3; ++fault) {
       RegisterState s;
@@ -806,7 +828,8 @@ bool check(void (*run)(RegisterState&), bool update, unsigned offset = 0) {
 int main() {
   return !check(function_)" << slots.at("byte_increment") << ", true) || !check(function_"
       << slots.at("byte_replace") << ", false) || !check(function_"
-      << slots.at("byte_advance") << ", true, 8);\n}\n";
+      << slots.at("byte_advance") << ", true, 8) || !check(function_"
+      << slots.at("byte_prior") << ", true, -8);\n}\n";
   out.close();
   cli_fixture::RunChecked({"ccache", "clang", "-std=c++20", "-I", include,
                            "-c", "byte_uses.cc", "-o", "byte_uses.o"});

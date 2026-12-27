@@ -56,6 +56,35 @@ inline bool ElementCoordinatesFit(const artifact::ElementLayout& layout) {
          ElementCoordinatesFit(layout.stride, *layout.members, layout.displacement, layout.prefix.get());
 }
 
+// A pointer may be inside an object. A scalar before that pointer is
+// meaningful only if every observation describes exactly the same bytes.
+// Keep the original anchor when all callers agree on it.
+inline std::shared_ptr<const artifact::AddressMembers> MergeScalarAliases(
+    const artifact::ParameterLayout& first, std::span<const artifact::ParameterLayout> rest,
+    std::int64_t anchor) {
+  using ir::MemoryRange;
+  if (first.index.width || !first.members || first.members->size() != 1 ||
+      (anchor && first.displacement != anchor)) return {};
+  auto member = first.members->front();
+  const auto start = MemoryRange::Shift(first.displacement, member.displacement);
+  if (!start || !ValidUses(member) || member.bits % 8 ||
+      !MemoryRange::Project(*start, {1, member.bits / 8})) return {};
+  for (const auto& input : rest) {
+    if (input.base != first.base || input.index != first.index ||
+        (anchor && input.displacement != anchor) || !input.members || input.members->size() != 1)
+      return {};
+    const auto& next = input.members->front();
+    if (next.bits != member.bits || !ValidUses(next) ||
+        MemoryRange::Shift(input.displacement, next.displacement) != start) return {};
+    member.Include(next);
+  }
+  if (!anchor) member.displacement = *start;
+  if (member == first.members->front()) return first.members;
+  for (const auto& input : rest)
+    if (member == input.members->front()) return input.members;
+  return std::make_shared<const artifact::AddressMembers>(1, member);
+}
+
 // Both layouts refer to the caller's entry values. Only the forwarded
 // members still need translation from their subobject's anchor.
 inline std::shared_ptr<const artifact::AddressMembers> MergeAddressMembers(
@@ -69,6 +98,7 @@ inline std::shared_ptr<const artifact::AddressMembers> MergeAddressMembers(
     return {};
 
   std::span<const AddressMember> left = *local.members, right = *forwarded.members;
+  if (left.front().displacement < 0) return MergeScalarAliases(local, {&forwarded, 1}, 0);
   std::int64_t end = 0;
   bool same_local = true, same_forwarded = forwarded.displacement == 0;
   std::shared_ptr<AddressMembers> merged;
@@ -91,8 +121,6 @@ inline std::shared_ptr<const artifact::AddressMembers> MergeAddressMembers(
       if (member.bits != translated.bits || !ValidUses(member) || !ValidUses(translated)) return {};
       member.Include(translated);
     }
-    // The running end rejects negative offsets, overlaps and out-of-order
-    // members in either input. Adjacent and unaligned intervals are valid.
     const auto range = MemberRange(member, 0, local.index);
     if (!range || range->begin < end) return {};
     end = range->end;
@@ -222,6 +250,14 @@ inline std::shared_ptr<const artifact::AddressMembers> MergeMemberRuns(
 
 inline std::shared_ptr<const artifact::AddressMembers> MergeCallMembers(
     std::span<const artifact::ParameterLayout> calls, std::int64_t anchor) {
+  if (calls.size() > 1) {
+    const auto& first = calls.front();
+    if (!first.index.width && first.members && first.members->size() == 1 &&
+        (first.displacement < 0 || first.members->front().displacement < 0)) {
+      const auto start = ir::MemoryRange::Shift(first.displacement, first.members->front().displacement);
+      if (start && *start < 0) return MergeScalarAliases(first, calls.subspan(1), anchor);
+    }
+  }
   return MergeMemberRuns(calls, anchor, MemberCoordinates::kSingleAddress);
 }
 

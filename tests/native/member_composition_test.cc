@@ -575,6 +575,22 @@ void CheckBounds() {
   Check(!valid(Limits::min(), -1));
   Check(!valid(-2, 1));
   Check(!valid(1, -2));
+  const auto interior = Local({{-8, 16, true, false}});
+  const auto alias = MergeAddressMembers(interior, Forwarded(-10, {{2, 16, false, true}}));
+  Check(alias && *alias == AddressMembers{{-8, 16, true, true}});
+  std::array aliases{interior, Forwarded(-10, {{2, 16, false, true}}),
+                     Forwarded(-8, {{0, 16, true, false}})};
+  std::array permutation{0, 1, 2};
+  do {
+    const auto merged = MergeCallMembers(std::array{aliases[permutation[0]], aliases[permutation[1]],
+                                                    aliases[permutation[2]]}, 0);
+    Check(merged && *merged == *alias);
+  } while (std::next_permutation(permutation.begin(), permutation.end()));
+  aliases.back().displacement = -7;
+  Check(!MergeCallMembers(aliases, 0));
+  Check(!MergeAddressMembers(interior, Forwarded(-8, {{0, 8, false, true}})));
+  Check(!MergeAddressMembers(interior, Forwarded(-9, {{0, 16, false, true}})));
+  Check(!MergeAddressMembers(interior, Forwarded(-8, {{0, 16, false, true}, {8, 16, true, false}})));
 
   auto indexed = local;
   auto other = Forwarded(4, {{0, 32, false, true}});

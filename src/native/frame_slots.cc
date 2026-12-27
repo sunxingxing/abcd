@@ -160,7 +160,10 @@ std::uint32_t PlanAddressFields(std::span<const Point> graph, ControlLayout& lay
     while (!group.empty()) {
       const auto next = OverlapEnd(group, 0);
       const auto range = group.front().range;
-      bool valid = range.begin >= 0;
+      // A pointer may point beyond its sole scalar. Never admit a
+      // negative record member or a field outside an indexed element.
+      bool valid = range.begin >= 0 ||
+                   ((candidates & bit) && !terms[base].width && next == count);
       std::size_t loads = 0;
       artifact::MemberUses uses{};
       for (const auto& use : group.first(next)) {

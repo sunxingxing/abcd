@@ -8846,7 +8846,15 @@ void TestEntryScalarFields() {
   }
   reject({read, 0xb9000461u, ret});           // STR W1,[X3,#4] overlaps the byte.
   reject({read, 0x39001081u, ret});           // STRB W1,[X4,#4] has a different origin.
-  reject({0x385ff060u, 0x381ff061u, ret});    // LDURB/STURB at X3 - 1.
+  const auto prior = recover({0x385ff060u, 0x381ff061u, ret});  // LDURB/STURB at X3 - 1.
+  CHECK(prior.scalar_fields == 8 && prior.address_fields.empty());
+  const auto code = CompactMemoryText(prior.text);
+  const auto prior_load = code.find("field3.load_le(s)");
+  const auto prior_store = code.find("field3.store_le(s,");
+  CHECK(code.find("GuestField<8>field3{address3-1ull};") < prior_load &&
+        prior_load < prior_store && prior_store != std::string::npos);
+  reject({0x385ff060u, 0x381fe061u, ret});    // STURB at X3 - 2.
+  reject({0x385ff060u, 0x781ff061u, ret});    // STURH overlaps the byte.
 }
 
 void TestLoadedScalarArrays() {

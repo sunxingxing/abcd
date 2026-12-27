@@ -201,10 +201,10 @@ void CheckView(const Recovered& output, bool big) {
                   !layout.contains("index_register") && layout.at("through_call") == false &&
                   members.size() == 1, row.dump());
       const auto& member = members.front();
-      Require(member.at("displacement") >= 0, row.dump());
-      const auto offset = member.at("displacement").get<unsigned>();
+      const auto offset = member.at("displacement").get<std::int64_t>();
       const auto bits = member.at("bits").get<unsigned>();
-      const auto delta = offset ? " + " + to_string(offset) + "ull" : "";
+      const auto delta = offset < 0 ? " - " + to_string(0ull - static_cast<std::uint64_t>(offset)) + "ull"
+                                    : offset ? " + " + to_string(offset) + "ull" : "";
       const auto declaration = "const abcd::native::GuestField<" + to_string(bits) +
                                "> field3{address3" + delta + "};";
       Ordered(text, {header, declaration, "field3."});

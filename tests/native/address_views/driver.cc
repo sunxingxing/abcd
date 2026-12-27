@@ -470,9 +470,14 @@ int main(int argc, char** argv) try {
     Require(text.find("GuestField<") < first && first < last &&
                 text.find(op, first + 1) == last, text);
   }
-  for (const auto& item : Outputs(output).subspan(single + 5, 2))
-    Require(item.text.find("GuestField<") == string::npos && !item.row.contains("address_fields"),
-            item.text);
+  const auto& prior = output[single + 5];
+  const Json prior_member{{"displacement", -4}, {"bits", 32}, {"read", true}, {"write", true}};
+  Require(prior.row.at("parameter_layouts").at(0).at("members") == Json::array({prior_member}) &&
+              prior.text.find("field3.store_le(s, ") < prior.text.find("field3.load_le(s)") &&
+              prior.text.find("field3.load_le(s)") != string::npos, prior.text);
+  const auto& distinct = output[single + 6];
+  Require(distinct.text.find("GuestField<") == string::npos && !distinct.row.contains("address_fields"),
+          distinct.text);
   Compare(probes, output, host, state, include);
   const auto ordinary = transfers.size();
   transfers.insert(transfers.end(), repeated.begin(), repeated.end());
