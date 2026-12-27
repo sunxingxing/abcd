@@ -277,7 +277,9 @@ struct CallEffects {
   bool local_stack_transfers = true;
   bool has_return_path = false;
   bool local_abi_verified = false;
-  bool no_abrupt = true;
+  // Start with both exclusions. Each reachable step or closed callee
+  // can revoke either independently. Contains no return or purity facts.
+  ir::CallContract completion = ir::CallContract::FromCompletion(ir::Completion::kImpossible);
   // Attach intersects callee guarantees before the local ABI walk. Only
   // a solver that also collects local writes may publish the result.
   std::uint32_t callee_preserved_writes = 0;
@@ -477,10 +479,12 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     // a call continuation. Recursive components refine this witness.
     if (op.op == Op::kReturn || op.op == Op::kTailCall)
       effects.has_return_path = true;
-    if (effects.no_abrupt) {
+    if (!effects.completion.Opaque()) {
       const auto projected = ProjectEffects(op);
-      effects.no_abrupt = (projected.normal.Calls() && !op.AuthenticatesTarget()) ||
-                          projected.abrupt == ir::Completion::kImpossible;
+      // Ordinary transfers contribute through the callee contract.
+      // Authentication also has a local pre-dispatch fault path.
+      if (!projected.normal.Calls() || op.AuthenticatesTarget())
+        effects.completion.Intersect(ir::CallContract::FromCompletion(projected.abrupt));
     }
     if (effects.table && op.op == Op::kCall && effects.table->verified) {
       const auto pc = flow.graph[i].Word(i) * 4;
@@ -1180,6 +1184,10 @@ class CallIndex {
     // This state bit is free only on closed readers and stateful bodies.
     // Scalar summaries use the same bit as part of their input encoding.
     static constexpr std::uint8_t untouched_saved = 1u << status_bits;
+    // kPrivate never carries a packed scalar input code or a store base.
+    // Other statuses own these bits and must not be decoded as exclusions.
+    static constexpr std::uint8_t no_throw = 1u << (status_bits + 1);
+    static constexpr std::uint8_t no_fault = 1u << (status_bits + 2);
     bool TracksPreservedWrites() const {
       return (shape == reader_shape || shape == stateful_shape) &&
              (Status() == Summary::kPrivate || Status() == Summary::kPrivateNoAbrupt);
@@ -1198,17 +1206,27 @@ class CallIndex {
     std::uint32_t payload = 0;
 
     Published(Summary status = Summary::kUnknown) : state(static_cast<std::uint8_t>(status)) {}
-    // Component contracts have no per-entry signature. Reserve the unused
-    // payload for the common status, including while the members are being
-    // marked. Ordinary readers still see kUnknown until publication.
-    static Published Component(Summary status, bool ready) {
-      Published result(ready ? status : Summary::kUnknown);
-      result.payload = static_cast<std::uint32_t>(status);
+    Published WithCompletion(ir::CallContract facts) const {
+      auto result = *this;
+      if (Status() == Summary::kPrivate) {
+        result.state &= ~(no_throw | no_fault);
+        if (facts.Proves(ir::CallGuarantee::kNoThrow)) result.state |= no_throw;
+        if (facts.Proves(ir::CallGuarantee::kNoFault)) result.state |= no_fault;
+      }
+      return result;
+    }
+    // Only the closing traversal knows the intersection. Reserve it in
+    // the unused payload. Pending readers still see no guarantees.
+    Published PendingComponent() const {
+      Published result;
+      result.payload = state;
       return result;
     }
     bool IsComponent() const { return !shape && payload != 0; }
     Published ComponentContract() const {
-      return Component(static_cast<Summary>(payload), true);
+      auto result = *this;
+      result.state = static_cast<std::uint8_t>(payload);
+      return result;
     }
     Summary Status() const {
       return static_cast<Summary>(state & ((1u << status_bits) - 1));
@@ -1220,10 +1238,9 @@ class CallIndex {
       ir::CallContract facts;
       switch (Status()) {
         case Summary::kPrivateNoAbrupt:
-          facts.Establish(G::kNoThrow);
-          facts.Establish(G::kNoFault);
-          [[fallthrough]];
         case Summary::kPrivate:
+          if (Status() == Summary::kPrivateNoAbrupt || (state & no_throw)) facts.Establish(G::kNoThrow);
+          if (Status() == Summary::kPrivateNoAbrupt || (state & no_fault)) facts.Establish(G::kNoFault);
           facts.Establish(G::kPreservesCallerFrame);
           [[fallthrough]];
         case Summary::kSingleStore:

@@ -10578,6 +10578,39 @@ void TestCallIndex() {
   const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters,
                               arm64::Render};
   constexpr auto solve = native::detail::Solve<abi::Aapcs64>;
+  // The root solver runs last. Inspect the incoming contract before the
+  // root's own stack accesses add a second source of possible faults.
+  static thread_local ir::CallContract incoming;
+  constexpr auto observe_completion = [](const native::Flow& flow, const native::Target& machine,
+                                         native::detail::CallEffects& effects) {
+    incoming = effects.completion;
+    return native::detail::Solve<abi::Aapcs64>(flow, machine, effects);
+  };
+  using Guarantee = ir::CallGuarantee;
+  {
+    // The same virtual addresses in independent images have independent
+    // proofs. A plain return excludes both kinds of abrupt completion.
+    const Function pair[] = {
+        {VirtualAddress{0}, Evidence::kDefinedFunction, {}, call, {}},
+        {VirtualAddress{16}, Evidence::kDefinedFunction, {}, ret, {}}};
+    const native::CallIndex plain(pair, native::AddressModel::kFixed, target, observe_completion);
+    // Inject a language-level may-throw fact at a leaf. This tests the
+    // opposite exclusion without pretending that a machine load throws.
+    constexpr auto language = [](const native::Flow& flow, const native::Target& machine,
+                                 native::detail::CallEffects& effects) {
+      incoming = effects.completion;
+      if (flow.calls.empty())
+        effects.completion.Intersect(ir::CallContract::FromCompletion(ir::Completion::kMayThrow));
+      return native::detail::Solve<abi::Aapcs64>(flow, machine, effects);
+    };
+    const native::CallIndex throwing(pair, native::AddressModel::kFixed, target, language);
+    for (unsigned run = 0; run < 2; ++run) {
+      CHECK(std::holds_alternative<Source>(plain.Recover(0)));
+      CHECK(incoming.NoAbruptExit());
+      CHECK(std::holds_alternative<Source>(throwing.Recover(0)));
+      CHECK(!incoming.Proves(Guarantee::kNoThrow) && incoming.Proves(Guarantee::kNoFault));
+    }
+  }
   auto isolated = native::Recover<abi::Aapcs64>(call, target);
   CHECK(std::get<Failure>(isolated).reason == "unresolved_call");
   // Only the X3 load precedes the call. A private-write proof does not
@@ -10601,6 +10634,20 @@ void TestCallIndex() {
     constexpr unsigned x3 = 1u << 3;
     constexpr std::uint8_t jump[] = {4, 0, 0, 0x14};  // B .+16
     constexpr std::uint8_t load[] = {0x60, 0, 0x40, 0xf9, 0xc0, 3, 0x5f, 0xd6};
+    {
+      const Function chain[] = {
+          {VirtualAddress{0}, Evidence::kDefinedFunction, {}, call, {}},
+          {VirtualAddress{16}, Evidence::kDefinedFunction, {}, jump, {}},
+          {VirtualAddress{32}, Evidence::kDefinedFunction, {}, load, {}}};
+      for (unsigned first : {0u, 1u, 2u}) {
+        const native::CallIndex index(chain, native::AddressModel::kFixed, target, observe_completion);
+        CHECK(std::holds_alternative<Source>(index.Recover(first)));
+        for (unsigned run = 0; run < 2; ++run) {
+          CHECK(std::holds_alternative<Source>(index.Recover(0)));
+          CHECK(incoming.Proves(Guarantee::kNoThrow) && !incoming.Proves(Guarantee::kNoFault));
+        }
+      }
+    }
     // LDR X0,[X3,X4]; RET. Only X3 is the address base.
     constexpr std::uint8_t indexed[] = {0x60, 0x68, 0x64, 0xf8, 0xc0, 3, 0x5f, 0xd6};
     auto recover_leaf = [&](Bytes code) {
@@ -10740,19 +10787,38 @@ void TestCallIndex() {
           {VirtualAddress{16}, Evidence::kDefinedFunction, {}, reader, {}},
           {VirtualAddress{32}, Evidence::kDefinedFunction, {}, partner, {}}};
       for (unsigned first : {0u, 1u, 2u}) {
-        const native::CallIndex index(chain, native::AddressModel::kFixed, target, solve);
+        const native::CallIndex index(chain, native::AddressModel::kFixed, target, observe_completion);
         CHECK(std::holds_alternative<Source>(index.Recover(first)));
         const auto caller = std::get<Source>(index.Recover(0));
+        CHECK(incoming.Proves(Guarantee::kNoThrow) && !incoming.Proves(Guarantee::kNoFault));
         forwarded(caller, 0, 0);
         CHECK(std::get<Source>(index.Recover(1)).addresses.reads == x3);
         const auto warm = std::get<Source>(index.Recover(0));
         forwarded(warm, 0, 0);
         CHECK(warm.text == caller.text);
       }
-      const native::CallIndex shared(chain, native::AddressModel::kFixed, target, solve);
+      // The load in one member can fault. Give only the other member a
+      // possible language throw. Neither exclusion survives the cycle.
+      constexpr auto mixed = [](const native::Flow& flow, const native::Target& machine,
+                                native::detail::CallEffects& effects) {
+        incoming = effects.completion;
+        if (flow.graph.size() == 1 && flow.graph[0].operation->op == Op::kTailCall)
+          effects.completion.Intersect(ir::CallContract::FromCompletion(ir::Completion::kMayThrow));
+        return native::detail::Solve<abi::Aapcs64>(flow, machine, effects);
+      };
+      for (unsigned first : {0u, 1u, 2u}) {
+        const native::CallIndex cycle(chain, native::AddressModel::kFixed, target, mixed);
+        CHECK(std::holds_alternative<Source>(cycle.Recover(first)));
+        for (unsigned run = 0; run < 2; ++run) {
+          CHECK(std::holds_alternative<Source>(cycle.Recover(0)));
+          CHECK(incoming.Opaque());
+        }
+      }
+      const native::CallIndex shared(chain, native::AddressModel::kFixed, target, observe_completion);
       auto observe = [&](unsigned entry) {
         CHECK(std::holds_alternative<Source>(shared.Recover(entry)));
         forwarded(std::get<Source>(shared.Recover(0)), 0, 0);
+        CHECK(incoming.Proves(Guarantee::kNoThrow) && !incoming.Proves(Guarantee::kNoFault));
       };
       auto concurrent = std::async(std::launch::async, observe, 2);
       observe(1);
