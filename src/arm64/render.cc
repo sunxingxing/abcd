@@ -948,17 +948,14 @@ string Predicate(const Operation& o,
 }
 
 enum class PredicateContext { kDirect, kLeaf, kSingleGuard };
-string BranchPredicate(native::PredicateCursor& predicates, std::size_t site,
-                       bool negate = false, std::uint32_t pending = 0,
-                       PredicateContext context = PredicateContext::kDirect) {
+string ProvenPredicate(native::PredicateCursor& predicates, std::size_t site,
+                       unsigned condition, PredicateContext context) {
   const auto& function = predicates.function;
-  const auto& op = *function.graph[site].operation;
   // Only complementary pairs whose truth follows from a plain
   // subtraction can use the original operands. MI/PL and VS/VC still
   // observe individual flags, including signed overflow.
   constexpr const char* relations[] = {" == ", " != ", " >= ", " < ", nullptr, nullptr,
                                        nullptr, nullptr, " > ", " <= ", " >= ", " < ", " > ", " <= "};
-  const auto condition = op.condition ^ unsigned(negate);
   if (condition < std::size(relations) && relations[condition]) {
     const auto inputs = predicates.Inputs(site);
     auto group = [&](string test) {
@@ -984,9 +981,25 @@ string BranchPredicate(native::PredicateCursor& predicates, std::size_t site,
       return group(left + relations[condition] + right);
     }
   }
+  return {};
+}
+
+string BranchPredicate(native::PredicateCursor& predicates, std::size_t site,
+                       bool negate = false, std::uint32_t pending = 0,
+                       PredicateContext context = PredicateContext::kDirect) {
+  const auto& function = predicates.function;
+  const auto& op = *function.graph[site].operation;
+  auto proven = ProvenPredicate(predicates, site, op.condition ^ unsigned(negate), context);
+  if (!proven.empty()) return proven;
   auto test = Predicate(op, &function, site, pending);
   if (negate) return "!(" + test + ")";
   return context == PredicateContext::kDirect ? std::move(test) : "(" + test + ")";
+}
+
+// After subtraction C means no borrow (HS), and !C means borrow (LO).
+// The source comparison controls the width, independently of ADC/SBC.
+string CarryPredicate(native::PredicateCursor& predicates, std::size_t site, bool borrow = false) {
+  return ProvenPredicate(predicates, site, borrow ? 3u : 2u, PredicateContext::kLeaf);
 }
 
 // A guard is oriented toward fallthrough. Inverting every leaf and
@@ -1060,8 +1073,13 @@ string Expression(const Operation& o, string left, const string& right,
     case Op::kStackAddress:
       return left + (o.subtract_offset ? " - " : " + ") + right;
     case Op::kAddCarry:
-    case Op::kSubCarry:
-      return left + (o.op == Op::kSubCarry ? " + ~" : " + ") + right + " + s.c";
+    case Op::kSubCarry: {
+      const bool subtract = o.op == Op::kSubCarry;
+      const auto condition = CarryPredicate(predicates, site, subtract);
+      if (condition.empty()) return left + (subtract ? " + ~" : " + ") + right + " + s.c";
+      const auto sign = subtract ? " - " : " + ";
+      return std::move(left) + sign + right + sign + condition;
+    }
     case Op::kAdd:
       return std::move(left) + " + " + right;
     case Op::kSub:
@@ -2308,7 +2326,12 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
   }
   // The carry helper consumes old C and produces NZCV and Rd together.
   const bool carry = o.flags && (o.op == Op::kAddCarry || o.op == Op::kSubCarry);
-  if (carry && o.op == Op::kSubCarry) right = "~" + right;
+  auto carry_value = [&] {
+    auto condition = CarryPredicate(predicates, index);
+    if (condition.empty()) condition = "s.c";
+    if (o.op == Op::kSubCarry) right = "~" + right;
+    return "add_carry_flags(s, " + left + ", " + right + ", " + condition + ")";
+  };
   const auto accumulator = o.op == Op::kMultiplyAdd || o.op == Op::kMultiplySub
                                ? operand(o.extra, {}, binding.accumulator, o.bits)
                                : string{};
@@ -2317,7 +2340,7 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
   auto value = child ? SubobjectAddress(plan, child->view)
                : binding.reuse_field_address
                    ? FieldName(plan, *plan.Field(o.left, static_cast<std::int64_t>(o.value), {})) + ".address"
-               : carry ? "add_carry_flags(s, " + left + ", " + right + ", s.c)"
+               : carry ? carry_value()
                : element || local_element || computed ? std::move(right)
                : factor ? std::move(left) + " * " + Constant(factor, o.bits)
                : o.DerivesFrameAddress() && !o.flags && !o.StackRegisterOffset()

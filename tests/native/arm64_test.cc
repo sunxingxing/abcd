@@ -7179,7 +7179,8 @@ void TestComparisonInputs() {
   const native::StructuredFunction function{graph, layout, graph.size(), artifact::ByteOrder::kLittle};
   auto comparison = [&] { return native::PredicateCursor(function, arm64::kRegisters).Inputs(3).subtraction; };
   for (auto use : {Op::kSelect, Op::kSelectIncrement, Op::kSelectInvert,
-                   Op::kSelectNegate, Op::kCompareAdd, Op::kCompareSub, Op::kConditional}) {
+                   Op::kSelectNegate, Op::kCompareAdd, Op::kCompareSub, Op::kAddCarry,
+                   Op::kSubCarry, Op::kConditional}) {
     select.op = use;
     CHECK(comparison() == 2);
   }
@@ -7232,6 +7233,14 @@ void TestSharedComparison() {
     }
   };
   check(2);
+  for (auto reader : {Op::kAddCarry, Op::kSubCarry}) {
+    graph[2].operation->op = reader;
+    check(2);
+    graph[2].operation->flags = true;
+    check(0);
+    graph[2].operation->flags = false;
+  }
+  graph[2].operation->op = Op::kSelect;
   graph[3].leader = 1;
   check(0);
   graph[3].leader = 0;

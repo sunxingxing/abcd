@@ -1087,10 +1087,12 @@ PredicateCursor::FlagInputs PredicateCursor::Inputs(std::size_t site) {
   // A conditional comparison can consume a preceding select's evidence
   // but replaces the flags itself, even on its fallback path.
   if (detail::ConditionalCompare(op)) return Resolve(site, false);
-  if (!detail::Selects(op)) return {};
+  if (!detail::Selects(op) && !detail::UsesCarry(op)) return {};
   const auto result = Resolve(site, false);
-  last_select = site;
-  subtraction = result.subtraction;
+  if (!graph[site].operation->flags) {
+    last_flag_reader = site;
+    subtraction = result.subtraction;
+  }
   return result;
 }
 
@@ -1102,9 +1104,9 @@ PredicateCursor::FlagInputs PredicateCursor::Resolve(std::size_t site, bool bran
       (!layout.points.empty() && layout.points.size() != graph.size())) return {};
   const auto& consumer = *graph[site].operation;
   const bool repeat = !layout.points.empty() && layout.points[site].transfer == Transfer::kRepeat;
-  // A select preserves NZCV, but can overwrite a mutable arithmetic
-  // result. Only the original subtraction's immutable inputs survive.
-  bool crossed_select = false;
+  // A select or carry reader can overwrite a mutable result without
+  // changing NZCV. Only the subtraction's immutable inputs survive.
+  bool crossed_reader = false;
   for (auto i = site; i; ) {
     if (graph[i].leader) return {};
     if (!layout.points.empty() && (layout.points[i].label || layout.points[i].closes ||
@@ -1113,12 +1115,12 @@ PredicateCursor::FlagInputs PredicateCursor::Resolve(std::size_t site, bool bran
     if (!graph[i].operation) return {};
     const auto& op = *graph[i].operation;
     if (!op.flags) {
-      if (detail::Selects(op.op)) {
+      if (detail::Selects(op.op) || detail::UsesCarry(op.op)) {
         // Encounter the cached site along the actual predecessor chain.
         // Reordered visits work cold. A loop latch outside the body must
         // recheck the lifetime of the operands at its own lexical point.
-        if (i == last_select && !repeat) return {0, subtraction};
-        crossed_select = true;
+        if (i == last_flag_reader && !repeat) return {0, subtraction};
+        crossed_reader = true;
         continue;
       }
       // Shifts on logical operands leave the flags untouched.
@@ -1146,7 +1148,7 @@ PredicateCursor::FlagInputs PredicateCursor::Resolve(std::size_t site, bool bran
         !op.left_extension.width && !op.right_extension.width &&
         stable(op.left, producer.left) && (op.immediate || stable(op.right, producer.right)))
       result.subtraction = static_cast<std::uint32_t>(i + 1);
-    if (!branch || crossed_select || consumer.condition > 1 ||
+    if (!branch || crossed_reader || consumer.condition > 1 ||
         (op.op != Op::kAdd && op.op != Op::kSub && op.op != Op::kAnd && op.op != Op::kAndNot) ||
         op.dst == roles.zero || layout.stateful.Joins(op.dst) || layout.stateful.named_result == i)
       return result;

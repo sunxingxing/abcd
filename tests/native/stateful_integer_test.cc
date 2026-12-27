@@ -80,7 +80,12 @@ std::vector<Probe> IntegerProbes() {
     for (const string op : {"adc", "sbc", "adcs", "sbcs"}) {
       const auto update = op + " " + reg + "0," + reg + "0," + reg + "1";
       const string compare = "cmp " + reg + "0," + reg + "1\n";
-      result.push_back({compare + update, {"sub_flags(s,", "s.c", "input0", "input1"}, {}});
+      const string relation = op == "sbc" ? " < " : " >= ";
+      result.push_back({compare + update, {"sub_flags(s,", "(input0" + relation + "input1)"}, {"s.c"}});
+      const string other = reg == "w" ? "x" : "w";
+      const string guard = other == "w" ? "(u32(input0)" + relation + "u32(input1))"
+                                         : "(input0" + relation + "input1)";
+      result.push_back({"cmp " + other + "0," + other + "1\n" + update, {guard}, {"s.c"}});
       result.push_back({"cbz x1,1f\n" + compare + "1: " + update,
                         {"sub_flags(s,", "s.c"}, {"effect_"}, false});
     }
@@ -113,6 +118,13 @@ std::vector<Probe> IntegerProbes() {
       result.push_back(std::move(probe));
     }
   }
+  // Reusing X0 does not change the original immutable comparison.
+  result.push_back({"cmp x0,x1\nadc x0,x0,x1\nsbc x0,x0,x1\ncsel x0,x0,x1,hs",
+                    {" + (input0 >= input1)", " - (input0 < input1)", "(input0 >= input1) ? "},
+                    {"s.c"}});
+  // ADCS writes a new carry. The second consumer cannot use CMP again.
+  result.push_back({"cmp x0,x1\nadcs x0,x0,x1\nsbc x0,x0,x1",
+                    {"add_carry_flags(s,", "(input0 >= input1)", " + s.c"}, {"(input0 < input1)"}});
   for (const string select : {"csinc", "csinv", "csneg"})
     result.push_back({"cmp x0,#1\n" + select + " x0,x0,x1,ne",
                       {"sub_flags(", " != 1ull", " ? "}, {"s.z"}});

@@ -615,7 +615,7 @@ class PredicateCursor {
  private:
   FlagInputs Resolve(std::size_t site, bool branch) const;
   const RegisterRoles roles;
-  std::size_t last_select = SIZE_MAX;
+  std::size_t last_flag_reader = SIZE_MAX;
   std::uint32_t subtraction = 0;
 };
 // Empty for straight-line functions. Input has passed DecodeFlow and ABI
