@@ -26,6 +26,7 @@ constexpr std::size_t stack_bytes = 4096;
 constexpr char arithmetic[] = R"cpp(
 #include <bit>
 #include "abcd/native/product.h"
+#include "abcd/native/vector.h"
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
@@ -239,6 +240,11 @@ std::vector<Execution> Host(std::span<const Trial> trials, Batch translations,
           write_word(i - image_start);
           auto arguments = trial->arguments;
           if (trial->pointer) arguments[0] = stack_bytes;
+          if (trial->buffer_offsets[0] || trial->buffer_offsets[1]) {
+            relocation::Validate(*trial);
+            for (unsigned j = 0; j < trial->buffer_offsets.size(); ++j)
+              if (auto offset = trial->buffer_offsets[j]) arguments[j + 1] = stack_bytes + *offset;
+          }
           for (auto argument : arguments) write_word(argument);
           if (trial->relocations.empty()) {
             input.write(reinterpret_cast<const char*>(trial->memory.data()), trial->memory.size());

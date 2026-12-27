@@ -7,7 +7,7 @@
 .type \name,%function
 \name:
 .endm
-function ledger_start
+function application_start
   sub sp,sp,#320
   mov x0,sp
   bl run
@@ -20,7 +20,7 @@ function ledger_start
   cset x0,ne
   mov x8,#93
   svc #0
-.size ledger_start,.-ledger_start
+.size application_start,.-application_start
 
 function allocate_pages
   mov x1,x0

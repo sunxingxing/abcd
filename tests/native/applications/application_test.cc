@@ -3,6 +3,7 @@
 
 #include "../quality/contract.h"
 #include "cli_fixture.h"
+#include "route_reference.h"
 
 #include <array>
 #include <cstdint>
@@ -62,19 +63,48 @@ struct Tools {
   fs::path include, native;
 };
 
-void Build(const Tools& tools, const string& language, const string& level) {
+struct Application {
+  string name;
+  std::vector<string> units;
+  std::set<string> functions;
+  std::set<string> actions, readers, scalars;
+  string reference;
+};
+
+Application Catalog(const string& name) {
+  if (name == "routes")
+    return {name, {"network", "frontier", "policy", "paths", "planner"},
+            {"network_open", "network_close", "connect_road", "build_region", "populate",
+             "frontier_open", "frontier_close", "frontier_reset", "precedes", "swap_positions",
+             "rise", "sink", "improve", "take_nearest", "travel_time", "economical",
+             "avoid_tolls", "next_seed", "distance_hash", "safe_sum", "preferred",
+             "record_distance", "merge_summary", "relax", "shortest_paths", "summarize",
+             "plan_routes", "simulate", "run"},
+            {"record_distance", "merge_summary"}, {"travel_time", "economical", "avoid_tolls"},
+            {"next_seed", "distance_hash", "safe_sum", "preferred"}, routes::Reference()};
+  Require(name == "ledger", "unknown application");
+  return {name, {"analysis", "store", "workload"},
+          {"advance", "process", "run", "open_ledger", "close_ledger", "bucket_for", "lookup",
+           "post", "scan", "credit", "debit", "rebate", "net", "fingerprint"},
+          {"credit", "debit", "rebate"}, {"net", "fingerprint"}, {"advance", "bucket_for"},
+          Reference()};
+}
+
+void Build(const Tools& tools, const Application& app, const string& language, const string& level) {
   const auto dir = tools.native / "applications";
-  for (string unit : {"analysis", "store", "workload"}) {
+  std::vector<string> link{"aarch64-linux-gnu-ld", "-r", "-o", "application.o"};
+  for (const auto& unit : app.units) {
     RunChecked({"ccache", "clang", "--target=aarch64-linux-gnu", "-march=armv8-a",
                 "-ffreestanding", "-fno-builtin", "-fno-exceptions", "-g0", level,
                 "-x", language == "c17" ? "c" : "c++", "-std=" + language,
                 "-c", (dir / (unit + ".inc")).string(), "-o", unit + ".o"});
+    link.push_back(unit + ".o");
   }
-  RunChecked({"aarch64-linux-gnu-ld", "-r", "analysis.o", "store.o", "workload.o",
-              "runtime.o", "-o", "ledger.o"});
-  RunChecked({"aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-e", "ledger_start",
-              "-o", "ledger", "ledger.o"});
-  Require(RunChecked({"qemu-aarch64", "ledger"}) == Reference(), "original ledger output");
+  link.push_back("runtime.o");
+  RunChecked(link);
+  RunChecked({"aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-e", "application_start",
+              "-o", app.name, "application.o"});
+  Require(RunChecked({"qemu-aarch64", app.name}) == app.reference, "original " + app.name + " output");
 }
 
 unsigned Count(std::string_view text, std::string_view token) {
@@ -103,23 +133,33 @@ void ReplayLookup(const Tools& tools, const std::vector<quality::Translation>& c
   RunChecked({"./lookup"});
 }
 
-void Compare(const Tools& tools, Json& functions, const std::vector<quality::Translation>& code) {
-  const std::set<string> actions{"credit", "debit", "rebate"};
-  const std::set<string> readers{"net", "fingerprint"};
+void Compare(const Tools& tools, const Application& app, Json& functions,
+             const std::vector<quality::Translation>& code) {
   std::vector<quality::Trial> trials;
   for (const auto& item : code) {
     const auto& name = item.symbol;
-    if (!actions.contains(name) && !readers.contains(name) &&
-        name != "advance" && name != "bucket_for") continue;
+    const bool pointer = app.actions.contains(name) || app.readers.contains(name);
+    if (!pointer && !app.scalars.contains(name)) continue;
     for (Word seed : {0u, 1u, 31u, 65535u, 0x80000000u, 0xffffffffu}) {
-      quality::Trial trial{name, {seed, seed, 0}, actions.contains(name) || readers.contains(name)};
+      quality::Trial trial{name, {seed, seed, 0}, pointer};
+      if (app.name == "routes") trial.arguments = {seed, seed ^ 0xdeadbeefu, seed + 1};
       for (unsigned i = 0; i < trial.memory.size(); ++i)
         trial.memory[i] = static_cast<std::uint8_t>(seed + i * 73u);
-      trials.push_back(trial);
+      if (name == "avoid_tolls" && seed % 2 == 0)
+        std::fill_n(trial.memory.begin() + 8, 4, 0);
+      if (name == "merge_summary") {
+        // Disjoint, left/output, right/output, equal inputs and full alias.
+        for (auto [left, right] : {std::pair{16u, 32u}, {0u, 16u}, {16u, 0u}, {16u, 16u}, {0u, 0u}}) {
+          trial.buffer_offsets = {left, right};
+          trials.push_back(trial);
+        }
+      } else {
+        trials.push_back(trial);
+      }
     }
   }
   Require(!trials.empty(), "no differential targets");
-  const auto guest = quality::Guest(trials, "ledger.o");
+  const auto guest = quality::Guest(trials, "application.o");
   const auto host = quality::Host(trials, code, tools.compiler, tools.include,
                                   tools.native / "memory_state.inc");
   std::size_t offset = 0;
@@ -132,7 +172,7 @@ void Compare(const Tools& tools, Json& functions, const std::vector<quality::Tra
     for (const auto& trial : trials) {
       if (trial.symbol != name) continue;
       // Void callbacks have no X0 return contract. Compare all buffer bytes.
-      const auto skip = actions.contains(name) ? 8u : 0u;
+      const auto skip = app.actions.contains(name) ? 8u : 0u;
       const auto bytes = quality::record_size - skip;
       if (host[i].ran && guest.compare(offset + skip, bytes, host[i].records,
                                        total * quality::record_size + skip, bytes) == 0)
@@ -153,14 +193,13 @@ void Compare(const Tools& tools, Json& functions, const std::vector<quality::Tra
   Require(offset == guest.size(), "unaccounted guest records");
 }
 
-Json Assess(const Tools& tools, const string& language, const string& level) {
-  Build(tools, language, level);
+Json Assess(const Tools& tools, const Application& app, const string& language, const string& level) {
+  Build(tools, app, language, level);
   const string dir = language + level;
-  const auto report = Json::parse(RunChecked({tools.cli, "d", "--json", "ledger", "-o", dir}));
+  const auto report = Json::parse(RunChecked({tools.cli, "d", "--json", app.name, "-o", dir}));
   const auto manifest = Json::parse(cli_fixture::Read(fs::path(dir) / "manifest.json"));
-  std::set<string> expected{"advance", "process", "run", "open_ledger", "close_ledger",
-      "bucket_for", "lookup", "post", "scan", "credit", "debit", "rebate", "net", "fingerprint"};
-  std::set<string> runtime{"ledger_start", "allocate_pages", "release_pages"};
+  auto expected = app.functions;
+  std::set<string> runtime{"application_start", "allocate_pages", "release_pages"};
   std::vector<quality::Translation> code;
   Json functions = Json::object(), startup = Json::object();
   unsigned index = 0, recovered = 0;
@@ -188,10 +227,14 @@ Json Assess(const Tools& tools, const string& language, const string& level) {
   }
   Require(expected.empty() && runtime.empty() && report.at("written") == recovered &&
           report.at("refused") == index - recovered, report.dump());
-  Compare(tools, functions, code);
-  for (const auto name : {"advance", "bucket_for", "net", "fingerprint", "credit", "debit", "rebate"})
-    Require(functions.at(name).at("matched") == 6, string("lost behavior coverage: ") + name);
-  if (level != "-O0")
+  Compare(tools, app, functions, code);
+  for (const auto* group : {&app.scalars, &app.actions, &app.readers})
+    for (const auto& name : *group)
+      Require(functions.at(name).value("matched", 0) == (name == "merge_summary" ? 30 : 6) ||
+              (level == "-O0" && (name == "record_distance" || name == "merge_summary") &&
+               functions.at(name).value("refused", "") == "link_register_modified"),
+              "lost behavior coverage: " + name + " " + functions.at(name).dump());
+  if (app.name == "ledger" && level != "-O0")
     Require(functions.at("lookup").at("model_batches_matched") == 16, "lost lookup coverage");
   return {{"language", language}, {"optimization", level}, {"original_batches_matched", 16},
           {"whole_image", report}, {"business_recovered", code.size()},
@@ -199,8 +242,8 @@ Json Assess(const Tools& tools, const string& language, const string& level) {
 }
 }  // namespace
 
-int main(int argc, char** argv) {
-  Require(argc == 6, "expected cli compiler include native report");
+int main(int argc, char** argv) try {
+  Require(argc == 7, "expected cli compiler include native report application");
   for (auto tool : {"ccache", "clang", "aarch64-linux-gnu-ld", "qemu-aarch64"})
     if (!cli_fixture::Available(tool)) {
       std::cerr << "missing " << tool << '\n';
@@ -209,7 +252,8 @@ int main(int argc, char** argv) {
   const Tools tools{fs::absolute(argv[1]).string(), argv[2], argv[3], argv[4]};
   const auto path = fs::absolute(argv[5]);
   cli_fixture::Workspace workspace;
-  Json report{{"application", "ledger"}, {"target", "aarch64-linux-gnu"},
+  const auto app = Catalog(argv[6]);
+  Json report{{"application", app.name}, {"units", app.units}, {"target", "aarch64-linux-gnu"},
               {"compiler", RunChecked({"clang", "--version"})},
               {"linker", RunChecked({"aarch64-linux-gnu-ld", "--version"})},
               {"emulator", RunChecked({"qemu-aarch64", "--version"})}};
@@ -217,7 +261,7 @@ int main(int argc, char** argv) {
               (tools.native / "applications/runtime.S").string(), "-o", "runtime.o"});
   for (string language : {"c17", "c++20"})
     for (string level : {"-O0", "-O1", "-O2", "-O3", "-Os"}) {
-      auto result = Assess(tools, language, level);
+      auto result = Assess(tools, app, language, level);
       std::cout << language << ' ' << level << " recovered " << result.at("business_recovered")
                 << '/' << result.at("business_total") << std::endl;
       report["variants"].push_back(std::move(result));
@@ -227,4 +271,7 @@ int main(int argc, char** argv) {
   out.open(path);
   out << report.dump(2) << '\n';
   out.close();
+} catch (const std::exception& error) {
+  std::cerr << error.what() << '\n';
+  return 1;
 }

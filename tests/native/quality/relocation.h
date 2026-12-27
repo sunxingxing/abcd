@@ -21,6 +21,9 @@ static_assert(record_size == pointer_bytes + std::tuple_size_v<decltype(Trial::m
 // A target is a byte position, not an inferred access width. The source
 // trial owns the bounds and alignment of operations through each pointer.
 inline void Validate(const Trial& trial) {
+  for (auto offset : trial.buffer_offsets)
+    if (offset && (!trial.pointer || *offset >= trial.memory.size()))
+      throw std::invalid_argument(trial.symbol + ": invalid buffer argument");
   if (trial.relocations.empty()) return;
   if (!trial.pointer) throw std::invalid_argument(trial.symbol + ": relocation without a buffer argument");
   unsigned occupied = 0;

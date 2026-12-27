@@ -45,7 +45,11 @@ void EmitTrial(std::ostream& out, const Trial& trial, std::size_t index) {
   for (const auto& [slot, target] : trial.relocations)
     out << "  add x10,x9,#" << 32 + target << "\n  str x10,[x9,#" << 32 + slot << "]\n";
   out << (trial.pointer ? "  add x0,x9,#32\n" : "  ldr x0,[x9]\n")
-      << "  ldp x1,x2,[x9,#8]\n  bl \"" << trial.symbol << "\"\n"
+      << "  ldp x1,x2,[x9,#8]\n";
+  for (unsigned i = 0; i < trial.buffer_offsets.size(); ++i)
+    if (auto offset = trial.buffer_offsets[i])
+      out << "  add x" << i + 1 << ",x0,#" << *offset << '\n';
+  out << "  bl \"" << trial.symbol << "\"\n"
       << "  adrp x1," << row << "\n  add x1,x1,:lo12:" << row << '\n';
   // Recompute each expected address from the row label, never from the
   // callee's return registers. Validate the entire set before restoring it.

@@ -172,6 +172,9 @@ struct Trial {
   bool pointer = false;
   std::array<std::uint8_t, 64> memory{};
   std::vector<Relocation> relocations{};
+  // When present, X1 and X2 address the same observable buffer as X0.
+  // Offset zero aliases X0. An absent offset preserves the scalar argument.
+  std::array<std::optional<unsigned>, 2> buffer_offsets{};
 };
 struct Translation {
   string symbol;
