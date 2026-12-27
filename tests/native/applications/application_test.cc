@@ -1,0 +1,230 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "../quality/contract.h"
+#include "cli_fixture.h"
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <set>
+#include <string_view>
+
+namespace {
+namespace fs = std::filesystem;
+using cli_fixture::Require;
+using cli_fixture::RunChecked;
+using quality::Json;
+using std::string;
+using Word = std::uint32_t;
+
+// Independent flat model: no guest buckets, pointers or callback table.
+string Reference() {
+  string expected;
+  auto append = [&](Word word) {
+    for (unsigned shift = 0; shift < 32; shift += 8)
+      expected.push_back(static_cast<char>(word >> shift));
+  };
+  for (Word batch = 0; batch < 16; ++batch) {
+    struct Account { Word net = 0, events = 0; };
+    std::map<Word, Account> accounts;
+    Word dropped = 0, state = batch * 773;
+    for (Word i = 0; i < batch * 503; ++i) {
+      state = 1664525u * state + 1013904223u;
+      const Word id = (state >> 16) % 1021, amount = (state & 65535) + 1;
+      if (!accounts.contains(id) && accounts.size() == (batch % 2 ? 73 : 1021)) {
+        ++dropped;
+        continue;
+      }
+      auto& account = accounts[id];
+      ++account.events;
+      account.net += state % 3 == 0 ? amount : state % 3 == 1 ? -amount : amount / 4 - amount;
+    }
+    Word net = 0, fingerprint = 0;
+    for (auto [id, account] : accounts) {
+      net += account.net;
+      fingerprint += (id * 65537 + account.net) ^ (account.events * 8191);
+    }
+    append(1);
+    append(static_cast<Word>(accounts.size()));
+    append(dropped);
+    append(net);
+    append(fingerprint);
+  }
+  return expected;
+}
+
+struct Tools {
+  string cli, compiler;
+  fs::path include, native;
+};
+
+void Build(const Tools& tools, const string& language, const string& level) {
+  const auto dir = tools.native / "applications";
+  for (string unit : {"analysis", "store", "workload"}) {
+    RunChecked({"ccache", "clang", "--target=aarch64-linux-gnu", "-march=armv8-a",
+                "-ffreestanding", "-fno-builtin", "-fno-exceptions", "-g0", level,
+                "-x", language == "c17" ? "c" : "c++", "-std=" + language,
+                "-c", (dir / (unit + ".inc")).string(), "-o", unit + ".o"});
+  }
+  RunChecked({"aarch64-linux-gnu-ld", "-r", "analysis.o", "store.o", "workload.o",
+              "runtime.o", "-o", "ledger.o"});
+  RunChecked({"aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-e", "ledger_start",
+              "-o", "ledger", "ledger.o"});
+  Require(RunChecked({"qemu-aarch64", "ledger"}) == Reference(), "original ledger output");
+}
+
+unsigned Count(std::string_view text, std::string_view token) {
+  unsigned count = 0;
+  for (auto pos = text.find(token); pos != text.npos; pos = text.find(token, pos + token.size()))
+    ++count;
+  return count;
+}
+
+void ReplayLookup(const Tools& tools, const std::vector<quality::Translation>& code,
+                  unsigned index) {
+  std::ofstream out;
+  out.exceptions(std::ios::failbit | std::ios::badbit);
+  out.open("lookup.cc");
+  out << "#define ABCD_TEST_MEMORY_BYTES 32768\n"
+      << quality::HostRuntime(tools.native / "memory_state.inc");
+  for (const auto& item : code)
+    out << "void function_" << item.index << "(RegisterState&);\n";
+  for (const auto& item : code) out << item.text << '\n';
+  out << "constexpr auto recovered_lookup = function_" << index << ";\n"
+      << cli_fixture::Read(tools.native / "applications/lookup_check.inc");
+  out.close();
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-I", tools.include.string(),
+              "-c", "lookup.cc", "-o", "lookup.o"});
+  RunChecked({tools.compiler, "lookup.o", "-o", "lookup"});
+  RunChecked({"./lookup"});
+}
+
+void Compare(const Tools& tools, Json& functions, const std::vector<quality::Translation>& code) {
+  const std::set<string> actions{"credit", "debit", "rebate"};
+  const std::set<string> readers{"net", "fingerprint"};
+  std::vector<quality::Trial> trials;
+  for (const auto& item : code) {
+    const auto& name = item.symbol;
+    if (!actions.contains(name) && !readers.contains(name) &&
+        name != "advance" && name != "bucket_for") continue;
+    for (Word seed : {0u, 1u, 31u, 65535u, 0x80000000u, 0xffffffffu}) {
+      quality::Trial trial{name, {seed, seed, 0}, actions.contains(name) || readers.contains(name)};
+      for (unsigned i = 0; i < trial.memory.size(); ++i)
+        trial.memory[i] = static_cast<std::uint8_t>(seed + i * 73u);
+      trials.push_back(trial);
+    }
+  }
+  Require(!trials.empty(), "no differential targets");
+  const auto guest = quality::Guest(trials, "ledger.o");
+  const auto host = quality::Host(trials, code, tools.compiler, tools.include,
+                                  tools.native / "memory_state.inc");
+  std::size_t offset = 0;
+  for (std::size_t i = 0; i < code.size(); ++i) {
+    const auto& name = code[i].symbol;
+    auto& row = functions.at(name);
+    row["compiled"] = host[i].compiled;
+    if (!host[i].error.empty()) row["error"] = host[i].error;
+    unsigned matched = 0, total = 0;
+    for (const auto& trial : trials) {
+      if (trial.symbol != name) continue;
+      // Void callbacks have no X0 return contract. Compare all buffer bytes.
+      const auto skip = actions.contains(name) ? 8u : 0u;
+      const auto bytes = quality::record_size - skip;
+      if (host[i].ran && guest.compare(offset + skip, bytes, host[i].records,
+                                       total * quality::record_size + skip, bytes) == 0)
+        ++matched;
+      offset += quality::record_size;
+      ++total;
+    }
+    row["trials"] = total;
+    row["matched"] = matched;
+    if (name == "lookup") {
+      ReplayLookup(tools, code, code[i].index);
+      row["model_batches_matched"] = 16;
+    } else if (!total) {
+      row["unassessed"] = "requires_application_context";
+    }
+    Require(total == matched, name + ": " + row.dump());
+  }
+  Require(offset == guest.size(), "unaccounted guest records");
+}
+
+Json Assess(const Tools& tools, const string& language, const string& level) {
+  Build(tools, language, level);
+  const string dir = language + level;
+  const auto report = Json::parse(RunChecked({tools.cli, "d", "--json", "ledger", "-o", dir}));
+  const auto manifest = Json::parse(cli_fixture::Read(fs::path(dir) / "manifest.json"));
+  std::set<string> expected{"advance", "process", "run", "open_ledger", "close_ledger",
+      "bucket_for", "lookup", "post", "scan", "credit", "debit", "rebate", "net", "fingerprint"};
+  std::set<string> runtime{"ledger_start", "allocate_pages", "release_pages"};
+  std::vector<quality::Translation> code;
+  Json functions = Json::object(), startup = Json::object();
+  unsigned index = 0, recovered = 0;
+  for (const auto& entry : manifest.at("entries")) {
+    const auto name = entry.at("symbol").get<string>();
+    const bool system = runtime.erase(name);
+    Require(system || expected.erase(name), "unexpected symbol " + name);
+    Require(entry.at("id") == "function_" + std::to_string(index), "function index");
+    auto& row = (system ? startup : functions)[name];
+    row = entry;
+    if (entry.contains("source")) {
+      Require(!entry.contains("refused"), name);
+      auto source = cli_fixture::Read(fs::path(dir) / entry.at("source").get<string>());
+      Require(!source.empty(), name);
+      row.erase("source");
+      row["recovered_source"] = source;
+      row["register_tokens"] = Count(source, "s.x");
+      row["gotos"] = Count(source, "goto ");
+      if (!system) code.push_back({name, index, std::move(source)});
+      ++recovered;
+    } else {
+      Require(entry.contains("refused"), entry.dump());
+    }
+    ++index;
+  }
+  Require(expected.empty() && runtime.empty() && report.at("written") == recovered &&
+          report.at("refused") == index - recovered, report.dump());
+  Compare(tools, functions, code);
+  for (const auto name : {"advance", "bucket_for", "net", "fingerprint", "credit", "debit", "rebate"})
+    Require(functions.at(name).at("matched") == 6, string("lost behavior coverage: ") + name);
+  if (level != "-O0")
+    Require(functions.at("lookup").at("model_batches_matched") == 16, "lost lookup coverage");
+  return {{"language", language}, {"optimization", level}, {"original_batches_matched", 16},
+          {"whole_image", report}, {"business_recovered", code.size()},
+          {"business_total", functions.size()}, {"functions", functions}, {"runtime", startup}};
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+  Require(argc == 6, "expected cli compiler include native report");
+  for (auto tool : {"ccache", "clang", "aarch64-linux-gnu-ld", "qemu-aarch64"})
+    if (!cli_fixture::Available(tool)) {
+      std::cerr << "missing " << tool << '\n';
+      return 77;
+    }
+  const Tools tools{fs::absolute(argv[1]).string(), argv[2], argv[3], argv[4]};
+  const auto path = fs::absolute(argv[5]);
+  cli_fixture::Workspace workspace;
+  Json report{{"application", "ledger"}, {"target", "aarch64-linux-gnu"},
+              {"compiler", RunChecked({"clang", "--version"})},
+              {"linker", RunChecked({"aarch64-linux-gnu-ld", "--version"})},
+              {"emulator", RunChecked({"qemu-aarch64", "--version"})}};
+  RunChecked({"ccache", "clang", "--target=aarch64-linux-gnu", "-c",
+              (tools.native / "applications/runtime.S").string(), "-o", "runtime.o"});
+  for (string language : {"c17", "c++20"})
+    for (string level : {"-O0", "-O1", "-O2", "-O3", "-Os"}) {
+      auto result = Assess(tools, language, level);
+      std::cout << language << ' ' << level << " recovered " << result.at("business_recovered")
+                << '/' << result.at("business_total") << std::endl;
+      report["variants"].push_back(std::move(result));
+    }
+  std::ofstream out;
+  out.exceptions(std::ios::failbit | std::ios::badbit);
+  out.open(path);
+  out << report.dump(2) << '\n';
+  out.close();
+}

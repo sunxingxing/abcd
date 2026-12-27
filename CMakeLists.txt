@@ -831,6 +831,14 @@ if(ABCD_BUILD_TOOLS)
       tests/native/quality/quality_test.cc tests/native/quality/examples.cc
       tests/native/quality/assess.cc)
     target_link_libraries(native_quality_test PRIVATE native_execution_fixture)
+    add_executable(native_application_test tests/native/applications/application_test.cc)
+    target_link_libraries(native_application_test PRIVATE native_execution_fixture)
+    add_dependencies(native_application_test abc_structure)
+    add_test(NAME native_application_test COMMAND native_application_test
+      $<TARGET_FILE:abc_structure> "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_SOURCE_DIR}/include"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/native"
+      "${CMAKE_CURRENT_BINARY_DIR}/native-applications-$<CONFIG>.json")
+    set_tests_properties(native_application_test PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME native_quality_test COMMAND native_quality_test
       "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_SOURCE_DIR}/include"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/memory_state.inc"
