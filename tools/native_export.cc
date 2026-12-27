@@ -816,7 +816,24 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         }
         std::map<std::uint64_t, std::vector<std::size_t>> observed_tables;
         auto callback_tables = Json::array();
+        const auto observe_table = [&](artifact::VirtualAddress table) -> std::span<const std::size_t> {
+          auto [it, fresh] = observed_tables.try_emplace(table.value);
+          auto& targets = it->second;
+          if (fresh) {
+            targets = backend.InitialFunctionTable(table);
+            if (!targets.empty()) {
+              auto ids = Json::array();
+              for (const auto target : targets) ids.push_back(entries.at(target).at("id"));
+              callback_tables.push_back({{"base_va", table.value},
+                  {"stride", 8}, {"initial_targets", std::move(ids)}});
+            }
+          }
+          return targets;
+        };
+        if (callback_inputs.empty()) function_arguments.clear();
+        const artifact::CallbackForwarding forwarding(function_arguments);
         for (const auto& argument : function_arguments) {
+          if (std::holds_alternative<artifact::ForwardedInput>(argument.candidate)) continue;
           const auto input = callback_inputs.find(argument.callee);
           if (input == callback_inputs.end() || input->second.argument != argument.slot) continue;
           Json evidence{{"caller", entries.at(argument.caller).at("id")},
@@ -824,17 +841,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                         {"requires_abi_normal_returns", true},
                         {"basis", argument.file_slot ? "file_initial_value" : "register_value"}};
           if (const auto* table = std::get_if<artifact::VirtualAddress>(&argument.candidate)) {
-            auto [it, fresh] = observed_tables.try_emplace(table->value);
-            auto& targets = it->second;
-            if (fresh) {
-              targets = backend.InitialFunctionTable(*table);
-              if (!targets.empty()) {
-                auto ids = Json::array();
-                for (const auto target : targets) ids.push_back(entries.at(target).at("id"));
-                callback_tables.push_back({{"base_va", table->value},
-                    {"stride", 8}, {"initial_targets", std::move(ids)}});
-              }
-            }
+            const auto targets = observe_table(*table);
             if (targets.empty()) continue;
             callbacks.IncludeTable(argument.callee, *table, targets);
             evidence["basis"] = "indexed_file_table";
@@ -849,9 +856,38 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           entries.at(argument.callee)["callback_candidates"].push_back(std::move(evidence));
         }
         for (const auto& [receiver, site] : callback_inputs) {
+          auto& row = entries.at(receiver);
+          forwarding.Trace(receiver, site.argument, [&](const auto& seed, const auto& chain) {
+            Json path = Json::array();
+            for (const auto* hop : chain) {
+              const auto input = std::get<artifact::ForwardedInput>(hop->candidate);
+              path.push_back({{"caller", entries.at(hop->caller).at("id")},
+                              {"byte_offset", hop->offset}, {"input", input.slot},
+                              {"argument", hop->slot}, {"requires_frame_preservation", input.requires_frame_preservation}});
+            }
+            Json witness{{"caller", entries.at(seed.caller).at("id")}, {"byte_offset", seed.offset},
+                         {"argument", seed.slot}, {"via", std::move(path)}};
+            if (const auto* table = std::get_if<artifact::VirtualAddress>(&seed.candidate)) {
+              if (observe_table(*table).empty()) return;
+              witness["table_va"] = table->value;
+            } else {
+              witness["candidate"] = entries.at(std::get<std::size_t>(seed.candidate)).at("id");
+              if (seed.file_slot) witness["slot_va"] = *seed.file_slot;
+            }
+            auto& edge = row.at("call_summary").at("calls").at(site.index);
+            auto& group = row["forwarded_callbacks"];
+            if (group.is_null()) {
+              group = {{"byte_offset", edge.at("byte_offset")}, {"argument", site.argument},
+                       {"origin_scope", site.prefix_only ? "entry_prefix" : "abi_normal_paths"},
+                       {"requires_abi_normal_returns", true}, {"diagnostic_only", true}, {"exhaustive", false}};
+              edge["forwarded_group"] = "forwarded_callbacks";
+              if (row.contains("reading"))
+                row.at("reading").at("calls").at(site.index)["forwarded_group"] = "forwarded_callbacks";
+            }
+            group["witnesses"].push_back(std::move(witness));
+          });
           const auto summary = callbacks.For(receiver);
           if (!summary.targets) continue;
-          auto& row = entries.at(receiver);
           auto& edge = row.at("call_summary").at("calls").at(site.index);
           // The row owns a single candidate group. Both views reference it
           // without copying the table or changing first-hop resolution.

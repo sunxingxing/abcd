@@ -609,6 +609,34 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   if (level == "-O2" || level == "-O3")
     Require(candidate_sites >= (app.name == "ledger" ? 2u : 6u), "lost callback evidence");
   unsigned groups = 0, signatures = 0;
+  if (!ledger) {
+    const auto& receiver = functions.at("relax");
+    Require(receiver.contains("forwarded_callbacks") == (level == "-O0"),
+            "unexpected forwarding after inlining or missing wrapper");
+    if (level == "-O0") {
+      const auto& group = receiver.at("forwarded_callbacks");
+      const auto& seed = group.at("witnesses").at(0);
+      const auto& hop = seed.at("via").at(0);
+      Require(group.at("exhaustive") == false && group.at("diagnostic_only") == true &&
+              group.at("requires_abi_normal_returns") == true && group.at("argument") == 3 &&
+              group.at("byte_offset") == receiver.at("byte_offset") &&
+              group.at("witnesses").size() == 1 && seed.at("via").size() == 1 &&
+              seed.at("caller") == functions.at("plan_routes").at("id") && seed.at("argument") == 3 &&
+              hop.at("caller") == functions.at("shortest_paths").at("id") &&
+              hop.at("argument") == 3 && hop.at("input") == 3 && hop.at("requires_frame_preservation") == true &&
+              tables.size() == 1 && seed.at("table_va") == tables[0].at("base_va") &&
+              tables[0].at("initial_targets") == Json::array({functions.at("travel_time").at("id"),
+                  functions.at("economical").at("id"), functions.at("avoid_tolls").at("id")}) &&
+              !receiver.contains("guarded_dispatch") && !receiver.contains("callback_projection"), group.dump());
+      for (const auto* view : {"reading", "call_summary"}) {
+        const auto& calls = receiver.at(view).at("calls");
+        Require(std::ranges::count_if(calls, [&](const Json& edge) {
+          return edge.value("forwarded_group", "") == "forwarded_callbacks" &&
+                 edge.at("byte_offset") == group.at("byte_offset") && edge.at("transfer_resolution") == "unknown";
+        }) == 1, calls.dump());
+      }
+    }
+  }
   for (const auto& [name, row] : functions.items()) {
     const bool observed = row.contains("callback_candidates") || row.contains("callback_table_uses");
     Require(row.contains("callback_projection") == observed, name + ": missing or spurious projection");

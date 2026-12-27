@@ -599,10 +599,14 @@ struct Description {
 };
 struct ReturnUseSummary;
 // Site-specific evidence only. A file slot is never a runtime constant.
+struct ForwardedInput {
+  unsigned slot;
+  bool requires_frame_preservation;
+};
 struct FunctionArgument {
   std::size_t caller, offset, callee;
-  // Either a function index or the exact base of an indexed pointer table.
-  std::variant<std::size_t, VirtualAddress> candidate;
+  // Function index, base of an indexed pointer table, or caller input.
+  std::variant<std::size_t, VirtualAddress, ForwardedInput> candidate;
   unsigned slot;
   std::optional<std::uint64_t> file_slot;
 };

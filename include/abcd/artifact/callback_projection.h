@@ -11,6 +11,47 @@
 #include "abcd/artifact/frontend.h"
 
 namespace abcd::artifact {
+// Traverse only demanded receiver slots. Each origin gets one shortest
+// witness, even through recursive forwarding or a diamond of wrappers.
+// All pointers borrow the completed argument collection for this export.
+class CallbackForwarding {
+  using Slot = std::pair<std::size_t, unsigned>;
+  std::multimap<Slot, const FunctionArgument*> incoming_;
+
+ public:
+  explicit CallbackForwarding(std::span<const FunctionArgument> arguments) {
+    for (const auto& argument : arguments)
+      incoming_.emplace(Slot{argument.callee, argument.slot}, &argument);
+  }
+
+  template<class Visit>
+  void Trace(std::size_t receiver, unsigned argument, Visit visit) const {
+    struct Step {
+      Slot slot;
+      std::size_t next;
+      const FunctionArgument* edge;
+    };
+    const Slot root{receiver, argument};
+    std::set<Slot> seen{root};
+    std::vector<Step> pending{{root, 0, nullptr}};
+    std::vector<const FunctionArgument*> chain;
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+      const auto [first, last] = incoming_.equal_range(pending[i].slot);
+      for (auto it = first; it != last; ++it) {
+        const auto* edge = it->second;
+        if (const auto* input = std::get_if<ForwardedInput>(&edge->candidate)) {
+          const Slot from{edge->caller, input->slot};
+          if (seen.insert(from).second) pending.push_back({from, i, edge});
+        } else if (i) {
+          chain.clear();
+          for (auto step = i; step; step = pending[step].next) chain.push_back(pending[step].edge);
+          visit(*edge, chain);
+        }
+      }
+    }
+  }
+};
+
 // A projection of the observed helpers, never a closed dispatch set. Keep
 // storage widths separate from low-bit demand and original source types.
 class CallbackProjections {

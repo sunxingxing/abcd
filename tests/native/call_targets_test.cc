@@ -210,6 +210,15 @@ void CallbackArguments(const Tools& tools, bool big) {
       Function("pass_repeat", "adr x2,first_target\nadr x3,second_target\nbl repeat_input\nret") +
       Function("no_prefix", "1: blr x2\ncbnz x0,1b\nblr x3\nret") +
       Function("pass_no_prefix", "adr x2,first_target\nbl no_prefix\nret") +
+      Function("relay", "mov x2,x1\nbl dispatch\nret") +
+      Function("relay_twice", "mov x1,x3\nbl relay\nret") +
+      Function("seed_relay", "adr x3,first_target\nbl relay_twice\nret") +
+      Function("narrow_relay", "mov w2,w1\nbl dispatch\nret") +
+      Function("seed_narrow", "adr x1,wide_target\nbl narrow_relay\nret") +
+      Function("relay_cycle", "cbz x0,1f\nbl relay_cycle\nret\n1: bl dispatch\nret") +
+      Function("damaged", "sub sp,sp,#16\nstr x2,[sp]\nbl first_target\nstr w0,[sp,#4]\n"
+                          "ldr x2,[sp]\nbl dispatch\nadd sp,sp,#16\nret") +
+      Function("seed_damaged", "adr x2,wide_target\nbl damaged\nret") +
       Function("pass_mixed", "adr x2,first_target\nbl conflicting\nadr x2,wide_target\nbl conflicting\nret") +
       Function("pass_unknown", "adr x2,first_target\nbl missing\nadr x2,unknown_shape\nbl missing\nret") +
       Function("pass_table", "adrp x8,table\nadd x8,x8,:lo12:table\nldr x2,[x8,x1,lsl #3]\nbl table_only\nret") +
@@ -237,6 +246,16 @@ void CallbackArguments(const Tools& tools, bool big) {
   const string output = big ? "callbacks-be" : "callbacks-le";
   const auto rows = Entries(tools, "callbacks", output);
   const auto& dispatch = rows.at("dispatch");
+  const auto& forwarded = dispatch.at("forwarded_callbacks");
+  const auto& witnesses = forwarded.at("witnesses");
+  Require(forwarded.at("diagnostic_only") == true && forwarded.at("exhaustive") == false &&
+          forwarded.at("byte_offset") == 8 && witnesses.size() == 1 &&
+          witnesses[0].at("candidate") == rows.at("first_target").at("id") &&
+          witnesses[0].at("caller") == rows.at("seed_relay").at("id") &&
+          witnesses[0].at("via").size() == 2 &&
+          witnesses[0].at("via")[0].at("input") == 3 && witnesses[0].at("via")[0].at("argument") == 1 &&
+          witnesses[0].at("via")[1].at("input") == 1 && witnesses[0].at("via")[1].at("argument") == 2,
+          forwarded.dump());
   const auto& repeat = rows.at("repeat_input");
   const auto& bare = rows.at("no_prefix");
   Require(!bare.contains("entry_region") && !bare.contains("callback_projection") &&

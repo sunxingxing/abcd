@@ -872,9 +872,21 @@ class RegisterValues {
     Seal([&](Id block, unsigned reg) { return ReadValue(block, reg); });
     SealSpills();
     Solve();
+    RegisterFacts result;
+    const auto forward = [&](const Read& read, const Fact& fact) {
+      if (fact.kind != Kind::kInput || fact.bits || fact.index || fact.origin >= roles_.size)
+        return false;
+      result.reads.push_back({read.instruction, fact.origin, Purpose::kCallbackInput, read.argument});
+      return true;
+    };
+    if (calls_ && calls_->conditional_forwarding) {
+      // Keep this projection isolated even from other diagnostic address facts.
+      for (const auto& read : reads_)
+        if (read.purpose == Purpose::kCodeArgument) forward(read, values_[read.value].fact);
+      return result;
+    }
     const AddressOrigins origins{values_, uses_};
     graph::PhiOriginSearch unique(origins, &memory_);
-    RegisterFacts result;
     if (flow_.track_inputs && !flow_.track_bases && !flow_.stack_indices &&
         !flow_.unwind_frame && !flow_.link_modifiers && !calls_)
       result.address_uses.reserve(reads_.size());
@@ -900,6 +912,7 @@ class RegisterValues {
       }
       if (read.purpose == Purpose::kPointerSlot || read.purpose == Purpose::kPointerIndex) continue;
       if (read.purpose == Purpose::kCodeArgument) {
+        if (forward(read, fact)) continue;
         if (fact.kind == Kind::kExact) {
           result.reads.push_back({read.instruction, fact.bits, read.purpose, read.argument});
           continue;
@@ -1475,6 +1488,10 @@ class RegisterValues {
       }
     }
     if (op.op == Op::kCall && op.PlainDirectCall()) {
+      if (calls_ && calls_->conditional_forwarding) {
+        slots.PrivateCall();
+        return;
+      }
       auto preserves = [site](auto& calls) {
         while (!calls.empty() && calls.front().site < site) calls = calls.subspan(1);
         return !calls.empty() && calls.front().site == site && calls.front().preserves_caller_frame;

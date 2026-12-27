@@ -61,7 +61,7 @@ struct RegisterFacts {
   enum class Purpose {
     kStackIndex, kCallTarget, kFrameBase, kUnwindFrame, kAddressIndex, kLinkSite, kForwardedAddress,
     kFrameArgument, kStoredInput, kDerivedArgument, kForwardedWord, kAddressUpdate, kEntryTarget,
-    kCodeArgument, kPointerSlot, kPointerIndex, kPointerTable,
+    kCodeArgument, kPointerSlot, kPointerIndex, kPointerTable, kCallbackInput,
     kEnvironmentConstant, kEnvironmentInput, kStopConstant, kForwardedConstant
   };
   struct Read {
@@ -115,6 +115,8 @@ struct CallDomain {
   std::uint64_t start;
   bool fixed;
   bool collect_arguments = false;
+  // Reading-only projection. No address or strict fact may escape this mode.
+  bool conditional_forwarding = false;
 };
 // Sorted, borrowed site proofs. No summaries are available during target
 // discovery or when analyzing a distinct exceptional entry.

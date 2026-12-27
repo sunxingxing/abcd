@@ -1274,14 +1274,24 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     // but a child prevented the ABI walk. Project the actual argument
     // definitions on this same graph. No speculative value enters a proof.
     const auto& flow = root.flow;
-    if (arguments && inputs && model_ == AddressModel::kFixed && flow.materializes_address &&
+    if (arguments && inputs && model_ == AddressModel::kFixed &&
         !flow.has_register_targets && !functions_[index].exceptions &&
         !functions_[index].fragmented_instructions) {
       using Purpose = RegisterFacts::Purpose;
       const auto start = std::get<artifact::VirtualAddress>(functions_[index].start).value;
-      const auto facts = ProveRegisterReads(flow, target_.roles, CallDomain{start, true, true}, inputs);
+      // Without an address seed only entry identities are of interest.
+      // Conditional frame survival cannot justify a target or a file read.
+      const bool conditional = !flow.materializes_address && flow.calls.size() > 1;
+      const auto facts = ProveRegisterReads(flow, target_.roles, CallDomain{start, true, true, conditional}, inputs);
       for (const auto& read : facts.reads) {
         const auto& point = flow.graph[read.instruction];
+        if (read.purpose == Purpose::kCallbackInput && read.value < 32 && (inputs & (1u << read.value))) {
+          arguments->push_back({index, point.Word(read.instruction) * 4, point.target,
+                                artifact::ForwardedInput{static_cast<unsigned>(read.value), conditional},
+                                read.argument, {}});
+          continue;
+        }
+        if (!flow.materializes_address) continue;
         if (read.purpose == Purpose::kPointerTable) {
           arguments->push_back({index, point.Word(read.instruction) * 4, point.target,
                                 artifact::VirtualAddress{read.value}, read.argument, {}});
