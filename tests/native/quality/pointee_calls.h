@@ -300,7 +300,7 @@ inline void Score(Json& row, std::string_view code, std::string_view callee, std
   count("verified_pointee_calls", verified, 1);
   pointee_evidence::ScorePointerField(row, code, source, e.entry_reads,
       verified && e.entry_reads.size() == 1 && e.entry_reads.front() == e.local.definition &&
-      e.local.definition == e.argument.definition);
+      e.local.definition == e.argument.definition, {e.local.definition, e.argument.definition});
   count("exact_pointee_calls", exact, 1);
   count("call_pointee_layouts", matched, expected.has_value());
   count("published_call_pointee_layouts", matched, published);

@@ -316,7 +316,13 @@ string AddressName(unsigned definition, const Json& returns) {
 
 // All the record consumers in this fixture take only address arguments.
 // Group operands by instruction so two slots cannot pass as two calls.
-void CheckConsumption(const Json& layout, const Json& uses, const Json& returns, string code) {
+string FieldType(const Json& member) {
+  return member.contains("uses") && member.at("uses").value("address", false)
+             ? "GuestAddressField" : "GuestField<" + member.at("bits").dump() + ">";
+}
+
+void CheckConsumption(const Json& layout, const Json& uses, const Json& returns, string code,
+                      const string& load_expression) {
   std::erase_if(code, [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; });
   auto id = [](const Json& offset) { return std::to_string(offset.get<unsigned>() / 4 + 1); };
   const auto& definitions = layout.at("definitions");
@@ -326,7 +332,7 @@ void CheckConsumption(const Json& layout, const Json& uses, const Json& returns,
   Require(pos != string::npos && pos == code.rfind(declaration), code);
   const auto first_view = code.find("const" + type + "pointee", pos);
   for (const auto& member : layout.at("members")) {
-    const auto field = "GuestField<" + member.at("bits").dump() + ">field_" +
+    const auto field = FieldType(member) + "field_" +
                        member.at("displacement").dump() + "{";
     pos = code.find(field, pos);
     Require(pos < first_view && first_view != string::npos, code);
@@ -334,8 +340,7 @@ void CheckConsumption(const Json& layout, const Json& uses, const Json& returns,
   for (const auto& definition : definitions) {
     const auto number = id(definition);
     const auto address = AddressName(definition.get<unsigned>(), returns);
-    const auto load = code.find("constu64" + address + "=" +
-                                (address.starts_with("loaded_") ? "s.load_le<64>(" : ""), pos);
+    const auto load = code.find("constu64" + address + "=" + load_expression, pos);
     const string view = "const" + type + "pointee" + number + "{" + address + "};";
     pos = code.find(view, load);
     Require(load < pos && pos != string::npos && pos == code.rfind(view), code);
@@ -392,7 +397,7 @@ void CheckReturnView(std::size_t target, const Json* summary, string code) {
     string text = "struct" + type + "{u64address;";
     for (const auto& member : members) {
       const auto offset = member.at("displacement").dump();
-      text += "abcd::native::GuestField<" + member.at("bits").dump() + ">field_" + offset +
+      text += "abcd::native::" + FieldType(member) + "field_" + offset +
               "{address" + (offset == "0" ? "" : "+" + offset + "ull") + "};";
     }
     return text + "};";
@@ -632,7 +637,14 @@ void CheckExport(const string& cli) {
       Require(body.at("local_dereferences") == it->second, body.dump());
     else
       Require(!body.contains("local_dereferences"), body.dump());
-    if (name == "slice_count") {
+    if (name == "nested_pointer") {
+      const Json layout{{"definition", 0}, {"stride_bytes", 0},
+                        {"members", Json::array({field(8, 64, "address")})}};
+      Require(body.at("pointee_layouts") == Json::array({layout}), body.dump());
+      const auto view = text.find("GuestAddressField cell1{loaded_address1 + 8ull};");
+      const auto load = text.find("loaded_address2 = cell1.load_le(s);");
+      Require(view < load && load != string::npos, text);
+    } else if (name == "slice_count") {
       const Json layout{{"definition", 4}, {"stride_bytes", 16},
                         {"members", Json::array({field(0, 32)})}};
       Require(body.at("pointee_layouts") == Json::array({layout}), body.dump());
@@ -666,7 +678,11 @@ void CheckExport(const string& cli) {
     Require(!body.contains("reloaded_pointee_layouts"), body.dump());
     if (const auto it = records.find(name); it != records.end()) {
       Require(body.value("call_pointee_layouts", Json::array()) == Json::array({it->second}), body.dump());
-      CheckConsumption(it->second, expected.at(name), returns, text);
+      const string load = name == "two_reloads" ? "s.load_le<64>(" :
+                          name == "nested_pointer" ? "cell1.load_le(s);" :
+                          name == "loaded_container" ? "field7.load_le(s);" :
+                          name == "two_slots" || name == "two_sites" ? "field6.load_le(s);" : "";
+      CheckConsumption(it->second, expected.at(name), returns, text, load);
     } else {
       Require(!body.contains("call_pointee_layouts") && text.find("CallRecord") == string::npos,
               body.dump() + text);

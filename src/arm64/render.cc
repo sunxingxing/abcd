@@ -1453,14 +1453,20 @@ string DeclareArray(unsigned base, std::uint64_t stride, const string& element =
          to_string(base) + "{" + InputAddress(base) + "};\n";
 }
 
-string DeclareFieldArray(std::uint64_t stride, unsigned bits, const string& name, const string& origin) {
-  const auto type = stride == bits / 8 ? "abcd::native::GuestArray<" + to_string(bits) + ">"
-      : ArrayType(stride, "abcd::native::GuestField<" + to_string(bits) + ">");
+string FieldType(unsigned bits, bool address) {
+  if (address && bits == 64) return "abcd::native::GuestAddressField";
+  return "abcd::native::GuestField<" + to_string(bits) + ">";
+}
+
+string DeclareFieldArray(std::uint64_t stride, unsigned bits, const string& name, const string& origin,
+                         bool address = false) {
+  const auto type = !address && stride == bits / 8 ? "abcd::native::GuestArray<" + to_string(bits) + ">"
+      : ArrayType(stride, FieldType(bits, address));
   return "  const " + type + " " + name + "{" + origin + "};\n";
 }
 
-void AppendField(string& body, unsigned bits, std::int64_t offset, bool relative) {
-  body += "abcd::native::GuestField<" + to_string(bits) + "> field_" + to_string(offset);
+void AppendField(string& body, unsigned bits, std::int64_t offset, bool relative, bool address = false) {
+  body += FieldType(bits, address) + " field_" + to_string(offset);
   if (relative) body += "{" + Adjusted("address", offset) + "}";
   body += ";\n";
 }
@@ -1469,7 +1475,7 @@ template<class Field>
 void DeclareField(string& body, string& values, const string& origin,
                   const Field& field, std::int64_t parent, std::size_t indent) {
   body.append(indent, ' ');
-  AppendField(body, field.bits, field.displacement - parent, origin.empty());
+  AppendField(body, field.bits, field.displacement - parent, origin.empty(), field.uses.address);
   if (origin.empty()) return;
   if (!values.empty()) values += ", ";
   values += "{" + Adjusted(origin, field.displacement) + "}";
@@ -1544,9 +1550,7 @@ void DeclareAddressViews(string& body, const native::ControlLayout& plan) {
     for (const auto& shape : plan.parameter_layouts) {
       if (!(plan.scalar_fields & (1u << shape.base))) continue;
       const auto& field = shape.members->front();
-      const auto type = field.uses.address && field.bits == 64 ? "GuestAddressField" :
-                        "GuestField<" + to_string(field.bits) + ">";
-      body += "  const abcd::native::" + type + " field" +
+      body += "  const " + FieldType(field.bits, field.uses.address) + " field" +
               to_string(shape.base) + "{" + Adjusted(InputAddress(shape.base), field.displacement) + "};\n";
     }
   }
@@ -1640,7 +1644,7 @@ string CallRecordType(const artifact::CallPointeeLayout& layout) {
 void AppendFields(string& declaration, const artifact::AddressMembers& members, const string& indent) {
   for (const auto& member : members) {
     declaration += indent + "  ";
-    AppendField(declaration, member.bits, member.displacement, true);
+    AppendField(declaration, member.bits, member.displacement, true, member.uses.address);
   }
 }
 
@@ -1661,11 +1665,11 @@ string DeclarePointee(const artifact::PointeeLayout& layout, const string& origi
   const auto name = PointeeName(layout);
   if (layout.ScalarCell()) {
     const auto& field = layout.members.front();
-    return "  const abcd::native::GuestField<" + to_string(field.bits) + "> " + name +
+    return "  const " + FieldType(field.bits, field.uses.address) + " " + name +
            "{" + Adjusted(origin, field.displacement) + "};\n";
   }
   if (const auto bits = layout.LeadingFieldBits())
-    return DeclareFieldArray(layout.stride, bits, name, origin);
+    return DeclareFieldArray(layout.stride, bits, name, origin, layout.members.front().uses.address);
   if (layout.stride) {
     const auto type = ElementType(layout);
     return DeclareRecord(type, layout.members) + "  const " + ArrayType(layout.stride, type) +

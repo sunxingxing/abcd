@@ -92,7 +92,14 @@ void CheckNested() {
   Site(s, 4, 12, {0, 8, true, false, {.zero_to_32 = true}});
   Site(s, 4, 20, {8, 16, false, true});
   Site(s, 4, 24, {1, 8, true, false, {.sign_to_64 = true}});
-  Layout(s, 4, 0, {{0, 8, true, false, {.zero_to_32 = true}},
+  Check(s.pointee_layouts.size() == 2 && s.pointee_layouts[0].definition == 0 &&
+        s.pointee_layouts[0].ScalarCell() &&
+        s.pointee_layouts[0].members == AddressMembers{{0, 64, true, false, {.address = true}}});
+  const auto link = s.text.find("loaded_address2 = cell1.load_le(s);");
+  Check(s.text.find("GuestAddressField cell1{loaded_address1};") < link && link != string::npos);
+  const auto& target = s.pointee_layouts[1];
+  Check(target.definition == 4 && !target.stride &&
+        target.members == AddressMembers{{0, 8, true, false, {.zero_to_32 = true}},
                    {1, 8, true, false, {.sign_to_64 = true}},
                    {8, 16, true, true, {.sign_to_32 = true}}});
   Check(s.parameter_layouts.size() == 1 && s.address_fields.empty());

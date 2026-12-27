@@ -52,7 +52,7 @@ inline std::vector<artifact::PointeeLayout> ExpectedLayouts(const Observation& o
   for (const auto& [definition, group] : groups) {
     if (group.conflict || !group.stride) continue;
     const auto stride = *group.stride;
-    if (!stride && group.fields.size() == 1) continue;
+    if (!stride && group.fields.size() == 1 && !group.fields.begin()->second.uses.address) continue;
     artifact::AddressMembers members;
     std::int64_t end = 0;
     for (const auto& [start, field] : group.fields) {
@@ -91,7 +91,7 @@ inline std::vector<artifact::ReloadedPointeeLayout> ExpectedReloads(
   for (auto& layout : ExpectedLayouts(projected)) {
     const auto store = layout.definition;
     const auto& definitions = roots.at(store);
-    if (excluded_stores.contains(store) || definitions.size() < 2) continue;
+    if (excluded_stores.contains(store) || definitions.size() < 2 || layout.members.size() < 2) continue;
     const auto displacement = observed.origins.at(*definitions.begin()).displacement;
     result.push_back({store, displacement, {definitions.begin(), definitions.end()},
                       std::move(layout.members)});
@@ -168,15 +168,21 @@ inline bool Rendered(const artifact::ReloadedPointeeLayout& layout,
 // Both corpora use X0 as the enclosing object. The independent walk
 // distinguishes a direct use from reloading a pointer through the frame.
 inline void ScorePointerField(Json& row, std::string_view code, const artifact::Source* source,
-                              const std::vector<std::size_t>& reads, bool consumed) {
+                              const std::vector<std::size_t>& reads, bool consumed,
+                              const std::vector<std::size_t>& direct_uses,
+                              const Observation* observed = nullptr) {
   const auto access = reads.size() == 1 ? DecodeTransfer(Word(code, reads.front())) : std::nullopt;
   const bool expected = consumed && access && access->read && access->bits == 64 && !access->index.width;
   string text = source ? source->text : "";
   std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; });
   constexpr std::string_view type = "abcd::native::GuestAddressField";
-  std::size_t declarations = 0;
-  for (auto at = text.find(type); at != string::npos; at = text.find(type, at + type.size()))
-    ++declarations;
+  auto occurrences = [&](std::string_view token) {
+    std::size_t count = 0;
+    for (auto at = text.find(token); at != string::npos; at = text.find(token, at + token.size()))
+      ++count;
+    return count;
+  };
+  const auto declarations = occurrences("constabcd::native::GuestAddressFieldfield0{");
   bool matched = false;
   if (expected && source && source->scalar_fields == 1 && source->parameter_layouts.size() == 1) {
     const auto& layout = source->parameter_layouts.front();
@@ -192,6 +198,50 @@ inline void ScorePointerField(Json& row, std::string_view code, const artifact::
   }
   row["metrics"]["pointer_fields"] = {{"matched", unsigned(matched)}, {"total", unsigned(expected)}};
   row["metrics"]["published_pointer_fields"] = {{"matched", unsigned(matched)}, {"total", declarations}};
+  std::size_t fields = 0, hits = 0;
+  if (reads.size() > 1) {
+    for (const auto pc : reads) {
+      if (std::ranges::find(direct_uses, pc) == direct_uses.end()) continue;
+      ++fields;
+      const auto member = DecodeTransfer(Word(code, pc));
+      if (!member || member->bits != 64 || member->index.width || !source) continue;
+      const auto name = "field_" + std::to_string(member->displacement);
+      const auto definition = "loaded_address" + std::to_string(pc / 4 + 1);
+      const auto load = definition + "=record0." + name + ".load_le(s);";
+      const auto declaration = string(type) + name + ";";
+      if (occurrences(declaration) == 1 && occurrences(load) == 1 &&
+          text.find(declaration) < text.find(load) &&
+          std::ranges::any_of(source->address_fields, [&](const auto& field) {
+            return !field.base && field.displacement == member->displacement &&
+                   field.bits == 64 && field.uses.address;
+          })) ++hits;
+    }
+  }
+  row["metrics"]["record_pointer_fields"] = {{"matched", hits}, {"total", fields}};
+  row["metrics"]["published_record_pointer_fields"] =
+      {{"matched", hits}, {"total", occurrences("abcd::native::GuestAddressFieldfield_")}};
+  if (!observed) return;
+  // Follow each intermediate link by the precise loaded value. Using the
+  // outer pointer again would be wrong even if both addresses happened to agree.
+  std::size_t links = 0, linked = 0;
+  for (const auto& site : observed->sites) {
+    if (site.index.width || !site.member.uses.address) continue;
+    ++links;
+    const auto input = std::to_string(site.definition / 4 + 1);
+    const auto output = std::to_string(site.offset / 4 + 1);
+    const auto delta = site.member.displacement;
+    const auto offset = delta ? "+" + std::to_string(delta) + "ull" : "";
+    const auto cell = "cell" + input;
+    const auto declaration = "const" + string(type) + cell + "{loaded_address" + input + offset + "};";
+    const auto read = "loaded_address" + output + "=" + cell + ".load_le(s);";
+    if (occurrences(declaration) == 1 && occurrences(cell + ".load_le(s)") == 1 &&
+        text.find("loaded_address" + input + "=") < text.find(declaration) &&
+        text.find(declaration) < text.find(read) && text.find(read) != string::npos)
+      ++linked;
+  }
+  row["metrics"]["nested_pointer_fields"] = {{"matched", linked}, {"total", links}};
+  row["metrics"]["published_nested_pointer_fields"] =
+      {{"matched", linked}, {"total", occurrences("constabcd::native::GuestAddressFieldcell")}};
 }
 
 inline void Score(Json& row, std::string_view code, const artifact::Source* source) {
@@ -219,11 +269,13 @@ inline void Score(Json& row, std::string_view code, const artifact::Source* sour
     row["metrics"][name] = {{"matched", matched}, {"total", total}};
   };
   ratio("verified_pointees", verified, 1);
+  std::vector<std::size_t> direct;
+  if (verified)
+    for (const auto& site : observed.sites) direct.push_back(site.definition);
   ScorePointerField(row, code, source, observed.entry_reads,
-                    verified && observed.entry_reads.size() == 1 &&
-                    std::ranges::any_of(observed.sites, [&](const auto& site) {
-                      return site.definition == observed.entry_reads.front();
-                    }));
+                    observed.entry_reads.size() == 1 &&
+                    std::ranges::find(direct, observed.entry_reads.front()) != direct.end(), direct,
+                    verified ? &observed : nullptr);
 
   // Each expected key is unique (instruction PC or load PC). Consume it
   // only on a full match, so duplicate and conflicting rows cost precision
@@ -307,29 +359,37 @@ inline void Check() {
   correct.local_dereferences = {{0, 4, {8, 64, true, false, {.address = true}}, {}},
                                 {4, 12, {0, 32, true, false}, {}},
                                 {4, 16, {8, 64, true, false}, {}}};
-  correct.pointee_layouts = {{4, 0, {{0, 32, true, false}, {8, 64, true, false}}}};
+  correct.pointee_layouts = {{0, 0, {{8, 64, true, false, {.address = true}}}},
+                            {4, 0, {{0, 32, true, false}, {8, 64, true, false}}}};
   metric(score(nested, &correct), "exact_pointees", 1, 1);
+  correct.text = "const u64 loaded_address1 = field0.load_le(s);"
+                 "const abcd::native::GuestAddressField cell1{loaded_address1 + 8ull};"
+                 "const u64 loaded_address2 = cell1.load_le(s);";
+  metric(score(nested, &correct), "nested_pointer_fields", 1, 1);
+  auto misbound = correct;
+  misbound.text.replace(misbound.text.find("{loaded_address1"), 16, "{loaded_address3");
+  metric(score(nested, &misbound), "nested_pointer_fields", 0, 1);
   metric(score(nested, nullptr), "local_dereferences", 0, 3);
   auto wrong = correct;
   wrong.local_dereferences[0].member.uses.address = false;
   wrong.local_dereferences[1].definition = 0;
   wrong.local_dereferences[2].member.displacement = 4;
-  wrong.pointee_layouts.front().definition = 0;
+  wrong.pointee_layouts.back().definition = 0;
   auto row = score(nested, &wrong);
   metric(row, "local_dereferences", 0, 3);
-  metric(row, "pointee_layouts", 0, 1);
+  metric(row, "pointee_layouts", 1, 2);
   wrong = correct;
   wrong.local_dereferences.back().offset = 20;
   wrong.pointee_layouts.front().members.back().bits = 32;
   row = score(nested, &wrong);
   metric(row, "local_dereferences", 2, 3);
-  metric(row, "pointee_layouts", 0, 1);
+  metric(row, "pointee_layouts", 1, 2);
   wrong = correct;
   wrong.local_dereferences.push_back(correct.local_dereferences.front());
   wrong.pointee_layouts.push_back(correct.pointee_layouts.front());
   row = score(nested, &wrong);
   metric(row, "published_local_dereferences", 3, 4);
-  metric(row, "published_pointee_layouts", 1, 2);
+  metric(row, "published_pointee_layouts", 2, 3);
   metric(row, "exact_pointees", 0, 1);
 
   // LDRSH W0,[X8,W1,UXTW #1]. The signed load has an unsigned index.
@@ -372,7 +432,7 @@ inline void Check() {
   split.local_dereferences = {{0, 8, {0, 32, true, false}, {}}, {4, 12, {8, 64, true, false}, {}}};
   metric(score(distinct, &split), "exact_pointees", 1, 1);
   split.pointee_layouts = correct.pointee_layouts;
-  metric(score(distinct, &split), "published_pointee_layouts", 0, 1);
+  metric(score(distinct, &split), "published_pointee_layouts", 0, 2);
 
   // Repeated fields combine directions, never an inferred update bit.
   const auto mutate = words({0xf9400008, 0xb9400109, 0x11000529, 0xb9000109, 0xf9400500, ret});

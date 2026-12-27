@@ -2421,9 +2421,11 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 34;
+  report["schema"] = 35;
   report["pointee_calls"]["contract"] = {
       {"verified_pointee_calls", "Linked argument, field operand and independent callee observation."},
+      {"record_pointer_fields", "Physical pointer fields consumed locally or at a linked call."},
+      {"published_record_pointer_fields", "Confirmed fields among emitted address members."},
       {"pointer_fields", "Single entry field load used directly for a local access and a call."},
       {"published_pointer_fields", "Verified entry pointer loads among all emitted guest address fields."},
       {"exact_pointee_calls", "Every local and remote use and layout agrees, including rejection cases."},
@@ -2432,6 +2434,10 @@ int Main(int argc, char** argv) {
       {"rendered_call_pointees", "Local field and by-value argument use their own materialized views."}};
   report["pointees"]["contract"] = {
       {"verified_pointees", "Independent instruction walk covers all memory bases in the function."},
+      {"record_pointer_fields", "Physical pointer fields used directly by a later memory operation."},
+      {"nested_pointer_fields", "Intermediate pointer reads preserve their loaded base and destination."},
+      {"published_nested_pointer_fields", "Verified intermediate reads among emitted pointer cells."},
+      {"published_record_pointer_fields", "Confirmed fields among emitted address members."},
       {"pointer_fields", "Single entry field load used directly as an address."},
       {"published_pointer_fields", "Verified entry pointer loads among all emitted guest address fields."},
       {"local_dereferences", "Physical load, transfer, access interpretation and original index definition."},
@@ -2698,7 +2704,8 @@ int Main(int argc, char** argv) {
            {"recompiled", 50}, {"executed", 50}, {"abi_signature", 50}, {"machine_abi_signature", 50},
            {"verified_pointee_calls", 40}, {"exact_pointee_calls", 40}, {"call_pointee_layouts", 20},
            {"published_call_pointee_layouts", 20}, {"rendered_call_pointees", 20},
-           {"pointer_fields", 24}, {"published_pointer_fields", 24}}) {
+           {"pointer_fields", 24}, {"published_pointer_fields", 24},
+           {"record_pointer_fields", 16}, {"published_record_pointer_fields", 16}}) {
     const auto& score = pointee_calls.at("metrics").at(key);
     Require(score.at("matched") == total && score.at("total") == total,
             string("incomplete cross-function evidence for ") + key + ": " + score.dump());
@@ -2721,7 +2728,11 @@ int Main(int argc, char** argv) {
   for (const auto* key : {"pointer_fields", "published_pointer_fields"})
     require_pointees(key, 40);
   for (const auto* key : {"pointee_layouts", "published_pointee_layouts"})
-    require_pointees(key, 42);
+    require_pointees(key, 50);
+  for (const auto* key : {"record_pointer_fields", "published_record_pointer_fields"})
+    require_pointees(key, 16);
+  for (const auto* key : {"nested_pointer_fields", "published_nested_pointer_fields"})
+    require_pointees(key, 8);
   for (const auto* key : {"reloaded_pointee_layouts", "published_reloaded_pointee_layouts",
                           "rendered_reloaded_pointees"})
     require_pointees(key, 8);

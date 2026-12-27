@@ -292,7 +292,9 @@ struct PointeeLayout {
 
   // One fixed cell proves a reusable address, never a record or array.
   bool ScalarCell() const {
-    return !stride && members.size() == 1 && members.front().read && members.front().write;
+    if (stride || members.size() != 1) return false;
+    const auto& field = members.front();
+    return field.read && (field.write || (field.bits == 64 && field.uses.address));
   }
 
   // Only a field at offset zero can also supply the original element

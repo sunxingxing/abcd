@@ -245,6 +245,8 @@ void CheckAddressPropagation() {
         first.loads == 1 && !first.uses.address);
   CHECK(second.base == 0 && second.displacement == 8 && second.bits == 64 &&
         second.loads == 2 && second.uses.address);
+  CHECK(local.text.find("GuestField<64> field_0;") != string::npos);
+  CHECK(local.text.find("GuestAddressField field_8;") != string::npos);
   const auto warm = Recover(index, 2);
   CHECK(warm.parameter_layouts.size() == 1 && warm.parameter_layouts.front().members == shape.members);
   CHECK(*shape.members == fields);

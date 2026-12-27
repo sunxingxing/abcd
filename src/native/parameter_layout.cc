@@ -980,7 +980,8 @@ void PlanPointees(const Flow& flow, const RegisterFacts& facts, ControlLayout& l
     const auto* shape = std::get_if<ParameterLayout>(&calls.front().layout);
     if (!shape || shape->index.width || shape->members->size() < 2) return;
   }
-  if (uses.size() == 1 && !uses.front().index.width && calls.empty()) return;
+  if (uses.size() == 1 && !uses.front().index.width && !uses.front().member.uses.address &&
+      calls.empty()) return;
   auto definition = [&](std::size_t i) { return calls[i].definition; };
   std::vector<std::size_t> by_definition;
   by_definition.reserve(calls.size());
@@ -1008,7 +1009,9 @@ void PlanPointees(const Flow& flow, const RegisterFacts& facts, ControlLayout& l
     remaining = remaining.subspan(nargs);
     const auto index = count ? fields.front()->index : calls[args.front()].index;
     const auto stride = index.Stride();
-    if (!stride && count < 2) continue;
+    // One pointer read can establish a typed link to another definition.
+    // Keep that link separate from the fields observed through its result.
+    if (!stride && count < 2 && (!count || !fields.front()->member.uses.address)) continue;
     auto members = CollectPointeeMembers(fields, stride);
     if (count && members.empty()) continue;
     const auto combined = stride && nargs ? CallElementMembers(layout, args, members, index) : nullptr;

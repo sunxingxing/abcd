@@ -149,6 +149,7 @@ void CheckIndexSites() {
   Sites(nested, {{0, 8, {0, 64, true, false, {.address = true}}, doubleword, 4},
                  {8, 12, code, {}, std::nullopt}});
   Layout(nested, 0, 8, {{0, 64, true, false, {.address = true}}});
+  Check(nested.text.find("AddressArray<8, abcd::native::GuestAddressField>") != std::string::npos);
 }
 
 void CheckIntervals() {
