@@ -116,6 +116,9 @@ constexpr Example examples[] = {
     {"returned_shifted", "str x30,[sp,#-16]!\nbl fetch_pointer\nmov x4,x0\n"
                          "ldr x30,[sp],#16\nb inner_container"},
     {"tail_fetch", "b fetch_pointer"},
+    {"relay", "str x30,[sp,#-16]!\nbl tail_fetch\nldr x30,[sp],#16\nret"},
+    {"use_relay", "str x30,[sp,#-16]!\nbl relay\nldr w0,[x0,#40]\nldr x30,[sp],#16\nret"},
+    {"use_adjusted", "str x30,[sp,#-16]!\nbl result_arithmetic\nldr w0,[x0,#48]\nldr x30,[sp],#16\nret"},
     {"returned_nested", "str x30,[sp,#-16]!\nbl fetch_pointer\nldr x8,[x0,#24]\n"
                         "ldr w0,[x8,#4]\nldr x30,[sp],#16\nret"},
     {"returned_vector", "str x30,[sp,#-16]!\nbl fetch_pointer\nldr x8,[x0,#32]\n"
@@ -504,6 +507,8 @@ void CheckExport(const string& cli, const string& compiler) {
     return {{"definition", definition}, {"target", targets.at(producer)}, {"result_register", 0}};
   };
   const std::map<string, Json> returned{
+      {"use_relay", Json::array({result(4, "relay")})},
+      {"use_adjusted", Json::array({result(4, "result_arithmetic")})},
       {"returned_nested", Json::array({result(4, "fetch_pointer")})},
       {"returned_vector", Json::array({result(4, "fetch_pointer")})},
       {"returned_fields", Json::array({result(4, "fetch_pointer")})},
@@ -589,6 +594,8 @@ void CheckExport(const string& cli, const string& compiler) {
   vector_item["offset"] = 16;
   signed_word["uses"]["sign_to_64"] = true;
   const std::map<string, Json> sites{
+      {"use_relay", Json::array({site(4, 8, field(40, 32))})},
+      {"use_adjusted", Json::array({site(4, 8, field(48, 32))})},
       {"returned_nested", Json::array({site(4, 8, field(24, 64, "address")), site(8, 12, field(4, 32))})},
       {"returned_vector", Json::array({site(4, 8, field(32, 64, "address")), vector_item})},
       {"nested_pointer", Json::array({site(0, 4, field(8, 64, "address"))})},
@@ -617,16 +624,26 @@ void CheckExport(const string& cli, const string& compiler) {
     return {{"caller", targets.at(caller)}, {"definition", definition}, {"result_register", 0}};
   };
   const auto fixed = Json::array({field(0, 32), field(4, 32), field(8, 64), field(16, 64),
-                                  field(24, 64, "address"), field(32, 64, "address")});
+                                  field(24, 64, "address"), field(32, 64, "address"), field(40, 32)});
+  auto tail_site = observation("tail_fetch", 0);
+  tail_site["tail"] = tail_site["forwarded"] = true;
+  auto relay_site = observation("relay", 4);
+  relay_site["forwarded"] = true;
   auto half = field(6, 16, "zero_to_32");
   half["uses"]["sign_to_64"] = true;
   const auto prefix = Json::array({field(4, 32)});
   const std::map<string, Json> summaries{
-      // result_arithmetic and result_join are unclassified. tail_fetch is excluded.
+      {"relay", {{"sites", Json::array({observation("use_relay", 4)})}, {"unclassified", 0},
+                 {"layout", "fixed"}, {"stride_bytes", 0}, {"members", Json::array({field(40, 32)})}}},
+      {"tail_fetch", {{"sites", Json::array({relay_site})}, {"unclassified", 0},
+                      {"layout", "fixed"}, {"stride_bytes", 0}, {"members", Json::array({field(40, 32)})}}},
+      {"result_arithmetic", {{"sites", Json::array({observation("use_adjusted", 4)})}, {"unclassified", 0},
+                             {"layout", "fixed"}, {"stride_bytes", 0}, {"members", Json::array({field(48, 32)})}}},
+      // The adjusted result's +48 access must not reach fetch_pointer.
       {"fetch_pointer",
        {{"sites", Json::array({observation("returned_fields", 4), observation("returned_forward", 4),
                                observation("returned_twice", 8), observation("returned_shifted", 4),
-                               observation("returned_nested", 4), observation("returned_vector", 4)})},
+                               tail_site, observation("returned_nested", 4), observation("returned_vector", 4)})},
         {"pointees", Json::array({{{"parent", 0}, {"offset", 24}, {"members", Json::array({field(4, 32)})}},
                                   {{"parent", 0}, {"offset", 32}, {"stride_bytes", 4},
                                    {"members", Json::array({field(0, 32)})}}})},
@@ -702,7 +719,8 @@ void CheckExport(const string& cli, const string& compiler) {
         const auto target = item.at("target").get<std::size_t>();
         const auto local = AddressName(item.at("definition").get<unsigned>(), returns);
         const auto declaration = "const u64 " + local + " = ";
-        const string helper = target == targets.at("fetch_pointer") ? "read_" : "scalar_";
+        const string helper = target == targets.at("fetch_pointer") ? "read_" :
+                              name == "use_relay" || name == "use_adjusted" ? "effect_" : "scalar_";
         pos = text.find(declaration + helper + std::to_string(target) + "(", pos);
         Require(pos != string::npos && pos == text.rfind(declaration) &&
                     text.find(local, pos + declaration.size()) != string::npos, text);

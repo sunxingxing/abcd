@@ -78,16 +78,21 @@ auto ReturnUseIndex::Group::Coordinates(std::uint64_t stride, std::int64_t displ
     single_stride = stride;
     return single;
   }
+  ArrayCoordinates(stride, displacement, forward, outer.Stride());
+  return runs;
+}
+
+void ReturnUseIndex::Group::ArrayCoordinates(std::uint64_t stride, std::int64_t displacement,
+                                              bool forward, std::uint64_t outer_stride) {
   if (summary.stride && (summary.stride != stride || summary.displacement != displacement ||
-                         summary.outer_stride != outer.Stride()))
+                         summary.outer_stride != outer_stride))
     conflict = true;
   summary.stride = stride;
-  summary.outer_stride = outer.Stride();
+  summary.outer_stride = outer_stride;
   summary.displacement = displacement;
   // Only the inner selector can move an element into its own prefix.
   // The outer selector translates both together, even for reverse steps.
   forward_words &= forward;
-  return runs;
 }
 
 auto ReturnUseIndex::Group::ObserveIndex(AddressIndex index, AddressIndex outer) -> Runs& {
@@ -127,18 +132,28 @@ void ReturnUseIndex::Group::Forward(const LocalAddressUse& use) {
   if (elements.prefix) append(prefixes, elements.prefix, 0);
 }
 
-auto ReturnUseIndex::Paths::Child(const Group& parent, const LocalDereference& edge) -> Group& {
-  auto [it, inserted] = children.try_emplace(std::tuple{parent.node, !edge.index.width,
-                                                       edge.member.displacement});
+auto ReturnUseIndex::Paths::Child(std::size_t target, std::size_t parent, bool fixed,
+                                  std::int64_t offset) -> Group& {
+  auto [it, inserted] = children.try_emplace(std::tuple{parent, fixed, offset});
   if (inserted) {
     it->second.node = children.size();
-    it->second.summary.target = parent.summary.target;
+    it->second.summary.target = target;
   }
   return it->second;
 }
 
 void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
   for (const auto& use : source.unclassified_returns) ++other_[use.target];
+  if (source.forwarded_result) {
+    const auto& edge = *source.forwarded_result;
+    auto same = [&](const ReturnedAddress& use) {
+      return use.definition == edge.definition && use.target == edge.target &&
+             use.result_register == edge.result_register;
+    };
+    const bool direct = std::ranges::any_of(source.returned_addresses, same);
+    const bool counted = std::ranges::any_of(source.unclassified_returns, same);
+    if (edge.tail || direct || counted) forwards_.emplace(caller, Forward{edge, direct, counted});
+  }
   if (source.returned_addresses.empty()) return;
 
   // Offsets are local to this function. A forwarded argument names a
@@ -188,7 +203,8 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
     auto* parent = found->second.group;
     auto& paths = paths_[parent->summary.target];
     for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-      parent = &paths.Child(*parent, **it);
+      parent = &paths.Child(parent->summary.target, parent->node, !(*it)->index.width,
+                            (*it)->member.displacement);
       found = origins.emplace((*it)->offset, Origin{parent}).first;
     }
     return found;
@@ -254,6 +270,8 @@ std::shared_ptr<const AddressMembers> MergeCoordinate(std::vector<ParameterLayou
 }  // namespace
 
 void ReturnUseIndex::Group::FinishLayout() {
+  if (sealed) return;
+  sealed = true;
   auto& fields = summary.members;
   if (!conflict && (!CoalesceDirect(fields) || !CoalesceDirect(summary.prefix))) conflict = true;
   if (single_stride && !summary.stride) {
@@ -328,7 +346,75 @@ void ReturnUseIndex::Paths::Publish(ReturnUseSummary& root) {
   }
 }
 
+// Transfer only the coalesced constraints, not every upstream observation.
+// A fixed record may still become a header in the receiving group.
+void ReturnUseIndex::Group::Include(const Group& source) {
+  const auto& row = source.summary;
+  conflict |= row.layout == ReturnLayout::kIncompatible;
+  incomplete |= row.layout == ReturnLayout::kIncomplete;
+  if (conflict || incomplete) return;
+  if (!row.outer_stride && !row.displacement) {
+    Coordinates(row.stride, 0, true, {});
+    auto& out = row.stride ? summary.members : summary.prefix;
+    out.insert(out.end(), row.members.begin(), row.members.end());
+    return;
+  }
+  ArrayCoordinates(row.stride, row.displacement, source.forward_words, row.outer_stride);
+  runs.push_back({0, 0, {}, std::make_shared<const AddressMembers>(row.members), false});
+  summary.prefix.insert(summary.prefix.end(), row.prefix.begin(), row.prefix.end());
+}
+
+void ReturnUseIndex::Paths::Include(std::size_t target, Paths& source) {
+  // Parent IDs precede their children and the map is ordered by parent.
+  std::vector<std::size_t> ids(source.children.size() + 1);
+  for (auto& [key, group] : source.children) {
+    const auto& [parent, fixed, offset] = key;
+    auto& child = Child(target, ids[parent], fixed, offset);
+    ids[group.node] = child.node;
+    group.FinishLayout();
+    child.Include(group);
+  }
+}
+
+void ReturnUseIndex::PropagateReturns() {
+  if (forwards_.empty() || groups_.empty()) return;
+  std::unordered_map<std::size_t, std::size_t> incoming;
+  for (const auto& [caller, link] : forwards_) ++incoming[link.edge.target];
+  std::vector<std::size_t> ready;
+  for (const auto& [caller, link] : forwards_)
+    if (!incoming.contains(caller)) ready.push_back(caller);
+  // Out-degree is at most one. A remaining cycle has no independently
+  // proven return origin, so no edge within it contributes evidence.
+  while (!ready.empty()) {
+    const auto caller = ready.back();
+    ready.pop_back();
+    const auto& [edge, direct, counted] = forwards_.at(caller);
+    if (!--incoming.at(edge.target) && forwards_.contains(edge.target)) ready.push_back(edge.target);
+    const auto from = groups_.find(caller);
+    if (from == groups_.end()) continue;
+    auto& source = from->second;
+    source.FinishLayout();
+    if (source.summary.members.empty() || source.summary.sites.empty() ||
+        source.summary.sites.front().result_register != edge.result_register) continue;
+    auto& dest = groups_[edge.target];
+    auto& row = dest.summary;
+    row.target = edge.target;
+    if (!row.sites.empty() && row.sites.front().result_register != edge.result_register)
+      dest.conflict = true;
+    if (!direct) {
+      row.sites.push_back({caller, edge.definition, edge.result_register, true, edge.tail});
+      if (counted) --other_.at(edge.target);
+    }
+    dest.Include(source);
+    if (const auto it = paths_.find(caller); it != paths_.end()) {
+      auto& paths = it->second;
+      paths_[edge.target].Include(edge.target, paths);
+    }
+  }
+}
+
 std::vector<ReturnUseSummary> ReturnUseIndex::Finish() && {
+  PropagateReturns();
   std::vector<ReturnUseSummary> result;
   result.reserve(groups_.size());
   for (auto& [target, group] : groups_) {

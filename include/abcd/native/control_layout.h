@@ -426,6 +426,7 @@ struct StatefulPlan {
   bool direct_return = false;
   // Every normal exit transfers its pending result to the same adapter.
   bool forward_tail_result = false;
+  std::optional<std::size_t> forwarded_call{};
   bool AdapterCommitsResult() const {
     return (named_result && !publish_at_definition) || forward_tail_result;
   }

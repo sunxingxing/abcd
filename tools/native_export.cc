@@ -54,9 +54,13 @@ Json DescribeMembers(const artifact::AddressMembers& fields) {
 
 Json DescribeReturnUses(const artifact::ReturnUseSummary& result) {
   auto sites = Json::array();
-  for (const auto& site : result.sites)
-    sites.push_back({{"caller", site.caller}, {"definition", site.definition},
-                     {"result_register", site.result_register}});
+  for (const auto& site : result.sites) {
+    Json item{{"caller", site.caller}, {"definition", site.definition},
+              {"result_register", site.result_register}};
+    if (site.forwarded) item["forwarded"] = true;
+    if (site.tail) item["tail"] = true;
+    sites.push_back(std::move(item));
+  }
   Json observation{{"sites", std::move(sites)}, {"unclassified", result.unclassified}};
   using Layout = artifact::ReturnLayout;
   switch (result.layout) {

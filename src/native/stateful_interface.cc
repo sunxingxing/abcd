@@ -15,6 +15,7 @@ struct Versions {
   std::uint32_t incoming = UINT32_MAX, written = 0;
   std::uint32_t clobbered = 0;
   unsigned result_bits = 0;
+  std::size_t result_call = SIZE_MAX;
   bool local_flags = false;
   bool operator==(const Versions&) const = default;
 };
@@ -25,6 +26,7 @@ JoinResult JoinVersions(Versions& prior, const Versions& next) {
   prior.written |= next.written;
   prior.clobbered |= next.clobbered;
   prior.result_bits = std::max(prior.result_bits, next.result_bits);
+  if (prior.result_call != next.result_call) prior.result_call = SIZE_MAX;
   prior.local_flags &= next.local_flags;
   return {prior != old};
 }
@@ -113,6 +115,12 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
   // Monotone across worklist revisits. A regular return or a callee
   // committing its own result prevents a uniform caller-side commit.
   bool pending_tail = false, committed_exit = false;
+  bool saw_exit = false;
+  auto observe_exit = [&](std::size_t origin) {
+    if (!saw_exit) plan.forwarded_call = origin;
+    saw_exit = true;
+    if (origin == SIZE_MAX || plan.forwarded_call != origin) plan.forwarded_call.reset();
+  };
   std::size_t after_last_write = 0;
   // A join must survive every worklist revisit. Check the existing write
   // set, including implicit definitions, without a second graph walk.
@@ -125,6 +133,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
       entry_initializers |= Bit(op.dst);
     if (layout.scalars.Elided(site, op)) return {};
     if (op.PlainReturn()) {
+      observe_exit(state.result_call);
       committed_exit = true;
       earlier_return |= site + 1 != flow.graph.size();
       forwards_entry |= (state.incoming & result) != 0;
@@ -174,6 +183,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
         // with a separate return. It never prepares a new link.
         writes = result;
         if (op.op == Op::kTailCall) {
+          observe_exit(width == 64 ? site : SIZE_MAX);
           earlier_return = true;
           if (reader->load_result || reader->normal.commit) pending_tail = true;
           else committed_exit = true;
@@ -258,6 +268,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
     state.incoming &= ~(writes | clobbers);
     state.written |= writes;
     if (writes & result) {
+      state.result_call = op.op == Op::kCall && width == 64 ? site : SIZE_MAX;
       state.result_bits = width;
       if (joinable) {
         first_write = std::min(first_write, site);

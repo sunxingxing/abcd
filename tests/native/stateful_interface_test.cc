@@ -1228,6 +1228,16 @@ void CheckCallResult(const string& symbol, const artifact::Source& source, const
 void CheckInterface(const string& symbol, const artifact::Source& source,
                     std::span<const artifact::Function> functions) {
   const auto& entry = source.stateful;
+  if (symbol == "result_effect" || symbol == "call_loop" || symbol == "tail_loop") {
+    const auto& origin = source.forwarded_result;
+    const bool tail = symbol == "tail_loop";
+    Require(origin && origin->definition == (tail ? 0 : 4) && origin->tail == tail &&
+                origin->result_register == 0 && source.stateful_calls.size() == 1 &&
+                origin->target == source.stateful_calls.front().target,
+            symbol + ": missing full-width return origin");
+  }
+  if (symbol == "result_scalar" || symbol == "call_low_word" || symbol == "branch_tail")
+    Require(!source.forwarded_result, symbol + ": unproven forwarded result");
   if (symbol == "result_increment") {
     Require(source.scalar.result_bits == 32 && source.scalar.inputs == 1 && !entry.result_bits,
             symbol + ": expected scalar word callee");

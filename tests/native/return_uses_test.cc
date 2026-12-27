@@ -263,6 +263,72 @@ struct Memory {
   }
 };
 
+void CheckForwardedResults() {
+  auto relay = [](std::size_t target, bool tail = false) {
+    Source source{};
+    source.forwarded_result = abcd::artifact::ForwardedResult{4, target, 0, tail};
+    if (!tail) source.unclassified_returns = {{4, target, 0}};
+    return source;
+  };
+  constexpr AddressMember slot{8, 64, true, false, {.address = true}};
+  Source consumer{};
+  consumer.returned_addresses = {{4, 3, 0}};
+  consumer.local_dereferences = {{4, 8, slot}, {8, 12, word, forward}};
+  Source independent{};
+  independent.returned_addresses = {{4, 1, 0}};
+  independent.local_dereferences = {{4, 8, word}};
+  // The wrapper itself dereferences the same result. Its one physical
+  // site remains direct, while the downstream constraints still travel.
+  auto direct = independent;
+  direct.forwarded_result = abcd::artifact::ForwardedResult{4, 1, 0, false};
+  for (bool reverse : {false, true}) {
+    ReturnUseIndex index;
+    if (reverse) index.Observe(5, consumer);
+    index.Observe(3, relay(2));
+    index.Observe(1, relay(0, true));
+    index.Observe(2, direct);
+    index.Observe(4, independent);
+    if (!reverse) index.Observe(5, consumer);
+    const auto rows = std::move(index).Finish();
+    Check(rows.size() == 4);
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+      const auto& row = rows[i];
+      Check(row.target == i && !row.unclassified && row.sites.size() == (i == 1 ? 2 : 1));
+      Check(row.sites.front().forwarded == (i == 0 || i == 2) && row.sites.front().tail == (i == 0));
+      Check(row.members == (i < 2 ? AddressMembers{word, slot} : AddressMembers{slot}));
+      Check(row.pointees.size() == 1 && row.pointees[0].offset == 8 &&
+            row.pointees[0].stride == 16 && row.pointees[0].members == AddressMembers{word});
+    }
+  }
+  ReturnUseIndex cycle;
+  cycle.Observe(0, consumer);
+  cycle.Observe(3, relay(2));
+  cycle.Observe(2, relay(3));
+  const auto isolated = std::move(cycle).Finish();
+  Check(isolated.size() == 1 && isolated.front().target == 3 &&
+        isolated.front().unclassified == 1 && isolated.front().sites.size() == 1);
+
+  // A displaced array and an unrelated header observation compose at
+  // the producer, without changing the wrapper's own element layout.
+  ReturnUseIndex merged;
+  const ElementLayout table{1, 16, Fields(0, {total}).members, 16, {}, true};
+  merged.Observe(3, Forwarded(table));
+  merged.Observe(0, relay(1));
+  merged.Observe(4, independent);
+  const auto rows = std::move(merged).Finish();
+  Check(rows.size() == 2 && rows[0].prefix.empty() && rows[1].prefix == AddressMembers{word} &&
+        rows[1].members == AddressMembers{total} && rows[1].displacement == 16 && rows[1].stride == 16);
+
+  ReturnUseIndex conflict;
+  consumer.local_dereferences.push_back({4, 16, {8, 32, true, false}});
+  conflict.Observe(5, consumer);
+  conflict.Observe(3, relay(1));
+  conflict.Observe(4, independent);
+  const auto rejected = std::move(conflict).Finish();
+  Check(rejected.size() == 2 && rejected[1].layout == ReturnLayout::kIncompatible &&
+        rejected[0].members == AddressMembers{word} && rejected[0].unclassified == 1);
+}
+
 void CheckPointerField() {
   struct Child {
     std::uint64_t address;
@@ -632,6 +698,7 @@ void CheckRepeatedCalls() {
 int main() {
   CheckNestedResults();
   CheckNestedArrays();
+  CheckForwardedResults();
   CheckPointerField();
   CheckFixed();
   CheckArrays();

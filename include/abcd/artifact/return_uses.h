@@ -18,6 +18,7 @@ enum class ReturnLayout { kFixed, kArray, kIncompatible, kIncomplete };
 struct ReturnUseSite {
   std::size_t caller, definition;
   unsigned result_register;
+  bool forwarded = false, tail = false;
   bool operator==(const ReturnUseSite&) const = default;
 };
 
@@ -69,11 +70,14 @@ class ReturnUseIndex {
     Runs runs, prefixes, single;
     std::uint64_t single_stride = 0;
     bool fixed_origin = false, incomplete = false, conflict = false;
-    bool forward_words = true;
+    bool forward_words = true, sealed = false;
+    void ArrayCoordinates(std::uint64_t stride, std::int64_t displacement, bool forward,
+                          std::uint64_t outer_stride);
     Runs& Coordinates(std::uint64_t stride, std::int64_t displacement, bool forward,
                       AddressIndex outer);
     Runs& ObserveIndex(AddressIndex index, AddressIndex outer = {});
     void Forward(const LocalAddressUse& use);
+    void Include(const Group& source);
     void FinishLayout();
   };
   // Allocate paths only for results followed through a loaded pointer.
@@ -81,11 +85,18 @@ class ReturnUseIndex {
     // Indexed slots precede fixed ones. Final layout decides whether a
     // single selector identifies an array element or a slice header.
     std::map<std::tuple<std::size_t, bool, std::int64_t>, Group> children;
-    Group& Child(const Group& parent, const LocalDereference& edge);
+    Group& Child(std::size_t target, std::size_t parent, bool fixed, std::int64_t offset);
+    void Include(std::size_t target, Paths& source);
     void Publish(ReturnUseSummary& root);
   };
   std::unordered_map<std::size_t, Paths> paths_;
   std::unordered_map<std::size_t, Group> groups_;
   std::unordered_map<std::size_t, std::size_t> other_;
+  struct Forward {
+    ForwardedResult edge;
+    bool direct, counted;
+  };
+  std::unordered_map<std::size_t, Forward> forwards_;
+  void PropagateReturns();
 };
 }  // namespace abcd::artifact

@@ -265,6 +265,13 @@ struct ReturnedAddress {
   std::size_t definition, target;
   unsigned result_register;
 };
+// A single direct definition supplies the unmodified full-width result
+// on every normal exit. This alone says nothing about its interpretation.
+struct ForwardedResult {
+  std::size_t definition, target;
+  unsigned result_register;
+  bool tail;
+};
 // The pointer was loaded or returned at definition and passed by value at
 // offset. Both are instruction byte offsets in this body. The shape is in
 // target argument coordinates, including any independent array index.
@@ -439,6 +446,7 @@ struct Source {
   // Other known full-width direct results. Lack of an address observation
   // does not establish integer use, even for a discarded return.
   std::vector<ReturnedAddress> unclassified_returns{};
+  std::optional<ForwardedResult> forwarded_result{};
   std::vector<LocalAddressUse> local_address_uses{};
   std::vector<LocalDereference> local_dereferences{};
   std::vector<PointeeLayout> pointee_layouts{};

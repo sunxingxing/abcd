@@ -721,6 +721,19 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     source->stateful_roles = roles;
     source->stateful_references = layout.stateful.references;
     source->adapter_commits_result = layout.stateful.AdapterCommitsResult();
+    auto forwarded = layout.stateful.forwarded_call;
+    // A bare jump may already have a closed scalar or reader signature
+    // and therefore never enter the stateful dataflow pass.
+    if (!effects.entry_region && !effects.cleanup && flow.BareDirectTail() &&
+        ((layout.load_result == Policy::scalar.result && !calls.empty() && calls.front().load_bits == 64) ||
+         (source->scalar.result_bits == 64 && source->scalar.result_register == Policy::scalar.result)))
+      forwarded = 0;
+    if (forwarded) {
+      const auto& point = flow.graph[*forwarded];
+      source->forwarded_result = artifact::ForwardedResult{
+          point.Word(*forwarded) * 4, point.target, Policy::scalar.result,
+          point.operation->op == Op::kTailCall};
+    }
     auto observe_result = [&](std::size_t site, unsigned reg, unsigned bits) {
       if (bits != 64 || (site < layout.scalars.bindings.size() &&
                          layout.scalars.bindings[site].returned_address)) return;
