@@ -3308,6 +3308,43 @@ void TestFrameSlots() {
   CHECK(mismatched.slots.empty() && mismatched.accesses.empty());
 }
 
+void TestIndexedBaseIdentity() {
+  native::Flow flow;
+  flow.address_bases = flow.address_definitions = 1u << 8;
+  auto& points = flow.graph;
+  points.resize(6);
+  auto select = [&](unsigned site) {
+    points[site].operation.emplace(Op::kAdd, 64, 8, 0, 1).distance = 4;
+  };
+  select(0);
+  for (unsigned i = 1; i < 4; ++i) points[i].operation.emplace(Op::kNop, 64);
+  points[4].operation.emplace(Op::kLoad, 64, 0, 8).memory.bits = 64;
+  points[5].operation.emplace(Op::kReturn, 64);
+  auto definition = [&] {
+    const auto facts = native::ProveRegisterReads(flow, arm64::kRegisters);
+    CHECK(facts.address_uses.size() == 1);
+    const auto& use = facts.address_uses.front();
+    CHECK(use.site == 4 && use.input == 0 && use.index.input == 1 && use.index.Stride() == 16);
+    return use.base_definition;
+  };
+  CHECK(definition() == 1);
+  select(2);
+  CHECK(definition() == 3);
+  // The same affine expression on both incoming edges survives the join,
+  // but neither physical ADD is the unique producer of this read.
+  points[0].operation.emplace(Op::kZero, 64, 0, 2);
+  points[0].target = 3;
+  select(1);
+  points[2].operation.emplace(Op::kBranch, 64);
+  points[2].target = 4;
+  select(3);
+  points[1].leader = 1;
+  points[3].leader = 2;
+  points[4].leader = 3;
+  flow.leaders = 4;
+  CHECK(definition() == 0);
+}
+
 void TestSpilledAddressInputs() {
   native::Flow flow;
   flow.address_bases = flow.address_definitions = 1u << 8;
@@ -8889,6 +8926,19 @@ void TestLoadedScalarArrays() {
         flagged.find("AddressArray<16>{") == std::string::npos);
   const auto integer = reload(select, 0xaa0803e0u);  // MOV X0,X8
   CHECK(integer.find("AddressArray<") == std::string::npos);
+  // The transfer consumes the old address, even after the register
+  // containing the index has been overwritten. Replacing the base itself
+  // kills the proof. Neither case requires a second register walk.
+  auto separated = [&](std::uint32_t overwrite) {
+    return CompactMemoryText(recover({0xd10043ffu, 0xf90007e0u, 0xb90007e1u,
+                                      0xf94007e8u, 0xb94007e9u, select, overwrite,
+                                      read_field, 0x910043ffu, ret}).text);
+  };
+  const auto preserved = separated(0xd28000e9u);  // MOV X9,#7
+  const auto subscript = preserved.find("AddressArray<16>{stack_8_value4}[stack_12_value5]");
+  CHECK(subscript != std::string::npos && subscript < preserved.find("s.x9=7ull;"));
+  const auto killed = separated(0xaa0203e8u);  // MOV X8,X2
+  CHECK(killed.find("AddressArray<16>{") == std::string::npos);
   constexpr auto step32 = 0x8b021468u;  // ADD X8,X3,X2,LSL #5
   constexpr auto put = 0xf9000501u;     // STR X1,[X8,#8]
   constexpr auto get = 0xf9400500u;     // LDR X0,[X8,#8]
@@ -11164,6 +11214,7 @@ int main(int argc, char** argv) {
   TestJoinedScalarComputation();
   TestScalarTailContract();
   TestFrameSlots();
+  TestIndexedBaseIdentity();
   TestSpilledAddressInputs();
   TestScalarLoadBindings();
   TestLoadResultDemand();

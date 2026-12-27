@@ -262,11 +262,11 @@ struct AddressDefinitions {
   const RegisterRoles& roles;
   ControlLayout& layout;
 
-  const Operation* Producer(std::uint32_t name, unsigned reg, bool adjacent_write = false) const {
+  const Operation* Producer(std::uint32_t name, unsigned reg, bool physical_write = false) const {
     const auto& bindings = layout.scalars.bindings;
     if (!name || name > bindings.size()) return nullptr;
     const auto& binding = bindings[name - 1];
-    if ((!binding.local && !binding.initialize && !(adjacent_write && !binding.destination)) ||
+    if ((!binding.local && !binding.initialize && !(physical_write && !binding.destination)) ||
         binding.dead || binding.entry_value ||
         binding.selected || binding.inline_next || (binding.destination && binding.destination != name))
       return nullptr;
@@ -393,15 +393,12 @@ struct AddressDefinitions {
       const auto& point = flow.graph[use.site];
       const auto& access = *point.operation;
       if (!access.PlainFieldTransfer() || access.memory.mode != AddressMode::kOffset) continue;
-      // A projected field can consume its base without a local SSA read.
-      // Only an adjacent definition in the same block can then witness it.
-      auto name = bindings[use.site].right;
-      if (!name) {
-        if (point.leader) continue;
-        name = static_cast<std::uint32_t>(use.site);
-      }
-      if (name > use.site) continue;
-      const auto* producer = Producer(name, access.left, !bindings[use.site].right);
+      // A named field may omit the physical read from the local plan.
+      // Reuse the defining site already proven by register propagation.
+      const auto local = bindings[use.site].right;
+      const auto name = local ? local : use.base_definition;
+      if (!name || name > use.site) continue;
+      const auto* producer = Producer(name, access.left, !local);
       auto& binding = bindings[name - 1];
       // Entry bases already have their own projection. Do not rename a
       // mutable Phi or retrace a producer shared by several field uses.

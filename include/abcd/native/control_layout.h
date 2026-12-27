@@ -398,6 +398,9 @@ struct AddressUse {
   // The physical index is already included in displacement, even when
   // its contribution is zero. An independent base index may still exist.
   bool folded_offset = false;
+  // One-based physical definition from the sealed register projection.
+  // An equal affine expression at a Phi does not identify a producer.
+  std::uint32_t base_definition = 0;
   // A direct register-offset access can still use its physical index when
   // the origin is outside the ABI. A split calculation cannot drop a term.
   bool CanNameBase(const Operation& op, std::uint32_t inputs) const {

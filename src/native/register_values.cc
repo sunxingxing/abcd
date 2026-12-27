@@ -275,7 +275,9 @@ struct Definition {
   bool reload : 1 = false;
   std::uint8_t input_count =
       0;  // Explicit operands only, excluding prior NZCV.
-  const Operation* transform = nullptr;
+  // A physical site survives projection into the address plan without
+  // retaining a pointer or resolving it by a second instruction scan.
+  std::size_t site = SIZE_MAX;
 };
 struct Incoming {
   ir::EdgeId edge;
@@ -862,9 +864,13 @@ class RegisterValues {
       if (fact.kind == Kind::kInput && read.purpose == Purpose::kFrameBase) {
         const auto& op = *flow_.graph[read.instruction].operation;
         if (op.AccessesMemory() &&
-            !(fact.index && op.memory.register_post_index))
+            !(fact.index && op.memory.register_post_index)) {
           result.address_uses.push_back(
               {read.instruction, fact.origin, fact.bits, Term(fact.index)});
+          const auto site = values_[read.value].site;
+          if (fact.index && site < read.instruction && site < UINT32_MAX)
+            result.address_uses.back().base_definition = static_cast<Id>(site + 1);
+        }
       }
       if (read.purpose == Purpose::kLinkSite) {
         const auto& op = *flow_.graph[read.instruction].operation;
@@ -1156,13 +1162,13 @@ class RegisterValues {
     return true;
   }
 
-  Id Define(Fact fact = {}, const Operation* transform = nullptr,
+  Id Define(Fact fact = {}, std::size_t site = SIZE_MAX,
             bool flag_set = false, bool vector = false) {
     if (values_.size() >= absent)
       throw std::length_error("register value overflow");
     const auto id = static_cast<Id>(values_.size());
     values_.push_back({fact, static_cast<Id>(uses_.size()), flag_set, vector,
-                       false, false, false, false, 0, transform});
+                       false, false, false, false, 0, site});
     return id;
   }
 
@@ -1171,7 +1177,7 @@ class RegisterValues {
   }
   Id ReadValue(Id block, unsigned reg) {
     return ReadValue(block, reg, [&] {
-      return Define({}, nullptr, reg == flags, reg >= detail::vector_start);
+      return Define({}, SIZE_MAX, reg == flags, reg >= detail::vector_start);
     });
   }
   template <class NewPhi>
@@ -1215,10 +1221,10 @@ class RegisterValues {
   std::optional<std::int64_t> FrameDelta(Id base, Id stack) const {
     if (base == absent || base <= zero || stack == absent || stack <= zero) return {};
     const auto& definition = values_[base];
-    if (!definition.address_delta || !definition.transform->DerivesFrameAddress() ||
-        definition.transform->StackRegisterOffset() ||
-        uses_[definition.first_use].definition != stack) return {};
-    return definition.transform->displacement;
+    if (!definition.address_delta || uses_[definition.first_use].definition != stack) return {};
+    const auto& op = *flow_.graph[definition.site].operation;
+    if (!op.DerivesFrameAddress() || op.StackRegisterOffset()) return {};
+    return op.displacement;
   }
 
   struct SpillEvent {
@@ -1289,14 +1295,14 @@ class RegisterValues {
     return ir::MemoryRange::Project(*start, op.TransferSequence());
   }
 
-  Id Reload(Id block, const Operation& op, Id source) {
+  Id Reload(Id block, std::size_t site, Id source) {
     if (uses_.size() >= absent)
       throw std::length_error("register use overflow");
-    const auto value = Define({}, &op);
+    const auto value = Define({}, site);
     values_[value].reload = true;
     values_[value].input_count = 1;
     uses_.push_back({source, value});
-    Slot(block, op.dst) = value;
+    Slot(block, flow_.graph[site].operation->dst) = value;
     return value;
   }
 
@@ -1335,7 +1341,7 @@ class RegisterValues {
     const Id stack = op.memory.stack ? zero : ReadValue(block, stack_pointer);
     const Id input = store ? ReadValue(block, op.dst) : unknown;
     if (cross_spills_) {
-      SpillEvent event{site, block, store ? input : Reload(block, op, unknown), base, stack};
+      SpillEvent event{site, block, store ? input : Reload(block, site, unknown), base, stack};
       if (store && flow_.track_inputs && input != unknown) {
         event.read = reads_.size();
         reads_.push_back({site, unknown, Purpose::kStoredInput});
@@ -1362,7 +1368,7 @@ class RegisterValues {
       ObserveReload(site, unknown, origin);
       return false;
     }
-    ObserveReload(site, Reload(block, op, source), origin);
+    ObserveReload(site, Reload(block, site, source), origin);
     return true;
   }
 
@@ -1380,7 +1386,7 @@ class RegisterValues {
     std::pmr::vector<Use> links(&memory_);
     const auto request = [&](Id base, Id stack) -> Id {
       if (base <= zero || base == absent || stack <= zero || stack == absent ||
-          values_[base].transform || values_[stack].transform ||
+          values_[base].site != SIZE_MAX || values_[stack].site != SIZE_MAX ||
           values_[base].fact.kind != Kind::kPending ||
           values_[stack].fact.kind != Kind::kPending) return absent;
       if (by_value.empty()) {
@@ -1524,8 +1530,8 @@ class RegisterValues {
   void LiftOperation(Id block, std::size_t i, const Operation& op) {
     if (op.op == Op::kConditional && tracked_.Has(flags) &&
         op.condition < detail::conditions.size()) {
-      if (branch_tests_.empty()) branch_tests_.resize(flow_.leaders);
-      branch_tests_[block] = &op;
+      if (branch_tests_.empty()) branch_tests_.resize(flow_.leaders, SIZE_MAX);
+      branch_tests_[block] = i;
     }
     if (op.ReadsLinkSite() && flow_.link_modifiers && op.extra < roles_.size &&
         op.extra != roles_.zero)
@@ -1569,13 +1575,13 @@ class RegisterValues {
             Define({pc + static_cast<std::uint64_t>(op.displacement),
                     Kind::kRelative});
       } else if (!flow_.TrackExpressions() || !LiftSpill(block, i, op)) {
-        Write(block, op);
+        Write(block, i);
         if (flow_.address_arguments && op.memory.mode == AddressMode::kPostIndex &&
             !op.memory.stack && op.left < updates_.size() &&
             (flow_.address_arguments & (1u << op.left)) && i < absent) {
           const auto value = Slot(block, op.left);
           if (value > zero && value != absent && values_[value].address_delta &&
-              values_[value].transform == &op)
+              values_[value].site == i)
             updates_[op.left] = {value, static_cast<Id>(i)};
         }
       }
@@ -1602,8 +1608,9 @@ class RegisterValues {
     }
   }
 
-  void WritePermutation(Id block, const Operation& op,
+  void WritePermutation(Id block, std::size_t site,
                         LanePermutation permutation) {
+    const auto& op = *flow_.graph[site].operation;
     std::array<Id, 2> results{zero, zero};
     for (unsigned half = 0; half < op.bits / 64; ++half) {
       if (!tracked_.Has(detail::Half(op.dst, half))) continue;
@@ -1613,7 +1620,7 @@ class RegisterValues {
       const auto b = first == last ? a : ReadValue(block, last);
       if (uses_.size() > absent - 1 - (a != b))
         throw std::length_error("register use overflow");
-      const auto result = Define({}, &op, false, true);
+      const auto result = Define({}, site, false, true);
       values_[result].upper = half != 0;
       values_[result].input_count = 1 + (a != b);
       uses_.push_back({a, result});
@@ -1628,9 +1635,10 @@ class RegisterValues {
     }
   }
 
-  void WriteVector(Id block, const Operation& op) {
+  void WriteVector(Id block, std::size_t site) {
+    const auto& op = *flow_.graph[site].operation;
     if (const auto permutation = op.Permutation())
-      return WritePermutation(block, op, permutation);
+      return WritePermutation(block, site, permutation);
     if (const auto count = detail::LogicArity(op)) {
       for (unsigned half = 0; half < 2; ++half) {
         const auto dest = detail::Half(op.dst, half);
@@ -1644,7 +1652,7 @@ class RegisterValues {
           inputs[i] = ReadValue(block, inputs[i]);
         if (uses_.size() > absent - count)
           throw std::length_error("register use overflow");
-        const auto result = Define({}, &op, false, true);
+        const auto result = Define({}, site, false, true);
         values_[result].input_count = static_cast<std::uint8_t>(count);
         for (unsigned i = 0; i < count; ++i)
           uses_.push_back({inputs[i], result});
@@ -1664,10 +1672,10 @@ class RegisterValues {
       if (op.immediate)
         return Define(
             TransferBits(op, {op.value, Kind::kExact}, {0, Kind::kUnknown}),
-            nullptr, false, true);
+            SIZE_MAX, false, true);
       if (uses_.size() > absent - 1 - lane)
         throw std::length_error("register use overflow");
-      const auto result = Define({}, &op, false, !op.GeneralData());
+      const auto result = Define({}, site, false, !op.GeneralData());
       uses_.push_back({source, result});
       if (lane) uses_.push_back({prior, result});
       return result;
@@ -1703,18 +1711,20 @@ class RegisterValues {
     }
   }
 
-  Id AddressValue(const Operation& op, Id source, Id block) {
+  Id AddressValue(std::size_t site, Id source, Id block) {
+    const auto& op = *flow_.graph[site].operation;
     const bool indexed = op.StackRegisterOffset();
     if (uses_.size() >= absent - static_cast<Id>(indexed))
       throw std::length_error("register use overflow");
-    const auto result = Define({}, &op);
+    const auto result = Define({}, site);
     values_[result].address_delta = true;
     uses_.push_back({source, result});
     if (indexed) uses_.push_back({ReadValue(block, op.right), result});
     return result;
   }
 
-  void Write(Id block, const Operation& op) {
+  void Write(Id block, std::size_t site) {
+    const auto& op = *flow_.graph[site].operation;
     const auto forget = [&](unsigned reg) {
       if (tracked_.Has(reg)) Slot(block, reg) = unknown;
     };
@@ -1738,7 +1748,7 @@ class RegisterValues {
         // The absolute stack pointer at method entry is unknown.
         if (op.flags) forget(flags);
         Slot(block, op.dst) =
-            AddressValue(op, ReadValue(block, stack_pointer), block);
+            AddressValue(site, ReadValue(block, stack_pointer), block);
         return;
       }
       if (op.TruncatesStack() || (op.destination_stack && !op.LogicalStackWrite())) {
@@ -1748,7 +1758,7 @@ class RegisterValues {
       if (op.ReplacesStackBase()) {
         // Rebase on the source's incoming definition, never on the old SP.
         Slot(block, stack_pointer) =
-            AddressValue(op, ReadValue(block, op.left), block);
+            AddressValue(site, ReadValue(block, op.left), block);
         return;
       }
       if (op.op == Op::kAdjustStack ||
@@ -1757,7 +1767,7 @@ class RegisterValues {
         Slot(block, stack_pointer) =
             op.memory.Indexed() || op.memory.Authenticated()
                 ? unknown
-                : AddressValue(op, ReadValue(block, stack_pointer), block);
+                : AddressValue(site, ReadValue(block, stack_pointer), block);
       }
     }
     if (op.Bulk()) {
@@ -1771,7 +1781,7 @@ class RegisterValues {
       // only on the normal continuation. Register post-index remains opaque.
       Slot(block, op.left) =
           flow_.TrackExpressions() && !op.memory.Indexed() && !op.memory.Authenticated()
-              ? AddressValue(op, ReadValue(block, op.left), block)
+              ? AddressValue(site, ReadValue(block, op.left), block)
               : unknown;
     }
     if (op.AtomicBlock()) {
@@ -1782,7 +1792,7 @@ class RegisterValues {
     if (op.HasFixedDataResult() &&
         (!op.GeneralData() || detail::TransfersBits(op.op))) {
       if (tracked_.vectors || (op.GeneralData() && tracked_.Has(op.dst)))
-        WriteVector(block, op);
+        WriteVector(block, site);
       if (op.flags) forget(flags);
       return;
     }
@@ -1807,7 +1817,7 @@ class RegisterValues {
     auto bind = [&](bool flag_set) {
       if (uses_.size() > absent - transfer->count - (prior != absent))
         throw std::length_error("register use overflow");
-      const auto result = Define({}, &op, flag_set);
+      const auto result = Define({}, site, flag_set);
       values_[result].input_count = static_cast<std::uint8_t>(transfer->count);
       for (unsigned i = 0; i < transfer->count; ++i)
         uses_.push_back({operands[i], result});
@@ -1832,7 +1842,7 @@ class RegisterValues {
   // all operands on either notification, including loss of precision.
   Fact Evaluate(const Definition& node, std::span<const std::uint64_t> masks,
                 std::uint64_t& output_mask) {
-    const auto& op = *node.transform;
+    const auto& op = *flow_.graph[node.site].operation;
     if (node.reload) {
       const auto source = values_[uses_[node.first_use].definition].fact;
       if (source.kind == Kind::kPending) return {};
@@ -2172,7 +2182,7 @@ class RegisterValues {
           const auto& arc = incoming_[*input.edge].edge;
           source = read(arc.source.value, phi.reg);
           if (phi.reg == flags && !branch_tests_.empty()) {
-            if (const auto* test = branch_tests_[arc.source.value]) {
+            if (const auto test = branch_tests_[arc.source.value]; test != SIZE_MAX) {
               // Keep both ordinals even when taken and fallthrough reach
               // the same block. A later write supersedes the entry flags.
               const auto filtered = Define({}, test, true);
@@ -2249,7 +2259,7 @@ class RegisterValues {
             if (node.fact.kind == Kind::kUnknown && (masks.empty() || !masks[consumer]))
               return;
             auto input = current(source);
-            if (node.transform) {
+            if (node.site != SIZE_MAX) {
               input.mask = 0;
               input.fact = Evaluate(node, masks, input.mask);
             }
@@ -2274,7 +2284,7 @@ class RegisterValues {
   std::pmr::monotonic_buffer_resource memory_{local_.data(), local_.size()};
   std::pmr::vector<Id> outgoing_{&memory_}, first_{&memory_};
   std::pmr::vector<Incoming> incoming_{&memory_};
-  std::pmr::vector<const Operation*> branch_tests_{&memory_};
+  std::pmr::vector<std::size_t> branch_tests_{&memory_};
   std::pmr::vector<Definition> values_{&memory_};
   std::pmr::vector<Phi> phis_{&memory_};
   std::pmr::vector<Use> uses_{&memory_};
