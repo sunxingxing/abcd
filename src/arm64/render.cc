@@ -942,15 +942,31 @@ string Predicate(const Operation& o,
          ((o.op == Op::kBitClear || o.op == Op::kZero) ? " == 0" : " != 0");
 }
 
+enum class PredicateContext { kDirect, kLeaf, kSingleGuard };
+string BranchPredicate(const native::StructuredFunction& function, std::size_t site,
+                       bool negate = false, std::uint32_t pending = 0,
+                       PredicateContext context = PredicateContext::kDirect) {
+  const auto& op = *function.graph[site].operation;
+  if (op.op == Op::kConditional && op.condition < 2) {
+    if (const auto name = function.ZeroTestValue(site, kRegisters)) {
+      auto test = LocalName(function, name) + ((op.condition == 0) != negate ? " == 0" : " != 0");
+      return context == PredicateContext::kLeaf ? "(" + test + ")" : std::move(test);
+    }
+  }
+  auto test = Predicate(op, &function, site, pending);
+  if (negate) return "!(" + test + ")";
+  return context == PredicateContext::kDirect ? std::move(test) : "(" + test + ")";
+}
+
 // A guard is oriented toward fallthrough. Inverting every leaf and
 // connective selects the jump arm without changing evaluation order.
 void AppendPredicate(string& line, const native::StructuredFunction& function,
-                     std::size_t& i, bool invert, std::uint32_t pending = 0) {
+                     std::size_t& i, bool invert, std::uint32_t pending = 0,
+                     PredicateContext context = PredicateContext::kLeaf) {
   for (;;) {
     const auto& leaf = function.layout.points[i];
     if (leaf.grouping > 0) line.append(leaf.grouping, '(');
-    const auto test = Predicate(*function.graph[i].operation, &function, i, pending);
-    line += leaf.negated != invert ? "!(" + test + ")" : "(" + test + ")";
+    line += BranchPredicate(function, i, leaf.negated != invert, pending, context);
     if (leaf.grouping < 0) line.append(-leaf.grouping, ')');
     if (leaf.after == native::PredicateJoin::kLeaf) return;
     line += ((leaf.after == native::PredicateJoin::kAnd) != invert) ? " && " : " || ";
@@ -3118,7 +3134,7 @@ native::Result Render(const native::StructuredFunction& function) {
     if (step.transfer == Transfer::kLoopEnd ||
         step.transfer == Transfer::kExitTest) {
       if (step.transfer == Transfer::kExitTest)
-        emit("  if (!(" + Predicate(o, &function, i) + ")) break;\n");
+        emit("  if (" + BranchPredicate(function, i, true) + ") break;\n");
       indent -= 2;
       emit("  }\n");
       continue;
@@ -3131,7 +3147,8 @@ native::Result Render(const native::StructuredFunction& function) {
       string line = "  ";
       if (o.op != Op::kBranch) {
         line += step.transfer == Transfer::kWhile ? "while (" : "if (";
-        AppendPredicate(line, function, i, false);
+        AppendPredicate(line, function, i, false, 0, step.after == native::PredicateJoin::kLeaf
+            ? PredicateContext::kSingleGuard : PredicateContext::kLeaf);
         line += ") ";
       }
       if (guard) {
@@ -3162,7 +3179,7 @@ native::Result Render(const native::StructuredFunction& function) {
     }
     if (step.transfer == Transfer::kRepeat) {
       indent -= 2;
-      emit("  } while (" + Predicate(o, &function, i) + ");\n");
+      emit("  } while (" + BranchPredicate(function, i) + ");\n");
       continue;
     }
     if (o.op == Op::kCall || o.op == Op::kTailCall) {
@@ -3656,7 +3673,7 @@ native::Result Render(const native::StructuredFunction& function) {
     if (Branch(o.op)) {
       if (point.target == i + 1) continue;
       const auto prefix =
-          o.op == Op::kBranch ? string{} : "if (" + Predicate(o, &function, i) + ") ";
+          o.op == Op::kBranch ? string{} : "if (" + BranchPredicate(function, i) + ") ";
       emit("  " + prefix + "goto block_" +
            to_string(graph[point.target].Word(point.target)) + ";\n");
       continue;

@@ -7157,6 +7157,56 @@ void TestDecoder() {
       std::holds_alternative<native::Failure>(arm64::Baseline(0xd503201f, 2)));
 }
 
+void TestZeroTestValue() {
+  std::array<native::Point, 3> graph{};
+  native::ControlLayout layout;
+  layout.points.resize(graph.size());
+  auto& bindings = layout.scalars.bindings;
+  bindings.resize(graph.size());
+  auto& result = graph[0].operation.emplace(Op::kSub, 64, 8, 8);
+  result.flags = result.immediate = true;
+  result.value = 1;
+  bindings[0].destination = 1;
+  auto& middle = graph[1].operation.emplace(Op::kAdd, 64, 1, 1, 2);
+  auto& branch = graph[2].operation.emplace(Op::kConditional, 64);
+  const native::StructuredFunction function{graph, layout, graph.size(), artifact::ByteOrder::kLittle};
+  auto value = [&] { return function.ZeroTestValue(2, arm64::kRegisters); };
+  for (const auto op : {Op::kAdd, Op::kSub, Op::kAnd, Op::kAndNot}) {
+    result.op = op;
+    for (const auto bits : {32u, 64u}) {
+      result.bits = bits;
+      for (unsigned condition = 0; condition < 16; ++condition) {
+        branch.condition = condition;
+        CHECK(value() == (condition < 2 ? 1u : 0u));
+      }
+    }
+  }
+  branch.condition = 1;
+  graph[1].leader = 1;
+  CHECK(!value());
+  graph[1].leader = 0;
+  bindings[1].destination = 1;
+  CHECK(!value());
+  bindings[1].destination = 0;
+  middle.flags = true;
+  CHECK(!value());
+  middle.flags = false;
+  middle.op = Op::kCall;
+  CHECK(!value());
+  middle.op = Op::kAdd;
+  result.dst = arm64::kRegisters.zero;
+  CHECK(!value());
+  result.dst = 8;
+  layout.points[2].transfer = native::Transfer::kRepeat;
+  bindings[0].initialize = true;
+  CHECK(!value());
+  bindings[0].initialize = false;
+  layout.local_declarations = {{1, 1}};
+  CHECK(!value());
+  layout.local_declarations = {{0, 1}, {1, 2}};
+  CHECK(value() == 1);
+}
+
 void TestBranchFlagInputs() {
   native::Flow flow;
   flow.leaders = 3;
@@ -7740,6 +7790,33 @@ std::vector<std::uint8_t> MemoryCode(std::initializer_list<std::uint32_t> words)
 std::string CompactMemoryText(std::string text) {
   std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; });
   return text;
+}
+
+void TestLoopResultPredicate() {
+  const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
+  auto loop = [&](unsigned condition) {
+    const auto bytes = MemoryCode({
+        0x72001028u,  // ANDS W8, W1, #31
+        0x54000080u,  // B.EQ exit
+        0x8b080000u,  // ADD X0, X0, X8
+        0xf1000508u,  // SUBS X8, X8, #1
+        0x54ffffc0u | condition,  // B.cond back to ADD
+        0xd65f03c0u});
+    const auto source = std::get<artifact::Source>(native::Recover<abi::Aapcs64>(bytes, target));
+    return CompactMemoryText(source.text);
+  };
+  for (unsigned condition : {0u, 1u, 2u}) {
+    const auto body = loop(condition);
+    const auto write = body.find("s.x8=value");
+    CHECK(write != std::string::npos);
+    const auto name = body.substr(write + 5, body.find(';', write) - write - 5);
+    const auto enter = body.find("if(" + name + "!=0)");
+    const auto update = body.find("sub_flags(s," + name + ",1ull);");
+    const auto repeat = body.find("while(" + (condition == 2 ? "s.c" :
+        name + (condition ? "!=0" : "==0")) + ");");
+    CHECK(body.find("logical_flags(") < write && write < enter && enter < update &&
+          update < repeat && repeat != std::string::npos);
+  }
 }
 
 void TestObservedScalarUpdates() {
@@ -10741,6 +10818,7 @@ int main(int argc, char** argv) {
   TestScalarIdentityWrites();
   TestDiscardedResults();
   TestDecoder();
+  TestZeroTestValue();
   TestBranchFlagInputs();
   TestArithmeticFlagBounds();
   TestLogicalFlagBounds();
@@ -10748,6 +10826,7 @@ int main(int argc, char** argv) {
   TestFlagEncodings();
   TestRanges();
   TestScalarReaderChains();
+  TestLoopResultPredicate();
   TestObservedScalarUpdates();
   TestPairStoreIdentity();
   TestStatefulCopyNames();

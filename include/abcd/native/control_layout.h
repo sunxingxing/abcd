@@ -591,6 +591,9 @@ struct StructuredFunction {
   artifact::ByteOrder data_order;
   const CleanupPlan* cleanups = nullptr;
   const CleanupPath* cleanup_body = nullptr;
+  // An existing scalar that still holds the result tested by this
+  // conditional branch. Zero means the architectural flag is required.
+  std::uint32_t ZeroTestValue(std::size_t site, const RegisterRoles& roles) const;
 };
 // Empty for straight-line functions. Input has passed DecodeFlow and ABI
 // checks.

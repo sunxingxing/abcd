@@ -1078,6 +1078,47 @@ void PlanCopyNames(ControlLayout& layout, std::span<const Point> graph, const Re
   }
 }
 
+std::uint32_t StructuredFunction::ZeroTestValue(std::size_t site, const RegisterRoles& roles) const {
+  const auto& bindings = layout.scalars.bindings;
+  if (site >= graph.size() || bindings.size() != graph.size() ||
+      layout.points.size() != graph.size() || !graph[site].operation ||
+      graph[site].operation->op != Op::kConditional || graph[site].operation->condition > 1)
+    return 0;
+  // A branch ends its physical block, so these backward walks are
+  // disjoint. Cross only scalar operations known to preserve the flags.
+  for (auto i = site; i; ) {
+    if (graph[i].leader || layout.points[i].label || layout.points[i].closes ||
+        layout.points[i].loop != LoopKind::kNone) return 0;
+    --i;
+    if (!graph[i].operation) return 0;
+    const auto& op = *graph[i].operation;
+    if (!op.flags) {
+      if (op.op != Op::kNop && !ScalarBinding::PlainBinary(op, roles)) return 0;
+      continue;
+    }
+    if ((op.op != Op::kAdd && op.op != Op::kSub && op.op != Op::kAnd && op.op != Op::kAndNot) ||
+        !op.GeneralData() || op.dst == roles.zero || (op.bits != 32 && op.bits != 64) ||
+        layout.stateful.Joins(op.dst) || layout.stateful.named_result == i) return 0;
+    const auto& producer = bindings[i];
+    const auto name = producer.destination;
+    if (!name || name > bindings.size() || producer.dead || producer.inline_next ||
+        producer.selected || producer.direct_return || bindings[name - 1].reuse_name) return 0;
+    for (auto j = i + 1; j < site; ++j)
+      if (bindings[j].destination == name) return 0;
+    // A do-while condition is outside the body. Only a prologue local
+    // survives the closing brace, even if a body declaration dominates it.
+    if (layout.points[site].transfer == Transfer::kRepeat) {
+      if (producer.local || bindings[name - 1].initialize) return 0;
+      if (!layout.local_declarations.empty() &&
+          !std::ranges::binary_search(layout.local_declarations, std::pair{0u, name}, {},
+              [](auto declaration) { return std::pair{declaration.scope, declaration.name}; }))
+        return 0;
+    }
+    return name;
+  }
+  return 0;
+}
+
 ControlLayout PlanControl(std::span<const Point> graph) {
   detail::NormalControl control(graph);
   return BuildLayout(graph, control);
