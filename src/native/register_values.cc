@@ -2623,7 +2623,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     // Publication belongs to the reaching definition, not its shared
     // variable. A loop's initial load and update may share only a name.
     bool observed : 1 = false;
-    bool only_zero : 1 = true;
+    bool same_literal : 1 = true;
     bool multiple_definitions : 1 = false;
     Role role = Role::kUnknown;
   };
@@ -2755,7 +2755,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const auto bit = std::uint32_t{1} << reg;
       web(entry[reg]).storage = Storage::kState;
       // A mirrored entry remains a possible input after promotion.
-      web(entry[reg]).only_zero = false;
+      web(entry[reg]).same_literal = false;
       if (!computation) continue;
       referenced |= bit;
       precision.Observe(reg, needed[entry[reg]]);
@@ -2838,8 +2838,12 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     // All live Phi edges have already been connected. Meet over every
     // writer, including backedges, before exposing any proof to a use.
     group.multiple_definitions |= group.name != 0;
-    group.only_zero &= op.op == Op::kConstant && !op.value && !op.symbolic_pc &&
-                       op.GeneralData() && (op.bits == 32 || op.bits == 64);
+    // Compare before replacing the representative with a wider writer.
+    // A word write zero-extends. Equal low words alone do not suffice.
+    if (group.same_literal)
+      group.same_literal = op.op == Op::kConstant && !op.symbolic_pc && op.GeneralData() &&
+                           (op.bits == 64 || (op.bits == 32 && op.value <= UINT32_MAX)) &&
+                           (!group.name || flow_.graph[group.name - 1].operation->value == op.value);
     if (!projection.has_reusable_values)
       projection.has_reusable_values = op.op == Op::kConstant || op.RegisterMove(roles_.zero);
     // Only a role shared by every live definition can name the SSA web.
@@ -2888,8 +2892,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     if (binding.accumulator) binding.accumulator = resolve(binding.accumulator);
     const auto& destination = web(binding.destination);
     binding.destination = destination.storage == Storage::kState ? 0 : destination.name;
-    binding.zero_web = destination.multiple_definitions && destination.only_zero &&
-                       binding.destination && binding.destination <= plan.size();
+    binding.constant_web = destination.multiple_definitions && destination.same_literal &&
+                           binding.destination && binding.destination <= plan.size();
     binding.integer_role = binding.destination ? destination.role : Role::kUnknown;
     changed |= binding.destination != 0;
   }

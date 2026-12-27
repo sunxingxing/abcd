@@ -41,6 +41,28 @@ struct Probe {
 // layout, only the ordinary exit executes the subtraction before the join.
 std::vector<Probe> IntegerProbes() {
   std::vector<Probe> result{
+    // Compare the entire register, then reduce in the consumer's width.
+    {"cbz x1,1f\nmov w9,#13\nb 2f\n1: mov x9,#13\n2: adds x0,x0,x9",
+     {"s.x9 = 13ull;", "add_flags("}, {" ? "}},
+    {"cbz x1,1f\nmov x9,#1\nb 2f\n1: mov w9,#1\n2: mul x9,x0,x9\nadds x0,x1,x9",
+     {"add_flags("}, {" ? ", " * "}},
+    {"cbz x1,1f\nmov w9,#-1\nb 2f\n1: mov x9,#-1\n2: and x9,x0,x9\nadds x0,x1,x9",
+     {" ? ", " & ", "add_flags("}, {}},
+    {"mov x9,#1\nmov x1,#2\n1: mul x0,x9,x0\nadd x0,x0,#1\nmov w9,#1\n"
+     "sub x1,x1,#1\ncbnz x1,1b\nadds x0,x0,#7", {"add_flags(", "s.x9 = 1ull;"}, {" * ", "value1"}},
+    {"mov x9,#1\nmov x1,#2\n1: mul x0,x9,x0\nadd x0,x0,#1\nmov w9,#2\n"
+     "sub x1,x1,#1\ncbnz x1,1b\nadds x0,x0,#7", {"add_flags(", " * ", "value1"}, {}},
+    {"mov x9,#1\nudiv x9,x1,x9\nadds x0,x0,x9", {"add_flags("}, {" / "}},
+    {"mov w9,#1\nsdiv w9,w1,w9\nadds x0,x0,x9", {"add_flags("}, {"sdiv_wrap_zero"}},
+    {"mov x9,#-1\nand x9,x0,x9\nadds x0,x1,x9", {"add_flags("}, {" & "}},
+    {"mov w9,#-1\nand x9,x0,x9\nadds x0,x1,x9", {" & ", "add_flags("}, {}},
+    {"mov w9,#-1\norr w9,w9,w0\nadds x0,x1,x9", {"add_flags("}, {" | "}},
+    {"mov x9,#-1\neon x9,x1,x9\nadds x0,x0,x9", {"add_flags("}, {" ^ ~"}},
+    {"mov x9,#-1\norn x9,x1,x9\nadds x0,x0,x9", {"add_flags("}, {" | ~"}},
+    {"mov x9,#-1\nbic x9,x1,x9\nadds x0,x0,x9", {"add_flags("}, {" & ~"}},
+    // One does not cancel an addend or a widening signed conversion.
+    {"mov x9,#1\nmadd x9,x1,x9,x0\nadds x0,x0,x9", {" * ", "add_flags("}, {}},
+    {"mov w9,#1\nsmull x9,w9,w1\nadds x0,x0,x9", {" * ", "add_flags("}, {}},
     // A W write and an X write both clear the full register. The widest
     // storage owner can be the second arm or a later loop backedge.
     {"cbz x1,1f\nmov w9,#0\nb 2f\n1: mov x9,#0\n2: mul x9,x0,x9\nadds x0,x1,x9",

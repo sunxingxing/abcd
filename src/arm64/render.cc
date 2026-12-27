@@ -3286,8 +3286,10 @@ native::Result Render(const native::StructuredFunction& function) {
     emit("  const auto " + SlotAddress(slot.offset) + " = " +
          Adjusted("s.sp", slot.offset) + ";\n");
   auto declare = [&](std::uint32_t name) {
-    if (name <= plan.scalars.bindings.size() &&
-        (plan.scalars.bindings[name - 1].selected || plan.scalars.bindings[name - 1].declared_in_body)) return;
+    if (name <= plan.scalars.bindings.size()) {
+      const auto& binding = plan.scalars.bindings[name - 1];
+      if (binding.selected || binding.declared_in_body || binding.reuse_name) return;
+    }
     const auto bits = LocalWidth(function, name);
     string declaration = string(bits == 32 ? "  u32 " : "  u64 ") + VariableName(plan, name);
     if (name <= plan.scalars.bindings.size() && plan.scalars.bindings[name - 1].entry_value) {

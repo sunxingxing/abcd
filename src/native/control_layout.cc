@@ -1207,7 +1207,7 @@ void PlanLoopPublications(ControlLayout& layout, std::span<const Point> graph,
       const unsigned reg = std::countr_zero(bits);
       const auto& last = bindings[latest[reg] - 1];
       const auto name = last.destination;
-      if (!last.write_state || !name || name > end || last.reuse_name || last.local ||
+      if (!last.write_state || !name || name > end || (last.reuse_name && !last.constant_web) || last.local ||
           (incoming[reg] && incoming[reg] != name) || layout.stateful.Aliases(reg) ||
           layout.stateful.Joins(reg) || layout.load_result == reg) {
         pending &= ~(1u << reg);
@@ -1215,7 +1215,7 @@ void PlanLoopPublications(ControlLayout& layout, std::span<const Point> graph,
       }
       const auto& storage = bindings[name - 1];
       if (storage.destination != name || storage.initialize || storage.selected ||
-          storage.reuse_name || storage.local || !graph[name - 1].operation ||
+          (storage.reuse_name && !storage.constant_web) || storage.local || !graph[name - 1].operation ||
           graph[name - 1].operation->dst != reg) pending &= ~(1u << reg);
     }
     if (!pending) continue;
@@ -1239,9 +1239,9 @@ void PlanLocalDeclarations(ControlLayout& layout, std::span<const Point> graph,
 namespace {
 // Operands here are already evaluated SSA values. In particular, a load
 // contributing to a zero product still executes at its original site.
-ScalarBinding::Reduction ReduceZero(const Operation& op, const ScalarBinding& binding,
-                                    std::span<const ScalarBinding> bindings, std::size_t site,
-                                    std::span<const Point> graph, unsigned zero) {
+ScalarBinding::Reduction ReduceLiteral(const Operation& op, const ScalarBinding& binding,
+                                       std::span<const ScalarBinding> bindings, std::size_t site,
+                                       std::span<const Point> graph, unsigned zero) {
   using enum ScalarBinding::Reduction;
   if ((op.flags && op.op != Op::kAdd && op.op != Op::kSub) ||
       op.immediate || op.symbolic_pc || op.distance ||
@@ -1252,27 +1252,48 @@ ScalarBinding::Reduction ReduceZero(const Operation& op, const ScalarBinding& bi
       binding.reuse_field_address || binding.entry_value || binding.dead)
     return kNone;
   const auto prior = bindings.first(site);
-  auto known_zero = [&](std::uint32_t name) {
+  const std::uint64_t mask = op.bits == 32 ? UINT32_MAX : UINT64_MAX;
+  auto literal = [&](std::uint32_t name) -> std::optional<std::uint64_t> {
     // The widest definition can occur later in physical order. Unlike
     // local copy chains, the sealed web already includes every writer.
-    if (name && name <= bindings.size() && bindings[name - 1].zero_web) return true;
-    if (!name || name > prior.size()) return false;
+    if (name && name <= bindings.size() && bindings[name - 1].constant_web)
+      return graph[name - 1].operation->value & mask;
+    if (!name || name > prior.size()) return {};
     const auto& source = prior[name - 1];
-    if (!source.reuse_name) return false;
+    if (!source.reuse_name) return {};
     const auto root = source.destination ? source.destination : name;
-    if (!prior[root - 1].reuse_name) return false;
+    if (!prior[root - 1].reuse_name) return {};
     const auto& producer = *graph[root - 1].operation;
-    return prior[root - 1].reduction == kZero ||
-           (producer.op == Op::kConstant && !producer.value);
+    if (prior[root - 1].reduction == kZero) return 0;
+    if (producer.op == Op::kConstant) return producer.value & mask;
+    return {};
   };
-  const bool left = known_zero(binding.left), right = known_zero(binding.right);
-  if (!left && !right) return kNone;
+  const auto lhs = literal(binding.left), rhs = literal(binding.right);
+  if (!lhs && !rhs) return kNone;
   // Do not strand a pending inline expression or change its grouping.
   for (auto name : {binding.left, binding.right})
     if (name && name <= prior.size() && prior[name - 1].inline_next) return kNone;
-  if (op.op == Op::kMultiplyAdd || op.op == Op::kMultiplySub)
-    return op.extra == zero || known_zero(binding.accumulator) ? kZero : kAccumulator;
+  const bool left = lhs == 0, right = rhs == 0;
+  if (op.op == Op::kMultiplyAdd || op.op == Op::kMultiplySub) {
+    const bool no_addend = op.extra == zero || literal(binding.accumulator) == 0;
+    if (left || right) return no_addend ? kZero : kAccumulator;
+    if (op.op != Op::kMultiplyAdd || !no_addend || op.left_extension.width ||
+        op.right_extension.width) return kNone;
+    return lhs == 1 ? kRight : rhs == 1 ? kLeft : kNone;
+  }
   if (op.left_extension.width || op.right_extension.width) return kNone;
+  if (!left && !right) {
+    switch (op.op) {
+      case Op::kSDiv:
+      case Op::kUDiv: return rhs == 1 ? kLeft : kNone;
+      case Op::kAnd: return lhs == mask ? kRight : rhs == mask ? kLeft : kNone;
+      case Op::kOr: return lhs == mask ? kLeft : rhs == mask ? kRight : kNone;
+      case Op::kXorNot:
+      case Op::kOrNot: return rhs == mask ? kLeft : kNone;
+      case Op::kAndNot: return rhs == mask ? kZero : kNone;
+      default: return kNone;
+    }
+  }
   switch (op.op) {
     case Op::kAnd:
     case Op::kSignedMultiplyHigh:
@@ -1304,18 +1325,20 @@ void PlanValueReuse(ControlLayout& layout, std::span<const Point> graph, const R
            !binding.entry_value && !binding.publish && !binding.dead &&
            !binding.direct_return && !binding.discard_result;
   };
-  bool has_zero = false;
+  bool has_literal = false;
   for (std::size_t i = 0; i < bindings.size(); ++i) {
     auto& copy = bindings[i];
-    has_zero |= copy.zero_web;
-    // LocalDiamond has proved both arms pure and the same publication
-    // on either edge. Replace only the selected value, never its commit.
-    if (copy.selected && copy.zero_web) {
-      copy.reuse_name = true;
+    has_literal |= copy.constant_web;
+    // Apply the same storage decision to every writer. Register publication
+    // remains per site, including the existing post-test loop placement.
+    if (copy.constant_web) {
+      const auto reg = graph[i].operation->dst;
+      copy.reuse_name = !entry.Joins(reg) && !entry.Aliases(reg) &&
+                        !(entry.named_result && reg == entry.signature.result_register);
       continue;
     }
-    if (has_zero && (copy.left || copy.right) && graph[i].operation)
-      copy.reduction = ReduceZero(*graph[i].operation, copy, bindings, i, graph, roles.zero);
+    if (has_literal && (copy.left || copy.right) && graph[i].operation)
+      copy.reduction = ReduceLiteral(*graph[i].operation, copy, bindings, i, graph, roles.zero);
     // Straight-line locals use the physical definition ID implicitly.
     if (!immutable(copy) || (copy.destination && copy.destination != i + 1) ||
         copy.carried_address || copy.member_address || copy.element_address ||
@@ -1323,7 +1346,7 @@ void PlanValueReuse(ControlLayout& layout, std::span<const Point> graph, const R
     const auto& op = *graph[i].operation;
     if (!op.flags && copy.reduction == ScalarBinding::Reduction::kZero && !entry.Aliases(op.dst)) {
       // Replace a single-use inline producer with the literal itself.
-      // No earlier inline expression is pending, as checked in ReduceZero.
+      // No earlier inline expression is pending, as checked in ReduceLiteral.
       copy.inline_next = false;
       copy.reuse_name = true;
       continue;
@@ -1335,7 +1358,7 @@ void PlanValueReuse(ControlLayout& layout, std::span<const Point> graph, const R
       // A literal has no register or memory dependency. Never substitute a
       // symbolic address or the storage shared by several reaching values.
       copy.reuse_name = !op.symbolic_pc && (op.bits == 32 || op.bits == 64);
-      has_zero |= copy.reuse_name && !op.value;
+      has_literal |= copy.reuse_name;
       continue;
     }
     if (!op.RegisterMove(roles.zero)) continue;
