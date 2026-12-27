@@ -331,12 +331,23 @@ void OpenCalls(const string& cli, const string& compiler) {
   // target, writes through an alias and clobbers a saved register.
   Assemble("events", Function("drive",
       "mov x5,x30\nmov x6,#0\n1: mov x30,x3\nmov x0,#0\nblr x30\n"
-      ".Lresume: add x6,x6,x0\nsub x4,x4,#1\ncbnz x4,1b\n"
+      ".Lresume: rev x12,x0\nadd x6,x6,x0\nsub x4,x4,#1\ncbnz x4,1b\n"
       "ldr x0,[x2]\nadd x0,x0,x6\nadd x0,x0,x19\nmov x30,x5\n"
       "ldrsb x9,[x2,#8]\nldrsb w10,[x2,#8]\nb finish") +
       Function("finish", "cmn x9,#128\nb.ne bad\nmov w11,#-128\ncmp x10,x11\nb.ne bad\nret") +
       Function("first", "adr x3,second\nmov x7,#2\nb update") +
       Function("first_stop", "adr x3,terminate_event\nmov x7,#2\nb update") +
+      Function("first_fault", "adr x3,fault_event\nmov x7,#2\nb update") +
+      // Fault inside the second callback after an observable alias write.
+      // The Linux signal handler exits without returning to the driver.
+      Function("fault_event", "adr x8,.Lresume\ncmp x8,x30\nb.ne bad\n"
+          "mov x20,x1\nmov x21,x30\nmov x7,#37\nstr x7,[x20]\nmov x19,#11\nmov x8,#0\nldr x0,[x8]\nb bad") +
+      // Export individual observations, so compensating differences cannot
+      // hide behind the same exit status. X21 holds the pre-signal link.
+      Function("on_fault", "cmp x0,#11\nb.ne bad\nldr x8,[x1,#16]\ncbnz x8,bad\n"
+          "sub sp,sp,#48\nldr x8,[x20]\nstp x8,x19,[sp]\nstp x4,x6,[sp,#16]\nstp x12,x21,[sp,#32]\n"
+          "mov x0,#1\nmov x1,sp\nmov x2,#48\nmov x8,#64\nsvc #0\ncmp x0,#48\nb.ne bad\n"
+          "mov x0,#0\nmov x8,#93\nsvc #0") +
       Function("terminate_event", "adr x8,.Lresume\ncmp x8,x30\nb.ne bad\n"
           "ldr x0,[x2]\nadd x0,x0,x6\nadd x0,x0,x19\nmov x8,#93\nsvc #0") +
       Function("second", "mov x7,#3\nb update") +
@@ -344,14 +355,20 @@ void OpenCalls(const string& cli, const string& compiler) {
           "ldr x8,[x1]\nadd x8,x8,x7\nstr x8,[x1]\nadd x19,x19,x7\n"
           "add x19,x19,#1\nmov x0,#4\nsub x0,x0,x4\nmov x8,#10\nmul x0,x0,x8\nret") +
       Function("bad", "mov x0,#99\nmov x8,#93\nsvc #0") +
-      Function("entry", "ldr x9,[sp]\nsub sp,sp,#16\nmov x1,sp\nmov x2,sp\nmov x7,#7\nstr x7,[x1]\n"
+      Function("entry", "ldr x9,[sp]\nsub sp,sp,#32\ncmp x9,#3\nb.ne 2f\n"
+          "adr x10,on_fault\nmov x11,#4\nstp x10,x11,[sp]\nstp xzr,xzr,[sp,#16]\n"
+          "mov x0,#11\nmov x1,sp\nmov x2,#0\nmov x3,#8\nmov x8,#134\nsvc #0\ncbnz x0,bad\n"
+          "2: mov x1,sp\nmov x2,sp\nmov x7,#7\nstr x7,[x1]\n"
           "mov w10,#128\nstrb w10,[x2,#8]\n"
           "mov x19,#1\nmov x4,#3\nadr x3,first\ncmp x9,#1\nb.eq 1f\nadr x3,first_stop\n"
-          "1: bl drive\nmov x8,#93\nsvc #0"));
+          "cmp x9,#3\nb.ne 1f\nadr x3,first_fault\n1: bl drive\nmov x8,#93\nsvc #0"));
   RunChecked({"aarch64-linux-gnu-ld", "-e", "entry", "events.o", "-o", "events"});
+  string guest_fault;
   if (cli_fixture::Available("qemu-aarch64")) {
     RunChecked({"qemu-aarch64", "./events"}, 87);
     RunChecked({"qemu-aarch64", "./events", "stop"}, 23);
+    guest_fault = RunChecked({"qemu-aarch64", "./events", "fault", "second"});
+    Require(guest_fault.size() == 48, "missing guest SIGSEGV observations");
   }
   const auto rows = PartialExport(cli, "events", "events-out");
   const auto& drive = rows.at("drive");
@@ -359,9 +376,9 @@ void OpenCalls(const string& cli, const string& compiler) {
   const auto& paths = drive.at("semantic_verification").at("call_boundary").at("normal_paths");
   Require(paths.at("requests") == 2 && paths.at("tail_requests") == 1 &&
           paths.at("return_sites") == 0 && paths.at("memory_steps") == 3 &&
-          paths.at("matched_steps") == 15 &&
-          paths.at("reachable_steps") == 15, paths.dump());
-  Require(prefix.at("bytes") == 28 && prefix.at("requests") == 1 &&
+          paths.at("matched_steps") == 16 &&
+          paths.at("reachable_steps") == 16, paths.dump());
+  Require(prefix.at("bytes") == 32 && prefix.at("requests") == 1 &&
           !prefix.at("terminal").get<bool>(), prefix.dump());
   Require(drive.at("refused") == "unproven_register_target" &&
           drive.at("semantic_verification").at("call_boundary").at("control_relation") ==
@@ -384,11 +401,13 @@ void OpenCalls(const string& cli, const string& compiler) {
   auto duplicate = body;
   duplicate.insert(invoke, body.substr(invoke, body.find('\n', invoke) - invoke + 1));
   string addresses;
-  for (const auto& name : {"drive", "first", "second", "finish", "first_stop", "terminate_event"})
+  for (const auto& name : {"drive", "first", "second", "finish", "first_stop", "terminate_event",
+                           "first_fault", "fault_event"})
     addresses += string("constexpr u64 ") + name + " = " + rows.at(name).at("va").dump() + "ull;\n";
-  Write("events.cc", "#include <cstdlib>\nusing u32 = unsigned;\nusing u64 = unsigned long long;\n" + addresses + R"(
+  Write("events.cc", "#include <cstdlib>\n#include <cstdio>\nusing u32 = unsigned;\nusing u64 = unsigned long long;\n" + addresses + R"(
+u64 byteswap(u64 value) { return __builtin_bswap64(value); }
 struct State {
-  u64 x9=0, x10=0;
+  u64 x9=0, x10=0, x12=0;
   u64 x0=0, x1=8, x2=8, x3=first, x4=3, x5=0, x6=0, x19=1, x30=55, memory=7;
   template<unsigned bits> u64 load_le(u64 address, bool, bool) {
     if (bits == 8 && address == x2 + 8) return 128;
@@ -400,12 +419,19 @@ struct Environment {
   unsigned mode, events=0;
   bool ended=false;
   bool call(State& s, u64 pc, u64 target) {
-    const auto expected = mode == 3 ? (events ? terminate_event : first_stop) : (events ? second : first);
+    const auto expected = mode == 4 ? (events ? fault_event : first_fault)
+                        : mode == 3 ? (events ? terminate_event : first_stop) : (events ? second : first);
     if (pc != drive+16 || s.x30 != pc+4 || target != expected ||
         s.x0 != 0 || s.x4 != 3-events || s.x1 != s.x2 || ended) throw 1;
     ++events;
     if (events == 2 && mode == 3) std::_Exit(s.memory + s.x6 + s.x19);
-    s.x3 = mode == 3 ? terminate_event : second;
+    if (events == 2 && mode == 4) {
+      if (s.x12 != (10ull << 56) || s.x6 != 10 || s.memory != 9) throw 1;
+      s.memory = 37;
+      s.x19 = 11;
+      throw 4;
+    }
+    s.x3 = mode == 4 ? fault_event : mode == 3 ? terminate_event : second;
     s.memory += events == 1 ? 2 : 3;
     s.x19 += events == 1 ? 3 : 4;
     s.x0 = events*10;
@@ -413,7 +439,7 @@ struct Environment {
     return events != 2 || mode != 1;
   }
   void tail(State& s, u64 pc, u64 target) {
-    if (pc != drive+56 || target != finish || s.x30 != 55 || s.x0 != 87 ||
+    if (pc != drive+60 || target != finish || s.x30 != 55 || s.x0 != 87 ||
         s.x9 != 0xffffffffffffff80ull || s.x10 != 0xffffff80ull ||
         events != 3 || ended || mode) throw 1;
     ended = true;
@@ -432,6 +458,23 @@ void repeated(State& s, Environment& env) {
 )" + duplicate + R"(
 }
 int main(int argc, char**) {
+  if (argc == 3) {
+    State s;
+    s.x3 = first_fault;
+    Environment env{4};
+    try { adapter(s, env); }
+    catch (int e) {
+      if (e == 4 && env.events == 2 && !env.ended && s.x4 == 2 && s.x30 == drive+20 &&
+          s.memory == 37 && s.x19 == 11 && s.x6 == 10 && s.x12 == (10ull << 56)) {
+        const u64 words[]{s.memory, s.x19, s.x4, s.x6, s.x12, s.x30};
+        for (auto word : words)
+          for (unsigned shift = 0; shift != 64; shift += 8)
+            std::putchar((word >> shift) & 255);
+        return 0;
+      }
+    }
+    return 7;
+  }
   if (argc > 1) {
     State s;
     s.x3 = first_stop;
@@ -462,6 +505,9 @@ int main(int argc, char**) {
   RunChecked({compiler, "events-host.o", "-o", "events-host"});
   RunChecked({"./events-host"});
   RunChecked({"./events-host", "stop"}, 23);
+  const auto host_fault = RunChecked({"./events-host", "fault", "second"});
+  Require(host_fault.size() == 48 && (guest_fault.empty() || guest_fault == host_fault),
+          "callback fault changed visible memory, registers or resume address");
 }
 
 void ReadingLocals(const string& cli, const string& compiler) {
@@ -469,9 +515,10 @@ void ReadingLocals(const string& cli, const string& compiler) {
       "add w9,w0,#3\nadd w10,w9,w1\nadd w9,w10,#5\nmov w10,wzr\n"
       "cbz w2,1f\nadd w9,w9,#7\n1: mov x19,x9\nblr x3\n"
       "add w9,w19,w9\nadd w0,w9,#1\nmov x9,xzr\nret") +
-      // An independently rendered REV is outside the current state proof.
+      // A signed field extraction is outside the current state proof.
       // A verified call followed by an unchecked step cannot seal the body.
-      Function("unchecked_suffix", "blr x3\nrev x0,x0\nret") +
+      Function("unchecked_suffix", "blr x3\nsbfx x0,x0,#3,#9\nret") +
+      Function("checked_suffix", "blr x3\nrev x0,x0\nret") +
       Function("compare_after", "blr x3\ncmp w1,w2\ncsel w0,w4,w5,lo\nret") +
       Function("compare_before", "cmp w1,w2\nblr x3\ncsel w0,w4,w5,lo\nret"));
   RunChecked({"aarch64-linux-gnu-ld", "-e", "observer", "locals.o", "-o", "locals"});
@@ -484,6 +531,9 @@ void ReadingLocals(const string& cli, const string& compiler) {
           after.find("sub_flags(") != string::npos && before.find("!s.c") != string::npos &&
           before.find("u32(s.x1) < u32(s.x2)") == string::npos, after + before);
   const auto& suffix = rows.at("unchecked_suffix");
+  const auto& checked = rows.at("checked_suffix").at("semantic_verification");
+  Require(checked.at("call_boundary").contains("adapter_relation") &&
+          checked.at("strict") == false, checked.dump());
   const auto& boundary = suffix.at("semantic_verification").at("call_boundary");
   Require(suffix.contains("open_adapter") && suffix.contains("reading") &&
           boundary.at("normal_paths").at("requests") == 1 &&

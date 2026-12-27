@@ -55,6 +55,24 @@ inline bool MatchesProduct(std::uint32_t word, const native::Operation& op) {
          op.left_extension.sign == (kind == 1) && op.right_extension.sign == (kind == 1);
 }
 
+// The same opcode reverses a W value or reverses each 32-bit lane of X.
+// A missing second source is significant: bits 20:16 must be zero.
+inline bool MatchesUnaryStep(std::uint32_t word, const native::Operation& op) {
+  using native::Op;
+  if ((word & 0x7fff0000u) != 0x5ac00000u || op.flags || op.immediate || op.distance ||
+      op.left_view != native::RegisterView::kGeneral || op.left != ((word >> 5) & 31))
+    return false;
+  switch ((word >> 10) & 63) {
+    case 0: return op.op == Op::kRbit;
+    case 1: return op.op == Op::kReverse16;
+    case 2: return op.op == (op.bits == 32 ? Op::kRev : Op::kReverse32);
+    case 3: return op.bits == 64 && op.op == Op::kRev;
+    case 4: return op.op == Op::kClz;
+    case 5: return op.op == Op::kCountLeadingSign;
+    default: return false;
+  }
+}
+
 inline bool MatchesRegisterStep(std::uint32_t word, const native::Operation& op) {
   using native::Op;
   if (op.flags || op.immediate || op.distance || op.left != ((word >> 5) & 31) ||

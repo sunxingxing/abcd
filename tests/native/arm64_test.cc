@@ -1162,6 +1162,15 @@ void TestOpenOperandEvidence() {
     return std::get<native::Operation>(arm64::Baseline(word, 0));
   };
   // Flip a semantic field while retaining the previously selected operation.
+  for (auto word : {0x5ac00020u, 0xdac00020u, 0x5ac00420u, 0xdac00420u, 0x5ac00820u,
+                    0xdac00820u, 0xdac00c20u, 0x5ac01020u, 0xdac01020u, 0x5ac01420u, 0xdac01420u}) {
+    auto op = decode(word);
+    CHECK(MatchesStateStep(word, op));
+    for (unsigned bit : {0u, 5u, 10u, 16u, 31u}) CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+    op.left_view = native::RegisterView::kVectorLow;
+    CHECK(!MatchesStateStep(word, op));
+  }
+  CHECK(!MatchesStateStep(0x5ac00c20u, decode(0x5ac00820u)));
   for (auto word : {0x39801060u, 0x39c01060u, 0x79800460u, 0x79c00460u,
                     0xb9800460u, 0xb8a47860u, 0x69400460u, 0x68c10460u}) {
     auto op = decode(word);
