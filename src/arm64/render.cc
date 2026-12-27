@@ -2231,7 +2231,7 @@ string LocalCallInput(const native::StructuredFunction& caller, const native::Lo
     auto it = std::ranges::lower_bound(uses, offset, {}, &artifact::LocalAddressUse::offset);
     for (; it != uses.end() && it->offset == offset; ++it) {
       const auto* shape = std::get_if<artifact::ParameterLayout>(&it->layout);
-      if (shape && shape->base == local.reg && CallRecordAt(plan, it->definition))
+      if (!it->index_offset && shape && shape->base == local.reg && CallRecordAt(plan, it->definition))
         return RecordName(it->definition) + ".address";
     }
   }

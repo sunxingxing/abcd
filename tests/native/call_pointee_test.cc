@@ -113,10 +113,12 @@ void Direct(const Source& source, std::size_t row, std::size_t definition, std::
 
 void Argument(const Source& source, std::size_t row, std::size_t definition, std::size_t offset,
               unsigned target, unsigned slot, AddressMember member, std::int64_t displacement = 0,
-              artifact::AddressIndex index = {},
+              artifact::AddressIndex index = {}, artifact::AddressIndex caller_index = {},
+              std::optional<std::size_t> index_offset = {},
               std::source_location where = std::source_location::current()) {
   const auto& use = source.local_address_uses.at(row);
   Check(use.definition == definition && use.offset == offset && use.target == target, where);
+  Check(use.index == caller_index && use.index_offset == index_offset, where);
   const auto* shape = std::get_if<artifact::ParameterLayout>(&use.layout);
   Check(shape && shape->base == slot && shape->displacement == displacement &&
         shape->index == index && shape->members && *shape->members == AddressMembers{member}, where);
@@ -318,6 +320,94 @@ void CheckReloads() {
   });
 }
 
+void ElementRead(const Source& source, std::size_t offset, AddressMember member,
+                 artifact::AddressIndex index,
+                 std::source_location where = std::source_location::current()) {
+  Check(source.local_dereferences.size() == 1 && source.local_address_uses.size() == 1, where);
+  const auto& read = source.local_dereferences.front();
+  Check(read.definition == 0 && read.index_offset == 4 && read.offset == offset &&
+        read.index == index && read.member == member, where);
+}
+
+void CheckElementCalls() {
+  constexpr unsigned advance = 0x8b041063;  // ADD X3,X3,X4,LSL #4
+  constexpr unsigned retreat = 0xcb24d063;  // SUB X3,X3,W4,SXTW #4
+  constexpr artifact::AddressIndex forward{4, 64, false, 16};
+  constexpr artifact::AddressIndex backward{4, 32, true, 0 - std::uint64_t{16}};
+  for (auto operation : {advance, retreat}) {
+    // X4 changes before both uses. The call must consume the same saved
+    // element address as the field read, including for a negative stride.
+    Exercise(Words({load, operation, 0x91000484, read_total, Branch(4, word_reader)}),
+             [=](const Source& s) {
+      const auto index = operation == advance ? forward : backward;
+      ElementRead(s, 12, total, index);
+      Argument(s, 0, 0, 16, word_reader, 3, code, 0, {}, index, 4);
+      Absent(s);
+      Check(s.pointee_layouts.size() == 1);
+      const auto& layout = s.pointee_layouts.front();
+      Check(layout.definition == 0 && layout.stride == 16 &&
+            layout.members == AddressMembers{code, total});
+      const auto array = s.text.find("AddressArray<16>elements1{loaded_address1};");
+      const auto item = s.text.find("constElement1item2{elements1[");
+      const auto change = s.text.find("s.x4=");
+      const auto field = s.text.find("item2.field_8.load_le(s)");
+      const auto call = s.text.find("read_1(s,item2.address)");
+      Check(array < item && item < change && change < field && field < call && call != string::npos);
+      Check(s.text.find("elements1[") == s.text.rfind("elements1["));
+    });
+  }
+
+  // Two independent subscripts of X8 share only the type. Both selected
+  // addresses must still reach their own ABI slots at this one call.
+  Exercise(Words({indirect, 0x8b041101, 0x8b051103, Branch(3, pair_reader)}), [](const Source& s) {
+    Check(s.local_dereferences.empty() && s.local_address_uses.size() == 2);
+    Argument(s, 0, 0, 12, pair_reader, 1, code, 0, {}, {4, 64, false, 16}, 4);
+    Argument(s, 1, 0, 12, pair_reader, 3, total, 0, {}, {5, 64, false, 16}, 8);
+    Check(s.pointee_layouts.size() == 1 && s.pointee_layouts[0].stride == 16 &&
+          s.pointee_layouts[0].members == AddressMembers{code, total});
+    Check(s.text.find("item2{elements1[") < s.text.find("item3{elements1["));
+    Check(s.text.find("item2.address,item3.address)") != string::npos);
+  });
+
+  // A complete scalar element needs no separate direct observation.
+  Exercise(Words({load, 0x8b244863, Branch(2, word_reader)}), [](const Source& s) {
+    Argument(s, 0, 0, 8, word_reader, 3, code, 0, {}, {4, 32, false, 4}, 4);
+    Absent(s);
+    Check(s.local_dereferences.empty() && s.local_address_uses.size() == 1 &&
+          s.pointee_layouts.size() == 1);
+    const auto& layout = s.pointee_layouts.front();
+    Check(layout.definition == 0 && layout.stride == 4 && layout.members == AddressMembers{code});
+    const auto element = s.text.find("elements1[");
+    Check(element != string::npos && element == s.text.rfind("elements1["));
+  });
+
+  // The local byte overlaps the callee's wide read.
+  Exercise(Words({load, advance, read_byte, Branch(3, wide_reader)}), [=](const Source& s) {
+    ElementRead(s, 8, byte, forward);
+    Argument(s, 0, 0, 12, wide_reader, 3, wide, 0, {}, forward, 4);
+    Absent(s);
+    Check(s.pointee_layouts.empty());
+  });
+
+  // X1 = X3 + X4 * 8. The callee's field starts in the next element.
+  Exercise(Words({load, 0x8b040c61, 0xb9400028, Branch(3, total_reader)}), [](const Source& s) {
+    constexpr artifact::AddressIndex index{4, 64, false, 8};
+    ElementRead(s, 8, code, index);
+    Argument(s, 0, 0, 12, total_reader, 1, total, 0, {}, index, 4);
+    Absent(s);
+    Check(s.pointee_layouts.empty());
+  });
+
+  // The fields fit either stride, but the two ADDs disagree on the scale.
+  Exercise(Words({load, 0x8b040c65, 0x394010a8, advance, Branch(4, word_reader)}),
+           [=](const Source& s) {
+    ElementRead(s, 8, byte, {4, 64, false, 8});
+    Argument(s, 0, 0, 16, word_reader, 3, code, 0, {}, forward, 12);
+    Absent(s);
+    Check(s.pointee_layouts.empty());
+  });
+}
+
 void CheckRejections() {
   Exercise(Words({load, read_code, Branch(2, word_reader)}), [](const Source& s) {
     Absent(s);  // One interval, despite two independent observations.
@@ -349,6 +439,7 @@ int main() try {
   CheckMultipleCalls();
   CheckExistingLayouts();
   CheckReloads();
+  CheckElementCalls();
   CheckRejections();
   return 0;
 } catch (const std::exception& error) {

@@ -700,7 +700,7 @@ void PlanCallRecord(ControlLayout& layout, std::optional<std::size_t> store,
   for (const auto index : arguments) {
     const auto& use = layout.local_address_uses[index];
     const auto* shape = std::get_if<ParameterLayout>(&use.layout);
-    if (!shape || shape->index.width) return;
+    if (!shape || shape->index.width || use.index_offset) return;
     runs.push_back({0, shape->displacement, {}, shape->members, true});
   }
   auto combined = MergeCallMembers(runs, 0);
@@ -716,21 +716,18 @@ void PlanCallRecord(ControlLayout& layout, std::optional<std::size_t> store,
 }
 
 void PlanSharedPointees(const Flow& flow, const RegisterFacts& facts,
-                         ControlLayout& layout, Dereferences order) {
+                        ControlLayout& layout, Dereferences order,
+                        std::span<const std::size_t> by_definition) {
   std::vector<PointerRoot> roots;
   if (!layout.frame.slots.empty() && facts.frame_sources && facts.frame_sources->reloads.size() > 1)
     CollectReloads(flow, *facts.frame_sources, layout, roots);
 
   const auto& calls = layout.local_address_uses;
-  if (roots.size() < 2 && calls.empty()) return;
+  if (roots.size() < 2 && by_definition.empty()) return;
   // Reloads are already ordered by physical site. Add at most one
   // independent root per distinct non-frame call operand.
   const auto reload_count = roots.size();
-  std::vector<std::size_t> by_definition;
   auto definition = [&](std::size_t index) { return calls[index].definition; };
-  by_definition.reserve(calls.size());
-  for (std::size_t i = 0; i < calls.size(); ++i) by_definition.push_back(i);
-  std::ranges::sort(by_definition, {}, definition);
   for (std::size_t i = 0; i < by_definition.size(); ++i) {
     const auto offset = definition(by_definition[i]);
     if (i && definition(by_definition[i - 1]) == offset) continue;
@@ -751,7 +748,7 @@ void PlanSharedPointees(const Flow& flow, const RegisterFacts& facts,
       while (next < roots.size() && roots[next].store == store) ++next;
     const auto group = std::span(roots).subspan(first, next - first);
     first = next;
-    if (group.size() < 2 && calls.empty()) continue;
+    if (group.size() < 2 && by_definition.empty()) continue;
     fields.clear();
     definitions.clear();
     arguments.clear();
@@ -792,14 +789,43 @@ void PlanSharedPointees(const Flow& flow, const RegisterFacts& facts,
   std::ranges::sort(layout.call_pointees, {}, &ControlLayout::PointeeSite::offset);
 }
 
+// Translate fixed callee fields into the caller's element coordinates.
+// The index on these runs only bounds the intervals. Actual subscript
+// expressions stay attached to their separate physical evaluation sites.
+std::shared_ptr<const AddressMembers> CallElementMembers(
+    const ControlLayout& layout, std::span<const std::size_t> arguments,
+    const AddressMembers& direct, AddressIndex index) {
+  std::vector<ParameterLayout> runs;
+  runs.reserve(arguments.size() + !direct.empty());
+  for (auto argument : arguments) {
+    const auto& use = layout.local_address_uses[argument];
+    const auto* shape = std::get_if<ParameterLayout>(&use.layout);
+    if (!use.index_offset || use.index.Stride() != index.Stride() ||
+        !shape || shape->index.width) return {};
+    runs.push_back({0, shape->displacement, index, shape->members, true});
+  }
+  if (!direct.empty())
+    runs.push_back({0, 0, index, std::make_shared<const AddressMembers>(direct), false});
+  return MergeCallMembers(runs, 0);
+}
+
 // Preserve the physical use stream. Only the index is grouped, and only
 // within one immutable pointer definition. An array element describes
 // width and stride, never a shared runtime value of the index register.
 void PlanPointees(const Flow& flow, const RegisterFacts& facts, ControlLayout& layout) {
   using artifact::LocalDereference;
   const auto& uses = layout.local_dereferences;
-  if (uses.empty() || (uses.size() == 1 && !uses.front().index.width &&
-                       layout.local_address_uses.empty())) return;
+  const auto& calls = layout.local_address_uses;
+  const bool indexed_calls = std::ranges::any_of(calls, [](const auto& use) {
+    return use.index_offset.has_value();
+  });
+  if ((uses.empty() && !indexed_calls) ||
+      (uses.size() == 1 && !uses.front().index.width && calls.empty())) return;
+  auto definition = [&](std::size_t i) { return calls[i].definition; };
+  std::vector<std::size_t> by_definition;
+  by_definition.reserve(calls.size());
+  for (std::size_t i = 0; i < calls.size(); ++i) by_definition.push_back(i);
+  std::ranges::sort(by_definition, {}, definition);
   std::vector<const LocalDereference*> order;
   order.reserve(uses.size());
   for (const auto& use : uses) order.push_back(&use);
@@ -807,23 +833,40 @@ void PlanPointees(const Flow& flow, const RegisterFacts& facts, ControlLayout& l
     return std::pair{row->definition, row->member.displacement};
   };
   if (!std::ranges::is_sorted(order, {}, key)) std::ranges::sort(order, {}, key);
-  for (std::size_t first = 0; first < order.size();) {
-    const auto& start = *order[first];
-    auto last = first + 1;
-    while (last < order.size() && order[last]->definition == start.definition) ++last;
-    const auto stride = start.index.Stride();
-    if (stride || last - first > 1) {
-      auto members = CollectPointeeMembers(Dereferences(order).subspan(first, last - first), stride);
-      if (members.size() > 1 || (members.size() == 1 && members.front().bits / 8 == stride)) {
-        for (auto i = first; i < last; ++i)
-          if (const auto index = order[i]->index_offset)
-            layout.pointee_elements.push_back({*index, layout.pointee_layouts.size()});
-        layout.pointee_layouts.push_back({start.definition, stride, std::move(members)});
-      }
-    }
-    first = last;
+  auto rows = Dereferences(order);
+  auto remaining = std::span<const std::size_t>(by_definition).first(indexed_calls ? calls.size() : 0);
+  while (!rows.empty() || !remaining.empty()) {
+    const auto root = std::min(rows.empty() ? SIZE_MAX : rows.front()->definition,
+                               remaining.empty() ? SIZE_MAX : definition(remaining.front()));
+    std::size_t count = 0, nargs = 0;
+    while (count < rows.size() && rows[count]->definition == root) ++count;
+    while (nargs < remaining.size() && definition(remaining[nargs]) == root) ++nargs;
+    const auto fields = rows.first(count);
+    const auto args = remaining.first(nargs);
+    rows = rows.subspan(count);
+    remaining = remaining.subspan(nargs);
+    const auto index = count ? fields.front()->index : calls[args.front()].index;
+    const auto stride = index.Stride();
+    if (!stride && count < 2) continue;
+    auto members = CollectPointeeMembers(fields, stride);
+    if (count && members.empty()) continue;
+    const auto combined = stride && nargs ? CallElementMembers(layout, args, members, index) : nullptr;
+    if (combined) members = *combined;
+    if (members.empty() || (members.size() == 1 && members.front().bits / 8 != stride)) continue;
+    const auto slot = layout.pointee_layouts.size();
+    for (const auto* field : fields)
+      if (field->index_offset) layout.pointee_elements.push_back({*field->index_offset, slot});
+    if (combined)
+      for (auto arg : args) layout.pointee_elements.push_back({*calls[arg].index_offset, slot});
+    layout.pointee_layouts.push_back({root, stride, std::move(members)});
   }
-  PlanSharedPointees(flow, facts, layout, order);
+  if (!uses.empty()) {
+    // A call on an element neither contributes to nor invalidates a
+    // separate fixed view of the base. Reuse the sorted index in place.
+    if (indexed_calls)
+      std::erase_if(by_definition, [&](auto i) { return calls[i].index_offset.has_value(); });
+    PlanSharedPointees(flow, facts, layout, order, by_definition);
+  }
   auto& elements = layout.pointee_elements;
   if (elements.size() > 1) {
     std::ranges::sort(elements, {}, &ControlLayout::PointeeSite::offset);
@@ -890,6 +933,21 @@ void ProjectLocalAddressUses(
     return true;
   };
 
+  auto resolve_address = [&](std::uint32_t& root, AddressIndex& index,
+                             std::optional<std::size_t>& index_offset) {
+    if (loaded(root)) return true;
+    if (!root || index.width) return false;
+    const auto step = root - 1;
+    const auto& address = *flow.graph[step].operation;
+    const auto term = LocalIndex(address, roles);
+    if (!term) return false;
+    root = origin(bindings[step].left, address.left);
+    if (!loaded(root)) return false;
+    index = *term;
+    index_offset = flow.graph[step].Word(step) * 4;
+    return true;
+  };
+
   // All three projections are already ordered by physical site. Prefer
   // an established entry origin for the same operand. Do not infer one
   // from an unrelated argument or from a numerically equal displacement.
@@ -914,8 +972,13 @@ void ProjectLocalAddressUses(
       auto project = [&](const auto& shapes) {
         for (const auto& shape : shapes) {
           if (shape.base != local.reg || !shape.members || shape.members->empty()) continue;
-          if (const auto root = origin(local.definition, local.reg); loaded(root))
-            result.push_back({flow.graph[root - 1].Word(root - 1) * 4, offset, point.target, shape});
+          auto root = origin(local.definition, local.reg);
+          if (!root) return true;
+          AddressIndex index{};
+          std::optional<std::size_t> index_offset;
+          if (!resolve_address(root, index, index_offset)) return true;
+          result.push_back({flow.graph[root - 1].Word(root - 1) * 4, offset, point.target,
+                            shape, index, index_offset});
           return true;
         }
         return false;
@@ -944,17 +1007,7 @@ void ProjectLocalAddressUses(
     auto root = origin(bindings[site].right, op.left);
     if (!root) continue;
     std::optional<std::size_t> index_offset;
-    if (!loaded(root)) {
-      if (index.width) continue;
-      const auto step = root - 1;
-      const auto& address = *flow.graph[step].operation;
-      const auto term = LocalIndex(address, roles);
-      if (!term) continue;
-      root = origin(bindings[step].left, address.left);
-      if (!loaded(root)) continue;
-      index = *term;
-      index_offset = flow.graph[step].Word(step) * 4;
-    }
+    if (!resolve_address(root, index, index_offset)) continue;
     const bool read = op.op == Op::kLoad;
     const auto interpretation = read ? artifact::MemberUses::Read(op.memory.bits, op.bits, op.memory.sign)
                                      : artifact::MemberUses{};

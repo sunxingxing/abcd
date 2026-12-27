@@ -60,6 +60,12 @@ void DescribeLocalAddressUses(Json& row, const artifact::Source& source) {
     row["local_address_uses"].push_back({
         {"definition", use.definition}, {"offset", use.offset}, {"target", use.target},
         {"argument_register", slot}, {"elements", std::holds_alternative<artifact::ElementLayout>(use.layout)}});
+    if (use.index_offset) {
+      auto& item = row["local_address_uses"].back();
+      DescribeIndex(item, use.index);
+      item["index_offset"] = *use.index_offset;
+      item["index_role"] = "physical";
+    }
   }
   for (const auto& use : source.local_dereferences) {
     auto item = DescribeMember(use.member);

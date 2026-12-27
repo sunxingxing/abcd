@@ -246,6 +246,9 @@ struct ElementLayout {
 struct LocalAddressUse {
   std::size_t definition, offset, target;
   std::variant<ParameterLayout, ElementLayout> layout;
+  // Physical subscript in the caller, independent of any target-side index.
+  AddressIndex index{};
+  std::optional<std::size_t> index_offset{};
 };
 // Offsets are byte positions in this function. The physical index is read
 // at index_offset if the address was formed earlier, else at the transfer.

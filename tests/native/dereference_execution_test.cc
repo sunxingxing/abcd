@@ -58,6 +58,7 @@ struct Call {
   Json layouts;
   bool writer = false;
   Json independent = Json::array();
+  Json index = Json::object();
 };
 
 struct Probe {
@@ -238,6 +239,27 @@ std::vector<Probe> CallProbes() {
   overlapping.push_back(sites(0, 8, wide).at(0));
   const Json independent = Json::array({
       {{"definition", 0}, {"stride_bytes", 0}, {"members", Json::array({word, wide})}}});
+  const Step root{"ldr x6,[x3,#8]"};
+  auto index = [](unsigned offset, unsigned reg, unsigned bits, bool sign, bool subtract,
+                  unsigned stride) -> Json {
+    return {{"index_offset", offset}, {"index_register", reg}, {"index_bits", bits},
+            {"index_role", "physical"}, {"sign_extend", sign}, {"subtract", subtract},
+            {"stride_bytes", stride}};
+  };
+  auto local = [&](unsigned definition, unsigned offset, const Json& member, const Json& term) {
+    auto result = sites(definition, offset, member);
+    result.at(0).update(term);
+    return result;
+  };
+  auto array = [](unsigned definition, unsigned stride, const Json& members) {
+    return Json::array({{{"definition", definition}, {"stride_bytes", stride}, {"members", members}}});
+  };
+  const auto positive = index(4, 4, 32, false, false, 16);
+  const auto negative = index(12, 2, 32, true, false, 16);
+  const auto short_stride = index(4, 2, 32, true, true, 8);
+  const Json fields = Json::array({word, signed_word});
+  const Json single = Json::array({
+      {{"displacement", 0}, {"bits", 64}, {"read", true}, {"write", false}}});
   return {
       {.name = "tail_field", .steps = {pointer, {"ldr w2,[x3]"}, read},
        .call = Call{2, 8, 0, sites(0, 4, word), layout(0, word, signed_word)}},
@@ -265,6 +287,41 @@ std::vector<Probe> CallProbes() {
       // survive, but neither forms a record with the other.
       {.name = "replaced_call", .steps = {{"ldr x6,[x3,#8]"}, {"ldr w2,[x6]"}, {"ldr x3,[x3]"}, read},
        .forbidden = {"CallRecord"}, .call = Call{3, 12, 8, sites(0, 4, word), Json::array()}},
+
+      // 80 + 16 = 96. Changing W4 after the local access must not
+      // redirect the leaf from 104 to 120. X4 has a nonzero high word.
+      {.name = "element_tail",
+       .steps = {root, {"ldr w2,[x3]", "add x3,x6,w4,uxtw #4"}, {read.access, "add w4,w4,#1"}},
+       .call = Call{2, 16, 0, local(0, 8, word, positive), Json::array(), false,
+                    array(0, 16, fields), positive}},
+      // W2 changes from -1 to +1 before either field is consumed. Both
+      // loads use the element at 64, below the saved link at 112.
+      {.name = "element_call",
+       .steps = {save, root, {"ldr w7,[x3]", "add x3,x6,w2,sxtw #4\nadd w2,w2,#2"}, read, restore},
+       .frame = true,
+       .call = Call{3, 24, 8, local(8, 20, word, negative), Json::array(), false,
+                    array(8, 16, fields), negative}},
+      // Only the leaf observes a field. Capture 80 - 3*8 = 56 before X9 changes.
+      {.name = "single_element_tail",
+       .steps = {root, {"ldr x0,[x3]", "sub x3,x6,x9,lsl #3\nsub x9,x9,#1"}},
+       .call = Call{1, 12, 0, Json::array(), Json::array(), false,
+                    array(0, 8, single), index(4, 9, 64, false, true, 8)}},
+      // [8,16) and [8,12) overlap inside the same 16-byte element.
+      {.name = "element_overlap",
+       .steps = {root, {"ldr x7,[x3,#8]", "add x3,x6,w4,uxtw #4"}, read},
+       .call = Call{2, 12, 0, local(0, 8, wide, positive), Json::array(), false, Json::array(), positive}},
+      // 80 - (-1)*8 = 88. The leaf's field at 96 starts in the next element.
+      {.name = "element_overrun",
+       .steps = {root, {"ldr w7,[x3]", "sub x3,x6,w2,sxtw #3"}, read},
+       .call = Call{2, 12, 0, local(0, 8, word, short_stride), Json::array(), false,
+                    Json::array(), short_stride}},
+      // Both fields fit their own strides, but the same loaded pointer
+      // is indexed at two different scales. Actual accesses are at 88 and 40.
+      {.name = "element_mixed_strides",
+       .steps = {root, {"ldr w2,[x7]", "add x7,x6,w4,uxtw #3"},
+                 {read.access, "sub x3,x6,x9,lsl #4"}},
+       .call = Call{2, 16, 0, local(0, 8, word, index(4, 4, 32, false, false, 8)),
+                    Json::array(), false, Json::array(), index(12, 9, 64, false, true, 16)}},
   };
 }
 
@@ -294,12 +351,50 @@ void Emit(std::ostream& out, const Probe& probe, std::size_t completed) {
   if (probe.frame) out << "add sp,sp,#16\n";
 }
 
+void CheckElementCall(const Call& call, const string& code, const string& helper,
+                      const string& order, const string& text) {
+  const auto root = to_string(call.definition / 4 + 1);
+  const string elements = "elements" + root;
+  const auto load = code.find("constu64loaded_address" + root + "=s.load_" + order + "<64>(");
+  Require(load != string::npos && code.find("CallRecord") == string::npos, text);
+  if (call.independent.empty()) {
+    // A rejected layout still has a real computed argument and two
+    // independent site descriptions, checked against the manifest.
+    Require(code.find("AddressArray<") == string::npos &&
+            code.find(helper, load) != string::npos, text);
+    return;
+  }
+  const auto& layout = call.independent.at(0);
+  const string stride = to_string(layout.at("stride_bytes").get<unsigned>());
+  const auto array = code.find("AddressArray<" + stride + ">" + elements + "{loaded_address" + root + "};", load);
+  const auto subscript = code.find(elements + "[", array);
+  Require(array < subscript && subscript != string::npos && subscript == code.rfind(elements + "["), text);
+  if (layout.at("members").size() == 1) {
+    // The scalar local's spelling is immaterial. The call must consume
+    // the immutable result of the one subscript evaluation.
+    const string type = "constu64";
+    const auto declaration = code.rfind(type, subscript);
+    const auto equal = code.rfind('=', subscript);
+    Require(array < declaration && declaration < equal && equal + 1 == subscript, text);
+    const auto begin = declaration + type.size();
+    const auto value = code.substr(begin, equal - begin);
+    Require(!value.empty() && code.find(helper + value + ")", subscript) != string::npos, text);
+    return;
+  }
+  const auto item = "item" + to_string(call.index.at("index_offset").get<unsigned>() / 4 + 1);
+  const auto declaration = code.find(item + "{" + elements + "[", array);
+  const auto field = code.find(item + ".field_0.load_" + order + "(s)", subscript);
+  const auto invoke = code.find(helper + item + ".address)", subscript);
+  Require(declaration < subscript && subscript < field && field < invoke && invoke != string::npos, text);
+}
+
 void CheckCall(const Probe& probe, const Json& row, std::size_t target, const string& text,
                const string& order) {
   const auto& call = *probe.call;
-  const Json argument{{"definition", call.definition}, {"offset", call.offset}, {"target", target},
-                      {"argument_register", 3}, {"elements", false}};
-  Require(row.at("local_dereferences") == call.sites &&
+  Json argument{{"definition", call.definition}, {"offset", call.offset}, {"target", target},
+                {"argument_register", 3}, {"elements", false}};
+  argument.update(call.index);
+  Require(row.value("local_dereferences", Json::array()) == call.sites &&
           row.at("local_address_uses") == Json::array({argument}) &&
           row.value("call_pointee_layouts", Json::array()) == call.layouts &&
           row.value("pointee_layouts", Json::array()) == call.independent &&
@@ -308,6 +403,10 @@ void CheckCall(const Probe& probe, const Json& row, std::size_t target, const st
   std::erase_if(code, [](char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; });
   const auto argument_id = to_string(call.definition / 4 + 1);
   const auto helper = (call.writer ? "write_" : "read_") + to_string(target) + "(s,";
+  if (!call.index.empty()) {
+    CheckElementCall(call, code, helper, order, text);
+    return;
+  }
   if (call.layouts.empty()) {
     Require(code.find(helper + "loaded_address" + argument_id + ")") != string::npos, text);
     return;
