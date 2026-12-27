@@ -2707,7 +2707,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const auto& op = *flow_.graph[i].operation;
       if (binding.call_result_bits || op.op == Op::kLoad || op.flags) {
         binding.destination = 0;
-        binding.discard_result = !op.flags;
+        binding.discard_result = true;
       } else {
         binding = {};
         binding.dead = true;
@@ -3619,7 +3619,11 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
           (i + 2 == flow.graph.size() && effect.left < roles.size && transfer.store);
       if (!effect.plain_memory || !on_boundary) transfer = {};
       consumed |= effect.Mask();
-      if (effect.defines) written |= std::uint32_t{1} << op.dst;
+      if (effect.defines) {
+        const auto bit = std::uint32_t{1} << op.dst;
+        repeated |= written & bit;
+        written |= bit;
+      }
       pure = false;
       continue;
     }
@@ -4122,8 +4126,8 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
         }
         // The backward overwrite mask stops at every possible observer.
         // A surviving use needs only a local until that overwrite. With
-        // no use, keep the access itself for its fault and ordering.
-        if (op.op == Op::kLoad && (overwritten & dst)) {
+        // no use, keep the access or flag update at the original site.
+        if (overwritten & dst) {
           if (plan.empty()) plan.resize(graph.size());
           plan[i].local = (read & dst) != 0;
           plan[i].discard_result = !plan[i].local;

@@ -226,9 +226,10 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
       // destinations, extensions and implicit condition-code dependencies.
       if (op.op == Op::kReadFlags || op.op == Op::kWriteFlags ||
           detail::UpdatesFlags(op.op) ||
-          op.op == Op::kCompareAdd || op.op == Op::kCompareSub ||
-          op.op == Op::kAddCarry || op.op == Op::kSubCarry)
+          op.op == Op::kCompareAdd || op.op == Op::kCompareSub)
         return "implicit_status";
+      // ADC/SBC consume the old C even when they also replace NZCV.
+      // Require a local producer on every path before accepting the write.
       const auto inputs = DescribeScalarReads(op, roles);
       if (!inputs || (inputs->flags && !state.local_flags)) return "opaque_operand";
       uses = inputs->registers;

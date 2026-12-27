@@ -2328,7 +2328,7 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
   if (binding.inline_next || expression_only) return value;
   if (o.LogicalStackWrite())
     return "s.sp = " + (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
-  if (o.dst == kRegisters.zero && (o.op == Op::kAddCarry || o.op == Op::kSubCarry))
+  if ((o.dst == kRegisters.zero || binding.discard_result) && carry)
     return value + ";";
   // Arithmetic flags consume the old inputs, including a loop-carried
   // destination. Logical flags instead use the newly computed narrow value.
@@ -2341,6 +2341,9 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
              ", " + right + ");";
   }
   const bool logical = o.flags && !arithmetic && !carry;
+  // The flag effect remains live even when every path replaces Rd.
+  if (binding.discard_result && o.flags)
+    return logical ? "logical_flags(s, " + value + ");" : result;
   if (binding.destination || binding.local || binding.initialize) {
     if (!result.empty()) result += "\n  ";
     const auto name = binding.destination ? binding.destination : index + 1;

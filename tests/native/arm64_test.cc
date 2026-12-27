@@ -7995,7 +7995,8 @@ void TestObservedScalarUpdates() {
     const auto choice = dead.find("(s.z)?" + right + ":");
     CHECK(dead.find("s.store_le<64>(") < update && update < choice && choice != std::string::npos);
     CHECK(dead.find("_flags(s,") == dead.rfind("_flags(s,"));
-    CHECK(dead.find("s.x8=", update) < choice);
+    const auto cleared = dead.find("s.x8=", update);
+    CHECK(cleared < choice && dead.find("s.x8=", cleared + 1) == std::string::npos);
     CHECK(dead.find(":" + left + ";", choice) == std::string::npos);
   }
 

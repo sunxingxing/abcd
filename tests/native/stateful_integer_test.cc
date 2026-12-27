@@ -64,6 +64,26 @@ std::vector<Probe> IntegerProbes() {
   constexpr const char* tests[]{" == ", " != ", " >= ", " < ", "(s.n)", "(!s.n)", "(s.v)", "(!s.v)",
                                 " > ", " <= ", " >= ", " < ", " > ", " <= "};
   for (const string reg : {"w", "x"}) {
+    // Every path overwrites Rd, but the last NZCV update survives.
+    // Exercise both planners and both carry inputs, including narrow
+    // arithmetic where bit 31 and bit 63 disagree.
+    for (const string op : {"adds", "subs", "ands", "bics", "adcs", "sbcs"}) {
+      const string effect = op == "adds" ? "add_flags(s," : op == "subs" ? "sub_flags(s," :
+                            op == "ands" || op == "bics" ? "logical_flags(s," : "add_carry_flags(s,";
+      const auto update = op + " " + reg + "0," + reg + "0," + reg + "1\n";
+      const bool carry = op == "adcs" || op == "sbcs";
+      for (const string prefix : {"", "cbz x1,1f\n"})
+        result.push_back({prefix + update + "1: mov x0,x1", {effect},
+                          {"s.x0 = u32(", "s.x0 = add_carry_flags(", "s.x0 = input0 ", "value1 =", "value2 ="},
+                          !carry});
+    }
+    for (const string op : {"adc", "sbc", "adcs", "sbcs"}) {
+      const auto update = op + " " + reg + "0," + reg + "0," + reg + "1";
+      const string compare = "cmp " + reg + "0," + reg + "1\n";
+      result.push_back({compare + update, {"sub_flags(s,", "s.c", "input0", "input1"}, {}});
+      result.push_back({"cbz x1,1f\n" + compare + "1: " + update,
+                        {"sub_flags(s,", "s.c"}, {"effect_"}, false});
+    }
     for (unsigned i = 0; i < std::size(conditions); ++i) {
       Probe probe{"cmp " + reg + "0," + reg + "1\ncsel x0,x0,x1," + conditions[i],
                   {"sub_flags(", tests[i], " ? "}, {}};
@@ -197,12 +217,25 @@ u64 byteswap(u64 x) {
   for (unsigned i = 0; i < 8; ++i, x >>= 8) result = (result << 8) | (x & 255);
   return result;
 }
-void add_flags(RegisterState& s, u64 a, u64 b) {
-  const auto sum = a + b;
-  s.n = sum >> 63;
-  s.z = sum == 0;
-  s.c = sum < a;
-  s.v = (~(a ^ b) & (a ^ sum)) >> 63;
+template<class UInt>
+UInt add_carry_flags(RegisterState& s, UInt a, UInt b, bool carry) {
+  constexpr auto sign = sizeof(UInt) * 8 - 1;
+  const UInt sum = a + b, result = sum + UInt(carry);
+  s.n = result >> sign;
+  s.z = result == 0;
+  s.c = sum < a || result < sum;
+  s.v = (~(a ^ b) & (a ^ result)) >> sign;
+  return result;
+}
+template<class UInt>
+void add_flags(RegisterState& s, UInt a, UInt b) {
+  add_carry_flags(s, a, b, false);
+}
+template<class UInt>
+void logical_flags(RegisterState& s, UInt value) {
+  s.n = value >> (sizeof(UInt) * 8 - 1);
+  s.z = value == 0;
+  s.c = s.v = false;
 }
 template<class UInt>
 void sub_flags(RegisterState& s, UInt a, UInt b) {
