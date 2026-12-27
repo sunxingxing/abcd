@@ -1489,16 +1489,17 @@ PredicateCursor::FlagInputs PredicateCursor::Resolve(std::size_t site, bool bran
              (!input.reuse_name || graph[name - 1].operation->op == Op::kConstant) &&
              (!input.destination || input.destination == name);
     };
-    if (op.op == Op::kSub && !op.left_stack && !op.right_stack && !op.distance &&
+    if ((op.op == Op::kSub || op.op == Op::kAdd) &&
+        !op.left_stack && !op.right_stack && !op.distance &&
         !op.left_extension.width && !op.right_extension.width &&
         stable(op.left, producer.left) && (op.immediate || stable(op.right, producer.right)))
-      result.subtraction = static_cast<std::uint32_t>(i + 1);
+      result.arithmetic_site = static_cast<std::uint32_t>(i + 1);
     if (!branch || crossed_reader || consumer.condition > 1 ||
         (op.op != Op::kAdd && op.op != Op::kSub && op.op != Op::kAnd && op.op != Op::kAndNot) ||
         op.dst == roles.zero || layout.stateful.Joins(op.dst) || layout.stateful.named_result == i)
       return result;
     const auto name = producer.destination;
-    if (!name && !result.subtraction && (physical(op.dst) & ~changed) &&
+    if (!name && !result.arithmetic_site && (physical(op.dst) & ~changed) &&
         !producer.discard_result && !producer.dead && !producer.inline_next &&
         !producer.selected && !producer.local && !producer.initialize && !producer.direct_return &&
         !layout.stateful.Aliases(op.dst) && !op.destination_stack)

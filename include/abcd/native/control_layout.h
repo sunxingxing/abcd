@@ -716,10 +716,10 @@ class PredicateCursor {
       : function(owner), roles(registers) {}
   const StructuredFunction& function;
   // One-based identities. A live result supports testing zero. A
-  // subtraction with stable inputs also supports ordered comparisons.
+  // plain addition or subtraction can also expose its original inputs.
   struct FlagInputs {
     std::uint32_t zero_result = 0;
-    std::uint32_t subtraction = 0;
+    std::uint32_t arithmetic_site = 0;
     // Physical register reads are valid only up to the first alias write.
     std::uint32_t state_inputs = 0;
     std::uint32_t state_zero_site = 0;

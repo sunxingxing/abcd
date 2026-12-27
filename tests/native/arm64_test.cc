@@ -7781,7 +7781,7 @@ void TestComparisonInputs() {
   shift.distance = 3;
   auto& select = graph[3].operation.emplace(Op::kSelect, 64, 0, 8, 2);
   const native::StructuredFunction function{graph, layout, graph.size(), artifact::ByteOrder::kLittle};
-  auto comparison = [&] { return native::PredicateCursor(function, arm64::kRegisters).Inputs(3).subtraction; };
+  auto comparison = [&] { return native::PredicateCursor(function, arm64::kRegisters).Inputs(3).arithmetic_site; };
   for (auto use : {Op::kSelect, Op::kSelectIncrement, Op::kSelectInvert,
                    Op::kSelectNegate, Op::kCompareAdd, Op::kCompareSub, Op::kAddCarry,
                    Op::kSubCarry, Op::kConditional}) {
@@ -7820,10 +7820,10 @@ void TestReadingComparison() {
   const native::StructuredFunction function{graph, layout, graph.size(), artifact::ByteOrder::kLittle};
   auto check = [&](bool first, bool second) {
     native::PredicateCursor cursor(function, arm64::kRegisters);
-    CHECK(bool(cursor.Inputs(1).subtraction) == first);
+    CHECK(bool(cursor.Inputs(1).arithmetic_site) == first);
     const auto warm = cursor.Inputs(2);
     const auto cold = native::PredicateCursor(function, arm64::kRegisters).Inputs(2);
-    CHECK(bool(warm.subtraction) == second && warm.subtraction == cold.subtraction);
+    CHECK(bool(warm.arithmetic_site) == second && warm.arithmetic_site == cold.arithmetic_site);
     if (second) CHECK(warm.state_inputs == 258 && warm.state_inputs == cold.state_inputs);
   };
   check(true, true);
@@ -7873,11 +7873,11 @@ void TestSharedComparison() {
   const native::StructuredFunction function{graph, layout, graph.size(), artifact::ByteOrder::kLittle};
   auto check = [&](unsigned expected) {
     native::PredicateCursor cursor(function, arm64::kRegisters);
-    CHECK(cursor.Inputs(2).subtraction == 2);
+    CHECK(cursor.Inputs(2).arithmetic_site == 2);
     for (const auto site : {4u, 5u, 6u, 4u, 6u}) {
       const auto warm = cursor.Inputs(site);
       const auto cold = native::PredicateCursor(function, arm64::kRegisters).Inputs(site);
-      CHECK(warm.subtraction == expected && warm.subtraction == cold.subtraction);
+      CHECK(warm.arithmetic_site == expected && warm.arithmetic_site == cold.arithmetic_site);
     }
   };
   check(2);
@@ -7900,8 +7900,8 @@ void TestSharedComparison() {
   middle.op = Op::kAdd;
   layout.points[6].transfer = native::Transfer::kRepeat;
   native::PredicateCursor latch(function, arm64::kRegisters);
-  CHECK(latch.Inputs(5).subtraction == 2);
-  CHECK(!latch.Inputs(6).subtraction);
+  CHECK(latch.Inputs(5).arithmetic_site == 2);
+  CHECK(!latch.Inputs(6).arithmetic_site);
 }
 
 void TestZeroTestValue() {

@@ -245,6 +245,26 @@ std::vector<Probe> IntegerProbes() {
   constexpr const char* tests[]{" == ", " != ", " >= ", " < ", "(s.n)", "(!s.n)", "(s.v)", "(!s.v)",
                                 " > ", " <= ", " >= ", " < ", " > ", " <= "};
   for (const string reg : {"w", "x"}) {
+    const string add = "cmn " + reg + "0," + reg + "1\n";
+    const string width = reg == "w" ? "0u" : "0ull";
+    for (const string condition : {"hs", "lo", "eq", "ne"}) {
+      const string relation = condition == "hs" ? " > (~" : condition == "lo" ? " <= (~" :
+                              condition == "eq" ? " == (" : " != (";
+      result.push_back({add + "csel x0,x0,x1," + condition,
+                        {"add_flags(s,", relation + width + " - "}, {"s.z", "s.c"}});
+    }
+    result.push_back({add + "adc x0,x0,x1", {" > (~" + width + " - "}, {"s.c"}});
+    result.push_back({add + "sbc x0,x0,x1", {" <= (~" + width + " - "}, {"s.c"}});
+    result.push_back({"cmn " + reg + "0,#1\ncsel x0,x0,x1,eq",
+                      {reg == "w" ? " == 4294967295u" : " == 18446744073709551615ull"}, {"s.z"}});
+    result.push_back({"cmn " + reg + "0,#2\ncsel x0,x0,x1,hs",
+                      {reg == "w" ? " > 4294967293u" : " > 18446744073709551613ull"}, {"s.c"}});
+    result.push_back({add + "csel x0,x0,x1,hi", {"s.c && !s.z"}, {" > (~"}});
+    result.push_back({add + "csel x0,x0,x1,vs", {"s.v"}, {" > (~"}});
+    result.push_back({"cmn " + reg + "0," + reg + "1,lsl #1\ncsel x0,x0,x1,hs",
+                      {"s.c"}, {" > (~"}});
+    result.push_back({"cbz x1,1f\n" + add + "1: csel x0,x0,x1,hs",
+                      {"s.c"}, {" > (~"}, false});
     // Every path overwrites Rd, but the last NZCV update survives.
     // Exercise both planners and both carry inputs, including narrow
     // arithmetic where bit 31 and bit 63 disagree.

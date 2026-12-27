@@ -1021,9 +1021,7 @@ enum class PredicateContext { kDirect, kLeaf };
 string ProvenPredicate(native::PredicateCursor& predicates, std::size_t site,
                        unsigned condition, PredicateContext context) {
   const auto& function = predicates.function;
-  // Only complementary pairs whose truth follows from a plain
-  // subtraction can use the original operands. MI/PL and VS/VC still
-  // observe individual flags, including signed overflow.
+  // MI/PL and VS/VC still observe individual flags, including signed overflow.
   constexpr const char* relations[] = {" == ", " != ", " >= ", " < ", nullptr, nullptr,
                                        nullptr, nullptr, " > ", " <= ", " >= ", " < ", " > ", " <= "};
   if (condition < std::size(relations) && relations[condition]) {
@@ -1037,21 +1035,40 @@ string ProvenPredicate(native::PredicateCursor& predicates, std::size_t site,
       const auto& result = *function.graph[inputs.state_zero_site - 1].operation;
       return group(Reg(result.dst, result.bits) + relations[condition] + "0");
     }
-    if (inputs.subtraction) {
-      const auto index = inputs.subtraction - 1;
-      const auto& sub = *function.graph[index].operation;
+    if (inputs.arithmetic_site) {
+      const auto index = inputs.arithmetic_site - 1;
+      const auto& producer = *function.graph[index].operation;
+      const auto bits = producer.bits;
+      if (producer.op == Op::kAdd && condition > 3) return {};
       const auto& bindings = function.layout.scalars.bindings;
       const auto binding = bindings.empty() ? native::ScalarBinding{} : bindings[index];
       auto operand = [&](unsigned reg, std::uint32_t name) {
-        if (name) return LocalRead(function, name, sub.bits);
-        if (reg < 32 && (inputs.state_inputs & (std::uint32_t{1} << reg))) return Reg(reg, sub.bits);
-        return reg == kRegisters.zero ? Constant(0, sub.bits) : EntryValue(function.layout, reg, sub.bits);
+        if (name) return LocalRead(function, name, bits);
+        if (reg < 32 && (inputs.state_inputs & (std::uint32_t{1} << reg))) return Reg(reg, bits);
+        return reg == kRegisters.zero ? Constant(0, bits) : EntryValue(function.layout, reg, bits);
       };
-      auto left = operand(sub.left, binding.left);
-      auto right = sub.immediate ? Constant(sub.value, sub.bits) : operand(sub.right, binding.right);
+      auto left = operand(producer.left, binding.left);
+      if (producer.op == Op::kAdd) {
+        // For N-bit unsigned addition, Z iff a == -b (mod 2^N) and
+        // C iff a > MAX - b. Never repeat the addition or widen it to
+        // the consumer's width. The original NZCV write stays observable.
+        const bool carry = condition >= 2;
+        const auto maximum = bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
+        const auto comparison = carry ? (condition == 2 ? " > " : " <= ") : relations[condition];
+        if (producer.immediate) {
+          const auto value = producer.value & maximum;
+          if (carry && !value) return condition == 2 ? "false" : "true";
+          const auto limit = carry ? maximum - value : (-value & maximum);
+          return group(left + comparison + Constant(limit, bits));
+        }
+        const auto right = operand(producer.right, binding.right);
+        const auto zero = Constant(0, bits);
+        return group(left + comparison + "(" + (carry ? "~" : "") + zero + " - " + right + ")");
+      }
+      auto right = producer.immediate ? Constant(producer.value, bits) : operand(producer.right, binding.right);
       if (condition >= 10) {
-        left = SignedView(sub.bits, left);
-        right = SignedView(sub.bits, right);
+        left = SignedView(bits, left);
+        right = SignedView(bits, right);
       }
       return group(left + relations[condition] + right);
     }
@@ -1070,7 +1087,7 @@ string BranchPredicate(native::PredicateCursor& predicates, std::size_t site,
   return context == PredicateContext::kDirect ? std::move(test) : "(" + test + ")";
 }
 
-// After subtraction C means no borrow (HS), and !C means borrow (LO).
+// C is unsigned overflow for addition and no borrow for subtraction.
 // The source comparison controls the width, independently of ADC/SBC.
 string CarryPredicate(native::PredicateCursor& predicates, std::size_t site, bool borrow = false) {
   return ProvenPredicate(predicates, site, borrow ? 3u : 2u, PredicateContext::kLeaf);
