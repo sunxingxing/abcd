@@ -76,6 +76,7 @@ auto ReturnUseIndex::Group::Coordinates(std::uint64_t stride, std::int64_t displ
   if (!outer.width && !displacement) {
     if (single_stride && single_stride != stride) conflict = true;
     single_stride = stride;
+    single_forward_words &= forward;
     return single;
   }
   ArrayCoordinates(stride, displacement, forward, outer.Stride());
@@ -132,9 +133,9 @@ void ReturnUseIndex::Group::Forward(const LocalAddressUse& use) {
   if (elements.prefix) append(prefixes, elements.prefix, 0);
 }
 
-auto ReturnUseIndex::Paths::Child(std::size_t target, std::size_t parent, bool fixed,
+auto ReturnUseIndex::Paths::Child(std::size_t target, std::size_t parent, Slot slot,
                                   std::int64_t offset) -> Group& {
-  auto [it, inserted] = children.try_emplace(std::tuple{parent, fixed, offset});
+  auto [it, inserted] = children.try_emplace(std::tuple{parent, slot, offset});
   if (inserted) {
     it->second.node = children.size();
     it->second.summary.target = target;
@@ -227,8 +228,8 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
       observe_field(*group, access);
       if (!access.member.uses.address || group->conflict) continue;
       const auto target = group->summary.target;
-      auto& child = paths_[target].Child(target, group->node, !access.index.width,
-                                         access.member.displacement);
+      const auto slot = access.index.width ? Paths::Slot::kSingleIndex : Paths::Slot::kFixed;
+      auto& child = paths_[target].Child(target, group->node, slot, access.member.displacement);
       origins.emplace(access.offset, Origin{&child});
     }
   }
@@ -275,8 +276,8 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
     auto* parent = found->second.group;
     auto& paths = paths_[parent->summary.target];
     for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-      parent = &paths.Child(parent->summary.target, parent->node, !(*it)->index.width,
-                            (*it)->member.displacement);
+      const auto slot = (*it)->index.width ? Paths::Slot::kSingleIndex : Paths::Slot::kFixed;
+      parent = &paths.Child(parent->summary.target, parent->node, slot, (*it)->member.displacement);
       found = origins.emplace((*it)->offset, Origin{parent}).first;
     }
     return found;
@@ -342,6 +343,7 @@ void ReturnUseIndex::Group::FinishLayout() {
   if (!conflict && (!CoalesceDirect(fields) || !CoalesceDirect(summary.prefix))) conflict = true;
   if (single_stride && !summary.stride) {
     summary.stride = single_stride;
+    forward_words = single_forward_words;
     runs.swap(single);
   } else if (!conflict && single_stride) {
     // Translate only single-selector fields that fit both their original
@@ -395,15 +397,16 @@ void ReturnUseIndex::Paths::Publish(ReturnUseSummary& root) {
     const auto id = pending[parent];
     const auto stride = parent ? root.pointees[parent - 1].stride : root.stride;
     const auto outer = parent ? root.pointees[parent - 1].outer_stride : root.outer_stride;
-    for (auto it = children.lower_bound({id, false, 0});
+    for (auto it = children.lower_bound({id, Slot::kDoubleIndex, 0});
          it != children.end() && std::get<0>(it->first) == id; ++it) {
       auto& child = it->second;
       child.FinishLayout();
       auto& row = child.summary;
       if (row.layout != ReturnLayout::kFixed && row.layout != ReturnLayout::kArray) continue;
-      // With two selectors, a direct indexed load is relative to the
-      // selected slice. A fixed load cannot coexist with a slice selector.
-      const bool header = stride && (outer || std::get<1>(it->first));
+      // A slice header consumes the outer selector only. The same byte
+      // offset after both selectors denotes a different pointer slot.
+      const auto slot = std::get<1>(it->first);
+      const bool header = stride && slot == (outer ? Slot::kSingleIndex : Slot::kFixed);
       root.pointees.push_back({parent, std::get<2>(it->first), std::move(row.members),
                                header, row.stride, row.displacement, std::move(row.prefix),
                                row.outer_stride});
@@ -414,18 +417,20 @@ void ReturnUseIndex::Paths::Publish(ReturnUseSummary& root) {
 
 // Transfer only the coalesced constraints, not every upstream observation.
 // A fixed record may still become a header in the receiving group.
-void ReturnUseIndex::Group::Include(const Group& source) {
+void ReturnUseIndex::Group::Include(const Group& source, AddressIndex selection) {
   const auto& row = source.summary;
   conflict |= row.layout == ReturnLayout::kIncompatible;
   incomplete |= row.layout == ReturnLayout::kIncomplete;
   if (conflict || incomplete) return;
-  if (!row.outer_stride && !row.displacement) {
-    Coordinates(row.stride, 0, true, {});
-    auto& out = row.stride ? summary.members : summary.prefix;
+  if (!row.stride || (!selection.width && !row.outer_stride && !row.displacement)) {
+    if (selection.width) ObserveIndex(selection);
+    else Coordinates(row.stride, 0, source.forward_words, {});
+    auto& out = row.stride || selection.width ? summary.members : summary.prefix;
     out.insert(out.end(), row.members.begin(), row.members.end());
     return;
   }
-  ArrayCoordinates(row.stride, row.displacement, source.forward_words, row.outer_stride);
+  ArrayCoordinates(row.stride, row.displacement, source.forward_words,
+                   selection.width ? selection.Stride() : row.outer_stride);
   runs.push_back({0, 0, {}, std::make_shared<const AddressMembers>(row.members), false});
   summary.prefix.insert(summary.prefix.end(), row.prefix.begin(), row.prefix.end());
 }
@@ -434,8 +439,13 @@ void ReturnUseIndex::Paths::Include(std::size_t target, Paths& source, bool sele
   // Parent IDs precede their children and the map is ordered by parent.
   std::vector<std::size_t> ids(source.children.size() + 1);
   for (auto& [key, group] : source.children) {
-    const auto& [parent, fixed, offset] = key;
-    auto& child = Child(target, ids[parent], fixed && (parent || !selected), offset);
+    const auto& [parent, slot, offset] = key;
+    // Only the root address acquired another selector. A pointer load
+    // starts an independent coordinate space for all its descendants.
+    auto translated = slot;
+    if (!parent && selected)
+      translated = slot == Slot::kFixed ? Slot::kSingleIndex : Slot::kDoubleIndex;
+    auto& child = Child(target, ids[parent], translated, offset);
     ids[group.node] = child.node;
     group.FinishLayout();
     child.Include(group);
@@ -463,11 +473,11 @@ void ReturnUseIndex::PropagateReturns() {
     source.FinishLayout();
     if (source.summary.members.empty() || source.summary.sites.empty() ||
         source.summary.sites.front().result_register != edge.result_register) continue;
-    // Only a complete fixed record fitting one element can be translated.
-    // Do this before consuming any unclassified observation at the producer.
+    // A fixed record must fit one element. An independent inner array
+    // keeps its own bound. Never flatten a third selector into either.
     const bool selected = edge.index.width != 0;
-    if (selected && (source.summary.stride ||
-        !native::detail::MemberRange(source.summary.members.back(), 0, edge.index))) continue;
+    if (selected && (source.summary.outer_stride || (!source.summary.stride &&
+        !native::detail::MemberRange(source.summary.members.back(), 0, edge.index)))) continue;
     auto& dest = groups_[edge.target];
     auto& row = dest.summary;
     row.target = edge.target;
@@ -478,12 +488,7 @@ void ReturnUseIndex::PropagateReturns() {
       row.sites.push_back({caller, site.definition, site.result_register, true, site.tail});
       if (counted) --other_.at(edge.target);
     }
-    if (selected) {
-      dest.ObserveIndex(edge.index);
-      row.members.insert(row.members.end(), source.summary.members.begin(), source.summary.members.end());
-    } else {
-      dest.Include(source);
-    }
+    dest.Include(source, edge.index);
     if (const auto it = paths_.find(caller); it != paths_.end()) {
       auto& paths = it->second;
       paths_[edge.target].Include(edge.target, paths, selected);

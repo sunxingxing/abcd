@@ -70,22 +70,23 @@ class ReturnUseIndex {
     Runs runs, prefixes, single;
     std::uint64_t single_stride = 0;
     bool fixed_origin = false, incomplete = false, conflict = false;
-    bool forward_words = true, sealed = false;
+    bool forward_words = true, single_forward_words = true, sealed = false;
     void ArrayCoordinates(std::uint64_t stride, std::int64_t displacement, bool forward,
                           std::uint64_t outer_stride);
     Runs& Coordinates(std::uint64_t stride, std::int64_t displacement, bool forward,
                       AddressIndex outer);
     Runs& ObserveIndex(AddressIndex index, AddressIndex outer = {});
     void Forward(const LocalAddressUse& use);
-    void Include(const Group& source);
+    void Include(const Group& source, AddressIndex selection = {});
     void FinishLayout();
   };
   // Allocate paths only for results followed through a loaded pointer.
   struct Paths {
     // Indexed slots precede fixed ones. Final layout decides whether a
     // single selector identifies an array element or a slice header.
-    std::map<std::tuple<std::size_t, bool, std::int64_t>, Group> children;
-    Group& Child(std::size_t target, std::size_t parent, bool fixed, std::int64_t offset);
+    enum class Slot { kDoubleIndex, kSingleIndex, kFixed };
+    std::map<std::tuple<std::size_t, Slot, std::int64_t>, Group> children;
+    Group& Child(std::size_t target, std::size_t parent, Slot slot, std::int64_t offset);
     void Include(std::size_t target, Paths& source, bool selected);
     void Publish(ReturnUseSummary& root);
   };

@@ -258,11 +258,19 @@ void CheckRegisterJoins(const string& cli, const string& compiler) {
   emit("read_copy", "str x30,[sp,#-32]!\nbl copied_result\nldr w0,[x0,#4]" + end);
   emit("mixed_result", selected + "tbz x0,#7,3f\nmov x0,x4\n3: ret");
   emit("single_result", "str x30,[sp,#-32]!\nbl records\nmov w3,#1\nsub x0,x0,w3,sxtw #4" + end);
+  emit("matrix", "ldr x0,[x0,#32]\nret");
+  emit("select_row", "str x30,[sp,#-32]!\nbl matrix\nmov x3,#2\nadd x0,x0,x3,lsl #6" + end);
+  emit("read_cell", "str x30,[sp,#-32]!\ncbz x1,1f\nbl select_row\nb 2f\n1: bl select_row\n"
+       "2: mov x3,#3\nldr w0,[x0,x3,lsl #2]" + end);
   assembly.close();
   LinkSample("make");
   RunChecked({cli, "d", "--json", "sample", "-o", "registers"});
   const auto rows = Json::parse(Read("registers/manifest.json")).at("entries");
-  Require(rows.size() == 29, rows.dump());
+  Require(rows.size() == 32, rows.dump());
+  const auto& matrix = rows[29].at("return_address_uses");
+  Require(matrix.value("outer_stride_bytes", 0) == 64 && matrix.at("stride_bytes") == 4 &&
+          matrix.at("unclassified") == 0 && matrix.at("sites").size() == 1 &&
+          matrix.at("members") == rows[30].at("return_address_uses").at("members"), matrix.dump());
   const auto& result = rows[25].at("return_selection");
   Require(result.at("offset") == 32 && result.at("index_register") == 3 &&
           result.at("stride_bytes") == 16 && result.at("calls") == Json::array({8, 20}), result.dump());
@@ -359,6 +367,10 @@ struct RegisterState {
   unsigned step = 0, fault = 0;
   u64 base() const { return x1 ? 128 : 512; }
   template<unsigned Bits> u64 load_le(u64 address, bool stack, bool tagged) {
+    if (Bits == 64 && address == 40 && !stack && tagged && !step) {
+      ++step;
+      return 1024;
+    }
     switch (++step) {
       case 2: if (!stack && tagged && Bits == 64 &&
                   address == (x1 ? 8 : 16) + (records ? 24 : indexed ? 16 : 0)) return base(); break;
@@ -385,8 +397,12 @@ struct RegisterState {
   }
 };
 )cpp" << code(rows[0]) << '\n' << body << '\n' << code(table) << '\n' << update
-      << '\n' << code(rows[14]) << '\n' << record << '\n' << copy << R"cpp(
+      << '\n' << code(rows[14]) << '\n' << record << '\n' << copy << '\n' << code(rows[29]) << R"cpp(
 int main() {
+  RegisterState matrix;
+  const auto rows = function_29_view(matrix);
+  if (rows[2][3].field_0.address != 1164 || rows[0][1].address != 1028 ||
+      matrix.step != 1 || matrix.x0 != 1024) return 6;
   for (unsigned kind : {0u, 1u, 2u, 3u})
   for (unsigned arm = 0; arm < 2; ++arm) for (unsigned fault : {0u, 5u, 6u}) {
     RegisterState s;

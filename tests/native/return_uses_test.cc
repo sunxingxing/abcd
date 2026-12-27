@@ -234,6 +234,43 @@ void CheckNestedArrays() {
   head.local_dereferences.front().index = forward;
   const auto slices = Summarize({Forwarded(table, forward), head});
   Check(slices.outer_stride == 16 && slices.pointees == row.pointees && !render(slices).empty());
+  // An identity relay and two successive selections must not move the
+  // inner pointer into the slice header or flatten the third dimension.
+  Source select{};
+  select.forwarded_results = {{4, 1, 0, false, {2, 32, true, 0 - std::uint64_t{64}}, 8}};
+  select.unclassified_returns = {{4, 1, 0}};
+  Source identity{};
+  identity.forwarded_results = {{4, 2, 0, false}};
+  identity.unclassified_returns = {{4, 2, 0}};
+  auto third = select;
+  third.forwarded_results.front().target = 3;
+  third.unclassified_returns.front().target = 3;
+  for (bool reverse : {false, true}) {
+    ReturnUseIndex index;
+    if (reverse) index.Observe(4, chain);
+    index.Observe(2, third);
+    index.Observe(0, select);
+    index.Observe(1, identity);
+    if (!reverse) index.Observe(4, chain);
+    const auto tables = std::move(index).Finish();
+    Check(tables.size() == 3 && tables[0].target == 0 && tables[0].stride == 16 &&
+          !tables[0].outer_stride && tables[0].pointees.size() == 2);
+    for (auto i : {1, 2}) {
+      const auto& matrix = tables[i];
+      Check(matrix.outer_stride == 64 && matrix.stride == 16 &&
+            matrix.pointees == tables[0].pointees && !render(matrix).empty());
+    }
+  }
+  auto header = head;
+  header.local_dereferences.front().index = {};
+  ReturnUseIndex prefixed;
+  prefixed.Observe(0, select);
+  prefixed.Observe(4, header);
+  prefixed.Observe(5, Forwarded(table));
+  const auto translated = std::move(prefixed).Finish();
+  Check(translated.size() == 2 && translated[1].outer_stride == 64 &&
+        translated[1].prefix == translated[1].members && translated[1].displacement == 16 &&
+        translated[1].pointees == row.pointees && !render(translated[1]).empty());
   auto nested = Forwarded(table, forward);
   nested.local_address_uses.front().definition = 4;
   nested.local_address_uses.front().index_offset = 8;
