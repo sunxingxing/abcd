@@ -424,9 +424,11 @@ struct HighProductInputs {
   }
 };
 
-// Conditional address-space effects. Neither success nor ownership is implied.
+// A request is not an ownership proof. Outcomes describe the last execution
+// of this site on paths reaching an ordinary return, never a live interval.
 struct MappingRequest {
   enum class Action { kMap, kUnmap };
+  enum class ReturnOutcome { kUnknown, kSucceeded, kFailed };
   struct Operand {
     std::optional<std::uint64_t> constant;
     std::optional<unsigned> entry_register;
@@ -434,6 +436,7 @@ struct MappingRequest {
   std::size_t offset;
   Action action;
   Operand address{}, length{}, protection{}, flags{}, descriptor{}, file_offset{};
+  ReturnOutcome on_normal_return = ReturnOutcome::kUnknown;
 };
 struct Source {
   std::string text;

@@ -82,6 +82,17 @@ void MappingRequests(const string& cli) {
       Function("reserve", "mov x1,x0\nmov x0,#0\nmov x2,#3\nmov x3,#34\nmov x4,#-1\n"
                           "mov x5,#0\nmov x8,#222\nsvc #0\nsvc #0\nret") +
       Function("discard", "cbz x2,1f\nmov w8,#215\nb 2f\n1: mov x8,#215\n2: svc #0\nret") +
+      Function("copy_status", "mov x8,#215\nsvc #0\nmov x9,x0\nmov x0,#7\ncbz x9,1f\nudf #1\n1: ret") +
+      Function("negative", "mov x8,#215\nsvc #0\ncbz x0,1f\nret\n1: udf #1") +
+      Function("same_edge", "mov x8,#215\nsvc #0\ncbz x0,1f\n1: ret") +
+      Function("both_return", "mov x8,#215\nsvc #0\ncbnz x0,1f\nret\n1: mov x0,#0\nret") +
+      Function("bypass", "cbz x2,1f\nmov x8,#215\nsvc #0\ncbnz x0,2f\n1: ret\n2: udf #1") +
+      Function("narrow_check", "mov x8,#215\nsvc #0\ncbz w0,1f\nudf #1\n1: ret") +
+      Function("lost_status", "mov x8,#215\nsvc #0\nmov x0,#0\ncbz x0,1f\nudf #1\n1: ret") +
+      Function("repeat_check", "1: mov x8,#215\nsvc #0\ncbnz x0,1b\nret") +
+      Function("backedge", "mov x8,#215\nsvc #0\n1: cbz x2,2f\nmov x0,#0\nmov x2,#0\nb 1b\n"
+                           "2: cbnz x0,3f\nret\n3: udf #1") +
+      Function("stale", "mov x8,#215\nsvc #0\nmov x9,x0\nmov x8,#215\nsvc #0\ncbz x9,1f\nudf #1\n1: ret") +
       Function("ambiguous", "mov x8,#215\ncbz x2,1f\nmov x8,#222\n1: svc #0\nret") +
       Function("other", "mov x8,#222\nsvc #1\nret") +
       Function("unknown", "mov x8,x2\nsvc #0\nret"));
@@ -103,6 +114,16 @@ void MappingRequests(const string& cli) {
           !releases[0].contains("flags"), releases.dump());
   for (const auto* name : {"ambiguous", "other", "unknown"})
     Require(!entries.at(name).contains("mapping_requests"), name);
+  for (const auto* name : {"copy_status", "repeat_check", "negative"}) {
+    const auto& request = entries.at(name).at("mapping_requests").at(0);
+    Require(request.at("on_normal_return") == (string(name) == "negative" ? "failed" : "succeeded"),
+            entries.at(name).dump());
+  }
+  for (const auto* name : {"discard", "same_edge", "both_return", "bypass", "narrow_check",
+                            "lost_status", "backedge", "stale", "reserve"}) {
+    for (const auto& request : entries.at(name).at("mapping_requests"))
+      Require(!request.contains("on_normal_return"), entries.at(name).dump());
+  }
 }
 
 void TruncatedFormat(const string& cli) {
@@ -281,7 +302,10 @@ void SupervisorRegions(const string& cli, const string& compiler) {
   Require(stop.at("kind") == "supervisor_call" && stop.at("service_number") == 94 &&
           stop.at("byte_offset") == 24 && split.at("instructions") == 6 &&
           split.at("mapping_requests").size() == 1 &&
-          split.at("mapping_requests").at(0).at("action") == "unmap", split.dump());
+          split.at("mapping_requests").at(0).at("action") == "unmap" &&
+          split.at("mapping_requests").at(0).at("on_normal_return") == "succeeded", split.dump());
+  Require(!region("overwritten").at("mapping_requests").at(0).contains("on_normal_return"),
+          "no ordinary return");
   const auto body = Read(fs::path("services") / split.at("path").get<string>());
   Write("service.cc", R"cpp(
 #include <cstdint>

@@ -11,6 +11,72 @@
 #include "discovery.h"
 
 namespace abcd::native {
+void detail::ProveUnmapReturns(const Flow& flow, const RegisterRoles& roles, unsigned status_register,
+                               std::span<artifact::MappingRequest> requests) {
+  using Request = artifact::MappingRequest;
+  using Outcome = Request::ReturnOutcome;
+  if (status_register >= roles.size || status_register >= 32 || status_register == roles.zero ||
+      std::ranges::find(requests, Request::Action::kUnmap, &Request::action) == requests.end())
+    return;
+
+  // Track the latest request only. Re-execution creates a fresh status,
+  // invalidating every old copy even if its physical request site is equal.
+  struct State {
+    Request* request = nullptr;
+    std::uint32_t copies = 0;
+    Outcome outcome = Outcome::kUnknown;
+    bool Holds(unsigned reg) const { return reg < 32 && (copies & (1u << reg)); }
+    bool operator==(const State&) const = default;
+  };
+  const auto join = [](State& current, const State& incoming) {
+    const auto old = current;
+    if (current.request != incoming.request) {
+      current = {};
+    } else {
+      current.copies &= incoming.copies;
+      if (current.outcome != incoming.outcome) current.outcome = Outcome::kUnknown;
+    }
+    return JoinResult{current != old, {}};
+  };
+  std::optional<State> returned;
+  auto transfer = [&](std::size_t site, const Operation& op, State& state) -> std::string_view {
+    if (op.op == Op::kReturn || op.op == Op::kTailCall) {
+      // A tail target may return without any validated result contract.
+      if (!op.PlainReturn()) state = {};
+      if (returned) join(*returned, state);
+      else returned = state;
+    } else if (op.EnvironmentTransfer() || op.op == Op::kCall) {
+      state = {};
+      if (op.op != Op::kSupervisorCall) return {};
+      const auto offset = flow.graph[site].Word(site) * 4;
+      const auto it = std::ranges::lower_bound(requests, offset, {}, &Request::offset);
+      if (it != requests.end() && it->offset == offset && it->action == Request::Action::kUnmap)
+        state = {&*it, 1u << status_register};
+    } else if (state.copies && !Branch(op.op) && !op.PreservesRegisterFile()) {
+      // Only exact full-width copies can carry a pending test. Losing a
+      // register after the test does not undo the historical syscall result.
+      if (op.GeneralData() && op.dst < 32 &&
+          (op.op == Op::kConstant || op.RegisterMove(roles.zero))) {
+        const bool copy = op.bits == 64 && op.RegisterMove(roles.zero) &&
+                          op.dst != roles.zero && state.Holds(op.right);
+        state.copies &= ~(1u << op.dst);
+        if (copy) state.copies |= 1u << op.dst;
+      } else {
+        state.copies = 0;
+      }
+    }
+    return {};
+  };
+  const auto edge = [](const Operation& op, ir::FlowEdgeKind kind, State& state) {
+    if ((op.op != Op::kZero && op.op != Op::kNonzero) || op.bits != 64 || !state.Holds(op.left))
+      return;
+    const bool zero = (op.op == Op::kZero) == (kind == ir::FlowEdgeKind::kTaken);
+    state.outcome = zero ? Outcome::kSucceeded : Outcome::kFailed;
+  };
+  if (Propagate(flow, State{}, join, transfer, artifact::Stage::kControl, nullptr, edge)) return;
+  if (returned && returned->request) returned->request->on_normal_return = returned->outcome;
+}
+
 std::vector<ir::MemoryRange>& detail::ParameterWrites::Ranges(unsigned slot) {
   const auto found = std::ranges::find(groups, slot, &ParameterWriteRanges::slot);
   if (found != groups.end()) return found->bytes;

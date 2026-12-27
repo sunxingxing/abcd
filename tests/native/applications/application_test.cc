@@ -234,6 +234,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   }
   Require(projected.at("entries") == manifest.at("entries"), "environment changed recovery");
   Require(releases.size() == 1 && releases[0].at("action") == "unmap" &&
+          releases[0].at("on_normal_return") == "succeeded" &&
           releases[0].at("address").at("entry_register") == 0 &&
           releases[0].at("length").at("entry_register") == 1 &&
           releases[0].at("offset") == 4, releases.dump());

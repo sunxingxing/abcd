@@ -193,6 +193,9 @@ void DescribeMappings(Json& row, std::span<const artifact::MappingRequest> reque
   for (const auto& request : requests) {
     const bool map = request.action == artifact::MappingRequest::Action::kMap;
     Json item{{"offset", request.offset}, {"action", map ? "map" : "unmap"}};
+    using Outcome = artifact::MappingRequest::ReturnOutcome;
+    if (request.on_normal_return != Outcome::kUnknown)
+      item["on_normal_return"] = request.on_normal_return == Outcome::kSucceeded ? "succeeded" : "failed";
     const auto operand = [&](const char* name, const auto& value) {
       if (value.constant) item[name]["constant"] = *value.constant;
       if (value.entry_register) item[name]["entry_register"] = *value.entry_register;

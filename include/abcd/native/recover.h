@@ -8,6 +8,7 @@
 #include <bit>
 #include <map>
 #include <memory>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -139,6 +140,8 @@ std::optional<Failure> DecodeFlow(
     std::span<const artifact::DataRange> embedded_data = {});
 
 namespace detail {
+void ProveUnmapReturns(const Flow& flow, const RegisterRoles& roles, unsigned status_register,
+                       std::span<artifact::MappingRequest> requests);
 template <class Projection>
 void ObserveAddress(Projection& flow, const Operation& op) {
   if (op.NeedsStackIndex(false) && op.right < 32)
@@ -164,10 +167,10 @@ std::optional<Failure> ExtendFlow(artifact::Bytes code, const Decoder& decode,
 // One block worklist for all forward proofs. A state's join must only
 // withdraw facts and a failed transfer must remain invalid after withdrawal.
 template <bool Growing = false, class State, class Join, class Transfer,
-          class Graph>
+          class Graph, class Edge = std::nullptr_t>
 std::optional<Failure> Propagate(const Graph& flow, State initial, Join join,
                                  Transfer transfer, artifact::Stage stage,
-                                 std::vector<std::size_t>* splits = nullptr) {
+                                 std::vector<std::size_t>* splits = nullptr, Edge edge = nullptr) {
   graph::BlockFlow<State> propagation(flow.leaders, {0, 0}, std::move(initial));
   auto enqueue = [&](std::size_t index,
                      const State& state) -> std::optional<Failure> {
@@ -205,7 +208,16 @@ std::optional<Failure> Propagate(const Graph& flow, State initial, Join join,
       // A growing transfer may have just resolved a jump to a tail call.
       const auto path = LocalPath(operation.op);
       if (ir::HasTaken(path)) {
-        if (auto failure = enqueue(point.target, state)) return *failure;
+        if constexpr (std::is_same_v<Edge, std::nullptr_t>) {
+          if (auto failure = enqueue(point.target, state)) return *failure;
+        } else {
+          // Each successor starts from the same pre-branch facts, including
+          // when the two edges target the same block.
+          auto taken = state;
+          edge(operation, ir::FlowEdgeKind::kTaken, taken);
+          if (auto failure = enqueue(point.target, taken)) return *failure;
+          if (ir::HasNext(path)) edge(operation, ir::FlowEdgeKind::kFallthrough, state);
+        }
       }
       if (!ir::HasNext(path)) break;
       if (flow.graph[i + 1].leader) {
@@ -745,8 +757,11 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   auto result = target.render({flow.graph, layout, instructions, target.data_order,
                                effects.cleanup.get()});
   if (auto* source = std::get_if<Source>(&result)) {
-    if (environment && target.environment.publish)
+    if (environment && target.environment.publish) {
       target.environment.publish(flow.graph, reads, *source);
+      if (const auto status = target.environment.unmap_status_register)
+        ProveUnmapReturns(flow, target.roles, *status, source->mapping_requests);
+    }
     for (const auto& [site, load, base] : layout.field_sites) {
       const auto offset = flow.graph[site].Word(site) * 4;
       if (site == load) {
