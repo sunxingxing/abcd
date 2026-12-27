@@ -231,17 +231,15 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
   std::vector<CallOrigin> reloads;
   std::map<std::size_t, CallOrigin> joined_bases;
   bool lost_origin = false;
-  auto observe_exit = [&](std::size_t origin, std::size_t selector = SIZE_MAX) {
+  std::size_t selector = SIZE_MAX;
+  auto observe_exit = [&](std::size_t origin) {
     if (lost_origin) return;
     auto& calls = plan.forwarded_calls;
-    if (origin == SIZE_MAX || (!calls.empty() &&
-        (plan.returned_selection != selector ||
-         flow.graph[calls.front()].target != flow.graph[origin].target))) {
+    if (origin == SIZE_MAX || selector != SIZE_MAX || (!calls.empty() &&
+        flow.graph[calls.front()].target != flow.graph[origin].target)) {
       lost_origin = true;
-      plan.returned_selection = SIZE_MAX;
       calls.clear();
     } else if (calls.empty() || calls.back() != origin) {
-      plan.returned_selection = selector;
       calls.push_back(origin);
     }
   };
@@ -268,7 +266,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
         // Track the selection from the first incoming call onward. Later
         // predecessors may widen the base to a set or revoke it entirely.
         const bool element = origins.Element(base);
-        if (address && base.Known() && !element && detail::LocalIndex(op, roles))
+        if (address && base.Known() && detail::LocalIndex(op, roles))
           selection.site = site;
         if (selection.Known() || (!address && base.Known() && (base.site >= flow.graph.size() || element)))
           joined_bases[site] = base;
@@ -278,11 +276,15 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
     if (op.PlainReturn()) {
       if constexpr (requires { state.registers; }) {
         const auto& result = state.registers[convention.result];
-        const auto selector = origins.Element(result) ? result.site : SIZE_MAX;
-        const auto base = selector == SIZE_MAX ? joined_bases.end() : joined_bases.find(selector);
-        const auto sites = origins.Sites(base == joined_bases.end() ? result : base->second);
-        if (sites.empty()) observe_exit(SIZE_MAX);
-        for (auto call : sites) observe_exit(call, selector);
+        if (origins.Element(result)) {
+          if (!plan.forwarded_calls.empty() || (selector != SIZE_MAX && selector != result.site))
+            observe_exit(SIZE_MAX);
+          selector = result.site;
+        } else {
+          const auto sites = origins.Sites(result);
+          if (sites.empty()) observe_exit(SIZE_MAX);
+          for (auto call : sites) observe_exit(call);
+        }
       }
       committed_exit = true;
       earlier_return |= site + 1 != flow.graph.size();
@@ -458,10 +460,24 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
   if (!solved) return {};
   // A new predecessor can widen the base without changing the selection
   // identity, so the return block need not have been scheduled again.
-  if (plan.returned_selection != SIZE_MAX) {
-    const auto base = joined_bases.find(plan.returned_selection);
-    if (base == joined_bases.end()) observe_exit(SIZE_MAX);
-    else for (auto call : origins.Sites(base->second)) observe_exit(call, base->first);
+  if (!lost_origin && selector != SIZE_MAX) {
+    CallOrigin current{selector};
+    auto& steps = plan.return_selections;
+    while (origins.Element(current)) {
+      const auto base = joined_bases.find(current.site);
+      // A longer chain must repeat a physical definition. A missing
+      // link was withdrawn by a later predecessor.
+      if (base == joined_bases.end() || steps.size() == joined_bases.size()) break;
+      const auto& point = flow.graph[current.site];
+      steps.push_back({*detail::LocalIndex(*point.operation, roles), point.Word(current.site) * 4});
+      current = base->second;
+    }
+    const auto sites = origins.Sites(current);
+    if (sites.empty()) steps.clear();
+    else {
+      std::ranges::reverse(steps);
+      plan.forwarded_calls.assign(sites.begin(), sites.end());
+    }
   }
   // Revisiting an exit adds no physical observation. A later unknown
   // origin has already revoked the entire proof in observe_exit.

@@ -732,16 +732,12 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
          (source->scalar.result_bits == 64 && source->scalar.result_register == Policy::scalar.result)))
       forwarded.assign(1, 0);
     source->forwarded_results.reserve(forwarded.size());
-    const auto selection = layout.stateful.returned_selection;
-    artifact::AddressIndex index{};
-    if (selection != SIZE_MAX)
-      index = *LocalIndex(*flow.graph[selection].operation, target.roles);
+    source->return_selections = std::move(layout.stateful.return_selections);
     for (const auto site : forwarded) {
       const auto& point = flow.graph[site];
       source->forwarded_results.push_back({
           point.Word(site) * 4, point.target, Policy::scalar.result,
-          point.operation->op == Op::kTailCall, index,
-          selection == SIZE_MAX ? SIZE_MAX : flow.graph[selection].Word(selection) * 4});
+          point.operation->op == Op::kTailCall});
     }
     // Project only proven address consumers after rendering. Reclassifying
     // a call must never replace the actual reload with a cached value.

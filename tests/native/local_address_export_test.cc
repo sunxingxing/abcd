@@ -272,18 +272,38 @@ void CheckRegisterJoins(const string& cli, const string& compiler) {
   select("line", "plane", 6);
   emit("read_line", "str x30,[sp,#-32]!\ncbz x1,1f\nbl line\nb 2f\n1: bl line\n"
        "2: mov x3,#3\nldr w0,[x0,x3,lsl #2]" + end);
+  const string select_base = "str x30,[sp,#-32]!\nbl matrix\nmov x3,#2\nadd x4,x0,x3,lsl #6\n";
+  emit("select_cell", select_base + "mov x5,x4\nmov w3,#3\nadd x0,x5,w3,uxtw #2\nmov w3,#7" + end);
+  emit("read_selected_cell", "str x30,[sp,#-32]!\nbl select_cell\nldr w0,[x0]" + end);
+  emit("select_line", "str x30,[sp,#-32]!\nbl volume\nmov x3,#1\nadd x0,x0,x3,lsl #14\n"
+       "mov x3,#2\nsub x0,x0,x3,lsl #10\nmov x3,#3\nadd x0,x0,x3,lsl #6" + end);
+  emit("read_selected_line", "str x30,[sp,#-32]!\ncbz x1,1f\nbl select_line\nb 2f\n1: bl select_line\n"
+       "2: mov x3,#3\nldr w0,[x0,x3,lsl #2]" + end);
+  emit("loop_selection", select_base + "mov w6,#2\n1: add x4,x4,x3,lsl #2\n"
+       "subs w6,w6,#1\nb.ne 1b\nmov x0,x4" + end);
+  emit("alternative_selection", select_base + "tbz x0,#7,1f\nadd x0,x4,x3,lsl #2\nb 2f\n"
+       "1: add x0,x4,x3,lsl #2\n2: nop" + end);
   assembly.close();
   LinkSample("make");
   RunChecked({cli, "d", "--json", "sample", "-o", "registers"});
   const auto rows = Json::parse(Read("registers/manifest.json")).at("entries");
-  Require(rows.size() == 37, rows.dump());
+  Require(rows.size() == 43, rows.dump());
+  const auto& steps = rows[37].at("return_selection").at("steps");
+  Require(steps.size() == 2 && steps[0].at("offset") == 12 && steps[0].at("stride_bytes") == 64 &&
+          steps[1].at("offset") == 24 && steps[1].at("stride_bytes") == 4 &&
+          steps[1].at("index_bits") == 32, steps.dump());
+  const auto& line = rows[39].at("return_selection").at("steps");
+  Require(line.size() == 3 && line[1].at("subtract") == true && line[1].at("stride_bytes") == 1024,
+          line.dump());
+  for (auto i : {41, 42})
+    Require(rows[i].contains("source") && !rows[i].contains("return_selection"), rows[i].dump());
   const auto& volume = rows[32].at("return_address_uses");
   Require(volume.at("slice_strides_bytes") == Json::array({16384, 1024, 64}) &&
           volume.at("stride_bytes") == 4 && !volume.contains("outer_stride_bytes") &&
-          volume.at("unclassified") == 0, volume.dump());
+          volume.at("sites").size() == 2 && volume.at("unclassified") == 0, volume.dump());
   const auto& matrix = rows[29].at("return_address_uses");
   Require(matrix.value("outer_stride_bytes", 0) == 64 && matrix.at("stride_bytes") == 4 &&
-          matrix.at("unclassified") == 0 && matrix.at("sites").size() == 1 &&
+          matrix.at("unclassified") == 2 && matrix.at("sites").size() == 2 &&
           matrix.at("members") == rows[30].at("return_address_uses").at("members"), matrix.dump());
   const auto& result = rows[25].at("return_selection");
   Require(result.at("offset") == 32 && result.at("index_register") == 3 &&
@@ -377,11 +397,12 @@ using u64 = std::uint64_t;
 using u32 = std::uint32_t;
 struct RegisterState {
   u64 x0 = 8, x1 = 0, x2 = 0, x3 = 0, x4 = 0, x5 = 0, x6 = 0, x30 = 71, sp = 256;
-  bool indexed = false, records = false;
+  bool indexed = false, records = false, selected = false;
   unsigned step = 0, fault = 0;
   u64 base() const { return x1 ? 128 : 512; }
   template<unsigned Bits> u64 load_le(u64 address, bool stack, bool tagged) {
-    if (Bits == 64 && (address == 40 || address == 48) && !stack && tagged && !step) {
+    if (Bits == 64 && (address == 40 || address == 48) && !stack && tagged &&
+        step == (selected ? 1u : 0u)) {
       ++step;
       return 1024;
     }
@@ -412,7 +433,7 @@ struct RegisterState {
 };
 )cpp" << code(rows[0]) << '\n' << body << '\n' << code(table) << '\n' << update
       << '\n' << code(rows[14]) << '\n' << record << '\n' << copy << '\n' << code(rows[29])
-      << '\n' << code(rows[32]) << R"cpp(
+      << '\n' << code(rows[32]) << '\n' << code(rows[37]) << '\n' << code(rows[39]) << R"cpp(
 int main() {
   RegisterState volume;
   const auto data = function_32_view(volume);
@@ -422,6 +443,14 @@ int main() {
   const auto rows = function_29_view(matrix);
   if (rows[2][3].field_0.address != 1164 || rows[0][1].address != 1028 ||
       matrix.step != 1 || matrix.x0 != 1024) return 6;
+  RegisterState cell, line;
+  cell.selected = line.selected = true;
+  function_37(cell);
+  function_39(line);
+  if (cell.x0 != rows[2][3].address || cell.x3 != 7 || cell.x5 != rows[2].address ||
+      cell.step != 3 || cell.sp != 256 || cell.x30 != 71) return 8;
+  if (line.x0 != data[1][u64(0) - 2][3].address || line.x0 != 1024 + 16384 - 2048 + 192 ||
+      line.step != 3 || line.sp != 256 || line.x30 != 71) return 9;
   for (unsigned kind : {0u, 1u, 2u, 3u})
   for (unsigned arm = 0; arm < 2; ++arm) for (unsigned fault : {0u, 5u, 6u}) {
     RegisterState s;

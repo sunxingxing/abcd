@@ -272,14 +272,17 @@ struct ReloadedResult {
   std::size_t reload, call;
 };
 // Each normal exit preserves a full-width result from the same producer
-// or applies the same physical element selection to that result.
+// or applies the same physical selection chain to that result.
 // Each physical call appears once. This does not establish a pointer type.
 struct ForwardedResult {
   std::size_t definition, target;
   unsigned result_register;
   bool tail;
-  AddressIndex index{};
-  std::size_t index_offset = SIZE_MAX;
+};
+// Shared by all reaching calls, in evaluation order, not byte order.
+struct ReturnSelection {
+  AddressIndex index;
+  std::size_t offset;
 };
 // The pointer was loaded or returned at definition and passed by value at
 // offset. Both are instruction byte offsets in this body. The shape is in
@@ -477,6 +480,7 @@ struct Source {
   // does not establish integer use, even for a discarded return.
   std::vector<ReturnedAddress> unclassified_returns{};
   std::vector<ForwardedResult> forwarded_results{};
+  std::vector<ReturnSelection> return_selections{};
   std::vector<LocalAddressUse> local_address_uses{};
   std::vector<LocalDereference> local_dereferences{};
   std::vector<JoinedPointee> joined_pointees{};

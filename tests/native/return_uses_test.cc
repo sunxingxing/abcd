@@ -237,13 +237,14 @@ void CheckNestedArrays() {
   Check(slices.slice_strides == Steps{16} && slices.pointees == row.pointees && !render(slices).empty());
   // An identity relay and successive selections preserve the inner pointer.
   Source select{};
-  select.forwarded_results = {{4, 1, 0, false, {2, 32, true, 0 - std::uint64_t{64}}, 8}};
+  select.forwarded_results = {{4, 1, 0, false}};
+  select.return_selections = {{{2, 32, true, 0 - std::uint64_t{64}}, 8}};
   select.unclassified_returns = {{4, 1, 0}};
   Source identity{};
   identity.forwarded_results = {{4, 2, 0, false}};
   identity.unclassified_returns = {{4, 2, 0}};
   auto third = select;
-  third.forwarded_results.front().index.coefficient = 1024;
+  third.return_selections.front().index.coefficient = 1024;
   third.forwarded_results.front().target = 3;
   third.unclassified_returns.front().target = 3;
   for (bool reverse : {false, true}) {
@@ -274,7 +275,7 @@ void CheckNestedArrays() {
     auto second = select;
     second.forwarded_results.front().target = 6;
     second.unclassified_returns.front().target = 6;
-    second.forwarded_results.front().index.coefficient = middle;
+    second.return_selections.front().index.coefficient = middle;
     merged.Observe(4, chain);
     merged.Observe(0, select);
     merged.Observe(1, third);
@@ -411,23 +412,24 @@ void CheckForwardedResults() {
     return std::move(index).Finish();
   };
   auto selected = relay(1);
-  selected.forwarded_results.front().index = forward;
-  selected.forwarded_results.front().index_offset = 8;
+  selected.return_selections = {{forward, 8}};
   const auto array = through(selected);
   Check(array.size() == 2 && array[0].target == 1 && array[0].stride == 16 &&
         array[0].members == AddressMembers{slot} && !array[0].unclassified &&
         array[0].pointees.size() == 1 && !array[0].pointees[0].in_header &&
         array[0].pointees[0].stride == 16 && !array[1].stride);
-  for (auto invalid : {0, 1, 2, 3}) {
+  auto multiple = selected;
+  multiple.return_selections = {{{3, 32, false, 128}, 24}, {forward, 8}};
+  const auto nested = through(multiple);
+  Check(nested.size() == 2 && nested[0].slice_strides == Steps{128} &&
+        nested[0].stride == 16 && nested[0].pointees == array[0].pointees);
+  for (auto invalid : {0, 1, 2, 3, 4}) {
     auto broken = selected;
-    auto& edge = broken.forwarded_results.front();
-    if (invalid == 0) edge.index.coefficient = 15;
-    if (invalid == 1) edge.index_offset = SIZE_MAX;
-    if (invalid == 2) edge.tail = true;
-    if (invalid == 3) {
-      broken.forwarded_results.push_back({12, 1, 0, false, forward, 16});
-      broken.unclassified_returns.push_back({12, 1, 0});
-    }
+    if (invalid == 0) broken.return_selections.front().index.coefficient = 15;
+    if (invalid == 1) broken.return_selections.front().offset = SIZE_MAX;
+    if (invalid == 2) broken.forwarded_results.front().tail = true;
+    if (invalid == 3) broken.return_selections.push_back({{}, 16});
+    if (invalid == 4) broken.return_selections.push_back({{3, 32, false, 8}, 16});
     const auto rejected = through(broken);
     Check(rejected.size() == 1 && rejected.front().target == 3);
   }

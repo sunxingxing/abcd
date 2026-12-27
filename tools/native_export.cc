@@ -92,11 +92,14 @@ Json DescribeReturnUses(const artifact::ReturnUseSummary& result) {
 }
 
 void DescribeLocalAddressUses(Json& row, const artifact::Source& source) {
-  if (!source.forwarded_results.empty() && source.forwarded_results.front().index.width) {
+  if (!source.forwarded_results.empty() && !source.return_selections.empty()) {
     const auto& first = source.forwarded_results.front();
     auto& selection = row["return_selection"];
-    DescribeIndex(selection, first.index);
-    selection["offset"] = first.index_offset;
+    for (const auto& step : source.return_selections) {
+      auto& item = source.return_selections.size() == 1 ? selection : selection["steps"].emplace_back();
+      DescribeIndex(item, step.index);
+      item["offset"] = step.offset;
+    }
     selection["target"] = first.target;
     for (const auto& site : source.forwarded_results)
       selection["calls"].push_back(site.definition);

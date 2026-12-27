@@ -73,12 +73,12 @@ class ReturnUseIndex {
     bool fixed_origin = false, incomplete = false, conflict = false;
     bool forward_words = true, single_forward_words = true, sealed = false;
     void ArrayCoordinates(std::uint64_t stride, std::int64_t displacement, bool forward,
-                          std::uint64_t leading, std::span<const std::uint64_t> remaining = {});
+                          std::span<const AddressIndex> leading, std::span<const std::uint64_t> remaining = {});
     Runs& Coordinates(std::uint64_t stride, std::int64_t displacement, bool forward,
                       AddressIndex outer);
     Runs& ObserveIndex(AddressIndex index, AddressIndex outer = {});
     void Forward(const LocalAddressUse& use);
-    void Include(const Group& source, AddressIndex selection = {});
+    void Include(const Group& source, std::span<const AddressIndex> selections = {});
     void FinishLayout();
   };
   // Allocate paths only for results followed through a loaded pointer.
@@ -91,7 +91,7 @@ class ReturnUseIndex {
     };
     std::map<std::tuple<std::size_t, Slot, std::int64_t>, Group> children;
     Group& Child(std::size_t target, std::size_t parent, Slot slot, std::int64_t offset);
-    void Include(std::size_t target, Paths& source, bool selected);
+    void Include(std::size_t target, Paths& source, std::size_t depth);
     void Publish(ReturnUseSummary& root);
   };
   std::unordered_map<std::size_t, Paths> paths_;
@@ -102,7 +102,11 @@ class ReturnUseIndex {
     bool direct, counted;
   };
   // One logical edge per caller, one observation per physical site.
-  std::unordered_map<std::size_t, std::vector<Forward>> forwards_;
+  struct ReturnPath {
+    std::vector<Forward> sites;
+    std::vector<AddressIndex> selections;
+  };
+  std::unordered_map<std::size_t, ReturnPath> forwards_;
   void PropagateReturns();
 };
 }  // namespace abcd::artifact

@@ -80,25 +80,25 @@ auto ReturnUseIndex::Group::Coordinates(std::uint64_t stride, std::int64_t displ
     single_forward_words &= forward;
     return single;
   }
-  ArrayCoordinates(stride, displacement, forward, outer.Stride());
+  ArrayCoordinates(stride, displacement, forward, {&outer, std::size_t(outer.width != 0)});
   return runs;
 }
 
 void ReturnUseIndex::Group::ArrayCoordinates(std::uint64_t stride, std::int64_t displacement,
-                                              bool forward, std::uint64_t leading,
+                                              bool forward, std::span<const AddressIndex> leading,
                                               std::span<const std::uint64_t> remaining) {
   auto& steps = summary.slice_strides;
   if (summary.stride) {
     if (summary.stride != stride || summary.displacement != displacement ||
-        steps.size() != remaining.size() + (leading != 0) ||
-        (leading && steps.front() != leading) ||
+        steps.size() != remaining.size() + leading.size() ||
+        !std::ranges::equal(std::span(steps).first(leading.size()), leading, {}, {}, &AddressIndex::Stride) ||
         !std::ranges::equal(std::span(steps).last(remaining.size()), remaining))
       conflict = true;
   } else {
     summary.stride = stride;
     summary.displacement = displacement;
-    steps.reserve(remaining.size() + (leading != 0));
-    if (leading) steps.push_back(leading);
+    steps.reserve(remaining.size() + leading.size());
+    for (auto index : leading) steps.push_back(index.Stride());
     steps.insert(steps.end(), remaining.begin(), remaining.end());
   }
   // Only the inner selector can move an element into its own prefix.
@@ -170,19 +170,26 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
     for (const auto& use : source.returned_addresses) mark(use, &Forward::direct);
     for (const auto& use : source.unclassified_returns) mark(use, &Forward::counted);
     // Never propagate just the subset of exits that happened to match.
-    bool complete = ValidIndex(first.index) && (bool(first.index.width) == (first.index_offset != SIZE_MAX));
+    const auto& selections = source.return_selections;
+    bool complete = std::ranges::all_of(selections, [](const auto& step) {
+      return step.offset != SIZE_MAX && step.index.width && ValidIndex(step.index);
+    });
     for (std::size_t i = 0; i < sites.size(); ++i) {
       const auto& [edge, direct, counted] = sites[i];
       if (edge.target != first.target || edge.result_register != first.result_register ||
-          edge.index != first.index || edge.index_offset != first.index_offset ||
-          (edge.tail && edge.index.width) ||
+          (edge.tail && !selections.empty()) ||
           (i && edge.definition == offset(sites[i - 1])) ||
           (!edge.tail && !direct && !counted)) {
         complete = false;
         break;
       }
     }
-    if (complete) forwards_.emplace(caller, std::move(sites));
+    if (complete) {
+      ReturnPath path{std::move(sites), {}};
+      path.selections.reserve(selections.size());
+      for (const auto& step : selections) path.selections.push_back(step.index);
+      forwards_.emplace(caller, std::move(path));
+    }
   }
   if (source.returned_addresses.empty()) return;
 
@@ -427,25 +434,32 @@ void ReturnUseIndex::Paths::Publish(ReturnUseSummary& root) {
 
 // Transfer only the coalesced constraints, not every upstream observation.
 // A fixed record may still become a header in the receiving group.
-void ReturnUseIndex::Group::Include(const Group& source, AddressIndex selection) {
+void ReturnUseIndex::Group::Include(const Group& source, std::span<const AddressIndex> selections) {
   const auto& row = source.summary;
   conflict |= row.layout == ReturnLayout::kIncompatible;
   incomplete |= row.layout == ReturnLayout::kIncomplete;
   if (conflict || incomplete) return;
-  if (!row.stride || (!selection.width && row.slice_strides.empty() && !row.displacement)) {
-    if (selection.width) ObserveIndex(selection);
-    else Coordinates(row.stride, 0, source.forward_words, {});
-    auto& out = row.stride || selection.width ? summary.members : summary.prefix;
+  auto stride = row.stride;
+  auto forward = source.forward_words;
+  // A fixed result consumes its nearest selector as the element step.
+  // For a downstream array every new step selects a whole slice.
+  if (!stride && !selections.empty()) {
+    stride = selections.back().Stride();
+    forward = selections.back().ForwardWord();
+    selections = selections.first(selections.size() - 1);
+  }
+  if (selections.empty() && row.slice_strides.empty() && !row.displacement) {
+    Coordinates(stride, 0, forward, {});
+    auto& out = stride ? summary.members : summary.prefix;
     out.insert(out.end(), row.members.begin(), row.members.end());
     return;
   }
-  ArrayCoordinates(row.stride, row.displacement, source.forward_words,
-                   selection.Stride(), row.slice_strides);
+  ArrayCoordinates(stride, row.displacement, forward, selections, row.slice_strides);
   runs.push_back({0, 0, {}, std::make_shared<const AddressMembers>(row.members), false});
   summary.prefix.insert(summary.prefix.end(), row.prefix.begin(), row.prefix.end());
 }
 
-void ReturnUseIndex::Paths::Include(std::size_t target, Paths& source, bool selected) {
+void ReturnUseIndex::Paths::Include(std::size_t target, Paths& source, std::size_t depth) {
   // Parent IDs precede their children and the map is ordered by parent.
   std::vector<std::size_t> ids(source.children.size() + 1);
   for (auto& [key, group] : source.children) {
@@ -453,7 +467,7 @@ void ReturnUseIndex::Paths::Include(std::size_t target, Paths& source, bool sele
     // Only the root address acquired another selector. A pointer load
     // starts an independent coordinate space for all its descendants.
     auto translated = slot;
-    if (!parent && selected) ++translated.indices;
+    if (!parent) translated.indices += depth;
     auto& child = Child(target, ids[parent], translated, offset);
     ids[group.node] = child.node;
     group.FinishLayout();
@@ -464,7 +478,7 @@ void ReturnUseIndex::Paths::Include(std::size_t target, Paths& source, bool sele
 void ReturnUseIndex::PropagateReturns() {
   if (forwards_.empty() || groups_.empty()) return;
   std::unordered_map<std::size_t, std::size_t> incoming;
-  for (const auto& [caller, sites] : forwards_) ++incoming[sites.front().edge.target];
+  for (const auto& [caller, path] : forwards_) ++incoming[path.sites.front().edge.target];
   std::vector<std::size_t> ready;
   for (const auto& [caller, link] : forwards_)
     if (!incoming.contains(caller)) ready.push_back(caller);
@@ -473,7 +487,7 @@ void ReturnUseIndex::PropagateReturns() {
   while (!ready.empty()) {
     const auto caller = ready.back();
     ready.pop_back();
-    const auto& sites = forwards_.at(caller);
+    const auto& [sites, selections] = forwards_.at(caller);
     const auto& edge = sites.front().edge;
     if (!--incoming.at(edge.target) && forwards_.contains(edge.target)) ready.push_back(edge.target);
     const auto from = groups_.find(caller);
@@ -484,9 +498,8 @@ void ReturnUseIndex::PropagateReturns() {
         source.summary.sites.front().result_register != edge.result_register) continue;
     // A fixed record must fit one element. An independent inner array
     // keeps its own bound and all intervening selectors.
-    const bool selected = edge.index.width != 0;
-    if (selected && !source.summary.stride &&
-        !native::detail::MemberRange(source.summary.members.back(), 0, edge.index)) continue;
+    if (!selections.empty() && !source.summary.stride &&
+        !native::detail::MemberRange(source.summary.members.back(), 0, selections.back())) continue;
     auto& dest = groups_[edge.target];
     auto& row = dest.summary;
     row.target = edge.target;
@@ -497,10 +510,10 @@ void ReturnUseIndex::PropagateReturns() {
       row.sites.push_back({caller, site.definition, site.result_register, true, site.tail});
       if (counted) --other_.at(edge.target);
     }
-    dest.Include(source, edge.index);
+    dest.Include(source, selections);
     if (const auto it = paths_.find(caller); it != paths_.end()) {
       auto& paths = it->second;
-      paths_[edge.target].Include(edge.target, paths, selected);
+      paths_[edge.target].Include(edge.target, paths, selections.size());
     }
   }
 }
