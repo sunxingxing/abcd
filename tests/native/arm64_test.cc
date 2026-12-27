@@ -1205,7 +1205,7 @@ void TestOpenControlReplay() {
       arm64::OpenStateChecks checks(bytes, points, 0);
       for (std::size_t i = 0; i < points.size(); ++i) {
         const auto& op = *points[i].operation;
-        if (i == missing || native::Branch(op.op)) continue;
+        if (i == missing) continue;
         if (op.op == Op::kCall) {
           CHECK(checks.Request(i, {4 * i, false, op.left}).has_value());
         } else checks.Record(i);
@@ -1221,6 +1221,8 @@ void TestOpenControlReplay() {
     CHECK(solve(diamond, 1).requests == 0);
     CHECK(solve(diamond, 3).requests == 0);
     CHECK(solve(diamond, SIZE_MAX, true).reachable == 0);
+    CHECK(!solve(diamond, 0).Covers(1));
+    CHECK(!solve(diamond, 5).Covers(1));
     const auto loop = {0xd2800021u, 0xd63f0060u, 0x91000421u, 0xb5ffffc2u, 0xd65f03c0u};
     CHECK(solve(loop, SIZE_MAX).requests == 1);
     const auto lost = solve(loop, 2);
@@ -1359,6 +1361,42 @@ void TestOpenControlReplay() {
   using native::VerifyOpenControl;
   using Kind = native::LayoutRange::Kind;
   {
+    // MOV X1, #1; BLR X3; MOV X1, #2; RET. The same set of sites
+    // cannot witness a different state at the external boundary.
+    const std::array<std::uint8_t, 16> bytes{
+        0x21, 0, 0x80, 0xd2, 0x60, 0, 0x3f, 0xd6,
+        0x41, 0, 0x80, 0xd2, 0xc0, 3, 0x5f, 0xd6};
+    std::array<native::Point, 4> points{};
+    std::size_t i = 0;
+    for (auto word : {0xd2800021u, 0xd63f0060u, 0xd2800041u, 0xd65f03c0u}) {
+      points[i].operation = std::get<native::Operation>(arm64::Baseline(word, 4 * i));
+      ++i;
+    }
+    auto replay = [&](std::initializer_list<std::size_t> sequence) {
+      arm64::OpenStateChecks checks(bytes, points, 0);
+      for (auto site : sequence) {
+        if (site == 1) CHECK(checks.Request(site, {4, false, 3}).has_value());
+        else checks.Record(site);
+      }
+      return std::move(checks).Finish().Covers(1);
+    };
+    CHECK(replay({0, 1, 2, 3}));
+    CHECK(!replay({0, 0, 1, 2, 3}));
+    CHECK(!replay({0, 1, 2, 3, 2}));
+    CHECK(!replay({0, 2, 1, 3}));
+    CHECK(!replay({1, 0, 2, 3}));
+    CHECK(!replay({0, 1, 3}));
+    CHECK(!replay({0, 1, 2}));
+    // The order cursor follows layout ranges, not numerical IDs. CFG
+    // legality of the layout itself is independently checked below.
+    const native::LayoutRange ranges[]{{Kind::kBlock, 2, 3}, {Kind::kElse},
+                                       {Kind::kBlock, 0, 2}, {Kind::kEnd},
+                                       {Kind::kBlock, 3, 4}};
+    native::OpenEmissionOrder order(points, ranges);
+    for (auto site : {2u, 0u, 1u, 3u}) CHECK(order.Consume(site));
+    CHECK(order.Finish());
+  }
+  {
     // BLR X30 must retain the dynamic register even with an exact address
     // in the report. Only the next physical instruction can resume.
     std::array<native::Point, 2> points{};
@@ -1382,6 +1420,7 @@ void TestOpenControlReplay() {
     arm64::OpenStateChecks validated(raw, points, 256);
     CHECK(!validated.Request(0, {0, true, 30}));
     CHECK(validated.Request(0, call) && !validated.Request(0, call));
+    validated.Record(1);
     CHECK(validated.Evidence().requests == 1 && std::move(validated).Finish().requests == 1);
     CHECK(!bind(UINT64_MAX - 3));
     points[1].original_word = 2;

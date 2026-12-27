@@ -1122,7 +1122,8 @@ string CarryPredicate(native::PredicateCursor& predicates, std::size_t site, boo
 // connective selects the jump arm without changing evaluation order.
 void AppendPredicate(string& line, native::PredicateCursor& predicates,
                      std::size_t& i, bool invert, std::uint32_t pending = 0,
-                     PredicateContext context = PredicateContext::kLeaf) {
+                     PredicateContext context = PredicateContext::kLeaf,
+                     OpenStateChecks* checks = nullptr) {
   for (;;) {
     const auto& leaf = predicates.function.layout.points[i];
     if (leaf.grouping > 0) line.append(leaf.grouping, '(');
@@ -1131,6 +1132,7 @@ void AppendPredicate(string& line, native::PredicateCursor& predicates,
     if (leaf.after == native::PredicateJoin::kLeaf) return;
     line += ((leaf.after == native::PredicateJoin::kAnd) != invert) ? " && " : " || ";
     ++i;
+    if (checks) checks->Record(i);
   }
 }
 
@@ -3264,7 +3266,7 @@ native::Result Render(const native::StructuredFunction& function) {
                          !plan.scalars.result_storage_bits && !plan.scalars.extra_outputs &&
                          !plan.load_result && !plan.store_operand && plan.state_calls.empty() &&
                          plan.scalar_calls.empty() && plan.loop_publications.empty()
-                             ? open->code : artifact::Bytes{}, graph, plan.open_call_base);
+                             ? open->code : artifact::Bytes{}, graph, plan.open_call_base, plan.ranges);
   if (plan.dispatch_return_checks) {
     const auto condition = ReturnCondition(body, plan.dispatch_return_checks);
     return_statement = "return (" + condition + ") ? void() : s.incomplete_return();\n";
@@ -3605,6 +3607,9 @@ native::Result Render(const native::StructuredFunction& function) {
       if (link) check += ", " + ProgramAddress(o, point.Word(i) * 4 + 4);
       emit("  " + check + ");\n");
     }
+    // Record even folded transfers. AppendPredicate consumes any later
+    // leaves of this group in their original evaluation order.
+    if (open && Branch(o.op)) state_checks.Record(i);
     if (step.transfer == Transfer::kFallthrough) continue;
     if (structured_read && (o.PlainReturn() || step.transfer == Transfer::kReturn)) {
       // Resolve the exit before AppendPredicate advances to the last leaf.
@@ -3632,7 +3637,7 @@ native::Result Render(const native::StructuredFunction& function) {
       if (o.op != Op::kBranch) {
         line += step.transfer == Transfer::kWhile ? "while (" : "if (";
         AppendPredicate(line, predicate_cursor, i, false, 0, step.after == native::PredicateJoin::kLeaf
-            ? PredicateContext::kDirect : PredicateContext::kLeaf);
+            ? PredicateContext::kDirect : PredicateContext::kLeaf, open ? &state_checks : nullptr);
         line += ") ";
       }
       if (guard) {

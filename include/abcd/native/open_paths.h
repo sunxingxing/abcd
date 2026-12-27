@@ -4,9 +4,57 @@
 #pragma once
 
 #include "abcd/graph/value_flow.h"
-#include "abcd/native/operation.h"
+#include "abcd/native/control_layout.h"
 
 namespace abcd::native {
+// The control proof checks the layout against the CFG. This cursor checks
+// the lowering against that same layout, including physically reordered
+// blocks. Scope events have no instruction identity of their own.
+class OpenEmissionOrder {
+ public:
+  OpenEmissionOrder(std::span<const Point> graph, std::span<const LayoutRange> ranges)
+      : graph_(graph), ranges_(ranges), end_(ranges.empty() ? graph.size() : 0) {}
+
+  bool Consume(std::size_t site) {
+    if (!valid_ || site >= graph_.size()) return valid_ = false;
+    while (Next()) {
+      if (next_++ == site) return true;
+      if (!CanSkip(next_ - 1)) break;
+    }
+    return valid_ = false;
+  }
+  bool Valid() const { return valid_; }
+  bool Finish() {
+    while (Next())
+      if (!CanSkip(next_++)) return valid_ = false;
+    return valid_;
+  }
+
+ private:
+  bool Next() {
+    while (valid_ && next_ == end_ && !ranges_.empty()) {
+      const auto& range = ranges_.front();
+      ranges_ = ranges_.subspan(1);
+      if (range.kind != LayoutRange::Kind::kBlock) continue;
+      next_ = range.first;
+      end_ = range.end;
+      if (next_ >= end_ || end_ > graph_.size()) valid_ = false;
+    }
+    return valid_ && next_ < end_;
+  }
+  bool CanSkip(std::size_t site) const {
+    // Unmatched data operations lose their own dependent paths in the
+    // solver. Control words are independently decoded even when folded,
+    // so a listed return or branch needs an explicit emission witness.
+    const auto& op = graph_[site].operation;
+    return !op || (!op->PlainReturn() && !Branch(op->op));
+  }
+  std::span<const Point> graph_;
+  std::span<const LayoutRange> ranges_;
+  std::size_t next_ = 0, end_;
+  bool valid_ = true;
+};
+
 // One transient byte per physical point. Consume the local lowering marks
 // in place. An unseen predecessor contributes nothing, a lost relation
 // overrides every matching predecessor, including a late loop backedge.

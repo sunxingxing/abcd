@@ -221,36 +221,41 @@ inline bool MatchesControlStep(std::uint32_t word, std::size_t site, const nativ
 class OpenStateChecks {
  public:
   OpenStateChecks(artifact::Bytes bytes, std::span<const native::Point> graph,
-                  std::optional<std::uint64_t> base = {})
-      : bytes_(bytes), graph_(graph), base_(base),
+                  std::optional<std::uint64_t> base = {},
+                  std::span<const native::LayoutRange> ranges = {})
+      : bytes_(bytes), graph_(graph), base_(base), order_(graph, ranges),
         steps_(bytes.size() / 4 >= graph.size() ? graph.size() : 0) {}
   std::optional<native::OpenTransfer> Request(std::size_t site, const artifact::ReadingCall& call) {
     if (!base_ || site >= steps_.size() || steps_[site] != native::OpenStep::kMissing ||
         graph_[site].Word(site) != site) return {};
     auto event = native::BindOpenTransfer(graph_, site, call, *base_, kRegisters);
     if (!event || !VerifyOpenRequest(bytes_, *base_, call.offset, *event)) return {};
-    Mark(site, true);
+    if (order_.Consume(site)) MarkLocal(site, true);
     return event;
   }
   void Record(std::size_t site) {
-    if (site >= steps_.size()) return;
+    if (steps_.empty()) return;
+    if (!order_.Consume(site)) return;
     const auto& point = graph_[site];
     if (point.Word(site) != site || !point.operation) return;
     const auto& op = *point.operation;
-    if (op.op == native::Op::kCall || op.op == native::Op::kTailCall) return;
+    if (native::Branch(op.op) || op.op == native::Op::kCall || op.op == native::Op::kTailCall) return;
     const auto pc = base_ && 4 * site <= UINT64_MAX - *base_
                         ? std::optional{*base_ + 4 * site} : std::nullopt;
-    if (MatchesStateStep(Word(site), op, pc)) Mark(site, false);
+    if (MatchesStateStep(Word(site), op, pc)) MarkLocal(site, false);
   }
-  artifact::OpenEntryEvidence Evidence() const { return evidence_; }
+  artifact::OpenEntryEvidence Evidence() const {
+    return order_.Valid() ? evidence_ : artifact::OpenEntryEvidence{};
+  }
   artifact::OpenPathEvidence Finish() && {
+    if (steps_.empty() || !order_.Finish()) return {};
     return native::VerifyOpenPaths(graph_, steps_, [&](std::size_t site, const native::Point& point) {
       return MatchesControlStep(Word(site), site, point);
     });
   }
 
  private:
-  void Mark(std::size_t site, bool call) {
+  void MarkLocal(std::size_t site, bool call) {
     steps_[site] = native::OpenStep::kMatched;
     if (site != evidence_.words || evidence_.terminal) return;
     if (call) ++evidence_.requests;
@@ -266,6 +271,7 @@ class OpenStateChecks {
   artifact::Bytes bytes_;
   std::span<const native::Point> graph_;
   std::optional<std::uint64_t> base_;
+  native::OpenEmissionOrder order_;
   std::vector<native::OpenStep> steps_;
   artifact::OpenEntryEvidence evidence_;
 };
