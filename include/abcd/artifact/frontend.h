@@ -303,13 +303,17 @@ struct JoinedPointee {
     std::size_t offset;
     AddressMember member;
     AddressIndex index;
+    std::optional<std::size_t> index_offset{};
   };
   std::vector<std::size_t> calls;
   std::vector<Access> accesses;
   AddressMembers members;
   // Zero for a fixed record or an unproven layout. A nonzero step
-  // describes a field at the start of each guest element, not its extent.
+  // separates guest elements and does not establish array length.
   std::uint64_t stride = 0;
+  bool LeadingField() const {
+    return stride && members.size() == 1 && !members.front().displacement;
+  }
 };
 // A fixed record has at least two disjoint fields. A nonzero stride
 // describes one element observed at independently evaluated subscripts.

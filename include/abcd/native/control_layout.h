@@ -523,7 +523,12 @@ struct ControlLayout {
   };
   std::vector<PointeeSite> pointee_elements;
   std::vector<artifact::JoinedPointee> joined_pointees;
-  std::vector<PointeeSite> joined_fields;
+  struct JoinedField {
+    std::size_t offset, layout;
+    std::optional<std::size_t> index_offset;
+  };
+  std::vector<JoinedField> joined_fields;
+  std::vector<PointeeSite> joined_elements;
   std::vector<artifact::ReloadedPointeeLayout> reloaded_pointee_layouts;
   // Index by physical reload offset for declaration and use sites alike.
   std::vector<PointeeSite> reloaded_pointees;

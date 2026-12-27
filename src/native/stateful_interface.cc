@@ -246,6 +246,17 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
     if (!layout.scalars.bindings.empty() && layout.scalars.bindings[site].entry_value)
       entry_initializers |= Bit(op.dst);
     if (layout.scalars.Elided(site, op)) return {};
+    if constexpr (requires { state.registers; }) {
+      // Track the base before either a transfer or an address calculation.
+      // Arithmetic consumes the origin, never forwards it as an identity.
+      const bool address = (op.op == Op::kAdd || op.op == Op::kSub) &&
+                           !op.immediate && op.bits == 64 && !op.flags;
+      if (op.left < roles.size && (address || (op.PlainFieldTransfer() && !op.memory.Writeback()))) {
+        const auto base = state.registers[op.left];
+        if (base.Known() && base.site >= flow.graph.size()) joined_bases[site] = base;
+        else if (!joined_bases.empty()) joined_bases.erase(site);
+      }
+    }
     if (op.PlainReturn()) {
       if constexpr (requires { state.registers; }) {
         const auto sites = origins.Sites(state.registers[convention.result]);
@@ -324,13 +335,6 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
           (memory.mode != AddressMode::kOffset && memory.mode != AddressMode::kRegisterOffset &&
            !(memory.stack && memory.Writeback()) && !update)) return "opaque_memory";
       if (!memory.stack) read(op.left, 64);
-      if constexpr (requires { state.registers; }) {
-        if (op.PlainFieldTransfer() && !memory.Writeback() && op.left < roles.size) {
-          const auto base = state.registers[op.left];
-          if (base.Known() && base.site >= flow.graph.size()) joined_bases[site] = base;
-          else if (!joined_bases.empty()) joined_bases.erase(site);
-        }
-      }
       if (memory.Indexed()) read(op.right, op.right_extension.width ? op.right_extension.width : 64);
       if (op.op == Op::kStore) {
         read(op.dst, op.bits);

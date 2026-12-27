@@ -261,8 +261,6 @@ std::vector<artifact::ParameterLayout> ProjectParameterLayouts(
 std::vector<artifact::AddressStep> PlanAddressSteps(
     const Flow& flow, const RegisterFacts& facts, const RegisterRoles& roles, ControlLayout& layout,
     std::span<const artifact::AddressArgument> arguments);
-void ProjectJoinedBases(const Flow& flow, const RegisterRoles& roles, ControlLayout& layout,
-                        unsigned result_register);
 void ProjectLocalAddressUses(
     const Flow& flow, const RegisterFacts& facts, const RegisterRoles& roles, ControlLayout& layout,
     std::span<const artifact::AddressArgument> arguments, unsigned result_register);
@@ -672,11 +670,11 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     arguments = ProjectAddressArguments(flow, reads, Policy::scalar.inputs, layout, roles);
   // Resolve the operand identity before collecting field uses. Only the
   // use of the loaded bits can flow back into the enclosing layout.
-  if (!effects.entry_region && !effects.cleanup && !layout.scalars.bindings.empty() &&
-      (!layout.scalars.local_base_sites.empty() || (forwarded && !layout.scalars.call_arguments.empty())))
+  if (!effects.entry_region && !effects.cleanup &&
+      (!layout.stateful.joined_bases.empty() ||
+       (!layout.scalars.bindings.empty() && (!layout.scalars.local_base_sites.empty() ||
+                                             (forwarded && !layout.scalars.call_arguments.empty())))))
     ProjectLocalAddressUses(flow, reads, target.roles, layout, arguments, Policy::scalar.result);
-  if (!layout.stateful.joined_bases.empty())
-    ProjectJoinedBases(flow, target.roles, layout, Policy::scalar.result);
   if (!effects.entry_region && !effects.cleanup &&
       (layout.addresses.Registers() || !arguments.empty()))
     layout.parameter_layouts = ProjectParameterLayouts(flow, reads, target.roles, Policy::scalar.inputs,

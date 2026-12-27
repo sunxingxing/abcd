@@ -233,11 +233,19 @@ void CheckRegisterJoins(const string& cli, const string& compiler) {
   emit("mixed_steps", incompatible + "ldrb w2,[x0,x3]\nldr w0,[x0,x3,lsl #2]" + end);
   emit("mixed_fixed", incompatible + "ldr w2,[x0,#8]\nldr w0,[x0,x3,lsl #2]" + end);
   emit("short_step", incompatible + "ldr w0,[x0,x3]" + end);
+  emit("records", "ldr x0,[x0,#24]\nret");
+  emit("record_update", "str x30,[sp,#-32]!\ncbz x1,1f\nbl records\nb 2f\n"
+       "1: add x0,x0,#8\nbl records\n2: ldr x30,[sp],#32\n"
+       "mov x3,#2\nadd x4,x0,x3,lsl #4\nmov x3,#7\n"
+       "ldr w2,[x4,#4]\nstr w2,[x4,#8]\nldrsw x0,[x4,#12]\nret");
+  emit("past_element", incompatible + "add x4,x0,x3,lsl #4\nldr w2,[x4,#4]\nldr x0,[x4,#16]" + end);
+  emit("two_indices", incompatible + "add x4,x0,x3,lsl #4\nldr w0,[x4,x3,lsl #2]" + end);
+  emit("shift_right", incompatible + "add x4,x0,x3,lsr #4\nldr w2,[x4,#4]\nldr x0,[x4,#8]" + end);
   assembly.close();
   LinkSample("make");
   RunChecked({cli, "d", "--json", "sample", "-o", "registers"});
   const auto rows = Json::parse(Read("registers/manifest.json")).at("entries");
-  Require(rows.size() == 14, rows.dump());
+  Require(rows.size() == 19, rows.dump());
   const auto& table = rows[8];
   Require(table.contains("return_address_uses") &&
           table["return_address_uses"]["layout"] == "array" &&
@@ -260,6 +268,26 @@ void CheckRegisterJoins(const string& cli, const string& compiler) {
     return Read(std::filesystem::path("registers") / row.at("source").get<string>());
   };
   const auto body = code(good);
+  const auto record = code(rows[15]);
+  const auto& layout = rows[15].at("joined_pointees").front();
+  Require(layout.at("stride_bytes") == 16 && layout.at("members").size() == 3 &&
+          layout.at("calls") == Json::array({8, 20}) && layout.at("accesses").size() == 3 &&
+          rows[14].at("return_address_uses").at("members") == layout.at("members") &&
+          rows[14].at("return_address_uses").at("stride_bytes") == 16, layout.dump());
+  for (std::size_t i = 0; i < 3; ++i) {
+    const auto& access = layout.at("accesses")[i];
+    Require(access.at("index_offset") == 32 && access.at("offset") == 40 + i * 4 &&
+            access.at("displacement") == 4 + i * 4, access.dump());
+  }
+  const auto selection = record.find("AddressArray<16, JoinedRecord");
+  Require(selection < record.find("s.x4 = item9.address;") &&
+          selection == record.rfind("AddressArray<16, JoinedRecord") &&
+          record.find("item9.field_4.load_le(s)") != string::npos &&
+          record.find("item9.field_8.store_le(s,") != string::npos &&
+          record.find("item9.field_12.load_signed_le<64>(s)") != string::npos, record);
+  Require(!rows[16].at("joined_pointees").front().contains("members"), rows[16].dump());
+  for (auto i : {17, 18})
+    Require(rows[i].contains("source") && !rows[i].contains("joined_pointees"), rows[i].dump());
   const auto update = code(rows[10]);
   Require(update.find("].load_signed_le<64>(s)") != string::npos &&
           update.find("].store_le(s,") != string::npos, update);
@@ -287,19 +315,20 @@ void CheckRegisterJoins(const string& cli, const string& compiler) {
 using u64 = std::uint64_t;
 using u32 = std::uint32_t;
 struct RegisterState {
-  u64 x0 = 8, x1 = 0, x2 = 0, x3 = 0, x30 = 71, sp = 256;
-  bool indexed = false;
+  u64 x0 = 8, x1 = 0, x2 = 0, x3 = 0, x4 = 0, x30 = 71, sp = 256;
+  bool indexed = false, records = false;
   unsigned step = 0, fault = 0;
   u64 base() const { return x1 ? 128 : 512; }
   template<unsigned Bits> u64 load_le(u64 address, bool stack, bool tagged) {
     switch (++step) {
       case 2: if (!stack && tagged && Bits == 64 &&
-                  address == (x1 ? 8 : 16) + (indexed ? 16 : 0)) return base(); break;
+                  address == (x1 ? 8 : 16) + (records ? 24 : indexed ? 16 : 0)) return base(); break;
       case 3: if (stack && tagged && Bits == 64 && address == 224) return 71; break;
-      case 4: if (!stack && tagged && Bits == 32 && address == (indexed ? base() - 4 : base() + 12))
+      case 4: if (!stack && tagged && Bits == 32 &&
+                  address == (records ? base() + 36 : indexed ? base() - 4 : base() + 12))
                 return 42;
               break;
-      case 6: if (!stack && tagged && Bits == 32 && address == base() + (indexed ? 12 : 20)) {
+      case 6: if (!stack && tagged && Bits == 32 && address == base() + (records ? 44 : indexed ? 12 : 20)) {
         if (fault == 6) throw step;
         return indexed ? 0x80000063u : 99u;
       } break;
@@ -308,7 +337,7 @@ struct RegisterState {
   }
   template<unsigned Bits> void store_le(u64 address, u64 value, bool stack, bool tagged) {
     if (++step == 1 && stack && tagged && Bits == 64 && address == 224 && value == 71) return;
-    if (step == 5 && !stack && tagged && Bits == 32 && address == base() + (indexed ? 8 : 16) &&
+    if (step == 5 && !stack && tagged && Bits == 32 && address == base() + (records ? 40 : indexed ? 8 : 16) &&
         value == 42) {
       if (fault == 5) throw step;
       return;
@@ -316,23 +345,27 @@ struct RegisterState {
     std::abort();
   }
 };
-)cpp" << code(rows[0]) << '\n' << body << '\n' << code(table) << '\n' << update << R"cpp(
+)cpp" << code(rows[0]) << '\n' << body << '\n' << code(table) << '\n' << update
+      << '\n' << code(rows[14]) << '\n' << record << R"cpp(
 int main() {
-  for (bool indexed : {false, true})
+  for (unsigned kind : {0u, 1u, 2u})
   for (unsigned arm = 0; arm < 2; ++arm) for (unsigned fault : {0u, 5u, 6u}) {
     RegisterState s;
-    s.indexed = indexed;
+    s.indexed = kind != 0;
+    s.records = kind == 2;
     s.x1 = arm;
     s.fault = fault;
     try {
-      if (indexed) function_10(s);
+      if (s.records) function_15(s);
+      else if (s.indexed) function_10(s);
       else function_2(s);
-      if (fault || s.step != 6 || s.x0 != (indexed ? 0xffffffff80000063ull : 99ull) ||
+      if (fault || s.step != 6 || s.x0 != (s.indexed ? 0xffffffff80000063ull : 99ull) ||
           s.x2 != 42 || s.x30 != 71 || s.sp != 256) return 1;
     } catch (unsigned step) {
       if (step != fault || s.x0 != s.base() || s.x2 != 42 || s.x30 != 71 || s.sp != 256) return 2;
     }
-    if (indexed && s.x3 != (fault == 5 ? 0x100000002ull : 3ull)) return 3;
+    if (kind == 1 && s.x3 != (fault == 5 ? 0x100000002ull : 3ull)) return 3;
+    if (s.records && (s.x4 != s.base() + 32 || s.x3 != 7)) return 4;
   }
 }
 )cpp";

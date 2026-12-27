@@ -805,6 +805,11 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
       }
     }
     const auto& binding = plan.scalars.bindings[name - 1];
+    if (!plan.joined_elements.empty()) {
+      const auto offset = function.graph[name - 1].Word(name - 1) * 4;
+      if (LayoutAt(plan.joined_elements, plan.joined_pointees, offset))
+        return ElementName(offset) + ".address";
+    }
     if (!plan.pointee_elements.empty() && binding.left) {
       const auto offset = function.graph[name - 1].Word(name - 1) * 4;
       if (ElementAt(plan, offset))
@@ -1643,6 +1648,12 @@ string JoinedType(const artifact::JoinedPointee& layout) {
   return "JoinedRecord" + to_string(layout.accesses.front().offset / 4 + 1);
 }
 
+string JoinedArrayType(const artifact::JoinedPointee& layout) {
+  if (!layout.LeadingField()) return ArrayType(layout.stride, JoinedType(layout));
+  const auto& member = layout.members.front();
+  return FieldArrayType(layout.stride, member.bits, member.uses.address);
+}
+
 string StoredType(const artifact::ReloadedPointeeLayout& layout) {
   return "StoredRecord" + to_string(layout.store / 4 + 1);
 }
@@ -1843,15 +1854,21 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
           ? Adjusted(origin,
                      std::bit_cast<std::int64_t>(displacement + op.displacement))
           : Adjusted(base, op.displacement);
-  const auto* joined = !named && !slot && !plan.joined_fields.empty()
-      ? LayoutAt(plan.joined_fields, plan.joined_pointees, offset) : nullptr;
+  const artifact::JoinedPointee* joined = nullptr;
+  if (!named && !slot && !plan.joined_fields.empty()) {
+    const auto it = std::ranges::lower_bound(plan.joined_fields, offset, {},
+                                             &native::ControlLayout::JoinedField::offset);
+    if (it != plan.joined_fields.end() && it->offset == offset) {
+      joined = &plan.joined_pointees[it->layout];
+      index_offset = it->index_offset;
+    }
+  }
   if (access.Indexed() && !term.width && !(named && use && use->folded_offset)) {
     auto raw = binding && binding->accumulator ? LocalRead(function, binding->accumulator, 64)
                : plan.stateful.Reads(site, op.right) ? EntryValue(plan, op.right, 64) : string{};
     if ((joined && joined->stride) || (pointee && pointee->stride && !index_offset)) {
       if (joined) {
-        const auto& member = joined->members.front();
-        adjusted = FieldArrayType(joined->stride, member.bits, member.uses.address) + "{" + base + "}";
+        adjusted = JoinedArrayType(*joined) + "{" + base + "}";
       } else {
         adjusted = PointeeName(*pointee);
       }
@@ -1882,8 +1899,9 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   string call;
   if (typed) {
     if (joined) {
-      call = joined->stride ? std::move(adjusted)
-                            : JoinedType(*joined) + "{" + base + "}.field_" + to_string(op.AccessDisplacement());
+      if (!joined->stride) call = JoinedType(*joined) + "{" + base + "}";
+      else call = index_offset ? ElementName(*index_offset) : std::move(adjusted);
+      if (!joined->LeadingField()) call += ".field_" + to_string(op.AccessDisplacement());
     } else if (scalar_field) {
       call = "field" + to_string(input);
     } else if (array || element_bits) {
@@ -2338,6 +2356,8 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
   const bool local_element = !element && scaled && binding.element_address && argument_arrays &&
                              !o.flags && !o.left_stack && !o.right_stack &&
                              !o.left_extension.width;
+  const auto* joined = plan.joined_elements.empty() ? nullptr :
+      LayoutAt(plan.joined_elements, plan.joined_pointees, function.graph[index].Word(index) * 4);
   const auto* computed = !plan.pointee_elements.empty() && binding.left
                              ? ElementAt(plan, function.graph[index].Word(index) * 4) : nullptr;
   auto right = o.op == Op::kMergeField ? operand(o.dst, {}, binding.right, o.bits)
@@ -2345,14 +2365,15 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
                    ? operand(o.right, {}, binding.left, o.bits)
                : o.immediate ? Constant(o.value, o.bits)
                : operand(o.right, o.right_extension, binding.right,
-                         o.RightRegisterBits(), o.right_stack, computed || element || local_element);
+                         o.RightRegisterBits(), o.right_stack, computed || joined || element || local_element);
   if (commute) left.swap(right);
   std::uint64_t factor = 0;
-  if (computed) {
+  if (computed || joined) {
     // Evaluate the index here even if the first transfer is in another
     // block or the same register is subsequently defined again.
     if (o.op == Op::kSub) right = "0ull - (" + right + ")";
-    right = PointeeName(*computed) + "[" + right + "]";
+    const auto array = joined ? JoinedArrayType(*joined) + "{" + left + "}" : PointeeName(*computed);
+    right = array + "[" + right + "]";
   } else if (element) {
     const auto bit = 1u << element->base;
     const bool record = function.layout.complete_fields & bit;
@@ -2435,7 +2456,7 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
                    ? FieldName(plan, *plan.Field(o.left, static_cast<std::int64_t>(o.value), {})) + ".address"
                : carry ? carry_value()
                : identity ? std::move(left)
-               : element || local_element || computed ? std::move(right)
+               : element || local_element || computed || joined ? std::move(right)
                : factor ? std::move(left) + " * " + Constant(factor, o.bits)
                : o.DerivesFrameAddress() && !o.flags && !o.StackRegisterOffset()
                    ? Adjusted("s.sp", o.displacement)
@@ -2466,7 +2487,7 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
     const auto name = binding.destination ? binding.destination : index + 1;
     // Keep the address and its fields in a single local. Physical register
     // publication and any non-field consumers read this same address.
-    if (computed)
+    if (computed || joined)
       return "const auto " + ElementName(function.graph[index].Word(index) * 4) + " = " + value + ";";
     if (binding.array_view) {
       const auto& layout = plan.element_layouts[binding.array_view - 1];
@@ -3094,7 +3115,7 @@ native::Result Render(const native::StructuredFunction& function) {
   }
   DeclareAddressViews(body, plan);
   for (const auto& layout : plan.joined_pointees)
-    if (!layout.stride && !layout.members.empty()) body += DeclareRecord(JoinedType(layout), layout.members);
+    if (!layout.members.empty() && !layout.LeadingField()) body += DeclareRecord(JoinedType(layout), layout.members);
   for (const auto& layout : plan.reloaded_pointee_layouts)
     body += DeclareRecord(StoredType(layout), layout.members);
   for (const auto& layout : plan.call_pointee_layouts)
