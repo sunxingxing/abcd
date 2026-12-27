@@ -51,6 +51,24 @@ std::vector<Probe> IntegerProbes() {
       "return value4 - input1;"},
      {"scalar_", "byteswap(s.x0)", "sub_flags(s, s.x0", "value3", "s.x0 = value2;"}},
   };
+  // Shift before combining, including the sign bit and aliased Rd/Rm.
+  for (const string reg : {"w", "x"}) {
+    const string distance = reg == "w" ? "31" : "63";
+    const string args = reg + "0," + reg + "1," + reg + "0,";
+    for (const string shift : {"lsl", "lsr", "asr", "ror"}) {
+      const string op = shift == "ror" ? "eor " : "adds ";
+      const string token = shift == "ror" ? "std::rotr(" : shift == "asr"
+          ? (reg == "w" ? "u32(int(" : "u64(static_cast<long long>(")
+          : (shift == "lsl" ? " << " : " >> ") + distance + ")";
+      const string instruction = op + args + shift + " #";
+      result.push_back({instruction + distance + "\nadds x0,x0,x1",
+                        {token, "add_flags("}, {"lsl(", "lsr(", "asr(", " ror("}});
+      // No later flag writer may hide a bad carry or overflow from ADDS.
+      if (shift != "ror")
+        result.push_back({instruction + "5", {"add_flags(", shift == "lsl" ? " << 5)" : " >> 5)"},
+                          {"lsl(", "lsr(", "asr("}});
+    }
+  }
   // CMP is the final consumer of the first result. One layout bypasses
   // the flag update, but both paths overwrite the register before RET.
   result.push_back({"add x0,x0,x1\ncmp x0,x1\nmov x0,x1",

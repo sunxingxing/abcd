@@ -307,9 +307,9 @@ void Check(const Example& example, const artifact::Source& source) {
   if (name == "word_scale") contains(" * 2147483649u;");
   if (name == "long_scale") contains(" * 9223372036854775809ull;");
   if (name == "local_scale") contains(" * 5ull;");
-  if (name == "different_scale" || name == "flag_scale") contains("lsl(");
+  if (name == "different_scale" || name == "flag_scale") contains(" << 2)");
   if (name == "flag_scale") contains("add_flags(");
-  if (name == "right_scale") contains("lsr(");
+  if (name == "right_scale") contains(" >> 2)");
   if (name == "word_shift") contains("(input1 << 5)");
   if (name == "long_shift") contains("(input1 << 3)");
   if (name == "short_field") contains(" & 4095ull) << 3");

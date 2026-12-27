@@ -2314,11 +2314,24 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
     right = "(" + right + " << " + to_string(o.distance) + ")";
   } else if (!o.immediate && o.distance && o.op != Op::kInsert &&
              o.op != Op::kConstant) {
-    constexpr const char* shifts[] = {"lsl", "lsr", "asr", "ror"};
     factor = binding.SelfScale(o);
-    if (!factor)
-      right = string(shifts[static_cast<unsigned>(o.shift)]) + "(" + right +
-              ", " + to_string(o.distance) + ")";
+    if (!factor) {
+      // The shift is part of the operand. Keep its width and unsigned
+      // result even when the enclosing operation also consumes NZCV.
+      const auto distance = to_string(o.distance);
+      switch (o.shift) {
+        case native::Shift::kLeft:
+        case native::Shift::kRight:
+          right = "(" + right + (o.shift == native::Shift::kLeft ? " << " : " >> ") + distance + ")";
+          break;
+        case native::Shift::kArithmetic:
+          right = (o.bits == 32 ? "u32(" : "u64(") + SignedView(o.bits, right) + " >> " + distance + ")";
+          break;
+        case native::Shift::kRotate:
+          right = "std::rotr(" + right + ", " + distance + ")";
+          break;
+      }
+    }
   }
   if (o.op == Op::kCompareAdd || o.op == Op::kCompareSub) {
     const auto compare = o.op == Op::kCompareSub ? "sub_flags" : "add_flags";
