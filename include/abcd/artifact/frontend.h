@@ -555,6 +555,12 @@ struct Description {
   const ModuleInfo* module = nullptr;  // Borrowed for the duration of Visit.
 };
 struct ReturnUseSummary;
+// Site-specific evidence only. A file slot is never a runtime constant.
+struct FunctionArgument {
+  std::size_t caller, offset, callee, candidate;
+  unsigned slot;
+  std::optional<std::uint64_t> file_slot;
+};
 class Backend {
  public:
   Backend() = default;
@@ -563,7 +569,7 @@ class Backend {
   virtual ~Backend() = default;
   virtual Description Describe() const = 0;
   virtual std::span<const Function> Functions() const = 0;
-  virtual Result Recover(std::size_t index) const = 0;
+  virtual Result Recover(std::size_t index, std::vector<FunctionArgument>* arguments = nullptr) const = 0;
   // Optional companion for a strict definition. Only pass the finished
   // observation for that target from this backend's current module.
   virtual std::string RenderReturnView(const ReturnUseSummary&) const { return {}; }

@@ -9,10 +9,12 @@
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <system_error>
 #include <variant>
+#include <vector>
 
 #include "abcd/artifact/frontend.h"
 #include "abcd/artifact/return_uses.h"
@@ -473,6 +475,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         std::size_t emitted = 0, regions = 0, checked_returns = 0;
         Json entries = Json::array();
         artifact::ReturnUseIndex return_uses;
+        std::vector<artifact::FunctionArgument> function_arguments;
+        std::map<std::size_t, unsigned> callback_inputs;
         for (const auto& f : functions) {
           const auto id = "function_" + std::to_string(entries.size());
           Json row = {{"id", id}, {"symbol", f.name}, {"size", f.code.size()}};
@@ -491,7 +495,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             row["offset"] = rel->offset;
           } else
             row["va"] = std::get<artifact::VirtualAddress>(f.start).value;
-          const auto recovered = backend.Recover(entries.size());
+          const auto recovered = backend.Recover(entries.size(), &function_arguments);
           if (const auto* source = std::get_if<artifact::Source>(&recovered)) {
             return_uses.Observe(entries.size(), *source);
             const auto path = id + ".pseudo.c";
@@ -559,6 +563,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             row["refused"] = failure.reason;
             if (failure.call_origin) {
               const auto& origin = *failure.call_origin;
+              callback_inputs.emplace(entries.size(), origin.entry_register);
               row["indirect_call_origin"] = {
                   {"target_register", origin.target_register},
                   {"target_entry_register", origin.entry_register},
@@ -629,6 +634,17 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             }
           }
           entries.push_back(std::move(row));
+        }
+        for (const auto& argument : function_arguments) {
+          const auto input = callback_inputs.find(argument.callee);
+          if (input == callback_inputs.end() || input->second != argument.slot) continue;
+          Json evidence{{"caller", entries.at(argument.caller).at("id")},
+                        {"byte_offset", argument.offset}, {"argument", argument.slot},
+                        {"candidate", entries.at(argument.candidate).at("id")},
+                        {"requires_abi_normal_returns", true},
+                        {"basis", argument.file_slot ? "file_initial_value" : "register_value"}};
+          if (argument.file_slot) evidence["slot_va"] = *argument.file_slot;
+          entries.at(argument.callee)["callback_candidates"].push_back(std::move(evidence));
         }
         for (const auto& summary : std::move(return_uses).Finish()) {
           if (summary.target >= entries.size()) return fail("invalid_return_target");

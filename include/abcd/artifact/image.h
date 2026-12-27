@@ -20,6 +20,12 @@ struct CodeWindow {
   std::uint64_t address;
   Bytes bytes;
 };
+// File contents only. Relocation, application writes and loader actions
+// may change any of these bytes before a particular load executes.
+struct DataWindow {
+  std::uint64_t address;
+  Bytes bytes;
+};
 struct SectionOffset {
   std::uint32_t section;
   std::uint64_t offset;
@@ -163,5 +169,6 @@ struct Image {
   Architecture architecture;
   ByteOrder data_order;
   std::vector<Function> functions;
+  std::vector<DataWindow> data_windows{};
 };
 }  // namespace abcd::artifact

@@ -1367,6 +1367,11 @@ std::variant<Object, Error> Parse(artifact::Bytes bytes) {
     Require(stable || !parser.sections.empty() || !parser.definitions.empty(),
             "dynamic_binding_unverified");
     parser.Functions(stable);
+    if (stable && parser.out.kind == Kind::kExecutable) {
+      for (const auto& [address, segment] : parser.loads)
+        if ((segment.flags & 4) && !(segment.flags & 1) && segment.filesz)
+          parser.out.image.data_windows.push_back({address, r.Range(segment.file, segment.filesz)});
+    }
     if (stable) parser.EntryWindows();
     return std::move(parser.out);
   } catch (const Error& error) {

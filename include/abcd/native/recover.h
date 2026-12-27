@@ -46,6 +46,7 @@ struct FlowStorage {
     return stack_indices || link_modifiers || TrackBases() || TrackInputs();
   }
   bool has_register_targets = false;
+  bool materializes_address = false;
   bool has_register_jumps = false;
   bool has_authenticated_calls = false;
   bool has_exit = false;
@@ -56,7 +57,8 @@ struct FlowStorage {
 struct RegisterFacts {
   enum class Purpose {
     kStackIndex, kCallTarget, kFrameBase, kUnwindFrame, kAddressIndex, kLinkSite, kForwardedAddress,
-    kFrameArgument, kStoredInput, kDerivedArgument, kForwardedWord, kAddressUpdate, kEntryTarget
+    kFrameArgument, kStoredInput, kDerivedArgument, kForwardedWord, kAddressUpdate, kEntryTarget,
+    kCodeArgument, kPointerSlot
   };
   struct Read {
     std::size_t instruction;
@@ -103,6 +105,7 @@ void PublishIntegerUses(const Flow& flow, const ControlLayout& layout,
 struct CallDomain {
   std::uint64_t start;
   bool fixed;
+  bool collect_arguments = false;
 };
 // Sorted, borrowed site proofs. No summaries are available during target
 // discovery or when analyzing a distinct exceptional entry.
@@ -1009,7 +1012,8 @@ class CallIndex {
   ~CallIndex();
   CallIndex(CallIndex&&) noexcept;
   CallIndex& operator=(CallIndex&&) noexcept;
-  Result Recover(std::size_t index) const;
+  Result Recover(std::size_t index, std::vector<artifact::FunctionArgument>* arguments = nullptr,
+                 std::uint32_t inputs = 0, std::span<const artifact::DataWindow> windows = {}) const;
   std::optional<artifact::CheckedSource> RecoverChecked(std::size_t index) const;
   std::optional<artifact::EntryRegion> RecoverEntry(std::size_t index) const;
 
@@ -1328,7 +1332,9 @@ class CallIndex {
   std::unique_ptr<ProofDirectory> proofs_;
   std::unique_ptr<std::atomic<Published>[]> summaries_;
   const AddressEntry* FindAddress(Location key) const;
-  Result RecoverRoot(std::size_t index, std::uint32_t* return_checks) const;
+  Result RecoverRoot(std::size_t index, std::uint32_t* return_checks,
+                     std::vector<artifact::FunctionArgument>* arguments = nullptr,
+                     std::uint32_t inputs = 0, std::span<const artifact::DataWindow> windows = {}) const;
   void PlanCleanups(std::size_t index, const Flow& flow,
                     detail::CallEffects& effects) const;
   std::optional<Failure> Resolve(std::size_t index, Flow& flow) const;

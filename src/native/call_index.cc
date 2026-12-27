@@ -626,8 +626,9 @@ std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) 
                                std::move(stops)};
 }
 
-Result CallIndex::Recover(std::size_t index) const {
-  return RecoverRoot(index, nullptr);
+Result CallIndex::Recover(std::size_t index, std::vector<artifact::FunctionArgument>* arguments,
+                          std::uint32_t inputs, std::span<const artifact::DataWindow> windows) const {
+  return RecoverRoot(index, nullptr, arguments, inputs, windows);
 }
 
 std::optional<artifact::CheckedSource> CallIndex::RecoverChecked(std::size_t index) const {
@@ -641,7 +642,22 @@ std::optional<artifact::CheckedSource> CallIndex::RecoverChecked(std::size_t ind
   return artifact::CheckedSource{std::move(*source), checks};
 }
 
-Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks) const {
+static std::optional<std::uint64_t> InitialPointer(
+    std::span<const artifact::DataWindow> windows, std::uint64_t slot, artifact::ByteOrder order) {
+  const auto next = std::ranges::upper_bound(windows, slot, {}, &artifact::DataWindow::address);
+  if (next == windows.begin() || slot % 8) return {};
+  const auto& window = *std::prev(next);
+  const auto offset = slot - window.address;
+  if (offset > window.bytes.size() || window.bytes.size() - offset < 8) return {};
+  std::uint64_t value = 0;
+  for (unsigned i = 0; i < 8; ++i)
+    value = (value << 8) | window.bytes[offset + (order == artifact::ByteOrder::kBig ? i : 7 - i)];
+  return value;
+}
+
+Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks,
+                              std::vector<artifact::FunctionArgument>* arguments, std::uint32_t inputs,
+                              std::span<const artifact::DataWindow> windows) const {
   if (index >= functions_.size())
     return Failure{0, "invalid_function", Stage::kRange};
   // Iterative Tarjan traversal. Completed children of an open component
@@ -824,6 +840,34 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks) c
       for (auto& frame : frames) publish(frame.id, {Summary::kUnproven});
     publish(root.id, {Summary::kUnproven});
     if (route_failure) return *route_failure;
+    // The root was decoded and its direct destinations were resolved,
+    // but a child prevented the ABI walk. Project the actual argument
+    // definitions on this same graph. No speculative value enters a proof.
+    const auto& flow = root.flow;
+    if (arguments && inputs && model_ == AddressModel::kFixed && flow.materializes_address &&
+        !flow.has_register_targets && !functions_[index].exceptions &&
+        !functions_[index].fragmented_instructions) {
+      using Purpose = RegisterFacts::Purpose;
+      const auto start = std::get<artifact::VirtualAddress>(functions_[index].start).value;
+      const auto facts = ProveRegisterReads(flow, target_.roles, CallDomain{start, true, true}, inputs);
+      for (const auto& read : facts.reads) {
+        std::optional<std::uint64_t> slot;
+        auto address = read.value;
+        if (read.purpose == Purpose::kPointerSlot) {
+          const auto value = InitialPointer(windows, address, target_.data_order);
+          if (!value) continue;
+          slot = address;
+          address = *value;
+        } else if (read.purpose != Purpose::kCodeArgument) continue;
+        const auto* candidate = FindAddress({0, address});
+        if (!candidate || functions_[candidate->index].preemptible ||
+            !functions_[candidate->index].refusal.empty() || functions_[candidate->index].code.empty())
+          continue;
+        const auto& point = flow.graph[read.instruction];
+        arguments->push_back({index, point.Word(read.instruction) * 4, point.target,
+                              candidate->index, read.argument, slot});
+      }
+    }
     // A recursive edge may have been deferred before a later call failed.
     // A warm traversal would reject at the first such edge.
     auto site = root.flow.calls[root.cursor - 1];

@@ -4,6 +4,7 @@
 #include "cli_fixture.h"
 #include "floating_guest.h"
 
+#include <array>
 #include <exception>
 #include <filesystem>
 #include <iostream>
@@ -154,6 +155,35 @@ void SealedReads(const Tools& tools, bool big) {
   std::cout << "Sealed register SSA: fixed and movable " << cases.size() << '\n';
 }
 
+void CallbackArguments(const Tools& tools, bool big) {
+  const auto program =
+      Function("first_target", "ret") + Function("second_target", "ret") +
+      Function("dispatch", "mov x9,x2\nblr x9\nret") +
+      Function("via_address", "adr x2,first_target\nbl dispatch\nadr x2,second_target\nbl dispatch\nret") +
+      Function("via_data", "adrp x8,slot\nldr x2,[x8,:lo12:slot]\nbl dispatch\nret") +
+      Function("wrong_input", "adr x1,first_target\nbl dispatch\nret") +
+      Function("interior", "adr x2,first_target+1\nbl dispatch\nret") +
+      Function("ambiguous", "adr x2,first_target\ncbz x0,1f\nadr x2,second_target\n1: bl dispatch\nret") +
+      Function("partial", "adrp x8,slot\nldr w2,[x8,:lo12:slot]\nbl dispatch\nret") +
+      ".data\n.balign 8\nslot: .quad second_target\n";
+  Link("callbacks", program, big);
+  const string output = big ? "callbacks-be" : "callbacks-le";
+  const auto rows = Entries(tools, "callbacks", output);
+  const auto& dispatch = rows.at("dispatch");
+  Check(dispatch, unknown_target, output);
+  const auto& sites = dispatch.at("callback_candidates");
+  Require(sites.size() == 3, output + ": " + sites.dump());
+  for (unsigned i = 0; i < sites.size(); ++i) {
+    const auto& site = sites[i];
+    Require(site.at("caller") == rows.at(i == 2 ? "via_data" : "via_address").at("id") &&
+                site.at("byte_offset") == std::array{4, 12, 8}[i] &&
+                site.at("argument") == 2 && site.at("requires_abi_normal_returns") == true &&
+                site.at("candidate") == rows.at(i ? "second_target" : "first_target").at("id") &&
+                site.at("basis") == (i == 2 ? "file_initial_value" : "register_value") &&
+                site.contains("slot_va") == (i == 2), output + ": " + site.dump());
+  }
+}
+
 void RegisterJumps(const Tools& tools, bool big) {
   // The later edge splits a block after its fallthrough target was already proved.
   const auto split = [](const string& first, const string& other) {
@@ -209,6 +239,7 @@ int main(int argc, char** argv) try {
   cli_fixture::Workspace workspace;
   for (bool big : {false, true}) {
     SealedReads(tools, big);
+    CallbackArguments(tools, big);
     RegisterJumps(tools, big);
   }
   return 0;

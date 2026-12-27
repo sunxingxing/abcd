@@ -358,7 +358,10 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& d
         const auto mask = UINT64_MAX << o.distance;
         o.value = ((address->value + (o.UsesLinkPC() ? 0 : at)) & mask) +
                   static_cast<std::uint64_t>(o.displacement);
-        if (o.op == Op::kRelativeAddress) o.op = Op::kConstant;
+        if (o.op == Op::kRelativeAddress) {
+          flow.materializes_address = true;
+          o.op = Op::kConstant;
+        }
         o.distance = 0;
         if (!o.UsesLinkPC()) o.displacement = 0;
       } else if (auto* function = std::get_if<FunctionBase>(&base)) {

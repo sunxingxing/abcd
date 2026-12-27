@@ -880,6 +880,29 @@ class RegisterValues {
         continue;
       }
       const auto fact = values_[read.value].fact;
+      if (read.purpose == Purpose::kPointerSlot) continue;
+      if (read.purpose == Purpose::kCodeArgument) {
+        if (fact.kind == Kind::kExact) {
+          result.reads.push_back({read.instruction, fact.bits, read.purpose, read.argument});
+          continue;
+        }
+        // Query the unique physical definition, never merge two loads
+        // merely because they contain the same bytes in the file.
+        const auto definition = unique(origins.Origin(read.value));
+        if (definition == absent) continue;
+        const auto site = values_[definition].site;
+        auto it = std::ranges::lower_bound(reads_, site, {}, &Read::instruction);
+        for (; it != reads_.end() && it->instruction == site; ++it) {
+          if (it->purpose != Purpose::kPointerSlot) continue;
+          const auto base = values_[it->value].fact;
+          if (base.kind != Kind::kExact) break;
+          const auto& op = *flow_.graph[site].operation;
+          result.reads.push_back({read.instruction, base.bits + op.AccessDisplacement(),
+                                  Purpose::kPointerSlot, read.argument});
+          break;
+        }
+        continue;
+      }
       if (read.purpose == Purpose::kCallTarget && fact.kind == Kind::kInput &&
           !fact.bits && !fact.index && fact.origin < roles_.size) {
         // This is the incoming value, not an address in the call domain.
@@ -1109,6 +1132,7 @@ class RegisterValues {
     for (const auto& point : flow_.graph) {
       if (!point.operation) continue;
       const auto& op = *point.operation;
+      if (PointerLoad(op)) dependencies[op.dst].Add(op.left);
       if (flow_.TrackExpressions() || calls_) {
         if (flow_.track_bases && op.DerivesFrameAddress() && !op.StackRegisterOffset() &&
             op.dst < roles_.size && op.dst != roles_.zero)
@@ -1275,6 +1299,14 @@ class RegisterValues {
 
   bool ReadsBase(const Operation& op) const {
     return op.ReadsAddressBase() && op.left < roles_.size &&
+           op.left != roles_.zero;
+  }
+
+  bool PointerLoad(const Operation& op) const {
+    return calls_ && calls_->collect_arguments && op.op == Op::kLoad &&
+           op.PlainFieldTransfer() && op.memory.mode == AddressMode::kOffset &&
+           !op.memory.Indexed() && op.memory.bits == 64 && op.bits == 64 &&
+           op.dst < roles_.size && op.dst != roles_.zero && op.left < roles_.size &&
            op.left != roles_.zero;
   }
 
@@ -1646,6 +1678,10 @@ class RegisterValues {
       for (auto mask = flow_.address_arguments; mask; mask &= mask - 1) {
         const auto reg = static_cast<std::uint8_t>(std::countr_zero(mask));
         const auto value = ReadValue(block, reg);
+        if (calls_ && calls_->collect_arguments) {
+          reads_.push_back({i, value, Purpose::kCodeArgument, reg});
+          continue;
+        }
         reads_.push_back({i, value, Purpose::kForwardedAddress, reg});
         if (reg < updates_.size() && value > zero && updates_[reg].value == value)
           reads_.push_back({i, updates_[reg].site, Purpose::kAddressUpdate, reg});
@@ -1669,6 +1705,11 @@ class RegisterValues {
             Define({pc + static_cast<std::uint64_t>(op.displacement),
                     Kind::kRelative});
       } else if (!(flow_.TrackExpressions() || target_spills_) || !LiftSpill(block, i, op)) {
+        if (PointerLoad(op) && tracked_.Has(op.dst)) {
+          reads_.push_back({i, ReadValue(block, op.left), Purpose::kPointerSlot});
+          Slot(block, op.dst) = Define({0, Kind::kUnknown}, i);
+          return;
+        }
         Write(block, i);
         if (flow_.address_arguments && op.memory.mode == AddressMode::kPostIndex &&
             !op.memory.stack && op.left < updates_.size() &&

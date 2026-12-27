@@ -261,6 +261,33 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   }
   Require(expected.empty() && runtime.empty() && report.at("written") == recovered &&
           report.at("refused") == index - recovered, report.dump());
+  unsigned candidate_sites = 0;
+  for (const auto& [name, row] : functions.items()) {
+    if (!row.contains("callback_candidates")) continue;
+    const bool ledger = app.name == "ledger";
+    const auto& caller = functions.at(ledger ? "process" : "plan_routes");
+    const std::vector<string> targets = name == "scan" ? std::vector<string>{"net", "fingerprint"}
+        : name == "shortest_paths" ? std::vector<string>{"travel_time", "economical", "avoid_tolls"}
+        : name == "summarize" ? std::vector<string>{"record_distance"}
+        : std::vector<string>{};
+    std::size_t previous = 0, ordinal = 0;
+    for (const auto& site : row.at("callback_candidates")) {
+      const auto offset = site.at("byte_offset").get<std::size_t>();
+      Require(!targets.empty() && site.at("caller") == caller.at("id") &&
+                  offset < caller.at("size").get<std::size_t>() && (!ordinal || previous < offset) &&
+                  site.at("argument") == callbacks.at(name) &&
+                  site.at("candidate") == functions.at(targets.at(ordinal % targets.size())).at("id") &&
+                  site.at("requires_abi_normal_returns") == true &&
+                  ((site.at("basis") == "file_initial_value" && site.contains("slot_va")) ||
+                   (site.at("basis") == "register_value" && !site.contains("slot_va"))),
+              name + ": wrong candidate " + site.dump());
+      previous = offset;
+      ++ordinal;
+      ++candidate_sites;
+    }
+  }
+  if (level == "-O2" || level == "-O3")
+    Require(candidate_sites >= (app.name == "ledger" ? 2u : 6u), "lost callback evidence");
   Compare(tools, app, functions, code);
   for (const auto* group : {&app.scalars, &app.actions, &app.readers})
     for (const auto& name : *group)
@@ -274,6 +301,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
           {"indirect_boundaries", indirect}, {"verified_callback_origins", origins},
           {"unresolved_register_targets", unresolved}, {"abi_callback_origins", full_origins},
           {"distinct_callback_origins", covered},
+          {"callback_candidate_sites", candidate_sites},
           {"whole_image", report}, {"business_recovered", code.size()},
           {"business_total", functions.size()}, {"functions", functions}, {"runtime", startup}};
 }
