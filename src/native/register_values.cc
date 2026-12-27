@@ -413,6 +413,9 @@ struct EffectOperands {
   std::uint32_t preserved = 0;
   bool plain_memory = false;
   bool defines = false;
+  // Unknown effects and possible faults observe every reaching write.
+  // Preservation on the normal edge alone does not prove otherwise.
+  bool observes_state = true;
 
   std::uint32_t Mask() const {
     std::uint32_t mask = 0;
@@ -440,6 +443,7 @@ EffectOperands FlagOperands(const Operation& op, const RegisterRoles& roles) {
   if (!sources) return {};
   EffectOperands result;
   result.preserved = UINT32_MAX;
+  result.observes_state = false;
   result.defines = op.dst != roles.zero && !detail::ConditionalCompare(op.op);
   if (sources->count && sources->inputs[0] != roles.zero) result.left = sources->inputs[0];
   if (sources->count > 1 && sources->inputs[1] != roles.zero) result.right = sources->inputs[1];
@@ -2468,7 +2472,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         plan[i].left = read(block, convention.result);
       // Faults can observe all reaching writes, including overwritten
       // load destinations. Publication does not itself clobber a register.
-      while (!dirty.Empty()) {
+      while (effect.observes_state && !dirty.Empty()) {
         const auto reg = dirty.Pop();
         auto demand = Demand::kLive;
         if (computation && op.op == Op::kReturn && reg == convention.result)
@@ -4131,7 +4135,15 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       read &= effect.preserved;
       read |= effect.Mask();
       next_live = end;
-      overwritten = repeated = demanded = wide = cross_reads = 0;
+      if (effect.observes_state) {
+        overwritten = 0;
+      } else {
+        // NZCV is still observable. Preserve its operand reads but allow
+        // an intervening GPR overwrite to retire the old state write.
+        if (effect.defines) overwritten |= std::uint32_t{1} << op.dst;
+        memory_chain = false;
+      }
+      repeated = demanded = wide = cross_reads = 0;
       pure = false;
       continue;
     }

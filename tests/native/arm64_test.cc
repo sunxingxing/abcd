@@ -1287,7 +1287,9 @@ void TestScalarBindings() {
     if (kind == Op::kAddCarry || kind == Op::kSubCarry) {
       const auto& state = flagged.bindings;
       CHECK(state.size() == graph.size());
-      CHECK(state[0].write_state && state[1].left == 1 && state[1].right == 1);
+      // Both carry inputs use the same private value before replacing X0.
+      CHECK(state[0].local && !state[0].write_state && !state[0].dead &&
+            state[1].left == 1 && state[1].right == 1);
       CHECK(state[1].local && !state[1].dead && !state[1].inline_next && state[2].right == 2);
     } else {
       CHECK(flagged.bindings.empty());  // Select cannot also produce flags.
@@ -5650,7 +5652,8 @@ void TestJoinedBindings() {
     if (kind == Op::kAddCarry || kind == Op::kSubCarry) {
       const auto& state = flagged.bindings;
       CHECK(state.size() == p.size());
-      CHECK(state[1].write_state && state[3].write_state);
+      CHECK(!state[1].write_state && !state[3].write_state);
+      CHECK(state[1].destination == 4 && state[3].destination == 4);
       CHECK(state[4].left == 4 && state[4].right == 4 && state[4].destination == 5);
       CHECK(!state[4].dead && !state[4].inline_next && state[5].left == 5);
     } else {
@@ -7948,6 +7951,20 @@ void TestObservedScalarUpdates() {
   };
   constexpr auto ret = 0xd65f03c0u;
   for (bool branch : {false, true}) {
+    // A compare consumes both values. Only X9 survives to the return.
+    // A potential fault after that same compare must still see old X8.
+    const auto private_value = branch ? recover({add, sub, skip, cmp, clear, sum, ret})
+                                      : recover({add, sub, cmp, clear, sum, ret});
+    const auto comparison = private_value.find("sub_flags(s,value1,");
+    CHECK(comparison != std::string::npos && private_value.find("s.x8=value1;") == std::string::npos);
+    CHECK(private_value.find("s.x8=", comparison) != std::string::npos);
+    const auto visible = branch ? recover({add, sub, skip, cmp, save, clear, sum, ret})
+                                : recover({add, sub, cmp, save, clear, sum, ret});
+    const auto before = visible.find("s.x8=value1;");
+    const auto test = visible.find("sub_flags(s,value1,");
+    const auto fault = visible.find("s.store_le<64>(");
+    CHECK(before < test && test < fault && fault != std::string::npos);
+
     // A fault on the store observes both full-width definitions. ADDS
     // reads their low words before replacing X8, while X9 survives CMP.
     const auto body = branch ? recover({add, sub, skip, save, adds, cmp, sum, ret})

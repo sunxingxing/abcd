@@ -45,11 +45,17 @@ std::vector<Probe> IntegerProbes() {
      "sub x0,x0,#5\n3: adds x0,x0,#9",
      {"for (;;)", "break;", "inout0 - 5ull", "continue;"}, {"goto ", "block_"}},
     {"clz w0,w0\nadd x0,x0,x1\ncmp x0,x1\nrev x0,x0\nsub x0,x0,x1",
-     {"const u32 value1", "const u64 value2 = u64(value1) + input1;", "s.x0 = value2;",
+     {"const u32 value1", "const u64 value2 = u64(value1) + input1;",
       "sub_flags(s, value2, input1);", "const u64 value4 = byteswap(value2);",
       "return value4 - input1;"},
-     {"scalar_", "byteswap(s.x0)", "sub_flags(s, s.x0", "value3"}},
+     {"scalar_", "byteswap(s.x0)", "sub_flags(s, s.x0", "value3", "s.x0 = value2;"}},
   };
+  // CMP is the final consumer of the first result. One layout bypasses
+  // the flag update, but both paths overwrite the register before RET.
+  result.push_back({"add x0,x0,x1\ncmp x0,x1\nmov x0,x1",
+                    {"sub_flags(s, value1,"}, {"s.x0 = value1;"}});
+  result.push_back({"add x0,x0,x1\ncbz x1,1f\ncmp x0,x1\n1: mov x0,x1",
+                    {"sub_flags(s, value1,"}, {"s.x0 = value1;"}});
   // Keep the full register result and NZCV observable. Cross the sign
   // boundary in both widths, including identical W inputs with different
   // high halves, and distinguish signed overflow from the sign bit.
