@@ -7940,6 +7940,53 @@ std::string CompactMemoryText(std::string text) {
   return text;
 }
 
+void TestLoopPublications() {
+  native::Flow flow;
+  flow.graph.resize(3);
+  auto& graph = flow.graph;
+  graph[0].operation.emplace(Op::kXor, 64, 9, 0, 1);
+  graph[1].operation.emplace(Op::kAdd, 64, 0, 9, 1);
+  graph[2].operation.emplace(Op::kConditional, 64);
+  native::ControlLayout layout;
+  layout.points.resize(3);
+  layout.points[0].loop = native::LoopKind::kPostTest;
+  layout.points[2].transfer = native::Transfer::kRepeat;
+  layout.scalars.bindings.resize(3);
+  auto& definition = layout.scalars.bindings[0];
+  definition.destination = 1;
+  layout.scalars.bindings[1].left = 1;
+  auto check = [&](bool deferred) {
+    definition.write_state = true;
+    layout.loop_publications.clear();
+    native::PlanLoopPublications(layout, graph, arm64::kRegisters);
+    CHECK(definition.write_state == !deferred);
+    CHECK(layout.loop_publications.size() == unsigned(deferred));
+    if (!layout.loop_publications.empty()) {
+      const auto& write = layout.loop_publications.front();
+      CHECK(write.site == 2 && write.reg == 9 && write.definition == 1);
+    }
+  };
+  check(true);
+  layout.scalars.bindings[1].left = 0;
+  check(false);  // Unsubstituted architectural read.
+  layout.scalars.bindings[1].left = 1;
+  layout.stateful.references = 1u << 9;
+  check(false);
+  layout.stateful.references = 0;
+  definition.initialize = true;
+  check(false);  // Local declared inside the loop.
+  definition.initialize = false;
+  graph[1].leader = 1;
+  check(false);
+  graph[1].leader = 0;
+  graph[1].operation->dst = 9;
+  check(false);
+  graph[1].operation.emplace(Op::kLoad, 64, 0, 1).memory.bits = 64;
+  check(false);  // Even a load through another base can fault.
+  graph[1].operation.emplace(Op::kCall, 64);
+  check(false);
+}
+
 void TestLoopResultPredicate() {
   const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
   auto loop = [&](unsigned condition) {
@@ -10991,6 +11038,7 @@ int main(int argc, char** argv) {
   TestFlagEncodings();
   TestRanges();
   TestScalarReaderChains();
+  TestLoopPublications();
   TestLoopResultPredicate();
   TestObservedScalarUpdates();
   TestPairStoreIdentity();

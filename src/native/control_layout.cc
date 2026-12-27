@@ -11,6 +11,7 @@
 #include "abcd/graph/predicate_graph.h"
 #include "condition_values.h"
 #include "normal_control.h"
+#include "scalar_transfer.h"
 
 namespace abcd::native {
 static auto SelectionKey(unsigned base, artifact::AddressIndex index) {
@@ -1037,6 +1038,60 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
       layout.local_declarations.push_back({id, name});
 }
 }  // namespace
+
+// In a single-block post-test loop every definition executes at least once.
+// A mirrored scalar with a surviving declaration can publish its last value
+// after the latch if no instruction observes its architectural storage.
+void PlanLoopPublications(ControlLayout& layout, std::span<const Point> graph,
+                          const RegisterRoles& roles) {
+  auto& bindings = layout.scalars.bindings;
+  if (!layout.ranges.empty() || graph.size() != bindings.size() ||
+      layout.points.size() != graph.size() || graph.size() > UINT32_MAX ||
+      !roles.Valid() || roles.size > 32 || layout.scalars.extra_outputs) return;
+  for (std::size_t end = 0; end < graph.size(); ++end) {
+    if (layout.points[end].transfer != Transfer::kRepeat || !graph[end].operation ||
+        graph[end].operation->op != Op::kConditional || graph[end].leader ||
+        layout.points[end].after != PredicateJoin::kLeaf) continue;
+    const auto first = graph[end].target;
+    if (first >= end || layout.points[first].loop != LoopKind::kPostTest) continue;
+    std::uint32_t writes = 0, excluded = 1u << roles.zero;
+    auto i = first;
+    for (; i < end; ++i) {
+      const auto& point = graph[i];
+      if (!point.operation || (i != first && point.leader) ||
+          layout.points[i].transfer != Transfer::kOriginal) break;
+      const auto& op = *point.operation;
+      const auto transfer = detail::ScalarTransfer::Describe(op, roles);
+      if (!transfer || op.destination_stack || op.dst >= roles.size) break;
+      const auto& binding = bindings[i];
+      const std::uint32_t inputs[]{binding.left, binding.right, binding.accumulator};
+      for (unsigned j = 0; j < transfer->count; ++j) {
+        const auto reg = transfer->inputs[j];
+        if (reg >= roles.size) {
+          excluded = UINT32_MAX;
+          break;
+        }
+        const auto name = inputs[j];
+        if (name <= first || name > i || graph[name - 1].operation->dst != reg)
+          excluded |= 1u << reg;
+      }
+      const auto bit = 1u << op.dst;
+      excluded |= writes & bit;
+      writes |= bit;
+    }
+    if (i != end || !(writes & ~excluded)) continue;
+    for (i = first; i < end; ++i) {
+      auto& binding = bindings[i];
+      const auto reg = graph[i].operation->dst;
+      if (!binding.write_state || binding.destination != i + 1 || binding.initialize ||
+          binding.entry_value || binding.selected || binding.reuse_name || binding.local ||
+          (excluded & (1u << reg)) || layout.stateful.Aliases(reg) || layout.stateful.Joins(reg) ||
+          layout.stateful.named_result == i || layout.load_result == reg) continue;
+      layout.loop_publications.push_back({static_cast<std::uint32_t>(end), reg, binding.destination});
+      binding.write_state = false;
+    }
+  }
+}
 
 void PlanLocalDeclarations(ControlLayout& layout, std::span<const Point> graph,
                            const RegisterRoles& roles) {

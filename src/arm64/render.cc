@@ -3079,6 +3079,7 @@ native::Result Render(const native::StructuredFunction& function) {
     }
   }
   auto local = plan.local_selections.begin();
+  auto publication = plan.loop_publications.begin();
   bool consumed_close = false;
   auto uses = plan.address_uses;
   std::size_t range = 0, end = plan.ranges.empty() ? graph.size() : 0;
@@ -3289,6 +3290,11 @@ native::Result Render(const native::StructuredFunction& function) {
     if (step.transfer == Transfer::kRepeat) {
       indent -= 2;
       emit("  } while (" + BranchPredicate(predicate_cursor, i) + ");\n");
+      while (publication != plan.loop_publications.end() && publication->site == i) {
+        emit("  " + Reg(publication->reg, 64) + " = " +
+             LocalName(function, publication->definition) + ";\n");
+        ++publication;
+      }
       continue;
     }
     if (o.op == Op::kCall || o.op == Op::kTailCall) {

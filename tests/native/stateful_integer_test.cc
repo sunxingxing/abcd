@@ -246,6 +246,13 @@ std::vector<Probe> IntegerProbes() {
   for (unsigned i = 0; i < std::size(conditions); ++i)
     result.push_back({string("b.") + conditions[i] + " 1f\nadd x0,x0,#3\n1: nop",
                       {string("if (") + inverse[i] + ")"}, {"if (!("}, false});
+  // The zero-trip path must retain X9. Otherwise the final iteration
+  // publishes X9 once, before its post-loop use.
+  for (const string width : {"x", "w"})
+    result.push_back({"and x1,x1,#15\ncbz x1,2f\n1: eor " + width + "9," + width +
+                      "0," + width + "0,lsr #7\nsubs x1,x1,#1\nadd x0,x9,x1\n"
+                      "b.ne 1b\nadd x0,x9,#3\n2:",
+                      {"do {", "} while (", "s.x9 = value"}, {"goto "}, width == "x"});
   return result;
 }
 const auto probes = IntegerProbes();
@@ -267,7 +274,7 @@ constexpr Input inputs[]{
     {0x81234567ffffffffull, 33}, {0x81234567ffffffffull, 0xfedcba9800000021ull},
 };
 constexpr auto trials = std::size(inputs) * 16;
-constexpr auto record_bytes = 3 * sizeof(std::uint64_t);
+constexpr auto record_bytes = 4 * sizeof(std::uint64_t);
 const auto snapshot_bytes = 16 + record_bytes * trials * probes.size();
 
 void Assemble(const string& name, bool big) {
@@ -283,9 +290,9 @@ void BuildGuest(bool big) {
     functions << ".text\n.global " << name << "\n.type " << name << ",%function\n" << name << ":\n"
               << probes[i].body << "\nret\n.size " << name << ",.-" << name << '\n';
     driver << "adr x21,inputs\nmov x22,#" << trials << "\n1:\n"
-           << "ldp x0,x1,[x21],#16\nldr x2,[x21],#8\nmsr nzcv,x2\nbl " << name << '\n'
+           << "ldp x0,x1,[x21],#16\nmov x9,#-1\nldr x2,[x21],#8\nmsr nzcv,x2\nbl " << name << '\n'
            << "mrs x2,nzcv\ncmp sp,x23\nb.ne bad_stack\nstp x0,x1,[x20],#16\n"
-              "str x2,[x20],#8\nsubs x22,x22,#1\nb.ne 1b\n";
+              "stp x2,x9,[x20],#16\nsubs x22,x22,#1\nb.ne 1b\n";
   }
   driver << "mov x0,#1\nadr x1,results\nldr x2,=" << snapshot_bytes << '\n'
          << "mov x8,#64\nsvc #0\nmov x0,#0\nmov x8,#93\nsvc #0\n"
@@ -335,6 +342,9 @@ Exported Export(const string& cli, const string& directory, bool profile) {
     const auto before = mismatches.size();
     for (const auto& token : probes[i].required) {
       if (source.find(token) == string::npos) mismatches += symbol + " missing " + token + "\n";
+      if (token == "s.x9 = value" && (source.find(token) < source.find("} while (") ||
+                                     source.find(token) != source.rfind(token)))
+        mismatches += symbol + " misplaced final register publication\n";
       if (token == "[&] {") {
         const auto open = source.find(token), close = source.find("}();");
         const auto exit = source.find("return;");
@@ -364,7 +374,7 @@ void BuildHost(const string& compiler, const string& program) {
 #include <cstdlib>
 using u32 = unsigned;
 using u64 = unsigned long long;
-struct RegisterState { u64 x0, x1; bool n, z, c, v; u64 sp; };
+struct RegisterState { u64 x0, x1; bool n, z, c, v; u64 sp; u64 x9 = ~0ull; };
 void set_nzcv(RegisterState& s, unsigned flags) {
   s.n = flags & 8;
   s.z = flags & 4;
@@ -419,8 +429,8 @@ int main(int argc, char** argv) {
     run(s);
     if (s.sp != sp) return 2;
     const u64 flags = (u64(s.n) << 31) | (u64(s.z) << 30) | (u64(s.c) << 29) | (u64(s.v) << 28);
-    const u64 row[]{s.x0, s.x1, flags};
-    if (std::fwrite(row, sizeof(u64), 3, stdout) != 3) return 3;
+    const u64 row[]{s.x0, s.x1, flags, s.x9};
+    if (std::fwrite(row, sizeof(row), 1, stdout) != 1) return 3;
   }
 }
 )cpp";

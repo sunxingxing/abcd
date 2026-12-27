@@ -458,6 +458,8 @@ struct ControlLayout {
   std::vector<SelectionValue> selection_values;
   // Empty when all mutable names can use the existing prologue.
   std::vector<LocalDeclaration> local_declarations;
+  // In latch order. Only locals whose lifetime includes the normal exit.
+  std::vector<LocalArgument> loop_publications;
   std::vector<LayoutPoint> points;
   std::vector<LayoutRange> ranges;
   ScalarPlan scalars;
@@ -547,6 +549,8 @@ struct ControlLayout {
     return use && use->index.width && (index_inputs & (std::uint32_t{1} << use->index.input));
   }
 };
+void PlanLoopPublications(ControlLayout& layout, std::span<const Point> graph,
+                          const RegisterRoles& roles);
 void PlanLocalDeclarations(ControlLayout& layout, std::span<const Point> graph = {},
                            const RegisterRoles& roles = {});
 // A repeated range can describe one parameter member. Its local record
