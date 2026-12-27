@@ -616,6 +616,7 @@ struct GuardedDispatch {
   std::size_t offset;
   unsigned target_register;
   std::vector<DispatchTarget> targets;
+  std::uint32_t checked_registers = 0;
 };
 
 class Backend {

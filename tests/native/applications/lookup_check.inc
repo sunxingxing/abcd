@@ -4,6 +4,31 @@
 // Replay the application's key stream through the recovered entry. The oracle
 // keeps array indices, independent of the generated code's pointer arithmetic.
 int main() {
+#ifdef ABCD_TEST_POST
+  // A miss still allocates a node before the call. Unknown actions must
+  // preserve that insertion but never execute the event increment.
+  const auto missing = credit_address ^ (1ull << 48);
+  for (auto target : {credit_address, debit_address, rebate_address, missing, 0ull}) {
+    DispatchState s{};
+    s.x0 = 256;
+    s.x1 = 7;
+    s.x2 = 19;
+    s.x3 = target;
+    s.sp = 16384;
+    s.store_le<64>(256 + 248, 1024, false, true);
+    s.store_le<32>(256 + 260, target ? 1u : 0u, false, true);
+    recovered_post(s);
+    if (s.invalid || s.x30 != 30) return 20;
+    if (target == missing) {
+      if (s.stop != post_offset || s.x0 != 1028 || s.x1 != 19) return 21;
+    } else if (s.stop != ~0u || s.x0 != (target != 0) || s.sp != 16384) return 22;
+    if (s.load_le<32>(256 + 256, false, true) != (target != 0) ||
+        s.load_le<32>(1024, false, true) != (target ? 7u : 0u) ||
+        s.load_le<32>(1028, false, true) != (target == credit_address ? 19 : target == rebate_address ? 4 : 0) ||
+        s.load_le<32>(1032, false, true) != (target == debit_address || target == rebate_address ? 19 : 0) ||
+        s.load_le<32>(1036, false, true) != (target && target != missing)) return 23;
+  }
+#endif
   // Equal low halves must not turn an unknown pointer into a known target.
   const auto unknown = net_address ^ (1ull << 48);
   for (auto target : {net_address, fingerprint_address, unknown}) {

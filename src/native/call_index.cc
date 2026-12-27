@@ -652,6 +652,16 @@ std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) 
                                std::move(stops), std::move(source->mapping_requests)};
 }
 
+static bool SupportsCheckedReturn(const Operation& op, bool dispatch) {
+  if ((LocalPath(op.op) == ir::NormalPath::kTerminal && !op.PlainReturn()) ||
+      op.TransformsLink() || op.relocated_call || op.UnknownStorageEffect() ||
+      (op.register_target && !dispatch)) return false;
+  if (!op.WritesMemory() || op.memory.stack) return true;
+  // Pair writes still kill all outstanding save proofs in the ABI transfer.
+  // They can precede a new frame, but cannot defer a live pair to a check.
+  return !op.memory.Writeback() && (op.PlainFieldTransfer() || (dispatch && op.PlainFieldPair()));
+}
+
 std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
     std::size_t index, std::span<const std::size_t> candidates) const {
   if (!summaries_ || model_ != AddressModel::kFixed || index >= functions_.size()) return {};
@@ -667,11 +677,15 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   const auto* start = unique_entry(index);
   if (!start || !functions_[index].calls.empty()) return {};
   std::vector<artifact::DispatchTarget> targets;
+  bool writes = false;
   for (auto id : candidates) {
     const auto* address = unique_entry(id);
     if (!address || id == index) continue;
     const auto status = summaries_[id].load(std::memory_order_acquire).Status();
-    if (status == Summary::kPrivate || status == Summary::kPrivateNoAbrupt)
+    const bool writer = status == Summary::kLeafWriter || status == Summary::kSingleStore ||
+                        status == Summary::kTailWriter;
+    writes |= writer;
+    if (writer || status == Summary::kPrivate || status == Summary::kPrivateNoAbrupt)
       targets.push_back({id, address->value});
   }
   if (targets.empty()) return {};
@@ -696,10 +710,23 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   detail::CallEffects effects;
   effects.entry_region = true;
   effects.dispatch_targets = targets;
+  std::uint32_t checks = 0;
+  if (writes) {
+    // The callee itself returns normally, but may overwrite any live save
+    // in this frame. Keep real loads and validate the enclosing return.
+    if (target_.roles.link >= 32) return {};
+    for (const auto& node : flow.graph) {
+      if (!node.operation) continue;
+      if (!SupportsCheckedReturn(*node.operation, true)) return {};
+    }
+    checks = std::uint32_t{1} << target_.roles.link;
+    effects.return_checks = &checks;
+    effects.dispatch_writes = true;
+  }
   auto result = solve_(flow, target_, effects);
   auto* source = std::get_if<Source>(&result);
   if (!source || !effects.has_return_path) return {};
-  return artifact::GuardedDispatch{std::move(source->text), offset, op.left, std::move(targets)};
+  return artifact::GuardedDispatch{std::move(source->text), offset, op.left, std::move(targets), checks};
 }
 
 Result CallIndex::Recover(std::size_t index, std::vector<artifact::FunctionArgument>* arguments,
@@ -842,12 +869,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       // must already have an unconditional, closed control contract.
       for (const auto& point : frame.flow.graph) {
         if (!point.operation) continue;
-        const auto& op = *point.operation;
-        if ((LocalPath(op.op) == ir::NormalPath::kTerminal && !op.PlainReturn()) ||
-            op.TransformsLink() || op.register_target ||
-            op.relocated_call || op.UnknownStorageEffect() ||
-            (op.WritesMemory() && !op.memory.stack &&
-             (!op.PlainFieldTransfer() || op.memory.Writeback())))
+        if (!SupportsCheckedReturn(*point.operation, false))
           return Failure{0, "unsupported_checked_control", Stage::kControl};
       }
     }
@@ -1054,7 +1076,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         if (!attach_store(frame, site, summary)) return {Step::kReject};
         continue;
       }
-      if (status == Summary::kUnproven) return {Step::kReject};
+      if (status == Summary::kUnproven || status == Summary::kLeafWriter) return {Step::kReject};
       if (const auto it = active.find(id); it != active.end()) {
         frame.self_edge |= current == it->second;
         return {Step::kActive, it->second};
@@ -1162,7 +1184,11 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       }
     }
     if (current) at(parent).effects.no_abrupt &= no_abrupt;
-    const auto summary = !proven     ? Summary::kUnproven
+    const bool leaf_writer = !proven && !recursive && frame.flow.calls.empty() &&
+        frame.effects.has_return_path && !frame.flow.supervisor_calls &&
+        !frame.effects.table && std::holds_alternative<Source>(result);
+    const auto summary = leaf_writer ? Summary::kLeafWriter
+                         : !proven     ? Summary::kUnproven
                          : no_abrupt ? Summary::kPrivateNoAbrupt
                                      : Summary::kPrivate;
     const auto* source = proven && !recursive ? &std::get<Source>(result) : nullptr;

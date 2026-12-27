@@ -2889,22 +2889,26 @@ string SourcePrelude(const Source& source) {
     prelude += "#include \"abcd/native/guest_subobject.h\"\n";
   return prelude;
 }
-}  // namespace
-
-void DefineChecked(artifact::CheckedSource& checked, std::size_t index) {
-  auto& source = checked.body;
-  auto text = SourcePrelude(source) +
-      "// False leaves the actual return state in s. Do not resume the caller.\n"
-      "[[nodiscard]] bool checked_function_" + to_string(index) + "(RegisterState& s) {\n"
-      "  const u64 entry_sp = s.sp;\n";
+string ReturnCondition(string& text, std::uint32_t registers) {
+  text += "  const u64 entry_sp = s.sp;\n";
   string condition = "s.sp == entry_sp";
-  for (auto mask = checked.checked_registers; mask; mask &= mask - 1) {
+  for (auto mask = registers; mask; mask &= mask - 1) {
     const unsigned id = std::countr_zero(mask);
     const auto saved = "entry_x" + to_string(id);
     const auto reg = Reg(id, 64);
     text += "  const u64 " + saved + " = " + reg + ";\n";
     condition += " && " + reg + " == " + saved;
   }
+  return condition;
+}
+}  // namespace
+
+void DefineChecked(artifact::CheckedSource& checked, std::size_t index) {
+  auto& source = checked.body;
+  auto text = SourcePrelude(source) +
+      "// False leaves the actual return state in s. Do not resume the caller.\n"
+      "[[nodiscard]] bool checked_function_" + to_string(index) + "(RegisterState& s) {\n";
+  const auto condition = ReturnCondition(text, checked.checked_registers);
   // All original returns leave this local body. There is no public
   // unchecked helper, and memory faults bypass the normal exit test.
   ScalarSyntax syntax{"const auto execute = [](RegisterState& s)", "execute(s)"};
@@ -3185,6 +3189,10 @@ native::Result Render(const native::StructuredFunction& function) {
   FoldedExpression folded;
   string return_statement =
       plan.scalars.result_storage_bits ? "return result;\n" : "return;\n";
+  if (plan.dispatch_return_checks) {
+    const auto condition = ReturnCondition(body, plan.dispatch_return_checks);
+    return_statement = "return (" + condition + ") ? void() : s.incomplete_return();\n";
+  }
   const auto& stateful = plan.stateful.signature;
   if (stateful.result_bits) {
     if (plan.stateful.named_result || plan.stateful.joined_result) {

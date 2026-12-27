@@ -115,7 +115,7 @@ unsigned Count(std::string_view text, std::string_view token) {
 }
 
 void ReplayLookup(const Tools& tools, const std::vector<quality::Translation>& code,
-                  unsigned index, Json& scan, const fs::path& directory) {
+                  unsigned index, Json& scan, Json& post, const fs::path& directory) {
   std::ofstream out;
   out.exceptions(std::ios::failbit | std::ios::badbit);
   out.open("lookup.cc");
@@ -128,6 +128,7 @@ void ReplayLookup(const Tools& tools, const std::vector<quality::Translation>& c
   Require(scan.contains("refused") && dispatch.at("targets").size() == 2 &&
           dispatch.at("unknown_target") == "incomplete_before", scan.dump());
   out << "struct DispatchState : RegisterState { unsigned stop = ~0u;"
+         " bool invalid = false; void incomplete_return() { invalid = true; }"
          " void incomplete_before(unsigned at) { stop = at; } };\n"
       << "void recovered_scan(DispatchState& s) {\n"
       << cli_fixture::Read(directory / dispatch.at("path").get<string>()) << "\n}\n"
@@ -139,6 +140,20 @@ void ReplayLookup(const Tools& tools, const std::vector<quality::Translation>& c
             target.dump());
     out << "constexpr u64 " << found->symbol << "_address = " << target.at("address") << "ull;\n";
   }
+  if (post.contains("guarded_dispatch")) {
+    const auto& actions = post.at("guarded_dispatch");
+    Require(actions.at("targets").size() == 3 && actions.at("invalid_return") == "incomplete_return",
+            actions.dump());
+    out << "#define ABCD_TEST_POST\nvoid recovered_post(DispatchState& s) {\n"
+        << cli_fixture::Read(directory / actions.at("path").get<string>()) << "\n}\n"
+        << "constexpr unsigned post_offset = " << actions.at("offset") << ";\n";
+    for (const auto& action : actions.at("targets")) {
+      const auto id = action.at("function").get<unsigned>();
+      const auto found = std::ranges::find(code, id, &quality::Translation::index);
+      Require(found != code.end(), action.dump());
+      out << "constexpr u64 " << found->symbol << "_address = " << action.at("address") << "ull;\n";
+    }
+  }
   out << "constexpr auto recovered_lookup = function_" << index << ";\n"
       << cli_fixture::Read(tools.native / "applications/lookup_check.inc");
   out.close();
@@ -147,6 +162,37 @@ void ReplayLookup(const Tools& tools, const std::vector<quality::Translation>& c
   RunChecked({tools.compiler, "lookup.o", "-o", "lookup"});
   RunChecked({"./lookup"});
   scan["guarded_trials_matched"] = 6;
+  if (post.contains("guarded_dispatch")) post["guarded_trials_matched"] = 5;
+}
+
+void ReplaySummary(const Tools& tools, Json& functions, const fs::path& directory) {
+  auto& row = functions.at("summarize");
+  const auto& visitor = functions.at("record_distance");
+  Require(row.contains("guarded_dispatch") && row.contains("refused"), row.dump());
+  const auto& dispatch = row.at("guarded_dispatch");
+  Require(dispatch.at("invalid_return") == "incomplete_return" && dispatch.at("check_sp") &&
+          dispatch.at("targets").size() == 1 &&
+          dispatch.at("targets")[0].at("address") == visitor.at("va"), dispatch.dump());
+  std::ofstream out;
+  out.exceptions(std::ios::failbit | std::ios::badbit);
+  out.open("summary.cc");
+  out << "#define ABCD_TEST_MEMORY_BYTES 32768\n"
+      << quality::HostRuntime(tools.native / "memory_state.inc")
+      << visitor.at("recovered_source").get<string>() << '\n'
+      << "constexpr u64 visitor = " << visitor.at("va") << "ull;\n"
+      << "constexpr unsigned call_offset = " << dispatch.at("offset") << ";\n"
+      << "struct DispatchState : RegisterState { unsigned stop = ~0u; bool invalid = false;"
+         " void incomplete_before(unsigned at) { stop = at; }"
+         " void incomplete_return() { invalid = true; } };\n"
+      << "void recovered_summary(DispatchState& s) {\n"
+      << cli_fixture::Read(directory / dispatch.at("path").get<string>()) << "\n}\n"
+      << cli_fixture::Read(tools.native / "applications/summary_check.inc");
+  out.close();
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-I", tools.include.string(),
+              "-c", "summary.cc", "-o", "summary.o"});
+  RunChecked({tools.compiler, "summary.o", "-o", "summary"});
+  RunChecked({"./summary"});
+  row["guarded_trials_matched"] = 3;
 }
 
 void Compare(const Tools& tools, const Application& app, Json& functions,
@@ -199,7 +245,7 @@ void Compare(const Tools& tools, const Application& app, Json& functions,
     row["trials"] = total;
     row["matched"] = matched;
     if (name == "lookup") {
-      ReplayLookup(tools, code, code[i].index, functions.at("scan"), directory);
+      ReplayLookup(tools, code, code[i].index, functions.at("scan"), functions.at("post"), directory);
       row["model_batches_matched"] = 16;
     } else if (!total) {
       row["unassessed"] = "requires_application_context";
@@ -402,6 +448,9 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   }
   if (level != "-O0") Require(groups == 2 && signatures == 1, "lost observed callback shapes");
   Compare(tools, app, functions, code, dir);
+  if (!ledger && level != "-O0") ReplaySummary(tools, functions, dir);
+  if (ledger && level == "-O1")
+    Require(functions.at("post").at("guarded_trials_matched") == 5, "lost action dispatch");
   for (const auto* group : {&app.scalars, &app.actions, &app.readers})
     for (const auto& name : *group)
       Require(functions.at(name).value("matched", 0) == (name == "merge_summary" ? 30 : 6) ||

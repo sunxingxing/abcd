@@ -260,6 +260,7 @@ struct CallEffects {
   ParameterWrites parameter_writes;
   bool entry_region = false;
   std::span<const artifact::DispatchTarget> dispatch_targets{};
+  bool dispatch_writes = false;
   std::vector<ScalarCall> scalar_calls;
   std::vector<StateCall> state_calls;
   bool private_writes = true;
@@ -395,7 +396,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     bool first_writer_visit = false;
     if (flow.calls.empty() && op.WritesMemory() && !op.memory.stack)
       effects.parameter_writes.Observe(i, op, state.entry_inputs, reads.address_uses);
-    bool external_writer = false;
+    bool external_writer = effects.dispatch_writes && op.op == Op::kCall && op.register_target;
     if (!calls.empty() && op.PlainDirectCall()) {
       auto call = std::ranges::lower_bound(calls, i, {}, &StateCall::site);
       if (call != calls.end() && call->site == i) {
@@ -577,6 +578,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       if (range.kind == LayoutRange::Kind::kBeginScope)
         return Failure{0, "nested_dispatch_scope", artifact::Stage::kControl};
     layout.dispatch_targets = effects.dispatch_targets;
+    if (effects.return_checks) layout.dispatch_return_checks = *effects.return_checks;
   }
   std::uint32_t three_or_more = 0;
   layout.addresses = {addresses.reads & candidates, addresses.writes & candidates,
@@ -1120,6 +1122,8 @@ class CallIndex {
     kTailWriter,
     // Effect evidence for a restored direct tail only. Never a frame proof.
     kUnmap,
+    // Strictly recovered leaf. No footprint or ordinary caller-frame proof.
+    kLeafWriter,
     kUnproven
   };
   std::span<const artifact::Function> functions_;

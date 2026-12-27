@@ -769,6 +769,13 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             entries.at(receiver)["guarded_dispatch"] = {
                 {"path", path}, {"offset", body->offset}, {"target_register", body->target_register},
                 {"targets", std::move(targets)}, {"unknown_target", "incomplete_before"}};
+            if (body->checked_registers) {
+              auto& dispatch = entries.at(receiver)["guarded_dispatch"];
+              dispatch["invalid_return"] = "incomplete_return";
+              dispatch["check_sp"] = true;
+              for (auto mask = body->checked_registers; mask; mask &= mask - 1)
+                dispatch["checked_registers"].push_back(std::countr_zero(mask));
+            }
           }
         }
         for (const auto& summary : std::move(return_uses).Finish()) {
