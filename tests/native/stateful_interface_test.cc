@@ -1163,8 +1163,7 @@ void CheckIndexCopy(const string& symbol, const artifact::Source& source) {
   std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; });
   const auto copy = text.find("constu32value1=u32(index1);");
   const string operand = narrow ? "value1" : "index1";
-  auto element = text.find("array0[u64(" + operand + ")]");
-  if (element == string::npos) element = text.find("array0[" + operand + "]");
+  const auto element = text.find("array0[" + operand + "]");
   const auto write = text.find("s.x8=");
   const auto invoke = text.find("returnread_");
   Require(source.address_fields.empty() && text.find("InputElement") == string::npos &&

@@ -293,7 +293,7 @@ void CheckRendering(const string& name, const artifact::Source& source, const Sl
   } else if (name == "spilled") {
     const string load = big ? "s.load_be<" : "s.load_le<";
     ordered({"stack_24_value5=" + load + "64>", "stack_28_value6=", load + "32>",
-             "constu64element7_address=abcd::native::AddressArray<16>{stack_24_value5}[u64(stack_28_value6)];",
+             "constu64element7_address=abcd::native::AddressArray<16>{stack_24_value5}[stack_28_value6];",
              "s.x8=element7_address;",
              "constu64member_8_address8=element7_address+8ull;", "s.x3=member_8_address8;",
              "s.x30=", read + "member_8_address8)", load + "64>"});

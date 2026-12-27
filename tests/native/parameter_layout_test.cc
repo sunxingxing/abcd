@@ -706,11 +706,16 @@ void CheckElements(const Example& example, const artifact::Source& source,
     const auto end = text.find(';', start);
     const auto use = call("read_wide", "element7_address");
     Require(start < end && end < use && use != string::npos &&
+                (name != "element_word_copy" || text.find("[u64(", start) > end) &&
                 (text.find("&4294967295ull", start) < end) == (name == "element_wide_copy"),
             name + ": wrong extension for the stored index width\n" + source.text);
     return;
   }
   if (name == "element_words" || name == "element_signed" || name == "element_backward") {
+    if (name == "element_words")
+      Require(text.find("element2_address=" + array + "[index2];") != string::npos &&
+                  text.find("element4_address=" + array + "[index4];") != string::npos,
+              name + ": expected the original unsigned word on each arm\n" + source.text);
     const auto word = call("read_word", "element2_address");
     const auto wide = call("read_wide", "element4_address");
     Require(word != string::npos && wide != string::npos &&

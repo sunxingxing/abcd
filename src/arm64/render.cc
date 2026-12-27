@@ -2202,17 +2202,23 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
       o.field.width + o.field.destination < o.bits &&
       (o.field.width == 8 || o.field.width == 16 || o.field.width == 32);
   auto operand = [&](unsigned id, native::Extension extension,
-                     std::uint32_t definition, unsigned bits, bool stack = false) {
+                     std::uint32_t definition, unsigned bits, bool stack = false,
+                     bool subscript = false) {
+    // Guest array operators widen an unsigned word to u64. Require
+    // actual word storage, not just a word view of a wide register.
+    const bool word_index = subscript && bits == 64 && !extension.sign &&
+                            (!extension.width || extension.width == 32);
     string value;
     if (stack) {
       value = "s.sp";
     } else if (!definition && function.layout.stateful.Reads(index, id)) {
-      if (narrow_field)
-        return EntryValue(function.layout, id, function.layout.stateful.signature.ParameterBits(id));
+      const auto width = function.layout.stateful.signature.ParameterBits(id);
+      if (narrow_field || (word_index && width == 32 && !function.layout.stateful.Aliases(id)))
+        return EntryValue(function.layout, id, width);
       value = EntryValue(function.layout, id, bits);
       // The ABI parameter already excludes the high bits. A wider input
       // reused as a word, or a signed extension, still needs Transfer.
-      if (!extension.sign && extension.width >= function.layout.stateful.signature.ParameterBits(id))
+      if (!extension.sign && extension.width >= width)
         return value;
     } else if (!definition && HasMemoryInput(function.layout, id)) {
       const auto& inputs = function.layout.memory_parameters;
@@ -2233,12 +2239,15 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
                                   !commute && binding.right == definition))
           value = "(" + value + ")";
       } else {
-        value = LocalRead(function, definition, bits);
         // Widening a named unsigned word already clears the high half.
         // Use the storage width, not the use width or one arm of a Phi.
         // Folded expressions above have no such storage guarantee.
-        if (bits == 64 && !extension.sign && extension.width == 32 &&
-            LocalWidth(function, definition) == 32) return value;
+        if ((word_index || (bits == 64 && !extension.sign && extension.width == 32)) &&
+            LocalWidth(function, definition) == 32) {
+          auto name = LocalName(function, definition);
+          return word_index ? std::move(name) : "u64(" + name + ")";
+        }
+        value = LocalRead(function, definition, bits);
       }
     } else if (scalar.result_bits && o.op != Op::kConstant) {
       value = ScalarRead(function.layout.scalars, id, bits, pending);
@@ -2257,13 +2266,6 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
   const auto* child = binding.member_address ? plan.SubobjectAt(index) : nullptr;
   if (child && child->kind != native::SubobjectUse::Kind::kRecord)
     return DeclareSubobject(plan, *child, left);
-  auto right = o.op == Op::kMergeField ? operand(o.dst, {}, binding.right, o.bits)
-               : o.op == Op::kExtractPair && !o.value
-                   ? operand(o.right, {}, binding.left, o.bits)
-               : o.immediate ? Constant(o.value, o.bits)
-               : operand(o.right, o.right_extension, binding.right,
-                         o.RightRegisterBits(), o.right_stack);
-  if (commute) left.swap(right);
   const auto& entry = function.layout.stateful;
   const artifact::ParameterLayout* element = nullptr;
   // Express a proven subscript in bytes. Keep unsigned 64-bit arithmetic,
@@ -2282,6 +2284,13 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
                              !o.left_extension.width;
   const auto* computed = !plan.pointee_elements.empty() && binding.left
                              ? ElementAt(plan, function.graph[index].Word(index) * 4) : nullptr;
+  auto right = o.op == Op::kMergeField ? operand(o.dst, {}, binding.right, o.bits)
+               : o.op == Op::kExtractPair && !o.value
+                   ? operand(o.right, {}, binding.left, o.bits)
+               : o.immediate ? Constant(o.value, o.bits)
+               : operand(o.right, o.right_extension, binding.right,
+                         o.RightRegisterBits(), o.right_stack, computed || element || local_element);
+  if (commute) left.swap(right);
   std::uint64_t factor = 0;
   if (computed) {
     // Evaluate the index here even if the first transfer is in another
