@@ -1440,6 +1440,22 @@ PredicateCursor::FlagInputs PredicateCursor::Resolve(std::size_t site, bool bran
     return state && reg < 32 && reg != roles.zero ? std::uint32_t{1} << reg : 0;
   };
   std::uint32_t changed = 0;
+  // Mutable Phi storage outlives a loop by construction in
+  // PlanLocalDeclarations. Only a root bucket or a proved enclosing
+  // initializer can witness that lifetime at a trailing predicate.
+  auto visible = [&](std::uint32_t name) {
+    const auto& slot = bindings[name - 1];
+    return !repeat || slot.declared_in_body || layout.local_declarations.empty() ||
+           std::ranges::binary_search(layout.local_declarations, std::pair{0u, name}, {},
+               [](auto declaration) { return std::pair{declaration.scope, declaration.name}; });
+  };
+  auto overwritten = [&](std::size_t first, std::uint32_t left, std::uint32_t right = 0) {
+    for (auto j = first; j < site; ++j) {
+      const auto write = bindings[j].destination;
+      if (write && (write == left || write == right)) return true;
+    }
+    return false;
+  };
   // A select or carry reader can overwrite an operand without changing
   // NZCV. A cached comparison must survive the reader's own write too.
   bool crossed_reader = false;
@@ -1456,8 +1472,14 @@ PredicateCursor::FlagInputs PredicateCursor::Resolve(std::size_t site, bool bran
         // Encounter the cached site along the actual predecessor chain.
         // Reordered visits work cold. A loop latch outside the body must
         // recheck the lifetime of the operands at its own lexical point.
-        if (i == last_flag_reader && !repeat)
-          return (cached.state_inputs & changed) ? FlagInputs{} : cached;
+        if (i == last_flag_reader && !repeat) {
+          if (cached.state_inputs & changed) return {};
+          if (cached.arithmetic_site && !bindings.empty()) {
+            const auto& source = bindings[cached.arithmetic_site - 1];
+            if ((source.left || source.right) && overwritten(i, source.left, source.right)) return {};
+          }
+          return cached;
+        }
         crossed_reader = true;
         continue;
       }
@@ -1482,12 +1504,18 @@ PredicateCursor::FlagInputs PredicateCursor::Resolve(std::size_t site, bool bran
         result.state_inputs |= bit;
         return true;
       }
-      if (repeat || name > i) return false;
+      if (name > bindings.size()) return false;
       const auto& input = bindings[name - 1];
-      return (input.local || input.initialize) && !input.inline_next && !input.selected &&
-             !input.dead && !input.entry_value && !input.direct_return &&
-             (!input.reuse_name || graph[name - 1].operation->op == Op::kConstant) &&
-             (!input.destination || input.destination == name);
+      if (input.inline_next || input.selected || input.dead || input.direct_return) return false;
+      if (input.local || input.initialize)
+        return !repeat && name <= i && !input.entry_value &&
+               (!input.reuse_name || graph[name - 1].operation->op == Op::kConstant) &&
+               (!input.destination || input.destination == name);
+      // A mutable name identifies storage, not the site of its first
+      // definition. The producer already reads it. Include its own write
+      // in the interval, e.g. SUBS counter, counter, #1.
+      return input.destination == name && !input.reuse_name && visible(name) &&
+             !overwritten(i, name);
     };
     if ((op.op == Op::kSub || op.op == Op::kAdd) &&
         !op.left_stack && !op.right_stack && !op.distance &&
@@ -1506,17 +1534,8 @@ PredicateCursor::FlagInputs PredicateCursor::Resolve(std::size_t site, bool bran
       result.state_zero_site = static_cast<std::uint32_t>(i + 1);
     if (!name || name > bindings.size() || producer.dead || producer.inline_next ||
         producer.selected || producer.direct_return || bindings[name - 1].reuse_name) return result;
-    for (auto j = i + 1; j < site; ++j)
-      if (bindings[j].destination == name) return result;
-    // A do-while condition is outside the body. An initialized mutable
-    // name is already proved to live outside every enclosing loop body.
-    if (repeat) {
-      if (producer.local || bindings[name - 1].initialize) return result;
-      if (!bindings[name - 1].declared_in_body && !layout.local_declarations.empty() &&
-          !std::ranges::binary_search(layout.local_declarations, std::pair{0u, name}, {},
-              [](auto declaration) { return std::pair{declaration.scope, declaration.name}; }))
-        return result;
-    }
+    if (overwritten(i + 1, name) || !visible(name) ||
+        (repeat && (producer.local || bindings[name - 1].initialize))) return result;
     result.zero_result = name;
     return result;
   }
