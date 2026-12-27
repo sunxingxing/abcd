@@ -663,20 +663,26 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
       layout.complete_fields &= ~discard;
       // Repeated physical transfers share the address only. Each load
       // retains its own extension and each store its own fault point.
-      // Callee observations cannot count as a local use.
-      std::uint32_t local_cells = 0;
+      // A single local read can also name storage with conflicting
+      // signedness across calls. Never count a remote read as a local site.
+      std::uint32_t local_cells = 0, local_reads = 0;
       std::erase_if(layout.address_fields, [&](const auto& field) {
         const auto bit = 1u << field.base;
         if (!(discard & bit)) return false;
-        if (!field.index.width && field.loads + field.stores > 1) local_cells |= bit;
+        if (!field.index.width) {
+          if (field.loads + field.stores > 1) local_cells |= bit;
+          if (field.loads) local_reads |= bit;
+        }
         return true;
       });
       std::erase_if(layout.field_sites, [discard](const auto& site) { return discard & (1u << site.base); });
-      if (local_cells) {
+      if (local_cells || local_reads) {
         for (const auto& shape : result) {
           const auto bit = 1u << shape.base;
-          if ((local_cells & bit) && !shape.displacement && !shape.index.width &&
-              shape.members->size() == 1)
+          if (shape.displacement || shape.index.width || shape.members->size() != 1) continue;
+          const auto uses = shape.members->front().uses;
+          if ((local_cells & bit) || ((local_reads & bit) && shape.combined &&
+              (uses.sign_to_32 || uses.sign_to_64) && (uses.zero_to_32 || uses.zero_to_64)))
             layout.scalar_fields |= bit;
         }
       }

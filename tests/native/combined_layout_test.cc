@@ -197,6 +197,12 @@ std::vector<Example> Examples() {
        {{0, 32, true, false}, {8, 16, true, true,
            {.sign_to_64 = true, .zero_to_32 = true, .update = true}}},
        {word, {0, 16, 8, 1, 1}}, {"signed_half"}},
+      {"local_signed_half", "ldrsh x8,[x0]\nmov x3,x0\nb unsigned_half",
+       {{0, 16, true, false, {.sign_to_64 = true, .zero_to_32 = true}}}, {}, {"unsigned_half"}},
+      {"local_unsigned_half", "ldrh w8,[x0,#8]\nadd x3,x0,#8\nb signed_half",
+       {{8, 16, true, false, {.sign_to_64 = true, .zero_to_32 = true}}}, {}, {"signed_half"}},
+      {"same_signed_half", "ldrsh x8,[x0]\nmov x3,x0\nb signed_half",
+       {{0, 16, true, false, {.sign_to_64 = true}}}, {}, {"signed_half"}},
       Calls("mixed_half", "cbz x4,1f\nadd x3,x0,#8\nb signed_half\n"
             "1: add x3,x0,#8\nb unsigned_half", {{8, 8, "signed_half"}, {16, 8, "unsigned_half"}},
             {{0, 16, true, false, {.sign_to_64 = true, .zero_to_32 = true}}}, 8),
@@ -600,10 +606,22 @@ void Check(const Example& test, const artifact::Source& source, const Slots& slo
   // A promoted field already belongs to a record. A revoked layout or a
   // store performed only by the callee cannot justify a local scalar view.
   if (name == "local_update" || name == "promoted_update" || name == "translated_update" ||
-      name == "revoked_half" || name == "same_range")
+      name == "revoked_half" || name == "same_range" || name == "same_signed_half" ||
+      name == "mixed_half" || name == "mixed_runs")
     Require(!source.scalar_fields && source.text.find(" field0{") == string::npos,
             name + ": invented a standalone field\n" + source.text);
-  if (name == "promoted_update" || name == "translated_update") {
+  if (name == "local_signed_half" || name == "local_unsigned_half") {
+    const bool sign = name == "local_signed_half";
+    const string order = big ? "be" : "le";
+    const string address = sign ? "address0" : "address0 + 8ull";
+    const string read = sign ? "field0.load_signed_" + order + "<64>(s)"
+                             : "field0.load_" + order + "(s)";
+    Require(source.scalar_fields == 1 && source.field_extensions.empty() &&
+                source.field_updates.empty() &&
+                source.text.find("GuestField<16> field0{" + address + "};") != string::npos &&
+                source.text.find(read) != string::npos && source.text.find(read) == source.text.rfind(read),
+            name + ": lost local extension or repeated a remote read\n" + source.text);
+  } else if (name == "promoted_update" || name == "translated_update") {
     Require(source.field_extensions.size() == 1 && source.field_extensions[0].offset == 0 &&
                 source.field_extensions[0].bits == 16 && source.field_extensions[0].result_bits == 32 &&
                 !source.field_extensions[0].sign && source.field_updates.size() == 1 &&
