@@ -14,6 +14,10 @@ struct ArgumentDefinition {
   Origin origin;
 };
 
+bool CompatibleElementBoundaries(const artifact::ElementLayout& first, const artifact::ElementLayout& next);
+std::shared_ptr<const artifact::ElementSubobjects> RebaseElementWindows(
+    const artifact::ElementLayout& first, const artifact::AddressMembers& merged);
+
 void PlanSubobjects(ControlLayout& layout, std::span<const artifact::AddressArgument> arguments,
                     std::span<const ArgumentDefinition> definitions);
 }  // namespace abcd::native::detail

@@ -187,6 +187,48 @@ void PublishElementSubobjects(ControlLayout& layout) {
 }
 }  // namespace
 
+// MergeCallMembers rejects partial overlap and incompatible widths. When
+// all producers agree on a window's endpoints and cardinality, checking
+// that cardinality again in the union proves the interior fields coincide.
+// This avoids walking the same fields once per level of a nested record.
+bool CompatibleElementBoundaries(const artifact::ElementLayout& first, const artifact::ElementLayout& next) {
+  if (!first.subobjects || !next.subobjects) return false;
+  return std::ranges::equal(*first.subobjects, *next.subobjects, [&](const auto& a, const auto& b) {
+    const auto& left = *first.members;
+    const auto& right = *next.members;
+    return a.displacement == b.displacement && a.parent == b.parent &&
+           a.member_count == b.member_count && a.member_count &&
+           a.first_member < left.size() && a.member_count <= left.size() - a.first_member &&
+           b.first_member < right.size() && b.member_count <= right.size() - b.first_member &&
+           left[a.first_member].displacement == right[b.first_member].displacement &&
+           left[a.first_member + a.member_count - 1].displacement ==
+               right[b.first_member + b.member_count - 1].displacement;
+  });
+}
+
+std::shared_ptr<const artifact::ElementSubobjects> RebaseElementWindows(
+    const artifact::ElementLayout& first, const artifact::AddressMembers& merged) {
+  if (!first.subobjects || !first.members || merged.size() < first.members->size()) return {};
+  // A validated union cannot remove members. Equal sizes imply identical
+  // positions even if access directions or extension evidence changed.
+  if (first.members->size() == merged.size()) return first.subobjects;
+  std::shared_ptr<artifact::ElementSubobjects> adjusted;
+  std::size_t index = 0;
+  for (std::size_t i = 0; i < first.subobjects->size(); ++i) {
+    const auto& child = (*first.subobjects)[i];
+    while (index < merged.size() && merged[index].displacement < child.displacement) ++index;
+    if (!child.member_count || child.first_member >= first.members->size() ||
+        child.member_count > first.members->size() - child.first_member ||
+        child.member_count > merged.size() - index ||
+        merged[index + child.member_count - 1].displacement !=
+            (*first.members)[child.first_member + child.member_count - 1].displacement) return {};
+    if (index == child.first_member) continue;
+    if (!adjusted) adjusted = std::make_shared<artifact::ElementSubobjects>(*first.subobjects);
+    (*adjusted)[i].first_member = index;
+  }
+  return adjusted ? adjusted : first.subobjects;
+}
+
 void PlanSubobjects(ControlLayout& layout, std::span<const artifact::AddressArgument> arguments,
                     std::span<const ArgumentDefinition> definitions) {
   std::array<Root, 8> roots{};

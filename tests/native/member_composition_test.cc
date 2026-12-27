@@ -12,6 +12,7 @@
 #include <source_location>
 
 #include "member_composition.h"
+#include "subobject_layout.h"
 
 namespace {
 using abcd::artifact::AddressMember;
@@ -39,6 +40,37 @@ ParameterLayout Forwarded(std::int64_t anchor, std::initializer_list<AddressMemb
   layout.displacement = anchor;
   layout.through_call = true;
   return layout;
+}
+
+void CheckElementWindows() {
+  using abcd::artifact::ElementLayout;
+  using Forest = abcd::artifact::ElementSubobjects;
+  using abcd::native::detail::CompatibleElementBoundaries;
+  using abcd::native::detail::RebaseElementWindows;
+  const auto fields = Local({{8, 32, true, false}, {16, 32, true, false},
+                             {24, 32, true, false}, {32, 32, true, false}});
+  ElementLayout first{1, 64, fields.members};
+  first.subobjects = std::make_shared<const Forest>(Forest{{8, 0, 4}, {16, 1, 3, 0}});
+  auto other = first;
+  other.members = Local({{0, 32, true, false}, {8, 32, true, false},
+                         {16, 32, true, false}, {24, 32, false, true}, {32, 32, true, false}}).members;
+  other.subobjects = std::make_shared<const Forest>(Forest{{8, 1, 4}, {16, 2, 3, 0}});
+  Check(CompatibleElementBoundaries(first, other) && CompatibleElementBoundaries(other, first));
+  const auto merged = MergeAddressMembers(fields, {3, 0, {}, other.members, true});
+  Check(merged && merged->at(3).read && merged->at(3).write);
+  const auto children = RebaseElementWindows(first, *merged);
+  Check(children && *children == *other.subobjects && first.subobjects->front().first_member == 0);
+  Check(RebaseElementWindows(other, *merged) == other.subobjects);
+
+  // Identical endpoints and counts can hide different interior fields.
+  other = first;
+  other.members = Local({{8, 32, true, false}, {16, 32, true, false},
+                         {20, 32, true, false}, {32, 32, true, false}}).members;
+  const auto divergent = MergeAddressMembers(fields, {3, 0, {}, other.members, true});
+  Check(divergent && CompatibleElementBoundaries(first, other));
+  Check(!RebaseElementWindows(first, *divergent) && !RebaseElementWindows(other, *divergent));
+  other.subobjects = std::make_shared<const Forest>(Forest{{8, 0, 4}, {16, 1, 3}});
+  Check(!CompatibleElementBoundaries(first, other));
 }
 
 void CheckElementCoordinates() {
@@ -454,6 +486,7 @@ int main() {
   CheckUseBounds();
   CheckUseUnion();
   CheckAddressUse();
+  CheckElementWindows();
   CheckElementCoordinates();
   CheckCalls();
   CheckCallBounds();

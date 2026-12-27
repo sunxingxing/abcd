@@ -265,6 +265,10 @@ std::vector<Example> Examples() {
        {inherited(4), inherited(8)}, combined_fields, 32},
       {"children_reverse", "cbz x0,1f\nb element_stride32\n1: b element_children", {},
        {inherited(4), inherited(8)}, combined_fields, 32},
+      {"children_join", "cbz x0,1f\nb element_children\n1: b element_prefixed", {},
+       {inherited(4), inherited(8)}, combined_fields, 32},
+      {"children_join_reverse", "cbz x0,1f\nb element_prefixed\n1: b element_children", {},
+       {inherited(4), inherited(8)}, combined_fields, 32},
       // The element type is valid inside element_update, but its mixed
       // external effects prove neither private writes nor a single store.
       {"elements_read_write", "b element_update", {}},
@@ -474,6 +478,10 @@ std::vector<Example> Examples() {
                                     "add x8,x19,x20,lsl #5\nadd x3,x8,#8\nbl read_record"),
        {}, {argument(24, {2, 64, false, 32}, 8), argument(36, {4, 64, false, 32}, 8)},
        child_fields, 32},
+      {"element_prefixed", sequence("add x3,x19,x2,lsl #5\nbl read_word\n"
+                                    "add x8,x19,x20,lsl #5\nadd x3,x8,#8\nbl read_record"),
+       {}, {argument(20, {2, 64, false, 32}), argument(32, {4, 64, false, 32}, 8)},
+       combined_fields, 32},
       // The observations fit a common stride but [8,20) and [12,24)
       // cross. Keep the flat type and reject both child projections.
       {"element_cross", sequence("add x8,x19,x2,lsl #5\nadd x3,x8,#8\nbl span8\n"
@@ -657,7 +665,7 @@ void CheckElements(const Example& example, const artifact::Source& source,
   // The store and multi-load targets do not require the single-load
   // helper syntax below. Check their complete access metadata above.
   if (name == "element_update" || name == "element_records" || name == "element_children" ||
-      name == "element_cross") return;
+      name == "element_prefixed" || name == "element_cross") return;
   string text = source.text;
   std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; });
   const string array = "abcd::native::AddressArray<" + std::to_string(example.stride) + ">";
@@ -1006,6 +1014,12 @@ void CheckForest(const string& name, const artifact::Source& source) {
       Require(position == string::npos || position < header, name + ": wrong view header order");
     }
   }
+  if (name == "element_prefixed") {
+    Require(source.subobjects == Forest{{1, 8, 1, 2, {}, false, true}} &&
+                instances == Instances{{28, 0, false}},
+            name + ": leading field changed the child boundary");
+    return;
+  }
   if (name == "element_children") {
     Require(source.parameter_layouts.empty() && source.address_steps.empty() &&
                 source.subobjects == Forest{{1, 8, 0, 2, {}, false, true}} &&
@@ -1278,6 +1292,13 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
     Require(!source("children_union").element_layouts.at(0).subobjects &&
                 !source("children_reverse").element_layouts.at(0).subobjects,
             "a heterogeneous union retained unproven child indices");
+    for (const auto* name : {"children_join", "children_join_reverse"}) {
+      const auto joined = source(name);
+      const auto& children = joined.element_layouts.at(0).subobjects;
+      Require(children && *children == artifact::ElementSubobjects{{8, 1, 2}} &&
+                  joined.subobjects.empty() && joined.subobject_instances.empty(),
+              string(name) + ": common child lost or anchored at the leading field");
+    }
     auto chain = Types::Project(source("window_chain"), 0);
     const auto middle = source("window_middle");
     const auto shared = source("common_reads");
