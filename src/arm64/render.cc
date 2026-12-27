@@ -3602,23 +3602,20 @@ native::Result Render(const native::StructuredFunction& function) {
           return Failure{offset, "missing_reading_call", artifact::Stage::kRender};
         if (plan.open_call_base) {
           const auto slot = call - plan.reading_calls.begin();
-          const auto pc = *plan.open_call_base + offset;
-          const auto view = native::ProjectCall(point, i);
-          const auto kind = call->target_register ? ir::TargetSource::kIndirect : ir::TargetSource::kDirect;
-          if (emitted_calls[slot] || !view || !view->MatchesTransfer(call->offset, kind, call->tail) ||
-              (o.register_target ? call->target_register != o.left
-                                 : !call->address || call->target_register.has_value() ||
-                                   call->address->value != pc + static_cast<std::uint64_t>(o.displacement)))
+          const auto event = native::BindOpenTransfer(graph, i, *call, *plan.open_call_base, kRegisters);
+          if (emitted_calls[slot] || !event)
             return Failure{offset, "inconsistent_open_call", artifact::Stage::kRender};
           emitted_calls[slot] = true;
-          const auto target = o.register_target ? Reg(o.left, 64) : Constant(call->address->value, 64);
-          if (call->tail) {
-            emit("  return env.tail(s, " + Constant(pc, 64) + ", " + target + ");\n");
+          const auto* reg = std::get_if<unsigned>(&event->target);
+          const auto target = reg ? Reg(*reg, 64)
+              : Constant(std::get<artifact::VirtualAddress>(event->target).value, 64);
+          if (!event->resume) {
+            emit("  return env.tail(s, " + Constant(event->pc, 64) + ", " + target + ");\n");
           } else {
             // BLR X30 must read the old target before publishing the link.
             emit("  {\n    const u64 target = " + target + ";\n"
-                 "    s.x30 = " + Constant(pc + 4, 64) + ";\n"
-                 "    if (!env.call(s, " + Constant(pc, 64) + ", target)) return;\n  }\n");
+                 "    s.x30 = " + Constant(*event->resume, 64) + ";\n"
+                 "    if (!env.call(s, " + Constant(event->pc, 64) + ", target)) return;\n  }\n");
           }
           continue;
         }

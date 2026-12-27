@@ -607,6 +607,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                    {"resume", "normal_pc_plus_4"}, {"address_model", "fixed"}};
             row["semantic_verification"]["call_boundary"] = {
                 {"sites", summary.calls.size()}, {"site_coverage", "one_per_static_transfer"},
+                {"control_relation", facts.verification.open_control_verified
+                                         ? "verified_normal_edges" : "unverified"},
                 {"environment", "same_dynamic_events_and_completions"},
                 {"equivalence", "unverified"}};
           }

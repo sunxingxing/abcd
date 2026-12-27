@@ -20,4 +20,15 @@ inline std::optional<MachineCall> ProjectCall(const Point& point, std::size_t in
                      op, ProjectEffects(op)};
 }
 std::optional<MachineCall> ProjectCall(const Point&&, std::size_t) = delete;
+
+// Short-lived lowering of a physical call in a fixed-address image. A
+// resolved indirect target still reads the register at every occurrence.
+struct OpenTransfer {
+  std::uint64_t pc;
+  std::variant<unsigned, artifact::VirtualAddress> target;
+  std::optional<std::uint64_t> resume;
+};
+std::optional<OpenTransfer> BindOpenTransfer(std::span<const Point> graph, std::size_t site,
+                                             const artifact::ReadingCall& call,
+                                             std::uint64_t base, const RegisterRoles& roles);
 }  // namespace abcd::native

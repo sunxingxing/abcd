@@ -385,6 +385,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
     if (row.contains("open_adapter")) {
       const auto& boundary = verification.at("call_boundary");
       Require(row.contains("refused") && boundary.at("equivalence") == "unverified" &&
+              boundary.at("control_relation") == "verified_normal_edges" &&
               boundary.at("sites") == row.at("call_summary").at("calls").size(), name);
       const auto body = cli_fixture::Read(fs::path(dir) / row.at("open_adapter").at("path").get<string>());
       adapters += "void open_" + std::to_string(index) +

@@ -46,7 +46,7 @@ add_library(abcd_native
   src/artifact/factory.cc src/elf/image.cc src/abi/aapcs64.cc
   src/arm64/decode.cc src/arm64/memory_decode.cc src/arm64/floating_decode.cc
   src/arm64/vector_decode.cc src/arm64/render.cc src/native/recover.cc src/native/register_values.cc
-  src/native/control_layout.cc src/native/frame_slots.cc src/native/call_index.cc
+  src/native/control_layout.cc src/native/open_control.cc src/native/frame_slots.cc src/native/call_index.cc
   src/native/parameter_layout.cc src/native/subobject_layout.cc src/native/stateful_interface.cc
   src/native/return_uses.cc)
 target_compile_features(abcd_native PUBLIC cxx_std_20)

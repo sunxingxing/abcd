@@ -724,6 +724,8 @@ class PredicateCursor {
 // Empty for straight-line functions. Input has passed DecodeFlow and ABI
 // checks.
 ControlLayout PlanControl(std::span<const Point> graph);
+// Check the raw control projection before any signature or local-value rewrites.
+bool VerifyOpenControl(std::span<const Point> graph, const ControlLayout& layout);
 // Every reachable block must have a route to a verified resume terminal.
 bool PlanCleanupControl(CleanupPath& path);
 }  // namespace abcd::native

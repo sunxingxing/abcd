@@ -19,6 +19,35 @@
 namespace abcd::native {
 using artifact::Stage;
 
+std::optional<OpenTransfer> BindOpenTransfer(std::span<const Point> graph, std::size_t site,
+                                             const artifact::ReadingCall& call,
+                                             std::uint64_t base, const RegisterRoles& roles) {
+  if (site >= graph.size() || graph[site].Word(site) > (UINT64_MAX - base) / 4 ||
+      call.image_relative || call.section_target || call.relocation) return {};
+  const auto view = ProjectCall(graph[site], site);
+  const auto kind = call.target_register ? ir::TargetSource::kIndirect : ir::TargetSource::kDirect;
+  if (!view || !view->MatchesTransfer(call.offset, kind, call.tail)) return {};
+  const auto& op = view->inputs;
+  if (op.AuthenticatesTarget() || op.relocated_call || op.symbolic_pc) return {};
+  OpenTransfer event{base + call.offset, {}, {}};
+  if (op.register_target) {
+    if (op.left >= roles.size || op.left == roles.zero || call.target_register != op.left) return {};
+    event.target = op.left;
+  } else {
+    const auto address = detail::RelativeTarget(event.pc, op.displacement);
+    if (!address || !call.address || *address != call.address->value) return {};
+    event.target = *call.address;
+  }
+  if (!call.tail) {
+    // A lexical successor alone cannot prove the architectural resume PC.
+    if (!view->HasLocalContinuation() || event.pc > UINT64_MAX - 4 ||
+        site + 1 >= graph.size() || !graph[site + 1].operation ||
+        graph[site + 1].Word(site + 1) != graph[site].Word(site) + 1) return {};
+    event.resume = event.pc + 4;
+  }
+  return event;
+}
+
 // Preserve the compact atomic for ordinary calls. A tagged slot refers to
 // one immutable, closed ABI proof and its facts, never to a mutable frame.
 // Pages and records are installed once and reclaimed with this call index.
@@ -859,8 +888,10 @@ void CallIndex::ReadControl(std::size_t index, const Flow& flow,
   {
     layout.open_call_base = std::get<artifact::VirtualAddress>(functions_[index].start).value;
     auto adapter = target_.render({flow.graph, layout, flow.instructions, target_.data_order});
-    if (auto* source = std::get_if<Source>(&adapter))
+    if (auto* source = std::get_if<Source>(&adapter)) {
+      evidence.verification.open_control_verified = VerifyOpenControl(flow.graph, layout);
       evidence.open_body = std::move(source->text);
+    }
     layout.open_call_base.reset();
   }
   // No call signatures or preserved registers are assumed. A nonempty

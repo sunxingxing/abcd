@@ -635,6 +635,7 @@ struct SemanticVerification {
   bool local_abi_verified = false;
   bool closed = false;
   std::optional<Failure> refusal;
+  bool open_control_verified = false;
 };
 struct RecoveryEvidence {
   CallSummary summary;

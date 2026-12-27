@@ -1123,6 +1123,113 @@ void TestSharedReturnPath() {
   CHECK(!layout[2].label);
 }
 
+void TestOpenControlReplay() {
+  using native::Transfer;
+  using native::VerifyOpenControl;
+  using Kind = native::LayoutRange::Kind;
+  {
+    // BLR X30 must retain the dynamic register even with an exact address
+    // in the report. Only the next physical instruction can resume.
+    std::array<native::Point, 2> points{};
+    points[0].operation.emplace(Op::kCall, 64, 0, 30);
+    points[0].operation->register_target = true;
+    points[1].operation.emplace(Op::kReturn, 64);
+    artifact::ReadingCall call{0, false, 30, artifact::VirtualAddress{512}};
+    const auto bind = [&] (std::uint64_t base = 256) {
+      return native::BindOpenTransfer(points, 0, call, base, arm64::kRegisters);
+    };
+    const auto event = bind();
+    CHECK(event && std::get<unsigned>(event->target) == 30 && event->resume == 260);
+    CHECK(!bind(UINT64_MAX - 3));
+    points[1].original_word = 2;
+    CHECK(!bind());
+    points[1].original_word = 1;
+    call.target_register = 29;
+    CHECK(!bind());
+    points[0].operation->register_target = false;
+    call.target_register.reset();
+    points[0].operation->displacement = 256;
+    CHECK(bind() && std::get<artifact::VirtualAddress>(bind()->target).value == 512);
+    call.tail = true;
+    CHECK(!bind());
+    points[0].operation->op = Op::kTailCall;
+    CHECK(bind() && !bind()->resume);
+    points[0].operation->displacement = -260;
+    call.address->value = UINT64_MAX - 3;
+    CHECK(!bind());
+  }
+  // Both arms call and join at the same RET. Swapping arms keeps all
+  // static calls and their arguments, but changes their execution guards.
+  std::array<native::Point, 5> graph{};
+  graph[0].operation.emplace(Op::kZero, 64, 0, 1);
+  graph[0].target = 3;
+  graph[1].operation.emplace(Op::kCall, 64);
+  graph[2].operation.emplace(Op::kBranch, 64);
+  graph[2].target = 4;
+  graph[3].operation.emplace(Op::kCall, 64);
+  graph[4].operation.emplace(Op::kReturn, 64);
+  auto layout = native::PlanControl(graph);
+  CHECK(VerifyOpenControl(graph, layout));
+  CHECK(layout.points[0].transfer == Transfer::kGuard);
+  layout.points[0].negated = !layout.points[0].negated;
+  CHECK(!VerifyOpenControl(graph, layout));
+  layout.points[0].negated = true;
+  layout.points[2].transfer = Transfer::kFallthrough;
+  layout.points[4].closes = 0;
+  layout.ranges = {{Kind::kBlock, 0, 3}, {Kind::kElse}, {Kind::kBlock, 3, 4},
+                   {Kind::kEnd}, {Kind::kBlock, 4, 5}};
+  CHECK(VerifyOpenControl(graph, layout));
+  layout.ranges[2].first = 1;
+  CHECK(!VerifyOpenControl(graph, layout));
+
+  // Same calls, same count. Reversing them, losing their continuation,
+  // or resuming a tail transfer cannot preserve the original event trace.
+  std::array<native::Point, 3> sequence{graph[1], graph[3], graph[4]};
+  native::ControlLayout order;
+  order.ranges = {{Kind::kBlock, 0, 1}, {Kind::kBlock, 1, 3}};
+  CHECK(VerifyOpenControl(sequence, order));
+  order.ranges = {{Kind::kLoop}, {Kind::kEnd}, {Kind::kBlock, 0, 3}};
+  CHECK(!VerifyOpenControl(sequence, order));
+  // A goto cannot refer to a return label missing from the emitted ranges.
+  std::array<native::Point, 3> jump{graph[0], graph[4], graph[4]};
+  jump[0].target = 2;
+  native::ControlLayout labels;
+  labels.points.resize(3);
+  labels.points[2].label = true;
+  CHECK(VerifyOpenControl(jump, labels));
+  labels.ranges = {{Kind::kBlock, 0, 2}};
+  CHECK(!VerifyOpenControl(jump, labels));
+  jump[0].operation.emplace(Op::kBranch, 64);
+  jump[0].target = 1;
+  jump[1] = sequence[0];
+  CHECK(VerifyOpenControl(jump, {}));
+  order.ranges = {{Kind::kBlock, 1, 2}, {Kind::kBlock, 0, 1}, {Kind::kBlock, 2, 3}};
+  CHECK(!VerifyOpenControl(sequence, order));
+  order.ranges = {{Kind::kBlock, 0, 2}};
+  CHECK(!VerifyOpenControl(sequence, order));
+  sequence[1].operation.emplace(Op::kTailCall, 64);
+  CHECK(VerifyOpenControl(sequence, order));
+
+  // A callback on a short-circuit path, followed by a conditional latch.
+  graph[1].operation.emplace(Op::kNonzero, 64, 0, 2);
+  graph[0].target = graph[1].target = 3;
+  graph[2].operation.emplace(Op::kCall, 64);
+  graph[3].operation.emplace(Op::kNonzero, 64, 0, 3);
+  graph[3].target = 0;
+  layout = native::PlanControl(graph);
+  CHECK(VerifyOpenControl(graph, layout));
+  CHECK(layout.points[0].after != native::PredicateJoin::kLeaf);
+  layout.points[0].after = layout.points[0].after == native::PredicateJoin::kOr
+                               ? native::PredicateJoin::kAnd : native::PredicateJoin::kOr;
+  CHECK(!VerifyOpenControl(graph, layout));
+  layout = native::PlanControl(graph);
+  graph[3].target = 2;
+  CHECK(!VerifyOpenControl(graph, layout));
+  graph[3].operation.emplace(Op::kBranch, 64);
+  graph[3].target = 3;
+  CHECK(!VerifyOpenControl(graph, layout));
+}
+
 void TestProjectedGuardOwnership() {
   using native::Transfer;
   // The inner CBZ leaves the loop through the first RET. Once emitted as a
@@ -1142,6 +1249,7 @@ void TestProjectedGuardOwnership() {
   graph[7].operation.emplace(Op::kReturn, 64);
   auto projected = [](const auto& points) {
     const auto layout = native::PlanControl(points);
+    CHECK(native::VerifyOpenControl(points, layout));
     const auto& steps = layout.points;
     CHECK(steps[1].transfer == Transfer::kReturn);
     CHECK(steps[4].transfer == Transfer::kGuard);
@@ -11415,6 +11523,7 @@ int main(int argc, char** argv) {
   TestScalarLane();
   TestScalarSaturation();
   TestSharedReturnPath();
+  TestOpenControlReplay();
   TestProjectedGuardOwnership();
   TestJoinOwnership();
   TestRegisterExitEdges();
