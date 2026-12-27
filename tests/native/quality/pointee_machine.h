@@ -26,6 +26,7 @@ struct StackOrigin {
 };
 
 struct Observation {
+  std::vector<std::size_t> entry_reads;
   std::map<std::size_t, StackOrigin> origins;  // Reload PC -> intact stack write.
   std::vector<artifact::LocalDereference> sites;
   Json computed = Json::array();
@@ -226,6 +227,8 @@ inline Observation Inspect(std::string_view code) {
       const bool indexed = origin.kind == Kind::kIndexed;
       if (indexed && a.index.width)
         return fail(pc, "second_address_index");
+      if (origin.kind == Kind::kEntry && !origin.site && a.read)
+        result.entry_reads.push_back(pc);
       if (origin.kind == Kind::kComputed) {
         result.computed.push_back({{"offset", pc}, {"definition", origin.site},
                                    {"word", Word(code, origin.site)}, {"base", base},

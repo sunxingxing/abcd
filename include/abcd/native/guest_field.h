@@ -54,6 +54,9 @@ struct GuestField {
   }
 };
 
+// A word observed as a guest address. The caller still receives raw bits.
+using GuestAddressField = GuestField<64>;
+
 // A scalar element view, never a host pointer. Computing a subscript
 // performs no access and preserves wrapping guest address arithmetic.
 template <unsigned Bits>

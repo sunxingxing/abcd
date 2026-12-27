@@ -24,6 +24,7 @@ struct Pointer {
 };
 
 struct Evidence {
+  std::vector<std::size_t> entry_reads;
   Pointer local, argument;
   artifact::LocalDereference site{};
   artifact::AddressMember remote{};
@@ -163,6 +164,7 @@ inline bool Inspect(Evidence& evidence, std::string_view code, std::optional<std
     if (!a.read || transferred || dst == 31) return fail("unexpected_access");
     const auto origin = regs[base];
     if (call && origin.kind == Kind::kEntry && a.bits == 64) {
+      evidence.entry_reads.push_back(pc);
       assign({Kind::kPointer, {pc, {}}});
       continue;
     }
@@ -296,6 +298,9 @@ inline void Score(Json& row, std::string_view code, std::string_view callee, std
   const bool exact = sites && arguments && matched == expected.has_value() &&
                      published == static_cast<std::size_t>(matched);
   count("verified_pointee_calls", verified, 1);
+  pointee_evidence::ScorePointerField(row, code, source, e.entry_reads,
+      verified && e.entry_reads.size() == 1 && e.entry_reads.front() == e.local.definition &&
+      e.local.definition == e.argument.definition);
   count("exact_pointee_calls", exact, 1);
   count("call_pointee_layouts", matched, expected.has_value());
   count("published_call_pointee_layouts", matched, published);
@@ -343,6 +348,23 @@ inline void Check() {
   check(row, "verified_pointee_calls", 1);
   check(row, "exact_pointee_calls", 1);
   check(row, "rendered_call_pointees", 1);
+  check(row, "pointer_fields", 0);
+  {
+    auto typed = good;
+    typed.scalar_fields = 1;
+    const artifact::AddressMembers root{{0, 64, true, false, {.address = true}}};
+    typed.parameter_layouts = {{0, 0, {}, std::make_shared<const artifact::AddressMembers>(root), false}};
+    const string declaration = "const abcd::native::GuestAddressField field0{address0};";
+    const string raw = "s.load_le<64>(address0, false, true)";
+    typed.text.replace(typed.text.find(raw), raw.size(), "field0.load_le(s)");
+    typed.text.insert(0, declaration);
+    check(score(direct, 12, typed), "pointer_fields", 1);
+    check(score(words({0xf9400409, 0xb9400521, 0xaa0903e0, tail}), 12, typed), "pointer_fields", 0);
+    typed.text.insert(0, declaration);
+    check(score(direct, 12, typed), "published_pointer_fields", 1, 2);
+    typed.text += "field0.load_le(s);";
+    check(score(direct, 12, typed), "pointer_fields", 0);
+  }
   auto reject = [&](auto change) {
     auto bad = good;
     change(bad);

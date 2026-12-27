@@ -196,6 +196,9 @@ void CheckForwarding() {
     const auto call = s.text.find("effect_5(s,pointee1.address)");
     Check(read < copy && copy < call && call != string::npos);
     const AddressMembers root{{0, 64, true, false, {.address = true}}};
+    Check(s.scalar_fields == 1 &&
+          s.text.find("constabcd::native::GuestAddressFieldfield0{address0};") != string::npos &&
+          s.text.find("loaded_address1=field0.load_le(s);") < read);
     Check(s.parameter_layouts.size() == 1 && s.parameter_layouts[0].members &&
           *s.parameter_layouts[0].members == root && s.address_fields.empty());
   });

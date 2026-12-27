@@ -165,6 +165,35 @@ inline bool Rendered(const artifact::ReloadedPointeeLayout& layout,
   return true;
 }
 
+// Both corpora use X0 as the enclosing object. The independent walk
+// distinguishes a direct use from reloading a pointer through the frame.
+inline void ScorePointerField(Json& row, std::string_view code, const artifact::Source* source,
+                              const std::vector<std::size_t>& reads, bool consumed) {
+  const auto access = reads.size() == 1 ? DecodeTransfer(Word(code, reads.front())) : std::nullopt;
+  const bool expected = consumed && access && access->read && access->bits == 64 && !access->index.width;
+  string text = source ? source->text : "";
+  std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; });
+  constexpr std::string_view type = "abcd::native::GuestAddressField";
+  std::size_t declarations = 0;
+  for (auto at = text.find(type); at != string::npos; at = text.find(type, at + type.size()))
+    ++declarations;
+  bool matched = false;
+  if (expected && source && source->scalar_fields == 1 && source->parameter_layouts.size() == 1) {
+    const auto& layout = source->parameter_layouts.front();
+    const auto delta = access->displacement;
+    const artifact::AddressMembers root{{delta, 64, true, false, {.address = true}}};
+    const string offset = delta ? (delta > 0 ? "+" : "") + std::to_string(delta) + "ull" : "";
+    const auto declaration = text.find("const" + string(type) + "field0{address0" + offset + "};");
+    const string load = "loaded_address" + std::to_string(reads.front() / 4 + 1) + "=field0.load_le(s);";
+    const auto site = text.find(load);
+    matched = !layout.base && !layout.displacement && !layout.index.width && layout.members &&
+              *layout.members == root && declaration < site && site != string::npos &&
+              text.find("field0.load_le(s)") == text.rfind("field0.load_le(s)");
+  }
+  row["metrics"]["pointer_fields"] = {{"matched", unsigned(matched)}, {"total", unsigned(expected)}};
+  row["metrics"]["published_pointer_fields"] = {{"matched", unsigned(matched)}, {"total", declarations}};
+}
+
 inline void Score(Json& row, std::string_view code, const artifact::Source* source) {
   auto observed = Inspect(code);
   const bool decoded = !observed.failure;
@@ -190,6 +219,11 @@ inline void Score(Json& row, std::string_view code, const artifact::Source* sour
     row["metrics"][name] = {{"matched", matched}, {"total", total}};
   };
   ratio("verified_pointees", verified, 1);
+  ScorePointerField(row, code, source, observed.entry_reads,
+                    verified && observed.entry_reads.size() == 1 &&
+                    std::ranges::any_of(observed.sites, [&](const auto& site) {
+                      return site.definition == observed.entry_reads.front();
+                    }));
 
   // Each expected key is unique (instruction PC or load PC). Consume it
   // only on a full match, so duplicate and conflicting rows cost precision

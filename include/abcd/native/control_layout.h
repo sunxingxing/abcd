@@ -532,7 +532,7 @@ struct ControlLayout {
   std::vector<std::size_t> repeated_elements;
   void PlanRepeatedElements(std::uint32_t mixed);
   std::size_t RepeatedElement(unsigned base, artifact::AddressIndex index) const;
-  // One fixed local interval read and written through this entry. Its
+  // One fixed local interval with repeated accesses or a pointer use. Its
   // coordinates belong to the final parameter layout, not a record.
   std::uint32_t scalar_fields = 0;
   std::uint32_t index_inputs = 0;

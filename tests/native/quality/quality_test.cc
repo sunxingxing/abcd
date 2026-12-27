@@ -2421,15 +2421,19 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 33;
+  report["schema"] = 34;
   report["pointee_calls"]["contract"] = {
       {"verified_pointee_calls", "Linked argument, field operand and independent callee observation."},
+      {"pointer_fields", "Single entry field load used directly for a local access and a call."},
+      {"published_pointer_fields", "Verified entry pointer loads among all emitted guest address fields."},
       {"exact_pointee_calls", "Every local and remote use and layout agrees, including rejection cases."},
       {"call_pointee_layouts", "One pointer identity supports disjoint local and callee fields."},
       {"published_call_pointee_layouts", "Published definitions, operand indices, fields and write agree."},
       {"rendered_call_pointees", "Local field and by-value argument use their own materialized views."}};
   report["pointees"]["contract"] = {
       {"verified_pointees", "Independent instruction walk covers all memory bases in the function."},
+      {"pointer_fields", "Single entry field load used directly as an address."},
+      {"published_pointer_fields", "Verified entry pointer loads among all emitted guest address fields."},
       {"local_dereferences", "Physical load, transfer, access interpretation and original index definition."},
       {"pointee_layouts", "Disjoint member intervals and stride per observed pointer definition."},
       {"exact_pointees", "Every observed site and layout matches with no extras or duplicates."},
@@ -2693,7 +2697,8 @@ int Main(int argc, char** argv) {
            {"guest_pointee_returns", 400}, {"guest_pointee_buffers", 400}, {"matching_trials", 400},
            {"recompiled", 50}, {"executed", 50}, {"abi_signature", 50}, {"machine_abi_signature", 50},
            {"verified_pointee_calls", 40}, {"exact_pointee_calls", 40}, {"call_pointee_layouts", 20},
-           {"published_call_pointee_layouts", 20}, {"rendered_call_pointees", 20}}) {
+           {"published_call_pointee_layouts", 20}, {"rendered_call_pointees", 20},
+           {"pointer_fields", 24}, {"published_pointer_fields", 24}}) {
     const auto& score = pointee_calls.at("metrics").at(key);
     Require(score.at("matched") == total && score.at("total") == total,
             string("incomplete cross-function evidence for ") + key + ": " + score.dump());
@@ -2713,6 +2718,8 @@ int Main(int argc, char** argv) {
     require_pointees(key, 60);
   for (const auto* key : {"local_dereferences", "published_local_dereferences"})
     require_pointees(key, 160);
+  for (const auto* key : {"pointer_fields", "published_pointer_fields"})
+    require_pointees(key, 40);
   for (const auto* key : {"pointee_layouts", "published_pointee_layouts"})
     require_pointees(key, 42);
   for (const auto* key : {"reloaded_pointee_layouts", "published_reloaded_pointee_layouts",

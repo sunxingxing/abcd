@@ -1544,7 +1544,9 @@ void DeclareAddressViews(string& body, const native::ControlLayout& plan) {
     for (const auto& shape : plan.parameter_layouts) {
       if (!(plan.scalar_fields & (1u << shape.base))) continue;
       const auto& field = shape.members->front();
-      body += "  const abcd::native::GuestField<" + to_string(field.bits) + "> field" +
+      const auto type = field.uses.address && field.bits == 64 ? "GuestAddressField" :
+                        "GuestField<" + to_string(field.bits) + ">";
+      body += "  const abcd::native::" + type + " field" +
               to_string(shape.base) + "{" + Adjusted(InputAddress(shape.base), field.displacement) + "};\n";
     }
   }

@@ -166,7 +166,7 @@ struct CallLayouts {
   }
 };
 
-void Single(std::vector<ParameterLayout>& result, const Flow& flow, const ControlLayout& layout,
+void Single(std::vector<ParameterLayout>& result, const Flow& flow, ControlLayout& layout,
             unsigned base, std::size_t slot, bool derived) {
   const auto* use = derived ? &layout.address_uses[slot] : nullptr;
   const auto site = use ? use->site : slot;
@@ -188,6 +188,11 @@ void Single(std::vector<ParameterLayout>& result, const Flow& flow, const Contro
   auto uses = op.op == Op::kLoad ? artifact::MemberUses::Read(access.bits, op.bits, access.sign)
                                   : artifact::MemberUses{};
   uses.address = layout.LoadedAddress(site);
+  // A proven pointer use gives even a single transfer a field identity.
+  // The pointee belongs to its own definition, never to this interval.
+  if (uses.address && !term.width && op.op == Op::kLoad && access.bits == 64 &&
+      op.PlainFieldTransfer() && !access.Writeback())
+    layout.scalar_fields |= 1u << base;
   members->push_back({offset, access.bits, op.op == Op::kLoad, op.op == Op::kStore, uses});
   result.push_back({base, 0, term, std::move(members), false});
 }
