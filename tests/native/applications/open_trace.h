@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <fstream>
 #include <map>
@@ -187,11 +188,64 @@ stop:
 )";
 }
 
+// Independent oracle for the plain load/store encodings exercised here.
+// Consume the guest CPU dump before the instruction, never the decoded IR.
+inline void Access(std::istream& log, std::ostream& out, Address pc, unsigned word, unsigned calls) {
+  const bool pair = (word & 0x3a000000u) == 0x28000000u;
+  if (!pair && (word & 0x3a000000u) != 0x38000000u) return;
+  auto field = [&](const string& name) {
+    string token;
+    Require(bool(log >> token) && token.starts_with(name), "missing CPU field " + name);
+    Address value;
+    const auto end = token.data() + token.size();
+    auto result = std::from_chars(token.data() + name.size(), end, value, 16);
+    Require(result.ec == std::errc{} && result.ptr == end, "invalid CPU field " + name);
+    return value;
+  };
+  Require(field("PC=") == pc, "CPU dump at wrong instruction");
+  std::array<Address, 32> regs;
+  for (unsigned i = 0; i < 31; ++i)
+    regs[i] = field(string(i < 10 ? "X0" : "X") + std::to_string(i) + "=");
+  regs[31] = field("SP=");
+  const auto flags = field("PSTATE=") & 0xf0000000;
+  const auto base = (word >> 5) & 31;
+  const bool vector = word & (1u << 26);
+  const auto size = word >> 30;
+  const auto scale = pair ? (vector ? 2 + size : 2 + (size >> 1))
+                           : (vector && (word & (1u << 23)) ? 4 : size);
+  const auto bytes = 1u << scale;
+  Address address = regs[base];
+  if (pair) {
+    if (((word >> 23) & 3) != 1)
+      address += Address(int(((word >> 15) & 127) ^ 64) - 64) * bytes;
+  } else if (word & (1u << 24)) {
+    address += ((word >> 10) & 4095) * bytes;
+  } else if (word & (1u << 21)) {
+    const auto index = (word >> 16) & 31;
+    Address offset = index == 31 ? 0 : regs[index];
+    if (!(word & (1u << 13))) {
+      offset &= 0xffffffff;
+      if ((word & (1u << 15)) && (offset >> 31)) offset |= 0xffffffff00000000ull;
+    }
+    address += offset << ((word & (1u << 12)) ? scale : 0);
+  } else if (((word >> 10) & 3) != 1) {
+    address += Address(int(((word >> 12) & 511) ^ 256) - 256);
+  }
+  for (unsigned half = 0; half <= unsigned(pair); ++half) {
+    out << pc << ' ' << calls << ' ' << address + half * bytes << ' ' << bytes << ' '
+        << !(word & (1u << 22)) << ' ' << half << ' ' << flags;
+    for (auto reg : regs) out << ' ' << reg;
+    out << '\n';
+  }
+}
+
 // Read the guest PC (second field inside brackets), never the host code pointer.
 // One instruction per block with chaining disabled exposes both ends of each
 // crossing, including B/BR tail transfers which leave no link in X30.
-inline void Crossings(std::istream& log, std::ostream& edges, Address entry, Address size) {
+inline void Crossings(std::istream& log, std::ostream& edges, Address entry, Address size,
+                      std::ostream& accesses, const string& image) {
   string line;
+  unsigned calls = 0;
   Address previous = 0, resume = entry;
   bool inside = false, entered = false;
   while (std::getline(log, line)) {
@@ -205,11 +259,19 @@ inline void Crossings(std::istream& log, std::ostream& edges, Address entry, Add
     const auto parsed = std::from_chars(line.data() + first + 1, end, pc, 16);
     Require(parsed.ec == std::errc{} && parsed.ptr == end, "invalid guest PC");
     const bool current = pc >= entry && pc - entry < size;
+    if (current) {
+      Require(pc >= text && !(pc & 3) && pc - text + 4 <= image.size(), "bad instruction address");
+      unsigned word = 0;
+      for (unsigned i = 0; i < 4; ++i)
+        word |= unsigned(static_cast<unsigned char>(image[pc - text + i])) << (8 * i);
+      Access(log, accesses, pc, word, calls);
+    }
     if (current && !inside) {
       Require(pc == resume, "unexpected guest entry or resume");
       entered = true;
     } else if (!current && inside) {
       edges << previous << ' ' << pc << '\n';
+      ++calls;
       resume = previous + 4;
     }
     previous = pc;
@@ -282,7 +344,7 @@ inline void Probe(const Entries& entries, const string& bytes, const Json& row, 
     try {
       static const auto step = RunChecked({"qemu-aarch64", "-help"}).find("-one-insn-per-tb") !=
           string::npos ? "-one-insn-per-tb" : "-singlestep";
-      return cli_fixture::Run({"qemu-aarch64", step, "-d", "exec,nochain", "-D",
+      return cli_fixture::Run({"qemu-aarch64", step, "-d", "exec,cpu,nochain", "-D",
                                "boundary.log", "./boundary"});
     } catch (const std::exception& error) {
       throw std::runtime_error(name + " boundary execution: " + error.what());
@@ -293,7 +355,10 @@ inline void Probe(const Entries& entries, const string& bytes, const Json& row, 
   std::ofstream edges;
   edges.exceptions(std::ios::failbit | std::ios::badbit);
   edges.open(path + ".edges");
-  Crossings(log, edges, at, entry.bytes);
+  std::ofstream accesses;
+  accesses.exceptions(std::ios::failbit | std::ios::badbit);
+  accesses.open(path + ".access");
+  Crossings(log, edges, at, entry.bytes, accesses, bytes);
   std::ofstream trace;
   trace.exceptions(std::ios::failbit | std::ios::badbit);
   trace.open(path, std::ios::binary);

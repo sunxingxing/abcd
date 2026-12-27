@@ -56,12 +56,68 @@ void Match(const Snapshot& expected, const Snapshot& actual) {
   if (actual.vectors != expected.vectors) throw "SIMD";
   if (actual.memory != expected.memory) throw "visible memory";
 }
-enum class Trial { kNormal, kStop, kThrow, kFault };
+struct MemoryFault { u64 pc; unsigned half; };
+struct AccessTrace final : RegisterState::AccessObserver {
+  struct Access {
+    u64 pc, address;
+    unsigned calls, bytes;
+    bool write;
+    unsigned half;
+    u64 flags;
+    std::array<u64, 32> regs;
+  };
+  std::vector<Access> events;
+  unsigned current = 0, fail = 0;
+  unsigned calls = 0;
+  Snapshot before{};
+  explicit AccessTrace(const std::string& path) {
+    std::ifstream input(path + ".access");
+    if (!input) throw "missing access trace";
+    while (!(input >> std::ws).eof()) {
+      Access row;
+      if (!(input >> row.pc >> row.calls >> row.address >> row.bytes >> row.write >> row.half >> row.flags))
+        throw "bad access trace";
+      for (auto& value : row.regs)
+        if (!(input >> value)) throw "truncated register file";
+      events.push_back(row);
+    }
+  }
+  void Before(const RegisterState& s, u64 address, unsigned bytes, bool write) override {
+    if (current >= events.size()) throw "extra memory access";
+    const auto& event = events[current++];
+    if (calls != event.calls) throw "access crossed an external call";
+    if (event.address != address || event.bytes != bytes || event.write != write)
+      throw "wrong memory transfer";
+    // The first integer store of STP is already visible at the second
+    // callback, even when the second transfer is about to fail.
+    if (write && event.half) {
+      const auto word = event.pc - image;
+      const unsigned first = linked.at(word) & 31;
+      if (!(linked.at(word + 3) & 4)) {
+        const auto value = first == 31 ? 0 : event.regs[first];
+        for (unsigned i = 0; i < bytes; ++i)
+          if (s.memory.at(address - bytes + i) != ((value >> (8 * i)) & 255))
+            throw "missing first pair write";
+      }
+    }
+    if (fail && fail != current) return;
+    for (unsigned i = 0; i < 31; ++i)
+      if (event.regs[i] != s.*registers[i]) throw "pre-access register mismatch";
+    if (event.regs[31] != s.sp || event.flags != (u64(8 * s.n + 4 * s.z + 2 * s.c + s.v) << 28))
+      throw "pre-access SP or flags mismatch";
+    if (fail) {
+      before = Observe(s, event.pc);
+      throw MemoryFault{event.pc, event.half};
+    }
+  }
+};
+enum class Trial { kNormal, kStop, kThrow, kFault, kMemory };
 struct Exception { unsigned event; u64 pc; };
 struct Fault { unsigned event; u64 target; };
 struct Environment {
   std::FILE* input;
   std::ifstream& edges;
+  AccessTrace& trace;
   unsigned stop;
   Trial mode;
   unsigned calls = 0;
@@ -97,6 +153,9 @@ struct Environment {
     if (s.x30 != pc + 4 || s.x30 == finish) throw "invalid resume";
     Match(Read(), Observe(s, target));
     if (!stop) sites.insert(pc);
+    // Environment accesses belong to the opaque callback, not the subject.
+    auto* observer = s.observer;
+    s.observer = nullptr;
     if (target == populate_entry) {
       s.x0 = s.load_le<64>(visible + 3080, false, true) == 0;
       s.store_le<64>(visible + 3080, s.x30, false, true);
@@ -114,6 +173,8 @@ struct Environment {
     s.n = s.v = true;
     s.c = s.z = false;
     s.vectors[0].fill(0x5a5a5a5a5a5a5a5aull);
+    s.observer = observer;
+    ++trace.calls;
     if (++calls != stop) return true;
     Interrupt(s, pc, target);
     return false;
@@ -142,11 +203,17 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter) {
   auto& s = *storage;
   std::copy(linked.begin(), linked.end(), s.memory.begin() + image);
   std::ifstream edges(std::string(path) + ".edges");
+  AccessTrace trace(path);
   auto run = [&](unsigned stop, Trial mode) {
     std::rewind(input);
     edges.clear();
     edges.seekg(0);
-    Environment env{input, edges, stop, mode};
+    const bool memory = mode == Trial::kMemory;
+    Environment env{input, edges, trace, memory ? 0 : stop, mode};
+    trace.calls = 0;
+    trace.current = 0;
+    trace.fail = memory ? stop : 0;
+    s.observer = memory || !stop ? &trace : nullptr;
     try {
       const auto row = env.Read();
       if (row.destination != entry) throw "wrong function";
@@ -161,7 +228,15 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter) {
       std::copy(row.memory.begin(), row.memory.end(), s.memory.begin() + visible);
       try {
         adapter(s, env);
+        if (memory || (!stop && trace.current != trace.events.size())) throw "missing memory event";
         if (mode == Trial::kThrow || mode == Trial::kFault) throw "lost abrupt completion";
+      } catch (MemoryFault fault) {
+        if (!memory || trace.current != stop || env.ended ||
+            fault.pc != trace.events.at(stop - 1).pc || fault.half != trace.events.at(stop - 1).half)
+          throw "wrong memory interruption";
+        Match(trace.before, Observe(s, fault.pc));
+        if (!std::equal(linked.begin(), linked.end(), s.memory.begin() + image)) throw "image write";
+        return;
       } catch (Exception e) {
         if (mode != Trial::kThrow || e.event != stop || e.pc != env.interrupted_pc)
           throw "wrong exception";
@@ -195,6 +270,13 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter) {
     run(i, Trial::kFault);
     ++completed;
   }
-  std::printf(" %u\n", completed);
+  unsigned writes = 0, seconds = 0, faults = 0;
+  for (const auto& event : trace.events) {
+    run(faults + 1, Trial::kMemory);
+    ++faults;
+    writes += event.write;
+    seconds += event.half;
+  }
+  std::printf(" %u %u %u %u\n", completed, faults, writes, seconds);
   std::fclose(input);
 }

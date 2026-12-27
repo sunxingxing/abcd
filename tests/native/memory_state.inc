@@ -57,6 +57,12 @@ struct RegisterState {
   bool last_stack = false;
   unsigned accesses = 0;
   int fault = -1;
+#ifdef ABCD_TEST_ACCESS_TRACE
+  struct AccessObserver {
+    virtual void Before(const RegisterState&, u64, unsigned, bool) = 0;
+  };
+  AccessObserver* observer = nullptr;
+#endif
 
   void check(u64 address, unsigned bytes, bool stack, bool tag) {
     last_tag_check = tag;
@@ -73,6 +79,9 @@ struct RegisterState {
   using Data = std::conditional_t<bits == 128, std::array<u64, 2>, u64>;
   template <unsigned bits, bool Big>
   Data<bits> read(u64 address, bool stack, bool tag) {
+#ifdef ABCD_TEST_ACCESS_TRACE
+    if (observer) observer->Before(*this, address, bits / 8, false);
+#endif
     check(address, bits / 8, stack, tag);
     Data<bits> result{};
     for (unsigned i = 0; i < bits / 8; ++i) {
@@ -87,6 +96,9 @@ struct RegisterState {
   }
   template <unsigned bits, bool Big>
   void write(u64 address, Data<bits> value, bool stack, bool tag) {
+#ifdef ABCD_TEST_ACCESS_TRACE
+    if (observer) observer->Before(*this, address, bits / 8, true);
+#endif
     check(address, bits / 8, stack, tag);
     for (unsigned i = 0; i < bits / 8; ++i) {
       u64 word;

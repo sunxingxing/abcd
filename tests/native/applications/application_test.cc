@@ -479,7 +479,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
     std::ofstream out;
     out.exceptions(std::ios::failbit | std::ios::badbit);
     out.open("adapters.cc");
-    out << "#define ABCD_TEST_MEMORY_BYTES " << open_trace::text + bytes.size() << "\n"
+    out << "#define ABCD_TEST_ACCESS_TRACE\n#define ABCD_TEST_MEMORY_BYTES " << open_trace::text + bytes.size() << "\n"
         << quality::HostRuntime(tools.native / "memory_state.inc");
     for (const auto* name : {"allocate_pages", "take_nearest", "lookup", "populate"}) {
       const auto found = std::ranges::find_if(symbols, [&](const auto& pair) { return pair.second.name == name; });
@@ -513,13 +513,18 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
       if (tail) check_site(tail - 1, true);
       unsigned trials;
       Require(bool(results >> trials) && trials == calls + (tail != 0), "missing completion trials");
+      unsigned faults, writes, seconds;
+      Require(bool(results >> faults >> writes >> seconds) && writes <= faults && seconds <= faults / 2,
+              "invalid memory trace counts");
       Require(observed.size() == record.at("call_summary").at("calls").size(),
               symbol + ": missing dynamic call site");
       record["boundary_trace"] = {{"qemu_matched", true}, {"guest_edges_matched", true},
                                   {"ordinary_calls", calls},
                                   {"observed_offsets", observed}, {"tail", tail != 0},
                                   {"stop_trials", trials}, {"exception_trials", trials},
-                                  {"fault_trials", trials}};
+                                  {"fault_trials", trials}, {"memory_fault_trials", faults},
+                                  {"memory_reads", faults - writes}, {"memory_writes", writes},
+                                  {"second_transfers", seconds}};
     }
     for (const auto& record : functions)
       Require(record.contains("open_adapter") == record.contains("boundary_trace"), "missing trace");
