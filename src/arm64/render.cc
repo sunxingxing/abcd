@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <charconv>
 #include <span>
 #include <unordered_set>
 #include <utility>
@@ -2086,6 +2087,9 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     }
     call += load ? ".load" : ".store";
   } else {
+    // Most machine accesses include a base, width and two policy arguments.
+    // Leave space for the destination so publication can reuse this buffer.
+    call.reserve(64);
     call = atomic ? "s.atomic" : load ? "s.load" : "s.store";
   }
   if (signed_field) call += "_signed";
@@ -2250,7 +2254,9 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       return statement;
     }
     if (witness) witness->Publish(half, id);
-    return Reg(id, 64) + " = " + value + ";";
+    value.insert(0, Reg(id, 64) + " = ");
+    value += ';';
+    return value;
   };
   string statement;
   if (op.ConditionalStore() && access.status != kRegisters.zero) {
@@ -2261,8 +2267,12 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                            [&](unsigned half, string value) {
                              return assign(half ? access.second : op.dst, std::move(value), half);
                            });
-  } else
-    statement = load && !access.discard_result ? assign(op.dst, call) : call + ";";
+  } else if (load && !access.discard_result) {
+    statement = assign(op.dst, std::move(call));
+  } else {
+    call += ';';
+    statement = std::move(call);
+  }
   // Keep the faulting access before writeback. Aliasing a writeback
   // register with a transfer register was ruled out by the decoder.
   if (access.Writeback()) {
@@ -3142,6 +3152,9 @@ native::Result Render(const native::StructuredFunction& function) {
                   count, 0, scalar};
   }
   string body;
+  // Reading and open views publish state at instruction boundaries.
+  // One initial allocation also accommodates the observer declarations.
+  if (!plan.reading_calls.empty()) body.reserve(graph.size() * (open ? 64 : 40));
   const auto& selection = plan.scalars.selection;
   auto declare_value = [&](std::uint32_t name, std::size_t indent) {
     body.append(indent, ' ');
@@ -3224,6 +3237,14 @@ native::Result Render(const native::StructuredFunction& function) {
     return Source{std::move(body), count, 0, plan.scalars.interface_facts};
   }
   std::size_t indent = 0;
+  auto begin_address_line = [&](std::string_view prefix, std::uint64_t address) {
+    body.append(indent, ' ');
+    body += prefix;
+    char digits[20];  // decimal UINT64_MAX
+    const auto end = std::to_chars(digits, digits + sizeof digits, address).ptr;
+    body.append(digits, end);
+    body += "ull";
+  };
   auto emit = [&](std::string_view lines) {
     if (!indent) {
       body += lines;
@@ -3726,17 +3747,24 @@ native::Result Render(const native::StructuredFunction& function) {
                 emit("  {\n    const u64 target = " + target + ";\n");
                 break;
               case RequestStep::kPublishLink:
-                emit("    s.x30 = " + Constant(*event->resume, 64) + ";\n");
+                begin_address_line("    s.x30 = ", *event->resume);
+                body += ";\n";
                 break;
               case RequestStep::kInvokeOnState:
               case RequestStep::kTailOnState: {
                 const auto& exit = step == RequestStep::kInvokeOnState ? invoke_exit : tail_exit;
                 // Only the normal reply can resume. Both primitives forward
                 // abrupt payloads unchanged through the host call stack.
-                if (exit.normal == ir::CallRoute::kResume)
-                  emit("    if (!env.call(s, " + Constant(event->pc, 64) + ", target)) return;\n  }\n");
-                else
-                  emit("  return env.tail(s, " + Constant(event->pc, 64) + ", " + target + ");\n");
+                if (exit.normal == ir::CallRoute::kResume) {
+                  begin_address_line("    if (!env.call(s, ", event->pc);
+                  body += ", target)) return;\n";
+                  emit("  }\n");
+                } else {
+                  begin_address_line("  return env.tail(s, ", event->pc);
+                  body += ", ";
+                  body += target;
+                  body += ");\n";
+                }
                 break;
               }
             }
@@ -4117,7 +4145,8 @@ native::Result Render(const native::StructuredFunction& function) {
         vector_guard = true;
       }
       vector_check = *plan.open_call_base + point.Word(i) * 4;
-      emit("  vector_access(env, s, " + Constant(*vector_check, 64) + ");\n");
+      begin_address_line("  vector_access(env, s, ", *vector_check);
+      body += ");\n";
     }
     if (o.element_bits) {
       const auto expression = PackedExpression(o);
@@ -4266,7 +4295,10 @@ native::Result Render(const native::StructuredFunction& function) {
         const auto pc = *plan.open_call_base + point.Word(i) * 4;
         const auto steps = o.TransferSequence().count;
         memory.Site(pc, steps);
-        emit("  memory_site(env, " + Constant(pc, 64) + ", " + to_string(steps) + ");\n");
+        begin_address_line("  memory_site(env, ", pc);
+        body += ", ";
+        body += to_string(steps);
+        body += ");\n";
       }
       emit_statement(MemoryStatement(o, order, point.Word(i) * 4, slot, function, use, i, pairs,
                                      open ? &memory : nullptr));

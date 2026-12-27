@@ -852,6 +852,20 @@ if(ABCD_BUILD_TOOLS)
     endfunction()
     add_native_application(native_application_test ledger native-applications)
     add_native_application(native_route_application_test routes native-routes)
+    set(ABCD_RECOVERY_BASELINE "" CACHE FILEPATH "Optional trusted recovery benchmark executable")
+    if(ABCD_RECOVERY_BASELINE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      add_executable(recovery_candidate tests/bench/recovery.cc)
+      target_include_directories(recovery_candidate PRIVATE src)
+      target_link_libraries(recovery_candidate PRIVATE abcd_native abcd_structure abcd_corpus abcd_process Threads::Threads)
+      add_executable(recovery_comparison_test tests/bench/comparison.cc)
+      target_link_libraries(recovery_comparison_test PRIVATE cli_test_fixture OpenSSL::Crypto)
+      add_dependencies(recovery_comparison_test recovery_candidate native_application_test)
+      add_test(NAME recovery_comparison_test COMMAND recovery_comparison_test
+        "${ABCD_RECOVERY_BASELINE}" $<TARGET_FILE:recovery_candidate>
+        $<TARGET_FILE:native_application_test> "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+      set_tests_properties(recovery_comparison_test PROPERTIES
+        ENVIRONMENT "ABCD_CACHE_DIR=off" RESOURCE_LOCK recovery_measurement)
+    endif()
     add_test(NAME native_quality_test COMMAND native_quality_test
       "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_SOURCE_DIR}/include"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/memory_state.inc"

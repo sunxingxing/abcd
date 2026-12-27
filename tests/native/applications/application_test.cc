@@ -736,17 +736,19 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
 }  // namespace
 
 int main(int argc, char** argv) try {
-  Require(argc == 7, "expected cli compiler include native report application");
+  const bool fixtures = argc == 5 && string(argv[1]) == "--benchmark-inputs";
+  Require(fixtures || argc == 7, "expected cli compiler include native report application");
   for (auto tool : {"ccache", "clang", "aarch64-linux-gnu-ld", "aarch64-linux-gnu-nm",
                     "aarch64-linux-gnu-objcopy", "qemu-aarch64"})
     if (!cli_fixture::Available(tool)) {
       std::cerr << "missing " << tool << '\n';
       return 77;
     }
-  const Tools tools{fs::absolute(argv[1]).string(), argv[2], argv[3], argv[4]};
-  const auto path = fs::absolute(argv[5]);
+  const Tools tools = fixtures ? Tools{"", "", "", fs::absolute(argv[2])}
+                               : Tools{fs::absolute(argv[1]).string(), argv[2], argv[3], argv[4]};
+  const auto path = fs::absolute(argv[fixtures ? 3 : 5]);
   cli_fixture::Workspace workspace;
-  const auto app = Catalog(argv[6]);
+  const auto app = Catalog(argv[fixtures ? 4 : 6]);
   Json report{{"application", app.name}, {"units", app.units}, {"target", "aarch64-linux-gnu"},
               {"compiler", RunChecked({"clang", "--version"})},
               {"linker", RunChecked({"aarch64-linux-gnu-ld", "--version"})},
@@ -755,11 +757,17 @@ int main(int argc, char** argv) try {
               (tools.native / "applications/runtime.S").string(), "-o", "runtime.o"});
   for (string language : {"c17", "c++20"})
     for (string level : {"-O0", "-O1", "-O2", "-O3", "-Os"}) {
+      if (fixtures) {
+        Build(tools, app, language, level);
+        fs::copy_file(app.name, path / (app.name + "-" + language + level));
+        continue;
+      }
       auto result = Assess(tools, app, language, level);
       std::cout << language << ' ' << level << " recovered " << result.at("business_recovered")
                 << '/' << result.at("business_total") << std::endl;
       report["variants"].push_back(std::move(result));
     }
+  if (fixtures) return 0;
   readability::Assess(report, tools.native / "applications");
   std::ofstream out;
   out.exceptions(std::ios::failbit | std::ios::badbit);
