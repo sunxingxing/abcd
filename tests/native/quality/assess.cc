@@ -817,8 +817,56 @@ struct ChildDeclarations {
   instances::Syntax syntax;
 };
 
+// Entry records are scored against Example::accesses. A pointer used only
+// as a call argument owns a separate declaration, even with the same fields.
+std::size_t ArgumentFields(const Source& source, AddressExpression::Tokens tokens) {
+  for (const auto& layout : source.call_pointee_layouts) {
+    if (layout.definitions.empty() || layout.arguments.empty() || !layout.members ||
+        layout.members->size() < 2) continue;
+    const auto type = "CallRecord" + std::to_string(layout.definitions.front() / 4 + 1);
+    if (tokens[1] != type) continue;
+    std::set<std::size_t> definitions;
+    for (auto index : layout.arguments) {
+      if (index >= source.local_address_uses.size()) return 0;
+      const auto& use = source.local_address_uses[index];
+      const auto* parameter = std::get_if<abcd::artifact::ParameterLayout>(&use.layout);
+      if (!parameter || !parameter->members || parameter->index != AddressIndex{} ||
+          use.index_offset || use.index != AddressIndex{}) return 0;
+      definitions.insert(use.definition);
+    }
+    if (!std::ranges::equal(definitions, layout.definitions)) return 0;
+    for (const auto& access : source.local_dereferences)
+      if (definitions.contains(access.definition)) return 0;
+
+    string declaration = "struct " + type + " { u64 address;";
+    for (const auto& member : *layout.members) {
+      const auto offset = std::to_string(member.displacement);
+      declaration += "abcd::native::GuestField<" + std::to_string(member.bits) + "> field_" +
+                     offset + "{address" + (member.displacement ? "+" + offset + "ull" : "") + "};";
+    }
+    declaration += "};";
+    string_view rest(declaration);
+    while (!rest.empty()) {
+      if (tokens.empty() || tokens.front() != NextToken(rest)) return 0;
+      tokens = tokens.subspan(1);
+    }
+    for (auto pc : definitions) {
+      const auto id = std::to_string(pc / 4 + 1);
+      const string name = "pointee" + id, address = "loaded_address" + id;
+      const std::array<string_view, 7> binding{"const", type, name, "{", address, "}", ";"};
+      const auto found = std::ranges::search(tokens, binding);
+      if (found.empty()) return 0;
+      const std::array<string_view, 4> argument{",", name, ".", "address"};
+      if (std::ranges::search(found.end(), tokens.end(), argument.begin(), argument.end()).empty())
+        return 0;
+    }
+    return layout.members->size();
+  }
+  return 0;
+}
+
 ChildDeclarations InspectGuestFields(Json& row, const Example& example, string_view source,
-                                     const subobjects::Forest& forest = {}) {
+                                     const subobjects::Forest& forest = {}, const Source* facts = nullptr) {
   const auto expected = ExpectedRecords(example);
   ChildDeclarations declarations_seen;
   std::map<string, ChildView> children;
@@ -857,12 +905,18 @@ ChildDeclarations InspectGuestFields(Json& row, const Example& example, string_v
     if (access.signed_result)
       signed_loads.emplace("record" + std::to_string(access.base) + ".field_" +
           std::to_string(access.displacement), "load_signed_le<" + std::to_string(access.signed_result) + ">");
+  std::set<string_view> arguments;
   std::size_t records = 0, accesses = 0;
   unsigned depth = 0;
   bool adapter = false;
   for (std::size_t i = 0; i < tokens.size(); ++i) {
     if (tokens[i] == "{") ++depth;
     if (tokens[i] == "}" && depth && --depth == 0) adapter = true;
+    if (facts && !adapter && depth == 1 && tokens[i] == "struct" && i + 1 < tokens.size() &&
+        AddressExpression::Numbered(tokens[i + 1], "CallRecord")) {
+      const auto count = ArgumentFields(*facts, tokens.subspan(i));
+      if (count && arguments.insert(tokens[i + 1]).second) types -= count;
+    }
     if (!adapter && depth && !forest.empty()) {
       const auto token = tokens[i];
       auto& order = declarations_seen.syntax.operations;
@@ -956,6 +1010,9 @@ ChildDeclarations InspectGuestFields(Json& row, const Example& example, string_v
     }
     declarations.Observe(exact);
   }
+  if (!arguments.empty() && expected.empty() && !types && !records && !accesses &&
+      includes == 1 && prefix.starts_with(header) && array_includes == std::size_t(array_first))
+    includes = 0;
   if (!expected.empty() || includes || types || records || accesses)
     row["guest_field_view"] = {{"expected_records", expected.size()}, {"records", records},
         {"declarations", types}, {"method_calls", accesses}, {"headers", includes},
@@ -1989,9 +2046,9 @@ void CheckGuestFieldScoring() {
   const string first = "const u32 value1 = record0.field_0.load_le(s);";
   const string second = "return value1 + record0.field_8.load_le(s);}";
   const string body = entry + view + first + second;
-  auto check = [&](const string& text, const char* key, Score expected) {
+  auto check = [&](const string& text, const char* key, Score expected, const Source* facts = nullptr) {
     Json row;
-    InspectGuestFields(row, example, text);
+    InspectGuestFields(row, example, text, {}, facts);
     cli_fixture::Require(row.at("metrics").at(key) == expected.Report(), string(key) + ": " + row.dump());
   };
   for (const auto* key : {"guest_field_headers", "published_guest_field_headers",
@@ -2000,6 +2057,23 @@ void CheckGuestFieldScoring() {
   for (const auto* key : {"guest_field_widths", "guest_field_origins", "published_guest_fields",
                           "guest_field_loads", "published_guest_field_methods"})
     check(header + body, key, {2, 2});
+  Source calls{};
+  const auto members = std::make_shared<const AddressMembers>(
+      AddressMembers{{0, 32, true, false}, {8, 64, true, false}});
+  calls.local_address_uses = {{16, 24, 3, abcd::artifact::ParameterLayout{0, 0, {}, members, false}}};
+  calls.call_pointee_layouts = {{{16}, {0}, members, {}}};
+  const string argument = "struct CallRecord5 { u64 address;"
+      "abcd::native::GuestField<32> field_0{address};"
+      "abcd::native::GuestField<64> field_8{address + 8ull}; };"
+      "const u64 loaded_address5 = s.load_le<64>(address0, false, true);"
+      "const CallRecord5 pointee5{loaded_address5}; s.x0 = effect_3(s, pointee5.address);";
+  const string mixed = header + entry + argument + view + first + second;
+  check(mixed, "published_guest_fields", {2, 2}, &calls);
+  check(mixed, "published_guest_field_headers", {1, 1}, &calls);
+  check(entry + argument + view + first + second, "guest_field_headers", {0, 1}, &calls);
+  auto damaged = mixed;
+  damaged.replace(damaged.rfind("<32>"), 4, "<64>");
+  check(damaged, "published_guest_fields", {1, 2}, &calls);
   check("", "guest_field_loads", {0, 2});
   check("//" + header + body, "guest_field_headers", {0, 1});
   check(header + header + body, "published_guest_field_headers", {0, 2});
@@ -2069,6 +2143,24 @@ void CheckGuestFieldScoring() {
   check(header + body, "published_guest_field_records", {0, 1});
   check(header + body, "published_guest_fields", {0, 2});
   check(header + body, "published_guest_field_methods", {0, 2});
+  const string isolated = header + entry + argument + "return s.x0;}";
+  check(isolated, "published_guest_fields", {0, 0}, &calls);
+  check(isolated, "published_guest_field_headers", {0, 0}, &calls);
+  check(isolated, "published_guest_fields", {0, 2});
+  check(isolated, "published_guest_field_headers", {0, 1});
+  check(header + isolated, "published_guest_field_headers", {0, 2}, &calls);
+  check(isolated + "GuestField<32> extra;", "published_guest_fields", {0, 1}, &calls);
+  damaged = isolated;
+  damaged.replace(damaged.find("8ull"), 4, "4ull");
+  check(damaged, "published_guest_fields", {0, 2}, &calls);
+  damaged = isolated;
+  damaged.replace(damaged.find("pointee5.address"), 16, "loaded_address5");
+  check(damaged, "published_guest_field_headers", {0, 1}, &calls);
+  calls.call_pointee_layouts.front().arguments = {1};
+  check(isolated, "published_guest_fields", {0, 2}, &calls);
+  calls.call_pointee_layouts.front().arguments = {0};
+  calls.local_dereferences.push_back({16, 20, {0, 32, true, false}});
+  check(isolated, "published_guest_fields", {0, 2}, &calls);
 }
 
 void CheckSubobjectScoring() {
@@ -2910,7 +3002,7 @@ void AssessBodySignature(Json& report, const Example& example, const Source& sou
 void AssessGuestFields(Json& row, const Example& example, const Source* source) {
   const auto forest = subobjects::Expected(example);
   const auto text = source ? string_view(source->text) : string_view{};
-  const auto declarations = InspectGuestFields(row, example, text, forest);
+  const auto declarations = InspectGuestFields(row, example, text, forest, source);
   ScoreSubobjects(row, example, source, forest, declarations);
   ScoreInstances(row, example, source, forest, declarations.syntax);
 }

@@ -130,8 +130,9 @@ void CheckLoads() {
   Exercise(Words({0xf9400403, Branch(1, record_reader)}), [](const Source& s) {
     CHECK(s.local_address_uses.size() == 1 && s.address_arguments.empty());
     Use(s, 0, 0, 4, record_reader);
-    CHECK(s.text.find("read_2(s, loaded_address1)") != string::npos ||
-          s.text.find("effect_2(s, loaded_address1)") != string::npos);
+    CHECK(s.local_dereferences.empty() && s.call_pointee_layouts.size() == 1);
+    CHECK(s.text.find("read_2(s, pointee1.address)") != string::npos ||
+          s.text.find("effect_2(s, pointee1.address)") != string::npos);
     CHECK(s.parameter_layouts.size() == 1);
     for (const auto& shape : s.parameter_layouts) {
       const AddressMembers field{{8, 64, true, false, {.address = true}}};

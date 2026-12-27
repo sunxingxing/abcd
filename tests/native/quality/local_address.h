@@ -7,6 +7,7 @@
 #include "high_product.h"  // Word
 
 #include <algorithm>
+#include <limits>
 #include <optional>
 #include <string_view>
 #include <variant>
@@ -49,16 +50,20 @@ struct Rendering {
 
 // A linked reader after a proven frame join or an intervening external
 // store. A prototype, register mirror or adapter cannot supply the operand.
-inline Rendering InspectText(string_view text, const Reload& reload, std::optional<unsigned> store_bits) {
-  const auto name = "loaded_address" + to_string(reload.definition / 4 + 1);
+inline Rendering InspectText(string_view text, const Reload& reload, std::optional<unsigned> store_bits,
+                             bool record = false) {
+  const auto id = to_string(reload.definition / 4 + 1);
+  const auto name = "loaded_address" + id;
+  const auto type = "CallRecord" + id;
+  const auto view = "pointee" + id;
   const auto slot = "stack_" + to_string(-reload.entry_offset) + "_address";
   const auto raw = reload.offset ? "s.sp+" + to_string(reload.offset) + "ull" : string("s.sp");
   const auto declare = "constu64" + name + "=s.load_le<64>(";
   const auto reader = "read_" + to_string(reload.target) + "(s,";
   const auto effect = "effect_" + to_string(reload.target) + "(s,";
-  const auto operand = name + ");";
+  const auto operand = (record ? view + ".address" : name) + ");";
   const auto write = "s.store_le<" + to_string(store_bits.value_or(0)) + ">(";
-  bool named_slot = false, written = false;
+  bool named_slot = false, written = false, typed = false, constructed = false;
   Rendering result;
   while (!text.empty()) {
     const auto end = text.find('\n');
@@ -74,16 +79,25 @@ inline Rendering InspectText(string_view text, const Reload& reload, std::option
       if (written || result.declared) return {};
       written = true;
     }
+    if (statement.starts_with("structCallRecord")) {
+      if (!record || typed || statement != "struct" + type + "{") return {};
+      typed = true;
+    }
+    if (statement.starts_with("constCallRecord")) {
+      if (!typed || !result.declared || constructed || result.consumed ||
+          statement != "const" + type + view + "{" + name + "};") return {};
+      constructed = true;
+    }
     if (statement.starts_with("constu64loaded_address")) {
       if ((store_bits && !written) || result.declared ||
           (statement != declare + raw + ",true,false);" &&
            !(named_slot && statement == declare + slot + ",true,false);"))) return {};
       result.declared = true;
-    } else if (written && !result.consumed && statement.find("s.load_le<64>(") != string::npos) {
+    } else if ((written || result.declared) && !result.consumed && statement.find("s.load_le<64>(") != string::npos) {
       return {};
     }
     if (statement.find(reader) != string::npos || statement.find(effect) != string::npos) {
-      if (!result.declared || result.consumed ||
+      if (!result.declared || result.consumed || record != constructed ||
           !(statement.ends_with("=" + reader + operand) || statement.ends_with("=" + effect + operand) ||
             statement == effect + operand)) return {};
       result.consumed = true;
@@ -100,13 +114,17 @@ struct Evidence {
 inline Evidence Compare(const Source& source, const Reload& reload, unsigned slot,
                         const argument_layouts::Shape& child, std::optional<unsigned> store_bits) {
   Evidence result;
-  result.rendering = InspectText(source.text, reload, store_bits);
+  const bool record_expected = child.members.size() > 1;
+  result.rendering = InspectText(source.text, reload, store_bits, record_expected);
+  const bool consumed = result.rendering.consumed;
+  if (record_expected || !source.call_pointee_layouts.empty()) result.rendering.consumed = false;
   if (source.local_address_uses.size() != 1) return result;
   if (std::ranges::any_of(source.address_arguments, [&](const auto& argument) {
         return argument.offset == reload.call && argument.argument == slot;
       })) return result;
   const auto& use = source.local_address_uses.front();
-  result.site = use.definition == reload.definition && use.offset == reload.call && use.target == reload.target;
+  result.site = use.definition == reload.definition && use.offset == reload.call && use.target == reload.target &&
+                !use.index_offset && use.index == abcd::artifact::AddressIndex{};
   const auto* layout = std::get_if<ParameterLayout>(&use.layout);
   if (!result.site || !layout || child.Elements() || layout->base != slot ||
       layout->displacement != child.anchor || layout->index != child.index ||
@@ -115,6 +133,22 @@ inline Evidence Compare(const Source& source, const Reload& reload, unsigned slo
     return a.displacement == b.displacement && a.bits == b.bits && a.read == b.read && a.write == b.write;
   });
   result.uses = *layout->members == child.members;
+  // These probes have exactly one argument and no local pointee fields.
+  // Bind the view to that actual reload, never to its reaching stack store.
+  if (record_expected) {
+    if (!result.uses || child.index.width ||
+        source.call_pointee_layouts.size() != 1) return result;
+    const auto& record = source.call_pointee_layouts.front();
+    if (record.store || record.definitions.size() != 1 || record.definitions.front() != reload.definition ||
+        record.arguments.size() != 1 || record.arguments.front() != 0 || !record.members) return result;
+    result.rendering.consumed = consumed && std::ranges::equal(
+        *record.members, child.members, [&](const auto& actual, auto expected) {
+          if (expected.displacement < 0 ||
+              child.anchor > std::numeric_limits<std::int64_t>::max() - expected.displacement) return false;
+          expected.displacement += child.anchor;
+          return expected.displacement >= 0 && actual == expected;
+        });
+  }
   return result;
 }
 }  // namespace quality::local_address

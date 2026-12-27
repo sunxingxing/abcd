@@ -696,13 +696,16 @@ void PlanCallRecord(ControlLayout& layout, std::optional<std::size_t> store,
                     AddressMembers members) {
   std::vector<ParameterLayout> runs;
   runs.reserve(arguments.size() + 1);
-  runs.push_back({0, 0, {}, std::make_shared<const AddressMembers>(std::move(members)), false});
+  if (!members.empty())
+    runs.push_back({0, 0, {}, std::make_shared<const AddressMembers>(std::move(members)), false});
   for (const auto index : arguments) {
     const auto& use = layout.local_address_uses[index];
     const auto* shape = std::get_if<ParameterLayout>(&use.layout);
     if (!shape || shape->index.width || use.index_offset) return;
     runs.push_back({0, shape->displacement, {}, shape->members, true});
   }
+  // Even a single target can prove a complete record. The merge checks
+  // translated intervals and reuses an unchanged immutable member table.
   auto combined = MergeCallMembers(runs, 0);
   if (!combined || combined->size() < 2) return;
   for (const auto index : arguments)
@@ -764,11 +767,15 @@ void PlanSharedPointees(const Flow& flow, const RegisterFacts& facts,
       fields.insert(fields.end(), uses.begin(), uses.end());
       definitions.push_back(root.definition);
     }
-    if (fields.empty() || (arguments.empty() && (independent || definitions.size() < 2))) continue;
+    if (!fields.empty())
+      std::erase_if(arguments, [&](auto i) { return calls[i].index_offset.has_value(); });
+    if (arguments.empty() && (independent || definitions.size() < 2)) continue;
     if (definitions.size() > 1)
       std::ranges::sort(fields, {}, [](const auto* row) { return row->member.displacement; });
     auto members = CollectPointeeMembers(fields, 0);
-    if (members.empty()) continue;
+    // No direct accesses is distinct from conflicting direct evidence.
+    // Never repair the latter by dropping it and retaining only the calls.
+    if (!fields.empty() && members.empty()) continue;
     std::optional<std::size_t> writer;
     if (store) writer = flow.graph[store->site].Word(store->site) * 4;
     if (writer && !independent && definitions.size() > 1 && members.size() > 1) {
@@ -819,8 +826,12 @@ void PlanPointees(const Flow& flow, const RegisterFacts& facts, ControlLayout& l
   const bool indexed_calls = std::ranges::any_of(calls, [](const auto& use) {
     return use.index_offset.has_value();
   });
-  if ((uses.empty() && !indexed_calls) ||
-      (uses.size() == 1 && !uses.front().index.width && calls.empty())) return;
+  if (uses.empty() && !indexed_calls && calls.size() < 2) {
+    if (calls.empty()) return;
+    const auto* shape = std::get_if<ParameterLayout>(&calls.front().layout);
+    if (!shape || shape->index.width || shape->members->size() < 2) return;
+  }
+  if (uses.size() == 1 && !uses.front().index.width && calls.empty()) return;
   auto definition = [&](std::size_t i) { return calls[i].definition; };
   std::vector<std::size_t> by_definition;
   by_definition.reserve(calls.size());
@@ -860,13 +871,11 @@ void PlanPointees(const Flow& flow, const RegisterFacts& facts, ControlLayout& l
       for (auto arg : args) layout.pointee_elements.push_back({*calls[arg].index_offset, slot});
     layout.pointee_layouts.push_back({root, stride, std::move(members)});
   }
-  if (!uses.empty()) {
-    // A call on an element neither contributes to nor invalidates a
-    // separate fixed view of the base. Reuse the sorted index in place.
-    if (indexed_calls)
-      std::erase_if(by_definition, [&](auto i) { return calls[i].index_offset.has_value(); });
+  // Keep indexed operands in the grouping so a mixed call-only root
+  // cannot manufacture a fixed type by discarding a dynamic observation.
+  if (!uses.empty() || !indexed_calls ||
+      std::ranges::any_of(calls, [](const auto& use) { return !use.index_offset; }))
     PlanSharedPointees(flow, facts, layout, order, by_definition);
-  }
   auto& elements = layout.pointee_elements;
   if (elements.size() > 1) {
     std::ranges::sort(elements, {}, &ControlLayout::PointeeSite::offset);

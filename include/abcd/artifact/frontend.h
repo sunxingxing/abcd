@@ -274,8 +274,8 @@ struct ReloadedPointeeLayout {
   std::vector<std::size_t> definitions;
   AddressMembers members;
 };
-// A local access and one or more by-value calls observe the same
-// pointer shape. Arguments index Source::local_address_uses. A shared
+// By-value calls and any direct accesses observe a common pointer
+// shape. Arguments index Source::local_address_uses. A shared
 // frame write is required only for multiple physical load definitions.
 struct CallPointeeLayout {
   std::vector<std::size_t> definitions;

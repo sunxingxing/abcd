@@ -48,8 +48,8 @@ struct Step {
   bool stack = false;
 };
 
-// A single-access leaf occupies one step in the execution trace. The
-// linked caller branches to it, while a fault prefix stops inside it.
+// A leaf occupies a contiguous interval in the execution trace. The
+// linked caller branches to it, while a fault prefix can stop inside it.
 struct Call {
   std::size_t step;
   unsigned offset;
@@ -59,6 +59,7 @@ struct Call {
   bool writer = false;
   Json independent = Json::array();
   Json index = Json::object();
+  std::size_t accesses = 1;
 };
 
 struct Probe {
@@ -261,6 +262,20 @@ std::vector<Probe> CallProbes() {
   const Json single = Json::array({
       {{"displacement", 0}, {"bits", 64}, {"read", true}, {"write", false}}});
   return {
+      // Both fields are read by the leaf. The caller must never perform
+      // either access while constructing its typed view.
+      {.name = "callee_record", .steps = {pointer, {"ldr w2,[x3]"}, read},
+       .call = Call{.step = 1, .offset = 4, .definition = 0, .sites = Json::array(),
+                    .layouts = layout(0, word, signed_word), .accesses = 2}},
+      // buffer -> +64 -> +96. Each pointer read has a separate fault
+      // boundary; the callee fields describe only the second result.
+      {.name = "nested_callee_record",
+       .steps = {save, {"ldr x6,[x3]"}, {"ldr x3,[x6]"}, {"ldr w2,[x3]"}, read, restore},
+       .frame = true,
+       .call = Call{.step = 3, .offset = 16, .definition = 12,
+                    .sites = sites(8, 12, {{"displacement", 0}, {"bits", 64}, {"read", true},
+                                           {"write", false}, {"uses", {{"address", true}}}}),
+                    .layouts = layout(12, word, signed_word), .accesses = 2}},
       {.name = "tail_field", .steps = {pointer, {"ldr w2,[x3]"}, read},
        .call = Call{2, 8, 0, sites(0, 4, word), layout(0, word, signed_word)}},
       // The full-width copy remains observable even if the leaf faults.
@@ -340,6 +355,7 @@ void Emit(std::ostream& out, const Probe& probe, std::size_t completed) {
         out << ".if (. - " << probe.name << ") != " << probe.call->offset
             << "\n.error \"unexpected call offset\"\n.endif\n";
         out << (probe.frame ? "bl " : "b ") << probe.name << "_leaf\n";
+        i += probe.call->accesses - 1;
         continue;
       }
       // BL commits the actual next PC before the leaf accesses memory.
@@ -402,7 +418,9 @@ void CheckCall(const Probe& probe, const Json& row, std::size_t target, const st
   string code = text;
   std::erase_if(code, [](char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; });
   const auto argument_id = to_string(call.definition / 4 + 1);
-  const auto helper = (call.writer ? "write_" : "read_") + to_string(target) + "(s,";
+  // The two-read leaves expose their intermediate W2 write as well as X0.
+  const auto helper = (call.accesses > 1 ? "effect_" : call.writer ? "write_" : "read_") +
+                      to_string(target) + "(s,";
   if (!call.index.empty()) {
     CheckElementCall(call, code, helper, order, text);
     return;
@@ -449,8 +467,13 @@ std::vector<string> Export(const string& cli, const std::vector<Probe>& probes, 
   for (const auto& probe : probes) {
     if (!probe.call) continue;
     const auto name = probe.name + "_leaf";
-    out << ".global " << name << "\n.type " << name << ",%function\n" << name << ":\n"
-        << probe.steps.at(probe.call->step).access << "\nret\n.size " << name << ",.-" << name << '\n';
+    out << ".global " << name << "\n.type " << name << ",%function\n" << name << ":\n";
+    for (std::size_t i = 0; i < probe.call->accesses; ++i) {
+      const auto& step = probe.steps.at(probe.call->step + i);
+      if (i) out << step.before << '\n';
+      out << step.access << '\n';
+    }
+    out << "ret\n.size " << name << ",.-" << name << '\n';
     ++leaves;
   }
   out.close();

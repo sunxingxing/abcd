@@ -267,6 +267,43 @@ void CheckLocalAddress(const argument_layouts::Edge& edge) {
           !consumes(store + "const u64 loaded_address5 = s.load_le<64>(s.sp, true, false);\n" + call) &&
           !consumes(store + "const u64 loaded_address5 = address0;\n" + call),
           "local reload declaration and consumption not distinguished");
+
+  // Cross-block joins and checked readers can both consume a view of the
+  // reloaded pointer. A mirror between the load and the view is legitimate.
+  const artifact::AddressMembers fields{{0, 32, true, false}, {8, 64, true, false}};
+  const auto shared = std::make_shared<const artifact::AddressMembers>(fields);
+  const string type = "struct CallRecord5 {\n  u64 address;\n"
+                      "  abcd::native::GuestField<32> field_0{address};\n"
+                      "  abcd::native::GuestField<64> field_8{address + 8ull};\n};\n";
+  const string view = "const CallRecord5 pointee5{loaded_address5};\n";
+  const string invoke = "s.x0 = effect_3(s, pointee5.address);\n";
+  artifact::Source projected{};
+  projected.local_address_uses = {{16, 20, 3, artifact::ParameterLayout{0, 0, {}, shared, false}}};
+  projected.call_pointee_layouts = {{{16}, {0}, shared, {}}};
+  projected.text = type + store + load + "s.x0 = loaded_address5;\n" + view + invoke;
+  auto consumes_view = [&](std::optional<unsigned> bits) {
+    return local_address::Compare(projected, *reload, 0, {fields}, bits).rendering.consumed;
+  };
+  Require(consumes_view(8) && consumes_view(std::nullopt), "missed local record argument");
+  auto reject = [&](auto change) {
+    auto bad = projected;
+    change(bad);
+    Require(!local_address::Compare(bad, *reload, 0, {fields}, 8).rendering.consumed,
+            "credited an unrelated local record argument");
+  };
+  reject([](auto& s) { s.call_pointee_layouts.clear(); });
+  reject([](auto& s) { s.call_pointee_layouts.front().definitions = {12}; });
+  reject([](auto& s) { s.call_pointee_layouts.front().arguments = {1}; });
+  reject([](auto& s) { s.call_pointee_layouts.front().store = 8; });
+  reject([&](auto& s) { s.call_pointee_layouts.front().members = members; });
+  reject([](auto& s) { s.local_address_uses.front().index_offset = 12; });
+  reject([&](auto& s) { s.text = type + store + view + load + invoke; });
+  reject([&](auto& s) { s.text = type + store + load + invoke + view; });
+  reject([&](auto& s) { s.text = type + store + load + view + call; });
+  reject([&](auto& s) { s.text = type + store + load + "const CallRecord5 pointee5{address0};\n" + invoke; });
+  reject([&](auto& s) { s.text = type + store + load + view + "s.x0 = read_3(s, pointee4.address);"; });
+  projected.text = type + store + load + view + "s.x0 = read_3(s, pointee5.address);";
+  Require(consumes_view(8), "missed typed reader argument");
 }
 
 void CheckMemberEvidence() {
@@ -2299,7 +2336,7 @@ int Main(int argc, char** argv) {
       {"published_local_pointer_layouts", "Exact shapes among all local address uses on these reload rows."},
       {"local_callee_uses", "Exact complete use sets on those shapes. Never credited as entry observations."},
       {"named_local_reloads", "Immutable loaded_addressN defined by the actual stack load after the write."},
-      {"consumed_local_reloads", "The linked reader consumes the same named value."},
+      {"consumed_local_reloads", "The linked reader consumes the actual reload directly or through its verified record address."},
       {"unproven_entry_merges", "Local-only caller observations retained with no invented entry projection."},
       {"limits", "Disjoint trial buffers only. No alias failure or fault injection coverage."}};
   report["member_uses"]["contract"] = {

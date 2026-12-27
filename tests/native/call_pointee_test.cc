@@ -42,6 +42,7 @@ Code Words(std::initializer_list<std::uint32_t> words) {
 constexpr unsigned spacing = 64;
 constexpr unsigned word_reader = 1, total_reader = 2, wide_reader = 3, signed_reader = 4;
 constexpr unsigned shifted_reader = 5, indexed_reader = 6, pair_reader = 7;
+constexpr unsigned record_reader = 8;
 constexpr unsigned Branch(unsigned site, unsigned target, bool link = false, unsigned from = 0) {
   const auto delta = (target - from) * spacing - site;
   return (link ? 0x94000000u : 0x14000000u) | (delta & 0x03ffffffu);
@@ -84,6 +85,7 @@ void Exercise(const Code& caller, Verify verify) {
       Words({0x91002023, Branch(1, word_reader, false, shifted_reader)}),  // ADD X3,X1,#8
       Words({0xb8625860, ret}),  // LDR W0,[X3,W2,UXTW #2]
       Words({0xb9400028, 0xf9400460, 0x8b080000, ret}),  // W8=[X1]; X0=[X3+8]; X0+=X8
+      Words({read_code, 0xf9400460, 0x8b080000, ret}),  // Both fields come from X3.
   };
   std::vector<artifact::Function> functions;
   for (const auto& body : bodies)
@@ -241,14 +243,91 @@ void CheckMultipleCalls() {
     Argument(s, 2, 12, 40, wide_reader, 3, wide);
     Absent(s);
   });
-  // Compatible callees alone cannot establish a direct observation.
+  // Two calls can describe the record without a direct observation.
   Exercise(Words({allocate, save_link, save, keep, first, Branch(5, word_reader, true),
                   second, Branch(7, total_reader, true), restore, restore_link, release, ret}),
            [](const Source& s) {
-    Absent(s);
     Check(s.local_dereferences.empty() && s.local_address_uses.size() == 2);
     Argument(s, 0, 12, 20, word_reader, 3, code);
     Argument(s, 1, 12, 28, total_reader, 1, total);
+    Check(s.pointee_layouts.empty() && s.call_pointee_layouts.size() == 1);
+    Shared(s, 0, {12}, {0, 1}, {code, total});
+    const auto call = s.text.find("read_1(s,pointee4.address)");
+    const auto next = s.text.find("read_2(s,pointee4.address)");
+    Check(call < next && next != string::npos);
+  });
+  // A late partial overlap must also invalidate a calls-only record.
+  Exercise(Words({allocate, save_link, save, keep, first, Branch(5, word_reader, true),
+                  second, Branch(7, total_reader, true), first, Branch(9, wide_reader, true),
+                  restore, restore_link, release, ret}), [](const Source& s) {
+    Absent(s);
+    Check(s.local_dereferences.empty() && s.local_address_uses.size() == 3);
+    Argument(s, 0, 12, 20, word_reader, 3, code);
+    Argument(s, 1, 12, 28, total_reader, 1, total);
+    Argument(s, 2, 12, 36, wide_reader, 3, wide);
+  });
+}
+
+void CheckCallOnlyRecords() {
+  // One argument already carries a complete two-field layout.
+  Exercise(Words({load, Branch(1, record_reader)}), [](const Source& s) {
+    Check(s.local_dereferences.empty() && s.pointee_layouts.empty() &&
+          s.local_address_uses.size() == 1 && s.address_arguments.empty());
+    const auto& use = s.local_address_uses.front();
+    Check(use.definition == 0 && use.offset == 4 && use.target == record_reader &&
+          use.index == artifact::AddressIndex{} && !use.index_offset);
+    const auto* shape = std::get_if<artifact::ParameterLayout>(&use.layout);
+    Check(shape && shape->base == 3 && !shape->displacement && shape->index == artifact::AddressIndex{} &&
+          shape->members && *shape->members == AddressMembers{code, total});
+    Check(s.call_pointee_layouts.size() == 1);
+    Shared(s, 0, {0}, {0}, {code, total});
+    Check(s.text.find("read_8(s,pointee1.address)") != string::npos ||
+          s.text.find("effect_8(s,pointee1.address)") != string::npos);
+  });
+
+  // Two slots at the same call are distinct observations of one load.
+  Exercise(Words({load, 0xaa0303e1, Branch(2, pair_reader)}), [](const Source& s) {
+    Check(s.local_dereferences.empty() && s.local_address_uses.size() == 2 &&
+          s.call_pointee_layouts.size() == 1 && s.pointee_layouts.empty());
+    Argument(s, 0, 0, 8, pair_reader, 1, code);
+    Argument(s, 1, 0, 8, pair_reader, 3, total);
+    Shared(s, 0, {0}, {0, 1}, {code, total});
+    Check(s.text.find("effect_7(s,pointee1.address,pointee1.address)") != string::npos);
+  });
+
+  // Reversing the reload order must not reverse the argument slots.
+  constexpr unsigned reload_first = 0xf94003e1;  // LDR X1,[SP]
+  Exercise(Words({allocate, indirect, spill, reload, reload_first, release, Branch(6, pair_reader)}),
+           [](const Source& s) {
+    Check(s.local_dereferences.empty() && s.local_address_uses.size() == 2 &&
+          s.call_pointee_layouts.size() == 1 && s.reloaded_pointee_layouts.empty());
+    Argument(s, 0, 16, 24, pair_reader, 1, code);
+    Argument(s, 1, 12, 24, pair_reader, 3, total);
+    Shared(s, 0, {12, 16}, {0, 1}, {code, total}, 8);
+    Check(s.text.find("effect_7(s,pointee5.address,pointee4.address)") != string::npos);
+  });
+  // The same bytes written again are a different reaching definition.
+  Exercise(Words({allocate, indirect, spill, reload, spill, reload_first, release, Branch(7, pair_reader)}),
+           [](const Source& s) {
+    Absent(s);
+    Check(s.local_dereferences.empty() && s.local_address_uses.size() == 2);
+    Argument(s, 0, 20, 28, pair_reader, 1, code);
+    Argument(s, 1, 12, 28, pair_reader, 3, total);
+  });
+
+  // X1 is the root, X3 selects an element. Their fields do not share coordinates.
+  Exercise(Words({load, 0xaa0303e1, 0x8b041063, Branch(3, pair_reader)}), [](const Source& s) {
+    Absent(s);
+    Check(s.local_dereferences.empty() && s.local_address_uses.size() == 2 &&
+          s.pointee_layouts.empty());
+    Argument(s, 0, 0, 12, pair_reader, 1, code);
+    Argument(s, 1, 0, 12, pair_reader, 3, total, 0, {}, {4, 64, false, 16}, 8);
+  });
+  Exercise(Words({load, Branch(1, word_reader)}), [](const Source& s) {
+    Absent(s);
+    Check(s.local_dereferences.empty() && s.local_address_uses.size() == 1);
+    Argument(s, 0, 0, 4, word_reader, 3, code);
+    Check(s.text.find("read_1(s,loaded_address1)") != string::npos);
   });
 }
 
@@ -437,6 +516,7 @@ int main() try {
   CheckOperandWidths();
   CheckForwarding();
   CheckMultipleCalls();
+  CheckCallOnlyRecords();
   CheckExistingLayouts();
   CheckReloads();
   CheckElementCalls();

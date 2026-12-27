@@ -861,7 +861,9 @@ class RegisterValues {
       if (fact.kind == expected)
         result.reads.push_back({read.instruction, fact.bits, read.purpose});
     }
-    if (!result.derived_arguments.empty() || (flow_.track_inputs && frame_reloads_.size() > 1))
+    // Call operands can be the only consumers of two reloads. Their
+    // common physical store is independent of entry-expression recovery.
+    if (!result.derived_arguments.empty() || (flow_.TrackExpressions() && frame_reloads_.size() > 1))
       PublishFrameSources(result);
     return result;
   }
@@ -1240,7 +1242,7 @@ class RegisterValues {
       std::optional<RegisterFacts::ArgumentExpression> expression;
       if (fact.kind == Kind::kInput && (fact.bits || fact.index))
         expression.emplace(fact.origin, std::bit_cast<std::int64_t>(fact.bits), Term(fact.index));
-      else if (!flow_.track_inputs || frame_reloads_.size() < 2)
+      else if (!flow_.TrackExpressions() || frame_reloads_.size() < 2)
         continue;
       if (!paths) paths = std::make_shared<FrameSources>();
       paths->reloads.push_back({reload.site, project(reload.origin), expression});
