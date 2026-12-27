@@ -270,6 +270,7 @@ struct CallEffects {
   // no stack operand in its caller's frame. Intersect at every visit.
   bool local_stack_transfers = true;
   bool has_return_path = false;
+  bool local_abi_verified = false;
   bool no_abrupt = true;
   // Attach intersects callee guarantees before the local ABI walk. Only
   // a solver that also collects local writes may publish the result.
@@ -766,6 +767,9 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       instructions += path.instructions;
     }
   }
+  // Local ABI validation is independent of source rendering. A recursive
+  // component must still close before its proof can escape this traversal.
+  effects.local_abi_verified = true;
   auto& roles = layout.stateful.roles;
   roles = {layout.addresses.Registers(), layout.index_inputs};
   std::vector<artifact::AddressArgument> arguments;
@@ -1103,7 +1107,7 @@ class CallIndex {
   CallIndex& operator=(CallIndex&&) noexcept;
   Result Recover(std::size_t index, std::vector<artifact::FunctionArgument>* arguments = nullptr,
                  std::uint32_t inputs = 0, std::span<const artifact::DataWindow> windows = {},
-                 artifact::ReadingBody* reading = nullptr) const;
+                 artifact::RecoveryEvidence* evidence = nullptr) const;
   std::optional<artifact::CheckedSource> RecoverChecked(std::size_t index) const;
   std::optional<artifact::EntryRegion> RecoverEntry(std::size_t index) const;
   std::optional<artifact::GuardedDispatch> RecoverDispatch(
@@ -1433,8 +1437,9 @@ class CallIndex {
   Result RecoverRoot(std::size_t index, detail::CheckedReturns* checked,
                      std::vector<artifact::FunctionArgument>* arguments = nullptr,
                      std::uint32_t inputs = 0, std::span<const artifact::DataWindow> windows = {},
-                     artifact::ReadingBody* reading = nullptr) const;
-  artifact::ReadingBody ReadControl(std::size_t index, const Flow& flow) const;
+                     artifact::RecoveryEvidence* evidence = nullptr) const;
+  artifact::CallSummary DescribeCalls(std::size_t index, const Flow& flow) const;
+  std::string ReadControl(const Flow& flow, const artifact::CallSummary& summary) const;
   void PlanCleanups(std::size_t index, const Flow& flow,
                     detail::CallEffects& effects) const;
   std::optional<Failure> Resolve(std::size_t index, Flow& flow,

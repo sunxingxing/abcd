@@ -762,54 +762,79 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
                                    checks, std::move(dependencies)};
 }
 
-artifact::ReadingBody CallIndex::ReadControl(std::size_t index, const Flow& flow) const {
+artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& flow) const {
   const auto& fn = functions_[index];
-  if (model_ != AddressModel::kFixed || fn.exceptions || fn.fragmented_instructions ||
-      !fn.calls.empty() || flow.calls.empty() || flow.has_register_jumps ||
-      flow.has_authenticated_calls || flow.supervisor_calls) return {};
   const auto* start = std::get_if<artifact::VirtualAddress>(&fn.start);
-  if (!start || fn.code.size() > UINT64_MAX - start->value) return {};
-  // No ABI facts from a failed solve survive. Only use the decoded operands
-  // and local control edges. In particular, op.value may now contain a link.
-  artifact::ReadingBody result;
+  const bool fixed = model_ == AddressModel::kFixed && start && fn.calls.empty() &&
+                     fn.code.size() <= UINT64_MAX - start->value;
+  artifact::CallSummary result;
+  result.decoded = true;
+  result.open_control = !fixed || fn.exceptions || fn.fragmented_instructions ||
+      flow.has_register_jumps || flow.has_authenticated_calls || flow.supervisor_calls;
   result.calls.reserve(flow.calls.size());
   for (std::size_t i = 0; i < flow.graph.size(); ++i) {
     const auto& point = flow.graph[i];
     if (!point.operation) continue;
     const auto& op = *point.operation;
-    if (op.TransformsLink() || (op.op == Op::kReturn && op.left != target_.roles.link)) return {};
+    const auto effects = ProjectEffects(op);
+    const auto memory = effects.normal.Describe().memory;
+    result.reads_memory |= memory.Reads();
+    result.writes_memory |= memory.Writes();
+    result.abrupt_possible |= effects.abrupt != ir::Completion::kImpossible;
+    result.has_return_site |= op.op == Op::kReturn;
+    result.open_control |= op.TransformsLink() || (op.op == Op::kReturn && op.left != target_.roles.link);
     if (op.op != Op::kCall && op.op != Op::kTailCall) continue;
     artifact::ReadingCall call{point.Word(i) * 4, op.op == Op::kTailCall};
     if (op.register_target) {
-      if (op.left >= target_.roles.size || op.left == target_.roles.zero) return {};
+      if (op.left >= target_.roles.size || op.left == target_.roles.zero) result.open_control = true;
       call.target_register = op.left;
-    } else {
+    } else if (fixed) {
       const auto address = detail::RelativeTarget(start->value + call.offset, op.displacement);
-      if (!address) return {};
-      call.address = artifact::VirtualAddress{*address};
-      if (const auto* entry = FindAddress({0, *address});
-          entry && !functions_[entry->index].preemptible) {
-        call.function = entry->index;
-        call.symbol = functions_[entry->index].name;
+      if (!address) result.open_control = true;
+      else {
+        call.address = artifact::VirtualAddress{*address};
+        if (const auto* entry = FindAddress({0, *address});
+            entry && !functions_[entry->index].preemptible) {
+          call.function = entry->index;
+          call.symbol = functions_[entry->index].name;
+        }
       }
     }
     result.calls.push_back(call);
   }
-  if (result.calls.size() != flow.calls.size()) return {};
+  result.open_control |= result.calls.size() != flow.calls.size();
+  return result;
+}
+
+std::string CallIndex::ReadControl(const Flow& flow, const artifact::CallSummary& summary) const {
+  if (!summary.decoded || summary.open_control || summary.calls.empty()) return {};
   auto layout = PlanControl(flow.graph);
-  layout.reading_calls = result.calls;
+  layout.reading_calls = summary.calls;
+  // No call signatures or preserved registers are assumed. A nonempty
+  // call set and empty summaries select state regions in the shared SSA
+  // planner. Each opaque call observes the old state and kills all names.
+  layout.scalars = PlanScalarJoins(flow, target_.roles, {}, {}, {}, &layout);
+  if (!layout.scalars.bindings.empty()) {
+    PlanLocalDeclarations(layout, flow.graph, target_.roles);
+    if (layout.scalars.has_reusable_values)
+      PlanValueReuse(layout, flow.graph, target_.roles);
+  }
   auto rendered = target_.render({flow.graph, layout, flow.instructions, target_.data_order});
   auto* source = std::get_if<Source>(&rendered);
   if (!source) return {};
-  result.text = std::move(source->text);
-  return result;
+  return std::move(source->text);
 }
 
 Result CallIndex::Recover(std::size_t index, std::vector<artifact::FunctionArgument>* arguments,
                           std::uint32_t inputs, std::span<const artifact::DataWindow> windows,
-                          artifact::ReadingBody* reading) const {
-  if (reading) *reading = {};
-  return RecoverRoot(index, nullptr, arguments, inputs, windows, reading);
+                          artifact::RecoveryEvidence* evidence) const {
+  if (evidence) *evidence = {};
+  auto result = RecoverRoot(index, nullptr, arguments, inputs, windows, evidence);
+  if (evidence) {
+    if (auto* refusal = std::get_if<Failure>(&result)) evidence->verification.refusal = *refusal;
+    else evidence->verification.closed = true;
+  }
+  return result;
 }
 
 std::optional<artifact::CheckedSource> CallIndex::RecoverChecked(std::size_t index) const {
@@ -855,13 +880,12 @@ std::vector<std::size_t> CallIndex::InitialFunctionTable(const artifact::DataWin
 Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked,
                               std::vector<artifact::FunctionArgument>* arguments, std::uint32_t inputs,
                               std::span<const artifact::DataWindow> windows,
-                              artifact::ReadingBody* reading) const {
+                              artifact::RecoveryEvidence* evidence) const {
   if (index >= functions_.size())
     return Failure{0, "invalid_function", Stage::kRange};
   // Iterative Tarjan traversal. Completed children of an open component
   // retain their graph until its root closes. Ordinary leaves stay local.
   CallFrame root{index};
-  bool decoded = false;
   auto* return_checks = checked ? &checked->registers : nullptr;
   root.effects.checked = checked;
   root.effects.return_checks = return_checks;
@@ -924,7 +948,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       if (auto failure = DecodeFlow(fn.code, target_.decode, frame.flow, base,
                                     fn.calls, fn.embedded_data))
         return failure;
-      if (&frame == &root) decoded = true;
+      if (evidence && &frame == &root) evidence->summary = DescribeCalls(id, frame.flow);
       if (frame.flow.has_register_targets) {
         const auto* section = std::get_if<artifact::SectionOffset>(&fn.start);
         const auto start =
@@ -1086,7 +1110,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   };
   if (auto failure = enter(root)) {
     publish(index, {Summary::kUnproven});
-    if (reading && decoded) *reading = ReadControl(index, root.flow);
+    if (evidence) evidence->reading = ReadControl(root.flow, evidence->summary);
     return *failure;
   }
   using Step = graph::ComponentStep<std::size_t>;
@@ -1195,9 +1219,10 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       output.emplace(std::move(result));
       return true;
     }
-    const bool proven =
-        frame.effects.has_return_path && frame.effects.private_writes &&
-        std::holds_alternative<Source>(result);
+    const bool private_return = frame.effects.local_abi_verified &&
+        frame.effects.has_return_path && frame.effects.private_writes;
+    // A source adapter is additionally required to execute a strict caller.
+    const bool proven = private_return && std::holds_alternative<Source>(result);
     // An open component's ABI contract is conditional on all its members.
     if (!closes) return proven;
     const bool recursive = frame.self_edge || current < frames.size();
@@ -1314,8 +1339,11 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
           std::size_t{0}, advance, [](auto slot) { return slot; },
           [&](auto slot) -> auto& { return at(slot).low; }, finish))
     output.emplace(reject());
-  if (reading && decoded && std::holds_alternative<Failure>(*output))
-    *reading = ReadControl(index, root.flow);
+  if (evidence) {
+    evidence->verification.local_abi_verified = root.effects.local_abi_verified;
+    if (std::holds_alternative<Failure>(*output))
+      evidence->reading = ReadControl(root.flow, evidence->summary);
+  }
   return std::move(*output);
 }
 }  // namespace abcd::native

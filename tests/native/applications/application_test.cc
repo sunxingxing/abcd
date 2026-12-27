@@ -361,8 +361,19 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
     const auto level = row.at("recovery_level").get<string>();
     if (!system) levels.at(level) = levels.at(level).get<unsigned>() + 1;
     Require((level == "strict") == row.contains("source"), row.dump());
+    const auto& verification = row.at("semantic_verification");
+    Require(verification.at("strict") == row.contains("source") &&
+            verification.at("checked_return") == row.contains("checked_return") &&
+            verification.at("guarded_dispatch") == row.contains("guarded_dispatch") &&
+            row.at("source_recovery").at("readability") == "unassessed", row.dump());
+    if (row.contains("refused"))
+      Require(verification.at("refusal") == row.at("refused"), row.dump());
     if (row.contains("reading")) {
       const auto& reading = row.at("reading");
+      const auto& summary = row.at("call_summary");
+      Require(row.at("source_recovery").at("representation") == "opaque_calls" &&
+              summary.at("open_control") == false &&
+              summary.at("calls").size() == reading.at("calls").size(), name);
       Require(row.contains("refused") && reading.at("executable") == false &&
               reading.at("effects") == "unknown", row.dump());
       const auto text = cli_fixture::Read(fs::path(dir) / reading.at("path").get<string>());

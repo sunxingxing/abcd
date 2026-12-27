@@ -2763,6 +2763,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     bool observed : 1 = false;
     bool same_literal : 1 = true;
     bool multiple_definitions : 1 = false;
+    bool consumed_once : 1 = false;
     Role role = Role::kUnknown;
   };
   std::pmr::vector<Value> info(count, &memory_);
@@ -2907,7 +2908,14 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     auto consume = [&](Id id) {
       if (id <= zero) return;
       auto& group = web(id);
-      if (group.storage == Storage::kState) group.storage = Storage::kMirrored;
+      if (group.storage != Storage::kState) return;
+      // A single use of an already observable register would introduce a
+      // redundant declaration plus a second assignment in a reading view.
+      if (layout && !layout->reading_calls.empty() && !group.consumed_once) {
+        group.consumed_once = true;
+        return;
+      }
+      group.storage = Storage::kMirrored;
     };
     for (std::size_t i = 0; i < plan.size(); ++i) {
       const auto& binding = plan[i];

@@ -615,9 +615,24 @@ struct ReadingCall {
   std::optional<std::size_t> function{};
   std::string_view symbol{};
 };
-struct ReadingBody {
-  std::string text;
+// Local observations of decoded normal control, independent of a callee
+// contract. Unknown calls do not imply that any register or memory survives.
+struct CallSummary {
+  bool decoded = false;
+  bool reads_memory = false, writes_memory = false;
+  bool abrupt_possible = false, has_return_site = false;
+  bool open_control = false;
   std::vector<ReadingCall> calls;
+};
+struct SemanticVerification {
+  bool local_abi_verified = false;
+  bool closed = false;
+  std::optional<Failure> refusal;
+};
+struct RecoveryEvidence {
+  CallSummary summary;
+  SemanticVerification verification;
+  std::string reading;
 };
 
 struct DispatchTarget {
@@ -643,7 +658,7 @@ class Backend {
   virtual Description Describe() const = 0;
   virtual std::span<const Function> Functions() const = 0;
   virtual Result Recover(std::size_t index, std::vector<FunctionArgument>* arguments = nullptr,
-                         ReadingBody* reading = nullptr) const = 0;
+                         RecoveryEvidence* evidence = nullptr) const = 0;
   virtual std::vector<std::size_t> InitialFunctionTable(VirtualAddress) const { return {}; }
   // Optional companion for a strict definition. Only pass the finished
   // observation for that target from this backend's current module.

@@ -326,6 +326,68 @@ void VariantCallingConvention(const string& cli) {
   }
 }
 
+void ReadingLocals(const string& cli, const string& compiler) {
+  Assemble("locals", Function("observer",
+      "add w9,w0,#3\nadd w10,w9,w1\nadd w9,w10,#5\nmov w10,wzr\n"
+      "cbz w2,1f\nadd w9,w9,#7\n1: mov x19,x9\nblr x3\n"
+      "add w9,w19,w9\nadd w0,w9,#1\nmov x9,xzr\nret"));
+  RunChecked({"aarch64-linux-gnu-ld", "-e", "observer", "locals.o", "-o", "locals"});
+  const auto rows = PartialExport(cli, "locals", "locals-out");
+  const auto& row = rows.at("observer");
+  Require(row.at("recovery_level") == "conservative" && !row.contains("source"), row.dump());
+  const auto& summary = row.at("call_summary");
+  Require(summary.at("calls").size() == 1 &&
+          summary.at("calls").at(0).at("target_register") == 3 &&
+          summary.at("has_return_site") == true &&
+          row.at("semantic_verification").at("strict") == false &&
+          row.at("semantic_verification").at("refusal") == "unproven_register_target",
+          row.dump());
+  const auto text = Read(fs::path("locals-out") / row.at("reading").at("path").get<string>());
+  Require(text.find("normal_return_of(s.x3") != string::npos &&
+          text.find("s.x10 = u32(u32(s.x9)") == string::npos, text);
+  // Supply arbitrary pre/post states for the two opaque pseudocode operators.
+  // Even a callee-saved register has no identity across an unproved call.
+  Write("observer.cc", R"(
+using u32 = unsigned;
+using u64 = unsigned long long;
+struct State { u64 x0, x1, x2, x3, x9, x10, x19, x30; };
+static unsigned expected;
+static bool returned;
+State normal_return_of(u64 target, State s, unsigned at) {
+  if (at != 28 || target != 777 || s.x19 != expected || s.x9 != expected ||
+      s.x10 != 0 || s.x30 != 123) throw 1;
+  if (s.x2 == 2) throw 2;
+  s.x9 = 0xfffffffeu;
+  s.x19 = 0x100000004ull;
+  s.x30 = 456;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (target != 456 || s.x0 != 3 || s.x9 || s.x19 != 0x100000004ull) throw 3;
+  returned = true;
+}
+void observe(State s) {
+  unsigned site;
+)" + text + R"(
+}
+int main() {
+  for (unsigned i = 0; i != 3; ++i) {
+    returned = false;
+    expected = 0xffffffffu + 3u + 17u + 5u + (i ? 7u : 0u);
+    try {
+      observe({~0ull, 17, i, 777, 0, 1, 2, 123});
+      if (!returned || i == 2) return 4;
+    } catch (int code) {
+      if (code != 2 || i != 2 || returned) return 5;
+    }
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "observer.cc", "-o", "observer.o"});
+  RunChecked({compiler, "observer.o", "-o", "observer"});
+  RunChecked({"./observer"});
+}
+
 void ExecuteRegion(const string& compiler, const string& body) {
   Write("region.cc", R"cpp(
 #include <cstdint>
@@ -606,6 +668,7 @@ int main(int argc, char** argv) try {
   ForwardedUnmaps(cli, argv[2]);
   TruncatedFormat(cli);
   IndirectCalls(cli);
+  ReadingLocals(cli, argv[2]);
   ExclusiveSave(cli);
   RecordOptions(cli);
   VariantCallingConvention(cli);

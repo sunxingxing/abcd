@@ -555,8 +555,30 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             row["offset"] = rel->offset;
           } else
             row["va"] = std::get<artifact::VirtualAddress>(f.start).value;
-          artifact::ReadingBody reading;
-          const auto recovered = backend.Recover(entries.size(), &function_arguments, &reading);
+          artifact::RecoveryEvidence facts;
+          const auto recovered = backend.Recover(entries.size(), &function_arguments, &facts);
+          const auto& summary = facts.summary;
+          if (summary.decoded) {
+            Json calls = Json::array();
+            for (const auto& call : summary.calls) {
+              Json edge{{"byte_offset", call.offset}, {"tail", call.tail}};
+              if (call.target_register) edge["target_register"] = *call.target_register;
+              if (call.address) edge["target_va"] = call.address->value;
+              if (call.function) edge["function"] = *call.function;
+              calls.push_back(std::move(edge));
+            }
+            row["call_summary"] = {{"local_read", summary.reads_memory},
+                                   {"local_write", summary.writes_memory},
+                                   {"abrupt_possible", summary.abrupt_possible},
+                                   {"has_return_site", summary.has_return_site},
+                                   {"open_control", summary.open_control},
+                                   {"calls", std::move(calls)}};
+          }
+          row["semantic_verification"] = {
+              {"local_abi_verified", facts.verification.local_abi_verified},
+              {"strict", facts.verification.closed}};
+          if (facts.verification.refusal)
+            row["semantic_verification"]["refusal"] = facts.verification.refusal->reason;
           if (const auto* source = std::get_if<artifact::Source>(&recovered)) {
             return_uses.Observe(entries.size(), *source);
             callbacks.Observe(entries.size(), *source);
@@ -623,23 +645,15 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           } else {
             auto failure = std::get<artifact::Failure>(recovered);
             row["refused"] = failure.reason;
-            if (!reading.text.empty()) {
+            if (!facts.reading.empty()) {
               const auto path = id + ".reading.txt";
               if (!Write(*output / path,
                          "// Reading only. State s includes registers, flags and memory.\n"
                          "// Calls have unknown signatures and effects. Targets are read before setting LR.\n"
                          "// Only a normal return reaches the next statement. A call may throw or never return.\n"
                          "// return_to and tail_transfer end this path without proving an ABI return.\n" +
-                         reading.text)) return fail("write_reading_body");
-              Json calls = Json::array();
-              for (const auto& call : reading.calls) {
-                Json edge{{"byte_offset", call.offset}, {"tail", call.tail}};
-                if (call.target_register) edge["target_register"] = *call.target_register;
-                if (call.address) edge["target_va"] = call.address->value;
-                if (call.function) edge["function"] = *call.function;
-                calls.push_back(std::move(edge));
-              }
-              row["reading"] = {{"path", path}, {"calls", std::move(calls)}, {"executable", false},
+                         facts.reading)) return fail("write_reading_body");
+              row["reading"] = {{"path", path}, {"calls", row["call_summary"]["calls"]}, {"executable", false},
                                 {"effects", "unknown"}, {"continuation", "normal_return_only"}};
             }
             if (failure.call_origin) {
@@ -822,6 +836,19 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               : entry.contains("reading") ? "conservative"
               : entry.contains("entry_region") || entry.contains("guarded_dispatch") ? "partial" : "none";
           entry["recovery_level"] = level;
+          // A checked adapter may coexist with an opaque reading body.
+          // Neither the adapter nor a strict proof certifies readability.
+          entry["source_recovery"] = {
+              {"representation", entry.contains("source") ? "translated_body"
+                  : entry.contains("reading") ? "opaque_calls"
+                  : entry.contains("checked_return") ? "checked_body"
+                  : entry.contains("entry_region") || entry.contains("guarded_dispatch")
+                      ? "fragment" : "none"},
+              {"readability", "unassessed"}};
+          auto& verification = entry.at("semantic_verification");
+          verification["checked_return"] = entry.contains("checked_return");
+          verification["guarded_dispatch"] = entry.contains("guarded_dispatch");
+          verification["recompilation"] = "unassessed";
           levels.at(level) = levels.at(level).get<std::size_t>() + 1;
           if (!entry.contains("reading")) continue;
           for (auto& edge : entry.at("reading").at("calls")) {

@@ -28,8 +28,8 @@ class NativeBackend final : public Backend {
     return image_.functions;
   }
   Result Recover(std::size_t index, std::vector<FunctionArgument>* arguments,
-                 ReadingBody* reading) const override {
-    auto result = Calls().Recover(index, arguments, Policy::scalar.inputs, image_.data_windows, reading);
+                 RecoveryEvidence* evidence) const override {
+    auto result = Calls().Recover(index, arguments, Policy::scalar.inputs, image_.data_windows, evidence);
     if (auto* source = std::get_if<Source>(&result))
       DefineFunction(*source, index);
     return result;
