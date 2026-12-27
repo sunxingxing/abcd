@@ -56,6 +56,27 @@ void SealedReads(const Tools& tools, bool big) {
            "adr x10,.Lleaf\nadr x11,.Lother\ncsel x10,x10,x11,eq\nblr x10";
   };
   const std::vector<Case> cases{
+      {"spill", "adr x8,.Lleaf\nstr x8,[sp,#8]\nmov x8,#0\nldr x9,[sp,#8]\nblr x9"},
+      {"spill_alias", "adr x8,.Lleaf\nstr x8,[sp,#8]\nadd x9,sp,#8\nldr x9,[x9]\nblr x9"},
+      {"spill_join", "cbz x0,1f\nadr x8,.Lleaf\nstr x8,[sp,#8]\nb 2f\n"
+                     "1: adr x9,.Lleaf\nstr x9,[sp,#8]\n2: ldr x10,[sp,#8]\nblr x10"},
+      {"spill_conflict", "adr x8,.Lleaf\nstr x8,[sp,#8]\ncbz x0,1f\n"
+                         "adr x8,.Lother\nstr x8,[sp,#8]\n1: ldr x8,[sp,#8]\nblr x8", unknown_target},
+      {"spill_missing", "cbz x0,1f\nadr x8,.Lleaf\nstr x8,[sp,#8]\n1: ldr x8,[sp,#8]\nblr x8", unknown_target},
+      {"spill_overlap", "adr x8,.Lleaf\nstr x8,[sp,#8]\nstrb w1,[sp,#15]\nldr x8,[sp,#8]\nblr x8", unknown_target},
+      {"spill_word", "adr x8,.Lleaf\nstr w8,[sp,#8]\nldr w8,[sp,#8]\nblr x8", unknown_target},
+      {"spill_escape", "adr x8,.Lleaf\nstr x8,[sp,#16]\nldr x8,[sp,#16]\nblr x8", unknown_target},
+      {"spill_barrier", "adr x8,.Lleaf\nstr x8,[sp,#8]\nbl .Lleaf\nldr x8,[sp,#8]\nblr x8", unknown_target},
+      {"spill_external", "adr x8,.Lleaf\nstr x8,[sp,#8]\nstr w1,[x0]\nldr x8,[sp,#8]\nblr x8", unknown_target},
+      {"spill_loop", "adr x8,.Lleaf\nstr x8,[sp,#8]\n1: ldr x9,[sp,#8]\n"
+                     "str x9,[sp,#8]\nsub x0,x0,#1\ncbnz x0,1b\nblr x9"},
+      {"spill_loop_lost", "adr x8,.Lleaf\nstr x8,[sp,#8]\n1: ldr x9,[sp,#8]\n"
+                          "adr x8,.Lother\nstr x8,[sp,#8]\ncbnz x0,1b\nblr x9", unknown_target},
+      {"spill_released", "adr x8,.Lleaf\nstr x8,[sp,#8]\nadd sp,sp,#16\n"
+                         "sub sp,sp,#16\nldr x9,[sp,#8]\nblr x9", unknown_target},
+      {"spill_straddle", "adr x8,.Lleaf\nstur x8,[sp,#9]\nldur x9,[sp,#9]\nblr x9", unknown_target},
+      {"spill_relative_zero", "adr x8,.Lleaf\nstr x8,[sp,#8]\ncbz x0,1f\n"
+                              "mov x8,#0\nstr x8,[sp,#8]\n1: ldr x8,[sp,#8]\nblr x8", unknown_target},
       {"merged", "cbz x0,1f\nadr x8,.Lleaf+4\nsub x8,x8,#4\nb 2f\n1: adr x8,.Lleaf\n2: mov x30,x8\nblr x30"},
       {"mixed_base", "cbz x0,1f\nadr x8,.Lleaf\nb 2f\n1: mov x8,#0\n2: blr x8", unknown_target},
       {"as_index", "adr x8,.Lleaf\nldr x7,[sp,x8]\nblr x8", nullptr, "unproven_stack_index"},

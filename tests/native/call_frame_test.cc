@@ -214,22 +214,65 @@ Snapshot Decode(string_view bytes, bool big) {
   return values;
 }
 
+Snapshot CompareFrame(const Tools& tools, bool big, const string& name, const string& code) {
+  floating_guest::Write("frame.cc", code);
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-O2", "-I", tools.include,
+              "-c", "frame.cc", "-o", "frame.o"});
+  RunChecked({tools.compiler, "frame.o", "-o", "frame-host"});
+  const auto host = Decode(RunChecked({"./frame-host"}), std::endian::native == std::endian::big);
+  for (const auto* cpu : {"cortex-a53", "max"}) {
+    const auto guest = Decode(RunChecked({floating_guest::Emulator(big), "-cpu", cpu, name}), big);
+    Require(guest == host, name + " " + cpu + " guest=" + Json(guest).dump() + " host=" + Json(host).dump());
+  }
+  return host;
+}
+
 void MaskedStack(const Tools& tools, bool big) {
   const string name = big ? "stack-be" : "stack-le";
   const auto folder = name + "-out";
   Link(name, entry + Function("probe", probe), big);
   const auto rows = floating_guest::Export(tools, name, folder, 0);
   Require(rows.size() == 1, rows.dump());
-  floating_guest::Write("masked.cc", state + floating_guest::Source(folder, rows.at(0)) + check);
-  RunChecked({"ccache", tools.compiler, "-std=c++20", "-O2", "-I", tools.include,
-              "-c", "masked.cc", "-o", "masked.o"});
-  RunChecked({tools.compiler, "masked.o", "-o", "masked-host"});
-  const auto host = Decode(RunChecked({"./masked-host"}), std::endian::native == std::endian::big);
+  auto host = CompareFrame(tools, big, name, state + floating_guest::Source(folder, rows.at(0)) + check);
   Require(host == Snapshot{-16, -16, 0, 15}, name + " host=" + Json(host).dump());
-  for (const auto* cpu : {"cortex-a53", "max"}) {
-    const auto guest = Decode(RunChecked({floating_guest::Emulator(big), "-cpu", cpu, name}), big);
-    Require(guest == host, name + " " + cpu + " guest=" + Json(guest).dump() + " host=" + Json(host).dump());
+}
+
+void SpilledTarget(const Tools& tools, bool big) {
+  const string name = big ? "callback-be" : "callback-le";
+  const auto folder = name + "-out";
+  Link(name, entry + Function("callback", "add x0,x0,#37\nmov x3,x30\nret") +
+                 Function("probe", "str x30,[sp,#-16]!\nmov x0,#5\nadr x1,callback\n"
+                                   "str x1,[sp,#8]\nldr x2,[sp,#8]\nblr x2\n"
+                                   "ldr x30,[sp],#16\nret"), big);
+  const auto rows = floating_guest::Export(tools, name, folder, 0);
+  Require(rows.size() == 2 && rows.at(0).at("symbol") == "callback", rows.dump());
+  const auto runtime = cli_fixture::Read(fs::path(tools.include).parent_path() / "tests/native/memory_state.inc");
+  const auto host = CompareFrame(tools, big, name, runtime + "\n" +
+      floating_guest::Source(folder, rows.at(0)) + "\n" + floating_guest::Source(folder, rows.at(1)) + R"cpp(
+int main() {
+  for (int fault = 0; fault < 4; ++fault) {
+    RegisterState s;
+    const auto before = s;
+    s.fault = fault;
+    try { function_1(s); return 1; }
+    catch (int error) {
+      if (error != 1 || s.accesses != unsigned(fault + 1) ||
+          s.x0 != (fault == 0 ? before.x0 : fault == 3 ? 42ull : 5ull) ||
+          s.x2 != (fault == 3 ? s.x1 : before.x2) ||
+          s.x30 != (fault == 3 ? s.x3 : before.x30)) return 2;
+    }
   }
+  RegisterState s;
+  const auto sp = s.sp, link = s.x30;
+  function_1(s);
+  if (s.sp != sp || s.x30 != link || s.accesses != 4) return 3;
+  u64 result[]{s.x0, s.x1, s.x2, s.x3};
+  return std::fwrite(result, 8, 4, stdout) != 4;
+}
+)cpp");
+  const auto address = rows.at(0).at("va").get<std::int64_t>();
+  const auto link = rows.at(1).at("va").get<std::int64_t>() + 24;
+  Require(host == Snapshot{42, address, address, link}, name + " host=" + Json(host).dump());
 }
 }  // namespace
 
@@ -250,7 +293,11 @@ int main(int argc, char** argv) try {
   cli_fixture::Workspace workspace;
   FrameAliases(tools);
   MaskedStack(tools, false);
-  if (cli_fixture::Available("qemu-aarch64_be") || !tools.evidence.empty()) MaskedStack(tools, true);
+  SpilledTarget(tools, false);
+  if (cli_fixture::Available("qemu-aarch64_be") || !tools.evidence.empty()) {
+    MaskedStack(tools, true);
+    SpilledTarget(tools, true);
+  }
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

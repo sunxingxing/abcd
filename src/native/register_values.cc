@@ -1102,7 +1102,7 @@ class RegisterValues {
     for (const auto& point : flow_.graph) {
       if (!point.operation) continue;
       const auto& op = *point.operation;
-      if (flow_.TrackExpressions()) {
+      if (flow_.TrackExpressions() || calls_) {
         if (flow_.track_bases && op.DerivesFrameAddress() && !op.StackRegisterOffset() &&
             op.dst < roles_.size && op.dst != roles_.zero)
           frame_candidates_.Add(op.dst);
@@ -1219,7 +1219,12 @@ class RegisterValues {
       pending.vectors |= sources.vectors & ~tracked_.vectors;
       tracked_.Include(sources);
     }
-    cross_spills_ = flow_.leaders > 1 && !stores.Empty() && (tracked_.core & reloads);
+    const bool demanded = !stores.Empty() && (tracked_.core & reloads);
+    cross_spills_ = flow_.leaders > 1 && demanded;
+    // Call resolution precedes publication of callee summaries. Only a
+    // tracked reload needs an SP witness; calls still kill all reaching stores.
+    target_spills_ = calls_ && demanded;
+    if (target_spills_) tracked_.Add(stack_pointer);
     return true;
   }
 
@@ -1357,12 +1362,20 @@ class RegisterValues {
   }
 
   Id Reload(Id block, std::size_t site, Id source) {
-    if (uses_.size() >= absent)
+    const auto& op = *flow_.graph[site].operation;
+    const bool full = target_spills_ && op.memory.bits == 64 && op.bits == 64;
+    const auto extra = full ? (op.memory.stack ? 1u : 2u) : 0u;
+    if (uses_.size() >= absent - extra)
       throw std::length_error("register use overflow");
+    // Read both addresses before the load can overwrite its own base.
+    const auto stack = full ? ReadValue(block, stack_pointer) : unknown;
+    const auto base = extra == 2 ? ReadValue(block, op.left) : stack;
     const auto value = Define({}, site);
     values_[value].reload = true;
-    values_[value].input_count = 1;
+    values_[value].input_count = static_cast<std::uint8_t>(1 + extra);
     uses_.push_back({source, value});
+    if (full) uses_.push_back({stack, value});
+    if (extra == 2) uses_.push_back({base, value});
     Slot(block, flow_.graph[site].operation->dst) = value;
     return value;
   }
@@ -1635,7 +1648,7 @@ class RegisterValues {
         Slot(block, op.dst) =
             Define({pc + static_cast<std::uint64_t>(op.displacement),
                     Kind::kRelative});
-      } else if (!flow_.TrackExpressions() || !LiftSpill(block, i, op)) {
+      } else if (!(flow_.TrackExpressions() || target_spills_) || !LiftSpill(block, i, op)) {
         Write(block, i);
         if (flow_.address_arguments && op.memory.mode == AddressMode::kPostIndex &&
             !op.memory.stack && op.left < updates_.size() &&
@@ -1907,8 +1920,19 @@ class RegisterValues {
     if (node.reload) {
       const auto source = values_[uses_[node.first_use].definition].fact;
       if (source.kind == Kind::kPending) return {};
-      // Do not turn a spill into an absolute call target, a frame proof
-      // or a full pointer reconstructed from a partial register.
+      // The slot solver already proved exact byte identity, including
+      // predecessor coverage and write barriers. For a possible code address
+      // also require a complete private slot on every incoming path.
+      if (node.input_count > 1 && (source.kind == Kind::kExact || source.kind == Kind::kRelative)) {
+        const auto stack = values_[uses_[node.first_use + 1].definition].fact;
+        const auto base = values_[uses_[node.first_use + node.input_count - 1].definition].fact;
+        if (stack.kind == Kind::kPending || base.kind == Kind::kPending) return {};
+        if (stack.kind != Kind::kFrame || base.kind != Kind::kFrame) return {0, Kind::kUnknown};
+        const auto bytes = SpillRange(op, std::bit_cast<std::int64_t>(base.bits));
+        const ir::MemoryRange frame{std::bit_cast<std::int64_t>(stack.bits), 0};
+        return bytes && frame.Contains(*bytes) ? source : Fact{0, Kind::kUnknown};
+      }
+      // Never reconstruct a frame proof or full pointer from a partial register.
       if (!source.InputExpression()) return {0, Kind::kUnknown};
       if (op.memory.bits == 64) return source;
       return ScaleIndex(source, 32, op.memory.sign && op.bits == 64, 1);
@@ -2355,6 +2379,7 @@ class RegisterValues {
   std::pmr::vector<Read> reads_{&memory_};
   std::pmr::vector<artifact::AddressIndex> terms_{&memory_};
   bool cross_spills_ = false;
+  bool target_spills_ = false;
   detail::FrameDefinitions local_spills_{memory_};
   std::pmr::vector<SpillEvent> spill_events_{&memory_};
   std::pmr::vector<ReloadSite> frame_reloads_{&memory_};
