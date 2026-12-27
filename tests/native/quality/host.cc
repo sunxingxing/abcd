@@ -107,7 +107,7 @@ int main() {
 #endif
   auto* input = std::fopen("quality-host.bin", "rb");
   if (!input) return 11;
-  unsigned char row[32 + 64];
+  unsigned char row[48 + buffer_bytes];
   while (auto count = std::fread(row, 1, sizeof(row), input)) {
     if (count != sizeof(row)) return 12;
     const auto slot = unpack(row);
@@ -116,10 +116,12 @@ int main() {
     s.x0 = unpack(row + 8);
     s.x1 = unpack(row + 16);
     s.x2 = unpack(row + 24);
+    s.x3 = unpack(row + 32);
+    s.x4 = unpack(row + 40);
     // Nested frames grow down below the caller's observable buffer.
-    s.sp = s.memory.size() - 64;
+    s.sp = s.memory.size() - buffer_bytes;
     auto* buffer = s.memory.data() + s.sp;
-    for (unsigned i = 0; i < 64; ++i) buffer[i] = row[32 + i];
+    for (unsigned i = 0; i < buffer_bytes; ++i) buffer[i] = row[48 + i];
     for (unsigned i = 8; i <= 15; ++i) s.vectors[i][0] = i;
     const auto initial = s;
     try {
@@ -133,7 +135,7 @@ int main() {
     unsigned char result[8];
     for (unsigned i = 0; i < 8; ++i) result[i] = static_cast<unsigned char>(s.x0 >> (8 * i));
     if (std::fwrite(result, 1, 8, stdout) != 8 ||
-        std::fwrite(buffer, 1, 64, stdout) != 64) return 16;
+        std::fwrite(buffer, 1, buffer_bytes, stdout) != buffer_bytes) return 16;
   }
   return std::ferror(input) || std::fflush(stdout) ? 17 : 0;
 }
@@ -144,7 +146,7 @@ using Batch = std::span<const Translation>;
 // Failed batches may split a caller from its callee. Keep the transitive
 // closure of actual backend definitions, without running the dependencies'
 // own trials or substituting an implementation for a missing function.
-void WriteSource(const string& runtime, Batch all, Batch batch) {
+void WriteSource(const string& runtime, Batch all, Batch batch, size_t bytes) {
   std::vector<const Translation*> definitions;
   for (const auto& item : batch) definitions.push_back(&item);
   if (batch.size() != all.size()) {
@@ -172,7 +174,8 @@ void WriteSource(const string& runtime, Batch all, Batch batch) {
   std::ofstream out;
   out.exceptions(std::ios::failbit | std::ios::badbit);
   out.open("quality-host.cc", std::ios::binary);
-  out << "#define ABCD_TEST_MEMORY_BYTES " << stack_bytes + 64 << '\n' << runtime;
+  out << "#define ABCD_TEST_MEMORY_BYTES " << stack_bytes + bytes
+      << "\nconstexpr unsigned buffer_bytes = " << bytes << ";\n" << runtime;
   for (auto* item : definitions)
     out << "void function_" << item->index << "(RegisterState&);\n";
   for (auto* item : definitions)
@@ -198,7 +201,8 @@ string HostRuntime(const std::filesystem::path& state) {
   return cli_fixture::Read(state) + '\n' + arithmetic;
 }
 
-std::vector<Execution> Host(std::span<const Trial> trials, Batch translations,
+template<class T>
+std::vector<Execution> RunHost(std::span<const T> trials, Batch translations,
                             const string& compiler, const std::filesystem::path& include_dir,
                             const std::filesystem::path& state) {
   std::vector<Execution> results(translations.size());
@@ -206,7 +210,8 @@ std::vector<Execution> Host(std::span<const Trial> trials, Batch translations,
   const auto runtime = HostRuntime(state);
   const auto path = include_dir.u8string();
   const string include(path.begin(), path.end());
-  std::unordered_map<string, std::vector<const Trial*>> rows;
+  constexpr auto record_size = T::record_bytes;
+  std::unordered_map<string, std::vector<const T*>> rows;
   for (const auto& trial : trials) rows[trial.symbol].push_back(&trial);
 
   // On a runtime failure reuse the linked image. A compile or link failure
@@ -217,7 +222,7 @@ std::vector<Execution> Host(std::span<const Trial> trials, Batch translations,
     string stage = "source";
     try {
       if (!linked) {
-        WriteSource(runtime, translations, batch);
+        WriteSource(runtime, translations, batch, std::tuple_size_v<decltype(T::memory)>);
         stage = "compile";
         Run({"ccache", compiler, "-std=c++20", "-I", include, "-c", "quality-host.cc",
              "-o", "quality-host.o"});
@@ -246,6 +251,7 @@ std::vector<Execution> Host(std::span<const Trial> trials, Batch translations,
               if (auto offset = trial->buffer_offsets[j]) arguments[j + 1] = stack_bytes + *offset;
           }
           for (auto argument : arguments) write_word(argument);
+          for (auto argument : trial->trailing) write_word(argument);
           if (trial->relocations.empty()) {
             input.write(reinterpret_cast<const char*>(trial->memory.data()), trial->memory.size());
           } else {
@@ -280,5 +286,15 @@ std::vector<Execution> Host(std::span<const Trial> trials, Batch translations,
   };
   evaluate(evaluate, 0, translations.size(), std::dynamic_extent);
   return results;
+}
+std::vector<Execution> Host(std::span<const Trial> trials, Batch translations,
+                            const string& compiler, const std::filesystem::path& include,
+                            const std::filesystem::path& state) {
+  return RunHost(trials, translations, compiler, include, state);
+}
+std::vector<Execution> Host(std::span<const ContextTrial> trials, Batch translations,
+                            const string& compiler, const std::filesystem::path& include,
+                            const std::filesystem::path& state) {
+  return RunHost(trials, translations, compiler, include, state);
 }
 }  // namespace quality

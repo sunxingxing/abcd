@@ -6,10 +6,13 @@
 #include "contract.h"
 
 #include <array>
+#include <algorithm>
+#include <bitset>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 
 #include "cli_fixture.h"
@@ -20,27 +23,29 @@ static_assert(record_size == pointer_bytes + std::tuple_size_v<decltype(Trial::m
 
 // A target is a byte position, not an inferred access width. The source
 // trial owns the bounds and alignment of operations through each pointer.
-inline void Validate(const Trial& trial) {
+inline void Validate(const auto& trial) {
   for (auto offset : trial.buffer_offsets)
     if (offset && (!trial.pointer || *offset >= trial.memory.size()))
       throw std::invalid_argument(trial.symbol + ": invalid buffer argument");
-  if (trial.relocations.empty()) return;
+  if (trial.relocations.empty() && trial.pointer_writes.empty() && !trial.pointer_result) return;
   if (!trial.pointer) throw std::invalid_argument(trial.symbol + ": relocation without a buffer argument");
-  unsigned occupied = 0;
+  std::bitset<std::tuple_size_v<decltype(trial.memory)> / pointer_bytes> occupied;
+  auto claim = [&](unsigned slot) {
+    if (slot % pointer_bytes || slot > trial.memory.size() - pointer_bytes ||
+        occupied.test(slot / pointer_bytes))
+      throw std::invalid_argument(trial.symbol + ": invalid or duplicate pointer slot " + std::to_string(slot));
+    occupied.set(slot / pointer_bytes);
+  };
+  for (auto slot : trial.pointer_writes) claim(slot);
+  occupied.reset();
   for (const auto& [slot, target] : trial.relocations) {
-    if (slot % pointer_bytes || slot > trial.memory.size() - pointer_bytes)
-      throw std::invalid_argument(trial.symbol + ": invalid pointer slot " + std::to_string(slot));
+    claim(slot);
     if (target >= trial.memory.size())
       throw std::invalid_argument(trial.symbol + ": invalid pointer target " + std::to_string(target));
-    // Aligned, fixed-size slots can overlap only at the same start.
-    const unsigned bit = 1u << (slot / pointer_bytes);
-    if (occupied & bit)
-      throw std::invalid_argument(trial.symbol + ": duplicate pointer slot " + std::to_string(slot));
-    occupied |= bit;
   }
 }
 
-inline auto HostMemory(const Trial& trial, std::uint64_t base) {
+inline auto HostMemory(const auto& trial, std::uint64_t base) {
   Validate(trial);
   auto memory = trial.memory;
   for (const auto& [slot, target] : trial.relocations) {
@@ -55,15 +60,30 @@ inline auto HostMemory(const Trial& trial, std::uint64_t base) {
 
 // Check raw host output per translation. Never retry a successful process
 // to mask a bad pointer, and never discard the other translations' records.
-inline Execution HostResult(std::span<const Trial* const> trials, string records, std::uint64_t base) {
+inline Execution HostResult(const auto& trials, string records, std::uint64_t base) {
+  constexpr auto record_size = std::remove_cvref_t<decltype(*trials.front())>::record_bytes;
   if (records.size() % record_size || records.size() / record_size != trials.size())
     return {true, false, {}, "execute: incomplete host records"};
   for (std::size_t row = 0; row < trials.size(); ++row) {
     const auto& trial = *trials[row];
-    if (trial.relocations.empty()) continue;
     Validate(trial);
     auto* buffer = records.data() + row * record_size + pointer_bytes;
+    auto normalize = [&](char* bytes) {
+      std::uint64_t address = 0;
+      for (unsigned i = 0; i < pointer_bytes; ++i)
+        address |= std::uint64_t(static_cast<unsigned char>(bytes[i])) << (8 * i);
+      if (!address) return true;
+      if (address < base || address - base >= trial.memory.size()) return false;
+      for (unsigned i = 0; i < pointer_bytes; ++i)
+        bytes[i] = static_cast<char>((address - base + 1) >> (8 * i));
+      return true;
+    };
+    if (trial.pointer_result && !normalize(buffer - pointer_bytes))
+      return {true, false, {}, "invalid returned pointer"};
+    for (auto slot : trial.pointer_writes)
+      if (!normalize(buffer + slot)) return {true, false, {}, "invalid stored pointer"};
     for (const auto& [slot, target] : trial.relocations) {
+      if (std::ranges::find(trial.pointer_writes, slot) != trial.pointer_writes.end()) continue;
       std::uint64_t observed = 0;
       for (unsigned i = 0; i < pointer_bytes; ++i)
         observed |= std::uint64_t(static_cast<unsigned char>(buffer[slot + i])) << (8 * i);
@@ -73,7 +93,8 @@ inline Execution HostResult(std::span<const Trial* const> trials, string records
             " + " + std::to_string(target) + " observed " + std::to_string(observed)};
     }
     for (const auto& item : trial.relocations)
-      std::memcpy(buffer + item.slot, trial.memory.data() + item.slot, pointer_bytes);
+      if (std::ranges::find(trial.pointer_writes, item.slot) == trial.pointer_writes.end())
+        std::memcpy(buffer + item.slot, trial.memory.data() + item.slot, pointer_bytes);
   }
   return {true, true, std::move(records), {}};
 }
@@ -138,5 +159,45 @@ inline void Check() {
           rejected({{8, 16}, {0, 16}, {8, 24}}, true, base) &&
           rejected({{0, 1}}, true, std::numeric_limits<std::uint64_t>::max()),
           "invalid relocation accepted");
+
+  // A high slot must not collide with a low slot in the validation mask.
+  // Normalization must keep null distinct from a pointer to offset zero.
+  ContextTrial graph{"graph", {}, true};
+  graph.relocations = {{0, 32}, {256, 64}};
+  graph.pointer_writes = {256};
+  graph.pointer_result = true;
+  const std::array<const ContextTrial*, 1> inputs{&graph};
+  string raw(ContextTrial::record_bytes, '\0');
+  const auto initial = HostMemory(graph, base);
+  std::memcpy(raw.data() + pointer_bytes, initial.data(), initial.size());
+  auto address = [&](unsigned offset, std::uint64_t value) {
+    for (unsigned i = 0; i < pointer_bytes; ++i)
+      raw.at(offset + i) = static_cast<char>(value >> (8 * i));
+  };
+  address(0, base);
+  address(pointer_bytes + 256, base + graph.memory.size() - 1);
+  const auto normalized_graph = HostResult(inputs, raw, base);
+  string expected_graph(ContextTrial::record_bytes, '\0');
+  expected_graph[0] = 1;
+  expected_graph[pointer_bytes + 256] = static_cast<char>(graph.memory.size());
+  expected_graph[pointer_bytes + 257] = static_cast<char>(graph.memory.size() >> 8);
+  Require(normalized_graph.ran && normalized_graph.records == expected_graph,
+          "lost modified pointer or returned offset zero");
+  address(0, base - 1);
+  Require(!HostResult(inputs, raw, base).ran, "accepted a pointer below the object");
+  address(0, 0);
+  address(pointer_bytes + 256, base + graph.memory.size());
+  Require(!HostResult(inputs, raw, base).ran, "accepted a pointer beyond the object");
+  address(pointer_bytes + 256, 0);
+  const auto nulls = HostResult(inputs, raw, base);
+  Require(nulls.ran && nulls.records == string(ContextTrial::record_bytes, '\0'),
+          "null result or null store changed");
+  for (auto slots : {std::vector<unsigned>{256, 256}, {257}, {384}}) {
+    graph.pointer_writes = slots;
+    try {
+      Validate(graph);
+      Require(false, "invalid mutable pointer slot accepted");
+    } catch (const std::invalid_argument&) {}
+  }
 }
 }  // namespace quality::relocation

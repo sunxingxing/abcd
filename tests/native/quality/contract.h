@@ -166,16 +166,25 @@ struct Relocation {
 };
 // Registers use small virtual offsets in the host memory model. The guest
 // harness relocates pointer argument 0 to the corresponding real address.
-struct Trial {
+template <std::size_t Bytes>
+struct ExecutionTrial {
+  static constexpr std::size_t record_bytes = 8 + Bytes;
   string symbol;
   std::array<std::uint64_t, 3> arguments{};
   bool pointer = false;
-  std::array<std::uint8_t, 64> memory{};
+  std::array<std::uint8_t, Bytes> memory{};
   std::vector<Relocation> relocations{};
   // When present, X1 and X2 address the same observable buffer as X0.
   // Offset zero aliases X0. An absent offset preserves the scalar argument.
   std::array<std::optional<unsigned>, 2> buffer_offsets{};
+  std::array<std::uint64_t, 2> trailing{};  // X3 and X4
+  // On return these slots may contain new interior pointers. Compare their
+  // actual offsets plus one, preserving zero as the null pointer.
+  std::vector<unsigned> pointer_writes{};
+  bool pointer_result = false;
 };
+using Trial = ExecutionTrial<64>;
+using ContextTrial = ExecutionTrial<384>;
 struct Translation {
   string symbol;
   unsigned index;  // Physical backend index, independent of source order
@@ -185,11 +194,15 @@ struct Execution {
   bool compiled = false, ran = false;
   string records, error;
 };
-inline constexpr std::size_t record_size = 8 + 64;  // X0 plus the observable buffer
+inline constexpr std::size_t record_size = Trial::record_bytes;
 
 // Return tightly packed little-endian records in trial order. All captures
 // live in the caller's private CLI workspace. Do not modify the input object.
 string Guest(std::span<const Trial> trials, const std::filesystem::path& object);
+string Guest(std::span<const ContextTrial> trials, const std::filesystem::path& object);
+std::vector<Execution> Host(std::span<const ContextTrial> trials, std::span<const Translation> translations,
+                            const string& compiler, const std::filesystem::path& include_dir,
+                            const std::filesystem::path& state);
 std::vector<Execution> Host(std::span<const Trial> trials, std::span<const Translation> translations,
                             const string& compiler, const std::filesystem::path& include_dir,
                             const std::filesystem::path& state);

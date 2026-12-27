@@ -3,6 +3,7 @@
 
 #include "../quality/contract.h"
 #include "cli_fixture.h"
+#include "context_trials.h"
 #include "open_trace.h"
 #include "readability.h"
 #include "route_reference.h"
@@ -233,13 +234,17 @@ void ReplayRoutes(const Tools& tools, Json& functions, const fs::path& directory
 
 void Compare(const Tools& tools, const Application& app, Json& functions,
              const std::vector<quality::Translation>& code, const fs::path& directory) {
-  std::vector<quality::Trial> trials;
+  using quality::ContextTrial;
+  std::vector<ContextTrial> trials;
   for (const auto& item : code) {
     const auto& name = item.symbol;
     const bool pointer = app.actions.contains(name) || app.readers.contains(name);
-    if (!pointer && !app.scalars.contains(name)) continue;
+    if (!pointer && !app.scalars.contains(name)) {
+      application_trials::Append(trials, name);
+      continue;
+    }
     for (Word seed : {0u, 1u, 31u, 65535u, 0x80000000u, 0xffffffffu}) {
-      quality::Trial trial{name, {seed, seed, 0}, pointer};
+      ContextTrial trial{name, {seed, seed, 0}, pointer};
       if (app.name == "routes") trial.arguments = {seed, seed ^ 0xdeadbeefu, seed + 1};
       for (unsigned i = 0; i < trial.memory.size(); ++i)
         trial.memory[i] = static_cast<std::uint8_t>(seed + i * 73u);
@@ -270,12 +275,12 @@ void Compare(const Tools& tools, const Application& app, Json& functions,
     for (const auto& trial : trials) {
       if (trial.symbol != name) continue;
       // Void callbacks have no X0 return contract. Compare all buffer bytes.
-      const auto skip = app.actions.contains(name) ? 8u : 0u;
-      const auto bytes = quality::record_size - skip;
+      const auto skip = app.actions.contains(name) || application_trials::VoidQueueOperation(name) ? 8u : 0u;
+      const auto bytes = ContextTrial::record_bytes - skip;
       if (host[i].ran && guest.compare(offset + skip, bytes, host[i].records,
-                                       total * quality::record_size + skip, bytes) == 0)
+                                       total * ContextTrial::record_bytes + skip, bytes) == 0)
         ++matched;
-      offset += quality::record_size;
+      offset += ContextTrial::record_bytes;
       ++total;
     }
     row["trials"] = total;
@@ -283,10 +288,8 @@ void Compare(const Tools& tools, const Application& app, Json& functions,
     if (name == "lookup") {
       ReplayLookup(tools, code, code[i].index, functions.at("scan"), functions.at("post"), directory);
       row["model_batches_matched"] = 16;
-    } else if (!total) {
-      row["unassessed"] = "requires_application_context";
     }
-    Require(total == matched, name + ": " + row.dump());
+    Require(total && total == matched, name + ": " + row.dump());
   }
   Require(offset == guest.size(), "unaccounted guest records");
 }
