@@ -40,7 +40,7 @@ class NativeBackend final : public Backend {
           return site.result_register == reg;
         })) return {};
     return DefineReturnView(use.target, reg, use.stride, use.members, use.displacement, use.prefix,
-                            use.outer_stride, use.pointees);
+                            use.slice_strides, use.pointees);
   }
   std::optional<CheckedSource> RecoverChecked(std::size_t index) const override {
     auto result = Calls().RecoverChecked(index);

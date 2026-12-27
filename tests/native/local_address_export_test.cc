@@ -262,11 +262,25 @@ void CheckRegisterJoins(const string& cli, const string& compiler) {
   emit("select_row", "str x30,[sp,#-32]!\nbl matrix\nmov x3,#2\nadd x0,x0,x3,lsl #6" + end);
   emit("read_cell", "str x30,[sp,#-32]!\ncbz x1,1f\nbl select_row\nb 2f\n1: bl select_row\n"
        "2: mov x3,#3\nldr w0,[x0,x3,lsl #2]" + end);
+  emit("volume", "ldr x0,[x0,#40]\nret");
+  const auto select = [&](string name, string base, unsigned shift) {
+    emit(name, "str x30,[sp,#-32]!\nbl " + base + "\nmov x3,#1\nadd x0,x0,x3,lsl #" +
+               std::to_string(shift) + end);
+  };
+  select("cube", "volume", 14);
+  select("plane", "cube", 10);
+  select("line", "plane", 6);
+  emit("read_line", "str x30,[sp,#-32]!\ncbz x1,1f\nbl line\nb 2f\n1: bl line\n"
+       "2: mov x3,#3\nldr w0,[x0,x3,lsl #2]" + end);
   assembly.close();
   LinkSample("make");
   RunChecked({cli, "d", "--json", "sample", "-o", "registers"});
   const auto rows = Json::parse(Read("registers/manifest.json")).at("entries");
-  Require(rows.size() == 32, rows.dump());
+  Require(rows.size() == 37, rows.dump());
+  const auto& volume = rows[32].at("return_address_uses");
+  Require(volume.at("slice_strides_bytes") == Json::array({16384, 1024, 64}) &&
+          volume.at("stride_bytes") == 4 && !volume.contains("outer_stride_bytes") &&
+          volume.at("unclassified") == 0, volume.dump());
   const auto& matrix = rows[29].at("return_address_uses");
   Require(matrix.value("outer_stride_bytes", 0) == 64 && matrix.at("stride_bytes") == 4 &&
           matrix.at("unclassified") == 0 && matrix.at("sites").size() == 1 &&
@@ -367,7 +381,7 @@ struct RegisterState {
   unsigned step = 0, fault = 0;
   u64 base() const { return x1 ? 128 : 512; }
   template<unsigned Bits> u64 load_le(u64 address, bool stack, bool tagged) {
-    if (Bits == 64 && address == 40 && !stack && tagged && !step) {
+    if (Bits == 64 && (address == 40 || address == 48) && !stack && tagged && !step) {
       ++step;
       return 1024;
     }
@@ -397,8 +411,13 @@ struct RegisterState {
   }
 };
 )cpp" << code(rows[0]) << '\n' << body << '\n' << code(table) << '\n' << update
-      << '\n' << code(rows[14]) << '\n' << record << '\n' << copy << '\n' << code(rows[29]) << R"cpp(
+      << '\n' << code(rows[14]) << '\n' << record << '\n' << copy << '\n' << code(rows[29])
+      << '\n' << code(rows[32]) << R"cpp(
 int main() {
+  RegisterState volume;
+  const auto data = function_32_view(volume);
+  if (data[1][2][3][4].field_0.address != 1024 + 16384 + 2048 + 192 + 16 ||
+      data[0][0][1][2].address != 1096 || volume.step != 1 || volume.x0 != 1024) return 7;
   RegisterState matrix;
   const auto rows = function_29_view(matrix);
   if (rows[2][3].field_0.address != 1164 || rows[0][1].address != 1028 ||

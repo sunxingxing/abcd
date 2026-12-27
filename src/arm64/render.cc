@@ -2803,9 +2803,10 @@ void DefineChecked(artifact::CheckedSource& checked, std::size_t index) {
 std::string DefineReturnView(std::size_t index, unsigned result_register,
                              std::uint64_t stride, const artifact::AddressMembers& members,
                              std::int64_t displacement, const artifact::AddressMembers& prefix,
-                             std::uint64_t outer_stride, std::span<const artifact::ReturnPointee> pointees) {
+                             std::span<const std::uint64_t> slice_strides,
+                             std::span<const artifact::ReturnPointee> pointees) {
   if (result_register >= kRegisters.zero ||
-      !native::ValidReturnView(stride, members, displacement, prefix, outer_stride) ||
+      !native::ValidReturnView(stride, members, displacement, prefix, slice_strides) ||
       (!pointees.empty() && !native::ValidReturnPointees(members, prefix, pointees))) return {};
   const auto suffix = to_string(index);
   const auto record = "ReturnView" + suffix;
@@ -2823,7 +2824,7 @@ std::string DefineReturnView(std::size_t index, unsigned result_register,
     while (begin && pointees[begin - 1].parent == node) --begin;
     const auto* child = node ? &pointees[node - 1] : nullptr;
     const auto step = child ? child->stride : stride;
-    const auto outer = child ? child->outer_stride : outer_stride;
+    const auto steps = child ? std::span<const std::uint64_t>(child->slice_strides) : slice_strides;
     const auto delta = child ? child->displacement : displacement;
     const auto& fields = child ? child->members : members;
     const auto& head = child ? child->prefix : prefix;
@@ -2838,15 +2839,20 @@ std::string DefineReturnView(std::size_t index, unsigned result_register,
       if (!head.empty())
         body += DeclareRecord(header, head, "", pointees.subspan(split, end - split),
                               split + 1, child_prefix);
-      const auto array = node && outer ? name + "Array" : name;
+      const auto array = node && !steps.empty() ? name + "Array" : name;
       body += "using " + array + " = abcd::native::RecordArray<" + StrideLiteral(step) + ", " + element;
       if (delta || !head.empty()) body += ", " + to_string(delta);
       if (!head.empty()) body += ", " + header;
       body += ">;\n";
-      if (outer) {
+      if (!steps.empty()) {
         const auto slices = node ? name : "ReturnSlices" + suffix;
-        body += "// Supply extended, direction-adjusted indices. Slices may overlap.\n"
-                "using " + slices + " = " + ArrayType(outer, array) + ";\n";
+        body += "// Supply extended, direction-adjusted indices. Slices may overlap.\n";
+        auto inner = array;
+        for (auto i = steps.size(); i-- > 0;) {
+          auto layer = i ? slices + "Level" + to_string(i) : slices;
+          body += "using " + layer + " = " + ArrayType(steps[i], inner) + ";\n";
+          inner = std::move(layer);
+        }
         if (!node) type = slices;
       }
     }

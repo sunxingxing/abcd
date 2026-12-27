@@ -13,7 +13,7 @@ namespace abcd::native {
 // about the original index direction belongs to the module's use analysis.
 bool ValidReturnView(std::uint64_t stride, const artifact::AddressMembers& members,
                      std::int64_t displacement, const artifact::AddressMembers& prefix,
-                     std::uint64_t outer_stride);
+                     std::span<const std::uint64_t> slice_strides);
 bool ValidReturnPointees(const artifact::AddressMembers& root,
                          const artifact::AddressMembers& prefix,
                          std::span<const artifact::ReturnPointee> pointees);

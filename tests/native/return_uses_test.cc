@@ -28,6 +28,7 @@ using abcd::artifact::ReturnLayout;
 using abcd::artifact::ReturnUseIndex;
 using abcd::artifact::ReturnUseSummary;
 using abcd::artifact::Source;
+using Steps = std::vector<std::uint64_t>;
 
 void Check(bool ok, std::source_location where = std::source_location::current()) {
   if (!ok) {
@@ -170,7 +171,7 @@ void CheckNestedResults() {
       {0, 0, {left}}, {0, 8, {total}}, {1, 0, {word, next}}});
   Check(Summarize({b, a}).pointees == result.pointees);
   auto render = [&](const auto& children) {
-    return abcd::arm64::DefineReturnView(7, 0, 0, result.members, 0, {}, 0, children);
+    return abcd::arm64::DefineReturnView(7, 0, 0, result.members, 0, {}, {}, children);
   };
   const auto text = CompactView(render(result.pointees));
   Check(text.find("GuestPointerField<ReturnView7Child3>field_0{address};") != std::string::npos &&
@@ -206,7 +207,7 @@ void CheckNestedArrays() {
                               {8, 12, slot}};
   auto render = [](const ReturnUseSummary& row) {
     return CompactView(abcd::arm64::DefineReturnView(
-        5, 0, row.stride, row.members, row.displacement, row.prefix, row.outer_stride, row.pointees));
+        5, 0, row.stride, row.members, row.displacement, row.prefix, row.slice_strides, row.pointees));
   };
   auto row = Summarize({chain});
   Check(row.stride == 16 && row.pointees.size() == 2 && !row.pointees[0].in_header &&
@@ -233,9 +234,8 @@ void CheckNestedArrays() {
         std::string::npos);
   head.local_dereferences.front().index = forward;
   const auto slices = Summarize({Forwarded(table, forward), head});
-  Check(slices.outer_stride == 16 && slices.pointees == row.pointees && !render(slices).empty());
-  // An identity relay and two successive selections must not move the
-  // inner pointer into the slice header or flatten the third dimension.
+  Check(slices.slice_strides == Steps{16} && slices.pointees == row.pointees && !render(slices).empty());
+  // An identity relay and successive selections preserve the inner pointer.
   Source select{};
   select.forwarded_results = {{4, 1, 0, false, {2, 32, true, 0 - std::uint64_t{64}}, 8}};
   select.unclassified_returns = {{4, 1, 0}};
@@ -243,6 +243,7 @@ void CheckNestedArrays() {
   identity.forwarded_results = {{4, 2, 0, false}};
   identity.unclassified_returns = {{4, 2, 0}};
   auto third = select;
+  third.forwarded_results.front().index.coefficient = 1024;
   third.forwarded_results.front().target = 3;
   third.unclassified_returns.front().target = 3;
   for (bool reverse : {false, true}) {
@@ -253,31 +254,64 @@ void CheckNestedArrays() {
     index.Observe(1, identity);
     if (!reverse) index.Observe(4, chain);
     const auto tables = std::move(index).Finish();
-    Check(tables.size() == 3 && tables[0].target == 0 && tables[0].stride == 16 &&
-          !tables[0].outer_stride && tables[0].pointees.size() == 2);
+    Check(tables.size() == 4 && tables[0].target == 0 && tables[0].stride == 16 &&
+          tables[0].slice_strides.empty() && tables[0].pointees.size() == 2);
     for (auto i : {1, 2}) {
       const auto& matrix = tables[i];
-      Check(matrix.outer_stride == 64 && matrix.stride == 16 &&
+      Check(matrix.slice_strides == Steps{64} && matrix.stride == 16 &&
             matrix.pointees == tables[0].pointees && !render(matrix).empty());
     }
+    const auto& cube = tables[3];
+    Check(cube.slice_strides == Steps{1024, 64} && cube.stride == 16 && !cube.unclassified &&
+          cube.pointees == tables[0].pointees && !render(cube).empty());
+  }
+  // Two chains agree on the outermost and innermost steps. A different
+  // middle step invalidates only their common producer.
+  for (const auto middle : {64u, 128u}) {
+    ReturnUseIndex merged;
+    auto alternate = chain;
+    alternate.returned_addresses.front().target = 5;
+    auto second = select;
+    second.forwarded_results.front().target = 6;
+    second.unclassified_returns.front().target = 6;
+    second.forwarded_results.front().index.coefficient = middle;
+    merged.Observe(4, chain);
+    merged.Observe(0, select);
+    merged.Observe(1, third);
+    merged.Observe(7, alternate);
+    merged.Observe(5, second);
+    merged.Observe(6, third);
+    const auto layouts = std::move(merged).Finish();
+    Check(layouts.size() == 5 && layouts[2].target == 3 && layouts[2].sites.size() == 2);
+    const auto& common = layouts[2];
+    if (middle == 64)
+      Check(common.slice_strides == Steps{1024, 64} && common.pointees.size() == 2 &&
+            !render(common).empty());
+    else
+      Check(common.layout == ReturnLayout::kIncompatible && common.slice_strides.empty() &&
+            common.pointees.empty() && layouts[4].slice_strides == Steps{128});
   }
   auto header = head;
   header.local_dereferences.front().index = {};
   ReturnUseIndex prefixed;
   prefixed.Observe(0, select);
+  prefixed.Observe(1, identity);
+  prefixed.Observe(2, third);
   prefixed.Observe(4, header);
   prefixed.Observe(5, Forwarded(table));
   const auto translated = std::move(prefixed).Finish();
-  Check(translated.size() == 2 && translated[1].outer_stride == 64 &&
+  Check(translated.size() == 4 && translated[1].slice_strides == Steps{64} &&
         translated[1].prefix == translated[1].members && translated[1].displacement == 16 &&
         translated[1].pointees == row.pointees && !render(translated[1]).empty());
+  Check(translated[3].slice_strides == Steps{1024, 64} && translated[3].pointees == row.pointees &&
+        translated[3].prefix == translated[3].members && !render(translated[3]).empty());
   auto nested = Forwarded(table, forward);
   nested.local_address_uses.front().definition = 4;
   nested.local_address_uses.front().index_offset = 8;
   nested.local_address_uses.front().offset = 20;
   nested.local_dereferences = {{0, 4, slot}, {4, 12, slot, forward}, {12, 16, word}};
   row = Summarize({nested});
-  Check(row.pointees.size() == 2 && row.pointees[0].outer_stride == 16 && row.pointees[1].in_header);
+  Check(row.pointees.size() == 2 && row.pointees[0].slice_strides == Steps{16} && row.pointees[1].in_header);
   Check(render(row).find("usingReturnView5Child1=abcd::native::AddressArray<16,ReturnView5Child1Array>;")
         != std::string::npos);
   chain.local_dereferences.push_back({12, 24, word, {3, 64, false, 8}});
@@ -478,20 +512,20 @@ void CheckPointerField() {
 void CheckPrefixView(const ReturnUseSummary& summary) {
   const auto text = CompactView(abcd::arm64::DefineReturnView(
       summary.target, summary.sites.front().result_register, summary.stride, summary.members,
-      summary.displacement, summary.prefix, summary.outer_stride));
+      summary.displacement, summary.prefix, summary.slice_strides));
   const auto view = text.find("structReturnView0{u64address;"
                               "abcd::native::GuestField<64>field_8{address+8ull};};");
   const auto header = text.find("structReturnHeader0{u64address;"
                                 "abcd::native::GuestField<32>field_4{address+4ull};};");
   const auto array = text.find("usingReturnArray0=abcd::native::RecordArray<16,ReturnView0,16,ReturnHeader0>;");
-  const std::string type = summary.outer_stride ? "ReturnSlices0" : "ReturnArray0";
+  const std::string type = !summary.slice_strides.empty() ? "ReturnSlices0" : "ReturnArray0";
   const auto wrapper = text.find("[[nodiscard]]" + type +
                                  "function_0_view(RegisterState&s){function_0(s);return{s.x0};}");
   Check(view < header && header < array && array < wrapper && wrapper != std::string::npos);
   Check(text.find("function_0(s);") == text.rfind("function_0(s);"));
-  if (summary.outer_stride) {
+  if (!summary.slice_strides.empty()) {
     const auto slices = text.find("usingReturnSlices0=abcd::native::AddressArray<" +
-                                  std::to_string(summary.outer_stride) + ",ReturnArray0>;");
+                                  std::to_string(summary.slice_strides.front()) + ",ReturnArray0>;");
     Check(array < slices && slices < wrapper);
   } else {
     Check(text.find("ReturnSlices") == std::string::npos);
@@ -508,7 +542,7 @@ void CheckForwardedArrays() {
   direct.local_dereferences = {{0, 8, word, forward, 4}};
   const ElementLayout elements{2, 16, Fields(0, {{0, 32, false, true}}).members};
   const auto row = Summarize({Forwarded(indexed), direct, Forwarded(elements)});
-  Check(row.layout == ReturnLayout::kArray && row.stride == 16 && !row.outer_stride && !row.displacement &&
+  Check(row.layout == ReturnLayout::kArray && row.stride == 16 && row.slice_strides.empty() && !row.displacement &&
         row.prefix.empty() && row.members == AddressMembers{{0, 32, true, true}, total});
   Site(row, 0, 1, 0);
   Site(row, 2, 3, 0);
@@ -517,11 +551,11 @@ void CheckForwardedArrays() {
   auto rejected = [](const ReturnUseSummary& result, ReturnLayout kind,
                      std::source_location where = std::source_location::current()) {
     Check(result.layout == kind && result.members.empty() && result.prefix.empty() &&
-          !result.stride && !result.outer_stride && !result.displacement, where);
+          !result.stride && result.slice_strides.empty() && !result.displacement, where);
   };
   rejected(Summarize({direct, Forwarded(indexed, forward)}), ReturnLayout::kIncompatible);
   const auto equal = Summarize({Forwarded(elements, backward)});
-  Check(equal.layout == ReturnLayout::kArray && equal.outer_stride == 16 && equal.stride == 16 &&
+  Check(equal.layout == ReturnLayout::kArray && equal.slice_strides == Steps{16} && equal.stride == 16 &&
         equal.members == *elements.members);
   rejected(Summarize({Forwarded(indexed), Forwarded(Fields(0, {word}))}), ReturnLayout::kIncompatible);
   ++indexed.displacement;  // The translated interval now ends one byte past the stride.
@@ -593,7 +627,7 @@ void CheckDistributedHeader() {
 
   auto incompatible = [](const ReturnUseSummary& row) {
     Check(row.layout == ReturnLayout::kIncompatible && !row.stride && !row.displacement &&
-          !row.outer_stride && row.prefix.empty() && row.members.empty());
+          row.slice_strides.empty() && row.prefix.empty() && row.members.empty());
   };
   incompatible(Summarize({header, Forwarded(data, forward)}));
   incompatible(Summarize({array, Forwarded(Fields(14, {word}))}));
@@ -617,7 +651,7 @@ void CheckSlices() {
 
   // Outer positions can overlap. Only the inner stride bounds fields.
   for (const auto& row : {Summarize({left, right}), Summarize({right, left})}) {
-    Check(row.layout == ReturnLayout::kArray && row.outer_stride == 8 && row.stride == 16 &&
+    Check(row.layout == ReturnLayout::kArray && row.slice_strides == Steps{8} && row.stride == 16 &&
           !row.displacement && row.prefix.empty() && row.members == AddressMembers{word, total});
     Site(row, 0, 1, 0);
     Site(row, 1, 2, 0);
@@ -626,7 +660,7 @@ void CheckSlices() {
   auto conflict = [](const Source& a, const Source& b,
                      std::source_location where = std::source_location::current()) {
     for (const auto& row : {Summarize({a, b}), Summarize({b, a})})
-      Check(row.layout == ReturnLayout::kIncompatible && !row.outer_stride && !row.stride &&
+      Check(row.layout == ReturnLayout::kIncompatible && row.slice_strides.empty() && !row.stride &&
             !row.displacement && row.prefix.empty() && row.members.empty(), where);
   };
   conflict(left, Forwarded(indexed));           // Single inner index.
@@ -638,7 +672,7 @@ void CheckSlices() {
   swapped.index = outer;
   const auto transposed = Forwarded(swapped, forward);
   const auto row = Summarize({transposed});
-  Check(row.layout == ReturnLayout::kArray && row.outer_stride == 16 && row.stride == 8);
+  Check(row.layout == ReturnLayout::kArray && row.slice_strides == Steps{16} && row.stride == 8);
   conflict(left, transposed);
 
   // The prefix belongs to the selected slice. Only the inner index needs
@@ -647,7 +681,7 @@ void CheckSlices() {
                                Fields(0, {{4, 32, true, false}}).members, true};
   const auto slice = Forwarded(prefixed, reverse);
   const auto result = Summarize({slice});
-  Check(result.layout == ReturnLayout::kArray && result.outer_stride == 8 && result.stride == 16 &&
+  Check(result.layout == ReturnLayout::kArray && result.slice_strides == Steps{8} && result.stride == 16 &&
         result.displacement == 16 && result.prefix == *prefixed.prefix &&
         result.members == AddressMembers{total});
   CheckPrefixView(result);
@@ -662,7 +696,7 @@ void CheckSlices() {
   const auto data = Forwarded(bare, outer);
   for (const auto& merged : {Summarize({header, data, writer}), Summarize({writer, data, header}),
                              Summarize({slice, writer})}) {
-    Check(merged.prefix == AddressMembers{{4, 32, true, true}} && merged.outer_stride == 8 &&
+    Check(merged.prefix == AddressMembers{{4, 32, true, true}} && merged.slice_strides == Steps{8} &&
           merged.stride == 16 && merged.members == AddressMembers{total});
     CheckPrefixView(merged);
   }
@@ -686,7 +720,7 @@ void CheckSlices() {
   Source missing{};
   missing.returned_addresses = {{0, 0, 0}};
   const auto partial = Summarize({slice, missing});
-  Check(partial.layout == ReturnLayout::kIncomplete && !partial.stride && !partial.outer_stride &&
+  Check(partial.layout == ReturnLayout::kIncomplete && !partial.stride && partial.slice_strides.empty() &&
         !partial.displacement && partial.members.empty() && partial.prefix.empty());
 }
 
@@ -758,7 +792,8 @@ void CheckReturnViews() {
   Check(DefineReturnView(7, 0, 16, {{0, 32, false, false}}).empty());
   Check(DefineReturnView(7, 0, 16, {word}, -1).empty());
   Check(DefineReturnView(7, 0, 0, {word}, 8).empty());
-  Check(DefineReturnView(7, 0, 0, {word}, 0, {}, 8).empty());
+  Check(DefineReturnView(7, 0, 0, {word}, 0, {}, Steps{8}).empty());
+  Check(DefineReturnView(7, 0, 8, {word}, 0, {}, Steps{16, 0, 32}).empty());
   Check(DefineReturnView(7, 0, 0, {word}, 0, {word}).empty());
   // A byte-aligned interval can still be invalid for GuestField<Bits>.
   Check(DefineReturnView(7, 0, 0, {word, {4, 24, true, false}}).empty());
@@ -793,7 +828,7 @@ void CheckReturnViews() {
   Check(array.find("ReturnHeader") == std::string::npos && array.find("ReturnSlices") == std::string::npos);
   Check(array.find("[[nodiscard]]ReturnArray9function_9_view(RegisterState&s)"
                    "{function_9(s);return{s.x13};}") != std::string::npos);
-  const auto slices = CompactView(DefineReturnView(10, 1, 16, {word}, 0, {}, stride));
+  const auto slices = CompactView(DefineReturnView(10, 1, 16, {word}, 0, {}, Steps{stride}));
   Check(slices.find("usingReturnArray10=abcd::native::RecordArray<16,ReturnView10>;") != std::string::npos);
   Check(slices.find("usingReturnSlices10=abcd::native::AddressArray<9223372036854775808ull,ReturnArray10>;") !=
         std::string::npos);

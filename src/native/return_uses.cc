@@ -14,7 +14,7 @@
 namespace abcd::native {
 bool ValidReturnView(std::uint64_t stride, const artifact::AddressMembers& members,
                      std::int64_t displacement, const artifact::AddressMembers& prefix,
-                     std::uint64_t outer_stride) {
+                     std::span<const std::uint64_t> slice_strides) {
   const auto ordered = [](const artifact::AddressMembers& fields) {
     std::int64_t end = 0;
     for (const auto& field : fields) {
@@ -26,7 +26,8 @@ bool ValidReturnView(std::uint64_t stride, const artifact::AddressMembers& membe
     return true;
   };
   if (members.empty() || !ordered(members)) return false;
-  if (!stride) return !outer_stride && !displacement && prefix.empty();
+  if (!stride) return slice_strides.empty() && !displacement && prefix.empty();
+  if (std::ranges::find(slice_strides, 0) != slice_strides.end()) return false;
   // A slice translates the header and all elements together. It need not
   // be disjoint from another slice. Only the inner step bounds a field.
   return ordered(prefix) && detail::ElementCoordinatesFit(
@@ -41,7 +42,7 @@ bool ValidReturnPointees(const artifact::AddressMembers& root,
   for (std::size_t i = 0; i < pointees.size(); ++i) {
     const auto& child = pointees[i];
     if (child.parent > i || !ValidReturnView(child.stride, child.members, child.displacement,
-                                             child.prefix, child.outer_stride)) return false;
+                                             child.prefix, child.slice_strides)) return false;
     if (i && key(child) <= key(pointees[i - 1])) return false;
     const auto& parent = child.in_header
         ? (child.parent ? pointees[child.parent - 1].prefix : prefix)
@@ -84,13 +85,22 @@ auto ReturnUseIndex::Group::Coordinates(std::uint64_t stride, std::int64_t displ
 }
 
 void ReturnUseIndex::Group::ArrayCoordinates(std::uint64_t stride, std::int64_t displacement,
-                                              bool forward, std::uint64_t outer_stride) {
-  if (summary.stride && (summary.stride != stride || summary.displacement != displacement ||
-                         summary.outer_stride != outer_stride))
-    conflict = true;
-  summary.stride = stride;
-  summary.outer_stride = outer_stride;
-  summary.displacement = displacement;
+                                              bool forward, std::uint64_t leading,
+                                              std::span<const std::uint64_t> remaining) {
+  auto& steps = summary.slice_strides;
+  if (summary.stride) {
+    if (summary.stride != stride || summary.displacement != displacement ||
+        steps.size() != remaining.size() + (leading != 0) ||
+        (leading && steps.front() != leading) ||
+        !std::ranges::equal(std::span(steps).last(remaining.size()), remaining))
+      conflict = true;
+  } else {
+    summary.stride = stride;
+    summary.displacement = displacement;
+    steps.reserve(remaining.size() + (leading != 0));
+    if (leading) steps.push_back(leading);
+    steps.insert(steps.end(), remaining.begin(), remaining.end());
+  }
   // Only the inner selector can move an element into its own prefix.
   // The outer selector translates both together, even for reverse steps.
   forward_words &= forward;
@@ -228,7 +238,7 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
       observe_field(*group, access);
       if (!access.member.uses.address || group->conflict) continue;
       const auto target = group->summary.target;
-      const auto slot = access.index.width ? Paths::Slot::kSingleIndex : Paths::Slot::kFixed;
+      const Paths::Slot slot{access.index.width != 0};
       auto& child = paths_[target].Child(target, group->node, slot, access.member.displacement);
       origins.emplace(access.offset, Origin{&child});
     }
@@ -276,7 +286,7 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
     auto* parent = found->second.group;
     auto& paths = paths_[parent->summary.target];
     for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-      const auto slot = (*it)->index.width ? Paths::Slot::kSingleIndex : Paths::Slot::kFixed;
+      const Paths::Slot slot{(*it)->index.width != 0};
       parent = &paths.Child(parent->summary.target, parent->node, slot, (*it)->member.displacement);
       found = origins.emplace((*it)->offset, Origin{parent}).first;
     }
@@ -348,7 +358,8 @@ void ReturnUseIndex::Group::FinishLayout() {
   } else if (!conflict && single_stride) {
     // Translate only single-selector fields that fit both their original
     // element and the prefix of the independently proven inner array.
-    if (single_stride != summary.outer_stride || !forward_words || summary.displacement <= 0) {
+    if (summary.slice_strides.size() != 1 || single_stride != summary.slice_strides.front() ||
+        !forward_words || summary.displacement <= 0) {
       conflict = true;
     } else {
       auto header = MergeCoordinate(single, fields, single_stride);
@@ -359,7 +370,7 @@ void ReturnUseIndex::Group::FinishLayout() {
   if (!summary.stride) {
     fields.swap(summary.prefix);
     runs.swap(prefixes);
-  } else if (fixed_origin && (summary.outer_stride || !forward_words || summary.displacement <= 0)) {
+  } else if (fixed_origin && (!summary.slice_strides.empty() || !forward_words || summary.displacement <= 0)) {
     // A fixed access cannot follow a selected slice or an unbounded index.
     conflict = true;
   }
@@ -381,7 +392,7 @@ void ReturnUseIndex::Group::FinishLayout() {
     summary.displacement = 0;
     summary.prefix.clear();
     summary.stride = 0;
-    summary.outer_stride = 0;
+    summary.slice_strides.clear();
     summary.layout = conflict ? ReturnLayout::kIncompatible : ReturnLayout::kIncomplete;
   } else {
     summary.layout = summary.stride ? ReturnLayout::kArray : ReturnLayout::kFixed;
@@ -396,20 +407,19 @@ void ReturnUseIndex::Paths::Publish(ReturnUseSummary& root) {
   for (std::size_t parent = 0; parent < pending.size(); ++parent) {
     const auto id = pending[parent];
     const auto stride = parent ? root.pointees[parent - 1].stride : root.stride;
-    const auto outer = parent ? root.pointees[parent - 1].outer_stride : root.outer_stride;
-    for (auto it = children.lower_bound({id, Slot::kDoubleIndex, 0});
+    const auto depth = (parent ? root.pointees[parent - 1].slice_strides : root.slice_strides).size();
+    for (auto it = children.lower_bound({id, Slot{SIZE_MAX}, 0});
          it != children.end() && std::get<0>(it->first) == id; ++it) {
       auto& child = it->second;
       child.FinishLayout();
       auto& row = child.summary;
       if (row.layout != ReturnLayout::kFixed && row.layout != ReturnLayout::kArray) continue;
-      // A slice header consumes the outer selector only. The same byte
-      // offset after both selectors denotes a different pointer slot.
+      // A header consumes all slice selectors but not the element index.
       const auto slot = std::get<1>(it->first);
-      const bool header = stride && slot == (outer ? Slot::kSingleIndex : Slot::kFixed);
+      const bool header = stride && slot.indices == depth;
       root.pointees.push_back({parent, std::get<2>(it->first), std::move(row.members),
                                header, row.stride, row.displacement, std::move(row.prefix),
-                               row.outer_stride});
+                               std::move(row.slice_strides)});
       pending.push_back(child.node);
     }
   }
@@ -422,7 +432,7 @@ void ReturnUseIndex::Group::Include(const Group& source, AddressIndex selection)
   conflict |= row.layout == ReturnLayout::kIncompatible;
   incomplete |= row.layout == ReturnLayout::kIncomplete;
   if (conflict || incomplete) return;
-  if (!row.stride || (!selection.width && !row.outer_stride && !row.displacement)) {
+  if (!row.stride || (!selection.width && row.slice_strides.empty() && !row.displacement)) {
     if (selection.width) ObserveIndex(selection);
     else Coordinates(row.stride, 0, source.forward_words, {});
     auto& out = row.stride || selection.width ? summary.members : summary.prefix;
@@ -430,7 +440,7 @@ void ReturnUseIndex::Group::Include(const Group& source, AddressIndex selection)
     return;
   }
   ArrayCoordinates(row.stride, row.displacement, source.forward_words,
-                   selection.width ? selection.Stride() : row.outer_stride);
+                   selection.Stride(), row.slice_strides);
   runs.push_back({0, 0, {}, std::make_shared<const AddressMembers>(row.members), false});
   summary.prefix.insert(summary.prefix.end(), row.prefix.begin(), row.prefix.end());
 }
@@ -443,8 +453,7 @@ void ReturnUseIndex::Paths::Include(std::size_t target, Paths& source, bool sele
     // Only the root address acquired another selector. A pointer load
     // starts an independent coordinate space for all its descendants.
     auto translated = slot;
-    if (!parent && selected)
-      translated = slot == Slot::kFixed ? Slot::kSingleIndex : Slot::kDoubleIndex;
+    if (!parent && selected) ++translated.indices;
     auto& child = Child(target, ids[parent], translated, offset);
     ids[group.node] = child.node;
     group.FinishLayout();
@@ -474,10 +483,10 @@ void ReturnUseIndex::PropagateReturns() {
     if (source.summary.members.empty() || source.summary.sites.empty() ||
         source.summary.sites.front().result_register != edge.result_register) continue;
     // A fixed record must fit one element. An independent inner array
-    // keeps its own bound. Never flatten a third selector into either.
+    // keeps its own bound and all intervening selectors.
     const bool selected = edge.index.width != 0;
-    if (selected && (source.summary.outer_stride || (!source.summary.stride &&
-        !native::detail::MemberRange(source.summary.members.back(), 0, edge.index)))) continue;
+    if (selected && !source.summary.stride &&
+        !native::detail::MemberRange(source.summary.members.back(), 0, edge.index)) continue;
     auto& dest = groups_[edge.target];
     auto& row = dest.summary;
     row.target = edge.target;

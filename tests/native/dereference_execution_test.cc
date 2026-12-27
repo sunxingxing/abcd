@@ -735,7 +735,7 @@ void CheckReturnViews(const std::vector<Probe>& probes, std::vector<string>& sou
         // The slices deliberately overlap. Their stride is independent
         // of both the prefix extent and the element stride.
         auto layered = displaced;
-        layered.outer_stride = 8;
+        layered.slice_strides = {8};
         const auto nested = backend.RenderReturnView(layered);
         check(nested, slices);
         const auto outer = "using " + slices + " = abcd::native::AddressArray<";
@@ -745,11 +745,11 @@ void CheckReturnViews(const std::vector<Probe>& probes, std::vector<string>& sou
 
         auto wide = summary;
         wide.stride = (1ull << 63) + 16;
-        wide.outer_stride = (1ull << 63) + 8;
+        wide.slice_strides = {(1ull << 63) + 8};
         const auto large = backend.RenderReturnView(wide);
         check(large, slices);
         Require(large.find("RecordArray<" + to_string(wide.stride) + "ull, " + record + ">;") != string::npos &&
-                large.find(outer + to_string(wide.outer_stride) + "ull, " + array + ">;") != string::npos, large);
+                large.find(outer + to_string(wide.slice_strides.front()) + "ull, " + array + ">;") != string::npos, large);
         text += "\nnamespace large_stride {\n" + large + "\n}\n";
       } else {
         check(view, record);

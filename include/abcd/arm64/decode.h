@@ -13,7 +13,7 @@ void DefineFunction(native::Source& source, std::size_t index);
 std::string DefineReturnView(std::size_t index, unsigned result_register,
                              std::uint64_t stride, const artifact::AddressMembers& members,
                              std::int64_t displacement = 0, const artifact::AddressMembers& prefix = {},
-                             std::uint64_t outer_stride = 0,
+                             std::span<const std::uint64_t> slice_strides = {},
                              std::span<const artifact::ReturnPointee> pointees = {});
 void DefineChecked(artifact::CheckedSource& source, std::size_t index);
 struct Features {

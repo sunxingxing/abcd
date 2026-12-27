@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <span>
 #include <tuple>
 #include <unordered_map>
 #include <vector>
@@ -34,7 +35,7 @@ struct ReturnPointee {
   std::uint64_t stride = 0;
   std::int64_t displacement = 0;
   AddressMembers prefix{};
-  std::uint64_t outer_stride = 0;
+  std::vector<std::uint64_t> slice_strides{};
   bool operator==(const ReturnPointee&) const = default;
 };
 
@@ -48,9 +49,9 @@ struct ReturnUseSummary {
   // Unlike element-relative members, prefix offsets refer to the result.
   std::int64_t displacement = 0;
   AddressMembers prefix;
-  // Nonzero when a caller selects a slice before forwarding its address.
-  // This describes address arithmetic only, never a bound or row size.
-  std::uint64_t outer_stride = 0;
+  // Outermost first. The final element step is stored separately in stride.
+  // These describe address arithmetic only, never bounds or row sizes.
+  std::vector<std::uint64_t> slice_strides{};
   std::vector<ReturnPointee> pointees;
 };
 
@@ -72,7 +73,7 @@ class ReturnUseIndex {
     bool fixed_origin = false, incomplete = false, conflict = false;
     bool forward_words = true, single_forward_words = true, sealed = false;
     void ArrayCoordinates(std::uint64_t stride, std::int64_t displacement, bool forward,
-                          std::uint64_t outer_stride);
+                          std::uint64_t leading, std::span<const std::uint64_t> remaining = {});
     Runs& Coordinates(std::uint64_t stride, std::int64_t displacement, bool forward,
                       AddressIndex outer);
     Runs& ObserveIndex(AddressIndex index, AddressIndex outer = {});
@@ -84,7 +85,10 @@ class ReturnUseIndex {
   struct Paths {
     // Indexed slots precede fixed ones. Final layout decides whether a
     // single selector identifies an array element or a slice header.
-    enum class Slot { kDoubleIndex, kSingleIndex, kFixed };
+    struct Slot {
+      std::size_t indices;
+      bool operator<(Slot other) const { return indices > other.indices; }
+    };
     std::map<std::tuple<std::size_t, Slot, std::int64_t>, Group> children;
     Group& Child(std::size_t target, std::size_t parent, Slot slot, std::int64_t offset);
     void Include(std::size_t target, Paths& source, bool selected);

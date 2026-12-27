@@ -70,7 +70,8 @@ Json DescribeReturnUses(const artifact::ReturnUseSummary& result) {
       observation["stride_bytes"] = result.stride;
       const auto describe = [](Json& out, const auto& layout) {
         out["members"] = DescribeMembers(layout.members);
-        if (layout.outer_stride) out["outer_stride_bytes"] = layout.outer_stride;
+        if (layout.slice_strides.size() == 1) out["outer_stride_bytes"] = layout.slice_strides.front();
+        if (layout.slice_strides.size() > 1) out["slice_strides_bytes"] = layout.slice_strides;
         if (layout.displacement) out["displacement"] = layout.displacement;
         if (!layout.prefix.empty()) out["prefix"] = DescribeMembers(layout.prefix);
       };
