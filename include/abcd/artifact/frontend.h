@@ -424,6 +424,17 @@ struct HighProductInputs {
   }
 };
 
+// Conditional address-space effects. Neither success nor ownership is implied.
+struct MappingRequest {
+  enum class Action { kMap, kUnmap };
+  struct Operand {
+    std::optional<std::uint64_t> constant;
+    std::optional<unsigned> entry_register;
+  };
+  std::size_t offset;
+  Action action;
+  Operand address{}, length{}, protection{}, flags{}, descriptor{}, file_offset{};
+};
 struct Source {
   std::string text;
   std::size_t instructions;
@@ -513,6 +524,7 @@ struct Source {
   std::vector<PointeeLayout> pointee_layouts{};
   std::vector<ReloadedPointeeLayout> reloaded_pointee_layouts{};
   std::vector<CallPointeeLayout> call_pointee_layouts{};
+  std::vector<MappingRequest> mapping_requests{};
 };
 using Result = std::variant<Source, Failure>;
 

@@ -269,6 +269,23 @@ void DescribeMemoryEvidence(Json& row, const artifact::Source& source) {
     }
     row["element_layouts"].push_back(std::move(item));
   }
+  for (const auto& request : source.mapping_requests) {
+    const bool map = request.action == artifact::MappingRequest::Action::kMap;
+    Json item{{"offset", request.offset}, {"action", map ? "map" : "unmap"}};
+    const auto operand = [&](const char* name, const auto& value) {
+      if (value.constant) item[name]["constant"] = *value.constant;
+      if (value.entry_register) item[name]["entry_register"] = *value.entry_register;
+    };
+    operand("address", request.address);
+    operand("length", request.length);
+    if (map) {
+      operand("protection", request.protection);
+      operand("flags", request.flags);
+      operand("descriptor", request.descriptor);
+      operand("file_offset", request.file_offset);
+    }
+    row["mapping_requests"].push_back(std::move(item));
+  }
   if (!source.address_fields.empty()) {
     auto fields = Json::array();
     for (const auto& field : source.address_fields) {

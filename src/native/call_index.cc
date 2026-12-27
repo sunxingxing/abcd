@@ -125,14 +125,16 @@ namespace {
 // Calls never add local successors. Once all local edges are known, use
 // the same SSA definitions and solved facts as the ABI stack projection.
 std::optional<Failure> ResolveSealedCalls(Flow& flow,
-                                          const RegisterRoles& roles,
+                                          const Target& target,
                                           CallDomain domain) {
+  const auto& roles = target.roles;
   if (!roles.Valid() || roles.size > 32)
     return Failure{0, "invalid_register_roles", Stage::kControl};
   // Published call summaries describe the low eight argument slots. Capture
   // possible copies now, before resolving the other callees and their uses.
   const auto copies = (flow.calls.size() > 1) ? flow.ArgumentDefinitions(UINT8_MAX) & UINT8_MAX : 0u;
-  auto reads = ProveRegisterReads(flow, roles, domain, copies);
+  const auto environment = flow.supervisor_calls ? target.environment.registers : 0u;
+  auto reads = ProveRegisterReads(flow, roles, domain, copies, {}, environment);
   for (auto i : flow.calls) {
     auto& point = flow.graph[i];
     auto& op = *point.operation;
@@ -150,7 +152,7 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
     op.value = *value;
     point.target_observed = true;
   }
-  if (flow.NeedsRegisterFacts() || copies) flow.sealed_reads.emplace(std::move(reads));
+  if (flow.NeedsRegisterFacts() || copies || environment) flow.sealed_reads.emplace(std::move(reads));
   return {};
 }
 
@@ -733,6 +735,7 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks,
       frame.flow.split_address_bases = sparse.split_address_bases;
       frame.flow.address_writebacks = sparse.address_writebacks;
       frame.flow.word_definitions = sparse.word_definitions;
+      frame.flow.supervisor_calls = sparse.supervisor_calls;
       frame.flow.has_exit = true;
     } else {
       if (auto failure = DecodeFlow(fn.code, target_.decode, frame.flow, base,
@@ -751,7 +754,7 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks,
                 ? detail::ProveRegisterTargets(frame.flow, start, base, fn.code,
                                                target_)
                 : ResolveSealedCalls(
-                      frame.flow, target_.roles,
+                      frame.flow, target_,
                       {start,
                        std::holds_alternative<artifact::VirtualAddress>(base)});
         if (failure) return failure;

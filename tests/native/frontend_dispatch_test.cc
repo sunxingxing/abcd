@@ -77,6 +77,34 @@ void Profile(const string& cli) {
   RunChecked({cli, "i", "--target-profile=arm64", "--target-profile", profile, "probe.abc"}, 2);
 }
 
+void MappingRequests(const string& cli) {
+  Assemble("mapping",
+      Function("reserve", "mov x1,x0\nmov x0,#0\nmov x2,#3\nmov x3,#34\nmov x4,#-1\n"
+                          "mov x5,#0\nmov x8,#222\nsvc #0\nsvc #0\nret") +
+      Function("discard", "cbz x2,1f\nmov w8,#215\nb 2f\n1: mov x8,#215\n2: svc #0\nret") +
+      Function("ambiguous", "mov x8,#215\ncbz x2,1f\nmov x8,#222\n1: svc #0\nret") +
+      Function("other", "mov x8,#222\nsvc #1\nret") +
+      Function("unknown", "mov x8,x2\nsvc #0\nret"));
+  for (const auto& row : Export(cli, "mapping.o", "ordinary", 0))
+    Require(!row.contains("mapping_requests"), "ELF does not imply Linux");
+  Entries entries;
+  for (const auto& row : Export(cli, "mapping.o", "linux", 0, "linux-arm64+cssc"))
+    entries.emplace(row.at("symbol").get<string>(), row);
+  const auto& maps = entries.at("reserve").at("mapping_requests");
+  Require(maps.size() == 1 && maps[0].at("offset") == 28 && maps[0].at("action") == "map" &&
+          maps[0].at("address").at("constant") == 0 && maps[0].at("length").at("entry_register") == 0 &&
+          maps[0].at("flags").at("constant") == 34 && maps[0].at("protection").at("constant") == 3 &&
+          maps[0].at("descriptor").at("constant") == UINT64_MAX &&
+          maps[0].at("file_offset").at("constant") == 0, maps.dump());
+  const auto& releases = entries.at("discard").at("mapping_requests");
+  Require(releases.size() == 1 && releases[0].at("action") == "unmap" &&
+          releases[0].at("address").at("entry_register") == 0 &&
+          releases[0].at("length").at("entry_register") == 1 &&
+          !releases[0].contains("flags"), releases.dump());
+  for (const auto* name : {"ambiguous", "other", "unknown"})
+    Require(!entries.at(name).contains("mapping_requests"), name);
+}
+
 void TruncatedFormat(const string& cli) {
   const string magic = "\x7f" "ELF";
   for (std::size_t size = 1; size <= magic.size(); ++size) {
@@ -404,6 +432,7 @@ int main(int argc, char** argv) try {
   const auto cli = fs::canonical(argv[1]).string();
   cli_fixture::Workspace workspace;
   Profile(cli);
+  MappingRequests(cli);
   TruncatedFormat(cli);
   IndirectCalls(cli);
   ExclusiveSave(cli);

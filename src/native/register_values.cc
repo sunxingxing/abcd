@@ -348,7 +348,8 @@ struct RegisterProjection {
   std::uint32_t link_modifiers = 0;
   std::uint32_t address_arguments = 0;
   FrameCallProofs frame_calls{};
-  bool TrackExpressions() const { return track_inputs || address_arguments; }
+  std::uint32_t environment_registers = 0;
+  bool TrackExpressions() const { return track_inputs || address_arguments || environment_registers; }
 };
 
 // Describe the tested register separately from the operand used as a
@@ -880,6 +881,13 @@ class RegisterValues {
         continue;
       }
       const auto fact = values_[read.value].fact;
+      if (read.purpose == Purpose::kEnvironmentConstant) {
+        if (fact.kind == Kind::kExact)
+          result.reads.push_back({read.instruction, fact.bits, read.purpose, read.argument});
+        else if (fact.kind == Kind::kInput && !fact.bits && !fact.index && fact.origin < roles_.size)
+          result.reads.push_back({read.instruction, fact.origin, Purpose::kEnvironmentInput, read.argument});
+        continue;
+      }
       if (read.purpose == Purpose::kPointerSlot || read.purpose == Purpose::kPointerIndex) continue;
       if (read.purpose == Purpose::kCodeArgument) {
         if (fact.kind == Kind::kExact) {
@@ -1134,7 +1142,7 @@ class RegisterValues {
           tracked_.Add(op.left);
       }
     }
-    tracked_.core |= flow_.address_arguments;
+    tracked_.core |= flow_.address_arguments | flow_.environment_registers;
     if (flow_.unwind_frame) tracked_.Add(roles_.frame);
     if (tracked_.Empty() && !flow_.track_bases && !flow_.track_inputs) return true;
     std::array<RegisterSet, detail::location_count> dependencies{};
@@ -1671,6 +1679,12 @@ class RegisterValues {
   }
 
   void LiftOperation(Id block, std::size_t i, const Operation& op) {
+    if (op.op == Op::kSupervisorCall && !op.value) {
+      for (auto mask = flow_.environment_registers; mask; mask &= mask - 1) {
+        const auto reg = static_cast<std::uint8_t>(std::countr_zero(mask));
+        reads_.push_back({i, ReadValue(block, reg), Purpose::kEnvironmentConstant, reg});
+      }
+    }
     if (op.op == Op::kRegionExit && op.register_target && op.left < roles_.size &&
         op.left != roles_.zero && tracked_.Has(op.left))
       reads_.push_back({i, ReadValue(block, op.left), Purpose::kEntryTarget});
@@ -4523,7 +4537,8 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
 
 RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,
                                  std::optional<CallDomain> calls,
-                                 std::uint32_t address_arguments, FrameCallProofs frame_calls) {
+                                 std::uint32_t address_arguments, FrameCallProofs frame_calls,
+                                 std::uint32_t environment_registers) {
   if (roles.Valid() && roles.size <= 32)
     address_arguments &= (UINT32_MAX >> (32 - roles.size)) & ~(std::uint32_t{1} << roles.zero);
   if (!roles.Valid() || roles.size > 32) return {};
@@ -4531,7 +4546,9 @@ RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,
                          flow.calls, flow.unwind_frame,
                          flow.TrackBases() || (address_arguments && flow.derives_stack), {},
                          flow.TrackInputs(), flow.link_modifiers, address_arguments,
-                         calls ? FrameCallProofs{} : frame_calls},
+                         calls ? FrameCallProofs{} : frame_calls,
+                         environment_registers & (UINT32_MAX >> (32 - roles.size)) &
+                             ~(std::uint32_t{1} << roles.zero)},
                         roles, calls)
       .Run();
 }
@@ -4578,7 +4595,8 @@ std::optional<std::uint64_t> RegisterFacts::At(std::size_t instruction,
     if (it->purpose == purpose &&
         ((purpose != Purpose::kFrameArgument && purpose != Purpose::kForwardedAddress &&
           purpose != Purpose::kDerivedArgument && purpose != Purpose::kForwardedWord &&
-          purpose != Purpose::kAddressUpdate) ||
+          purpose != Purpose::kAddressUpdate && purpose != Purpose::kEnvironmentConstant &&
+          purpose != Purpose::kEnvironmentInput) ||
          it->argument == argument))
       return it->value;
   return {};

@@ -198,6 +198,27 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   const string dir = language + level;
   const auto report = Json::parse(RunChecked({tools.cli, "d", "--json", app.name, "-o", dir}));
   const auto manifest = Json::parse(cli_fixture::Read(fs::path(dir) / "manifest.json"));
+  // Keep the default benchmark independent of the explicit OS projection.
+  const auto linux_dir = dir + "-linux";
+  RunChecked({tools.cli, "d", "--json", app.name, "-o", linux_dir, "--target-profile", "linux-arm64"});
+  auto projected = Json::parse(cli_fixture::Read(fs::path(linux_dir) / "manifest.json"));
+  Json mappings = Json::array();
+  for (auto& entry : projected.at("entries")) {
+    if (entry.contains("mapping_requests")) {
+      Require(entry.at("symbol") == "allocate_pages", entry.dump());
+      mappings = entry.at("mapping_requests");
+      entry.erase("mapping_requests");
+    }
+    if (entry.contains("source")) {
+      const auto path = entry.at("source").get<string>();
+      Require(cli_fixture::Read(fs::path(dir) / path) == cli_fixture::Read(fs::path(linux_dir) / path),
+              "environment projection changed " + path);
+    }
+  }
+  Require(projected.at("entries") == manifest.at("entries"), "environment changed recovery");
+  Require(mappings.size() == 1 && mappings[0].at("action") == "map" &&
+          mappings[0].at("length").at("entry_register") == 0 &&
+          mappings[0].at("flags").at("constant") == 34, mappings.dump());
   auto expected = app.functions;
   // Source-side oracle only. The exported transfer can precede the
   // callback, so measure indirect boundaries separately from refusals.
@@ -327,7 +348,8 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
           {"callback_candidate_sites", candidate_sites},
           {"callback_tables", tables}, {"callback_table_sites", table_sites},
           {"whole_image", report}, {"business_recovered", code.size()},
-          {"business_total", functions.size()}, {"functions", functions}, {"runtime", startup}};
+          {"business_total", functions.size()}, {"functions", functions}, {"runtime", startup},
+          {"linux_mapping_requests", mappings}};
 }
 }  // namespace
 

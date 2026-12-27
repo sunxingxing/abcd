@@ -390,6 +390,7 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& d
       }
     }
     ObserveAddress(flow, o);
+    flow.supervisor_calls |= o.op == Op::kSupervisorCall && !o.value;
     // Cheap demand filter only. The sealed SSA transfer validates the
     // zero register, extensions, actual dependencies and all predecessors.
     if (o.bits == 64 && o.dst < 32 && o.GeneralData() &&

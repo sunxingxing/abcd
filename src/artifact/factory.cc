@@ -5,6 +5,7 @@
 #include <mutex>
 
 #include "abcd/abi/aapcs64.h"
+#include "abcd/abi/linux_arm64.h"
 #include "abcd/arm64/decode.h"
 #include "abcd/artifact/frontend.h"
 #include "abcd/artifact/return_uses.h"
@@ -84,12 +85,16 @@ class ElfFactory final : public FrontendFactory {
     if (object.image.architecture != Architecture::kArm64)
       return Failure{0, "unsupported_machine", Stage::kFormat};
     if (profile.empty()) profile = "arm64";
-    const auto decode = arm64::SelectDecoder(profile);
+    auto isa = profile;
+    const bool linux_profile = isa.starts_with("linux-arm64");
+    if (linux_profile) isa.remove_prefix(6);
+    const auto decode = arm64::SelectDecoder(isa);
     if (!decode) return Failure{0, "unsupported_profile", Stage::kFormat};
     auto roles = arm64::kRegisters;
     roles.entry_stack_alignment = abi::Aapcs64::entry_stack_alignment;
     const native::Target target{*decode, roles, arm64::Render,
-                                object.image.data_order};
+                                object.image.data_order,
+                                linux_profile ? abi::linux_arm64 : native::EnvironmentConvention{}};
     const auto model =
         object.kind == elf::Kind::kExecutable ? native::AddressModel::kFixed
         : object.kind == elf::Kind::kShared   ? native::AddressModel::kRebased

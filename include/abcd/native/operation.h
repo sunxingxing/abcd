@@ -1029,11 +1029,17 @@ struct Point {
   }
 };
 struct StructuredFunction;
+struct RegisterFacts;
+struct EnvironmentConvention {
+  std::uint32_t registers = 0;
+  void (*publish)(std::span<const Point>, const RegisterFacts&, artifact::Source&) = nullptr;
+};
 struct Target {
   Decoder decode;
   RegisterRoles roles;
   Result (*render)(const StructuredFunction&);
   artifact::ByteOrder data_order = artifact::ByteOrder::kLittle;
+  EnvironmentConvention environment{};
 };
 Decoded DecodeWord(artifact::Bytes code, std::size_t offset, const Decoder& decode);
 }  // namespace abcd::native

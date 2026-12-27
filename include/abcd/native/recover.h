@@ -49,6 +49,7 @@ struct FlowStorage {
   bool materializes_address = false;
   bool has_register_jumps = false;
   bool has_authenticated_calls = false;
+  bool supervisor_calls = false;
   bool has_exit = false;
   std::size_t leaders = 1;
   std::size_t instructions = 0;
@@ -58,7 +59,8 @@ struct RegisterFacts {
   enum class Purpose {
     kStackIndex, kCallTarget, kFrameBase, kUnwindFrame, kAddressIndex, kLinkSite, kForwardedAddress,
     kFrameArgument, kStoredInput, kDerivedArgument, kForwardedWord, kAddressUpdate, kEntryTarget,
-    kCodeArgument, kPointerSlot, kPointerIndex, kPointerTable
+    kCodeArgument, kPointerSlot, kPointerIndex, kPointerTable,
+    kEnvironmentConstant, kEnvironmentInput
   };
   struct Read {
     std::size_t instruction;
@@ -116,7 +118,8 @@ struct FrameCallProofs {
 RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,
                                  std::optional<CallDomain> calls = {},
                                  std::uint32_t address_arguments = 0,
-                                 FrameCallProofs frame_calls = {});
+                                 FrameCallProofs frame_calls = {},
+                                 std::uint32_t environment_registers = 0);
 struct FrameEntry {
   std::int64_t stack_offset = 0;
   std::optional<std::uint64_t> frame_origin;
@@ -307,8 +310,10 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   const auto copies = (forwarded | index_arguments) & flow.ArgumentDefinitions(index_arguments);
   const auto frame_calls = effects.cleanup || effects.entry_region
                                ? FrameCallProofs{} : FrameCallProofs{effects.scalar_calls, calls};
-  const auto local = (flow.NeedsRegisterFacts() || copies) && !flow.sealed_reads
-                         ? ProveRegisterReads(flow, target.roles, {}, copies, frame_calls)
+  const auto environment = flow.supervisor_calls && !effects.cleanup && !effects.entry_region
+                               ? target.environment.registers : 0u;
+  const auto local = (flow.NeedsRegisterFacts() || copies || environment) && !flow.sealed_reads
+                         ? ProveRegisterReads(flow, target.roles, {}, copies, frame_calls, environment)
                          : RegisterFacts{};
   const auto& reads = flow.sealed_reads ? *flow.sealed_reads : local;
   // Cleanup edges never rejoin ordinary execution. Fold their inputs
@@ -738,6 +743,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   auto result = target.render({flow.graph, layout, instructions, target.data_order,
                                effects.cleanup.get()});
   if (auto* source = std::get_if<Source>(&result)) {
+    if (environment && target.environment.publish)
+      target.environment.publish(flow.graph, reads, *source);
     for (const auto& [site, load, base] : layout.field_sites) {
       const auto offset = flow.graph[site].Word(site) * 4;
       if (site == load) {
