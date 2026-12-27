@@ -254,16 +254,27 @@ void CheckRegisterJoins(const string& cli, const string& compiler) {
        "mov x5,#128\nsubs w6,w6,#1\nb.ne 3b\nmov x0,x2\nret");
   emit("return_element", selected + "mov x0,x4\nret");
   emit("read_returned_element", "str x30,[sp,#-32]!\nbl return_element\nldr w0,[x0,#28]" + end);
+  emit("copied_result", selected + "mov x5,x4\nmov x3,#7\nmov x0,x5\nret");
+  emit("read_copy", "str x30,[sp,#-32]!\nbl copied_result\nldr w0,[x0,#4]" + end);
+  emit("mixed_result", selected + "tbz x0,#7,3f\nmov x0,x4\n3: ret");
+  emit("single_result", "str x30,[sp,#-32]!\nbl records\nmov w3,#1\nsub x0,x0,w3,sxtw #4" + end);
   assembly.close();
   LinkSample("make");
   RunChecked({cli, "d", "--json", "sample", "-o", "registers"});
   const auto rows = Json::parse(Read("registers/manifest.json")).at("entries");
-  Require(rows.size() == 25, rows.dump());
+  Require(rows.size() == 29, rows.dump());
+  const auto& result = rows[25].at("return_selection");
+  Require(result.at("offset") == 32 && result.at("index_register") == 3 &&
+          result.at("stride_bytes") == 16 && result.at("calls") == Json::array({8, 20}), result.dump());
+  Require(rows[27].contains("source") && !rows[27].contains("return_selection"), rows[27].dump());
+  const auto& single = rows[28].at("return_selection");
+  Require(single.at("subtract") == true && single.at("index_bits") == 32 &&
+          single.at("sign_extend") == true && single.at("calls") == Json::array({4}), single.dump());
   // The caller observes a displaced result, not the producer's array base.
   Require(rows[23].at("return_address_uses").at("members").front().at("displacement") == 28 &&
-          rows[14].at("return_address_uses").at("sites").size() == 4, rows[23].dump());
+          rows[14].at("return_address_uses").at("sites").size() == 6, rows[14].dump());
   for (const auto& site : rows[14].at("return_address_uses").at("sites"))
-    Require(site.at("caller") == 15 || site.at("caller") == 19, site.dump());
+    Require(site.at("caller") == 15 || site.at("caller") == 19 || site.at("caller") == 25, site.dump());
   const auto& table = rows[8];
   Require(table.contains("return_address_uses") &&
           table["return_address_uses"]["layout"] == "array" &&

@@ -261,6 +261,7 @@ std::vector<artifact::ParameterLayout> ProjectParameterLayouts(
 std::vector<artifact::AddressStep> PlanAddressSteps(
     const Flow& flow, const RegisterFacts& facts, const RegisterRoles& roles, ControlLayout& layout,
     std::span<const artifact::AddressArgument> arguments);
+std::optional<artifact::AddressIndex> LocalIndex(const Operation& op, const RegisterRoles& roles);
 void ProjectLocalAddressUses(
     const Flow& flow, const RegisterFacts& facts, const RegisterRoles& roles, ControlLayout& layout,
     std::span<const artifact::AddressArgument> arguments, unsigned result_register);
@@ -731,11 +732,16 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
          (source->scalar.result_bits == 64 && source->scalar.result_register == Policy::scalar.result)))
       forwarded.assign(1, 0);
     source->forwarded_results.reserve(forwarded.size());
+    const auto selection = layout.stateful.returned_selection;
+    artifact::AddressIndex index{};
+    if (selection != SIZE_MAX)
+      index = *LocalIndex(*flow.graph[selection].operation, target.roles);
     for (const auto site : forwarded) {
       const auto& point = flow.graph[site];
       source->forwarded_results.push_back({
           point.Word(site) * 4, point.target, Policy::scalar.result,
-          point.operation->op == Op::kTailCall});
+          point.operation->op == Op::kTailCall, index,
+          selection == SIZE_MAX ? SIZE_MAX : flow.graph[selection].Word(selection) * 4});
     }
     // Project only proven address consumers after rendering. Reclassifying
     // a call must never replace the actual reload with a cached value.

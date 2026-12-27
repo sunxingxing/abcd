@@ -434,6 +434,7 @@ struct StatefulPlan {
   bool forward_tail_result = false;
   // Separate exits may call the same producer at distinct sites.
   std::vector<std::size_t> forwarded_calls;
+  std::size_t returned_selection = SIZE_MAX;
   // One pair per proven reaching call. Neither index is a byte offset.
   struct ReloadOrigin { std::size_t load, call; };
   std::vector<ReloadOrigin> reload_origins;

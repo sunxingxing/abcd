@@ -339,6 +339,27 @@ void CheckForwardedResults() {
     index.Observe(5, consumer);
     return std::move(index).Finish();
   };
+  auto selected = relay(1);
+  selected.forwarded_results.front().index = forward;
+  selected.forwarded_results.front().index_offset = 8;
+  const auto array = through(selected);
+  Check(array.size() == 2 && array[0].target == 1 && array[0].stride == 16 &&
+        array[0].members == AddressMembers{slot} && !array[0].unclassified &&
+        array[0].pointees.size() == 1 && !array[0].pointees[0].in_header &&
+        array[0].pointees[0].stride == 16 && !array[1].stride);
+  for (auto invalid : {0, 1, 2, 3}) {
+    auto broken = selected;
+    auto& edge = broken.forwarded_results.front();
+    if (invalid == 0) edge.index.coefficient = 15;
+    if (invalid == 1) edge.index_offset = SIZE_MAX;
+    if (invalid == 2) edge.tail = true;
+    if (invalid == 3) {
+      broken.forwarded_results.push_back({12, 1, 0, false, forward, 16});
+      broken.unclassified_returns.push_back({12, 1, 0});
+    }
+    const auto rejected = through(broken);
+    Check(rejected.size() == 1 && rejected.front().target == 3);
+  }
   const auto combined = through(exits);
   Check(combined.size() == 2 && combined[0].target == 1 && combined[0].sites.size() == 3 &&
         !combined[0].unclassified && !combined[0].sites[0].forwarded &&

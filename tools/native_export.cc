@@ -91,6 +91,15 @@ Json DescribeReturnUses(const artifact::ReturnUseSummary& result) {
 }
 
 void DescribeLocalAddressUses(Json& row, const artifact::Source& source) {
+  if (!source.forwarded_results.empty() && source.forwarded_results.front().index.width) {
+    const auto& first = source.forwarded_results.front();
+    auto& selection = row["return_selection"];
+    DescribeIndex(selection, first.index);
+    selection["offset"] = first.index_offset;
+    selection["target"] = first.target;
+    for (const auto& site : source.forwarded_results)
+      selection["calls"].push_back(site.definition);
+  }
   const auto& links = source.reloaded_results;
   for (std::size_t i = 0; i < links.size();) {
     const auto first = i++;

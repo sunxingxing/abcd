@@ -271,12 +271,15 @@ struct ReturnedAddress {
 struct ReloadedResult {
   std::size_t reload, call;
 };
-// Each normal exit preserves a full-width result from the same producer.
+// Each normal exit preserves a full-width result from the same producer
+// or applies the same physical element selection to that result.
 // Each physical call appears once. This does not establish a pointer type.
 struct ForwardedResult {
   std::size_t definition, target;
   unsigned result_register;
   bool tail;
+  AddressIndex index{};
+  std::size_t index_offset = SIZE_MAX;
 };
 // The pointer was loaded or returned at definition and passed by value at
 // offset. Both are instruction byte offsets in this body. The shape is in

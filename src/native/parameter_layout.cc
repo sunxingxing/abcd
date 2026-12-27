@@ -1095,12 +1095,15 @@ void PlanPointees(const Flow& flow, const RegisterFacts& facts, ControlLayout& l
   }
 }
 
+}  // namespace
+
 // Preserve the extension and the original index evaluation point. A
 // right shift, a flag-producing operation or a second index cannot be
 // represented by one affine subscript.
 std::optional<AddressIndex> LocalIndex(const Operation& op, const RegisterRoles& roles) {
   if ((op.op != Op::kAdd && op.op != Op::kSub) || op.immediate || op.bits != 64 ||
-      op.flags || op.left_extension.width || op.distance >= 64 ||
+      !op.GeneralData() || op.left_stack || op.right_stack || op.LogicalStackWrite() ||
+      op.dst == roles.zero || op.flags || op.left_extension.width || op.distance >= 64 ||
       op.right == roles.zero || op.right >= roles.size ||
       op.left == roles.zero || op.left >= roles.size) return {};
   const auto ext = op.right_extension;
@@ -1110,8 +1113,6 @@ std::optional<AddressIndex> LocalIndex(const Operation& op, const RegisterRoles&
                       static_cast<std::uint8_t>(ext.width ? ext.width : 64),
                       ext.sign, op.op == Op::kSub ? 0 - step : step};
 }
-}  // namespace
-
 static std::optional<AddressIndex> PhysicalIndex(const Operation& op, const RegisterRoles& roles) {
   if (!op.memory.Indexed() || op.right == roles.zero) return AddressIndex{};
   if (op.distance >= 64 || (op.right_extension.width != 32 && op.right_extension.width != 64))

@@ -159,10 +159,12 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
     for (const auto& use : source.returned_addresses) mark(use, &Forward::direct);
     for (const auto& use : source.unclassified_returns) mark(use, &Forward::counted);
     // Never propagate just the subset of exits that happened to match.
-    bool complete = true;
+    bool complete = ValidIndex(first.index) && (bool(first.index.width) == (first.index_offset != SIZE_MAX));
     for (std::size_t i = 0; i < sites.size(); ++i) {
       const auto& [edge, direct, counted] = sites[i];
       if (edge.target != first.target || edge.result_register != first.result_register ||
+          edge.index != first.index || edge.index_offset != first.index_offset ||
+          (edge.tail && edge.index.width) ||
           (i && edge.definition == offset(sites[i - 1])) ||
           (!edge.tail && !direct && !counted)) {
         complete = false;
@@ -428,12 +430,12 @@ void ReturnUseIndex::Group::Include(const Group& source) {
   summary.prefix.insert(summary.prefix.end(), row.prefix.begin(), row.prefix.end());
 }
 
-void ReturnUseIndex::Paths::Include(std::size_t target, Paths& source) {
+void ReturnUseIndex::Paths::Include(std::size_t target, Paths& source, bool selected) {
   // Parent IDs precede their children and the map is ordered by parent.
   std::vector<std::size_t> ids(source.children.size() + 1);
   for (auto& [key, group] : source.children) {
     const auto& [parent, fixed, offset] = key;
-    auto& child = Child(target, ids[parent], fixed, offset);
+    auto& child = Child(target, ids[parent], fixed && (parent || !selected), offset);
     ids[group.node] = child.node;
     group.FinishLayout();
     child.Include(group);
@@ -461,6 +463,11 @@ void ReturnUseIndex::PropagateReturns() {
     source.FinishLayout();
     if (source.summary.members.empty() || source.summary.sites.empty() ||
         source.summary.sites.front().result_register != edge.result_register) continue;
+    // Only a complete fixed record fitting one element can be translated.
+    // Do this before consuming any unclassified observation at the producer.
+    const bool selected = edge.index.width != 0;
+    if (selected && (source.summary.stride ||
+        !native::detail::MemberRange(source.summary.members.back(), 0, edge.index))) continue;
     auto& dest = groups_[edge.target];
     auto& row = dest.summary;
     row.target = edge.target;
@@ -471,10 +478,15 @@ void ReturnUseIndex::PropagateReturns() {
       row.sites.push_back({caller, site.definition, site.result_register, true, site.tail});
       if (counted) --other_.at(edge.target);
     }
-    dest.Include(source);
+    if (selected) {
+      dest.ObserveIndex(edge.index);
+      row.members.insert(row.members.end(), source.summary.members.begin(), source.summary.members.end());
+    } else {
+      dest.Include(source);
+    }
     if (const auto it = paths_.find(caller); it != paths_.end()) {
       auto& paths = it->second;
-      paths_[edge.target].Include(edge.target, paths);
+      paths_[edge.target].Include(edge.target, paths, selected);
     }
   }
 }

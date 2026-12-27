@@ -231,14 +231,17 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
   std::vector<CallOrigin> reloads;
   std::map<std::size_t, CallOrigin> joined_bases;
   bool lost_origin = false;
-  auto observe_exit = [&](std::size_t origin) {
+  auto observe_exit = [&](std::size_t origin, std::size_t selector = SIZE_MAX) {
     if (lost_origin) return;
     auto& calls = plan.forwarded_calls;
     if (origin == SIZE_MAX || (!calls.empty() &&
-        flow.graph[calls.front()].target != flow.graph[origin].target)) {
+        (plan.returned_selection != selector ||
+         flow.graph[calls.front()].target != flow.graph[origin].target))) {
       lost_origin = true;
+      plan.returned_selection = SIZE_MAX;
       calls.clear();
     } else if (calls.empty() || calls.back() != origin) {
+      plan.returned_selection = selector;
       calls.push_back(origin);
     }
   };
@@ -259,23 +262,27 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
       // Arithmetic consumes the origin, never forwards it as an identity.
       const bool address = (op.op == Op::kAdd || op.op == Op::kSub) &&
                            !op.immediate && op.bits == 64 && !op.flags;
-      if (flow.calls.size() > 1 && op.left < roles.size &&
-          (address || (op.PlainFieldTransfer() && !op.memory.Writeback()))) {
+      if (op.left < roles.size &&
+          (address || (flow.calls.size() > 1 && op.PlainFieldTransfer() && !op.memory.Writeback()))) {
         const auto base = state.registers[op.left];
         // Track the selection from the first incoming call onward. Later
         // predecessors may widen the base to a set or revoke it entirely.
         const bool element = origins.Element(base);
-        if (address && base.Known() && !element) selection.site = site;
-        if (base.Known() && (base.site >= flow.graph.size() || (!address && element)))
+        if (address && base.Known() && !element && detail::LocalIndex(op, roles))
+          selection.site = site;
+        if (selection.Known() || (!address && base.Known() && (base.site >= flow.graph.size() || element)))
           joined_bases[site] = base;
         else if (!joined_bases.empty()) joined_bases.erase(site);
       }
     }
     if (op.PlainReturn()) {
       if constexpr (requires { state.registers; }) {
-        const auto sites = origins.Sites(state.registers[convention.result]);
+        const auto& result = state.registers[convention.result];
+        const auto selector = origins.Element(result) ? result.site : SIZE_MAX;
+        const auto base = selector == SIZE_MAX ? joined_bases.end() : joined_bases.find(selector);
+        const auto sites = origins.Sites(base == joined_bases.end() ? result : base->second);
         if (sites.empty()) observe_exit(SIZE_MAX);
-        for (auto call : sites) observe_exit(call);
+        for (auto call : sites) observe_exit(call, selector);
       }
       committed_exit = true;
       earlier_return |= site + 1 != flow.graph.size();
@@ -449,6 +456,13 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
   const bool solved = flow.calls.empty() ? solve(Versions{}, JoinVersions)
                                          : solve(CallVersions{}, join_calls);
   if (!solved) return {};
+  // A new predecessor can widen the base without changing the selection
+  // identity, so the return block need not have been scheduled again.
+  if (plan.returned_selection != SIZE_MAX) {
+    const auto base = joined_bases.find(plan.returned_selection);
+    if (base == joined_bases.end()) observe_exit(SIZE_MAX);
+    else for (auto call : origins.Sites(base->second)) observe_exit(call, base->first);
+  }
   // Revisiting an exit adds no physical observation. A later unknown
   // origin has already revoked the entire proof in observe_exit.
   if (plan.forwarded_calls.size() > 1) {
@@ -508,6 +522,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
       base = &found->second;
     }
     const auto calls = origins.Sites(*base);
+    if (calls.size() < 2) continue;
     const auto [it, inserted] = groups.emplace(calls, plan.joined_bases.size());
     if (inserted) plan.joined_bases.push_back({{calls.begin(), calls.end()}, {}});
     plan.joined_bases[it->second].uses.push_back({site, selection});

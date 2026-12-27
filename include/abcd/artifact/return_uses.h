@@ -86,7 +86,7 @@ class ReturnUseIndex {
     // single selector identifies an array element or a slice header.
     std::map<std::tuple<std::size_t, bool, std::int64_t>, Group> children;
     Group& Child(std::size_t target, std::size_t parent, bool fixed, std::int64_t offset);
-    void Include(std::size_t target, Paths& source);
+    void Include(std::size_t target, Paths& source, bool selected);
     void Publish(ReturnUseSummary& root);
   };
   std::unordered_map<std::size_t, Paths> paths_;
