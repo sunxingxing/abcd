@@ -404,6 +404,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
         const auto& relation = boundary.at("adapter_relation");
         const auto memory_steps = paths.at("memory_steps").get<unsigned>();
         const auto& exits = boundary.at("local_exits");
+        Require(boundary.contains("terminal_fault_relation"), name + ": unverified local exits " + exits.dump());
         Require(exits.at("ordered_fault_steps") == memory_steps &&
                 exits.at("nonempty_store_prefixes").get<unsigned>() <= memory_steps / 2 &&
                 boundary.contains("terminal_fault_relation") == (exits.at("unresolved_instructions") == 0),
@@ -411,6 +412,8 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
         if (boundary.contains("terminal_fault_relation")) {
           const auto& relation = boundary.at("terminal_fault_relation");
           const auto& requirements = relation.at("requires");
+          Require((std::ranges::find(requirements, "same_vector_access_check_each_visit_or_always_enabled") !=
+                   requirements.end()) == (exits.at("vector_access_sites") != 0), name + ": vector premise");
           Require(relation.at("scope") == "open_adapter_only" &&
                   relation.at("kind") == "conditional_trace_with_terminal_faults" &&
                   std::ranges::find(requirements, "successful_local_memory") == requirements.end() &&
@@ -556,12 +559,13 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
       if (tail) check_site(tail - 1, true);
       unsigned trials;
       Require(bool(results >> trials) && trials == calls + (tail != 0), "missing completion trials");
-      unsigned faults, writes, seconds;
-      Require(bool(results >> faults >> writes >> seconds) && writes <= faults && seconds <= faults / 2,
+      unsigned faults, writes, seconds, denials;
+      Require(bool(results >> faults >> writes >> seconds >> denials) && writes <= faults && seconds <= faults / 2,
               "invalid memory trace counts");
       Require(observed.size() == record.at("call_summary").at("calls").size(),
               symbol + ": missing dynamic call site");
       record["boundary_trace"] = {{"qemu_matched", true}, {"guest_edges_matched", true},
+                                  {"vector_denials", denials},
                                   {"guest_memory_prefixes", faults},
                                   {"guest_vector_states", faults},
                                   {"ordinary_calls", calls},

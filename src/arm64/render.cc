@@ -3367,6 +3367,7 @@ native::Result Render(const native::StructuredFunction& function) {
   // the first signature without allocating a hash table for one callee.
   string declarations;
   bool memory_observer = false;
+  bool vector_guard = false;
   string first_prototype;
   std::unordered_set<string> other_prototypes;
   if (linear_read) {
@@ -4092,13 +4093,26 @@ native::Result Render(const native::StructuredFunction& function) {
            "\n");
       continue;
     }
+    std::optional<std::uint64_t> vector_check;
+    if (open && plan.open_call_base && OpenStateChecks::NeedsVectorAccess(o)) {
+      if (!vector_guard) {
+        declarations +=
+            "  const auto vector_access = [](auto& context, const auto& state, u64 pc) -> void {\n"
+            "    if constexpr (requires { context.check_vector_access(state, pc); })\n"
+            "      return context.check_vector_access(state, pc);\n"
+            "  };\n";
+        vector_guard = true;
+      }
+      vector_check = *plan.open_call_base + point.Word(i) * 4;
+      emit("  vector_access(env, s, " + Constant(*vector_check, 64) + ");\n");
+    }
     if (o.element_bits) {
       const auto expression = PackedExpression(o);
       if (expression.empty())
         return Failure{point.Word(i) * 4, "unsupported_vector_operation",
                        artifact::Stage::kRender};
       emit("  " + expression + "\n");
-      if (open && o.op == Op::kBroadcast) state_checks.Record(i);
+      if (open && o.op == Op::kBroadcast) state_checks.Record(i, nullptr, vector_check);
       continue;
     }
     if (o.op == Op::kFloatMultiplyAdd || o.op == Op::kFloatMultiplySubtract ||
@@ -4178,7 +4192,7 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.op == Op::kBitMove) {
-      if (open) state_checks.Record(i);
+      if (open) state_checks.Record(i, nullptr, vector_check);
       const auto value = o.immediate ? Constant(o.value, o.bits)
                                      : ReadBits(o.left_view, o.left, o.bits);
       if (!o.GeneralData())
@@ -4243,7 +4257,7 @@ native::Result Render(const native::StructuredFunction& function) {
       }
       emit_statement(MemoryStatement(o, order, point.Word(i) * 4, slot, function, use, i, pairs,
                                      open ? &memory : nullptr));
-      if (open) state_checks.Record(i, &memory);
+      if (open) state_checks.Record(i, &memory, vector_check);
       if (plan.LoadedAddress(i)) emit_view(i, slot);
       continue;
     }

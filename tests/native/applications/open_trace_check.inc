@@ -57,6 +57,7 @@ void Match(const Snapshot& expected, const Snapshot& actual) {
   if (actual.memory != expected.memory) throw "visible memory";
 }
 struct MemoryFault { u64 pc; unsigned half; };
+struct VectorDenied { u64 pc; };
 struct AccessTrace final : RegisterState::AccessObserver {
   struct Access {
     u64 pc, address;
@@ -96,9 +97,26 @@ struct AccessTrace final : RegisterState::AccessObserver {
       for (auto& lanes : row.vectors)
         if (!(input >> lanes[0] >> lanes[1])) throw "truncated vector state";
       if (row.write && !(input >> row.data[0] >> row.data[1])) throw "missing store value";
-      if (!row.bytes || row.bytes > 16 || row.half > 1) throw "invalid transfer";
+      if ((!row.bytes && (row.address || row.write || row.half)) || row.bytes > 16 || row.half > 1)
+        throw "invalid transfer";
       events.push_back(row);
     }
+  }
+  void MatchState(const RegisterState& s, const Access& event, u64 pc) {
+    std::copy_n(event.regs.begin(), 31, before.registers.begin());
+    before.sp = event.regs[31];
+    before.flags = event.flags;
+    before.vectors = event.vectors;
+    before.destination = event.pc;
+    Match(before, Observe(s, pc));
+  }
+  void VectorAccess(const RegisterState& s, u64 pc) {
+    Boundary();
+    if (current >= events.size()) throw "extra vector access";
+    const auto& event = events[current++];
+    if (event.bytes || event.pc != pc || calls != event.calls) throw "wrong vector access";
+    MatchState(s, event, pc);
+    if (fail == current) throw VectorDenied{pc};
   }
   void Before(const RegisterState& s, u64 address, unsigned bytes, bool write,
               std::array<u64, 2> data) override {
@@ -117,12 +135,7 @@ struct AccessTrace final : RegisterState::AccessObserver {
     // The expected state never comes from the adapter. Replay only stores
     // that precede the interruption, including the first half of a pair.
     if (!fail || fail == current) {
-      std::copy_n(event.regs.begin(), 31, before.registers.begin());
-      before.sp = event.regs[31];
-      before.flags = event.flags;
-      before.vectors = event.vectors;
-      before.destination = event.pc;
-      Match(before, Observe(s, actual_pc));
+      MatchState(s, event, actual_pc);
       if (fail) throw MemoryFault{actual_pc, half};
     }
     if (write) {
@@ -148,6 +161,10 @@ struct Environment {
   std::set<u64> sites;
   u64 finish = 0, tail_site = 0;
   u64 interrupted_pc = 0, interrupted_target = 0;
+  void check_vector_access(const RegisterState& s, u64 pc) {
+    if (ended) throw "vector access after terminal event";
+    trace.VectorAccess(s, pc);
+  }
   void observe_memory_site(u64 pc, unsigned count) {
     if (ended) throw "memory after terminal event";
     trace.Start(pc, count);
@@ -269,6 +286,12 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter) {
         trace.Boundary();
         if (memory || (!stop && trace.current != trace.events.size())) throw "missing memory event";
         if (mode == Trial::kThrow || mode == Trial::kFault) throw "lost abrupt completion";
+      } catch (VectorDenied denial) {
+        if (!memory || trace.current != stop || env.ended || trace.events.at(stop - 1).bytes ||
+            denial.pc != trace.events.at(stop - 1).pc) throw "wrong vector denial";
+        Match(trace.before, Observe(s, denial.pc));
+        if (!std::equal(linked.begin(), linked.end(), s.memory.begin() + image)) throw "image write";
+        return;
       } catch (MemoryFault fault) {
         if (!memory || trace.current != stop || env.ended ||
             fault.pc != trace.events.at(stop - 1).pc || fault.half != trace.events.at(stop - 1).half)
@@ -309,13 +332,17 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter) {
     run(i, Trial::kFault);
     ++completed;
   }
-  unsigned writes = 0, seconds = 0, faults = 0;
+  unsigned writes = 0, seconds = 0, faults = 0, denials = 0;
   for (const auto& event : trace.events) {
-    run(faults + 1, Trial::kMemory);
+    run(faults + denials + 1, Trial::kMemory);
+    if (!event.bytes) {
+      ++denials;
+      continue;
+    }
     ++faults;
     writes += event.write;
     seconds += event.half;
   }
-  std::printf(" %u %u %u %u\n", completed, faults, writes, seconds);
+  std::printf(" %u %u %u %u %u\n", completed, faults, writes, seconds, denials);
   std::fclose(input);
 }

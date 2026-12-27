@@ -1289,7 +1289,7 @@ void TestOpenControlReplay() {
     // from either predecessor must revoke a provisional join, even if its
     // downstream request has already been visited.
     const auto solve = [](std::initializer_list<std::uint32_t> words, std::size_t missing,
-                          bool wrong_target = false) {
+                          bool wrong_target = false, bool check_vectors = false) {
       std::vector<std::uint8_t> bytes;
       std::vector<native::Point> points(words.size());
       std::size_t site = 0;
@@ -1321,6 +1321,8 @@ void TestOpenControlReplay() {
           }
           if (op.memory.Writeback()) memory.Writeback(op.left);
           checks.Record(i, &memory);
+        } else if (check_vectors && arm64::OpenStateChecks::NeedsVectorAccess(op)) {
+          checks.Record(i, nullptr, 4 * i);
         } else checks.Record(i);
       }
       return std::move(checks).Finish();
@@ -1359,6 +1361,12 @@ void TestOpenControlReplay() {
     // other exits in an unspecified execution environment.
     const auto vector_move = solve({0x1e204020u, 0xd63f0060u, 0xd65f03c0u}, SIZE_MAX);
     CHECK(vector_move.Covers(1) && vector_move.unresolved_local_exits == 1);
+    const auto checked_move = solve({0x1e204020u, 0xd63f0060u, 0xd65f03c0u}, SIZE_MAX, false, true);
+    CHECK(checked_move.Covers(1) && checked_move.vector_access_sites == 1 && !checked_move.unresolved_local_exits);
+    const auto guarded_loop = {0xd2800021u, 0xd63f0060u, 0x1e204020u, 0x8b0000c6u,
+                               0xb5ffffa2u, 0xd65f03c0u};
+    CHECK(solve(guarded_loop, SIZE_MAX, false, true).vector_access_sites == 1);
+    CHECK(!solve(guarded_loop, 3, false, true).vector_access_sites);
     artifact::RecoveryEvidence result;
     auto& proof = result.verification;
     auto& summary = result.summary;

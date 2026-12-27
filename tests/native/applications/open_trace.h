@@ -225,9 +225,15 @@ inline auto VectorState(std::istream& log) {
 
 // Independent oracle for the plain load/store encodings exercised here.
 // Consume the guest CPU dump before the instruction, never the decoded IR.
-inline void Access(std::istream& log, std::ostream& out, Address pc, unsigned word, unsigned calls) {
+inline void Access(std::istream& log, std::ostream& out, Address pc, unsigned word, unsigned calls,
+                   bool observe_vectors = false) {
   const bool pair = (word & 0x3a000000u) == 0x28000000u;
-  if (!pair && (word & 0x3a000000u) != 0x38000000u) return;
+  const bool memory = pair || (word & 0x3a000000u) == 0x38000000u;
+  // Top-level SIMD/FP encoding space, independent of the supported
+  // instruction list in the renderer. V selects the vector memory bank.
+  const bool guard = observe_vectors && ((word & 0x0e000000u) == 0x0e000000u ||
+                                         (memory && (word & (1u << 26))));
+  if (!memory && !guard) return;
   auto field = [&](const string& name) {
     string token;
     Require(bool(log >> token) && token.starts_with(name), "missing CPU field " + name);
@@ -244,6 +250,14 @@ inline void Access(std::istream& log, std::ostream& out, Address pc, unsigned wo
   regs[31] = field("SP=");
   const auto flags = field("PSTATE=") & 0xf0000000;
   const auto vectors = VectorState(log);
+  if (guard) {
+    // Zero width distinguishes the permission event before the first access.
+    out << pc << ' ' << calls << " 0 0 0 0 " << flags;
+    for (auto reg : regs) out << ' ' << reg;
+    for (const auto& lanes : vectors) out << ' ' << lanes[0] << ' ' << lanes[1];
+    out << '\n';
+    if (!memory) return;
+  }
   const auto base = (word >> 5) & 31;
   const bool vector = word & (1u << 26);
   const auto size = word >> 30;
@@ -310,7 +324,7 @@ inline void Crossings(std::istream& log, std::ostream& edges, Address entry, Add
       unsigned word = 0;
       for (unsigned i = 0; i < 4; ++i)
         word |= unsigned(static_cast<unsigned char>(image[pc - text + i])) << (8 * i);
-      Access(log, accesses, pc, word, calls);
+      Access(log, accesses, pc, word, calls, true);
     }
     if (current && !inside) {
       Require(pc == resume, "unexpected guest entry or resume");

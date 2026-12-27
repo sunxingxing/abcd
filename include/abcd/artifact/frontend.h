@@ -657,6 +657,8 @@ struct OpenPathEvidence {
   std::size_t ordered_fault_steps = 0;
   std::size_t store_prefixes = 0;
   std::size_t unresolved_local_exits = 0;
+  // Execution permission must be checked on every dynamic visit.
+  std::size_t vector_access_sites = 0;
   // A loop need not have any local return. Do not infer termination.
   bool Covers(std::size_t sites) const {
     return reachable && matched == reachable && sites && requests == sites &&

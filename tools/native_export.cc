@@ -607,6 +607,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                        "// Body for void adapter(RegisterState& s, Environment& env).\n"
                        "// call resumes only at PC+4 on true. All state is shared by reference.\n"
                        "// tail and return_to are terminal. No ABI or normal return assumed.\n"
+                       "// env.check_vector_access(const state, pc) returns void or throws before use. Absent means always enabled.\n"
                        "// Optional env.observe_memory_site(pc, count) observes plain accesses without changing state.\n" +
                        facts.open_body)) return fail("write_open_body");
             row["open_adapter"] = {{"path", path}, {"state", "shared_machine_state"},
@@ -635,6 +636,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             if (related) {
               auto& boundary = row["semantic_verification"]["call_boundary"];
               boundary["local_exits"] = {{"ordered_fault_steps", paths.ordered_fault_steps},
+                                         {"vector_access_sites", paths.vector_access_sites},
                                          {"nonempty_store_prefixes", paths.store_prefixes},
                                          {"unresolved_instructions", paths.unresolved_local_exits}};
               if (facts.CoversTerminalFaults()) {
@@ -648,6 +650,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                   "nonmutating_observer", "no_local_handlers"}},
                     {"observes", {"ordered_requests", "shared_state", "return_target", "tail_transfer",
                                   "propagated_completion", "fault_pc_and_ordinal", "completed_store_prefix"}}};
+                if (paths.vector_access_sites) {
+                  auto& relation = boundary.at("terminal_fault_relation");
+                  relation["requires"].push_back("same_vector_access_check_each_visit_or_always_enabled");
+                  relation["observes"].push_back("vector_denial_before_effects");
+                }
               }
               if (paths.memory_steps) {
                 row["semantic_verification"]["call_boundary"]["local_fault_relation"] = {

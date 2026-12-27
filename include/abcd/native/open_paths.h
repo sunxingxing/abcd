@@ -59,7 +59,9 @@ class OpenEmissionOrder {
 // One transient byte per physical point. Consume the local lowering marks
 // in place. An unseen predecessor contributes nothing, a lost relation
 // overrides every matching predecessor, including a late loop backedge.
-enum class OpenStep : std::uint8_t { kMissing, kMatched, kReached, kLost };
+enum class OpenStep : std::uint8_t {
+  kMissing, kMatched, kVectorChecked, kReached, kReachedVectorChecked, kLost
+};
 
 template<class CheckControl>
 artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::span<OpenStep> steps,
@@ -75,7 +77,9 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
       return false;
     }
     auto& state = steps[id];
-    if (state == kLost || (state == kReached && !lost)) return false;
+    const bool reached = state == kReached || state == kReachedVectorChecked;
+    if (state == kLost || (reached && !lost)) return false;
+    const bool checked = state == kVectorChecked || state == kReachedVectorChecked;
     const auto& op = *graph[id].operation;
     // Account once per physical site. A late predecessor can withdraw
     // every observation at the site, including both halves of a pair.
@@ -85,6 +89,7 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
         else field -= count;
       };
       update(result.matched);
+      if (checked) update(result.vector_access_sites);
       if (op.op == Op::kCall || op.op == Op::kTailCall) {
         update(result.requests);
         if (op.op == Op::kTailCall) update(result.tails);
@@ -103,11 +108,11 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
           update(result.ordered_fault_steps, sequence.count);
           if (faults->store) update(result.store_prefixes, sequence.count - 1);
         }
-      } else if (ProjectEffects(op).abrupt != ir::Completion::kImpossible) {
+      } else if (!checked && ProjectEffects(op).abrupt != ir::Completion::kImpossible) {
         update(result.unresolved_local_exits);
       }
     };
-    if (state == kReached) {
+    if (reached) {
       account(false);
     } else {
       ++result.reachable;
@@ -122,10 +127,10 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
           }
           lost = true;
         }
-      } else if (state != kMatched) lost = true;
+      } else if (state != kMatched && !checked) lost = true;
       if (!lost) account(true);
     }
-    state = lost ? kLost : kReached;
+    state = lost ? kLost : checked ? kReachedVectorChecked : kReached;
     return true;
   };
   std::pmr::vector<std::size_t> pending;

@@ -299,7 +299,15 @@ class OpenStateChecks {
     if (order_.Consume(site)) MarkLocal(site, true);
     return event;
   }
-  void Record(std::size_t site, const OpenMemoryOrder* memory = nullptr) {
+  // Only bit transfers, immediate broadcasts and plain vector memory
+  // operations can reduce their local trap to a permission check. Actual
+  // operand and instruction identity are checked independently below.
+  static bool NeedsVectorAccess(const native::Operation& op) {
+    return op.op == native::Op::kBitMove || op.op == native::Op::kBroadcast ||
+           (op.PlainDataTransfer() && !op.GeneralData());
+  }
+  void Record(std::size_t site, const OpenMemoryOrder* memory = nullptr,
+              std::optional<std::uint64_t> vector_check = {}) {
     if (steps_.empty()) return;
     if (!order_.Consume(site)) return;
     const auto& point = graph_[site];
@@ -310,7 +318,9 @@ class OpenStateChecks {
     const auto pc = base_ && 4 * site <= UINT64_MAX - *base_
                         ? std::optional{*base_ + 4 * site} : std::nullopt;
     if (memory && (!pc || !memory->At(*pc))) return;
-    if (MatchesStateStep(Word(site), op, pc)) MarkLocal(site, false);
+    if (vector_check && (vector_check != pc || !NeedsVectorAccess(op))) return;
+    if (memory && NeedsVectorAccess(op) && !vector_check) return;
+    if (MatchesStateStep(Word(site), op, pc)) MarkLocal(site, false, vector_check.has_value());
   }
   artifact::OpenEntryEvidence Evidence() const {
     return order_.Valid() ? evidence_ : artifact::OpenEntryEvidence{};
@@ -323,8 +333,8 @@ class OpenStateChecks {
   }
 
  private:
-  void MarkLocal(std::size_t site, bool call) {
-    steps_[site] = native::OpenStep::kMatched;
+  void MarkLocal(std::size_t site, bool call, bool checked = false) {
+    steps_[site] = checked ? native::OpenStep::kVectorChecked : native::OpenStep::kMatched;
     if (site != evidence_.words || evidence_.terminal) return;
     if (call) ++evidence_.requests;
     const auto& op = *graph_[site].operation;

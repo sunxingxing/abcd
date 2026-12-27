@@ -589,10 +589,54 @@ void ReadingLocals(const string& cli, const string& compiler) {
       // A verified call followed by an unchecked step cannot seal the body.
       Function("unchecked_suffix", "blr x3\nsbfx x0,x0,#3,#9\nret") +
       Function("checked_suffix", "blr x3\nrev x0,x0\nret") +
+      Function("permission_loop", "1: blr x3\nfmov s0,s1\ncbnz w0,1b\nret") +
       Function("compare_after", "blr x3\ncmp w1,w2\ncsel w0,w4,w5,lo\nret") +
       Function("compare_before", "cmp w1,w2\nblr x3\ncsel w0,w4,w5,lo\nret"));
   RunChecked({"aarch64-linux-gnu-ld", "-e", "observer", "locals.o", "-o", "locals"});
   const auto rows = PartialExport(cli, "locals", "locals-out");
+  const auto& loop = rows.at("permission_loop");
+  const auto& proof = loop.at("semantic_verification").at("call_boundary");
+  Require(proof.contains("terminal_fault_relation") &&
+          proof.at("local_exits").at("vector_access_sites") == 1, loop.dump());
+  const auto adapter = Read(fs::path("locals-out") / loop.at("open_adapter").at("path").get<string>());
+  Write("permission.cc", "#include <array>\nusing u64 = unsigned long long;\nusing u32 = unsigned;\n"
+        "constexpr u64 base = " + loop.at("va").dump() + "ull;\n" + R"(
+struct State {
+  u64 x0=0, x3=17, x30=0;
+  std::array<u64,2> vectors[2]{};
+};
+struct Env {
+  unsigned calls=0, checks=0;
+  bool call(State& s, u64 pc, u64 target) {
+    if (pc != base || target != 17 || ++calls > 2) throw 1;
+    if (calls == 2 && (s.vectors[0][0] != 42 || s.vectors[0][1])) throw 2;
+    s.vectors[1] = {41u + calls, 1};
+    s.vectors[0] = {7, 11};
+    s.x0 = calls == 1;
+    return true;
+  }
+  void check_vector_access(const State& s, u64 pc) {
+    if (++checks != calls || pc != base+4 || s.vectors[0][1] != 11) throw 3;
+    if (calls == 2) throw 4;
+  }
+  void return_to(State&, u64) { throw 5; }
+};
+void run(State& s, Env& env) {
+)" + adapter + R"(
+}
+int main() {
+  State s;
+  Env env;
+  try { run(s, env); }
+  catch (int code) {
+    if (code == 4 && env.checks == 2 && s.vectors[0][0] == 7 && s.vectors[0][1] == 11) return 0;
+  }
+  return 1;
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "permission.cc", "-o", "permission.o"});
+  RunChecked({compiler, "permission.o", "-o", "permission"});
+  RunChecked({"./permission"});
   auto read_view = [&](const char* name) {
     return Read(fs::path("locals-out") / rows.at(name).at("reading").at("path").get<string>());
   };
