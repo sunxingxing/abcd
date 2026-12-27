@@ -56,15 +56,32 @@ void Match(const Snapshot& expected, const Snapshot& actual) {
   if (actual.vectors != expected.vectors) throw "SIMD";
   if (actual.memory != expected.memory) throw "visible memory";
 }
-struct Abrupt {};
+enum class Trial { kNormal, kStop, kThrow, kFault };
+struct Exception { unsigned event; u64 pc; };
+struct Fault { unsigned event; u64 target; };
 struct Environment {
   std::FILE* input;
   std::ifstream& edges;
-  unsigned stop, mode, calls = 0;
+  unsigned stop;
+  Trial mode;
+  unsigned calls = 0;
   bool ended = false;
   Snapshot interrupted{};
   std::set<u64> sites;
   u64 finish = 0, tail_site = 0;
+  u64 interrupted_pc = 0, interrupted_target = 0;
+  void Interrupt(RegisterState& s, u64 pc, u64 target) {
+    interrupted_pc = pc;
+    interrupted_target = target;
+    s.x30 = target;
+    s.sp -= 16;
+    s.z = !s.z;
+    s.store_le<64>(visible + 3072, pc ^ stop, false, true);
+    interrupted = Observe(s, 0);
+    ended = true;
+    if (mode == Trial::kThrow) throw Exception{stop, pc};
+    if (mode == Trial::kFault) throw Fault{stop, target};
+  }
   Snapshot Read() {
     Snapshot row;
     if (ended || std::fread(&row, sizeof(row), 1, input) != 1) throw "unexpected event";
@@ -98,9 +115,7 @@ struct Environment {
     s.c = s.z = false;
     s.vectors[0].fill(0x5a5a5a5a5a5a5a5aull);
     if (++calls != stop) return true;
-    interrupted = Observe(s, 0);
-    ended = true;
-    if (mode == 2) throw Abrupt{};
+    Interrupt(s, pc, target);
     return false;
   }
   void tail(RegisterState& s, u64 pc, u64 target) {
@@ -108,6 +123,7 @@ struct Environment {
     if (target == finish || s.x30 != finish) throw "invalid tail";
     tail_site = pc;
     Match(Read(), Observe(s, target));
+    if (calls + 1 == stop) Interrupt(s, pc, target);
     ended = true;
   }
   void return_to(RegisterState& s, u64 target) {
@@ -126,7 +142,7 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter) {
   auto& s = *storage;
   std::copy(linked.begin(), linked.end(), s.memory.begin() + image);
   std::ifstream edges(std::string(path) + ".edges");
-  auto run = [&](unsigned stop, unsigned mode) {
+  auto run = [&](unsigned stop, Trial mode) {
     std::rewind(input);
     edges.clear();
     edges.seekg(0);
@@ -145,33 +161,40 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter) {
       std::copy(row.memory.begin(), row.memory.end(), s.memory.begin() + visible);
       try {
         adapter(s, env);
-        if (mode == 2) throw "lost exception";
-      } catch (Abrupt) {
-        if (mode != 2) throw "unexpected exception";
+        if (mode == Trial::kThrow || mode == Trial::kFault) throw "lost abrupt completion";
+      } catch (Exception e) {
+        if (mode != Trial::kThrow || e.event != stop || e.pc != env.interrupted_pc)
+          throw "wrong exception";
+      } catch (Fault e) {
+        if (mode != Trial::kFault || e.event != stop || e.target != env.interrupted_target)
+          throw "wrong fault";
       }
       if (!env.ended) throw "missing completion";
       if (!std::equal(linked.begin(), linked.end(), s.memory.begin() + image)) throw "image write";
       if (stop) {
-        if (env.calls != stop) throw "wrong event";
+        if (env.calls + (env.tail_site != 0) != stop) throw "wrong event";
         Match(env.interrupted, Observe(s, 0));
       } else {
         if (std::fgetc(input) != EOF || std::ferror(input)) throw "unconsumed events";
         if (!(edges >> std::ws).eof() || edges.bad()) throw "unconsumed guest transfer";
-        total = env.calls;
-        std::printf("%s %u %llu %zu", name, total, env.tail_site ? env.tail_site - entry + 1 : 0,
+        total = env.calls + (env.tail_site != 0);
+        std::printf("%s %u %llu %zu", name, env.calls, env.tail_site ? env.tail_site - entry + 1 : 0,
                     env.sites.size());
         for (auto site : env.sites) std::printf(" %llu", site - entry);
-        std::puts("");
       }
     } catch (const char* why) {
       std::fprintf(stderr, "%s after %u calls: %s\n", name, env.calls, why);
       std::exit(1);
     }
   };
-  run(0, 0);
+  run(0, Trial::kNormal);
+  unsigned completed = 0;
   for (unsigned i = 1; i <= total; ++i) {
-    run(i, 1);
-    run(i, 2);
+    run(i, Trial::kStop);
+    run(i, Trial::kThrow);
+    run(i, Trial::kFault);
+    ++completed;
   }
+  std::printf(" %u\n", completed);
   std::fclose(input);
 }

@@ -896,6 +896,10 @@ void CallIndex::ReadControl(std::size_t index, const Flow& flow,
       if (open.requests_verified && evidence.verification.open_control_verified) {
         evidence.verification.open_entry = open.entry;
         evidence.verification.open_paths = open.paths;
+        evidence.verification.open_completions_verified =
+            open.completions_verified && !functions_[index].exceptions &&
+            open.paths.reachable != 0 && open.paths.matched == open.paths.reachable &&
+            open.paths.requests == summary.calls.size();
       }
       evidence.open_body = std::move(source->text);
     }

@@ -694,6 +694,7 @@ struct CleanupPlan {
 struct OpenLowering {
   artifact::Bytes code;
   bool requests_verified = false;
+  bool completions_verified = false;
   artifact::OpenEntryEvidence entry{};
   artifact::OpenPathEvidence paths{};
 };

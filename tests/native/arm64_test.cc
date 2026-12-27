@@ -1273,6 +1273,10 @@ void TestOpenControlReplay() {
     static_assert(!arm64::ValidRequestOrder(repeated, false));
     static_assert(!arm64::ValidRequestOrder(arm64::ordinary_request, true));
     static_assert(!arm64::ValidRequestOrder(arm64::tail_request, false));
+    using enum ir::CallRoute;
+    static_assert(!arm64::invoke_exit.Matches(ir::CallTransfer::kTail));
+    static_assert(!arm64::OpenExit{kResume, kFault, kUnwind, kStop}.Matches(ir::CallTransfer::kOrdinary));
+    static_assert(!arm64::OpenExit{kResume, kUnwind, kFault, kResume}.Matches(ir::CallTransfer::kOrdinary));
     using arm64::VerifyOpenRequest;
     using artifact::VirtualAddress;
     // Same target and register facts must not hide a different source word.

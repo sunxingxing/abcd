@@ -3036,6 +3036,7 @@ native::Result Render(const native::StructuredFunction& function) {
   const auto& [graph, plan, count, order, cleanups, cleanup_body, open] = function;
   if (open) {
     open->requests_verified = false;
+    open->completions_verified = false;
     open->entry = {};
     open->paths = {};
   }
@@ -3399,6 +3400,7 @@ native::Result Render(const native::StructuredFunction& function) {
         source.uses_field_base = argument_arrays.field_base;
         if (open && !emitted_calls.empty()) {
           open->requests_verified = true;
+          open->completions_verified = !cleanups && !cleanup_body;
           open->entry = state_checks.Evidence();
           open->paths = std::move(state_checks).Finish(graph);
         }
@@ -3639,11 +3641,16 @@ native::Result Render(const native::StructuredFunction& function) {
                 emit("    s.x30 = " + Constant(*event->resume, 64) + ";\n");
                 break;
               case RequestStep::kInvokeOnState:
-                emit("    if (!env.call(s, " + Constant(event->pc, 64) + ", target)) return;\n  }\n");
+              case RequestStep::kTailOnState: {
+                const auto& exit = step == RequestStep::kInvokeOnState ? invoke_exit : tail_exit;
+                // Only the normal reply can resume. Both primitives forward
+                // abrupt payloads unchanged through the host call stack.
+                if (exit.normal == ir::CallRoute::kResume)
+                  emit("    if (!env.call(s, " + Constant(event->pc, 64) + ", target)) return;\n  }\n");
+                else
+                  emit("  return env.tail(s, " + Constant(event->pc, 64) + ", " + target + ");\n");
                 break;
-              case RequestStep::kTailOnState:
-                emit("  return env.tail(s, " + Constant(event->pc, 64) + ", " + target + ");\n");
-                break;
+              }
             }
           }
           continue;

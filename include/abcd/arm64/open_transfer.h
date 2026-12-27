@@ -11,6 +11,21 @@ namespace abcd::arm64 {
 // terminal shares the entire state and continues only on normal completion.
 // A tail consumes the target directly and never returns to this function.
 enum class RequestStep { kCapture, kPublishLink, kInvokeOnState, kTailOnState };
+// The two terminal primitives have no catch or state restoration. An
+// environment stop is a terminal observation, never a synthetic return.
+struct OpenExit {
+  ir::CallRoute normal, exception, fault, stopped;
+  constexpr bool Matches(ir::CallTransfer transfer) const {
+    return normal == ir::RouteCall(transfer, ir::CallOutcome::kNormal) &&
+           exception == ir::RouteCall(transfer, ir::CallOutcome::kThrow) &&
+           fault == ir::RouteCall(transfer, ir::CallOutcome::kFault) &&
+           stopped == ir::RouteCall(transfer, ir::CallOutcome::kNoReturn);
+  }
+};
+inline constexpr OpenExit invoke_exit{ir::CallRoute::kResume, ir::CallRoute::kUnwind,
+                                      ir::CallRoute::kFault, ir::CallRoute::kStop};
+inline constexpr OpenExit tail_exit{ir::CallRoute::kForward, ir::CallRoute::kUnwind,
+                                    ir::CallRoute::kFault, ir::CallRoute::kStop};
 constexpr bool ValidRequestOrder(std::span<const RequestStep> steps, bool tail) {
   bool captured = false, linked = false, terminal = false;
   for (const auto step : steps) {
@@ -25,11 +40,11 @@ constexpr bool ValidRequestOrder(std::span<const RequestStep> steps, bool tail) 
         linked = true;
         break;
       case RequestStep::kInvokeOnState:
-        if (!linked || tail) return false;
+        if (!linked || tail || !invoke_exit.Matches(ir::CallTransfer::kOrdinary)) return false;
         terminal = true;
         break;
       case RequestStep::kTailOnState:
-        if (!tail || captured || linked) return false;
+        if (!tail || captured || linked || !tail_exit.Matches(ir::CallTransfer::kTail)) return false;
         terminal = true;
         break;
       default: return false;

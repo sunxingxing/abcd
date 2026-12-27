@@ -17,6 +17,20 @@ struct CallSite {
 };
 enum class TargetSource : std::uint8_t { kImplicit, kDirect, kIndirect };
 enum class CallTransfer : std::uint8_t { kOrdinary, kTail };
+// One dynamic outcome, independent of the set of possible effects. A
+// propagated event still needs the caller's handler/cleanup projection.
+enum class CallOutcome : std::uint8_t { kNormal, kThrow, kFault, kNoReturn };
+enum class CallRoute : std::uint8_t { kResume, kForward, kUnwind, kFault, kStop };
+constexpr CallRoute RouteCall(CallTransfer transfer, CallOutcome outcome) {
+  switch (outcome) {
+    case CallOutcome::kNormal:
+      return transfer == CallTransfer::kOrdinary ? CallRoute::kResume : CallRoute::kForward;
+    case CallOutcome::kThrow: return CallRoute::kUnwind;
+    case CallOutcome::kFault: return CallRoute::kFault;
+    case CallOutcome::kNoReturn: return CallRoute::kStop;
+  }
+  return CallRoute::kStop;
+}
 enum class TargetOwner : std::uint8_t { kUnknown, kInternal, kExternal };
 
 // The target records retain their own identities and binding domains.
@@ -55,7 +69,7 @@ struct CallView {
   }
 
   constexpr bool HasLocalContinuation() const {
-    return transfer == CallTransfer::kOrdinary &&
+    return RouteCall(transfer, CallOutcome::kNormal) == CallRoute::kResume &&
            !CallContract::FromCompletion(effects.abrupt).Proves(CallGuarantee::kNoNormalReturn);
   }
   constexpr bool MatchesTransfer(std::size_t origin, TargetSource kind, bool tail) const {

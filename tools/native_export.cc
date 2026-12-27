@@ -620,6 +620,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 {"control_relation", facts.verification.open_control_verified
                                          ? "verified_normal_edges" : "unverified"},
                 {"environment", "same_dynamic_events_and_completions"},
+                {"completion_relation", facts.verification.open_completions_verified
+                    ? "conditional_shared_state_no_local_handlers" : "unverified"},
                 {"equivalence", "unverified"}};
           }
           if (const auto* source = std::get_if<artifact::Source>(&recovered)) {

@@ -335,15 +335,22 @@ void OpenCalls(const string& cli, const string& compiler) {
       "ldr x0,[x2]\nadd x0,x0,x6\nadd x0,x0,x19\nmov x30,x5\nb finish") +
       Function("finish", "ret") +
       Function("first", "adr x3,second\nmov x7,#2\nb update") +
+      Function("first_stop", "adr x3,terminate_event\nmov x7,#2\nb update") +
+      Function("terminate_event", "adr x8,.Lresume\ncmp x8,x30\nb.ne bad\n"
+          "ldr x0,[x2]\nadd x0,x0,x6\nadd x0,x0,x19\nmov x8,#93\nsvc #0") +
       Function("second", "mov x7,#3\nb update") +
       Function("update", "adr x8,.Lresume\ncmp x8,x30\nb.ne bad\n"
           "ldr x8,[x1]\nadd x8,x8,x7\nstr x8,[x1]\nadd x19,x19,x7\n"
           "add x19,x19,#1\nmov x0,#4\nsub x0,x0,x4\nmov x8,#10\nmul x0,x0,x8\nret") +
       Function("bad", "mov x0,#99\nmov x8,#93\nsvc #0") +
-      Function("entry", "sub sp,sp,#16\nmov x1,sp\nmov x2,sp\nmov x7,#7\nstr x7,[x1]\n"
-          "mov x19,#1\nmov x4,#3\nadr x3,first\nbl drive\nmov x8,#93\nsvc #0"));
+      Function("entry", "ldr x9,[sp]\nsub sp,sp,#16\nmov x1,sp\nmov x2,sp\nmov x7,#7\nstr x7,[x1]\n"
+          "mov x19,#1\nmov x4,#3\nadr x3,first\ncmp x9,#1\nb.eq 1f\nadr x3,first_stop\n"
+          "1: bl drive\nmov x8,#93\nsvc #0"));
   RunChecked({"aarch64-linux-gnu-ld", "-e", "entry", "events.o", "-o", "events"});
-  if (cli_fixture::Available("qemu-aarch64")) RunChecked({"qemu-aarch64", "./events"}, 87);
+  if (cli_fixture::Available("qemu-aarch64")) {
+    RunChecked({"qemu-aarch64", "./events"}, 87);
+    RunChecked({"qemu-aarch64", "./events", "stop"}, 23);
+  }
   const auto rows = PartialExport(cli, "events", "events-out");
   const auto& drive = rows.at("drive");
   const auto& prefix = drive.at("semantic_verification").at("call_boundary").at("entry_prefix");
@@ -373,9 +380,9 @@ void OpenCalls(const string& cli, const string& compiler) {
   auto duplicate = body;
   duplicate.insert(invoke, body.substr(invoke, body.find('\n', invoke) - invoke + 1));
   string addresses;
-  for (const auto& name : {"drive", "first", "second", "finish"})
+  for (const auto& name : {"drive", "first", "second", "finish", "first_stop", "terminate_event"})
     addresses += string("constexpr u64 ") + name + " = " + rows.at(name).at("va").dump() + "ull;\n";
-  Write("events.cc", "using u64 = unsigned long long;\n" + addresses + R"(
+  Write("events.cc", "#include <cstdlib>\nusing u64 = unsigned long long;\n" + addresses + R"(
 struct State {
   u64 x0=0, x1=8, x2=8, x3=first, x4=3, x5=0, x6=0, x19=1, x30=55, memory=7;
   template<unsigned bits> u64 load_le(u64 address, bool, bool) {
@@ -387,10 +394,12 @@ struct Environment {
   unsigned mode, events=0;
   bool ended=false;
   bool call(State& s, u64 pc, u64 target) {
-    if (pc != drive+16 || s.x30 != pc+4 || target != (events ? second : first) ||
+    const auto expected = mode == 3 ? (events ? terminate_event : first_stop) : (events ? second : first);
+    if (pc != drive+16 || s.x30 != pc+4 || target != expected ||
         s.x0 != 0 || s.x4 != 3-events || s.x1 != s.x2 || ended) throw 1;
     ++events;
-    s.x3 = second;
+    if (events == 2 && mode == 3) std::_Exit(s.memory + s.x6 + s.x19);
+    s.x3 = mode == 3 ? terminate_event : second;
     s.memory += events == 1 ? 2 : 3;
     s.x19 += events == 1 ? 3 : 4;
     s.x0 = events*10;
@@ -415,7 +424,14 @@ void deleted(State& s, Environment& env) {
 void repeated(State& s, Environment& env) {
 )" + duplicate + R"(
 }
-int main() {
+int main(int argc, char**) {
+  if (argc > 1) {
+    State s;
+    s.x3 = first_stop;
+    Environment env{3};
+    adapter(s, env);
+    return 6;
+  }
   void (*invalid[])(State&, Environment&) = {wrong_order, deleted, repeated};
   for (auto run : invalid) {
     State s;
@@ -438,6 +454,7 @@ int main() {
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "events.cc", "-o", "events-host.o"});
   RunChecked({compiler, "events-host.o", "-o", "events-host"});
   RunChecked({"./events-host"});
+  RunChecked({"./events-host", "stop"}, 23);
 }
 
 void ReadingLocals(const string& cli, const string& compiler) {

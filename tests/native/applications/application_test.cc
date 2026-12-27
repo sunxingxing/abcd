@@ -400,7 +400,8 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
       row["open_adapter_compiled"] = true;
       if (!system) {
         const auto& paths = boundary.at("normal_paths");
-        Require(paths.at("requests") == boundary.at("sites") &&
+        Require(boundary.at("completion_relation") == "conditional_shared_state_no_local_handlers" &&
+                paths.at("requests") == boundary.at("sites") &&
                 paths.at("matched_steps") == paths.at("reachable_steps") &&
                 paths.at("reachable_steps").get<unsigned>() > 0,
                 name + ": incomplete normal path evidence " + paths.dump());
@@ -510,12 +511,15 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
         check_site(offset, false);
       }
       if (tail) check_site(tail - 1, true);
+      unsigned trials;
+      Require(bool(results >> trials) && trials == calls + (tail != 0), "missing completion trials");
       Require(observed.size() == record.at("call_summary").at("calls").size(),
               symbol + ": missing dynamic call site");
       record["boundary_trace"] = {{"qemu_matched", true}, {"guest_edges_matched", true},
                                   {"ordinary_calls", calls},
                                   {"observed_offsets", observed}, {"tail", tail != 0},
-                                  {"stop_trials", calls}, {"exception_trials", calls}};
+                                  {"stop_trials", trials}, {"exception_trials", trials},
+                                  {"fault_trials", trials}};
     }
     for (const auto& record : functions)
       Require(record.contains("open_adapter") == record.contains("boundary_trace"), "missing trace");

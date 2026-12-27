@@ -649,6 +649,7 @@ struct SemanticVerification {
   std::optional<Failure> refusal;
   bool open_control_verified = false;
   bool open_requests_verified = false;
+  bool open_completions_verified = false;
   OpenEntryEvidence open_entry{};
   OpenPathEvidence open_paths{};
 };
