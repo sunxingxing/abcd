@@ -3665,7 +3665,8 @@ native::Result Render(const native::StructuredFunction& function) {
         emit("  " + Reg(o.dst, 64) + " = " + LocalName(function, i + 1) + ";\n");
       continue;
     }
-    auto statement = Assignment(o, function, i, pending, &folded, false, &argument_arrays);
+    const bool direct_return = !plan.scalars.bindings.empty() && plan.scalars.bindings[i].direct_return;
+    auto statement = Assignment(o, function, i, pending, &folded, direct_return, &argument_arrays);
     if (!folded.text.empty())
       return Failure{point.Word(i) * 4, "unconsumed_scalar", artifact::Stage::kRender};
     if (pending && (plan.scalars.bindings.empty() || !plan.scalars.bindings[i].destination))
@@ -3673,6 +3674,10 @@ native::Result Render(const native::StructuredFunction& function) {
     if (statement.empty())
       return Failure{point.Word(i) * 4, "missing_effect",
                      artifact::Stage::kRender};
+    if (direct_return) {
+      return_statement = "return " + std::move(statement) + ";\n";
+      continue;
+    }
     if (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].inline_next) {
       folded.text = std::move(statement);
       folded.definition = i + 1;

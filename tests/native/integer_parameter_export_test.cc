@@ -60,6 +60,12 @@ constexpr Example examples[] = {
     {"forward_half", "mov w3,w1\nb extend_half"},
     {"truncate_half", "sxth x0,w3\nand x0,x0,#65535\nret"},
     {"address_index", "ldrsb x0,[x3,w2,sxtw]\nret"},
+    {"extended_output", "add x1,x0,w1,sxtw\neor w0,w1,w0\nret"},
+    {"wide_return", "add w1,w0,#1\neor x0,x1,x0\nret"},
+    {"word_return", "add w1,w0,#3\neor w0,w1,w0\nret"},
+    {"aliased_output", "add x1,x0,x1\neor w0,w1,w0\nret"},
+    {"reused_result", "add x1,x0,x1\neor w0,w1,w0\nsub x1,x1,x0\nret"},
+    {"early_result", "add x1,x1,#1\neor x0,x1,x0\nsub x1,x1,#2\nret"},
 };
 
 void Assemble() {
@@ -88,8 +94,10 @@ void CheckExport(const string& cli) {
   Require(report.at("written") == std::size(examples) && entries.size() == std::size(examples),
           report.dump());
   std::map<string, Json> rows;
+  std::map<string, std::size_t> indices;
   for (auto& row : entries) {
     const auto name = row.at("symbol").get<string>();
+    indices.emplace(name, rows.size());
     Require(row.contains("source") && rows.emplace(name, std::move(row)).second, name);
   }
   auto check = [&](const char* name, const Json& expected) {
@@ -99,6 +107,34 @@ void CheckExport(const string& cli) {
   };
   check("signed_divide", Json::array({Use(1, 64, true, false), Use(7, 64, true, false)}));
   check("extend_half", Json::array({Use(3, 16, true, false)}));
+  check("extended_output", Json::array({Use(1, 32, true, false)}));
+  auto computation = [&](const string& name, const string& type, const string& parameters,
+                         const string& arguments, const string& body) {
+    const auto& row = rows.at(name);
+    const auto source = cli_fixture::Read(std::filesystem::path("out") / row.at("source").get<string>());
+    const auto helper = "compute_" + std::to_string(indices.at(name));
+    Require(!row.contains("scalar_projection") &&
+            source.find(type + " " + helper + "(" + parameters + ", u64& output1) {\n" +
+                        body + "\n}") != string::npos &&
+            source.find("s.x0 = " + helper + "(" + arguments + ", s.x1);") != string::npos, source);
+  };
+  computation("extended_output", "u32", "u64 input0, u32 input1", "s.x0, u32(s.x1)",
+              "  const u64 value1 = input0 + u64(int(input1));\n  output1 = value1;\n"
+              "  return u32(value1) ^ u32(input0);");
+  computation("wide_return", "u64", "u64 input0", "s.x0",
+              "  const u32 value1 = u32(input0) + 1u;\n  output1 = value1;\n"
+              "  return u64(value1) ^ input0;");
+  computation("word_return", "u32", "u32 input0", "u32(s.x0)",
+              "  const u32 value1 = input0 + 3u;\n  output1 = value1;\n  return value1 ^ input0;");
+  computation("aliased_output", "u32", "u64 input0, u64 input1", "s.x0, s.x1",
+              "  const u64 value1 = input0 + input1;\n  output1 = value1;\n"
+              "  return u32(value1) ^ u32(input0);");
+  computation("reused_result", "u32", "u64 input0, u64 input1", "s.x0, s.x1",
+              "  const u64 value1 = input0 + input1;\n  const u32 value2 = u32(value1) ^ u32(input0);\n"
+              "  const u64 value3 = value1 - u64(value2);\n  output1 = value3;\n  return value2;");
+  computation("early_result", "u64", "u64 input0, u64 input1", "s.x0, s.x1",
+              "  const u64 value1 = input1 + 1ull;\n  const u64 value3 = value1 - 2ull;\n"
+              "  output1 = value3;\n  return value1 ^ input0;");
   check("unsigned_divide", Json::array({Use(0, 32, false, true), Use(2, 32, false, true)}));
   check("both", Json::array({Use(1, 64, true, false), Use(2, 64, true, true)}));
   check("widths", Json::array({Use(1, 32, true, false), Use(1, 64, false, true),

@@ -1586,19 +1586,12 @@ def compare_integer_execution():
     # The guest records X1 as well as X0. A W1 write kills the old X1
     # and zero-extends its output even when the next read is full width.
     # In the final case X1 is both a by-value input and an output reference.
+    # Source contracts moved to integer_parameter_export_test.cc.
     compute_cases = (
-        ("add x1,x0,w1,sxtw\neor w0,w1,w0", "u32", "u64 input0, u32 input1", "s.x0, u32(s.x1)",
-         "const u64 value1 = input0 + u64(int(input1));",
-         "const u32 value2 = u32(value1) ^ u32(input0);"),
-        ("add w1,w0,#1\neor x0,x1,x0", "u64", "u64 input0", "s.x0",
-         "const u32 value1 = u32(input0) + 1u;",
-         "const u64 value2 = u64(value1) ^ input0;"),
-        ("add w1,w0,#3\neor w0,w1,w0", "u32", "u32 input0", "u32(s.x0)",
-         "const u32 value1 = input0 + 3u;",
-         "const u32 value2 = value1 ^ input0;"),
-        ("add x1,x0,x1\neor w0,w1,w0", "u32", "u64 input0, u64 input1", "s.x0, s.x1",
-         "const u64 value1 = input0 + input1;",
-         "const u32 value2 = u32(value1) ^ u32(input0);"),
+        ("add x1,x0,w1,sxtw\neor w0,w1,w0",),
+        ("add w1,w0,#1\neor x0,x1,x0",),
+        ("add w1,w0,#3\neor w0,w1,w0",),
+        ("add x1,x0,x1\neor w0,w1,w0",),
     )
     first_compute = len(forms)
     forms.extend(case[0] for case in compute_cases)
@@ -1776,17 +1769,6 @@ def compare_integer_execution():
         source = (root/"integer-output"/row["source"]).read_text()
         assert "scalar_projection" not in row and "compute_" not in source, (body,source)
         assert ("s.z" if "csel" in body else "s.c") in source, (body,source)
-    for index,(body,result,params,args,first,second) in enumerate(compute_cases, first_compute):
-        row = rows[index]
-        assert "scalar_projection" not in row, (body,row)
-        source = (root/"integer-output"/row["source"]).read_text()
-        helper = f"compute_{index}"
-        signature = f"{result} {helper}({params}, u64& output1) {{"
-        assert signature in source, (body,source)
-        computation = source.split(signature, 1)[1].split("}", 1)[0]
-        assert computation.split() == (
-            f"{first} {second} output1 = value1; return value2;").split(), (body,source)
-        assert f"s.x0 = {helper}({args}, s.x1);" in source, (body,source)
     for index,(body,required,exits) in enumerate(control_cases, first_control):
         row = rows[index]
         assert "scalar_projection" not in row, (body,row)

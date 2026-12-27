@@ -3982,6 +3982,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   std::uint32_t cross_reads = 0;
   bool register_only = true, connected_outputs = false;
   unsigned return_width = 0;
+  auto return_only = end;
   std::uint32_t wide_reads = 0;
   std::uint32_t store_target = 0;
   std::uint32_t store_address = 0;
@@ -4154,7 +4155,10 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
         connected_outputs = true;
         first_visible_use = i;
       }
-      if (op.dst == convention.result) return_width = op.bits;
+      if (op.dst == convention.result) {
+        return_width = op.bits;
+        if (!(read & bit)) return_only = i;
+      }
     }
     // Every live producer must be consumed by a later definition or
     // be the root of a return expression. Test before killing this version.
@@ -4228,6 +4232,11 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     first_local = 0;
   }
   bind_run(pure && result_bits, !pure && !result.extra_outputs);
+  // A connected register-only leaf reads immutable arguments and
+  // definitions. Publishing reference outputs cannot change either.
+  // Keep the result local if a later operation still consumes it.
+  if (result.extra_outputs && return_only != end)
+    plan[return_only].direct_return = true;
   // Preserve explicit pass-through evidence without inferring a return
   // value from a bare RET or from a discarded computation.
   if (pure && !result_bits && identity_result && convention.result < roles.size) {

@@ -84,6 +84,8 @@ struct ScalarBinding {
   bool discard_result : 1 = false;
   // Final visible definition of a register in a multi-output computation.
   bool publish : 1 = false;
+  // The sole consumer of this final, pure result is the typed return.
+  bool direct_return : 1 = false;
   // A reused final definition without a helper still commits at its site.
   bool write_state : 1 = false;
   // The canonical name also receives the full incoming register at entry.
