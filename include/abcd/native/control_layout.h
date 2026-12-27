@@ -698,6 +698,8 @@ struct StructuredFunction {
   artifact::ByteOrder data_order;
   const CleanupPlan* cleanups = nullptr;
   const CleanupPath* cleanup_body = nullptr;
+  // Original instruction extent borrowed only while lowering an open adapter.
+  artifact::Bytes open_code{};
 };
 
 // Bound to one finalized function and one traversal. Concurrent renders

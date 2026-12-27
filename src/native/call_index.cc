@@ -887,9 +887,11 @@ void CallIndex::ReadControl(std::size_t index, const Flow& flow,
   // environment before introducing reading-only local substitutions.
   {
     layout.open_call_base = std::get<artifact::VirtualAddress>(functions_[index].start).value;
-    auto adapter = target_.render({flow.graph, layout, flow.instructions, target_.data_order});
+    auto adapter = target_.render({flow.graph, layout, flow.instructions, target_.data_order,
+                                   nullptr, nullptr, functions_[index].code});
     if (auto* source = std::get_if<Source>(&adapter)) {
       evidence.verification.open_control_verified = VerifyOpenControl(flow.graph, layout);
+      evidence.verification.open_requests_verified = source->open_requests_verified;
       evidence.open_body = std::move(source->text);
     }
     layout.open_call_base.reset();

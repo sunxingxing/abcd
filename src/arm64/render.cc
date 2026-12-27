@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "abcd/arm64/decode.h"
+#include "abcd/arm64/open_transfer.h"
 #include "abcd/native/call_view.h"
 #include "abcd/native/control_layout.h"
 #include "abcd/native/return_view.h"
@@ -3031,7 +3032,7 @@ void DefineFunction(Source& source, std::size_t index) {
 native::Result Render(const native::StructuredFunction& function) {
   using native::Transfer;
   native::PredicateCursor predicate_cursor(function, kRegisters);
-  const auto& [graph, plan, count, order, cleanups, cleanup_body] = function;
+  const auto& [graph, plan, count, order, cleanups, cleanup_body, open_code] = function;
   PairLoads pairs;
   const auto& layout = plan.points;
   const bool transformed_read = plan.load_result && plan.scalars.read_transform_bits;
@@ -3385,6 +3386,7 @@ native::Result Render(const native::StructuredFunction& function) {
         source.address_arrays = argument_arrays.entries;
         source.uses_local_address_array = argument_arrays.local;
         source.uses_field_base = argument_arrays.field_base;
+        source.open_requests_verified = plan.open_call_base && !emitted_calls.empty();
         source.computation = plan.scalars.computation;
         source.extra_outputs = plan.scalars.extra_outputs;
         return source;
@@ -3603,19 +3605,30 @@ native::Result Render(const native::StructuredFunction& function) {
         if (plan.open_call_base) {
           const auto slot = call - plan.reading_calls.begin();
           const auto event = native::BindOpenTransfer(graph, i, *call, *plan.open_call_base, kRegisters);
-          if (emitted_calls[slot] || !event)
+          if (emitted_calls[slot] || !event ||
+              !VerifyOpenRequest(open_code, *plan.open_call_base, offset, *event))
             return Failure{offset, "inconsistent_open_call", artifact::Stage::kRender};
           emitted_calls[slot] = true;
           const auto* reg = std::get_if<unsigned>(&event->target);
           const auto target = reg ? Reg(*reg, 64)
               : Constant(std::get<artifact::VirtualAddress>(event->target).value, 64);
-          if (!event->resume) {
-            emit("  return env.tail(s, " + Constant(event->pc, 64) + ", " + target + ");\n");
-          } else {
-            // BLR X30 must read the old target before publishing the link.
-            emit("  {\n    const u64 target = " + target + ";\n"
-                 "    s.x30 = " + Constant(*event->resume, 64) + ";\n"
-                 "    if (!env.call(s, " + Constant(event->pc, 64) + ", target)) return;\n  }\n");
+          const std::span<const RequestStep> steps = event->resume
+              ? std::span<const RequestStep>(ordinary_request) : std::span<const RequestStep>(tail_request);
+          for (const auto step : steps) {
+            switch (step) {
+              case RequestStep::kCapture:
+                emit("  {\n    const u64 target = " + target + ";\n");
+                break;
+              case RequestStep::kPublishLink:
+                emit("    s.x30 = " + Constant(*event->resume, 64) + ";\n");
+                break;
+              case RequestStep::kInvokeOnState:
+                emit("    if (!env.call(s, " + Constant(event->pc, 64) + ", target)) return;\n  }\n");
+                break;
+              case RequestStep::kTailOnState:
+                emit("  return env.tail(s, " + Constant(event->pc, 64) + ", " + target + ");\n");
+                break;
+            }
           }
           continue;
         }

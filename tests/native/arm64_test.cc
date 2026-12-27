@@ -24,6 +24,7 @@
 #include "abcd/elf/image.h"
 #include "abcd/ir/call_contract.h"
 #include "abcd/native/call_view.h"
+#include "abcd/arm64/open_transfer.h"
 #include "abcd/native/control_layout.h"
 #include "abcd/native/recover.h"
 #include "abcd/native/vector.h"
@@ -1124,6 +1125,47 @@ void TestSharedReturnPath() {
 }
 
 void TestOpenControlReplay() {
+  {
+    using enum arm64::RequestStep;
+    constexpr arm64::RequestStep reordered[]{kPublishLink, kCapture, kInvokeOnState};
+    constexpr arm64::RequestStep repeated[]{kCapture, kPublishLink, kInvokeOnState, kInvokeOnState};
+    static_assert(!arm64::ValidRequestOrder(reordered, false));
+    static_assert(!arm64::ValidRequestOrder(repeated, false));
+    static_assert(!arm64::ValidRequestOrder(arm64::ordinary_request, true));
+    static_assert(!arm64::ValidRequestOrder(arm64::tail_request, false));
+    using arm64::VerifyOpenRequest;
+    using artifact::VirtualAddress;
+    // Same target and register facts must not hide a different source word.
+    const std::array<std::uint8_t, 12> code{
+        0x00, 0x00, 0x00, 0x94, 0xc0, 0x03, 0x3f, 0xd6, 0xfe, 0xff, 0xff, 0x17};
+    native::OpenTransfer event{256, VirtualAddress{256}, 260};
+    CHECK(VerifyOpenRequest(code, 256, 0, event));
+    CHECK(!VerifyOpenRequest(std::span(code).first(4), 256, 0, event));
+    event = {260, 30u, 264};
+    CHECK(VerifyOpenRequest(code, 256, 4, event));
+    event.target = 29u;
+    CHECK(!VerifyOpenRequest(code, 256, 4, event));
+    event.target = VirtualAddress{256};
+    CHECK(!VerifyOpenRequest(code, 256, 4, event));
+    event = {260, 30u, 268};
+    CHECK(!VerifyOpenRequest(code, 256, 4, event));
+    event = {264, VirtualAddress{256}, {}};
+    CHECK(VerifyOpenRequest(code, 256, 8, event));
+    event.target = VirtualAddress{256 + (1u << 28)};
+    CHECK(!VerifyOpenRequest(code, 256, 8, event));
+    event.target = VirtualAddress{257};
+    CHECK(!VerifyOpenRequest(code, 256, 8, event));
+    event = {264, 30u, {}};
+    CHECK(!VerifyOpenRequest(code, 256, 8, event));
+    const std::array<std::uint8_t, 12> limits{
+        0x00, 0x00, 0x00, 0x16, 0xff, 0xff, 0xff, 0x15, 0xc0, 0x03, 0x1f, 0xd6};
+    constexpr std::uint64_t base = 1u << 27;
+    CHECK(VerifyOpenRequest(limits, base, 0, {base, VirtualAddress{0}, {}}));
+    CHECK(VerifyOpenRequest(limits, base, 4, {base + 4, VirtualAddress{2 * base}, {}}));
+    CHECK(VerifyOpenRequest(limits, base, 8, {base + 8, 30u, {}}));
+    CHECK(!VerifyOpenRequest(limits, UINT64_MAX - 3, 4, {0, VirtualAddress{base - 4}, {}}));
+    CHECK(!VerifyOpenRequest(limits, base, 8, {base + 8, 31u, {}}));
+  }
   using native::Transfer;
   using native::VerifyOpenControl;
   using Kind = native::LayoutRange::Kind;

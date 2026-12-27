@@ -349,6 +349,8 @@ void OpenCalls(const string& cli, const string& compiler) {
   Require(drive.at("refused") == "unproven_register_target" &&
           drive.at("semantic_verification").at("call_boundary").at("control_relation") ==
               "verified_normal_edges" &&
+          drive.at("semantic_verification").at("call_boundary").at("request_relation") ==
+              "verified_transfer_from_equal_state" &&
           drive.at("semantic_verification").at("call_boundary").at("sites") == 2, drive.dump());
   const auto body = Read(fs::path("events-out") / drive.at("open_adapter").at("path").get<string>());
   // Negative controls for the event oracle. Changing the order of target
