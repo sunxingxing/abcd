@@ -342,6 +342,8 @@ struct FramePlan {
   std::vector<FrameAccess> accesses;
   // Only for invalidation. A disjoint write without a load is not a local.
   std::vector<std::size_t> isolated_stores;
+  // Only accepted intervals can supply an integer parameter origin.
+  bool signed_reload = false;
   // The entry-relative offset identifies storage, never a cached value.
   const FrameAccess* At(std::size_t site) const;
 };

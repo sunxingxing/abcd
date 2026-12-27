@@ -139,6 +139,7 @@ Catalog Examples(bool cpp) {
   add("q01", "scalar", "i64 q01(i32 left, i32 right)", R"(  const i64 wide = left;
   return (wide - right) * 3;
 )", {kI32, kI32}, kI64, 1);
+  catalog.examples.back().integer_uses = {{0, 32, true}, {1, 32, true}};
 
   // Keep a value live across a real call and use the result after it returns.
   add("q02", "call", "u64 q02(u64 word, u64 salt, u64 bias)", R"(  const u64 adjusted = word ^ bias;

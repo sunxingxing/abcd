@@ -27,10 +27,18 @@ struct ScalarTransfer {
   static ir::IntegerUses IntegerUsesFor(const Operation& op, unsigned operand) {
     using Interpretation = ir::IntegerInterpretation;
     if (operand >= 2 || (operand == 1 && op.immediate) || !op.GeneralData() ||
-        op.left_view != RegisterView::kGeneral || op.distance ||
+        op.left_view != RegisterView::kGeneral ||
         op.left_stack || op.right_stack)
       return {};
     ir::IntegerUses uses;
+    if (op.op == Op::kAdd || op.op == Op::kSub) {
+      const auto ext = op.right_extension;
+      if (operand == 1 && !op.left_extension.width && ext.sign &&
+          (op.bits == 32 || op.bits == 64) && ext.width + op.distance < op.bits)
+        uses.Observe(ext.width, Interpretation::kSigned);
+      return uses;
+    }
+    if (op.distance) return {};
     if (op.op == Op::kMultiplyAdd || op.op == Op::kMultiplySub) {
       const auto a = op.left_extension, b = op.right_extension;
       if (!op.immediate && op.bits == 64 && a.width == 32 && b.width == 32 &&
@@ -49,6 +57,13 @@ struct ScalarTransfer {
     }
     if (op.bits != 32 && op.bits != 64) return {};
     switch (op.op) {
+      case Op::kSignedField:
+        // Only a low prefix can carry the entry's integer identity.
+        // A shifted insertion may still sign-fill above the placed field.
+        if (!operand && !op.immediate && !op.field.source &&
+            op.field.width + op.field.destination < op.bits)
+          uses.Observe(op.field.width, Interpretation::kSigned);
+        break;
       case Op::kSignedMultiplyHigh:
         if (op.bits != 64 || op.immediate) return {};
         [[fallthrough]];

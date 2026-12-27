@@ -14,6 +14,7 @@
 #include "pointee_examples.h"
 #include "relocation.h"
 #include "writeback_evidence.h"
+#include "widening.h"
 
 #include <algorithm>
 #include <array>
@@ -408,6 +409,11 @@ void CheckMemberEvidence() {
 }
 
 void CheckProductEvidence() {
+  Require(WideningSites(Encode({0x93407c08u, 0xcb21c108u})).has_value() &&
+          !WideningSites(Encode({0x93407c01u, 0xcb21c108u})) &&
+          !WideningSites(Encode({0x93407c08u, 0xcb214108u})) &&
+          !WideningSites(Encode({0xd10043ffu, 0xb90003e0u, 0xb90007e1u, 0xf90003e8u,
+                                 0xb98003e8u, 0xb98007e9u})), "unverified word widening");
   auto inspect = [&](std::initializer_list<std::uint32_t> words) {
     return InspectHighProduct(Encode(words));
   };
@@ -2067,6 +2073,12 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
       }
     }
     Json evidence;
+    if (example.category == "scalar" && !example.integer_uses.empty()) {
+      const auto sites = present ? WideningSites(unit->second.code) : std::nullopt;
+      Require(sites.has_value(), symbol + ": missing linked word extensions at " + level);
+      row["signed_word_extension_offsets"] = *sites;
+      machine_uses = {{0, 32, true}, {1, 32, true}};
+    }
     if (example.category == "integer_use") {
       if (present)
         machine_uses = ProductUses(unit->second.code, evidence);
@@ -2376,7 +2388,7 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 32;
+  report["schema"] = 33;
   report["pointee_calls"]["contract"] = {
       {"verified_pointee_calls", "Linked argument, field operand and independent callee observation."},
       {"exact_pointee_calls", "Every local and remote use and layout agrees, including rejection cases."},
@@ -2589,6 +2601,8 @@ int Main(int argc, char** argv) {
       {"published_forwarded_high_product_results", "Exact pair and sign out of all caller publications, "
                                                    "including callers that change the return value."}};
   report["integer_use_contract"] = {
+      {"signed_word_extension_offsets", "Linked byte offsets of signed widening in entry slot order, "
+                                        "including independently tracked word reloads."},
       {"integer_uses", "Recall against source arithmetic interpretations, independent of declarations."},
       {"published_integer_uses", "Unique publications matching source arithmetic interpretations."},
       {"direct_integer_uses", "Source recall when the first instruction multiplies X0 and X1 into X0."},
@@ -2736,12 +2750,12 @@ int Main(int argc, char** argv) {
           total.at("metrics").at("matching_trials").at("matched") == 1600 &&
           total.at("metrics").at("high_product_results").at("total") == 20 &&
           total.at("metrics").at("published_high_product_results").at("total") == 20 &&
-          total.at("metrics").at("integer_uses").at("total") == 40 &&
-          total.at("metrics").at("published_integer_uses").at("total") == 40 &&
+          total.at("metrics").at("integer_uses").at("total") == 60 &&
+          total.at("metrics").at("published_integer_uses").at("total") == 60 &&
           total.at("metrics").at("machine_verified_operands").at("matched") == 40 &&
           total.at("metrics").at("machine_verified_operands").at("total") == 40 &&
-          total.at("metrics").at("machine_integer_uses").at("total") == 40 &&
-          total.at("metrics").at("machine_published_integer_uses").at("total") == 40 &&
+          total.at("metrics").at("machine_integer_uses").at("total") == 60 &&
+          total.at("metrics").at("machine_published_integer_uses").at("total") == 60 &&
           total.at("metrics").at("address_arguments").at("total") == 60 &&
           total.at("metrics").at("parameter_layouts").at("total") == 60 &&
           total.at("metrics").at("stateful_calls").at("total") == 30,

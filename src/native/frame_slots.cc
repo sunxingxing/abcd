@@ -41,6 +41,7 @@ FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& role
     const auto range = accesses[first].range;
     const auto next = OverlapEnd<FrameAccess>(accesses, first);
     std::size_t loads = 0, stores = 0;
+    bool signed_reload = false;
     const auto bytes = static_cast<std::uint64_t>(range.end) - static_cast<std::uint64_t>(range.begin);
     bool valid = range.begin < range.end && range.end <= 0 &&
                  (bytes == 1 || bytes == 2 || bytes == 4 || bytes == 8);
@@ -56,12 +57,15 @@ FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& role
           (op.dst >= roles.first_preserved && op.dst <= roles.last_preserved) ||
           (op.op != Op::kLoad && op.op != Op::kStore))
         valid = false;
-      if (op.op == Op::kLoad)
+      if (op.op == Op::kLoad) {
         ++loads;
-      else
+        signed_reload |= access.sign && access.bits < op.bits;
+      } else {
         ++stores;
+      }
     }
     if (valid && loads && stores) {
+      plan.signed_reload |= signed_reload;
       plan.slots.push_back({range.begin, static_cast<unsigned>(bytes) * 8, loads, stores});
       for (auto i = first; i < next; ++i) accesses[kept++] = accesses[i];
     } else if (valid && stores) {

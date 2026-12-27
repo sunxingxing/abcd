@@ -65,15 +65,22 @@ void AddSpills(std::vector<Example>& examples) {
     const string prefix = sign ? "sign_extend" : "zero_extend";
     const string read = sign ? "ldrsw x0,[sp,#8]\n" : "ldr w0,[sp,#8]\n";
     const string transfer = "str w1,[sp,#8]\n" + read;
-    add(prefix + "_wide", transfer + wide, {divisor}, {6, 32});
+    auto expected = std::vector<Use>{divisor};
+    if (sign) expected.push_back(low_dividend);
+    add(prefix + "_wide", transfer + wide, expected, {6, 32});
     if (sign) add(prefix + "_low", transfer + word, {low_dividend, low_divisor}, {6, 32});
   }
   // Identical memory widths do not recover high bits lost before the store.
   const string narrowed = "mov w5,w1\nstr x5,[sp,#8]\nldr x0,[sp,#8]\n";
   add("narrow_store_low", narrowed + word, {low_dividend, low_divisor}, {6});
   add("narrow_store_wide", narrowed + wide, {divisor}, {6});
-  add("byte_slot", "strb w1,[sp,#8]\nldrsb w0,[sp,#8]\n" + word, {low_divisor}, {6, 8});
+  add("byte_slot", "strb w1,[sp,#8]\nldrsb w0,[sp,#8]\n" + word,
+      {{1, 8, signed_use}, low_divisor}, {6, 8});
   add("half_slot", "strh w1,[sp,#8]\nldrh w0,[sp,#8]\n" + word, {low_divisor}, {6, 16});
+  add("signed_replaced", "strh w1,[sp,#8]\nstrh w4,[sp,#8]\nldrsh x0,[sp,#8]\n" + wide,
+      {{4, 16, signed_use}, divisor}, {22, 16, 2});
+  add("signed_conflict", "cbz x3,1f\nstrh w1,[sp,#8]\nb 2f\n1: strh w4,[sp,#8]\n"
+                         "2: ldrsh x0,[sp,#8]\n" + wide, {divisor}, {30, 16, 2});
 
   add("replace_slot", save + "str x4,[sp,#8]\n" + reload,
       {{4, 64, signed_use}, divisor}, {22, 64, 2});
@@ -148,6 +155,17 @@ std::vector<Example> Examples() {
       // X1 occurs twice. Only its low word is a signed multiplicand.
       {"overlap", "smaddl x0,w1,w2,x1\nret", {{1, 32, signed_use}, {2, 32, signed_use}}},
       {"low_product", "madd x0,x1,x2,x0\nret", {}},
+      {"signed_byte_to_word", "sxtb w0,w3\nret", {{3, 8, signed_use}}},
+      {"signed_half_to_long", "sxth x0,w2\nret", {{2, 16, signed_use}}},
+      {"signed_word_to_long", "sxtw x0,w1\nret", {{1, 32, signed_use}}},
+      {"signed_insert", "sbfiz x0,x4,#4,#16\nret", {{4, 16, signed_use}}},
+      {"field_inside", "sbfx x0,x4,#4,#16\nret", {}},
+      {"no_fill", "sbfiz x0,x4,#48,#16\nret", {}},
+      {"odd_width", "sbfx x0,x4,#0,#13\nret", {}},
+      {"low_only", "sxtb x0,w2\nand x0,x0,#255\nret", {}},
+      {"sign_only", "sxtb x0,w2\nlsr x0,x0,#63\nret", {{2, 8, signed_use}}},
+      {"shifted_low_only", "sbfiz x0,x4,#4,#16\nubfx x0,x0,#4,#16\nret", {}},
+      {"shifted_fill", "sbfiz x0,x4,#4,#16\nlsr x0,x0,#20\nret", {{4, 16, signed_use}}},
       {"conflict", "sdiv x0,x0,x1\nudiv x0,x0,x1\nret",
        {{0, 64, signed_use}, {1, 64, signed_use}, {1, 64, unsigned_use}}},
       {"two_widths", "udiv w0,w0,w1\nsdiv x0,x0,x1\nret",
@@ -166,7 +184,10 @@ std::vector<Example> Examples() {
                     "add x0,x0,x1\nret", {}},
       {"maybe_zero", "cbz x3,1f\nmov x2,xzr\nb 2f\n1: mov x2,x4\n2: udiv x0,x1,x2\n"
                      "add x0,x0,x1\nret", {{1, 64, unsigned_use}}},
-      {"neutral", "asr x0,x0,#3\nadd x0,x0,w1,sxtw\nret", {}},
+      {"extended_right", "asr x0,x0,#3\nadd x0,x0,w1,sxtw\nret", {{1, 32, signed_use}}},
+      {"extended_shift", "sub x0,x1,w3,sxth #3\nret", {{3, 16, signed_use}}},
+      {"extended_low", "add x0,x1,w2,sxtb #2\nand x0,x0,#1023\nret", {}},
+      {"extended_unsigned", "sub x0,x1,w2,uxtw\nret", {}},
       {"flags", "adds x0,x0,x1\nb.lt 1f\nadd x0,x0,#1\n1: ret", {}},
       {"no_interface", "sdiv x0,x8,x1\nret", {}, false},
       {"full_copy", "mov x2,x0\nsdiv x0,x2,x1\nret", {{0, 64, signed_use}, {1, 64, signed_use}}},

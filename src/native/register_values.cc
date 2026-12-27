@@ -581,12 +581,22 @@ bool IndependentOfOperand(const Operation& op, unsigned index,
 // exact instruction, never on the local name assigned to its definition.
 void RecordIntegerOperands(ScalarPlan& plan, std::size_t size, std::size_t site,
                            const Operation& op, const RegisterRoles& roles, std::uint64_t output) {
-  const auto use = ScalarTransfer::IntegerUsesFor(op, 0);
+  const bool extended = op.op == Op::kAdd || op.op == Op::kSub;
+  const auto use = ScalarTransfer::IntegerUsesFor(op, extended ? 1 : 0);
   if (use.Empty()) return;
   if (op.op == Op::kUnsignedMultiplyHigh || op.op == Op::kSignedMultiplyHigh)
     plan.has_high_product = true;
   if (plan.integer_operands.empty()) plan.integer_operands.resize(size);
   auto& operands = plan.integer_operands[site];
+  if (op.op == Op::kSignedField || extended) {
+    // Only the replicated sign bits distinguish this operation from
+    // zero extension. Replace provisional evidence on every replay.
+    const auto end = extended ? op.distance + op.right_extension.width
+                              : op.field.destination + op.field.width;
+    const auto result_mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
+    operands[extended ? 1 : 0] = ((output & result_mask) >> end) ? use : ir::IntegerUses{};
+    return;
+  }
   if (op.op == Op::kCompareBranch) {
     if (!ScalarPredicate(op, roles, true).edge.demand) return;
     operands[0] = use;
@@ -3406,6 +3416,14 @@ IntegerProjection ProjectIntegerUses(const Flow& flow, const ControlLayout& layo
     }
     if (op.op == Op::kLoad || op.op == Op::kStore) {
       state.Memory(site, op, roles, layout.frame);
+      // Only an exact, successful frame reload can retain a parameter
+      // origin. The memory base and general pointer loads never qualify.
+      if (op.op == Op::kLoad && op.memory.sign && op.GeneralData() &&
+          !op.memory.pair && op.memory.bits < op.bits) {
+        const auto input = state.Parameter(op.dst, roles);
+        if (input.Known() && !input.IsZero() && input.Bits() >= op.memory.bits)
+          row->uses[input.Slot()].Observe(op.memory.bits, ir::IntegerInterpretation::kSigned);
+      }
       return {};
     }
     if (op.AdjustsStack() || op.WritesMemory() || op.UnknownStorageEffect()) state.frame.Forget();
@@ -3467,7 +3485,7 @@ void PublishIntegerUses(const Flow& flow, const ControlLayout& layout,
   for (const auto& call : layout.scalar_calls) observe(call.integers);
   for (const auto& call : layout.state_calls)
     if (call.normal.bits) observe(call.integers);
-  if (!forwarding && plan.integer_operands.empty()) return;
+  if (!forwarding && plan.integer_operands.empty() && !layout.frame.signed_reload) return;
   const auto projection = product && signature.result_bits == 64
       ? ProjectIntegerUses<true>(flow, layout, roles, inputs, signature.result_register, forwarding)
       : ProjectIntegerUses<false>(flow, layout, roles, inputs, signature.result_register, forwarding);

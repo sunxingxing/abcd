@@ -56,6 +56,9 @@ constexpr Example examples[] = {
     {"extended_byte", "sub sp,sp,#16\nstrb w3,[sp]\nldrsb w1,[sp]\nadd sp,sp,#16\n"
                       ".inst 0x7442c061\nmov x0,#3\nret\nmov x0,#7\nret"},
     {"neutral", "add x0,x1,x2\nret"},
+    {"extend_half", "sxth x0,w3\nret"},
+    {"forward_half", "mov w3,w1\nb extend_half"},
+    {"truncate_half", "sxth x0,w3\nand x0,x0,#65535\nret"},
     {"address_index", "ldrsb x0,[x3,w2,sxtw]\nret"},
 };
 
@@ -95,6 +98,7 @@ void CheckExport(const string& cli) {
             row.dump());
   };
   check("signed_divide", Json::array({Use(1, 64, true, false), Use(7, 64, true, false)}));
+  check("extend_half", Json::array({Use(3, 16, true, false)}));
   check("unsigned_divide", Json::array({Use(0, 32, false, true), Use(2, 32, false, true)}));
   check("both", Json::array({Use(1, 64, true, false), Use(2, 64, true, true)}));
   check("widths", Json::array({Use(1, 32, true, false), Use(1, 64, false, true),
@@ -108,6 +112,8 @@ void CheckExport(const string& cli) {
     if (name == "tail_before" || name == "tail_after" || name == "ordinary") {
       Require(row.at("forwarded_integer_uses") == rows.at("signed_divide").at("integer_parameter_uses"),
               row.dump());
+    } else if (name == "forward_half") {
+      Require(row.at("forwarded_integer_uses") == Json::array({Use(1, 16, true, false)}), row.dump());
     } else if (corrected) {
       Require(!row.contains("integer_parameter_uses") &&
                   row.at("forwarded_integer_uses") == rows.at("corrected_high").at("integer_parameter_uses"),
@@ -128,9 +134,9 @@ void CheckExport(const string& cli) {
   check("unsigned_half", Json::array({Use(1, 16, false, true), Use(2, 16, false, true)}));
   check("byte_reload", Json::array({Use(2, 8, true, false), Use(3, 8, true, false)}));
   check("half_reload", Json::array({Use(2, 16, false, true), Use(3, 16, false, true)}));
-  check("extended_byte", Json::array({Use(2, 16, false, true)}));
+  check("extended_byte", Json::array({Use(2, 16, false, true), Use(3, 8, true, false)}));
   for (const auto* name : {"tail_before", "tail_after", "ordinary", "equal_byte", "neutral",
-                           "address_index"}) {
+                           "address_index", "forward_half", "truncate_half"}) {
     const auto& row = rows.at(name);
     Require(!row.contains("integer_parameter_uses"), row.dump());
   }
