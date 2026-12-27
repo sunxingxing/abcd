@@ -1189,9 +1189,10 @@ def compare_integer_execution():
         "ubfx x0,x9,#16,#8\nasrv x0,x0,x1\nlsr x0,x0,#8": ([],64),
         "ubfx x0,x0,#16,#8\nrorv x0,x0,x1\nlsr x0,x0,#8": ([(0,32),(1,32)],64),
         "ubfx x0,x0,#16,#8\nlsrv x0,x0,x1\nlsr x0,x0,#7": ([(0,32),(1,32)],64),
-        "sbfx x0,x0,#32,#8\nasrv x0,x0,x1\nlsr x0,x0,#63": ([(0,64),(1,32)],64),
     })
-    forms.extend(["subs x0,x1,x1", "ands w0,wzr,w1,lsr #7", "bics x0,x1,x1",
+    # The scalar signature is checked in stateful_integer_test.cc.
+    forms.extend(["sbfx x0,x0,#32,#8\nasrv x0,x0,x1\nlsr x0,x0,#63",
+                  "subs x0,x1,x1", "ands w0,wzr,w1,lsr #7", "bics x0,x1,x1",
                   "subs x0,x1,x1,sxtx", "bfxil x0,x0,#0,#8"])
     # Variable shift counts are conditional on a possible data bit. The
     # same count can also be observed independently on another path.

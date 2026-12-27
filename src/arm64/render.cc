@@ -1058,6 +1058,10 @@ string FieldExpression(const Operation& op, const string& input,
   return field;
 }
 
+string ArithmeticRight(unsigned bits, const string& value, const string& distance) {
+  return (bits == 32 ? "u32(" : "u64(") + SignedView(bits, value) + " >> " + distance + ")";
+}
+
 string Expression(const Operation& o, string left, const string& right,
                   const string& accumulator, native::PredicateCursor& predicates,
                   std::size_t site) {
@@ -1121,9 +1125,9 @@ string Expression(const Operation& o, string left, const string& right,
     case Op::kLsr:
       return std::move(left) + " >> (" + right + " & " + to_string(o.bits - 1) + ")";
     case Op::kAsr:
-      return binary("asr_masked");
+      return ArithmeticRight(o.bits, left, "(" + right + " & " + to_string(o.bits - 1) + ")");
     case Op::kRor:
-      return binary("ror_masked");
+      return "std::rotr(" + left + ", int(" + right + " & " + to_string(o.bits - 1) + "))";
     case Op::kUnsignedField:
     case Op::kSignedField:
     case Op::kMergeField:
@@ -2325,7 +2329,7 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
           right = "(" + right + (o.shift == native::Shift::kLeft ? " << " : " >> ") + distance + ")";
           break;
         case native::Shift::kArithmetic:
-          right = (o.bits == 32 ? "u32(" : "u64(") + SignedView(o.bits, right) + " >> " + distance + ")";
+          right = ArithmeticRight(o.bits, right, distance);
           break;
         case native::Shift::kRotate:
           right = "std::rotr(" + right + ", " + distance + ")";
@@ -2349,12 +2353,21 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
   const auto accumulator = o.op == Op::kMultiplyAdd || o.op == Op::kMultiplySub
                                ? operand(o.extra, {}, binding.accumulator, o.bits)
                                : string{};
+  // Only an ignored entry operand is free to take the representative
+  // distance zero. Never erase a locally redefined count or a Phi.
+  const bool identity_shift = (o.op == Op::kAsr || o.op == Op::kRor ||
+                               o.op == Op::kLsl || o.op == Op::kLsr) &&
+      !o.immediate && !binding.right && scalar.result_bits && o.right < 32 &&
+      o.right != scalar.result_register &&
+      !(plan.scalars.local_outputs & (1u << o.right)) &&
+      (plan.scalars.ignored_inputs & (1u << o.right));
   // A chain transfers its growing buffer through every left operand. Flag
   // writers still need the original operand below, even when Rd aliases it.
   auto value = child ? SubobjectAddress(plan, child->view)
                : binding.reuse_field_address
                    ? FieldName(plan, *plan.Field(o.left, static_cast<std::int64_t>(o.value), {})) + ".address"
                : carry ? carry_value()
+               : identity_shift ? std::move(left)
                : element || local_element || computed ? std::move(right)
                : factor ? std::move(left) + " * " + Constant(factor, o.bits)
                : o.DerivesFrameAddress() && !o.flags && !o.StackRegisterOffset()

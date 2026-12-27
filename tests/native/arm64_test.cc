@@ -2059,6 +2059,26 @@ void TestShiftCountMerge() {
       p[5].operation->right = 3;
     }
   }
+
+  // One arm observes only the sign. The other observes either the sign
+  // or the next bit. Test both distinct and shared count registers.
+  p[0].operation.emplace(Op::kNop, 64);
+  for (unsigned bits : {32u, 64u}) {
+    p[2].operation.emplace(Op::kAsr, bits, 0, 0, 1);
+    p[3].operation->bits = p[6].operation->bits = bits;
+    p[3].operation->value = std::uint64_t{1} << (bits - 1);
+    for (unsigned reg : {1u, 3u}) {
+      p[5].operation.emplace(Op::kAsr, bits, 0, 0, reg);
+      for (unsigned offset : {0u, 1u}) {
+        p[6].operation->value = p[3].operation->value >> offset;
+        const auto plan = native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar);
+        const auto live = 5u | (offset << reg);
+        CHECK(plan.interface_facts.inputs == live);
+        CHECK(plan.ignored_inputs == ((2u | (1u << reg)) & ~live));
+        CHECK(plan.interface_facts.wide_inputs == (bits == 64 ? 1u : 0u));
+      }
+    }
+  }
 }
 
 void TestScalarPredicateDemand() {

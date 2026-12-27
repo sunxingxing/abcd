@@ -31,6 +31,8 @@ struct Probe {
   std::vector<string> required, excluded;
   bool stateful = true;
   bool scalar = false;
+  unsigned shift_width = 0;
+  bool uses_count = false;
 };
 
 // The body precedes the loop header in physical order. In the third
@@ -78,6 +80,28 @@ std::vector<Probe> IntegerProbes() {
   // The low five count bits suffice for W even when value and count alias.
   result.push_back({"orr x0,x1,#31\nlslv w0,w0,w0\nlsr w0,w0,#31",
                     {"return 1u;", "() {"}, {"input1", "s.x1", " << "}, false, true});
+  // Varying the count cannot affect the sign, but can change the bit
+  // below it. A separate use of the count must also keep the input live.
+  for (const unsigned bits : {32u, 64u}) {
+    const string r = bits == 32 ? "w" : "x";
+    const string args = r + "0," + r + "0," + r + "1";
+    const string shift = "asrv " + args + "\nlsr " + r + "0," + r + "0,#";
+    const string sign = shift + to_string(bits - 1);
+    const string mask = " & " + to_string(bits - 1) + ")";
+    result.push_back({sign, {" >> " + to_string(bits - 1)}, {"input1", "s.x1", mask}, false, true, bits});
+    result.push_back({shift + to_string(bits - 2), {mask, "input1"}, {"asr_masked"}, false, true, bits, true});
+    result.push_back({"rorv " + args, {"std::rotr(", mask}, {"ror_masked"}, false, true, bits, true});
+    result.push_back({sign + "\neor w0,w0,w1", {"input1", " ^ "}, {"asr_masked"}, false, true});
+    // Branch on the data, not the count. Only the second diamond
+    // observes a bit which can vary with the shift distance.
+    const string branch = "tbz w0,#0,1f\n" + sign + "\nb 2f\n1: ";
+    result.push_back({branch + "mov " + r + "0,#5\n2: nop",
+                      {" >> " + to_string(bits - 1)}, {"input1", "s.x1", mask}, false, true, bits});
+    result.push_back({branch + shift + to_string(bits - 2) + "\n2: nop",
+                      {mask}, {"asr_masked"}, false, true, bits, true});
+  }
+  result.push_back({"sbfx x0,x0,#32,#8\nasrv x0,x0,x1\nlsr x0,x0,#63",
+                    {" >> 63"}, {"input1", "s.x1", "asr_masked"}, false, true, 64});
   // CMP is the final consumer of the first result. One layout bypasses
   // the flag update, but both paths overwrite the register before RET.
   result.push_back({"add x0,x0,x1\ncmp x0,x1\nmov x0,x1",
@@ -226,6 +250,9 @@ constexpr Input inputs[]{
     {0x8000000000000000ull, 0xffffffffffffffffull}, {0x80000000, 0xffffffff},
     {0x7fffffff, 1}, {0x7fffffffffffffff, 1}, {0xffffffffffffffffull, 0},
     {0x8000000000000000ull, 1}, {0x80000000, 1}, {0, 0}, {1, 0xffffffffffffffffull},
+    // Same even input takes the alternate branch with both zero and
+    // nonzero effective counts. Exercise truncation at both boundaries.
+    {0x8000000000000000ull, 64}, {0x80000000, 32},
     {0x7fffffff, 0x80000000}, {0x8000000000000000ull, 0x7fffffffffffffff},
     {0, 0x7fffffff}, {1, 0x8000000000000000ull}, {0x0123456789abcdef, 0xfedcba9876543210ull},
     // Hold each low word fixed while varying the upper halves independently.
@@ -291,6 +318,12 @@ Exported Export(const string& cli, const string& directory, bool profile) {
                 row.contains("source") && !row.contains("refused") &&
                 row.contains("scalar_projection") == probes[i].scalar,
             row.dump());
+    if (const auto bits = probes[i].shift_width) {
+      Json args = Json::array({{{"register", 0}, {"bits", bits}}});
+      if (probes[i].uses_count) args.push_back({{"register", 1}, {"bits", 32}});
+      const Json expected{{"inputs", args}, {"result_register", 0}, {"result_bits", bits}};
+      Require(row.at("scalar_projection") == expected, row.dump());
+    }
     const auto source = cli_fixture::Read(fs::path(directory) / row.at("source").get<string>());
     const auto before = mismatches.size();
     for (const auto& token : probes[i].required) {
@@ -319,6 +352,7 @@ void BuildHost(const string& compiler, const string& program) {
   std::ofstream host("integer.cc");
   host << R"cpp(
 #include <bit>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 using u32 = unsigned;

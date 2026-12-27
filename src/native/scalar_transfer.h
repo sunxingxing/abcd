@@ -350,7 +350,12 @@ struct ScalarTransfer {
       case Op::kLsr:
       case Op::kAsr:
       case Op::kRor:
-        if (index) return op.bits - 1;
+        // Every arithmetic right shift copies the original sign to the
+        // top bit. Any other observed bit can distinguish two counts.
+        if (index) {
+          if (op.op == Op::kAsr && demand == (std::uint64_t{1} << (op.bits - 1))) return 0;
+          return op.bits - 1;
+        }
         if (op.op == Op::kRor) return mask;
         // Right shifts can only draw from the lowest observed position
         // upwards, including the sign bit for arithmetic fill.
