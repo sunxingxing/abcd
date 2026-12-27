@@ -651,15 +651,25 @@ void CheckElements(const Example& example, const artifact::Source& source,
     const auto& forwarded = source.forwarded_addresses;
     Require(forwarded.reads == bit && forwarded.indexed == bit && !forwarded.writes,
             name + ": lost the inherited indexed role or invented a write");
-    Require(!source.uses_local_address_array && source.text.find("AddressArray<") == string::npos,
-            name + ": materialized a subscript belonging to another function");
+    bool array_origin = false;
     for (const auto& argument : example.arguments) {
       if (!argument.displacement) continue;
+      if (argument.displacement == example.displacement) {
+        array_origin = true;
+        const auto type = "const abcd::native::AddressArray<" + std::to_string(example.stride) + "> entries";
+        Require(source.text.find(type) != string::npos && source.text.find(".base") != string::npos,
+                name + ": missing typed array origin\n" + source.text);
+        continue;
+      }
       const auto member = "member_" + std::to_string(argument.displacement) + "_address";
       Require(source.text.find(member) != string::npos,
               name + ": expected a member name for this hop, not the accumulated anchor\n" +
                   source.text);
     }
+    Require(source.uses_local_address_array == array_origin &&
+                (source.text.find("AddressArray<") != string::npos) == array_origin &&
+                source.text.find('[') == string::npos,
+            name + ": invented an element or misclassified a container\n" + source.text);
     return;
   }
   // The store and multi-load targets do not require the single-load

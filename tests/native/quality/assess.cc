@@ -499,11 +499,13 @@ void AssessElementForward(Json& report, const ElementForward& forward, const Sou
   const bool indexed = roles.reads == identity && !roles.writes && roles.indexed == identity &&
                        source.stateful_roles.addresses == bit;
   const auto& body = report.at("lexical").at("body");
+  const bool array_origin = projection.hop && projection.hop == projection.anchor;
   const bool no_position = source.parameter_layouts.empty() && source.address_steps.empty() &&
       !source.addresses.Registers() && !source.addresses.indexed && source.address_fields.empty() &&
       source.indexed_accesses.empty() && !source.stateful_roles.indices &&
-      !source.address_arrays && !source.uses_local_address_array &&
-      body.at("address_views") == 0 && body.at("field_references") == 0 && body.at("array_subscripts") == 0;
+      !source.address_arrays && source.uses_local_address_array == array_origin &&
+      body.at("address_views") == (array_origin ? 1 : 0) &&
+      body.at("field_references") == 0 && body.at("array_subscripts") == 0;
   auto& evidence = report["element_forward"];
   evidence = {{"slot", forward.slot}, {"base", forward.base}, {"calls", calls},
               {"reads", roles.reads}, {"writes", roles.writes}, {"indexed", roles.indexed},
@@ -555,15 +557,17 @@ void AssessElementForward(Json& report, const ElementForward& forward, const Sou
       std::vector<string_view> tokens;
       string_view text = source.text;
       while (!text.empty()) tokens.push_back(NextToken(text));
-      use.Inspect(tokens, helper, false, source.frame_slots, 2);
+      use.Inspect(tokens, helper, false, source.frame_slots, 2, array_origin ? forward.stride : 0);
     } else {
       use.failure = "no_value_call";
     }
     evidence["member"] = {{"hop", projection.hop}, {"anchor", projection.anchor},
                           {"definition", use.member}, {"actual", use.argument},
                           {"reload", use.consumes_reload}, {"failure", use.failure}};
-    metrics["projected_member_arguments"] = Score{
-        argument && downstream && use.Matched() && use.named_member, 1}.Report();
+    const bool consumed = argument && downstream && use.Matched() && use.named_member;
+    metrics["projected_member_arguments"] = Score{consumed, 1}.Report();
+    if (array_origin)
+      metrics["typed_array_origins"] = Score{consumed && use.array_base && no_position, 1}.Report();
   }
 }
 
@@ -2071,6 +2075,7 @@ Json Lexical(string_view text, bool helper, std::vector<string_view>* read_calls
       if (depth && (numbered(previous, "array") || numbered(previous, "record") ||
                     (older == ">" && numbered(previous, "field")) ||
                     numbered(previous, "elements") || numbered(previous, "pointee") ||
+                    (older == ">" && numbered(previous, "entries")) ||
                     (numbered(older, "Element") && numbered(previous, "item"))))
         ++(adapter ? wrapper : body).views;
       // A child declaration replaces an existing scalar local, even
@@ -3473,6 +3478,21 @@ void CheckElementForwardScoring() {
   check("projected_member_arguments", false);
   source.text = header + "const u64 member_8_address3 = address0 + 16ull;" + invoke;
   check("projected_member_arguments", false);
+  const string view = "const abcd::native::AddressArray<16> entries3{address0 + 8ull};";
+  const string forward_call = "return effect_7(s, entries3.base, j, i);}";
+  source.text = header + view + forward_call;
+  source.uses_local_address_array = true;
+  check("no_invented_positions", false);
+  example.projection = ElementProjection{8, 8};
+  shape.displacement = 8;
+  downstream.displacement = 0;
+  check("typed_array_origins", true);
+  source.text = header + view + "return effect_7(s, entries3, j, i);}";
+  check("typed_array_origins", false);
+  source.text = header + "const abcd::native::AddressArray<32> entries3{address0 + 8ull};" + forward_call;
+  check("typed_array_origins", false);
+  source.text = header + "const abcd::native::AddressArray<16> entries3{address0 + 16ull};" + forward_call;
+  check("typed_array_origins", false);
 }
 
 void CheckForwardedScoring() {

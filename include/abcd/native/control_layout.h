@@ -109,6 +109,9 @@ struct ScalarBinding {
   // The immutable copy shares its source name. Destination points directly
   // to the defining local or the first copy of a by-value parameter.
   bool reuse_name : 1 = false;
+  // One-based index in the finalized element layouts (at most eight
+  // entry slots). Only an exact producer of the array origin qualifies.
+  std::uint8_t array_origin : 4 = 0;
   // The caller proves single use and adjacency. Substitution must not
   // suppress a state write, an output or a shared Phi initializer.
   bool CanSubstitute(std::uint32_t definition, const ScalarBinding& consumer) const {

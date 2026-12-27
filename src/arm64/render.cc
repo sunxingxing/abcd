@@ -815,6 +815,7 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
                                 : "element" + to_string(name) + "_address";
     }
     if (binding.member_address) {
+      if (binding.array_origin) return "entries" + to_string(name) + ".base";
       if (const auto* use = plan.SubobjectAt(name - 1);
           use && use->kind != native::SubobjectUse::Kind::kRecord)
         return ChildValue(name) + ".address";
@@ -2293,6 +2294,11 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
     // publication and any non-field consumers read this same address.
     if (computed)
       return "const auto " + ElementName(function.graph[index].Word(index) * 4) + " = " + value + ";";
+    if (binding.array_origin) {
+      const auto& layout = plan.element_layouts[binding.array_origin - 1];
+      if (argument_arrays) argument_arrays->local = true;
+      return "const " + ArrayType(layout.stride) + " entries" + to_string(name) + "{" + value + "};";
+    }
     if (binding.local || binding.initialize) {
       result += o.bits == 32 ? "const u32 " : "const u64 ";
     } else if (o.bits == 32) {

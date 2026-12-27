@@ -355,11 +355,11 @@ struct AddressDefinitions {
                bool projected = false) {
     bool forward_word = false;
     copies.clear();
-    const auto& bindings = layout.scalars.bindings;
+    auto& bindings = layout.scalars.bindings;
     for (;;) {
       const auto* op = Producer(name, reg);
       if (!op || op->bits != 64) return false;
-      const auto& binding = bindings[name - 1];
+      auto& binding = bindings[name - 1];
       if (binding.carried_address) break;
       if (op->RegisterMove(roles.zero)) {
         if (!binding.right) return false;
@@ -378,8 +378,20 @@ struct AddressDefinitions {
       } else {
         std::optional<Origin> origin;
         forward_word = Arithmetic(argument, name, reg, origin);
-        if (projected && origin && layout.argument_layouts.back().observed_members >= 2)
-          members.push_back({layout.argument_layouts.size() - 1, name - 1, *origin});
+        if (projected && origin) {
+          const auto& edge = layout.argument_layouts.back();
+          // A wrapper passing the enclosing record still owes the next
+          // hop's offset. Only the actual array origin gets a typed view.
+          if (edge.elements && !edge.displacement && !argument.index.width &&
+              binding.member_address && !binding.direct_return) {
+            const auto& shapes = layout.element_layouts;
+            const auto shape = std::ranges::find(shapes, argument.base, &ElementLayout::base);
+            if (shape != shapes.end() && shape->displacement == argument.displacement)
+              binding.array_origin = 1 + (shape - shapes.begin());
+          } else if (!edge.elements && edge.observed_members >= 2) {
+            members.push_back({layout.argument_layouts.size() - 1, name - 1, *origin});
+          }
+        }
         if (!binding.member_address && !binding.element_address) return false;
       }
       break;
