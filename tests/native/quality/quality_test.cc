@@ -1857,6 +1857,8 @@ void RequireMemberEvidence(const Json& group) {
   require(core, "matching_trials", 832);
   require(core, "verified_member_leaves", 40);
   require(core, "forwarded_member_projections", 64);
+  require(group, "field_base_arguments", 40);
+  require(group, "published_field_bases", 40);
   for (const auto* name : {"subobject_layouts", "subobject_instances", "instance_sites",
                            "instance_mirrors", "instance_calls", "instance_memory_order"}) {
     require(core, name, 8);
@@ -2480,6 +2482,8 @@ int Main(int argc, char** argv) {
       {"guest_mutation_buffers", "All external bytes independently predicted from each source write."},
       {"matching_trials", "Returned bits and all 64 buffer bytes. No fault injection or atomicity claim."}};
   report["instance_contract"] = {
+      {"field_base_arguments", "Separate caller ADD and callee field offset with linked operand, index, width and reload evidence."},
+      {"published_field_bases", "Verified address bases among all emitted FieldBase declarations."},
       {"element_field_arguments", "One exact scalar field address per eligible indexed call, checked against the linked ADD, operand source and call."},
       {"published_element_fields", "Verified scalar address arguments among all emitted ElementField declarations."},
       {"scope", "All 380 rows. Address instances replace scalar ADD definitions outside record views."},

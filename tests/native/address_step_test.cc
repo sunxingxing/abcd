@@ -290,8 +290,8 @@ void CheckRendering(const string& name, const artifact::Source& source, const Sl
     ordered({"constu64member_8_address2=", "+8ull;", "s.x3=member_8_address2;", "s.x30=",
              read + "member_8_address2)"});
   } else if (name == "outer") {
-    ordered({"constu64member_16_address2=", "+16ull;", "s.x0=member_16_address2;", "s.x30=",
-             effect + "member_16_address2)"});
+    ordered({"constabcd::native::FieldBase<16,8,64>field_base2{address0};",
+             "s.x0=field_base2.address;", "s.x30=", effect + "field_base2.address)"});
     Require(text.find("member_24_") == string::npos, "composed displacement used locally");
   } else if (name == "indexed_byte" || name == "indexed_half") {
     const bool byte = name == "indexed_byte";
@@ -301,8 +301,8 @@ void CheckRendering(const string& name, const artifact::Source& source, const Sl
              helper + "(s,element_field3.address)"});
   } else if (name == "indexed_container") {
     Require(text.find("ElementField<") == string::npos, "callee adds four more bytes to the argument");
-    ordered({"constu64member_8_address3=element2_address+8ull;", "s.x3=member_8_address3;",
-             "read_" + std::to_string(slots.at("word_leaf")) + "(s,member_8_address3)"});
+    ordered({"constabcd::native::FieldBase<8,4,32>field_base3{element2_address};", "s.x3=field_base3.address;",
+             "read_" + std::to_string(slots.at("word_leaf")) + "(s,field_base3.address)"});
   } else if (name == "indexed" || name == "full_width") {
     ordered({"AddressArray<16>array0{address0}", "constu64element2_address=array0[index1];",
              "s.x8=element2_address;",

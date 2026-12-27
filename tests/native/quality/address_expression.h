@@ -53,6 +53,7 @@ struct AddressExpression {
 
   struct Instance {
     string type, name, input;
+    Token call_operand{};
     bool valid = true, origin = false, mirrored = false, reached = false;
 
     Token Observe(Tokens line, unsigned scope, const ReadArgument& expected, Token helper) {
@@ -60,7 +61,9 @@ struct AddressExpression {
       if (line.size() > 5 && line.front() == "const" && line.back() == "}" &&
           line[line.size() - 3] == "{" && Join(line.subspan(1, line.size() - 5)) == type) {
         const auto id = line[line.size() - 4];
-        const auto prefix = type.starts_with("abcd::native::ElementField<") ? "element_field" : "child";
+        if (!call_operand.empty() && id != call_operand) return {};
+        const auto prefix = type.starts_with("abcd::native::ElementField<") ? "element_field" :
+                            type.starts_with("abcd::native::FieldBase<") ? "field_base" : "child";
         if (!name.empty() || scope != 1 || !Numbered(id, prefix)) {
           valid = false;
           return {};

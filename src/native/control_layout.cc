@@ -51,6 +51,12 @@ std::size_t ControlLayout::RepeatedElement(unsigned base, artifact::AddressIndex
   return access.base == base && access.index == index ? 1 + (it - repeated_elements.begin()) : 0;
 }
 
+const FieldBaseUse* ControlLayout::FieldBaseAt(std::size_t definition) const {
+  if (field_bases.empty()) return nullptr;
+  const auto use = std::ranges::lower_bound(field_bases, definition, {}, &FieldBaseUse::definition);
+  return use != field_bases.end() && use->definition == definition ? &*use : nullptr;
+}
+
 const SubobjectUse* ControlLayout::SubobjectAt(std::size_t site) const {
   const auto& uses = subobject_uses;
   if (uses.empty()) return nullptr;

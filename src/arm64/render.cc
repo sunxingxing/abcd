@@ -827,6 +827,7 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
         return ChildValue(name) + ".address";
       if (binding.element_field_bits)
         return "element_field" + to_string(name) + ".address";
+      if (plan.FieldBaseAt(name)) return "field_base" + to_string(name) + ".address";
       return MemberName(function.graph[name - 1].operation->value, name);
     }
     if (binding.element_address) return "element" + to_string(name) + "_address";
@@ -2164,6 +2165,7 @@ const artifact::ParameterLayout* ElementProjection(const native::StructuredFunct
 struct ArgumentArrays {
   std::uint32_t entries = 0;
   bool local = false;
+  bool field_base = false;
 };
 
 string Assignment(const Operation& o, native::PredicateCursor& predicates,
@@ -2273,6 +2275,13 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
     return "const abcd::native::ElementField<" + to_string(o.value) + ", " +
            to_string(binding.element_field_bits) + "> element_field" + to_string(index + 1) +
            "{" + left + "};";
+  if (binding.member_address) {
+    if (const auto* field = plan.FieldBaseAt(index + 1)) {
+      if (argument_arrays) argument_arrays->field_base = true;
+      return "const abcd::native::FieldBase<" + to_string(o.value) + ", " + to_string(field->offset) +
+             ", " + to_string(field->bits) + "> field_base" + to_string(index + 1) + "{" + left + "};";
+    }
+  }
   const auto& entry = function.layout.stateful;
   const artifact::ParameterLayout* element = nullptr;
   // Express a proven subscript in bytes. Keep unsigned 64-bit arithmetic,
@@ -2671,7 +2680,7 @@ ScalarSyntax ScalarFunction(const artifact::ScalarInterface& scalar,
 }
 string SourcePrelude(const Source& source) {
   string prelude;
-  if (source.address_arrays || source.uses_local_address_array ||
+  if (source.address_arrays || source.uses_local_address_array || source.uses_field_base ||
       std::ranges::any_of(source.pointee_layouts, [](const auto& layout) { return layout.stride; }))
     prelude += "#include \"abcd/native/address_array.h\"\n";
   if (source.scalar_arrays || source.strided_fields || source.scalar_fields || !source.address_fields.empty() ||
@@ -3080,6 +3089,7 @@ native::Result Render(const native::StructuredFunction& function) {
       indent += 2;
       const auto& cleanup = std::get<Source>(nested);
       argument_arrays.local |= cleanup.uses_local_address_array;
+      argument_arrays.field_base |= cleanup.uses_field_base;
       emit(cleanup.text);
       indent -= 2;
       emit("  };\n");
@@ -3107,6 +3117,7 @@ native::Result Render(const native::StructuredFunction& function) {
                       plan.scalars.interface_facts};
         source.address_arrays = argument_arrays.entries;
         source.uses_local_address_array = argument_arrays.local;
+        source.uses_field_base = argument_arrays.field_base;
         source.computation = plan.scalars.computation;
         source.extra_outputs = plan.scalars.extra_outputs;
         return source;

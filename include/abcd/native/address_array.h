@@ -6,17 +6,21 @@
 #include <cstdint>
 
 namespace abcd::native {
-// Width and offset describe the field passed to a callee. Constructing
-// the view performs only the original guest address addition.
-template <std::uint64_t ByteOffset, unsigned Bits>
-struct ElementField {
+// The caller forms the argument. Only the callee applies FieldOffset.
+// These coordinates never imply an object size or a host dereference.
+template <std::uint64_t ByteOffset, std::uint64_t FieldOffset, unsigned Bits>
+struct FieldBase {
   static_assert(Bits == 8 || Bits == 16 || Bits == 32 || Bits == 64);
+  static constexpr std::uint64_t field_offset = FieldOffset;
   static constexpr unsigned bit_width = Bits;
   const std::uint64_t address;
 
-  explicit constexpr ElementField(std::uint64_t element) noexcept
-      : address(element + ByteOffset) {}
+  explicit constexpr FieldBase(std::uint64_t origin) noexcept
+      : address(origin + ByteOffset) {}
 };
+
+template <std::uint64_t ByteOffset, unsigned Bits>
+using ElementField = FieldBase<ByteOffset, 0, Bits>;
 
 // An element address in the guest address space. Subscripts do not access
 // memory, assert object bounds, or turn guest addresses into host pointers.

@@ -117,13 +117,29 @@ inline string ElementFieldType(const ReadArgument& argument) {
          std::to_string(argument.members.front().bits) + ">";
 }
 
+inline string FieldBaseType(const ReadArgument& argument) {
+  if (argument.displacement <= 0 || argument.callee_stride || argument.members.size() != 1)
+    return {};
+  const auto& field = argument.members.front();
+  const auto base = argument.callee_displacement;
+  using Limits = std::numeric_limits<std::int64_t>;
+  if ((base > 0 && field.displacement > Limits::max() - base) ||
+      (base < 0 && field.displacement < Limits::min() - base) ||
+      base + field.displacement <= 0) return {};
+  return "abcd::native::FieldBase<" + std::to_string(argument.displacement) + "," +
+         std::to_string(base + field.displacement) + "," + std::to_string(field.bits) + ">";
+}
+
 // Derive the path from source windows, not the published parent chain.
 // A flattened displacement with the same sum is a different view.
 inline string InstanceType(const Forest& forest, const ReadArgument& argument) {
   auto it = std::ranges::find_if(forest, [&](const Node& node) {
     return node.base == argument.base && node.begin == argument.displacement;
   });
-  if (it == forest.end()) return ElementFieldType(argument);
+  if (it == forest.end()) {
+    auto type = ElementFieldType(argument);
+    return type.empty() ? FieldBaseType(argument) : type;
+  }
   string path;
   const Node* node = &*it;
   while (node) {

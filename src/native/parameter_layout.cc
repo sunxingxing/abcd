@@ -437,14 +437,17 @@ struct AddressDefinitions {
               binding.array_view = 1 + (shape - shapes.begin());
           } else if (!edge.elements && edge.observed_members >= 2) {
             members.push_back({layout.argument_layouts.size() - 1, name - 1, *origin});
-          } else if (!edge.elements && argument.index.width && !edge.displacement &&
-                     !edge.first_displacement && binding.member_address && !binding.direct_return &&
+          } else if (!edge.elements && !argument.indexed && binding.member_address && !binding.direct_return &&
                      !(layout.complete_fields & (1u << argument.base))) {
             // Project already checked the member's exact offset and width.
-            // Arithmetic proved this ADD consumes the actual selected element.
+            // Include direct accesses so they can veto a conflicting offset.
             const auto width = (*projected->fields)[edge.first_member].bits;
-            if (width == 8 || width == 16 || width == 32 || width == 64)
-              binding.element_field_bits = width;
+            const auto offset = MemoryRange::Shift(edge.displacement, edge.first_displacement);
+            if (offset && (width == 8 || width == 16 || width == 32 || width == 64)) {
+              layout.field_bases.push_back({name, width, *offset});
+              if (argument.index.width && !edge.displacement && !edge.first_displacement)
+                binding.element_field_bits = width;
+            }
           }
         }
         if (!binding.member_address && !binding.element_address) return false;
@@ -1307,6 +1310,23 @@ std::vector<artifact::AddressStep> PlanAddressSteps(
   }
   if (!layout.argument_layouts.empty())
     PlanSubobjects(layout, arguments, definitions.members);
+  // A caller can supply the same definition more than once. Conflicting
+  // downstream offsets cannot give that definition one scalar view.
+  auto& bases = layout.field_bases;
+  if (!bases.empty()) {
+    if (bases.size() > 1) std::ranges::sort(bases, {}, &FieldBaseUse::definition);
+    std::size_t written = 0;
+    for (std::size_t i = 0; i < bases.size();) {
+      const auto candidate = bases[i++];
+      auto& binding = layout.scalars.bindings[candidate.definition - 1];
+      bool valid = !binding.array_view && !layout.SubobjectAt(candidate.definition - 1);
+      while (i < bases.size() && bases[i].definition == candidate.definition)
+        valid &= bases[i++] == candidate;
+      if (!valid) binding.element_field_bits = 0;
+      else if (candidate.offset > 0) bases[written++] = candidate;
+    }
+    bases.resize(written);
+  }
   // Check every use, including duplicates suppressed by member merging.
   // A forwarding hop has no selecting operand and keeps the callee proof.
   if (const auto proved = proven_words & ~unknown_range)

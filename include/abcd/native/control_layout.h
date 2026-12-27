@@ -447,6 +447,14 @@ struct CarriedAddress {
   std::uint32_t definition;
   std::uint64_t displacement;
 };
+// The ADD owns the argument address. This sparse proof describes a
+// further scalar access in a callee, not a local transfer.
+struct FieldBaseUse {
+  std::uint32_t definition;
+  unsigned bits;
+  std::int64_t offset;
+  bool operator==(const FieldBaseUse&) const = default;
+};
 // Only the immutable definition at this site can consume the view.
 struct SubobjectUse {
   enum class Kind { kRecord, kLocal, kReload };
@@ -511,6 +519,7 @@ struct ControlLayout {
   std::vector<std::optional<std::size_t>> field_parents;
   std::vector<AddressUpdate> address_updates;
   std::vector<CarriedAddress> carried_addresses;
+  std::vector<FieldBaseUse> field_bases;
   // One interval per entry base, with a common displacement and stride.
   // Groups of disjoint fields have their own proof in address_fields.
   std::uint32_t element_arrays = 0;
@@ -538,6 +547,7 @@ struct ControlLayout {
                                       artifact::AddressIndex index) const;
   const artifact::AddressField* TransferField(const Operation& op, const AddressUse* use) const;
   const SubobjectUse* SubobjectAt(std::size_t site) const;
+  const FieldBaseUse* FieldBaseAt(std::size_t definition) const;
 
   // A named base can still consume a physical register index. Keep the
   // two choices consistent between local demand and source generation.

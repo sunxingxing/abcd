@@ -28,6 +28,12 @@ struct Example {
 };
 
 constexpr Example examples[] = {
+    {"field_base_direct", "add x0,x3,#8\nmov x1,x0\nb direct_field_pair"},
+    {"direct_field_pair", "ldr w8,[x0]\nldr w0,[x1,#4]\nadd w0,w8,w0\nret"},
+    {"field_base_shared", "add x0,x3,#8\nmov x1,x0\nb same_field_pair"},
+    {"field_base_conflict", "add x0,x3,#8\nmov x1,x0\nb different_field_pair"},
+    {"same_field_pair", "ldr w8,[x0,#4]\nldr w0,[x1,#4]\nadd w0,w8,w0\nret"},
+    {"different_field_pair", "ldr w8,[x0,#4]\nldr w0,[x1,#12]\nadd w0,w8,w0\nret"},
     // Discover the two callees from the outermost caller before exporting them.
     {"outer", "add x0,x0,#16\nb middle"},
     {"middle", "add x0,x0,#8\nb inner"},
@@ -225,6 +231,15 @@ void CheckExport(const string& cli) {
       {"mixed_origin", Json::array({instance(20, 0, true)})},
   };
   for (const auto& [name, row] : rows) {
+    if (name == "field_base_shared" || name == "field_base_conflict" || name == "field_base_direct") {
+      const auto text = cli_fixture::Read(std::filesystem::path("out") / row.at("source").get<string>());
+      Require(row.at("argument_layouts").size() == 2, row.dump());
+      if (name == "field_base_shared")
+        Require(text.find("FieldBase<8, 4, 32>") != string::npos &&
+                    text.find("FieldBase<") == text.rfind("FieldBase<"), text);
+      else Require(text.find("FieldBase<") == string::npos, text);
+      continue;
+    }
     if (name == "indexed_private" || name == "indexed_shared") {
       const bool shared = name == "indexed_shared";
       const auto& layout = row.at("element_layouts").at(0);

@@ -54,7 +54,8 @@ class ReadPairExpression {
     // Distinct scopes may each declare a pair-load scratch. Address
     // definitions, however, must remain unambiguous across both calls.
     if ((name.starts_with("element") || name.starts_with("member_") || name.starts_with("value") ||
-         name.starts_with("child") || name.starts_with("entries") || name.starts_with("container")) &&
+         name.starts_with("child") || name.starts_with("field_base") ||
+         name.starts_with("entries") || name.starts_with("container")) &&
         !identities_.insert(name).second) return false;
     value.depth = scope_;
     return values_.emplace(name, value).second;
@@ -198,6 +199,17 @@ class ReadPairExpression {
                std::span<const abcd::artifact::FrameSlot> slots = {}, unsigned trailing_inputs = 0,
                std::uint64_t origin_stride = 0, std::uint64_t remaining = 0) {
     auto reject = [&](const char* why) { failure = why; };
+    // Two calls may use the same field type on different elements. Select
+    // the actual operand, then prove its definition and index below.
+    if (instance.type.starts_with("abcd::native::FieldBase<")) {
+      for (std::size_t i = 0; i + 6 < tokens.size(); ++i) {
+        if (tokens[i] != helper || tokens[i + 1] != "(" || tokens[i + 2] != "s" ||
+            tokens[i + 3] != "," || tokens[i + 5] != "." || tokens[i + 6] != "address") continue;
+        if (!instance.call_operand.empty()) return reject("ambiguous_field_call");
+        instance.call_operand = tokens[i + 4];
+      }
+      if (instance.call_operand.empty()) return reject("missing_field_argument");
+    }
     std::size_t begin = 0;
     std::size_t interval = 1;
     unsigned initializer = 0, calls = 0;
