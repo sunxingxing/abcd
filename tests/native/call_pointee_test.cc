@@ -412,6 +412,32 @@ void ElementRead(const Source& source, std::size_t offset, AddressMember member,
         read.index == index && read.member == member, where);
 }
 
+std::size_t RecordArray(const Source& source, unsigned id, const string& origin,
+                        std::source_location where = std::source_location::current()) {
+  const auto& text = source.text;
+  const auto suffix = std::to_string(id);
+  const auto type = "Element" + suffix;
+  const auto record = "struct" + type + "{";
+  const auto declaration = "constabcd::native::AddressArray<16," + type + ">elements" +
+                           suffix + "{" + origin + "};";
+  const auto start = text.find(record);
+  const auto first = text.find("GuestField<32>field_0{", start);
+  const auto last = text.find("GuestField<64>field_8{", first);
+  const auto array = text.find(declaration);
+  Check(start < first && first < last && last < array && array != string::npos &&
+        start == text.rfind(record) && array == text.rfind(declaration) &&
+        text.find("GuestArray<") == string::npos, where);
+  return array;
+}
+
+void NoElementView(const Source& source,
+                   std::source_location where = std::source_location::current()) {
+  Absent(source, where);
+  Check(source.pointee_layouts.empty() && source.text.find("structElement") == string::npos &&
+        source.text.find("elements1[") == string::npos &&
+        source.text.find("constautoitem") == string::npos, where);
+}
+
 void CheckElementCalls() {
   constexpr unsigned advance = 0x8b041063;  // ADD X3,X3,X4,LSL #4
   constexpr unsigned retreat = 0xcb24d063;  // SUB X3,X3,W4,SXTW #4
@@ -430,8 +456,8 @@ void CheckElementCalls() {
       const auto& layout = s.pointee_layouts.front();
       Check(layout.definition == 0 && layout.stride == 16 &&
             layout.members == AddressMembers{code, total});
-      const auto array = s.text.find("AddressArray<16>elements1{loaded_address1};");
-      const auto item = s.text.find("constElement1item2{elements1[");
+      const auto array = RecordArray(s, 1, "loaded_address1");
+      const auto item = s.text.find("constautoitem2=elements1[");
       const auto change = s.text.find("s.x4=");
       const auto field = s.text.find("item2.field_8.load_le(s)");
       const auto call = s.text.find("read_1(s,item2.address)");
@@ -448,8 +474,17 @@ void CheckElementCalls() {
     Argument(s, 1, 0, 12, pair_reader, 3, total, 0, {}, {5, 64, false, 16}, 8);
     Check(s.pointee_layouts.size() == 1 && s.pointee_layouts[0].stride == 16 &&
           s.pointee_layouts[0].members == AddressMembers{code, total});
-    Check(s.text.find("item2{elements1[") < s.text.find("item3{elements1["));
-    Check(s.text.find("item2.address,item3.address)") != string::npos);
+    const auto array = RecordArray(s, 1, "loaded_address1");
+    const auto first = s.text.find("constautoitem2=elements1[");
+    const auto second = s.text.find("constautoitem3=elements1[");
+    const auto call = s.text.find("item2.address,item3.address)");
+    Check(array < first && first < second && second < call && call != string::npos);
+    const auto left = s.text.find("elements1[");
+    const auto right = s.text.rfind("elements1[");
+    Check(first < left && left < second && second < right && right < call &&
+          s.text.find("elements1[", left + 1) == right);
+    Check(s.text.substr(left, s.text.find(']', left) - left) !=
+          s.text.substr(right, s.text.find(']', right) - right));
   });
 
   // A complete scalar element needs no separate direct observation.
@@ -461,6 +496,8 @@ void CheckElementCalls() {
     const auto& layout = s.pointee_layouts.front();
     Check(layout.definition == 0 && layout.stride == 4 && layout.members == AddressMembers{code});
     const auto element = s.text.find("elements1[");
+    Check(s.text.find("constabcd::native::GuestArray<32>elements1{loaded_address1};") < element &&
+          s.text.find("structElement") == string::npos);
     Check(element != string::npos && element == s.text.rfind("elements1["));
   });
 
@@ -468,8 +505,7 @@ void CheckElementCalls() {
   Exercise(Words({load, advance, read_byte, Branch(3, wide_reader)}), [=](const Source& s) {
     ElementRead(s, 8, byte, forward);
     Argument(s, 0, 0, 12, wide_reader, 3, wide, 0, {}, forward, 4);
-    Absent(s);
-    Check(s.pointee_layouts.empty());
+    NoElementView(s);
   });
 
   // X1 = X3 + X4 * 8. The callee's field starts in the next element.
@@ -477,8 +513,7 @@ void CheckElementCalls() {
     constexpr artifact::AddressIndex index{4, 64, false, 8};
     ElementRead(s, 8, code, index);
     Argument(s, 0, 0, 12, total_reader, 1, total, 0, {}, index, 4);
-    Absent(s);
-    Check(s.pointee_layouts.empty());
+    NoElementView(s);
   });
 
   // The fields fit either stride, but the two ADDs disagree on the scale.
@@ -486,8 +521,7 @@ void CheckElementCalls() {
            [=](const Source& s) {
     ElementRead(s, 8, byte, {4, 64, false, 8});
     Argument(s, 0, 0, 16, word_reader, 3, code, 0, {}, forward, 12);
-    Absent(s);
-    Check(s.pointee_layouts.empty());
+    NoElementView(s);
   });
 }
 
@@ -567,8 +601,8 @@ void CheckReturnedAddresses() {
     Check(s.pointee_layouts.size() == 1);
     const auto& layout = s.pointee_layouts.front();
     Check(layout.definition == 8 && layout.stride == 16 && layout.members == AddressMembers{code, total});
-    const auto array = s.text.find("AddressArray<16>elements3{returned_address3};");
-    const auto item = s.text.find("item5{elements3[");
+    const auto array = RecordArray(s, 3, "returned_address3");
+    const auto item = s.text.find("constautoitem5=elements3[");
     const auto field = s.text.find("item5.field_8.load_le(s)");
     const auto call = s.text.find("read_1(s,item5.address)");
     Check(array < item && item < field && field < call && call != string::npos);

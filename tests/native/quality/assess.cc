@@ -1873,8 +1873,16 @@ Json Lexical(string_view text, bool helper, std::vector<string_view>* read_calls
                         older == "int32_t" || older == "int64_t" || older == "uint32_t" ||
                         older == "uint64_t" || older == "uint8_t" || older == "uint16_t";
       if (!record_depth && type && !previous.empty() && Identifier(previous.front()) &&
-          (token == "=" || token == ";"))
-        ++counts.declarations;
+          (token == "=" || token == ";")) {
+        // A saved subscript remains an address view when the element
+        // type moves from the local declaration to the array itself.
+        auto rhs = text;
+        if (older == "auto" && numbered(previous, "item") && token == "=" &&
+            numbered(NextToken(rhs), "elements") && NextToken(rhs) == "[")
+          ++counts.views;
+        else
+          ++counts.declarations;
+      }
     }
     previous_register = state_register;
     older = previous;
@@ -3119,6 +3127,13 @@ void CheckScoring() {
   Require(indirect.at("address_views") == 3 && indirect.at("field_references") == 2 &&
           indirect.at("array_subscripts") == 1 && indirect.at("local_declarations") == 0,
           "incorrect pointer field or subscript counts");
+  const auto selected = Lexical("u64 f() { struct Element1 { u64 address; GuestField<32> field_0{address}; };"
+                                "const AddressArray<16, Element1> elements1{base};"
+                                "const auto item2 = elements1[i]; const auto item3 = item2.field_0.load_le(s);"
+                                "return item3; }", false).at("body");
+  Require(selected.at("address_views") == 2 && selected.at("array_subscripts") == 1 &&
+          selected.at("field_references") == 1 && selected.at("local_declarations") == 1,
+          "typed subscript must count as one view, not an extra scalar");
   const auto reloaded = Lexical("u64 f() { struct StoredRecord3 { u64 address;"
                                 "GuestField<32> field_0{address}; GuestField<64> field_8{address + 8}; };"
                                 "const u64 x = first(); const StoredRecord3 pointee4{x};"

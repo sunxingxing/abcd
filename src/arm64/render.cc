@@ -1349,9 +1349,11 @@ string Subscript(const native::ControlLayout& plan, unsigned input, const artifa
   return Subscript(input, term, word ? InputIndex(term.input) : IndexExpression(term));
 }
 
-string ArrayType(std::uint64_t stride) {
-  return "abcd::native::AddressArray<" + to_string(stride) +
-         (stride > INT64_MAX ? "ull>" : ">");
+string ArrayType(std::uint64_t stride, const string& element = {}) {
+  auto type = "abcd::native::AddressArray<" + to_string(stride);
+  if (stride > INT64_MAX) type += "ull";
+  if (!element.empty()) type += ", " + element;
+  return type + ">";
 }
 
 string DeclareArray(unsigned base, std::uint64_t stride) {
@@ -1513,13 +1515,9 @@ string DeclarePointee(const artifact::PointeeLayout& layout, const string& origi
   if (const auto bits = layout.ScalarElementBits())
     return "  const abcd::native::GuestArray<" + to_string(bits) + "> " + name + "{" + origin + "};\n";
   if (layout.stride) {
-    string declaration = "  const " + ArrayType(layout.stride) + " " + name + "{" + origin + "};\n";
-    if (layout.members.size() > 1) {
-      // Define each record type once, independently of the number of
-      // subscript calculations. Its fields hold addresses, not snapshots.
-      declaration += DeclareRecord(ElementType(layout), layout.members);
-    }
-    return declaration;
+    const auto type = ElementType(layout);
+    return DeclareRecord(type, layout.members) + "  const " + ArrayType(layout.stride, type) +
+           " " + name + "{" + origin + "};\n";
   }
   string body = "  const struct {\n", values;
   for (const auto& member : layout.members) DeclareField(body, values, origin, member, 0, 4);
@@ -2199,11 +2197,8 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
     const auto name = binding.destination ? binding.destination : index + 1;
     // Keep the address and its fields in a single local. Physical register
     // publication and any non-field consumers read this same address.
-    if (computed && computed->ScalarElementBits())
-      return "const auto " + ElementName(function.graph[index].Word(index) * 4) + " = " + value + ";";
     if (computed)
-      return "const " + ElementType(*computed) + " " + ElementName(function.graph[index].Word(index) * 4) +
-             "{" + value + "};";
+      return "const auto " + ElementName(function.graph[index].Word(index) * 4) + " = " + value + ";";
     if (binding.local || binding.initialize) {
       result += o.bits == 32 ? "const u32 " : "const u64 ";
     } else if (o.bits == 32) {

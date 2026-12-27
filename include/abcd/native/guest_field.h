@@ -15,6 +15,7 @@ namespace abcd::native {
 template <unsigned Bits>
 struct GuestField {
   static_assert(Bits == 8 || Bits == 16 || Bits == 32 || Bits == 64);
+  static constexpr unsigned byte_width = Bits / 8;
   std::uint64_t address;
 
   template <class State>
@@ -56,11 +57,5 @@ struct GuestField {
 // A scalar element view, never a host pointer. Computing a subscript
 // performs no access and preserves wrapping guest address arithmetic.
 template <unsigned Bits>
-struct GuestArray {
-  static_assert(Bits == 8 || Bits == 16 || Bits == 32 || Bits == 64);
-  std::uint64_t base;
-  constexpr GuestField<Bits> operator[](std::uint64_t index) const noexcept {
-    return {AddressArray<Bits / 8>{base}[index]};
-  }
-};
+using GuestArray = AddressArray<GuestField<Bits>::byte_width, GuestField<Bits>>;
 }  // namespace abcd::native

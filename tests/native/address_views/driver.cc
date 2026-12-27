@@ -45,6 +45,45 @@ static_assert(CheckGuestArray<16>());
 static_assert(CheckGuestArray<32>());
 static_assert(CheckGuestArray<64>());
 
+// Guest records are packed independently of the host view's size and alignment.
+struct Record {
+  std::uint64_t address;
+  abcd::native::GuestField<32> field_0{address};
+  abcd::native::GuestField<64> field_5{address + 5};
+};
+
+constexpr abcd::native::AddressArray<13, Record> records{3};
+static_assert(sizeof(Record) != 13);
+static_assert(std::is_same_v<decltype(records[0]), Record>);
+static_assert(std::is_same_v<decltype(abcd::native::AddressArray<13>{3}[0]), std::uint64_t>);
+static_assert(records[2].address == 29 && records[2].field_5.address == 34);
+static_assert(records[UINT64_MAX].address == UINT64_MAX - 9);
+static_assert(abcd::native::AddressArray<13, Record>{UINT64_MAX - 2}[1].address == 10);
+
+struct RecordReads {
+  unsigned count = 0;
+
+  template <unsigned Bits>
+  std::uint64_t load_le(std::uint64_t address, bool stack, bool tagged) {
+    Require(!stack && tagged, "unexpected record access mode");
+    ++count;
+    Require(count == 1 ? Bits == 64 && address == 2 : Bits == 32 && address == 10,
+            "wrong record field width or address");
+    return address;
+  }
+};
+
+void CheckRecordArray() {
+  RecordReads state;
+  const abcd::native::AddressArray<13, Record> elements{UINT64_MAX - 2};
+  const auto first = elements[0];
+  const auto second = elements[1];
+  Require(state.count == 0 && first.address == UINT64_MAX - 2 && second.address == 10,
+          "record selection must only compute addresses");
+  Require(first.field_5.load_le(state) == 2 && second.field_0.load_le(state) == 10 &&
+              state.count == 2, "record accesses must use their own selected element");
+}
+
 using Inner = abcd::native::GuestSubobject<8, 16, 4>;
 static_assert(Inner::displacement == 28 && Inner{UINT64_MAX - 7}.address == 20);
 static_assert(sizeof(Inner) == sizeof(std::uint64_t));
@@ -154,6 +193,7 @@ void CheckUpdates(Outputs output) {
 
 int main(int argc, char** argv) try {
   Require(argc == 5, "usage: native_address_views_test abcd host_cxx include_dir memory_state.inc");
+  CheckRecordArray();
   for (const auto* tool : {"ccache", "aarch64-linux-gnu-gcc", "aarch64-linux-gnu-ld", "qemu-aarch64"})
     if (!cli_fixture::Available(tool)) {
       std::cerr << "missing " << tool << '\n';
