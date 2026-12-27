@@ -17,7 +17,8 @@ using std::string;
 using Json = nlohmann::json;
 
 enum class FaultOrder { None, PostStore, ArrayStore, ReverseLoads, AliasedReload,
-                        RepeatedLoad, RepeatedStore, PairLoad, PairStore, ComputedPairStore };
+                        RepeatedLoad, RepeatedStore, PairLoad, PairStore,
+                        ComputedPairStore, LiveAcrossPairLoad };
 
 struct Probe {
   string body;

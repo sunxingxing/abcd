@@ -484,20 +484,33 @@ class EffectOperandCursor {
     EffectOperands result;
     auto physical = [&](unsigned reg) { return reg < roles.size && reg != roles.zero; };
     if (access.pair) {
-      if (op.op != Op::kStore || access.bits != op.bits || access.second >= roles.size)
-        return result;
-      if (access.mode == AddressMode::kOffset)
+      if (access.second >= roles.size) return result;
+      const bool store = op.op == Op::kStore;
+      if (store && access.bits != op.bits) return result;
+      if (store && access.mode == AddressMode::kOffset)
         result.preserved = UINT32_MAX;
-      if (!op.PlainFieldPair()) return result;
-      // The third input normally holds the register index. Immediate
-      // pairs use it for the second datum. Keep the scalar-only helper
-      // projection disabled and publish both registers before the fault.
-      if (access.Writeback()) {
+      if (!op.PlainIntegerTransfer() || (access.bits != 32 && access.bits != 64) ||
+          (access.mode != AddressMode::kOffset && !access.Writeback())) return result;
+      // A fault sees all prior definitions. Only the normal edge loses
+      // the old load destinations and a written-back general base. SP
+      // belongs to the frame analysis, not the general register set.
+      result.preserved = UINT32_MAX;
+      if (access.Writeback() && !access.stack) {
         if (!physical(op.left) || op.left == op.dst || op.left == access.second) return {};
-        result.preserved = UINT32_MAX & ~(std::uint32_t{1} << op.left);
+        result.preserved &= ~(std::uint32_t{1} << op.left);
       }
-      if (physical(op.dst)) result.left = op.dst;
-      if (physical(access.second)) result.accumulator = access.second;
+      if (!store) {
+        for (auto reg : {op.dst, unsigned(access.second)})
+          if (physical(reg)) result.preserved &= ~(std::uint32_t{1} << reg);
+      } else if (!access.stack) {
+        // Immediate pairs use the index slot for the second datum.
+        if (physical(op.dst)) result.left = op.dst;
+        if (physical(access.second)) result.accumulator = access.second;
+      }
+      // Keep pair requests out of the single-scalar helper projection.
+      if (!access.stack && physical(op.left) && !Find(slots_, site) &&
+          !(layout_ && layout_->NamedBase(op, Find(uses_, site))))
+        result.right = op.left;
       return result;
     }
     result.preserved = UINT32_MAX;

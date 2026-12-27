@@ -238,7 +238,9 @@ void paired(Procedure run, bool load, unsigned bits, unsigned result_bits,
     for (unsigned i = 0; i < 2 * width; ++i)
       state.memory.at(start + i) = (i < width ? 0x80 : 0x40) + i;
     auto expected = state;
-    if (computed) {
+    if (computed && load) {
+      ++expected.x2;
+    } else if (computed) {
       state.x2 = expected.x2 = 3;
       expected.x0 += expected.x2;
       expected.x1 -= expected.x2;
@@ -246,7 +248,8 @@ void paired(Procedure run, bool load, unsigned bits, unsigned result_bits,
     // The test runtime commits load destinations together, but exposes
     // the completed store prefix if the second access faults.
     for (unsigned member = 0; member < 2; ++member) {
-      auto& reg = (computed ? !member : member) ? expected.x1 : expected.x0;
+      const bool reversed = computed && !load;
+      auto& reg = (member == 1) != reversed ? expected.x1 : expected.x0;
       u64 value = 0;
       for (unsigned i = 0; i < width; ++i) {
         const auto address = start + member * width + i;
@@ -261,7 +264,10 @@ void paired(Procedure run, bool load, unsigned bits, unsigned result_bits,
         reg = value;
       }
     }
-    if (fault < 0) expected.x3 += writeback;
+    if (fault < 0) {
+      expected.x3 += writeback;
+      if (computed && load) expected.x0 ^= expected.x2;
+    }
     state.fault = fault;
     try {
       run(state);
@@ -290,10 +296,11 @@ int main() {
     const auto& id = output[i].row.at("id").get_ref<const string&>();
     const auto& probe = cases[i];
     const auto order = probe.faults;
-    const bool computed = order == FaultOrder::ComputedPairStore;
-    const bool pair = order == FaultOrder::PairLoad || order == FaultOrder::PairStore || computed;
+    const bool computed = order == FaultOrder::ComputedPairStore || order == FaultOrder::LiveAcrossPairLoad;
+    const bool load = order == FaultOrder::PairLoad || order == FaultOrder::LiveAcrossPairLoad;
+    const bool pair = load || order == FaultOrder::PairStore || order == FaultOrder::ComputedPairStore;
     if (pair)
-      out << "  paired(" << id << ", " << (order == FaultOrder::PairLoad) << ", "
+      out << "  paired(" << id << ", " << load << ", "
           << probe.field_bits << ", " << probe.result_bits << ", " << probe.transfer_offset
           << ", " << probe.pair_writeback << ", " << big << ", " << computed << ");\n";
     else if (order == FaultOrder::AliasedReload)

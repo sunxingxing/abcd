@@ -3501,6 +3501,26 @@ void TestScalarLoadBindings() {
   load.memory.pair = true;
   load.memory.second = 6;
   unbound();
+  // Both load destinations expire on success. The old base is still
+  // available to the access and survives only without writeback.
+  std::array<native::Point, 4> pair_flow{};
+  pair_flow[0].operation.emplace(Op::kAdd, 64, 3, 4, 5);
+  auto& pair = pair_flow[1].operation.emplace(Op::kLoad, 64, 1, 3);
+  pair.memory.bits = 64;
+  pair.memory.pair = true;
+  pair.memory.second = 2;
+  pair_flow[2].operation.emplace(Op::kSub, 64, 0, 3, 2);
+  pair_flow[3].operation.emplace(Op::kReturn, 64);
+  for (auto mode : {native::AddressMode::kOffset, native::AddressMode::kPreIndex,
+                    native::AddressMode::kPostIndex}) {
+    pair.memory.mode = mode;
+    pair.displacement = 16;
+    const auto plan = native::PlanScalarLocals(pair_flow, arm64::kRegisters, abi::Aapcs64::scalar);
+    const auto& b = plan.bindings;
+    CHECK(b.size() == pair_flow.size() && b[0].write_state && b[1].right == 1);
+    CHECK(!b[2].right && b[2].left == (pair.memory.Writeback() ? 0u : 1u));
+    CHECK(!plan.read_transform_bits);
+  }
   load.memory.pair = false;
   load.memory.mode = native::AddressMode::kPostIndex;
   load.displacement = 8;
@@ -3699,7 +3719,13 @@ void TestScalarMemoryAddresses() {
       CHECK(!b[3].dead && b[3].right == 1 && !b[3].accumulator);
       CHECK(!b[4].left && b[4].right == 2);  // Only X3 was replaced.
     }
-    unbound(0xa9400861u);  // LDP X1,X2,[X3]
+    {
+      const auto pair = analyze(0xa9400861u);  // LDP X1,X2,[X3]
+      const auto& b = pair.bindings;
+      CHECK(b.size() == p.size() && b[0].write_state && b[1].write_state);
+      CHECK(b[3].right == 1 && !b[3].accumulator && !b[3].dead);
+      CHECK(b[4].left == 1 && b[4].right == 2);
+    }
     unbound(0xf94007e1u);  // LDR X1,[SP,#8]
     p[2].operation.emplace(Op::kStore, 64, 1, 5).memory.bits = 64;
     indexed(0xf864d863u, 0);  // Both address definitions survive the store.
@@ -3866,8 +3892,10 @@ void TestScalarMemoryContinuity() {
 
   p[3].operation = std::get<native::Operation>(arm64::Baseline(0xf8008461u, 12));  // STR X1,[X3],#8
   check(1);  // The writeback only replaces X3.
+  p[3].operation = std::get<native::Operation>(arm64::Baseline(0xa9401061u, 12));  // LDP X1,X4,[X3]
+  check(1);
   // A barrier or a write to X2 must clear the surviving identity.
-  for (auto word : {0xd5033bbfu, 0xf8008441u, 0xa9401061u}) {  // DMB, STR X1,[X2],#8, LDP X1,X4
+  for (auto word : {0xd5033bbfu, 0xf8008441u, 0xa9401062u, 0xa9400861u}) {  // DMB, STR post, LDP X2,X4 or X1,X2
     p[3].operation = std::get<native::Operation>(arm64::Baseline(word, 12));
     check(0);
   }
@@ -8428,6 +8456,14 @@ void TestPairStoreIdentity() {
   const auto access = load.find("s.load_pair_le<64>(");
   CHECK(load.find("s.x8=") < access && load.find("s.x9=") < access);
   CHECK(access != std::string::npos && load.find("s.x8+s.x9", access) != std::string::npos);
+  // A stack reload writes X29 and X30 only. Keep X8 and X9 local
+  // across the fault boundary while still publishing both before it.
+  const auto unsaved = MemoryCode({add, sub, 0xa9407bfdu, sum, ret});
+  CHECK(std::holds_alternative<Failure>(native::Recover<abi::Aapcs64>(unsaved, target)));
+  const auto restore = recover({0xa9bf7bfdu, add, sub, 0xa8c17bfdu, sum, ret});
+  const auto reload = restore.find("s.load_pair_le<64>(s.sp,");
+  CHECK(restore.find("s.x8=value2;") < reload && restore.find("s.x9=value3;") < reload);
+  CHECK(reload != std::string::npos && restore.find("value2+value3", reload) != std::string::npos);
 }
 
 void TestStatefulCopyNames() {
