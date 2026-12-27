@@ -1159,7 +1159,7 @@ class CallIndex {
   // One atomic snapshot. The ABI proof and its optional integer projection
   // must never be observed from different traversals. Large register banks
   // can still use the original state call when a mask does not fit.
-  struct Published {
+  struct alignas(std::uint64_t) Published {
     static constexpr unsigned status_bits = 3;
     static_assert(static_cast<unsigned>(Summary::kUnproven) < (1u << status_bits));
     std::uint8_t state;
@@ -1192,6 +1192,18 @@ class CallIndex {
     std::uint32_t payload = 0;
 
     Published(Summary status = Summary::kUnknown) : state(static_cast<std::uint8_t>(status)) {}
+    // Component contracts have no per-entry signature. Reserve the unused
+    // payload for the common status, including while the members are being
+    // marked. Ordinary readers still see kUnknown until publication.
+    static Published Component(Summary status, bool ready) {
+      Published result(ready ? status : Summary::kUnknown);
+      result.payload = static_cast<std::uint32_t>(status);
+      return result;
+    }
+    bool IsComponent() const { return !shape && payload != 0; }
+    Published ComponentContract() const {
+      return Component(static_cast<Summary>(payload), true);
+    }
     Summary Status() const {
       return static_cast<Summary>(state & ((1u << status_bits) - 1));
     }

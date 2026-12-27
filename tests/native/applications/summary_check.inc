@@ -1,6 +1,31 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+// An opaque visitor may change which distances are reachable. Check each
+// event against array indices, independently of the adapter's addressing.
+struct VisitEnvironment {
+  static constexpr u64 target = 0x4000000000010000ull;
+  unsigned mode, visits = 0;
+  bool returned = false;
+  bool call(RegisterState& s, u64 pc, u64 address) {
+    const unsigned index = mode == 1 ? visits : visits * 2;
+    const unsigned distance = index == 0 ? 11 : index == 1 ? 13 : 17;
+    if (returned || pc != summary_site || address != target || s.x30 != pc + 4 ||
+        s.x0 != 512 || index >= 3 || u32(s.x1) != index || u32(s.x2) != distance ||
+        s.load_le<32>(512, false, true) != visits) throw 1;
+    s.store_le<32>(512, ++visits, false, true);
+    if (mode == 1) s.store_le<32>(1028, 13, false, true);
+    if (mode == 2) s.store_le<32>(1032, ~0u, false, true);
+    s.x0 = s.x1 = s.x2 = ~0ull;
+    if (mode == 4) throw 4;
+    return mode != 3;
+  }
+  void return_to(RegisterState& s, u64 address) {
+    if (returned || address != 30 || s.sp != 16384) throw 1;
+    returned = true;
+  }
+};
+
 int main() {
   // The direct frontier helpers mutate the queue before and after each
   // dynamic cost query. City 2 can be reached directly or via city 1.
@@ -58,6 +83,24 @@ int main() {
   initial.store_le<32>(1032, 17, false, true);
   initial.store_le<64>(512, ~0ull, false, true);
   initial.accesses = 0;
+  for (unsigned mode = 0; mode < 6; ++mode) {
+    auto state = initial;
+    state.x2 = VisitEnvironment::target;
+    if (mode == 5) state.store_le<32>(284, 0, false, true);
+    VisitEnvironment env{mode};
+    try {
+      open_summary(state, env);
+      if (mode == 4) return 21;
+    } catch (int error) {
+      if (mode != 4 || error != 4) return 22;
+    }
+    constexpr unsigned counts[] = {2, 3, 1, 1, 1, 0};
+    if (env.visits != counts[mode] || env.returned != (mode != 3 && mode != 4) ||
+        state.load_le<32>(512, false, true) != counts[mode] ||
+        state.load_le<32>(516, false, true) != 0 ||
+        state.load_le<32>(1028, false, true) != (mode == 1 ? 13u : ~0u) ||
+        state.load_le<32>(1032, false, true) != (mode == 2 ? ~0u : 17u)) return 23;
+  }
   auto normal = initial;
   recovered_summary(normal);
   const auto count = normal.accesses;

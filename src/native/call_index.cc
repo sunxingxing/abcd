@@ -1083,6 +1083,13 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
                      std::uint32_t writes = UINT32_MAX,
                      std::vector<ParameterWriteRanges> parameter_writes = {}) -> Proof {
     if (!summaries_ || (return_checks && id == index)) return {result};
+    if (result.Status() == Summary::kUnproven) {
+      // A failed walk may populate an empty slot, never erase a closed
+      // contract or another reader's component reservation.
+      Published empty;
+      summaries_[id].compare_exchange_strong(empty, result, std::memory_order_relaxed);
+      return {result};
+    }
     const bool stateful = source && result.shape == Published::stateful_shape;
     const auto narrow = stateful ? result.inputs & ~source->stateful.wide_inputs : 0u;
     const auto refs = stateful ? source->stateful_references : 0u;
@@ -1378,16 +1385,40 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
                          : !proven     ? Summary::kUnproven
                          : no_abrupt ? Summary::kPrivateNoAbrupt
                                      : Summary::kPrivate;
-    const auto* source = proven && !recursive ? &std::get<Source>(result) : nullptr;
-    const auto proof = publish(frame.id, source ? Published::From(summary, *source)
-                                               : Published{summary}, source, frame.effects.preserved_writes);
+    Proof proof{Published{summary}};
+    if (recursive) {
+      // Mark the entire verified component before a reader can consume
+      // any member as a closed callee. Parallel walks never wait or
+      // downgrade an already published slot back to unknown.
+      const auto pending = Published::Component(summary, false);
+      for (auto slot = current; slot <= frames.size(); ++slot) {
+        Published empty;
+        summaries_[at(slot).id].compare_exchange_strong(empty, pending, std::memory_order_relaxed);
+      }
+      proof.abi = pending.ComponentContract();
+    } else {
+      // A cached edge can hide the backedge from this particular walk.
+      // Keep the entry's local Source but do not export its signature as
+      // a new interprocedural proof. The acquire in lookup orders the
+      // member marks before this load, even for a partially warm chain.
+      const auto prior = proven && !frame.flow.calls.empty()
+                             ? summaries_[frame.id].load(std::memory_order_relaxed)
+                             : Published{};
+      if (prior.IsComponent()) {
+        proof.abi = prior.ComponentContract();
+      } else {
+        const auto* source = proven ? &std::get<Source>(result) : nullptr;
+        proof = publish(frame.id, source ? Published::From(summary, *source)
+                                         : Published{summary}, source, frame.effects.preserved_writes);
+      }
+    }
     if (current) {
       auto& caller = at(parent);
       proof.Attach(caller.effects, caller.flow.calls[caller.cursor - 1]);
     }
     for (auto slot = current; slot <= frames.size(); ++slot) {
       const auto id = at(slot).id;
-      if (slot != current) publish(id, proof.abi);
+      if (recursive) summaries_[id].store(proof.abi, std::memory_order_release);
       if (current) active.erase(id);
     }
     if (!current)

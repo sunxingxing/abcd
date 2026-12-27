@@ -10047,6 +10047,52 @@ void TestCallIndex() {
       CHECK(facts.reads == reads && !facts.writes && facts.indexed == index_mask);
       CHECK(!source.addresses.Registers() && !source.addresses.indexed);
     };
+    // A recursive reader can prove a local X3 access. A caller must not
+    // acquire an entry-specific signature merely by warming either member.
+    {
+      // LDR X0,[X3]; CBZ X0,return; B partner; return: RET
+      constexpr std::uint8_t reader[] = {
+          0x60, 0, 0x40, 0xf9, 0x40, 0, 0, 0xb4, 2, 0, 0, 0x14, 0xc0, 3, 0x5f, 0xd6};
+      constexpr std::uint8_t partner[] = {0xfc, 0xff, 0xff, 0x17};  // B reader
+      const Function chain[] = {
+          {VirtualAddress{0}, Evidence::kDefinedFunction, {}, call, {}},
+          {VirtualAddress{16}, Evidence::kDefinedFunction, {}, reader, {}},
+          {VirtualAddress{32}, Evidence::kDefinedFunction, {}, partner, {}}};
+      for (unsigned first : {0u, 1u, 2u}) {
+        const native::CallIndex index(chain, native::AddressModel::kFixed, target, solve);
+        CHECK(std::holds_alternative<Source>(index.Recover(first)));
+        const auto caller = std::get<Source>(index.Recover(0));
+        forwarded(caller, 0, 0);
+        CHECK(std::get<Source>(index.Recover(1)).addresses.reads == x3);
+        const auto warm = std::get<Source>(index.Recover(0));
+        forwarded(warm, 0, 0);
+        CHECK(warm.text == caller.text);
+      }
+      const native::CallIndex shared(chain, native::AddressModel::kFixed, target, solve);
+      auto observe = [&](unsigned entry) {
+        CHECK(std::holds_alternative<Source>(shared.Recover(entry)));
+        forwarded(std::get<Source>(shared.Recover(0)), 0, 0);
+      };
+      auto concurrent = std::async(std::launch::async, observe, 2);
+      observe(1);
+      concurrent.get();
+      observe(0);
+
+      // Same addresses, different image. With the backedge removed the
+      // local access becomes available to the caller. Replacing the base
+      // case instead revokes the component's finite return witness.
+      auto revised = std::to_array(chain);
+      revised[2].code = ret;
+      const native::CallIndex acyclic(revised, native::AddressModel::kFixed, target, solve);
+      forwarded(std::get<Source>(acyclic.Recover(0)), x3, 0);
+      constexpr std::uint8_t endless[] = {0x60, 0, 0x40, 0xf9, 3, 0, 0, 0x14};
+      auto invalid = std::to_array(chain);
+      invalid[1].code = endless;
+      const native::CallIndex divergent(invalid, native::AddressModel::kFixed, target, solve);
+      for (unsigned entry : {2u, 0u, 1u, 0u})
+        CHECK(std::get<Failure>(divergent.Recover(entry)).reason == "unproven_callee");
+      observe(1);
+    }
     // Exercise both BL -> B and B -> BL so each transfer directly calls
     // the leaf and also consumes a transitive summary.
     for (bool indexed_load : {false, true}) {

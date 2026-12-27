@@ -195,7 +195,10 @@ void ReplayRoutes(const Tools& tools, Json& functions, const fs::path& directory
          " void incomplete_before(unsigned at) { stop = at; }"
          " void incomplete_return() { invalid = true; } };\n"
       << "void recovered_summary(DispatchState& s) {\n"
-      << cli_fixture::Read(directory / dispatch.at("path").get<string>()) << "\n}\n";
+      << cli_fixture::Read(directory / dispatch.at("path").get<string>()) << "\n}\n"
+      << "constexpr u64 summary_site = " << row.at("va") << "ull + call_offset;\n"
+      << "template<class Environment> void open_summary(RegisterState& s, Environment& env) {\n"
+      << cli_fixture::Read(directory / row.at("open_adapter").at("path").get<string>()) << "\n}\n";
   Json dependencies = Json::array();
   for (const auto* name : {"travel_time", "economical", "avoid_tolls", "frontier_reset",
                            "improve", "take_nearest", "safe_sum"}) {
@@ -222,6 +225,7 @@ void ReplayRoutes(const Tools& tools, Json& functions, const fs::path& directory
   RunChecked({tools.compiler, "summary.o", "-o", "summary"});
   RunChecked({"./summary"});
   row["guarded_trials_matched"] = 3;
+  row["open_trials_matched"] = 6;
   paths["guarded_trials_matched"] = dependencies.empty() ? 4 : 5;
 }
 
