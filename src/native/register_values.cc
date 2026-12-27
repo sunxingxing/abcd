@@ -44,6 +44,7 @@ bool ReadsFlags(Op op) {
          detail::ConditionalCompare(op) || detail::UsesCarry(op);
 }
 
+using detail::PredicateInputs;
 using detail::ScalarTransfer;
 
 std::optional<ScalarTransfer> Describe(const Operation& op,
@@ -323,23 +324,6 @@ struct RegisterProjection {
   FrameCallProofs frame_calls{};
   bool TrackExpressions() const { return track_inputs || address_arguments; }
 };
-
-// Control reads participate in the same definition webs as arithmetic.
-// A predicate consumes the original values even after layout reordering.
-ScalarTransfer PredicateInputs(const Operation& op) {
-  switch (op.op) {
-    case Op::kCompareBranch:
-      if (!op.immediate) return {{op.left, op.right}, 2};
-      [[fallthrough]];
-    case Op::kZero:
-    case Op::kNonzero:
-    case Op::kBitClear:
-    case Op::kBitSet:
-      return {{op.left}, 1};
-    default:
-      return {};
-  }
-}
 
 // Describe the tested register separately from the operand used as a
 // bound. A comparison of two distinct live registers has no fixed bound.

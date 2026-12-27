@@ -1050,11 +1050,33 @@ void PlanLoopPublications(ControlLayout& layout, std::span<const Point> graph,
       !roles.Valid() || roles.size > 32 || layout.scalars.extra_outputs) return;
   for (std::size_t end = 0; end < graph.size(); ++end) {
     if (layout.points[end].transfer != Transfer::kRepeat || !graph[end].operation ||
-        graph[end].operation->op != Op::kConditional || graph[end].leader ||
-        layout.points[end].after != PredicateJoin::kLeaf) continue;
+        graph[end].leader || layout.points[end].after != PredicateJoin::kLeaf) continue;
     const auto first = graph[end].target;
     if (first >= end || layout.points[first].loop != LoopKind::kPostTest) continue;
+    const auto& latch = *graph[end].operation;
+    const auto predicate = detail::PredicateInputs(latch);
+    if (latch.op != Op::kConditional &&
+        (!predicate.count || latch.left_view != RegisterView::kGeneral)) continue;
     std::uint32_t writes = 0, excluded = 1u << roles.zero;
+    auto observe = [&](std::size_t i, const detail::ScalarTransfer& transfer) {
+      const auto& binding = bindings[i];
+      const std::uint32_t inputs[]{binding.left, binding.right, binding.accumulator};
+      for (unsigned j = 0; j < transfer.count; ++j) {
+        const auto reg = transfer.inputs[j];
+        if (reg >= roles.size) {
+          excluded = UINT32_MAX;
+          break;
+        }
+        const auto name = inputs[j];
+        // A read before the sole definition is valid only for the same
+        // mutable local initialized in the prologue and carried around
+        // the backedge. It never reloads the architectural register.
+        if (name <= first || name > end || (name > i && !bindings[name - 1].entry_value) ||
+            bindings[name - 1].destination != name || !graph[name - 1].operation ||
+            graph[name - 1].operation->dst != reg)
+          excluded |= 1u << reg;
+      }
+    };
     auto i = first;
     for (; i < end; ++i) {
       const auto& point = graph[i];
@@ -1063,28 +1085,21 @@ void PlanLoopPublications(ControlLayout& layout, std::span<const Point> graph,
       const auto& op = *point.operation;
       const auto transfer = detail::ScalarTransfer::Describe(op, roles);
       if (!transfer || op.destination_stack || op.dst >= roles.size) break;
-      const auto& binding = bindings[i];
-      const std::uint32_t inputs[]{binding.left, binding.right, binding.accumulator};
-      for (unsigned j = 0; j < transfer->count; ++j) {
-        const auto reg = transfer->inputs[j];
-        if (reg >= roles.size) {
-          excluded = UINT32_MAX;
-          break;
-        }
-        const auto name = inputs[j];
-        if (name <= first || name > i || graph[name - 1].operation->dst != reg)
-          excluded |= 1u << reg;
-      }
+      observe(i, *transfer);
       const auto bit = 1u << op.dst;
       excluded |= writes & bit;
       writes |= bit;
     }
-    if (i != end || !(writes & ~excluded)) continue;
+    if (i != end) continue;
+    // The exit test executes before publication, including on the last
+    // iteration. A raw predicate operand must still see its register.
+    observe(end, predicate);
+    if (!(writes & ~excluded)) continue;
     for (i = first; i < end; ++i) {
       auto& binding = bindings[i];
       const auto reg = graph[i].operation->dst;
       if (!binding.write_state || binding.destination != i + 1 || binding.initialize ||
-          binding.entry_value || binding.selected || binding.reuse_name || binding.local ||
+          binding.selected || binding.reuse_name || binding.local ||
           (excluded & (1u << reg)) || layout.stateful.Aliases(reg) || layout.stateful.Joins(reg) ||
           layout.stateful.named_result == i || layout.load_result == reg) continue;
       layout.loop_publications.push_back({static_cast<std::uint32_t>(end), reg, binding.destination});

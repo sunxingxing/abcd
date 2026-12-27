@@ -635,4 +635,21 @@ struct ScalarTransfer {
     }
   }
 };
+
+// Control reads participate in the same definition webs as arithmetic.
+// A predicate consumes the original values even after layout reordering.
+inline ScalarTransfer PredicateInputs(const Operation& op) {
+  switch (op.op) {
+    case Op::kCompareBranch:
+      if (!op.immediate) return {{op.left, op.right}, 2};
+      [[fallthrough]];
+    case Op::kZero:
+    case Op::kNonzero:
+    case Op::kBitClear:
+    case Op::kBitSet:
+      return {{op.left}, 1};
+    default:
+      return {};
+  }
+}
 }  // namespace abcd::native::detail

@@ -7967,6 +7967,38 @@ void TestLoopPublications() {
     }
   };
   check(true);
+  auto& test = *graph[2].operation;
+  auto& predicate = layout.scalars.bindings[2];
+  for (auto op : {Op::kZero, Op::kNonzero, Op::kBitClear, Op::kBitSet, Op::kCompareBranch}) {
+    test.op = op;
+    test.left = 9;
+    test.right = 1;
+    predicate.left = 0;
+    check(false);
+    predicate.left = 1;
+    check(true);
+    predicate.left = 2;
+    check(false);  // The definition belongs to another register.
+  }
+  test.left = 1;
+  test.right = 9;
+  predicate.left = 0;
+  check(false);
+  predicate.right = 1;
+  check(true);
+  predicate.right = 0;
+  test.immediate = true;
+  check(true);  // An immediate comparison has no second register.
+  graph[2].operation.emplace(Op::kConditional, 64);
+  graph[0].operation->left = 9;
+  definition.left = 1;
+  check(false);
+  definition.entry_value = true;
+  check(true);
+  definition.left = 0;
+  check(false);
+  definition.entry_value = false;
+  graph[0].operation->left = 0;
   layout.scalars.bindings[1].left = 0;
   check(false);  // Unsubstituted architectural read.
   layout.scalars.bindings[1].left = 1;
