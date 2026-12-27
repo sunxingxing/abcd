@@ -51,7 +51,7 @@ struct Rendering {
 // A linked reader after a proven frame join or an intervening external
 // store. A prototype, register mirror or adapter cannot supply the operand.
 inline Rendering InspectText(string_view text, const Reload& reload, std::optional<unsigned> store_bits,
-                             bool record = false) {
+                             bool record = false, const Access* scalar = nullptr) {
   const auto id = to_string(reload.definition / 4 + 1);
   const auto name = "loaded_address" + id;
   const auto type = "CallRecord" + id;
@@ -64,6 +64,15 @@ inline Rendering InspectText(string_view text, const Reload& reload, std::option
   const auto operand = (record ? view + ".address" : name) + ");";
   const auto write = "s.store_le<" + to_string(store_bits.value_or(0)) + ">(";
   bool named_slot = false, written = false, typed = false, constructed = false;
+  bool selected = false;
+  string declaration, field_store;
+  if (scalar) {
+    if (!scalar->write || scalar->stride || scalar->bits != store_bits || scalar->displacement < 0) return {};
+    const auto base = to_string(scalar->base);
+    declaration = "constabcd::native::GuestField<" + to_string(scalar->bits) + ">field" + base +
+                  "{address" + base + (scalar->displacement ? "+" + to_string(scalar->displacement) + "ull" : "") + "};";
+    field_store = "field" + base + ".store_le(s,";
+  }
   Rendering result;
   while (!text.empty()) {
     const auto end = text.find('\n');
@@ -75,8 +84,14 @@ inline Rendering InspectText(string_view text, const Reload& reload, std::option
       if (c != ' ' && c != '\t' && c != '\r') statement += c;
     if (statement == "constauto" + slot + "=s.sp-" + to_string(-reload.entry_offset) + "ull;")
       named_slot = true;
-    if (store_bits && statement.starts_with(write) && statement.ends_with(",false,true);")) {
-      if (written || result.declared) return {};
+    if (scalar && statement == declaration) {
+      if (selected || written || result.declared) return {};
+      selected = true;
+    }
+    const bool raw_store = store_bits && statement.starts_with(write) && statement.ends_with(",false,true);");
+    const bool via_field = scalar && statement.starts_with(field_store) && statement.ends_with(");");
+    if (raw_store || via_field) {
+      if (written || result.declared || (scalar && (!selected || raw_store))) return {};
       written = true;
     }
     if (statement.starts_with("structCallRecord")) {
@@ -112,10 +127,12 @@ struct Evidence {
 };
 
 inline Evidence Compare(const Source& source, const Reload& reload, unsigned slot,
-                        const argument_layouts::Shape& child, std::optional<unsigned> store_bits) {
+                        const argument_layouts::Shape& child, std::optional<unsigned> store_bits,
+                        const Access* scalar = nullptr) {
   Evidence result;
   const bool record_expected = child.members.size() > 1;
-  result.rendering = InspectText(source.text, reload, store_bits, record_expected);
+  if (scalar && (scalar->base >= 32 || source.scalar_fields != (1u << scalar->base))) return {};
+  result.rendering = InspectText(source.text, reload, store_bits, record_expected, scalar);
   const bool consumed = result.rendering.consumed;
   if (record_expected || !source.call_pointee_layouts.empty()) result.rendering.consumed = false;
   if (source.local_address_uses.size() != 1) return result;

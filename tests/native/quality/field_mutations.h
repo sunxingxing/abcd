@@ -21,7 +21,8 @@ inline bool Updates(FieldMutation kind) {
 // Independent witness for straight-line scalar operations on a buffer and a
 // replacement/operand in the second ABI slot. The compiler may reorder loads,
 // copy the pointer or spill the inputs. Unknown shapes never become negatives.
-inline Json Inspect(const Example& example, std::string_view code) {
+inline Json Inspect(const Example& example, std::string_view code,
+                    std::vector<Access>* stable = nullptr) {
   enum class Origin { kUnknown, kBuffer, kOperand, kRead, kChanged };
   struct Value {
     Origin origin = Origin::kUnknown;
@@ -121,6 +122,7 @@ inline Json Inspect(const Example& example, std::string_view code) {
     });
     if (field == remaining.end()) return reject("unexpected_field_access");
     if (field->signed_result != (sign ? result : 0)) return reject("unexpected_read_extension");
+    if (stable && !registers[left].possibly_clobbered) stable->push_back(*field);
     remaining.erase(field);
     const auto path = "record0.field_" + std::to_string(offset) + ".";
     if (!store) {
@@ -156,9 +158,9 @@ inline Json Inspect(const Example& example, std::string_view code) {
 // Keep requested evidence in the denominator on a missing unit, unsupported
 // instruction, or refused translation. Publication counts include duplicates.
 inline void Score(Json& row, const Example& example, std::string_view code,
-                  const abcd::artifact::Source* source) {
+                  const abcd::artifact::Source* source, Json evidence) {
   auto& proof = row["mutation_evidence"];
-  proof = Inspect(example, code);
+  proof = std::move(evidence);
   const bool verified = proof.at("verified").get<bool>();
   auto& metrics = row["metrics"];
   auto ratio = [&](const string& name, std::size_t matched, std::size_t total) {

@@ -752,6 +752,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       if (argument.indexed) source->forwarded_addresses.indexed |= bit;
     }
     source->scalar_arrays = layout.element_arrays;
+    source->scalar_fields = layout.scalar_fields;
     source->address_arrays |= layout.element_arrays;
     for (const auto& field : layout.address_fields)
       if (field.index.width) source->address_arrays |= std::uint32_t{1} << field.base;

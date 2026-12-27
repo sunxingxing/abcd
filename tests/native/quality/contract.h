@@ -195,7 +195,8 @@ struct JoinedSlot {
 };
 enum class SignatureBasis { kSource, kEliminatedSelector, kDynamicTail, kUnverified };
 void AssessBodySignature(Json& report, const Example& example, const abcd::artifact::Source& source);
-void AssessGuestFields(Json& row, const Example& example, const abcd::artifact::Source* source);
+void AssessGuestFields(Json& row, const Example& example, const abcd::artifact::Source* source,
+                       std::span<const Access> stable = {});
 Json Assess(const Example& example, const abcd::artifact::Source& recovered,
             std::optional<CallTarget> target = std::nullopt,
             std::span<const IntegerUse> machine_uses = {},

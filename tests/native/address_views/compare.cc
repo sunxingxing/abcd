@@ -152,7 +152,8 @@ void aliased_reload(Procedure run) {
 }
 // Independent byte oracle. Begin at an unaligned address and leave sentinel
 // bytes around each field so that an over-wide store cannot go unnoticed.
-void transfer(Procedure run, unsigned bits, unsigned result_bits, bool big, u64 input) {
+void transfer(Procedure run, unsigned store_bits, unsigned bits, unsigned displacement,
+              unsigned result_bits, bool big, u64 input) {
   for (int fault : {-1, 0, 1, 2}) {
     RegisterState state;
     using Byte = abcd::native::GuestField<8>;
@@ -171,13 +172,13 @@ void transfer(Procedure run, unsigned bits, unsigned result_bits, bool big, u64 
         expected.memory[expected.x3 + offset + i] = static_cast<unsigned char>(value >> shift);
       }
     };
-    if (completed >= 1) bytes(0, bits / 8, state.x0);
+    if (completed >= 1) bytes(displacement, store_bits / 8, state.x0);
     if (completed >= 2) {
       // Decode the guest bytes independently of the generated field methods.
       u64 raw = 0;
       for (unsigned i = 0; i < bits / 8; ++i) {
         const unsigned offset = big ? i : bits / 8 - 1 - i;
-        raw = (raw << 8) | expected.memory[expected.x3 + offset];
+        raw = (raw << 8) | expected.memory[expected.x3 + displacement + offset];
       }
       if (raw & (1ull << (bits - 1))) raw |= ~(~0ull >> (64 - bits));
       expected.x1 = result_bits == 32 ? u32(raw) : raw;
@@ -192,15 +193,17 @@ void transfer(Procedure run, unsigned bits, unsigned result_bits, bool big, u64 
     }
     if (state.accesses != (fault < 0 ? 3u : completed + 1) ||
         state.last_stack || !state.last_tag_check || state.memory != expected.memory ||
-        state.x0 != expected.x0 || state.x1 != expected.x1 || state.x3 != expected.x3 ||
+        state.x0 != expected.x0 || state.x1 != expected.x1 || state.x2 != expected.x2 ||
+        state.x3 != expected.x3 || state.x4 != expected.x4 ||
         state.sp != expected.sp || state.x30 != expected.x30)
       std::abort();
   }
 }
-void transfers(Procedure run, unsigned bits, unsigned result_bits, bool big) {
+void transfers(Procedure run, unsigned store_bits, unsigned bits, unsigned displacement,
+               unsigned result_bits, bool big) {
   const u64 sign = 1ull << (bits - 1);
   for (u64 input : {0ull, sign - 1, sign, ~0ull, 0xfedcba988765fa81ull})
-    transfer(run, bits, result_bits, big, input);
+    transfer(run, store_bits, bits, displacement, result_bits, big, input);
 }
 int main() {
 )";
@@ -213,9 +216,12 @@ int main() {
     else if (order != FaultOrder::None)
       out << "  faults(" << id << ", " << (order == FaultOrder::PostStore) << ", "
           << (order == FaultOrder::ReverseLoads) << ");\n";
-    if (cases[i].field_bits)
-      out << "  transfers(" << id << ", " << cases[i].field_bits << ", "
-          << cases[i].result_bits << ", " << big << ");\n";
+    const auto& probe = cases[i];
+    if (probe.field_bits) {
+      const auto bits = probe.reload_bits ? probe.reload_bits : probe.field_bits;
+      out << "  transfers(" << id << ", " << probe.field_bits << ", " << bits << ", "
+          << probe.transfer_offset << ", " << probe.result_bits << ", " << big << ");\n";
+    }
     out << "  compare(" << id << ", true, 0, false, " << cases[i].index << "ull);\n";
   }
   out << "}\n";

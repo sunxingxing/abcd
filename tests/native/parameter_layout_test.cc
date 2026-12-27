@@ -766,8 +766,17 @@ void Check(const Example& example, const artifact::Source& source) {
       name == "element_update" || name == "byte_outer" || name == "byte_middle" ||
       name == "shifted" || name == "ordinary" || name == "outer" || name == "scaled") {
     Require(source.address_fields.empty() && source.field_extensions.empty() &&
-                source.field_updates.empty() && source.text.find("GuestField<") == string::npos,
-            name + ": single or forwarded member invented a local field or site");
+                source.field_updates.empty(), name + ": invented a record or site");
+    if (name == "updated_half" || name == "replaced_half") {
+      const auto declaration = source.text.find("GuestField<16> field3{address3 + 6ull};");
+      const auto read = source.text.find("field3.load_le(s)");
+      const auto write = source.text.find("field3.store_le(s, ");
+      Require(source.scalar_fields == 8 && declaration < read && read < write && write != string::npos,
+              name + ": wrong scalar field\n" + source.text);
+    } else {
+      Require(!source.scalar_fields && source.text.find("GuestField<") == string::npos,
+              name + ": single-direction or forwarded member invented a local field");
+    }
   }
   if (name == "conflict" || name == "same_anchor" || name == "two_bases")
     Require(source.address_arguments.size() == 2, name + ": lost one of the two call sites");

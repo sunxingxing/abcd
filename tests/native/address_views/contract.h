@@ -25,6 +25,9 @@ struct Probe {
   // Nonzero for store, signed (or full-width) reload, and X store probes.
   unsigned field_bits = 0, result_bits = 0;
   string terminator = "ret";
+  // The first two transfers share a displacement. Zero reload_bits
+  // means the reload has the same width as the preceding store.
+  unsigned transfer_offset = 0, reload_bits = 0;
 };
 struct Recovered {
   Json row;

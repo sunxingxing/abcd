@@ -8308,6 +8308,56 @@ void TestMultiRegisterMemoryChains() {
   reject(MemoryCode({add2, sub4, store4, store4, ret}));
 }
 
+void TestEntryScalarFields() {
+  using namespace artifact;
+  const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
+  auto recover = [&](std::initializer_list<std::uint32_t> words) {
+    const auto bytes = MemoryCode(words);
+    return std::get<Source>(native::Recover<abi::Aapcs64>(bytes, target));
+  };
+  constexpr auto ret = 0xd65f03c0u;
+  constexpr auto read = 0x39801060u;   // LDRSB X0,[X3,#4]
+  constexpr auto write = 0x39001061u;  // STRB W1,[X3,#4]
+  const auto single = recover({read, write, ret});
+  CHECK(single.scalar_fields == 8 && single.address_fields.empty() &&
+        single.field_extensions.empty() && single.field_updates.empty());
+  CHECK(single.parameter_layouts.size() == 1);
+  const auto& layout = single.parameter_layouts.front();
+  const AddressMembers expected{{4, 8, true, true, {.sign_to_64 = true}}};
+  CHECK(layout.base == 3 && !layout.displacement && !layout.index.width &&
+        layout.members && *layout.members == expected);
+  const auto text = CompactMemoryText(single.text);
+  const auto view = text.find("constabcd::native::GuestField<8>field3{address3+4ull};");
+  const auto load = text.find("field3.load_signed_le<64>(s)");
+  const auto publish = text.find("s.x0=result;");
+  const auto store = text.find("field3.store_le(s,");
+  CHECK(view < load && load < publish && publish < store && store != std::string::npos);
+  CHECK(text.find(".load_") == text.rfind(".load_") && text.find(".store_") == text.rfind(".store_"));
+  CHECK(!single.adapter_commits_result && text.find("returnresult;") > store &&
+        text.find("returnresult;") != std::string::npos);
+
+  // The post-index store uses the old X3. Only its success advances X3.
+  const auto post = recover({0xb9400060u, 0xb8004461u, ret});  // LDR W0,[X3]; STR W1,[X3],#4
+  CHECK(post.scalar_fields == 8 && post.address_fields.empty() && post.field_updates.empty());
+  const auto body = CompactMemoryText(post.text);
+  const auto access = body.find("field3.store_le(s,");
+  const auto advance = body.find("s.x3=address3+4ull;");
+  CHECK(body.find("constabcd::native::GuestField<32>field3{address3};") < body.find("field3.load_le(s)") &&
+        body.find("field3.load_le(s)") < access && access < advance && advance != std::string::npos);
+  CHECK(advance == body.find("s.x3=") && advance == body.rfind("s.x3="));
+
+  auto reject = [&](std::initializer_list<std::uint32_t> words) {
+    const auto source = recover(words);
+    CHECK(!source.scalar_fields && source.address_fields.empty());
+    CHECK(source.text.find("GuestField<") == std::string::npos);
+  };
+  reject({read, read, ret});
+  reject({write, write, ret});
+  reject({read, 0xb9000461u, ret});           // STR W1,[X3,#4] overlaps the byte.
+  reject({read, 0x39001081u, ret});           // STRB W1,[X4,#4] has a different origin.
+  reject({0x385ff060u, 0x381ff061u, ret});    // LDURB/STURB at X3 - 1.
+}
+
 void TestLoadedScalarArrays() {
   using namespace artifact;
   const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
@@ -10655,6 +10705,7 @@ int main(int argc, char** argv) {
   TestPrivateStatefulCopies();
   TestScalarWriterChains();
   TestMultiRegisterMemoryChains();
+  TestEntryScalarFields();
   TestLoadedScalarArrays();
   TestConsecutiveMemoryReads();
   TestOneSidedMemoryUpdates();

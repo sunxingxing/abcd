@@ -126,7 +126,7 @@ std::vector<Recovered> Export(const string& engine, std::size_t count, bool big)
         CheckView(outputs.back(), big);
       } else {
         Require(text == outputs[i].text, "unrelated LSE profile changed " + row.dump());
-        for (const auto* key : {"field_extensions", "field_updates", "indexed_accesses"}) {
+        for (const auto* key : {"field_extensions", "field_updates", "indexed_accesses", "parameter_layouts"}) {
           const auto& original = outputs[i].row;
           Require(original.contains(key) == row.contains(key) &&
                       (!row.contains(key) || original.at(key) == row.at(key)), row.dump());
@@ -163,6 +163,55 @@ void CheckArrayTransfers(Outputs output, bool big) {
     Require(store < load && load < publish && publish != string::npos &&
                 text.find("array3[") == store && text.find("array3[", store + 1) == load &&
                 text.rfind("array3[") == load &&
+                text.find(".load_") == text.rfind(".load_"), text);
+  }
+}
+
+// Keep the final store on a separate entry base, as in array_transfers.
+// The mixed-width reloads see either part of the store or a sentinel byte.
+const Cases scalar_transfers{
+    {.body = "strb w0,[x3,#4]\nldrsb w1,[x3,#4]\nstur x1,[x4,#9]",
+     .field_bits = 8, .result_bits = 32, .transfer_offset = 4},
+    {.body = "strh w0,[x3,#2]\nldrsh x1,[x3,#2]\nstur x1,[x4,#9]",
+     .field_bits = 16, .result_bits = 64, .transfer_offset = 2},
+    {.body = "str w0,[x3,#4]\nldrsw x1,[x3,#4]\nstur x1,[x4,#9]",
+     .field_bits = 32, .result_bits = 64, .transfer_offset = 4},
+    {.body = "str x0,[x3]\nldr x1,[x3]\nstur x1,[x4,#9]",
+     .field_bits = 64, .result_bits = 64},
+    {.body = "strh w0,[x3,#4]\nldrsb x1,[x3,#4]\nstur x1,[x4,#9]",
+     .field_bits = 16, .result_bits = 64, .transfer_offset = 4, .reload_bits = 8},
+    {.body = "strb w0,[x3]\nldrsh w1,[x3]\nstur x1,[x4,#9]",
+     .field_bits = 8, .result_bits = 32, .reload_bits = 16},
+};
+
+void CheckScalarTransfers(Outputs output, bool big) {
+  Require(output.size() == scalar_transfers.size(), "incomplete scalar field transfers");
+  const string order = big ? "be" : "le";
+  for (std::size_t i = 0; i < output.size(); ++i) {
+    const auto& probe = scalar_transfers[i];
+    const auto& [row, text] = output[i];
+    Require(!row.contains("address_fields") && !row.contains("field_extensions") &&
+                !row.contains("field_updates"), row.dump());
+    const auto bits = std::to_string(probe.field_bits);
+    string store, load;
+    if (probe.reload_bits) {
+      Require(text.find("GuestField<") == string::npos, text);
+      for (const auto& layout : row.value("parameter_layouts", Json::array()))
+        Require(layout.at("base_register") != 3, row.dump());
+      store = "s.store_" + order + "<" + bits + ">(";
+      load = "s.load_" + order + "<" + std::to_string(probe.reload_bits) + ">(";
+    } else {
+      Json member{{"displacement", probe.transfer_offset}, {"bits", probe.field_bits},
+                  {"read", true}, {"write", true}};
+      const auto result = std::to_string(probe.result_bits);
+      if (probe.field_bits < probe.result_bits) member["uses"]["sign_to_" + result] = true;
+      Require(row.at("parameter_layouts").at(0).at("members") == Json::array({member}), row.dump());
+      store = "field3.store_" + order + "(s, ";
+      load = probe.field_bits == 64 ? "field3.load_" + order + "(s)"
+                                    : "field3.load_signed_" + order + "<" + result + ">(s)";
+    }
+    const auto publish = text.find("s.store_" + order + "<64>(");
+    Require(text.find(store) < text.find(load) && text.find(load) < publish && publish != string::npos &&
                 text.find(".load_") == text.rfind(".load_"), text);
   }
 }
@@ -257,6 +306,13 @@ int main(int argc, char** argv) try {
   probes.push_back({"add x8,x3,x2,lsl #2\nldr w0,[x8]\nldrh w1,[x8]"});
   probes.push_back({"add x8,x3,x2,lsl #2\nldr w0,[x8]\nldar w1,[x8]"});
   probes.push_back({"add x8,x3,x2,lsl #2\nldr w0,[x8]\nldtr w1,[x8]"});
+  const auto single = probes.size();
+  probes.push_back({"ldrb w0,[x3,#4]\nadd w0,w0,#1\nstrb w0,[x3,#4]"});
+  probes.push_back({"ldr w0,[x3]\nldr w1,[x3]"});
+  probes.push_back({"str w0,[x3]\nstr w1,[x3]"});
+  probes.push_back({"stur w0,[x3,#-4]\nldur w1,[x3,#-4]"});
+  // Equal runtime addresses do not combine different entry slots.
+  probes.push_back({"str w0,[x3]\nldr w1,[x4]"});
   Cases transfers{
       {"strb w0,[x3]\nldrsb w1,[x3]\nstr x1,[x3,#8]", 1, FaultOrder::None, 8, 32},
       {"strb w0,[x3]\nldrsb x1,[x3]\nstr x1,[x3,#8]", 1, FaultOrder::None, 8, 64},
@@ -267,9 +323,11 @@ int main(int argc, char** argv) try {
   };
   const auto field_count = transfers.size();
   transfers.insert(transfers.end(), array_transfers.begin(), array_transfers.end());
+  transfers.insert(transfers.end(), scalar_transfers.begin(), scalar_transfers.end());
   const auto check_transfers = [&](Outputs results, bool big) {
     CheckTransfers(std::span<const Probe>(transfers).first(field_count), results.first(field_count), big);
-    CheckArrayTransfers(results.subspan(field_count), big);
+    CheckArrayTransfers(results.subspan(field_count, array_transfers.size()), big);
+    CheckScalarTransfers(results.last(scalar_transfers.size()), big);
   };
   // A local label keeps the tail edge relocation-free in the object file.
   // The first element overlaps the seeded bytes, so a doubled child offset is observable.
@@ -326,6 +384,16 @@ int main(int argc, char** argv) try {
     Require(text.find("GuestArray<") == string::npos && text.find("AddressArray<") == string::npos &&
                 text.find("s.load_le<32>(") < text.find(method) && text.find(method) != string::npos, text);
   }
+  const auto& update = output[single];
+  const Json updated{{"displacement", 4}, {"bits", 8}, {"read", true}, {"write", true},
+                     {"uses", {{"zero_to_32", true}, {"update", true}}}};
+  Require(update.row.at("parameter_layouts").at(0).at("members") == Json::array({updated}),
+          update.row.dump());
+  const auto write = update.text.find("field3.store_le(s, ");
+  Require(update.text.find("field3.load_le(s)") < write && write != string::npos, update.text);
+  for (const auto& item : Outputs(output).subspan(single + 1, 4))
+    Require(item.text.find("GuestField<") == string::npos && !item.row.contains("address_fields"),
+            item.text);
   Compare(probes, output, host, state, include);
   Assemble(transfers, true);
   const auto big = Export(engine, transfers.size(), true);

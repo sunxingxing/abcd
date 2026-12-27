@@ -911,6 +911,88 @@ std::size_t ArgumentFields(const Source& source, AddressExpression::Tokens token
   return 0;
 }
 
+bool MatchesTokens(AddressExpression::Tokens input, string_view expected) {
+  while (!expected.empty()) {
+    if (input.empty() || input.front() != NextToken(expected)) return false;
+    input = input.subspan(1);
+  }
+  return true;
+}
+
+// A callee read can complete a member's direction mask, but cannot supply
+// the missing local read of a write-only parameter (or vice versa).
+bool ExpectedScalarField(std::span<const Access> accesses) {
+  if (accesses.empty() || accesses.front().displacement < 0) return false;
+  const auto& first = accesses.front();
+  bool read = false, write = false;
+  for (const auto& access : accesses) {
+    if (access.base != first.base || access.bits != first.bits || access.stride ||
+        access.displacement != first.displacement) return false;
+    if (access.write) write = true;
+    else read = true;
+  }
+  return read && write;
+}
+
+bool ScalarFieldAccess(AddressExpression::Tokens tokens, std::span<const Access> accesses,
+                       const Source& source) {
+  const auto& first = accesses.front();
+  if (first.base >= 32 || source.scalar_fields != (1u << first.base) ||
+      !source.address_fields.empty() || !source.field_updates.empty() ||
+      !source.field_extensions.empty()) return false;
+  const auto slot = 1u << first.base;
+  if (!(source.addresses.reads & source.addresses.writes & slot) ||
+      ((source.addresses.indexed | source.address_arrays) & slot)) return false;
+  const auto& layouts = source.parameter_layouts;
+  if (std::ranges::count(layouts, first.base, &abcd::artifact::ParameterLayout::base) != 1) return false;
+  const auto layout = std::ranges::find(layouts, first.base, &abcd::artifact::ParameterLayout::base);
+  if (layout->index.width || layout->displacement ||
+      !layout->members || layout->members->size() != 1) return false;
+  const auto& member = layout->members->front();
+  if (member.bits != first.bits || member.displacement != first.displacement ||
+      !member.read || !member.write) return false;
+
+  const auto id = std::to_string(first.base);
+  const auto name = "field" + id;
+  const auto base = "address" + id;
+  const auto delta = first.displacement ? " + " + std::to_string(first.displacement) + "ull" : "";
+  const auto declaration = "const abcd::native::GuestField<" + std::to_string(first.bits) +
+                           "> " + name + "{" + base + delta + "};";
+  // The checked adapter wraps its actual body in a local execute lambda.
+  const auto checked = std::ranges::find_if(tokens, [](string_view token) {
+    return token.starts_with("checked_function_");
+  });
+  if (checked != tokens.end()) {
+    constexpr std::array<string_view, 7> lambda{"const", "auto", "execute", "=", "[", "]", "("};
+    const auto body = std::ranges::search(checked, tokens.end(), lambda.begin(), lambda.end());
+    if (body.empty()) return false;
+    tokens = tokens.subspan(static_cast<std::size_t>(body.end() - tokens.begin()));
+  }
+  bool pointer = false, declared = false;
+  unsigned depth = 0;
+  for (std::size_t i = 0; i < tokens.size(); ++i) {
+    const auto token = tokens[i];
+    if (token == "{") ++depth;
+    if (token == "}" && depth && --depth == 0) break;
+    if (i && token == base && tokens[i - 1] == "u64")
+      pointer = !depth || MatchesTokens(tokens.subspan(i), base + " = s.x" + id + ";");
+    if (depth == 1 && token == "const" && MatchesTokens(tokens.subspan(i), declaration)) {
+      if (!pointer || declared) return false;
+      declared = true;
+    }
+    if (token != name || (i && tokens[i - 1] == ">")) continue;
+    if (!declared || accesses.empty() || !depth || i + 1 >= tokens.size() || tokens[i + 1] != ".")
+      return false;
+    const auto& access = accesses.front();
+    const auto call = tokens.subspan(i + 2);
+    const string load = access.signed_result
+        ? "load_signed_le<" + std::to_string(access.signed_result) + ">(s)" : "load_le(s)";
+    if (access.write ? !GuestStore(call) : !MatchesTokens(call, load)) return false;
+    accesses = accesses.subspan(1);
+  }
+  return declared && accesses.empty();
+}
+
 // A scalar subscript is not a record field. Verify its entry coordinates
 // and its actual transfer before attributing the shared header to this view.
 bool GuestArrayAccess(AddressExpression::Tokens tokens, const Access& access, const Source& source) {
@@ -927,13 +1009,6 @@ bool GuestArrayAccess(AddressExpression::Tokens tokens, const Access& access, co
                            "> " + name + "{" + base + "};";
   const string method = access.signed_result
       ? "load_signed_le<" + std::to_string(access.signed_result) + ">(s)" : "load_le(s)";
-  auto matches = [](AddressExpression::Tokens input, string_view expected) {
-    while (!expected.empty()) {
-      if (input.empty() || input.front() != NextToken(expected)) return false;
-      input = input.subspan(1);
-    }
-    return true;
-  };
   unsigned depth = 0;
   bool declared = false, used = false, narrow = false, pointer = false, index_input = false;
   for (std::size_t i = 0; i < tokens.size(); ++i) {
@@ -944,11 +1019,11 @@ bool GuestArrayAccess(AddressExpression::Tokens tokens, const Access& access, co
       narrow = tokens[i - 1] == "u32";
       index_input = narrow || tokens[i - 1] == "u64";
     }
-    if (depth == 1 && token == "const" && matches(tokens.subspan(i), "const u64 index1 = s.x1;"))
+    if (depth == 1 && token == "const" && MatchesTokens(tokens.subspan(i), "const u64 index1 = s.x1;"))
       index_input = true;
     if (i && token == base && tokens[i - 1] == "u64")
-      pointer = !depth || matches(tokens.subspan(i), base + " = s.x" + slot + ";");
-    if (depth == 1 && token == "const" && matches(tokens.subspan(i), declaration)) {
+      pointer = !depth || MatchesTokens(tokens.subspan(i), base + " = s.x" + slot + ";");
+    if (depth == 1 && token == "const" && MatchesTokens(tokens.subspan(i), declaration)) {
       if (!pointer || declared) return false;
       declared = true;
     }
@@ -961,7 +1036,7 @@ bool GuestArrayAccess(AddressExpression::Tokens tokens, const Access& access, co
     const auto index = AddressExpression::Join(tokens.subspan(i + 2, end - i - 2));
     if (index != "u64(u32(index1))" && !(narrow && index == "index1")) return false;
     const auto call = tokens.subspan(end + 2);
-    if (access.write ? !GuestStore(call) : !matches(call, method)) return false;
+    if (access.write ? !GuestStore(call) : !MatchesTokens(call, method)) return false;
     used = true;
     i = end;
   }
@@ -969,7 +1044,8 @@ bool GuestArrayAccess(AddressExpression::Tokens tokens, const Access& access, co
 }
 
 ChildDeclarations InspectGuestFields(Json& row, const Example& example, string_view source,
-                                     const subobjects::Forest& forest = {}, const Source* facts = nullptr) {
+                                     const subobjects::Forest& forest = {}, const Source* facts = nullptr,
+                                     std::span<const Access> stable = {}) {
   const auto expected = ExpectedRecords(example);
   ChildDeclarations declarations_seen;
   std::map<string, ChildView> children;
@@ -1009,7 +1085,7 @@ ChildDeclarations InspectGuestFields(Json& row, const Example& example, string_v
       signed_loads.emplace("record" + std::to_string(access.base) + ".field_" +
           std::to_string(access.displacement), "load_signed_le<" + std::to_string(access.signed_result) + ">");
   std::set<string_view> arguments;
-  std::size_t records = 0, accesses = 0;
+  std::size_t records = 0, accesses = 0, standalone = 0;
   unsigned depth = 0;
   bool adapter = false;
   for (std::size_t i = 0; i < tokens.size(); ++i) {
@@ -1033,6 +1109,9 @@ ChildDeclarations InspectGuestFields(Json& row, const Example& example, string_v
     }
     if (i && i + 1 < tokens.size() && tokens[i - 1] == "}" && tokens[i].starts_with("child_") &&
         (tokens[i + 1] == ";" || tokens[i + 1] == "{")) ++declarations_seen.published;
+    if (i && i + 1 < tokens.size() && tokens[i - 1] == ">" && tokens[i + 1] == "{" &&
+        tokens[i].starts_with("field") && tokens[i].size() > 5 &&
+        tokens[i].find_first_not_of("0123456789", 5) == string_view::npos) ++standalone;
     if (i + 1 >= tokens.size() || !tokens[i].starts_with("record")) continue;
     const string name(tokens[i]);
     const bool selected = i && tokens[i - 1] == "auto" && tokens[i + 1] == "=";
@@ -1139,6 +1218,21 @@ ChildDeclarations InspectGuestFields(Json& row, const Example& example, string_v
   row["metrics"]["published_guest_arrays"] = Score{exact_array, arrays}.Report();
   row["metrics"]["published_scalar_array_slots"] = Score{exact_array, slots}.Report();
   if (exact_array) includes = 0;
+  // Keep the full record denominator even if only a subset has a proven base.
+  if (expected.empty()) stable = example.accesses;
+  const bool single = ExpectedScalarField(stable);
+  const auto field_slots = facts ? static_cast<std::size_t>(std::popcount(facts->scalar_fields)) : 0;
+  const bool exact_field = single && facts && standalone == 1 && types == 1 && !records && !accesses &&
+      includes == 1 && prefix.starts_with(header) && !array_includes &&
+      ScalarFieldAccess(tokens, stable, *facts);
+  row["metrics"]["guest_scalar_fields"] = Score{exact_field, single}.Report();
+  row["metrics"]["published_guest_scalar_fields"] = Score{exact_field, standalone}.Report();
+  row["metrics"]["published_scalar_field_slots"] = Score{exact_field, field_slots}.Report();
+  // Only a fully verified standalone view may leave the record counters.
+  if (exact_field) {
+    --types;
+    if (expected.empty()) --includes;
+  }
   if (!arguments.empty() && expected.empty() && !types && !records && !accesses &&
       includes == 1 && prefix.starts_with(header) && array_includes == std::size_t(array_first))
     includes = 0;
@@ -1946,6 +2040,7 @@ Json Lexical(string_view text, bool helper, std::vector<string_view>* read_calls
     const bool state_register = depth && older == "s" && previous == "." && numbered(token, "x");
     if (token == "{") {
       if (depth && (numbered(previous, "array") || numbered(previous, "record") ||
+                    (older == ">" && numbered(previous, "field")) ||
                     numbered(previous, "elements") || numbered(previous, "pointee") ||
                     (numbered(older, "Element") && numbered(previous, "item"))))
         ++(adapter ? wrapper : body).views;
@@ -2240,6 +2335,88 @@ void CheckGuestArrayScoring() {
   cli_fixture::Require(counts.at("address_views") == 1 && counts.at("array_subscripts") == 1 &&
                        counts.at("field_references") == 0 && counts.at("local_declarations") == 0,
                        "scalar array counted as a record or scalar local");
+}
+
+void CheckScalarFieldScoring() {
+  using cli_fixture::Require;
+  Example example{"probe", "member_uses", "", {Type::kPointer, Type::kU32}, Type::kU32, 0,
+                  {{0, 8, 4}, {0, 8, 4, 0, true}}};
+  example.mutation = FieldMutation::kXor;
+  Source source{};
+  source.addresses = {1, 1, 0};
+  source.scalar_fields = 1;
+  auto layout = [&] {
+    source.parameter_layouts = {{0, 0, {}, std::make_shared<const AddressMembers>(
+        member_uses::Expected(example)), example.Combined(), example.Combined()}};
+  };
+  layout();
+  const string header = "#include \"abcd/native/guest_field.h\"\n";
+  const string entry = header + "u32 f(RegisterState& s, const u64 address0, const u32 input1) {";
+  const string view = "const abcd::native::GuestField<8> field0{address0 + 4ull};";
+  const string load = "const u32 value = u32(field0.load_le(s));";
+  const string store = "field0.store_le(s, value ^ input1);";
+  const string body = entry + view + load + store + "return value;}";
+  auto check = [&](const string& text, Score wanted) {
+    Json row;
+    InspectGuestFields(row, example, text, {}, &source);
+    const auto& metrics = row.at("metrics");
+    Require(metrics.at("guest_scalar_fields") == wanted.Report(), text + row.dump());
+    if (wanted.matched) {
+      for (const auto* key : {"published_guest_scalar_fields", "published_scalar_field_slots"})
+        Require(metrics.at(key) == wanted.Report(), row.dump());
+      Require(!row.contains("guest_field_view") && !row.contains("field_operations"), row.dump());
+      for (const auto* key : {"published_guest_field_headers", "published_guest_fields",
+                              "guest_field_records", "published_guest_field_records",
+                              "guest_field_loads", "guest_field_stores", "published_guest_field_methods"})
+        Require(metrics.at(key) == Score{}.Report(), row.dump());
+    }
+  };
+  check(body, {1, 1});
+  const auto counts = Lexical(body, true).at("body");
+  Require(counts.at("address_views") == 1 && counts.at("field_references") == 0 &&
+          counts.at("local_declarations") == 1, "standalone scalar field counted as a record member");
+  auto reject = [&](string_view from, string_view to) {
+    auto changed = body;
+    changed.replace(changed.find(from), from.size(), to);
+    check(changed, {0, 1});
+  };
+  reject(header, "");
+  reject("GuestField<8>", "GuestField<16>");
+  reject("address0 + 4ull", "address1 + 4ull");
+  reject("4ull", "5ull");
+  reject("load_le(s)", "load_signed_le<32>(s)");
+  reject("store_le(s,", "store_le(other,");
+  reject(store, "");
+  reject(store, store + store);
+  reject(view, view + view);
+  reject(load + store, store + load);
+  reject(load, "/* field0.load_le(s) */ const u32 value = 0;");
+  check(entry + "const struct { abcd::native::GuestField<8> field_4; } record0{{address0 + 4ull}};"
+        "const u32 value = record0.field_4.load_le(s);record0.field_4.store_le(s, value);return value;}",
+        {0, 1});
+  check(entry + view + load + "return value;} void adapter() {" + store + "}", {0, 1});
+  source.scalar_fields = 2;
+  check(body, {0, 1});
+  source.scalar_fields = 1;
+  source.parameter_layouts.front().displacement = 4;
+  check(body, {0, 1});
+  source.parameter_layouts.clear();
+  check(body, {0, 1});
+
+  // A checked body's address snapshot is local to execute, not the outer wrapper.
+  example.combined_members = member_uses::Local(example);
+  layout();
+  const string checked = header + "bool checked_function_1(RegisterState& s) {"
+      "const auto execute = [](RegisterState& s) {const u64 address0 = s.x0;";
+  check(checked + view + load + "field0.store_le(s, value ^ s.x1);};execute(s);return true;}", {1, 1});
+  check(checked + view + load + "};execute(s);" + store + "return true;}", {0, 1});
+  example.accesses.erase(example.accesses.begin());
+  check(body, {0, 0});  // Only the callee reads the byte.
+  example.combined_members.clear();
+  example.accesses = {{0, 16, 0, 0, false, 32}, {0, 16, 0, 0, true}};
+  layout();
+  check(entry + "const abcd::native::GuestField<16> field0{address0};"
+        "const u32 value = field0.load_signed_le<32>(s);" + store + "return value;}", {1, 1});
 }
 
 void CheckGuestFieldScoring() {
@@ -3285,10 +3462,11 @@ void AssessBodySignature(Json& report, const Example& example, const Source& sou
   AssessSignature(report, example, source, Interface(source), SignatureBasis::kSource);
 }
 
-void AssessGuestFields(Json& row, const Example& example, const Source* source) {
+void AssessGuestFields(Json& row, const Example& example, const Source* source,
+                       std::span<const Access> stable) {
   const auto forest = subobjects::Expected(example);
   const auto text = source ? string_view(source->text) : string_view{};
-  const auto declarations = InspectGuestFields(row, example, text, forest, source);
+  const auto declarations = InspectGuestFields(row, example, text, forest, source, stable);
   ScoreSubobjects(row, example, source, forest, declarations);
   ScoreInstances(row, example, source, forest, declarations.syntax);
 }
@@ -3346,6 +3524,7 @@ void CheckScoring() {
   CheckReadExpressions();
   CheckAddressStepScoring();
   CheckGuestArrayScoring();
+  CheckScalarFieldScoring();
   CheckGuestFieldScoring();
   CheckSubobjectScoring();
   CheckInstanceScoring();

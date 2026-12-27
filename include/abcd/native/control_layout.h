@@ -486,6 +486,9 @@ struct ControlLayout {
   // All scalar accesses per entry base agree on a natural element width. Indexed
   // groups of disjoint fields have their own stride proof in address_fields.
   std::uint32_t element_arrays = 0;
+  // One fixed local interval read and written through this entry. Its
+  // coordinates belong to the final parameter layout, not a record.
+  std::uint32_t scalar_fields = 0;
   std::uint32_t index_inputs = 0;
   std::vector<artifact::IndexedAccess> indexed_accesses;
   // Borrowed from the sealed register facts until rendering completes.

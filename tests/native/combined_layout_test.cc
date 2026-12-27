@@ -594,6 +594,12 @@ void Check(const Example& test, const artifact::Source& source, const Slots& slo
             name + ": local access lost or remote store attributed locally");
   }
   Require(source.address_fields.size() == test.local.size(), name + ": wrong local field count");
+  // A promoted field already belongs to a record. A revoked layout or a
+  // store performed only by the callee cannot justify a local scalar view.
+  if (name == "local_update" || name == "promoted_update" || name == "translated_update" ||
+      name == "revoked_half" || name == "same_range")
+    Require(!source.scalar_fields && source.text.find(" field0{") == string::npos,
+            name + ": invented a standalone field\n" + source.text);
   if (name == "promoted_update" || name == "translated_update") {
     Require(source.field_extensions.size() == 1 && source.field_extensions[0].offset == 0 &&
                 source.field_extensions[0].bits == 16 && source.field_extensions[0].result_bits == 32 &&
@@ -642,7 +648,7 @@ void Check(const Example& test, const artifact::Source& source, const Slots& slo
               shape.members && *shape.members == test.members, name + ": incorrect composed layout");
 }
 
-std::vector<string> ByteUses(const artifact::Backend& backend, const Slots& slots) {
+std::vector<string> ByteUses(const artifact::Backend& backend, const Slots& slots, bool big) {
   const auto target = slots.at("byte_signed");
   std::vector<string> definitions;
   for (const string name : {"byte_increment", "byte_replace", "byte_signed"}) {
@@ -662,14 +668,27 @@ std::vector<string> ByteUses(const artifact::Backend& backend, const Slots& slot
     Require(source.addresses.reads == 8 && source.addresses.writes == (caller ? 8u : 0u) &&
                 !source.addresses.indexed && source.address_fields.empty() &&
                 source.field_extensions.empty() && source.field_updates.empty() &&
-                source.text.find("GuestField<") == string::npos,
+                source.scalar_fields == (caller ? 8u : 0u),
             name + ": changed local access roles or invented a physical field");
+    const auto& text = source.text;
     if (caller) {
+      const string order = big ? "be" : "le";
+      const string declaration = "const abcd::native::GuestField<8> field3{address3};";
+      const auto field = text.find(declaration);
+      const auto load = text.find("field3.load_" + order + "(s)");
+      const auto store = text.find("field3.store_" + order + "(s, ");
+      const auto invoke = text.find("read_" + std::to_string(target) + "(s, ");
+      Require(text.find("#include \"abcd/native/guest_field.h\"") < field &&
+                  field == text.rfind(declaration) && field < load && load < store &&
+                  store < invoke && invoke != string::npos && text.find("field3.load_signed_") == string::npos,
+              name + ": expected an unsigned read and store before the signed reader\n" + text);
       Require(source.address_arguments == std::vector<artifact::AddressArgument>{
                   {12, 3, 3, 0, {}, true, false, false}} &&
                   source.address_steps == std::vector<artifact::AddressStep>{{0, target}} &&
                   source.forwarded_addresses.reads == 8 && !source.forwarded_addresses.writes,
               name + ": expected the same read-only tail argument");
+    } else {
+      Require(text.find("GuestField<") == string::npos, name + ": read-only leaf gained a field");
     }
     definitions.push_back(std::move(source.text));
   }
@@ -678,7 +697,8 @@ std::vector<string> ByteUses(const artifact::Backend& backend, const Slots& slot
 
 // Compile the actual recovered definitions together. The callback state
 // distinguishes the first unsigned read from the signed read after the store.
-void ExecuteByteUses(const Slots& slots, const std::vector<string>& definitions, bool big) {
+void ExecuteByteUses(const Slots& slots, const std::vector<string>& definitions, bool big,
+                     const string& include) {
   std::ofstream out;
   out.exceptions(std::ios::failbit | std::ios::badbit);
   out.open("byte_uses.cc");
@@ -733,12 +753,14 @@ int main() {
   return !check(function_)" << slots.at("byte_increment") << ", true) || !check(function_"
       << slots.at("byte_replace") << ", false);\n}\n";
   out.close();
-  cli_fixture::RunChecked({"ccache", "clang", "-std=c++20", "-c", "byte_uses.cc", "-o", "byte_uses.o"});
+  cli_fixture::RunChecked({"ccache", "clang", "-std=c++20", "-I", include,
+                           "-c", "byte_uses.cc", "-o", "byte_uses.o"});
   cli_fixture::RunChecked({"clang", "--driver-mode=g++", "byte_uses.o", "-o", "byte_uses"});
   cli_fixture::RunChecked({"./byte_uses"});
 }
 
-void Inspect(const string& image, const std::vector<Example>& examples, bool big, bool concurrent) {
+void Inspect(const string& image, const std::vector<Example>& examples, bool big, bool concurrent,
+             const string& include) {
   const artifact::Bytes bytes{reinterpret_cast<const std::uint8_t*>(image.data()), image.size()};
   const auto* frontend = artifact::SelectFrontend(bytes);
   Require(frontend && frontend->Format() == "elf", "expected ELF");
@@ -768,7 +790,7 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool big
           Require(outer == source.parameter_layouts.front().members, "copied forwarded members");
         texts.push_back(source.text);
       }
-      return std::pair{std::move(texts), ByteUses(backend, slots)};
+      return std::pair{std::move(texts), ByteUses(backend, slots, big)};
     };
     if (concurrent) {
       std::barrier start(2);
@@ -782,7 +804,7 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool big
     } else {
       const auto cold = sweep();
       Require(sweep() == cold, "warm recovery changed source");
-      ExecuteByteUses(slots, cold.second, big);
+      ExecuteByteUses(slots, cold.second, big, include);
     }
     return 0;
   });
@@ -792,19 +814,21 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool big
 }
 }  // namespace
 
-int main() try {
+int main(int argc, char** argv) try {
   for (const auto* tool : {"ccache", "clang", "aarch64-linux-gnu-ld"}) {
     if (!cli_fixture::Available(tool)) {
       std::cerr << "missing " << tool << '\n';
       return 77;
     }
   }
+  Require(argc == 2, "expected include directory");
+  const string include = argv[1];
   cli_fixture::Workspace workspace;
   const auto examples = Examples();
   for (bool big : {false, true}) {
     const auto image = Assemble(examples, big);
-    Inspect(image, examples, big, false);
-    Inspect(image, examples, big, true);
+    Inspect(image, examples, big, false, include);
+    Inspect(image, examples, big, true, include);
   }
   return 0;
 } catch (const std::exception& error) {

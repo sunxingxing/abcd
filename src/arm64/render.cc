@@ -1450,6 +1450,14 @@ void DeclareNested(string& body, string& values, const native::ControlLayout& pl
 // Only pure guest address arithmetic can move into the prologue. Keep all
 // loads, stores, privilege checks and writebacks at their original sites.
 void DeclareAddressViews(string& body, const native::ControlLayout& plan) {
+  if (plan.scalar_fields) {
+    for (const auto& shape : plan.parameter_layouts) {
+      if (!(plan.scalar_fields & (1u << shape.base))) continue;
+      const auto& field = shape.members->front();
+      body += "  const abcd::native::GuestField<" + to_string(field.bits) + "> field" +
+              to_string(shape.base) + "{" + Adjusted(InputAddress(shape.base), field.displacement) + "};\n";
+    }
+  }
   if (auto remaining = plan.element_arrays) {
     for (const auto& access : plan.indexed_accesses) {
       if (remaining & (1u << access.base)) {
@@ -1721,11 +1729,14 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const auto* field = named && !slot ? plan.TransferField(op, use) : nullptr;
   const bool local_field = pointee && (!pointee->stride || (index_offset && pointee->members.size() > 1));
   const auto element_bits = pointee ? pointee->ScalarElementBits() : 0;
-  const bool typed = field || local_field || record || element_bits || array;
+  const bool scalar_field = named && !slot && (plan.scalar_fields & (1u << input));
+  const bool typed = field || local_field || record || element_bits || array || scalar_field;
   const bool signed_field = typed && load && access.sign && access.bits < op.bits;
   string call;
   if (typed) {
-    if (array || element_bits) {
+    if (scalar_field) {
+      call = "field" + to_string(input);
+    } else if (array || element_bits) {
       // Natural element accesses have zero combined displacement. A
       // previously selected local remains valid across index changes.
       call = index_offset ? ElementName(*index_offset) : std::move(adjusted);
@@ -2478,7 +2489,8 @@ string SourcePrelude(const Source& source) {
   if (source.address_arrays || source.uses_local_address_array ||
       std::ranges::any_of(source.pointee_layouts, [](const auto& layout) { return layout.stride; }))
     prelude += "#include \"abcd/native/address_array.h\"\n";
-  if (source.scalar_arrays || !source.address_fields.empty() || !source.reloaded_pointee_layouts.empty() ||
+  if (source.scalar_arrays || source.scalar_fields || !source.address_fields.empty() ||
+      !source.reloaded_pointee_layouts.empty() ||
       !source.call_pointee_layouts.empty() ||
       !source.pointee_layouts.empty())
     prelude += "#include \"abcd/native/guest_field.h\"\n";

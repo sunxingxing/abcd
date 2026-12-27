@@ -177,7 +177,7 @@ void CheckMutationEvidence() {
   row["field_operations"] = {"record0.field_8.load_le", "record0.field_8.store_le",
                              "record0.field_6.load_signed_le<64>"};
   auto check = [&](const string& bytes, const char* key, unsigned matched, unsigned total) {
-    mutations::Score(row, example, bytes, &source);
+    mutations::Score(row, example, bytes, &source, mutations::Inspect(example, bytes));
     const auto& score = row.at("metrics").at(key);
     Require(score.at("matched") == matched && score.at("total") == total, row.dump());
   };
@@ -289,6 +289,20 @@ void CheckLocalAddress(const argument_layouts::Edge& edge) {
           !consumes(store + "const u64 loaded_address5 = s.load_le<64>(s.sp, true, false);\n" + call) &&
           !consumes(store + "const u64 loaded_address5 = address0;\n" + call),
           "local reload declaration and consumption not distinguished");
+
+  const Access scalar{0, 8, 4, 0, true};
+  const string declaration = "const abcd::native::GuestField<8> field0{address0 + 4ull};\n"
+                             "const auto stack_24_address = s.sp - 24ull;\n";
+  const string write = "field0.store_le(s, input1);\n";
+  auto selected = [&](const string& body) {
+    return local_address::InspectText(body, *reload, 8, false, &scalar).consumed;
+  };
+  Require(selected(declaration + write + load + call) &&
+              !selected(declaration + load + write + call) &&
+              !selected(declaration + write + write + load + call) &&
+              !selected(declaration + store + load + call) &&
+              !selected("const abcd::native::GuestField<8> field0{address0};\n" + write + load + call),
+          "typed store must use the expected field before the physical reload");
 
   // Cross-block joins and checked readers can both consume a view of the
   // reloaded pointer. A mirror between the load and the view is legitimate.
@@ -1647,7 +1661,8 @@ void ScoreLocalAddress(Json& row, const Catalog& catalog, const Units& units, co
   }
   const auto evidence = verified && source
       ? local_address::Compare(*source, *reload, edge.argument.argument, edge.child,
-                               example.accesses.back().bits)
+                               example.accesses.back().bits,
+                               source->scalar_fields ? &example.accesses.back() : nullptr)
       : local_address::Evidence{};
   if (source) {
     for (const auto& use : source->local_address_uses) {
@@ -1720,6 +1735,7 @@ void ScoreCheckedRow(Json& group, const Json& strict, const Example& example,
     if (run) ScoreExecution(row, example, trials, expected, *run);
     else row["status"] = "invalid_entry";
   }
+  AssessGuestFields(row, example, source);
   member_uses::Score(row, example, source);
   row["layout_status"] = metrics.at("published_member_layouts").at("total") == 0 ? "unknown" :
                          metrics.at("member_layouts").at("matched") == 1 ? "matched" : "mismatch";
@@ -2200,8 +2216,12 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
     }
     if (example.mutation != FieldMutation::kNone) {
       const auto* source = present ? std::get_if<artifact::Source>(&unit->second.result) : nullptr;
-      AssessGuestFields(row, example, source);
-      mutations::Score(row, example, present ? std::string_view(unit->second.code) : std::string_view{}, source);
+      std::vector<Access> stable;
+      const auto bytes = present ? std::string_view(unit->second.code) : std::string_view{};
+      auto evidence = mutations::Inspect(example, bytes, &stable);
+      if (!evidence.at("verified").get<bool>()) stable.clear();
+      AssessGuestFields(row, example, source, stable);
+      mutations::Score(row, example, bytes, source, std::move(evidence));
       auto& group = report["field_mutations"];
       const bool uncertain = metrics.at("uncertain_base_reloads").at("matched") == 1;
       if (!uncertain) member_uses::Score(row, example, source);
@@ -2444,6 +2464,9 @@ int Main(int argc, char** argv) {
   report["guest_field_contract"] = {
       {"scope", "All 380 rows. Source accesses establish the denominators even for missing translations."},
       {"guest_arrays", "Natural scalar array views with a verified base, index, element width and transfer."},
+      {"guest_scalar_fields", "Fixed single intervals with independently verified local reads and writes."},
+      {"published_guest_scalar_fields", "Verified standalone guest fields among emitted scalar declarations."},
+      {"published_scalar_field_slots", "Verified standalone guest fields among published entry slots."},
       {"published_guest_arrays", "Verified scalar array views among emitted GuestArray declarations."},
       {"published_scalar_array_slots", "Verified scalar array views among published scalar array base slots."},
       {"guest_field_headers", "Each field-bearing translation includes guest_field.h after any array header."},
@@ -2658,6 +2681,10 @@ int Main(int argc, char** argv) {
               mutations_group.at("reloaded_after_store").at("rows") == 10 &&
               mutations_group.at("stable_base").at("rows") == 90,
           "incomplete field mutation or alias evidence");
+  for (const auto* key : {"guest_scalar_fields", "published_guest_scalar_fields", "published_scalar_field_slots"}) {
+    const auto& score = mutations_group.at("reloaded_after_store").at("metrics").at(key);
+    Require(score.at("matched") == 8 && score.at("total") == 8, string(key) + score.dump());
+  }
   auto require_mutation = [&](const char* key, unsigned expected) {
     const auto& score = mutations_group.at("stable_base").at("metrics").at(key);
     Require(score.at("matched") == expected && score.at("total") == expected,
@@ -2691,6 +2718,17 @@ int Main(int argc, char** argv) {
   require_mutation("independent_read_write", 18);
   RequireMemberEvidence(report.at("member_uses"));
   RequireCheckedEvidence(report.at("checked_returns"));
+  // Independently count local read/write pairs. The checked rows cover
+  // live save slots and cannot contribute to the strict numerator.
+  for (const auto* key : {"guest_scalar_fields", "published_guest_scalar_fields",
+                          "published_scalar_field_slots"}) {
+    const auto& strict = report.at("member_uses").at("metrics").at(key);
+    const auto& checked = report.at("checked_returns").at("metrics").at(key);
+    const auto needed = std::string_view(key) == "guest_scalar_fields" ? 30 : 18;
+    Require(strict.at("matched") == 18 && strict.at("total") == needed &&
+                checked.at("matched") == 12 && checked.at("total") == 12,
+            string(key) + " strict " + strict.dump() + " checked " + checked.dump());
+  }
   const auto& original = report.at("schema14");
   std::cout << report.at("overall").dump() << '\n';
   const auto& total = report.at("baseline");
@@ -2916,6 +2954,8 @@ int Main(int argc, char** argv) {
     Require(score.at("matched") == expected && score.at("total") == expected,
             string("incomplete layout evidence for ") + key + ": " + score.dump());
   };
+  for (const auto* key : {"guest_scalar_fields", "published_guest_scalar_fields", "published_scalar_field_slots"})
+    require_layout(key, 10);
   for (const auto* key : {"argument_layouts", "published_argument_layouts", "argument_layout_sites",
                           "argument_layout_anchors"})
     require_layout(key, 220);

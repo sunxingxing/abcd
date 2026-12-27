@@ -1364,8 +1364,11 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
     Require(source.parameter_layouts.size() == 1 && source.parameter_layouts.front().members &&
                 *source.parameter_layouts.front().members == members &&
                 source.address_fields.empty() && source.field_extensions.empty() &&
-                source.field_updates.empty() && source.text.find("GuestField<") == string::npos,
-            symbol + ": wrong single-member update or invented local field\n" + source.text);
+                source.field_updates.empty() && source.scalar_fields == 1 &&
+                source.text.find("GuestField<64> field0{address0};") < source.text.find("field0.load_le(s)") &&
+                source.text.find("field0.load_le(s)") < source.text.find("field0.store_le(s, ") &&
+                source.text.find("field0.store_le(s, ") != string::npos,
+            symbol + ": wrong single-member update or invented record\n" + source.text);
   }
   if (symbol == "update_outer" || symbol == "update_relay" || symbol == "reset_relay") {
     const artifact::AddressMembers members{
@@ -1666,8 +1669,9 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
     return;
   }
   if (symbol == "before_store") {
+    const auto store = source.text.find("field0.store_le(s, ");
     Require(entry.result_bits == 64 && !source.adapter_commits_result &&
-                source.text.find("s.x0 = ") < source.text.find("s.store_le<64>"),
+                source.scalar_fields == 1 && store != string::npos && source.text.find("s.x0 = ") < store,
             symbol + ": post-write fault would see old result");
     return;
   }

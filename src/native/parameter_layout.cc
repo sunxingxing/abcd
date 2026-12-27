@@ -460,9 +460,24 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
     layout.element_arrays &= ~promoted;
     if (const auto discard = provisional & ~promoted) {
       layout.complete_fields &= ~discard;
-      const auto removed = [discard](const auto& value) { return discard & (1u << value.base); };
-      std::erase_if(layout.address_fields, removed);
-      std::erase_if(layout.field_sites, removed);
+      // A single interval is not a record. Retain its address only if
+      // physical reads AND writes occur here, independently of callee uses.
+      std::uint32_t local_cells = 0;
+      std::erase_if(layout.address_fields, [&](const auto& field) {
+        const auto bit = 1u << field.base;
+        if (!(discard & bit)) return false;
+        if (!field.index.width && field.loads && field.stores) local_cells |= bit;
+        return true;
+      });
+      std::erase_if(layout.field_sites, [discard](const auto& site) { return discard & (1u << site.base); });
+      if (local_cells) {
+        for (const auto& shape : result) {
+          const auto bit = 1u << shape.base;
+          if ((local_cells & bit) && !shape.displacement && !shape.index.width &&
+              shape.members->size() == 1)
+            layout.scalar_fields |= bit;
+        }
+      }
     }
     if (result.size() > 1) std::ranges::sort(result, {}, &ParameterLayout::base);
     return std::move(result);

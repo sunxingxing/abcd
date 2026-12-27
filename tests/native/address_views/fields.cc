@@ -155,8 +155,34 @@ void CheckView(const Recovered& output, bool big) {
   const string suffix = big ? "be" : "le";
   if (!row.contains("address_fields")) {
     Require(!row.contains("field_extensions") && !row.contains("field_updates"), row.dump());
-    Require(!Count(text, "GuestField<") && !Count(text, ".field_") &&
-                !Count(text, "InputElement3"), text);
+    Require(!Count(text, ".field_") && !Count(text, "InputElement3"), text);
+    if (Count(text, "GuestField<") || Count(text, "field3.")) {
+      // A scalar view is anchored at the entry itself, with its offset
+      // carried by the sole locally observed member, never by a record.
+      Require(!row.contains("indexed_accesses") && !Count(text, "record3") &&
+                  !Count(text, "GuestArray<") && Count(text, "GuestField<") == 1 &&
+                  Count(text, header) == 1, text);
+      const auto& layout = row.at("parameter_layouts").at(0);
+      const auto& members = layout.at("members");
+      Require(layout.at("base_register") == 3 && layout.at("displacement") == 0 &&
+                  !layout.contains("index_register") && layout.at("through_call") == false &&
+                  members.size() == 1, row.dump());
+      const auto& member = members.front();
+      Require(member.at("read") == true && member.at("write") == true &&
+                  member.at("displacement") >= 0, row.dump());
+      const auto offset = member.at("displacement").get<unsigned>();
+      const auto bits = member.at("bits").get<unsigned>();
+      const auto delta = offset ? " + " + to_string(offset) + "ull" : "";
+      const auto declaration = "const abcd::native::GuestField<" + to_string(bits) +
+                               "> field3{address3" + delta + "};";
+      Ordered(text, {header, declaration, "field3."});
+      const auto loads = Count(text, "field3.load_" + suffix + "(s)") +
+                         Count(text, "field3.load_signed_" + suffix + "<32>(s)") +
+                         Count(text, "field3.load_signed_" + suffix + "<64>(s)");
+      Require(loads == 1 && Count(text, "field3.store_" + suffix + "(s, ") == 1 &&
+                  Count(text, "field3.") == 2, text);
+      return;
+    }
     if (!Count(text, "GuestArray<")) {
       Require(!Count(text, header), text);
       return;
