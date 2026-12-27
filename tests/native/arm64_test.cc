@@ -1307,12 +1307,18 @@ void TestOpenControlReplay() {
         if (i == missing) continue;
         if (op.op == Op::kCall) {
           CHECK(checks.Request(i, {4 * i, false, op.left}).has_value());
-        } else if (op.ReadsMemory()) {
+        } else if (op.AccessesMemory()) {
           arm64::OpenMemoryOrder memory(op);
           memory.Site(4 * i, op.TransferSequence().count);
-          memory.Issue(true, op.memory.bits, op.memory.pair);
-          memory.Publish(0, op.dst);
-          if (op.memory.pair) memory.Publish(1, op.memory.second);
+          if (op.WritesMemory()) {
+            memory.StoreInput(op.dst);
+            if (op.memory.pair) memory.StoreInput(op.memory.second);
+          }
+          memory.Issue(op.ReadsMemory(), op.memory.bits, op.memory.pair);
+          if (op.ReadsMemory()) {
+            memory.Publish(0, op.dst);
+            if (op.memory.pair) memory.Publish(1, op.memory.second);
+          }
           if (op.memory.Writeback()) memory.Writeback(op.left);
           checks.Record(i, &memory);
         } else checks.Record(i);
@@ -1339,8 +1345,20 @@ void TestOpenControlReplay() {
                          0xb5ffffa2u, 0xd65f03c0u};
     const auto complete = solve(reload, SIZE_MAX);
     CHECK(complete.Covers(1) && complete.memory_steps == 2 && complete.returns == 1);
+    CHECK(complete.ordered_fault_steps == 2 && !complete.unresolved_local_exits);
     const auto revoked = solve(reload, 3);
     CHECK(!revoked.Covers(1) && !revoked.memory_steps && !revoked.requests && !revoked.returns);
+    CHECK(!revoked.ordered_fault_steps && !revoked.store_prefixes);
+    const auto save_loop = {0xd2800021u, 0xd63f0060u, 0xa9bf7bfdu, 0x8b0000c6u,
+                            0xb5ffffa2u, 0xd65f03c0u};
+    const auto saved = solve(save_loop, SIZE_MAX);
+    CHECK(saved.Covers(1) && saved.ordered_fault_steps == 2 && saved.store_prefixes == 1);
+    const auto lost_store = solve(save_loop, 3);
+    CHECK(!lost_store.Covers(1) && !lost_store.ordered_fault_steps && !lost_store.store_prefixes);
+    // A matched vector move proves its normal result, not the absence of
+    // other exits in an unspecified execution environment.
+    const auto vector_move = solve({0x1e204020u, 0xd63f0060u, 0xd65f03c0u}, SIZE_MAX);
+    CHECK(vector_move.Covers(1) && vector_move.unresolved_local_exits == 1);
     artifact::RecoveryEvidence result;
     auto& proof = result.verification;
     auto& summary = result.summary;
@@ -1351,10 +1369,18 @@ void TestOpenControlReplay() {
     CHECK(!result.HasOpenRelation());
     result.open_body = "adapter";
     CHECK(result.HasOpenRelation() && !proof.closed);
+    CHECK(result.CoversTerminalFaults());
+    --proof.open_paths.ordered_fault_steps;
+    CHECK(result.HasOpenRelation() && !result.CoversTerminalFaults());
+    proof.open_paths = complete;
+    ++proof.open_paths.unresolved_local_exits;
+    CHECK(result.HasOpenRelation() && !result.CoversTerminalFaults());
+    proof.open_paths = complete;
     summary.open_control = true;
     CHECK(!result.HasOpenRelation());
     summary.open_control = false;
     proof.open_completions_verified = false;
+    CHECK(!result.CoversTerminalFaults());
     CHECK(!result.HasOpenRelation());
     proof.open_completions_verified = true;
     proof.open_paths = revoked;

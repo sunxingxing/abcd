@@ -4,6 +4,7 @@
 #pragma once
 
 #include "abcd/graph/value_flow.h"
+#include "abcd/ir/ordered_faults.h"
 #include "abcd/native/control_layout.h"
 
 namespace abcd::native {
@@ -88,7 +89,23 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
         update(result.requests);
         if (op.op == Op::kTailCall) update(result.tails);
       } else if (op.PlainReturn()) update(result.returns);
-      else if (op.AccessesMemory()) update(result.memory_steps, op.TransferSequence().count);
+      else if (op.AccessesMemory()) {
+        const auto sequence = op.TransferSequence();
+        update(result.memory_steps, sequence.count);
+        // Reached memory operations already have a lowering witness for
+        // identity, ordering and delayed writes. Check both effect phases
+        // before composing their terminal exits with the normal CFG.
+        const auto faults = ir::ProjectOrderedFaults(ProjectEffects(op));
+        if (!op.PlainDataTransfer() || !faults || faults->requests.count != sequence.count ||
+            faults->requests.step_bytes != sequence.step_bytes) {
+          update(result.unresolved_local_exits);
+        } else {
+          update(result.ordered_fault_steps, sequence.count);
+          if (faults->store) update(result.store_prefixes, sequence.count - 1);
+        }
+      } else if (ProjectEffects(op).abrupt != ir::Completion::kImpossible) {
+        update(result.unresolved_local_exits);
+      }
     };
     if (state == kReached) {
       account(false);

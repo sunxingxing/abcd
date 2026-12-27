@@ -4,6 +4,7 @@
 #include "abcd/analysis/operation_effects.h"
 #include "abcd/ir/defined_bytes.h"
 #include "abcd/ir/memory_range.h"
+#include "abcd/ir/ordered_faults.h"
 #include "abcd/native/operation.h"
 #include "abcd/native/stack_definitions.h"
 
@@ -322,6 +323,27 @@ bool CheckNative() {
     if (!step || step->offset != i * 8 || step->bytes != 8) return false;
   }
   if (pair.FaultAt(2)) return false;
+  if (ir::ProjectOrderedFaults(pair)) return false;  // Release is not plain.
+  {
+    auto plain = op;
+    plain.memory.order = native::MemoryOrder::kPlain;
+    const auto writes = ir::ProjectOrderedFaults(native::ProjectEffects(plain));
+    if (!writes || writes->CommittedBytes(0) != 0 || writes->CommittedBytes(1) != 8 ||
+        writes->CommittedBytes(2)) return false;
+    plain.op = native::Op::kLoad;
+    const auto load = native::ProjectEffects(plain);
+    const auto reads = ir::ProjectOrderedFaults(load);
+    if (!reads || reads->CommittedBytes(1) != 0 || reads->store) return false;
+    ir::Effects mismatch{load.Normal(), load.BeforeAbrupt(), load.abrupt};
+    mismatch.before_abrupt.memory.sequence = {1, 16};
+    if (ir::ProjectOrderedFaults(mismatch)) return false;
+    mismatch.before_abrupt = load.BeforeAbrupt();
+    mismatch.normal.memory.conditional = true;
+    if (ir::ProjectOrderedFaults(mismatch)) return false;
+    mismatch.normal = load.Normal();
+    mismatch.abrupt = ir::Completion::kMayThrow;
+    if (ir::ProjectOrderedFaults(mismatch)) return false;
+  }
   op.memory.combined_pair = true;
   op.displacement = -16;
   const auto combined = native::ProjectEffects(op);

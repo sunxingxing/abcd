@@ -403,6 +403,20 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
         const auto& paths = boundary.at("normal_paths");
         const auto& relation = boundary.at("adapter_relation");
         const auto memory_steps = paths.at("memory_steps").get<unsigned>();
+        const auto& exits = boundary.at("local_exits");
+        Require(exits.at("ordered_fault_steps") == memory_steps &&
+                exits.at("nonempty_store_prefixes").get<unsigned>() <= memory_steps / 2 &&
+                boundary.contains("terminal_fault_relation") == (exits.at("unresolved_instructions") == 0),
+                name + ": wrong fault coverage " + exits.dump());
+        if (boundary.contains("terminal_fault_relation")) {
+          const auto& relation = boundary.at("terminal_fault_relation");
+          const auto& requirements = relation.at("requires");
+          Require(relation.at("scope") == "open_adapter_only" &&
+                  relation.at("kind") == "conditional_trace_with_terminal_faults" &&
+                  std::ranges::find(requirements, "successful_local_memory") == requirements.end() &&
+                  std::ranges::find(requirements, "same_ordered_memory_replies") != requirements.end() &&
+                  boundary.at("equivalence") == "unverified", relation.dump());
+        }
         Require(boundary.contains("local_fault_relation") == (memory_steps != 0),
                 name + ": unexpected local memory proof scope");
         if (memory_steps) {

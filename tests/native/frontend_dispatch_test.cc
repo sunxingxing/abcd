@@ -608,7 +608,8 @@ void ReadingLocals(const string& cli, const string& compiler) {
   Require(suffix.contains("open_adapter") && suffix.contains("reading") &&
           boundary.at("normal_paths").at("requests") == 1 &&
           boundary.at("normal_paths").at("matched_steps") == 1 &&
-          !boundary.contains("adapter_relation") && boundary.at("completion_relation") == "unverified",
+          !boundary.contains("adapter_relation") && !boundary.contains("terminal_fault_relation") &&
+          boundary.at("completion_relation") == "unverified",
           suffix.dump());
   const auto& row = rows.at("observer");
   Require(row.at("recovery_level") == "conservative" && !row.contains("source"), row.dump());

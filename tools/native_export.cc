@@ -606,8 +606,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             if (!Write(*output / path,
                        "// Body for void adapter(RegisterState& s, Environment& env).\n"
                        "// call resumes only at PC+4 on true. All state is shared by reference.\n"
-                       "// tail and return_to are terminal. No ABI or normal return assumed.\n" +
-                       std::string("// Optional env.observe_memory_site(pc, count) observes plain accesses without changing state.\n") +
+                       "// tail and return_to are terminal. No ABI or normal return assumed.\n"
+                       "// Optional env.observe_memory_site(pc, count) observes plain accesses without changing state.\n" +
                        facts.open_body)) return fail("write_open_body");
             row["open_adapter"] = {{"path", path}, {"state", "shared_machine_state"},
                                    {"resume", "normal_pc_plus_4"}, {"address_model", "fixed"}};
@@ -633,6 +633,22 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     ? "conditional_shared_state_no_local_handlers" : "unverified"},
                 {"equivalence", "unverified"}};
             if (related) {
+              auto& boundary = row["semantic_verification"]["call_boundary"];
+              boundary["local_exits"] = {{"ordered_fault_steps", paths.ordered_fault_steps},
+                                         {"nonempty_store_prefixes", paths.store_prefixes},
+                                         {"unresolved_instructions", paths.unresolved_local_exits}};
+              if (facts.CoversTerminalFaults()) {
+                // Conditional on the same dynamic environment and ordered
+                // memory primitives. No successful-access premise here.
+                boundary["terminal_fault_relation"] = {
+                    {"scope", "open_adapter_only"}, {"kind", "conditional_trace_with_terminal_faults"},
+                    {"requires", {"equal_entry_state", "fixed_image", "faithful_local_primitives",
+                                  "same_dynamic_replies_and_effects", "normal_resume_at_link",
+                                  "same_ordered_memory_replies", "synchronous_fault_before_step_commit",
+                                  "nonmutating_observer", "no_local_handlers"}},
+                    {"observes", {"ordered_requests", "shared_state", "return_target", "tail_transfer",
+                                  "propagated_completion", "fault_pc_and_ordinal", "completed_store_prefix"}}};
+              }
               if (paths.memory_steps) {
                 row["semantic_verification"]["call_boundary"]["local_fault_relation"] = {
                     {"scope", "open_adapter_only"}, {"kind", "conditional_memory_prefix"},

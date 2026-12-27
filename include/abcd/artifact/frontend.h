@@ -652,6 +652,11 @@ struct OpenPathEvidence {
   std::size_t tails = 0;
   std::size_t returns = 0;
   std::size_t memory_steps = 0;
+  // Subset with matching normal and interrupted memory requests. Other
+  // possible local exits are counted separately from opaque call outcomes.
+  std::size_t ordered_fault_steps = 0;
+  std::size_t store_prefixes = 0;
+  std::size_t unresolved_local_exits = 0;
   // A loop need not have any local return. Do not infer termination.
   bool Covers(std::size_t sites) const {
     return reachable && matched == reachable && sites && requests == sites &&
@@ -681,6 +686,11 @@ struct RecoveryEvidence {
     return !open_body.empty() && summary.decoded && !summary.open_control &&
            verification.open_control_verified && verification.open_requests_verified &&
            verification.open_completions_verified && verification.open_paths.Covers(summary.calls.size());
+  }
+  bool CoversTerminalFaults() const {
+    const auto& paths = verification.open_paths;
+    return HasOpenRelation() && !paths.unresolved_local_exits &&
+           paths.ordered_fault_steps == paths.memory_steps;
   }
 };
 
