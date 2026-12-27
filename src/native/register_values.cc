@@ -2949,14 +2949,38 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     }
   }
   if (mirror_leaf || mode == JoinMode::kStateRegions) {
+    // A single consumer can reuse an existing local through a copy, or a
+    // literal factor through a multiply. This only nominates the value.
+    // PlanValueReuse checks immutable storage after all Phi writers join.
+    std::optional<bool> permits_initializer;
+    auto reuse_input = [&](Id id, bool factor) {
+      const auto& value = info[id];
+      if (value.count || value.first == absent) return false;
+      const auto& op = *flow_.graph[value.first].operation;
+      if (op.op == Op::kConstant) {
+        if (!factor || op.symbolic_pc) return false;
+        // A jump past a declaration forces prologue storage. In that
+        // layout PlanValueReuse cannot substitute a single writer.
+        if (!permits_initializer)
+          permits_initializer = std::ranges::none_of(layout->points,
+              [](const auto& point) { return point.label; });
+        return *permits_initializer;
+      }
+      if (!op.RegisterMove(roles_.zero)) return false;
+      const auto input = plan[value.first].right;
+      return input > zero && web(input).storage != Storage::kState &&
+             !info[input].count && info[input].first != absent &&
+             definition_bits(info[input].first) == op.bits;
+    };
     // Mirror only live internal uses, never an observation or Phi edge alone.
-    auto consume = [&](Id id, bool predicate_input = false) {
+    auto consume = [&](Id id, bool predicate_input = false, bool factor = false) {
       if (id <= zero) return;
       auto& group = web(id);
       if (group.storage != Storage::kState) return;
       // A single use of an already observable register would introduce a
       // redundant declaration plus a second assignment in a reading view.
-      if (layout && !layout->reading_calls.empty() && !group.consumed_once && !predicate_input) {
+      if (layout && !layout->reading_calls.empty() && !group.consumed_once && !predicate_input &&
+          !reuse_input(id, factor)) {
         group.consumed_once = true;
         return;
       }
@@ -2978,8 +3002,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           !op.left_extension.width && !op.right_extension.width &&
           i + 1 < plan.size() && !flow_.graph[i + 1].leader && flow_.graph[i + 1].operation &&
           flow_.graph[i + 1].operation->op == Op::kConditional;
-      consume(binding.left, compare && op.dst == op.left);
-      consume(binding.right, compare && !op.immediate && op.dst == op.right);
+      const bool multiply = op.op == Op::kMultiplyAdd || op.op == Op::kMultiplySub;
+      consume(binding.left, compare && op.dst == op.left, multiply);
+      consume(binding.right, compare && !op.immediate && op.dst == op.right, multiply);
       consume(binding.accumulator);
     }
     // Pass the reaching value by copy. A read-only parameter can still

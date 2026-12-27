@@ -2511,12 +2511,22 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
         // Widening a named unsigned word already clears the high half.
         // Use the storage width, not the use width or one arm of a Phi.
         // Folded expressions above have no such storage guarantee.
+        if (bits == 64 && !extension.sign && extension.width == 32 &&
+            !function.layout.reading_calls.empty() &&
+            definition <= bindings.size() && bindings[definition - 1].reuse_name) {
+          const auto& source = *function.graph[definition - 1].operation;
+          if (source.op == Op::kConstant && !source.symbolic_pc)
+            return Constant(static_cast<std::uint32_t>(source.value), 64);
+        }
         if ((word_index || (bits == 64 && !extension.sign && extension.width == 32)) &&
             LocalWidth(function, definition) == 32) {
           auto name = LocalName(function, definition);
           return word_index ? std::move(name) : "u64(" + name + ")";
         }
         value = LocalRead(function, definition, bits);
+        // LocalRead already narrows wider storage to the requested word.
+        if (register_word && bits == 32 && !function.layout.reading_calls.empty())
+          *register_word = true;
       }
     } else if (scalar.result_bits && o.op != Op::kConstant) {
       value = ScalarRead(function.layout.scalars, id, bits, pending);

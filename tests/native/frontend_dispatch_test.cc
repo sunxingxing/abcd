@@ -590,6 +590,9 @@ void ReadingLocals(const string& cli, const string& compiler) {
       Function("unchecked_suffix", "blr x3\nsbfx x0,x0,#3,#9\nret") +
       Function("checked_suffix", "blr x3\nrev x0,x0\nret") +
       Function("word_moves", "mov w1,w0\nmov x2,x0\nblr x3\nmov w0,w0\nret") +
+      Function("word_scale", "ldr w9,[x6]\nmov w9,w9\nmov x8,#24\numull x1,w8,w9\nblr x3\nret") +
+      Function("word_narrow", "ldr x9,[x6]\nmov w9,w9\nlsl x1,x9,#2\nblr x3\nret") +
+      Function("word_reset", "ldr w9,[x6]\nmov w9,w9\nblr x3\nlsl x1,x9,#2\nret") +
       Function("reload_base", "ldr x8,[sp,#8]\nldr w0,[x8,#4]\nblr x3\n"
                "ldr x8,[sp,#8]\nstr w0,[x8,#4]\nret") +
       Function("lost_base", "ldr x8,[sp,#8]\nblr x3\nldr w0,[x8,#4]\nret") +
@@ -730,6 +733,65 @@ int main() {
             invalid.find("s.x1 < s.x2") == string::npos, invalid);
   }
   const auto moves = read_view("word_moves");
+  const auto scale = read_view("word_scale");
+  Require(scale.find("s.x1 = 24ull * u64(value1);") != string::npos &&
+          scale.find("s.x9 = value1;") != string::npos &&
+          scale.find("s.x8 = 24ull;") != string::npos, scale);
+  const auto narrow = read_view("word_narrow"), reset = read_view("word_reset");
+  Require(narrow.find("s.x9 = u32(value1);") != string::npos &&
+          narrow.find("s.x1 = (s.x9 << 2);") != string::npos &&
+          reset.find("s.x1 = (s.x9 << 2);") != string::npos, narrow + reset);
+  Write("word.cc", R"(
+using u32 = unsigned;
+using u64 = unsigned long long;
+constexpr u64 input = 0xabcdef0180000003ull;
+static unsigned mode, step;
+static bool fault;
+struct State {
+  u64 x1=0,x3=7,x6=128,x8=0,x9=0,x30=9;
+  template<unsigned bits> u64 load_le(u64 address, bool stack, bool) {
+    if (step++ || address != 128 || stack || bits != (mode == 1 ? 64 : 32)) throw 1;
+    if (fault) throw 2;
+    return bits == 32 ? u32(input) : input;
+  }
+};
+State normal_return_of(u64 target, State s, unsigned at) {
+  if (step++ != 1 || target != 7 || at != 16 - mode*4 || s.x9 != u32(input) ||
+      s.x8 != (mode ? 0 : 24) || s.x1 != u64(u32(input)) * (mode == 0 ? 24 : mode == 1 ? 4 : 0))
+    throw 3;
+  s.x9 = input;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (step++ != 2 || target != 9 || s.x9 != input || (mode == 2 && s.x1 != input * 4)) throw 4;
+}
+void run(State s) {
+  unsigned site;
+  if (!mode) {
+)" + scale + R"(
+  } else if (mode == 1) {
+)" + narrow + R"(
+  } else {
+)" + reset + R"(
+  }
+}
+int main() {
+  for (mode = 0; mode < 3; ++mode) {
+    for (unsigned i = 0; i < 2; ++i) {
+      step = 0;
+      fault = i;
+      try { run({}); } catch (int error) {
+        if (!fault || error != 2 || step != 1) return 1;
+        continue;
+      }
+      if (step != 3 || fault) return 2;
+    }
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "word.cc", "-o", "word.o"});
+  RunChecked({compiler, "word.o", "-o", "word"});
+  RunChecked({"./word"});
   const auto reload = read_view("reload_base");
   Require(reload.find("const u64 sp_plus_8_read1 = s.load_le<64>") != string::npos &&
           reload.find("s.load_le<32>(sp_plus_8_read1 + 4ull") != string::npos &&
