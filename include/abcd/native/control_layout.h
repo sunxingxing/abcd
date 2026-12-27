@@ -120,8 +120,11 @@ struct ScalarBinding {
   bool constant_web : 1 = false;
   // Value projection only. Operand bindings and observable writes remain
   // attached to their original instruction, even for a constant result.
-  enum class Reduction : std::uint8_t { kNone, kZero, kLeft, kRight, kAccumulator };
+  enum class Reduction : std::uint8_t { kNone, kZero, kLeft, kRight, kAccumulator, kLiteral };
   Reduction reduction : 3 = Reduction::kNone;
+  bool ConstantResult() const {
+    return reduction == Reduction::kZero || reduction == Reduction::kLiteral;
+  }
   // Identifies the operation producing a local, not its storage type.
   enum class IntegerRole : std::uint8_t {
     kUnknown, kSignedHighProduct, kUnsignedHighProduct, kSignedQuotient, kUnsignedQuotient,
@@ -184,6 +187,14 @@ struct LocalArgument {
   std::uint32_t site, reg, definition;
 };
 struct ScalarPlan {
+  // Only computed nonzero literals need storage. Physical site order is
+  // preserved even when the final structured layout visits blocks out of order.
+  struct FoldedLiteral {
+    std::uint32_t site;
+    std::uint64_t value;
+  };
+  std::vector<FoldedLiteral> folded_literals;
+  std::uint64_t LiteralAt(std::size_t site) const;
   // Physical sites with a local base read. A candidate earns a use only
   // after join sealing, storage selection and lexical placement.
   std::vector<std::uint32_t> local_base_sites;

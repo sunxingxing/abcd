@@ -846,6 +846,8 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
         const auto& source = *function.graph[name - 1].operation;
         if (plan.scalars.bindings[name - 1].reduction == native::ScalarBinding::Reduction::kZero)
           return Constant(0, source.bits);
+        if (plan.scalars.bindings[name - 1].reduction == native::ScalarBinding::Reduction::kLiteral)
+          return Constant(plan.scalars.LiteralAt(name - 1), source.bits);
         if (source.op == Op::kConstant) return Constant(source.value, source.bits);
         return EntryValue(plan, source.right, source.bits);
       }
@@ -2580,6 +2582,7 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
                : identity ? std::move(left)
                : element || local_element || computed || joined || slice ? std::move(right)
                : binding.reduction == Reduction::kZero ? Constant(0, o.bits)
+               : binding.reduction == Reduction::kLiteral ? Constant(plan.scalars.LiteralAt(index), o.bits)
                : binding.reduction == Reduction::kLeft ? (o.flags ? left : std::move(left))
                : binding.reduction == Reduction::kRight ? (o.flags ? right : std::move(right))
                : binding.reduction == Reduction::kAccumulator ? accumulator

@@ -7,6 +7,7 @@
 #include <array>
 #include <bit>
 #include <memory_resource>
+#include <stdexcept>
 #include <tuple>
 
 #include "abcd/graph/ordered_region.h"
@@ -477,6 +478,15 @@ static std::span<const LocalArgument> AtCall(std::span<const LocalArgument> rows
   auto last = first;
   while (last != rows.end() && last->site == site) ++last;
   return {first, last};
+}
+
+std::uint64_t ScalarPlan::LiteralAt(std::size_t site) const {
+  if (!folded_literals.empty() && folded_literals.back().site == site)
+    return folded_literals.back().value;
+  const auto it = std::ranges::lower_bound(folded_literals, site, {}, &FoldedLiteral::site);
+  if (it == folded_literals.end() || it->site != site)
+    throw std::logic_error("missing folded scalar literal");
+  return it->value;
 }
 
 std::span<const LocalArgument> ScalarPlan::ArgumentsAt(std::size_t site) const {
@@ -1240,17 +1250,18 @@ namespace {
 // Operands here are already evaluated SSA values. In particular, a load
 // contributing to a zero product still executes at its original site.
 ScalarBinding::Reduction ReduceLiteral(const Operation& op, const ScalarBinding& binding,
-                                       std::span<const ScalarBinding> bindings, std::size_t site,
+                                       ScalarPlan& plan, std::size_t site,
                                        std::span<const Point> graph, unsigned zero) {
   using enum ScalarBinding::Reduction;
   if ((op.flags && op.op != Op::kAdd && op.op != Op::kSub) ||
-      op.immediate || op.symbolic_pc || op.distance ||
+      op.symbolic_pc || (op.distance && op.op != Op::kInsert) ||
       op.left_stack || op.right_stack || op.LogicalStackWrite() ||
       !op.GeneralData() || op.left_view != RegisterView::kGeneral ||
       (op.bits != 32 && op.bits != 64) || binding.selected ||
       binding.member_address || binding.element_address || binding.carried_address ||
       binding.reuse_field_address || binding.entry_value || binding.dead)
     return kNone;
+  const std::span<const ScalarBinding> bindings(plan.bindings);
   const auto prior = bindings.first(site);
   const std::uint64_t mask = op.bits == 32 ? UINT32_MAX : UINT64_MAX;
   auto literal = [&](std::uint32_t name) -> std::optional<std::uint64_t> {
@@ -1265,6 +1276,7 @@ ScalarBinding::Reduction ReduceLiteral(const Operation& op, const ScalarBinding&
     if (!prior[root - 1].reuse_name) return {};
     const auto& producer = *graph[root - 1].operation;
     if (prior[root - 1].reduction == kZero) return 0;
+    if (prior[root - 1].reduction == kLiteral) return plan.LiteralAt(root - 1) & mask;
     if (producer.op == Op::kConstant) return producer.value & mask;
     return {};
   };
@@ -1273,6 +1285,21 @@ ScalarBinding::Reduction ReduceLiteral(const Operation& op, const ScalarBinding&
   // Do not strand a pending inline expression or change its grouping.
   for (auto name : {binding.left, binding.right})
     if (name && name <= prior.size() && prior[name - 1].inline_next) return kNone;
+  if (!op.flags && lhs && !op.left_extension.width && !op.right_extension.width) {
+    const bool insert = op.op == Op::kInsert && op.distance <= op.bits - 16 &&
+                        !(op.value & ~(std::uint64_t{0xffff} << op.distance));
+    const bool binary = (rhs || op.immediate) &&
+        (op.op == Op::kAdd || op.op == Op::kSub || op.op == Op::kAnd ||
+         op.op == Op::kOr || op.op == Op::kXor || op.op == Op::kAndNot ||
+         op.op == Op::kOrNot || op.op == Op::kXorNot);
+    if (insert || binary) {
+      const auto value = detail::ScalarTransfer::Evaluate(op, *lhs, rhs.value_or(0));
+      if (!value) return kZero;
+      plan.folded_literals.push_back({static_cast<std::uint32_t>(site), value});
+      return kLiteral;
+    }
+  }
+  if (op.immediate || op.distance) return kNone;
   const bool left = lhs == 0, right = rhs == 0;
   if (op.op == Op::kMultiplyAdd || op.op == Op::kMultiplySub) {
     const bool no_addend = op.extra == zero || literal(binding.accumulator) == 0;
@@ -1321,7 +1348,7 @@ void PlanValueReuse(ControlLayout& layout, std::span<const Point> graph, const R
   const auto& entry = layout.stateful;
   auto immutable = [](const ScalarBinding& binding) {
     return (binding.initialize || binding.local) && !binding.selected &&
-           (!binding.inline_next || binding.reduction == ScalarBinding::Reduction::kZero) &&
+           (!binding.inline_next || binding.ConstantResult()) &&
            !binding.entry_value && !binding.publish && !binding.dead &&
            !binding.direct_return && !binding.discard_result;
   };
@@ -1338,13 +1365,13 @@ void PlanValueReuse(ControlLayout& layout, std::span<const Point> graph, const R
       continue;
     }
     if (has_literal && (copy.left || copy.right) && graph[i].operation)
-      copy.reduction = ReduceLiteral(*graph[i].operation, copy, bindings, i, graph, roles.zero);
+      copy.reduction = ReduceLiteral(*graph[i].operation, copy, layout.scalars, i, graph, roles.zero);
     // Straight-line locals use the physical definition ID implicitly.
     if (!immutable(copy) || (copy.destination && copy.destination != i + 1) ||
         copy.carried_address || copy.member_address || copy.element_address ||
         entry.named_result == i || entry.Joins(graph[i].operation->dst)) continue;
     const auto& op = *graph[i].operation;
-    if (!op.flags && copy.reduction == ScalarBinding::Reduction::kZero && !entry.Aliases(op.dst)) {
+    if (!op.flags && copy.ConstantResult() && !entry.Aliases(op.dst)) {
       // Replace a single-use inline producer with the literal itself.
       // No earlier inline expression is pending, as checked in ReduceLiteral.
       copy.inline_next = false;

@@ -41,6 +41,16 @@ struct Probe {
 // layout, only the ordinary exit executes the subtraction before the join.
 std::vector<Probe> IntegerProbes() {
   std::vector<Probe> result{
+    {"movz x9,#1\nmovk x9,#2,lsl #16\nmovk x9,#3,lsl #32\nmovk x9,#4,lsl #48\nadds x0,x0,x9",
+     {"s.x9 = 1125912791875585ull;", "add_flags("}, {" & ~", "value1", "value2", "value3"}},
+    {"movn x9,#0\nmovk w9,#1,lsl #16\nadds x0,x0,x9", {"s.x9 = 131071u;"}, {" & ~"}},
+    {"mov w9,#1\nmovk x9,#2,lsl #48\nadds x0,x1,x9", {"562949953421313ull"}, {" & ~"}},
+    {"mov x9,#3\nadds x1,x0,x9\nmovk x9,#1,lsl #16\nadds x0,x1,x9",
+     {"3ull", "65539ull", "add_flags("}, {" & ~"}},
+    {"mov w9,#-2\nadd w9,w9,#4\nadds x0,x0,x9", {"s.x9 = 2u;"}, {"4294967294u + "}},
+    {"cbz x1,1f\nmov x9,#3\nb 2f\n1: mov x9,#4\n2: movk x9,#7,lsl #16\nadds x0,x0,x9",
+     {" & ~", "add_flags("}, {}},
+    {"movk x0,#1,lsl #16\nadds x0,x0,x1", {" & ~", "add_flags("}, {}},
     // Compare the entire register, then reduce in the consumer's width.
     {"cbz x1,1f\nmov w9,#13\nb 2f\n1: mov x9,#13\n2: adds x0,x0,x9",
      {"s.x9 = 13ull;", "add_flags("}, {" ? "}},
