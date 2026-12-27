@@ -589,6 +589,7 @@ void ReadingLocals(const string& cli, const string& compiler) {
       // A verified call followed by an unchecked step cannot seal the body.
       Function("unchecked_suffix", "blr x3\nsbfx x0,x0,#3,#9\nret") +
       Function("checked_suffix", "blr x3\nrev x0,x0\nret") +
+      Function("word_moves", "mov w1,w0\nmov x2,x0\nblr x3\nmov w0,w0\nret") +
       Function("permission_loop", "1: blr x3\nfmov s0,s1\ncbnz w0,1b\nret") +
       Function("compare_after", "blr x3\ncmp w1,w2\ncsel w0,w4,w5,lo\nret") +
       Function("compare_before", "cmp w1,w2\nblr x3\ncsel w0,w4,w5,lo\nret"));
@@ -641,6 +642,11 @@ int main() {
     return Read(fs::path("locals-out") / rows.at(name).at("reading").at("path").get<string>());
   };
   const auto after = read_view("compare_after"), before = read_view("compare_before");
+  const auto moves = read_view("word_moves");
+  Require(moves.find("s.x1 = u32(s.x0);") != string::npos &&
+          moves.find("s.x2 = s.x0;") != string::npos &&
+          moves.find("s.x0 = u32(s.x0);") != string::npos &&
+          moves.find("u32(u32(") == string::npos, moves);
   Require(after.find("u32(s.x1) < u32(s.x2)") != string::npos &&
           after.find("sub_flags(") != string::npos && before.find("!s.c") != string::npos &&
           before.find("u32(s.x1) < u32(s.x2)") == string::npos, after + before);

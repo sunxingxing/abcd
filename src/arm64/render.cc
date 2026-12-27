@@ -2446,7 +2446,7 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
       (o.field.width == 8 || o.field.width == 16 || o.field.width == 32);
   auto operand = [&](unsigned id, native::Extension extension,
                      std::uint32_t definition, unsigned bits, bool stack = false,
-                     bool subscript = false) {
+                     bool subscript = false, bool* register_word = nullptr) {
     // Guest array operators widen an unsigned word to u64. Require
     // actual word storage, not just a word view of a wide register.
     const bool word_index = subscript && bits == 64 && !extension.sign &&
@@ -2496,6 +2496,7 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
       value = ScalarRead(function.layout.scalars, id, bits, pending);
     } else {
       value = Reg(id, bits);
+      if (register_word) *register_word = bits == 32 && id != kRegisters.zero;
     }
     if (!extension.width) return value;
     return Transfer(bits, {0, 0, extension.width}, extension.sign,
@@ -2542,12 +2543,14 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
   const auto* slice = SliceAt(plan, index + 1);
   const auto* computed = !plan.pointee_elements.empty() && binding.left
                              ? ElementAt(plan, function.graph[index].Word(index) * 4) : nullptr;
+  bool right_word = false;
   auto right = o.op == Op::kMergeField ? operand(o.dst, {}, binding.right, o.bits)
                : o.op == Op::kExtractPair && !o.value
                    ? operand(o.right, {}, binding.left, o.bits)
                : o.immediate ? Constant(o.value, o.bits)
                : operand(o.right, o.right_extension, binding.right,
-                         o.RightRegisterBits(), o.right_stack, computed || joined || slice || element || local_element);
+                         o.RightRegisterBits(), o.right_stack, computed || joined || slice || element || local_element,
+                         &right_word);
   if (commute) left.swap(right);
   std::uint64_t factor = 0;
   if (computed || joined || slice) {
@@ -2637,6 +2640,17 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
   // A chain transfers its growing buffer through every left operand. Flag
   // writers still need the original operand below, even when Rd aliases it.
   using Reduction = native::ScalarBinding::Reduction;
+  // Only an unchanged W read carries its own zero extension through
+  // publication. A folded producer or an arithmetic result can be wider.
+  bool narrow_result = o.bits == 32;
+  auto expression = [&] {
+    if (right_word && !commute && o.RegisterMove(kRegisters.zero)) {
+      narrow_result = false;
+      return std::move(right);
+    }
+    return Expression(o, o.flags ? string(left) : std::move(left), right, accumulator,
+                      predicates, index);
+  };
   auto value = child ? SubobjectAddress(plan, child->view)
                : binding.reuse_field_address
                    ? ((plan.scalar_fields & (1u << o.left))
@@ -2653,8 +2667,7 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
                : factor ? std::move(left) + " * " + Constant(factor, o.bits)
                : o.DerivesFrameAddress() && !o.flags && !o.StackRegisterOffset()
                    ? Adjusted("s.sp", o.displacement)
-                   : Expression(o, o.flags ? string(left) : std::move(left), right, accumulator,
-                                predicates, index);
+               : expression();
   if (value.empty()) return {};
   if (binding.inline_next || expression_only) return value;
   if (o.LogicalStackWrite())
@@ -2697,7 +2710,7 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
     } else {
       if (binding.declares_mutable)
         result += LocalWidth(function, name) == 32 ? "u32 " : "u64 ";
-      if (o.bits == 32) value = "u32(" + value + ")";
+      if (narrow_result) value = "u32(" + value + ")";
     }
     result += LocalName(function, name) + " = " + value + ";";
     if (logical) result += "\n  logical_flags(s, " + LocalRead(function, name, o.bits) + ");";
@@ -2707,19 +2720,19 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
     const auto& plan = function.layout.scalars;
     const bool wide = o.dst == scalar.result_register ? plan.result_storage_bits == 64
         : (plan.wide_local_outputs & (std::uint32_t{1} << o.dst)) != 0;
-    if (wide && o.bits == 32) value = "u32(" + value + ")";
+    if (wide && narrow_result) value = "u32(" + value + ")";
     return (wide ? "const u64 " : "const u32 ") + ScalarStorage(&plan, o.dst) + " = " +
            value + ";";
   }
   if (function.layout.scalars.result_storage_bits || function.layout.scalars.local_outputs)
     return ScalarStorage(&function.layout.scalars, o.dst) + " = " +
-           (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
+           (narrow_result ? "u32(" + value + ")" : value) + ";";
   if (scalar.result_bits) return "return " + value + ";";
   if (logical) result = "logical_flags(s, " + value + ");";
   if (o.dst != kRegisters.zero) {
     if (!result.empty()) result += "\n  ";
     const auto& stateful = function.layout.stateful;
-    if (o.bits == 32) value = "u32(" + value + ")";
+    if (narrow_result) value = "u32(" + value + ")";
     if (stateful.named_result == index || stateful.Joins(o.dst))
       return result + NamedResult(stateful, value, index);
     const auto output = stateful.Aliases(o.dst) ? "inout" + to_string(o.dst) : Reg(o.dst, 64);
