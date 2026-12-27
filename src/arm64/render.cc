@@ -1276,7 +1276,28 @@ string ProgramAddress(const Operation& op, std::size_t offset) {
   return Adjusted(address, op.displacement);
 }
 
-string SystemAccessStatement(const Operation& op) {
+// Only residual gotos can bypass initialization. They are emitted in
+// physical order, so their furthest target proves whether a jump crosses
+// this declaration. Structured transfers never add a raw label.
+struct PairLoads {
+  std::size_t emitted = 0;
+  std::size_t jump_end = 0;
+
+  template <class Assign>
+  string Read(std::size_t site, const string& call, bool first, bool second, Assign assign) {
+    const auto name = ++emitted == 1 ? "pair" : "pair" + to_string(emitted);
+    const bool scoped = site < jump_end;
+    const auto line = scoped ? "\n    " : "\n  ";
+    string statement = scoped ? "{\n    " : "";
+    statement += "const auto " + name + " = " + call + ";";
+    if (first) statement += line + assign(0, name + "[0]");
+    if (second) statement += line + assign(1, name + "[1]");
+    if (scoped) statement += "\n  }";
+    return statement;
+  }
+};
+
+string SystemAccessStatement(const Operation& op, std::size_t site, PairLoads& pairs) {
   if (op.op == Op::kWriteProcessorState)
     return "s.write_processor_state(" + to_string(op.value >> 4) + ", " +
            to_string(op.value & 15) + ");";
@@ -1297,8 +1318,10 @@ string SystemAccessStatement(const Operation& op) {
   const auto args = to_string(op.value) + ", " + to_string(rt);
   if (op.op == Op::kSystemReadPair) {
     // Evaluate both halves before committing either register.
-    return "{ const auto pair = s.read_system_pair(" + args + "); " +
-           Reg(rt, 64) + " = pair[0]; " + Reg(op.SecondResult(), 64) + " = pair[1]; }";
+    return pairs.Read(site, "s.read_system_pair(" + args + ")", true, true,
+                      [&](unsigned half, const string& value) {
+                        return Reg(half ? op.SecondResult() : rt, 64) + " = " + value + ";";
+                      });
   }
   if (op.op == Op::kSystemInstructionResult) {
     const auto call = "s.system_result(" + args + ");";
@@ -1861,31 +1884,10 @@ string NamedResult(const native::StatefulPlan& plan, const string& value,
   return statement;
 }
 
-// Pair transfers take one snapshot even when the first destination
-// aliases the address register. A forward jump must not cross a new
-// initialized local. Inspect labels once, only for functions with pairs.
-struct PairLoadNames {
-  std::size_t emitted = 0;
-  std::size_t last_label = 0;
-
-  string Next(const native::ControlLayout& plan, std::size_t site) {
-    if (!emitted && plan.ranges.empty()) {
-      for (auto i = plan.points.size(); i > site + 1; --i) {
-        if (plan.points[i - 1].label) {
-          last_label = i - 1;
-          break;
-        }
-      }
-    }
-    ++emitted;
-    return emitted == 1 ? "pair" : "pair" + to_string(emitted);
-  }
-};
-
 string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                        std::size_t offset, const native::FrameAccess* slot,
                        const native::StructuredFunction& function,
-                       const native::AddressUse* use, std::size_t site, PairLoadNames& pairs) {
+                       const native::AddressUse* use, std::size_t site, PairLoads& pairs) {
   const auto& plan = function.layout;
   const auto& access = op.memory;
   if (access.Authenticated()) return AuthenticatedLoad(op, order);
@@ -2168,16 +2170,11 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   if (op.ConditionalStore() && access.status != kRegisters.zero) {
     statement = Reg(access.status, 64) + " = u32(" + call + ");";
   } else if (load && access.pair) {
-    const auto name = pairs.Next(plan, site);
-    const bool scoped = site < pairs.last_label;
-    const auto line = scoped ? "\n    " : "\n  ";
-    if (scoped) statement = "{\n    ";
-    statement += "const auto " + name + " = " + call + ";";
-    if (!op.GeneralData() || op.dst != kRegisters.zero)
-      statement += line + assign(op.dst, name + "[0]");
-    if (!op.GeneralData() || access.second != kRegisters.zero)
-      statement += line + assign(access.second, name + "[1]");
-    if (scoped) statement += "\n  }";
+    statement = pairs.Read(site, call, !op.GeneralData() || op.dst != kRegisters.zero,
+                           !op.GeneralData() || access.second != kRegisters.zero,
+                           [&](unsigned half, string value) {
+                             return assign(half ? access.second : op.dst, std::move(value));
+                           });
   } else
     statement = load && !access.discard_result ? assign(op.dst, call) : call + ";";
   // Keep the faulting access before writeback. Aliasing a writeback
@@ -3001,7 +2998,7 @@ native::Result Render(const native::StructuredFunction& function) {
   using native::Transfer;
   native::PredicateCursor predicate_cursor(function, kRegisters);
   const auto& [graph, plan, count, order, cleanups, cleanup_body] = function;
-  PairLoadNames pairs;
+  PairLoads pairs;
   const auto& layout = plan.points;
   const bool transformed_read = plan.load_result && plan.scalars.read_transform_bits;
   const bool structured_read = transformed_read && !plan.points.empty();
@@ -3674,7 +3671,7 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.SystemAccess()) {
-      const auto statement = SystemAccessStatement(o);
+      const auto statement = SystemAccessStatement(o, i, pairs);
       if (statement.empty())
         return Failure{point.Word(i) * 4, "unsupported_system_register", artifact::Stage::kRender};
       emit("  " + statement + "\n");
@@ -4032,6 +4029,7 @@ native::Result Render(const native::StructuredFunction& function) {
       if (point.target == i + 1) continue;
       const auto prefix =
           o.op == Op::kBranch ? string{} : "if (" + BranchPredicate(predicate_cursor, i) + ") ";
+      pairs.jump_end = std::max(pairs.jump_end, point.target);
       emit("  " + prefix + "goto block_" +
            to_string(graph[point.target].Word(point.target)) + ";\n");
       continue;

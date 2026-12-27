@@ -8354,6 +8354,15 @@ void TestPairLoadScopes() {
   const auto linear = render();
   CHECK(linear.find("{constautopair") == std::string::npos);
   CHECK(linear.find("s.x1=pair[1];constautopair2=s.load_pair_le<64>(s.x0,") != std::string::npos);
+  // The first pair precedes the branch and cannot be skipped. Only
+  // the second declaration is inside the jump interval.
+  std::swap(graph[0], graph[1]);
+  graph[1].target = 3;
+  plan.points[3].label = true;
+  const auto split = render();
+  CHECK(split.find("{constautopair=") == std::string::npos);
+  CHECK(split.find("gotoblock_3;{constautopair2=") != std::string::npos);
+  CHECK(split.find("s.x1=pair2[1];}block_3:;") != std::string::npos);
 }
 
 void TestPairStoreIdentity() {

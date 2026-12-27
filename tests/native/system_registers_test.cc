@@ -11,6 +11,66 @@ namespace fs = std::filesystem;
 using namespace cli_fixture;
 using Json = nlohmann::json;
 
+// A system trap and a memory fault must both leave the entire destination
+// pair untouched. The second system read must not reuse the first result.
+static void CheckPairSnapshots(const string& cli, const string& compiler) {
+  std::ofstream("pairs.S") << R"(
+.text
+.type mixed,%function
+mixed:
+  .inst 0xd5700000
+  ldp x2,x3,[x4]
+  .inst 0xd5700000
+  ret
+.size mixed,.-mixed
+)";
+  RunTo({"ccache", "aarch64-linux-gnu-gcc", "-c", "pairs.S", "-o", "pairs.o"});
+  RunTo({cli, "d", "pairs.o", "-o", "pairs", "--target-profile", "arm64+sysreg128",
+         "--require-complete", "--json"}, "pairs.json");
+  const auto code = Read("pairs/function_0.pseudo.c");
+  Require(code.find("const auto pair = s.read_system_pair(") != string::npos &&
+              code.find("const auto pair2 = s.load_pair_le<64>(") != string::npos &&
+              code.find("const auto pair3 = s.read_system_pair(") != string::npos &&
+              code.find("{ const auto pair") == string::npos, code);
+  std::ofstream("pairs.cc") << R"cpp(
+#include <array>
+using u64 = unsigned long long;
+struct RegisterState {
+  u64 x0 = 1, x1 = 2, x2 = 3, x3 = 4, x4 = 40;
+  unsigned count = 0, fault = 0;
+  auto snapshot() {
+    if (++count == fault) throw count;
+    return std::array<u64, 2>{10ull * count, 10ull * count + 1};
+  }
+  auto read_system_pair(unsigned id, unsigned rt) {
+    if (id != 32768 || rt || (count != 0 && count != 2)) throw 9u;
+    return snapshot();
+  }
+  template<unsigned Bits> auto load_pair_le(u64 address, bool stack, bool tagged) {
+    static_assert(Bits == 64);
+    if (count != 1 || address != 40 || stack || !tagged) throw 9u;
+    return snapshot();
+  }
+};
+)cpp" << code << R"cpp(
+int main() {
+  for (unsigned fault = 0; fault <= 3; ++fault) {
+    RegisterState s;
+    s.fault = fault;
+    unsigned caught = 0;
+    try { function_0(s); } catch (unsigned site) { caught = site; }
+    const unsigned first = !fault ? 30 : fault == 1 ? 1 : 10;
+    const unsigned second = !fault || fault == 3 ? 20 : 3;
+    if (fault != caught || s.count != (fault ? fault : 3) || s.x4 != 40 ||
+        s.x0 != first || s.x1 != first + 1 || s.x2 != second || s.x3 != second + 1) return 1;
+  }
+}
+)cpp";
+  RunTo({"ccache", compiler, "-std=c++20", "-c", "pairs.cc", "-o", "pairs_host.o"});
+  RunTo({compiler, "pairs_host.o", "-o", "pairs_host"});
+  RunTo({"./pairs_host"});
+}
+
 int main(int argc, char** argv) try {
   Require(argc == 3, "expected CLI and C++ compiler");
   for (auto tool : {"ccache", "aarch64-linux-gnu-gcc", "aarch64-linux-gnu-ld",
@@ -22,6 +82,7 @@ int main(int argc, char** argv) try {
   }
   const auto cli = fs::canonical(argv[1]).string();
   Workspace workspace;
+  CheckPairSnapshots(cli, argv[2]);
   // The guest has no runtime using its thread pointer. Capture all three
   // live general registers after the write, read and reset sequence.
   std::ofstream("guest.S") << R"(
