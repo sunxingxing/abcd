@@ -870,7 +870,7 @@ string MemoryOperand(const artifact::MemoryParameters& inputs, unsigned reg, uns
 
 string Predicate(const Operation& o,
                  const native::StructuredFunction* function = nullptr,
-                 std::size_t index = 0, std::uint32_t pending = 0) {
+                 std::size_t index = 0, std::uint32_t pending = 0, bool negate = false) {
   const auto* plan = function ? &function->layout.scalars : nullptr;
   const auto binding = plan && !plan->bindings.empty()
                            ? plan->bindings[index]
@@ -904,18 +904,18 @@ string Predicate(const Operation& o,
     using Relation = native::IntegerRelation;
     switch (o.relation) {
       case Relation::kEqual:
-        return left + " == " + right;
+        return left + (negate ? " != " : " == ") + right;
       case Relation::kNotEqual:
-        return left + " != " + right;
+        return left + (negate ? " == " : " != ") + right;
       case Relation::kGreater:
-        return left + " > " + right;
+        return left + (negate ? " <= " : " > ") + right;
       case Relation::kGreaterEqual:
-        return left + " >= " + right;
+        return left + (negate ? " < " : " >= ") + right;
       case Relation::kLess:
-        return left + " < " + right;
+        return left + (negate ? " >= " : " < ") + right;
     }
   }
-  if (o.op == Op::kLandingIs) return "landing == " + Constant(o.value, 64);
+  if (o.op == Op::kLandingIs) return (negate ? "landing != " : "landing == ") + Constant(o.value, 64);
   if (o.op == Op::kFloatConditionalCompare || o.op == Op::kFloatSelect ||
       o.op == Op::kConditional || o.op == Op::kCompareAdd ||
       o.op == Op::kCompareSub || o.op == Op::kSelect ||
@@ -937,17 +937,19 @@ string Predicate(const Operation& o,
                                      "s.z || s.n != s.v",
                                      "true",
                                      "true"};
-    return tests[o.condition];
+    // AL and NV are both unconditional. Only 0..13 form inverse pairs.
+    if (o.condition >= 14) return negate ? "false" : "true";
+    return tests[o.condition ^ unsigned(negate)];
   }
   auto value = read(o.left, binding.left);
   if (o.op == Op::kBitClear || o.op == Op::kBitSet)
     value = "(" + value + " & " +
             Constant(std::uint64_t{1} << o.value, o.bits) + ")";
-  return value +
-         ((o.op == Op::kBitClear || o.op == Op::kZero) ? " == 0" : " != 0");
+  const bool zero = o.op == Op::kBitClear || o.op == Op::kZero;
+  return value + (zero != negate ? " == 0" : " != 0");
 }
 
-enum class PredicateContext { kDirect, kLeaf, kSingleGuard };
+enum class PredicateContext { kDirect, kLeaf };
 string ProvenPredicate(native::PredicateCursor& predicates, std::size_t site,
                        unsigned condition, PredicateContext context) {
   const auto& function = predicates.function;
@@ -991,8 +993,7 @@ string BranchPredicate(native::PredicateCursor& predicates, std::size_t site,
   const auto& op = *function.graph[site].operation;
   auto proven = ProvenPredicate(predicates, site, op.condition ^ unsigned(negate), context);
   if (!proven.empty()) return proven;
-  auto test = Predicate(op, &function, site, pending);
-  if (negate) return "!(" + test + ")";
+  auto test = Predicate(op, &function, site, pending, negate);
   return context == PredicateContext::kDirect ? std::move(test) : "(" + test + ")";
 }
 
@@ -3219,7 +3220,7 @@ native::Result Render(const native::StructuredFunction& function) {
       if (o.op != Op::kBranch) {
         line += step.transfer == Transfer::kWhile ? "while (" : "if (";
         AppendPredicate(line, predicate_cursor, i, false, 0, step.after == native::PredicateJoin::kLeaf
-            ? PredicateContext::kSingleGuard : PredicateContext::kLeaf);
+            ? PredicateContext::kDirect : PredicateContext::kLeaf);
         line += ") ";
       }
       if (guard) {

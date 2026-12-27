@@ -30,6 +30,7 @@ struct Probe {
   string body;
   std::vector<string> required, excluded;
   bool stateful = true;
+  bool scalar = false;
 };
 
 // The body precedes the loop header in physical order. In the third
@@ -37,10 +38,10 @@ struct Probe {
 std::vector<Probe> IntegerProbes() {
   std::vector<Probe> result{
     {"mov x1,#4\nb 2f\n1: add x0,x0,#1\nsub x1,x1,#1\n2: cbnz x1,1b\nadds x0,x0,#9",
-     {"while ((value1 != 0))", "value1 = value1 - 1ull;", "s.x1 = value1;", "u64& inout0"},
+     {"while (value1 != 0)", "value1 = value1 - 1ull;", "s.x1 = value1;", "u64& inout0"},
      {"goto ", "block_", "break;"}},
     {"mov x1,#4\nb 2f\n1: add x0,x0,#1\nsub x1,x1,#1\ncbz x0,3f\n2: cbnz x1,1b\n3: adds x0,x0,#9",
-     {"while ((value1 != 0))", "s.x1 = value1;", "break;", "inout0 == 0"}, {"goto ", "block_"}},
+     {"while (value1 != 0)", "s.x1 = value1;", "break;", "inout0 == 0"}, {"goto ", "block_"}},
     {"mov x1,#4\nb 2f\n1: add x0,x0,#1\nsub x1,x1,#1\ncbz x0,3f\n2: cbnz x1,1b\n"
      "sub x0,x0,#5\n3: adds x0,x0,#9",
      {"for (;;)", "break;", "inout0 - 5ull", "continue;"}, {"goto ", "block_"}},
@@ -144,11 +145,49 @@ std::vector<Probe> IntegerProbes() {
   // The unchanged arm preserves the physical input. Without entry
   // snapshots the flag remains the only proven branch operand.
   result.push_back({"cmp x0,x1\nb.hs 1f\nadd x0,x0,#3\n1: nop",
-                    {"sub_flags(s, s.x0, s.x1)", "if (!(s.c))"}, {"s.x0 < s.x1"}, false});
+                    {"sub_flags(s, s.x0, s.x1)", "if (!s.c)"}, {"s.x0 < s.x1"}, false});
   // Both arms define the result. Rendering fallthrough must invert
   // the relation without changing its unsigned interpretation.
   result.push_back({"cmp x0,x1\nb.hs 1f\nadd x0,x1,#3\nb 2f\n1: sub x0,x1,#2\n2: nop",
                     {"sub_flags(", " < ", "if ("}, {"s.c"}});
+  // A single guard owns its parentheses. The leaf direction is independent
+  // of the orientation of a surrounding short-circuit group.
+  result.push_back({"cbz x0,1f\nadd x0,x0,#3\ncbz x1,2f\nsub x0,x0,x1\nb 2f\n1: ret\n2: add x0,x0,#5",
+                    {"if (result == 0) {", "    return result;"}, {"goto ", "block_", "} else {"}, false, true});
+  const string loops = "mov x1,#2\n1: cbz x1,4f\nmov x0,#2\n2: cbz x0,3f\nb.eq 4f\n";
+  const string latch = "sub x0,x0,#1\nb 2b\n3: sub x1,x1,#1\nadd x0,x0,#5\nb 1b\n4: ";
+  result.push_back({loops + "b.mi 4f\n" + latch + "adds x0,x0,#9",
+                    {"[&] {", "while (", "(s.z) || (s.n)", "}();", "add_flags("},
+                    {"goto ", "block_", "break;"}, false});
+  result.push_back({"mov x1,#3\n1: cbz x1,9f\n2: tbz x1,#0,4f\n3: tbz x1,#1,5f\nb.eq 9f\n"
+                    "sub x1,x1,#2\nb 3b\n5: sub x1,x1,#1\nadd x0,x0,#2\nb 2b\n"
+                    "4: mov x1,#0\nadd x0,x0,#3\nb 1b\n9: adds x0,x0,#9",
+                    {"[&] {", "        while (", "}();"}, {"goto ", "block_"}, false});
+  result.push_back({loops + latch + "nop", {"    while (", "if (s.z) return;"}, {"goto ", "break;"}, false});
+  result.push_back({loops + latch + "adds x0,x0,#9", {"[&] {", "while (", "if (s.z)", "}();"},
+                    {"goto ", "block_", "break;"}, false});
+  result.push_back({loops + "b.mi 3f\n" + latch + "adds x0,x0,#9",
+                    {"[&] {", "break;", "if (s.z)", "if (s.n)", "}();"}, {"goto ", "block_"}, false});
+  result.push_back({"b.mi 1f\nadd x0,x0,#3\ncbz x0,1f\ncbz x1,2f\n1: tbz x0,#3,2f\nsub x0,x0,#1\n2: nop",
+                    {"    if (", " && ", ") return;", "\n  }\n  if ((u32(s.x0) & 8u) != 0)"},
+                    {"goto ", "if (!("}, false});
+  result.push_back({"add x0,x0,#1\ncbz x0,1f\nsub x0,x0,#1\n1: eor x0,x0,x1",
+                    {"value1 = result + 1ull;", "value1 != 0", "result = value1 ^ input1;"},
+                    {"if (result != 0)"}, false, true});
+  result.push_back({"add w0,w1,#1\ncbz x0,1f\nmov w0,#7\nret\n1: mov w0,#9",
+                    {"const u32 value1 = input1 + 1u;", "u64(value1) != 0", "return result;"},
+                    {"input0"}, false, true});
+  result.push_back({"add x0,x1,#1\ncbnz x0,1f\nmov x0,#3\n1: nop",
+                    {"result = input1 + ", "result == 0", "return result;"}, {"u64 value"}, false, true});
+  // Each input flag tuple is exercised, including the cases where only
+  // one side of a compound unsigned or signed condition holds.
+  constexpr const char* inverse[]{"!s.z", "s.z", "!s.c", "s.c", "!s.n", "s.n", "!s.v", "s.v",
+                                  "!s.c || s.z", "s.c && !s.z", "s.n != s.v", "s.n == s.v",
+                                  "s.z || s.n != s.v", "!s.z && s.n == s.v"};
+  static_assert(std::size(inverse) == std::size(conditions));
+  for (unsigned i = 0; i < std::size(conditions); ++i)
+    result.push_back({string("b.") + conditions[i] + " 1f\nadd x0,x0,#3\n1: nop",
+                      {string("if (") + inverse[i] + ")"}, {"if (!("}, false});
   return result;
 }
 const auto probes = IntegerProbes();
@@ -217,21 +256,35 @@ Exported Export(const string& cli, const string& directory, bool profile) {
   const auto rows = Json::parse(cli_fixture::Read(fs::path(directory) / "manifest.json")).at("entries");
   Require(report.at("written") == probes.size() && rows.size() == probes.size(), report.dump());
   Exported result;
+  string mismatches;
   for (std::size_t i = 0; i < probes.size(); ++i) {
     const auto& row = rows.at(i);
     const auto symbol = "probe" + to_string(i);
     Require(row.at("symbol") == symbol && row.at("id") == "function_" + to_string(i) &&
-                row.contains("source") && !row.contains("refused") && !row.contains("scalar_projection"),
+                row.contains("source") && !row.contains("refused") &&
+                row.contains("scalar_projection") == probes[i].scalar,
             row.dump());
     const auto source = cli_fixture::Read(fs::path(directory) / row.at("source").get<string>());
-    for (const auto& token : probes[i].required)
-      Require(source.find(token) != string::npos, symbol + " missing " + token + "\n" + source);
+    const auto before = mismatches.size();
+    for (const auto& token : probes[i].required) {
+      if (source.find(token) == string::npos) mismatches += symbol + " missing " + token + "\n";
+      if (token == "[&] {") {
+        const auto open = source.find(token), close = source.find("}();");
+        const auto exit = source.find("return;");
+        if (!(open < exit && exit < close && close < source.find("add_flags(") &&
+              source.find("add_flags(") != string::npos && open == source.rfind(token) &&
+              close == source.rfind("}();")))
+          mismatches += symbol + " misplaced loop completion\n";
+      }
+    }
     for (const auto& token : probes[i].excluded)
-      Require(source.find(token) == string::npos, symbol + " unexpected " + token + "\n" + source);
+      if (source.find(token) != string::npos) mismatches += symbol + " unexpected " + token + "\n";
+    if (before != mismatches.size()) mismatches += source + "\n";
     Require(row.contains("stateful_interface") == probes[i].stateful, row.dump());
     result.interfaces.push_back(probes[i].stateful ? row.at("stateful_interface") : Json(nullptr));
     result.program += source + '\n';
   }
+  Require(mismatches.empty(), mismatches);
   return result;
 }
 

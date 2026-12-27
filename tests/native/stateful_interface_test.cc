@@ -1670,8 +1670,8 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
   }
   if (symbol == "outer_exit") {
     Require(entry.result_bits == 64 && entry.wide_inputs == 6 &&
-                source.text.find("[&] {") < source.text.find("if ((input2") &&
-                source.text.find("if ((input2") != string::npos,
+                source.text.find("[&] {") < source.text.find("if (input2") &&
+                source.text.find("if (input2") != string::npos,
             symbol + ": missing parameter for nested control flow\n" + source.text);
     return;
   }

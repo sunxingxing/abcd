@@ -2239,12 +2239,12 @@ int main(int argc, char** argv) try {
       {Kind::Expression, prepare, "cbnz x1,1f\ncbnz x0,1f\n" + arms, 40, 4, 0,
        "return ((input1 != 0) || (input0 != 0)) ? input0 - input1 : input0 + input1;"},
       {Kind::Expression, prepare, "cbz x1,3f\ncbnz x0,1f\n" + arms, 40, 4, 0,
-       "return (!(input1 == 0) && (input0 != 0)) ? input0 - input1 : input0 + input1;"},
+       "return ((input1 != 0) && (input0 != 0)) ? input0 - input1 : input0 + input1;"},
       {Kind::Expression, prepare, "cbnz x1,3f\ncbnz x0,1f\n" + arms, 48, 4, 0,
-       "return (!(input1 != 0) && (input0 != 0)) ? input0 - input1 : input0 + input1;"},
+       "return ((input1 == 0) && (input0 != 0)) ? input0 - input1 : input0 + input1;"},
       // The last condition is true for X1 = 4, but the first branch bypasses the whole OR.
       {Kind::Expression, prepare, "cbnz w1,3f\ncbz x0,1f\ncbnz x1,1f\n" + arms, 48, 4, 0,
-       "return (!(u32(input1) != 0) && ((input0 == 0) || (input1 != 0))) ? "
+       "return ((u32(input1) == 0) && ((input0 == 0) || (input1 != 0))) ? "
        "input0 - input1 : input0 + input1;"},
       // Keep the selected value available to the shared suffix, including repeated reads.
       {Kind::Expression, prepare, "cbz x1,1f\n" + arms + "\nmul x0,x0,x1", 192, 4, 0,
@@ -2435,17 +2435,17 @@ int main(int argc, char** argv) try {
        "const u64 value3 = ((input1 != 0) || (input0 != 0)) ? input0 - input1 : input0 + input1;"},
       {Kind::Private, prepare, "cbz x1,3f\ncbnz x0,1f\n" + guarded_square,
        1600, 4, 5, "value3 * value3;", 41, 1, false,
-       "const u64 value3 = (!(input1 == 0) && (input0 != 0)) ? input0 - input1 : input0 + input1;"},
+       "const u64 value3 = ((input1 != 0) && (input0 != 0)) ? input0 - input1 : input0 + input1;"},
       {Kind::Private, prepare, "cbnz x1,3f\ncbnz x0,1f\n" + guarded_square,
        2304, 4, 5, "value3 * value3;", 41, 1, false,
-       "const u64 value3 = (!(input1 != 0) && (input0 != 0)) ? input0 - input1 : input0 + input1;"},
+       "const u64 value3 = ((input1 == 0) && (input0 != 0)) ? input0 - input1 : input0 + input1;"},
       {Kind::Private, prepare, "cbnz w1,3f\ncbz x0,1f\ncbnz x1,1f\n" + guarded_square,
        2304, 4, 5, "value4 * value4;", 41, 1, false,
-       "const u64 value4 = (!(u32(input1) != 0) && ((input0 == 0) || (input1 != 0))) ? "
+       "const u64 value4 = ((u32(input1) == 0) && ((input0 == 0) || (input1 != 0))) ? "
        "input0 - input1 : input0 + input1;"},
       {Kind::Private, prepare, "cbz w1,3f\ncbz x0,1f\ncbnz x1,1f\n" + guarded_square,
        1600, 4, 5, "value4 * value4;", 41, 1, false,
-       "const u64 value4 = (!(u32(input1) == 0) && ((input0 == 0) || (input1 != 0))) ? "
+       "const u64 value4 = ((u32(input1) != 0) && ((input0 == 0) || (input1 != 0))) ? "
        "input0 - input1 : input0 + input1;"},
       // The outer guard may skip the entire square while still publishing X2.
       {Kind::Private, prepare, "cbz x1,3f\n" + nested_square,

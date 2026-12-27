@@ -764,6 +764,17 @@ def compare_integer_execution():
         "ccmp x0, x1, #15, al\nadc x0, x1, x1",
         "ccmp x0, x1, #0, gt\nccmp x0, #7, #0, gt\nccmp x1, #3, #0, eq\nadc x0, x0, x1",
         "ccmn x0, #0, #13, ne\ncsel x0, x1, x0, mi",
+        # Layout checks moved to stateful_integer_test.cc. Retain register differentials here.
+        "mov x1,#2\n1: cbz x1,4f\nmov x0,#2\n2: cbz x0,3f\nb.eq 4f\nb.mi 4f\nsub x0,x0,#1\nb 2b\n3: sub x1,x1,#1\nadd x0,x0,#5\nb 1b\n4: adds x0,x0,#9",
+        "cbz x0,1f\nadd x0,x0,#3\ncbz x1,2f\nsub x0,x0,x1\nb 2f\n1: ret\n2: add x0,x0,#5",
+        "mov x1,#2\n1: cbz x1,4f\nmov x0,#2\n2: cbz x0,3f\nb.eq 4f\nsub x0,x0,#1\nb 2b\n3: sub x1,x1,#1\nadd x0,x0,#5\nb 1b\n4: nop",
+        "mov x1,#2\n1: cbz x1,4f\nmov x0,#2\n2: cbz x0,3f\nb.eq 4f\nsub x0,x0,#1\nb 2b\n3: sub x1,x1,#1\nadd x0,x0,#5\nb 1b\n4: adds x0,x0,#9",
+        "mov x1,#2\n1: cbz x1,4f\nmov x0,#2\n2: cbz x0,3f\nb.eq 4f\nb.mi 3f\nsub x0,x0,#1\nb 2b\n3: sub x1,x1,#1\nadd x0,x0,#5\nb 1b\n4: adds x0,x0,#9",
+        "mov x1,#3\n1: cbz x1,9f\n2: tbz x1,#0,4f\n3: tbz x1,#1,5f\nb.eq 9f\nsub x1,x1,#2\nb 3b\n5: sub x1,x1,#1\nadd x0,x0,#2\nb 2b\n4: mov x1,#0\nadd x0,x0,#3\nb 1b\n9: adds x0,x0,#9",
+        "b.mi 1f\nadd x0,x0,#3\ncbz x0,1f\ncbz x1,2f\n1: tbz x0,#3,2f\nsub x0,x0,#1\n2: nop",
+        "add x0,x0,#1\ncbz x0,1f\nsub x0,x0,#1\n1: eor x0,x0,x1",
+        "add w0,w1,#1\ncbz x0,1f\nmov w0,#7\nret\n1: mov w0,#9",
+        "add x0,x1,#1\ncbnz x0,1f\nmov x0,#3\n1: nop",
     ])
     # Verify the selected layout as well as its executable effects. Every
     # loop has a bounded input in the assembly itself.
@@ -782,9 +793,6 @@ def compare_integer_execution():
          (" || ", "    return result;", "value5 = value8 ^ input1;"), ("goto ", "block_", "} else {")),
         # The compound exit skips the outer latch but still reaches adds.
         # A local break or a return from the function would both be wrong.
-        ("mov x1,#2\n1: cbz x1,4f\nmov x0,#2\n2: cbz x0,3f\nb.eq 4f\nb.mi 4f\nsub x0,x0,#1\nb 2b\n3: sub x1,x1,#1\nadd x0,x0,#5\nb 1b\n4: adds x0,x0,#9",
-         ("[&s] {", "while (", "(s.z) || (s.n)", "}();", "add_flags("),
-         ("goto ", "block_", "break;")),
         # Physical permutation of one straight path, with noncommuting
         # operations so the wrong traversal changes execution.
         ("b 2f\n1: eor x0,x0,x1\nb 3f\n2: add x0,x0,#1\nb 1b\n3: sub x0,x0,#3",
@@ -798,8 +806,6 @@ def compare_integer_execution():
          ("} else {", " && "), ("goto ", "block_")),
         # A terminal sibling has a different completion. It must remain
         # a private early return, never an else arm with a normal join.
-        ("cbz x0,1f\nadd x0,x0,#3\ncbz x1,2f\nsub x0,x0,x1\nb 2f\n1: ret\n2: add x0,x0,#5",
-         ("if ((result == 0)) {", "    return result;"), ("goto ", "block_", "} else {")),
         # Both paths of the nested decision end at the outer closing jump.
         ("cbz x0,1f\nadd x0,x0,#3\ncbz x1,2f\nsub x0,x0,x1\n2: b 3f\n1: mov x0,#9\n3: add x0,x0,#5",
          ("} else {", "    if ("), ("goto ", "block_")),
@@ -837,18 +843,10 @@ def compare_integer_execution():
          ("    while (",), ("goto ",)),
         # The conditional exit belongs to the outer loop. A plain break
         # would run the outer continuation and change x0.
-        ("mov x1,#2\n1: cbz x1,4f\nmov x0,#2\n2: cbz x0,3f\nb.eq 4f\nsub x0,x0,#1\nb 2b\n3: sub x1,x1,#1\nadd x0,x0,#5\nb 1b\n4: nop",
-         ("    while (", "if ((s.z)) return;"), ("goto ", "break;")),
         ("mov x1,#2\n1: cbz x1,4f\nmov x0,#2\n2: cbz x0,3f\nb.eq 4f\ntbz x0,#1,5f\nb.mi 4f\n5: nop\nsub x0,x0,#1\nb 2b\n3: sub x1,x1,#1\nadd x0,x0,#5\nb 1b\n4: nop\nb 6f\n6: nop",
          ("    while (", " || ", " && ", ") return;"), ("goto ", "break;")),
-        ("mov x1,#2\n1: cbz x1,4f\nmov x0,#2\n2: cbz x0,3f\nb.eq 4f\nsub x0,x0,#1\nb 2b\n3: sub x1,x1,#1\nadd x0,x0,#5\nb 1b\n4: adds x0,x0,#9",
-         ("[&s] {", "while (", "if ((s.z))", "}();"), ("goto ", "block_", "break;")),
         # Two distinct completion targets, local break and enclosing exit.
-        ("mov x1,#2\n1: cbz x1,4f\nmov x0,#2\n2: cbz x0,3f\nb.eq 4f\nb.mi 3f\nsub x0,x0,#1\nb 2b\n3: sub x1,x1,#1\nadd x0,x0,#5\nb 1b\n4: adds x0,x0,#9",
-         ("[&s] {", "break;", "if ((s.z))", "if ((s.n))", "}();"), ("goto ", "block_")),
         # A single exit may skip more than one enclosing latch.
-        ("mov x1,#3\n1: cbz x1,9f\n2: tbz x1,#0,4f\n3: tbz x1,#1,5f\nb.eq 9f\nsub x1,x1,#2\nb 3b\n5: sub x1,x1,#1\nadd x0,x0,#2\nb 2b\n4: mov x1,#0\nadd x0,x0,#3\nb 1b\n9: adds x0,x0,#9",
-         ("[&s] {", "        while (", "}();"), ("goto ", "block_")),
         # Independent completions with distinct side effects must not be
         # captured by a local return to the shared suffix.
         ("mov x1,#2\n1: cbz x1,4f\nmov x0,#2\n2: cbz x0,3f\nb.eq 4f\nb.mi 5f\nsub x0,x0,#1\nb 2b\n3: sub x1,x1,#1\nadd x0,x0,#5\nb 1b\n4: adds x0,x0,#9\nret\n5: sub x0,x0,#1",
@@ -866,8 +864,6 @@ def compare_integer_execution():
          (" || ", " && ", "} else {"), ("    if (", "goto ")),
         # Entering the final test from a different path must split the
         # expression. Neither arithmetic update may cross that boundary.
-        ("b.mi 1f\nadd x0,x0,#3\ncbz x0,1f\ncbz x1,2f\n1: tbz x0,#3,2f\nsub x0,x0,#1\n2: nop",
-         ("    if (", " && ", ") return;", "\n  }\n  if (!((u32(s.x0) & 8u)"), ("goto ",)),
         ("mov x1,#4\n3: cbz x0,1f\ncbz x1,2f\n1: cbz x1,2f\nadd x0,x0,#1\nsub x1,x1,#1\nb 3b\n2: nop",
          ("while (", " || ", " && "), ("goto ", "break;")),
         ("mov x1,#3\n1: cbz x1,3f\ncbz x0,2f\ntbz x0,#1,3f\n2: sub x1,x1,#1\nadd x0,x0,#1\nb 1b\n3: nop",
@@ -942,17 +938,10 @@ def compare_integer_execution():
          ("u32 value2;", "result = u64(value2) ^ input1;"), ()),
         ("cbz x1,1f\nadd x0,x0,#5\n1: eor x0,x0,x1",
          ("result = result ^ input1;",), ("u64 value",)),
-        ("add x0,x0,#1\ncbz x0,1f\nsub x0,x0,#1\n1: eor x0,x0,x1",
-         ("value1 = result + 1ull;", "value1 == 0", "result = value1 ^ input1;"),
-         ("if (!(result == 0))",)),
         # A predicate can be the only use. Both arms overwrite the result.
-        ("add w0,w1,#1\ncbz x0,1f\nmov w0,#7\nret\n1: mov w0,#9",
-         ("const u32 value1 = input1 + 1u;", "u64(value1) == 0", "return result;"), ("input0",)),
         ("add x0,x1,#1\ntbz x0,#7,1f\nmov x0,#3\nret\n1: mov x0,#4",
          ("const u64 value1 = ", "u32(value1) & 128u"), ("input0",)),
         # An exit that returns the tested value pins its entire web.
-        ("add x0,x1,#1\ncbnz x0,1f\nmov x0,#3\n1: nop",
-         ("result = input1 + ", "result != 0", "return result;"), ("u64 value",)),
         # The entry jumps past a shared continuation to a physically
         # later dominator. The jump back to the outer test is acyclic.
         ("b 3f\n0: cbz x1,1f\nadd x0,x0,#1\ncbz x0,2f\nadd x0,x0,#2\nb 2f\n"
@@ -1798,9 +1787,6 @@ def compare_integer_execution():
         source = (root/"integer-output"/rows[index]["source"]).read_text()
         assert all(token in source for token in required), (body,source)
         assert all(token not in source for token in excluded), (body,source)
-        if "[&s] {" in required:
-            assert source.count("[&s] {") == source.count("}();") == 1, source
-            assert source.index("[&s] {") < source.index("return;") < source.index("}();") < source.index("add_flags("), source
     cpp = """#include <cstdio>
 #include <cstdlib>
 #include <bit>
