@@ -11,10 +11,16 @@
 #include "discovery.h"
 
 namespace abcd::native {
+std::vector<ir::MemoryRange>& detail::ParameterWrites::Ranges(unsigned slot) {
+  const auto found = std::ranges::find(groups, slot, &ParameterWriteRanges::slot);
+  if (found != groups.end()) return found->bytes;
+  return groups.emplace_back(ParameterWriteRanges{slot, {}}).bytes;
+}
+
 void detail::ParameterWrites::Observe(std::size_t site, const Operation& op,
                                       std::uint32_t available, std::span<const AddressUse> uses) {
-  if (input == UINT32_MAX) return;
-  const auto previous = std::exchange(input, UINT32_MAX);
+  if (inputs == UINT32_MAX) return;
+  const auto previous = std::exchange(inputs, UINT32_MAX);
   if (!op.PlainFieldTransfer() || op.memory.Writeback()) return;
   auto base = op.left;
   std::uint64_t displacement = 0;
@@ -26,36 +32,33 @@ void detail::ParameterWrites::Observe(std::size_t site, const Operation& op,
     base = use->input;
     displacement = use->displacement;
   }
-  if (base >= 32 || (previous && previous != (1u << base))) return;
+  if (base >= 32) return;
   const auto range = ir::MemoryRange::Project(op.AccessDisplacement(displacement), op.TransferSequence());
   if (!range) return;
-  ir::IncludeRange(bytes, *range);
-  input = 1u << base;
+  ir::IncludeRange(Ranges(base), *range);
+  inputs = previous | (1u << base);
 }
 
 void detail::ParameterWrites::Forward(const StateCall& call,
                                       std::span<const artifact::AddressArgument> arguments) {
   // The only call is the tail transfer. Address arguments already intersect
   // ABI identity and SSA provenance across every reachable predecessor.
-  for (const auto& argument : arguments) {
-    if (!argument.write || argument.index.width || argument.base >= 32 ||
-        argument.argument >= 32 || call.inputs.writes != (1u << argument.argument)) continue;
-    if (input) {
-      input = UINT32_MAX;
-      return;
+  // A missing input revokes the entire proof, even when another slot
+  // maps to the same caller argument and would give the same output mask.
+  if (std::exchange(inputs, UINT32_MAX)) return;
+  std::uint32_t projected = 0;
+  for (const auto& group : call.parameter_writes) {
+    const auto arg = std::ranges::find(arguments, group.slot, &artifact::AddressArgument::argument);
+    if (arg == arguments.end() || !arg->write || arg->index.width || arg->base >= 32) return;
+    auto& bytes = Ranges(arg->base);
+    for (const auto range : group.bytes) {
+      const auto translated = range.Translated(arg->displacement);
+      if (!translated) return;
+      ir::IncludeRange(bytes, *translated);
     }
-    bytes.reserve(call.parameter_writes.size());
-    for (const auto range : call.parameter_writes) {
-      const auto translated = range.Translated(argument.displacement);
-      if (!translated) {
-        input = UINT32_MAX;
-        return;
-      }
-      bytes.push_back(*translated);
-    }
-    input = 1u << argument.base;
-    return;
+    projected |= 1u << arg->base;
   }
+  inputs = projected;
 }
 
 // ABI transfer proves untouched slots. The sealed register graph supplies

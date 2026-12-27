@@ -292,6 +292,11 @@ struct StateReturn {
     return {inputs, Wide(), result_register, bits};
   }
 };
+struct ParameterWriteRanges {
+  unsigned slot;
+  std::vector<ir::MemoryRange> bytes;
+};
+
 struct StateCall {
   std::size_t site;
   artifact::AddressInputs inputs;
@@ -324,9 +329,9 @@ struct StateCall {
   std::span<const artifact::ParameterLayout> parameter_layouts{};
   std::span<const artifact::ElementLayout> element_layouts{};
   const detail::IntegerCallFacts* integers = nullptr;
-  // Bounds all possible writes through the sole writable argument of a
-  // stateful leaf. Borrowed from the same published record as its signature.
-  std::span<const ir::MemoryRange> parameter_writes{};
+  // Complete may-write set grouped by callee input. Different inputs may
+  // alias. Borrowed from the same published record as the signature.
+  std::span<const ParameterWriteRanges> parameter_writes{};
 
   // The callee uses the architectural state even when it has an explicit
   // signature. Neither address demands alone nor a reader prove this shape.

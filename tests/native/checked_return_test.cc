@@ -140,6 +140,24 @@ begin sparse_leaf
   ret
 finish sparse_leaf
 
+begin alias_frame
+  sub sp,sp,#32
+  str x30,[sp,#8]
+  mov x0,sp
+  add x3,sp,#6
+  bl alias_leaf
+  ldr x30,[sp,#8]
+  add sp,sp,#32
+  ret
+finish alias_frame
+
+begin alias_leaf
+  strb w1,[x3,#1]
+  strb w2,[x0,#7]
+  add x0,x1,x2
+  ret
+finish alias_leaf
+
 begin shifted
   add x0,x0,#4
   b writer
@@ -236,28 +254,35 @@ bool same(const RegisterState& a, const RegisterState& b) {
 }
 
 int main() {
-  for (int fault = -1; fault < 4; ++fault) {
-    RegisterState initial;
-    initial.fault = fault;
-    initial.x1 = 203;
-    initial.x2 = 45;
-    auto expected = initial, actual = initial;
-    const auto want = outcome(expected, [](RegisterState& s) {
-      s.sp -= 32;
-      s.store_le<64>(s.sp + 8, s.x30, true, false);
-      s.x0 = s.sp;
-      s.x30 = sparse_return_pc;
-      s.store_le<8>(s.x0 + 16, s.x1, false, true);
-      s.store_le<8>(s.x0 + 7, s.x2, false, true);
-      s.x0 = s.x1 + s.x2;
-      s.x30 = s.load_le<64>(s.sp + 8, true, false);
-      s.sp += 32;
-      return true;
-    });
-    const auto got = outcome(actual, [](RegisterState& s) { run_sparse(s); return true; });
-    if (want != (fault < 0 ? 1 : -1) || want != got || !same(expected, actual)) {
-      std::fprintf(stderr, "sparse writer mismatch at fault %d\n", fault);
-      return 6;
+  for (bool alias : {false, true}) {
+    for (int fault = -1; fault < 4; ++fault) {
+      RegisterState initial;
+      initial.fault = fault;
+      initial.x1 = 203;
+      initial.x2 = 45;
+      auto expected = initial, actual = initial;
+      const auto want = outcome(expected, [alias](RegisterState& s) {
+        s.sp -= 32;
+        s.store_le<64>(s.sp + 8, s.x30, true, false);
+        s.x0 = s.sp;
+        if (alias) s.x3 = s.sp + 6;
+        s.x30 = alias ? alias_return_pc : sparse_return_pc;
+        s.store_le<8>(alias ? s.x3 + 1 : s.x0 + 16, s.x1, false, true);
+        s.store_le<8>(s.x0 + 7, s.x2, false, true);
+        s.x0 = s.x1 + s.x2;
+        s.x30 = s.load_le<64>(s.sp + 8, true, false);
+        s.sp += 32;
+        return true;
+      });
+      const auto got = outcome(actual, [alias](RegisterState& s) {
+        if (alias) run_alias(s);
+        else run_sparse(s);
+        return true;
+      });
+      if (want != (fault < 0 ? 1 : -1) || want != got || !same(expected, actual)) {
+        std::fprintf(stderr, "sparse writer mismatch at fault %d alias %d\n", fault, alias);
+        return 6;
+      }
     }
   }
   for (bool translated : {false, true}) {
@@ -520,13 +545,16 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
     Require(source && source->stateful.result_bits == 64, "missing independently proven writer");
     Require(local_body() == bodies.at("frame_writer"), "frame writer changed after summary reuse");
     if (!strict_first) {
-      const auto sparse = slots.at("sparse_frame");
-      const auto sparse_start = std::get<artifact::VirtualAddress>(backend.Functions()[sparse].start).value;
-      const auto parent = backend.Recover(sparse);
-      Require(std::holds_alternative<artifact::Source>(parent), "sparse writer rejected");
-      out << std::get<artifact::Source>(backend.Recover(slots.at("sparse_leaf"))).text
-          << std::get<artifact::Source>(parent).text << "\nconstexpr auto run_sparse = function_"
-          << sparse << ";\nconstexpr u64 sparse_return_pc = " << sparse_start + 16 << "ull;\n";
+      for (const string prefix : {"sparse", "alias"}) {
+        const auto frame = slots.at(prefix + "_frame");
+        const auto pc = std::get<artifact::VirtualAddress>(backend.Functions()[frame].start).value;
+        const auto parent = backend.Recover(frame);
+        Require(std::holds_alternative<artifact::Source>(parent), prefix + " writer rejected");
+        out << std::get<artifact::Source>(backend.Recover(slots.at(prefix + "_leaf"))).text
+            << std::get<artifact::Source>(parent).text << "\nconstexpr auto run_" << prefix
+            << " = function_" << frame << ";\nconstexpr u64 " << prefix << "_return_pc = "
+            << pc + (prefix == "alias" ? 20 : 16) << "ull;\n";
+      }
       const auto start = std::get<artifact::VirtualAddress>(backend.Functions()[caller].start).value;
       out << source->text << "\nconstexpr u64 return_pc = " << start + 20 << "ull;\n";
       const auto translated_start =

@@ -211,8 +211,9 @@ std::optional<Failure> Propagate(const Graph& flow, State initial, Join join,
 // May-write intervals never establish initialization. A join or loop
 // replay can widen their union or permanently revoke the entry origin.
 struct ParameterWrites {
-  std::uint32_t input = 0;
-  std::vector<ir::MemoryRange> bytes;
+  std::uint32_t inputs = 0;
+  std::vector<ParameterWriteRanges> groups;
+  std::vector<ir::MemoryRange>& Ranges(unsigned slot);
   void Observe(std::size_t site, const Operation& op, std::uint32_t available,
                std::span<const AddressUse> uses);
   void Forward(const StateCall& call, std::span<const artifact::AddressArgument> arguments);
@@ -450,28 +451,33 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     if (writer) {
       // Query the pre-clobber value, not the entry ABI input. A joined
       // offset is usable only when all incoming definitions agree.
-      const auto origin = reads.At(i, Purpose::kFrameArgument,
-                                   std::countr_zero(writer->inputs.writes));
-      if (!origin || writer->index_width || effects.cleanup)
+      if (writer->index_width || effects.cleanup || !writer->inputs.writes)
         return std::string_view{"unproven_callee"};
-      auto ranges = writer->parameter_writes;
-      ir::MemoryRange single{};
-      const bool definite = ranges.empty();
-      if (definite) {
-        if (!writer->store_displacement) return std::string_view{"unproven_callee"};
-        single.begin = *writer->store_displacement;
-        single.end = single.begin + writer->store_bits / 8;
-        ranges = {&single, 1};
-      }
       const auto failure = apply();
       if (!failure.empty()) return failure;
-      for (const auto relative : ranges) {
-        const auto written = relative.Translated(std::bit_cast<std::int64_t>(*origin));
-        if (!written || !(definite ? Policy::ApplyFrameStore(state, *written)
-                                   : Policy::AllowsFrameWrites(state, *written)))
+      const bool definite = writer->parameter_writes.empty();
+      auto check = [&](unsigned slot, std::span<const ir::MemoryRange> ranges) {
+        const auto origin = reads.At(i, Purpose::kFrameArgument, slot);
+        if (!origin || ranges.empty()) return false;
+        for (const auto relative : ranges) {
+          const auto written = relative.Translated(std::bit_cast<std::int64_t>(*origin));
+          if (!written || !(definite ? Policy::ApplyFrameStore(state, *written)
+                                     : Policy::AllowsFrameWrites(state, *written)))
+            return false;
+          if (first_writer_visit) frame_accesses.push_back({i, *written});
+        }
+        return true;
+      };
+      if (definite) {
+        if (!writer->store_displacement || !std::has_single_bit(writer->inputs.writes))
           return std::string_view{"unproven_callee"};
-        // Block only overlapping slots. A gap can contain a live save.
-        if (first_writer_visit) frame_accesses.push_back({i, *written});
+        const std::int64_t start = *writer->store_displacement;
+        const ir::MemoryRange single{start, start + writer->store_bits / 8};
+        if (!check(std::countr_zero(writer->inputs.writes), {&single, 1}))
+          return std::string_view{"unproven_callee"};
+      } else {
+        for (const auto& group : writer->parameter_writes)
+          if (!check(group.slot, group.bytes)) return std::string_view{"unproven_callee"};
       }
       writer->frame_store = definite;
       return std::string_view{};

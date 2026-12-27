@@ -30,7 +30,7 @@ struct CallIndex::ProofDirectory {
     std::vector<artifact::ParameterLayout> parameters;
     std::vector<artifact::ElementLayout> elements;
     std::optional<detail::IntegerCallFacts> integers;
-    std::vector<ir::MemoryRange> parameter_writes;
+    std::vector<ParameterWriteRanges> parameter_writes;
   };
   static constexpr std::size_t page_size = 64;
   struct Page {
@@ -52,7 +52,7 @@ struct CallIndex::ProofDirectory {
                         std::uint32_t preserved_writes,
                         const Source& source,
                         const std::optional<detail::IntegerCallFacts>& integers,
-                        std::vector<ir::MemoryRange> parameter_writes) {
+                        std::vector<ParameterWriteRanges> parameter_writes) {
     auto& slot = pages[id / page_size];
     auto* page = slot.load(std::memory_order_acquire);
     if (!page) {
@@ -759,7 +759,8 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks) c
     }
   };
   auto publish = [&](std::size_t id, Published result, const Source* source = nullptr,
-                     std::uint32_t writes = UINT32_MAX, std::vector<ir::MemoryRange> parameter_writes = {}) -> Proof {
+                     std::uint32_t writes = UINT32_MAX,
+                     std::vector<ParameterWriteRanges> parameter_writes = {}) -> Proof {
     if (!summaries_ || (return_checks && id == index)) return {result};
     const bool stateful = source && result.shape == Published::stateful_shape;
     const auto narrow = stateful ? result.inputs & ~source->stateful.wide_inputs : 0u;
@@ -824,7 +825,7 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks) c
     // assume the destination is disjoint from its own stack.
     if (!op.PlainDirectCall()) return false;
     const bool stateful = proof.abi.Status() == Summary::kTailWriter;
-    std::span<const ir::MemoryRange> ranges;
+    std::span<const ParameterWriteRanges> ranges;
     if (stateful && proof.record) ranges = proof.record->parameter_writes;
     if (op.op == Op::kTailCall) {
       if (stateful) caller.forwards_writer = true;
@@ -906,9 +907,9 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks) c
       if (proof.Status() != Summary::kUnproven) {
         auto& footprint = frame.effects.parameter_writes;
         const bool bounded = proof.Status() == Summary::kTailWriter &&
-            std::has_single_bit(footprint.input) && footprint.input == proof.StatefulWrites();
+            footprint.inputs && footprint.inputs == proof.StatefulWrites();
         const auto attached = publish(frame.id, proof, writer, UINT32_MAX,
-                                      bounded ? std::move(footprint.bytes) : std::vector<ir::MemoryRange>{});
+                                      bounded ? std::move(footprint.groups) : std::vector<ParameterWriteRanges>{});
         if (!current) {
           output.emplace(std::move(result));
           return true;
