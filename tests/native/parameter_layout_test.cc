@@ -1164,6 +1164,10 @@ void CheckForest(const string& name, const artifact::Source& source) {
     if (name == "forest_reload" || name == "forest_prepared" || name == "forest_split")
       expected = {{1, 8, 0, 2}};
     if (name == "forest_reload") definitions = {{16, 0, true}};
+    if (name == "forest_shift") {
+      expected = {{1, 8, 0, 2}};
+      definitions = {{0, 0, false}};
+    }
   }
   Require(source.subobjects == expected, name + ": wrong subobject forest\n" + source.text);
   Require(instances == definitions, name + ": wrong definition offsets or views\n" + source.text);

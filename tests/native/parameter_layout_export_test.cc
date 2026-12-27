@@ -237,6 +237,20 @@ void CheckExport(const string& cli) {
                       {{"offset", 32}, {"view", 0}, {"reloaded", false}}}), row.dump());
       continue;
     }
+    if (name == "outer" || name == "middle" || name == "relay_combined" || name == "relay_reads") {
+      // The outer argument is +16 even though the first load is at +24.
+      const unsigned hop = name == "middle" ? 8 : 16;
+      const unsigned base = name == "relay_reads" ? 5 : 0;
+      const auto window = Json::array({{{"base", base}, {"displacement", hop},
+                                        {"first_member", 0}, {"member_count", 2}, {"rendered", false}}});
+      Require(row.at("subobjects") == window &&
+                  row.at("subobject_instances") == Json::array({instance(0, 0, false)}), row.dump());
+      const auto text = cli_fixture::Read(std::filesystem::path("out") / row.at("source").get<string>());
+      Require(text.find("GuestSubobject<" + std::to_string(hop) + "> child1{address" +
+                        std::to_string(base) + "};") != string::npos &&
+                  text.find(base ? "s.x1 = child1.address;" : "s.x0 = child1.address;") != string::npos, text);
+      continue;
+    }
     const auto expected = instances.find(name);
     if (expected == instances.end()) {
       Require(!row.contains("subobject_instances"), row.dump());
@@ -299,7 +313,7 @@ void CheckExport(const string& cli) {
     const auto call = "effect_" + std::to_string(target) + "(s," + operands[0] + "," + operands[1] + ")";
     Require(text.find(call, previous) != string::npos, text);
   }
-  for (const auto* name : {"outer", "middle", "type_middle", "shifted_elements",
+  for (const auto* name : {"type_middle", "shifted_elements",
                            "independent_reads", "negative_argument", "mixed_overlap"})
     Require(!rows.at(name).contains("subobjects"), rows.at(name).dump());
   views("type_middle", {view(0, "type_child", 0, 0, 2, 2)});

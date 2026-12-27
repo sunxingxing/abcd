@@ -46,6 +46,8 @@ struct ReadArgument {
   string target{};  // Direct source callee, including plain reader calls.
   std::uint8_t index_slot = 1;
   bool write = false;  // A reader may also write through this argument.
+  // An unchanged scalar input after the address, independent of indexing.
+  std::optional<unsigned> trailing_input{};
   abcd::artifact::AddressIndex Index() const {
     return stride ? abcd::artifact::AddressIndex{index_slot, 32, false, stride}
                   : abcd::artifact::AddressIndex{};

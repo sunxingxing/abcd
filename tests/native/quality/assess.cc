@@ -1321,7 +1321,9 @@ void ScoreSubobjects(Json& row, const Example& example, const Source* source,
     const bool render = local && row.at("optimization") != "-O0";
     const bool flag = matches && actual->rendered == render;
     flags.Observe(flag);
-    if (!local) metadata.Observe(flag && declarations.published == 0 && proven("no_local_accesses"));
+    if (!local) metadata.Observe(flag && declarations.published == 0 && source &&
+        !source->addresses.Registers() && !source->addresses.indexed &&
+        source->address_fields.empty() && source->indexed_accesses.empty());
     const string path = local ? view.addresses.at(node.begin) : "";
     const bool declared = declarations.verified.contains(path);
     bool consumed = false, reload = false;
@@ -1355,8 +1357,9 @@ void ScoreSubobjects(Json& row, const Example& example, const Source* source,
   metrics["subobject_reloads"] = reloads.Report();
 }
 
-// Each non-record window in this catalog has a distinct ADD feeding a
-// direct call. Keep refusals and missing declarations in the denominator.
+// A proved frame join passes a complete address reloaded after two ADDs.
+// The join checks own both stores and the reload. Reapplying the offset
+// to that reload would be wrong. Still verify layout and callback order.
 void ScoreInstances(Json& row, const Example& example, const Source* source,
                     const subobjects::Forest& forest, const instances::Syntax& syntax) {
   const auto count = source ? source->subobject_instances.size() : 0;
@@ -1369,10 +1372,12 @@ void ScoreInstances(Json& row, const Example& example, const Source* source,
   Score sites, metadata, declarations, inputs, mirrors, calls, reloads;
   std::vector<std::size_t> offsets;
   const auto words = row.find("linked_words");
+  const bool joined = example.join == AddressJoin::kForwarded && row.contains("join_evidence") &&
+                      row.at("join_evidence").at("kind") == "cross_block";
   for (std::size_t i = 0; i < forest.size(); ++i) {
     const auto& node = forest[i];
     const auto& layout = row.at("expected_subobjects").at(i);
-    if (layout.at("rendered") == true) continue;
+    if (layout.at("rendered") == true || joined) continue;
     const auto args = example.read_pair ? std::span<const ReadArgument>(example.read_pair->calls)
                                         : std::span<const ReadArgument>(&example.read_argument.value(), 1);
     const auto arg = std::ranges::find_if(args, [&](const ReadArgument& candidate) {
@@ -1380,8 +1385,9 @@ void ScoreInstances(Json& row, const Example& example, const Source* source,
     });
     cli_fixture::Require(arg != args.end(), "source window has no call");
     const auto position = static_cast<std::size_t>(arg - args.begin());
-    const auto& edge = row.at("expected_argument_layouts").at(position);
-    const auto& site = edge.at("site");
+    const auto edges = row.find("expected_argument_layouts");
+    const auto* edge = edges == row.end() ? nullptr : &edges->at(position);
+    const Json site = edge ? edge->at("site") : Json(nullptr);
     const auto offset = words != row.end() && !site.is_null()
         ? instances::Definition(*words, site.get<std::size_t>(), *arg) : std::nullopt;
     const bool reloaded = row.at("optimization") == "-O0";
@@ -1390,7 +1396,7 @@ void ScoreInstances(Json& row, const Example& example, const Source* source,
     sites.Observe(offset.has_value());
     if (offset) offsets.push_back(*offset);
     const bool published = offset && ordered && layout.at("flag_match") == true &&
-        edge.at("matched") == true && source && std::ranges::count(source->subobject_instances,
+        edge && edge->at("matched") == true && source && std::ranges::count(source->subobject_instances,
             abcd::artifact::SubobjectInstance{*offset, i, reloaded}) == 1;
     metadata.Observe(published);
     bool declared = false, input = false, state = false, consumed = false;
@@ -1977,7 +1983,7 @@ void AssessAddressSteps(Json& report, const Example& example, const Source& sour
   AddressExpression expression;
   const auto* local = example.combined_members.size() > 1 ? &example.accesses.at(0) : nullptr;
   std::vector<AddressExpression::Tokens> statements;
-  const auto forest = local ? subobjects::Expected(example) : subobjects::Forest{};
+  const auto forest = subobjects::Expected(example);
   const auto view = local ? subobjects::ExpectedView(example, forest, local->base) : ChildView{};
   expression.instance.type = subobjects::InstanceType(forest, *wanted);
   expression.Inspect(tokens, *wanted, helper, local, false, local ? &statements : nullptr, &view);
@@ -2731,6 +2737,26 @@ void CheckSubobjectScoring() {
 
 void CheckInstanceScoring() {
   using cli_fixture::Require;
+  // A tail call may pass an unchanged scalar alongside the child address.
+  // Neither a missing scalar nor another slot proves this source call.
+  auto writer = [](const string& arguments) {
+    ReadArgument arg{0, 0, 8, 0};
+    arg.write = true;
+    arg.trailing_input = 1;
+    const string body = "u32 f(RegisterState& s,const u64 address0,const u32 input1){"
+                        "const abcd::native::GuestSubobject<8> child1{address0};"
+                        "s.x0=child1.address;return effect_4(s," + arguments + ");}";
+    std::vector<string_view> tokens;
+    string_view text = body;
+    while (!text.empty()) tokens.push_back(NextToken(text));
+    AddressExpression expression;
+    expression.instance.type = "abcd::native::GuestSubobject<8>";
+    expression.Inspect(tokens, arg, "effect_4");
+    return expression.consumed;
+  };
+  Require(writer("child1.address,input1") && !writer("child1.address") &&
+          !writer("child1.address,input2") && !writer("input1,child1.address"),
+          "wrong forwarding of a scalar after a child address");
   Example example{"pair", "multiple_calls", "", {Type::kPointer, Type::kU32}, Type::kU64};
   const AddressMembers outer{{0, 64, true, false}, {16, 64, true, false}};
   const AddressMembers inner{{0, 32, true, false}, {8, 64, true, false}};

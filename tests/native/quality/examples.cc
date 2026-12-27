@@ -518,7 +518,7 @@ Catalog Examples(bool cpp) {
       "  return q45(&snapshot->counters, mask);\n", {kPointer, kU32}, kU32, 0);
   catalog.examples.back().read_argument = ReadArgument{0, 0, 8, 0,
       {{0, 32, true, false}, {5, 8, true, true, {.zero_to_32 = true, .update = true}}},
-      0, 0, "q45", 1, true};
+      0, 0, "q45", 1, true, 1};
 
   add("q58", "member_uses", "u32 q58(const struct Snapshot* snapshots, u32 left, u32 right)",
       R"(  const i32 delta = q48(&snapshots[left].counters);

@@ -1107,12 +1107,18 @@ void CheckFieldArgument(const string& symbol, const artifact::Source& source,
 
   string text = source.text;
   std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; });
-  const string member = reload ? "child9.address" : "member_8_address5";
+  const string member = reload ? "child9.address" : other ? "child5.address" : "member_8_address5";
   const string definition = reload ? "constabcd::native::GuestSubobject<8>child9{stack_8_value7};"
+                                   : other ? "constabcd::native::GuestSubobject<8>child5{address1};"
                                    : "constu64" + member + "=";
   const bool rendered = !other && !reload;
   std::vector<artifact::SubobjectLayout> windows;
   if (!other) windows.push_back({0, 8, 1, 3, {}, rendered});
+  else {
+    windows.push_back({1, 8, 0, 2});
+    Require(source.subobject_instances == std::vector<artifact::SubobjectInstance>{{16, 0, false}},
+            symbol + ": wrong independent base definition");
+  }
   Require(source.subobjects == windows, symbol + ": incorrect subobject proof");
   if (reload)
     Require(source.subobject_instances == std::vector<artifact::SubobjectInstance>{{32, 0, true}} &&
@@ -1315,7 +1321,7 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
   constexpr std::string_view instance_header = "#include \"abcd/native/guest_subobject.h\"";
   const auto instance = source.text.find(instance_header);
   const bool forwarding = symbol == "forward_nested" || symbol == "reload_nested";
-  if (forwarding || symbol == "field_reload") {
+  if (forwarding || symbol == "field_reload" || symbol == "field_other") {
     const auto fields = source.text.find("#include \"abcd/native/guest_field.h\"");
     Require(instance != string::npos && instance == source.text.rfind(instance_header) &&
                 (forwarding ? fields == string::npos : fields < instance) &&

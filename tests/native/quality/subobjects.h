@@ -70,11 +70,11 @@ inline Forest Expected(const Example& example) {
   Forest candidates;
   for (const auto& edge : argument_layouts::Expectations(example)) {
     const auto& arg = edge.argument;
-    if (edge.child.Elements() || edge.parent.anchor || edge.child.index.width ||
+    if (edge.child.Elements() || edge.child.index.width ||
         arg.displacement <= 0 || edge.child.members.size() < 2)
       continue;
     if (edge.parent.Elements()) {
-      if (!arg.index.width || arg.index.Stride() != edge.parent.element_stride) continue;
+      if (edge.parent.anchor || !arg.index.width || arg.index.Stride() != edge.parent.element_stride) continue;
     } else if (edge.parent.index != arg.index) continue;
     if (std::ranges::any_of(example.accesses, [&](const Access& access) {
           if (access.base != arg.base) return false;
@@ -83,7 +83,16 @@ inline Forest Expected(const Example& example) {
           return index != arg.index;
         })) continue;
     const auto window = argument_layouts::ExpectedWindow(edge);
-    const auto& members = edge.parent.members;
+    // Evaluate every source offset in caller coordinates independently
+    // of the production planner's endpoint checks.
+    auto members = edge.parent.members;
+    const auto delta = edge.parent.anchor;
+    if (std::ranges::any_of(members, [delta](const auto& member) {
+          using Limits = std::numeric_limits<std::int64_t>;
+          return (delta > 0 && member.displacement > Limits::max() - delta) ||
+                 (delta < 0 && member.displacement < Limits::min() - delta);
+        })) continue;
+    for (auto& member : members) member.displacement += delta;
     const auto& last = members[window.first + window.count - 1];
     if (members[window.first].displacement < arg.displacement ||
         last.displacement > std::numeric_limits<std::int64_t>::max() - last.bits / 8) continue;

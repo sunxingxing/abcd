@@ -42,6 +42,26 @@ ParameterLayout Forwarded(std::int64_t anchor, std::initializer_list<AddressMemb
   return layout;
 }
 
+void CheckShiftedViews() {
+  using namespace abcd::native;
+  auto project = [](std::int64_t anchor, std::int64_t argument, std::size_t first = 0) {
+    ControlLayout layout;
+    layout.parameter_layouts.push_back(Forwarded(anchor, {{0, 64, true, false},
+        {8, 32, true, false}, {16, 64, true, false}}));
+    layout.argument_layouts.push_back({0, 0, 0, first, 2, 2, false});
+    const std::array arguments{abcd::artifact::AddressArgument{0, 0, 3, argument, {}, true, false, false}};
+    detail::PlanSubobjects(layout, arguments, {});
+    return layout.subobjects;
+  };
+  const auto nested = project(24, 16);
+  Check(nested.size() == 1 && nested.front().displacement == 16 && !nested.front().rendered);
+  Check(project(24, 25).empty());
+  Check(project(24, 31, 1).empty());
+  Check(project(24, 32, 1).size() == 1);
+  Check(project(std::numeric_limits<std::int64_t>::max() - 6, 16).empty());
+  Check(project(std::numeric_limits<std::int64_t>::max() - 10, 16).empty());
+}
+
 void CheckElementWindows() {
   using abcd::artifact::ElementLayout;
   using Forest = abcd::artifact::ElementSubobjects;
@@ -487,6 +507,7 @@ int main() {
   CheckUseUnion();
   CheckAddressUse();
   CheckElementWindows();
+  CheckShiftedViews();
   CheckElementCoordinates();
   CheckCalls();
   CheckCallBounds();

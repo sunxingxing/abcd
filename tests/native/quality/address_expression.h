@@ -46,6 +46,11 @@ struct AddressExpression {
 
   // One expected immediate ADD on the way to one linked helper. The
   // caller-specific value tracker must separately prove the initializer.
+  static string Arguments(const ReadArgument& expected, const string& address) {
+    if (!expected.trailing_input) return address;
+    return address + ",input" + std::to_string(*expected.trailing_input);
+  }
+
   struct Instance {
     string type, name, input;
     bool valid = true, origin = false, mirrored = false, reached = false;
@@ -80,7 +85,8 @@ struct AddressExpression {
           valid = false;
         if (i + 2 >= line.size() || line[i + 1] != "(" || line[i + 2] != "s") continue;
         if (line[i] == helper) {
-          if (reached || !mirrored || Join(line.subspan(i)) != string(helper) + "(s," + use + ")")
+          if (reached || !mirrored ||
+              Join(line.subspan(i)) != string(helper) + "(s," + Arguments(expected, use) + ")")
             valid = false;
           reached = true;
         } else if (!reached && (line[i].starts_with("read_") || line[i].starts_with("effect_") ||
@@ -332,7 +338,7 @@ struct AddressExpression {
         if (!wanted.empty())
           consumed = expected.callee_stride ? argument == wanted + "," + index ||
                                              argument == wanted + ",u32(" + index + ")"
-                                           : argument == wanted;
+                                           : argument == Arguments(expected, wanted);
       }
     }
     if (!child_address.empty())

@@ -30,6 +30,7 @@ struct Root {
   const artifact::AddressMembers* fields = nullptr;
   const artifact::AddressIndex* index = nullptr;
   std::uint64_t stride = 0;
+  std::int64_t anchor = 0;
 };
 
 std::optional<Window> Project(const Root& root,
@@ -47,18 +48,29 @@ std::optional<Window> Project(const Root& root,
   const auto& fields = *root.fields;
   const auto first = edge.first_member;
   if (first >= fields.size() || edge.member_count > fields.size() - first ||
-      edge.member_count < edge.observed_members || fields[first].displacement < start) return {};
+      edge.member_count < edge.observed_members) return {};
+  // A forwarded member list retains the callee's coordinates. Translate
+  // only the endpoints we inspect. The view starts at the actual argument,
+  // even when another call shifts the first observed field further along.
+  const auto position = [&](std::size_t i) {
+    return MemoryRange::Shift(root.anchor, fields[i].displacement);
+  };
+  const auto first_field = position(first);
+  if (!first_field || *first_field < start) return {};
   if (first) {
-    const auto& previous = fields[first - 1];
-    const auto limit = MemoryRange::Shift(previous.displacement, previous.bits / 8);
+    const auto previous = position(first - 1);
+    if (!previous) return {};
+    const auto limit = MemoryRange::Shift(*previous, fields[first - 1].bits / 8);
     if (!limit || *limit > start) return {};
   }
-  const auto& last = fields[first + edge.member_count - 1];
-  const auto end = MemoryRange::Shift(last.displacement, last.bits / 8);
+  const auto last = first + edge.member_count - 1;
+  const auto last_field = position(last);
+  if (!last_field) return {};
+  const auto end = MemoryRange::Shift(*last_field, fields[last].bits / 8);
   if (!end || *end <= start || (root.stride && static_cast<std::uint64_t>(*end) > root.stride))
     return {};
   return Window{{argument.base, start, first, edge.member_count, {}, false, !root.index},
-                fields[first].displacement, *end,
+                *first_field, *end,
                 edge.member_count == edge.observed_members, {}};
 }
 
@@ -233,8 +245,8 @@ void PlanSubobjects(ControlLayout& layout, std::span<const artifact::AddressArgu
                     std::span<const ArgumentDefinition> definitions) {
   std::array<Root, 8> roots{};
   for (const auto& root : layout.parameter_layouts)
-    if (root.through_call && !root.displacement && root.base < roots.size())
-      roots[root.base] = {root.members.get(), &root.index};
+    if (root.through_call && root.base < roots.size())
+      roots[root.base] = {root.members.get(), &root.index, 0, root.displacement};
   for (const auto& root : layout.element_layouts)
     if (!root.displacement && !root.prefix && root.base < roots.size() &&
         !(layout.complete_fields & (1u << root.base)))

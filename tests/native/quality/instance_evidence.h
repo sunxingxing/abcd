@@ -17,7 +17,7 @@ inline bool Single(std::uint32_t word) { return (word & 0x3e000000u) == 0x380000
 inline std::optional<std::size_t> Definition(const Json& words, std::size_t call,
                                              const ReadArgument& argument) {
   if (call % 4 || call / 4 >= words.size() ||
-      (words.at(call / 4).get<std::uint32_t>() & 0xfc000000u) != 0x94000000u) return {};
+      (words.at(call / 4).get<std::uint32_t>() & 0x7c000000u) != 0x14000000u) return {};
   const unsigned reg = argument.slot;
   for (auto i = call / 4; i;) {
     const auto word = words.at(--i).get<std::uint32_t>();
@@ -48,7 +48,11 @@ inline std::vector<string> EvaluationOrder(const Json& words, std::span<const st
     const auto word = words.at(i).get<std::uint32_t>();
     if (std::ranges::find(offsets, i * 4) != offsets.end())
       operations.push_back("child" + std::to_string(i + 1));
-    if ((word & 0xfc000000u) == 0x94000000u) operations.emplace_back("call");
+    // A terminal B is the linked tail transfer. Internal B instructions
+    // in the forwarding diamond only connect blocks.
+    if ((word & 0xfc000000u) == 0x94000000u ||
+        (i + 1 == words.size() && (word & 0xfc000000u) == 0x14000000u))
+      operations.emplace_back("call");
     if (!Single(word) && !Pair(word)) continue;
     const string op = word & (1u << 22) ? "load" : "store";
     operations.push_back(op + (Pair(word) ? "_pair_le" : "_le"));
