@@ -142,16 +142,21 @@ inline ChildView ExpectedView(const Example& example, const Forest& forest, unsi
   auto address = [&](std::int64_t offset) {
     return offset ? origin + "+" + std::to_string(offset) + "ull" : origin;
   };
-  auto build = [&](auto&& self, Owner owner, const string& path) -> std::pair<string, string> {
+  auto build = [&](auto&& self, Owner owner, const string& path, bool indexed) -> std::pair<string, string> {
     const auto start = owner ? forest[*owner].begin : 0;
-    string types = owner ? "u64address;" : "";
+    string types = owner || indexed ? "u64address;" : "";
+    const auto initializer = [&](std::int64_t offset) -> string {
+      if (!indexed) return ";";
+      if (offset == start) return "{address};";
+      return "{address+" + std::to_string(offset - start) + "ull};";
+    };
     string values = owner ? address(start) : "";
     std::map<std::int64_t, std::pair<string, string>> parts;
     for (const auto& [offset, field] : fields) {
       if (field.second != owner) continue;
       const auto name = "field_" + std::to_string(offset - start);
       view.fields[offset] = path + "." + name;
-      parts[offset] = {"abcd::native::GuestField<" + std::to_string(field.first) + ">" + name + ";",
+      parts[offset] = {"abcd::native::GuestField<" + std::to_string(field.first) + ">" + name + initializer(offset),
                        "{" + address(offset) + "}"};
     }
     for (std::size_t i = 0; i < forest.size(); ++i) {
@@ -160,8 +165,8 @@ inline ChildView ExpectedView(const Example& example, const Forest& forest, unsi
       const auto name = "child_" + std::to_string(node.begin - start);
       const auto child = path + "." + name;
       view.addresses[node.begin] = child + ".address";
-      auto [members, initializers] = self(self, i, child);
-      parts[node.begin] = {"struct{" + members + "}" + name + ";", "{" + initializers + "}"};
+      auto [members, initializers] = self(self, i, child, indexed);
+      parts[node.begin] = {"struct{" + members + "}" + name + initializer(node.begin), "{" + initializers + "}"};
     }
     for (const auto& item : parts) {
       const auto& [type, value] = item.second;
@@ -171,8 +176,10 @@ inline ChildView ExpectedView(const Example& example, const Forest& forest, unsi
     }
     return {types, values};
   };
-  const auto [types, values] = build(build, std::nullopt, record);
+  const auto [types, values] = build(build, std::nullopt, record, false);
   view.declaration = "conststruct{" + types + "}" + record + "{" + values + "}";
+  if (origin.starts_with("element"))
+    view.indexed_type = "structInputElement" + slot + "{" + build(build, std::nullopt, record, true).first + "}";
   return view;
 }
 }  // namespace quality::subobjects

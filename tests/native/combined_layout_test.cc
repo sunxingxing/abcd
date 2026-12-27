@@ -614,8 +614,11 @@ void Check(const Example& test, const artifact::Source& source, const Slots& slo
             name + ": local field includes nonlocal evidence");
     const auto access = "record" + std::to_string(field.base) + ".field_" +
                         std::to_string(field.displacement);
+    const auto offset = std::to_string(expected.displacement);
+    const string initializer = !expected.index.width ? "" :
+        expected.displacement ? "{address + " + offset + "ull}" : "{address}";
     const auto width = "abcd::native::GuestField<" + std::to_string(expected.bits) + "> field_" +
-                       std::to_string(expected.displacement) + ";";
+                       offset + initializer + ";";
     Require(source.text.find(width) != string::npos, name + ": wrong local field " + access);
     if (expected.loads)
       Require(source.text.find(access + (big ? ".load_be(s)" : ".load_le(s)")) != string::npos,

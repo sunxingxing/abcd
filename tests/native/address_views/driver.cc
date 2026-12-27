@@ -99,7 +99,7 @@ void Assemble(std::span<const Probe> cases, bool big) {
   for (std::size_t i = 0; i < cases.size(); ++i) {
     const auto name = "memory" + std::to_string(i);
     out << ".global " << name << "\n.type " << name << ",%function\n" << name << ":\n"
-        << cases[i].body << "\nret\n.size " << name << ",.-" << name << '\n';
+        << cases[i].body << "\n" << cases[i].terminator << "\n.size " << name << ",.-" << name << '\n';
   }
   out.close();
   RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
@@ -229,11 +229,20 @@ int main(int argc, char** argv) try {
       {"str w0,[x3]\nldrsw x1,[x3]\nstr x1,[x3,#8]", 1, FaultOrder::None, 32, 64},
       {"str x0,[x3]\nldr x1,[x3]\nstr x1,[x3,#8]", 1, FaultOrder::None, 64, 64},
   };
+  // A local label keeps the tail edge relocation-free in the object file.
+  // The first element overlaps the seeded bytes, so a doubled child offset is observable.
+  probes.push_back({"7: ldr w0,[x3]\nldr w8,[x3,#4]\nadd w0,w0,w8"});
+  const auto nested_start = probes.size();
+  for (unsigned index : {0u, 1u})
+    probes.push_back({.body = "add x8,x3,x2,lsl #4\nldr x0,[x8]\nldr w9,[x8,#8]\n"
+                              "ldr w1,[x8,#12]\nadd x3,x8,#8",
+                      .index = index, .terminator = "b 7b"});
   const auto update_start = probes.size();
   probes.insert(probes.end(), updates.begin(), updates.end());
   probes.insert(probes.end(), transfers.begin(), transfers.end());
   Assemble(probes, false);
   const auto output = Export(engine, probes.size(), false);
+  CheckNested(Outputs(output).subspan(nested_start, update_start - nested_start));
   CheckUpdates(Outputs(output).subspan(update_start, updates.size()));
   CheckTransfers(transfers, Outputs(output).last(transfers.size()), false);
   CheckFields(Outputs(output).first(fields));

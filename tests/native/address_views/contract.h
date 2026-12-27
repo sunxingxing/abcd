@@ -24,6 +24,7 @@ struct Probe {
   FaultOrder faults = FaultOrder::None;
   // Nonzero for store, signed (or full-width) reload, and X store probes.
   unsigned field_bits = 0, result_bits = 0;
+  string terminator = "ret";
 };
 struct Recovered {
   Json row;
@@ -36,6 +37,7 @@ using Outputs = std::span<const Recovered>;
 Cases Fields();
 Cases Indices();
 void CheckFields(Outputs);
+void CheckNested(Outputs);
 void CheckView(const Recovered& output, bool big);
 void CheckTransfers(std::span<const Probe> cases, Outputs output, bool big);
 void CheckIndices(Outputs);

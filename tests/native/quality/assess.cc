@@ -747,8 +747,54 @@ GuestRecords ExpectedRecords(const Example& example) {
 struct GuestView {
   std::vector<string> types, origins;
   std::size_t start = 0, end = 0;
-  bool nested = false;
+  bool nested = false, indexed = false;
 };
+
+// The type supplies relative field addresses. The following array declaration
+// and subscript must bind that exact type to the expected entry coordinates.
+GuestView ParseInputElement(AddressExpression::Tokens tokens, std::size_t name, const ChildView& child) {
+  const string type = "InputElement" + string(tokens[name].substr(string_view("record").size()));
+  const std::array<string_view, 6> opening{"struct", type, "{", "u64", "address", ";"};
+  const auto before = tokens.first(name);
+  const auto found = std::ranges::search(before, opening);
+  if (found.empty()) return {};
+  auto at = static_cast<std::size_t>(found.end() - before.begin());
+  const auto begin = at - opening.size();
+  unsigned depth = 1;
+  while (at < name && depth) {
+    if (tokens[at] == "{") ++depth;
+    if (tokens[at] == "}") --depth;
+    ++at;
+  }
+  if (depth || at == name || tokens[at] != ";") return {};
+  GuestView view;
+  view.indexed = true;
+  view.start = at + 1;
+  view.end = name + 1;
+  while (view.end < tokens.size() && tokens[view.end] != ";") ++view.end;
+  if (view.end == tokens.size()) return {};
+  ++view.end;
+  if (!child.indexed_type.empty() &&
+      AddressExpression::Join(tokens.subspan(begin, at - begin)) == child.indexed_type) {
+    view.nested = true;
+    return view;
+  }
+  // A flat record may still be valid when a reloaded argument prevents
+  // rendering a child. Keep width and origin diagnostics independent.
+  auto pos = begin + opening.size();
+  while (pos < at - 1) {
+    const auto field = pos;
+    while (pos < at - 1 && tokens[pos] != "{") ++pos;
+    if (pos == at - 1) return {};
+    view.types.push_back(AddressExpression::Join(tokens.subspan(field, pos - field)));
+    const auto origin = ++pos;
+    while (pos < at - 1 && tokens[pos] != "}") ++pos;
+    if (pos + 1 >= at - 1 || tokens[pos + 1] != ";") return {};
+    view.origins.push_back(AddressExpression::Join(tokens.subspan(origin, pos - origin)));
+    pos += 2;
+  }
+  return view;
+}
 
 // Parse only the emitted aggregate grammar. Nested initializer braces
 // keep each guest address separate from the field's scalar width.
@@ -929,13 +975,17 @@ ChildDeclarations InspectGuestFields(Json& row, const Example& example, string_v
         order.emplace_back("call");
     }
     if (i && i + 1 < tokens.size() && tokens[i - 1] == "}" && tokens[i].starts_with("child_") &&
-        tokens[i + 1] == ";") ++declarations_seen.published;
+        (tokens[i + 1] == ";" || tokens[i + 1] == "{")) ++declarations_seen.published;
     if (i + 1 >= tokens.size() || !tokens[i].starts_with("record")) continue;
     const string name(tokens[i]);
-    if (tokens[i + 1] == "{") {
+    const bool selected = i && tokens[i - 1] == "auto" && tokens[i + 1] == "=";
+    if (tokens[i + 1] == "{" || selected) {
       ++records;
-      if (depth == 1 && !adapter && !views.emplace(name, ParseGuestView(tokens, i, children[name])).second)
-        views[name] = {};
+      if (depth == 1 && !adapter) {
+        auto view = selected ? ParseInputElement(tokens, i, children[name])
+                             : ParseGuestView(tokens, i, children[name]);
+        if (!views.emplace(name, std::move(view)).second) views[name] = {};
+      }
       continue;
     }
     auto at = i + 1;
@@ -967,9 +1017,19 @@ ChildDeclarations InspectGuestFields(Json& row, const Example& example, string_v
     const auto name = "record" + slot;
     const auto& view = views[name];
     const auto stride = members.begin()->second.stride;
-    const auto origin = stride ? "element" + slot + "_address" : "address" + slot;
+    string origin = "address" + slot;
     bool coordinate = true;
-    if (stride) {
+    if (view.indexed) {
+      origin = "address";
+      const auto binding = AddressExpression::Join(tokens.subspan(view.start, view.end - view.start));
+      const auto array = "constabcd::native::AddressArray<" + std::to_string(stride) + ",InputElement" +
+                         slot + ">array" + slot + "{address" + slot + "};constauto" + name + "=array" + slot;
+      constexpr std::array<string_view, 2> word{"u32", "index1"};
+      const bool narrow = !std::ranges::search(tokens.first(view.start), word).empty();
+      coordinate = stride && ((narrow && binding == array + "[index1];") ||
+                              binding == array + "[u64(u32(index1))];");
+    } else if (stride) {
+      origin = "element" + slot + "_address";
       const auto prologue = AddressExpression::Join(tokens.first(view.start));
       const auto array = "constabcd::native::AddressArray<" + std::to_string(stride) + ">array" +
                          slot + "{address" + slot + "};constu64" + origin + "=array" + slot;
@@ -1877,8 +1937,10 @@ Json Lexical(string_view text, bool helper, std::vector<string_view>* read_calls
         // A saved subscript remains an address view when the element
         // type moves from the local declaration to the array itself.
         auto rhs = text;
-        if (older == "auto" && numbered(previous, "item") && token == "=" &&
-            numbered(NextToken(rhs), "elements") && NextToken(rhs) == "[")
+        if (older == "auto" && token == "=" &&
+            ((numbered(previous, "item") && numbered(NextToken(rhs), "elements")) ||
+             (numbered(previous, "record") && numbered(NextToken(rhs), "array"))) &&
+            NextToken(rhs) == "[")
           ++counts.views;
         else
           ++counts.declarations;
@@ -2143,6 +2205,35 @@ void CheckGuestFieldScoring() {
   wrong.replace(wrong.find("<16>"), 4, "<32>");
   check(array_header + header + wrong, "guest_field_origins", {0, 2});
 
+  const string typed_entry = array_header + header +
+      "u64 f(RegisterState& s, const u64 address0, const u32 index1) {";
+  const string element = "struct InputElement0 {u64 address;"
+      "abcd::native::GuestField<32> field_0{address};"
+      "abcd::native::GuestField<64> field_8{address + 8ull};};";
+  const string array = "const abcd::native::AddressArray<16, InputElement0> array0{address0};";
+  const string selection = "const auto record0 = array0[index1];";
+  const string typed = typed_entry + element + array + selection + first + second;
+  check(typed, "published_guest_field_records", {1, 1});
+  check(typed, "published_guest_fields", {2, 2});
+  check(typed, "published_guest_field_methods", {2, 2});
+  auto changed = [&](string_view old, string_view replacement) {
+    string text = typed;
+    return text.replace(text.find(old), old.size(), replacement);
+  };
+  check(changed("[index1]", "[u64(u32(index1))]"), "guest_field_loads", {2, 2});
+  check(changed("u32 index1", "u64 index1"), "guest_field_origins", {0, 2});
+  check(changed("<32>", "<64>"), "guest_field_widths", {1, 2});
+  check(changed("address + 8ull", "address0 + 8ull"), "guest_field_origins", {1, 2});
+  check(changed("struct InputElement0", "struct InputElement1"), "guest_field_records", {0, 1});
+  check(changed("<16, InputElement0>", "<16, InputElement1>"), "guest_field_origins", {0, 2});
+  check(changed("<16,", "<32,"), "guest_field_origins", {0, 2});
+  check(changed("{address0}", "{address1}"), "guest_field_origins", {0, 2});
+  check(changed("array0[index1]", "array1[index1]"), "guest_field_origins", {0, 2});
+  check(changed("[index1]", "[index2]"), "guest_field_origins", {0, 2});
+  check(typed_entry + array + element + selection + first + second, "guest_field_records", {0, 1});
+  check(typed_entry + first + element + array + selection + second, "guest_field_loads", {1, 2});
+  check(typed_entry + "{" + element + array + selection + "}" + first + second, "guest_field_loads", {0, 2});
+
   example.accesses = {{0, 32, 0}};
   check(header + entry + "const struct {abcd::native::GuestField<32> field_0;}"
         "record0{{address0}};" + first + "return value1;}", "guest_field_records", {1, 1});
@@ -2218,6 +2309,36 @@ void CheckSubobjectScoring() {
   bad.replace(bad.find("address0+8ull"), 13, "address0+4ull");
   Require(InspectGuestFields(wrong, example, header + entry + bad + loads, forest).verified.empty(),
           "wrong child initializer credited");
+
+  auto indexed = example;
+  indexed.inputs.push_back(Type::kU32);
+  indexed.read_argument->stride = 32;
+  for (auto& access : indexed.accesses) access.stride = 32;
+  const auto windows = subobjects::Expected(indexed);
+  const string typed = "#include \"abcd/native/address_array.h\"\n" + header +
+      "u64 f(RegisterState& s, const u64 address0, const u32 index1){"
+      "struct InputElement0 {u64 address;abcd::native::GuestField<64> field_0{address};"
+      "struct {u64 address;abcd::native::GuestField<32> field_0{address};} child_8{address+8ull};"
+      "abcd::native::GuestField<32> field_12{address+12ull};};"
+      "const abcd::native::AddressArray<32, InputElement0> array0{address0};"
+      "const auto record0=array0[index1];" + loads;
+  Json report;
+  const auto selected = InspectGuestFields(report, indexed, typed, windows);
+  Require(selected.published == 1 && selected.verified.contains("record0.child_8.address") &&
+          report.at("metrics").at("guest_field_loads") == Score{3, 3}.Report(), report.dump());
+  const auto counts = Lexical(typed, false).at("body");
+  Require(counts.at("address_views") == 2 && counts.at("field_references") == 3 &&
+          counts.at("array_subscripts") == 1 && counts.at("local_declarations") == 0,
+          "indexed record must count the array and its selection only");
+  auto reject = [&](string_view from, string_view to) {
+    string text = typed;
+    text.replace(text.find(from), from.size(), to);
+    Json failed;
+    Require(InspectGuestFields(failed, indexed, text, windows).verified.empty(), text);
+  };
+  reject("field_0{address};} child_8", "field_0{address+8ull};} child_8");
+  reject("child_8{address+8ull}", "child_8{address+4ull}");
+  reject("array0[index1]", "array0[index2]");
 
   Source source{};
   source.subobjects.push_back({0, 8, 1, 3, std::nullopt, true});
@@ -2390,6 +2511,17 @@ void CheckCombinedScoring() {
     cli_fixture::Require(use.at("argument") == argument && use.at("addition") == addition, use.dump());
   };
   operands(before + update + call + sum, true, true);
+  const string input = entry + "struct InputElement0 {u64 address;"
+      "abcd::native::GuestField<64> field_0{address};";
+  const string selection = "};const abcd::native::AddressArray<32, InputElement0> array0{address0};"
+      "const auto record0=array0[index1];" + load + "s.x21=value2;";
+  const string selected = input + selection;
+  operands(selected + "const u64 member_8_address5=record0.address+8ull;s.x0=member_8_address5;" +
+           call + sum, true, true);
+  check("combined_field_views", true);
+  check("element_arguments", true);
+  source.text = selected + update + call + sum;
+  check("member_arguments", false);
   const string named = before + update + call + "const u64 result=value6+value2;";
   operands(named + "s.x0=result;return result;}", true, true);
   operands(named + "return result;}", true, false);
@@ -2573,6 +2705,10 @@ void CheckCombinedScoring() {
       "const struct {abcd::native::GuestField<64> field_0;struct {u64 address;} child_8;}"
       "record0{{element0_address},{element0_address+8ull}};" + load + "s.x19=value2;";
   origin(indexed_child + address + use, true, false);
+  check("element_arguments", true);
+  const string typed_child = input + "struct {u64 address;} child_8{address+8ull};" + selection;
+  origin(typed_child + address + use, true, false);
+  check("combined_field_views", true);
   check("element_arguments", true);
   const string from_stack = index_reload + reload + load +
       "const u64 element5_address=abcd::native::AddressArray<32>{stack_8_value4}[u64(stack_28_value3)];"

@@ -773,6 +773,28 @@ void Check(const Example& example, const artifact::Source& source) {
     Require(source.address_arguments.size() == 2, name + ": lost one of the two call sites");
   if (name == "read_record" || name == "update_fields" || name == "indexed_leaf")
     Require(source.address_fields.size() == 2, name + ": missing local fields");
+  if (name == "indexed_leaf" || name == "read_record") {
+    string text = source.text;
+    std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; });
+    const auto first = text.find("record3.field_0.load_le(s)");
+    const auto last = text.find("record3.field_8.load_le(s)");
+    Require(first < last && last != string::npos, name + ": wrong field reads\n" + source.text);
+    if (name == "indexed_leaf") {
+      const auto type = text.find("structInputElement3{u64address;"
+                                  "abcd::native::GuestField<64>field_0{address};"
+                                  "abcd::native::GuestField<16>field_8{address+8ull};};");
+      const auto array = text.find("constabcd::native::AddressArray<16,InputElement3>array3{address3};");
+      const auto record = text.find("constautorecord3=array3[index2];");
+      Require(type < array && array < record && record < text.find("=record3.address;") &&
+                  text.find("=record3.address;") < first && text.find("array3[") == text.rfind("array3[") &&
+                  text.find("element3_address") == string::npos,
+              name + ": expected a single typed element selection\n" + source.text);
+    } else {
+      Require(text.find("record3{{address3},{address3+8ull}};") < first &&
+                  text.find("InputElement") == string::npos,
+              name + ": unindexed fields changed representation\n" + source.text);
+    }
+  }
   if (!example.evidence.fields.empty()) {
     CheckFieldEvidence(example, source);
   } else if (name == "forest_sparse") {

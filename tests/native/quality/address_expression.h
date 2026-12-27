@@ -12,7 +12,7 @@ namespace quality {
 // Expected declaration and qualified paths, derived from the source
 // projection, never from published names or the recovered forest.
 struct ChildView {
-  string declaration;
+  string declaration, indexed_type;
   std::map<std::int64_t, string> fields, addresses;
 };
 
@@ -107,7 +107,8 @@ struct AddressExpression {
     index = "index1";
     const string array = "array" + slot;
     const string type = "abcd::native::AddressArray<" + std::to_string(expected.stride) + ">";
-    const auto entry_element = "element" + slot + "_address";
+    auto entry_element = "element" + slot + "_address";
+    bool typed_record = false, typed_array = false, typed_child = false;
     const auto record = "record" + slot;
     const auto field = local ? "field_" + std::to_string(local->displacement) : string{};
     field_path = record + "." + field;
@@ -167,6 +168,34 @@ struct AddressExpression {
       if (text == "const" + type + array + "{" + base + "}") array_base = base;
       if (local) {
         if (text.find(array + "{") != string::npos) ++array_declarations;
+        if (local->stride && scopes == 1) {
+          // Prove the complete chain from the layout to the selected child.
+          // A reload must still use its own base and index at the call site.
+          if (text.starts_with("structInputElement" + slot + "{")) {
+            const auto delta = local->displacement ? "+" + std::to_string(local->displacement) + "ull" : "";
+            typed_child = child && text == child->indexed_type;
+            typed_record = typed_child || text == "structInputElement" + slot +
+                "{u64address;abcd::native::GuestField<" + std::to_string(local->bits) + ">" +
+                field + "{address" + delta + "};}";
+          }
+          if (typed_record && text == "constabcd::native::AddressArray<" + std::to_string(local->stride) +
+              ",InputElement" + slot + ">" + array + "{" + entry_base + "}") typed_array = true;
+          if (text.starts_with("constauto" + record + "=")) {
+            ++record_declarations;
+            const auto select = "constauto" + record + "=" + array;
+            entry_element_valid = typed_array && expected.stride == local->stride &&
+                (text == select + "[" + entry_index + "]" || text == select + "[u64(u32(" + entry_index + "))]");
+            if (entry_element_valid) {
+              entry_element = record + ".address";
+              local_field = true;
+            }
+            if (entry_element_valid && typed_child && child->fields.contains(local->displacement) &&
+                child->addresses.contains(expected.displacement)) {
+              field_path = child->fields.at(local->displacement);
+              child_path = child->addresses.at(expected.displacement);
+            }
+          }
+        }
         if (text.find("}" + record + "{") != string::npos) {
           ++record_declarations;
           auto origin = local->stride ? entry_element : entry_base;

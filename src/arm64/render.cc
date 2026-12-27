@@ -1235,7 +1235,7 @@ string SlotAddress(std::int64_t offset) {
 
 string InputAddress(unsigned reg) { return "address" + to_string(reg); }
 string ElementAddress(unsigned reg) {
-  return "element" + to_string(reg) + "_address";
+  return "record" + to_string(reg) + ".address";
 }
 
 std::int64_t SubobjectOrigin(const native::ControlLayout& plan, std::optional<std::size_t> parent) {
@@ -1356,18 +1356,24 @@ string ArrayType(std::uint64_t stride, const string& element = {}) {
   return type + ">";
 }
 
-string DeclareArray(unsigned base, std::uint64_t stride) {
-  return "  const " + ArrayType(stride) + " array" +
+string DeclareArray(unsigned base, std::uint64_t stride, const string& element = {}) {
+  return "  const " + ArrayType(stride, element) + " array" +
          to_string(base) + "{" + InputAddress(base) + "};\n";
+}
+
+void AppendField(string& body, unsigned bits, std::int64_t offset, bool relative) {
+  body += "abcd::native::GuestField<" + to_string(bits) + "> field_" + to_string(offset);
+  if (relative) body += "{" + Adjusted("address", offset) + "}";
+  body += ";\n";
 }
 
 template<class Field>
 void DeclareField(string& body, string& values, const string& origin,
                   const Field& field, std::int64_t parent, std::size_t indent) {
-  if (!values.empty()) values += ", ";
   body.append(indent, ' ');
-  body += "abcd::native::GuestField<" + to_string(field.bits) + "> field_" +
-          to_string(field.displacement - parent) + ";\n";
+  AppendField(body, field.bits, field.displacement - parent, origin.empty());
+  if (origin.empty()) return;
+  if (!values.empty()) values += ", ";
   values += "{" + Adjusted(origin, field.displacement) + "}";
 }
 
@@ -1402,8 +1408,15 @@ void DeclareNested(string& body, string& values, const native::ControlLayout& pl
     if (next == members[owner].size()) {
       if (owner) {
         body.append(indent - 2, ' ');
-        body += "} " + ChildName(plan, views[owner - 1]) + ";\n";
-        values += "}";
+        const auto& child = views[owner - 1];
+        body += "} " + ChildName(plan, child);
+        if (origin.empty()) {
+          const auto offset = child.displacement - SubobjectOrigin(plan, child.parent);
+          body += "{" + Adjusted("address", offset) + "}";
+        } else {
+          values += "}";
+        }
+        body += ";\n";
       }
       stack.pop_back();
       continue;
@@ -1417,8 +1430,10 @@ void DeclareNested(string& body, string& values, const native::ControlLayout& pl
       body += "struct {\n";
       body.append(indent + 2, ' ');
       body += "u64 address;\n";
-      if (!values.empty()) values += ", ";
-      values += "{" + Adjusted(origin, views[member.child - 1].displacement);
+      if (!origin.empty()) {
+        if (!values.empty()) values += ", ";
+        values += "{" + Adjusted(origin, views[member.child - 1].displacement);
+      }
       stack.push_back({member.child, 0});
     }
   }
@@ -1441,12 +1456,11 @@ void DeclareAddressViews(string& body, const native::ControlLayout& plan) {
   while (!rest.empty()) {
     const auto& first = rest.front();
     const auto base = first.base;
-    const auto origin = first.index.width ? ElementAddress(base) : InputAddress(base);
-    if (first.index.width) {
-      body += DeclareArray(base, first.index.Stride());
-      body += "  const u64 " + origin + " = " + Subscript(plan, base, first.index) + ";\n";
-    }
-    body += "  const struct {\n";
+    // Indexed records own their base. Each nested view initializes its
+    // children relative to that base, independent of the selected index.
+    const auto type = first.index.width ? "InputElement" + to_string(base) : string{};
+    const auto origin = first.index.width ? string{} : InputAddress(base);
+    body += first.index.width ? "  struct " + type + " {\n    u64 address;\n" : "  const struct {\n";
     string values;
     while (!children.empty() && children.front().base < base) children = children.subspan(1);
     std::size_t count = 0;
@@ -1465,7 +1479,13 @@ void DeclareAddressViews(string& body, const native::ControlLayout& plan) {
         rest = rest.subspan(1);
       } while (!rest.empty() && rest.front().base == base);
     }
-    body += "  } record" + to_string(base) + "{" + values + "};\n";
+    if (first.index.width) {
+      body += "  };\n";
+      body += DeclareArray(base, first.index.Stride(), type);
+      body += "  const auto record" + to_string(base) + " = " + Subscript(plan, base, first.index) + ";\n";
+    } else {
+      body += "  } record" + to_string(base) + "{" + values + "};\n";
+    }
   }
 }
 
@@ -1492,9 +1512,10 @@ string CallRecordType(const artifact::CallPointeeLayout& layout) {
 }
 
 void AppendFields(string& declaration, const artifact::AddressMembers& members, const string& indent) {
-  for (const auto& member : members)
-    declaration += indent + "  abcd::native::GuestField<" + to_string(member.bits) + "> field_" +
-                   to_string(member.displacement) + "{" + Adjusted("address", member.displacement) + "};\n";
+  for (const auto& member : members) {
+    declaration += indent + "  ";
+    AppendField(declaration, member.bits, member.displacement, true);
+  }
 }
 
 string DeclareRecord(const string& type, const artifact::AddressMembers& members,

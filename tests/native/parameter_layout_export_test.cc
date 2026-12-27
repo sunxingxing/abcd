@@ -245,7 +245,9 @@ void CheckExport(const string& cli) {
     const bool indexed = name == "indexed_nested";
     if (indexed)
       Require(text.find("#include\"abcd/native/address_array.h\"") < header &&
-                  text.find("element2_address=array3[") != string::npos, text);
+                  text.find("AddressArray<32>array3{address3};") < text.find("element2_address=array3[") &&
+                  text.find("element2_address=array3[") != string::npos &&
+                  text.find("InputElement") == string::npos, text);
     const string base = indexed ? "element2_address" : name == "reloaded_nested" ? "stack_8_value3" :
                         name == "repeated_view" ? "stack_8_value4" : "address3";
     auto previous = header;

@@ -1164,7 +1164,9 @@ void CheckIndexCopy(const string& symbol, const artifact::Source& source) {
   if (element == string::npos) element = text.find("array0[" + operand + "]");
   const auto write = text.find("s.x8=");
   const auto invoke = text.find("returnread_");
-  Require(source.adapter_commits_result && text.find("s.x0=read_") == string::npos &&
+  Require(source.address_fields.empty() && text.find("InputElement") == string::npos &&
+              text.find("AddressArray<16>array0{address0};") < element &&
+              source.adapter_commits_result && text.find("s.x0=read_") == string::npos &&
               element < invoke && write < invoke && invoke != string::npos &&
               write == text.rfind("s.x8=") && (narrow ? copy < element : text.find("value1=") == string::npos),
           symbol + ": wrong subscript copy or publication count\n" + source.text);

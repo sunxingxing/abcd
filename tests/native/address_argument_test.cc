@@ -113,6 +113,10 @@ artifact::Source Recover(const artifact::Backend& backend, std::size_t index) {
 
 void Check(const Example& example, const artifact::Source& source) {
   Require(source.address_arguments == example.arguments, example.symbol + ": wrong address arguments");
+  if (example.symbol == "scaled_field" || example.symbol == "word_field" ||
+      example.symbol == "negative_stride")
+    Require(source.address_fields.empty() && source.text.find("InputElement") == string::npos,
+            example.symbol + ": address forwarding invented a local record\n" + source.text);
   if (example.symbol == "scaled_field") {
     Require(source.text.find("AddressArray<16> array1{address1}") != string::npos &&
                 source.text.find("element2_address = array1[index2]") <

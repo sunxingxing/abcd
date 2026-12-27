@@ -99,9 +99,15 @@ void NoRecord(const Recovered& output, std::initializer_list<string_view> access
   Require(!output.row.contains("address_fields"), output.row.dump());
   const auto& text = output.text;
   Require(text.find(".field_") == string::npos && text.find("field3_at_") == string::npos &&
-          text.find("element3_address") == string::npos, text);
+          text.find("element3_address") == string::npos && text.find("InputElement3") == string::npos, text);
   Require(Count(text, "s.load_") + Count(text, "s.store_") == accesses.size(), text);
   Ordered(text, accesses);
+}
+
+void SetIndex(Json& fields, unsigned stride, bool sign = false, bool subtract = false) {
+  const Json term{{"index_register", 2}, {"index_bits", sign ? 32 : 64},
+                  {"sign_extend", sign}, {"subtract", subtract}, {"stride_bytes", stride}};
+  for (auto& field : fields) field.update(term);
 }
 
 // A view binds addresses once. Every transfer remains a separate callback,
@@ -110,13 +116,8 @@ void CheckRecord(const Recovered& output, Json fields, unsigned stride = 0,
                  bool sign = false, bool subtract = false) {
   const auto& [row, text] = output;
   if (stride) {
-    const Json term{{"index_register", 2}, {"index_bits", sign ? 32 : 64},
-                    {"sign_extend", sign}, {"subtract", subtract}, {"stride_bytes", stride}};
-    for (auto& field : fields) field.update(term);
-    const auto array = "abcd::native::AddressArray<" + to_string(stride) + ">";
+    SetIndex(fields, stride, sign, subtract);
     const auto at = text.find("array3[");
-    Require(Count(text, array) == 1 && Count(text, "array3") == 2 && Count(text, "array3[") == 1 &&
-            text.find(array) < at && at < text.find("record3.field_"), text);
     if (sign)
       Require(text.find("array3[u64(int(index2))]") == at, text);
     else if (subtract)
@@ -136,7 +137,7 @@ void CheckRecord(const Recovered& output, Json fields, unsigned stride = 0,
     loads += reads;
     stores += writes;
   }
-  Require(Count(text, "record3") == 1 + loads + stores &&
+  Require(Count(text, "record3") == 1 + loads + stores + (stride ? Count(text, "record3.address") : 0) &&
           Count(text, "record3.field_") == loads + stores &&
           text.find("record3") < text.find("record3.field_"), text);
 }
@@ -153,7 +154,8 @@ void CheckView(const Recovered& output, bool big) {
   constexpr string_view array = "#include \"abcd/native/address_array.h\"";
   if (!row.contains("address_fields")) {
     Require(!row.contains("field_extensions") && !row.contains("field_updates"), row.dump());
-    Require(!Count(text, header) && !Count(text, "GuestField<") && !Count(text, ".field_"), text);
+    Require(!Count(text, header) && !Count(text, "GuestField<") && !Count(text, ".field_") &&
+                !Count(text, "InputElement3"), text);
     return;
   }
   // Check each translation unit before concatenation can hide a missing include.
@@ -172,18 +174,38 @@ void CheckView(const Recovered& output, bool big) {
       signed_loads += extension.at("sign").get<bool>();
   }
   Require(Count(text, ".load_signed_" + suffix + "<") == signed_loads, text);
-  string declaration = "const struct {", values;
+  const bool indexed = fields.front().contains("index_register");
+  const bool nested = row.contains("subobjects");
+  Require(!nested || indexed, row.dump());
+  if (indexed) {
+    Require(Count(text, "InputElement3") == 2 && Count(text, "array3") == 2 &&
+                Count(text, "array3[") == 1 && !Count(text, "element3_address") &&
+                Count(text, "const auto record3 = array3[") == 1, text);
+  } else {
+    Require(!Count(text, "InputElement3"), text);
+  }
+  string declaration = indexed ? "struct InputElement3 {\n    u64 address;" : "const struct {";
+  string values;
   for (const auto& field : fields) {
     Require(field.at("base_register") == 3, row.dump());
     const auto offset = field.at("displacement").get<unsigned>();
-    const string member = "field_" + to_string(offset);
-    declaration += "\n    abcd::native::GuestField<" + to_string(field.at("bits").get<unsigned>()) +
-                   "> " + member + ";";
-    if (!values.empty()) values += ", ";
-    values += field.contains("index_register") ? "{element3_address" : "{address3";
-    if (offset) values += " + " + to_string(offset) + "ull";
-    values += "}";
-    const string target = "record3." + member + ".";
+    Require(field.contains("index_register") == indexed, row.dump());
+    const bool child = nested && offset >= 8;
+    if (child && offset == 8) declaration += "\n    struct {\n      u64 address;";
+    const auto relative = child ? offset - 8 : offset;
+    const string member = "field_" + to_string(relative);
+    declaration += child ? "\n      " : "\n    ";
+    declaration += "abcd::native::GuestField<" + to_string(field.at("bits").get<unsigned>()) +
+                   "> " + member;
+    const string delta = relative ? " + " + to_string(relative) + "ull" : "";
+    if (indexed) {
+      declaration += "{address" + delta + "};";
+    } else {
+      declaration += ";";
+      if (!values.empty()) values += ", ";
+      values += "{address3" + delta + "}";
+    }
+    const string target = (child ? "record3.child_8." : "record3.") + member + ".";
     const auto loads = Count(text, target + "load_" + suffix + "(s)") +
                        Count(text, target + "load_signed_" + suffix + "<32>(s)") +
                        Count(text, target + "load_signed_" + suffix + "<64>(s)");
@@ -191,8 +213,33 @@ void CheckView(const Recovered& output, bool big) {
                 Count(text, target + "store_" + suffix + "(s, ") == field.at("stores").get<unsigned>(),
             text);
   }
-  declaration += "\n  } record3{" + values + "};";
+  if (indexed) {
+    if (nested) declaration += "\n    } child_8{address + 8ull};";
+    declaration += "\n  };";
+    const auto stride = fields.front().at("stride_bytes").get<unsigned>();
+    Ordered(text, {declaration, "const abcd::native::AddressArray<" + to_string(stride) +
+                                ", InputElement3> array3{address3};",
+                   "const auto record3 = array3[", "record3.field_"});
+  } else {
+    declaration += "\n  } record3{" + values + "};";
+  }
   Require(Count(text, declaration) == 1 && text.find(declaration) < text.find("record3.field_"), text);
+}
+
+void CheckNested(Outputs output) {
+  const Json window = Json::array({{{"base", 3}, {"displacement", 8}, {"first_member", 1},
+                                    {"member_count", 2}, {"rendered", true}}});
+  auto fields = Json::array({Field(0, 64), Field(8, 32), Field(12, 32)});
+  SetIndex(fields, 16);
+  Require(output.size() == 2, "missing nested array index probe");
+  for (const auto& [row, text] : output) {
+    Require(row.at("subobjects") == window && row.at("address_fields") == fields, row.dump());
+    Ordered(text, {"const auto record3 = array3[index2];", "record3.address",
+                   "record3.field_0.load_le(s)", "record3.child_8.field_0.load_le(s)",
+                   "record3.child_8.field_4.load_le(s)", "member_8_address5 = record3.child_8.address;",
+                   "s.x3 = member_8_address5;", "member_8_address5)"});
+    Require(Count(text, ".load_") == 3 && !Count(text, ".store_"), text);
+  }
 }
 
 void CheckTransfers(std::span<const Probe> cases, Outputs output, bool big) {

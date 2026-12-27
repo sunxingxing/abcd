@@ -92,6 +92,11 @@ std::vector<Example> Examples() {
        {{32, 3, 0, 8, scaled, true, false, false}}, {{0, "leaf", 8}}},
       // Both child addresses consume one actual element. The second variant
       // must use the loaded base even when its static origin is still X0.
+      {"indexed_record", "add x8,x0,x2,lsl #6\nldr w9,[x8]\nldr x10,[x8,#8]\n"
+                         "ldr w11,[x8,#24]\nldr x12,[x8,#32]\nadd x1,x8,#8\nadd x0,x8,#24\nb children",
+       {{28, 0, 0, 24, record_index, true, false, false},
+        {28, 1, 0, 8, record_index, true, false, false}},
+       {{0, "children", 0}, {1, "children", 0}}},
       {"indexed_children", "add x8,x0,x2,lsl #6\nadd x1,x8,#8\nadd x0,x8,#24\nb children",
        {{12, 0, 0, 24, record_index, true, false, false},
         {12, 1, 0, 8, record_index, true, false, false}},
@@ -181,6 +186,30 @@ void CheckRendering(const string& name, const artifact::Source& source, const Sl
   };
   const auto read = "read_" + std::to_string(slots.at("leaf")) + "(s,";
   const auto effect = "effect_" + std::to_string(slots.at("middle")) + "(s,";
+  if (name == "indexed_record") {
+    // The caller never reads byte 40, even though the outer callee does.
+    Require(source.address_fields.size() == 4 && source.subobject_instances.empty() &&
+                source.subobjects == std::vector<artifact::SubobjectLayout>{
+                    {0, 8, 1, 4, {}, true}, {0, 24, 2, 2, 0, true}},
+            name + ": wrong indexed child ownership\n" + source.text);
+    const string load = big ? ".load_be(s)" : ".load_le(s)";
+    ordered({"structInputElement0{u64address;", "GuestField<32>field_0{address};",
+             "struct{u64address;", "GuestField<64>field_0{address};",
+             "struct{u64address;", "GuestField<32>field_0{address};",
+             "GuestField<64>field_8{address+8ull};", "}child_16{address+16ull};",
+             "}child_8{address+8ull};", "constabcd::native::AddressArray<64,InputElement0>array0{address0};",
+             "constautorecord0=array0[index2];", "=record0.address;",
+             "record0.field_0" + load, "record0.child_8.field_0" + load,
+             "record0.child_8.child_16.field_0" + load, "record0.child_8.child_16.field_8" + load,
+             "member_8_address6=record0.child_8.address;", "s.x1=member_8_address6;",
+             "member_24_address7=record0.child_8.child_16.address;", "s.x0=member_24_address7;",
+             "effect_" + std::to_string(slots.at("children")) +
+                 "(s,member_24_address7,member_8_address6)"});
+    Require(text.find("array0[") == text.rfind("array0[") &&
+                text.find("element0_address") == string::npos && text.find("field_32") == string::npos,
+            name + ": duplicate index or imported callee field\n" + source.text);
+    return;
+  }
   if (name == "indexed_children" || name == "reloaded_children") {
     const bool reload = name == "reloaded_children";
     const string element = reload ? "element4_address" : "element1_address";
@@ -190,7 +219,8 @@ void CheckRendering(const string& name, const artifact::Source& source, const Sl
                 {0, 8, 0, 4, {}, false}, {0, 24, 1, 2, 0, false}} &&
                 source.subobject_instances == std::vector<artifact::SubobjectInstance>{
                     {reload ? 16u : 4u, 0, reload}, {reload ? 20u : 8u, 1, reload}} &&
-                source.address_fields.empty() && source.uses_local_address_array == reload,
+                source.address_fields.empty() && source.uses_local_address_array == reload &&
+                text.find("InputElement") == string::npos,
             name + ": incorrect indexed address instances");
     ordered({"#include\"abcd/native/address_array.h\"", "#include\"abcd/native/guest_subobject.h\"",
              "constu64" + element + "=",
