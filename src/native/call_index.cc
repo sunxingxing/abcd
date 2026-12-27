@@ -31,6 +31,7 @@ struct CallIndex::ProofDirectory {
     std::vector<artifact::ElementLayout> elements;
     std::optional<detail::IntegerCallFacts> integers;
     std::vector<ParameterWriteRanges> parameter_writes;
+    std::unique_ptr<const artifact::MappingRequest> unmap;
   };
   static constexpr std::size_t page_size = 64;
   struct Page {
@@ -63,9 +64,15 @@ struct CallIndex::ProofDirectory {
     auto& entry = page->entries[id % page_size];
     auto* record = entry.load(std::memory_order_acquire);
     if (!record) {
+      std::unique_ptr<const artifact::MappingRequest> unmap;
+      if (proof.Status() == Summary::kUnmap) {
+        auto request = source.mapping_requests.front();
+        if (!request.origin) request.origin = artifact::MappingRequest::Origin{id, request.offset};
+        unmap = std::make_unique<const artifact::MappingRequest>(request);
+      }
       auto fresh = std::make_unique<const Record>(
           Record{proof, narrow, references, preserved_writes, source.parameter_layouts,
-                 source.element_layouts, integers, std::move(parameter_writes)});
+                 source.element_layouts, integers, std::move(parameter_writes), std::move(unmap)});
       if (entry.compare_exchange_strong(record, fresh.get(), std::memory_order_acq_rel))
         record = fresh.release();
     }
@@ -847,7 +854,7 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks,
       integers = detail::CollectIntegerCallFacts(*source);
     if (!result.TracksPreservedWrites()) writes = UINT32_MAX;
     const bool partial = writes && writes != UINT32_MAX;
-    if (source && (!parameter_writes.empty() ||
+    if (source && (result.Status() == Summary::kUnmap || !parameter_writes.empty() ||
                    partial || narrow || refs || integers || !source->parameter_layouts.empty() ||
                    !source->element_layouts.empty())) {
       const auto& record = proofs_->Install(id, result, static_cast<std::uint16_t>(narrow),
@@ -927,6 +934,25 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks,
     return *failure;
   }
   using Step = graph::ComponentStep<std::size_t>;
+  auto attach_unmap = [&](CallFrame& caller, std::size_t site, const Proof& proof) {
+    const auto& flow = caller.flow;
+    const auto& tail = *flow.graph[site].operation;
+    if (!proof.record || !proof.record->unmap || caller.effects.return_checks ||
+        flow.calls.size() != 1 || tail.op != Op::kTailCall || !tail.PlainDirectCall() ||
+        functions_[caller.id].exceptions || flow.has_register_targets)
+      return false;
+    // Every ordinary return must pass through this transfer. A bypass or
+    // another environment effect cannot share the unconditional contract.
+    for (const auto& point : flow.graph) {
+      if (!point.operation) continue;
+      const auto& op = *point.operation;
+      if (op.op == Op::kReturn || op.EnvironmentTransfer()) return false;
+    }
+    caller.effects.tail_unmap = proof.record->unmap.get();
+    caller.effects.no_abrupt = caller.effects.private_writes = false;
+    caller.effects.callee_preserved_writes = UINT32_MAX;
+    return true;
+  };
   auto attach_store = [&](CallFrame& caller, std::size_t site, const Proof& proof) {
     const auto& op = *caller.flow.graph[site].operation;
     // AAPCS validates a restored frame at the terminal transfer. No live
@@ -963,6 +989,10 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks,
       // Never wait for an in-progress dependency in another reader.
       const auto summary = lookup(id);
       const auto status = summary.abi.Status();
+      if (status == Summary::kUnmap) {
+        if (!attach_unmap(frame, site, summary)) return {Step::kReject};
+        continue;
+      }
       if (status == Summary::kPrivateNoAbrupt || status == Summary::kPrivate) {
         frame.effects.no_abrupt &= status == Summary::kPrivateNoAbrupt;
         summary.Attach(frame.effects, site);
@@ -1009,7 +1039,13 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks,
     if (const auto* writer = std::get_if<Source>(&result);
         writer && !recursive && !proven && frame.effects.has_return_path && !frame.effects.cleanup) {
       Published proof{Summary::kUnproven};
-      if (writer->store_bits && (frame.flow.calls.empty() || frame.flow.BareDirectTail()))
+      using Request = artifact::MappingRequest;
+      if (!frame.effects.table && (frame.flow.calls.empty() || frame.effects.tail_unmap) &&
+          writer->mapping_requests.size() == 1 &&
+          writer->mapping_requests.front().action == Request::Action::kUnmap &&
+          writer->mapping_requests.front().on_normal_return == Request::ReturnOutcome::kSucceeded)
+        proof = Published{Summary::kUnmap};
+      else if (writer->store_bits && (frame.flow.calls.empty() || frame.flow.BareDirectTail()))
         proof = Published::From(Summary::kSingleStore, *writer);
       else if (writer->stateful.result_bits && PlainTailWriter(frame))
         proof = Published::From(Summary::kTailWriter, *writer);
@@ -1028,6 +1064,8 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks,
         if (!frame.flow.calls.empty()) active.erase(frame.id);
         frames.resize(current - 1);
         auto& caller = at(parent);
+        if (proof.Status() == Summary::kUnmap)
+          return attach_unmap(caller, caller.flow.calls[caller.cursor - 1], attached);
         return attach_store(caller, caller.flow.calls[caller.cursor - 1], attached);
       }
     }

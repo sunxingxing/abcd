@@ -437,6 +437,10 @@ struct MappingRequest {
   Action action;
   Operand address{}, length{}, protection{}, flags{}, descriptor{}, file_offset{};
   ReturnOutcome on_normal_return = ReturnOutcome::kUnknown;
+  // For a forwarded request, offset is the local transfer. The actual
+  // supervisor instruction belongs to this original leaf, even across chains.
+  struct Origin { std::size_t function, offset; };
+  std::optional<Origin> origin{};
 };
 struct Source {
   std::string text;

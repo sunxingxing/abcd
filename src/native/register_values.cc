@@ -939,6 +939,10 @@ class RegisterValues {
       }
       if (read.purpose == Purpose::kForwardedAddress || read.purpose == Purpose::kStoredInput ||
           read.purpose == Purpose::kEntryTarget) {
+        if (read.purpose == Purpose::kForwardedAddress && fact.kind == Kind::kExact) {
+          result.reads.push_back({read.instruction, fact.bits, Purpose::kForwardedConstant, read.argument});
+          continue;
+        }
         if (fact.kind == Kind::kFrame && read.purpose == Purpose::kForwardedAddress) {
           result.reads.push_back({read.instruction, fact.bits, Purpose::kFrameArgument, read.argument});
           continue;
@@ -4607,7 +4611,8 @@ std::optional<std::uint64_t> RegisterFacts::At(std::size_t instruction,
         ((purpose != Purpose::kFrameArgument && purpose != Purpose::kForwardedAddress &&
           purpose != Purpose::kDerivedArgument && purpose != Purpose::kForwardedWord &&
           purpose != Purpose::kAddressUpdate && purpose != Purpose::kEnvironmentConstant &&
-          purpose != Purpose::kEnvironmentInput && purpose != Purpose::kStopConstant) ||
+          purpose != Purpose::kEnvironmentInput && purpose != Purpose::kStopConstant &&
+          purpose != Purpose::kForwardedConstant) ||
          it->argument == argument))
       return it->value;
   return {};

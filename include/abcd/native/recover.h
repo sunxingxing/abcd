@@ -61,7 +61,7 @@ struct RegisterFacts {
     kStackIndex, kCallTarget, kFrameBase, kUnwindFrame, kAddressIndex, kLinkSite, kForwardedAddress,
     kFrameArgument, kStoredInput, kDerivedArgument, kForwardedWord, kAddressUpdate, kEntryTarget,
     kCodeArgument, kPointerSlot, kPointerIndex, kPointerTable,
-    kEnvironmentConstant, kEnvironmentInput, kStopConstant
+    kEnvironmentConstant, kEnvironmentInput, kStopConstant, kForwardedConstant
   };
   struct Read {
     std::size_t instruction;
@@ -240,6 +240,8 @@ struct ParameterWrites {
 };
 
 struct CallEffects {
+  // Borrowed from a closed, immutable call-index record for a direct tail.
+  const artifact::MappingRequest* tail_unmap = nullptr;
   ParameterWrites parameter_writes;
   bool entry_region = false;
   std::vector<ScalarCall> scalar_calls;
@@ -321,7 +323,12 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   }
   // Unmodified arguments need only the ABI transfer. Ask the existing
   // register solver for origins if an address argument can be redefined.
-  const auto copies = (forwarded | index_arguments) & flow.ArgumentDefinitions(index_arguments);
+  auto copies = (forwarded | index_arguments) & flow.ArgumentDefinitions(index_arguments);
+  if (effects.tail_unmap && !flow.BareDirectTail()) {
+    for (const auto* operand : {&effects.tail_unmap->address, &effects.tail_unmap->length})
+      if (operand->entry_register && *operand->entry_register < 32)
+        copies |= 1u << *operand->entry_register;
+  }
   const auto frame_calls = effects.cleanup || effects.entry_region
                                ? FrameCallProofs{} : FrameCallProofs{effects.scalar_calls, calls};
   const auto environment = flow.supervisor_calls && !effects.cleanup
@@ -762,6 +769,20 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       if (const auto status = target.environment.unmap_status_register)
         ProveUnmapReturns(flow, target.roles, *status, source->mapping_requests);
     }
+    if (effects.tail_unmap) {
+      const auto site = flow.calls.front();
+      auto request = *effects.tail_unmap;
+      request.offset = flow.graph[site].Word(site) * 4;
+      if (!flow.BareDirectTail()) {
+        for (auto* operand : {&request.address, &request.length}) {
+          if (!operand->entry_register) continue;
+          const auto slot = *operand->entry_register;
+          operand->entry_register = reads.At(site, RegisterFacts::Purpose::kForwardedAddress, slot);
+          operand->constant = reads.At(site, RegisterFacts::Purpose::kForwardedConstant, slot);
+        }
+      }
+      source->mapping_requests.push_back(request);
+    }
     for (const auto& [site, load, base] : layout.field_sites) {
       const auto offset = flow.graph[site].Word(site) * 4;
       if (site == load) {
@@ -1058,6 +1079,8 @@ class CallIndex {
     // A closed stateful body with external writes. No footprint guarantee
     // is available for a caller with a live continuation.
     kTailWriter,
+    // Effect evidence for a restored direct tail only. Never a frame proof.
+    kUnmap,
     kUnproven
   };
   std::span<const artifact::Function> functions_;

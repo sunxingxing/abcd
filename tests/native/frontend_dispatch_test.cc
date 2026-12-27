@@ -126,6 +126,91 @@ void MappingRequests(const string& cli) {
   }
 }
 
+void ForwardedUnmaps(const string& cli, const string& compiler) {
+  // Reverse the address order to exercise both first-use and published proofs.
+  const auto leaf = Function("dispose", "mov x8,#215\nsvc #0\ncbz x0,1f\nudf #1\n1: ret");
+  const auto wrappers =
+      Function("outer", "mov x2,x4\nb adapter") +
+      Function("adapter", "mov x0,x2\nmov x1,#4096\nb dispose") +
+      Function("identity", "b dispose") +
+      Function("truncate", "mov w0,w2\nb dispose") +
+      Function("different", "cbz x4,1f\nmov x0,x2\nb 2f\n1: mov x0,x3\n2: b dispose") +
+      Function("bypass_tail", "cbz x2,1f\nb dispose\n1: ret") +
+      Function("ordinary_call", "stp x29,x30,[sp,#-16]!\nbl adapter\nldp x29,x30,[sp],#16\nret") +
+      Function("bad_frame", "sub sp,sp,#16\nb dispose") +
+      Function("unchecked_tail", "b unchecked") +
+      Function("unchecked", "mov x8,#215\nsvc #0\nret") +
+      Function("fragment_tail", "b fragment") +
+      Function("fragment", "mov x8,#215\nsvc #0\ncbnz x0,1f\nret\n1: mov x8,#93\nsvc #0");
+  for (const bool first : {false, true}) {
+    const string stem = first ? "first_leaf" : "first_caller";
+    Assemble(stem, first ? leaf + wrappers : wrappers + leaf);
+    RunChecked({"aarch64-linux-gnu-ld", "-e", "outer", stem + ".o", "-o", stem});
+    Entries entries;
+    for (const auto& item : Export(cli, stem, stem + "-out", 3, "linux-arm64"))
+      entries.emplace(item.at("symbol").get<string>(), item);
+    const auto& target = entries.at("dispose");
+    Require(!target.at("mapping_requests").at(0).contains("forwarded_from"), target.dump());
+    for (const auto* name : {"outer", "adapter", "identity", "truncate", "different"}) {
+      const auto& entry = entries.at(name);
+      Require(entry.contains("source") && entry.at("mapping_requests").size() == 1, entry.dump());
+      const auto& request = entry.at("mapping_requests").at(0);
+      Require(request.at("forwarded_from").at("function") == target.at("id") &&
+              request.at("forwarded_from").at("offset") == 4 &&
+              request.at("on_normal_return") == "succeeded", entry.dump());
+      const string caller = name;
+      if (caller == "outer" || caller == "adapter") {
+        Require(request.at("offset") == (caller == "outer" ? 4 : 8) &&
+                request.at("address").at("entry_register") == (caller == "outer" ? 4 : 2) &&
+                request.at("length").at("constant") == 4096, entry.dump());
+      } else {
+        Require(request.at("length").at("entry_register") == 1, entry.dump());
+        if (caller == "identity")
+          Require(request.at("address").at("entry_register") == 0 && request.at("offset") == 0,
+                  entry.dump());
+        else
+          Require(!request.contains("address"), entry.dump());
+      }
+    }
+    for (const auto* name : {"bypass_tail", "ordinary_call", "bad_frame", "unchecked_tail", "fragment_tail"}) {
+      const auto& entry = entries.at(name);
+      Require(entry.contains("refused") && !entry.contains("mapping_requests"), entry.dump());
+    }
+    const auto ordinary = PartialExport(cli, stem, stem + "-ordinary");
+    Require(ordinary.at("identity").contains("refused"), "unexpected implicit OS contract");
+    string host = R"cpp(
+using u32 = unsigned;
+using u64 = unsigned long long;
+struct RegisterState {
+  u64 x0 = 0, x1 = 0, x2 = 0, x4 = 0x100002000ull, x8 = 0, result = 0;
+  unsigned calls = 0;
+  void supervisor_call(u32 imm) {
+    if (imm || x8 != 215 || x0 != 0x100002000ull || x1 != 4096) throw 2u;
+    ++calls;
+    x0 = result;
+  }
+  [[noreturn]] void undefined_instruction(u32 imm) { throw imm; }
+};
+)cpp";
+    for (const auto* name : {"dispose", "adapter", "outer"})
+      host += Read(fs::path(stem + "-out") / entries.at(name).at("source").get<string>()) + "\n";
+    host += "int main() {\n  auto run = " + entries.at("outer").at("id").get<string>() + ";\n";
+    host += R"cpp(
+  RegisterState ok, error;
+  run(ok);
+  if (ok.calls != 1 || ok.x0) return 1;
+  error.result = ~u64{0};
+  try { run(error); return 2; }
+  catch (unsigned code) { return code != 1 || error.calls != 1 || error.x0 != error.result; }
+}
+)cpp";
+    Write("forward.cc", host);
+    RunChecked({"ccache", compiler, "-std=c++20", "-c", "forward.cc", "-o", "forward.o"});
+    RunChecked({compiler, "forward.o", "-o", "execute-forward"});
+    RunChecked({"./execute-forward"});
+  }
+}
+
 void TruncatedFormat(const string& cli) {
   const string magic = "\x7f" "ELF";
   for (std::size_t size = 1; size <= magic.size(); ++size) {
@@ -518,6 +603,7 @@ int main(int argc, char** argv) try {
   cli_fixture::Workspace workspace;
   Profile(cli);
   MappingRequests(cli);
+  ForwardedUnmaps(cli, argv[2]);
   TruncatedFormat(cli);
   IndirectCalls(cli);
   ExclusiveSave(cli);
