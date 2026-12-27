@@ -98,6 +98,11 @@ std::vector<Probe> Probes(bool big) {
   const Json shared = Json::array({
       {{"store", 8}, {"displacement", -16}, {"definitions", {12, 24}}, {"members", fields}}});
   return {
+      {"fixed_cell",
+       {{"ldr x6,[x3,#8]"}, {"ldrsh x0,[x6,#2]"}, {"strh w1,[x6,#2]"}, {"ldrh w5,[x6,#2]"}},
+       {"const u64 loaded_address1 =", "GuestField<16> cell1{loaded_address1 + 2ull};",
+        "cell1.load_signed_" + order + "<64>(s)", "cell1.store_" + order, "cell1.load_" + order + "(s)"},
+       {"pointee1.field_", "GuestArray<"}},
       {"fields",
        {{"ldr x6,[x3,#8]"}, {"ldrsb x0,[x6]"}, {"ldrsh w4,[x6,#2]"},
         {"str w1,[x6,#8]"}, {"ldr w5,[x6,#8]"}, {"str x0,[x6,#16]"}},
@@ -267,8 +272,8 @@ std::vector<Probe> Probes(bool big) {
       {"field_before_reload",
        {{"ldr x6,[x3,#8]"}, spill, first, {"ldr x0,[x7]"}, {"str x1,[x7]"}, second,
         {"ldr x1,[x8,#8]"}},
-       {"const u64 loaded_address4" + reload, "s.load_" + order + "<64>(loaded_address4,",
-        "s.store_" + order + "<64>(loaded_address4,", "const u64 loaded_address7" + reload,
+       {"const u64 loaded_address4" + reload, "GuestField<64> cell4{loaded_address4};",
+        "cell4.load_" + order + "(s)", "cell4.store_" + order + "(s,", "const u64 loaded_address7" + reload,
         "s.load_" + order + "<64>(loaded_address7 + 8ull,"},
        {"StoredRecord"}, true},
   };

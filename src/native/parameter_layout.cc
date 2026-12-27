@@ -777,8 +777,10 @@ void PlanSharedPointees(const Flow& flow, const RegisterFacts& facts,
       const auto uses = std::ranges::equal_range(order, root.definition, {},
           [](const auto* use) { return use->definition; });
       if (uses.empty()) continue;
-      independent |= std::ranges::binary_search(layout.pointee_layouts, root.definition, {},
-                                                &artifact::PointeeLayout::definition);
+      const auto local = std::ranges::lower_bound(layout.pointee_layouts, root.definition, {},
+                                                   &artifact::PointeeLayout::definition);
+      independent |= local != layout.pointee_layouts.end() && local->definition == root.definition &&
+                     !local->ScalarCell();
       fields.insert(fields.end(), uses.begin(), uses.end());
       definitions.push_back(root.definition);
     }
@@ -861,6 +863,7 @@ void PlanPointees(const Flow& flow, const RegisterFacts& facts, ControlLayout& l
   if (!std::ranges::is_sorted(order, {}, key)) std::ranges::sort(order, {}, key);
   auto rows = Dereferences(order);
   auto remaining = std::span<const std::size_t>(by_definition).first(indexed_calls ? calls.size() : 0);
+  bool has_cells = false;
   while (!rows.empty() || !remaining.empty()) {
     const auto root = std::min(rows.empty() ? SIZE_MAX : rows.front()->definition,
                                remaining.empty() ? SIZE_MAX : definition(remaining.front()));
@@ -879,7 +882,8 @@ void PlanPointees(const Flow& flow, const RegisterFacts& facts, ControlLayout& l
     const auto combined = stride && nargs ? CallElementMembers(layout, args, members, index) : nullptr;
     if (combined) members = *combined;
     artifact::PointeeLayout candidate{root, stride, std::move(members)};
-    if (candidate.members.size() < 2 && !candidate.ScalarElementBits()) continue;
+    if (candidate.ScalarCell()) has_cells = true;
+    else if (candidate.members.size() < 2 && !candidate.ScalarElementBits()) continue;
     const auto slot = layout.pointee_layouts.size();
     for (const auto* field : fields)
       if (field->index_offset) layout.pointee_elements.push_back({*field->index_offset, slot});
@@ -893,6 +897,24 @@ void PlanPointees(const Flow& flow, const RegisterFacts& facts, ControlLayout& l
       std::ranges::any_of(calls, [](const auto& use) { return !use.index_offset; }))
     PlanSharedPointees(flow, facts, layout, order, by_definition);
   auto& elements = layout.pointee_elements;
+  // A shared record owns the declaration for every participating root.
+  // Compact before sorting the element sites, while their slots are monotone.
+  if (has_cells && (!layout.reloaded_pointees.empty() || !layout.call_pointees.empty())) {
+    auto& views = layout.pointee_layouts;
+    auto site = elements.begin();
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < views.size(); ++i) {
+      const auto& view = views[i];
+      if (view.ScalarCell() &&
+          (std::ranges::binary_search(layout.reloaded_pointees, view.definition, {}, &ControlLayout::PointeeSite::offset) ||
+           std::ranges::binary_search(layout.call_pointees, view.definition, {}, &ControlLayout::PointeeSite::offset)))
+        continue;
+      while (site != elements.end() && site->layout == i) (site++)->layout = kept;
+      if (kept != i) views[kept] = std::move(views[i]);
+      ++kept;
+    }
+    views.resize(kept);
+  }
   if (elements.size() > 1) {
     std::ranges::sort(elements, {}, &ControlLayout::PointeeSite::offset);
     elements.erase(std::unique(elements.begin(), elements.end()), elements.end());

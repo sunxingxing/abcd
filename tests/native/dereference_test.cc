@@ -119,7 +119,14 @@ void CheckDefinitions() {
 
   // Exercise the join planner as well as the straight-line planner.
   const auto guarded = Recover({pointer, 0xb4000042, write_double, read_double, ret});
-  NoLayout(guarded, 2);
+  Layout(guarded, 0, 0, {{0, 64, true, true}});
+  const auto store = guarded.text.find("cell1.store_le(s, ");
+  const auto read = guarded.text.find("cell1.load_le(s)");
+  Check(guarded.text.find("GuestField<64> cell1{loaded_address1};") < store &&
+        store < read && read != string::npos);
+  NoLayout(Recover({pointer, read_double, read_double, ret}), 2);
+  NoLayout(Recover({pointer, write_double, write_double, ret}), 2);
+  NoLayout(Recover({pointer, write_double, pointer, read_double, ret}), 2);
   Site(guarded, 0, 8, {0, 64, false, true});
   Site(guarded, 0, 12, {0, 64, true, false});
   // CBZ X2 selects two distinct physical producers of a shared Phi.

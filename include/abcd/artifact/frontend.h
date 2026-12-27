@@ -270,6 +270,11 @@ struct PointeeLayout {
   std::uint64_t stride;
   AddressMembers members;
 
+  // One fixed cell proves a reusable address, never a record or array.
+  bool ScalarCell() const {
+    return !stride && members.size() == 1 && members.front().read && members.front().write;
+  }
+
   // A single partial observation does not prove a scalar element.
   unsigned ScalarElementBits() const {
     if (!stride || members.size() != 1 || members.front().displacement) return 0;

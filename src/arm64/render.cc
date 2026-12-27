@@ -1517,6 +1517,7 @@ string RecordName(std::size_t definition) {
 }
 
 string PointeeName(const artifact::PointeeLayout& layout) {
+  if (layout.ScalarCell()) return "cell" + to_string(layout.definition / 4 + 1);
   return layout.stride ? "elements" + to_string(layout.definition / 4 + 1) : RecordName(layout.definition);
 }
 
@@ -1550,6 +1551,11 @@ string ElementType(const artifact::PointeeLayout& layout) {
 // No element index or guest memory request is evaluated here.
 string DeclarePointee(const artifact::PointeeLayout& layout, const string& origin) {
   const auto name = PointeeName(layout);
+  if (layout.ScalarCell()) {
+    const auto& field = layout.members.front();
+    return "  const abcd::native::GuestField<" + to_string(field.bits) + "> " + name +
+           "{" + Adjusted(origin, field.displacement) + "};\n";
+  }
   if (const auto bits = layout.ScalarElementBits())
     return DeclareScalarArray(bits, name, origin);
   if (layout.stride) {
@@ -1743,7 +1749,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     } else if (local_field || record) {
       call = record ? RecordName(*record)
                       : index_offset ? ElementName(*index_offset) : PointeeName(*pointee);
-      call += ".field_" + to_string(op.AccessDisplacement());
+      if (!pointee || !pointee->ScalarCell()) call += ".field_" + to_string(op.AccessDisplacement());
     } else {
       call = FieldName(plan, *field);
     }

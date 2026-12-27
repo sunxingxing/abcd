@@ -97,6 +97,24 @@ void NoSharing(const Source& source, std::source_location where = std::source_lo
 }
 
 void CheckPhysicalReads() {
+  // Only the second reload supports a cell. Both loads precede the write,
+  // so the shared record must own both declarations.
+  const auto shared = Recover({allocate, pointer, save, reload, read_code,
+                               reload, read_total, 0xf9000469, release, ret},
+                              {{12, 16, code}, {20, 24, total}, {20, 28, {8, 64, false, true}}});
+  Check(shared.pointee_layouts.empty() && shared.reloaded_pointee_layouts.size() == 1 &&
+        shared.text.find("cell6") == string::npos);
+  Layout(shared, 0, 8, -16, {12, 20}, {code, {8, 64, true, true}});
+  // Removing that provisional cell moves the array slot. Its explicit
+  // ADD X5,X3,X2,LSL #3 must still materialize the correct element.
+  const auto mixed = Recover({allocate, pointer, save, reload, read_code, reload, read_total,
+                              0xf9000469, 0xf9400403, 0x8b020c65, 0xf94000a0, release, ret},
+                             {{12, 16, code}, {20, 24, total}, {20, 28, {8, 64, false, true}},
+                              {32, 40, {0, 64, true, false}, {2, 64, false, 8}, 36}});
+  Check(mixed.reloaded_pointee_layouts.size() == 1 && mixed.pointee_layouts.size() == 1 &&
+        mixed.pointee_layouts.front().definition == 32 &&
+        mixed.text.find("item10=elements9[") != string::npos &&
+        mixed.text.find("item10.load_le(s)") != string::npos);
   const auto source = Recover({allocate, pointer, save, reload, read_code, reload, read_total, release, ret},
                               {{12, 16, code}, {20, 24, total}});
   Check(source.reloaded_pointee_layouts.size() == 1);
