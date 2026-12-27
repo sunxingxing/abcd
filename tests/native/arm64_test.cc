@@ -3608,10 +3608,21 @@ void TestScalarStoreBindings() {
     CHECK(b.size() == p.size() && !b[0].dead && !b[2].dead && !b[2].left);
   };
   store.memory.pair = true;
-  store.memory.second = 7;
+  for (auto second : {7u, 2u, 3u}) {
+    store.memory.second = second;
+    const auto paired = analyze();
+    const auto& b = paired.bindings;
+    CHECK(!paired.computed_store && b.size() == p.size());
+    CHECK(b[0].local && b[0].write_state && !b[0].dead && !b[2].dead);
+    CHECK(b[2].left == 1 && b[2].accumulator == (second == 7 ? 0u : second - 1));
+  }
+  store.memory.non_temporal = true;
+  unbound();
+  store.memory.non_temporal = false;
+  store.memory.mode = native::AddressMode::kPostIndex;
+  // A writeback overlapping the second operand invalidates both bindings.
   unbound();
   store.memory.pair = false;
-  store.memory.mode = native::AddressMode::kPostIndex;
   store.displacement = 8;
   {
     const auto indexed = analyze();
@@ -3746,7 +3757,12 @@ void TestJoinedScalarLoads() {
   check_phi();
   p[5].operation->memory.pair = true;
   p[5].operation->memory.second = 7;
-  CHECK(!analyze().bindings[5].left);
+  check_phi();
+  p[5].operation->dst = 7;
+  p[5].operation->memory.second = 2;
+  const auto paired = analyze();
+  CHECK(!paired.bindings[5].left && paired.bindings[5].accumulator == 5);
+  CHECK(paired.bindings[2].write_state && paired.bindings[4].write_state);
   p[5].operation.emplace(Op::kStore, 64, 2, 5).memory.bits = 64;
   p[5].operation->memory.mode = native::AddressMode::kPreIndex;
   p[5].operation->displacement = 8;
@@ -8389,7 +8405,7 @@ void TestPairStoreIdentity() {
     const auto first = body.find("s.x8=value1;");
     const auto second = body.find("s.x9=value2;");
     const auto store = body.find("s.store_pair_le<64>(");
-    const auto data = body.find(",s.x8,s.x9,false,true);", store);
+    const auto data = body.find(",value1,value2,false,true);", store);
     const auto use = body.find("value1+value2", data);
     CHECK(body.find("constu64value1=") < first && first < store);
     CHECK(body.find("constu64value2=") < second && second < store);

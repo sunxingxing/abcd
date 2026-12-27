@@ -482,14 +482,24 @@ class EffectOperandCursor {
         access.order != MemoryOrder::kPlain || op.dst >= roles.size)
       return {};
     EffectOperands result;
+    auto physical = [&](unsigned reg) { return reg < roles.size && reg != roles.zero; };
     if (access.pair) {
-      // Both store operands still read published state.
-      if (op.op == Op::kStore && access.mode == AddressMode::kOffset &&
-          access.bits == op.bits && access.second < roles.size)
+      if (op.op != Op::kStore || access.bits != op.bits || access.second >= roles.size)
+        return result;
+      if (access.mode == AddressMode::kOffset)
         result.preserved = UINT32_MAX;
+      if (!op.PlainFieldPair()) return result;
+      // The third input normally holds the register index. Immediate
+      // pairs use it for the second datum. Keep the scalar-only helper
+      // projection disabled and publish both registers before the fault.
+      if (access.Writeback()) {
+        if (!physical(op.left) || op.left == op.dst || op.left == access.second) return {};
+        result.preserved = UINT32_MAX & ~(std::uint32_t{1} << op.left);
+      }
+      if (physical(op.dst)) result.left = op.dst;
+      if (physical(access.second)) result.accumulator = access.second;
       return result;
     }
-    auto physical = [&](unsigned reg) { return reg < roles.size && reg != roles.zero; };
     result.preserved = UINT32_MAX;
     result.plain_memory = !access.Writeback();
     if (access.Writeback() && !access.stack) {

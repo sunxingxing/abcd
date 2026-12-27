@@ -886,6 +886,7 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
     if (binding.element_address) return "element" + to_string(name) + "_address";
     if (binding.loaded_address) return "loaded_address" + to_string(name);
     if (binding.returned_address) return "returned_address" + to_string(name);
+    if (binding.local && plan.stateful.named_result == name - 1) return "result";
     if (!plan.frame.accesses.empty() && (binding.local || binding.initialize) &&
         function.graph[name - 1].operation->op == Op::kLoad) {
       if (!access) access = plan.frame.At(name - 1);
@@ -2140,10 +2141,14 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       call += ", " + InputIndex(term.input);
     else
       call += ", input" + to_string(op.dst);
-    if (access.pair)
-      call += ", " + (plan.stateful.Reads(site, access.second)
-                       ? EntryValue(plan, access.second, op.bits)
-                       : ReadBits(op.data_view, access.second, op.bits));
+    if (access.pair) {
+      if (binding && binding->accumulator)
+        call += ", " + LocalRead(function, binding->accumulator, op.bits);
+      else
+        call += ", " + (plan.stateful.Reads(site, access.second)
+                         ? EntryValue(plan, access.second, op.bits)
+                         : ReadBits(op.data_view, access.second, op.bits));
+    }
   }
   if (typed) {
     call += ")";
@@ -3172,6 +3177,9 @@ native::Result Render(const native::StructuredFunction& function) {
           plan.stateful.joined_initializer == SIZE_MAX)
         emit(stateful.result_bits == 64 ? "  u64 result;\n" : "  u32 result;\n");
       return_statement = "return result;\n";
+      if (const auto site = plan.stateful.named_result;
+          site && !plan.scalars.bindings.empty() && plan.scalars.bindings[*site].local)
+        return_statement = "return " + LocalName(function, *site + 1) + ";\n";
     } else {
       const auto reg = stateful.result_register;
       const auto value = plan.stateful.Aliases(reg) ? EntryValue(plan, reg, stateful.result_bits)

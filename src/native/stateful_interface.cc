@@ -182,15 +182,26 @@ void PlanNamedResult(const Flow& flow, const ControlLayout& layout, StatefulPlan
   }
   publish |= op.flags;
   if (publish && plan.Aliases(result)) return;
+  const bool linear = flow.leaders == 1 && !flow.graph.front().leader;
   if (!layout.scalars.bindings.empty()) {
     const auto& binding = layout.scalars.bindings[site];
+    // A later consumer can already require an immutable local for the
+    // final result. Give that definition the return name, keeping the
+    // original publication before any following observable operation.
+    if (linear && publish && binding.local && binding.write_state && !binding.destination &&
+        !binding.dead && !binding.discard_result && !binding.inline_next && !binding.selected &&
+        detail::ScalarTransfer::Describe(op, roles)) {
+      plan.named_result = site;
+      plan.publish_at_definition = true;
+      plan.declare_at_definition = true;
+      return;
+    }
     if (binding.local || binding.initialize || binding.destination || binding.dead ||
         binding.discard_result || binding.write_state || binding.inline_next || binding.selected)
       return;
   }
   plan.named_result = site;
   plan.publish_at_definition = publish;
-  const bool linear = flow.leaders == 1 && !flow.graph.front().leader;
   // The suffix can only change SP. Keep faulting loads at their original
   // evaluation point even when the adapter owns the final register write.
   plan.direct_return = linear && !publish && !plan.Aliases(result) &&

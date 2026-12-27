@@ -330,6 +330,12 @@ int main(int argc, char** argv) try {
   probes.push_back({"ldp x0,x1,[x3]\nadd x0,x0,#1\nsub x1,x1,#2\nstp x0,x1,[x3]"});
   probes.push_back({"ldp w0,w1,[x3]\neor w1,w1,w2\nstr w1,[x3,#4]"});
   probes.push_back({"ldp x0,x1,[x3]\nadd x0,x0,#1\nsub x1,x1,#2\nstp x1,x0,[x3]"});
+  const auto pair_values = probes.size();
+  probes.push_back({"sub w1,w1,#1\nstp wzr,w1,[x3]"});
+  probes.push_back({"add x0,x0,#1\nstp x0,x0,[x3]"});
+  probes.push_back({"add x0,x0,#1\nstp x0,xzr,[x3,#8]!"});
+  for (unsigned path : {0u, 1u})
+    probes.push_back({"add x0,x0,#1\ncbz x2,1f\nsub x0,x0,#2\n1: stp x0,x1,[x3]", path});
   const auto pairs = probes.size();
   const Cases pair_transfers{
       {.body = "ldp x0,x1,[x3]", .faults = FaultOrder::PairLoad, .field_bits = 64, .result_bits = 64},
@@ -345,6 +351,8 @@ int main(int argc, char** argv) try {
       {.body = "stp w0,w1,[x3],#8", .faults = FaultOrder::PairStore, .field_bits = 32, .pair_writeback = 8},
       {.body = "stp x0,x1,[x3,#8]!", .faults = FaultOrder::PairStore, .field_bits = 64,
        .transfer_offset = 8, .pair_writeback = 8},
+      {.body = "add x0,x0,x2\nsub x1,x1,x2\nstp x1,x0,[x3],#16", .index = 3,
+       .faults = FaultOrder::ComputedPairStore, .field_bits = 64, .pair_writeback = 16},
   };
   probes.insert(probes.end(), pair_transfers.begin(), pair_transfers.end());
   Cases transfers{
@@ -505,12 +513,23 @@ int main(int argc, char** argv) try {
                 {{"load_offset", 0}, {"store_offset", i ? 8 : 12}}}), row.dump());
   }
   Require(!output[pair_updates + 2].row.contains("field_updates"), "swapped pair is not an update");
+  const auto& same_pair = output[pair_values + 1].text;
+  Require(same_pair.find(".address, result, result,") != string::npos &&
+              same_pair.find("return result;") != string::npos, same_pair);
+  for (const auto& item : Outputs(output).subspan(pair_values, pairs - pair_values)) {
+    const auto start = item.text.find("s.store_pair_");
+    Require(start != string::npos, item.text);
+    const auto call = item.text.substr(start, item.text.find(';', start) - start);
+    Require(call.find("s.x") == string::npos, item.text);
+  }
   const auto check_pairs = [&](Outputs results, bool big_endian) {
     for (std::size_t i = 0; i < pair_transfers.size(); ++i) {
       const auto& probe = pair_transfers[i];
       const auto& [row, text] = results[i];
       const auto& fields = row.at("address_fields");
-      string operation = probe.faults == FaultOrder::PairStore ? "s.store_pair_" : "s.load_pair_";
+      string operation = probe.faults == FaultOrder::PairLoad ? "s.load_pair_" : "s.store_pair_";
+      if (probe.faults == FaultOrder::ComputedPairStore)
+        Require(text.find(".address, value2, value1,") != string::npos, text);
       operation += big_endian ? "be" : "le";
       const string location = "<" + std::to_string(probe.field_bits) + ">(record3.field_" +
                               std::to_string(probe.transfer_offset) + ".address";

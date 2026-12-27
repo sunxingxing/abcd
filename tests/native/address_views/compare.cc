@@ -230,7 +230,7 @@ void transfer(Procedure run, unsigned store_bits, unsigned bits, unsigned displa
   }
 }
 void paired(Procedure run, bool load, unsigned bits, unsigned result_bits,
-            unsigned offset, int writeback, bool big) {
+            unsigned offset, int writeback, bool big, bool computed) {
   const unsigned width = bits / 8;
   for (int fault : {-1, 0, 1}) {
     RegisterState state;
@@ -238,10 +238,15 @@ void paired(Procedure run, bool load, unsigned bits, unsigned result_bits,
     for (unsigned i = 0; i < 2 * width; ++i)
       state.memory.at(start + i) = (i < width ? 0x80 : 0x40) + i;
     auto expected = state;
+    if (computed) {
+      state.x2 = expected.x2 = 3;
+      expected.x0 += expected.x2;
+      expected.x1 -= expected.x2;
+    }
     // The test runtime commits load destinations together, but exposes
     // the completed store prefix if the second access faults.
     for (unsigned member = 0; member < 2; ++member) {
-      auto& reg = member ? expected.x1 : expected.x0;
+      auto& reg = (computed ? !member : member) ? expected.x1 : expected.x0;
       u64 value = 0;
       for (unsigned i = 0; i < width; ++i) {
         const auto address = start + member * width + i;
@@ -285,11 +290,12 @@ int main() {
     const auto& id = output[i].row.at("id").get_ref<const string&>();
     const auto& probe = cases[i];
     const auto order = probe.faults;
-    const bool pair = order == FaultOrder::PairLoad || order == FaultOrder::PairStore;
+    const bool computed = order == FaultOrder::ComputedPairStore;
+    const bool pair = order == FaultOrder::PairLoad || order == FaultOrder::PairStore || computed;
     if (pair)
       out << "  paired(" << id << ", " << (order == FaultOrder::PairLoad) << ", "
           << probe.field_bits << ", " << probe.result_bits << ", " << probe.transfer_offset
-          << ", " << probe.pair_writeback << ", " << big << ");\n";
+          << ", " << probe.pair_writeback << ", " << big << ", " << computed << ");\n";
     else if (order == FaultOrder::AliasedReload)
       out << "  aliased_reload(" << id << ");\n";
     else if (order == FaultOrder::RepeatedLoad || order == FaultOrder::RepeatedStore)
