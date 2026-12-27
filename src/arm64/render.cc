@@ -1602,11 +1602,12 @@ string AtomicBlockStatement(const Operation& op, artifact::ByteOrder order,
   return call + "});";
 }
 
-string NamedResult(const native::StatefulPlan& plan, const string& value) {
+string NamedResult(const native::StatefulPlan& plan, const string& value,
+                   bool commit = true) {
   string statement = "result = " + value + ";";
   if (plan.declare_at_definition)
     statement.insert(0, plan.signature.result_bits == 64 ? "const u64 " : "const u32 ");
-  if (plan.publish_at_definition)
+  if (commit && plan.publish_at_definition)
     statement += "\n  " + Reg(plan.signature.result_register, 64) + " = result;";
   return statement;
 }
@@ -3076,13 +3077,23 @@ native::Result Render(const native::StructuredFunction& function) {
              ProgramAddress(o, point.Word(i) * 4) + ", s.function_address(" +
              to_string(point.target) + "));\n");
       auto emit_local_call = [&](const ScalarSyntax& syntax, unsigned result, bool commit = true) {
-        if (o.op != Op::kCall || plan.scalars.bindings.empty()) return false;
-        const auto& binding = plan.scalars.bindings[i];
-        if (!binding.call_result_bits || (!binding.destination && !binding.discard_result)) return false;
+        if (o.op != Op::kCall) return false;
+        const bool named = plan.stateful.named_result == i;
+        if (!named) {
+          if (plan.scalars.bindings.empty()) return false;
+          const auto& binding = plan.scalars.bindings[i];
+          if (!binding.call_result_bits || (!binding.destination && !binding.discard_result)) return false;
+        }
         // The link changes before a possible fault. Publish the result
         // only on the normal path, keeping it in scope for later reads.
         emit("  " + syntax.declaration + ";\n");
         emit("  s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
+        if (named) {
+          // An effect helper may already have published its normal result.
+          emit("  " + NamedResult(plan.stateful, syntax.expression, commit) + "\n");
+          return true;
+        }
+        const auto& binding = plan.scalars.bindings[i];
         if (binding.discard_result) {
           emit("  " + syntax.expression + ";\n");
           return true;

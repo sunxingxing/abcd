@@ -50,11 +50,18 @@ void PlanNamedResult(const Flow& flow, const ControlLayout& layout, StatefulPlan
   }
   const auto site = after_last_write - 1;
   const auto& op = *flow.graph[site].operation;
-  if (op.dst != result || !op.HasFixedDataResult() || op.memory.pair ||
-      op.op == Op::kCall || op.op == Op::kRelativeAddress || op.op == Op::kTaggedOffset ||
-      Branch(op.op) || op.flags || op.AdjustsStack() ||
-      op.DerivesFrameAddress() || op.bits != plan.signature.result_bits ||
-      (publish && plan.Aliases(result))) return;
+  if (op.op == Op::kCall) {
+    // The transfer checked the callee's result register and width. The
+    // instruction itself only defines the link. Keep the call's original
+    // publication contract even when nothing follows it except the return.
+    publish = true;
+  } else if (op.dst != result || !op.HasFixedDataResult() || op.memory.pair ||
+             op.op == Op::kRelativeAddress || op.op == Op::kTaggedOffset ||
+             Branch(op.op) || op.flags || op.AdjustsStack() ||
+             op.DerivesFrameAddress() || op.bits != plan.signature.result_bits) {
+    return;
+  }
+  if (publish && plan.Aliases(result)) return;
   if (!layout.scalars.bindings.empty()) {
     const auto& binding = layout.scalars.bindings[site];
     if (binding.local || binding.initialize || binding.destination || binding.dead ||

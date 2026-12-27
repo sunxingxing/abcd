@@ -7950,8 +7950,12 @@ void TestStatefulCopyNames() {
         CHECK(write < link && body.find(reg, write + 1) > link);
       }
       cursor = link + 1;
-      once("effect_1(s," + argument + ");");
-      CHECK(body.rfind("s.x30=") >= cursor);  // Restore only after the call.
+      const auto invoke = "effect_1(s," + argument + ");";
+      CHECK(body.find("constu64result=" + invoke, cursor) != std::string::npos);
+      once(invoke);
+      CHECK(!source.adapter_commits_result && body.rfind("s.x0=") < link);
+      once("s.x30=s.load_le<64>(");
+      once("returnresult;");
     }
   }
 }
@@ -8803,6 +8807,94 @@ void TestStatefulRestoredResults() {
   CHECK(joined.find("s.x0=result;") == std::string::npos);
 }
 
+// The call is the reaching definition of X0. The link is observable on
+// failure, and the result must be committed before the faulting LR restore.
+void CheckStatefulCallResult(const artifact::Source& source, unsigned bits,
+                             const std::string& invocation, bool commit = true,
+                             bool straight = true) {
+  CHECK(source.stateful.result_bits == bits && !source.adapter_commits_result);
+  const auto body = CompactMemoryText(source.text);
+  const std::string type = bits == 64 ? "u64" : "u32";
+  const auto call = CompactMemoryText(invocation);
+  const auto name = call.substr(0, call.find('(') + 1);
+  const auto prototype = body.find(type + name);
+  const auto link = body.find("s.x30=");
+  const auto assignment = body.find((straight ? "const" + type : "") + "result=" + call);
+  const auto invoke = body.find(call);
+  CHECK(prototype < link && link < assignment && assignment < invoke && invoke != std::string::npos);
+  CHECK(body.find(name, prototype + type.size() + 1) == invoke && invoke == body.rfind(name));
+  CHECK(body.find(';', prototype) + 1 == link && body.find(';', link) + 1 == assignment);
+  if (!straight) {
+    const auto save = body.find("s.store_le<64>(");
+    CHECK(body.find(type + "result;") < save && save < prototype);
+  }
+  const auto after = invoke + call.size();
+  const auto restore = body.find("s.x30=s.load_le<64>(", after);
+  const auto finish = body.find("returnresult;");
+  CHECK(restore < finish && finish != std::string::npos);
+  if (straight) CHECK(body.find('}', prototype) > finish);
+  if (commit) {
+    CHECK(body.find("s.x0=result;") == after);
+    CHECK(body.find("s.x0=") == after && body.rfind("s.x0=") == after);
+  } else {
+    CHECK(body.find("s.x0=") == std::string::npos);
+  }
+}
+
+void TestStatefulCallResults() {
+  using namespace artifact;
+  const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
+  constexpr auto save = 0xf81f0ffeu;     // STR X30,[SP,#-16]!
+  constexpr auto restore = 0xf84107feu;  // LDR X30,[SP],#16
+  constexpr auto ret = 0xd65f03c0u;
+  auto recover = [&](Bytes caller, Bytes leaf) {
+    const Function functions[] = {
+        {VirtualAddress{0}, Evidence::kDefinedFunction, {}, caller, {}},
+        {VirtualAddress{32}, Evidence::kDefinedFunction, {}, leaf, {}}};
+    const native::CallIndex calls(functions, native::AddressModel::kFixed, target,
+                                  native::detail::Solve<abi::Aapcs64>);
+    auto source = std::get<Source>(calls.Recover(0));
+    CHECK(source.text == std::get<Source>(calls.Recover(0)).text);
+    return source;
+  };
+
+  // ADD X0,X4,#1 before the callee's restore already publishes X0.
+  constexpr auto add = 0x91000480u;
+  const auto caller = MemoryCode({save, 0x94000007u, restore, ret});  // BL 32
+  for (bool commit : {false, true}) {
+    const auto leaf = commit ? MemoryCode({save, restore, add, ret})
+                             : MemoryCode({save, add, restore, ret});
+    auto source = recover(caller, leaf);
+    CHECK(source.stateful_calls.size() == 1);
+    const auto& site = source.stateful_calls.front();
+    CHECK(!site.tail && site.target == 1 && site.offset == 4 && site.adapter_commits_result == commit);
+    CheckStatefulCallResult(source, 64, "effect_1(s, input4);", commit);
+    CHECK(source.text.find("s.x30 = 8ull;") != std::string::npos);
+    arm64::DefineFunction(source, 0);
+    CHECK(CompactMemoryText(source.text).find("voidfunction_0(RegisterState&s){effect_0(s,s.x4);}") !=
+          std::string::npos);
+  }
+
+  // CBZ X2 skips ADD X8,X2,#1. Both paths reach BL, so result lives at function scope.
+  constexpr auto branch = 0xb4000042u;
+  constexpr auto call = 0x94000005u;  // BL 32 from byte 12
+  const auto reader = MemoryCode({0xf9400060u, ret});  // LDR X0,[X3]
+  const auto joined = MemoryCode({save, branch, 0x91000448u, call, restore, ret});
+  CheckStatefulCallResult(recover(joined, reader), 64, "read_1(s, address3);", true, false);
+
+  // CBZ X2 skips BL instead. The bypass returns the preceding ADD X0,X2,#1.
+  const auto bypass = MemoryCode({save, 0x91000440u, branch, call, restore, ret});
+  const auto mixed = recover(bypass, reader);
+  CHECK(mixed.stateful.result_bits == 64 && !mixed.adapter_commits_result);
+  const auto body = CompactMemoryText(mixed.text);
+  const auto invoke = body.find("s.x0=read_1(s,address3);");
+  const auto link = body.find("s.x30=16ull;");
+  CHECK(body.find("s.x0=input2+1ull;") < link && link < invoke);
+  CHECK(body.find("read_1(s,") == body.rfind("read_1(s,"));
+  CHECK(invoke < body.find("returns.x0;") && body.find("returns.x0;") != std::string::npos);
+  CHECK(body.find("returnresult;") == std::string::npos);
+}
+
 void TestStatefulTailResults() {
   using namespace artifact;
   const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
@@ -9037,10 +9129,9 @@ void TestCallIndex() {
             forwarded(wrapper, x3, mask);
             CHECK(wrapper.indexed_accesses.empty() && !wrapper.scalar.result_bits);
             if (tail_first) {
-              // BL followed by a restore and RET consumes the helper in state.
               CHECK(!wrapper.load_result);
-              if (indexed_load)
-                CHECK(wrapper.text.find("read_2(s, address3, index4)") != std::string::npos);
+              CheckStatefulCallResult(wrapper, 64, indexed_load ? "read_2(s, address3, index4);"
+                                                               : "read_2(s, address3);");
             } else {
               CHECK(wrapper.load_result == 0 && wrapper.load_bits == 64);
               const auto invocation = indexed_load ? "return read_2(s, address3, index4);"
@@ -9059,9 +9150,8 @@ void TestCallIndex() {
               CHECK(caller.stateful.inputs == (indexed_load ? 24u : 8u));
               CHECK(caller.stateful_roles.addresses == x3);
               CHECK(caller.stateful_roles.indices == (indexed_load ? 16u : 0u));
-              const auto invocation = indexed_load ? "s.x0 = read_1(s, address3, index4);"
-                                                   : "s.x0 = read_1(s, address3);";
-              CHECK(caller.text.find(invocation) != std::string::npos);
+              CheckStatefulCallResult(caller, 64, indexed_load ? "read_1(s, address3, index4);"
+                                                              : "read_1(s, address3);");
             }
           };
           auto reader = std::async(std::launch::async, outer);
@@ -9114,8 +9204,7 @@ void TestCallIndex() {
             CHECK(caller.text.find("u32 read_1(RegisterState&, u64, std::int32_t);") !=
                   std::string::npos);
             CHECK(caller.stateful.ParameterBits(4) == 32);
-            CHECK(caller.text.find("s.x0 = read_1(s, address3, std::int32_t(index4));") !=
-                  std::string::npos);
+            CheckStatefulCallResult(caller, 32, "read_1(s, address3, std::int32_t(index4));");
           }
           check_tail(1);
         }
@@ -9241,7 +9330,9 @@ void TestCallIndex() {
     CHECK(caller.stateful.result_bits == 64 && !caller.adapter_commits_result);
     const auto address_load = caller.text.find("result = s.load_le<64>(value3,");
     CHECK(caller.text.find(";\n  s.x0 = result;", address_load) == caller.text.find(';', address_load));
-    CHECK(caller.text.find("read_1(s, address3)") != std::string::npos);
+    const auto read = caller.text.find("read_1(s, address3)");
+    CHECK(read < address_load && read == caller.text.rfind("read_1(s, address3)"));
+    CHECK(caller.text.find("result = read_1(") == std::string::npos);
     CHECK(caller.text.find("address3") == caller.text.rfind("address3"));
     CHECK(caller.text.find("load_le<64>(address3") == std::string::npos);
 
@@ -9518,6 +9609,8 @@ void TestCallIndex() {
     CHECK(caller.text.find("value2 = scalar_1(input0, u32(input1));\n  s.x0 = value2;") !=
           std::string::npos);
     CHECK(caller.text.find("s.x2 = u64(value2) + input1;") != std::string::npos);
+    CHECK(caller.text.find("return u32(s.x0);") != std::string::npos);
+    CHECK(caller.text.find("result = scalar_1(") == std::string::npos);
 
     // The index extension and the architectural destination independently
     // determine the reader signature. LDRSB W0 still returns a 32-bit value.
@@ -9544,7 +9637,9 @@ void TestCallIndex() {
           CHECK(source.text.find("s.x0 = " + invocation) != std::string::npos);
         };
         if (warm) leaf();
-        const auto body = std::get<Source>(readers.Recover(0)).text;
+        const auto caller_source = std::get<Source>(readers.Recover(0));
+        CHECK(!caller_source.stateful.result_bits);
+        const auto& body = caller_source.text;
         CHECK(body.find(signature) != std::string::npos);
         CHECK(body.find("const " + result + " value2 = " + invocation + "\n  s.x0 = value2;") !=
               std::string::npos);
@@ -9571,8 +9666,7 @@ void TestCallIndex() {
     const auto cold = caller();
     CHECK(!cold.scalar.result_bits);
     CHECK(cold.stateful.inputs == 3 && !cold.stateful.wide_inputs);
-    CHECK(cold.text.find("s.x0 = scalar_1(input0, input1);") !=
-          std::string::npos);
+    CheckStatefulCallResult(cold, 32, "scalar_1(input0, input1);");
     CHECK(cold.text == reader.get().text && cold.text == caller().text);
     const auto forward = std::get<Source>(index.Recover(1));
     CHECK(forward.scalar.inputs == 3 && !forward.scalar.wide_inputs);
@@ -9596,7 +9690,7 @@ void TestCallIndex() {
     const auto first = caller();
     CHECK(first.text == reader.get().text && first.text == caller().text);
     CHECK(first.stateful.inputs == 6 && !first.stateful.wide_inputs);
-    CHECK(first.text.find("scalar_1(input1, input2)") != std::string::npos);
+    CheckStatefulCallResult(first, 32, "scalar_1(input1, input2);");
     const auto wrapper = std::get<Source>(index.Recover(1));
     CHECK(wrapper.scalar.inputs == 6 && !wrapper.scalar.wide_inputs);
     CHECK(wrapper.scalar.result_bits == 32);
@@ -9672,7 +9766,7 @@ void TestCallIndex() {
         const auto first = caller();
         CHECK(first.text == reader.get().text && first.text == caller().text);
         CHECK(first.stateful.inputs == 4 && first.stateful.wide_inputs == (wide ? 4u : 0u));
-        CHECK(first.text.find("scalar_1(input2)") != std::string::npos);
+        CheckStatefulCallResult(first, 64, "scalar_1(input2);");
         check_leaf();
       }
     }
@@ -9699,12 +9793,12 @@ void TestCallIndex() {
       const native::CallIndex index(chain, native::AddressModel::kFixed, target, solve);
       auto recover = [&](unsigned slot) { return std::get<Source>(index.Recover(slot)); };
       if (warm) signature(recover(2), leaf_input, leaf_width);
-      auto caller = [&] { return recover(0).text; };
+      auto caller = [&] { return recover(0); };
       auto reader = std::async(std::launch::async, caller);
       const auto first = caller();
-      CHECK(first == reader.get() && first == caller());
-      CHECK(first.find(invocation) != std::string::npos);
-      const auto caller_signature = recover(0).stateful;
+      CHECK(first.text == reader.get().text && first.text == caller().text);
+      CheckStatefulCallResult(first, 64, invocation);
+      const auto& caller_signature = first.stateful;
       CHECK(caller_signature.inputs == (1u << input));
       CHECK(caller_signature.wide_inputs == (width > 32 ? 1u << input : 0u));
       signature(recover(2), leaf_input, leaf_width);
@@ -9720,14 +9814,14 @@ void TestCallIndex() {
     for (unsigned width : {32u, 33u}) {
       const auto distance = static_cast<std::uint8_t>(0x40 | (width - bits));
       const std::uint8_t shifted[] = {0x40, 0xfc, distance, 0xd3, 3, 0, 0, 0x14};
-      masked_chain(shifted, leaf, 1, 0, bits, 2, width, "s.x0 = compute_1(input2, s.x1);");
+      masked_chain(shifted, leaf, 1, 0, bits, 2, width, "compute_1(input2, s.x1);");
     }
   }
 
   // AND X0,X7,#255; ADD X17,X0,#1; RET. Forward the highest packed slot.
   constexpr std::uint8_t low_byte[] = {
       0xe0, 0x1c, 0x40, 0x92, 0x11, 4, 0, 0x91, 0xc0, 3, 0x5f, 0xd6};
-  masked_chain(tail, low_byte, 17, 7, 8, 7, 8, "s.x0 = compute_1(std::uint8_t(input7), s.x17);");
+  masked_chain(tail, low_byte, 17, 7, 8, 7, 8, "compute_1(std::uint8_t(input7), s.x17);");
 
   // Sparse input, high output bits and reverse definition order.
   // ADD X17,X7,#1; ADD W9,W17,#2; ADD X0,X17,X9; RET.
@@ -9747,7 +9841,7 @@ void TestCallIndex() {
     CHECK(wrapper.text.find("return compute_2(input7, output9, output17);") != std::string::npos);
     const auto caller = std::get<Source>(index.Recover(0));
     CHECK(caller.stateful.wide_inputs == 128);
-    CHECK(caller.text.find("s.x0 = compute_1(input7, s.x9, s.x17);") != std::string::npos);
+    CheckStatefulCallResult(caller, 64, "compute_1(input7, s.x9, s.x17);");
   }
   // Increment W1 or X1, then add the updated register to W0 or X0.
   // X1 is both a by-value input and the storage for a separate output.
@@ -9786,18 +9880,18 @@ void TestCallIndex() {
           CHECK(source.stateful.inputs == (bare ? 3u : 6u));
           CHECK(source.stateful.wide_inputs ==
                 (bare ? test.wide : (test.wide & 2) | ((test.wide & 1) << 2)));
-          return source.text;
+          return source;
         };
         auto reader = std::async(std::launch::async, caller);
         const auto first = caller();
-        CHECK(first == reader.get() && first == caller());
+        CHECK(first.text == reader.get().text && first.text == caller().text);
         exported(std::get<Source>(index.Recover(2)));
         const auto wrapper = std::get<Source>(index.Recover(1));
         if (bare) {
           exported(wrapper);
           CHECK(wrapper.text.find("return compute_2(input0, input1, output1);") !=
                 std::string::npos);
-          CHECK(first.find("s.x0 = compute_1(input0, input1, s.x1);") != std::string::npos);
+          CheckStatefulCallResult(first, test.bits, "compute_1(input0, input1, s.x1);");
         } else {
           // The prepared X0 replaces input0. Demand on the worker's first
           // argument determines how much of input2 reaches the helper.
@@ -9812,8 +9906,8 @@ void TestCallIndex() {
               wide0 ? "return compute_2(result, input1, output1);"
                     : "return compute_2(u32(result), input1, output1);");
           CHECK(invoke != std::string::npos && wrapper.text.find("input2") < invoke);
-          CHECK(first.find("s.x0 = compute_1(input1, input2, s.x1);") != std::string::npos);
-          CHECK(first.find("function_1(s);") == std::string::npos);
+          CheckStatefulCallResult(first, test.bits, "compute_1(input1, input2, s.x1);");
+          CHECK(first.text.find("function_1(s);") == std::string::npos);
         }
       }
     }
@@ -10408,6 +10502,7 @@ int main(int argc, char** argv) {
   TestMemoryReturns();
   TestScheduledMemoryJoins();
   TestStatefulRestoredResults();
+  TestStatefulCallResults();
   TestStatefulTailResults();
   TestCallIndex();
   TestCleanupOwnership();

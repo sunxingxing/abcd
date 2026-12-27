@@ -112,6 +112,22 @@ constexpr Example examples[] = {
   ldr x30,[sp],#16
   ret
 )", false},
+    {"result_scalar", R"(
+  str x30,[sp,#-16]!
+  bl result_increment
+  ldr x30,[sp],#16
+  ret
+)", false},
+    {"result_increment", R"(
+  add w0,w0,#1
+  ret
+)", false},
+    {"result_effect", R"(
+  str x30,[sp,#-16]!
+  bl stack_w
+  ldr x30,[sp],#16
+  ret
+)", false},
     {"call_low_word", R"(
   str x30,[sp,#-16]!
   bl stack_w
@@ -767,6 +783,7 @@ constexpr EffectCall effect_calls[] = {
     {"prepared", "stack_x", 12},
     {"clobbered", "stack_x", 12},
     {"unprepared", "stack_x", 8},
+    {"result_effect", "stack_w", 4},
     {"call_low_word", "stack_w", 4},
     {"call_loop", "loop_value", 4},
     {"tail_loop", "loop_value", 0, true},
@@ -1157,11 +1174,57 @@ void CheckPublishedResult(const string& symbol, const artifact::Source& source) 
   }
 }
 
+void CheckCallResult(const string& symbol, const artifact::Source& source, const string& helper,
+                     unsigned bits, bool publish, bool joined = false) {
+  const auto& text = source.text;
+  const string type = bits == 32 ? "u32 " : "u64 ";
+  const auto prototype = text.find(type + helper + "(");
+  const auto link = text.find("s.x30 = ");
+  const auto assignment = text.find("result = " + helper + "(");
+  const auto declaration = text.find(joined ? type + "result;" : "const " + type + "result = ");
+  const auto restore = text.find("s.load_le<64>(", assignment);
+  const auto finish = text.find("return result;");
+  Require(source.stateful.result_register == 0 && source.stateful.result_bits == bits &&
+              !source.adapter_commits_result && prototype < link && link < assignment &&
+              (joined ? declaration < prototype : link < declaration && declaration < assignment) &&
+              assignment < restore && restore < finish && finish != string::npos &&
+              text.find(helper + "(", prototype + type.size() + helper.size()) ==
+                  text.rfind(helper + "("),
+          symbol + ": expected one linked call and a result surviving the restore\n" + text);
+  const auto write = text.find("s.x0 = ", link);
+  Require(publish ? assignment < write && write < restore &&
+                        write == text.find("s.x0 = result;") && write == text.rfind("s.x0 = ")
+                  : write == string::npos,
+          symbol + ": incorrect caller publication of BL result\n" + text);
+}
+
 void CheckInterface(const string& symbol, const artifact::Source& source,
                     std::span<const artifact::Function> functions) {
   const auto& entry = source.stateful;
+  if (symbol == "result_increment") {
+    Require(source.scalar.result_bits == 32 && source.scalar.inputs == 1 && !entry.result_bits,
+            symbol + ": expected scalar word callee");
+    return;
+  }
   Require(!source.scalar.result_bits && !source.computation.result_bits,
           symbol + ": effects exposed as pure computation");
+  if (symbol == "result_scalar") {
+    const auto target = std::ranges::find(functions, std::string_view("result_increment"),
+                                          &artifact::Function::name);
+    Require(target != functions.end(), symbol + ": missing scalar callee");
+    CheckCallResult(symbol, source, "scalar_" + std::to_string(target - functions.begin()), 32, true);
+  }
+  if (symbol == "result_effect" || AddressCaller(symbol)) {
+    const bool publish = symbol == "result_effect";
+    Require(source.stateful_calls.size() == 1 &&
+                source.stateful_calls.front().adapter_commits_result == publish,
+            symbol + ": incorrect callee commit contract");
+    CheckCallResult(symbol, source, "effect_" + std::to_string(source.stateful_calls.front().target),
+                    64, publish, symbol == "reloaded_address");
+  }
+  if (symbol == "call_loop")
+    Require(source.text.find("result = effect_") == string::npos,
+            symbol + ": reference call cannot snapshot the result");
   if (symbol == "result_single" || symbol == "result_pair" || symbol == "address_target" ||
       symbol == "call_index" || symbol == "offset_word" || symbol == "prepared_index")
     CheckPublishedResult(symbol, source);
@@ -1498,6 +1561,11 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
     Require(target != functions.end(), symbol + ": missing reader");
     const auto name = "read_" + std::to_string(target - functions.begin());
     const auto invoke = source.text.find(name + "(s, ");
+    if (symbol == "call_word" || symbol == "fixed_index")
+      CheckCallResult(symbol, source, name, call->result_bits, true);
+    else
+      Require(source.text.find("result = " + name + "(") == string::npos,
+              symbol + ": reader does not define the final X0");
     Require(entry.inputs == call->inputs && entry.wide_inputs == call->wide_inputs &&
                 entry.result_register == 0 && entry.result_bits == call->result_bits &&
                 source.text.find("s.x30 = ") < invoke && invoke != string::npos,
@@ -2221,7 +2289,8 @@ void CheckFaults(const std::vector<quality::Translation>& functions,
   for (const auto& fn : functions) {
     if (fn.symbol == "reloaded_address") continue;
     const bool caller = ReaderFor(fn.symbol) || AddressCaller(fn.symbol) ||
-                        fn.symbol == "call_low_word" || fn.symbol == "call_loop";
+                        fn.symbol == "call_low_word" || fn.symbol == "call_loop" ||
+                        fn.symbol == "result_scalar" || fn.symbol == "result_effect";
     if (!caller && !DynamicTail(fn.symbol) && !CopyIndex(fn.symbol) && !fn.symbol.starts_with("flags_") &&
         fn.symbol != "forward_tails" && fn.symbol != "committed_tail" && !fn.symbol.starts_with("result_") &&
         fn.symbol != "packet_reader" &&
@@ -2678,9 +2747,9 @@ bool check_address_call(Procedure run, u64 link, u64 argument) {
   return s.accesses == initial.accesses + 5 && matches(s);
 }
 
-bool check_effect_call(bool loop) {
-  const auto run = loop ? call_loop : call_low_word;
-  const auto link = (loop ? call_loop_pc : call_low_word_pc) + 8;
+bool check_stack_call(Procedure run, u64 link) {
+  const bool loop = run == call_loop;
+  const bool scalar = run == result_scalar;
   RegisterState initial;
   initial.sp = 128;
   initial.x0 = 0x100000003ull;
@@ -2707,7 +2776,9 @@ bool check_effect_call(bool loop) {
   expected.sp -= 16;
   expected.write<64, false>(expected.sp, initial.x30, true, true);
   expected.x30 = link;
-  if (loop) {
+  if (scalar) {
+    expected.x0 = u32(initial.x0 + 1);
+  } else if (loop) {
     expected.x0 += initial.x2 * 2 + 5;
     expected.x2 += 10;
     expected.x8 = 0;
@@ -2721,13 +2792,13 @@ bool check_effect_call(bool loop) {
     expected.sp += 16;
   }
   // The callee has returned, but the caller has not restored X30 or added seven.
-  if (!fault(loop ? 1 : 3)) return false;
+  if (!fault(loop || scalar ? 1 : 3)) return false;
   expected.sp += 16;
   expected.x30 = initial.x30;
-  if (!loop) expected.x0 += 7;
+  if (run == call_low_word) expected.x0 += 7;
   auto s = initial;
   run(s);
-  return s.accesses == (loop ? 2u : 4u) && matches(s);
+  return s.accesses == (loop || scalar ? 2u : 4u) && matches(s);
 }
 
 int main() {
@@ -2776,8 +2847,10 @@ int main() {
   if (!check_reader(prepared_index, prepared_index_pc + 12, 16, 3, 0xffffffffull)) return 8;
   if (!check_address_call(prepared_address, prepared_address_pc + 16, 12)) return 9;
   if (!check_address_call(unprepared_address, unprepared_address_pc + 12, 5)) return 10;
-  if (!check_effect_call(false)) return 11;
-  if (!check_effect_call(true)) return 12;
+  if (!check_stack_call(call_low_word, call_low_word_pc + 8)) return 11;
+  if (!check_stack_call(call_loop, call_loop_pc + 8)) return 12;
+  if (!check_stack_call(result_scalar, result_scalar_pc + 8)) return 47;
+  if (!check_stack_call(result_effect, result_effect_pc + 8)) return 48;
   if (!check_reader(restore_word, restore_word_pc + 8, 16, 5, 0x80000001ull, 7)) return 13;
   if (!check_load(load_replace, 0, 22, 22)) return 14;
   if (!check_load(load_visible, 0, 17, 22)) return 15;

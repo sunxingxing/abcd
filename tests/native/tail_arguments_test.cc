@@ -284,6 +284,14 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
     const string adapter = target.at("id").get<string>() + "(s);";
     const string helper = "read_" + id;
     const string type = test.load_bits == 32 ? "u32 " : "u64 ";
+    const string destination = ordinary ? "const " + type + "result = " : "return ";
+    if (ordinary && stateful) {
+      once("s.x0 = ");
+      before("s.x30 = ", destination + helper + "(");
+      before(destination + helper + "(", "s.x0 = result;");
+      before("s.x0 = result;", "s.x30 = s.load_le<64>");
+      before("s.x30 = s.load_le<64>", "return result;");
+    }
     const string index_type = test.kind == Kind::SignedIndex ? "std::int32_t" :
                               word_index ? "u32" : "u64";
     const string parameter = indexed ? ", const " + index_type + " index1" : "";
@@ -300,7 +308,7 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
       const string publish = copied ? "s.x3 = address2;" : "s.x1 = " + local + ";";
       const string args = copied ? "address2" : (stateful ? "address3, " : "s.x3, ") +
                                                 index_type + "(" + local + ")";
-      const string invoke = "s.x0 = " + helper + "(s, " + args + ");";
+      const string invoke = destination + helper + "(s, " + args + ");";
       if (copied) {
         Require(stateful && source.find(local) == string::npos, source);
         once("s.x3 = ");
@@ -318,7 +326,9 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
       before(publish, invoke);
       if (!ordinary) {
         Require(source.find("s.x30 = ") == string::npos, source);
-        before(invoke, test.load_bits == 32 ? "return u32(s.x0);" : "return s.x0;");
+        Require(outer.at("stateful_interface").at("adapter_commits_result") == true, outer.dump());
+        once("s.x0 = ");
+        before(invoke, "s.x0 = effect_" + std::to_string(reverse ? count - 1 : 0) + "(s, ");
       }
     } else if (bare_tail) {
       const string reader = "read_" + std::to_string(reverse ? count - 1 : 0);
@@ -342,7 +352,7 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
     } else {
       const string offset = !indexed ? "" : test.kind == Kind::SignedIndex
                                              ? ", std::int32_t(index1)" : ", index1";
-      once("s.x0 = " + helper + "(s, address3" + offset + ");");
+      once(destination + helper + "(s, address3" + offset + ");");
       once("s.x0 = ");
       Require(source.find(call) == string::npos, source);
     }
@@ -1810,9 +1820,11 @@ void CompareForwardedRead(const ForwardedReadCase& test, const char* cli, const 
   Require(wrapper.find(type + "read_1" + signature) < wrapper.find(forward) &&
           wrapper.find(forward) != string::npos && wrapper.find("s.x30 = ") == string::npos &&
           wrapper.find("s.x0 = read_1(s, s.x3" + argument + ");") != string::npos, wrapper);
-  const auto call = outer.find("s.x0 = read_1(s, address3" + caller_arguments + ");");
-  Require(outer.find("s.x30 = ") < call && call < outer.rfind("s.x30 = ") &&
-          outer.rfind("s.x30 = ") != string::npos, outer);
+  const auto call = outer.find("const " + type + "result = read_1(s, address3" + caller_arguments + ");");
+  const auto publish = outer.find("s.x0 = result;");
+  Require(outer.find("s.x30 = ") < call && call < publish && publish < outer.rfind("s.x30 = ") &&
+          outer.rfind("s.x30 = ") < outer.find("return result;") &&
+          outer.find("return result;") != string::npos, outer);
 
   std::ofstream host("host.cc");
   host << state << '\n' << outer << '\n' << wrapper << '\n' << leaf << R"(

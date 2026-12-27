@@ -77,7 +77,17 @@ void CheckEffect(const Json& row, const string& caller, std::size_t id,
                    "\n  " + effect + "(" + arguments + ");"});
 }
 
-void CheckTail(unsigned i, const Layout& layout, const std::vector<string>& sources) {
+void CheckFinalCall(const string& caller, const string& width, const string& link,
+                    const string& helper, const string& arguments) {
+  const auto call = helper + "(" + arguments + ");";
+  Ordered(caller, {width + " " + helper + "(", link,
+                   "const " + width + " result = " + call, "s.x0 = result;",
+                   "s.x30 = s.load_le<64>(", "return result;"});
+  Require(Count(caller, call) == 1 && Count(caller, "s.x0 =") == 1, caller);
+}
+
+void CheckTail(unsigned i, const Layout& layout, const std::vector<string>& sources,
+               const string& link) {
   const auto worker_id = Index(layout, "worker");
   const auto middle_id = Index(layout, "middle");
   const auto worker = "compute_" + to_string(worker_id);
@@ -115,14 +125,15 @@ void CheckTail(unsigned i, const Layout& layout, const std::vector<string>& sour
     Require(next != string::npos && string_view(wrapper).substr(next).starts_with("return input0;"), wrapper);
   }
   const auto& caller = sources.at(Index(layout, "outer"));
+  string arguments = "input0, input1, s.x1";
   if (narrow || i >= 52) {
-    const string arg = narrow ? "u32(value2)" : "value2";
-    Ordered(caller, {"const u64 value2 = input1 | ", "s.x0 = " + middle + "(input0, " + arg + ", s.x1);"});
+    Ordered(caller, {"const u64 value2 = input1 | ", link});
+    arguments = narrow ? "input0, u32(value2), s.x1" : "input0, value2, s.x1";
   } else if (i >= 48 && i < 50) {
-    Ordered(caller, {"const u64 value2 = input0 | ", "s.x0 = " + middle + "(value2, input1, s.x1);"});
-  } else {
-    Ordered(caller, {"s.x0 = " + middle + "(input0, input1, s.x1);"});
+    Ordered(caller, {"const u64 value2 = input0 | ", link});
+    arguments = "value2, input1, s.x1";
   }
+  CheckFinalCall(caller, result, link, middle, arguments);
 }
 }  // namespace
 
@@ -143,7 +154,7 @@ void CheckSource(unsigned i, const Layout& layout, const Json& rows, const std::
   };
   auto scalar = [&](const string& symbol) { return "scalar_" + to_string(Index(layout, symbol)); };
   auto effect = [&](unsigned bits, std::initializer_list<unsigned> inputs, bool alias = false) {
-    const bool named = i == 34 || i == 35 || (i >= 64 && i < 68) || i >= 72;
+    const bool named = i < 26 || (i >= 34 && i < 58) || (i >= 60 && i < 68) || i >= 72;
     CheckEffect(row, caller, outer, bits, inputs, alias, named);
   };
   if (i < 32) {
@@ -155,10 +166,13 @@ void CheckSource(unsigned i, const Layout& layout, const Json& rows, const std::
       const auto& symbol = layout.order[j];
       if (j == outer && i < 28) {
         // A resolved BLR still reads architectural operands.
-        if (i < 26) effect(32, {32, 32});
-        else Require(!row.contains("stateful_interface") && !row.contains("scalar_projection"), row.dump());
-        const string args = i < 26 ? "input0, input1" : "u32(s.x0), u32(s.x1)";
-        Ordered(caller, {link(i < 26 ? 8 : 12), "s.x0 = " + scalar("middle") + "(" + args + ");"});
+        if (i < 26) {
+          effect(32, {32, 32});
+          CheckFinalCall(caller, "u32", link(8), scalar("middle"), "input0, input1");
+        } else {
+          Require(!row.contains("stateful_interface") && !row.contains("scalar_projection"), row.dump());
+          Ordered(caller, {link(12), "s.x0 = " + scalar("middle") + "(u32(s.x0), u32(s.x1));"});
+        }
       } else {
         Require(rows.at(j).at("scalar_projection") == projection, rows.at(j).dump());
         const auto& text = sources.at(j);
@@ -193,7 +207,7 @@ void CheckSource(unsigned i, const Layout& layout, const Json& rows, const std::
   }
   if (i < 54) {
     effect(i >= 48 && i < 50 ? 32 : 64, {64, 64});
-    CheckTail(i, layout, sources);
+    CheckTail(i, layout, sources, link((i >= 46 && i < 50) || i >= 52 ? 12 : 8));
     return;
   }
   const auto worker = "compute_" + to_string(Index(layout, "worker"));
@@ -202,9 +216,10 @@ void CheckSource(unsigned i, const Layout& layout, const Json& rows, const std::
     const string to = i < 56 ? "u64" : "u32";
     const unsigned bits = i < 56 ? 32 : 64;
     effect(i < 56 ? 64 : 32, {bits, bits});
-    const auto call = "s.x0 = " + worker + "(" + to + "(value2), " + to + "(value3), s.x1);";
-    Ordered(caller, {"const " + from + " value2 = ", "const " + from + " value3 = ", link(16), call});
-    PrivateArguments(caller, call, 2);
+    const auto args = to + "(value2), " + to + "(value3), s.x1";
+    Ordered(caller, {"const " + from + " value2 = ", "const " + from + " value3 = ", link(16)});
+    CheckFinalCall(caller, to, link(16), worker, args);
+    PrivateArguments(caller, worker + "(" + args + ");", 2);
   } else if (i < 60) {
     // No incoming register is needed. All eight arguments are local.
     Require(!row.contains("stateful_interface"), row.dump());
@@ -220,8 +235,8 @@ void CheckSource(unsigned i, const Layout& layout, const Json& rows, const std::
     const string to = i < 62 ? "u64" : "u32";
     effect(i < 62 ? 64 : 32, {i < 62 ? 32u : 64u});
     Ordered(caller, {link(8), "const " + from + " value2 = " + scalar("middle") + "(input0);",
-                     link(12), "s.x0 = " + scalar("worker") + "(" + to + "(value2));"});
-    Require(Count(caller, "s.x0 =") == 1, caller);
+                     link(12)});
+    CheckFinalCall(caller, to, link(12), scalar("worker"), to + "(value2)");
   } else if (i < 68) {
     // The reference output follows the six instruction-based names.
     effect(i < 66 ? 64 : 32, {64, 64});

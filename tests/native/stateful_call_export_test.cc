@@ -165,8 +165,12 @@ void CheckExport(const string& cli) {
   Require(chained.find("return " + effect("tail_element")) != string::npos &&
               chained.find("s.x0 = " + effect("two_terms")) != string::npos, chained);
   const auto ordinary = body("call_element");
-  Require(ordinary.find("s.x0 = " + effect("tail_element")) < ordinary.find("s.load_le<64>") &&
-              ordinary.find("s.load_le<64>") != string::npos, ordinary);
+  const auto invoke = ordinary.find("const u32 result = " + effect("tail_element"));
+  const auto commit = ordinary.find("s.x0 = result;");
+  const auto restore = ordinary.find("s.load_le<64>");
+  Require(ordinary.find("s.x30 = ") < invoke && invoke < commit && commit < restore &&
+              restore < ordinary.find("return result;") && ordinary.find("return result;") != string::npos &&
+              ordinary.rfind("s.x0 = ") == commit && ordinary.find("s.x0 = ") == commit, ordinary);
   // A callee that already commits its own result must not cause a second commit.
   const auto word_tail = body("tail_word");
   Require(entry("tail_word").at("stateful_interface").at("adapter_commits_result") == false &&

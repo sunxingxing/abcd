@@ -238,8 +238,8 @@ void CheckRendering(const string& name, const artifact::Source& source, const Sl
                   !site.tail && !site.references && site.adapter_commits_result &&
                   signature(site.signature) && source.forwarded_addresses.reads == 1 &&
                   source.forwarded_addresses.indexed == 1, name + ": wrong BL summary");
-      ordered({"s.x30=", "s.x0=effect_" + std::to_string(target) + "(s,address0,index1);",
-               big ? "s.load_be<64>" : "s.load_le<64>"});
+      ordered({"s.x30=", "result=effect_" + std::to_string(target) + "(s,address0,index1);",
+               "s.x0=result;", big ? "s.load_be<64>" : "s.load_le<64>", "returnresult;"});
     } else {
       Require(source.stateful_calls.empty() && !source.forwarded_addresses.Registers() &&
                   text.find("s.x30=") == string::npos, name + ": invented tail effect");
