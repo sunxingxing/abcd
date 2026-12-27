@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <algorithm>
+#include <fstream>
 #include <memory>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -57,6 +59,7 @@ void Match(const Snapshot& expected, const Snapshot& actual) {
 struct Abrupt {};
 struct Environment {
   std::FILE* input;
+  std::ifstream& edges;
   unsigned stop, mode, calls = 0;
   bool ended = false;
   Snapshot interrupted{};
@@ -67,7 +70,13 @@ struct Environment {
     if (ended || std::fread(&row, sizeof(row), 1, input) != 1) throw "unexpected event";
     return row;
   }
+  void Crossing(std::optional<u64> pc, u64 target) {
+    u64 source, destination;
+    if (!(edges >> source >> destination) || (pc && *pc != source) || target != destination)
+      throw "guest control transfer";
+  }
   bool call(RegisterState& s, u64 pc, u64 target) {
+    Crossing(pc, target);
     if (s.x30 != pc + 4 || s.x30 == finish) throw "invalid resume";
     Match(Read(), Observe(s, target));
     if (!stop) sites.insert(pc);
@@ -95,12 +104,14 @@ struct Environment {
     return false;
   }
   void tail(RegisterState& s, u64 pc, u64 target) {
+    Crossing(pc, target);
     if (target == finish || s.x30 != finish) throw "invalid tail";
     tail_site = pc;
     Match(Read(), Observe(s, target));
     ended = true;
   }
   void return_to(RegisterState& s, u64 target) {
+    Crossing(std::nullopt, target);
     if (target != finish) throw "wrong return";
     Match(Read(), Observe(s, target));
     ended = true;
@@ -114,9 +125,12 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter) {
   auto storage = std::make_unique<RegisterState>();
   auto& s = *storage;
   std::copy(linked.begin(), linked.end(), s.memory.begin() + image);
+  std::ifstream edges(std::string(path) + ".edges");
   auto run = [&](unsigned stop, unsigned mode) {
     std::rewind(input);
-    Environment env{input, stop, mode};
+    edges.clear();
+    edges.seekg(0);
+    Environment env{input, edges, stop, mode};
     try {
       const auto row = env.Read();
       if (row.destination != entry) throw "wrong function";
@@ -142,6 +156,7 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter) {
         Match(env.interrupted, Observe(s, 0));
       } else {
         if (std::fgetc(input) != EOF || std::ferror(input)) throw "unconsumed events";
+        if (!(edges >> std::ws).eof() || edges.bad()) throw "unconsumed guest transfer";
         total = env.calls;
         std::printf("%s %u %llu %zu", name, total, env.tail_site ? env.tail_site - entry + 1 : 0,
                     env.sites.size());

@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <charconv>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -186,6 +187,37 @@ stop:
 )";
 }
 
+// Read the guest PC (second field inside brackets), never the host code pointer.
+// One instruction per block with chaining disabled exposes both ends of each
+// crossing, including B/BR tail transfers which leave no link in X30.
+inline void Crossings(std::istream& log, std::ostream& edges, Address entry, Address size) {
+  string line;
+  Address previous = 0, resume = entry;
+  bool inside = false, entered = false;
+  while (std::getline(log, line)) {
+    if (!line.starts_with("Trace ")) continue;
+    const auto first = line.find('/', line.find('['));
+    Require(first != string::npos, "missing guest PC");
+    const auto last = line.find('/', first + 1);
+    Require(last != string::npos, "truncated guest PC");
+    Address pc;
+    const auto end = line.data() + last;
+    const auto parsed = std::from_chars(line.data() + first + 1, end, pc, 16);
+    Require(parsed.ec == std::errc{} && parsed.ptr == end, "invalid guest PC");
+    const bool current = pc >= entry && pc - entry < size;
+    if (current && !inside) {
+      Require(pc == resume, "unexpected guest entry or resume");
+      entered = true;
+    } else if (!current && inside) {
+      edges << previous << ' ' << pc << '\n';
+      resume = previous + 4;
+    }
+    previous = pc;
+    inside = current;
+  }
+  Require(log.eof() && entered && !inside, "incomplete guest execution trace");
+}
+
 inline void Probe(const Entries& entries, const string& bytes, const Json& row, const string& path) {
   const auto at = row.at("va").get<Address>();
   const auto name = row.at("symbol").get<string>();
@@ -248,12 +280,20 @@ inline void Probe(const Entries& entries, const string& bytes, const Json& row, 
               "-e", "begin_trial", "-o", "boundary", "boundary.o"});
   const auto run = [&] {
     try {
-      return cli_fixture::Run({"qemu-aarch64", "./boundary"});
+      static const auto step = RunChecked({"qemu-aarch64", "-help"}).find("-one-insn-per-tb") !=
+          string::npos ? "-one-insn-per-tb" : "-singlestep";
+      return cli_fixture::Run({"qemu-aarch64", step, "-d", "exec,nochain", "-D",
+                               "boundary.log", "./boundary"});
     } catch (const std::exception& error) {
       throw std::runtime_error(name + " boundary execution: " + error.what());
     }
   }();
   Require(run.status == 0 && !run.output.empty(), "boundary execution: " + name);
+  std::ifstream log("boundary.log");
+  std::ofstream edges;
+  edges.exceptions(std::ios::failbit | std::ios::badbit);
+  edges.open(path + ".edges");
+  Crossings(log, edges, at, entry.bytes);
   std::ofstream trace;
   trace.exceptions(std::ios::failbit | std::ios::badbit);
   trace.open(path, std::ios::binary);

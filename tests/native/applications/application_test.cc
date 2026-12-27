@@ -506,7 +506,8 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
       if (tail) check_site(tail - 1, true);
       Require(observed.size() == record.at("call_summary").at("calls").size(),
               symbol + ": missing dynamic call site");
-      record["boundary_trace"] = {{"qemu_matched", true}, {"ordinary_calls", calls},
+      record["boundary_trace"] = {{"qemu_matched", true}, {"guest_edges_matched", true},
+                                  {"ordinary_calls", calls},
                                   {"observed_offsets", observed}, {"tail", tail != 0},
                                   {"stop_trials", calls}, {"exception_trials", calls}};
     }
