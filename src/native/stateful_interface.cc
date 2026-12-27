@@ -224,12 +224,14 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
     } else {
       // Use the register solver's operand contract, including old
       // destinations, extensions and implicit condition-code dependencies.
-      if (op.op == Op::kReadFlags || op.op == Op::kWriteFlags ||
-          detail::UpdatesFlags(op.op) ||
-          op.op == Op::kCompareAdd || op.op == Op::kCompareSub)
+      if (op.op == Op::kReadFlags || op.op == Op::kWriteFlags || detail::UpdatesFlags(op.op))
         return "implicit_status";
-      // ADC/SBC consume the old C even when they also replace NZCV.
-      // Require a local producer on every path before accepting the write.
+      // A conditional comparison consumes the incoming condition, then
+      // replaces NZCV on both paths. Its fallback is not a GPR write.
+      if (detail::ConditionalCompare(op.op) &&
+          (!op.flags || op.dst != roles.zero || op.fallback_flags > 15))
+        return "invalid_conditional_compare";
+      // Check all implicit reads before accepting a replacement of NZCV.
       const auto inputs = DescribeScalarReads(op, roles);
       if (!inputs || (inputs->flags && !state.local_flags)) return "opaque_operand";
       uses = inputs->registers;

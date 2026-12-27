@@ -1084,6 +1084,9 @@ PredicateCursor::FlagInputs PredicateCursor::Inputs(std::size_t site) {
   if (site >= graph.size() || !graph[site].operation) return {};
   const auto op = graph[site].operation->op;
   if (op == Op::kConditional) return Resolve(site, true);
+  // A conditional comparison can consume a preceding select's evidence
+  // but replaces the flags itself, even on its fallback path.
+  if (detail::ConditionalCompare(op)) return Resolve(site, false);
   if (!detail::Selects(op)) return {};
   const auto result = Resolve(site, false);
   last_select = site;

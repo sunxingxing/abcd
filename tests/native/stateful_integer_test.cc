@@ -84,6 +84,27 @@ std::vector<Probe> IntegerProbes() {
       result.push_back({"cbz x1,1f\n" + compare + "1: " + update,
                         {"sub_flags(s,", "s.c"}, {"effect_"}, false});
     }
+    for (const string op : {"ccmp", "ccmn"}) {
+      const string compare = "cmp " + reg + "0," + reg + "1\n";
+      const string guarded = op + " " + reg + "1,";
+      const string effect = op == "ccmp" ? "sub_flags(s," : "add_flags(s,";
+      for (const auto& rhs : {reg + "0", string("#31")}) {
+        const string update = guarded + rhs + ",#10,hs\n";
+        const string select = "csel x0,x0,x1,eq";
+        result.push_back({compare + update + select,
+                          {"if (", " >= ", effect, "set_nzcv(s, 10u);", "(s.z) ? "},
+                          {"if (s.c)", "s.x0 = input0;"}});
+        // A bypass leaves the incoming carry live on one edge.
+        result.push_back({"cbz x1,1f\n" + compare + "1: " + update + select,
+                          {"if (s.c)", effect, "set_nzcv(s, 10u);"}, {"effect_"}, false});
+      }
+      // The initial select preserves the comparison while changing X0.
+      // The next guard must see the conditional result or its fallback.
+      result.push_back({compare + "csel x0,x0,x1,ne\n" + guarded + reg + "0,#4,lo\n" +
+                        "ccmp " + reg + "0,#0,#2,eq\ncsel x0,x1,x0,hs",
+                        {"input0", "input1", " < ", "if (s.z)", "set_nzcv(s, 4u);",
+                         "set_nzcv(s, 2u);", "(s.c) ? "}, {"if (!s.c)"}});
+    }
     for (unsigned i = 0; i < std::size(conditions); ++i) {
       Probe probe{"cmp " + reg + "0," + reg + "1\ncsel x0,x0,x1," + conditions[i],
                   {"sub_flags(", tests[i], " ? "}, {}};
@@ -211,6 +232,12 @@ void BuildHost(const string& compiler, const string& program) {
 using u32 = unsigned;
 using u64 = unsigned long long;
 struct RegisterState { u64 x0, x1; bool n, z, c, v; u64 sp; };
+void set_nzcv(RegisterState& s, unsigned flags) {
+  s.n = flags & 8;
+  s.z = flags & 4;
+  s.c = flags & 2;
+  s.v = flags & 1;
+}
 u32 clz(u32 x) { return std::countl_zero(x); }
 u64 byteswap(u64 x) {
   u64 result = 0;

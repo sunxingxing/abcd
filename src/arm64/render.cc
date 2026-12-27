@@ -2087,8 +2087,8 @@ string BulkStatement(const Operation& op) {
   return call + ");";
 }
 
-string ConditionalCompare(const Operation& o, const string& compare) {
-  return "if (" + Predicate(o) + ") {\n    " + compare +
+string ConditionalCompare(const Operation& o, const string& guard, const string& compare) {
+  return "if (" + guard + ") {\n    " + compare +
          "\n  } else {\n    set_nzcv(s, " + to_string(o.fallback_flags) +
          "u);\n  }";
 }
@@ -2304,7 +2304,7 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
   if (o.op == Op::kCompareAdd || o.op == Op::kCompareSub) {
     const auto compare = o.op == Op::kCompareSub ? "sub_flags" : "add_flags";
     return ConditionalCompare(
-        o, string(compare) + "(s, " + left + ", " + right + ");");
+        o, BranchPredicate(predicates, index), string(compare) + "(s, " + left + ", " + right + ");");
   }
   // The carry helper consumes old C and produces NZCV and Rd together.
   const bool carry = o.flags && (o.op == Op::kAddCarry || o.op == Op::kSubCarry);
@@ -3547,7 +3547,7 @@ native::Result Render(const native::StructuredFunction& function) {
                            (o.signal_all_nans ? ", true);" : ", false);");
       emit("  " +
            (o.op == Op::kFloatCompare ? compare
-                                      : ConditionalCompare(o, compare)) +
+                                      : ConditionalCompare(o, Predicate(o), compare)) +
            "\n");
       continue;
     }

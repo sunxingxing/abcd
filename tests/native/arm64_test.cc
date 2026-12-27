@@ -7179,7 +7179,7 @@ void TestComparisonInputs() {
   const native::StructuredFunction function{graph, layout, graph.size(), artifact::ByteOrder::kLittle};
   auto comparison = [&] { return native::PredicateCursor(function, arm64::kRegisters).Inputs(3).subtraction; };
   for (auto use : {Op::kSelect, Op::kSelectIncrement, Op::kSelectInvert,
-                   Op::kSelectNegate, Op::kConditional}) {
+                   Op::kSelectNegate, Op::kCompareAdd, Op::kCompareSub, Op::kConditional}) {
     select.op = use;
     CHECK(comparison() == 2);
   }
