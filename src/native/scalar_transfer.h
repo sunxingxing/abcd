@@ -387,6 +387,12 @@ struct ScalarTransfer {
       case Op::kLsr:
       case Op::kAsr:
       case Op::kRor:
+        if (op.op == Op::kRor && op.immediate) {
+          if (index) return 0;
+          const auto distance = static_cast<int>(op.value & (op.bits - 1));
+          return op.bits == 32 ? std::rotl(static_cast<std::uint32_t>(demand), distance)
+                               : std::rotl(demand, distance);
+        }
         // Every arithmetic right shift copies the original sign to the
         // top bit. Any other observed bit can distinguish two counts.
         if (index) {

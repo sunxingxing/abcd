@@ -279,6 +279,25 @@ void CheckFieldPrefixes() {
   }
 }
 
+void CheckRotateDemand() {
+  Operation op{};
+  op.op = Op::kRor;
+  op.immediate = true;
+  for (unsigned width : {32u, 64u}) {
+    op.bits = width;
+    for (unsigned count = 0; count < width; ++count) {
+      op.value = count;
+      for (unsigned bit = 0; bit < width; ++bit) {
+        const auto demand = std::uint64_t{1} << bit;
+        const auto expected = std::uint64_t{1} << ((bit + count) % width);
+        Check(ScalarTransfer::RequiredBits(op, 0, demand) == expected);
+        Check(ScalarTransfer::RequiredBits(op, 1, demand) == 0);
+        Check(ScalarTransfer::Evaluate(op, expected, UINT64_MAX) == demand);
+      }
+    }
+  }
+}
+
 void CheckShiftedPrefixes() {
   using abcd::native::Shift;
   Operation op{};
@@ -406,6 +425,7 @@ int main() {
   CheckOrigins();
   CheckFrameOrigins();
   CheckFieldPrefixes();
+  CheckRotateDemand();
   CheckShiftedPrefixes();
   CheckArithmetic();
   CheckPredicates();

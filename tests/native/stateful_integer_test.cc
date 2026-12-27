@@ -68,6 +68,14 @@ std::vector<Probe> IntegerProbes() {
     const string view = reg == "w" ? "u32(int(" : "u64(static_cast<long long>(";
     const string operands = reg + "9," + reg + "0,";
     const string consume = "\nadds " + reg + "0," + reg + "9," + reg + "1";
+    result.push_back({"ror " + operands + "#" + distance + consume,
+                      {"std::rotr(", ", " + distance + ")"}, {" << "}});
+    result.push_back({"extr " + operands + reg + "1,#7" + consume,
+                      {" << ", " >> 7)"}, {"std::rotr("}});
+    result.push_back({"extr " + operands + reg + "1,#0" + consume,
+                      {"add_flags("}, {"std::rotr(", " >> 0)", " << "}});
+    result.push_back({"ror " + reg + "0," + reg + "0,#1\nadds x0,x0,x1",
+                      {"std::rotr(", ", 1)"}, {" << "}});
     result.push_back({"asr " + operands + "#" + distance + consume,
                       {view, " >> " + distance + ")", "sign_mask"}, {" ^ 1u"}});
     result.back().shift_use = Probe::ShiftUse::Mask;

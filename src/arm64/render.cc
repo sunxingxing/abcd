@@ -1187,6 +1187,8 @@ string Expression(const Operation& o, string left, const string& right,
     case Op::kAsr:
       return ArithmeticRight(o.bits, left, "(" + right + " & " + to_string(o.bits - 1) + ")");
     case Op::kRor:
+      if (o.immediate)
+        return "std::rotr(" + left + ", " + to_string(o.value & (o.bits - 1)) + ")";
       return "std::rotr(" + left + ", int(" + right + " & " + to_string(o.bits - 1) + "))";
     case Op::kUnsignedField:
     case Op::kSignedField:

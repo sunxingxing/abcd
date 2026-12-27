@@ -1009,6 +1009,16 @@ void FoldScalarInputs(Operation& op) {
     op = Operation{Op::kOr, op.bits, op.dst, zero, source};
   };
   switch (op.op) {
+    case Op::kExtractPair:
+      // EXTR reads both halves before writing Rd. Equal halves form
+      // a single rotation, including when the destination aliases them.
+      // Zero distance already has a single low operand in ScalarTransfer.
+      if (op.value && same) {
+        if (left_zero) return constant(0);
+        op.op = Op::kRor;
+        op.immediate = true;
+      }
+      break;
     case Op::kMinUnsigned:
       if (left_zero || right_zero) return constant(0);
       if (same) return copy(op.left);
@@ -1229,7 +1239,7 @@ native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
     if (form == IntegerForm::kAddShifted || form == IntegerForm::kLogicalShifted ||
         form == IntegerForm::kProduct || form == IntegerForm::kRegisterData ||
         form == IntegerForm::kAddExtended || form == IntegerForm::kMinMax ||
-        form == IntegerForm::kBitfield)
+        form == IntegerForm::kBitfield || form == IntegerForm::kExtract)
       FoldScalarInputs(*op);
     // A W-register write clears the upper word. Only a full-width copy
     // preserves the register and its incoming ABI and address proofs.
