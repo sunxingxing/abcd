@@ -56,6 +56,12 @@ void SealedReads(const Tools& tools, bool big) {
            "adr x10,.Lleaf\nadr x11,.Lother\ncsel x10,x10,x11,eq\nblr x10";
   };
   const std::vector<Case> cases{
+      {"callback_saved", "mov x19,x2\nbl .Lleaf\nblr x19", unknown_target},
+      {"callback_volatile", "mov x10,x2\nbl .Lleaf\nblr x10", unknown_target},
+      {"callback_loop", "mov x19,x0\n1: bl .Lleaf\nblr x19\ncbnz x0,1b", unknown_target},
+      {"callback_lost", "mov x19,x0\n1: blr x19\nmov x19,x3\ncbnz x0,1b", unknown_target},
+      {"callback_narrow", "mov w19,w2\nbl .Lleaf\nblr x19", unknown_target},
+      {"callback_spill", "str x3,[sp,#8]\nbl .Lleaf\nldr x9,[sp,#8]\nblr x9", unknown_target},
       {"spill", "adr x8,.Lleaf\nstr x8,[sp,#8]\nmov x8,#0\nldr x9,[sp,#8]\nblr x9"},
       {"spill_alias", "adr x8,.Lleaf\nstr x8,[sp,#8]\nadd x9,sp,#8\nldr x9,[x9]\nblr x9"},
       {"spill_join", "cbz x0,1f\nadr x8,.Lleaf\nstr x8,[sp,#8]\nb 2f\n"
@@ -128,6 +134,17 @@ void SealedReads(const Tools& tools, bool big) {
     const string output = string(fixed ? "sealed-fixed" : "sealed-movable") + (big ? "-be" : "-le");
     const auto rows = Entries(tools, fixed ? "sealed" : "sealed.o", output);
     for (const auto& test : cases) Check(rows.at(test.name), fixed ? test.fixed : test.movable, output);
+    auto check_origin = [&](const string& name, unsigned slot) {
+      const auto& row = rows.at(name);
+      Require(row.at("indirect_call_origin") ==
+                  Json{{"target_register", 19}, {"target_entry_register", slot},
+                       {"requires_abi_normal_returns", true}},
+              output + ": wrong callback identity " + row.dump());
+    };
+    check_origin("callback_saved", 2);
+    check_origin("callback_loop", 0);
+    for (const auto* name : {"callback_volatile", "callback_lost", "callback_narrow", "callback_spill"})
+      Require(!rows.at(name).contains("indirect_call_origin"), output + ": unsafe origin " + name);
     for (const auto* target : {"leaf", "other"}) Check(rows.at(target), nullptr, output);
     const auto source = Source(output, rows.at("disjoint_masks"));
     const auto call = [&](const string& target) { return rows.at(target).at("id").get<string>() + "(s);"; };

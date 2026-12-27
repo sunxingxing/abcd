@@ -204,6 +204,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   const std::map<string, unsigned> callbacks{
       {"post", 3}, {"scan", 1}, {"relax", 3}, {"shortest_paths", 3}, {"summarize", 2}};
   unsigned indirect = 0, origins = 0;
+  unsigned unresolved = 0, full_origins = 0, covered = 0;
   std::set<string> runtime{"application_start", "allocate_pages", "release_pages"};
   std::vector<quality::Translation> code;
   Json functions = Json::object(), startup = Json::object();
@@ -227,6 +228,17 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
       ++recovered;
     } else {
       Require(entry.contains("refused"), entry.dump());
+      const bool unresolved_call = entry.at("refused") == "unproven_register_target";
+      unresolved += unresolved_call;
+      bool has_origin = entry.contains("indirect_call_origin");
+      if (has_origin) {
+        const auto& origin = entry.at("indirect_call_origin");
+        Require(unresolved_call && callbacks.contains(name) &&
+                    origin.at("requires_abi_normal_returns") == true &&
+                    origin.at("target_entry_register") == callbacks.at(name),
+                name + ": wrong full-graph callback origin " + origin.dump());
+        ++full_origins;
+      }
       if (entry.contains("entry_region")) {
         for (const auto& stop : entry.at("entry_region").at("transfers")) {
           if (!stop.contains("target_register")) continue;
@@ -235,8 +247,15 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
           Require(callbacks.contains(name) && stop.at("target_entry_register") == callbacks.at(name),
                   name + ": wrong callback origin " + stop.dump());
           ++origins;
+          if (unresolved_call && stop.at("byte_offset") == entry.at("byte_offset")) {
+            if (entry.contains("indirect_call_origin"))
+              Require(stop.at("target_register") == entry.at("indirect_call_origin").at("target_register"),
+                      name + ": callback register differs between projections");
+            has_origin = true;
+          }
         }
       }
+      covered += has_origin;
     }
     ++index;
   }
@@ -253,6 +272,8 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
     Require(functions.at("lookup").at("model_batches_matched") == 16, "lost lookup coverage");
   return {{"language", language}, {"optimization", level}, {"original_batches_matched", 16},
           {"indirect_boundaries", indirect}, {"verified_callback_origins", origins},
+          {"unresolved_register_targets", unresolved}, {"abi_callback_origins", full_origins},
+          {"distinct_callback_origins", covered},
           {"whole_image", report}, {"business_recovered", code.size()},
           {"business_total", functions.size()}, {"functions", functions}, {"runtime", startup}};
 }

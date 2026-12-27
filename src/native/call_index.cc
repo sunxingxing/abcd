@@ -138,9 +138,13 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
     auto& op = *point.operation;
     if (!op.register_target) continue;
     auto value = reads.At(i, RegisterFacts::Purpose::kCallTarget);
-    if (!value)
-      return Failure{point.Word(i) * 4, "unproven_register_target",
-                     Stage::kControl};
+    if (!value) {
+      Failure failure{point.Word(i) * 4, "unproven_register_target", Stage::kControl};
+      if (const auto entry = reads.At(i, RegisterFacts::Purpose::kEntryTarget))
+        failure.call_origin = artifact::IndirectCallOrigin{
+            static_cast<std::uint8_t>(op.left), static_cast<std::uint8_t>(*entry)};
+      return failure;
+    }
     if (*value % 4)
       return Failure{point.Word(i) * 4, "misaligned_target", Stage::kControl};
     op.value = *value;

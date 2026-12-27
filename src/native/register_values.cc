@@ -880,6 +880,12 @@ class RegisterValues {
         continue;
       }
       const auto fact = values_[read.value].fact;
+      if (read.purpose == Purpose::kCallTarget && fact.kind == Kind::kInput &&
+          !fact.bits && !fact.index && fact.origin < roles_.size) {
+        // This is the incoming value, not an address in the call domain.
+        result.reads.push_back({read.instruction, fact.origin, Purpose::kEntryTarget});
+        continue;
+      }
       if (read.purpose == Purpose::kForwardedAddress || read.purpose == Purpose::kStoredInput ||
           read.purpose == Purpose::kEntryTarget) {
         if (fact.kind == Kind::kFrame && read.purpose == Purpose::kForwardedAddress) {
@@ -2295,7 +2301,8 @@ class RegisterValues {
           }
         } else if (phi.reg == stack_pointer) {
           source = entry_stack_;
-        } else if (flow_.TrackExpressions() && phi.reg < roles_.size) {
+        } else if ((flow_.TrackExpressions() || calls_) && phi.reg < roles_.size &&
+                   (flow_.TrackExpressions() || phi.reg != roles_.frame)) {
           source = Define({0, Kind::kInput, 0xff,
                            static_cast<std::uint8_t>(phi.reg)});
         } else if (phi.reg == roles_.frame) {

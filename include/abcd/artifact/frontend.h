@@ -22,10 +22,17 @@ enum class Stage {
   kCallingConvention,
   kRender
 };
+// Conditional data-flow evidence at a refused call. Preceding transfers
+// must return normally and respect the register preservation convention.
+struct IndirectCallOrigin {
+  std::uint8_t target_register;
+  std::uint8_t entry_register;
+};
 struct Failure {
   std::size_t offset;
   std::string_view reason;  // Static diagnostic key.
   Stage stage = Stage::kDecode;
+  std::optional<IndirectCallOrigin> call_origin{};
 };
 // A proven register-to-result computation, not a source-language prototype.
 // Sparse input numbers are ABI slots. Unobserved arguments remain unknown.

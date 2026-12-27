@@ -557,6 +557,13 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           } else {
             auto failure = std::get<artifact::Failure>(recovered);
             row["refused"] = failure.reason;
+            if (failure.call_origin) {
+              const auto& origin = *failure.call_origin;
+              row["indirect_call_origin"] = {
+                  {"target_register", origin.target_register},
+                  {"target_entry_register", origin.entry_register},
+                  {"requires_abi_normal_returns", true}};
+            }
             if (failure.reason == "unmodeled_exception_handler" && f.exceptions)
               DescribeHandler(row, *f.exceptions, failure.offset);
             row["byte_offset"] = failure.offset;
