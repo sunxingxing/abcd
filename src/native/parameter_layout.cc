@@ -847,13 +847,10 @@ void PlanCallRecord(ControlLayout& layout, std::optional<std::size_t> store,
       {std::move(definitions), std::move(arguments), std::move(combined), store});
 }
 
-std::shared_ptr<const AddressMembers> CallElementMembers(
-    const ControlLayout& layout, std::span<const std::size_t> arguments,
-    const AddressMembers& direct, AddressIndex index);
-
 void PlanSharedPointees(const Flow& flow, const RegisterFacts& facts,
                         ControlLayout& layout, Dereferences order,
-                        std::span<const std::size_t> by_definition) {
+                        std::span<const std::size_t> by_definition,
+                        std::span<const std::size_t> incomplete) {
   std::vector<PointerRoot> roots;
   if (!layout.frame.slots.empty() && facts.frame_sources && facts.frame_sources->reloads.size() > 1)
     CollectReloads(flow, *facts.frame_sources, layout, roots);
@@ -876,6 +873,7 @@ void PlanSharedPointees(const Flow& flow, const RegisterFacts& facts,
   });
 
   std::vector<const artifact::LocalDereference*> fields;
+  std::vector<const artifact::PointeeLayout*> elements;
   std::vector<std::size_t> definitions, arguments;
   for (std::size_t first = 0; first < roots.size();) {
     const auto* store = roots[first].store;
@@ -889,56 +887,55 @@ void PlanSharedPointees(const Flow& flow, const RegisterFacts& facts,
     definitions.clear();
     arguments.clear();
     bool independent = false;
-    bool selected_elements = true;
-    std::size_t participants = 0;
+    elements.clear();
+    bool selected_elements = store && group.size() > 1;
     for (const auto& root : group) {
       const auto args = std::ranges::equal_range(by_definition, root.definition, {}, definition);
       arguments.insert(arguments.end(), args.begin(), args.end());
       const auto uses = std::ranges::equal_range(order, root.definition, {},
           [](const auto* use) { return use->definition; });
       if (uses.empty() && args.empty()) continue;
-      ++participants;
       const auto local = std::ranges::lower_bound(layout.pointee_layouts, root.definition, {},
                                                    &artifact::PointeeLayout::definition);
       const bool present = local != layout.pointee_layouts.end() && local->definition == root.definition;
-      selected_elements &= present && local->stride;
+      if (selected_elements) {
+        selected_elements = present && local->stride &&
+            !std::ranges::binary_search(incomplete, root.definition);
+        if (selected_elements) elements.push_back(&*local);
+      }
       if (uses.empty()) continue;
       independent |= present && !local->ScalarCell();
       fields.insert(fields.end(), uses.begin(), uses.end());
       definitions.push_back(root.definition);
     }
-    // Require a physical selection at every use, including call-only
-    // reloads. A fixed argument must never become an element selection.
-    const bool array = store && selected_elements && participants > 1 &&
-        std::ranges::all_of(arguments, [&](auto i) { return calls[i].index_offset.has_value(); }) &&
-        std::ranges::all_of(fields, [](const auto* use) { return use->index_offset.has_value(); });
+    // Local layouts already contain translated callee fields. Borrow
+    // those tables only when every participating use was admitted.
+    // Fixed-only calls do not enter the indexed operand stream.
+    const bool array = selected_elements && elements.size() > 1 &&
+        std::ranges::all_of(arguments, [&](auto i) { return calls[i].index_offset.has_value(); });
     if (!array && !fields.empty())
       std::erase_if(arguments, [&](auto i) { return calls[i].index_offset.has_value(); });
     if (!array && arguments.empty() && (independent || definitions.size() < 2)) continue;
-    if (definitions.size() > 1)
-      std::ranges::sort(fields, {}, [](const auto* row) { return row->member.displacement; });
-    AddressIndex index;
-    if (array) index = fields.empty() ? calls[arguments.front()].index : fields.front()->index;
-    const auto stride = index.Stride();
-    auto members = CollectPointeeMembers(fields, stride);
-    // No direct accesses is distinct from conflicting direct evidence.
-    // Never repair the latter by dropping it and retaining only the calls.
-    if (!fields.empty() && members.empty()) continue;
-    if (array && !arguments.empty()) {
-      const auto combined = CallElementMembers(layout, arguments, members, index);
-      if (!combined || combined->size() < 2) continue;
-      members = *combined;
-      // The argument stream is still grouped by physical definition.
-      if (participants != definitions.size()) {
-        for (const auto arg : arguments)
-          if (definitions.empty() || definitions.back() != definition(arg))
-            definitions.push_back(definition(arg));
-        if (!fields.empty()) {
-          std::ranges::sort(definitions);
-          definitions.erase(std::unique(definitions.begin(), definitions.end()), definitions.end());
-        }
+    AddressMembers members;
+    const auto stride = array ? elements.front()->stride : 0;
+    if (array) {
+      const auto index = fields.empty() ? calls[arguments.front()].index : fields.front()->index;
+      MemberUnion runs(index, elements.size());
+      definitions.clear();
+      for (const auto* element : elements) {
+        if (element->stride != stride || !runs.Add(element->members, 0)) break;
+        definitions.push_back(element->definition);
       }
+      if (definitions.size() != elements.size()) continue;
+      members = runs.Finish();
+      if (members.size() < 2) continue;
       std::ranges::sort(arguments);
+    } else {
+      if (definitions.size() > 1)
+        std::ranges::sort(fields, {}, [](const auto* row) { return row->member.displacement; });
+      members = CollectPointeeMembers(fields, 0);
+      // A conflicting direct use cannot be dropped to retain only calls.
+      if (!fields.empty() && members.empty()) continue;
     }
     std::optional<std::size_t> writer;
     if (store) writer = flow.graph[store->site].Word(store->site) * 4;
@@ -963,21 +960,19 @@ void PlanSharedPointees(const Flow& flow, const RegisterFacts& facts,
 // Translate fixed callee fields into the caller's element coordinates.
 // The index on these runs only bounds the intervals. Actual subscript
 // expressions stay attached to their separate physical evaluation sites.
-std::shared_ptr<const AddressMembers> CallElementMembers(
+AddressMembers CallElementMembers(
     const ControlLayout& layout, std::span<const std::size_t> arguments,
     const AddressMembers& direct, AddressIndex index) {
-  std::vector<ParameterLayout> runs;
-  runs.reserve(arguments.size() + !direct.empty());
+  MemberUnion runs(index, arguments.size() + !direct.empty());
   for (auto argument : arguments) {
     const auto& use = layout.local_address_uses[argument];
     const auto* shape = std::get_if<ParameterLayout>(&use.layout);
     if (!use.index_offset || use.index.Stride() != index.Stride() ||
-        !shape || shape->index.width) return {};
-    runs.push_back({0, shape->displacement, index, shape->members, true});
+        !shape || shape->index.width || !shape->members ||
+        !runs.Add(*shape->members, shape->displacement)) return {};
   }
-  if (!direct.empty())
-    runs.push_back({0, 0, index, std::make_shared<const AddressMembers>(direct), false});
-  return MergeCallMembers(runs, 0);
+  if (!direct.empty() && !runs.Add(direct, 0)) return {};
+  return runs.Finish();
 }
 
 // Preserve the physical use stream. Only the index is grouped, and only
@@ -1013,6 +1008,9 @@ void PlanPointees(const Flow& flow, const RegisterFacts& facts, ControlLayout& l
   auto rows = Dereferences(order);
   auto remaining = std::span<const std::size_t>(by_definition).first(indexed_calls ? calls.size() : 0);
   bool has_cells = false;
+  // A partial local layout can still be useful on its own. Remember
+  // only exceptions to completeness in ascending definition order.
+  std::vector<std::size_t> incomplete;
   while (!rows.empty() || !remaining.empty()) {
     const auto root = std::min(rows.empty() ? SIZE_MAX : rows.front()->definition,
                                remaining.empty() ? SIZE_MAX : definition(remaining.front()));
@@ -1030,8 +1028,12 @@ void PlanPointees(const Flow& flow, const RegisterFacts& facts, ControlLayout& l
     if (!stride && count < 2 && (!count || !fields.front()->member.uses.address)) continue;
     auto members = CollectPointeeMembers(fields, stride);
     if (count && members.empty()) continue;
-    const auto combined = stride && nargs ? CallElementMembers(layout, args, members, index) : nullptr;
-    if (combined) members = *combined;
+    bool combined = false;
+    if (stride && nargs) {
+      auto merged = CallElementMembers(layout, args, members, index);
+      combined = !merged.empty();
+      if (combined) members = std::move(merged);
+    }
     artifact::PointeeLayout candidate{root, stride, std::move(members)};
     if (candidate.ScalarCell()) has_cells = true;
     else if (candidate.members.size() < 2 && !candidate.ScalarElementBits()) {
@@ -1043,8 +1045,12 @@ void PlanPointees(const Flow& flow, const RegisterFacts& facts, ControlLayout& l
       if (has_calls && !combined) continue;
     }
     const auto slot = layout.pointee_layouts.size();
-    for (const auto* field : fields)
+    bool complete = !nargs || combined;
+    for (const auto* field : fields) {
       if (field->index_offset) layout.pointee_elements.push_back({*field->index_offset, slot});
+      else complete = false;
+    }
+    if (stride && !complete) incomplete.push_back(root);
     if (combined)
       for (auto arg : args) layout.pointee_elements.push_back({*calls[arg].index_offset, slot});
     layout.pointee_layouts.push_back(std::move(candidate));
@@ -1053,7 +1059,7 @@ void PlanPointees(const Flow& flow, const RegisterFacts& facts, ControlLayout& l
   // cannot manufacture a fixed type by discarding a dynamic observation.
   if (!uses.empty() || !indexed_calls || (facts.frame_sources && facts.frame_sources->reloads.size() > 1) ||
       std::ranges::any_of(calls, [](const auto& use) { return !use.index_offset; }))
-    PlanSharedPointees(flow, facts, layout, order, by_definition);
+    PlanSharedPointees(flow, facts, layout, order, by_definition, incomplete);
   auto& elements = layout.pointee_elements;
   // A shared record owns the declaration for every participating root.
   // Compact before sorting the element sites, while their slots are monotone.

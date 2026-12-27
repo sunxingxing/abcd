@@ -536,6 +536,21 @@ void CheckElementCalls() {
     Check(element != string::npos && element == s.text.rfind("elements1["));
   });
 
+  // The second definition has two valid local fields even if the callee
+  // conflicts with the first or consumes the unselected base. That local
+  // fallback is not a proof that every use belongs to the shared array.
+  for (const bool fixed : {false, true}) {
+    const auto select = fixed ? 0x8b041065u : advance;  // ADD X5 or X3,X3,X4,LSL #4
+    const auto first = fixed ? 0xb94000a8u : read_code;
+    const auto last = fixed ? 0xf94004a9u : read_total;
+    Exercise(Words({allocate, indirect, spill, reload, advance, read_total, reload,
+                    select, first, last, release, Branch(11, wide_reader)}), [=](const Source& s) {
+      Check(s.local_address_uses.size() == 1 && s.local_address_uses[0].index_offset.has_value() != fixed);
+      Check(s.reloaded_pointee_layouts.empty() && s.pointee_layouts.size() == 2);
+      Check(s.pointee_layouts.back().members == AddressMembers{code, total});
+    });
+  }
+
   // The local byte overlaps the callee's wide read.
   Exercise(Words({load, advance, read_byte, Branch(3, wide_reader)}), [=](const Source& s) {
     ElementRead(s, 8, byte, forward);

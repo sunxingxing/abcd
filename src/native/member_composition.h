@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "abcd/artifact/frontend.h"
@@ -120,6 +121,64 @@ inline std::shared_ptr<const artifact::AddressMembers> MergeAddressMembers(
   return same_local ? local.members : forwarded.members;
 }
 
+// The caller keeps the input tables alive until Finish. Each cursor borrows
+// an immutable sorted run, including per-definition layouts owned by value.
+class MemberUnion {
+  struct Cursor {
+    std::span<const artifact::AddressMember> remaining;
+    std::int64_t displacement;
+    ir::MemoryRange range;
+  };
+  artifact::AddressIndex index_;
+  std::vector<Cursor> heap_;
+  std::size_t largest_ = 0;
+
+ public:
+  MemberUnion(artifact::AddressIndex index, std::size_t count) : index_(index) {
+    heap_.reserve(count);
+  }
+
+  bool Add(std::span<const artifact::AddressMember> fields, std::int64_t displacement) {
+    if (fields.empty()) return false;
+    const auto range = MemberRange(fields.front(), displacement, index_);
+    if (!range) return false;
+    heap_.push_back({fields, displacement, *range});
+    largest_ = std::max(largest_, fields.size());
+    return true;
+  }
+
+  artifact::AddressMembers Finish(std::int64_t anchor = 0) {
+    const auto later = [](const Cursor& a, const Cursor& b) { return a.range.begin > b.range.begin; };
+    std::ranges::make_heap(heap_, later);
+    artifact::AddressMembers members;
+    members.reserve(largest_);
+    ir::MemoryRange prior{};
+    while (!heap_.empty()) {
+      std::ranges::pop_heap(heap_, later);
+      auto& next = heap_.back();
+      auto member = next.remaining.front();
+      if (next.range.begin < prior.end) {
+        if (next.range.begin != prior.begin || next.range.end != prior.end) return {};
+        members.back().Include(member);
+      } else {
+        if (!anchor) member.displacement = next.range.begin;
+        members.push_back(member);
+        prior = next.range;
+      }
+      next.remaining = next.remaining.subspan(1);
+      if (next.remaining.empty()) {
+        heap_.pop_back();
+      } else {
+        const auto range = MemberRange(next.remaining.front(), next.displacement, index_);
+        if (!range || range->begin < next.range.end) return {};
+        next.range = *range;
+        std::ranges::push_heap(heap_, later);
+      }
+    }
+    return members;
+  }
+};
+
 enum class MemberCoordinates { kSingleAddress, kIndependentElements };
 
 // The caller proves which anchors can coexist. Check intervals in entry
@@ -128,7 +187,6 @@ enum class MemberCoordinates { kSingleAddress, kIndependentElements };
 inline std::shared_ptr<const artifact::AddressMembers> MergeMemberRuns(
     std::span<const artifact::ParameterLayout> calls, std::int64_t anchor,
     MemberCoordinates coordinates) {
-  using artifact::AddressMember;
   using artifact::AddressMembers;
   if (calls.empty()) return {};
   const bool elements = coordinates == MemberCoordinates::kIndependentElements;
@@ -136,16 +194,9 @@ inline std::shared_ptr<const artifact::AddressMembers> MergeMemberRuns(
     if (!calls[0].displacement) return MergeAddressMembers(calls[0], calls[1]);
     if (!calls[1].displacement) return MergeAddressMembers(calls[1], calls[0]);
   }
-  struct Cursor {
-    std::span<const AddressMember> remaining;
-    std::int64_t displacement;
-    ir::MemoryRange range;
-  };
   const auto index = calls.front().index;
   bool distinct_inputs = false;
-  std::vector<Cursor> heap;
-  heap.reserve(calls.size());
-  std::size_t largest = 0;
+  MemberUnion runs(index, calls.size());
   for (const auto& call : calls) {
     if (call.base != calls.front().base ||
         (anchor && anchor != call.displacement) || !call.members || call.members->empty()) return {};
@@ -159,42 +210,14 @@ inline std::shared_ptr<const artifact::AddressMembers> MergeMemberRuns(
     } else if (call.index != index) {
       return {};
     }
-    const auto range = MemberRange(call.members->front(), call.displacement, call.index);
-    if (!range) return {};
-    heap.push_back({*call.members, call.displacement, *range});
-    largest = std::max(largest, call.members->size());
+    if (!runs.Add(*call.members, call.displacement)) return {};
   }
   if (elements && !distinct_inputs) return {};
-  const auto later = [](const Cursor& a, const Cursor& b) { return a.range.begin > b.range.begin; };
-  std::ranges::make_heap(heap, later);
-  auto members = std::make_shared<AddressMembers>();
-  members->reserve(largest);
-  ir::MemoryRange prior{};
-  while (!heap.empty()) {
-    std::ranges::pop_heap(heap, later);
-    auto& next = heap.back();
-    auto member = next.remaining.front();
-    if (next.range.begin < prior.end) {
-      if (next.range.begin != prior.begin || next.range.end != prior.end) return {};
-      members->back().Include(member);
-    } else {
-      if (!anchor) member.displacement = next.range.begin;
-      members->push_back(member);
-      prior = next.range;
-    }
-    next.remaining = next.remaining.subspan(1);
-    if (next.remaining.empty()) {
-      heap.pop_back();
-    } else {
-      const auto range = MemberRange(next.remaining.front(), next.displacement, index);
-      if (!range || range->begin < next.range.end) return {};
-      next.range = *range;
-      std::ranges::push_heap(heap, later);
-    }
-  }
+  auto members = runs.Finish(anchor);
+  if (members.empty()) return {};
   for (const auto& call : calls)
-    if (call.displacement == anchor && *call.members == *members) return call.members;
-  return members;
+    if (call.displacement == anchor && *call.members == members) return call.members;
+  return std::make_shared<const AddressMembers>(std::move(members));
 }
 
 inline std::shared_ptr<const artifact::AddressMembers> MergeCallMembers(

@@ -241,6 +241,33 @@ void CheckUnion() {
                                                 {16, 32, true, false}});
 }
 
+void CheckBorrowedRuns() {
+  using abcd::native::detail::MemberUnion;
+  // Compare the borrowed k-way path with the independent two-list
+  // implementation. Include holes, unaligned offsets, writes, overlap,
+  // out-of-stride endpoints, and translations in both directions.
+  const auto make = [](unsigned mask, bool write) {
+    AddressMembers members;
+    for (unsigned i = 0; i < 5; ++i)
+      if (mask & (1u << i)) members.push_back({i * 3, i % 2 ? 16u : 8u, !write, write});
+    return std::make_shared<const AddressMembers>(std::move(members));
+  };
+  for (unsigned left = 1; left < 32; ++left) {
+    ParameterLayout local{0, 0, {1, 64, false, 16}, make(left, false), false};
+    for (unsigned right = 1; right < 32; ++right) {
+      ParameterLayout call{0, 0, local.index, make(right, true), true};
+      for (int shift = -4; shift <= 4; ++shift) {
+        call.displacement = shift;
+        const auto expected = MergeAddressMembers(local, call);
+        MemberUnion runs(local.index, 2);
+        Check(runs.Add(*local.members, 0));
+        const auto merged = runs.Add(*call.members, shift) ? runs.Finish() : AddressMembers{};
+        Check(expected ? merged == *expected : merged.empty());
+      }
+    }
+  }
+}
+
 void CheckUseBounds() {
   // A second observation cannot supply a missing read or write to make an
   // invalid use valid. Check both inputs before combining their directions.
@@ -599,6 +626,7 @@ void CheckInvalid() {
 
 int main() {
   CheckUnion();
+  CheckBorrowedRuns();
   CheckUseBounds();
   CheckUseUnion();
   CheckAddressUse();
