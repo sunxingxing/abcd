@@ -1020,7 +1020,7 @@ void PlanCopyNames(ControlLayout& layout, std::span<const Point> graph, const Re
     auto& copy = bindings[i];
     if (copy.destination != i + 1 || !immutable(copy) ||
         copy.carried_address || copy.member_address || copy.element_address ||
-        entry.named_result == i) continue;
+        entry.named_result == i || entry.Joins(graph[i].operation->dst)) continue;
     const auto& op = *graph[i].operation;
     if (!op.RegisterMove(roles.zero) || op.flags || !op.GeneralData() ||
         op.left_stack || op.right_stack || op.left_extension.width ||

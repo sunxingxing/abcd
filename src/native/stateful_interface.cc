@@ -32,6 +32,13 @@ constexpr std::uint32_t Bit(unsigned reg) {
   return reg < 32 ? std::uint32_t{1} << reg : 0;
 }
 
+bool ScalarResult(const Operation& op, unsigned result) {
+  return op.dst == result && op.HasFixedDataResult() && !op.memory.pair &&
+         op.op != Op::kRelativeAddress && op.op != Op::kTaggedOffset &&
+         !Branch(op.op) && !op.AdjustsStack() && !op.DerivesFrameAddress() &&
+         (!op.flags || op.op == Op::kAdd || op.op == Op::kSub);
+}
+
 // A physical last write is a reaching definition only if every path to
 // the sole return executes it. Never move publication past a later observer.
 void PlanNamedResult(const Flow& flow, const ControlLayout& layout, StatefulPlan& plan,
@@ -55,12 +62,10 @@ void PlanNamedResult(const Flow& flow, const ControlLayout& layout, StatefulPlan
     // instruction itself only defines the link. Keep the call's original
     // publication contract even when nothing follows it except the return.
     publish = true;
-  } else if (op.dst != result || !op.HasFixedDataResult() || op.memory.pair ||
-             op.op == Op::kRelativeAddress || op.op == Op::kTaggedOffset ||
-             Branch(op.op) || op.flags || op.AdjustsStack() ||
-             op.DerivesFrameAddress() || op.bits != plan.signature.result_bits) {
+  } else if (!ScalarResult(op, result) || op.bits != plan.signature.result_bits) {
     return;
   }
+  publish |= op.flags;
   if (publish && plan.Aliases(result)) return;
   if (!layout.scalars.bindings.empty()) {
     const auto& binding = layout.scalars.bindings[site];
@@ -103,6 +108,11 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
   // committing its own result prevents a uniform caller-side commit.
   bool pending_tail = false, committed_exit = false;
   std::size_t after_last_write = 0;
+  // A join must survive every worklist revisit. Check the existing write
+  // set, including implicit definitions, without a second graph walk.
+  bool joinable = flow.leaders > 1 && flow.calls.empty() && layout.local_selections.empty();
+  std::size_t first_write = flow.graph.size();
+  unsigned joined_width = 0;
   std::uint32_t entry_initializers = 0;
   auto transfer = [&](std::size_t site, const Operation& op, Versions& state) -> std::string_view {
     if (!layout.scalars.bindings.empty() && layout.scalars.bindings[site].entry_value)
@@ -240,6 +250,18 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
     state.written |= writes;
     if (writes & result) {
       state.result_bits = width;
+      if (joinable) {
+        first_write = std::min(first_write, site);
+        joinable = (!joined_width || joined_width == width) && op.bits == width &&
+                   !op.AccessesMemory() && op.op != Op::kCall && ScalarResult(op, convention.result);
+        joined_width = width;
+        if (!layout.scalars.bindings.empty()) {
+          const auto& binding = layout.scalars.bindings[site];
+          joinable &= !binding.inline_next && !binding.selected && !binding.discard_result &&
+                      !binding.publish && !binding.entry_value &&
+                      (binding.write_state || !(binding.destination || binding.local || binding.initialize));
+        }
+      }
       // Reuse the transfer's complete write set, including pair lanes,
       // address writeback and calls. Worklist order is not program order.
       after_last_write = std::max(after_last_write, site + 1);
@@ -271,7 +293,16 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
   if ((plan.references & ~signature.wide_inputs) ||
       (plan.references & (layout.addresses.Registers() | layout.index_inputs | entry_initializers)))
     return {};
-  if (!earlier_return) PlanNamedResult(flow, layout, plan, after_last_write);
+  if (!earlier_return) {
+    PlanNamedResult(flow, layout, plan, after_last_write);
+    // incoming is unioned at every join. Its absence at the return proves
+    // initialization even for a zero-trip loop or a single-arm override.
+    if (!plan.named_result && joinable && !forwards_entry && !plan.Aliases(convention.result) &&
+        first_write + 1 < after_last_write && joined_width == signature.result_bits) {
+      plan.joined_result = true;
+      plan.publish_at_definition = true;
+    }
+  }
   plan.forward_tail_result = pending_tail && !committed_exit;
   return plan;
 }

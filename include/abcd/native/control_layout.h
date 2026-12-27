@@ -389,6 +389,11 @@ struct StatefulPlan {
   std::vector<std::uint32_t> entry_reads;
   std::uint32_t references = 0;
   std::optional<std::size_t> named_result;
+  // Every reaching scalar definition publishes the same-width result.
+  bool joined_result = false;
+  bool Joins(unsigned reg) const {
+    return joined_result && reg == signature.result_register;
+  }
   // Later effects can fault and observe the completed definition.
   bool publish_at_definition = false;
   bool declare_at_definition = false;

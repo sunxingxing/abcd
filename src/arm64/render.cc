@@ -2222,7 +2222,8 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
     if (!result.empty()) result += "\n  ";
     const auto& stateful = function.layout.stateful;
     if (o.bits == 32) value = "u32(" + value + ")";
-    if (stateful.named_result == index) return NamedResult(stateful, value);
+    if (stateful.named_result == index || stateful.Joins(o.dst))
+      return result + NamedResult(stateful, value);
     const auto output = stateful.Aliases(o.dst) ? "inout" + to_string(o.dst) : Reg(o.dst, 64);
     result += output + " = " + value + ";";
   }
@@ -2711,7 +2712,7 @@ native::Result Render(const native::StructuredFunction& function) {
       plan.scalars.result_storage_bits ? "return result;\n" : "return;\n";
   const auto& stateful = plan.stateful.signature;
   if (stateful.result_bits) {
-    if (plan.stateful.named_result) {
+    if (plan.stateful.named_result || plan.stateful.joined_result) {
       if (!plan.stateful.declare_at_definition)
         emit(stateful.result_bits == 64 ? "  u64 result;\n" : "  u32 result;\n");
       return_statement = "return result;\n";
@@ -3590,7 +3591,11 @@ native::Result Render(const native::StructuredFunction& function) {
         !(structured_read && plan.load_result == o.dst)) {
       const auto destination = plan.scalars.bindings[i].destination;
       const auto output = plan.stateful.Aliases(o.dst) ? "inout" + to_string(o.dst) : Reg(o.dst, 64);
-      emit("  " + output + " = " + LocalName(function, destination ? destination : i + 1) + ";\n");
+      const auto value = LocalName(function, destination ? destination : i + 1);
+      if (plan.stateful.Joins(o.dst))
+        emit("  " + NamedResult(plan.stateful, value) + "\n");
+      else
+        emit("  " + output + " = " + value + ";\n");
     }
     if (plan.scalars.extra_outputs && !plan.scalars.bindings.empty() &&
         plan.scalars.bindings[i].publish) {

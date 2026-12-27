@@ -8800,11 +8800,78 @@ void TestStatefulRestoredResults() {
     CHECK(updated.find("returnresult;") == std::string::npos);
   }
 
+  // NZCV must see the old X0/W0 even when the result immediately returns.
+  const auto adds = recover({save, restore, 0xab010000u, ret}, 64);  // ADDS X0,X0,X1
+  const auto subs = recover({save, restore, 0x71000400u, ret}, 32);  // SUBS W0,W0,#1
+  CHECK(adds.find("add_flags(s,input0,input1);constu64result=input0+input1;"
+                  "s.x0=result;returnresult;") != std::string::npos);
+  CHECK(subs.find("sub_flags(s,input0,1u);constu32result=u32(input0-1u);"
+                  "s.x0=result;returnresult;") != std::string::npos);
+  for (const auto* body : {&adds, &subs}) {
+    CHECK(body->find("_flags(s,") == body->rfind("_flags(s,"));
+    CHECK(body->find("s.x0=") == body->rfind("s.x0="));
+  }
+
+  auto joined_result = [](const std::string& body, const char* declaration) {
+    const auto save_link = body.find("s.store_le<64>(");
+    CHECK(body.find(declaration) < save_link && save_link != std::string::npos);
+    const auto first = body.find("s.x0=result;");
+    const auto second = body.rfind("s.x0=result;");
+    const auto reload = body.find("s.load_le<64>(");
+    const auto finish = body.find("returnresult;");
+    CHECK(save_link < first && first < second && second < reload);
+    CHECK(reload < finish && finish != std::string::npos);
+    CHECK(body.find("s.x0=") == first && body.find("s.x0=", first + 1) == second);
+    CHECK(body.rfind("s.x0=") == second && body.find("returns.x0;") == std::string::npos);
+  };
   // CBZ X2 skips SUB X0,X1,#1 and enters the restore with the earlier ADD result.
-  const auto joined = recover({save, add, 0xb4000042u, 0xd1000420u, restore, ret}, 64);
-  CHECK(joined.find("s.load_le<64>(") < joined.find("returns.x0;"));
-  CHECK(joined.find("returns.x0;") != std::string::npos);
-  CHECK(joined.find("s.x0=result;") == std::string::npos);
+  constexpr auto skip = 0xb4000042u;
+  constexpr auto sub = 0xd1000420u;
+  const auto joined = recover({save, add, skip, sub, restore, ret}, 64);
+  joined_result(joined, "u64result;");
+  const auto guard = joined.find("if(");
+  CHECK(joined.find("result=input1+1ull;s.x0=result;") < guard);
+  CHECK(guard < joined.find("result=input1-1ull;s.x0=result;"));
+  CHECK(joined.find("result=input1-1ull;s.x0=result;") != std::string::npos);
+
+  // A full diamond assigns W0 on both arms, with no incoming result.
+  const auto diamond = recover({save, 0xb4000062u, 0x11000420u, 0x14000002u,
+                                0x51000420u, restore, ret}, 32);
+  joined_result(diamond, "u32result;");
+  CHECK(diamond.find("if(") < diamond.find("s.x0=result;"));
+  CHECK(diamond.find("result=u32(input1+1u);s.x0=result;") != std::string::npos);
+  CHECK(diamond.find("result=u32(input1-1u);s.x0=result;") != std::string::npos);
+
+  // ADD X8,X0,#5 also consumes the initial definition. Reuse its SSA local.
+  const auto shared = recover({save, add, 0x91001408u, skip, sub, restore, ret}, 64);
+  joined_result(shared, "u64result;");
+  CHECK(shared.find("constu64value2=input1+1ull;result=value2;s.x0=result;") != std::string::npos);
+  CHECK(shared.find("s.x8=value2+5ull;") < shared.find("if("));
+  CHECK(shared.find("input1+1ull") == shared.rfind("input1+1ull"));
+
+  // A W overwrite or a faulting LDR X0,[X3] cannot share the X arithmetic result.
+  for (auto overwrite : {0x51000420u, 0xf9400060u}) {
+    const auto mixed = recover({save, add, skip, overwrite, restore, ret}, 64);
+    const auto branch = mixed.find("if(");
+    CHECK(mixed.find("s.x0=input1+1ull;") < branch && branch < mixed.rfind("s.x0="));
+    const auto reload = mixed.find("s.x30=s.load_le<64>(");
+    CHECK(mixed.rfind("s.x0=") < reload && reload < mixed.find("returns.x0;"));
+    CHECK(mixed.find("returns.x0;") != std::string::npos);
+    CHECK(mixed.find("returnresult;") == std::string::npos);
+  }
+
+  // Without any full-width read of the incoming X0, the skipped ADD
+  // cannot establish a result interface for the bypass.
+  const auto bypass = MemoryCode({save, skip, add, restore, ret});
+  const auto unknown = std::get<Source>(native::Recover<abi::Aapcs64>(bypass, target));
+  CHECK(!unknown.stateful.result_bits && !unknown.adapter_commits_result);
+  CHECK(unknown.text.find("return result;") == std::string::npos);
+
+  // The bypass preserves entry X0. STR X0,[SP,#8] reads both versions.
+  const auto alias = recover({save, skip, add, 0xf90007e0u, restore, ret}, 64);
+  CHECK(alias.find("u64&inout0") != std::string::npos);
+  CHECK(alias.find("returninout0;") != std::string::npos);
+  CHECK(alias.find("returnresult;") == std::string::npos);
 }
 
 // The call is the reaching definition of X0. The link is observable on

@@ -687,12 +687,29 @@ constexpr Example examples[] = {
   ldp x19,x30,[sp],#16
   ret
 )", true},
+    {"result_adds", R"(
+  adds x0,x0,x1
+  ret
+)", false},
+    {"result_subs", R"(
+  subs w0,w0,w1
+  ret
+)", false},
     // The branch bypasses the final ADD and enters the restore directly.
     {"result_join", R"(
   str x30,[sp,#-16]!
   add x0,x1,#1
   cbz x2,1f
   add x0,x1,#3
+1:
+  ldr x30,[sp],#16
+  ret
+)", false},
+    {"result_mixed_join", R"(
+  str x30,[sp,#-16]!
+  add x0,x1,#1
+  cbz x2,1f
+  add w0,w1,#3
 1:
   ldr x30,[sp],#16
   ret
@@ -1244,10 +1261,40 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
                 text.rfind("s.x0 = ") == publish,
             symbol + ": expected result publication before both later field accesses\n" + text);
   }
-  if (symbol == "result_join")
+  if (symbol == "result_join") {
+    const auto& text = source.text;
+    const auto declaration = text.find("u64 result;");
+    const auto first = text.find("result = ");
+    const auto publish = text.find("s.x0 = result;");
+    const auto guard = text.find("if (");
+    const auto second = text.rfind("result = ");
+    const auto overwrite = text.rfind("s.x0 = result;");
+    const auto restore = text.find("s.load_le<64>(");
+    const auto finish = text.find("return result;");
+    Require(entry.result_bits == 64 && entry.result_register == 0 && !source.adapter_commits_result &&
+                declaration < first && first < publish && publish < guard && guard < second &&
+                second < overwrite && overwrite < restore && restore < finish && finish != string::npos &&
+                text.find("s.x0 = ") == publish && text.find("s.x0 = ", publish + 1) == overwrite &&
+                text.rfind("s.x0 = ") == overwrite,
+            symbol + ": expected both definitions to publish before the common restore\n" + text);
+  }
+  if (symbol == "result_mixed_join")
     Require(entry.result_bits == 64 && !source.adapter_commits_result &&
                 source.text.find("return result;") == string::npos,
-            symbol + ": reused a result bypassed by the restore edge\n" + source.text);
+            symbol + ": merged W0 and X0 definitions into a named result\n" + source.text);
+  if (symbol == "result_adds" || symbol == "result_subs") {
+    const bool add = symbol == "result_adds";
+    const auto& text = source.text;
+    const auto flags = text.find(add ? "add_flags(s, " : "sub_flags(s, ");
+    const auto produce = text.find(add ? "const u64 result = " : "const u32 result = ");
+    const auto publish = text.find("s.x0 = result;");
+    const auto finish = text.find("return result;");
+    Require(entry.inputs == 3 && entry.result_bits == (add ? 64u : 32u) && entry.result_register == 0 &&
+                !source.adapter_commits_result && flags < produce && produce < publish &&
+                publish < finish && finish != string::npos && text.find("s.x0 = ") == publish &&
+                text.rfind("s.x0 = ") == publish,
+            symbol + ": expected flags from old inputs before result publication\n" + text);
+  }
   if (CopyIndex(symbol) || symbol == "dynamic_read_tail" || symbol == "forward_tails" ||
       symbol == "committed_tail") {
     const auto self = std::ranges::find(functions, symbol, &artifact::Function::name);
@@ -2393,6 +2440,17 @@ bool check_carry(u64 input, u64 addend, u64 sum, unsigned nzcv) {
   return s.accesses == 1 && matches_flags(s, expected, nzcv);
 }
 
+bool check_flag_result(Procedure run, u64 left, u64 right, u64 result, unsigned nzcv) {
+  RegisterState s;
+  s.x0 = left;
+  s.x1 = right;
+  s.n = s.z = s.c = s.v = true;
+  auto expected = s;
+  expected.x0 = result;
+  run(s);
+  return !s.accesses && matches_flags(s, expected, nzcv);
+}
+
 bool check_flags_only(u64 input, unsigned nzcv) {
   RegisterState s;
   s.x0 = 16;
@@ -2642,10 +2700,10 @@ bool check_field_result(Procedure run) {
 
 bool check_result_restore(Procedure run, u64 selector) {
   const bool pair = run == result_pair;
-  const bool join = run == result_join;
+  const bool join = run == result_join || run == result_mixed_join;
   RegisterState initial;
   initial.x0 = pair ? 16 : 0x1111222233334444ull;
-  initial.x1 = 0xfffffffffffffffeull;
+  initial.x1 = run == result_mixed_join ? 0x12345678fffffffeull : 0xfffffffffffffffeull;
   initial.x2 = selector;
   initial.x19 = 0x123456789abcdef0ull;
   initial.x30 = 0x76543210abcdef00ull;
@@ -2690,6 +2748,7 @@ bool check_result_restore(Procedure run, u64 selector) {
     expected.write<64, false>(join ? frame : frame + 8, initial.x30, true, join);
     expected.sp = frame;
     expected.x0 = initial.x1 + (join ? (selector ? 3 : 1) : selector);
+    if (run == result_mixed_join && selector) expected.x0 = u32(expected.x0);
     if (!fault(true, join)) return false;
   }
   expected.sp = initial.sp;
@@ -2804,8 +2863,16 @@ bool check_stack_call(Procedure run, u64 link) {
 int main() {
   for (u64 selector : {0ull, 0x100000003ull}) {
     if (!check_result_restore(result_single, selector) ||
-        !check_result_restore(result_join, selector)) return 44;
+        !check_result_restore(result_join, selector) ||
+        !check_result_restore(result_mixed_join, selector)) return 44;
   }
+  // Independent NZCV vectors. The W operands deliberately disagree in their high halves.
+  if (!check_flag_result(result_adds, ~0ull, 1, 0, 6) ||
+      !check_flag_result(result_adds, 0x7fffffffffffffffull, 1, 0x8000000000000000ull, 9) ||
+      !check_flag_result(result_adds, 3, 4, 7, 0)) return 49;
+  if (!check_flag_result(result_subs, 0x100000000ull, 0x200000001ull, 0xffffffffull, 8) ||
+      !check_flag_result(result_subs, 0x180000000ull, 1, 0x7fffffffull, 3) ||
+      !check_flag_result(result_subs, 0x100000007ull, 7, 0, 6)) return 50;
   if (!check_result_restore(result_pair, 0)) return 45;
   if (!check_field_result(result_field_word) || !check_field_result(result_field_sum)) return 46;
   for (auto run : {private_index, visible_index, narrow_index}) {
