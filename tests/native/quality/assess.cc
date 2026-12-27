@@ -2680,8 +2680,10 @@ void CheckSubobjectScoring() {
   Require(Nest({{0, 8, 24, 0, 2}, {0, 8, 32, 0, 3}}).empty(), "ambiguous start retained");
   const auto crossed = Nest({{0, 8, 32, 0, 5}, {0, 12, 24, 1, 2}, {0, 16, 28, 2, 2},
                              {0, 32, 48, 5, 2}, {1, 8, 32, 0, 2}});
-  Require(crossed.size() == 2 && crossed[0].begin == 32 && crossed[1].base == 1,
-          "crossing windows must reject just their overlap group");
+  Require(crossed.size() == 3 && crossed[0].begin == 8 && crossed[1].begin == 32 &&
+          crossed[2].base == 1, "crossing children must preserve an independent enclosing call");
+  Require(Nest({{0, 8, 32, 0, 5}, {0, 12, 24, 1, 2}, {0, 16, 28, 2, 2},
+                {0, 24, 36, 4, 2}}).empty(), "extended conflict must revoke the enclosing view");
 
   Example example{"probe", "combined_layout", "", {Type::kPointer}, Type::kU64, 1,
                   {{0, 64, 0}, {0, 32, 8}, {0, 32, 12}}};

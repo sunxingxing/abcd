@@ -32,21 +32,28 @@ inline Forest Nest(Forest candidates) {
   for (std::size_t i = 0; i < candidates.size();) {
     auto limit = candidates[i].end;
     auto next = i + 1;
-    bool conflict = false;
+    std::vector<bool> rejected{false};
     while (next < candidates.size() && candidates[next].base == candidates[i].base &&
            candidates[next].begin < limit) {
       const auto& inner = candidates[next];
+      rejected.push_back(false);
       for (auto j = i; j < next; ++j) {
         const auto& outer = candidates[j];
-        if (inner.begin < outer.end && inner.end > outer.end) conflict = true;
+        if (inner.begin < outer.end && inner.end > outer.end)
+          rejected[j - i] = rejected[next - i] = true;
       }
       limit = std::max(limit, inner.end);
       ++next;
     }
-    if (!conflict) {
+    {
       const auto root = result.size();
       for (auto j = i; j < next; ++j) {
         auto& node = candidates[j];
+        bool dependent = false;
+        for (auto k = i; k <= j; ++k) {
+          if (rejected[k - i] && candidates[k].end >= node.end) dependent = true;
+        }
+        if (dependent) continue;
         if (result.size() > root && result.back().begin == node.begin) {
           const auto& seen = node.observed;
           result.back().observed.insert(seen.begin(), seen.end());

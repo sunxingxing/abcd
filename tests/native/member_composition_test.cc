@@ -62,6 +62,65 @@ void CheckShiftedViews() {
   Check(project(std::numeric_limits<std::int64_t>::max() - 10, 16).empty());
 }
 
+void CheckNestedConflicts() {
+  using namespace abcd::native;
+  using Definition = detail::ArgumentDefinition;
+  struct Span { unsigned begin, end; };
+  auto fields = std::make_shared<AddressMembers>();
+  std::vector<Span> spans;
+  for (unsigned i = 0; i < 6; ++i) {
+    fields->push_back({8 + 8 * i, 64, true, false});
+    for (unsigned end = i + 2; end <= 6; ++end) spans.push_back({i, end});
+  }
+  // Independent oracle: reject every crossing pair and every descendant
+  // of either endpoint. Enumerate all subsets in reverse call order.
+  for (unsigned mask = 0; mask < (1u << spans.size()); ++mask) {
+    ControlLayout layout;
+    layout.element_layouts.push_back({3, 64, fields});
+    std::vector<abcd::artifact::AddressArgument> arguments;
+    std::vector<Definition> definitions;
+    unsigned conflicts = 0;
+    for (auto i = spans.size(); i-- > 0;) {
+      if (!(mask & (1u << i))) continue;
+      const auto [begin, end] = spans[i];
+      const auto index = arguments.size();
+      arguments.push_back({4 * i, 0, 3, 8 + 8 * begin, {1, 32, false, 64}, true, false, true});
+      layout.argument_layouts.push_back({index, 0, 0, begin, end - begin, end - begin, false});
+      definitions.push_back({index, i, Definition::Origin::kEntry});
+      for (std::size_t j = 0; j < i; ++j) {
+        if ((mask & (1u << j)) && begin < spans[j].end && end > spans[j].end)
+          conflicts |= (1u << i) | (1u << j);
+      }
+    }
+    detail::PlanSubobjects(layout, arguments, definitions);
+    const auto& forest = layout.element_layouts.front().subobjects;
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < spans.size(); ++i) {
+      if (!(mask & (1u << i))) continue;
+      const auto [begin, end] = spans[i];
+      bool rejected = false;
+      for (std::size_t j = 0; j < spans.size(); ++j)
+        if ((conflicts & (1u << j)) && spans[j].begin <= begin && end <= spans[j].end)
+          rejected = true;
+      if (rejected) continue;
+      Check(count < layout.subobjects.size() && count < layout.subobject_uses.size() &&
+            forest && count < forest->size());
+      std::optional<std::size_t> parent;
+      for (std::size_t j = 0; j < count; ++j) {
+        const auto& prior = layout.subobjects[j];
+        if (prior.first_member + prior.member_count >= end) parent = j;
+      }
+      const auto& view = layout.subobjects[count];
+      Check(view.first_member == begin && view.member_count == end - begin && view.parent == parent);
+      Check(layout.subobject_uses[count] == SubobjectUse{i, count, SubobjectUse::Kind::kLocal});
+      Check((*forest)[count].first_member == begin && (*forest)[count].parent == parent);
+      ++count;
+    }
+    Check(layout.subobjects.size() == count && layout.subobject_uses.size() == count &&
+          (forest ? forest->size() : 0) == count);
+  }
+}
+
 void CheckElementWindows() {
   using abcd::artifact::ElementLayout;
   using Forest = abcd::artifact::ElementSubobjects;
@@ -544,6 +603,7 @@ int main() {
   CheckUseUnion();
   CheckAddressUse();
   CheckElementWindows();
+  CheckNestedConflicts();
   CheckShiftedViews();
   CheckElementCoordinates();
   CheckCalls();

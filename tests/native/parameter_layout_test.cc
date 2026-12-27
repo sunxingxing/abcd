@@ -385,6 +385,12 @@ std::vector<Example> Examples() {
        {{1, 0, {}, Words({4, 8, 16, 20, 24, 28}), true}}},
       {"forest_repeat", ForestCalls({{8, "span8"}, {20, "span4"}, {8, "span8"}}),
        {{1, 0, {}, Words({8, 16, 20, 24}), true}}},
+      // [8,16) and [12,20) cross inside [4,20). A further [16,24)
+      // must retract that outer proof even though its start is rejected.
+      {"forest_inner_cross", ForestCalls({{8, "span4"}, {4, "span12"}, {12, "span4"}}),
+       {{1, 0, {}, Words({4, 8, 12, 16}), true}}},
+      {"forest_extended_cross", ForestCalls({{16, "span4"}, {8, "span4"}, {4, "span12"}, {12, "span4"}}),
+       {{1, 0, {}, Words({4, 8, 12, 16, 20}), true}}},
       {"forest_cross", ForestCalls({{8, "span8"}, {12, "span8"}}),
        {{1, 0, {}, Words({8, 12, 16, 20}), true}}},
       {"forest_same_start", ForestCalls({{8, "span4"}, {12, "span4"}, {8, "span8"}}),
@@ -1170,6 +1176,12 @@ void CheckForest(const string& name, const artifact::Source& source) {
     sites(2);
     expected = {{1, 8, 0, 2}};
     definitions = {{20, 0, true}, {36, 0, true}};
+  } else if (name == "forest_inner_cross") {
+    sites(3);
+    expected = {{1, 4, 0, 4}};
+    definitions = {{16, 0, false}};
+  } else if (name == "forest_extended_cross") {
+    sites(4);
   } else if (name == "forest_cross") {
     sites(2);
   } else if (name == "forest_same_start") {

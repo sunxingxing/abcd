@@ -74,37 +74,47 @@ std::optional<Window> Project(const Root& root,
                 edge.member_count == edge.observed_members, {}};
 }
 
-// In start order every valid overlap must be contained in the most
-// recent open window. A crossing invalidates its entire connected group,
-// including previously seen siblings, but leaves disjoint groups intact.
+// Open views are nested. A crossing invalidates the suffix rooted at
+// the outermost crossed view, including closed descendants. An enclosing
+// view still has its own call proof and keeps its disjoint children.
 void BuildForest(ControlLayout& layout, std::span<const Window> windows,
                  std::vector<std::size_t>& accepted) {
   std::vector<std::size_t> open;
   auto& views = layout.subobjects;
   auto& uses = layout.subobject_uses;
   for (std::size_t i = 0; i < windows.size();) {
-    const auto begin = views.size(), first_use = uses.size();
     auto end = windows[i].end;
     const auto base = windows[i].view.base;
-    bool conflict = false;
+    std::int64_t rejected_end = 0;
     open.clear();
     do {
       const auto first = i++;
       const auto& current = windows[first];
       end = std::max(end, current.end);
       while (i < windows.size() && windows[i].Key() == current.Key()) ++i;
-      if (conflict) continue;
       auto view = current.view;
       while (!open.empty() && windows[accepted[open.back()]].end <= view.displacement)
         open.pop_back();
-      if (!open.empty()) {
+      auto rollback = views.size();
+      while (!open.empty()) {
         const auto& parent = windows[accepted[open.back()]];
-        if (parent.end < current.end || parent.view.displacement == view.displacement) {
-          conflict = true;
-          continue;
-        }
-        view.parent = open.back();
+        if (parent.end >= current.end && parent.view.displacement < view.displacement) break;
+        rollback = open.back();
+        open.pop_back();
       }
+      if (rollback != views.size()) {
+        while (!uses.empty() && uses.back().view >= rollback) uses.pop_back();
+        views.resize(rollback);
+        accepted.resize(rollback);
+        rejected_end = current.end;
+      }
+      // A later overlap can extend the conflict past another ancestor.
+      // Do the stack check above even for starts inside the rejected span.
+      if (view.displacement < rejected_end) {
+        rejected_end = std::max(rejected_end, current.end);
+        continue;
+      }
+      if (!open.empty()) view.parent = open.back();
       auto representative = first;
       for (auto j = first; j < i; ++j) {
         if (windows[j].dense) representative = j;
@@ -129,11 +139,6 @@ void BuildForest(ControlLayout& layout, std::span<const Window> windows,
       views.push_back(view);
     } while (i < windows.size() && windows[i].view.base == base &&
              windows[i].view.displacement < end);
-    if (conflict) {
-      views.resize(begin);
-      accepted.resize(begin);
-      uses.resize(first_use);
-    }
   }
 }
 
