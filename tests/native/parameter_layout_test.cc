@@ -258,6 +258,8 @@ std::vector<Example> Examples() {
       // external effects prove neither private writes nor a single store.
       {"elements_read_write", "b element_update", {}},
       {"elements_same_index", "mov x4,x2\nb element_reads", {}, {inherited(4)}, relative},
+      {"elements_low_copy", "mov w4,w6\nb element_reads", {}, {inherited(4)}, relative},
+      {"elements_full_copy", "mov x4,x6\nb element_reads", {}, {inherited(4)}, relative},
       {"elements_unknown_index", "add x2,x2,#1\nb element_reads", {}, {inherited(4)}, relative},
       {"elements_truncated", "mov w1,w5\nb element_reads", {}},
       {"elements_accumulated", Ordinary("add x5,x6,#12", "elements_shifted"), {},
@@ -787,6 +789,21 @@ void Check(const Example& example, const artifact::Source& source) {
   }
   if (name == "conflict" || name == "same_anchor" || name == "two_bases")
     Require(source.address_arguments.size() == 2, name + ": lost one of the two call sites");
+  if (name == "elements_outer" || name == "elements_middle" || name == "elements_tail" ||
+      name == "elements_same_index" || name == "elements_unknown_index" ||
+      name == "elements_low_copy" || name == "elements_full_copy") {
+    const auto& uses = source.element_layouts.at(0).index_uses;
+    unsigned expected = (1u << 2) | (1u << 4);
+    if (name == "elements_unknown_index") expected = 1u << 4;
+    if (name == "elements_same_index" || name == "elements_low_copy") expected = 1u << 2;
+    if (name == "elements_full_copy") expected = (1u << 2) | (1u << 6);
+    Require(!uses.word && uses.wide == expected && !source.stateful_roles.indices &&
+                source.stateful_roles.forwarded_indices == expected &&
+                (source.text.find("const u64 index2") != string::npos) == bool(expected & 4) &&
+                (source.text.find("const u64 index4") != string::npos) == bool(expected & 16) &&
+                (source.text.find("const u64 index6") != string::npos) == bool(expected & 64),
+            name + ": incorrect wide index propagation\n" + source.text);
+  }
   if (name == "read_record" || name == "update_fields" || name == "indexed_leaf")
     Require(source.address_fields.size() == 2, name + ": missing local fields");
   if (name == "indexed_leaf" || name == "read_record") {

@@ -281,6 +281,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       forwarded |= call.inputs.Registers() & Policy::scalar.inputs;
       for (const auto& shape : call.parameter_layouts)
         if (shape.index.width) index_arguments |= (1u << shape.index.input) & Policy::scalar.inputs;
+      for (const auto& shape : call.element_layouts)
+        index_arguments |= shape.index_uses.Inputs() & Policy::scalar.inputs;
     }
   }
   // Unmodified arguments need only the ABI transfer. Ask the existing
@@ -684,6 +686,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   for (const auto& shape : layout.parameter_layouts)
     if (shape.through_call && shape.index.width)
       roles.indices |= (1u << shape.index.input) & layout.stateful.signature.inputs;
+  for (const auto& shape : layout.element_layouts)
+    roles.forwarded_indices |= shape.index_uses.Inputs() & layout.stateful.signature.inputs;
   std::vector<artifact::AddressStep> steps;
   if (!arguments.empty() && (!layout.parameter_layouts.empty() || !layout.element_layouts.empty()))
     steps = PlanAddressSteps(flow, reads, target.roles, layout, arguments);

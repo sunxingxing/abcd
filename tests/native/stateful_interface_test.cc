@@ -1525,6 +1525,14 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
             symbol + ": unexpected forwarding signature\n" + source.text);
     Require(source.element_layouts.size() == 1, symbol + ": missing forwarded element type");
     const auto& element = source.element_layouts.front();
+    // The relay copies one argument into both index slots. The computed
+    // case only retains W1, since W2 is no longer its entry value.
+    const unsigned indices = shifted ? 6u : 2u;
+    Require(element.index_uses.word == indices && !element.index_uses.wide &&
+                source.stateful_roles.forwarded_indices == indices &&
+                source.text.find("const u32 index1") != string::npos &&
+                (source.text.find("const u32 index2") != string::npos) == shifted,
+            symbol + ": wrong forwarded subscript identities\n" + source.text);
     const artifact::AddressMembers fields{{0, 32, true, false}, {8, 64, true, false}};
     const int anchor = header ? 24 : reads ? 16 : shifted ? 8 : 0;
     Require(source.argument_layouts.size() == 1 && source.stateful_calls.size() == 1,
@@ -1566,6 +1574,7 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
     const auto& layout = source.element_layouts.front();
     const artifact::AddressMembers fields{{0, 32, true, false}, {8, 64, true, false}};
     Require(layout.base == 0 && layout.stride == 16 && layout.members && *layout.members == fields &&
+                layout.index_uses.word == 6 && !layout.index_uses.wide &&
                 !layout.displacement && !layout.prefix && layout.forward_word_indices &&
                 source.uses_local_address_array && !source.address_arrays,
             symbol + ": expected one shared element shape with local subscripts");

@@ -35,7 +35,7 @@ string StateParameter(unsigned reg, std::uint32_t addresses, std::uint32_t indic
 string EntryValue(const native::ControlLayout& layout, unsigned reg, unsigned bits) {
   const auto roles = layout.stateful.roles;
   auto value = layout.stateful.Aliases(reg) ? "inout" + to_string(reg)
-                                           : StateParameter(reg, roles.addresses, roles.indices);
+                                           : StateParameter(reg, roles.addresses, roles.NamedIndices());
   if (bits == layout.stateful.signature.ParameterBits(reg)) return value;
   return (bits == 64 ? "u64(" : "u32(") + value + ")";
 }
@@ -2374,7 +2374,7 @@ ScalarSyntax EffectFunction(std::size_t id, const artifact::ScalarInterface& sig
       parameters += bits == 64 ? ", u64" : ", u32";
     } else {
       parameters += (bits == 64 ? ", const u64 " : ", const u32 ") +
-                    StateParameter(reg, roles.addresses, roles.indices);
+                    StateParameter(reg, roles.addresses, roles.NamedIndices());
     }
     if (!reference && !locals.empty() && locals.front().reg == reg) {
       arguments += ", " + LocalCallInput(*caller, locals.front(), bits);

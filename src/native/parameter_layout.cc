@@ -44,6 +44,7 @@ struct CallLayouts {
   bool forward_words = true;
   bool direct_indices = true;
   bool different_terms = false;
+  artifact::ElementIndexUses index_uses;
 
   // Only the array origin and any fixed fields move. Even a translation
   // by a whole stride must not change the element's member coordinates.
@@ -80,7 +81,8 @@ struct CallLayouts {
     const auto stride = inherited->stride;
     auto members = sources.empty() ? inherited->members : MergeCallMembers(sources, 0);
     if (!members) return {};
-    ElementLayout result{base, stride, std::move(members), element_origin, {}, forward_words};
+    ElementLayout result{base, stride, std::move(members), element_origin, {}, forward_words,
+                         index_uses};
     if (local) {
       if (local->index.width) return {};
       prefixes.push_back(*local);
@@ -125,7 +127,8 @@ struct CallLayouts {
     if (different_terms) {
       auto members = MergeElementMembers(sources);
       if (!members) return false;
-      elements.push_back({layout.base, layout.index.Stride(), std::move(members)});
+      elements.push_back({layout.base, layout.index.Stride(), std::move(members), 0, {}, false,
+                          index_uses});
       return true;
     }
     const auto anchor = common ? layout.displacement : 0;
@@ -506,6 +509,17 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
     }
     const auto& call = calls.front();
     auto& group = groups[argument.base];
+    // An unchanged ABI slot or an exact copy can carry a subscript.
+    // Arithmetic destroys slot identity but not the element layout.
+    auto index_origin = [&](unsigned slot, unsigned width) -> std::optional<unsigned> {
+      if (slot >= 32) return {};
+      if (call.retained & (1u << slot)) return slot;
+      auto from = facts.At(call.site, RegisterFacts::Purpose::kForwardedAddress, slot);
+      if (!from && width == 32)
+        from = facts.At(call.site, RegisterFacts::Purpose::kForwardedWord, slot);
+      if (!from || *from >= 32 || !(inputs & (1u << *from))) return {};
+      return static_cast<unsigned>(*from);
+    };
     const auto shapes = call.parameter_layouts;
     const auto shape = std::ranges::find(shapes, argument.argument, &ParameterLayout::base);
     if (shape == shapes.end()) {
@@ -514,8 +528,16 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
       if (type == elements.end() || argument.index.width || !argument.indexed ||
           !group.Inherit(argument, *type))
         conflicts |= bit;
-      else
+      else {
         inherited |= bit;
+        auto forward = [&](std::uint32_t slots, unsigned width, std::uint32_t& mapped) {
+          for (; slots; slots &= slots - 1)
+            if (auto origin = index_origin(std::countr_zero(slots), width))
+              mapped |= 1u << *origin;
+        };
+        forward(type->index_uses.word, 32, group.index_uses.word);
+        forward(type->index_uses.wide, 64, group.index_uses.wide);
+      }
       continue;
     }
     if (group.inherited || (shape->index.width && argument.index.width)) {
@@ -524,13 +546,11 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
     }
     const auto anchor = MemoryRange::Shift(argument.displacement, shape->displacement);
     auto index = argument.index.width ? argument.index : shape->index;
-    if (shape->index.width && !(call.retained & (1u << index.input))) {
+    if (shape->index.width) {
       // Only a callee consuming the low word can ignore the missing
       // high half of a copy. Replay its own extension at the original width.
-      auto from = facts.At(call.site, RegisterFacts::Purpose::kForwardedAddress, index.input);
-      if (!from && index.width == 32)
-        from = facts.At(call.site, RegisterFacts::Purpose::kForwardedWord, index.input);
-      if (!from || *from >= 32 || !(inputs & (1u << *from))) {
+      const auto from = index_origin(index.input, index.width);
+      if (!from) {
         conflicts |= bit;
         continue;
       }
@@ -541,6 +561,8 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
       continue;
     }
     group.direct_indices &= argument.index.width != 0;
+    if (index.width)
+      (index.width == 32 ? group.index_uses.word : group.index_uses.wide) |= 1u << index.input;
     if (!group.position) {
       result.push_back({argument.base, *anchor, index, shape->members, true});
       group.position = result.size();

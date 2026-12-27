@@ -520,6 +520,16 @@ void AssessElementForward(Json& report, const ElementForward& forward, const Sou
   metrics["address_arguments"] = Score{argument, 1}.Report();
   metrics["published_address_arguments"] = Score{argument, arguments.size()}.Report();
   metrics["forwarded_indexed_roles"] = Score{indexed, 1}.Report();
+  // Both independent source indices are u32, including swapped wrappers.
+  // A pointer role or a guessed local array cannot satisfy this check.
+  constexpr unsigned expected_indices = (1u << 1) | (1u << 2);
+  const bool index_inputs = source.element_layouts.size() == 1 &&
+      source.element_layouts.front().base == forward.base &&
+      source.element_layouts.front().index_uses.word == expected_indices &&
+      !source.element_layouts.front().index_uses.wide &&
+      source.stateful_roles.forwarded_indices == expected_indices;
+  evidence["forwarded_index_slots"] = source.stateful_roles.forwarded_indices;
+  metrics["forwarded_index_inputs"] = Score{index_inputs, 1}.Report();
   metrics["no_invented_positions"] = Score{no_position, 1}.Report();
   const bool downstream = target && target->callee && projection.anchor >= projection.hop &&
       MatchesElementLayout(*target->callee, forward.slot, forward.stride, forward.members,
@@ -3360,6 +3370,17 @@ void CheckElementForwardScoring() {
   for (const auto* key : {"stateful_calls", "address_arguments", "element_layouts", "callee_element_layouts",
                           "forwarded_indexed_roles", "element_call_rendering", "no_invented_positions"})
     check(key, true);
+  check("forwarded_index_inputs", false);
+  source.stateful_roles.forwarded_indices = 6;
+  auto& uses = source.element_layouts.front().index_uses;
+  uses.word = 6;
+  check("forwarded_index_inputs", true);
+  uses.wide = 2;
+  check("forwarded_index_inputs", false);
+  uses.wide = 0;
+  source.stateful_roles.forwarded_indices = 2;
+  check("forwarded_index_inputs", false);
+  source.stateful_roles.forwarded_indices = 6;
   auto& argument = source.address_arguments.front();
   argument.index = {1, 32, false, 16};
   check("address_arguments", false);

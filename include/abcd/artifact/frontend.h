@@ -224,9 +224,15 @@ struct ParameterLayout {
   // A pure forwarding hop does not inherit this bit.
   bool combined = false;
 };
+// Entry slots consumed as subscripts. A role does not identify any one
+// element or prove that two uses have the same index or extension.
+struct ElementIndexUses {
+  std::uint32_t word = 0, wide = 0;
+  std::uint32_t Inputs() const { return word | wide; }
+};
 // Member observations shared by several independently indexed elements.
-// No index belongs to the type. Each actual subscript, extension and sign
-// still belongs to its AddressArgument. Offsets start at the element base.
+// Only the local AddressArgument owns a concrete subscript, extension
+// and sign. The entry uses below are not part of the shared member type.
 struct ElementLayout {
   unsigned base;
   std::uint64_t stride;
@@ -238,6 +244,7 @@ struct ElementLayout {
   // All selecting operations consume a zero-extended word and add the
   // scaled value. This is not an array length or an alias guarantee.
   bool forward_word_indices = false;
+  ElementIndexUses index_uses{};
 };
 // An address use on the normal continuation of this particular call.
 // The target may have other consumers that interpret the result as bits.
@@ -311,6 +318,9 @@ struct CallPointeeLayout {
 // proof that allows a particular memory operation to use one of them.
 struct ParameterRoles {
   std::uint32_t addresses = 0, indices = 0;
+  // Naming evidence only. Never authorizes an indexed access.
+  std::uint32_t forwarded_indices = 0;
+  std::uint32_t NamedIndices() const { return indices | forwarded_indices; }
 };
 // A direct call to a proved stateful body. Inputs still name physical ABI
 // slots. A reference must alias that slot, and a deferred result is committed
