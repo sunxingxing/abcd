@@ -98,6 +98,14 @@ constexpr Example examples[] = {
                           "bl wide_read\nldr x30,[sp,#16]\nldp x19,x20,[sp],#32\nret"},
     {"wide_read", "ldr x0,[x3]\nret"},
     {"indexed_relay", "add x1,x5,#16\nb indexed_children"},
+    {"indexed_common", "cbz x0,1f\nb indexed_siblings\n1: b indexed_children"},
+    {"indexed_private", "cbz x0,1f\nb indexed_children\n1: add x8,x1,x6,lsl #5\nadd x0,x8,#24\nb last_pair"},
+    {"indexed_shared", "cbz x0,1f\nb indexed_children\n1: add x8,x1,x6,lsl #5\nadd x0,x8,#8\nb inner"},
+    {"indexed_siblings", "stp x19,x20,[sp,#-32]!\nstr x30,[sp,#16]\nmov x19,x1\nmov x20,x4\n"
+                         "add x8,x19,x2,lsl #5\nadd x0,x8,#24\nbl last_pair\n"
+                         "sub x8,x19,x20,lsl #5\nadd x0,x8,#8\nbl inner\n"
+                         "ldr x30,[sp,#16]\nldp x19,x20,[sp],#32\nret"},
+    {"last_pair", "ldr w8,[x0]\nldr w0,[x0,#4]\nret"},
     {"indexed_children", "stp x19,x20,[sp,#-32]!\nstr x30,[sp,#16]\nmov x19,x1\nmov x20,x4\n"
                          "add x8,x19,x2,lsl #5\nadd x0,x8,#8\nbl inner\n"
                          "sub x8,x19,x20,lsl #5\nadd x0,x8,#8\nbl inner\n"
@@ -217,6 +225,36 @@ void CheckExport(const string& cli) {
       {"mixed_origin", Json::array({instance(20, 0, true)})},
   };
   for (const auto& [name, row] : rows) {
+    if (name == "indexed_private" || name == "indexed_shared") {
+      const bool shared = name == "indexed_shared";
+      const auto& layout = row.at("element_layouts").at(0);
+      Require(layout.at("members").size() == (shared ? 2u : 4u) &&
+                  row.at("subobjects").at(0).at("displacement") == (shared ? 8 : 24) &&
+                  row.at("subobject_instances") == Json::array({instance(12, 0, false)}) &&
+                  !row.contains("address_steps"), row.dump());
+      if (shared)
+        Require(layout.at("subobjects") == Json::array({
+                    {{"displacement", 8}, {"first_member", 0}, {"member_count", 2}}}), row.dump());
+      else Require(!layout.contains("subobjects"), row.dump());
+      continue;
+    }
+    if (name == "indexed_common" || name == "indexed_siblings") {
+      const bool local = name == "indexed_siblings";
+      const auto& layout = row.at("element_layouts").at(0);
+      auto shared = Json::array({{{"displacement", 8}, {"first_member", 0}, {"member_count", 2}}});
+      if (local) shared.push_back({{"displacement", 24}, {"first_member", 2}, {"member_count", 2}});
+      Require(layout.at("subobjects") == shared && layout.at("stride_bytes") == 32 &&
+                  layout.at("members") == Json::array({Member(8, 32, true, false), Member(16, 64, true, false),
+                                                       Member(24, 32, true, false), Member(28, 32, true, false)}) &&
+                  !row.contains("address_steps") && !row.contains("parameter_layouts"), row.dump());
+      if (local)
+        Require(row.at("subobjects").size() == 2 &&
+                    row.at("subobject_instances") == Json::array({instance(20, 1, false), instance(32, 0, false)}),
+                row.dump());
+      else
+        Require(!row.contains("subobjects") && !row.contains("subobject_instances"), row.dump());
+      continue;
+    }
     if (name == "indexed_children" || name == "indexed_relay") {
       const auto& layout = row.at("element_layouts").at(0);
       Require(layout.at("subobjects") == Json::array({
@@ -423,7 +461,8 @@ void CheckExport(const string& cli) {
     if (name != "independent_reads" && name != "outer_elements" && name != "relay_elements" &&
         name != "shifted_elements" && name != "forward_reads" && name != "indexed_children" &&
         name != "header_outer" && name != "header_inner" && name != "half_elements" &&
-        name != "indexed_relay")
+        name != "indexed_relay" && name != "indexed_common" && name != "indexed_siblings" &&
+        name != "indexed_private" && name != "indexed_shared")
       Require(!row.contains("element_layouts"), row.dump());
 
   // Only the layer that combines its own observations with a call emits

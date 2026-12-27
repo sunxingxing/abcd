@@ -42,7 +42,7 @@ struct CallLayouts {
   std::int64_t element_origin = 0;
   std::vector<ParameterLayout> prefixes;
   bool forward_words = true;
-  bool same_subobjects = true;
+  ElementWindows common_children;
   bool element_coordinates = true;
   bool different_terms = false;
   artifact::ElementIndexUses index_uses;
@@ -64,6 +64,7 @@ struct CallLayouts {
       prefixes.push_back({base, delta, {}, shape.prefix, true});
     if (!inherited) {
       inherited = &shape;
+      common_children = shape.subobjects;
       element_origin = *origin;
       if (initial) {
         // A downstream array already proves independent element selection.
@@ -77,9 +78,9 @@ struct CallLayouts {
       }
       return true;
     }
-    if (same_subobjects && inherited->subobjects &&
-        (inherited->subobjects != shape.subobjects || inherited->members != shape.members))
-      same_subobjects = CompatibleElementBoundaries(*inherited, shape);
+    if (common_children &&
+        (common_children != shape.subobjects || inherited->members != shape.members))
+      common_children = IntersectElementWindows(common_children, *inherited->members, shape);
     if (inherited->members == shape.members ||
         (!sources.empty() && sources.back().members == shape.members)) return true;
     // Only a heterogeneous union needs scratch runs. They all start at
@@ -106,8 +107,8 @@ struct CallLayouts {
     if (!members) return {};
     ElementLayout result{base, stride, std::move(members), element_origin, {}, forward_words,
                          index_uses};
-    if (same_subobjects && inherited->subobjects)
-      result.subobjects = RebaseElementWindows(*inherited, *result.members);
+    if (common_children)
+      result.subobjects = RebaseElementWindows(common_children, *inherited->members, *result.members);
     if (local) {
       if (local->index.width) return {};
       prefixes.push_back(*local);

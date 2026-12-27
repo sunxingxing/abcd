@@ -65,7 +65,7 @@ void CheckShiftedViews() {
 void CheckElementWindows() {
   using abcd::artifact::ElementLayout;
   using Forest = abcd::artifact::ElementSubobjects;
-  using abcd::native::detail::CompatibleElementBoundaries;
+  using abcd::native::detail::IntersectElementWindows;
   using abcd::native::detail::RebaseElementWindows;
   const auto fields = Local({{8, 32, true, false}, {16, 32, true, false},
                              {24, 32, true, false}, {32, 32, true, false}});
@@ -75,22 +75,59 @@ void CheckElementWindows() {
   other.members = Local({{0, 32, true, false}, {8, 32, true, false},
                          {16, 32, true, false}, {24, 32, false, true}, {32, 32, true, false}}).members;
   other.subobjects = std::make_shared<const Forest>(Forest{{8, 1, 4}, {16, 2, 3, 0}});
-  Check(CompatibleElementBoundaries(first, other) && CompatibleElementBoundaries(other, first));
+  const auto intersect = [](const ElementLayout& a, const ElementLayout& b) {
+    return IntersectElementWindows(a.subobjects, *a.members, b);
+  };
+  const auto rebase = [](const ElementLayout& a, const AddressMembers& members) {
+    return RebaseElementWindows(a.subobjects, *a.members, members);
+  };
+  Check(intersect(first, other) == first.subobjects && intersect(other, first) == other.subobjects);
   const auto merged = MergeAddressMembers(fields, {3, 0, {}, other.members, true});
   Check(merged && merged->at(3).read && merged->at(3).write);
-  const auto children = RebaseElementWindows(first, *merged);
+  const auto children = rebase(first, *merged);
   Check(children && *children == *other.subobjects && first.subobjects->front().first_member == 0);
-  Check(RebaseElementWindows(other, *merged) == other.subobjects);
+  Check(rebase(other, *merged) == other.subobjects);
 
   // Identical endpoints and counts can hide different interior fields.
   other = first;
   other.members = Local({{8, 32, true, false}, {16, 32, true, false},
                          {20, 32, true, false}, {32, 32, true, false}}).members;
   const auto divergent = MergeAddressMembers(fields, {3, 0, {}, other.members, true});
-  Check(divergent && CompatibleElementBoundaries(first, other));
-  Check(!RebaseElementWindows(first, *divergent) && !RebaseElementWindows(other, *divergent));
+  Check(divergent && intersect(first, other) == first.subobjects);
+  Check(!rebase(first, *divergent) && !rebase(other, *divergent));
   other.subobjects = std::make_shared<const Forest>(Forest{{8, 0, 4}, {16, 1, 3}});
-  Check(!CompatibleElementBoundaries(first, other));
+  const auto common = intersect(first, other);
+  Check(common && *common == Forest{{8, 0, 4}} && !RebaseElementWindows(common, *first.members, *divergent));
+
+  // An extra leading sibling changes both field and parent indices.
+  other.members = Local({{0, 32, true, false}, {4, 32, true, false}, {8, 32, true, false},
+                         {16, 32, true, false}, {24, 32, true, false}, {32, 32, true, false}}).members;
+  other.subobjects = std::make_shared<const Forest>(Forest{{0, 0, 2}, {8, 2, 4}, {16, 3, 3, 1}});
+  const auto shared = intersect(other, first);
+  Check(shared && *shared == Forest{{8, 2, 4}, {16, 3, 3, 0}});
+  const auto rebased = rebase(first, *other.members);
+  Check(intersect(first, other) == first.subobjects && rebased &&
+        *rebased == *shared && other.subobjects->size() == 3);
+  Check(IntersectElementWindows(shared, *other.members, first) == shared);
+  // Even if the third source has the private sibling, it cannot reappear.
+  Check(IntersectElementWindows(shared, *other.members, other) == shared);
+  other.subobjects.reset();
+  Check(!IntersectElementWindows(shared, *other.members, other));
+
+  // An added field can straddle the start of a sparse view without
+  // touching either observed member. Keep the disjoint sibling.
+  first.subobjects = std::make_shared<const Forest>(Forest{{6, 0, 2}, {24, 2, 2}});
+  const auto extended = Local({{4, 32, true, false}, {8, 32, true, false},
+                               {16, 32, true, false}, {24, 32, true, false}, {32, 32, true, false}});
+  const auto safe = rebase(first, *extended.members);
+  Check(safe && *safe == Forest{{24, 3, 2}});
+  first.subobjects = std::make_shared<const Forest>(Forest{{6, 0, 4}, {24, 2, 2, 0}});
+  Check(!rebase(first, *extended.members));
+  first.subobjects = std::make_shared<const Forest>(Forest{{8, 0, 4}, {24, 2, 2, 0}});
+  Check(!rebase(first, *divergent));
+  first.subobjects = std::make_shared<const Forest>(Forest{{8, 0, 2}, {24, 2, 2}});
+  const auto gap = rebase(first, *divergent);
+  Check(gap && *gap == Forest{{8, 0, 2}, {24, 3, 2}});
 }
 
 void CheckElementCoordinates() {

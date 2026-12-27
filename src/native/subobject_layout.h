@@ -14,9 +14,13 @@ struct ArgumentDefinition {
   Origin origin;
 };
 
-bool CompatibleElementBoundaries(const artifact::ElementLayout& first, const artifact::ElementLayout& next);
-std::shared_ptr<const artifact::ElementSubobjects> RebaseElementWindows(
-    const artifact::ElementLayout& first, const artifact::AddressMembers& merged);
+using ElementWindows = std::shared_ptr<const artifact::ElementSubobjects>;
+ElementWindows IntersectElementWindows(const ElementWindows& windows,
+                                       const artifact::AddressMembers& original,
+                                       const artifact::ElementLayout& next);
+ElementWindows RebaseElementWindows(const ElementWindows& windows,
+                                    const artifact::AddressMembers& original,
+                                    const artifact::AddressMembers& merged);
 
 void PlanSubobjects(ControlLayout& layout, std::span<const artifact::AddressArgument> arguments,
                     std::span<const ArgumentDefinition> definitions);

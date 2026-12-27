@@ -37,7 +37,7 @@ std::optional<Window> Project(const Root& root,
                               const artifact::AddressArgument& argument,
                               const artifact::ArgumentLayout& edge) {
   const auto start = argument.displacement;
-  if (!root.fields || edge.elements || edge.observed_members < 2 || start <= 0) return {};
+  if (!root.fields || edge.observed_members < 2 || start <= 0) return {};
   // A concrete layout owns one index. A shared element type only owns
   // relative coordinates. Each selecting edge must retain its own index.
   if (root.index) {
@@ -179,13 +179,21 @@ void AssignFields(ControlLayout& layout, std::span<const Window> windows,
 }
 // Both outputs are sorted by base. Remove function-local coordinates
 // exactly once before the call index shares the immutable type evidence.
-void PublishElementSubobjects(ControlLayout& layout) {
+void PublishElementSubobjects(ControlLayout& layout, unsigned inherited, unsigned selected) {
   std::size_t next = 0;
   for (auto& element : layout.element_layouts) {
     while (next < layout.subobjects.size() && layout.subobjects[next].base < element.base) ++next;
     const auto begin = next;
     while (next < layout.subobjects.size() && layout.subobjects[next].base == element.base) ++next;
-    if (begin == next || !layout.subobjects[begin].element_relative) continue;
+    if (element.base >= 8) continue;
+    const auto bit = 1u << element.base;
+    if (!(selected & bit)) continue;
+    if (begin == next || !layout.subobjects[begin].element_relative) {
+      // The local windows crossed or otherwise lost their proof.
+      element.subobjects.reset();
+      continue;
+    }
+    if ((inherited & bit) && !element.subobjects) continue;
     auto forest = std::make_shared<artifact::ElementSubobjects>();
     forest->reserve(next - begin);
     for (auto i = begin; i < next; ++i) {
@@ -194,51 +202,104 @@ void PublishElementSubobjects(ControlLayout& layout) {
       if (parent) *parent -= begin;
       forest->push_back({view.displacement, view.first_member, view.member_count, parent});
     }
-    element.subobjects = std::move(forest);
+    if (inherited & bit) {
+      // Never replace a downstream consensus with the local forest.
+      // Keep the SSA instances on this function even for private views.
+      element.subobjects = IntersectElementWindows(forest, *element.members, element);
+    } else {
+      element.subobjects = std::move(forest);
+    }
   }
 }
 }  // namespace
 
-// MergeCallMembers rejects partial overlap and incompatible widths. When
-// all producers agree on a window's endpoints and cardinality, checking
-// that cardinality again in the union proves the interior fields coincide.
-// This avoids walking the same fields once per level of a nested record.
-bool CompatibleElementBoundaries(const artifact::ElementLayout& first, const artifact::ElementLayout& next) {
-  if (!first.subobjects || !next.subobjects) return false;
-  return std::ranges::equal(*first.subobjects, *next.subobjects, [&](const auto& a, const auto& b) {
-    const auto& left = *first.members;
-    const auto& right = *next.members;
-    return a.displacement == b.displacement && a.parent == b.parent &&
-           a.member_count == b.member_count && a.member_count &&
-           a.first_member < left.size() && a.member_count <= left.size() - a.first_member &&
-           b.first_member < right.size() && b.member_count <= right.size() - b.first_member &&
-           left[a.first_member].displacement == right[b.first_member].displacement &&
-           left[a.first_member + a.member_count - 1].displacement ==
-               right[b.first_member + b.member_count - 1].displacement;
+namespace {
+// Parents precede children. Dropping a proof also drops its descendants,
+// never an unrelated sibling. Allocate only after the first real change.
+template<class ProjectWindow>
+ElementWindows FilterWindows(const ElementWindows& windows, ProjectWindow project) {
+  if (!windows) return {};
+  std::shared_ptr<artifact::ElementSubobjects> result;
+  std::vector<std::size_t> remap;
+  const auto count = windows->size();
+  for (std::size_t i = 0; i < count; ++i) {
+    const auto& input = (*windows)[i];
+    auto node = input;
+    bool keep = !input.parent || *input.parent < i;
+    if (keep && input.parent && !remap.empty()) {
+      node.parent = remap[*input.parent];
+      keep = *node.parent != count;
+    }
+    if (keep) keep = project(input, node.first_member);
+    if (!result) {
+      if (keep && node.first_member == input.first_member) continue;
+      result = std::make_shared<artifact::ElementSubobjects>();
+      result->reserve(count);
+      result->insert(result->end(), windows->begin(), windows->begin() + i);
+    }
+    if (!keep && remap.empty()) {
+      remap.resize(count, count);
+      for (std::size_t j = 0; j < i; ++j) remap[j] = j;
+    }
+    if (keep) {
+      if (!remap.empty()) remap[i] = result->size();
+      result->push_back(node);
+    }
+  }
+  if (!result) return windows;
+  return result->empty() ? ElementWindows{} : result;
+}
+}  // namespace
+
+// Each forest has unique starts in increasing order. A parent is identified
+// by its matched start, not by its position among unrelated siblings.
+ElementWindows IntersectElementWindows(const ElementWindows& windows,
+                                       const artifact::AddressMembers& original,
+                                       const artifact::ElementLayout& next) {
+  if (!next.subobjects || !next.members) return {};
+  const auto& other = *next.subobjects;
+  const auto& fields = *next.members;
+  std::size_t j = 0;
+  return FilterWindows(windows, [&](const auto& a, std::size_t&) {
+    while (j < other.size() && other[j].displacement < a.displacement) ++j;
+    if (j == other.size()) return false;
+    const auto& b = other[j];
+    if (a.displacement != b.displacement || a.parent.has_value() != b.parent.has_value()) return false;
+    if (a.parent && (*b.parent >= j ||
+        (*windows)[*a.parent].displacement != other[*b.parent].displacement)) return false;
+    return a.member_count && a.member_count == b.member_count &&
+           a.first_member < original.size() && a.member_count <= original.size() - a.first_member &&
+           b.first_member < fields.size() && b.member_count <= fields.size() - b.first_member &&
+           original[a.first_member].displacement == fields[b.first_member].displacement &&
+           original[a.first_member + a.member_count - 1].displacement ==
+               fields[b.first_member + b.member_count - 1].displacement;
   });
 }
 
-std::shared_ptr<const artifact::ElementSubobjects> RebaseElementWindows(
-    const artifact::ElementLayout& first, const artifact::AddressMembers& merged) {
-  if (!first.subobjects || !first.members || merged.size() < first.members->size()) return {};
-  // A validated union cannot remove members. Equal sizes imply identical
-  // positions even if access directions or extension evidence changed.
-  if (first.members->size() == merged.size()) return first.subobjects;
-  std::shared_ptr<artifact::ElementSubobjects> adjusted;
+ElementWindows RebaseElementWindows(const ElementWindows& windows,
+                                    const artifact::AddressMembers& original,
+                                    const artifact::AddressMembers& merged) {
+  if (merged.size() < original.size()) return {};
+  // MergeCallMembers already proved a lossless union of disjoint ranges.
+  if (original.size() == merged.size()) return windows;
   std::size_t index = 0;
-  for (std::size_t i = 0; i < first.subobjects->size(); ++i) {
-    const auto& child = (*first.subobjects)[i];
+  return FilterWindows(windows, [&](const auto& child, std::size_t& first) {
     while (index < merged.size() && merged[index].displacement < child.displacement) ++index;
-    if (!child.member_count || child.first_member >= first.members->size() ||
-        child.member_count > first.members->size() - child.first_member ||
+    if (index) {
+      const auto& previous = merged[index - 1];
+      const auto end = MemoryRange::Shift(previous.displacement, previous.bits / 8);
+      if (!end || *end > child.displacement) return false;
+    }
+    // The same cardinality up to the original last field rules out new
+    // interior members, including fields before the first observed access.
+    if (!child.member_count || child.first_member >= original.size() ||
+        child.member_count > original.size() - child.first_member ||
         child.member_count > merged.size() - index ||
         merged[index + child.member_count - 1].displacement !=
-            (*first.members)[child.first_member + child.member_count - 1].displacement) return {};
-    if (index == child.first_member) continue;
-    if (!adjusted) adjusted = std::make_shared<artifact::ElementSubobjects>(*first.subobjects);
-    (*adjusted)[i].first_member = index;
-  }
-  return adjusted ? adjusted : first.subobjects;
+            original[child.first_member + child.member_count - 1].displacement) return false;
+    first = index;
+    return true;
+  });
 }
 
 void PlanSubobjects(ControlLayout& layout, std::span<const artifact::AddressArgument> arguments,
@@ -252,12 +313,18 @@ void PlanSubobjects(ControlLayout& layout, std::span<const artifact::AddressArgu
         !(layout.complete_fields & (1u << root.base)))
       roots[root.base] = {root.members.get(), nullptr, root.stride};
   std::vector<Window> windows;
+  unsigned inherited = 0, selected = 0;
   for (std::size_t i = 0; i < layout.argument_layouts.size(); ++i) {
     const auto& edge = layout.argument_layouts[i];
     const auto& argument = arguments[edge.argument_index];
     if (argument.base >= roots.size()) continue;
+    if (edge.elements) {
+      inherited |= 1u << argument.base;
+      continue;
+    }
     auto window = Project(roots[argument.base], argument, edge);
     if (!window) continue;
+    if (window->view.element_relative) selected |= 1u << argument.base;
     while (!definitions.empty() && definitions.front().projection < i)
       definitions = definitions.subspan(1);
     if (!definitions.empty() && definitions.front().projection == i)
@@ -268,7 +335,7 @@ void PlanSubobjects(ControlLayout& layout, std::span<const artifact::AddressArgu
   std::ranges::sort(windows, {}, &Window::Key);
   std::vector<std::size_t> accepted;
   BuildForest(layout, windows, accepted);
-  if (!layout.element_layouts.empty()) PublishElementSubobjects(layout);
+  if (selected) PublishElementSubobjects(layout, inherited, selected);
   auto& uses = layout.subobject_uses;
   if (uses.empty()) return;
   std::ranges::sort(uses, {}, &SubobjectUse::site);

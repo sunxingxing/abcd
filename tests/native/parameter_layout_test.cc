@@ -252,6 +252,9 @@ std::vector<Example> Examples() {
       {8, 64, true, false}, {16, 16, true, false, {.zero_to_32 = true}}});
   const auto combined_fields = std::make_shared<const Members>(Members{
       {0, 32, true, false}, {8, 64, true, false}, {16, 16, true, false, {.zero_to_32 = true}}});
+  const auto siblings = std::make_shared<const Members>(Members{
+      {8, 64, true, false}, {16, 16, true, false, {.zero_to_32 = true}},
+      {20, 32, true, false}, {28, 32, true, false}});
   std::vector<Example> examples{
       // Recover the outermost caller first, before any leaf is cached.
       {"elements_outer", "mov x5,x7\nb elements_middle", {}, {inherited(4, 7, 5)}, relative},
@@ -261,6 +264,10 @@ std::vector<Example> Examples() {
       {"children_bridge", "mov x5,x7\nb children_shift", {}, {inherited(4, 7, 5)}, child_fields, 32, 16},
       {"children_shift", "add x1,x5,#16\nb children_tail", {}, {shifted(4, 5, 1, 16)}, child_fields, 32, 16},
       {"children_tail", "b element_children", {}, {inherited(0)}, child_fields, 32},
+      {"children_subset", "cbz x0,1f\nb element_siblings\n1: b element_children", {},
+       {inherited(4), inherited(8)}, siblings, 32},
+      {"children_subset_reverse", "cbz x0,1f\nb element_children\n1: b element_siblings", {},
+       {inherited(4), inherited(8)}, siblings, 32},
       {"children_union", "cbz x0,1f\nb element_children\n1: b element_stride32", {},
        {inherited(4), inherited(8)}, combined_fields, 32},
       {"children_reverse", "cbz x0,1f\nb element_stride32\n1: b element_children", {},
@@ -496,6 +503,10 @@ std::vector<Example> Examples() {
                                     "add x8,x19,x20,lsl #5\nadd x3,x8,#8\nbl read_record"),
        {}, {argument(24, {2, 64, false, 32}, 8), argument(36, {4, 64, false, 32}, 8)},
        child_fields, 32},
+      {"element_siblings", sequence("add x8,x19,x2,lsl #5\nadd x3,x8,#20\nbl span8\n"
+                                    "add x8,x19,x20,lsl #5\nadd x3,x8,#8\nbl read_record"),
+       {}, {argument(24, {2, 64, false, 32}, 20), argument(36, {4, 64, false, 32}, 8)},
+       siblings, 32},
       {"element_prefixed", sequence("add x3,x19,x2,lsl #5\nbl read_word\n"
                                     "add x8,x19,x20,lsl #5\nadd x3,x8,#8\nbl read_record"),
        {}, {argument(20, {2, 64, false, 32}), argument(32, {4, 64, false, 32}, 8)},
@@ -737,7 +748,7 @@ void CheckElements(const Example& example, const artifact::Source& source,
   // The store and multi-load targets do not require the single-load
   // helper syntax below. Check their complete access metadata above.
   if (name == "element_update" || name == "element_records" || name == "element_children" ||
-      name == "element_prefixed" || name == "element_cross") return;
+      name == "element_prefixed" || name == "element_cross" || name == "element_siblings") return;
   string text = source.text;
   std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; });
   const bool reload = name == "element_reload";
@@ -1105,6 +1116,12 @@ void CheckForest(const string& name, const artifact::Source& source) {
       Require(position == string::npos || position < header, name + ": wrong view header order");
     }
   }
+  if (name == "element_siblings") {
+    Require(source.subobjects == Forest{{1, 8, 0, 2, {}, false, true}, {1, 20, 2, 2, {}, false, true}} &&
+                instances == Instances{{20, 1, false}, {32, 0, false}},
+            name + ": lost independent definitions or confused site and field order");
+    return;
+  }
   if (name == "element_prefixed") {
     Require(source.subobjects == Forest{{1, 8, 1, 2, {}, false, true}} &&
                 instances == Instances{{28, 0, false}},
@@ -1387,6 +1404,13 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
     Require(!source("children_union").element_layouts.at(0).subobjects &&
                 !source("children_reverse").element_layouts.at(0).subobjects,
             "a heterogeneous union retained unproven child indices");
+    for (const auto* name : {"children_subset", "children_subset_reverse"}) {
+      const auto joined = source(name);
+      const auto& children = joined.element_layouts.at(0).subobjects;
+      Require(children && *children == artifact::ElementSubobjects{{8, 0, 2}} &&
+                  joined.subobjects.empty() && joined.subobject_instances.empty(),
+              string(name) + ": missing common child or imported a private sibling");
+    }
     for (const auto* name : {"children_join", "children_join_reverse"}) {
       const auto joined = source(name);
       const auto& children = joined.element_layouts.at(0).subobjects;
