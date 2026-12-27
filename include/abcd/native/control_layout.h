@@ -116,6 +116,17 @@ struct ScalarBinding {
            ((consumer.left == definition) != (consumer.right == definition));
   }
   static bool PlainBinary(const Operation& op, const RegisterRoles& roles);
+  // Two reads of one reaching value, with no conversion or observable
+  // flags. Unsigned arithmetic preserves the operation's modular width.
+  std::uint64_t SelfScale(const Operation& op) const {
+    if (op.op != Op::kAdd || op.flags || op.immediate || !op.distance ||
+        (op.bits != 32 && op.bits != 64) || op.distance >= op.bits ||
+        op.shift != Shift::kLeft || op.left != op.right || left != right ||
+        op.left_stack || op.right_stack || op.left_extension.width ||
+        op.right_extension.width || !op.GeneralData() || op.symbolic_pc)
+      return 0;
+    return (std::uint64_t{1} << op.distance) + 1;
+  }
   // Both operations must already satisfy PlainBinary. Only a pure, same-width
   // integer link may consume its right-hand prefix as a left operand.
   static constexpr bool CanCommuteBinary(Op op) {

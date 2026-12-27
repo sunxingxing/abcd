@@ -155,6 +155,16 @@ std::vector<Example> Examples() {
       // X1 occurs twice. Only its low word is a signed multiplicand.
       {"overlap", "smaddl x0,w1,w2,x1\nret", {{1, 32, signed_use}, {2, 32, signed_use}}},
       {"low_product", "madd x0,x1,x2,x0\nret", {}},
+      {"word_scale", "add w0,w1,w1,lsl #31\nret", {}},
+      {"long_scale", "add x0,x1,x1,lsl #63\nret", {}},
+      {"local_scale", "sub x0,x1,x2\nadd x0,x0,x0,lsl #2\nret", {}},
+      {"different_scale", "add x0,x1,x2,lsl #2\nret", {}},
+      {"flag_scale", "adds x0,x1,x1,lsl #2\nret", {}},
+      {"right_scale", "add x0,x1,x1,lsr #2\nret", {}},
+      {"word_shift", "lsl w0,w1,#5\nret", {}},
+      {"long_shift", "lsl x0,x1,#3\nret", {}},
+      {"short_field", "ubfiz x0,x1,#3,#12\nret", {}},
+      {"signed_shift", "sbfiz x0,x1,#3,#16\nret", {{1, 16, signed_use}}},
       {"masked_word", "and x0,x3,#0xffffffff\nudiv w0,w0,w1\nret",
        {{3, 32, unsigned_use}, {1, 32, unsigned_use}}},
       {"partial_word", "and x0,x3,#0x7fffffff\nudiv w0,w0,w1\nret", {{1, 32, unsigned_use}}},
@@ -291,6 +301,20 @@ void CheckSpill(const Example& example, const artifact::Source& source, bool big
 
 void Check(const Example& example, const artifact::Source& source) {
   const auto& name = example.symbol;
+  auto contains = [&](const char* text) {
+    Require(source.text.find(text) != string::npos, name + ": missing " + text + "\n" + source.text);
+  };
+  if (name == "word_scale") contains(" * 2147483649u;");
+  if (name == "long_scale") contains(" * 9223372036854775809ull;");
+  if (name == "local_scale") contains(" * 5ull;");
+  if (name == "different_scale" || name == "flag_scale") contains("lsl(");
+  if (name == "flag_scale") contains("add_flags(");
+  if (name == "right_scale") contains("lsr(");
+  if (name == "word_shift") contains("(input1 << 5)");
+  if (name == "long_shift") contains("(input1 << 3)");
+  if (name == "short_field") contains(" & 4095ull) << 3");
+  if (name == "signed_shift") contains("u64(short(input1)) << 3");
+  if (name == "signed_word_to_long") contains("u64(int(input1))");
   const auto& signature = source.scalar.result_bits ? source.scalar :
                           source.computation.result_bits ? source.computation : source.stateful;
   Require(bool(signature.result_bits) == example.has_interface &&

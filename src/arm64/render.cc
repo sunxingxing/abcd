@@ -968,7 +968,9 @@ string Transfer(unsigned bits, native::BitField range, bool sign_extend,
     // the signed type would lose the machine's modular semantics.
     field = (bits == 32 ? "u32(" : "u64(") + view + ")";
   } else {
-    if (source + width != bits) {
+    // An unsigned shift already discards everything above the field
+    // when its last bit lands at the top of the destination word.
+    if (source + width != bits && destination + width != bits) {
       const auto mask = (std::uint64_t{1} << width) - 1;
       field = "(" + field + " & " + Constant(mask, bits) + ")";
     }
@@ -2121,12 +2123,19 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
            Reg(o.left, 32) + ");";
   const bool commute = folded && !folded->text.empty() && binding.inline_next &&
                        binding.right == folded->definition && binding.CanCommuteBinary(o.op);
+  // SignedView performs its own narrowing. Only an unshifted low
+  // source with a native signed cast may consume the storage directly.
+  const bool narrow_field = o.op == Op::kSignedField && !o.field.source &&
+      o.field.width + o.field.destination < o.bits &&
+      (o.field.width == 8 || o.field.width == 16 || o.field.width == 32);
   auto operand = [&](unsigned id, native::Extension extension,
                      std::uint32_t definition, unsigned bits, bool stack = false) {
     string value;
     if (stack) {
       value = "s.sp";
     } else if (!definition && function.layout.stateful.Reads(index, id)) {
+      if (narrow_field)
+        return EntryValue(function.layout, id, function.layout.stateful.signature.ParameterBits(id));
       value = EntryValue(function.layout, id, bits);
       // The ABI parameter already excludes the high bits. A wider input
       // reused as a word, or a signed extension, still needs Transfer.
@@ -2141,7 +2150,7 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
           !(inputs.wide_inputs & (1u << id)))
         return "u64(input" + to_string(id) + ")";
       value = MemoryOperand(inputs, id, bits);
-    } else if (extension.sign && extension.width && extension.width < bits) {
+    } else if (narrow_field || (extension.sign && extension.width && extension.width < bits)) {
       value = definition ? LocalName(function, definition)
                          : ScalarStorage(&function.layout.scalars, id, pending);
     } else if (definition) {
@@ -2200,6 +2209,7 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
                              !o.left_extension.width;
   const auto* computed = !plan.pointee_elements.empty() && binding.left
                              ? ElementAt(plan, function.graph[index].Word(index) * 4) : nullptr;
+  std::uint64_t factor = 0;
   if (computed) {
     // Evaluate the index here even if the first transfer is in another
     // block or the same register is subsequently defined again.
@@ -2232,8 +2242,10 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
   } else if (!o.immediate && o.distance && o.op != Op::kInsert &&
              o.op != Op::kConstant) {
     constexpr const char* shifts[] = {"lsl", "lsr", "asr", "ror"};
-    right = string(shifts[static_cast<unsigned>(o.shift)]) + "(" + right +
-            ", " + to_string(o.distance) + ")";
+    factor = binding.SelfScale(o);
+    if (!factor)
+      right = string(shifts[static_cast<unsigned>(o.shift)]) + "(" + right +
+              ", " + to_string(o.distance) + ")";
   }
   if (o.op == Op::kCompareAdd || o.op == Op::kCompareSub) {
     const auto compare = o.op == Op::kCompareSub ? "sub_flags" : "add_flags";
@@ -2253,6 +2265,7 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
                    ? FieldName(plan, *plan.Field(o.left, static_cast<std::int64_t>(o.value), {})) + ".address"
                : carry ? "add_carry_flags(s, " + left + ", " + right + ", s.c)"
                : element || local_element || computed ? std::move(right)
+               : factor ? std::move(left) + " * " + Constant(factor, o.bits)
                : o.DerivesFrameAddress() && !o.flags && !o.StackRegisterOffset()
                    ? Adjusted("s.sp", o.displacement)
                    : Expression(o, o.flags ? string(left) : std::move(left), right, accumulator);
