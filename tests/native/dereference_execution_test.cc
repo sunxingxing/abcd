@@ -381,6 +381,8 @@ std::vector<Probe> CallProbes() {
   const auto negative = index(12, 2, 32, true, false, 16);
   const auto short_stride = index(4, 2, 32, true, true, 8);
   const Json fields = Json::array({word, signed_word});
+  auto selections = array(16, 16, Json::array({word}));
+  selections.push_back(array(28, 16, Json::array({signed_word})).at(0));
   const Json pointer_slot = {{"displacement", 0}, {"bits", 64}, {"read", true},
                              {"write", false}, {"uses", {{"address", true}}}};
   const Json single = Json::array({
@@ -429,6 +431,19 @@ std::vector<Probe> CallProbes() {
        .call = Call{2, 8, 0, sites(0, 4, word), layout(0, word, half_store), true}},
       // Two physical reloads: only the first supplies the local read,
       // only the second is passed. The link occupies the other half.
+      {.name = "spill_element_call",
+       .steps = {save, root, {"str x6,[sp,#8]", "", true}, {"ldr x7,[sp,#8]", "", true},
+                 {"ldr w0,[x7]", "add x7,x7,w4,uxtw #4"}, {"ldr x6,[sp,#8]", "", true},
+                 {read.access, "add x3,x6,w2,sxtw #4"}, restore},
+       .ordered = {"AddressArray<16, StoredRecord4> elements5{loaded_address5};",
+                   "item6 = elements5[", "item6.field_0.load_",
+                   "AddressArray<16, StoredRecord4> elements8{loaded_address8};",
+                   "item9 = elements8["},
+       .frame = true,
+       .reloaded = Json::array({{{"store", 12}, {"displacement", -8}, {"stride_bytes", 16},
+                                 {"definitions", {16, 28}}, {"arguments", {0}}, {"members", fields}}}),
+       .call = Call{6, 36, 28, local(16, 24, word, index(20, 4, 32, false, false, 16)),
+                    Json::array(), false, selections, index(32, 2, 32, true, false, 16)}},
       {.name = "spill_call",
        .steps = {save, {"ldr x6,[x3,#8]"}, {"str x6,[sp,#8]", "", true}, {"ldr x7,[sp,#8]", "", true},
                  {"ldr w2,[x7]"}, {"ldr x3,[sp,#8]", "", true}, read, restore},
@@ -686,6 +701,14 @@ void CheckCall(const Probe& probe, const Json& row, std::size_t target, const st
   const auto helper = (call.accesses > 1 ? "effect_" : call.writer ? "write_" : "read_") +
                       to_string(target) + "(s,";
   if (!call.index.empty()) {
+    if (!probe.reloaded.empty()) {
+      const auto item = "item" + to_string(call.index.at("index_offset").get<unsigned>() / 4 + 1);
+      const auto read = code.find(".field_0.load_" + order + "(s)");
+      const auto invoke = code.find(helper + item + ".address)");
+      Require(read < invoke && invoke != string::npos &&
+              code.find(item + ".field_") == string::npos, text);
+      return;
+    }
     CheckElementCall(call, code, helper, order, text);
     return;
   }
@@ -888,6 +911,9 @@ std::vector<string> Export(const string& cli, const std::vector<Probe>& probes, 
         bool used = false;
         for (const auto& site : row.at("local_dereferences"))
           if (site.at("definition") == definition) used = true;
+        for (const auto& arg : layout.value("arguments", Json::array()))
+          if (row.at("local_address_uses").at(arg.get<std::size_t>()).at("definition") == definition)
+            used = true;
         Require(used, row.dump());
       }
     }

@@ -313,6 +313,35 @@ void CheckCallOnlyRecords() {
     Shared(s, 0, {12, 16}, {0, 1}, {code, total}, 8);
     Check(s.text.find("effect_7(s,pointee5.address,pointee4.address)") != string::npos);
   });
+  // Select elements after two physical reloads. The argument order
+  // reverses the reload order and each operand has its own subscript.
+  constexpr unsigned select_first = 0x8b041021;  // ADD X1,X1,X4,LSL #4
+  constexpr unsigned select_third = 0x8b051063;  // ADD X3,X3,X5,LSL #4
+  Exercise(Words({allocate, indirect, spill, reload, select_third, reload_first, select_first,
+                  release, Branch(8, pair_reader)}), [](const Source& s) {
+    Check(s.local_dereferences.empty() && s.local_address_uses.size() == 2 &&
+          s.pointee_layouts.size() == 2 && s.reloaded_pointee_layouts.size() == 1);
+    Argument(s, 0, 20, 32, pair_reader, 1, code, 0, {}, {4, 64, false, 16}, 24);
+    Argument(s, 1, 12, 32, pair_reader, 3, total, 0, {}, {5, 64, false, 16}, 16);
+    const auto& view = s.reloaded_pointee_layouts.front();
+    Check(view.store == 8 && view.stride == 16 && view.members == AddressMembers{code, total} &&
+          view.definitions == std::vector<std::size_t>{12, 20} &&
+          view.arguments == std::vector<std::size_t>{0, 1});
+    Check(s.text.find("effect_7(s,item7.address,item5.address)") != string::npos);
+  });
+  Exercise(Words({allocate, indirect, spill, reload, select_third, reload_first,
+                  0x8b041421, release, Branch(8, pair_reader)}), [](const Source& s) {
+    Check(s.pointee_layouts.size() == 2 && s.reloaded_pointee_layouts.empty());
+  });
+  // Both selected views stand on their own, but the callee reads eight
+  // bytes over the caller's four-byte field. Preserve both local views.
+  Exercise(Words({allocate, indirect, spill, reload, select_third, read_code, reload, select_third,
+                  release, Branch(9, wide_reader)}), [](const Source& s) {
+    Check(s.reloaded_pointee_layouts.empty() && s.pointee_layouts.size() == 2 &&
+          s.pointee_layouts[0].members == AddressMembers{code} &&
+          s.pointee_layouts[1].members == AddressMembers{wide});
+    Check(s.text.find("read_3(s,item8.address)") != string::npos);
+  });
   // The same bytes written again are a different reaching definition.
   Exercise(Words({allocate, indirect, spill, reload, spill, reload_first, release, Branch(7, pair_reader)}),
            [](const Source& s) {

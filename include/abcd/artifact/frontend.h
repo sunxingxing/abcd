@@ -362,6 +362,8 @@ struct ReloadedPointeeLayout {
   // Nonzero for a shared element type. Per-load layouts retain the
   // individual observations and their own subscript evaluation sites.
   std::uint64_t stride = 0;
+  // Indexed call operands contributing fields, in local_address_uses order.
+  std::vector<std::size_t> arguments{};
 };
 // By-value calls and any direct accesses observe a common pointer
 // shape. Arguments index Source::local_address_uses. A shared

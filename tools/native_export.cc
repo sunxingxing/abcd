@@ -175,6 +175,7 @@ void DescribeLocalAddressUses(Json& row, const artifact::Source& source) {
     Json item{{"store", layout.store}, {"displacement", layout.displacement},
               {"definitions", layout.definitions}, {"members", DescribeMembers(layout.members)}};
     if (layout.stride) item["stride_bytes"] = layout.stride;
+    if (!layout.arguments.empty()) item["arguments"] = layout.arguments;
     row["reloaded_pointee_layouts"].push_back(std::move(item));
   }
   for (const auto& layout : source.call_pointee_layouts) {
