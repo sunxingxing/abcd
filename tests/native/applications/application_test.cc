@@ -612,6 +612,25 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   for (const auto& [name, row] : functions.items()) {
     const bool observed = row.contains("callback_candidates") || row.contains("callback_table_uses");
     Require(row.contains("callback_projection") == observed, name + ": missing or spurious projection");
+    if (row.contains("reading")) {
+      unsigned linked = 0;
+      const auto& calls = row.at("call_summary").at("calls");
+      for (std::size_t i = 0; i < calls.size(); ++i) {
+        const auto& call = calls.at(i);
+        const auto& view = row.at("reading").at("calls").at(i);
+        Require(call.value("candidate_group", "") == view.value("candidate_group", ""), name);
+        if (!call.contains("candidate_group")) continue;
+        ++linked;
+        const auto& group = row.at("callback_projection");
+        const bool prefix = !row.contains("indirect_call_origin");
+        Require(call.at("candidate_group") == "callback_projection" &&
+                call.at("transfer_resolution") == "unknown" && group.at("exhaustive") == false &&
+                group.at("byte_offset") == call.at("byte_offset") &&
+                group.at("origin_scope") == (prefix ? "entry_prefix" : "abi_normal_paths") &&
+                (!prefix || !row.contains("guarded_dispatch")), name + ": " + group.dump());
+      }
+      Require(linked == unsigned(observed), name + ": incorrect site count");
+    }
     if (!observed) continue;
     ++groups;
     const auto& projection = row.at("callback_projection");

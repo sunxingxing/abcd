@@ -33,6 +33,36 @@ BindingDescription DescribeBinding(const ReadingCall& call) {
           call.preemptible ? "preemptible" : call.function ? "local_entry" : "unknown",
           facts->linkage == ir::TargetOwner::kExternal ? "external" : "unknown"};
 }
+
+std::optional<CallbackSite> BindCallbackSite(const CallSummary& summary, const Failure& failure,
+                                             std::span<const EntryStop> stops) {
+  if (!summary.decoded || failure.reason != "unproven_register_target") return {};
+  std::optional<CallbackSite> site;
+  for (std::size_t i = 0; i < summary.calls.size(); ++i) {
+    const auto& call = summary.calls[i];
+    if (call.offset != failure.offset) continue;
+    const auto binding = native::ProjectBinding(call);
+    if (site || !binding || !binding->ReadsTarget() || binding->address != ir::AddressProof::kUnknown)
+      return {};
+    std::optional<unsigned> slot;
+    if (const auto& origin = failure.call_origin) {
+      if (origin->target_register != call.target_register) return {};
+      slot = origin->entry_register;
+    }
+    for (const auto& stop : stops) {
+      if (stop.offset != call.offset) continue;
+      const auto* reg = std::get_if<RegisterDestination>(&stop.destination);
+      if (call.tail || stop.kind != EntryStop::Kind::kCall || !reg || reg->authenticated ||
+          reg->number != call.target_register) return {};
+      if (!reg->entry_register) continue;
+      if (slot && slot != reg->entry_register) return {};
+      slot = reg->entry_register;
+    }
+    if (!slot) return {};
+    site = CallbackSite{i, *slot, !failure.call_origin};
+  }
+  return site;
+}
 }  // namespace abcd::artifact
 
 namespace abcd::native {

@@ -526,7 +526,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         artifact::ReturnUseIndex return_uses;
         artifact::CallbackProjections callbacks(functions.size());
         std::vector<artifact::FunctionArgument> function_arguments;
-        std::map<std::size_t, unsigned> callback_inputs;
+        std::map<std::size_t, artifact::CallbackSite> callback_inputs;
         std::vector<std::size_t> checked_entries;
         for (const auto& f : functions) {
           const auto id = "function_" + std::to_string(entries.size());
@@ -728,7 +728,6 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             }
             if (failure.call_origin) {
               const auto& origin = *failure.call_origin;
-              callback_inputs.emplace(entries.size(), origin.entry_register);
               row["indirect_call_origin"] = {
                   {"target_register", origin.target_register},
                   {"target_entry_register", origin.entry_register},
@@ -770,7 +769,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             // Keep format and range refusals outside the projection.
             if (failure.stage != artifact::Stage::kFormat &&
                 failure.stage != artifact::Stage::kRange) {
-              if (auto region = backend.RecoverEntry(entries.size())) {
+              auto region = backend.RecoverEntry(entries.size());
+              const std::span<const artifact::EntryStop> stops = region ? std::span(region->stops)
+                                                                       : std::span<artifact::EntryStop>{};
+              if (auto site = artifact::BindCallbackSite(summary, failure, stops))
+                callback_inputs.emplace(entries.size(), *site);
+              if (region) {
                 const auto path = id + ".entry.inc";
                 if (!Write(*output / path,
                            "// Incomplete entry region. Stop offsets are relative to the function.\n" +
@@ -814,7 +818,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         auto callback_tables = Json::array();
         for (const auto& argument : function_arguments) {
           const auto input = callback_inputs.find(argument.callee);
-          if (input == callback_inputs.end() || input->second != argument.slot) continue;
+          if (input == callback_inputs.end() || input->second.argument != argument.slot) continue;
           Json evidence{{"caller", entries.at(argument.caller).at("id")},
                         {"byte_offset", argument.offset}, {"argument", argument.slot},
                         {"requires_abi_normal_returns", true},
@@ -844,10 +848,19 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           if (argument.file_slot) evidence["slot_va"] = *argument.file_slot;
           entries.at(argument.callee)["callback_candidates"].push_back(std::move(evidence));
         }
-        for (const auto& [receiver, input] : callback_inputs) {
+        for (const auto& [receiver, site] : callback_inputs) {
           const auto summary = callbacks.For(receiver);
           if (!summary.targets) continue;
-          Json item{{"argument", input}, {"observed_targets", summary.targets},
+          auto& row = entries.at(receiver);
+          auto& edge = row.at("call_summary").at("calls").at(site.index);
+          // The row owns a single candidate group. Both views reference it
+          // without copying the table or changing first-hop resolution.
+          edge["candidate_group"] = "callback_projection";
+          if (row.contains("reading"))
+            row.at("reading").at("calls").at(site.index)["candidate_group"] = "callback_projection";
+          Json item{{"argument", site.argument}, {"observed_targets", summary.targets},
+                    {"byte_offset", edge.at("byte_offset")}, {"exhaustive", false},
+                    {"origin_scope", site.prefix_only ? "entry_prefix" : "abi_normal_paths"},
                     {"projected_targets", summary.projected}, {"diagnostic_only", true},
                     {"status", summary.conflict ? "conflict" : summary.Agrees() ? "consistent" : "incomplete"}};
           for (auto mask = summary.addresses; mask; mask &= mask - 1) {
@@ -864,6 +877,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             item["register_projection"] = std::move(shape);
           }
           entries.at(receiver)["callback_projection"] = std::move(item);
+          if (site.prefix_only) continue;
           if (auto body = backend.RecoverDispatch(receiver, callbacks.Targets(receiver), checked_entries)) {
             const auto path = "function_" + std::to_string(receiver) + ".dispatch.inc";
             if (!Write(*output / path, "// Partial body. Unknown targets stop before the call.\n" +

@@ -206,6 +206,10 @@ void CallbackArguments(const Tools& tools, bool big) {
       Function("mixed_calls", "stp x29,x30,[sp,#-16]!\nblr x2\nbl broken_direct\n"
                               "ldp x29,x30,[sp],#16\nret") +
       Function("pass_broken", "adr x2,first_target\nbl mixed_calls\nret") +
+      Function("repeat_input", "mov x9,x2\n1: blr x9\ncbnz x0,1b\nblr x3\nret") +
+      Function("pass_repeat", "adr x2,first_target\nadr x3,second_target\nbl repeat_input\nret") +
+      Function("no_prefix", "1: blr x2\ncbnz x0,1b\nblr x3\nret") +
+      Function("pass_no_prefix", "adr x2,first_target\nbl no_prefix\nret") +
       Function("pass_mixed", "adr x2,first_target\nbl conflicting\nadr x2,wide_target\nbl conflicting\nret") +
       Function("pass_unknown", "adr x2,first_target\nbl missing\nadr x2,unknown_shape\nbl missing\nret") +
       Function("pass_table", "adrp x8,table\nadd x8,x8,:lo12:table\nldr x2,[x8,x1,lsl #3]\nbl table_only\nret") +
@@ -233,6 +237,18 @@ void CallbackArguments(const Tools& tools, bool big) {
   const string output = big ? "callbacks-be" : "callbacks-le";
   const auto rows = Entries(tools, "callbacks", output);
   const auto& dispatch = rows.at("dispatch");
+  const auto& repeat = rows.at("repeat_input");
+  const auto& bare = rows.at("no_prefix");
+  Require(!bare.contains("entry_region") && !bare.contains("callback_projection") &&
+          !bare.at("call_summary").at("calls")[0].contains("candidate_group"), bare.dump());
+  const auto& repeated_calls = repeat.at("call_summary").at("calls");
+  Require(repeated_calls.size() == 2 && repeated_calls[0].value("candidate_group", "") == "callback_projection" &&
+          !repeated_calls[1].contains("candidate_group") && !repeat.contains("guarded_dispatch") &&
+          repeat.at("callback_projection").at("origin_scope") == "entry_prefix" &&
+          repeat.at("callback_projection").at("observed_targets") == 1 &&
+          repeat.at("callback_projection").at("exhaustive") == false &&
+          repeat.at("callback_candidates")[0].at("candidate") == rows.at("first_target").at("id"),
+          repeat.dump());
   Check(dispatch, unknown_target, output);
   for (const auto* name : {"dispatch", "table_only", "conflicting", "missing"}) {
     const auto& row = rows.at(name);

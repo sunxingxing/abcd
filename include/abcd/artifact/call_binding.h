@@ -12,4 +12,14 @@ struct BindingDescription {
   bool conflicting = false;
 };
 BindingDescription DescribeBinding(const ReadingCall& call);
+
+// Index into the same immutable summary. A prefix ends at its first transfer
+// and says nothing about subsequent visits to that instruction.
+struct CallbackSite {
+  std::size_t index;
+  unsigned argument;
+  bool prefix_only;
+};
+std::optional<CallbackSite> BindCallbackSite(const CallSummary& summary, const Failure& failure,
+                                             std::span<const EntryStop> stops);
 }  // namespace abcd::artifact
