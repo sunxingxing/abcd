@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <span>
 #include <unordered_set>
@@ -26,6 +27,30 @@ using std::string;
 using std::to_string;
 string Reg(unsigned reg, unsigned bits) {
   if (reg == kRegisters.zero) return bits == 32 ? "0u" : "0ull";
+  // Both views fit in short strings. Avoid formatting the register
+  // number and wrapping it on each use of the physical machine state.
+  constexpr std::string_view cast = "u32(";
+  static constexpr auto names = [] {
+    constexpr std::string_view prefix = "u32(s.x";
+    std::array<std::array<char, prefix.size() + 3>, 31> result{};
+    for (unsigned i = 0; i < result.size(); ++i) {
+      auto& name = result[i];
+      std::ranges::copy(prefix, name.begin());
+      auto cursor = prefix.size();
+      if (i >= 10) name[cursor++] = char('0' + i / 10);
+      name[cursor++] = char('0' + i % 10);
+      name[cursor] = ')';
+    }
+    return result;
+  }();
+  if (reg < names.size()) {
+    auto text = std::string_view(names[reg].data(), names[reg].size() - (reg < 10));
+    if (bits == 64) {
+      text.remove_prefix(cast.size());
+      text.remove_suffix(1);
+    }
+    return string(text);
+  }
   const auto name = "s.x" + to_string(reg);
   if (bits == 64) return name;
   return "u32(" + name + ")";
@@ -3188,6 +3213,14 @@ native::Result Render(const native::StructuredFunction& function) {
       lines.remove_prefix(newline + 1);
     }
   };
+  auto emit_statement = [&](std::string_view statement) {
+    // Preserve the statement's continuation spaces without allocating
+    // another string to wrap a pair load or writeback in whitespace.
+    body += "  ";
+    emit(statement);
+    if (statement.empty() || statement.back() == '\n') body.append(indent, ' ');
+    body += '\n';
+  };
   ArgumentArrays argument_arrays;
   auto emit_view = [&](std::size_t site, const native::FrameAccess* slot = nullptr) {
     const auto definition = graph[site].Word(site) * 4;
@@ -4173,8 +4206,7 @@ native::Result Render(const native::StructuredFunction& function) {
       const auto* use = !uses.empty() && uses.front().site == i
                             ? &uses.front()
                             : nullptr;
-      emit("  " + MemoryStatement(o, order, point.Word(i) * 4, slot, function, use, i, pairs) +
-           "\n");
+      emit_statement(MemoryStatement(o, order, point.Word(i) * 4, slot, function, use, i, pairs));
       if (open) state_checks.Record(i);
       if (plan.LoadedAddress(i)) emit_view(i, slot);
       continue;
@@ -4251,7 +4283,7 @@ native::Result Render(const native::StructuredFunction& function) {
       folded.definition = i + 1;
       continue;
     }
-    emit("  " + statement + "\n");
+    emit_statement(statement);
     if (open) state_checks.Record(i);
     if (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].write_state &&
         !(structured_read && plan.load_result == o.dst)) {
