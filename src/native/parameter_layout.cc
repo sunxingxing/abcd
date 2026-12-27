@@ -744,7 +744,7 @@ using Dereferences = std::span<const artifact::LocalDereference* const>;
 
 // Sorted by field offset. Both an individual load and a shared record must
 // prove exactly the same width, extent, alias and use constraints.
-AddressMembers CollectPointeeMembers(Dereferences rows, std::uint64_t stride) {
+AddressMembers CollectPointeeMembers(const auto& rows, std::uint64_t stride) {
   AddressMembers members;
   std::int64_t end = 0;
   for (const auto* use : rows) {
@@ -1112,6 +1112,61 @@ std::optional<AddressIndex> LocalIndex(const Operation& op, const RegisterRoles&
 }
 }  // namespace
 
+static std::optional<AddressIndex> PhysicalIndex(const Operation& op, const RegisterRoles& roles) {
+  if (!op.memory.Indexed() || op.right == roles.zero) return AddressIndex{};
+  if (op.distance >= 64 || (op.right_extension.width != 32 && op.right_extension.width != 64))
+    return std::nullopt;
+  const auto step = std::uint64_t{1} << op.distance;
+  return AddressIndex{static_cast<std::uint8_t>(op.right),
+                      static_cast<std::uint8_t>(op.right_extension.width),
+                      op.right_extension.sign, op.subtract_offset ? 0 - step : step};
+}
+
+void ProjectJoinedBases(const Flow& flow, const RegisterRoles& roles, ControlLayout& layout,
+                        unsigned result_register) {
+  using Access = artifact::JoinedPointee::Access;
+  std::vector<const Access*> order;
+  for (const auto& group : layout.stateful.joined_bases) {
+    artifact::JoinedPointee view;
+    for (const auto site : group.uses) {
+      const auto& point = flow.graph[site];
+      const auto offset = point.Word(site) * 4;
+      // A physical reload already owns its local layout and fault point.
+      if (std::ranges::binary_search(layout.local_dereferences, offset, {},
+                                     &artifact::LocalDereference::offset)) continue;
+      const auto& op = *point.operation;
+      const auto index = PhysicalIndex(op, roles);
+      if (!index) continue;
+      const bool read = op.op == Op::kLoad;
+      auto uses = read ? artifact::MemberUses::Read(op.memory.bits, op.bits, op.memory.sign)
+                       : artifact::MemberUses{};
+      uses.address = read && layout.LoadedAddress(site);
+      view.accesses.push_back({offset, {op.AccessDisplacement(), op.memory.bits, read, !read, uses}, *index});
+    }
+    if (view.accesses.empty()) continue;
+    for (auto site : group.calls) {
+      const auto& point = flow.graph[site];
+      const auto offset = point.Word(site) * 4;
+      view.calls.push_back(offset);
+      layout.returned_addresses.push_back({offset, point.target, result_register});
+    }
+    std::ranges::sort(view.calls);
+    if (view.accesses.size() > 1) {
+      order.clear();
+      for (const auto& access : view.accesses) order.push_back(&access);
+      std::ranges::sort(order, {}, [](auto* item) { return item->member.displacement; });
+      auto members = CollectPointeeMembers(order, 0);
+      if (members.size() > 1) {
+        view.members = std::move(members);
+        for (const auto& access : view.accesses)
+          layout.joined_fields.push_back({access.offset, layout.joined_pointees.size()});
+      }
+    }
+    layout.joined_pointees.push_back(std::move(view));
+  }
+  std::ranges::sort(layout.joined_fields, {}, &ControlLayout::PointeeSite::offset);
+}
+
 void ProjectLocalAddressUses(
     const Flow& flow, const RegisterFacts& facts, const RegisterRoles& roles, ControlLayout& layout,
     std::span<const artifact::AddressArgument> arguments, unsigned result_register) {
@@ -1240,14 +1295,9 @@ void ProjectLocalAddressUses(
     const auto& point = flow.graph[site];
     const auto& op = *point.operation;
     if (!op.PlainFieldTransfer() || op.memory.Writeback() || !bindings[site].right) continue;
-    AddressIndex index{};
-    if (op.memory.Indexed() && op.right != roles.zero) {
-      if (op.distance >= 64 || (op.right_extension.width != 32 && op.right_extension.width != 64))
-        continue;
-      auto step = std::uint64_t{1} << op.distance;
-      index = {static_cast<std::uint8_t>(op.right), static_cast<std::uint8_t>(op.right_extension.width),
-               op.right_extension.sign, op.subtract_offset ? 0 - step : step};
-    }
+    const auto physical = PhysicalIndex(op, roles);
+    if (!physical) continue;
+    auto index = *physical;
     auto root = origin(bindings[site].right, op.left);
     if (!root) continue;
     std::optional<std::size_t> index_offset;

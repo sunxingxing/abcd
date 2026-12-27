@@ -133,6 +133,18 @@ void DescribeLocalAddressUses(Json& row, const artifact::Source& source) {
     if (use.index.width) item["index_role"] = "physical";
     row["local_dereferences"].push_back(std::move(item));
   }
+  for (const auto& view : source.joined_pointees) {
+    Json item{{"calls", view.calls}};
+    for (const auto& use : view.accesses) {
+      auto access = DescribeMember(use.member);
+      access["offset"] = use.offset;
+      DescribeIndex(access, use.index);
+      if (use.index.width) access["index_role"] = "physical";
+      item["accesses"].push_back(std::move(access));
+    }
+    if (!view.members.empty()) item["members"] = DescribeMembers(view.members);
+    row["joined_pointees"].push_back(std::move(item));
+  }
   for (const auto& layout : source.pointee_layouts) {
     Json item{{"definition", layout.definition}, {"stride_bytes", layout.stride}};
     item["members"] = DescribeMembers(layout.members);

@@ -274,6 +274,12 @@ void CheckJoinedReloads() {
     Check(rows.size() == 1 && rows.front().target == 7);
     return std::move(rows.front());
   };
+  source.joined_pointees = {{{0, 16}, {{24, slot, {}}, {36, word, {}}}, {word, slot}}};
+  source.local_dereferences = {{24, 28, word, forward}};
+  const auto by_register = summarize();
+  Check(by_register.sites.size() == 2 && by_register.members == AddressMembers{word, slot} &&
+        by_register.pointees.size() == 1 && by_register.pointees[0].stride == 16);
+  source.joined_pointees.clear();
   source.reloaded_results = {{20, 0}, {20, 16}, {36, 0}, {36, 16}};
   // Resolve the child first. Its parent is a reload, not either BL.
   source.local_dereferences = {{24, 28, word, forward}, {20, 24, slot}, {36, 40, word}};

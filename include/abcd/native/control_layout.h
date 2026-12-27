@@ -437,6 +437,10 @@ struct StatefulPlan {
   // One pair per proven reaching call. Neither index is a byte offset.
   struct ReloadOrigin { std::size_t load, call; };
   std::vector<ReloadOrigin> reload_origins;
+  struct JoinedBase {
+    std::vector<std::size_t> calls, uses;
+  };
+  std::vector<JoinedBase> joined_bases;
   bool AdapterCommitsResult() const {
     return (named_result && !publish_at_definition) || forward_tail_result;
   }
@@ -518,6 +522,8 @@ struct ControlLayout {
     bool operator==(const PointeeSite&) const = default;
   };
   std::vector<PointeeSite> pointee_elements;
+  std::vector<artifact::JoinedPointee> joined_pointees;
+  std::vector<PointeeSite> joined_fields;
   std::vector<artifact::ReloadedPointeeLayout> reloaded_pointee_layouts;
   // Index by physical reload offset for declaration and use sites alike.
   std::vector<PointeeSite> reloaded_pointees;

@@ -200,6 +200,113 @@ void Assemble() {
   LinkSample("field_tail");
 }
 
+void CheckRegisterJoins(const string& cli, const string& compiler) {
+  std::ofstream assembly("local.S");
+  assembly << ".text\n";
+  auto emit = [&](const string& name, const string& body) {
+    assembly << ".global " << name << "\n.type " << name << ",%function\n" << name << ":\n"
+             << body << "\n.size " << name << ",.-" << name << '\n';
+  };
+  emit("make", "ldr x0,[x0]\nret");
+  emit("other", "ldr x0,[x0,#8]\nret");
+  const string split = "str x30,[sp,#-32]!\ncbz x1,1f\nbl make\nb 2f\n1: add x0,x0,#8\nbl ";
+  const string end = "\nldr x30,[sp],#32\nret";
+  const string fields = "ldr w2,[x0,#12]\nstr w2,[x0,#16]\nldr w0,[x0,#20]";
+  emit("consume", split + "make\n2: ldr x30,[sp],#32\n" + fields + "\nret");
+  emit("mixed", split + "other\n2: ldr x30,[sp],#32\n" + fields + "\nret");
+  emit("narrow", split + "make\nmov w0,w0\n2: ldr x30,[sp],#32\n" + fields + "\nret");
+  emit("overlap", split + "make\n2: ldr x2,[x0,#8]\nldr w0,[x0,#12]" + end);
+  emit("loop_kill", split + "make\n2: mov w9,#2\n3: ldr w2,[x0,#24]\n"
+       "mov x0,#128\nsubs w9,w9,#1\nb.ne 3b" + end);
+  emit("checked", split + "make\n2: " + fields + end);
+  emit("table", "ldr x0,[x0,#16]\nret");
+  emit("indexed", "str x30,[sp,#-32]!\ncbz x1,1f\nbl table\nb 2f\n1: bl table\n"
+       "2: mov x3,#4\nldr w0,[x0,x3,lsl #2]" + end);
+  assembly.close();
+  LinkSample("make");
+  RunChecked({cli, "d", "--json", "sample", "-o", "registers"});
+  const auto rows = Json::parse(Read("registers/manifest.json")).at("entries");
+  Require(rows.size() == 10, rows.dump());
+  const auto& table = rows[8];
+  Require(table.contains("return_address_uses") &&
+          table["return_address_uses"]["layout"] == "array" &&
+          table["return_address_uses"]["stride_bytes"] == 4 &&
+          table["return_address_uses"]["sites"].size() == 2 &&
+          table["return_address_uses"]["unclassified"] == 0, table.dump() + rows[9].dump());
+  Require(rows[7].value("refused", "") == "link_register_modified" &&
+          rows[7].at("checked_return").contains("joined_pointees") &&
+          !rows[7].contains("joined_pointees"), rows[7].dump());
+  const auto& good = rows[2];
+  Require(good.contains("joined_pointees") && good.at("joined_pointees").size() == 1, good.dump());
+  const auto& view = good.at("joined_pointees").front();
+  Require(view.at("calls") == Json::array({8, 20}) && view.at("members").size() == 3 &&
+          view.at("accesses").size() == 3 && view.at("accesses")[1].at("write") == true &&
+          good.at("returned_addresses").size() == 2, good.dump());
+  for (auto i : {3, 4, 6})
+    Require(rows[i].contains("source") && !rows[i].contains("joined_pointees"), rows[i].dump());
+  Require(!rows[5].at("joined_pointees").front().contains("members"), rows[5].dump());
+  const auto code = [&](const Json& row) {
+    return Read(std::filesystem::path("registers") / row.at("source").get<string>());
+  };
+  const auto body = code(good);
+  Require(body.find(".field_12.load_le(s)") != string::npos &&
+          body.find(".field_16.store_le(s,") != string::npos &&
+          body.find(".field_20.load_le(s)") != string::npos &&
+          code(rows[5]).find("JoinedRecord") == string::npos, body);
+  const auto include = std::filesystem::canonical(__FILE__).parent_path().parent_path().parent_path() / "include";
+  std::ofstream host("joined.cc");
+  host << R"cpp(
+#include <cstdint>
+#include <cstdlib>
+#include <initializer_list>
+using u64 = std::uint64_t;
+using u32 = std::uint32_t;
+struct RegisterState {
+  u64 x0 = 8, x1 = 0, x2 = 0, x30 = 71, sp = 256;
+  unsigned step = 0, fault = 0;
+  u64 base() const { return x1 ? 128 : 512; }
+  template<unsigned Bits> u64 load_le(u64 address, bool stack, bool tagged) {
+    switch (++step) {
+      case 2: if (!stack && tagged && Bits == 64 && address == (x1 ? 8 : 16)) return base(); break;
+      case 3: if (stack && tagged && Bits == 64 && address == 224) return 71; break;
+      case 4: if (!stack && tagged && Bits == 32 && address == base() + 12) return 42; break;
+      case 6: if (!stack && tagged && Bits == 32 && address == base() + 20) {
+        if (fault == 6) throw step;
+        return 99;
+      } break;
+    }
+    std::abort();
+  }
+  template<unsigned Bits> void store_le(u64 address, u64 value, bool stack, bool tagged) {
+    if (++step == 1 && stack && tagged && Bits == 64 && address == 224 && value == 71) return;
+    if (step == 5 && !stack && tagged && Bits == 32 && address == base() + 16 && value == 42) {
+      if (fault == 5) throw step;
+      return;
+    }
+    std::abort();
+  }
+};
+)cpp" << code(rows[0]) << '\n' << body << R"cpp(
+int main() {
+  for (unsigned arm = 0; arm < 2; ++arm) for (unsigned fault : {0u, 5u, 6u}) {
+    RegisterState s;
+    s.x1 = arm;
+    s.fault = fault;
+    try {
+      function_2(s);
+      if (fault || s.step != 6 || s.x0 != 99 || s.x2 != 42 || s.x30 != 71 || s.sp != 256) return 1;
+    } catch (unsigned step) {
+      if (step != fault || s.x0 != s.base() || s.x2 != 42 || s.x30 != 71 || s.sp != 256) return 2;
+    }
+  }
+}
+)cpp";
+  host.close();
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include.string(), "-c", "joined.cc", "-o", "joined.o"});
+  RunChecked({compiler, "joined.o", "-o", "joined"});
+  RunChecked({"./joined"});
+}
+
 void CheckReloadOrigins(const string& cli) {
   // Every consumer reads a distinct displacement. A wrong reaching
   // definition therefore changes the producer's published field set.
@@ -1078,6 +1185,7 @@ int main(int argc, char** argv) try {
   Assemble();
   CheckExport(cli, argv[2]);
   CheckReloadOrigins(cli);
+  CheckRegisterJoins(cli, argv[2]);
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

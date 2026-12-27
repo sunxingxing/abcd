@@ -261,6 +261,8 @@ std::vector<artifact::ParameterLayout> ProjectParameterLayouts(
 std::vector<artifact::AddressStep> PlanAddressSteps(
     const Flow& flow, const RegisterFacts& facts, const RegisterRoles& roles, ControlLayout& layout,
     std::span<const artifact::AddressArgument> arguments);
+void ProjectJoinedBases(const Flow& flow, const RegisterRoles& roles, ControlLayout& layout,
+                        unsigned result_register);
 void ProjectLocalAddressUses(
     const Flow& flow, const RegisterFacts& facts, const RegisterRoles& roles, ControlLayout& layout,
     std::span<const artifact::AddressArgument> arguments, unsigned result_register);
@@ -673,6 +675,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   if (!effects.entry_region && !effects.cleanup && !layout.scalars.bindings.empty() &&
       (!layout.scalars.local_base_sites.empty() || (forwarded && !layout.scalars.call_arguments.empty())))
     ProjectLocalAddressUses(flow, reads, target.roles, layout, arguments, Policy::scalar.result);
+  if (!layout.stateful.joined_bases.empty())
+    ProjectJoinedBases(flow, target.roles, layout, Policy::scalar.result);
   if (!effects.entry_region && !effects.cleanup &&
       (layout.addresses.Registers() || !arguments.empty()))
     layout.parameter_layouts = ProjectParameterLayouts(flow, reads, target.roles, Policy::scalar.inputs,
@@ -751,12 +755,20 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       std::ranges::sort(source->reloaded_results, {}, [](const auto& link) {
         return std::pair{link.reload, link.call};
       });
-      std::ranges::sort(layout.returned_addresses, {}, &artifact::ReturnedAddress::definition);
+    }
+    if (!source->reloaded_results.empty() || !layout.joined_pointees.empty()) {
+      auto& addresses = layout.returned_addresses;
+      std::ranges::sort(addresses, {}, &artifact::ReturnedAddress::definition);
+      addresses.erase(std::ranges::unique(addresses, {}, &artifact::ReturnedAddress::definition).begin(),
+                      addresses.end());
     }
     auto observe_result = [&](std::size_t site, unsigned reg, unsigned bits) {
       if (bits != 64 || (site < layout.scalars.bindings.size() &&
                          layout.scalars.bindings[site].returned_address)) return;
       const auto& point = flow.graph[site];
+      if (!layout.joined_pointees.empty() &&
+          std::ranges::binary_search(layout.returned_addresses, point.Word(site) * 4, {},
+                                     &artifact::ReturnedAddress::definition)) return;
       if (point.operation->op == Op::kCall && point.operation->PlainDirectCall())
         source->unclassified_returns.push_back({point.Word(site) * 4, point.target, reg});
     };
@@ -797,6 +809,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     source->local_address_uses = std::move(layout.local_address_uses);
     source->call_pointee_layouts = std::move(layout.call_pointee_layouts);
     source->local_dereferences = std::move(layout.local_dereferences);
+    source->joined_pointees = std::move(layout.joined_pointees);
     source->pointee_layouts = std::move(layout.pointee_layouts);
     source->reloaded_pointee_layouts = std::move(layout.reloaded_pointee_layouts);
     for (const auto& argument : source->address_arguments) {

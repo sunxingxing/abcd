@@ -296,6 +296,18 @@ struct LocalDereference {
   AddressIndex index{};
   std::optional<std::size_t> index_offset{};
 };
+// A register join has no single defining instruction. Calls identify
+// possible origins, while each access uses the live base at its own site.
+struct JoinedPointee {
+  struct Access {
+    std::size_t offset;
+    AddressMember member;
+    AddressIndex index;
+  };
+  std::vector<std::size_t> calls;
+  std::vector<Access> accesses;
+  AddressMembers members;  // Nonempty only for a proven fixed record.
+};
 // A fixed record has at least two disjoint fields. A nonzero stride
 // describes one element observed at independently evaluated subscripts.
 struct PointeeLayout {
@@ -456,6 +468,7 @@ struct Source {
   std::vector<ForwardedResult> forwarded_results{};
   std::vector<LocalAddressUse> local_address_uses{};
   std::vector<LocalDereference> local_dereferences{};
+  std::vector<JoinedPointee> joined_pointees{};
   std::vector<PointeeLayout> pointee_layouts{};
   std::vector<ReloadedPointeeLayout> reloaded_pointee_layouts{};
   std::vector<CallPointeeLayout> call_pointee_layouts{};

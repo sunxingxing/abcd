@@ -1635,6 +1635,10 @@ string PointeeName(const artifact::PointeeLayout& layout) {
   return layout.stride ? "elements" + to_string(layout.definition / 4 + 1) : RecordName(layout.definition);
 }
 
+string JoinedType(const artifact::JoinedPointee& layout) {
+  return "JoinedRecord" + to_string(layout.accesses.front().offset / 4 + 1);
+}
+
 string StoredType(const artifact::ReloadedPointeeLayout& layout) {
   return "StoredRecord" + to_string(layout.store / 4 + 1);
 }
@@ -1860,11 +1864,15 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const auto element_bits = pointee ? pointee->LeadingFieldBits() : 0;
   const bool local_field = pointee && (!pointee->stride || (index_offset && !element_bits));
   const bool scalar_field = named && !slot && (plan.scalar_fields & (1u << input));
-  const bool typed = field || local_field || record || element_bits || array || scalar_field;
+  const auto* joined = !named && !slot && !plan.joined_fields.empty()
+      ? LayoutAt(plan.joined_fields, plan.joined_pointees, offset) : nullptr;
+  const bool typed = field || local_field || record || element_bits || array || scalar_field || joined;
   const bool signed_field = typed && load && access.sign && access.bits < op.bits;
   string call;
   if (typed) {
-    if (scalar_field) {
+    if (joined) {
+      call = JoinedType(*joined) + "{" + base + "}.field_" + to_string(op.AccessDisplacement());
+    } else if (scalar_field) {
       call = "field" + to_string(input);
     } else if (array || element_bits) {
       // Leading field accesses have zero combined displacement. A
@@ -2709,6 +2717,7 @@ string SourcePrelude(const Source& source) {
     prelude += "#include \"abcd/native/address_array.h\"\n";
   if (source.scalar_arrays || source.strided_fields || source.scalar_fields || !source.address_fields.empty() ||
       !source.reloaded_pointee_layouts.empty() ||
+      std::ranges::any_of(source.joined_pointees, [](const auto& view) { return !view.members.empty(); }) ||
       !source.call_pointee_layouts.empty() ||
       !source.pointee_layouts.empty())
     prelude += "#include \"abcd/native/guest_field.h\"\n";
@@ -3072,6 +3081,8 @@ native::Result Render(const native::StructuredFunction& function) {
     }
   }
   DeclareAddressViews(body, plan);
+  for (const auto& layout : plan.joined_pointees)
+    if (!layout.members.empty()) body += DeclareRecord(JoinedType(layout), layout.members);
   for (const auto& layout : plan.reloaded_pointee_layouts)
     body += DeclareRecord(StoredType(layout), layout.members);
   for (const auto& layout : plan.call_pointee_layouts)

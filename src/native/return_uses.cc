@@ -195,6 +195,41 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
     }
     row.sites.push_back({caller, result.definition, result.result_register});
   }
+  auto joined_group = [&](auto calls, auto offset) -> Group* {
+    Group* group = nullptr;
+    std::size_t previous = 0;
+    for (const auto& item : calls) {
+      const auto site = offset(item);
+      const auto call = origins.find(site);
+      if (call == origins.end() || !call->second.physical_call ||
+          (group && (site <= previous || group != call->second.group))) return nullptr;
+      group = call->second.group;
+      previous = site;
+    }
+    for (const auto& item : calls) origins.at(offset(item)).used = true;
+    return group;
+  };
+  auto observe_field = [](Group& group, const auto& use) {
+    group.ObserveIndex(use.index);
+    if (!native::detail::MemberRange(use.member, 0, use.index)) group.conflict = true;
+    if (!group.conflict) {
+      auto& fields = use.index.width ? group.summary.members : group.summary.prefix;
+      fields.push_back(use.member);
+    }
+  };
+  for (const auto& view : source.joined_pointees) {
+    if (view.calls.size() < 2 || view.accesses.empty()) continue;
+    auto* group = joined_group(std::span(view.calls), std::identity{});
+    if (!group) continue;
+    for (const auto& access : view.accesses) {
+      observe_field(*group, access);
+      if (!access.member.uses.address || group->conflict) continue;
+      const auto target = group->summary.target;
+      auto& child = paths_[target].Child(target, group->node, !access.index.width,
+                                         access.member.displacement);
+      origins.emplace(access.offset, Origin{&child});
+    }
+  }
   // Resolve only links that reach this caller's returned values. Load
   // definitions need not precede consumers in physical block order.
   std::unordered_map<std::size_t, const LocalDereference*> links;
@@ -213,17 +248,14 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
     if (found != origins.end() || reloads.empty()) return found;
     const auto first = std::ranges::lower_bound(reloads, definition, {}, &ReloadedResult::reload);
     if (first == reloads.end() || first->reload != definition) return found;
-    auto end = first;
-    for (; end != reloads.end() && end->reload == definition; ++end) {
-      const auto call = origins.find(end->call);
-      if (call == origins.end() || !call->second.physical_call ||
-          (end != first && (end[-1].call >= end->call || found->second.group != call->second.group)))
-        return origins.end();
-      found = call;
+    auto end = first + 1;
+    while (end != reloads.end() && end->reload == definition) ++end;
+    if (end == first + 1) {
+      const auto call = origins.find(first->call);
+      return call != origins.end() && call->second.physical_call ? call : origins.end();
     }
-    if (end == first + 1) return found;
-    for (auto it = first; it != end; ++it) origins.at(it->call).used = true;
-    return origins.emplace(definition, Origin{found->second.group}).first;
+    auto* group = joined_group(std::span(first, end), [](const auto& link) { return link.call; });
+    return group ? origins.emplace(definition, Origin{group}).first : origins.end();
   };
   auto resolve = [&](std::size_t definition) {
     auto found = lookup(definition);
@@ -250,14 +282,8 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
   for (const auto& use : source.local_dereferences) {
     const auto it = resolve(use.definition);
     if (it == origins.end()) continue;
-    auto& group = *it->second.group;
     it->second.used = true;
-    group.ObserveIndex(use.index);
-    if (!native::detail::MemberRange(use.member, 0, use.index)) group.conflict = true;
-    if (!group.conflict) {
-      auto& fields = use.index.width ? group.summary.members : group.summary.prefix;
-      fields.push_back(use.member);
-    }
+    observe_field(*it->second.group, use);
   }
   for (const auto& use : source.local_address_uses) {
     const auto it = resolve(use.definition);

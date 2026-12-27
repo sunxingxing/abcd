@@ -6,6 +6,7 @@
 #include <array>
 #include <bit>
 #include <iterator>
+#include <map>
 
 #include "abcd/native/register_access.h"
 #include "condition_values.h"
@@ -221,6 +222,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
   bool pending_tail = false, committed_exit = false;
   OriginSets origins{flow};
   std::vector<CallOrigin> reloads;
+  std::map<std::size_t, CallOrigin> joined_bases;
   bool lost_origin = false;
   auto observe_exit = [&](std::size_t origin) {
     if (lost_origin) return;
@@ -322,6 +324,13 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
           (memory.mode != AddressMode::kOffset && memory.mode != AddressMode::kRegisterOffset &&
            !(memory.stack && memory.Writeback()) && !update)) return "opaque_memory";
       if (!memory.stack) read(op.left, 64);
+      if constexpr (requires { state.registers; }) {
+        if (op.PlainFieldTransfer() && !memory.Writeback() && op.left < roles.size) {
+          const auto base = state.registers[op.left];
+          if (base.Known() && base.site >= flow.graph.size()) joined_bases[site] = base;
+          else if (!joined_bases.empty()) joined_bases.erase(site);
+        }
+      }
       if (memory.Indexed()) read(op.right, op.right_extension.width ? op.right_extension.width : 64);
       if (op.op == Op::kStore) {
         read(op.dst, op.bits);
@@ -467,6 +476,16 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
     }
   }
   plan.forward_tail_result = pending_tail && !committed_exit;
+  // Group by the final set, independent of worklist and predecessor order.
+  std::map<std::span<const std::size_t>, std::size_t, decltype([](auto a, auto b) {
+    return std::ranges::lexicographical_compare(a, b);
+  })> groups;
+  for (const auto& [site, origin] : joined_bases) {
+    const auto calls = origins.Sites(origin);
+    const auto [it, inserted] = groups.emplace(calls, plan.joined_bases.size());
+    if (inserted) plan.joined_bases.push_back({{calls.begin(), calls.end()}, {}});
+    plan.joined_bases[it->second].uses.push_back(site);
+  }
   // Address consumers are projected later. Preserve converged physical
   // origins here and never export solver-local set IDs.
   for (std::size_t i = 0; i < reloads.size(); ++i) {
