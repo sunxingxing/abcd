@@ -55,7 +55,7 @@ void PrivateArguments(const string& caller, const string& call, unsigned count) 
 // The stack reload after BL can fault. The body must publish X0 before
 // returning, and the adapter must not defer or duplicate that publication.
 void CheckEffect(const Json& row, const string& caller, std::size_t id,
-                 unsigned result, std::initializer_list<unsigned> widths, bool alias = false) {
+                 unsigned result, std::initializer_list<unsigned> widths, bool alias, bool named) {
   Json inputs = Json::array();
   string parameters = "RegisterState& s", arguments = "s";
   unsigned slot = 0;
@@ -71,7 +71,7 @@ void CheckEffect(const Json& row, const string& caller, std::size_t id,
                       {"result_on_normal_return", true}, {"adapter_commits_result", false}};
   Require(!row.contains("scalar_projection") && row.at("stateful_interface") == expected, row.dump());
   const auto effect = "effect_" + to_string(id);
-  const string returned = alias ? "inout0" : result == 32 ? "u32(s.x0)" : "s.x0";
+  const string returned = named ? "result" : alias ? "inout0" : result == 32 ? "u32(s.x0)" : "s.x0";
   Ordered(caller, {"u" + to_string(result) + " " + effect + "(" + parameters + ") {",
                    "return " + returned + ";", "void function_" + to_string(id) + "(RegisterState& s) {",
                    "\n  " + effect + "(" + arguments + ");"});
@@ -143,7 +143,7 @@ void CheckSource(unsigned i, const Layout& layout, const Json& rows, const std::
   };
   auto scalar = [&](const string& symbol) { return "scalar_" + to_string(Index(layout, symbol)); };
   auto effect = [&](unsigned bits, std::initializer_list<unsigned> inputs, bool alias = false) {
-    CheckEffect(row, caller, outer, bits, inputs, alias);
+    CheckEffect(row, caller, outer, bits, inputs, alias, i == 34 || i == 35);
   };
   if (i < 32) {
     const unsigned width = i < 30 ? 32 : 64;
@@ -181,7 +181,8 @@ void CheckSource(unsigned i, const Layout& layout, const Json& rows, const std::
       Require(Count(caller, "s.x0 =") == 1, caller);
       Ordered(caller, {select, "const u64 value6 = value3 + 2ull;", link(28),
                        "const u64 value7 = " + scalar("middle") + "(value6, input1);",
-                       "s.x0 = value7 + 7ull - input1;"});
+                       "result = value7 + 7ull - input1;", "s.x0 = result;",
+                       "s.x30 = s.load_le<64>(", "return result;"});
     } else {
       Require(caller.find("s.x0 = scalar_") == string::npos, caller);
       Ordered(caller, {select, "s.x0 = value3 + 2ull;", link(28),

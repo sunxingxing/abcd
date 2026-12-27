@@ -1206,8 +1206,8 @@ Json WritebackUses(std::span<const AddressExpression::Tokens> statements,
     if (line.front() == "if" || line.front() == "goto") return reject("unexpected_control");
     if (line.front() == "return") {
       const auto result = line.subspan(1);
-      reaches_return = (published && join(result) == "s.x0") ||
-                       (result.size() == 1 && lookup(result.front()) == kSum);
+      reaches_return = published && (join(result) == "s.x0" ||
+                       (result.size() == 1 && lookup(result.front()) == kSum));
       break;
     }
     const bool local = line.size() > 4 && line[0] == "const" && line[1] == "u64" && line[3] == "=";
@@ -2382,6 +2382,11 @@ void CheckCombinedScoring() {
     cli_fixture::Require(use.at("argument") == argument && use.at("addition") == addition, use.dump());
   };
   operands(before + update + call + sum, true, true);
+  const string named = before + update + call + "const u64 result=value6+value2;";
+  operands(named + "s.x0=result;return result;}", true, true);
+  operands(named + "return result;}", true, false);
+  operands(named + "s.x0=value6;return result;}", true, false);
+  operands(named + "s.x0=result;s.x0=value6;return result;}", true, false);
   operands(before + update + call + "const u64 value8=value2;s.x0=value8+value6;return s.x0;}", true, true);
   operands(before + update + call + "s.x0=value6+s.x21;return s.x0;}", true, false);
   operands(before + update + call + "s.x0=s.x0+value2;return s.x0;}", true, false);

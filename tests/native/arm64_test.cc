@@ -8716,6 +8716,64 @@ void TestMemoryReturns() {
   CHECK(skipped.find("s.store_le<64>") != std::string::npos);
 }
 
+void TestStatefulRestoredResults() {
+  using namespace artifact;
+  const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
+  constexpr auto ret = 0xd65f03c0u;
+  constexpr auto nop = 0xd503201fu;
+  constexpr auto save = 0xf81f0ffeu;     // STR X30,[SP,#-16]!
+  constexpr auto restore = 0xf84107feu;  // LDR X30,[SP],#16
+  constexpr auto add = 0x91000420u;      // ADD X0,X1,#1
+  auto recover = [&](std::initializer_list<std::uint32_t> words, unsigned bits) {
+    const auto bytes = MemoryCode(words);
+    auto source = std::get<Source>(native::Recover<abi::Aapcs64>(bytes, target));
+    CHECK(source.stateful.result_bits == bits && !source.adapter_commits_result);
+    arm64::DefineFunction(source, 0);
+    const auto body = CompactMemoryText(source.text);
+    CHECK(body.find("voidfunction_0(RegisterState&s){effect_0(s,") != std::string::npos);
+    return body;
+  };
+  // A fault during the restore must expose the successful result in X0.
+  auto published = [](const std::string& body, const char* assignment, const char* reload) {
+    const auto produce = body.find(assignment);
+    const auto commit = body.find(";s.x0=result;");
+    const auto access = body.find(reload, commit);
+    const auto pop = body.find("s.sp=s.sp+16ull;", access);
+    const auto finish = body.find("returnresult;");
+    CHECK(produce < commit && commit == body.find(';', produce));
+    CHECK(commit < access && access < pop && pop < finish && finish != std::string::npos);
+    CHECK(body.find("s.x0=") == body.rfind("s.x0="));
+    CHECK(body.find("returns.x0;") == std::string::npos);
+  };
+  published(recover({save, add, restore, ret}, 64), "result=input1+1ull;", "s.load_le<64>(");
+  // ADD W0,W1,#1 zero-extends before the potentially faulting LDR.
+  published(recover({save, 0x11000420u, restore, ret}, 32), "result=u32(input1+1u);",
+            "s.load_le<64>(");
+  // STP X29,X30,[SP,#-16]!; LDR X0,[X3]; NOP; LDP X29,X30,[SP]; ADD SP,SP,#16.
+  const auto loaded = recover({0xa9bf7bfdu, 0xf9400060u, nop, 0xa9407bfdu, 0x910043ffu, nop, ret}, 64);
+  published(loaded, "result=s.load_le<64>(address3,", "s.load_pair_le<64>(");
+  CHECK(loaded.find("s.load_le<64>(") == loaded.rfind("s.load_le<64>("));
+
+  // STP X30,X2,[SP,#-16]!; ADD; LDP X30,X0,[SP],#16 replaces X0 on success.
+  const auto replaced = recover({0xa9bf0bfeu, add, 0xa8c103feu, ret}, 64);
+  const auto pair = replaced.find("s.load_pair_le<64>(");
+  CHECK(replaced.find("s.x0=input1+1ull;") < pair && pair < replaced.find("s.x0=pair[1];"));
+  CHECK(replaced.find("s.x0=pair[1];") < replaced.find("returns.x0;"));
+  CHECK(replaced.find("returns.x0;") != std::string::npos);
+
+  // A second non-stack memory access is not part of the epilogue.
+  const auto other = recover({save, add, 0xf9400068u, restore, ret}, 64);  // LDR X8,[X3]
+  const auto read = other.find("s.load_le<64>(address3,");
+  CHECK(other.find("s.x0=input1+1ull;") < read && read < other.find("returns.x0;"));
+  CHECK(other.find("returns.x0;") != std::string::npos);
+
+  // CBZ X2 skips SUB X0,X1,#1 and enters the restore with the earlier ADD result.
+  const auto joined = recover({save, add, 0xb4000042u, 0xd1000420u, restore, ret}, 64);
+  CHECK(joined.find("s.load_le<64>(") < joined.find("returns.x0;"));
+  CHECK(joined.find("returns.x0;") != std::string::npos);
+  CHECK(joined.find("s.x0=result;") == std::string::npos);
+}
+
 void TestStatefulTailResults() {
   using namespace artifact;
   const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
@@ -9150,7 +9208,10 @@ void TestCallIndex() {
     const auto caller = std::get<Source>(aliases.Recover(0));
     forwarded(caller, x3, 0);
     CHECK(caller.text.find("const u64 value3 = 1ull;\n  s.x3 = value3;\n  "
-                           "s.x0 = s.load_le<64>(value3,") != std::string::npos);
+                           "const u64 result = s.load_le<64>(value3,") != std::string::npos);
+    CHECK(caller.stateful.result_bits == 64 && !caller.adapter_commits_result);
+    const auto address_load = caller.text.find("result = s.load_le<64>(value3,");
+    CHECK(caller.text.find(";\n  s.x0 = result;", address_load) == caller.text.find(';', address_load));
     CHECK(caller.text.find("read_1(s, address3)") != std::string::npos);
     CHECK(caller.text.find("address3") == caller.text.rfind("address3"));
     CHECK(caller.text.find("load_le<64>(address3") == std::string::npos);
@@ -10317,6 +10378,7 @@ int main(int argc, char** argv) {
   TestMemoryLoops();
   TestMemoryReturns();
   TestScheduledMemoryJoins();
+  TestStatefulRestoredResults();
   TestStatefulTailResults();
   TestCallIndex();
   TestCleanupOwnership();

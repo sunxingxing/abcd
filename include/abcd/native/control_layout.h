@@ -388,11 +388,14 @@ struct StatefulPlan {
   artifact::ParameterRoles roles{};
   std::vector<std::uint32_t> entry_reads;
   std::uint32_t references = 0;
-  std::optional<std::size_t> deferred_result;
+  std::optional<std::size_t> named_result;
+  // A later stack access can fault and observe the completed definition.
+  bool publish_at_definition = false;
+  bool declare_at_definition = false;
   // Every normal exit transfers its pending result to the same adapter.
   bool forward_tail_result = false;
   bool AdapterCommitsResult() const {
-    return deferred_result.has_value() || forward_tail_result;
+    return (named_result && !publish_at_definition) || forward_tail_result;
   }
   bool Aliases(unsigned reg) const {
     return reg < 32 && (references & (1u << reg));

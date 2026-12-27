@@ -1602,6 +1602,15 @@ string AtomicBlockStatement(const Operation& op, artifact::ByteOrder order,
   return call + "});";
 }
 
+string NamedResult(const native::StatefulPlan& plan, const string& value) {
+  string statement = "result = " + value + ";";
+  if (plan.declare_at_definition)
+    statement.insert(0, plan.signature.result_bits == 64 ? "const u64 " : "const u32 ");
+  if (plan.publish_at_definition)
+    statement += "\n  " + Reg(plan.signature.result_register, 64) + " = result;";
+  return statement;
+}
+
 string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                        std::size_t offset, const native::FrameAccess* slot,
                        const native::StructuredFunction& function,
@@ -1830,7 +1839,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     if (op.bits == 32 && (!access.sign || access.bits == 32))
       value = "u32(" + value + ")";
     if (!op.GeneralData()) return WriteVector(op.data_view, id, value);
-    if (plan.stateful.deferred_result == site) return "result = " + value + ";";
+    if (plan.stateful.named_result == site) return NamedResult(plan.stateful, value);
     if (plan.load_result && !plan.scalars.read_transform_bits) return "return " + value + ";";
     if (binding && (binding->local || binding->destination)) {
       const auto name = LocalName(function, binding->destination ? binding->destination : site + 1, slot);
@@ -2211,10 +2220,10 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
   if (o.dst != kRegisters.zero) {
     if (!result.empty()) result += "\n  ";
     const auto& stateful = function.layout.stateful;
-    const auto output = stateful.deferred_result == index ? "result"
-                      : stateful.Aliases(o.dst) ? "inout" + to_string(o.dst) : Reg(o.dst, 64);
-    result += output + " = " +
-              (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
+    if (o.bits == 32) value = "u32(" + value + ")";
+    if (stateful.named_result == index) return NamedResult(stateful, value);
+    const auto output = stateful.Aliases(o.dst) ? "inout" + to_string(o.dst) : Reg(o.dst, 64);
+    result += output + " = " + value + ";";
   }
   return result;
 }
@@ -2701,8 +2710,9 @@ native::Result Render(const native::StructuredFunction& function) {
       plan.scalars.result_storage_bits ? "return result;\n" : "return;\n";
   const auto& stateful = plan.stateful.signature;
   if (stateful.result_bits) {
-    if (plan.stateful.deferred_result) {
-      emit(stateful.result_bits == 64 ? "  u64 result;\n" : "  u32 result;\n");
+    if (plan.stateful.named_result) {
+      if (!plan.stateful.declare_at_definition)
+        emit(stateful.result_bits == 64 ? "  u64 result;\n" : "  u32 result;\n");
       return_statement = "return result;\n";
     } else {
       const auto reg = stateful.result_register;

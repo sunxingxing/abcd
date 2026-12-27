@@ -32,30 +32,41 @@ constexpr std::uint32_t Bit(unsigned reg) {
   return reg < 32 ? std::uint32_t{1} << reg : 0;
 }
 
-// The adapter may commit the result only if success leaves no further
-// observer of the pending value. The suffix must have no side entrance.
-std::optional<std::size_t> DeferredResult(const Flow& flow, const ControlLayout& layout,
-                                          unsigned result) {
+// Value identity survives independent stack restores. Publication cannot
+// move across them: a failing restore observes the original register state.
+void PlanNamedResult(const Flow& flow, const ControlLayout& layout, StatefulPlan& plan) {
+  const auto result = plan.signature.result_register;
+  bool restores = false;
   auto end = flow.graph.size();
   if (!end || !flow.graph.back().operation ||
-      !flow.graph.back().operation->PlainReturn()) return {};
+      !flow.graph.back().operation->PlainReturn()) return;
   for (auto site = end - 1; site;) {
-    if (flow.graph[site].leader) return {};
+    if (flow.graph[site].leader) return;
     const auto& point = flow.graph[--site];
-    if (!point.operation) return {};
+    if (!point.operation) return;
     const auto& op = *point.operation;
     if (op.op == Op::kNop || op.op == Op::kAdjustStack) continue;
+    if (op.op == Op::kLoad && op.memory.stack && !op.memory.Indexed() &&
+        op.dst != result && (!op.memory.pair || op.memory.second != result)) {
+      restores = true;
+      continue;
+    }
     if (op.dst != result || !op.HasFixedDataResult() || op.memory.pair ||
-        op.op == Op::kCall || op.flags || op.AdjustsStack() || op.DerivesFrameAddress())
-      return {};
+        op.op == Op::kCall || op.op == Op::kRelativeAddress || op.op == Op::kTaggedOffset ||
+        Branch(op.op) || op.flags || op.AdjustsStack() ||
+        op.DerivesFrameAddress() || op.bits != plan.signature.result_bits ||
+        (restores && plan.Aliases(result))) return;
     if (!layout.scalars.bindings.empty()) {
       const auto& binding = layout.scalars.bindings[site];
       if (binding.local || binding.initialize || binding.destination || binding.dead ||
-          binding.write_state || binding.inline_next || binding.selected) return {};
+          binding.discard_result || binding.write_state || binding.inline_next || binding.selected)
+        return;
     }
-    return site;
+    plan.named_result = site;
+    plan.publish_at_definition = restores;
+    plan.declare_at_definition = restores && flow.leaders == 1 && !flow.graph.front().leader;
+    return;
   }
-  return {};
 }
 }  // namespace
 
@@ -250,7 +261,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
   if ((plan.references & ~signature.wide_inputs) ||
       (plan.references & (layout.addresses.Registers() | layout.index_inputs | entry_initializers)))
     return {};
-  if (!earlier_return) plan.deferred_result = DeferredResult(flow, layout, convention.result);
+  if (!earlier_return) PlanNamedResult(flow, layout, plan);
   plan.forward_tail_result = pending_tail && !committed_exit;
   return plan;
 }

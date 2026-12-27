@@ -640,6 +640,32 @@ constexpr Example examples[] = {
   ldr x30,[sp],#32
   ret
 )", true},
+    {"result_single", R"(
+  sub sp,sp,#16
+  str x30,[sp,#8]
+  add x0,x1,x2
+  nop
+  ldr x30,[sp,#8]
+  add sp,sp,#16
+  ret
+)", false},
+    {"result_pair", R"(
+  stp x19,x30,[sp,#-16]!
+  mov x19,x1
+  ldr w0,[x0,#4]
+  ldp x19,x30,[sp],#16
+  ret
+)", true},
+    // The branch bypasses the final ADD and enters the restore directly.
+    {"result_join", R"(
+  str x30,[sp,#-16]!
+  add x0,x1,#1
+  cbz x2,1f
+  add x0,x1,#3
+1:
+  ldr x30,[sp],#16
+  ret
+)", false},
     // The nested frame makes this a state adapter with observable effects.
     {"address_target", R"(
   str x30,[sp,#-16]!
@@ -1097,11 +1123,37 @@ void CheckIndexCopy(const string& symbol, const artifact::Source& source) {
           symbol + ": X8 publication moved across the address computation\n" + source.text);
 }
 
+void CheckPublishedResult(const string& symbol, const artifact::Source& source) {
+  const bool pair = symbol == "result_pair";
+  const auto& text = source.text;
+  const auto produce = text.find("result = ");
+  const auto publish = text.find("s.x0 = result;");
+  const auto restore = text.find(pair ? "s.load_pair_le<64>(" : "s.load_le<64>(", publish);
+  const auto finish = text.find("return result;");
+  Require(source.stateful.result_register == 0 && source.stateful.result_bits == (pair ? 32u : 64u) &&
+              !source.adapter_commits_result && produce < publish && publish < restore &&
+              restore < finish && finish != string::npos && produce == text.rfind("result = ") &&
+              publish == text.rfind("s.x0 = ") && text.find("s.x0 = ", produce) == publish,
+          symbol + ": expected one result publication before the faultable restore\n" + text);
+  if (pair) {
+    const auto load = text.find("s.load_le<32>(");
+    Require(produce < load && load < publish && load == text.rfind("s.load_le<32>("),
+            symbol + ": result load must execute exactly once\n" + text);
+  }
+}
+
 void CheckInterface(const string& symbol, const artifact::Source& source,
                     std::span<const artifact::Function> functions) {
   const auto& entry = source.stateful;
   Require(!source.scalar.result_bits && !source.computation.result_bits,
           symbol + ": effects exposed as pure computation");
+  if (symbol == "result_single" || symbol == "result_pair" || symbol == "address_target" ||
+      symbol == "call_index" || symbol == "offset_word" || symbol == "prepared_index")
+    CheckPublishedResult(symbol, source);
+  if (symbol == "result_join")
+    Require(entry.result_bits == 64 && !source.adapter_commits_result &&
+                source.text.find("return result;") == string::npos,
+            symbol + ": reused a result bypassed by the restore edge\n" + source.text);
   if (CopyIndex(symbol) || symbol == "dynamic_read_tail" || symbol == "forward_tails" ||
       symbol == "committed_tail") {
     const auto self = std::ranges::find(functions, symbol, &artifact::Function::name);
@@ -1535,7 +1587,7 @@ std::map<string, Code> Inspect(const string& image, std::vector<quality::Transla
         CheckInterface(symbol, source, backend.Functions());
         CheckEffect(symbol, source, backend);
         if (EffectFor(symbol) || ReaderFor(symbol) || DynamicTail(symbol) || CopyIndex(symbol) ||
-            symbol == "reload_pair" ||
+            symbol == "reload_pair" || symbol.starts_with("result_") ||
             symbol == "independent_pair" || symbol == "saved_pair" || symbol.starts_with("field_") ||
             symbol == volatile_read.symbol || symbol == "address_target") {
           const auto cached = std::get<artifact::Source>(backend.Recover(index));
@@ -2140,7 +2192,7 @@ void CheckFaults(const std::vector<quality::Translation>& functions,
     const bool caller = ReaderFor(fn.symbol) || AddressCaller(fn.symbol) ||
                         fn.symbol == "call_low_word" || fn.symbol == "call_loop";
     if (!caller && !DynamicTail(fn.symbol) && !CopyIndex(fn.symbol) && !fn.symbol.starts_with("flags_") &&
-        fn.symbol != "forward_tails" && fn.symbol != "committed_tail" &&
+        fn.symbol != "forward_tails" && fn.symbol != "committed_tail" && !fn.symbol.starts_with("result_") &&
         fn.symbol != "packet_reader" &&
         fn.symbol != "packet_writer" && !fn.symbol.starts_with("load_") &&
         fn.symbol != "update_outer" && fn.symbol != "update_relay" && fn.symbol != "reset_relay" &&
@@ -2441,6 +2493,64 @@ bool check_reader(Procedure run, u64 link, u64 base, u64 index, u64 result, u64 
          s.x1 == index && s.x2 == initial.x2;
 }
 
+bool check_result_restore(Procedure run, u64 selector) {
+  const bool pair = run == result_pair;
+  const bool join = run == result_join;
+  RegisterState initial;
+  initial.x0 = pair ? 16 : 0x1111222233334444ull;
+  initial.x1 = 0xfffffffffffffffeull;
+  initial.x2 = selector;
+  initial.x19 = 0x123456789abcdef0ull;
+  initial.x30 = 0x76543210abcdef00ull;
+  initial.write<32, false>(20, 0x80000001u, false, true);
+  initial.accesses = 0;
+  auto expected = initial;
+  auto matches = [&](const RegisterState& s) {
+    return s.memory == expected.memory && s.sp == expected.sp && s.x30 == expected.x30 &&
+           s.x19 == expected.x19 && s.x0 == expected.x0 && s.x1 == initial.x1 && s.x2 == selector;
+  };
+  auto fault = [&](bool stack, bool tag) {
+    auto s = initial;
+    s.fault = expected.accesses;
+    try {
+      run(s);
+      return false;
+    } catch (int error) {
+      return error == 1 && s.accesses == expected.accesses + 1 && s.last_stack == stack &&
+             s.last_tag_check == tag && matches(s);
+    }
+  };
+  const u64 frame = initial.sp - 16;
+  if (pair) {
+    if (!fault(true, true)) return false;
+    expected.write<64, false>(frame, initial.x19, true, true);
+    if (!fault(true, true)) return false;
+    expected.write<64, false>(frame + 8, initial.x30, true, true);
+    expected.sp = frame;
+    expected.x19 = initial.x1;
+    if (!fault(false, true)) return false;
+    expected.x0 = expected.read<32, false>(initial.x0 + 4, false, true);
+    if (expected.x0 != 0x80000001ull) return false;
+    // Either lane can fault. The W0 result is already zero-extended,
+    // while neither X19 nor SP may be restored until both lanes succeed.
+    if (!fault(true, true)) return false;
+    expected.read<64, false>(frame, true, true);
+    if (!fault(true, true)) return false;
+    expected.x19 = initial.x19;
+  } else {
+    if (!join) expected.sp = frame;
+    if (!fault(true, join)) return false;
+    expected.write<64, false>(join ? frame : frame + 8, initial.x30, true, join);
+    expected.sp = frame;
+    expected.x0 = initial.x1 + (join ? (selector ? 3 : 1) : selector);
+    if (!fault(true, join)) return false;
+  }
+  expected.sp = initial.sp;
+  auto s = initial;
+  run(s);
+  return s.accesses == expected.accesses + 1 && matches(s);
+}
+
 bool check_address_call(Procedure run, u64 link, u64 argument) {
   RegisterState initial;
   initial.sp = 128;
@@ -2543,6 +2653,11 @@ bool check_effect_call(bool loop) {
 }
 
 int main() {
+  for (u64 selector : {0ull, 0x100000003ull}) {
+    if (!check_result_restore(result_single, selector) ||
+        !check_result_restore(result_join, selector)) return 44;
+  }
+  if (!check_result_restore(result_pair, 0)) return 45;
   for (auto run : {private_index, visible_index, narrow_index}) {
     RegisterState s;
     s.x0 = 16;
