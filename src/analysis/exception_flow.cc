@@ -10,6 +10,7 @@
 #include <stdexcept>
 
 #include "abcd/analysis/coroutine.h"
+#include "abcd/analysis/operation_effects.h"
 #include "capture_flow.h"
 #include "semantic_lifter.h"
 
@@ -185,7 +186,7 @@ ExceptionFlowResult Build(const abc::MethodBody& body,
       const auto& instruction = result.instructions[i];
       const auto before = Before(i);
       const auto commit = Commit(i);
-      if (instruction.effects.exceptional != ExceptionalCompletion::kAlwaysThrow)
+      if (ir::PathsFor(ProjectCompletion(instruction.effects.exceptional)).normal)
         connect(before, commit, ExceptionArcKind::kNormal);
       if (const auto edge = ResolveExceptionEdge(instruction, dispatch)) {
         result.nodes[before.value].exception = edge;

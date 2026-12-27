@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "abcd/ir/effects.h"
+#include "abcd/ir/completion_paths.h"
 
 namespace abcd::ir {
 enum class TargetEvidence : std::uint8_t { kUnresolved, kCandidates, kExhaustive };
@@ -22,14 +22,14 @@ enum class CallGuarantee : std::uint16_t {
 
 class CallContract {
  public:
+  // Proof applies only to the supplied execution domain. Use the full
+  // invocation projection, not just target acquisition, for a call.
   static constexpr CallContract FromCompletion(Completion completion) {
     CallContract facts;
-    if (completion == Completion::kImpossible) {
-      facts.Establish(CallGuarantee::kNoThrow);
-      facts.Establish(CallGuarantee::kNoFault);
-    } else if (completion == Completion::kAlwaysThrow || completion == Completion::kAlwaysFault) {
-      facts.Establish(CallGuarantee::kNoNormalReturn);
-    }
+    const auto paths = PathsFor(completion);
+    if (!paths.language_throw) facts.Establish(CallGuarantee::kNoThrow);
+    if (!paths.machine_fault) facts.Establish(CallGuarantee::kNoFault);
+    if (!paths.normal) facts.Establish(CallGuarantee::kNoNormalReturn);
     return facts;
   }
   constexpr bool Proves(CallGuarantee fact) const {

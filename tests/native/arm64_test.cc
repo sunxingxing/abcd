@@ -97,6 +97,8 @@ void CallViews() {
   const auto tail = native::ProjectCall(point, 2);
   CHECK(tail && !tail->HasLocalContinuation() && tail->MatchesTransfer(68, ir::TargetSource::kDirect, true));
   CHECK(tail->effects.abrupt == ir::Completion::kUnknown);
+  CHECK(!ir::CallContract::FromCompletion(tail->effects.abrupt)
+             .Proves(ir::CallGuarantee::kNoNormalReturn));
   point.operation->op = Op::kLoad;
   CHECK(!native::ProjectCall(point, 2));
   const ir::TargetOwner owners[]{ir::TargetOwner::kInternal, ir::TargetOwner::kExternal};
@@ -109,6 +111,21 @@ void CallViews() {
   set.entries = owners;
   CHECK(!set.Unique());
   using G = ir::CallGuarantee;
+  const auto faults = ir::CallContract::FromCompletion(ir::Completion::kMayFault);
+  CHECK(faults.Proves(G::kNoThrow) && !faults.Proves(G::kNoFault));
+  CHECK(!faults.Proves(G::kNoNormalReturn) && !faults.Proves(G::kTerminates));
+  const auto trap = ir::CallContract::FromCompletion(ir::Completion::kAlwaysFault);
+  CHECK(trap.Proves(G::kNoNormalReturn) && trap.Proves(G::kNoThrow));
+  CHECK(!trap.NoAbruptExit() && !trap.Proves(G::kNoMemoryWrite));
+  ir::CallAlternatives combined;
+  combined.Include(trap);
+  combined.Include(ir::CallContract::FromCompletion(ir::Completion::kAlwaysThrow));
+  const auto both = combined.Unconditional(ir::TargetEvidence::kExhaustive);
+  CHECK(both.Proves(G::kNoNormalReturn) && !both.Proves(G::kNoFault) &&
+        !both.Proves(G::kNoThrow));
+  CHECK(combined.Unconditional(ir::TargetEvidence::kCandidates).Opaque());
+  combined.Include(ir::CallContract::FromCompletion(ir::Completion::kUnknown));
+  CHECK(combined.Unconditional(ir::TargetEvidence::kExhaustive).Opaque());
   ir::CallContract reader;
   reader.Establish(G::kNoMemoryWrite);
   reader.Establish(G::kNoThrow);
@@ -373,6 +390,16 @@ void TestAuthenticatedBranches() {
           const auto effects = native::ProjectEffects(op);
           CHECK(effects.abrupt == ir::Completion::kMayFault && effects.Observable());
           CHECK(effects.Normal().calls == bool(call));
+          native::Point point;
+          point.operation = op;
+          const auto invocation = native::ProjectCall(point, 0);
+          CHECK(invocation.has_value() == bool(call));
+          if (invocation) {
+            CHECK(invocation->effects.abrupt == ir::Completion::kUnknown);
+            CHECK(ir::CallContract::FromCompletion(invocation->effects.abrupt).Opaque());
+            CHECK(invocation->HasLocalContinuation());
+            CHECK(invocation->effects.BeforeAbrupt().memory.Writes());
+          }
         }
       }
     }

@@ -4,7 +4,7 @@
 #pragma once
 
 #include "abcd/analysis/semantic_ir.h"
-#include "abcd/ir/effects.h"
+#include "abcd/ir/completion_paths.h"
 
 namespace abcd::analysis {
 constexpr ir::EffectPhase ProjectPhase(LanguageEffect flags) {
@@ -42,21 +42,21 @@ struct LanguagePhase {
   constexpr ir::EffectPhase Describe() const { return ProjectPhase(flags); }
 };
 
+constexpr ir::Completion ProjectCompletion(ExceptionalCompletion exceptional) {
+  switch (exceptional) {
+    case ExceptionalCompletion::kImpossible:
+      return ir::Completion::kImpossible;
+    case ExceptionalCompletion::kMayThrow:
+      return ir::Completion::kMayThrow;
+    case ExceptionalCompletion::kAlwaysThrow:
+      return ir::Completion::kAlwaysThrow;
+  }
+  return ir::Completion::kUnknown;
+}
+
 // Both lifted instructions and rewritten value operations own the same
 // three fields. Never infer the abrupt path from the normal one.
 constexpr ir::EffectView<LanguagePhase> ProjectEffects(const auto& op) {
-  ir::Completion completion = ir::Completion::kUnknown;
-  switch (op.exceptional) {
-    case ExceptionalCompletion::kImpossible:
-      completion = ir::Completion::kImpossible;
-      break;
-    case ExceptionalCompletion::kMayThrow:
-      completion = ir::Completion::kMayThrow;
-      break;
-    case ExceptionalCompletion::kAlwaysThrow:
-      completion = ir::Completion::kAlwaysThrow;
-      break;
-  }
-  return {{op.normal}, {op.before_throw}, completion};
+  return {{op.normal}, {op.before_throw}, ProjectCompletion(op.exceptional)};
 }
 }  // namespace abcd::analysis

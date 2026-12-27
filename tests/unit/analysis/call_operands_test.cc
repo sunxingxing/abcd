@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "call_operands.h"
+#include "abcd/analysis/exception_edge.h"
 
 #include <cstdlib>
 #include <limits>
@@ -28,8 +29,23 @@ void FixedCalls() {
   Check(view.site.position == 16 && view.MatchesTransfer(8, ir::TargetSource::kIndirect, false));
   Check(!view.MatchesTransfer(16, ir::TargetSource::kIndirect, false));
   Check(view.HasLocalContinuation() && view.effects.abrupt == ir::Completion::kMayThrow);
+  using G = ir::CallGuarantee;
+  const auto may = ir::CallContract::FromCompletion(view.effects.abrupt);
+  Check(may.Proves(G::kNoFault) && !may.Proves(G::kNoThrow) && !may.Proves(G::kTerminates));
+  ExceptionDispatch dispatch;
+  dispatch.spans.push_back({{16}, {18}, {{0}, {0}, {24}}});
+  const auto caught = ResolveExceptionEdge(instruction, dispatch);
+  Check(caught && caught->target && caught->target->handler_pc.value == 24);
+  Check(std::holds_alternative<PendingException>(caught->exception));
   instruction.effects.exceptional = ExceptionalCompletion::kAlwaysThrow;
   Check(!plan.View(instruction).HasLocalContinuation());
+  const auto propagated = ResolveExceptionEdge(instruction, {});
+  Check(propagated && !propagated->target);
+  instruction.effects.exceptional = ExceptionalCompletion::kImpossible;
+  Check(!ResolveExceptionEdge(instruction, dispatch));
+  Check(plan.View(instruction).HasLocalContinuation());
+  Check(!ir::CallContract::FromCompletion(plan.View(instruction).effects.abrupt)
+             .Proves(G::kTerminates));
   Check(!ir::CallContract::FromCompletion(ir::Completion::kImpossible)
              .Proves(ir::CallGuarantee::kNoMemoryWrite));
   instruction.effects.exceptional = ExceptionalCompletion::kMayThrow;

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "abcd/analysis/raw_event_graph.h"
+#include "abcd/analysis/operation_effects.h"
 #include "normal_path.h"
 #include "abcd/ir/exception_routes.h"
 #include <algorithm>
@@ -85,8 +86,9 @@ void RawEventGraph::Connect(const ExceptionDispatch& dispatch, abc::ProfileId pr
     } else before.unknown = true;
     // Inputs belong to Before; the destination exists only on success.
     commit.registers.write = before.registers.write; before.registers.write.reset();
-    if (exceptional != ExceptionalCompletion::kAlwaysThrow) Add(before, static_cast<std::uint32_t>(i * kPhases + 1));
-    if (exceptional != ExceptionalCompletion::kImpossible) {
+    const auto paths = ir::PathsFor(ProjectCompletion(exceptional));
+    if (paths.normal) Add(before, static_cast<std::uint32_t>(i * kPhases + 1));
+    if (paths.language_throw) {
       const auto* route = routes.Find(site.offset);
       if (route && route != previous) {
         catch_node = static_cast<std::uint32_t>(Site(route->target.handler_pc) * kPhases + 2);
