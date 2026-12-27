@@ -2932,13 +2932,13 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   const bool mirror_leaf = state_leaf && (!computation || (inputs & ~convention.inputs));
   if (mirror_leaf || mode == JoinMode::kStateRegions) {
     // Mirror only live internal uses, never an observation or Phi edge alone.
-    auto consume = [&](Id id) {
+    auto consume = [&](Id id, bool predicate_input = false) {
       if (id <= zero) return;
       auto& group = web(id);
       if (group.storage != Storage::kState) return;
       // A single use of an already observable register would introduce a
       // redundant declaration plus a second assignment in a reading view.
-      if (layout && !layout->reading_calls.empty() && !group.consumed_once) {
+      if (layout && !layout->reading_calls.empty() && !group.consumed_once && !predicate_input) {
         group.consumed_once = true;
         return;
       }
@@ -2950,8 +2950,18 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         const auto& op = *flow_.graph[i].operation;
         if (op.op != Op::kLoad && !op.flags) continue;
       }
-      consume(binding.left);
-      consume(binding.right);
+      // A destructive compare has another reader: the following condition
+      // needs the input before Rd was replaced. Name that reaching value
+      // through the same web. PredicateCursor still checks its lifetime.
+      if (!flow_.graph[i].operation) continue;
+      const auto& op = *flow_.graph[i].operation;
+      const bool compare = layout && !layout->reading_calls.empty() && op.flags &&
+          op.op == Op::kSub && op.dst != roles_.zero && !op.distance &&
+          !op.left_extension.width && !op.right_extension.width &&
+          i + 1 < plan.size() && !flow_.graph[i + 1].leader && flow_.graph[i + 1].operation &&
+          flow_.graph[i + 1].operation->op == Op::kConditional;
+      consume(binding.left, compare && op.dst == op.left);
+      consume(binding.right, compare && !op.immediate && op.dst == op.right);
       consume(binding.accumulator);
     }
     // Pass the reaching value by copy. A read-only parameter can still

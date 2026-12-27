@@ -1467,7 +1467,20 @@ PredicateCursor::FlagInputs PredicateCursor::Resolve(std::size_t site, bool bran
     if (!graph[i].operation) return {};
     const auto& op = *graph[i].operation;
     if (!op.flags) {
+      // A normal integer memory transfer preserves NZCV. Keep the access
+      // at its original site, including faults. A store only reads its data
+      // registers, whereas a pair load kills both W/X identities. Either
+      // transfer may also write its address register.
+      if (state && op.PlainIntegerTransfer()) {
+        if (op.op == Op::kLoad) {
+          changed |= physical(op.dst);
+          if (op.HasPairedResult()) changed |= physical(op.SecondResult());
+        }
+        if (op.memory.Writeback() && !op.memory.stack) changed |= physical(op.left);
+        continue;
+      }
       if (op.op != Op::kNop) changed |= physical(op.dst);
+      if (state && op.op == Op::kConstant) continue;
       if (detail::Selects(op.op) || detail::UsesCarry(op.op)) {
         // Encounter the cached site along the actual predecessor chain.
         // Reordered visits work cold. A loop latch outside the body must
@@ -1517,7 +1530,10 @@ PredicateCursor::FlagInputs PredicateCursor::Resolve(std::size_t site, bool bran
       return input.destination == name && !input.reuse_name && visible(name) &&
              !overwritten(i, name);
     };
-    if ((op.op == Op::kSub || op.op == Op::kAdd) &&
+    // TST is ANDS with a discarded result. Reconstruct only from
+    // unchanged inputs and let the consumer select a supported flag.
+    const bool test = state && op.op == Op::kAnd && op.dst == roles.zero;
+    if ((op.op == Op::kSub || op.op == Op::kAdd || test) &&
         !op.left_stack && !op.right_stack && !op.distance &&
         !op.left_extension.width && !op.right_extension.width &&
         stable(op.left, producer.left) && (op.immediate || stable(op.right, producer.right)))

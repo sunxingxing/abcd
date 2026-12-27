@@ -592,6 +592,12 @@ void ReadingLocals(const string& cli, const string& compiler) {
       Function("word_moves", "mov w1,w0\nmov x2,x0\nblr x3\nmov w0,w0\nret") +
       Function("permission_loop", "1: blr x3\nfmov s0,s1\ncbnz w0,1b\nret") +
       Function("compare_after", "blr x3\ncmp w1,w2\ncsel w0,w4,w5,lo\nret") +
+      Function("compare_memory", "blr x3\ncmp x1,x2\nstp w1,w2,[x6]\nldp w7,w8,[x6]\ncsel x0,x4,x5,lo\nret") +
+      Function("compare_alias", "blr x3\ncmp x1,x2\nldp w7,w2,[x6]\ncsel x0,x4,x5,lo\nret") +
+      Function("compare_base", "blr x3\ncmp x1,x2\nstr w4,[x1],#4\ncsel x0,x4,x5,lo\nret") +
+      Function("compare_saved", "blr x3\nldr w8,[x6]\nsubs w8,w8,w9\nb.hs 1f\nmov x0,x4\n1: ret") +
+      Function("mask_select", "blr x3\ntst w2,#3\nmov w1,#7\ncsel x0,x4,x5,ne\nret") +
+      Function("mask_overwrite", "blr x3\ntst x2,x5\nmov w5,#1\ncsel x0,x4,x5,ne\nret") +
       Function("compare_before", "cmp w1,w2\nblr x3\ncsel w0,w4,w5,lo\nret"));
   RunChecked({"aarch64-linux-gnu-ld", "-e", "observer", "locals.o", "-o", "locals"});
   const auto rows = PartialExport(cli, "locals", "locals-out");
@@ -642,6 +648,83 @@ int main() {
     return Read(fs::path("locals-out") / rows.at(name).at("reading").at("path").get<string>());
   };
   const auto after = read_view("compare_after"), before = read_view("compare_before");
+  const auto memory = read_view("compare_memory");
+  const auto saved = read_view("compare_saved");
+  Require(saved.find("const u32 value2 = ") != string::npos &&
+          saved.find("sub_flags(s, value2, u32(s.x9))") != string::npos &&
+          saved.find("s.c") == string::npos, saved);
+  const auto mask = read_view("mask_select");
+  Require(mask.find("(u32(s.x2) & 3u) != 0") != string::npos &&
+          read_view("mask_overwrite").find("!s.z") != string::npos, mask);
+  // Execute the actual reading projections against a replacement callback.
+  // The load can fault. A carried subtraction must use its old input once.
+  Write("conditions.cc", R"(
+using u32 = unsigned;
+using u64 = unsigned long long;
+struct State {
+  u64 x0=17,x1=0,x2=0,x3=7,x4=41,x5=51,x6=0,x8=0,x9=0,x30=9;
+  bool c=false,z=false;
+  template<unsigned> u32 load_le(u64, bool, bool);
+};
+static u32 input, other, loads, returns;
+static bool fault;
+static State result;
+template<unsigned bits> u32 State::load_le(u64 address, bool, bool) {
+  static_assert(bits == 32);
+  if (++loads != 1 || address != 123) throw 1;
+  if (fault) throw 2;
+  return input;
+}
+State normal_return_of(u64 target, State s, unsigned at) {
+  if (target != 7 || at) throw 3;
+  s.x6 = 123;
+  s.x9 = 0x100000000ull | other;
+  s.x2 = 0xffffffff00000000ull | input;
+  return s;
+}
+void sub_flags(State& s, u32 a, u32 b) { s.c = a >= b; s.z = a == b; }
+void logical_flags(State& s, u32 value) { s.z = !value; }
+void return_to(u64 target, State s) {
+  if (target != 9 || ++returns != 1) throw 4;
+  result = s;
+}
+void compare(State s) {
+  unsigned site;
+)" + saved + R"(
+}
+void test_mask(State s) {
+  unsigned site;
+)" + mask + R"(
+}
+int main() {
+  constexpr u32 words[] = {0,1,2,3,4,0x7fffffff,0x80000000,0xffffffff};
+  for (u32 a : words) for (u32 b : words) {
+    input = a; other = b; returns = loads = 0;
+    compare({});
+    if (!returns || !loads || result.x0 != (a < b ? 41 : 17) ||
+        result.x8 != a - b || result.c != (a >= b) || result.z != (a == b)) return 5;
+    returns = loads = 0;
+    test_mask({});
+    if (!returns || loads || result.x0 != (a % 4 ? 41 : 51) ||
+        result.x1 != 7 || result.z != (a % 4 == 0)) return 6;
+  }
+  fault = true; returns = loads = 0;
+  try { compare({}); } catch (int e) { return e != 2 || returns || loads != 1; }
+  return 7;
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "conditions.cc", "-o", "conditions.o"});
+  RunChecked({compiler, "conditions.o", "-o", "conditions"});
+  RunChecked({"./conditions"});
+  Require(memory.find("s.x1 < s.x2") != string::npos &&
+          memory.find("sub_flags(") < memory.find("store_pair_le") &&
+          memory.find("store_pair_le") < memory.find("load_pair_le") &&
+          memory.find("load_pair_le") < memory.find("s.x1 < s.x2"), memory);
+  for (const auto* name : {"compare_alias", "compare_base"}) {
+    const auto invalid = read_view(name);
+    Require(invalid.find("!s.c") != string::npos &&
+            invalid.find("s.x1 < s.x2") == string::npos, invalid);
+  }
   const auto moves = read_view("word_moves");
   Require(moves.find("s.x1 = u32(s.x0);") != string::npos &&
           moves.find("s.x2 = s.x0;") != string::npos &&

@@ -1074,6 +1074,12 @@ string ProvenPredicate(native::PredicateCursor& predicates, std::size_t site,
         return reg == kRegisters.zero ? Constant(0, bits) : EntryValue(function.layout, reg, bits);
       };
       auto left = operand(producer.left, binding.left);
+      if (producer.op == Op::kAnd) {
+        if (condition > 1) return {};
+        const auto right = producer.immediate ? Constant(producer.value, bits)
+                                               : operand(producer.right, binding.right);
+        return group("(" + left + " & " + right + ")" + relations[condition] + "0");
+      }
       if (producer.op == Op::kAdd) {
         // For N-bit unsigned addition, Z iff a == -b (mod 2^N) and
         // C iff a > MAX - b. Never repeat the addition or widen it to

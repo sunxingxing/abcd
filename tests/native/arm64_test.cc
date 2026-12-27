@@ -8092,6 +8092,29 @@ void TestReadingComparison() {
   graph[2].leader = 0;
   reader.op = Op::kCall;
   check(false, false);
+  reader.op = Op::kConstant;
+  check(false, true);
+  reader.dst = 1;
+  check(false, false);
+  reader.op = Op::kStore;
+  reader.memory.bits = 32;
+  reader.memory.pair = true;
+  reader.memory.second = 8;
+  reader.left = 4;
+  check(false, true);  // STP reads W1 and W8, but writes neither.
+  reader.memory.mode = native::AddressMode::kPostIndex;
+  reader.left = 8;
+  check(false, false);
+  reader.left = 4;
+  reader.op = Op::kLoad;
+  reader.dst = 9;
+  check(false, false);  // The second destination W8 invalidates X8.
+  reader.memory.second = 10;
+  check(false, true);
+  reader.memory.mode = native::AddressMode::kPreIndex;
+  reader.left = 1;
+  check(false, false);
+  reader.memory = {};
   reader.op = Op::kNop;
   cmp.dst = 8;
   auto zero = [&] { return native::PredicateCursor(function, arm64::kRegisters).Inputs(2).state_zero_site; };
