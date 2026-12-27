@@ -399,6 +399,11 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
                   "(RegisterState& s, Environment& env) {\n" + body + "}\n";
       row["open_adapter_compiled"] = true;
       if (!system) {
+        const auto& paths = boundary.at("normal_paths");
+        Require(paths.at("requests") == boundary.at("sites") &&
+                paths.at("matched_steps") == paths.at("reachable_steps") &&
+                paths.at("reachable_steps").get<unsigned>() > 0,
+                name + ": incomplete normal path evidence " + paths.dump());
         const string trace = "event-" + std::to_string(index) + ".bin";
         open_trace::Probe(symbols, bytes, row, trace);
         replay += "Replay(\"" + name + "\", \"" + trace + "\", " + row.at("va").dump() +

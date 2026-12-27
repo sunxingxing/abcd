@@ -3204,7 +3204,7 @@ native::Result Render(const native::StructuredFunction& function) {
                          plan.frame.accesses.empty() && plan.address_uses.empty() &&
                          plan.stateful.entry_reads.empty() && plan.local_selections.empty() &&
                          !plan.dispatch_return_checks && !cleanups && !cleanup_body
-                             ? open->code : artifact::Bytes{}, graph.size());
+                             ? open->code : artifact::Bytes{}, graph.size(), plan.open_call_base);
   if (plan.dispatch_return_checks) {
     const auto condition = ReturnCondition(body, plan.dispatch_return_checks);
     return_statement = "return (" + condition + ") ? void() : s.incomplete_return();\n";
@@ -4017,6 +4017,7 @@ native::Result Render(const native::StructuredFunction& function) {
         return Failure{point.Word(i) * 4, "unsupported_vector_operation",
                        artifact::Stage::kRender};
       emit("  " + expression + "\n");
+      if (open && o.op == Op::kBroadcast) state_checks.Record(i, point);
       continue;
     }
     if (o.op == Op::kFloatMultiplyAdd || o.op == Op::kFloatMultiplySubtract ||
@@ -4096,6 +4097,7 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.op == Op::kBitMove) {
+      if (open) state_checks.Record(i, point);
       const auto value = o.immediate ? Constant(o.value, o.bits)
                                      : ReadBits(o.left_view, o.left, o.bits);
       if (!o.GeneralData())

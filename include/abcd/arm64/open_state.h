@@ -4,6 +4,7 @@
 #pragma once
 
 #include "abcd/arm64/decode.h"
+#include "abcd/arm64/open_integer.h"
 #include "abcd/native/open_paths.h"
 
 namespace abcd::arm64 {
@@ -19,7 +20,8 @@ inline bool MatchesPlainAccess(std::uint32_t word, const native::Operation& op) 
                                          : native::RegisterView::kVectorLow;
     if (!op.PlainDataTransfer() || op.data_view != view || op.bits != access.bits) return false;
   } else if (!op.PlainIntegerTransfer() || op.bits != (access.bits == 64 ? 64u : 32u)) return false;
-  if (access.Indexed() || access.sign || access.discard_result ||
+  if (access.register_post_index || access.sign || access.discard_result ||
+      op.left_extension.width || (access.mode != AddressMode::kRegisterOffset && op.right_extension.width) ||
       access.stack != (op.left == kRegisters.zero) ||
       op.left != ((word >> 5) & 31) || op.dst != (word & 31) ||
       (op.op == native::Op::kLoad) != bool(word & (1u << 22))) return false;
@@ -44,7 +46,13 @@ inline bool MatchesPlainAccess(std::uint32_t word, const native::Operation& op) 
     if (quad && (!vector || size != 0)) return false;
     const auto scale = quad ? 4u : size;
     if (access.bits != (8u << scale)) return false;
-    if ((word & 0x3b000000u) == 0x39000000u) {
+    if ((word & 0x3b200c00u) == 0x38200800u) {
+      const auto option = (word >> 13) & 7;
+      return (option & 2) && access.mode == AddressMode::kRegisterOffset && !op.displacement &&
+             op.right == ((word >> 16) & 31) && op.right_extension.width == ((option & 1) ? 64 : 32) &&
+             op.right_extension.sign == bool(option & 4) &&
+             op.distance == ((word & 0x1000) ? scale : 0);
+    } else if ((word & 0x3b000000u) == 0x39000000u) {
       displacement = ((word >> 10) & 4095) << scale;
     } else {
       if ((word & 0x3b200000u) != 0x38000000u) return false;
@@ -63,25 +71,79 @@ inline bool MatchesPlainAccess(std::uint32_t word, const native::Operation& op) 
   return access.mode == mode && op.displacement == displacement;
 }
 
-inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op) {
+// FMOV copies the selected bits without floating-point conversion. Scalar
+// writes clear the top of the vector even when the register numbers match.
+inline bool MatchesBitMove(std::uint32_t word, const native::Operation& op) {
+  using enum native::RegisterView;
+  if (op.flags || op.immediate || op.element_bits || op.dst != (word & 31) ||
+      op.left != ((word >> 5) & 31)) return false;
+  if ((word & 0xffbffc00u) == 0x1e204000u)
+    return op.bits == ((word & (1u << 22)) ? 64 : 32) &&
+           op.data_view == kVectorLow && op.left_view == kVectorLow;
+  const bool wide = word >> 31;
+  if ((word & 0xfffefc00u) != (wide ? 0x9e660000u : 0x1e260000u) ||
+      op.bits != (wide ? 64 : 32)) return false;
+  const bool to_vector = word & (1u << 16);
+  return op.data_view == (to_vector ? kVectorLow : kGeneral) &&
+         op.left_view == (to_vector ? kGeneral : kVectorLow);
+}
+
+inline bool MatchesByteBroadcast(std::uint32_t word, const native::Operation& op) {
+  if ((word & 0x9ff8fc00u) != 0x0f00e400u || op.flags || !op.immediate ||
+      op.dst != (word & 31) || op.data_view != native::RegisterView::kVectorFull ||
+      op.bits != ((word & (1u << 30)) ? 128 : 64)) return false;
+  const unsigned imm = ((word >> 11) & 224) | ((word >> 5) & 31);
+  if (!(word & (1u << 29))) return op.element_bits == 8 && op.value == imm;
+  if (op.element_bits != 64) return false;
+  for (unsigned lane = 0; lane < 8; ++lane)
+    if (std::uint8_t(op.value >> (8 * lane)) != ((imm >> lane & 1) ? 255 : 0)) return false;
+  return true;
+}
+
+inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
+                             std::optional<std::uint64_t> pc = {}) {
   using native::Op;
-  if (op.TransformsLink() || op.symbolic_pc || op.left_extension.width ||
-      op.right_extension.width || op.left_stack || op.right_stack || op.destination_stack)
+  if (op.TransformsLink() || op.symbolic_pc || op.left_stack || op.right_stack || op.destination_stack)
     return false;
-  if (op.flags && op.op != Op::kAdd && op.op != Op::kSub) return false;
-  if (op.PlainReturn()) return word == 0xd65f03c0u && op.left == kRegisters.link;
-  if (op.AccessesMemory()) return MatchesPlainAccess(word, op);
+  if (op.PlainReturn()) return !op.flags && word == 0xd65f03c0u && op.left == kRegisters.link;
+  if (op.AccessesMemory()) return !op.flags && MatchesPlainAccess(word, op);
+  if (op.op == Op::kBitMove) return MatchesBitMove(word, op);
+  if (op.op == Op::kBroadcast) return MatchesByteBroadcast(word, op);
+  if (op.element_bits) return false;
+  if ((word & 0x1f000000u) == 0x10000000u)
+    return pc && !op.flags && op.GeneralData() && MatchesAddress(word, op, *pc);
   if (op.bits != ((word >> 31) ? 64u : 32u) || op.dst != (word & 31) ||
       (op.dst == kRegisters.zero && !op.AdjustsStack() && !op.flags) || !op.GeneralData()) return false;
+  if ((word & 0x7f000000u) == 0x1b000000u) return MatchesProduct(word, op);
+  if (op.left_extension.width) return false;
+  if ((word & 0x1fe00000u) == 0x0b200000u) {
+    const auto option = (word >> 13) & 7;
+    return !op.immediate && op.left != kRegisters.zero && op.left == ((word >> 5) & 31) &&
+           op.right == ((word >> 16) & 31) && op.flags == bool(word & (1u << 29)) &&
+           op.op == ((word & (1u << 30)) ? Op::kSub : Op::kAdd) &&
+           op.distance <= 4 && op.distance == ((word >> 10) & 7) &&
+           op.right_extension.width == std::min(op.bits, 8u << (option & 3)) &&
+           op.right_extension.sign == bool(option & 4);
+  }
+  if (op.right_extension.width) return false;
+  if ((word & 0x1f800000u) == 0x12000000u) return MatchesLogicalMask(word, op);
+  if ((word & 0x7f800000u) == 0x53000000u) return MatchesUnsignedField(word, op);
+  if ((word & 0x1f000000u) == 0x1a000000u) return MatchesRegisterStep(word, op);
+  if (op.flags && op.op != Op::kAdd && op.op != Op::kSub) return false;
+  if ((word & 0x7f800000u) == 0x72800000u) {
+    const auto shift = ((word >> 21) & 3) * 16;
+    return op.op == Op::kInsert && op.distance == shift && shift < op.bits &&
+           op.value == (std::uint64_t{(word >> 5) & 65535} << shift);
+  }
   // ORR of two zero registers is normalized to a literal before lifting.
   if (op.op == Op::kConstant && !op.value && (word & 0x7fffffe0u) == 0x2a1f03e0u)
     return true;
   // Shifted operands name ZR, not SP. Do not accept an immediate, a
   // normalized copy from another encoding or a narrowed shift count.
-  if (!op.immediate && (word & 0x1f200000u) == 0x0a000000u) {
-    constexpr Op logical[]{Op::kAnd, Op::kOr, Op::kXor};
+  if (!op.immediate && (word & 0x1f000000u) == 0x0a000000u) {
+    constexpr Op logical[]{Op::kAnd, Op::kAndNot, Op::kOr, Op::kOrNot, Op::kXor, Op::kXorNot};
     const auto kind = (word >> 29) & 3;
-    return kind < 3 && op.op == logical[kind] && op.left == ((word >> 5) & 31) &&
+    return kind < 3 && op.op == logical[2 * kind + ((word >> 21) & 1)] && op.left == ((word >> 5) & 31) &&
            op.right == ((word >> 16) & 31) && op.distance == ((word >> 10) & 63) &&
            op.distance < op.bits && unsigned(op.shift) == ((word >> 22) & 3);
   }
@@ -149,13 +211,17 @@ inline bool MatchesControlStep(std::uint32_t word, std::size_t site, const nativ
 // checks that the same physical evaluation points occur in the right order.
 class OpenStateChecks {
  public:
-  OpenStateChecks(artifact::Bytes bytes, std::size_t points)
-      : bytes_(bytes), steps_(bytes.size() / 4 >= points ? points : 0) {}
+  OpenStateChecks(artifact::Bytes bytes, std::size_t points, std::optional<std::uint64_t> base = {})
+      : bytes_(bytes), base_(base), steps_(bytes.size() / 4 >= points ? points : 0) {}
   void Record(std::size_t site, const native::Point& point) {
     if (site >= steps_.size() || point.Word(site) != site || !point.operation) return;
     const auto& op = *point.operation;
     const bool call = op.op == native::Op::kCall || op.op == native::Op::kTailCall;
-    if (!call && !MatchesStateStep(Word(site), op)) return;
+    if (!call) {
+      const auto pc = base_ && 4 * site <= UINT64_MAX - *base_
+                          ? std::optional{*base_ + 4 * site} : std::nullopt;
+      if (!MatchesStateStep(Word(site), op, pc)) return;
+    }
     steps_[site] = native::OpenStep::kMatched;
     if (site != evidence_.words || evidence_.terminal) return;
     if (call) ++evidence_.requests;
@@ -176,6 +242,7 @@ class OpenStateChecks {
     return word;
   }
   artifact::Bytes bytes_;
+  std::optional<std::uint64_t> base_;
   std::vector<native::OpenStep> steps_;
   artifact::OpenEntryEvidence evidence_;
 };

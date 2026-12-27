@@ -1125,6 +1125,51 @@ void TestSharedReturnPath() {
   CHECK(!layout[2].label);
 }
 
+void TestOpenOperandEvidence() {
+  using arm64::MatchesStateStep;
+  const auto decode = [](std::uint32_t word) {
+    return std::get<native::Operation>(arm64::Baseline(word, 0));
+  };
+  // Flip a semantic field while retaining the previously selected operation.
+  for (auto [word, mask] : std::initializer_list<std::pair<std::uint32_t, std::uint32_t>>{
+           {0xf8695903, 0x8000}, {0xb8287941, 0x1000}, {0xb8786937, 0x2000},
+           {0x8b294908, 0x400}, {0x1aca0909, 0x400}, {0x1ac82535, 0x400},
+           {0x9ba97d01, 0x800000}, {0x9bab3153, 0x400}, {0x1b08a542, 0x8000},
+           {0x1b082408, 0x10000}, {0x1b087c28, 0x80000000},
+           {0xd37e7d01, 0x400}, {0x53013d4a, 0x10000}, {0x531f7908, 0x400000},
+           {0x121f396b, 0x10000}, {0x720002df, 0x60000000}, {0x0a210108, 0x200000},
+           {0x72a00337, 0x200000}, {0x1a9616d6, 0x1000}, {0x1a9f07e8, 0x400},
+           {0x1a891102, 0x40000000}, {0x9e6703e0, 0x10000}, {0x1e604000, 0x400000},
+           {0x6f03e541, 0x20}, {0x6f00e400, 0x40000000}, {0x4f07e7e1, 0x20000000}}) {
+    const auto op = decode(word);
+    CHECK(MatchesStateStep(word, op));
+    CHECK(!MatchesStateStep(word ^ mask, op));
+    CHECK(!MatchesStateStep(word ^ 1, op));
+  }
+  native::Operation address{Op::kConstant, 64, 8};
+  address.value = 0x41f000;
+  CHECK(MatchesStateStep(0xf00000e8, address, 0x400ffc));
+  CHECK(!MatchesStateStep(0xf00000e8, address));
+  CHECK(!MatchesStateStep(0xf00000e8, address, 0x401000));
+  address.value = 0x3ff000;
+  CHECK(MatchesStateStep(0xf0ffffe8, address, 0x400100));
+  address.value = 0x4000ff;
+  CHECK(MatchesStateStep(0x70ffffe8, address, 0x400100));
+  CHECK(!MatchesStateStep(0x70ffffe8, address, 0x400104));
+  // Exercise every legal period, rotation and run length of a mask,
+  // including repeated subwords and a set high bit.
+  for (unsigned wide : {0u, 1u})
+    for (unsigned bits = 0; bits != 8192; ++bits) {
+      const auto word = (wide << 31) | 0x12000020u | (bits << 10);
+      auto result = arm64::Baseline(word, 0);
+      if (auto* op = std::get_if<native::Operation>(&result)) {
+        CHECK(MatchesStateStep(word, *op));
+        op->value ^= 1;
+        CHECK(!MatchesStateStep(word, *op));
+      }
+    }
+}
+
 void TestOpenControlReplay() {
   {
     // Run the same closure on a diamond and a loop. Omitting a transfer
@@ -11660,6 +11705,7 @@ int main(int argc, char** argv) {
   TestScalarLane();
   TestScalarSaturation();
   TestSharedReturnPath();
+  TestOpenOperandEvidence();
   TestOpenControlReplay();
   TestProjectedGuardOwnership();
   TestJoinOwnership();

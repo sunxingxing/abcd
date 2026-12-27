@@ -1,0 +1,90 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+#include "abcd/arm64/decode.h"
+
+namespace abcd::arm64 {
+// The fixed-address lifter folds ADR and ADRP to constants. A matching
+// destination alone does not establish either the page or the slide.
+inline bool MatchesAddress(std::uint32_t word, const native::Operation& op,
+                           std::uint64_t pc) {
+  if ((pc & 3) || op.op != native::Op::kConstant || op.bits != 64 || op.dst != (word & 31) ||
+      op.dst == kRegisters.zero || op.distance || op.displacement || op.immediate) return false;
+  const bool page = word >> 31;
+  const auto imm = ((word >> 3) & 0x1ffffcu) | ((word >> 29) & 3);
+  const auto delta = std::int64_t(imm ^ 0x100000u) - 0x100000;
+  const auto origin = page ? pc & ~std::uint64_t{4095} : pc;
+  return op.value == origin + std::uint64_t(delta * (page ? 4096 : 1));
+}
+
+// Check the replicated run of ones by rotating one element and doubling
+// its period. No dependency on the decoder's per-bit expansion.
+inline bool MatchesLogicalMask(std::uint32_t word, const native::Operation& op) {
+  using native::Op;
+  constexpr Op operations[]{Op::kAnd, Op::kOr, Op::kXor, Op::kAnd};
+  const auto kind = (word >> 29) & 3;
+  if ((op.bits != 32 && op.bits != 64) || !op.immediate ||
+      op.op != operations[kind] || op.flags != (kind == 3) ||
+      op.left != ((word >> 5) & 31)) return false;
+  const auto last = (word >> 10) & 63;
+  const auto period = std::bit_floor(((word >> 16) & 64u) | (63u - last));
+  if (period < 2 || period > op.bits) return false;
+  const unsigned length = last % period + 1;
+  if (length == period) return false;
+  const auto shift = ((word >> 16) & 63) % period;
+  auto value = (std::uint64_t{1} << length) - 1;
+  if (shift) {
+    value = (value >> shift) | (value << (period - shift));
+    if (period < 64) value &= (std::uint64_t{1} << period) - 1;
+  }
+  for (auto width = period; width < op.bits; width *= 2) value |= value << width;
+  return op.value == value;
+}
+
+inline bool MatchesProduct(std::uint32_t word, const native::Operation& op) {
+  using native::Op;
+  if (op.flags || op.immediate || op.distance || op.left != ((word >> 5) & 31) ||
+      op.right != ((word >> 16) & 31) || op.extra != ((word >> 10) & 31) ||
+      op.op != ((word & 0x8000) ? Op::kMultiplySub : Op::kMultiplyAdd)) return false;
+  const auto kind = (word >> 21) & 7;
+  if (!kind) return !op.left_extension.width && !op.right_extension.width;
+  if (op.bits != 64 || (kind != 1 && kind != 5)) return false;
+  return op.left_extension.width == 32 && op.right_extension.width == 32 &&
+         op.left_extension.sign == (kind == 1) && op.right_extension.sign == (kind == 1);
+}
+
+inline bool MatchesRegisterStep(std::uint32_t word, const native::Operation& op) {
+  using native::Op;
+  if (op.flags || op.immediate || op.distance || op.left != ((word >> 5) & 31) ||
+      op.right != ((word >> 16) & 31)) return false;
+  if ((word & 0x3fe00800u) == 0x1a800000u) {
+    constexpr Op choices[]{Op::kSelect, Op::kSelectIncrement, Op::kSelectInvert, Op::kSelectNegate};
+    return op.op == choices[((word >> 29) & 2) | ((word >> 10) & 1)] &&
+           op.condition < 14 && op.condition == ((word >> 12) & 15);
+  }
+  switch (word & 0x7fe0fc00u) {
+    case 0x1ac00800: return op.op == Op::kUDiv;
+    case 0x1ac00c00: return op.op == Op::kSDiv;
+    case 0x1ac02000: return op.op == Op::kLsl;
+    case 0x1ac02400: return op.op == Op::kLsr;
+    case 0x1ac02800: return op.op == Op::kAsr;
+    case 0x1ac02c00: return op.op == Op::kRor;
+    default: return false;
+  }
+}
+
+// UBFM aliases share one non-wrapping source and destination interval.
+inline bool MatchesUnsignedField(std::uint32_t word, const native::Operation& op) {
+  if (op.op != native::Op::kUnsignedField || op.flags || op.immediate ||
+      op.left != ((word >> 5) & 31) || ((word >> 22) & 1) != (word >> 31)) return false;
+  const auto& field = op.field;
+  if (!field.width || (field.source && field.destination) ||
+      field.source + field.width > op.bits || field.destination + field.width > op.bits)
+    return false;
+  const auto rotate = field.destination ? op.bits - field.destination : field.source;
+  return rotate == ((word >> 16) & 63) &&
+         unsigned(field.source + field.width - 1) == ((word >> 10) & 63);
+}
+}  // namespace abcd::arm64
