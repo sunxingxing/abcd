@@ -259,7 +259,7 @@ struct CallEffects {
   const artifact::MappingRequest* tail_unmap = nullptr;
   ParameterWrites parameter_writes;
   bool entry_region = false;
-  std::span<const artifact::DispatchTarget> dispatch_targets{};
+  ir::CallTargets<artifact::DispatchTarget> dispatch_targets{};
   // Sorted physical call sites with no private-frame guarantee.
   std::vector<std::size_t> external_write_sites;
   std::span<const std::size_t> checked_dependencies{};
@@ -345,6 +345,12 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   // Unmodified arguments need only the ABI transfer. Ask the existing
   // register solver for origins if an address argument can be redefined.
   auto copies = (forwarded | index_arguments) & flow.ArgumentDefinitions(index_arguments);
+  // A leaf with no write footprint can consume any input address. Include
+  // derived arguments in the same SSA request as the typed calls.
+  const auto possible_frame_inputs = effects.checked && flow.derives_stack &&
+          !effects.external_write_sites.empty()
+      ? Policy::scalar.inputs & flow.ArgumentDefinitions(0) : 0u;
+  copies |= possible_frame_inputs;
   if (effects.tail_unmap && !flow.BareDirectTail()) {
     for (const auto* operand : {&effects.tail_unmap->address, &effects.tail_unmap->length})
       if (operand->entry_register && *operand->entry_register < 32)
@@ -402,6 +408,13 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       effects.parameter_writes.Observe(i, op, state.entry_inputs, reads.address_uses);
     bool external_writer = op.op == Op::kCall && !effects.external_write_sites.empty() &&
         std::ranges::binary_search(effects.external_write_sites, i);
+    if (external_writer && possible_frame_inputs) {
+      // Conditional external alias checks cannot certify an unbounded
+      // write through an argument known to point into the caller frame.
+      for (auto mask = possible_frame_inputs; mask; mask &= mask - 1)
+        if (reads.At(i, Purpose::kFrameArgument, std::countr_zero(mask)))
+          return std::string_view{"unproven_callee"};
+    }
     if (!calls.empty() && op.PlainDirectCall()) {
       auto call = std::ranges::lower_bound(calls, i, {}, &StateCall::site);
       if (call != calls.end() && call->site == i) {
@@ -577,7 +590,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     return *failure;
   if (rejected_cleanup) return *rejected_cleanup;
   auto layout = PlanControl(flow.graph);
-  if (!effects.dispatch_targets.empty()) {
+  if (!effects.dispatch_targets.entries.empty()) {
     // An early return inside a local lambda would resume the enclosing body.
     for (const auto& range : layout.ranges)
       if (range.kind == LayoutRange::Kind::kBeginScope)

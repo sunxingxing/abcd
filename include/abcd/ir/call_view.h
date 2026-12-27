@@ -1,0 +1,66 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+
+#include "abcd/ir/effects.h"
+
+namespace abcd::ir {
+// Positions are relative to the owning method and its current graph.
+// Rewrites keep the original evaluation position, not a global address.
+struct CallSite {
+  std::size_t position, origin;
+};
+enum class TargetSource : std::uint8_t { kImplicit, kDirect, kIndirect };
+enum class CallTransfer : std::uint8_t { kOrdinary, kTail };
+enum class TargetOwner : std::uint8_t { kUnknown, kInternal, kExternal };
+enum class TargetEvidence : std::uint8_t { kUnresolved, kCandidates, kExhaustive };
+
+// The target records retain their own identities and binding domains.
+// An empty, closed set differs from an unresolved lookup. In particular,
+// observing one address never establishes that it is the only possibility.
+template<class Target>
+struct CallTargets {
+  std::span<const Target> entries{};
+  TargetEvidence evidence = TargetEvidence::kUnresolved;
+  constexpr bool NeedsFallback() const { return evidence != TargetEvidence::kExhaustive; }
+  constexpr const Target* Unique() const {
+    return !NeedsFallback() && entries.size() == 1 ? entries.data() : nullptr;
+  }
+};
+
+// Non-owning projection of a known invocation. The operand provider keeps
+// typed roles, implicit inputs and repeated occurrences. Resolution, ABI
+// and effect proofs live outside the instruction and can change separately.
+template<class Inputs, class Phase>
+struct CallView {
+  CallSite site;
+  TargetSource source;
+  CallTransfer transfer;
+  const Inputs& inputs;
+  EffectView<Phase> effects;
+
+  // Verify by occurrence, never by a set of operand identities.
+  template<class Match>
+  constexpr bool MatchReads(std::uint32_t count, Match match) const {
+    if (count != inputs.Count()) return false;
+    for (std::uint32_t ordinal = 0; ordinal < count; ++ordinal) {
+      const auto operand = inputs.At(ordinal);
+      if (!operand || !match(ordinal, *operand)) return false;
+    }
+    return true;
+  }
+
+  constexpr bool HasLocalContinuation() const {
+    return transfer == CallTransfer::kOrdinary &&
+           effects.abrupt != Completion::kAlwaysThrow && effects.abrupt != Completion::kAlwaysFault;
+  }
+  constexpr bool MatchesTransfer(std::size_t origin, TargetSource kind, bool tail) const {
+    return site.origin == origin && source == kind && tail == (transfer == CallTransfer::kTail);
+  }
+};
+}  // namespace abcd::ir

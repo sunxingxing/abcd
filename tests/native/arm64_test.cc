@@ -22,6 +22,7 @@
 #include "abcd/arm64/tag_block.h"
 #include "abcd/arm64/tagged_address.h"
 #include "abcd/elf/image.h"
+#include "abcd/native/call_view.h"
 #include "abcd/native/control_layout.h"
 #include "abcd/native/recover.h"
 #include "abcd/native/vector.h"
@@ -36,6 +37,35 @@ void Check(bool condition, int line) {
   }
 }
 #define CHECK(test) Check((test), __LINE__)
+
+void CallViews() {
+  native::Point point;
+  point.original_word = 17;
+  point.operation = native::Operation{Op::kCall};
+  point.operation->register_target = true;
+  point.target_observed = true;
+  const auto call = native::ProjectCall(point, 2);
+  CHECK(call && call->site.position == 2 && call->HasLocalContinuation());
+  CHECK(call->MatchesTransfer(68, ir::TargetSource::kIndirect, false));
+  CHECK(!call->MatchesTransfer(68, ir::TargetSource::kDirect, false));
+  CHECK(call->effects.Normal().memory.Writes() && call->effects.BeforeAbrupt().memory.Reads());
+  point.operation->op = Op::kTailCall;
+  point.operation->register_target = false;
+  const auto tail = native::ProjectCall(point, 2);
+  CHECK(tail && !tail->HasLocalContinuation() && tail->MatchesTransfer(68, ir::TargetSource::kDirect, true));
+  CHECK(tail->effects.abrupt == ir::Completion::kUnknown);
+  point.operation->op = Op::kLoad;
+  CHECK(!native::ProjectCall(point, 2));
+  const ir::TargetOwner owners[]{ir::TargetOwner::kInternal, ir::TargetOwner::kExternal};
+  ir::CallTargets<ir::TargetOwner> set;
+  CHECK(!set.Unique() && set.NeedsFallback());
+  set = {std::span(owners).first(1), ir::TargetEvidence::kCandidates};
+  CHECK(!set.Unique() && set.NeedsFallback());
+  set.evidence = ir::TargetEvidence::kExhaustive;
+  CHECK(set.Unique() == owners && !set.NeedsFallback());
+  set.entries = owners;
+  CHECK(!set.Unique());
+}
 
 // Export representative words only after their effect assertions ran. The
 // matrix joins these with independent execution probes by Arm encoding ID.
@@ -11014,6 +11044,7 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--probe-profiles")
     return ProbeProfiles();
   if (argc != 1) return 1;
+  CallViews();
   for (unsigned imm = 0; imm <= 0xffff; ++imm) {
     for (const bool breakpoint : {false, true}) {
       const auto word = breakpoint ? 0xd4200000u | (imm << 5) : imm;

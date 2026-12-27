@@ -104,6 +104,16 @@ void ExplicitTargetOrder(const Fixture& fixture) {
 }
 
 void LayerContracts(const Fixture& fixture) {
+  for (const auto* path : {"src/arm64/render.cc", "src/source/tree_printer.cc"}) {
+    fixture.Expect(path, "index.RecoverDispatch(id, targets);", true);
+    fixture.Expect(path, "ResolveSealedCalls(flow, abi, domain);", true);
+    fixture.Expect(path, "view.MatchesTransfer(site, kind, tail);", false);
+  }
+  for (const auto* path : {"src/native/call_index.cc", "src/analysis/call_operands.cc"})
+    fixture.Expect(path, "#include \"abcd/ir/call_view.h\"", false);
+  fixture.Expect("include/abcd/ir/call_view.h", "#include \"abcd/native/call_view.h\"", true);
+  fixture.Expect("tools/native_export.cc", "#include \"abcd/ir/memory_range.h\"", true);
+  fixture.Expect("tools/native_export.cc", "#include \"abcd/artifact/stack_aliases.h\"", false);
   fixture.Expect("src/arm64/render.cc", "native::PlanControl(graph);", true);
   fixture.Expect("src/arm64/render.cc", "auto layout = function.layout;", false);
   for (const auto* layer : {"graph", "abc", "native", "artifact", "analysis", "arm64", "source"}) {

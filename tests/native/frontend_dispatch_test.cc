@@ -442,6 +442,8 @@ void ReadingLocals(const string& cli, const string& compiler) {
   const auto& summary = row.at("call_summary");
   Require(summary.at("calls").size() == 1 &&
           summary.at("calls").at(0).at("target_register") == 3 &&
+          summary.at("calls").at(0).at("target_source") == "indirect" &&
+          summary.at("calls").at(0).at("transfer_resolution") == "unknown" &&
           summary.at("has_return_site") == true &&
           row.at("semantic_verification").at("strict") == false &&
           row.at("semantic_verification").at("refusal") == "unproven_register_target",

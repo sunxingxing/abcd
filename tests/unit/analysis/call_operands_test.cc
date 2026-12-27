@@ -19,6 +19,16 @@ void FixedCalls() {
   effects.write = Accumulator{};
   const auto plan = std::get<CallOperands>(CallOperands::Build(instruction));
   Check(plan.Count() == 4);
+  instruction.pc = abc::CodeOffset{16};
+  instruction.origin = abc::CodeOffset{8};
+  instruction.effects.exceptional = ExceptionalCompletion::kMayThrow;
+  const auto view = plan.View(instruction);
+  Check(view.site.position == 16 && view.MatchesTransfer(8, ir::TargetSource::kIndirect, false));
+  Check(!view.MatchesTransfer(16, ir::TargetSource::kIndirect, false));
+  Check(view.HasLocalContinuation() && view.effects.abrupt == ir::Completion::kMayThrow);
+  Check(view.MatchReads(4, [](auto ordinal, const auto& read) { return ordinal == read.read_ordinal; }));
+  Check(!view.MatchReads(3, [](auto, const auto&) { return true; }));
+  Check(!view.MatchReads(4, [](auto ordinal, const auto&) { return ordinal != 2; }));
   Check(plan.At(0)->role == OperandRole::kCallee);
   Check(plan.At(1)->role == OperandRole::kReceiver);
   for (std::uint32_t i = 2; i < 4; ++i) {
@@ -78,6 +88,7 @@ void SuperCalls() {
     effect.range = RegisterRange{{1}, count}; effect.write = Accumulator{};
     const auto plan = std::get<CallOperands>(CallOperands::Build(instruction));
     Check(plan.Count() == count && !plan.At(count));
+    Check(plan.View(instruction).source == ir::TargetSource::kImplicit);
     for (std::uint32_t i = 0; i < count; ++i) {
       const auto operand = *plan.At(i);
       Check(operand.role == OperandRole::kArgument && operand.read_ordinal == i);

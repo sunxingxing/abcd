@@ -117,7 +117,8 @@ bool Analysis(View token) {
       "PlanControl", "BuildPostdominators", "BuildControlPlan", "BuildControlSkeleton",
       "BuildRecoveryFlow", "BuildDominators", "BuildEdgeDominance", "BuildValueEdgeDominance",
       "BuildExceptionEdgeDominance", "SolveFlowNormalKinds", "AnalyzeFlowNormalKinds",
-      "SolveProjectionDomains"};
+      "SolveProjectionDomains", "ResolveSealedCalls", "RecoverDispatch",
+      "DescribeCalls", "ProveRegisterTargets", "ProveRegisterReads"};
   return calls.contains(token);
 }
 

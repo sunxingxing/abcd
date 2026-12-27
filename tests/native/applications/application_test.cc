@@ -398,6 +398,9 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
               reading.at("effects") == "unknown", row.dump());
       const auto text = cli_fixture::Read(fs::path(dir) / reading.at("path").get<string>());
       for (const auto& edge : reading.at("calls")) {
+        Require(edge.at("target_source") == (edge.contains("target_register") ? "indirect" : "direct") &&
+                edge.at("transfer_owner") == (edge.contains("function") ? "internal" : "unknown") &&
+                edge.at("transfer_resolution") == (edge.contains("target_va") ? "exact" : "unknown"), name);
         const auto site = "site=+" + edge.at("byte_offset").dump() + ");";
         Require(Count(text, site) == 1, name + ": missing or repeated transfer " + site);
       }

@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "abcd/arm64/decode.h"
+#include "abcd/native/call_view.h"
 #include "abcd/native/control_layout.h"
 #include "abcd/native/return_view.h"
 #include "system_register.h"
@@ -3602,7 +3603,9 @@ native::Result Render(const native::StructuredFunction& function) {
         if (plan.open_call_base) {
           const auto slot = call - plan.reading_calls.begin();
           const auto pc = *plan.open_call_base + offset;
-          if (emitted_calls[slot] || call->tail != (o.op == Op::kTailCall) ||
+          const auto view = native::ProjectCall(point, i);
+          const auto kind = call->target_register ? ir::TargetSource::kIndirect : ir::TargetSource::kDirect;
+          if (emitted_calls[slot] || !view || !view->MatchesTransfer(call->offset, kind, call->tail) ||
               (o.register_target ? call->target_register != o.left
                                  : !call->address || call->target_register.has_value() ||
                                    call->address->value != pc + static_cast<std::uint64_t>(o.displacement)))
@@ -3636,17 +3639,19 @@ native::Result Render(const native::StructuredFunction& function) {
       if (!o.symbolic_pc && !o.value)
         return Failure{point.Word(i) * 4, "unresolved_call",
                        artifact::Stage::kRender};
-      if (!plan.dispatch_targets.empty() && o.register_target) {
+      if (!plan.dispatch_targets.entries.empty() && o.register_target) {
         const auto offset = point.Word(i) * 4;
         emit("  switch (" + Reg(o.left, 64) + ") {\n");
-        for (const auto& target : plan.dispatch_targets) {
+        for (const auto& target : plan.dispatch_targets.entries) {
           const auto name = "function_" + to_string(target.function);
           emit("    case " + Constant(target.address, 64) + ": {\n");
           emit("      void " + name + "(RegisterState&);\n");
           emit("      s.x30 = " + ProgramAddress(o, offset + 4) + ";\n");
           emit("      " + name + "(s);\n      break;\n    }\n");
         }
-        emit("    default: return s.incomplete_before(" + to_string(offset) + ");\n  }\n");
+        if (plan.dispatch_targets.NeedsFallback())
+          emit("    default: return s.incomplete_before(" + to_string(offset) + ");\n");
+        emit("  }\n");
         continue;
       }
       if (o.relocated_call)

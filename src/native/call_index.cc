@@ -8,6 +8,7 @@
 
 #include "abcd/graph/strong_components.h"
 #include "abcd/ir/exception_routes.h"
+#include "abcd/native/call_view.h"
 #include "abcd/native/recover.h"
 #include "cleanup_regions.h"
 #include "discovery.h"
@@ -710,9 +711,10 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
       flow.supervisor_calls) return {};
   std::size_t site = SIZE_MAX;
   for (const auto call : flow.calls) {
-    const auto& instruction = *flow.graph[call].operation;
-    if (instruction.op != Op::kCall || instruction.AuthenticatesTarget()) return {};
-    if (!instruction.register_target) continue;
+    const auto view = ProjectCall(flow.graph[call], call);
+    if (!view || !view->HasLocalContinuation() || view->inputs.AuthenticatesTarget()) return {};
+    if (view->source != ir::TargetSource::kIndirect) continue;
+    const auto& instruction = view->inputs;
     if (site != SIZE_MAX || instruction.left >= 32 || instruction.left == target_.roles.zero)
       return {};
     site = call;
@@ -725,7 +727,7 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   // as a summary, or use a candidate's signature to specialize the caller.
   detail::CallEffects effects;
   effects.entry_region = true;
-  effects.dispatch_targets = targets;
+  effects.dispatch_targets = {targets, ir::TargetEvidence::kCandidates};
   if (callback_writes) effects.external_write_sites.push_back(site);
   std::vector<std::size_t> dependencies;
   for (const auto call : flow.calls) {
@@ -776,16 +778,17 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
     const auto& point = flow.graph[i];
     if (!point.operation) continue;
     const auto& op = *point.operation;
-    const auto effects = ProjectEffects(op);
+    const auto view = ProjectCall(point, i);
+    const auto effects = view ? view->effects : ProjectEffects(op);
     const auto memory = effects.normal.Describe().memory;
     result.reads_memory |= memory.Reads();
     result.writes_memory |= memory.Writes();
     result.abrupt_possible |= effects.abrupt != ir::Completion::kImpossible;
     result.has_return_site |= op.op == Op::kReturn;
     result.open_control |= op.TransformsLink() || (op.op == Op::kReturn && op.left != target_.roles.link);
-    if (op.op != Op::kCall && op.op != Op::kTailCall) continue;
-    artifact::ReadingCall call{point.Word(i) * 4, op.op == Op::kTailCall};
-    if (op.register_target) {
+    if (!view) continue;
+    artifact::ReadingCall call{view->site.origin, view->transfer == ir::CallTransfer::kTail};
+    if (view->source == ir::TargetSource::kIndirect) {
       if (op.left >= target_.roles.size || op.left == target_.roles.zero) result.open_control = true;
       call.target_register = op.left;
     } else if (fixed) {
@@ -1274,6 +1277,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     }
     const bool leaf_writer = !proven && !recursive && frame.flow.calls.empty() &&
         frame.effects.has_return_path && !frame.flow.supervisor_calls &&
+        frame.effects.local_stack_transfers &&
         !frame.effects.table && std::holds_alternative<Source>(result);
     if (current && leaf_writer) {
       publish(frame.id, {Summary::kLeafWriter});

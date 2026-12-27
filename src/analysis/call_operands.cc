@@ -93,9 +93,8 @@ std::variant<CallOperands, CallOperandError> CallOperands::Build(
       effect.range->count - 1U > UINT32_MAX - effect.range->first.value)
     return Error::kCount;
   if (!effect.write || !std::holds_alternative<Accumulator>(*effect.write)) return Error::kWrite;
-  for (std::uint32_t i = 0; i < count; ++i) {
-    const auto expected = plan->At(i);
-    if (!expected) return Error::kSlot;
+  const auto call = plan->View(instruction);
+  const bool valid = call.MatchReads(count, [&](std::uint32_t i, const InputOperand& expected) {
     ScalarSlot actual;
     if (i < effect.read_count) actual = effect.reads[i];
     else {
@@ -103,8 +102,9 @@ std::variant<CallOperands, CallOperandError> CallOperands::Build(
       const auto first = effect.range->first.value;
       actual = abc::RegisterId{static_cast<decltype(first)>(first + offset)};
     }
-    if (!SameSlot(actual, expected->value)) return Error::kSlot;
-  }
+    return SameSlot(actual, expected.value);
+  });
+  if (!valid) return Error::kSlot;
   return *plan;
 }
 }  // namespace abcd::analysis

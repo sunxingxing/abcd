@@ -7,7 +7,30 @@
 #include <array>
 #include <utility>
 
+#include "abcd/artifact/stack_aliases.h"
+#include "abcd/ir/memory_range.h"
 #include "scalar_transfer.h"
+
+namespace abcd::artifact {
+void VisitStackConflicts(const CheckedWrite& site, const StackConflictVisitor& visit) {
+  if (site.writes.empty() || site.saves.empty()) return;
+  std::vector<ir::MemoryRange> saves, conflicts;
+  for (const auto& save : site.saves) ir::IncludeRange(saves, {save.begin, save.end});
+  for (std::size_t index = 0; index < site.writes.size(); ++index) {
+    const auto& write = site.writes[index];
+    conflicts.clear();
+    for (const auto save : saves) {
+      const auto bases = save.OverlappingBases({write.begin, write.end});
+      if (!bases) {
+        conflicts.clear();
+        break;
+      }
+      ir::IncludeRange(conflicts, *bases);
+    }
+    for (const auto interval : conflicts) visit(index, interval.begin, interval.end);
+  }
+}
+}  // namespace abcd::artifact
 
 namespace abcd::native {
 namespace {

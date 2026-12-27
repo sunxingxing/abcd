@@ -20,7 +20,7 @@
 #include "abcd/artifact/callback_projection.h"
 #include "abcd/artifact/frontend.h"
 #include "abcd/artifact/return_uses.h"
-#include "abcd/ir/memory_range.h"
+#include "abcd/artifact/stack_aliases.h"
 
 namespace abcd::tools {
 namespace {
@@ -221,26 +221,16 @@ void DescribeStackAliases(Json& observations, const artifact::CheckedSource& che
   for (const auto& site : checked.checked_writes) {
     Json item{{"offset", site.offset}, {"through_call", site.through_call},
               {"known_footprint", !site.writes.empty()}};
-    std::vector<ir::MemoryRange> saves;
     for (const auto& save : site.saves) {
       item["saves"].push_back({{"register", save.reg}, {"begin", save.begin}, {"end", save.end}});
-      ir::IncludeRange(saves, {save.begin, save.end});
     }
     for (const auto& write : site.writes) {
       Json bytes{{"input", write.input}, {"begin", write.begin}, {"end", write.end}};
-      std::vector<ir::MemoryRange> conflicts;
-      for (const auto save : saves) {
-        const auto bases = save.OverlappingBases({write.begin, write.end});
-        if (!bases) {
-          conflicts.clear();
-          break;
-        }
-        ir::IncludeRange(conflicts, *bases);
-      }
-      for (const auto interval : conflicts)
-        bytes["conflicting_input_minus_sp"].push_back({interval.begin, interval.end});
       item["writes"].push_back(std::move(bytes));
     }
+    artifact::VisitStackConflicts(site, [&](std::size_t index, auto begin, auto end) {
+      item.at("writes").at(index)["conflicting_input_minus_sp"].push_back({begin, end});
+    });
     observations["stack_aliases"].push_back(std::move(item));
   }
 }
@@ -562,6 +552,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             Json calls = Json::array();
             for (const auto& call : summary.calls) {
               Json edge{{"byte_offset", call.offset}, {"tail", call.tail}};
+              // Only describe the first transfer here. A local veneer
+              // does not establish the identity of its final implementation.
+              edge["target_source"] = call.target_register ? "indirect" : "direct";
+              edge["transfer_owner"] = call.function ? "internal" : "unknown";
+              edge["transfer_resolution"] = call.address ? "exact" : "unknown";
               if (call.target_register) edge["target_register"] = *call.target_register;
               if (call.address) edge["target_va"] = call.address->value;
               if (call.function) edge["function"] = *call.function;
@@ -818,7 +813,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               targets.push_back({{"function", target.function}, {"address", target.address}});
             entries.at(receiver)["guarded_dispatch"] = {
                 {"path", path}, {"offset", body->offset}, {"target_register", body->target_register},
-                {"targets", std::move(targets)}, {"unknown_target", "incomplete_before"}};
+                {"targets", std::move(targets)}, {"exhaustive", false},
+                {"unknown_target", "incomplete_before"}};
             if (body->checked_registers) {
               auto& dispatch = entries.at(receiver)["guarded_dispatch"];
               dispatch["invalid_return"] = "incomplete_return";

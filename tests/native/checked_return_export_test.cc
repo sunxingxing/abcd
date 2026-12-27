@@ -151,7 +151,14 @@ Examples Mixed() {
        unproven, {}, "tail_dynamic", 8},
       {"phi_writer", "mov x8,x3\ncbz x1,1f\nadd x8,x3,#0\n1: ldr w0,[x8]\nstrb w1,[x8]\nret"},
       {"local_phi", save_link + "add x3,sp,#8\nbl phi_writer\n" + restore_link},
+      // Cold and warm lookups of the same footprint-free leaf must both
+      // reject a derived frame input. A genuine external pointer can use
+      // the guarded return, without publishing that result to the next site.
+      {"cold_frame", save_link + "add x3,sp,#8\nbl phi_conflict\n" + restore_link,
+       unproven, {}, "phi_conflict", 8},
       {"phi_conflict", "mov x8,x3\ncbz x1,1f\nsub x8,x3,#1\n1: ldr w0,[x8]\nstrb w1,[x8]\nret"},
+      {"external_phi", save_link + "bl phi_conflict\n" + restore_link,
+       unproven, {30}, "phi_conflict", 4},
       {"unsafe_phi", save_link + "add x3,sp,#8\nbl phi_conflict\n" + restore_link,
        unproven, {}, "phi_conflict", 8},
       {"truncated_base", "ldr w0,[x3]\nmov w8,w3\nstrb w1,[x8]\nret"},
@@ -380,15 +387,22 @@ Files Export(const string& cli, const string& image, const Examples& examples, b
   }
   manifest.erase("entries");
   Require(manifest == report && rows.size() == examples.size() &&
-              report.at("functions") == examples.size() && report.at("written") == written &&
-              report.at("refused") == examples.size() - written, report.dump());
-  Count(report, "checked_returns", checked);
-  Count(report, "entry_regions", regions);
+              report.at("functions") == examples.size(), manifest.dump() + " vs " + report.dump());
 
   std::set<string> paths{"manifest.json"};
   for (const auto& test : examples) {
     const auto& row = rows.at(test.name);
     const auto id = row.at("id").get<string>();
+    if (row.contains("reading")) {
+      Require(!test.refusal.empty() && row.at("reading").at("path") == id + ".reading.txt" &&
+              row.at("reading").at("executable") == false, row.dump());
+      paths.insert(id + ".reading.txt");
+    }
+    if (row.contains("open_adapter")) {
+      Require(!test.refusal.empty() && row.at("open_adapter").at("path") == id + ".open.inc" &&
+              row.at("semantic_verification").at("strict") == false, row.dump());
+      paths.insert(id + ".open.inc");
+    }
     Require(!row.contains("observations") && !row.contains("diagnostic_only") &&
                 !row.contains("body_interface") &&
                 row.contains("checked_return") == !test.registers.empty() &&
@@ -418,6 +432,10 @@ Files Export(const string& cli, const string& image, const Examples& examples, b
       paths.insert(id + ".entry.inc");
     }
   }
+  Require(report.at("written") == written && report.at("refused") == examples.size() - written,
+          report.dump());
+  Count(report, "checked_returns", checked);
+  Count(report, "entry_regions", regions);
   Files files;
   for (const auto& file : fs::directory_iterator(directory)) {
     const auto path = file.path().filename().string();

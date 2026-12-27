@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "abcd/graph/predicate_graph.h"
+#include "abcd/ir/call_view.h"
 #include "abcd/ir/exception_routes.h"
 #include "abcd/ir/integer_use.h"
 #include "abcd/ir/memory_range.h"
@@ -525,7 +526,7 @@ struct SubobjectUse {
 struct ControlLayout {
   std::span<const artifact::ReadingCall> reading_calls{};
   std::optional<std::uint64_t> open_call_base{};
-  std::span<const artifact::DispatchTarget> dispatch_targets{};
+  ir::CallTargets<artifact::DispatchTarget> dispatch_targets{};
   std::uint32_t dispatch_return_checks = 0;
   std::span<const std::size_t> checked_dependencies{};
   // Disjoint, in lexical order. Each consumes its predicate exactly once.

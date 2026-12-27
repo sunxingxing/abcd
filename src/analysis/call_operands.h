@@ -4,6 +4,8 @@
 #ifndef ABCD_ANALYSIS_CALL_OPERANDS_H_
 #define ABCD_ANALYSIS_CALL_OPERANDS_H_
 
+#include "abcd/analysis/operation_effects.h"
+#include "abcd/ir/call_view.h"
 #include "value_operands.h"
 
 namespace abcd::analysis {
@@ -19,6 +21,15 @@ class CallOperands {
       const SemanticInstruction& instruction);
   [[nodiscard]] std::uint32_t Count() const;
   [[nodiscard]] std::optional<InputOperand> At(std::uint32_t index) const;
+  [[nodiscard]] ir::CallView<CallOperands, LanguagePhase> View(
+      const SemanticInstruction& instruction) const & {
+    const auto* super = std::get_if<SuperRange>(&call_);
+    const bool implicit = super && super->callee == SuperCalleeSource::kInvocationFunction;
+    return {{instruction.pc.value, instruction.origin.value_or(instruction.pc).value},
+            implicit ? ir::TargetSource::kImplicit : ir::TargetSource::kIndirect,
+            ir::CallTransfer::kOrdinary, *this, ProjectEffects(instruction.effects)};
+  }
+  ir::CallView<CallOperands, LanguagePhase> View(const SemanticInstruction&) const && = delete;
  private:
   using Call = std::variant<OrdinaryCall, ReceiverCall, ConstructorCall, SuperRange>;
   explicit CallOperands(Call call) : call_(std::move(call)) {}
