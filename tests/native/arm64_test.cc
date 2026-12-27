@@ -1131,6 +1131,20 @@ void TestOpenOperandEvidence() {
     return std::get<native::Operation>(arm64::Baseline(word, 0));
   };
   // Flip a semantic field while retaining the previously selected operation.
+  for (auto word : {0x39801060u, 0x39c01060u, 0x79800460u, 0x79c00460u,
+                    0xb9800460u, 0xb8a47860u, 0x69400460u, 0x68c10460u}) {
+    auto op = decode(word);
+    CHECK(op.memory.sign && MatchesStateStep(word, op));
+    CHECK(!MatchesStateStep(word ^ (1u << 22), op));
+    op.bits = op.bits == 64 ? 32 : 64;
+    CHECK(!MatchesStateStep(word, op));
+    op = decode(word);
+    op.memory.sign = false;
+    CHECK(!MatchesStateStep(word, op));
+  }
+  CHECK(!MatchesStateStep(0xb9c00460u, decode(0x79c00460u)));
+  CHECK(!MatchesStateStep(0xf9800460u, decode(0xb9800460u)));
+  CHECK(!MatchesStateStep(0x69000460u, decode(0x69400460u)));
   for (auto [word, mask] : std::initializer_list<std::pair<std::uint32_t, std::uint32_t>>{
            {0xf8695903, 0x8000}, {0xb8287941, 0x1000}, {0xb8786937, 0x2000},
            {0x8b294908, 0x400}, {0x1aca0909, 0x400}, {0x1ac82535, 0x400},
@@ -1201,6 +1215,8 @@ void TestOpenControlReplay() {
     const auto diamond = {0xb4000060u, 0xd2800021u, 0x14000002u, 0xd2800041u,
                           0xd63f0060u, 0xd65f03c0u};
     const auto joined = solve(diamond, SIZE_MAX);
+    const auto signed_reads = solve({0x69400460u, 0xd63f0060u, 0x39c01060u, 0xd65f03c0u}, SIZE_MAX);
+    CHECK(signed_reads.Covers(1) && signed_reads.memory_steps == 3);
     CHECK(joined.reachable == 6 && joined.matched == 6 && joined.requests == 1);
     CHECK(solve(diamond, 1).requests == 0);
     CHECK(solve(diamond, 3).requests == 0);

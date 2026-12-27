@@ -332,8 +332,9 @@ void OpenCalls(const string& cli, const string& compiler) {
   Assemble("events", Function("drive",
       "mov x5,x30\nmov x6,#0\n1: mov x30,x3\nmov x0,#0\nblr x30\n"
       ".Lresume: add x6,x6,x0\nsub x4,x4,#1\ncbnz x4,1b\n"
-      "ldr x0,[x2]\nadd x0,x0,x6\nadd x0,x0,x19\nmov x30,x5\nb finish") +
-      Function("finish", "ret") +
+      "ldr x0,[x2]\nadd x0,x0,x6\nadd x0,x0,x19\nmov x30,x5\n"
+      "ldrsb x9,[x2,#8]\nldrsb w10,[x2,#8]\nb finish") +
+      Function("finish", "cmn x9,#128\nb.ne bad\nmov w11,#-128\ncmp x10,x11\nb.ne bad\nret") +
       Function("first", "adr x3,second\nmov x7,#2\nb update") +
       Function("first_stop", "adr x3,terminate_event\nmov x7,#2\nb update") +
       Function("terminate_event", "adr x8,.Lresume\ncmp x8,x30\nb.ne bad\n"
@@ -344,6 +345,7 @@ void OpenCalls(const string& cli, const string& compiler) {
           "add x19,x19,#1\nmov x0,#4\nsub x0,x0,x4\nmov x8,#10\nmul x0,x0,x8\nret") +
       Function("bad", "mov x0,#99\nmov x8,#93\nsvc #0") +
       Function("entry", "ldr x9,[sp]\nsub sp,sp,#16\nmov x1,sp\nmov x2,sp\nmov x7,#7\nstr x7,[x1]\n"
+          "mov w10,#128\nstrb w10,[x2,#8]\n"
           "mov x19,#1\nmov x4,#3\nadr x3,first\ncmp x9,#1\nb.eq 1f\nadr x3,first_stop\n"
           "1: bl drive\nmov x8,#93\nsvc #0"));
   RunChecked({"aarch64-linux-gnu-ld", "-e", "entry", "events.o", "-o", "events"});
@@ -356,9 +358,9 @@ void OpenCalls(const string& cli, const string& compiler) {
   const auto& prefix = drive.at("semantic_verification").at("call_boundary").at("entry_prefix");
   const auto& paths = drive.at("semantic_verification").at("call_boundary").at("normal_paths");
   Require(paths.at("requests") == 2 && paths.at("tail_requests") == 1 &&
-          paths.at("return_sites") == 0 && paths.at("memory_steps") == 1 &&
-          paths.at("matched_steps") == 13 &&
-          paths.at("reachable_steps") == 13, paths.dump());
+          paths.at("return_sites") == 0 && paths.at("memory_steps") == 3 &&
+          paths.at("matched_steps") == 15 &&
+          paths.at("reachable_steps") == 15, paths.dump());
   Require(prefix.at("bytes") == 28 && prefix.at("requests") == 1 &&
           !prefix.at("terminal").get<bool>(), prefix.dump());
   Require(drive.at("refused") == "unproven_register_target" &&
@@ -384,10 +386,12 @@ void OpenCalls(const string& cli, const string& compiler) {
   string addresses;
   for (const auto& name : {"drive", "first", "second", "finish", "first_stop", "terminate_event"})
     addresses += string("constexpr u64 ") + name + " = " + rows.at(name).at("va").dump() + "ull;\n";
-  Write("events.cc", "#include <cstdlib>\nusing u64 = unsigned long long;\n" + addresses + R"(
+  Write("events.cc", "#include <cstdlib>\nusing u32 = unsigned;\nusing u64 = unsigned long long;\n" + addresses + R"(
 struct State {
+  u64 x9=0, x10=0;
   u64 x0=0, x1=8, x2=8, x3=first, x4=3, x5=0, x6=0, x19=1, x30=55, memory=7;
   template<unsigned bits> u64 load_le(u64 address, bool, bool) {
+    if (bits == 8 && address == x2 + 8) return 128;
     if (bits != 64 || address != x1) throw 1;
     return memory;
   }
@@ -409,7 +413,8 @@ struct Environment {
     return events != 2 || mode != 1;
   }
   void tail(State& s, u64 pc, u64 target) {
-    if (pc != drive+48 || target != finish || s.x30 != 55 || s.x0 != 87 ||
+    if (pc != drive+56 || target != finish || s.x30 != 55 || s.x0 != 87 ||
+        s.x9 != 0xffffffffffffff80ull || s.x10 != 0xffffff80ull ||
         events != 3 || ended || mode) throw 1;
     ended = true;
   }

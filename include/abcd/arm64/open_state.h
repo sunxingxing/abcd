@@ -16,23 +16,32 @@ inline bool MatchesPlainAccess(std::uint32_t word, const native::Operation& op) 
   using native::AddressMode;
   const auto& access = op.memory;
   const bool vector = word & (1u << 26);
+  const unsigned size = word >> 30;
+  const bool direction = word & (1u << 22);
+  // For a signed scalar load bit 22 selects W vs X, not load vs store.
+  // LDPSW instead selects two signed words by size and still needs L=1.
+  const bool sign = !vector && (access.pair ? size == 1 : bool(word & (1u << 23)));
+  if (access.sign != sign) return false;
+  if (sign && (access.pair ? !direction : size == 3 || (size == 2 && direction))) return false;
   if (vector) {
     const auto view = access.bits == 128 ? native::RegisterView::kVectorFull
                                          : native::RegisterView::kVectorLow;
     if (!op.PlainDataTransfer() || op.data_view != view || op.bits != access.bits) return false;
-  } else if (!op.PlainIntegerTransfer() || op.bits != (access.bits == 64 ? 64u : 32u)) return false;
-  if (access.register_post_index || access.sign || access.discard_result ||
+  } else {
+    const bool wide = sign ? access.pair || !direction : access.bits == 64;
+    if (!op.PlainIntegerTransfer() || op.bits != (wide ? 64u : 32u)) return false;
+  }
+  if (access.register_post_index || access.discard_result ||
       op.left_extension.width || (access.mode != AddressMode::kRegisterOffset && op.right_extension.width) ||
       access.stack != (op.left == kRegisters.zero) ||
       op.left != ((word >> 5) & 31) || op.dst != (word & 31) ||
-      (op.op == native::Op::kLoad) != bool(word & (1u << 22))) return false;
+      (op.op == native::Op::kLoad) != (sign || direction)) return false;
   const bool load = op.op == native::Op::kLoad;
-  const unsigned size = word >> 30;
   auto mode = AddressMode::kOffset;
   std::int64_t displacement;
   if (access.pair) {
-    if ((word & 0x3a000000u) != 0x28000000u || size == 3 || (!vector && size == 1) ||
-        access.bits != (vector ? 32u << size : size ? 64u : 32u) ||
+    if ((word & 0x3a000000u) != 0x28000000u || size == 3 ||
+        access.bits != (vector ? 32u << size : size == 2 ? 64u : 32u) ||
         access.second != ((word >> 10) & 31) || (load && access.second == op.dst)) return false;
     switch ((word >> 23) & 3) {
       case 1: mode = AddressMode::kPostIndex; break;
@@ -43,8 +52,8 @@ inline bool MatchesPlainAccess(std::uint32_t word, const native::Operation& op) 
     const auto scaled = static_cast<int>((word >> 15) & 127);
     displacement = (scaled >= 64 ? scaled - 128 : scaled) * (access.bits / 8);
   } else {
-    const bool quad = word & (1u << 23);
-    if (quad && (!vector || size != 0)) return false;
+    const bool quad = vector && (word & (1u << 23));
+    if (quad && size != 0) return false;
     const auto scale = quad ? 4u : size;
     if (access.bits != (8u << scale)) return false;
     if ((word & 0x3b200c00u) == 0x38200800u) {
