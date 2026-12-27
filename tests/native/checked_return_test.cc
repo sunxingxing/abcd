@@ -123,6 +123,23 @@ begin translated_writer
   ret
 finish translated_writer
 
+begin sparse_frame
+  sub sp,sp,#32
+  str x30,[sp,#8]
+  mov x0,sp
+  bl sparse_leaf
+  ldr x30,[sp,#8]
+  add sp,sp,#32
+  ret
+finish sparse_frame
+
+begin sparse_leaf
+  strb w1,[x0,#16]
+  strb w2,[x0,#7]
+  add x0,x1,x2
+  ret
+finish sparse_leaf
+
 begin shifted
   add x0,x0,#4
   b writer
@@ -219,6 +236,30 @@ bool same(const RegisterState& a, const RegisterState& b) {
 }
 
 int main() {
+  for (int fault = -1; fault < 4; ++fault) {
+    RegisterState initial;
+    initial.fault = fault;
+    initial.x1 = 203;
+    initial.x2 = 45;
+    auto expected = initial, actual = initial;
+    const auto want = outcome(expected, [](RegisterState& s) {
+      s.sp -= 32;
+      s.store_le<64>(s.sp + 8, s.x30, true, false);
+      s.x0 = s.sp;
+      s.x30 = sparse_return_pc;
+      s.store_le<8>(s.x0 + 16, s.x1, false, true);
+      s.store_le<8>(s.x0 + 7, s.x2, false, true);
+      s.x0 = s.x1 + s.x2;
+      s.x30 = s.load_le<64>(s.sp + 8, true, false);
+      s.sp += 32;
+      return true;
+    });
+    const auto got = outcome(actual, [](RegisterState& s) { run_sparse(s); return true; });
+    if (want != (fault < 0 ? 1 : -1) || want != got || !same(expected, actual)) {
+      std::fprintf(stderr, "sparse writer mismatch at fault %d\n", fault);
+      return 6;
+    }
+  }
   for (bool translated : {false, true}) {
     for (int fault = -1; fault < 6; ++fault) {
       RegisterState initial;
@@ -479,6 +520,13 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
     Require(source && source->stateful.result_bits == 64, "missing independently proven writer");
     Require(local_body() == bodies.at("frame_writer"), "frame writer changed after summary reuse");
     if (!strict_first) {
+      const auto sparse = slots.at("sparse_frame");
+      const auto sparse_start = std::get<artifact::VirtualAddress>(backend.Functions()[sparse].start).value;
+      const auto parent = backend.Recover(sparse);
+      Require(std::holds_alternative<artifact::Source>(parent), "sparse writer rejected");
+      out << std::get<artifact::Source>(backend.Recover(slots.at("sparse_leaf"))).text
+          << std::get<artifact::Source>(parent).text << "\nconstexpr auto run_sparse = function_"
+          << sparse << ";\nconstexpr u64 sparse_return_pc = " << sparse_start + 16 << "ull;\n";
       const auto start = std::get<artifact::VirtualAddress>(backend.Functions()[caller].start).value;
       out << source->text << "\nconstexpr u64 return_pc = " << start + 20 << "ull;\n";
       const auto translated_start =

@@ -30,7 +30,7 @@ struct CallIndex::ProofDirectory {
     std::vector<artifact::ParameterLayout> parameters;
     std::vector<artifact::ElementLayout> elements;
     std::optional<detail::IntegerCallFacts> integers;
-    ir::MemoryRange parameter_writes;
+    std::vector<ir::MemoryRange> parameter_writes;
   };
   static constexpr std::size_t page_size = 64;
   struct Page {
@@ -52,7 +52,7 @@ struct CallIndex::ProofDirectory {
                         std::uint32_t preserved_writes,
                         const Source& source,
                         const std::optional<detail::IntegerCallFacts>& integers,
-                        ir::MemoryRange parameter_writes) {
+                        std::vector<ir::MemoryRange> parameter_writes) {
     auto& slot = pages[id / page_size];
     auto* page = slot.load(std::memory_order_acquire);
     if (!page) {
@@ -65,7 +65,7 @@ struct CallIndex::ProofDirectory {
     if (!record) {
       auto fresh = std::make_unique<const Record>(
           Record{proof, narrow, references, preserved_writes, source.parameter_layouts,
-                 source.element_layouts, integers, parameter_writes});
+                 source.element_layouts, integers, std::move(parameter_writes)});
       if (entry.compare_exchange_strong(record, fresh.get(), std::memory_order_acq_rel))
         record = fresh.release();
     }
@@ -759,7 +759,7 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks) c
     }
   };
   auto publish = [&](std::size_t id, Published result, const Source* source = nullptr,
-                     std::uint32_t writes = UINT32_MAX, ir::MemoryRange parameter_writes = {}) -> Proof {
+                     std::uint32_t writes = UINT32_MAX, std::vector<ir::MemoryRange> parameter_writes = {}) -> Proof {
     if (!summaries_ || (return_checks && id == index)) return {result};
     const bool stateful = source && result.shape == Published::stateful_shape;
     const auto narrow = stateful ? result.inputs & ~source->stateful.wide_inputs : 0u;
@@ -770,12 +770,12 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks) c
       integers = detail::CollectIntegerCallFacts(*source);
     if (!result.TracksPreservedWrites()) writes = UINT32_MAX;
     const bool partial = writes && writes != UINT32_MAX;
-    if (source && (parameter_writes.begin < parameter_writes.end ||
+    if (source && (!parameter_writes.empty() ||
                    partial || narrow || refs || integers || !source->parameter_layouts.empty() ||
                    !source->element_layouts.empty())) {
       const auto& record = proofs_->Install(id, result, static_cast<std::uint16_t>(narrow),
                                            static_cast<std::uint16_t>(refs), writes,
-                                           *source, integers, parameter_writes);
+                                           *source, integers, std::move(parameter_writes));
       Published tag(record.abi.Status());
       tag.shape = Published::extended_shape;
       summaries_[id].store(tag, std::memory_order_release);
@@ -824,8 +824,8 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks) c
     // assume the destination is disjoint from its own stack.
     if (!op.PlainDirectCall()) return false;
     const bool stateful = proof.abi.Status() == Summary::kTailWriter;
-    const auto* range = stateful && proof.record ? &proof.record->parameter_writes : nullptr;
-    if (range && range->begin >= range->end) range = nullptr;
+    std::span<const ir::MemoryRange> ranges;
+    if (stateful && proof.record) ranges = proof.record->parameter_writes;
     if (op.op == Op::kTailCall) {
       if (stateful) caller.forwards_writer = true;
       caller.effects.private_writes = false;
@@ -833,15 +833,15 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks) c
       // The callee itself returns normally, but can modify a caller save.
       // It has no disjoint footprint or private-frame guarantee.
       caller.effects.private_writes = false;
-      range = nullptr;
-    } else if (!caller.flow.derives_stack || (!range && !proof.abi.HasStoreOffset())) {
+      ranges = {};
+    } else if (!caller.flow.derives_stack || (ranges.empty() && !proof.abi.HasStoreOffset())) {
       return false;
     }
     // Ordinary calls still need a footprint proof in the caller's ABI
     // state at every reachable visit, before attaching any local syntax.
     caller.effects.no_abrupt = false;
     proof.Attach(caller.effects, site);
-    if (range) caller.effects.state_calls.back().parameter_writes = range;
+    caller.effects.state_calls.back().parameter_writes = ranges;
     return true;
   };
   auto advance = [&](std::size_t current) -> Step {
@@ -904,11 +904,11 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks) c
       else if (writer->stateful.result_bits && PlainTailWriter(frame))
         proof = Published::From(Summary::kTailWriter, *writer);
       if (proof.Status() != Summary::kUnproven) {
-        const auto& footprint = frame.effects.parameter_writes;
+        auto& footprint = frame.effects.parameter_writes;
         const bool bounded = proof.Status() == Summary::kTailWriter &&
             std::has_single_bit(footprint.input) && footprint.input == proof.StatefulWrites();
         const auto attached = publish(frame.id, proof, writer, UINT32_MAX,
-                                      bounded ? footprint.bytes : ir::MemoryRange{});
+                                      bounded ? std::move(footprint.bytes) : std::vector<ir::MemoryRange>{});
         if (!current) {
           output.emplace(std::move(result));
           return true;

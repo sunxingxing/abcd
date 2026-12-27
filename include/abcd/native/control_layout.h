@@ -326,7 +326,7 @@ struct StateCall {
   const detail::IntegerCallFacts* integers = nullptr;
   // Bounds all possible writes through the sole writable argument of a
   // stateful leaf. Borrowed from the same published record as its signature.
-  const ir::MemoryRange* parameter_writes = nullptr;
+  std::span<const ir::MemoryRange> parameter_writes{};
 
   // The callee uses the architectural state even when it has an explicit
   // signature. Neither address demands alone nor a reader prove this shape.

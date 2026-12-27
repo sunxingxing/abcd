@@ -40,7 +40,21 @@ constexpr auto saved_modified = "preserved_register_modified";
 constexpr auto unproven = "unproven_callee";
 
 Examples Mixed() {
+  const string gap = "sub sp,sp,#32\nstr x30,[sp,#8]\n";
+  const string restore_gap = "ldr x30,[sp,#8]\nadd sp,sp,#32\nret";
   return {
+      // The two writes surround a live link save. Neither a wide envelope
+      // nor checking only the first interval is sufficient.
+      {"gap_local", gap + "mov x3,sp\nbl sparse_writer\n" + restore_gap},
+      {"sparse_writer", "strb w1,[x3,#16]\nstrb w2,[x3,#7]\nmov w0,w1\nret"},
+      {"gap_shift", "add x3,x3,#1\nb sparse_writer"},
+      {"gap_tail", gap + "sub x3,sp,#1\nbl gap_shift\n" + restore_gap},
+      {"gap_first_alias", gap + "mov x3,sp\nbl gap_shift\n" + restore_gap,
+       unproven, {}, "gap_shift", 12},
+      {"gap_last_alias", gap + "sub x3,sp,#1\nbl sparse_writer\n" + restore_gap,
+       unproven, {}, "sparse_writer", 12},
+      {"gap_past_frame", gap + "add x3,sp,#16\nbl sparse_writer\n" + restore_gap,
+       unproven, {}, "sparse_writer", 12},
       // Neither recovery order may turn a conditional result into a callable summary.
       {"before", save_link + "bl guarded\n" + restore_link, unproven, {}, "guarded", 4},
       {"guarded", external, link_modified, {30}},

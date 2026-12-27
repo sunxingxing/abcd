@@ -208,11 +208,11 @@ std::optional<Failure> Propagate(const Graph& flow, State initial, Join join,
   }
   return {};
 }
-// A may-write envelope never establishes initialization. A join or loop
-// replay can widen the interval or permanently revoke its entry origin.
+// May-write intervals never establish initialization. A join or loop
+// replay can widen their union or permanently revoke the entry origin.
 struct ParameterWrites {
   std::uint32_t input = 0;
-  ir::MemoryRange bytes{};
+  std::vector<ir::MemoryRange> bytes;
   void Observe(std::size_t site, const Operation& op, std::uint32_t available,
                std::span<const AddressUse> uses);
   void Forward(const StateCall& call, std::span<const artifact::AddressArgument> arguments);
@@ -357,7 +357,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                          state.entry_inputs;
         first_writer_visit = !call->observed;
         call->observed = true;
-        if ((call->store_bits || call->parameter_writes) && op.op == Op::kCall) writer = &*call;
+        if ((call->store_bits || !call->parameter_writes.empty()) && op.op == Op::kCall) writer = &*call;
         if (effects.return_checks && op.op == Op::kCall && !call->preserves_caller_frame &&
             call->normal.bits && call->inputs.writes) {
           // A stateful writer has no exact footprint. Never turn an
@@ -454,26 +454,26 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                                    std::countr_zero(writer->inputs.writes));
       if (!origin || writer->index_width || effects.cleanup)
         return std::string_view{"unproven_callee"};
-      ir::MemoryRange relative{};
-      if (writer->parameter_writes) {
-        relative = *writer->parameter_writes;
-      } else if (writer->store_displacement) {
-        relative.begin = *writer->store_displacement;
-        relative.end = relative.begin + writer->store_bits / 8;
-      } else {
-        return std::string_view{"unproven_callee"};
+      auto ranges = writer->parameter_writes;
+      ir::MemoryRange single{};
+      const bool definite = ranges.empty();
+      if (definite) {
+        if (!writer->store_displacement) return std::string_view{"unproven_callee"};
+        single.begin = *writer->store_displacement;
+        single.end = single.begin + writer->store_bits / 8;
+        ranges = {&single, 1};
       }
-      const auto written = relative.Translated(std::bit_cast<std::int64_t>(*origin));
-      if (!written) return std::string_view{"unproven_callee"};
       const auto failure = apply();
       if (!failure.empty()) return failure;
-      if (writer->parameter_writes ? !Policy::AllowsFrameWrites(state, *written)
-                                   : !Policy::ApplyFrameStore(state, *written))
-        return std::string_view{"unproven_callee"};
-      // A call is not a plain local store. Block only overlapping frame
-      // slot candidates while preserving disjoint scalar promotion.
-      if (first_writer_visit) frame_accesses.push_back({i, *written});
-      writer->frame_store = !writer->parameter_writes;
+      for (const auto relative : ranges) {
+        const auto written = relative.Translated(std::bit_cast<std::int64_t>(*origin));
+        if (!written || !(definite ? Policy::ApplyFrameStore(state, *written)
+                                   : Policy::AllowsFrameWrites(state, *written)))
+          return std::string_view{"unproven_callee"};
+        // Block only overlapping slots. A gap can contain a live save.
+        if (first_writer_visit) frame_accesses.push_back({i, *written});
+      }
+      writer->frame_store = definite;
       return std::string_view{};
     }
     if (op.ReadsLinkSite()) return apply(nullptr, reads.At(i, Purpose::kLinkSite));
@@ -694,7 +694,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   std::vector<artifact::AddressArgument> arguments;
   if (forwarded && !effects.entry_region)
     arguments = ProjectAddressArguments(flow, reads, Policy::scalar.inputs, layout, roles);
-  if (flow.calls.size() == 1 && calls.size() == 1 && calls.front().parameter_writes &&
+  if (flow.calls.size() == 1 && calls.size() == 1 && !calls.front().parameter_writes.empty() &&
       flow.graph[calls.front().site].operation->op == Op::kTailCall)
     effects.parameter_writes.Forward(calls.front(), arguments);
   // Resolve the operand identity before collecting field uses. Only the

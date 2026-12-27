@@ -29,8 +29,7 @@ void detail::ParameterWrites::Observe(std::size_t site, const Operation& op,
   if (base >= 32 || (previous && previous != (1u << base))) return;
   const auto range = ir::MemoryRange::Project(op.AccessDisplacement(displacement), op.TransferSequence());
   if (!range) return;
-  bytes = previous ? ir::MemoryRange{std::min(bytes.begin, range->begin), std::max(bytes.end, range->end)}
-                   : *range;
+  ir::IncludeRange(bytes, *range);
   input = 1u << base;
 }
 
@@ -41,10 +40,20 @@ void detail::ParameterWrites::Forward(const StateCall& call,
   for (const auto& argument : arguments) {
     if (!argument.write || argument.index.width || argument.base >= 32 ||
         argument.argument >= 32 || call.inputs.writes != (1u << argument.argument)) continue;
-    const auto range = call.parameter_writes->Translated(argument.displacement);
-    if (!range) return;
+    if (input) {
+      input = UINT32_MAX;
+      return;
+    }
+    bytes.reserve(call.parameter_writes.size());
+    for (const auto range : call.parameter_writes) {
+      const auto translated = range.Translated(argument.displacement);
+      if (!translated) {
+        input = UINT32_MAX;
+        return;
+      }
+      bytes.push_back(*translated);
+    }
     input = 1u << argument.base;
-    bytes = *range;
     return;
   }
 }

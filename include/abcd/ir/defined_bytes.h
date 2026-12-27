@@ -23,22 +23,7 @@ class DefinedBytes {
   }
 
   void Define(MemoryRange range) {
-    if (range.begin >= range.end) return;
-    auto first = std::lower_bound(
-        rows_.begin(), rows_.end(), range.begin,
-        [](MemoryRange row, auto start) { return row.end < start; });
-    auto last = first;
-    while (last != rows_.end() && last->begin <= range.end) {
-      range.begin = std::min(range.begin, last->begin);
-      range.end = std::max(range.end, last->end);
-      ++last;
-    }
-    if (first == last) {
-      rows_.insert(first, range);
-    } else {
-      *first = range;
-      rows_.erase(first + 1, last);
-    }
+    IncludeRange(rows_, range);
   }
 
   bool BeginsBefore(MemoryRange::Offset low) const {
