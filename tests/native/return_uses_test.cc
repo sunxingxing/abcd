@@ -325,6 +325,30 @@ void CheckSlices() {
         result.displacement == 16 && result.prefix == *prefixed.prefix &&
         result.members == AddressMembers{total});
   CheckPrefixView(result);
+  // Another caller observes only R + j * 8 + 4. The sign of j has no
+  // bearing on the independently bounded inner selector.
+  Source header{};
+  header.returned_addresses = {{0, 0, 0}};
+  header.local_dereferences = {{0, 8, {4, 32, true, false}, reverse, 4}};
+  const auto writer = Forwarded(Fields(4, {{0, 32, false, true}}), outer);
+  auto bare = prefixed;
+  bare.prefix.reset();
+  const auto data = Forwarded(bare, outer);
+  for (const auto& merged : {Summarize({header, data, writer}), Summarize({writer, data, header}),
+                             Summarize({slice, writer})}) {
+    Check(merged.prefix == AddressMembers{{4, 32, true, true}} && merged.outer_stride == 8 &&
+          merged.stride == 16 && merged.members == AddressMembers{total});
+    CheckPrefixView(merged);
+  }
+  conflict(data, Forwarded(Fields(8, {word}), outer));  // Past the original step.
+  conflict(data, Forwarded(Fields(4, {word}), forward));  // Wrong slice stride.
+  conflict(slice, Forwarded(Fields(2, {word}), outer));  // Overlapping header fields.
+  conflict(data, Forwarded(Fields(0, {word})));  // Absolute, not slice-relative.
+  auto short_header = bare;
+  short_header.displacement = 6;
+  conflict(Forwarded(short_header, outer), header);
+  bare.forward_word_indices = false;
+  conflict(Forwarded(bare, outer), header);
   auto shifted = prefixed;
   shifted.displacement += 16;
   conflict(slice, Forwarded(shifted, reverse));

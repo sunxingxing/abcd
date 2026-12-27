@@ -45,12 +45,14 @@ class ReturnUseIndex {
  private:
   struct Group {
     ReturnUseSummary summary;
-    std::vector<ParameterLayout> runs, prefixes;
+    using Runs = std::vector<ParameterLayout>;
+    Runs runs, prefixes, single;
+    std::uint64_t single_stride = 0;
     bool fixed_origin = false, incomplete = false, conflict = false;
     bool forward_words = true;
-    void Coordinates(std::uint64_t stride, std::int64_t displacement, bool forward,
-                     AddressIndex outer);
-    void ObserveIndex(AddressIndex index, AddressIndex outer = {});
+    Runs& Coordinates(std::uint64_t stride, std::int64_t displacement, bool forward,
+                      AddressIndex outer);
+    Runs& ObserveIndex(AddressIndex index, AddressIndex outer = {});
     void Forward(const LocalAddressUse& use);
     void FinishLayout();
   };

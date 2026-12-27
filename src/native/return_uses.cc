@@ -42,14 +42,21 @@ bool ValidIndex(AddressIndex index) {
 }
 }  // namespace
 
-void ReturnUseIndex::Group::Coordinates(std::uint64_t stride, std::int64_t displacement,
-                                        bool forward, AddressIndex outer) {
+auto ReturnUseIndex::Group::Coordinates(std::uint64_t stride, std::int64_t displacement,
+                                        bool forward, AddressIndex outer) -> Runs& {
   if (!ValidIndex(outer) || (outer.width && !stride)) conflict = true;
   // Fixed accesses are relative to the returned address. Defer classification
   // as a record or header until all consumers have supplied their coordinates.
   if (!stride) {
     fixed_origin = true;
-    return;
+    return prefixes;
+  }
+  // R + i * step can describe a standalone element or a slice header.
+  // Do not constrain an independent inner index with this selector.
+  if (!outer.width && !displacement) {
+    if (single_stride && single_stride != stride) conflict = true;
+    single_stride = stride;
+    return single;
   }
   if (summary.stride && (summary.stride != stride || summary.displacement != displacement ||
                          summary.outer_stride != outer.Stride()))
@@ -60,11 +67,12 @@ void ReturnUseIndex::Group::Coordinates(std::uint64_t stride, std::int64_t displ
   // Only the inner selector can move an element into its own prefix.
   // The outer selector translates both together, even for reverse steps.
   forward_words &= forward;
+  return runs;
 }
 
-void ReturnUseIndex::Group::ObserveIndex(AddressIndex index, AddressIndex outer) {
+auto ReturnUseIndex::Group::ObserveIndex(AddressIndex index, AddressIndex outer) -> Runs& {
   if (!ValidIndex(index)) conflict = true;
-  Coordinates(index.Stride(), 0, index.width == 32 && !index.sign && !index.Subtract(), outer);
+  return Coordinates(index.Stride(), 0, index.width == 32 && !index.sign && !index.Subtract(), outer);
 }
 
 void ReturnUseIndex::Group::Forward(const LocalAddressUse& use) {
@@ -80,10 +88,9 @@ void ReturnUseIndex::Group::Forward(const LocalAddressUse& use) {
       incomplete = true;
       return;
     }
-    if (shape->index.width || shape->index.coefficient) ObserveIndex(shape->index, use.index);
-    else ObserveIndex(use.index);
-    const bool indexed = shape->index.width || use.index.width;
-    if (!conflict) append(indexed ? runs : prefixes, shape->members, shape->displacement);
+    auto& destination = shape->index.width || shape->index.coefficient
+                            ? ObserveIndex(shape->index, use.index) : ObserveIndex(use.index);
+    if (!conflict) append(destination, shape->members, shape->displacement);
     return;
   }
   const auto& elements = std::get<ElementLayout>(use.layout);
@@ -91,10 +98,12 @@ void ReturnUseIndex::Group::Forward(const LocalAddressUse& use) {
     incomplete = true;
     return;
   }
-  Coordinates(elements.stride, elements.displacement, elements.forward_word_indices, use.index);
+  auto& destination = Coordinates(elements.stride, elements.displacement,
+                                  elements.forward_word_indices, use.index);
+  if (elements.prefix && !elements.displacement) conflict = true;
   if (conflict) return;
   // The array anchor is independent of its element-relative fields.
-  append(runs, elements.members, 0);
+  append(destination, elements.members, 0);
   if (elements.prefix) append(prefixes, elements.prefix, 0);
 }
 
@@ -168,10 +177,38 @@ bool CoalesceDirect(AddressMembers& fields) {
   fields.resize(count);
   return true;
 }
+
+// The synthetic index bounds each translated interval. Caller registers
+// and the direction of each physical computation stay at their use sites.
+std::shared_ptr<const AddressMembers> MergeCoordinate(std::vector<ParameterLayout>& runs,
+                                                      AddressMembers& direct, std::uint64_t stride) {
+  if (!direct.empty()) {
+    runs.push_back({0, 0, {}, std::make_shared<const AddressMembers>(std::move(direct)), false});
+    direct.clear();
+  }
+  if (stride)
+    for (auto& run : runs) run.index = {0, 64, false, stride};
+  return native::detail::MergeCallMembers(runs, 0);
+}
 }  // namespace
 
 void ReturnUseIndex::Group::FinishLayout() {
   auto& fields = summary.members;
+  if (!conflict && (!CoalesceDirect(fields) || !CoalesceDirect(summary.prefix))) conflict = true;
+  if (single_stride && !summary.stride) {
+    summary.stride = single_stride;
+    runs.swap(single);
+  } else if (!conflict && single_stride) {
+    // Translate only single-selector fields that fit both their original
+    // element and the prefix of the independently proven inner array.
+    if (single_stride != summary.outer_stride || !forward_words || summary.displacement <= 0) {
+      conflict = true;
+    } else {
+      auto header = MergeCoordinate(single, fields, single_stride);
+      if (!header) conflict = true;
+      else prefixes.push_back({0, 0, {}, std::move(header), false});
+    }
+  }
   if (!summary.stride) {
     fields.swap(summary.prefix);
     runs.swap(prefixes);
@@ -179,18 +216,11 @@ void ReturnUseIndex::Group::FinishLayout() {
     // A fixed access cannot follow a selected slice or an unbounded index.
     conflict = true;
   }
-  if (!conflict && (!CoalesceDirect(fields) || !CoalesceDirect(summary.prefix))) conflict = true;
-  if (!conflict && !summary.prefix.empty())
-    prefixes.push_back({0, 0, {}, std::make_shared<const AddressMembers>(std::move(summary.prefix)), false});
   if (!conflict && !runs.empty()) {
-    if (!fields.empty())
-      runs.push_back({0, 0, {}, std::make_shared<const AddressMembers>(std::move(fields)), false});
-    if (summary.stride)
-      for (auto& run : runs) run.index = {0, 64, false, summary.stride};
-    const auto merged = native::detail::MergeCallMembers(runs, 0);
+    const auto merged = MergeCoordinate(runs, fields, summary.stride);
     if (!merged) conflict = true;
     else if (summary.displacement || !prefixes.empty()) {
-      const auto prefix = native::detail::MergeCallMembers(prefixes, 0);
+      const auto prefix = MergeCoordinate(prefixes, summary.prefix, 0);
       if ((!prefixes.empty() && (!prefix || !forward_words)) ||
           !native::detail::ElementCoordinatesFit(
               summary.stride, *merged, summary.displacement, prefix.get()))

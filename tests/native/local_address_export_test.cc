@@ -159,6 +159,9 @@ constexpr Example examples[] = {
     {"slice_base", "add x0,x0,#128\nret"},
     {"returned_slices", "str x30,[sp,#-16]!\nbl slice_base\nmov w4,#1\nadd x7,x0,w4,uxtw #4\n"
                         "mov w2,#1\nmov w4,#0\nldr x30,[sp],#16\nb header_elements"},
+    // This caller only reads a word at the selected slice origin.
+    {"slice_count", "str x30,[sp,#-16]!\nbl slice_base\nmov w4,#2\nadd x7,x0,w4,uxtw #4\n"
+                    "ldr w0,[x7]\nldr x30,[sp],#16\nret"},
     // The same inner use cannot reconcile callers with and without a slice.
     {"mixed_base", "add x0,x0,#144\nret"},
     {"mixed_single", "str x30,[sp,#-16]!\nbl mixed_base\nmov x3,x0\nmov w2,#1\n"
@@ -448,6 +451,7 @@ void CheckExport(const string& cli) {
       {"header_count", Json::array({result(4, "header_base")})},
       {"returned_double", Json::array({result(4, "double_base")})},
       {"returned_slices", Json::array({result(4, "slice_base")})},
+      {"slice_count", Json::array({result(4, "slice_base")})},
       {"mixed_single", Json::array({result(4, "mixed_base")})},
       {"mixed_double", Json::array({result(4, "mixed_base")})},
   };
@@ -516,6 +520,7 @@ void CheckExport(const string& cli) {
       {"nested_pointer", Json::array({site(0, 4, field(8, 64, "address"))})},
       {"returned_fields", Json::array({site(4, 8, field(0, 32)), site(4, 12, field(8, 64))})},
       {"header_count", Json::array({site(4, 8, field(0, 32))})},
+      {"slice_count", Json::array({slice(site(4, 16, field(0, 32)))})},
       {"returned_index", Json::array({indexed_word})},
       {"array_word", Json::array({indexed_word})},
       {"array_signed", Json::array({signed_word})},
@@ -578,9 +583,10 @@ void CheckExport(const string& cli) {
         {"unclassified", 0}, {"layout", "array"}, {"outer_stride_bytes", 16}, {"stride_bytes", 2},
         {"members", Json::array({field(0, 16, "sign_to_64")})}}},
       {"slice_base",
-       {{"sites", Json::array({observation("returned_slices", 4)})},
+       {{"sites", Json::array({observation("returned_slices", 4), observation("slice_count", 4)})},
         {"unclassified", 0}, {"layout", "array"}, {"outer_stride_bytes", 16}, {"stride_bytes", 16},
-        {"displacement", 8}, {"prefix", prefix}, {"members", Json::array({half})}}},
+        {"displacement", 8}, {"prefix", Json::array({field(0, 32), field(4, 32)})},
+        {"members", Json::array({half})}}},
       {"mixed_base",
        {{"sites", Json::array({observation("mixed_single", 4), observation("mixed_double", 4)})},
         {"unclassified", 0}, {"layout", "incompatible"}}},
