@@ -538,6 +538,20 @@ struct AddressDefinitions {
         forward_word = Arithmetic(argument, name, reg, origin);
         if (projected && origin) {
           const auto& edge = layout.argument_layouts.back();
+          // Check the actual ADD, even behind copies. A reload must use
+          // its returned value. Match the call operand before any offset
+          // applied by the callee, not the final address it reads.
+          if (*origin == Origin::kEntry && argument.displacement > 0 &&
+              !argument.index.width && !argument.indexed && binding.member_address &&
+              !binding.left && op->left == argument.base) {
+            if (layout.scalar_fields & (1u << argument.base)) {
+              if (!projected->origin && projected->fields->size() == 1 &&
+                  projected->fields->front().displacement == argument.displacement)
+                binding.reuse_field_address = true;
+            } else if (layout.Field(argument.base, argument.displacement, {})) {
+              binding.reuse_field_address = true;
+            }
+          }
           // Preserve both coordinates. The local instruction produces the call
           // operand, while the callee owns any remaining displacement.
           if (edge.elements && edge.displacement >= 0 && !argument.index.width &&
@@ -580,16 +594,6 @@ struct AddressDefinitions {
           (layout.complete_fields & (1u << argument.base))) return false;
     }
     const bool forward_word = Operand(argument, name, argument.argument, projected);
-    // Only the instruction consuming the entry itself can share its
-    // prologue address. A reload must still use the value it returned.
-    if (projected && argument.displacement > 0 && !argument.index.width &&
-        !layout.address_fields.empty() && name && name <= layout.scalars.bindings.size()) {
-      auto& binding = layout.scalars.bindings[name - 1];
-      if (binding.member_address && !binding.left &&
-          flow.graph[name - 1].operation->left == argument.base &&
-          layout.Field(argument.base, argument.displacement, {}))
-        binding.reuse_field_address = true;
-    }
     // Each row belongs to one settled address expression. Traverse the
     // shared slice once across all uses, never by enumerating CFG paths
     // or by matching other stores with the same slot or numeric offset.

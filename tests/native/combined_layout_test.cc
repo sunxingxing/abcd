@@ -201,6 +201,11 @@ std::vector<Example> Examples() {
        {{0, 16, true, false, {.sign_to_64 = true, .zero_to_32 = true}}}, {}, {"unsigned_half"}},
       {"local_unsigned_half", "ldrh w8,[x0,#8]\nadd x3,x0,#8\nb signed_half",
        {{8, 16, true, false, {.sign_to_64 = true, .zero_to_32 = true}}}, {}, {"signed_half"}},
+      {"copied_half", "ldrh w8,[x0,#8]\nadd x9,x0,#8\nmov x3,x9\nb signed_half",
+       {{8, 16, true, false, {.sign_to_64 = true, .zero_to_32 = true}}}, {}, {"signed_half"}},
+      {"split_half", "ldrh w8,[x0,#8]\nadd x3,x0,#6\nb shifted_half",
+       {{8, 16, true, false, {.sign_to_64 = true, .zero_to_32 = true}}}, {}, {"shifted_half"}},
+      {"shifted_half", "ldrsh x0,[x3,#2]\nret", {{2, 16, true, false, {.sign_to_64 = true}}}, {}, {}, 0, 3},
       {"same_signed_half", "ldrsh x8,[x0]\nmov x3,x0\nb signed_half",
        {{0, 16, true, false, {.sign_to_64 = true}}}, {}, {"signed_half"}},
       Calls("mixed_half", "cbz x4,1f\nadd x3,x0,#8\nb signed_half\n"
@@ -411,6 +416,14 @@ byte_replace:
   strb w8,[x3]
   b byte_signed
 .size byte_replace,.-byte_replace
+.type byte_advance,%function
+byte_advance:
+  ldrb w8,[x3,#8]
+  add w8,w8,#1
+  strb w8,[x3,#8]
+  add x3,x3,#8
+  b byte_signed
+.size byte_advance,.-byte_advance
 .type byte_signed,%function
 byte_signed:
   ldrsb x0,[x3]
@@ -610,6 +623,16 @@ void Check(const Example& test, const artifact::Source& source, const Slots& slo
       name == "mixed_half" || name == "mixed_runs")
     Require(!source.scalar_fields && source.text.find(" field0{") == string::npos,
             name + ": invented a standalone field\n" + source.text);
+  if (name == "local_unsigned_half" || name == "copied_half") {
+    const auto& text = source.text;
+    Require(text.find("= field0.address;") != string::npos &&
+                text.find("address0 + 8ull") == text.rfind("address0 + 8ull"),
+            name + ": computed the field address again\n" + text);
+  } else if (name == "split_half") {
+    Require(source.text.find("FieldBase<6, 2, 16>") != string::npos &&
+                source.text.find("field0.address") == string::npos,
+            name + ": substituted the callee's final address for its input\n" + source.text);
+  }
   if (name == "local_signed_half" || name == "local_unsigned_half") {
     const bool sign = name == "local_signed_half";
     const string order = big ? "be" : "le";
@@ -713,6 +736,12 @@ std::vector<string> ByteUses(const artifact::Backend& backend, const Slots& slot
     }
     definitions.push_back(std::move(source.text));
   }
+  auto advance = backend.Recover(slots.at("byte_advance"));
+  if (const auto* error = std::get_if<artifact::Failure>(&advance))
+    throw std::runtime_error("byte_advance: " + string(error->reason));
+  auto& text = std::get<artifact::Source>(advance).text;
+  Require(text.find("= field3.address;") != string::npos, "missing forwarded byte field\n" + text);
+  definitions.push_back(std::move(text));
   return definitions;
 }
 
@@ -730,9 +759,11 @@ using u64 = unsigned long long;
 struct RegisterState {
   u64 x0 = 91, x1 = 0x10000007full, x3 = 0x1234, x8 = 99, x30 = 42;
   unsigned byte, fault, expected_sum, count = 0;
+  u64 initial_base = 0x1234;
   void access(u64 address, bool store, bool stack, bool tagged) {
     ++count;
     if (address != 0x1234 || stack || !tagged || count > 3 || store != (count == 2) ||
+        x3 != (count == 3 ? 0x1234 : initial_base) ||
         x0 != 91 || x30 != 42 || x8 != (count == 1 ? 99 : expected_sum)) throw 9u;
     if (fault == count) throw count;
   }
@@ -750,10 +781,11 @@ struct RegisterState {
 )";
   for (const auto& definition : definitions) out << definition << '\n';
   out << R"(
-bool check(void (*run)(RegisterState&), bool update) {
+bool check(void (*run)(RegisterState&), bool update, unsigned offset = 0) {
   for (unsigned initial = 0; initial < 256; ++initial) {
     for (unsigned fault = 0; fault <= 3; ++fault) {
       RegisterState s;
+      s.initial_base = s.x3 = 0x1234 - offset;
       const unsigned sum = update ? initial + 1 : 128;
       s.byte = initial;
       s.fault = fault;
@@ -765,14 +797,16 @@ bool check(void (*run)(RegisterState&), bool update) {
       if (caught != fault || s.count != (fault ? fault : 3) ||
           s.byte != (fault == 1 || fault == 2 ? initial : stored) ||
           s.x8 != (fault == 1 ? 99 : sum) || s.x0 != (fault ? 91 : result) ||
-          s.x1 != 0x10000007full || s.x3 != 0x1234 || s.x30 != 42) return false;
+          s.x1 != 0x10000007full || s.x3 != (fault == 1 || fault == 2 ? s.initial_base : 0x1234) ||
+          s.x30 != 42) return false;
     }
   }
   return true;
 }
 int main() {
   return !check(function_)" << slots.at("byte_increment") << ", true) || !check(function_"
-      << slots.at("byte_replace") << ", false);\n}\n";
+      << slots.at("byte_replace") << ", false) || !check(function_"
+      << slots.at("byte_advance") << ", true, 8);\n}\n";
   out.close();
   cli_fixture::RunChecked({"ccache", "clang", "-std=c++20", "-I", include,
                            "-c", "byte_uses.cc", "-o", "byte_uses.o"});

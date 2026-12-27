@@ -2528,7 +2528,9 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
   // writers still need the original operand below, even when Rd aliases it.
   auto value = child ? SubobjectAddress(plan, child->view)
                : binding.reuse_field_address
-                   ? FieldName(plan, *plan.Field(o.left, static_cast<std::int64_t>(o.value), {})) + ".address"
+                   ? ((plan.scalar_fields & (1u << o.left))
+                          ? "field" + to_string(o.left)
+                          : FieldName(plan, *plan.Field(o.left, static_cast<std::int64_t>(o.value), {}))) + ".address"
                : carry ? carry_value()
                : identity ? std::move(left)
                : element || local_element || computed || joined || slice ? std::move(right)
