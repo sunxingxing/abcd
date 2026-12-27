@@ -1084,7 +1084,7 @@ void ScoreReadArguments(Json& row, const ReadPair& pair, bool recovered) {
     // scores require the actual definition at each independently linked call.
     if (pair.IndependentElements() && correct && (optimized || reloaded) &&
         use.at("callee_layout_match").get<bool>()) {
-      arrays += use.at("local_array").get<bool>();
+      arrays += use.at(optimized ? "entry_array" : "local_array").get<bool>();
       named += expected.displacement && use.at("named_member").get<bool>();
     }
   }
@@ -1159,6 +1159,7 @@ void CheckReadArgumentScores() {
   for (auto& use : uses) {
     use["callee_layout_match"] = true;
     use["local_array"] = true;
+    use["entry_array"] = false;
     use["named_member"] = true;
   }
   auto independent = [&](unsigned arrays, unsigned named, unsigned pairs) {
@@ -1175,14 +1176,16 @@ void CheckReadArgumentScores() {
   uses[1]["consumes_reload"] = false;
   independent(1, 1, 0);
   row["optimization"] = "-O2";
+  independent(0, 2, 0);
+  for (auto& use : uses) use["entry_array"] = true;
   independent(2, 2, 1);
   uses[1]["element"] = "a";
   independent(2, 2, 0);
   uses[1]["element"] = "b";
-  uses[1]["local_array"] = false;
+  uses[1]["entry_array"] = false;
   independent(1, 2, 0);
   check(0, 0, 1);  // The original arithmetic-compatible score is unchanged.
-  uses[1]["local_array"] = true;
+  uses[1]["entry_array"] = true;
   uses[0]["named_member"] = false;
   independent(2, 1, 0);
   uses[0]["named_member"] = true;
@@ -1204,6 +1207,18 @@ void CheckReadArgumentScores() {
 void AssessReadPairRow(Json& row, const ReadPair& pair, bool recovered) {
   auto& metrics = row.at("metrics");
   ScoreReadArguments(row, pair, recovered);
+  const bool entry = pair.IndependentElements() && row.at("optimization") != "-O0";
+  bool shared_view = false;
+  if (entry) {
+    Count(metrics, "local_element_views", 0, 0);
+    if (recovered) {
+      const auto& view = row.at("assessment").at("local_element_view");
+      shared_view = !view.at("uses_local_address_array").get<bool>() &&
+                    view.at("address_arrays") == (1u << pair.calls.front().base) &&
+                    metrics.at("independent_array_pairs").at("matched") == 1;
+    }
+  }
+  Count(metrics, "shared_entry_views", shared_view, entry);
   row["multiple_call_case"] = pair.Conflict() ? "conflict" : pair.calls.front().stride ? "array" : "fields";
   Count(metrics, "multiple_call_execution", row.at("status") == "matched", 1);
   if (!metrics.contains("matching_trials")) Count(metrics, "matching_trials", 0, 8);
@@ -1234,7 +1249,7 @@ void AssessReadPairRow(Json& row, const ReadPair& pair, bool recovered) {
   for (const auto* key : {"multiple_call_rendering", "rendered_read_calls", "read_member_arguments",
                           "shared_element_arguments", "independent_element_pairs", "read_argument_reloads",
                           "local_element_views", "independent_array_arguments", "independent_member_arguments",
-                          "independent_array_pairs",
+                          "independent_array_pairs", "shared_entry_views",
                           "published_stateful_calls", "abi_signature"}) {
     const auto& score = metrics.at(key);
     if (score.at("matched") != score.at("total")) gaps.push_back(key);
@@ -2552,8 +2567,9 @@ int Main(int argc, char** argv) {
       {"independent_element_pairs", "Conflicting indices feed distinct elements, including ordinary arithmetic."},
       {"element_layouts", "Exact per-element member union for calls using independent indices."},
       {"published_element_layouts", "Precision across all functions, including unexpected and duplicate shapes."},
-      {"local_element_views", "Local address arrays without a new entry array declaration."},
-      {"independent_array_arguments", "Linked calls consuming a local subscript of the right base, index and stride."},
+      {"local_element_views", "Unoptimized pairs retaining local address arrays at reload sites."},
+      {"shared_entry_views", "Optimized pairs consuming distinct elements of one immutable entry array."},
+      {"independent_array_arguments", "Linked calls consuming a subscript of the right base, index and stride."},
       {"independent_member_arguments", "Linked calls consuming a named member at the required element offset."},
       {"independent_array_pairs", "Both operands use distinct local elements and named members, including reloads at -O0."},
       {"read_argument_reloads", "Unoptimized calls whose actual argument consumes fresh stack reads of the saved base and any index."},
@@ -2917,7 +2933,8 @@ int Main(int argc, char** argv) {
   require_multiple("independent_element_pairs", 8);
   require_multiple("read_argument_reloads", 12);
   require_multiple("element_layouts", 10);
-  require_multiple("local_element_views", 10);
+  require_multiple("local_element_views", 2);
+  require_multiple("shared_entry_views", 8);
   require_multiple("independent_array_arguments", 20);
   require_multiple("independent_member_arguments", 20);
   require_multiple("independent_array_pairs", 10);
@@ -2964,13 +2981,15 @@ int Main(int argc, char** argv) {
   for (const auto* key : {"element_layouts", "published_element_layouts", "abi_signature", "machine_abi_signature"})
     require_projection(projections, key, 30);
   for (const auto* key : {"single_call_block", "multiple_call_rendering", "multiple_call_conflicts",
-                          "no_local_accesses", "local_element_views", "independent_array_pairs",
+                          "no_local_accesses", "independent_array_pairs",
                           "independent_member_arguments"})
     require_projection(array, key, 10);
   for (const auto* key : {"verified_read_calls", "rendered_read_calls", "address_arguments",
                           "published_address_arguments", "callee_layouts", "independent_array_arguments"})
     require_projection(array, key, 20);
   require_projection(array, "read_argument_reloads", 4);
+  require_projection(array, "local_element_views", 2);
+  require_projection(array, "shared_entry_views", 8);
   for (const auto* key : element_forward_requirements) require_projection(projected, key, 20);
   require_projection(projected, "projected_member_arguments", 20);
   require_projection(projected, "typed_array_origins", 10);

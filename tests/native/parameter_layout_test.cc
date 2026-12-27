@@ -624,8 +624,10 @@ void CheckElements(const Example& example, const artifact::Source& source,
   if (example.arguments.empty() && name != "elements_truncated") return;
   Require(source.address_arguments == example.arguments,
           name + ": changed the original call expressions or access directions");
-  Require(source.parameter_layouts.empty() && source.address_steps.empty() && !source.address_arrays,
-          name + ": inferred a single element position or entry array");
+  Require(source.parameter_layouts.empty() && source.address_steps.empty(),
+          name + ": inferred a single element position");
+  if (!example.elements || example.arguments.front().indexed)
+    Require(!source.address_arrays, name + ": invented an entry array");
   if (name == "elements_truncated")
     Require(!source.forwarded_addresses.Registers(), name + ": truncated pointer survived");
   if (!example.elements) {
@@ -678,13 +680,19 @@ void CheckElements(const Example& example, const artifact::Source& source,
       name == "element_prefixed" || name == "element_cross") return;
   string text = source.text;
   std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; });
-  const string array = "abcd::native::AddressArray<" + std::to_string(example.stride) + ">";
-  const auto first = text.find(array);
-  const auto second = text.rfind(array);
-  Require(source.uses_local_address_array && first < second && text.find(array, first + 1) == second &&
+  const bool reload = name == "element_reload";
+  const string type = "abcd::native::AddressArray<" + std::to_string(example.stride) + ">";
+  const string array = reload ? type : "array1";
+  const string access = reload ? type + "{address1}" : array;
+  const auto first = text.find(access + "[");
+  const auto second = text.rfind(reload ? type : "array1[");
+  Require(source.uses_local_address_array == reload && source.address_arrays == (reload ? 0u : 2u) &&
+              first < second && second != string::npos &&
               text.find("#include\"abcd/native/address_array.h\"") != string::npos &&
-              text.find("array1{") == string::npos,
-          name + ": missing per-site views or invented shared view\n" + source.text);
+              (reload ? text.find("array1{") == string::npos :
+                        text.find("const" + type + "array1{address1};") < first &&
+                        text.find(type) == text.rfind(type)),
+          name + ": incorrect array base sharing\n" + source.text);
   auto call = [&](const string& leaf, const string& operand) {
     return text.find("read_" + std::to_string(slots.at(leaf)) + "(s," + operand + ")");
   };
@@ -713,8 +721,8 @@ void CheckElements(const Example& example, const artifact::Source& source,
                 text.find("returnread_" + std::to_string(slots.at("read_word")) + "(") != string::npos &&
                 text.find("returnread_" + std::to_string(slots.at("read_wide")) + "(") != string::npos,
             name + ": both reader exits must forward their result to the adapter\n" + source.text);
-    const auto word = text.find("element2_address=" + array + "{address1}[index2];");
-    const auto wide = text.find("element4_address=" + array + "{address1}[u64(int(");
+    const auto word = text.find("element2_address=" + access + "[index2];");
+    const auto wide = text.find("element4_address=" + access + "[u64(int(");
     const auto sign = text.find("index4", wide);
     Require(word < call("read_word", "element2_address") &&
                 call("read_word", "element2_address") != string::npos &&
@@ -724,12 +732,11 @@ void CheckElements(const Example& example, const artifact::Source& source,
             name + ": switched or misextended an arm's subscript\n" + source.text);
     return;
   }
-  const bool reload = name == "element_reload";
   const bool offset = name == "element_offsets";
   const string element = reload ? "element4_address" : "element5_address";
   const string argument = offset ? "member_4_address6" : element;
   const auto word = call("read_word", argument);
-  Require(text.find(element + "=" + array + "{address1}[index2];") < word &&
+  Require(text.find(element + "=" + access + "[index2];") < word &&
               first < word && word < second,
           name + ": wrong first element or call order\n" + source.text);
   if (offset)
@@ -746,7 +753,7 @@ void CheckElements(const Example& example, const artifact::Source& source,
             name + ": bypassed the real stack reloads\n" + source.text);
   } else {
     const auto term = offset ? "index4" : "0ull-(index4)";
-    Require(text.find(next + "=" + array + "{address1}[" + term + "];") < wide,
+    Require(text.find(next + "=" + access + "[" + term + "];") < wide,
             name + ": wrong second index or direction\n" + source.text);
   }
 }

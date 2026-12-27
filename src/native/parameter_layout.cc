@@ -270,7 +270,7 @@ struct AddressDefinitions {
   // the reload of an already computed address cannot prove this alone.
   using Origin = ArgumentDefinition::Origin;
   bool Arithmetic(const artifact::AddressArgument& argument, std::uint32_t name, unsigned reg,
-                  std::optional<Origin>& origin) const {
+                  std::optional<Origin>& origin) {
     bool entry_only = true;
     const auto* op = Producer(name, reg);
     if (!op || op->bits != 64 || op->left_extension.width) return false;
@@ -299,8 +299,9 @@ struct AddressDefinitions {
         op->distance >= 64 || term.Stride() != (std::uint64_t{1} << op->distance))
       return false;
     auto& element = bindings[name - 1];
-    if (!Input(name - 1, element.left, op->left, argument.base, 64, entry_only) ||
-        !Input(name - 1, element.right, op->right, term.input, term.width, entry_only)) return false;
+    if (!Input(name - 1, element.left, op->left, argument.base, 64, entry_only)) return false;
+    const bool entry_base = entry_only;
+    if (!Input(name - 1, element.right, op->right, term.input, term.width, entry_only)) return false;
     const auto extension = op->right_extension;
     if (extension.width) {
       if (term.width != extension.width || (term.width < 64 && term.sign != extension.sign)) return false;
@@ -309,6 +310,22 @@ struct AddressDefinitions {
       if (term.width != 64) {
         const auto* word = Producer(element.right, op->right);
         if (term.width != 32 || !word || word->bits != 32) return false;
+      }
+    }
+    const auto base = argument.base;
+    const auto& entry = layout.stateful;
+    if (entry_base && base < first_subscript.size() &&
+        (entry.signature.inputs & entry.roles.addresses & (1u << base)) &&
+        entry.signature.ParameterBits(base) == 64) {
+      const auto& shapes = layout.element_layouts;
+      const auto shape = std::ranges::find(shapes, base, &ElementLayout::base);
+      if (shape != shapes.end() && !shape->displacement && shape->stride == term.Stride()) {
+        auto& first = first_subscript[base];
+        if (!first) first = name;
+        else if (first != name) {
+          bindings[first - 1].entry_array = base + 1;
+          element.entry_array = base + 1;
+        }
       }
     }
     element.element_address = true;
@@ -321,6 +338,7 @@ struct AddressDefinitions {
 
   using FrameSources = RegisterFacts::FrameSources;
   const FrameSources* paths;
+  std::array<std::uint32_t, 8> first_subscript{};
   std::vector<FrameSources::Origin> pending{};
   std::vector<std::uint8_t> expanded{};
   std::vector<std::uint32_t> copies{};

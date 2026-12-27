@@ -30,6 +30,7 @@ class ReadPairExpression {
     // A copy retains the original producer. Renaming scalar arithmetic
     // cannot turn it into an actual subscript or named member definition.
     bool local_array = false;
+    bool entry_array = false;
   };
 
   const ReadArgument& expected_;
@@ -147,7 +148,7 @@ class ReadPairExpression {
     if ((is_member || (arithmetic && copy)) && expected_.displacement > 0 && rhs.size() == 3 &&
         rhs[1] == "+" && rhs[2] == offset_ + "ull" &&
         input.kind == (expected_.stride ? Kind::kElement : Kind::kBase))
-      return {Kind::kMember, input.element, name, 0, input.reload, input.local_array};
+      return {Kind::kMember, input.element, name, 0, input.reload, input.local_array, input.entry_array};
     auto element = [&](Value base, Tokens subscript) -> Value {
       const auto index = Index(subscript);
       if (!index) return {};
@@ -176,6 +177,8 @@ class ReadPairExpression {
     if (!(array || temporary)) return {};
     auto result = element(array ? input : Lookup(rhs[pos - 2]), rhs.subspan(pos + 1, rhs.size() - pos - 2));
     result.local_array = temporary && result.kind == Kind::kElement && Numbered(name, "element", "_address");
+    result.entry_array = array && !input.reload && rhs.front() == "array" + base_ &&
+                         result.kind == Kind::kElement && Numbered(name, "element", "_address");
     return result;
   }
 
@@ -188,7 +191,7 @@ class ReadPairExpression {
   string argument, element, member, failure;
   AddressExpression::Instance instance;
   bool loaded_base = false, loaded_index = false, consumes_reload = false;
-  bool local_array = false, named_member = false, array_base = false;
+  bool local_array = false, entry_array = false, named_member = false, array_base = false;
   bool Matched() const { return failure.empty() && !argument.empty(); }
 
   void Inspect(Tokens tokens, Token helper, bool arithmetic,
@@ -244,7 +247,8 @@ class ReadPairExpression {
         if (input.kind != (expected_.stride ? Kind::kElement : Kind::kBase))
           return reject("wrong_instance_source");
         instance.origin = true;
-        if (!Declare(child, {Kind::kMember, input.element, child, 0, input.reload, input.local_array}))
+        if (!Declare(child, {Kind::kMember, input.element, child, 0, input.reload,
+                             input.local_array, input.entry_array}))
           return reject("shadowed_instance");
       } else if (statement.size() > 4 && statement[0] == "const" && statement[3] == "=") {
         const auto name = statement[2];
@@ -323,6 +327,7 @@ class ReadPairExpression {
         member = value.member;
         element = value.element;
         local_array = value.local_array;
+        entry_array = value.entry_array;
         named_member = instance_argument || array_base ||
                        Numbered(value.member, "member_" + offset_ + "_address", {});
         consumes_reload = value.reload == interval && loaded_base && (!expected_.stride || loaded_index);

@@ -1648,7 +1648,8 @@ void AssessReadPair(Json& report, const ReadPair& pair, const Source& source, co
                           (conflict || evidence.at("step_match").get<bool>());
     expressions.push_back({{"target", wanted.target}, {"argument", use.argument}, {"member", use.member},
                            {"element", use.element}, {"verified", verified}, {"failure", use.failure},
-                           {"local_array", use.local_array}, {"named_member", use.named_member},
+                           {"local_array", use.local_array}, {"entry_array", use.entry_array},
+                           {"named_member", use.named_member},
                            {"instance", use.instance.Report()},
                            {"callee_layout_match", evidence.at("callee_layout_match")},
                            {"base_reload", use.loaded_base}, {"index_reload", use.loaded_index},

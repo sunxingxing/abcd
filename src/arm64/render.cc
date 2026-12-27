@@ -2275,11 +2275,15 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
       right = ElementAddress(element->base);
     }
   } else if (local_element) {
-    // Preserve the actual loads and extensions. The temporary view performs
-    // only the scale and addition, without taking another entry snapshot.
-    argument_arrays->local = true;
     if (o.op == Op::kSub) right = "0ull - (" + right + ")";
-    right = ArrayType(std::uint64_t{1} << o.distance) + "{" + left + "}[" + right + "]";
+    if (binding.entry_array) {
+      const auto base = binding.entry_array - 1;
+      argument_arrays->entries |= 1u << base;
+      right = "array" + to_string(base) + "[" + right + "]";
+    } else {
+      argument_arrays->local = true;
+      right = ArrayType(std::uint64_t{1} << o.distance) + "{" + left + "}[" + right + "]";
+    }
   } else if (entry_index) {
     right += " * " + Constant(std::uint64_t{1} << o.distance, 64);
   } else if (o.right_extension.width && o.distance) {
@@ -3014,6 +3018,9 @@ native::Result Render(const native::StructuredFunction& function) {
           for (const auto& shape : plan.parameter_layouts)
             if (argument_arrays.entries & (1u << shape.base))
               declarations += DeclareArray(shape.base, shape.index.Stride());
+          for (const auto& shape : plan.element_layouts)
+            if (argument_arrays.entries & (1u << shape.base))
+              declarations += DeclareArray(shape.base, shape.stride);
           body.insert(prologue, declarations);
         }
         Source source{std::move(body), count, cleanups ? cleanups->edges.size() : 0,
