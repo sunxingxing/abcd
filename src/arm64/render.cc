@@ -48,6 +48,7 @@ const char* IntegerName(native::ScalarBinding::IntegerRole role) {
     case Role::kSignedQuotient: return "signed_quotient";
     case Role::kUnsignedQuotient: return "unsigned_quotient";
     case Role::kCountdown: return "countdown";
+    case Role::kSignMask: return "sign_mask";
     case Role::kUnknown: return nullptr;
   }
   return nullptr;
@@ -1186,6 +1187,8 @@ string Expression(const Operation& o, string left, const string& right,
     case Op::kUnsignedField:
     case Op::kSignedField:
     case Op::kMergeField:
+      if (o.ArithmeticRightImmediate())
+        return ArithmeticRight(o.bits, left, to_string(o.field.source));
       return FieldExpression(o, left, right);
     case Op::kExtractPair:
       if (!o.symbolic_pc && !o.value) return right;

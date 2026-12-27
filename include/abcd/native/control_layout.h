@@ -118,7 +118,7 @@ struct ScalarBinding {
   // Identifies the operation producing a local, not its storage type.
   enum class IntegerRole : std::uint8_t {
     kUnknown, kSignedHighProduct, kUnsignedHighProduct, kSignedQuotient, kUnsignedQuotient,
-    kCountdown
+    kCountdown, kSignMask
   };
   IntegerRole integer_role : 3 = IntegerRole::kUnknown;
   // This site alone decrements the same-width mutable loop counter.

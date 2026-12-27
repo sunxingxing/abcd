@@ -63,6 +63,17 @@ std::vector<Probe> IntegerProbes() {
   // Shift before combining, including the sign bit and aliased Rd/Rm.
   for (const string reg : {"w", "x"}) {
     const string distance = reg == "w" ? "31" : "63";
+    const string view = reg == "w" ? "u32(int(" : "u64(static_cast<long long>(";
+    const string operands = reg + "9," + reg + "0,";
+    const string consume = "\nadds " + reg + "0," + reg + "9," + reg + "1";
+    result.push_back({"asr " + operands + "#" + distance + consume,
+                      {view, " >> " + distance + ")", "sign_mask"}, {" ^ 1u"}});
+    result.push_back({"asr " + operands + "#7" + consume,
+                      {view, " >> 7)"}, {"sign_mask"}});
+    result.push_back({"sbfx " + operands + "#7,#1" + consume,
+                      {" >> 7", " & 1u"}, {"sign_mask", view}});
+    result.push_back({"lsr " + operands + "#" + distance + consume,
+                      {" >> " + distance}, {"sign_mask", view}});
     const string args = reg + "0," + reg + "1," + reg + "0,";
     for (const string shift : {"lsl", "lsr", "asr", "ror"}) {
       const string op = shift == "ror" ? "eor " : "adds ";

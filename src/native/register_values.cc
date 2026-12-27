@@ -597,9 +597,12 @@ void RecordIntegerOperands(ScalarPlan& plan, std::size_t size, std::size_t site,
   }
 }
 
-ScalarBinding::IntegerRole IntegerResultRole(Op op) {
+ScalarBinding::IntegerRole IntegerResultRole(const Operation& operation) {
   using Role = ScalarBinding::IntegerRole;
-  switch (op) {
+  switch (operation.op) {
+    case Op::kSignedField:
+      return operation.ArithmeticRightImmediate() && operation.field.width == 1
+                 ? Role::kSignMask : Role::kUnknown;
     case Op::kSignedMultiplyHigh: return Role::kSignedHighProduct;
     case Op::kUnsignedMultiplyHigh: return Role::kUnsignedHighProduct;
     case Op::kSDiv: return Role::kSignedQuotient;
@@ -2739,7 +2742,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         const auto bit = std::uint32_t{1} << op.dst;
         // Private SSA definitions have independent names. Only another
         // write to this same visible storage invalidates its initializer.
-        const auto role = IntegerResultRole(op.op);
+        const auto role = IntegerResultRole(op);
         auto& shared = output_roles[op.dst];
         shared = !(outputs & bit) || shared == role ? role : Role::kUnknown;
         if (in_entry && !(outputs & bit))
@@ -2757,7 +2760,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       projection.named_moves = true;
     // Only a role shared by every live definition can name the SSA web.
     const auto role = binding.integer_role == Role::kUnknown
-                          ? IntegerResultRole(flow_.graph[i].operation->op)
+                          ? IntegerResultRole(*flow_.graph[i].operation)
                           : binding.integer_role;
     group.role = !group.name || group.role == role ? role : Role::kUnknown;
     if (!group.name || definition_bits(group.name - 1) < definition_bits(i))
@@ -4062,6 +4065,9 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
         if (!producer.local) {
           producer.local = true;
           producer.write_state = true;
+          // The first use materializes this definition after the forward
+          // walk has already passed its original computation.
+          producer.integer_role = IntegerResultRole(*graph[definition - 1].operation);
         }
       }
       return definition;
@@ -4093,7 +4099,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
         plan[i].publish = !plan[i].local;
         plan[i].local = true;
       }
-      if (plan[i].local) plan[i].integer_role = IntegerResultRole(op.op);
+      if (plan[i].local) plan[i].integer_role = IntegerResultRole(op);
       BindInputs(plan[i], inputs, consume);
       if (previous != end && plan[previous].inline_next) {
         // A private definition can feed a state write as well as a

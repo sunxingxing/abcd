@@ -783,6 +783,11 @@ struct Operation {
   }
   unsigned TransferBytes() const { return TransferSequence().Bytes(); }
   BitField field{};
+  // A signed extraction ending at the original sign bit needs no mask.
+  bool ArithmeticRightImmediate() const {
+    return op == Op::kSignedField && !field.destination && field.source &&
+           field.source < bits && field.width == bits - field.source;
+  }
   Extension left_extension{}, right_extension{};
   bool subtract_offset = false;
   // Source roles are independent, even when both encode the same slot.
