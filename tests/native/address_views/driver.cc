@@ -301,11 +301,13 @@ int main(int argc, char** argv) try {
   probes.push_back({"sub sp,sp,#16\nstr x3,[sp]\nstr x2,[x3]\nldr x8,[sp]\n"
                     "ldrsb x0,[x8,#8]\nadd sp,sp,#16", 32, FaultOrder::AliasedReload});
   // A captured index survives a register change. An opposite direction
-  // between equal accesses must revoke sharing for the entire entry.
+  // between equal accesses must not alias the forward selection.
   const auto selections = probes.size();
   probes.push_back({"add x8,x3,x2,lsl #4\nstr w0,[x8,#8]\nmov x2,#0\nldrsw x1,[x8,#8]", 1});
   probes.push_back({"str x0,[x3,x2,lsl #3]\nsub x8,x3,x2,lsl #3\nldr x1,[x8]\n"
                     "str x0,[x3,x2,lsl #3]", 1});
+  probes.push_back({"sub x8,x3,x2,lsl #3\nstr x0,[x8]\nstr x1,[x3,x2,lsl #3]\n"
+                    "ldr x1,[x8]\nldr x0,[x3,x2,lsl #3]", 1});
   // Same nominal stride, but different widths, transfer ordering or
   // privilege. None is a uniform array of ordinary scalar elements.
   const auto incompatible = probes.size();
@@ -400,8 +402,17 @@ int main(int argc, char** argv) try {
   Require(selected < written && written < loaded && loaded != string::npos &&
               strided.find("array3[") == strided.rfind("array3["), strided);
   const auto& reversed = output[selections + 1].text;
-  Require(reversed.find("const auto element3") == string::npos &&
-              reversed.find("array3[0ull - index2].load_le(s)") != string::npos, reversed);
+  const auto backward = reversed.find("array3[0ull - index2].load_le(s)");
+  Require(reversed.find("const auto element3_1 = array3[index2];") != string::npos &&
+              reversed.find("element3_1.store_le(s, ") < backward &&
+              backward < reversed.rfind("element3_1.store_le(s, ") && backward != string::npos, reversed);
+  const auto& alternating = output[selections + 2].text;
+  Require(alternating.find("const auto element3_1 = array3[index2];") != string::npos &&
+              alternating.find("const auto element3_2 = array3[0ull - index2];") != string::npos &&
+              alternating.find("element3_2.store_le(s, ") < alternating.find("element3_1.store_le(s, ") &&
+              alternating.find("element3_1.store_le(s, ") < alternating.find("element3_2.load_le(s)") &&
+              alternating.find("element3_2.load_le(s)") < alternating.find("element3_1.load_le(s)") &&
+              alternating.find("element3_1.load_le(s)") != string::npos, alternating);
   const Json updated{{"displacement", 4}, {"bits", 8}, {"read", true}, {"write", true},
                      {"uses", {{"zero_to_32", true}, {"update", true}}}};
   Require(update.row.at("parameter_layouts").at(0).at("members") == Json::array({updated}),

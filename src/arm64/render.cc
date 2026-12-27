@@ -1350,8 +1350,10 @@ string Subscript(const native::ControlLayout& plan, unsigned input, const artifa
   return Subscript(input, term, word ? InputIndex(term.input) : IndexExpression(term));
 }
 
-string EntryElement(unsigned base) {
-  return "element" + to_string(base);
+string EntryElement(unsigned base, std::size_t selection = 0) {
+  auto name = "element" + to_string(base);
+  if (selection) name += "_" + to_string(selection);
+  return name;
 }
 
 string StrideLiteral(std::uint64_t stride) {
@@ -1483,6 +1485,12 @@ void DeclareAddressViews(string& body, const native::ControlLayout& plan) {
         if (!remaining) break;
       }
     }
+  }
+  std::size_t selection = 0;
+  for (const auto slot : plan.repeated_elements) {
+    const auto& access = plan.indexed_accesses[slot];
+    body += "  const auto " + EntryElement(access.base, ++selection) + " = " +
+            Subscript(plan, access.base, access.index) + ";\n";
   }
   std::span<const artifact::AddressField> rest = plan.address_fields;
   std::span<const artifact::SubobjectLayout> children = plan.subobjects;
@@ -1700,7 +1708,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const bool indexed = named && plan.NamedIndex(use);
   const auto term = indexed ? use->index : artifact::AddressIndex{};
   const bool array = indexed && (plan.element_arrays & (1u << input));
-  auto origin = array && (plan.shared_elements & (1u << input)) ? EntryElement(input)
+  const auto selection = array ? plan.RepeatedElement(input, term) : 0;
+  auto origin = array && (selection || (plan.shared_elements & (1u << input))) ? EntryElement(input, selection)
                 : array ? Subscript(plan, input, term)
                 : named ? AddressExpression(input, term)
                 : access.stack ? string("s.sp")

@@ -490,6 +490,11 @@ struct ControlLayout {
   // Subset of element_arrays whose consumers use one immutable entry
   // index, including its width, extension and signed coefficient.
   std::uint32_t shared_elements = 0;
+  // For mixed subscripts keep only a representative indexed_accesses
+  // slot for each repeated selection, ordered by base and full index.
+  std::vector<std::size_t> repeated_elements;
+  void PlanRepeatedElements(std::uint32_t mixed);
+  std::size_t RepeatedElement(unsigned base, artifact::AddressIndex index) const;
   // One fixed local interval read and written through this entry. Its
   // coordinates belong to the final parameter layout, not a record.
   std::uint32_t scalar_fields = 0;

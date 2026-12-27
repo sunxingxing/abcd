@@ -480,6 +480,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     return *failure;
   if (rejected_cleanup) return *rejected_cleanup;
   auto layout = PlanControl(flow.graph);
+  std::uint32_t three_or_more = 0;
   layout.addresses = {addresses.reads & candidates, addresses.writes & candidates,
                       addresses.indexed & candidates};
   if (derived) {
@@ -520,8 +521,9 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
           if (stride != memory.bits / 8) layout.strided_fields |= bit;
         } else {
           const auto& first = layout.indexed_accesses[first_access[use.input]];
+          three_or_more |= layout.shared_elements & bit;
+          layout.shared_elements |= bit;
           if (first.index != use.index) distinct_indices |= bit;
-          else layout.shared_elements |= bit;
           if (first.element_bits != memory.bits || first.displacement != offset ||
               first.index.Stride() != stride)
             eligible_arrays &= ~bit;
@@ -675,6 +677,10 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                                                        layout, parameter_sites, derived, distinct_offsets, arguments);
   else if (distinct_offsets && layout.addresses.Registers())
     PlanAddressFields(flow.graph, layout, derived, 0, target.roles);
+  // Two distinct accesses cannot repeat. Record promotion has now
+  // removed every base owned by a multi-field view.
+  if (auto mixed = three_or_more & layout.element_arrays & ~layout.shared_elements)
+    layout.PlanRepeatedElements(mixed);
   for (const auto& shape : layout.parameter_layouts)
     if (shape.through_call && shape.index.width)
       roles.indices |= (1u << shape.index.input) & layout.stateful.signature.inputs;

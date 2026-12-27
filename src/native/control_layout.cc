@@ -5,12 +5,48 @@
 
 #include <algorithm>
 #include <memory_resource>
+#include <tuple>
 
 #include "abcd/graph/ordered_region.h"
 #include "abcd/graph/predicate_graph.h"
 #include "normal_control.h"
 
 namespace abcd::native {
+static auto SelectionKey(unsigned base, artifact::AddressIndex index) {
+  return std::tuple{base, index.input, index.width, index.sign, index.coefficient};
+}
+
+void ControlLayout::PlanRepeatedElements(std::uint32_t mixed) {
+  repeated_elements.clear();
+  for (std::size_t slot = 0; slot < indexed_accesses.size(); ++slot)
+    if (mixed & (1u << indexed_accesses[slot].base)) repeated_elements.push_back(slot);
+  auto key = [&](std::size_t slot) {
+    const auto& access = indexed_accesses[slot];
+    return SelectionKey(access.base, access.index);
+  };
+  std::ranges::sort(repeated_elements, {}, key);
+  std::size_t kept = 0;
+  for (std::size_t i = 0; i < repeated_elements.size();) {
+    const auto first = i++;
+    const auto selection = key(repeated_elements[first]);
+    while (i < repeated_elements.size() && key(repeated_elements[i]) == selection) ++i;
+    if (i - first > 1) repeated_elements[kept++] = repeated_elements[first];
+  }
+  repeated_elements.resize(kept);
+}
+
+std::size_t ControlLayout::RepeatedElement(unsigned base, artifact::AddressIndex index) const {
+  if (repeated_elements.empty()) return 0;
+  const auto it = std::ranges::lower_bound(repeated_elements, SelectionKey(base, index), {},
+      [&](std::size_t slot) {
+        const auto& access = indexed_accesses[slot];
+        return SelectionKey(access.base, access.index);
+      });
+  if (it == repeated_elements.end()) return 0;
+  const auto& access = indexed_accesses[*it];
+  return access.base == base && access.index == index ? 1 + (it - repeated_elements.begin()) : 0;
+}
+
 const SubobjectUse* ControlLayout::SubobjectAt(std::size_t site) const {
   const auto& uses = subobject_uses;
   if (uses.empty()) return nullptr;

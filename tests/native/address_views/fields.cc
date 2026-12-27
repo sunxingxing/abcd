@@ -7,8 +7,10 @@
 #include <cstddef>
 #include <initializer_list>
 #include <iterator>
+#include <map>
 #include <span>
 #include <string_view>
+#include <tuple>
 
 namespace address_views {
 namespace {
@@ -232,13 +234,26 @@ void CheckView(const Recovered& output, bool big) {
     Require(Count(text, header) == 1 && Count(text, "GuestArray<") == 1 &&
                 Count(text, declaration) == 1 && !Count(text, "AddressArray<"), text);
     Ordered(text, {header, declaration, "array3["});
-    const bool shared = SameSelection(accesses);
-    const string owner = shared ? "element3" : "]";
-    Require(Count(text, "array3[") == (shared ? 1 : accesses.size()) &&
-                Count(text, "const auto element3 = array3[") == std::size_t(shared) &&
-                Count(text, owner + ".load_" + suffix + "(s)") + Count(text, owner + ".store_" + suffix + "(s, ") +
-                Count(text, owner + ".load_signed_" + suffix + "<32>(s)") +
-                Count(text, owner + ".load_signed_" + suffix + "<64>(s)") == accesses.size(), text);
+    std::map<std::tuple<unsigned, bool, bool>, std::size_t> counts;
+    for (const auto& access : accesses)
+      ++counts[{access.at("index_bits").get<unsigned>(), access.at("sign_extend").get<bool>(),
+                access.at("subtract").get<bool>()}];
+    auto transfers = [&](const string& owner) {
+      return Count(text, owner + ".load_" + suffix + "(s)") + Count(text, owner + ".store_" + suffix + "(s, ") +
+             Count(text, owner + ".load_signed_" + suffix + "<32>(s)") +
+             Count(text, owner + ".load_signed_" + suffix + "<64>(s)");
+    };
+    std::size_t singles = 0, groups = 0;
+    for (const auto& [key, count] : counts) {
+      if (count == 1) {
+        ++singles;
+        continue;
+      }
+      ++groups;
+      const string owner = counts.size() == 1 ? "element3" : "element3_" + to_string(groups);
+      Require(Count(text, "const auto " + owner + " = array3[") == 1 && transfers(owner) == count, text);
+    }
+    Require(Count(text, "array3[") == counts.size() && transfers("]") == singles, text);
     return;
   }
   Require(!Count(text, "GuestArray<"), text);
