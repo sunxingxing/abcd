@@ -296,6 +296,11 @@ void CheckShiftedPrefixes() {
           op.distance = distance;
           for (unsigned rhs : {1u, 2u}) {
             op.right = rhs;
+            const bool arithmetic = kind != Op::kAddCarry && shift == Shift::kArithmetic &&
+                                    distance && distance < bits - 1;
+            Check(ScalarTransfer::IntegerUsesFor(op, 0).Empty());
+            Check(ScalarTransfer::IntegerUsesFor(op, 1) ==
+                  (arithmetic ? Single(bits, kSigned) : IntegerUses{}));
             const auto copy = ScalarTransfer::PreservedPrefix(op);
             const unsigned width = distance >= 32 ? 32 : distance >= 16 ? 16 : distance >= 8 ? 8 : 0;
             Check(copy.bits == (copies && shift == Shift::kLeft && distance < bits ? width : 0));

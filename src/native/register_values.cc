@@ -618,25 +618,27 @@ bool IndependentOfOperand(const Operation& op, unsigned index,
 // exact instruction, never on the local name assigned to its definition.
 void RecordIntegerOperands(ScalarPlan& plan, std::size_t size, std::size_t site,
                            const Operation& op, const RegisterRoles& roles, std::uint64_t output) {
-  const bool extended = op.op == Op::kAdd || op.op == Op::kSub;
-  const auto use = ScalarTransfer::IntegerUsesFor(op, extended ? 1 : 0);
+  const bool shifted = ScalarTransfer::ArithmeticRightOperand(op);
+  const bool right = shifted || op.op == Op::kAdd || op.op == Op::kSub;
+  const auto use = ScalarTransfer::IntegerUsesFor(op, right ? 1 : 0);
   if (use.Empty()) return;
   if (op.op == Op::kUnsignedMultiplyHigh || op.op == Op::kSignedMultiplyHigh)
     plan.has_high_product = true;
   if (plan.integer_operands.empty()) plan.integer_operands.resize(size);
   auto& operands = plan.integer_operands[site];
-  if (op.op == Op::kSignedField || extended) {
+  if (op.op == Op::kSignedField || right) {
     // Only the replicated sign bits distinguish this operation from
     // zero extension. Replace provisional evidence on every replay.
-    const auto end = extended ? op.distance + op.right_extension.width
-                              : op.field.destination + op.field.width;
+    const auto end = shifted ? op.bits - op.distance
+                   : right ? op.distance + op.right_extension.width
+                           : op.field.destination + op.field.width;
     const auto result_mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
     const auto demanded = output & result_mask;
     // A mask of just the sign and its replicas is not evidence that
     // the shifted magnitude participates in a signed calculation.
-    const bool magnitude = !op.ArithmeticRightImmediate() ||
+    const bool magnitude = !(shifted || op.ArithmeticRightImmediate()) ||
                            (demanded & ((std::uint64_t{1} << (end - 1)) - 1));
-    operands[extended ? 1 : 0] = magnitude && (demanded >> end) ? use : ir::IntegerUses{};
+    operands[right ? 1 : 0] = magnitude && (demanded >> end) ? use : ir::IntegerUses{};
     return;
   }
   if (op.op == Op::kCompareBranch) {
@@ -4217,6 +4219,10 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     if (!inputs) {
       if (Branch(op.op) || op.op == Op::kReturn) return {};
       const auto effect = cursor.At(i, op, roles);
+      // The flag write observes the full arithmetic result even when
+      // the destination register is overwritten before its next read.
+      if (op.flags && ScalarTransfer::ArithmeticRightOperand(op))
+        RecordIntegerOperands(result, graph.size(), i, op, roles, UINT64_MAX);
       if (i + 1 == end && effect.plain_memory && effect.left < 32 && op.left < 32 &&
           (!op.memory.Indexed() || op.right < 32)) {
         store_target = 1u << effect.left;

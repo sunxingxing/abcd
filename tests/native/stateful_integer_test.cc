@@ -87,10 +87,13 @@ std::vector<Probe> IntegerProbes() {
       const string instruction = op + args + shift + " #";
       result.push_back({instruction + distance + "\nadds x0,x0,x1",
                         {token, "add_flags("}, {"lsl(", "lsr(", "asr(", " ror("}});
+      if (shift == "asr") result.back().shift_use = Probe::ShiftUse::Mask;
       // No later flag writer may hide a bad carry or overflow from ADDS.
       if (shift != "ror")
         result.push_back({instruction + "5", {"add_flags(", shift == "lsl" ? " << 5)" : " >> 5)"},
                           {"lsl(", "lsr(", "asr("}});
+      if (shift == "asr")
+        result.back().shift_use = reg == "w" ? Probe::ShiftUse::SignedWord : Probe::ShiftUse::SignedLong;
     }
   }
   // ASRV preserves the sign bit for every count, including counts

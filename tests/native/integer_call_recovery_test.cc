@@ -47,6 +47,11 @@ std::vector<Example> Examples() {
   const Uses aggregate{{0, 64, true, false}, {1, 64, true, false}, {2, 64, false, true}};
 
   return {
+      {"binary_shift_relay", "b binary_shift_caller", 5, {}, {{2, 64, true, false}}, std::nullopt},
+      {"binary_shift_caller", Call("binary_shift_leaf", "mov x1,x2"), 5, {},
+       {{2, 64, true, false}}, std::nullopt},
+      {"binary_shift_narrow", Call("binary_shift_leaf", "mov w1,w2"), 5, {}, {}, std::nullopt},
+      {"binary_shift_leaf", "sub x0,x0,x1,asr #4\nret", 3, surviving, {}, std::nullopt},
       {"shift_relay", "b shift_caller", 4, {}, {{2, 64, true, false}}, std::nullopt},
       {"shift_caller", Call("shift_leaf", "mov x0,x2"), 4, {}, {{2, 64, true, false}}, std::nullopt},
       {"shift_narrow", Call("shift_leaf", "mov w0,w2"), 4, {}, {}, std::nullopt},

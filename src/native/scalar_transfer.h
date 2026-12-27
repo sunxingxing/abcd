@@ -23,6 +23,26 @@ struct ScalarTransfer {
   std::array<unsigned, max_inputs> inputs{};
   unsigned count = 0;
 
+  // Only the right operand of these operations has an encoded shift.
+  // Keep a sign mask distinct from a shifted signed value.
+  static bool ArithmeticRightOperand(const Operation& op) {
+    if (!op.distance || op.shift != Shift::kArithmetic || op.immediate ||
+        (op.bits != 32 && op.bits != 64) || op.distance >= op.bits - 1 ||
+        op.left_extension.width || op.right_extension.width) return false;
+    switch (op.op) {
+      case Op::kAdd:
+      case Op::kSub:
+      case Op::kAnd:
+      case Op::kAndNot:
+      case Op::kOr:
+      case Op::kOrNot:
+      case Op::kXor:
+      case Op::kXorNot:
+        return true;
+      default: return false;
+    }
+  }
+
   // Classify logical reads before mapping them to possibly overlapping slots.
   static ir::IntegerUses IntegerUsesFor(const Operation& op, unsigned operand) {
     using Interpretation = ir::IntegerInterpretation;
@@ -31,6 +51,10 @@ struct ScalarTransfer {
         op.left_stack || op.right_stack)
       return {};
     ir::IntegerUses uses;
+    if (operand == 1 && ArithmeticRightOperand(op)) {
+      uses.Observe(op.bits, Interpretation::kSigned);
+      return uses;
+    }
     if (op.op == Op::kAdd || op.op == Op::kSub) {
       const auto ext = op.right_extension;
       if (operand == 1 && !op.left_extension.width && ext.sign &&
