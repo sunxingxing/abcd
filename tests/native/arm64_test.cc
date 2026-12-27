@@ -8291,6 +8291,50 @@ void TestMultiRegisterMemoryChains() {
   reject(MemoryCode({add2, sub4, store4, store4, ret}));
 }
 
+void TestLoadedScalarArrays() {
+  using namespace artifact;
+  const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
+  auto recover = [&](std::initializer_list<std::uint32_t> words) {
+    const auto bytes = MemoryCode(words);
+    return std::get<Source>(native::Recover<abi::Aapcs64>(bytes, target));
+  };
+  constexpr auto pointer = 0xf9400403u;  // LDR X3,[X0,#8]
+  constexpr auto indexed = 0xb8647860u;  // LDR W0,[X3,X4,LSL #2]
+  constexpr auto scaled = 0x8b040c65u;   // ADD X5,X3,X4,LSL #3
+  constexpr auto wide = 0xf94000a0u;     // LDR X0,[X5]
+  constexpr auto word = 0xb94000a0u;     // LDR W0,[X5]
+  constexpr auto ret = 0xd65f03c0u;
+  const auto direct = recover({pointer, indexed, ret});
+  CHECK(direct.pointee_layouts.size() == 1 && direct.pointee_layouts.front().stride == 4);
+  const auto body = CompactMemoryText(direct.text);
+  const auto view = body.find("constabcd::native::GuestArray<32>elements1{loaded_address1};");
+  const auto index = body.find("elements1[");
+  const auto read = body.find("].load_le(s)");
+  CHECK(body.find("constu64loaded_address1=") < view && view < index &&
+        index < read && read != std::string::npos && index == body.rfind("elements1["));
+  CHECK(body.find("s.load_le<32>(") == std::string::npos);
+
+  const auto computed = recover({pointer, scaled, wide, ret});
+  CHECK(computed.pointee_layouts.size() == 1 && computed.pointee_layouts.front().stride == 8);
+  const auto text = CompactMemoryText(computed.text);
+  const auto address = text.find("constautoitem2=elements1[");
+  const auto extract = text.find("s.x5=item2.address;");
+  const auto load = text.find("item2.load_le(s)");
+  CHECK(text.find("constabcd::native::GuestArray<64>elements1{loaded_address1};") < address &&
+        address < extract && extract < load && load != std::string::npos &&
+        text.find("elements1[") == text.rfind("elements1["));
+
+  // A partial element and a direct ABI argument have no loaded scalar array view.
+  const auto partial = recover({pointer, scaled, word, ret});
+  CHECK(partial.local_dereferences.size() == 1 && partial.pointee_layouts.empty());
+  CHECK(partial.text.find("GuestArray<") == std::string::npos &&
+        partial.text.find("s.load_le<32>(") != std::string::npos);
+  const auto entry = recover({indexed, ret});
+  CHECK(entry.local_dereferences.empty() && entry.pointee_layouts.empty());
+  CHECK(entry.text.find("GuestArray<") == std::string::npos &&
+        entry.text.find("s.load_le<32>(") != std::string::npos);
+}
+
 void TestConsecutiveMemoryReads() {
   using namespace artifact;
   const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
@@ -10563,6 +10607,7 @@ int main(int argc, char** argv) {
   TestPrivateStatefulCopies();
   TestScalarWriterChains();
   TestMultiRegisterMemoryChains();
+  TestLoadedScalarArrays();
   TestConsecutiveMemoryReads();
   TestOneSidedMemoryUpdates();
   TestMemoryLoops();

@@ -58,13 +58,18 @@ Examples Cases() {
   const auto put_word = Member(8, 32, false, true);
   const auto wide = Member(8, 64, true, false);
   const auto signed_word = Member(4, 32, true, false, "sign_to_64");
-  auto element = [](unsigned use, const Json& field) {
-    auto site = Indexed(Site(0, use, field), 4, 32, true, 16);
+  auto element = [](unsigned use, const Json& field, unsigned stride = 16) {
+    auto site = Indexed(Site(0, use, field), 4, 32, true, stride);
     site["index_offset"] = 4;
     site["subtract"] = true;
     return site;
   };
   return {
+      // Both transfers use the address calculated before W4 changes.
+      {"computed_half", {"ldr x8,[x3]\nsub x8,x8,w4,sxtw #1\nadd w4,w4,#1\n"
+                         "ldrsh x0,[x8]\nstrh w1,[x8]\nret",
+                         Json::array({element(12, half, 2), element(16, put_half, 2)}),
+                         Json::array({Layout(0, 2, Json::array({Member(0, 16, true, true, "sign_to_64")}))})}},
       {"computed", {"ldr x8,[x3,#8]\nsub x8,x8,w4,sxtw #4\nadd w4,w4,#1\n"
                     "ldr w9,[x8]\nldr x0,[x8,#8]\nret",
                     Json::array({element(12, word), element(16, wide)}),
@@ -152,6 +157,15 @@ void CheckBody(const Json& row, const Example& example) {
   const auto path = body.at(example.checked ? "path" : "source").get<string>();
   const auto text = Read(std::filesystem::path("out") / path);
   const bool array = !example.layouts.empty() && example.layouts.at(0).at("stride_bytes") != 0;
+  const bool scalar_array = array && example.layouts.at(0).at("members").size() == 1;
+  Require((text.find("GuestArray<") != string::npos) == scalar_array, text);
+  if (scalar_array) {
+    const auto header = text.find("#include \"abcd/native/guest_field.h\"");
+    const auto load = text.find("const u64 loaded_address1 = ");
+    const auto view = text.find("const abcd::native::GuestArray<16> elements1{loaded_address1};");
+    Require(header < load && load < view && view < text.find("elements1[") &&
+                text.find("AddressArray<2>") == string::npos, text);
+  }
   Require((text.find("loaded_address") != string::npos) == !example.sites.empty() &&
               (text.find("pointee") != string::npos) == (!example.layouts.empty() && !array) &&
               (text.find("elements1[") != string::npos) == array, text);
@@ -174,6 +188,15 @@ void CheckBody(const Json& row, const Example& example) {
     const auto last = text.find(".field_8.load_le(s)");
     Require(index == text.rfind("elements1[") && index < first && first < last && last != string::npos &&
                 !row.contains("indexed_accesses"), row.dump() + text);
+  } else if (row.at("symbol") == "computed_half") {
+    const auto index = text.find("const auto item2 = elements1[");
+    const auto address = text.find("s.x8 = item2.address;");
+    const string field = "item2";
+    const auto load = text.find(field + ".load_signed_le<64>(s)");
+    const auto store = text.find(field + ".store_le(s, ");
+    Require(index < address && address < load && load < store && store != string::npos &&
+                text.find("elements1[") == text.rfind("elements1[") &&
+                !row.contains("indexed_accesses"), row.dump() + text);
   } else if (array) {
     // Only the first load indexes an entry argument. The pointer read
     // there is indexed twice through W12, with no new ABI input.
@@ -181,10 +204,15 @@ void CheckBody(const Json& row, const Example& example) {
                       {"index_register", 4}, {"index_bits", 32}, {"sign_extend", false},
                       {"subtract", false}, {"stride_bytes", 8},
                       {"members", Json::array({Member(0, 64, true, false, "address")})}};
+    const auto first = text.find("elements1[");
+    const auto load = text.find("].load_signed_le<64>(s)");
+    const auto second = text.rfind("elements1[");
+    const auto store = text.find("].store_le(s, ");
     Require(row.at("parameter_layouts") == Json::array({source}) &&
                 row.at("indexed_accesses").size() == 1 &&
                 row.at("indexed_accesses").at(0).at("index_register") == 4 &&
-                text.find("elements1[") != text.rfind("elements1["), row.dump() + text);
+                first < load && load < second && second < store && store != string::npos &&
+                text.find("elements1[", first + 1) == second, row.dump() + text);
   }
   if (row.at("symbol") == "checked_reload")
     Require(text.find("loaded_address4 = s.load_le<64>(") < text.find("pointee4.field_0.load_signed_le<64>(s)") &&

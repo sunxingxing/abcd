@@ -863,13 +863,14 @@ void PlanPointees(const Flow& flow, const RegisterFacts& facts, ControlLayout& l
     if (count && members.empty()) continue;
     const auto combined = stride && nargs ? CallElementMembers(layout, args, members, index) : nullptr;
     if (combined) members = *combined;
-    if (members.empty() || (members.size() == 1 && members.front().bits / 8 != stride)) continue;
+    artifact::PointeeLayout candidate{root, stride, std::move(members)};
+    if (candidate.members.size() < 2 && !candidate.ScalarElementBits()) continue;
     const auto slot = layout.pointee_layouts.size();
     for (const auto* field : fields)
       if (field->index_offset) layout.pointee_elements.push_back({*field->index_offset, slot});
     if (combined)
       for (auto arg : args) layout.pointee_elements.push_back({*calls[arg].index_offset, slot});
-    layout.pointee_layouts.push_back({root, stride, std::move(members)});
+    layout.pointee_layouts.push_back(std::move(candidate));
   }
   // Keep indexed operands in the grouping so a mixed call-only root
   // cannot manufacture a fixed type by discarding a dynamic observation.

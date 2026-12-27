@@ -631,9 +631,11 @@ void CheckExport(const string& cli) {
                         {"members", array ? Json::array({member}) : pair}};
       Require(body.at("pointee_layouts") == Json::array({layout}), body.dump());
       if (array) {
-        const auto view = text.find("AddressArray<4> elements2{returned_address2};");
-        const auto load = text.find("s.load_le<32>(elements2[");
-        Require(view < load && load != string::npos, text);
+        const auto view = text.find("GuestArray<32> elements2{returned_address2};");
+        const auto index = text.find("elements2[");
+        const auto load = text.find(name == "array_signed" ? "].load_signed_le<64>(s)" : "].load_le(s)");
+        Require(view < index && index < load && load != string::npos &&
+                    index == text.rfind("elements2["), text);
       } else {
         const auto view = text.find("pointee2{{returned_address2}, {returned_address2 + 8ull}};");
         const auto first = text.find("pointee2.field_0.load_le(s)");

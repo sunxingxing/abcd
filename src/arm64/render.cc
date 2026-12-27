@@ -803,7 +803,7 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
     const auto& binding = plan.scalars.bindings[name - 1];
     if (!plan.pointee_elements.empty() && binding.left) {
       const auto offset = function.graph[name - 1].Word(name - 1) * 4;
-      if (const auto* element = ElementAt(plan, offset); element && element->members.size() > 1)
+      if (ElementAt(plan, offset))
         return ElementName(offset) + ".address";
     }
     if (binding.carried_address) {
@@ -1510,6 +1510,8 @@ string ElementType(const artifact::PointeeLayout& layout) {
 // No element index or guest memory request is evaluated here.
 string DeclarePointee(const artifact::PointeeLayout& layout, const string& origin) {
   const auto name = PointeeName(layout);
+  if (const auto bits = layout.ScalarElementBits())
+    return "  const abcd::native::GuestArray<" + to_string(bits) + "> " + name + "{" + origin + "};\n";
   if (layout.stride) {
     string declaration = "  const " + ArrayType(layout.stride) + " " + name + "{" + origin + "};\n";
     if (layout.members.size() > 1) {
@@ -1690,11 +1692,15 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       !literal && (!access.stack || access.Writeback() || access.Indexed());
   const auto* field = named && !slot ? plan.TransferField(op, use) : nullptr;
   const bool local_field = pointee && (!pointee->stride || (index_offset && pointee->members.size() > 1));
-  const bool typed = field || local_field || record;
+  const auto element_bits = pointee ? pointee->ScalarElementBits() : 0;
+  const bool typed = field || local_field || record || element_bits;
   const bool signed_field = typed && load && access.sign && access.bits < op.bits;
   string call;
   if (typed) {
-    if (local_field || record) {
+    if (element_bits) {
+      // Reuse the selected field, even if the physical index has changed.
+      call = index_offset ? ElementName(*index_offset) : adjusted;
+    } else if (local_field || record) {
       call = record ? RecordName(*record)
                       : index_offset ? ElementName(*index_offset) : PointeeName(*pointee);
       call += ".field_" + to_string(op.AccessDisplacement());
@@ -2193,7 +2199,9 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
     const auto name = binding.destination ? binding.destination : index + 1;
     // Keep the address and its fields in a single local. Physical register
     // publication and any non-field consumers read this same address.
-    if (computed && computed->members.size() > 1)
+    if (computed && computed->ScalarElementBits())
+      return "const auto " + ElementName(function.graph[index].Word(index) * 4) + " = " + value + ";";
+    if (computed)
       return "const " + ElementType(*computed) + " " + ElementName(function.graph[index].Word(index) * 4) +
              "{" + value + "};";
     if (binding.local || binding.initialize) {
@@ -2445,7 +2453,7 @@ string SourcePrelude(const Source& source) {
     prelude += "#include \"abcd/native/address_array.h\"\n";
   if (!source.address_fields.empty() || !source.reloaded_pointee_layouts.empty() ||
       !source.call_pointee_layouts.empty() ||
-      std::ranges::any_of(source.pointee_layouts, [](const auto& layout) { return layout.members.size() > 1; }))
+      !source.pointee_layouts.empty())
     prelude += "#include \"abcd/native/guest_field.h\"\n";
   if (!source.subobject_instances.empty())
     prelude += "#include \"abcd/native/guest_subobject.h\"\n";

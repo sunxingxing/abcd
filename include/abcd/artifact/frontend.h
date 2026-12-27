@@ -269,6 +269,13 @@ struct PointeeLayout {
   std::size_t definition;
   std::uint64_t stride;
   AddressMembers members;
+
+  // A single partial observation does not prove a scalar element.
+  unsigned ScalarElementBits() const {
+    if (!stride || members.size() != 1 || members.front().displacement) return 0;
+    const auto bits = members.front().bits;
+    return (bits == 8 || bits == 16 || bits == 32 || bits == 64) && bits / 8 == stride ? bits : 0;
+  }
 };
 // A record type observed through multiple distinct loads of one frame
 // definition. Store and definitions are physical byte offsets in the body.

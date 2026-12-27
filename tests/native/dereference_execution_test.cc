@@ -66,6 +66,12 @@ struct Call {
   bool returns_address = false;
 };
 
+struct ScalarArray {
+  unsigned bits;
+  unsigned evaluations;
+  unsigned definition = 0;  // Byte offset of the pointer load.
+};
+
 struct Probe {
   string name;
   std::vector<Step> steps;
@@ -75,6 +81,7 @@ struct Probe {
   Json reloaded = Json::array();
   std::vector<std::uint64_t> inputs4{registers[4]};
   std::optional<Call> call{};
+  std::optional<ScalarArray> scalar_array{};
 };
 
 std::vector<Probe> Probes(bool big) {
@@ -98,14 +105,47 @@ std::vector<Probe> Probes(bool big) {
         "pointee1.field_8.load_" + order, "pointee1.field_16.store_" + order}},
       // The upper word is garbage. SXTW turns the first index into -1;
       // the intervening W write makes it +1 for both later requests.
-      {"signed_indices",
-       {{"ldr x6,[x3,#8]"}, {"ldrsh x0,[x6,w2,sxtw #1]"},
-        {"strh w1,[x6,w2,sxtw #1]", "add w2,w2,#2"}, {"ldrsh w4,[x6,w2,sxtw #1]"}},
-       {"const u64 loaded_address1 =", "AddressArray<2> elements1", "elements1[", "elements1[", "elements1["}},
-      {"unsigned_indices",
-       {{"ldr x6,[x3,#8]"}, {"ldr w0,[x6,w4,uxtw #2]"},
-        {"str w1,[x6,w4,uxtw #2]", "add w4,w4,#1"}, {"ldrsw x4,[x6,w4,uxtw #2]"}},
-       {"const u64 loaded_address1 =", "AddressArray<4> elements1", "elements1[", "elements1[", "elements1["}},
+      {.name = "signed_indices",
+       .steps = {{"ldr x6,[x3,#8]"}, {"ldrsh x0,[x6,w2,sxtw #1]"},
+                 {"strh w1,[x6,w2,sxtw #1]", "add w2,w2,#2"}, {"ldrsh w4,[x6,w2,sxtw #1]"}},
+       .ordered = {"elements1[", "].load_signed_" + order + "<64>(s)", "s.x2 = ",
+                   "elements1[", "].store_" + order + "(s, ",
+                   "elements1[", "].load_signed_" + order + "<32>(s)"},
+       .scalar_array = ScalarArray{16, 3}},
+      {.name = "unsigned_indices",
+       .steps = {{"ldr x6,[x3,#8]"}, {"ldr w0,[x6,w4,uxtw #2]"},
+                 {"str w1,[x6,w4,uxtw #2]", "add w4,w4,#1"}, {"ldrsw x4,[x6,w4,uxtw #2]"}},
+       .ordered = {"elements1[", "].load_" + order + "(s)", "s.x4 = ",
+                   "elements1[", "].store_" + order + "(s, ",
+                   "elements1[", "].load_signed_" + order + "<64>(s)"},
+       .scalar_array = ScalarArray{32, 3}},
+      // Byte indices 3 and 4 select offsets 83 and 84. The last load
+      // replaces its own index and must zero-extend the stored byte.
+      {.name = "byte_indices",
+       .steps = {{"ldr x6,[x3,#8]"}, {"ldrsb w0,[x6,x9]"},
+                 {"strb w1,[x6,x9]", "add x9,x9,#1"}, {"ldrb w9,[x6,x9]"}},
+       .ordered = {"elements1[", "].load_signed_" + order + "<32>(s)", "s.x9 = ",
+                   "elements1[", "].store_" + order + "(s, ", "elements1[", "].load_" + order + "(s)"},
+       .scalar_array = ScalarArray{8, 3}},
+      // Signed -1 and unsigned +1 select aligned doublewords at 72 and 88.
+      // Only the index uses W4. The full X4 is stored and read back into X6.
+      {.name = "wide_indices",
+       .steps = {{"ldr x6,[x3,#8]"}, {"ldr x0,[x6,w2,sxtw #3]"},
+                 {"str x4,[x6,w4,uxtw #3]"}, {"ldr x6,[x6,w4,uxtw #3]"}},
+       .ordered = {"elements1[", "].load_" + order + "(s)", "elements1[", "].store_" + order + "(s, ",
+                   "elements1[", "].load_" + order + "(s)"},
+       .scalar_array = ScalarArray{64, 3}},
+      // Capture 80 + (-1)*2 before changing W2 to +1. Each access still
+      // uses the original halfword at 78, even when the last load kills X7.
+      {.name = "saved_halfword_address",
+       .steps = {{"ldr x6,[x3,#8]"},
+                 {"ldrsh x0,[x7]", "add x7,x6,w2,sxtw #1\nadd w2,w2,#2"},
+                 {"strh w1,[x7]"}, {"ldrsh w7,[x7]"}},
+       .ordered = {"const auto item2 = elements1[", "s.x7 = item2.address;",
+                   "s.x2 = ", "item2.load_signed_" + order + "<64>(s)",
+                   "item2.store_" + order + "(s, ",
+                   "item2.load_signed_" + order + "<32>(s)"},
+       .scalar_array = ScalarArray{16, 1}},
       // The second pointer is itself a field of the first. A full copy
       // preserves its identity even when the final load replaces X7.
       {"chain",
@@ -167,9 +207,10 @@ std::vector<Probe> Probes(bool big) {
        {"AddressArray<16>", ".field_0.load_" + order, ".field_8.store_" + order}},
       // A zero-register offset must reuse X7. Reapplying it as the
       // subscript of X6 would incorrectly load element zero.
-      {"indexed_zero_offset",
-       {{"ldr x6,[x3]"}, {"ldr x0,[x7,xzr]", "add x7,x6,x9,lsl #3"}},
-       {"AddressArray<8>"}},
+      {.name = "indexed_zero_offset",
+       .steps = {{"ldr x6,[x3]"}, {"ldr x0,[x7,xzr]", "add x7,x6,x9,lsl #3"}},
+       .ordered = {"const auto item2 = elements1[", "item2.load_" + order + "(s)"},
+       .scalar_array = ScalarArray{64, 1}},
       {"sub_shifted_element",
        {{"ldr x6,[x3,#8]"}, {"ldr x0,[x7,#8]", "sub x7,x6,x9,lsl #4\nsub x9,x9,#1"},
         {"str x9,[x7]"}},
@@ -177,15 +218,17 @@ std::vector<Probe> Probes(bool big) {
 
       // [104,120) needs more than one eight-byte stride. The independent
       // word array rooted at 64 still has a valid indexed read at 76.
-      {"short_stride",
-       {{"ldr x6,[x3,#8]"}, {"ldr x0,[x7]", "add x7,x6,x9,lsl #3"}, {"str x1,[x7,#8]"},
-        {"ldr x8,[x3]"}, {"ldr w5,[x8,x9,lsl #2]"}},
-       {"AddressArray<4>"}, {"AddressArray<8>"}},
+      {.name = "short_stride",
+       .steps = {{"ldr x6,[x3,#8]"}, {"ldr x0,[x7]", "add x7,x6,x9,lsl #3"}, {"str x1,[x7,#8]"},
+                 {"ldr x8,[x3]"}, {"ldr w5,[x8,x9,lsl #2]"}},
+       .ordered = {"elements5[", "].load_" + order + "(s)"},
+       .forbidden = {"AddressArray<8>", "GuestArray<64>", "elements1["},
+       .scalar_array = ScalarArray{32, 1, 16}},
       // Both transfers are aligned and in bounds, but +16 is the start
       // of the next element. Reject only the spurious stride-16 view.
       {"next_element",
        {{"ldr x6,[x3,#8]"}, {"ldr x0,[x7]", "add x7,x6,w4,uxtw #4"}, {"str x1,[x7,#16]"}},
-       {}, {"AddressArray<16>"}},
+       {}, {"AddressArray<16>", "GuestArray<", "elements1["}},
 
       // One reaching store, two distinct loads. Clobber the first base
       // before reloading so the second view must use its own definition.
@@ -387,6 +430,35 @@ void Emit(std::ostream& out, const Probe& probe, std::size_t completed) {
   if (probe.frame) out << "add sp,sp,#16\n";
 }
 
+void CheckScalarArray(const ScalarArray& expected, const Json& row, const string& text) {
+  const auto& layouts = row.at("pointee_layouts");
+  Require(layouts.size() == 1, row.dump());
+  const auto& layout = layouts.at(0);
+  const auto& members = layout.at("members");
+  Require(layout.at("definition") == expected.definition &&
+          layout.at("stride_bytes") == expected.bits / 8 && members.size() == 1 &&
+          members.at(0).at("displacement") == 0 && members.at(0).at("bits") == expected.bits,
+          row.dump());
+
+  const auto root = to_string(expected.definition / 4 + 1);
+  const auto origin = "loaded_address" + root;
+  const auto elements = "elements" + root;
+  const auto load = text.find("const u64 " + origin + " =");
+  const auto declaration = text.find("const abcd::native::GuestArray<" + to_string(expected.bits) +
+                                     "> " + elements + "{" + origin + "};");
+  Require(load < declaration && declaration != string::npos, text);
+  // A direct access evaluates its own index. A saved address only evaluates
+  // it once, even across changes to the index and repeated guest accesses.
+  const auto subscript = elements + "[";
+  auto position = text.find(subscript);
+  Require(declaration < position && position != string::npos, text);
+  for (unsigned i = 0; i < expected.evaluations; ++i) {
+    Require(position != string::npos, text);
+    position = text.find(subscript, position + subscript.size());
+  }
+  Require(position == string::npos, text);
+}
+
 void CheckElementCall(const Call& call, const string& code, const string& helper,
                       const string& order, const string& text) {
   const auto root = to_string(call.definition / 4 + 1);
@@ -396,28 +468,26 @@ void CheckElementCall(const Call& call, const string& code, const string& helper
   if (call.independent.empty()) {
     // A rejected layout still has a real computed argument and two
     // independent site descriptions, checked against the manifest.
-    Require(code.find("AddressArray<") == string::npos &&
+    Require(code.find("AddressArray<") == string::npos && code.find("GuestArray<") == string::npos &&
             code.find(helper, load) != string::npos, text);
     return;
   }
   const auto& layout = call.independent.at(0);
-  const string stride = to_string(layout.at("stride_bytes").get<unsigned>());
-  const auto array = code.find("AddressArray<" + stride + ">" + elements + "{loaded_address" + root + "};", load);
+  const auto stride = layout.at("stride_bytes").get<unsigned>();
+  const bool scalar = layout.at("members").size() == 1;
+  const auto type = scalar ? "GuestArray<" + to_string(stride * 8) + ">"
+                           : "AddressArray<" + to_string(stride) + ">";
+  const auto array = code.find(type + elements + "{loaded_address" + root + "};", load);
   const auto subscript = code.find(elements + "[", array);
   Require(array < subscript && subscript != string::npos && subscript == code.rfind(elements + "["), text);
-  if (layout.at("members").size() == 1) {
-    // The scalar local's spelling is immaterial. The call must consume
-    // the immutable result of the one subscript evaluation.
-    const string type = "constu64";
-    const auto declaration = code.rfind(type, subscript);
-    const auto equal = code.rfind('=', subscript);
-    Require(array < declaration && declaration < equal && equal + 1 == subscript, text);
-    const auto begin = declaration + type.size();
-    const auto value = code.substr(begin, equal - begin);
-    Require(!value.empty() && code.find(helper + value + ")", subscript) != string::npos, text);
+  const auto item = "item" + to_string(call.index.at("index_offset").get<unsigned>() / 4 + 1);
+  if (scalar) {
+    // Pass the selected address without loading a value in the caller.
+    Require(code.find("constauto" + item + "=" + elements + "[", array) < subscript &&
+                code.find(helper + item + ".address)", subscript) != string::npos &&
+                code.find(item + ".load_") == string::npos, text);
     return;
   }
-  const auto item = "item" + to_string(call.index.at("index_offset").get<unsigned>() / 4 + 1);
   const auto declaration = code.find(item + "{" + elements + "[", array);
   const auto field = code.find(item + ".field_0.load_" + order + "(s)", subscript);
   const auto invoke = code.find(helper + item + ".address)", subscript);
@@ -626,7 +696,8 @@ std::vector<string> Export(const string& cli, const std::vector<Probe>& probes, 
       }
     }
     // The batch must not mask a missing dependency with a previous source.
-    if (text.find("GuestField<") != string::npos)
+    if (probe.scalar_array) CheckScalarArray(*probe.scalar_array, row, text);
+    if (text.find("GuestField<") != string::npos || text.find("GuestArray<") != string::npos)
       Require(text.find("#include \"abcd/native/guest_field.h\"") != string::npos, text);
     if (text.find("AddressArray<") != string::npos)
       Require(text.find("#include \"abcd/native/address_array.h\"") != string::npos, text);

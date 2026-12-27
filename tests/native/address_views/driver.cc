@@ -26,6 +26,25 @@ static_assert(abcd::native::AddressArray<8>{UINT64_MAX - 3}[1] == 4);
 static_assert(std::is_aggregate_v<abcd::native::GuestField<32>>);
 static_assert(!std::is_convertible_v<abcd::native::GuestField<32>, std::uint64_t>);
 static_assert(abcd::native::GuestField<8>{UINT64_MAX}.address == UINT64_MAX);
+
+// Indexing forms a typed guest address without a runtime or a memory access.
+template <unsigned Bits>
+consteval bool CheckGuestArray() {
+  constexpr abcd::native::GuestArray<Bits> elements{17};
+  constexpr std::uint64_t stride = Bits / 8;
+  static_assert(noexcept(elements[0]));
+  static_assert(std::is_same_v<decltype(elements[0]), abcd::native::GuestField<Bits>>);
+  return elements[0].address == 17 &&
+         elements[0x100000003ull].address == 17 + (stride << 32) + 3 * stride &&
+         elements[UINT64_MAX].address == 17 - stride &&
+         abcd::native::GuestArray<Bits>{UINT64_MAX}[1].address == stride - 1;
+}
+
+static_assert(CheckGuestArray<8>());
+static_assert(CheckGuestArray<16>());
+static_assert(CheckGuestArray<32>());
+static_assert(CheckGuestArray<64>());
+
 using Inner = abcd::native::GuestSubobject<8, 16, 4>;
 static_assert(Inner::displacement == 28 && Inner{UINT64_MAX - 7}.address == 20);
 static_assert(sizeof(Inner) == sizeof(std::uint64_t));

@@ -71,6 +71,7 @@ void Layout(const Source& source, unsigned definition, unsigned stride, const Ad
 void NoLayout(const Source& source, unsigned count,
               std::source_location where = std::source_location::current()) {
   Check(source.local_dereferences.size() == count && source.pointee_layouts.empty(), where);
+  Check(source.text.find("GuestArray<") == string::npos, where);
   Check(source.text.find("pointee") == string::npos && source.text.find("elements") == string::npos,
         where);
   if (!count) Check(source.text.find("loaded_address") == string::npos, where);
@@ -132,7 +133,9 @@ void CheckIndices() {
   Site(array, 0, 4, {0, 64, true, false}, {4, 32, true, 8});
   Site(array, 0, 8, {0, 64, false, true}, {4, 32, true, 8});
   Layout(array, 0, 8, {{0, 64, true, true}});
-  Check(array.text.find("AddressArray<8>") != string::npos);
+  Check(array.text.find("GuestArray<64>") != string::npos);
+  Check(array.text.find("].load_le(s)") < array.text.find("].store_le(s, "));
+  Check(array.text.find("].store_le(s, ") != string::npos);
   const auto first = array.text.find("elements1[");
   Check(first != string::npos && first != array.text.rfind("elements1["));
 

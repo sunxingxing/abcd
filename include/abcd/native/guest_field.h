@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "abcd/native/address_array.h"
+
 #include <cstdint>
 #include <type_traits>
 
@@ -48,6 +50,17 @@ struct GuestField {
     constexpr auto sign = std::uint64_t{1} << (Bits - 1);
     constexpr auto mask = (sign << 1) - 1;
     return static_cast<Result>(((raw & mask) ^ sign) - sign);
+  }
+};
+
+// A scalar element view, never a host pointer. Computing a subscript
+// performs no access and preserves wrapping guest address arithmetic.
+template <unsigned Bits>
+struct GuestArray {
+  static_assert(Bits == 8 || Bits == 16 || Bits == 32 || Bits == 64);
+  std::uint64_t base;
+  constexpr GuestField<Bits> operator[](std::uint64_t index) const noexcept {
+    return {AddressArray<Bits / 8>{base}[index]};
   }
 };
 }  // namespace abcd::native
