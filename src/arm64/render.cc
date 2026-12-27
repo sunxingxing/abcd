@@ -196,6 +196,7 @@ string LanePermutationExpression(native::LanePermutation permutation) {
       case Order::kUnzip: return "kUnzip";
       case Order::kTranspose: return "kTranspose";
       case Order::kExtract: return "kExtract";
+      case Order::kReverse: return "kReverse";
       case Order::kNone: return "kNone";
     }
     return "kNone";
@@ -3474,14 +3475,17 @@ native::Result Render(const native::StructuredFunction& function) {
              "    s.n = flags.n;\n    s.z = flags.z;\n    s.c = flags.c;\n    s.v = false;\n");
       };
       const bool permutation = o.PermutesScalablePredicates();
+      const bool unary = o.op == Op::kScalablePredicateReverse;
       const string first = permutation ? "left" : "mask";
       emit("  {\n    const auto vector_bits = s.sve_vector_bits();\n"
-           "    const auto " + first + " = " + read(o.left) + ";\n"
-           "    const auto operand = " + (o.left == o.right ? first : read(o.right)) + ";\n");
+           "    const auto " + first + " = " + read(o.left) + ";\n");
+      if (!unary)
+        emit("    const auto operand = " + (o.left == o.right ? first : read(o.right)) + ";\n");
       if (permutation) {
         emit("    const auto result = abcd::arm64::ScalablePredicate::Permute(vector_bits, " +
              to_string(o.element_bits) + ", " + LanePermutationExpression(o.Permutation()) +
-             ", left, operand);\n    s.write_sve_predicate(" + to_string(o.dst) + ", result);\n");
+             (unary ? ", left" : ", left, operand") + ");\n    s.write_sve_predicate(" +
+             to_string(o.dst) + ", result);\n");
       } else if (o.op == Op::kScalablePredicateLogic) {
         constexpr std::array names{"kAnd", "kBitClear", "kXor", "kSelect", "kOr",
                                    "kOrNot", "kNor", "kNand"};

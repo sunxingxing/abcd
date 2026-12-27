@@ -10,7 +10,7 @@ namespace abcd::native {
 // Source lanes are numbered in the concatenation of the two operands.
 // Shared by the register proof and the executable backend.
 struct LanePermutation {
-  enum class Order : std::uint8_t { kNone, kZip, kUnzip, kTranspose, kExtract };
+  enum class Order : std::uint8_t { kNone, kZip, kUnzip, kTranspose, kExtract, kReverse };
   Order order = Order::kNone;
   unsigned offset = 0;
   constexpr explicit operator bool() const { return order != Order::kNone; }
@@ -24,6 +24,8 @@ struct LanePermutation {
         return (i % 2) * lanes + (i / 2) * 2 + offset;
       case Order::kExtract:
         return i + offset;
+      case Order::kReverse:
+        return lanes - 1 - i;
       case Order::kNone:
         return i;
     }

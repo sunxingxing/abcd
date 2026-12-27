@@ -111,9 +111,11 @@ class ScalablePredicate {
   static ScalablePredicate Permute(unsigned vector_bits, unsigned element_bits,
                                    native::LanePermutation permutation,
                                    std::span<const std::uint8_t> left,
-                                   std::span<const std::uint8_t> right) {
+                                   std::span<const std::uint8_t> right = {}) {
     using Order = native::LanePermutation::Order;
-    if (permutation.offset > 1 || (permutation.order != Order::kZip &&
+    if (permutation.order == Order::kReverse && !permutation.offset && right.empty())
+      right = left;
+    else if (permutation.offset > 1 || (permutation.order != Order::kZip &&
         permutation.order != Order::kUnzip && permutation.order != Order::kTranspose))
       throw std::invalid_argument("invalid SVE predicate permutation");
     ScalablePredicate result;

@@ -10917,6 +10917,29 @@ int main(int argc, char** argv) {
     }
   }
   using Order = native::LanePermutation::Order;
+  for (unsigned size = 0; size < 4; ++size) {
+    for (unsigned pn = 0; pn < 16; ++pn) {
+      for (unsigned pd = 0; pd < 16; ++pd) {
+        const auto word = 0x05344000u | (size << 22) | (pn << 5) | pd;
+        CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason == "requires_sve");
+        const auto decoded = (*scalable)(word, 0);
+        const auto* op = std::get_if<native::Operation>(&decoded);
+        CHECK(op && op->op == Op::kScalablePredicateReverse && op->PermutesScalablePredicates());
+        CHECK(op->dst == pd && op->left == pn && op->element_bits == (8u << size));
+        CHECK(!op->flags && !op->HasFixedDataResult() && op->ReadsScalableLength());
+        CHECK(op->Permutation().order == Order::kReverse);
+        const auto effects = native::ProjectEffects(*op);
+        CHECK(effects.Observable() && effects.abrupt == ir::Completion::kMayFault);
+        CHECK(effects.Normal().reads_execution_state && !effects.Normal().memory.Accesses());
+        CHECK(effects.BeforeAbrupt().reads_execution_state && !effects.BeforeAbrupt().memory.Accesses());
+      }
+    }
+  }
+  for (auto word : {0x05344010u, 0x05344200u, 0x05344400u, 0x05354000u}) {
+    const auto decoded = (*scalable)(word, 0);
+    const auto* op = std::get_if<native::Operation>(&decoded);
+    CHECK(!op || op->op != Op::kScalablePredicateReverse);
+  }
   for (const auto [base, order] : {std::pair{0x05204000u, Order::kZip},
                                   std::pair{0x05204800u, Order::kUnzip},
                                   std::pair{0x05205000u, Order::kTranspose}}) {

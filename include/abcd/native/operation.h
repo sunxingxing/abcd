@@ -81,6 +81,7 @@ enum class Op {
   kScalablePredicateTest,
   kScalablePredicateCount,
   kScalablePredicateLogic,
+  kScalablePredicateReverse,
   kLoadScalablePredicate,
   kStoreScalablePredicate,
   kSetPointerModifierMode,
@@ -415,9 +416,10 @@ struct Operation {
   Op op;
   bool PermutesScalablePredicates() const {
     return data_view == RegisterView::kScalablePredicate &&
-           (op == Op::kZip || op == Op::kUnzip || op == Op::kTranspose);
+           (op == Op::kZip || op == Op::kUnzip || op == Op::kTranspose ||
+            op == Op::kScalablePredicateReverse);
   }
-  // Permutations use Pn and Pm. The other readers use Pg and Pn,
+  // Reverse uses only Pn. Binary permutations use Pn and Pm. Other readers use Pg and Pn,
   // and logic adds Pm as extra. Neither fixed-width bank owns them.
   bool ReadsScalablePredicates() const {
     return op == Op::kScalablePredicateTest || op == Op::kScalablePredicateCount ||
@@ -671,6 +673,8 @@ struct Operation {
         return {Order::kTranspose, upper_half};
       case Op::kExtractBytes:
         return {Order::kExtract, distance};
+      case Op::kScalablePredicateReverse:
+        return {Order::kReverse, 0};
       default:
         return {};
     }

@@ -1167,6 +1167,14 @@ native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
     op.predicate_logic = action;
     return op;
   }
+  // REV Pd.T, Pn.T reverses whole predicate groups across the active VL.
+  if ((w & 0xff3ffe10u) == 0x05344000u) {
+    if (!features.scalable_vectors) return fail("requires_sve");
+    Operation op{Op::kScalablePredicateReverse, 0, w & 15, (w >> 5) & 15};
+    op.data_view = op.left_view = native::RegisterView::kScalablePredicate;
+    op.element_bits = 8u << ((w >> 22) & 3);
+    return op;
+  }
   // The two parts share their lane permutation, with a scalable P result.
   // Arm A64 XML 2026-03: size[23:22], Pm[19:16], part[10], Pn[8:5], Pd[3:0].
   constexpr unsigned predicate_permute_mask = 0xff30fa10;
