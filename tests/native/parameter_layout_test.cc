@@ -457,6 +457,19 @@ std::vector<Example> Examples() {
       {"element_records", "cbz x0,1f\nadd x3,x1,x2,lsl #4\nb read_record\n"
                           "1: add x3,x1,x4,lsl #4\nb read_record",
        {}, {argument(8, forward), argument(16, other)}, record},
+      // Two distinct elements, one member path. Neither operand can be
+      // borrowed from the other call, even if both indices compare equal.
+      {"element_children", sequence("add x8,x19,x2,lsl #5\nadd x3,x8,#8\nbl read_record\n"
+                                    "add x8,x19,x20,lsl #5\nadd x3,x8,#8\nbl read_record"),
+       {}, {argument(24, {2, 64, false, 32}, 8), argument(36, {4, 64, false, 32}, 8)},
+       std::make_shared<const Members>(Members{
+           {8, 64, true, false}, {16, 16, true, false, {.zero_to_32 = true}}}), 32},
+      // The observations fit a common stride but [8,20) and [12,24)
+      // cross. Keep the flat type and reject both child projections.
+      {"element_cross", sequence("add x8,x19,x2,lsl #5\nadd x3,x8,#8\nbl span8\n"
+                                 "add x8,x19,x20,lsl #5\nadd x3,x8,#12\nbl span8"),
+       {}, {argument(24, {2, 64, false, 32}, 8), argument(36, {4, 64, false, 32}, 12)},
+       Words({8, 12, 16, 20}), 32},
       {"element_reload", "str x30,[sp,#-32]!\nstr x1,[sp,#8]\nstr x4,[sp,#16]\n"
                          "add x3,x1,x2,lsl #4\nbl read_word\nldr x8,[sp,#8]\n"
                          "ldr x9,[sp,#16]\nadd x3,x8,x9,lsl #4\nbl read_wide\n"
@@ -633,7 +646,8 @@ void CheckElements(const Example& example, const artifact::Source& source,
   }
   // The store and multi-load targets do not require the single-load
   // helper syntax below. Check their complete access metadata above.
-  if (name == "element_update" || name == "element_records") return;
+  if (name == "element_update" || name == "element_records" || name == "element_children" ||
+      name == "element_cross") return;
   string text = source.text;
   std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; });
   const string array = "abcd::native::AddressArray<" + std::to_string(example.stride) + ">";
@@ -982,8 +996,17 @@ void CheckForest(const string& name, const artifact::Source& source) {
       Require(position == string::npos || position < header, name + ": wrong view header order");
     }
   }
+  if (name == "element_children") {
+    Require(source.parameter_layouts.empty() && source.address_steps.empty() &&
+                source.subobjects == Forest{{1, 8, 0, 2, {}, false, true}} &&
+                instances == Instances{{20, 0, false}, {32, 0, false}} &&
+                source.text.find("GuestSubobject<8> child6{element5_address};") != string::npos &&
+                source.text.find("GuestSubobject<8> child9{element8_address};") != string::npos,
+            name + ": conflated independent child addresses\n" + source.text);
+    return;
+  }
   if (source.parameter_layouts.empty()) {
-    Require(source.subobjects.empty(), name + ": element or rejected layout acquired a position");
+    Require(source.subobjects.empty() && instances.empty(), name + ": unproven child layout");
     return;
   }
   if (!name.starts_with("forest_")) {

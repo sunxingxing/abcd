@@ -97,6 +97,10 @@ constexpr Example examples[] = {
                           "add x3,x19,w2,uxtw #4\nbl single_read\nsub x3,x19,w20,sxtw #4\n"
                           "bl wide_read\nldr x30,[sp,#16]\nldp x19,x20,[sp],#32\nret"},
     {"wide_read", "ldr x0,[x3]\nret"},
+    {"indexed_children", "stp x19,x20,[sp,#-32]!\nstr x30,[sp,#16]\nmov x19,x1\nmov x20,x4\n"
+                         "add x8,x19,x2,lsl #5\nadd x0,x8,#8\nbl inner\n"
+                         "sub x8,x19,x20,lsl #5\nadd x0,x8,#8\nbl inner\n"
+                         "ldr x30,[sp,#16]\nldp x19,x20,[sp],#32\nret"},
     {"arithmetic", "add x0,x0,x1\nret"},
     {"field_transfers", "ldrsh w8,[x3,#8]\nadd w8,w8,#1\nstrh w8,[x3,#8]\n"
                         "ldrb w9,[x3]\neor w0,w9,w1\nstrb w0,[x3]\nret"},
@@ -212,6 +216,17 @@ void CheckExport(const string& cli) {
       {"mixed_origin", Json::array({instance(20, 0, true)})},
   };
   for (const auto& [name, row] : rows) {
+    if (name == "indexed_children") {
+      const Json child{{"base", 1}, {"displacement", 8}, {"first_member", 0},
+                       {"member_count", 2}, {"rendered", false}, {"element_relative", true}};
+      Require(row.at("subobjects") == Json::array({child}) &&
+                  row.at("element_layouts").at(0).at("stride_bytes") == 32 &&
+                  !row.contains("parameter_layouts") && !row.contains("address_steps") &&
+                  row.at("subobject_instances") == Json::array({
+                      {{"offset", 20}, {"view", 0}, {"reloaded", false}},
+                      {{"offset", 32}, {"view", 0}, {"reloaded", false}}}), row.dump());
+      continue;
+    }
     const auto expected = instances.find(name);
     if (expected == instances.end()) {
       Require(!row.contains("subobject_instances"), row.dump());
@@ -382,7 +397,7 @@ void CheckExport(const string& cli) {
           indexed.dump());
   for (const auto& [name, row] : rows)
     if (name != "independent_reads" && name != "outer_elements" && name != "relay_elements" &&
-        name != "shifted_elements" && name != "forward_reads" &&
+        name != "shifted_elements" && name != "forward_reads" && name != "indexed_children" &&
         name != "header_outer" && name != "header_inner" && name != "half_elements")
       Require(!row.contains("element_layouts"), row.dump());
 

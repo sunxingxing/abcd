@@ -174,6 +174,7 @@ void DescribeMemoryEvidence(Json& row, const artifact::Source& source) {
               {"first_member", view.first_member}, {"member_count", view.member_count},
               {"rendered", view.rendered}};
     if (view.parent) item["parent"] = *view.parent;
+    if (view.element_relative) item["element_relative"] = true;
     row["subobjects"].push_back(std::move(item));
   }
   for (const auto& value : source.subobject_instances)

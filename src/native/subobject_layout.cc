@@ -26,13 +26,25 @@ struct Window {
 // All projections have already passed the member, stride and call checks.
 // A second boundary is the actual argument, which can precede the first
 // access. Never absorb another field between that boundary and the access.
-std::optional<Window> Project(const artifact::ParameterLayout& root,
+struct Root {
+  const artifact::AddressMembers* fields = nullptr;
+  const artifact::AddressIndex* index = nullptr;
+  std::uint64_t stride = 0;
+};
+
+std::optional<Window> Project(const Root& root,
                               const artifact::AddressArgument& argument,
                               const artifact::ArgumentLayout& edge) {
   const auto start = argument.displacement;
-  if (root.displacement || root.index != argument.index || !root.members ||
-      edge.elements || edge.observed_members < 2 || start <= 0) return {};
-  const auto& fields = *root.members;
+  if (!root.fields || edge.elements || edge.observed_members < 2 || start <= 0) return {};
+  // A concrete layout owns one index. A shared element type only owns
+  // relative coordinates. Each selecting edge must retain its own index.
+  if (root.index) {
+    if (*root.index != argument.index) return {};
+  } else if (!argument.index.width || !root.stride || argument.index.Stride() != root.stride) {
+    return {};
+  }
+  const auto& fields = *root.fields;
   const auto first = edge.first_member;
   if (first >= fields.size() || edge.member_count > fields.size() - first ||
       edge.member_count < edge.observed_members || fields[first].displacement < start) return {};
@@ -43,8 +55,10 @@ std::optional<Window> Project(const artifact::ParameterLayout& root,
   }
   const auto& last = fields[first + edge.member_count - 1];
   const auto end = MemoryRange::Shift(last.displacement, last.bits / 8);
-  if (!end || *end <= start) return {};
-  return Window{{root.base, start, first, edge.member_count}, fields[first].displacement, *end,
+  if (!end || *end <= start || (root.stride && static_cast<std::uint64_t>(*end) > root.stride))
+    return {};
+  return Window{{argument.base, start, first, edge.member_count, {}, false, !root.index},
+                fields[first].displacement, *end,
                 edge.member_count == edge.observed_members, {}};
 }
 
@@ -155,15 +169,20 @@ void AssignFields(ControlLayout& layout, std::span<const Window> windows,
 
 void PlanSubobjects(ControlLayout& layout, std::span<const artifact::AddressArgument> arguments,
                     std::span<const ArgumentDefinition> definitions) {
-  std::array<const artifact::ParameterLayout*, 8> roots{};
+  std::array<Root, 8> roots{};
   for (const auto& root : layout.parameter_layouts)
-    if (root.through_call && root.base < roots.size()) roots[root.base] = &root;
+    if (root.through_call && !root.displacement && root.base < roots.size())
+      roots[root.base] = {root.members.get(), &root.index};
+  for (const auto& root : layout.element_layouts)
+    if (!root.displacement && !root.prefix && root.base < roots.size() &&
+        !(layout.complete_fields & (1u << root.base)))
+      roots[root.base] = {root.members.get(), nullptr, root.stride};
   std::vector<Window> windows;
   for (std::size_t i = 0; i < layout.argument_layouts.size(); ++i) {
     const auto& edge = layout.argument_layouts[i];
     const auto& argument = arguments[edge.argument_index];
-    if (argument.base >= roots.size() || !roots[argument.base]) continue;
-    auto window = Project(*roots[argument.base], argument, edge);
+    if (argument.base >= roots.size()) continue;
+    auto window = Project(roots[argument.base], argument, edge);
     if (!window) continue;
     while (!definitions.empty() && definitions.front().projection < i)
       definitions = definitions.subspan(1);

@@ -2996,20 +2996,20 @@ int Main(int argc, char** argv) {
     require_layout(key, 120);
   require_layout("guest_field_stores", 0);
   for (const auto* key : {"subobject_layouts", "published_subobjects", "subobject_render_flags"})
-    require_layout(key, 50);
-  require_layout("subobject_parents", 10);
-  require_layout("subobject_metadata_only", 30);
+    require_layout(key, 70);
+  require_layout("subobject_parents", 20);
+  require_layout("subobject_metadata_only", 50);
   for (const auto* key : {"subobject_declarations", "published_subobject_declarations", "subobject_arguments"})
     require_layout(key, 16);
   require_layout("subobject_reloads", 4);
   for (const auto* key : {"instance_sites", "subobject_instances", "published_subobject_instances",
                           "instance_declarations", "published_instance_declarations", "instance_origins",
                           "instance_mirrors", "instance_calls"})
-    require_layout(key, 34);
+    require_layout(key, 54);
   for (const auto* key : {"instance_headers", "published_instance_headers"})
-    require_layout(key, 24);
-  require_layout("instance_memory_order", 40);
-  require_layout("instance_reloads", 10);
+    require_layout(key, 34);
+  require_layout("instance_memory_order", 50);
+  require_layout("instance_reloads", 14);
   for (const auto& row : report.at("functions")) {
     const bool forwarded = row.contains("product_call");
     const bool joined = row.contains("join_case");

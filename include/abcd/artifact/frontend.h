@@ -181,14 +181,16 @@ struct ArgumentLayout {
   bool operator==(const ArgumentLayout&) const = default;
 };
 // A named view of a closed call's observed span, not an object bound.
-// Coordinates stay relative to the root parameter even below another
-// view. The parent, when present, precedes this entry in Source.
+// Coordinates stay relative to the root layout even below another view.
+// An element-relative view indexes ElementLayout::members, with a
+// separate selecting operand per instance. Otherwise use ParameterLayout.
 struct SubobjectLayout {
   unsigned base;
   std::int64_t displacement;
   std::size_t first_member, member_count;
   std::optional<std::size_t> parent{};
   bool rendered = false;
+  bool element_relative = false;
   bool operator==(const SubobjectLayout&) const = default;
 };
 // A local address value materialized from the operands at this byte

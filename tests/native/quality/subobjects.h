@@ -70,9 +70,12 @@ inline Forest Expected(const Example& example) {
   Forest candidates;
   for (const auto& edge : argument_layouts::Expectations(example)) {
     const auto& arg = edge.argument;
-    if (edge.parent.Elements() || edge.child.Elements() || edge.parent.anchor || edge.child.index.width ||
-        arg.displacement <= 0 || edge.parent.index != arg.index || edge.child.members.size() < 2)
+    if (edge.child.Elements() || edge.parent.anchor || edge.child.index.width ||
+        arg.displacement <= 0 || edge.child.members.size() < 2)
       continue;
+    if (edge.parent.Elements()) {
+      if (!arg.index.width || arg.index.Stride() != edge.parent.element_stride) continue;
+    } else if (edge.parent.index != arg.index) continue;
     if (std::ranges::any_of(example.accesses, [&](const Access& access) {
           if (access.base != arg.base) return false;
           const auto index = access.stride ? argument_layouts::AddressIndex{1, 32, false, access.stride}

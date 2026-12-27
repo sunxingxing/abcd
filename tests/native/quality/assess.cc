@@ -1274,20 +1274,28 @@ void ScoreSubobjects(Json& row, const Example& example, const Source* source,
     for (const auto& node : source->subobjects)
       row["actual_subobjects"].push_back({{"base", node.base}, {"displacement", node.displacement},
           {"first_member", node.first_member}, {"member_count", node.member_count},
-          {"parent", node.parent ? Json(*node.parent) : Json(nullptr)}, {"rendered", node.rendered}});
+          {"parent", node.parent ? Json(*node.parent) : Json(nullptr)}, {"rendered", node.rendered},
+          {"element_relative", node.element_relative}});
   }
   const auto proven = [&](const char* key) {
     return metrics.contains(key) && metrics.at(key).at("total") != 0 &&
            metrics.at(key).at("matched") == metrics.at(key).at("total");
   };
-  const bool linked = proven("argument_layouts") && proven("address_steps");
+  // Independent element positions must prove both actual subscripts.
+  // They cannot provide a single address step for the enclosing array.
+  const bool independent = example.read_pair && example.read_pair->IndependentElements();
+  const bool linked = proven("argument_layouts") &&
+      (independent ? source && source->address_steps.empty() && proven("element_layouts") &&
+                         proven("element_parents") && proven("independent_array_pairs")
+                   : proven("address_steps"));
   Score layouts, parents, flags, views, arguments, reloads, metadata;
   for (std::size_t i = 0; i < forest.size(); ++i) {
     const auto& node = forest[i];
     const auto* actual = i < published ? &source->subobjects[i] : nullptr;
     const bool matches = linked && actual && actual->base == node.base &&
         actual->displacement == node.begin && actual->first_member == node.first &&
-        actual->member_count == node.count && actual->parent == node.parent;
+        actual->member_count == node.count && actual->parent == node.parent &&
+        actual->element_relative == independent;
     layouts.Observe(matches);
     if (node.parent) parents.Observe(matches);
     const auto view = subobjects::ExpectedView(example, forest, node.base);
@@ -1314,6 +1322,7 @@ void ScoreSubobjects(Json& row, const Example& example, const Source* source,
       reloads.Observe(flag && !declarations.published && reload);
     }
     row["expected_subobjects"].push_back({{"base", node.base}, {"displacement", node.begin},
+        {"element_relative", independent},
         {"end", node.end}, {"first_member", node.first}, {"member_count", node.count},
         {"parent", node.parent ? Json(*node.parent) : Json(nullptr)}, {"rendered", render},
         {"layout_match", matches}, {"flag_match", flag}, {"path", path}, {"declared", declared},
