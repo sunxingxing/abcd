@@ -262,18 +262,62 @@ struct AddressDefinitions {
   const RegisterRoles& roles;
   ControlLayout& layout;
 
-  const Operation* Producer(std::uint32_t name, unsigned reg, bool physical_write = false) const {
+  const Operation* Producer(std::uint32_t name, std::optional<unsigned> reg) const {
     const auto& bindings = layout.scalars.bindings;
     if (!name || name > bindings.size()) return nullptr;
     const auto& binding = bindings[name - 1];
-    if ((!binding.local && !binding.initialize && !(physical_write && !binding.destination)) ||
+    if ((!binding.local && !binding.initialize && (reg || binding.destination)) ||
         binding.dead || binding.entry_value ||
         binding.selected || binding.inline_next || (binding.destination && binding.destination != name))
       return nullptr;
     const auto& op = flow.graph[name - 1].operation;
-    if (!op || op->dst != reg || !op->GeneralData() || op->flags ||
+    if (!op || (reg && op->dst != *reg) || !op->GeneralData() || op->flags ||
         op->left_stack || op->right_stack || op->LogicalStackWrite()) return nullptr;
     return &*op;
+  }
+
+  // Local pointers and intermediate element addresses share the same
+  // whole-word proof. Never follow a reload back to a store. Only the
+  // return-value projection supplies a valid ABI result register.
+  std::uint32_t Root(std::uint32_t name, unsigned reg) {
+    const auto& bindings = layout.scalars.bindings;
+    const auto first = name;
+    std::uint32_t root = 0;
+    while (name && name <= bindings.size()) {
+      const auto& binding = bindings[name - 1];
+      // A call has no instruction destination or GPR operand width.
+      // Its sealed normal result must own a distinct immutable local.
+      if (binding.call_result_bits) {
+        const auto& call = flow.graph[name - 1].operation;
+        if (reg == result_register && binding.call_result_bits == 64 &&
+            binding.initialize && binding.destination == name &&
+            !binding.discard_result && !binding.dead && !binding.entry_value &&
+            !binding.selected && !binding.inline_next && call &&
+            call->op == Op::kCall && call->PlainDirectCall())
+          root = name;
+        break;
+      }
+      const auto* op = Producer(name, reg);
+      if (!op) break;
+      if (op->bits != 64 || binding.discard_result) break;
+      if (!op->RegisterMove(roles.zero)) {
+        root = name;
+        break;
+      }
+      if (op->left_extension.width ||
+          !binding.right || binding.right >= name) break;
+      if (roots.empty()) roots.resize(bindings.size(), UINT32_MAX);
+      if (roots[name - 1] != UINT32_MAX) {
+        root = roots[name - 1];
+        break;
+      }
+      reg = op->right;
+      name = binding.right;
+    }
+    // Compress the validated prefix only. Zero caches a failed proof.
+    for (auto copy = first; copy != name; copy = bindings[copy - 1].right)
+      roots[copy - 1] = root;
+    return root;
   }
 
   // The closed argument fact proves the entry identity. Here we also
@@ -326,9 +370,9 @@ struct AddressDefinitions {
         }
         return false;
       }
-      reg = op->left;
-      name = member->left;
-      op = Producer(name, reg);
+      name = Root(member->left, op->left);
+      if (!name) return false;
+      op = &*flow.graph[name - 1].operation;
     }
     bool entry_base = false;
     if (!op || !Subscript(name, *op, argument.base, argument.index, entry_only, entry_base))
@@ -385,7 +429,7 @@ struct AddressDefinitions {
     return true;
   }
 
-  void DirectElements() const {
+  void DirectElements() {
     auto& bindings = layout.scalars.bindings;
     if (bindings.empty() || layout.indexed_accesses.empty()) return;
     for (const auto& use : layout.address_uses) {
@@ -396,13 +440,16 @@ struct AddressDefinitions {
       // A named field may omit the physical read from the local plan.
       // Reuse the defining site already proven by register propagation.
       const auto local = bindings[use.site].right;
-      const auto name = local ? local : use.base_definition;
+      // Local bindings retain physical copies. Sealed register SSA has
+      // already removed those and may name a different destination.
+      const auto name = local ? Root(local, access.left) : use.base_definition;
       if (!name || name > use.site) continue;
-      const auto* producer = Producer(name, access.left, !local);
+      const auto* producer = local ? &*flow.graph[name - 1].operation : Producer(name, std::nullopt);
+      if (!producer) continue;
       auto& binding = bindings[name - 1];
       // Entry bases already have their own projection. Do not rename a
       // mutable Phi or retrace a producer shared by several field uses.
-      if (!producer || !binding.left || binding.element_address ||
+      if (!binding.left || binding.element_address ||
           (binding.destination && !binding.initialize)) continue;
       bool entry_only = true, entry_base = false;
       if (Subscript(name, *producer, use.input, use.index, entry_only, entry_base))
@@ -412,6 +459,8 @@ struct AddressDefinitions {
 
   using FrameSources = RegisterFacts::FrameSources;
   const FrameSources* paths;
+  std::optional<unsigned> result_register{};
+  std::vector<std::uint32_t> roots{};
   std::array<std::uint32_t, 8> first_subscript{};
   std::vector<FrameSources::Origin> pending{};
   std::vector<std::uint8_t> expanded{};
@@ -1266,48 +1315,9 @@ void ProjectLocalAddressUses(
   // A load names a new value even when the same frame address was used
   // before. Only follow immutable copies of that value, never a reaching
   // store. Compress shared copy paths, including those ending at a Phi.
-  AddressDefinitions definitions{flow, roles, layout, nullptr};
+  AddressDefinitions definitions{flow, roles, layout, nullptr, result_register};
   auto& bindings = layout.scalars.bindings;
   if (bindings.empty()) return ProjectJoinedBases(flow, roles, layout, result_register);
-  std::vector<std::uint32_t> roots;
-  auto origin = [&](std::uint32_t name, unsigned reg) {
-    definitions.copies.clear();
-    std::uint32_t root = 0;
-    while (name && name <= bindings.size()) {
-      const auto& binding = bindings[name - 1];
-      // A call has no instruction destination or GPR operand width.
-      // Its sealed normal result must own a distinct immutable local.
-      if (binding.call_result_bits) {
-        const auto& call = flow.graph[name - 1].operation;
-        if (reg == result_register && binding.call_result_bits == 64 &&
-            binding.initialize && binding.destination == name &&
-            !binding.discard_result && !binding.dead && !binding.entry_value &&
-            !binding.selected && !binding.inline_next && call &&
-            call->op == Op::kCall && call->PlainDirectCall())
-          root = name;
-        break;
-      }
-      const auto* op = definitions.Producer(name, reg);
-      if (!op) break;
-      if (op->bits != 64 || binding.discard_result) break;
-      if (!op->RegisterMove(roles.zero)) {
-        root = name;
-        break;
-      }
-      if (op->left_extension.width ||
-          !binding.right || binding.right >= name) break;
-      if (roots.empty()) roots.resize(bindings.size(), UINT32_MAX);
-      if (roots[name - 1] != UINT32_MAX) {
-        root = roots[name - 1];
-        break;
-      }
-      definitions.copies.push_back(name);
-      reg = op->right;
-      name = binding.right;
-    }
-    for (const auto copy : definitions.copies) roots[copy - 1] = root;
-    return root;
-  };
   auto accept_origin = [&](std::uint32_t name) {
     if (!name) return false;
     const auto& point = flow.graph[name - 1];
@@ -1334,7 +1344,7 @@ void ProjectLocalAddressUses(
     const auto& address = *flow.graph[step].operation;
     const auto term = LocalIndex(address, roles);
     if (!term) return false;
-    root = origin(bindings[step].left, address.left);
+    root = definitions.Root(bindings[step].left, address.left);
     if (!accept_origin(root)) return false;
     index = *term;
     index_offset = flow.graph[step].Word(step) * 4;
@@ -1365,7 +1375,7 @@ void ProjectLocalAddressUses(
       auto project = [&](const auto& shapes) {
         for (const auto& shape : shapes) {
           if (shape.base != local.reg || !shape.members || shape.members->empty()) continue;
-          auto root = origin(local.definition, local.reg);
+          auto root = definitions.Root(local.definition, local.reg);
           if (!root) return true;
           AddressIndex index{};
           std::optional<std::size_t> index_offset;
@@ -1392,7 +1402,7 @@ void ProjectLocalAddressUses(
     const auto physical = PhysicalIndex(op, roles);
     if (!physical) continue;
     auto index = *physical;
-    auto root = origin(bindings[site].right, op.left);
+    auto root = definitions.Root(bindings[site].right, op.left);
     if (!root) continue;
     std::optional<std::size_t> index_offset;
     if (!resolve_address(root, index, index_offset)) continue;

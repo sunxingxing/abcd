@@ -88,6 +88,12 @@ std::vector<Example> Examples() {
        {{0, 0, 0, 0, {}, true, false, true}}, {{0, "indexed", 8}}},
       {"indexed", Call("add x8,x0,w1,uxtw #4\nadd x3,x8,#8", "leaf"),
        {{12, 3, 0, 8, scaled, true, false, false}}, {{0, "leaf", 8}}},
+      {"copied_index", "add x8,x0,w1,uxtw #4\nmov x9,x8\nmov x10,x9\nadd x3,x10,#8\n"
+                       "cbz x2,1f\nmov x1,#9\nb 2f\n1: mov x1,#7\n2: b leaf",
+       {{32, 3, 0, 8, scaled, true, false, false}}, {{0, "leaf", 8}}},
+      {"truncated_index", "add x8,x0,w1,uxtw #4\nmov w9,w8\nadd x3,x9,#8\nb leaf", {}, {}},
+      {"ambiguous_index", "cbz x2,1f\nadd x8,x0,w1,uxtw #4\nb 2f\n"
+                          "1: add x8,x0,w1,sxtw #4\n2: mov x9,x8\nadd x3,x9,#8\nb leaf", {}, {}},
       {"indexed_byte", Call("add x8,x0,w1,sxtw #4\nadd x3,x8,#15", "byte_at_start"),
        {{12, 3, 0, 15, signed_word, true, false, false}}, {{0, "byte_at_start", 15}}},
       {"byte_at_start", "ldrb w0,[x3]\nret", {}, {}},
@@ -324,6 +330,12 @@ void CheckRendering(const string& name, const artifact::Source& source, const Sl
     Require(text.find("ElementField<") == string::npos, "callee adds four more bytes to the argument");
     ordered({"constabcd::native::FieldBase<8,4,32>field_base3{element2_address};", "s.x3=field_base3.address;",
              "read_" + std::to_string(slots.at("word_leaf")) + "(s,field_base3.address)"});
+  } else if (name == "copied_index") {
+    ordered({"constu64element1_address=array0[index1];", "s.x8=element1_address;",
+             "s.x9=element1_address;", "s.x10=element1_address;",
+             "ElementField<8,64>element_field4{element1_address};",
+             "s.x3=element_field4.address;", "if(", read + "element_field4.address)"});
+    Require(text.find("array0[index1]") == text.rfind("array0[index1]"), name + ": repeated selection");
   } else if (name == "indexed" || name == "full_width") {
     ordered({"AddressArray<16>array0{address0}", "constu64element2_address=array0[index1];",
              "s.x8=element2_address;",

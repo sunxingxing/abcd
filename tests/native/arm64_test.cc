@@ -8970,6 +8970,13 @@ void TestLoadedScalarArrays() {
   const auto field_read = diamond.find("array0[index1].field_8.load_le(s)");
   CHECK(captured < branch && branch < field_read && field_read != std::string::npos);
   CHECK(captured == diamond.rfind("AddressArray<16>{"));
+  const auto copied_base = CompactMemoryText(recover({
+      0xd10043ffu, 0xf90007e0u, 0xb90007e1u, 0xf94007e8u, 0xb94007e9u, select,
+      0xaa0803eau,  // MOV X10,X8
+      0xd28000e8u,  // MOV X8,#7
+      0xf9400540u,  // LDR X0,[X10,#8]
+      0x910043ffu, ret}).text);
+  CHECK(copied_base.find("AddressArray<16>{stack_8_value4}[stack_12_value5]") != std::string::npos);
   constexpr auto step32 = 0x8b021468u;  // ADD X8,X3,X2,LSL #5
   constexpr auto put = 0xf9000501u;     // STR X1,[X8,#8]
   constexpr auto get = 0xf9400500u;     // LDR X0,[X8,#8]
