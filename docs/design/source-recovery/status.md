@@ -10,7 +10,7 @@
 
 [正常返回值的地址用途](../native-artifacts.md#正常返回值的地址用途)现在能沿调用方的寄存器定义连接实际解引用、缩放下标及后续调用。导出中的 `returned_addresses` 区分返回位置、被调函数和结果寄存器。同一个寄存器连续用于两次调用时，入口指针与各次返回值分别拥有自己的证据。此信息仅说明特定调用点的使用方式，不能推断全局函数原型。
 
-[调用及布局用例](../../../tests/native/call_pointee_test.cc)覆盖复制、下标、连续消费、窄返回及不确定合流。[导出用例](../../../tests/native/local_address_export_test.cc)核对多次调用的实参、返回值和布局归属。[执行差分](../../../tests/native/dereference_execution_test.cc)增加一组被调函数读取指针、调用方再访问两个字段的样例。大小端各检查 37 次正常返回与 158 个故障前缀。
+[调用及布局用例](../../../tests/native/call_pointee_test.cc)覆盖复制、下标、连续消费、窄返回及不确定合流。[导出用例](../../../tests/native/local_address_export_test.cc)核对多次调用的实参、返回值和布局归属。严格恢复的目标可额外提供[固定字段或数组返回视图](../native-artifacts.md#返回视图的生成和使用)。[执行差分](../../../tests/native/dereference_execution_test.cc)在大小端各检查 38 次正常返回与 163 个故障前缀，另在宿主侧验证视图构造、下标、未映射返回地址及生产者故障时的访问次数。
 
 ## 从调用实参恢复内层记录
 

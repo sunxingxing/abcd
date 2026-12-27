@@ -3,6 +3,7 @@
 
 #include "cli_fixture.h"
 #include "quality/contract.h"
+#include "abcd/artifact/return_uses.h"
 
 #include <array>
 #include <cstdint>
@@ -12,6 +13,8 @@
 #include <iostream>
 #include <optional>
 #include <string>
+#include <utility>
+#include <variant>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -270,6 +273,15 @@ std::vector<Probe> CallProbes() {
        .frame = true,
        .call = Call{.step = 1, .offset = 8, .definition = 8, .sites = Json::array(),
                     .layouts = array(8, 0, fields), .returns_address = true}},
+      // The same producer body in a separate function returns the base
+      // of an array. Only this caller evaluates the element index.
+      {.name = "returned_array",
+       .steps = {save, {"ldr x0,[x3,#8]"}, {"ldr w2,[x6]", "add x6,x0,w4,uxtw #4"},
+                 {"ldrsw x0,[x6,#8]"}, restore},
+       .frame = true,
+       .call = Call{.step = 1, .offset = 8, .definition = 8, .sites = Json::array(),
+                    .layouts = array(8, 16, fields), .index = index(12, 4, 32, false, false, 16),
+                    .returns_address = true}},
       // Both fields are read by the leaf. The caller must never perform
       // either access while constructing its typed view.
       {.name = "callee_record", .steps = {pointer, {"ldr w2,[x3]"}, read},
@@ -421,12 +433,17 @@ void CheckCall(const Probe& probe, const Json& row, std::size_t target, const st
     Require(row.at("returned_addresses") == expected && row.at("pointee_layouts") == call.layouts &&
             !row.contains("local_address_uses") && row.at("local_dereferences").size() == 2, row.dump());
     const auto& sites = row.at("local_dereferences");
-    for (unsigned i = 0; i < 2; ++i)
+    const bool array = !call.index.empty();
+    for (unsigned i = 0; i < 2; ++i) {
       Require(sites.at(i).at("definition") == call.definition &&
-              sites.at(i).at("offset") == call.offset + 4 * (i + 1), row.dump());
+              sites.at(i).at("offset") == call.offset + 4 * (i + 1 + array), row.dump());
+      for (const auto& [key, value] : call.index.items())
+        Require(sites.at(i).at(key) == value, row.dump());
+    }
     const auto result = text.find("const u64 returned_address3 = read_" + to_string(target) + "(");
-    const auto first = text.find("pointee3.field_0.load_" + order, result);
-    const auto last = text.find("pointee3.field_8.load_signed_" + order, first);
+    const string record = array ? "item4" : "pointee3";
+    const auto first = text.find(record + ".field_0.load_" + order, result);
+    const auto last = text.find(record + ".field_8.load_signed_" + order, first);
     Require(text.find("s.x30 = ") < result && result < first && first < last &&
             last != string::npos && text.find("loaded_address3") == string::npos, text);
     return;
@@ -476,6 +493,46 @@ void CheckCall(const Probe& probe, const Json& row, std::size_t target, const st
   Require(code.find(invoke, pos) != string::npos, text);
 }
 
+// Check the actual CLI append against the backend for this linked image.
+// The same source is then compiled and executed by Host.
+void CheckReturnViews(const std::vector<Probe>& probes, const std::vector<string>& sources) {
+  using namespace abcd::artifact;
+  const auto image = Read("linked");
+  const Bytes bytes{reinterpret_cast<const std::uint8_t*>(image.data()), image.size()};
+  const auto* frontend = SelectFrontend(bytes);
+  Require(frontend != nullptr, "missing ELF frontend");
+  const auto status = frontend->Visit(bytes, [&](const Backend& backend) {
+    ReturnUseIndex index;
+    std::size_t expected = 0;
+    for (std::size_t i = 0; i < probes.size(); ++i) {
+      if (!probes[i].call || !probes[i].call->returns_address) continue;
+      const auto result = backend.Recover(i);
+      Require(std::holds_alternative<Source>(result), probes[i].name);
+      index.Observe(i, std::get<Source>(result));
+      ++expected;
+    }
+    auto summaries = std::move(index).Finish();
+    Require(summaries.size() == expected, "missing return summaries");
+    for (auto& summary : summaries) {
+      const auto view = backend.RenderReturnView(summary);
+      const auto& text = sources.at(summary.target);
+      Require(!view.empty() && text.find(view) != string::npos, text);
+      const auto invoke = "function_" + to_string(summary.target) + "(s)";
+      Require(view.find(invoke) != string::npos && view.find(invoke) == view.rfind(invoke), view);
+      if (summary.layout == ReturnLayout::kArray)
+        Require(view.find("AddressArray<16>") != string::npos, view);
+      ++summary.unclassified;
+      Require(!backend.RenderReturnView(summary).empty(), "unclassified consumer suppressed view");
+      for (auto rejected : {ReturnLayout::kIncomplete, ReturnLayout::kIncompatible}) {
+        summary.layout = rejected;
+        Require(backend.RenderReturnView(summary).empty(), "invalid return layout rendered");
+      }
+    }
+    return 0;
+  });
+  Require(std::holds_alternative<int>(status) && std::get<int>(status) == 0, "return view visit failed");
+}
+
 std::vector<string> Export(const string& cli, const std::vector<Probe>& probes, bool big) {
   std::ofstream out;
   out.exceptions(std::ios::failbit | std::ios::badbit);
@@ -516,12 +573,27 @@ std::vector<string> Export(const string& cli, const std::vector<Probe>& probes, 
   for (std::size_t i = 0; i < rows.size(); ++i) {
     const auto& row = rows.at(i);
     const auto& text = sources.emplace_back(Read(fs::path("out") / row.at("source").get<string>()));
-    if (i >= probes.size()) continue;
+    if (i >= probes.size()) {
+      if (row.contains("return_address_uses")) {
+        const auto& uses = row.at("return_address_uses");
+        Require(text.find("#include \"abcd/native/guest_field.h\"") != string::npos, text);
+        if (uses.at("layout") == "array")
+          Require(text.find("#include \"abcd/native/address_array.h\"") != string::npos, text);
+      }
+      continue;
+    }
     const auto& probe = probes[i];
     Require(row.at("symbol") == probe.name && row.at("id") == "function_" + to_string(i), row.dump());
     Require(row.value("reloaded_pointee_layouts", Json::array()) == probe.reloaded, row.dump());
     if (probe.call) {
       Require(rows.at(target).at("symbol") == probe.name + "_leaf", rows.at(target).dump());
+      if (probe.call->returns_address) {
+        const auto& uses = rows.at(target).at("return_address_uses");
+        const auto& layout = probe.call->layouts.at(0);
+        Require(uses.at("layout") == (probe.call->index.empty() ? "fixed" : "array") &&
+                uses.at("stride_bytes") == layout.at("stride_bytes") &&
+                uses.at("members") == layout.at("members"), uses.dump());
+      }
       CheckCall(probe, row, target, text, big ? "be" : "le");
       ++target;
     }
@@ -549,6 +621,7 @@ std::vector<string> Export(const string& cli, const std::vector<Probe>& probes, 
     for (const auto& fragment : probe.forbidden)
       Require(text.find(fragment) == string::npos, probe.name + " unexpected " + fragment + "\n" + text);
   }
+  if (leaves) CheckReturnViews(probes, sources);
   return sources;
 }
 
@@ -644,6 +717,35 @@ void encode(unsigned char* p, u64 value) {
   for (unsigned i = 0; i < 8; ++i)
     p[big ? 7 - i : i] = static_cast<unsigned char>(value >> (8 * i));
 }
+template<class View, class Inspect>
+bool check_view(View (*run)(RegisterState&), Inspect inspect) {
+  // The producer must read exactly once from X3+8. The returned address
+  // itself need not be mapped. Even subscripting must not dereference it.
+  for (u64 address : {base + 80, 0xfedcba9800000010ull}) {
+    for (int fault : {-1, 0}) {
+      RegisterState s;
+      s.x3 = base;
+      const auto old = s.x0;
+      encode(s.memory.data() + base + 8, address);
+      s.fault = fault;
+      try {
+        const auto view = run(s);
+        if (fault == 0 || s.x0 != address || !inspect(view, address)) return false;
+      } catch (int code) {
+        if (fault != 0 || code != 1 || s.x0 != old) return false;
+      }
+      if (s.accesses != 1 || !s.last_tag_check || s.last_stack || s.x3 != base || s.x30 != 30)
+        return false;
+    }
+  }
+  return true;
+}
+template<class Record>
+bool check_fields(const Record& record, u64 address) {
+  static_assert(std::is_same_v<decltype(record.field_0), abcd::native::GuestField<32>>);
+  static_assert(std::is_same_v<decltype(record.field_8), abcd::native::GuestField<32>>);
+  return record.field_0.address == address && record.field_8.address == address + 8;
+}
 bool capture(Procedure run, int count, const char* symbol, const char* accesses,
              bool frame, u64 input4) {
   for (int completed = 0; completed <= count; ++completed) {
@@ -687,6 +789,26 @@ bool capture(Procedure run, int count, const char* symbol, const char* accesses,
 }
 int main() {
 )cpp";
+  std::size_t target = probes.size();
+  for (const auto& probe : probes) {
+    if (!probe.call) continue;
+    const auto id = to_string(target++);
+    if (!probe.call->returns_address) continue;
+    const auto record = "ReturnView" + id;
+    const auto run = "function_" + id + "_view";
+    if (probe.call->index.empty()) {
+      out << "  if (!check_view<" << record << ">(" << run << ", check_fields<" << record
+          << ">)) return 2;\n";
+    } else {
+      out << "  if (!check_view<ReturnArray" << id << ">(" << run
+          << ", [](const auto& array, u64 address) {\n"
+             "    static_assert(std::is_same_v<decltype(array[std::uint64_t{}]), " << record << ">);\n"
+             "    for (u64 i : {0ull, 1ull, 0x100000001ull})\n"
+             "      if (!check_fields(array[i], address + i * 16)) return false;\n"
+             "    return true;\n"
+             "  })) return 3;\n";
+    }
+  }
   for (std::size_t i = 0; i < probes.size(); ++i) {
     const auto& probe = probes[i];
     string accesses;

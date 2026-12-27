@@ -431,6 +431,7 @@ struct Description {
   std::uint64_t entry;
   const ModuleInfo* module = nullptr;  // Borrowed for the duration of Visit.
 };
+struct ReturnUseSummary;
 class Backend {
  public:
   Backend() = default;
@@ -440,6 +441,9 @@ class Backend {
   virtual Description Describe() const = 0;
   virtual std::span<const Function> Functions() const = 0;
   virtual Result Recover(std::size_t index) const = 0;
+  // Optional companion for a strict definition. Only pass the finished
+  // observation for that target from this backend's current module.
+  virtual std::string RenderReturnView(const ReturnUseSummary&) const { return {}; }
   virtual std::optional<CheckedSource> RecoverChecked(std::size_t) const { return {}; }
   virtual std::optional<EntryRegion> RecoverEntry(std::size_t index) const = 0;
 };

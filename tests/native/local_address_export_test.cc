@@ -122,6 +122,7 @@ constexpr Example examples[] = {
                    "ldr w0,[x0,w2,sxtw #2]\nldr x30,[sp],#16\nret"},
     {"array_signed", "str x30,[sp,#-16]!\nbl array_base\nmov w2,#1\n"
                      "ldrsw x0,[x0,w2,sxtw #2]\nldr x30,[sp],#16\nret"},
+    {"array_arithmetic", "str x30,[sp,#-16]!\nbl array_base\nsub x0,x0,#1\nldr x30,[sp],#16\nret"},
     // The downstream element type has no unique fixed parameter position.
     {"table_base", "add x0,x0,#64\nret"},
     {"returned_table", "str x30,[sp,#-16]!\nbl table_base\nmov x6,x0\nmov w2,#0\n"
@@ -285,6 +286,66 @@ void CheckConsumption(const Json& layout, const Json& uses, const Json& returns,
   }
 }
 
+void CheckReturnView(std::size_t target, const Json* summary, string code) {
+  std::erase_if(code, [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; });
+  const auto id = std::to_string(target);
+  const auto entry = "function_" + id;
+  const auto original = "void" + entry + "(RegisterState&s){";
+  const auto adapter = code.find(original);
+  if (summary)
+    Require(adapter != string::npos && adapter == code.rfind(original), code);
+  if (!summary || !summary->contains("members")) {
+    Require(code.find("ReturnView") == string::npos && code.find("ReturnArray") == string::npos &&
+                code.find("_view(RegisterState&") == string::npos, code);
+    return;
+  }
+
+  // Use the independent expected members, including translated callee offsets.
+  const bool array = summary->at("layout") == "array";
+  const auto view = "ReturnView" + id;
+  const auto result = array ? "ReturnArray" + id : view;
+  const auto record = code.find("struct" + view + "{");
+  const auto wrapper = "[[nodiscard]]" + result + entry + "_view(RegisterState&s){";
+  const auto start = code.find(wrapper);
+  Require(adapter < record && record < start && start != string::npos &&
+              code.find("structReturnView") == code.rfind("structReturnView") &&
+              code.find("abcd/native/guest_field.h") < record, code);
+  auto pos = record;
+  const string field = "abcd::native::GuestField<";
+  for (const auto& member : summary->at("members")) {
+    const auto name = field + member.at("bits").dump() + ">field_" + member.at("displacement").dump();
+    pos = code.find(field, pos);
+    Require(pos < start && code.compare(pos, name.size(), name) == 0, code);
+    pos += name.size();
+    Require(code.at(pos) == ';' || code.at(pos) == '{', code);
+  }
+  Require(code.find(field, pos) == string::npos, code);
+  if (array) {
+    const auto container = code.find("struct" + result + "{", pos);
+    const auto stride = "abcd::native::AddressArray<" + summary->at("stride_bytes").dump() + ">";
+    const auto elements = code.find(stride, container);
+    const auto signature = view + "operator[](std::uint64_t";
+    const auto subscript = code.find(signature, container);
+    const auto end = code.find(")const", subscript);
+    Require(container < start && elements < start && subscript < start &&
+                end < start && end > subscript + signature.size() &&
+                code.find("abcd/native/address_array.h") < container, code);
+    const auto index = code.substr(subscript + signature.size(), end - subscript - signature.size());
+    Require(code.find("[" + index + "]", end) < start, code);
+  } else {
+    Require(code.find("ReturnArray") == string::npos, code);
+  }
+
+  // Project the successful result once. The view must not dereference it.
+  const auto call = entry + "(s);";
+  const auto invoke = start + wrapper.size();
+  const auto address = code.find("s.x0", invoke);
+  Require(code.compare(invoke, call.size(), call) == 0 && code.rfind(call) == invoke &&
+              address != string::npos && code.find("return", invoke) < address &&
+              code.find(".load_", record) == string::npos && code.find(".store_", record) == string::npos,
+          code);
+}
+
 void CheckExport(const string& cli) {
   const auto report = Json::parse(RunChecked({cli, "d", "--json", "sample", "-o", "out"}));
   const auto entries = Json::parse(Read("out/manifest.json")).at("entries");
@@ -393,7 +454,7 @@ void CheckExport(const string& cli) {
         {"unclassified", 1}, {"layout", "incompatible"}}},
       {"array_base",
        {{"sites", Json::array({observation("array_word", 4), observation("array_signed", 4)})},
-        {"unclassified", 0}, {"layout", "array"}, {"stride_bytes", 4},
+        {"unclassified", 1}, {"layout", "array"}, {"stride_bytes", 4},
         {"members", Json::array({field(0, 32, "sign_to_64")})}}},
       {"table_base",
        {{"sites", Json::array({observation("returned_table", 4)})},
@@ -403,8 +464,9 @@ void CheckExport(const string& cli) {
   for (const auto& example : examples) {
     const string name = example.name;
     const auto& row = entries.at(targets.at(name));
-    if (const auto it = summaries.find(name); it != summaries.end())
-      Require(row.value("return_address_uses", Json::object()) == it->second, row.dump());
+    const auto summary = summaries.find(name);
+    if (summary != summaries.end())
+      Require(row.value("return_address_uses", Json::object()) == summary->second, row.dump());
     else
       Require(!row.contains("return_address_uses"), row.dump());
     const bool checked = name == "checked_spill" || name == "checked_word";
@@ -415,6 +477,7 @@ void CheckExport(const string& cli) {
     const auto& body = checked ? row.at("checked_return") : row;
     const auto path = body.at(checked ? "path" : "source").get<string>();
     const auto text = Read(std::filesystem::path("out") / path);
+    CheckReturnView(targets.at(name), summary == summaries.end() ? nullptr : &summary->second, text);
     const auto producer = returned.find(name);
     const auto& returns = producer == returned.end() ? no_returns : producer->second;
     if (returns.empty()) {

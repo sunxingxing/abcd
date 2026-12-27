@@ -8,6 +8,8 @@ inline constexpr native::RegisterRoles kRegisters{30, 18, 19, 29, 31, 32, 29};
 static_assert(kRegisters.Valid());
 native::Result Render(const native::StructuredFunction& function);
 void DefineFunction(native::Source& source, std::size_t index);
+std::string DefineReturnView(std::size_t index, unsigned result_register,
+                             std::uint64_t stride, const artifact::AddressMembers& members);
 void DefineChecked(artifact::CheckedSource& source, std::size_t index);
 struct Features {
   bool cssc = false;

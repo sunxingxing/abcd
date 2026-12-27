@@ -204,8 +204,9 @@ void DescribeHandler(Json& row, const artifact::ExceptionTable& table,
     return;
   }
 }
-bool Write(const std::filesystem::path& path, const std::string& value) {
-  std::ofstream stream(path, std::ios::binary);
+bool Write(const std::filesystem::path& path, const std::string& value,
+           std::ios::openmode mode = std::ios::trunc) {
+  std::ofstream stream(path, std::ios::binary | mode);
   stream << value;
   stream.close();
   return !stream.fail();
@@ -529,7 +530,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         for (const auto& summary : std::move(return_uses).Finish()) {
           if (summary.target >= entries.size()) return fail("invalid_return_target");
           auto& entry = entries[summary.target];
-          if (entry.contains("source")) entry["return_address_uses"] = DescribeReturnUses(summary);
+          if (!entry.contains("source")) continue;
+          entry["return_address_uses"] = DescribeReturnUses(summary);
+          const auto view = backend.RenderReturnView(summary);
+          if (!view.empty() &&
+              !Write(*output / entry.at("source").get<std::string>(), view, std::ios::app))
+            return fail("write_return_view");
         }
         report["written"] = emitted;
         if (checked_returns) report["checked_returns"] = checked_returns;

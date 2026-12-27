@@ -1,17 +1,19 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <algorithm>
 #include <mutex>
 
 #include "abcd/abi/aapcs64.h"
 #include "abcd/arm64/decode.h"
 #include "abcd/artifact/frontend.h"
+#include "abcd/artifact/return_uses.h"
 #include "abcd/elf/image.h"
 #include "abcd/native/recover.h"
 
 namespace abcd::artifact {
 namespace {
-template <class Policy, auto DefineFunction, auto DefineChecked>
+template <class Policy, auto DefineFunction, auto DefineChecked, auto DefineReturnView>
 class NativeBackend final : public Backend {
  public:
   NativeBackend(const Image& image, Description description,
@@ -29,6 +31,15 @@ class NativeBackend final : public Backend {
     if (auto* source = std::get_if<Source>(&result))
       DefineFunction(*source, index);
     return result;
+  }
+  std::string RenderReturnView(const ReturnUseSummary& use) const override {
+    if (use.target >= Functions().size() || use.sites.empty() || use.members.empty() ||
+        use.layout != (use.stride ? ReturnLayout::kArray : ReturnLayout::kFixed)) return {};
+    const auto reg = use.sites.front().result_register;
+    if (!std::ranges::all_of(use.sites, [reg](const auto& site) {
+          return site.result_register == reg;
+        })) return {};
+    return DefineReturnView(use.target, reg, use.stride, use.members);
   }
   std::optional<CheckedSource> RecoverChecked(std::size_t index) const override {
     auto result = Calls().RecoverChecked(index);
@@ -79,7 +90,8 @@ class ElfFactory final : public FrontendFactory {
     if (!object.code_windows.empty())
       object.image.functions = native::DiscoverFunctions(
           object.code_windows, object.entry, target, model);
-    const NativeBackend<abi::Aapcs64, arm64::DefineFunction, arm64::DefineChecked> backend(
+    const NativeBackend<abi::Aapcs64, arm64::DefineFunction, arm64::DefineChecked,
+                        arm64::DefineReturnView> backend(
         object.image,
         {Format(), "arm64",
          object.code_windows.empty() ? "sized_function_symbols"

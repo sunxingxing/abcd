@@ -8,8 +8,10 @@
 #include <iostream>
 #include <memory>
 #include <source_location>
+#include <string>
 #include <utility>
 
+#include "abcd/arm64/decode.h"
 #include "abcd/artifact/frontend.h"
 #include "abcd/artifact/return_uses.h"
 
@@ -172,6 +174,38 @@ void CheckIncomplete() {
   Site(rows[1], 0, 2, 12);
 }
 
+void CheckReturnViews() {
+  using abcd::arm64::DefineReturnView;
+  Check(DefineReturnView(7, 0, 0, {}).empty());
+  Check(DefineReturnView(7, 31, 0, {word}).empty());
+  // A byte-aligned interval can still be invalid for GuestField<Bits>.
+  Check(DefineReturnView(7, 0, 0, {word, {4, 24, true, false}}).empty());
+
+  auto compact = [](std::string text) {
+    std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; });
+    return text;
+  };
+  const auto fixed = compact(DefineReturnView(7, 12, 0, {word, total}));
+  Check(fixed.find("structReturnView7{u64address;") != std::string::npos);
+  Check(fixed.find("abcd::native::GuestField<32>field_0{address};") != std::string::npos);
+  Check(fixed.find("abcd::native::GuestField<64>field_8{address+8ull};") != std::string::npos);
+  Check(fixed.find("[[nodiscard]]ReturnView7function_7_view(RegisterState&s)") != std::string::npos);
+  const auto call = fixed.find("function_7(s);");
+  const auto result = fixed.find("s.x12");
+  Check(call != std::string::npos && call == fixed.rfind("function_7(s);") &&
+        result != std::string::npos && result > call && fixed.find("s.x0") == std::string::npos);
+
+  // The magnitude of a high-bit step needs an unsigned decimal literal.
+  constexpr auto stride = std::uint64_t{1} << 63;
+  const auto array = compact(DefineReturnView(9, 13, stride, {total}));
+  Check(array.find("structReturnArray9{") != std::string::npos);
+  Check(array.find("abcd::native::AddressArray<9223372036854775808ull>") != std::string::npos);
+  const auto subscript = array.find("ReturnView9operator[](std::uint64_t");
+  Check(array.find(")const", subscript) != std::string::npos);
+  Check(array.find("[[nodiscard]]ReturnArray9function_9_view(RegisterState&s)") != std::string::npos);
+  Check(array.find("s.x13", array.find("function_9(s);")) != std::string::npos);
+}
+
 void CheckRepeatedCalls() {
   constexpr std::size_t callers = 128, calls = 64;
   ReturnUseIndex index;
@@ -203,5 +237,6 @@ int main() {
   CheckArrays();
   CheckConflicts();
   CheckIncomplete();
+  CheckReturnViews();
   CheckRepeatedCalls();
 }
