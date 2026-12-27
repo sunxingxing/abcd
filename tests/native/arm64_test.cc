@@ -10583,7 +10583,7 @@ void TestCallIndex() {
   static thread_local ir::CallContract incoming;
   constexpr auto observe_completion = [](const native::Flow& flow, const native::Target& machine,
                                          native::detail::CallEffects& effects) {
-    incoming = effects.completion;
+    incoming = effects.guarantees;
     return native::detail::Solve<abi::Aapcs64>(flow, machine, effects);
   };
   using Guarantee = ir::CallGuarantee;
@@ -10598,15 +10598,17 @@ void TestCallIndex() {
     // opposite exclusion without pretending that a machine load throws.
     constexpr auto language = [](const native::Flow& flow, const native::Target& machine,
                                  native::detail::CallEffects& effects) {
-      incoming = effects.completion;
+      incoming = effects.guarantees;
       if (flow.calls.empty())
-        effects.completion.Intersect(ir::CallContract::FromCompletion(ir::Completion::kMayThrow));
+        effects.guarantees.Intersect(ir::CallContract::FromCompletion(ir::Completion::kMayThrow));
       return native::detail::Solve<abi::Aapcs64>(flow, machine, effects);
     };
     const native::CallIndex throwing(pair, native::AddressModel::kFixed, target, language);
     for (unsigned run = 0; run < 2; ++run) {
       CHECK(std::holds_alternative<Source>(plain.Recover(0)));
       CHECK(incoming.NoAbruptExit());
+      CHECK(incoming.Proves(Guarantee::kNoMemoryRead) && incoming.Proves(Guarantee::kNoMemoryWrite));
+      CHECK(incoming.Proves(Guarantee::kTerminates));
       CHECK(std::holds_alternative<Source>(throwing.Recover(0)));
       CHECK(!incoming.Proves(Guarantee::kNoThrow) && incoming.Proves(Guarantee::kNoFault));
     }
@@ -10634,6 +10636,30 @@ void TestCallIndex() {
     constexpr unsigned x3 = 1u << 3;
     constexpr std::uint8_t jump[] = {4, 0, 0, 0x14};  // B .+16
     constexpr std::uint8_t load[] = {0x60, 0, 0x40, 0xf9, 0xc0, 3, 0x5f, 0xd6};
+    // A local store is a write even if it cannot alias caller memory.
+    // STR X0,[SP,#-16]!; ADD SP,SP,#16; RET
+    constexpr std::uint8_t spill_only[] = {
+        0xe0, 0x0f, 0x1f, 0xf8, 0xff, 0x43, 0, 0x91, 0xc0, 3, 0x5f, 0xd6};
+    // CBNZ X0,.; RET. The return is reachable but not inevitable.
+    constexpr std::uint8_t spin[] = {0, 0, 0, 0xb5, 0xc0, 3, 0x5f, 0xd6};
+    // ADD X0,X0,#1; RET. Preserve the packed scalar input as well.
+    constexpr std::uint8_t increment[] = {0, 4, 0, 0x91, 0xc0, 3, 0x5f, 0xd6};
+    auto check_body = [&](Bytes code, bool reads, bool writes, bool finite) {
+      const Function pair[] = {
+          {VirtualAddress{0}, Evidence::kDefinedFunction, {}, call, {}},
+          {VirtualAddress{16}, Evidence::kDefinedFunction, {}, code, {}}};
+      const native::CallIndex index(pair, native::AddressModel::kFixed, target, observe_completion);
+      for (unsigned run = 0; run < 2; ++run) {
+        CHECK(std::holds_alternative<Source>(index.Recover(0)));
+        CHECK(incoming.Proves(Guarantee::kNoMemoryRead) == !reads);
+        CHECK(incoming.Proves(Guarantee::kNoMemoryWrite) == !writes);
+        CHECK(incoming.Proves(Guarantee::kTerminates) == finite);
+      }
+    };
+    check_body(spill_only, false, true, false);
+    check_body(load, true, false, false);
+    check_body(spin, false, false, false);
+    check_body(increment, false, false, true);
     {
       const Function chain[] = {
           {VirtualAddress{0}, Evidence::kDefinedFunction, {}, call, {}},
@@ -10645,6 +10671,7 @@ void TestCallIndex() {
         for (unsigned run = 0; run < 2; ++run) {
           CHECK(std::holds_alternative<Source>(index.Recover(0)));
           CHECK(incoming.Proves(Guarantee::kNoThrow) && !incoming.Proves(Guarantee::kNoFault));
+          CHECK(!incoming.Proves(Guarantee::kNoMemoryRead) && incoming.Proves(Guarantee::kNoMemoryWrite));
         }
       }
     }
@@ -10797,13 +10824,29 @@ void TestCallIndex() {
         forwarded(warm, 0, 0);
         CHECK(warm.text == caller.text);
       }
+      // Replace the load with NOP. A finite return witness in this
+      // component still does not prove termination of the recursive arm.
+      auto pure = std::to_array(chain);
+      auto loop = std::to_array(reader);
+      loop[0] = 0x1f;
+      loop[1] = 0x20;
+      loop[2] = 0x03;
+      loop[3] = 0xd5;
+      pure[1].code = loop;
+      for (unsigned first : {0u, 1u, 2u}) {
+        const native::CallIndex cycle(pure, native::AddressModel::kFixed, target, observe_completion);
+        CHECK(std::holds_alternative<Source>(cycle.Recover(first)));
+        CHECK(std::holds_alternative<Source>(cycle.Recover(0)));
+        CHECK(incoming.NoAbruptExit() && !incoming.Proves(Guarantee::kTerminates));
+        CHECK(incoming.Proves(Guarantee::kNoMemoryRead) && incoming.Proves(Guarantee::kNoMemoryWrite));
+      }
       // The load in one member can fault. Give only the other member a
       // possible language throw. Neither exclusion survives the cycle.
       constexpr auto mixed = [](const native::Flow& flow, const native::Target& machine,
                                 native::detail::CallEffects& effects) {
-        incoming = effects.completion;
+        incoming = effects.guarantees;
         if (flow.graph.size() == 1 && flow.graph[0].operation->op == Op::kTailCall)
-          effects.completion.Intersect(ir::CallContract::FromCompletion(ir::Completion::kMayThrow));
+          effects.guarantees.Intersect(ir::CallContract::FromCompletion(ir::Completion::kMayThrow));
         return native::detail::Solve<abi::Aapcs64>(flow, machine, effects);
       };
       for (unsigned first : {0u, 1u, 2u}) {

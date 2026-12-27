@@ -1253,7 +1253,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
                                            *source, integers, std::move(parameter_writes));
       Published tag(record.abi.Status());
       tag.shape = Published::extended_shape;
-      tag = tag.WithCompletion(record.abi.Contract());
+      tag = tag.WithGuarantees(record.abi.Contract());
       summaries_[id].store(tag, std::memory_order_release);
       return {record.abi, &record};
     }
@@ -1352,7 +1352,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       if (op.op == Op::kReturn || op.EnvironmentTransfer()) return false;
     }
     caller.effects.tail_unmap = proof.record->unmap.get();
-    caller.effects.completion = {};
+    caller.effects.guarantees = {};
     caller.effects.private_writes = false;
     caller.effects.callee_preserved_writes = UINT32_MAX;
     return true;
@@ -1379,7 +1379,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     }
     // Ordinary calls still need a footprint proof in the caller's ABI
     // state at every reachable visit, before attaching any local syntax.
-    caller.effects.completion = {};
+    caller.effects.guarantees = {};
     proof.Attach(caller.effects, site);
     caller.effects.state_calls.back().parameter_writes = ranges;
     return true;
@@ -1389,7 +1389,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     if (!caller.effects.return_checks || op.op != Op::kCall || !op.PlainDirectCall()) return false;
     caller.effects.external_write_sites.push_back(site);
     caller.effects.private_writes = false;
-    caller.effects.completion = {};
+    caller.effects.guarantees = {};
     return true;
   };
   auto advance = [&](std::size_t current) -> Step {
@@ -1408,7 +1408,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       const auto contract = summary.abi.Contract();
       if (contract.Proves(ir::CallGuarantee::kReturnConvention) &&
           contract.Proves(ir::CallGuarantee::kPreservesCallerFrame)) {
-        frame.effects.completion.Intersect(contract);
+        frame.effects.guarantees.Intersect(contract);
         summary.Attach(frame.effects, site);
         continue;
       }
@@ -1502,10 +1502,11 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     // An abrupt effect propagates to every member of a strongly connected
     // component. Internal calls add no independent source of abrupt effects.
     // Do not expose conditional proofs to another reader.
-    auto completion = frame.effects.completion;
+    auto guarantees = frame.effects.guarantees;
     for (auto slot = current + 1; slot <= frames.size(); ++slot)
-      completion.Intersect(at(slot).effects.completion);
-    const bool no_abrupt = completion.NoAbruptExit();
+      guarantees.Intersect(at(slot).effects.guarantees);
+    if (recursive) guarantees.Revoke(ir::CallGuarantee::kTerminates);
+    const bool no_abrupt = guarantees.NoAbruptExit();
     for (auto slot = current; slot <= frames.size(); ++slot) {
       const auto& member = at(slot);
       const auto& table = functions_[member.id].exceptions;
@@ -1542,7 +1543,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
                          : !proven     ? Summary::kUnproven
                          : no_abrupt ? Summary::kPrivateNoAbrupt
                                      : Summary::kPrivate;
-    Proof proof{Published{summary}.WithCompletion(completion)};
+    Proof proof{Published{summary}.WithGuarantees(guarantees)};
     if (recursive) {
       // Mark the entire verified component before a reader can consume
       // any member as a closed callee. Parallel walks never wait or
@@ -1566,12 +1567,12 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       } else {
         const auto* source = proven ? &std::get<Source>(result) : nullptr;
         const auto abi = source ? Published::From(summary, *source) : Published{summary};
-        proof = publish(frame.id, abi.WithCompletion(completion), source, frame.effects.preserved_writes);
+        proof = publish(frame.id, abi.WithGuarantees(guarantees), source, frame.effects.preserved_writes);
       }
     }
     if (current) {
       auto& caller = at(parent);
-      caller.effects.completion.Intersect(proof.abi.Contract());
+      caller.effects.guarantees.Intersect(proof.abi.Contract());
       proof.Attach(caller.effects, caller.flow.calls[caller.cursor - 1]);
     }
     for (auto slot = current; slot <= frames.size(); ++slot) {

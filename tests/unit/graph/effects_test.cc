@@ -137,6 +137,15 @@ bool CheckStructures() {
 
 bool CheckCompletion() {
   using native::Op;
+  // The native call-summary fast path relies on this implication. A
+  // new non-faulting memory operation must update the proof walk too.
+  for (int code = 0; code <= static_cast<int>(Op::kFloatNegatedMultiplySubtract); ++code) {
+    const native::Operation candidate{static_cast<Op>(code)};
+    const auto view = native::ProjectEffects(candidate);
+    if (view.abrupt == ir::Completion::kImpossible &&
+        (view.Normal().memory.Accesses() || view.BeforeAbrupt().memory.Accesses()))
+      return false;
+  }
   native::Operation op{};
   for (auto hint : {Op::kPrefetch, Op::kRangePrefetch}) {
     op.op = hint;

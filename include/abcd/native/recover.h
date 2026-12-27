@@ -277,9 +277,8 @@ struct CallEffects {
   bool local_stack_transfers = true;
   bool has_return_path = false;
   bool local_abi_verified = false;
-  // Start with both exclusions. Each reachable step or closed callee
-  // can revoke either independently. Contains no return or purity facts.
-  ir::CallContract completion = ir::CallContract::FromCompletion(ir::Completion::kImpossible);
+  // The meet starts at the empty prefix, not at an unknown callee.
+  ir::CallContract guarantees = ir::CallContract::EmptyBody();
   // Attach intersects callee guarantees before the local ABI walk. Only
   // a solver that also collects local writes may publish the result.
   std::uint32_t callee_preserved_writes = 0;
@@ -399,6 +398,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     else
       distinct_offsets |= *first_offset != offset;
   };
+  if (effects.cleanup || effects.entry_region || effects.return_checks)
+    effects.guarantees.Intersect(ir::CallContract::FromCompletion(ir::Completion::kImpossible));
   bool environment_access = false;
   std::vector<FrameAccess> frame_accesses;
   std::vector<bool> observed;
@@ -407,7 +408,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     using Purpose = RegisterFacts::Purpose;
     if (op.op == Op::kRegionExit)
       return effects.entry_region ? std::string_view{} : std::string_view{"incomplete_control"};
-    environment_access |= op.UnknownStorageEffect();
+    const bool unknown_storage = op.UnknownStorageEffect();
+    environment_access |= unknown_storage;
     // Observe before ABI transfer clears caller-saved registers. A replay
     // after a join can revoke provenance at this site, not at other sites.
     StateCall* writer = nullptr;
@@ -479,12 +481,31 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     // a call continuation. Recursive components refine this witness.
     if (op.op == Op::kReturn || op.op == Op::kTailCall)
       effects.has_return_path = true;
-    if (!effects.completion.Opaque()) {
-      const auto projected = ProjectEffects(op);
-      // Ordinary transfers contribute through the callee contract.
-      // Authentication also has a local pre-dispatch fault path.
-      if (!projected.normal.Calls() || op.AuthenticatesTarget())
-        effects.completion.Intersect(ir::CallContract::FromCompletion(projected.abrupt));
+    if (!effects.guarantees.Opaque()) {
+      using G = ir::CallGuarantee;
+      auto& facts = effects.guarantees;
+      const NativePhase phase{op, false};
+      // The closed callee supplies the ordinary transfer. Authentication
+      // can fault before it. No other part of the request touches data.
+      if (!phase.Calls() || op.AuthenticatesTarget()) {
+        const auto abrupt = phase.Completion();
+        // NativePhase classifies every direct data transfer as faultable.
+        // Do not classify the same arithmetic operation a second time.
+        if (abrupt == ir::Completion::kImpossible) {
+          if (op.Prefetch() || op.Barrier())
+            facts.Intersect(ir::CallContract::FromCompletion(abrupt));
+          else if (Branch(op.op) && flow.graph[i].target <= i)
+            facts.Revoke(G::kTerminates);
+        } else if (abrupt == ir::Completion::kMayFault && !unknown_storage &&
+                   !op.SystemAccess() && !op.Barrier()) {
+          facts.Revoke(G::kNoFault);
+          facts.Revoke(G::kTerminates);
+          if (op.ReadsMemory()) facts.Revoke(G::kNoMemoryRead);
+          if (op.WritesMemory()) facts.Revoke(G::kNoMemoryWrite);
+        } else {
+          facts.Intersect(ir::CallContract::FromCompletion(abrupt));
+        }
+      }
     }
     if (effects.table && op.op == Op::kCall && effects.table->verified) {
       const auto pc = flow.graph[i].Word(i) * 4;
@@ -1206,12 +1227,30 @@ class CallIndex {
     std::uint32_t payload = 0;
 
     Published(Summary status = Summary::kUnknown) : state(static_cast<std::uint8_t>(status)) {}
-    Published WithCompletion(ir::CallContract facts) const {
+    // Precise single-result signatures reserve bits 3 and 7. Multiple
+    // results occupy every spare bit, so omit the optional guarantees.
+    bool HasBodyBits() const {
+      return Status() == Summary::kPrivateNoAbrupt &&
+             (shape & (present | multiple)) != (present | multiple);
+    }
+    static constexpr std::uint8_t no_read = 0x40;
+    static constexpr std::uint8_t no_write = 0x80;
+    static constexpr std::uint8_t non_abrupt_no_write = 0x10;
+    static constexpr std::uint8_t finite = 0x20;
+    Published WithGuarantees(ir::CallContract facts) const {
+      using G = ir::CallGuarantee;
       auto result = *this;
       if (Status() == Summary::kPrivate) {
-        result.state &= ~(no_throw | no_fault);
-        if (facts.Proves(ir::CallGuarantee::kNoThrow)) result.state |= no_throw;
-        if (facts.Proves(ir::CallGuarantee::kNoFault)) result.state |= no_fault;
+        result.state &= ~(no_throw | no_fault | no_read | no_write);
+        if (facts.Proves(G::kNoThrow)) result.state |= no_throw;
+        if (facts.Proves(G::kNoFault)) result.state |= no_fault;
+        if (facts.Proves(G::kNoMemoryRead)) result.state |= no_read;
+        if (facts.Proves(G::kNoMemoryWrite)) result.state |= no_write;
+      } else if (HasBodyBits()) {
+        result.state &= ~(non_abrupt_no_write | finite | no_read);
+        if (facts.Proves(G::kNoMemoryRead)) result.state |= no_read;
+        if (facts.Proves(G::kNoMemoryWrite)) result.state |= non_abrupt_no_write;
+        if (facts.Proves(G::kTerminates)) result.state |= finite;
       }
       return result;
     }
@@ -1238,9 +1277,21 @@ class CallIndex {
       ir::CallContract facts;
       switch (Status()) {
         case Summary::kPrivateNoAbrupt:
+          facts.Establish(G::kNoThrow);
+          facts.Establish(G::kNoFault);
+          if (HasBodyBits()) {
+            if (state & no_read) facts.Establish(G::kNoMemoryRead);
+            if (state & non_abrupt_no_write) facts.Establish(G::kNoMemoryWrite);
+            if (state & finite) facts.Establish(G::kTerminates);
+          }
+          facts.Establish(G::kPreservesCallerFrame);
+          facts.Establish(G::kReturnConvention);
+          break;
         case Summary::kPrivate:
-          if (Status() == Summary::kPrivateNoAbrupt || (state & no_throw)) facts.Establish(G::kNoThrow);
-          if (Status() == Summary::kPrivateNoAbrupt || (state & no_fault)) facts.Establish(G::kNoFault);
+          if (state & no_throw) facts.Establish(G::kNoThrow);
+          if (state & no_fault) facts.Establish(G::kNoFault);
+          if (state & no_read) facts.Establish(G::kNoMemoryRead);
+          if (state & no_write) facts.Establish(G::kNoMemoryWrite);
           facts.Establish(G::kPreservesCallerFrame);
           [[fallthrough]];
         case Summary::kSingleStore:

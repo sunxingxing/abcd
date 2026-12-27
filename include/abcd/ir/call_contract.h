@@ -22,6 +22,15 @@ enum class CallGuarantee : std::uint16_t {
 
 class CallContract {
  public:
+  // Identity for a walk over all reachable instructions. Never use this
+  // for an unresolved call, an incomplete walk or a pending component.
+  static constexpr CallContract EmptyBody() {
+    auto facts = FromCompletion(Completion::kImpossible);
+    facts.Establish(CallGuarantee::kNoMemoryRead);
+    facts.Establish(CallGuarantee::kNoMemoryWrite);
+    facts.Establish(CallGuarantee::kTerminates);
+    return facts;
+  }
   // Proof applies only to the supplied execution domain. Use the full
   // invocation projection, not just target acquisition, for a call.
   static constexpr CallContract FromCompletion(Completion completion) {
@@ -37,6 +46,9 @@ class CallContract {
   }
   constexpr void Establish(CallGuarantee fact) {
     guarantees_ |= static_cast<std::uint16_t>(fact);
+  }
+  constexpr void Revoke(CallGuarantee fact) {
+    guarantees_ &= ~static_cast<std::uint16_t>(fact);
   }
   constexpr void Intersect(CallContract other) { guarantees_ &= other.guarantees_; }
   constexpr bool Opaque() const { return guarantees_ == 0; }
