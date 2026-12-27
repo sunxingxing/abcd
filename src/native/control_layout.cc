@@ -9,6 +9,7 @@
 
 #include "abcd/graph/ordered_region.h"
 #include "abcd/graph/predicate_graph.h"
+#include "condition_values.h"
 #include "normal_control.h"
 
 namespace abcd::native {
@@ -1078,19 +1079,29 @@ void PlanCopyNames(ControlLayout& layout, std::span<const Point> graph, const Re
   }
 }
 
-StructuredFunction::FlagInputs StructuredFunction::PredicateInputs(
-    std::size_t site, const RegisterRoles& roles) const {
+PredicateCursor::FlagInputs PredicateCursor::Inputs(std::size_t site) {
+  const auto& graph = function.graph;
+  if (site >= graph.size() || !graph[site].operation) return {};
+  const auto op = graph[site].operation->op;
+  if (op == Op::kConditional) return Resolve(site, true);
+  if (!detail::Selects(op)) return {};
+  const auto result = Resolve(site, false);
+  last_select = site;
+  subtraction = result.subtraction;
+  return result;
+}
+
+PredicateCursor::FlagInputs PredicateCursor::Resolve(std::size_t site, bool branch) const {
+  const auto& graph = function.graph;
+  const auto& layout = function.layout;
   const auto& bindings = layout.scalars.bindings;
-  if (site >= graph.size() || (!bindings.empty() && bindings.size() != graph.size()) ||
-      (!layout.points.empty() && layout.points.size() != graph.size()) ||
-      !graph[site].operation) return {};
+  if ((!bindings.empty() && bindings.size() != graph.size()) ||
+      (!layout.points.empty() && layout.points.size() != graph.size())) return {};
   const auto& consumer = *graph[site].operation;
-  const bool branch = consumer.op == Op::kConditional;
-  if (!branch && consumer.op != Op::kSelect && consumer.op != Op::kSelectIncrement &&
-      consumer.op != Op::kSelectInvert && consumer.op != Op::kSelectNegate) return {};
   const bool repeat = !layout.points.empty() && layout.points[site].transfer == Transfer::kRepeat;
-  // Stop at other consumers as well as block boundaries. Walks from
-  // distinct branches and selects therefore remain disjoint.
+  // A select preserves NZCV, but can overwrite a mutable arithmetic
+  // result. Only the original subtraction's immutable inputs survive.
+  bool crossed_select = false;
   for (auto i = site; i; ) {
     if (graph[i].leader) return {};
     if (!layout.points.empty() && (layout.points[i].label || layout.points[i].closes ||
@@ -1099,6 +1110,14 @@ StructuredFunction::FlagInputs StructuredFunction::PredicateInputs(
     if (!graph[i].operation) return {};
     const auto& op = *graph[i].operation;
     if (!op.flags) {
+      if (detail::Selects(op.op)) {
+        // Encounter the cached site along the actual predecessor chain.
+        // Reordered visits work cold. A loop latch outside the body must
+        // recheck the lifetime of the operands at its own lexical point.
+        if (i == last_select && !repeat) return {0, subtraction};
+        crossed_select = true;
+        continue;
+      }
       // Shifts on logical operands leave the flags untouched.
       if (op.op != Op::kNop && op.op != Op::kXor && op.op != Op::kOr && op.op != Op::kAnd &&
           !ScalarBinding::PlainBinary(op, roles)) return {};
@@ -1124,7 +1143,7 @@ StructuredFunction::FlagInputs StructuredFunction::PredicateInputs(
         !op.left_extension.width && !op.right_extension.width &&
         stable(op.left, producer.left) && (op.immediate || stable(op.right, producer.right)))
       result.subtraction = static_cast<std::uint32_t>(i + 1);
-    if (!branch || consumer.condition > 1 ||
+    if (!branch || crossed_select || consumer.condition > 1 ||
         (op.op != Op::kAdd && op.op != Op::kSub && op.op != Op::kAnd && op.op != Op::kAndNot) ||
         op.dst == roles.zero || layout.stateful.Joins(op.dst) || layout.stateful.named_result == i)
       return result;

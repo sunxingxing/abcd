@@ -69,6 +69,19 @@ std::vector<Probe> IntegerProbes() {
   for (const string select : {"csinc", "csinv", "csneg"})
     result.push_back({"cmp x0,#1\n" + select + " x0,x0,x1,ne",
                       {"sub_flags(", " != 1ull", " ? "}, {"s.z"}});
+  // The first choice overwrites X0. Every following test must still
+  // compare the original inputs, including when signedness changes.
+  result.push_back({"cmp x0,x1\ncsel x0,x0,x1,hs\ncsinc x0,x0,x1,ne\n"
+                    "csinv x0,x0,x1,lt\ncsneg x0,x0,x1,hi",
+                    {"input0 >= input1", "input0 != input1",
+                     "static_cast<long long>(input0) < static_cast<long long>(input1)",
+                     "input0 > input1"}, {"s.c", "s.z", "s.n", "s.v"}});
+  result.push_back({"cmp x0,x1\ncsel x0,x0,x1,lo\nb.eq 1f\nadd x0,x0,#3\n1: add x0,x0,#1",
+                    {"input0 < input1", "input0 != input1"}, {"s.c", "s.z"}});
+  // A new flag source invalidates the previous comparison even when
+  // a second select consumes the same condition code.
+  result.push_back({"cmp x0,x1\ncsel x0,x0,x1,ne\ncmp x1,#1\ncsel x0,x0,x1,ne",
+                    {"input0 != input1", "input1 != 1ull"}, {"s.z"}});
   // The unchanged arm preserves the physical input. Without entry
   // snapshots the flag remains the only proven branch operand.
   result.push_back({"cmp x0,x1\nb.hs 1f\nadd x0,x0,#3\n1: nop",

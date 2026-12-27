@@ -943,9 +943,10 @@ string Predicate(const Operation& o,
 }
 
 enum class PredicateContext { kDirect, kLeaf, kSingleGuard };
-string BranchPredicate(const native::StructuredFunction& function, std::size_t site,
+string BranchPredicate(native::PredicateCursor& predicates, std::size_t site,
                        bool negate = false, std::uint32_t pending = 0,
                        PredicateContext context = PredicateContext::kDirect) {
+  const auto& function = predicates.function;
   const auto& op = *function.graph[site].operation;
   // Only complementary pairs whose truth follows from a plain
   // subtraction can use the original operands. MI/PL and VS/VC still
@@ -954,7 +955,7 @@ string BranchPredicate(const native::StructuredFunction& function, std::size_t s
                                        nullptr, nullptr, " > ", " <= ", " >= ", " < ", " > ", " <= "};
   const auto condition = op.condition ^ unsigned(negate);
   if (condition < std::size(relations) && relations[condition]) {
-    const auto inputs = function.PredicateInputs(site, kRegisters);
+    const auto inputs = predicates.Inputs(site);
     auto group = [&](string test) {
       return context == PredicateContext::kLeaf ? "(" + test + ")" : std::move(test);
     };
@@ -985,13 +986,13 @@ string BranchPredicate(const native::StructuredFunction& function, std::size_t s
 
 // A guard is oriented toward fallthrough. Inverting every leaf and
 // connective selects the jump arm without changing evaluation order.
-void AppendPredicate(string& line, const native::StructuredFunction& function,
+void AppendPredicate(string& line, native::PredicateCursor& predicates,
                      std::size_t& i, bool invert, std::uint32_t pending = 0,
                      PredicateContext context = PredicateContext::kLeaf) {
   for (;;) {
-    const auto& leaf = function.layout.points[i];
+    const auto& leaf = predicates.function.layout.points[i];
     if (leaf.grouping > 0) line.append(leaf.grouping, '(');
-    line += BranchPredicate(function, i, leaf.negated != invert, pending, context);
+    line += BranchPredicate(predicates, i, leaf.negated != invert, pending, context);
     if (leaf.grouping < 0) line.append(-leaf.grouping, ')');
     if (leaf.after == native::PredicateJoin::kLeaf) return;
     line += ((leaf.after == native::PredicateJoin::kAnd) != invert) ? " && " : " || ";
@@ -1039,7 +1040,7 @@ string FieldExpression(const Operation& op, const string& input,
 }
 
 string Expression(const Operation& o, string left, const string& right,
-                  const string& accumulator, const native::StructuredFunction& function,
+                  const string& accumulator, native::PredicateCursor& predicates,
                   std::size_t site) {
   auto binary = [&](const string& fn) {
     return fn + "(" + left + ", " + right + ")";
@@ -1117,7 +1118,7 @@ string Expression(const Operation& o, string left, const string& right,
       if (o.op == Op::kSelectInvert) alternative = "~" + right;
       if (o.op == Op::kSelectNegate)
         alternative = Constant(0, o.bits) + " - " + right;
-      return "(" + BranchPredicate(function, site) + ") ? " + left + " : " + alternative;
+      return "(" + BranchPredicate(predicates, site) + ") ? " + left + " : " + alternative;
     }
     case Op::kCtz:
       return "ctz(" + left + ")";
@@ -2134,9 +2135,10 @@ struct ArgumentArrays {
   bool local = false;
 };
 
-string Assignment(const Operation& o, const native::StructuredFunction& function,
+string Assignment(const Operation& o, native::PredicateCursor& predicates,
                   std::size_t index, std::uint32_t pending = 0, FoldedExpression* folded = nullptr,
                   bool expression_only = false, ArgumentArrays* argument_arrays = nullptr) {
+  const auto& function = predicates.function;
   const auto& bindings = function.layout.scalars.bindings;
   const auto& scalar = function.layout.scalars.BodyInterface();
   auto binding = bindings.empty() ? native::ScalarBinding{} : bindings[index];
@@ -2312,7 +2314,7 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
                : o.DerivesFrameAddress() && !o.flags && !o.StackRegisterOffset()
                    ? Adjusted("s.sp", o.displacement)
                    : Expression(o, o.flags ? string(left) : std::move(left), right, accumulator,
-                                function, index);
+                                predicates, index);
   if (value.empty()) return {};
   if (binding.inline_next || expression_only) return value;
   if (o.LogicalStackWrite())
@@ -2703,6 +2705,7 @@ void DefineFunction(Source& source, std::size_t index) {
 
 native::Result Render(const native::StructuredFunction& function) {
   using native::Transfer;
+  native::PredicateCursor predicate_cursor(function, kRegisters);
   const auto& [graph, plan, count, order, cleanups, cleanup_body] = function;
   const auto& layout = plan.points;
   const bool transformed_read = plan.load_result && plan.scalars.read_transform_bits;
@@ -2742,7 +2745,7 @@ native::Result Render(const native::StructuredFunction& function) {
     FoldedExpression prefix;
     for (auto i = first; i < end; ++i) {
       if (plan.scalars.Elided(i, *graph[i].operation)) continue;
-      auto value = Assignment(*graph[i].operation, function, i, inputs, &prefix, true);
+      auto value = Assignment(*graph[i].operation, predicate_cursor, i, inputs, &prefix, true);
       if (value.empty() || !prefix.text.empty()) return string{};
       const auto* binding = plan.scalars.bindings.empty() ? nullptr : &plan.scalars.bindings[i];
       const bool mirror = linear_read && binding && binding->write_state &&
@@ -2781,7 +2784,7 @@ native::Result Render(const native::StructuredFunction& function) {
     const bool wrap = !selection.scoped && predicates != 1;
     if (wrap) body += '(';
     std::size_t leaf = 0;
-    AppendPredicate(body, function, leaf, true);
+    AppendPredicate(body, predicate_cursor, leaf, true);
     if (wrap) body += ')';
     if (selection.scoped) body += predicates == 1 ? " {\n" : ") {\n";
     const auto taken = selection.entry_bits && !selection.fallthrough_entry
@@ -3077,7 +3080,7 @@ native::Result Render(const native::StructuredFunction& function) {
         values = std::span(plan.selection_values).subspan(region.first_value, region.value_count);
         predicate = "take" + to_string(region.guard);
         emit("  const bool " + predicate + " = ");
-        AppendPredicate(body, function, leaf, true, inputs);
+        AppendPredicate(body, predicate_cursor, leaf, true, inputs);
         body += ";\n";
       }
       for (const auto& value : values) {
@@ -3097,7 +3100,7 @@ native::Result Render(const native::StructuredFunction& function) {
         } else {
           const bool compound = region.last != region.guard;
           if (compound) body += '(';
-          AppendPredicate(body, function, leaf, true, inputs);
+          AppendPredicate(body, predicate_cursor, leaf, true, inputs);
           if (compound) body += ')';
         }
         body += " ? " + taken + " : " + fallthrough + ";\n";
@@ -3161,7 +3164,7 @@ native::Result Render(const native::StructuredFunction& function) {
     if (step.transfer == Transfer::kLoopEnd ||
         step.transfer == Transfer::kExitTest) {
       if (step.transfer == Transfer::kExitTest)
-        emit("  if (" + BranchPredicate(function, i, true) + ") break;\n");
+        emit("  if (" + BranchPredicate(predicate_cursor, i, true) + ") break;\n");
       indent -= 2;
       emit("  }\n");
       continue;
@@ -3174,7 +3177,7 @@ native::Result Render(const native::StructuredFunction& function) {
       string line = "  ";
       if (o.op != Op::kBranch) {
         line += step.transfer == Transfer::kWhile ? "while (" : "if (";
-        AppendPredicate(line, function, i, false, 0, step.after == native::PredicateJoin::kLeaf
+        AppendPredicate(line, predicate_cursor, i, false, 0, step.after == native::PredicateJoin::kLeaf
             ? PredicateContext::kSingleGuard : PredicateContext::kLeaf);
         line += ") ";
       }
@@ -3206,7 +3209,7 @@ native::Result Render(const native::StructuredFunction& function) {
     }
     if (step.transfer == Transfer::kRepeat) {
       indent -= 2;
-      emit("  } while (" + BranchPredicate(function, i) + ");\n");
+      emit("  } while (" + BranchPredicate(predicate_cursor, i) + ");\n");
       continue;
     }
     if (o.op == Op::kCall || o.op == Op::kTailCall) {
@@ -3680,7 +3683,7 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.LogicalStackWrite()) {
-      emit("  " + Assignment(o, function, i) + "\n");
+      emit("  " + Assignment(o, predicate_cursor, i) + "\n");
       continue;
     }
     // Immediate SP reads use normal scalar bindings. Indexed reads and
@@ -3700,7 +3703,7 @@ native::Result Render(const native::StructuredFunction& function) {
     if (Branch(o.op)) {
       if (point.target == i + 1) continue;
       const auto prefix =
-          o.op == Op::kBranch ? string{} : "if (" + BranchPredicate(function, i) + ") ";
+          o.op == Op::kBranch ? string{} : "if (" + BranchPredicate(predicate_cursor, i) + ") ";
       emit("  " + prefix + "goto block_" +
            to_string(graph[point.target].Word(point.target)) + ";\n");
       continue;
@@ -3718,7 +3721,7 @@ native::Result Render(const native::StructuredFunction& function) {
     const bool direct_return =
         (plan.stateful.direct_return && plan.stateful.named_result == i) ||
         (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].direct_return);
-    auto statement = Assignment(o, function, i, pending, &folded, direct_return, &argument_arrays);
+    auto statement = Assignment(o, predicate_cursor, i, pending, &folded, direct_return, &argument_arrays);
     if (!folded.text.empty())
       return Failure{point.Word(i) * 4, "unconsumed_scalar", artifact::Stage::kRender};
     if (pending && (plan.scalars.bindings.empty() || !plan.scalars.bindings[i].destination))

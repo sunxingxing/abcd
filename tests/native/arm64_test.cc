@@ -7174,7 +7174,7 @@ void TestComparisonInputs() {
   shift.distance = 3;
   auto& select = graph[3].operation.emplace(Op::kSelect, 64, 0, 8, 2);
   const native::StructuredFunction function{graph, layout, graph.size(), artifact::ByteOrder::kLittle};
-  auto comparison = [&] { return function.PredicateInputs(3, arm64::kRegisters).subtraction; };
+  auto comparison = [&] { return native::PredicateCursor(function, arm64::kRegisters).Inputs(3).subtraction; };
   for (auto use : {Op::kSelect, Op::kSelectIncrement, Op::kSelectInvert,
                    Op::kSelectNegate, Op::kConditional}) {
     select.op = use;
@@ -7200,6 +7200,50 @@ void TestComparisonInputs() {
   CHECK(!comparison());
 }
 
+void TestSharedComparison() {
+  std::array<native::Point, 7> graph{};
+  native::ControlLayout layout;
+  layout.points.resize(graph.size());
+  auto& bindings = layout.scalars.bindings;
+  bindings.resize(graph.size());
+  graph[0].operation.emplace(Op::kAnd, 32, 8, 0, 1);
+  bindings[0].initialize = true;
+  bindings[0].destination = 1;
+  auto& cmp = graph[1].operation.emplace(Op::kSub, 32, arm64::kRegisters.zero, 8);
+  cmp.flags = cmp.immediate = true;
+  cmp.value = 17;
+  bindings[1].left = 1;
+  graph[2].operation.emplace(Op::kSelect, 64, 8, 1, 2);
+  auto& middle = graph[3].operation.emplace(Op::kAdd, 64, 1, 1, 2);
+  graph[4].operation.emplace(Op::kSelectNegate, 64, 8, 1, 2);
+  graph[5].operation.emplace(Op::kSelectInvert, 64, 1, 8, 2);
+  graph[6].operation.emplace(Op::kConditional, 64);
+  const native::StructuredFunction function{graph, layout, graph.size(), artifact::ByteOrder::kLittle};
+  auto check = [&](unsigned expected) {
+    native::PredicateCursor cursor(function, arm64::kRegisters);
+    CHECK(cursor.Inputs(2).subtraction == 2);
+    for (const auto site : {4u, 5u, 6u, 4u, 6u}) {
+      const auto warm = cursor.Inputs(site);
+      const auto cold = native::PredicateCursor(function, arm64::kRegisters).Inputs(site);
+      CHECK(warm.subtraction == expected && warm.subtraction == cold.subtraction);
+    }
+  };
+  check(2);
+  graph[3].leader = 1;
+  check(0);
+  graph[3].leader = 0;
+  middle.flags = true;
+  check(0);
+  middle.flags = false;
+  middle.op = Op::kCall;
+  check(0);
+  middle.op = Op::kAdd;
+  layout.points[6].transfer = native::Transfer::kRepeat;
+  native::PredicateCursor latch(function, arm64::kRegisters);
+  CHECK(latch.Inputs(5).subtraction == 2);
+  CHECK(!latch.Inputs(6).subtraction);
+}
+
 void TestZeroTestValue() {
   std::array<native::Point, 3> graph{};
   native::ControlLayout layout;
@@ -7213,7 +7257,7 @@ void TestZeroTestValue() {
   auto& middle = graph[1].operation.emplace(Op::kAdd, 64, 1, 1, 2);
   auto& branch = graph[2].operation.emplace(Op::kConditional, 64);
   const native::StructuredFunction function{graph, layout, graph.size(), artifact::ByteOrder::kLittle};
-  auto value = [&] { return function.PredicateInputs(2, arm64::kRegisters).zero_result; };
+  auto value = [&] { return native::PredicateCursor(function, arm64::kRegisters).Inputs(2).zero_result; };
   for (const auto op : {Op::kAdd, Op::kSub, Op::kAnd, Op::kAndNot}) {
     result.op = op;
     for (const auto bits : {32u, 64u}) {
@@ -10863,6 +10907,7 @@ int main(int argc, char** argv) {
   TestDecoder();
   TestZeroTestValue();
   TestComparisonInputs();
+  TestSharedComparison();
   TestBranchFlagInputs();
   TestArithmeticFlagBounds();
   TestLogicalFlagBounds();

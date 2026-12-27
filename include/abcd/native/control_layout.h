@@ -591,13 +591,28 @@ struct StructuredFunction {
   artifact::ByteOrder data_order;
   const CleanupPlan* cleanups = nullptr;
   const CleanupPath* cleanup_body = nullptr;
+};
+
+// Bound to one finalized function and one traversal. Concurrent renders
+// of the same layout never share mutable proof state.
+class PredicateCursor {
+ public:
+  PredicateCursor(const StructuredFunction& owner, const RegisterRoles& registers)
+      : function(owner), roles(registers) {}
+  const StructuredFunction& function;
   // One-based identities. A live result supports testing zero. A
   // subtraction with stable inputs also supports ordered comparisons.
   struct FlagInputs {
     std::uint32_t zero_result = 0;
     std::uint32_t subtraction = 0;
   };
-  FlagInputs PredicateInputs(std::size_t site, const RegisterRoles& roles) const;
+  FlagInputs Inputs(std::size_t site);
+
+ private:
+  FlagInputs Resolve(std::size_t site, bool branch) const;
+  const RegisterRoles roles;
+  std::size_t last_select = SIZE_MAX;
+  std::uint32_t subtraction = 0;
 };
 // Empty for straight-line functions. Input has passed DecodeFlow and ABI
 // checks.
