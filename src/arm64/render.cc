@@ -8,6 +8,7 @@
 
 #include "abcd/arm64/decode.h"
 #include "abcd/native/control_layout.h"
+#include "abcd/native/return_view.h"
 #include "system_register.h"
 #include "vector_transform.h"
 namespace abcd::arm64 {
@@ -1349,9 +1350,12 @@ string Subscript(const native::ControlLayout& plan, unsigned input, const artifa
   return Subscript(input, term, word ? InputIndex(term.input) : IndexExpression(term));
 }
 
+string StrideLiteral(std::uint64_t stride) {
+  return to_string(stride) + (stride > INT64_MAX ? "ull" : "");
+}
+
 string ArrayType(std::uint64_t stride, const string& element = {}) {
-  auto type = "abcd::native::AddressArray<" + to_string(stride);
-  if (stride > INT64_MAX) type += "ull";
+  auto type = "abcd::native::AddressArray<" + StrideLiteral(stride);
   if (!element.empty()) type += ", " + element;
   return type + ">";
 }
@@ -2516,35 +2520,29 @@ std::string DefineReturnView(std::size_t index, unsigned result_register,
                              std::uint64_t stride, const artifact::AddressMembers& members,
                              std::int64_t displacement, const artifact::AddressMembers& prefix,
                              std::uint64_t outer_stride) {
-  if (result_register >= kRegisters.zero || members.empty()) return {};
-  if (displacement < 0 || (!stride && (outer_stride || displacement || !prefix.empty()))) return {};
+  if (result_register >= kRegisters.zero ||
+      !native::ValidReturnView(stride, members, displacement, prefix, outer_stride)) return {};
   const auto suffix = to_string(index);
   const auto record = "ReturnView" + suffix;
   auto type = stride ? "ReturnArray" + suffix : record;
   string body = "\n// Optional projection of observed uses. No guest memory is read by the view.\n"
                 "#include \"abcd/native/guest_field.h\"\n";
   if (stride) body += "#include \"abcd/native/address_array.h\"\n";
-  const auto supported = [](const auto& member) {
-    return member.bits == 8 || member.bits == 16 || member.bits == 32 || member.bits == 64;
-  };
-  if (!std::ranges::all_of(members, supported) || !std::ranges::all_of(prefix, supported)) return {};
   body += DeclareRecord(record, members, "");
-  auto values = Reg(result_register, 64);
+  const auto values = Reg(result_register, 64);
   if (stride) {
-    body += "struct " + type + " {\n  u64 address;\n";
-    AppendFields(body, prefix, "");
-    body += "  " + ArrayType(stride) + " elements{" + Adjusted("address", displacement) + "};\n"
-            "  " + record + " operator[](std::uint64_t index) const {\n"
-            "    return {elements[index]};\n  }\n};\n";
+    const auto header = "ReturnHeader" + suffix;
+    if (!prefix.empty()) body += DeclareRecord(header, prefix, "");
+    body += "using " + type + " = abcd::native::RecordArray<" + StrideLiteral(stride) + ", " + record;
+    if (displacement || !prefix.empty()) body += ", " + to_string(displacement);
+    if (!prefix.empty()) body += ", " + header;
+    body += ">;\n";
   }
   if (outer_stride) {
     const auto slices = "ReturnSlices" + suffix;
     body += "// Supply extended, direction-adjusted indices. Slices may overlap.\n"
-            "struct " + slices + " {\n  " + ArrayType(outer_stride) + " slices;\n"
-            "  " + type + " operator[](std::uint64_t index) const {\n"
-            "    return {slices[index]};\n  }\n};\n";
+            "using " + slices + " = " + ArrayType(outer_stride, type) + ";\n";
     type = slices;
-    values = "{" + values + "}";
   }
   return body + "[[nodiscard]] " + type + " function_" + suffix + "_view(RegisterState& s) {\n"
          "  function_" + suffix + "(s);\n  return {" + values + "};\n}\n";

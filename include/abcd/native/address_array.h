@@ -20,4 +20,21 @@ struct AddressArray {
     return Element{base + index * Stride};
   }
 };
+
+struct RecordOrigin {
+  std::uint64_t address;
+};
+
+// A returned aggregate can have named fields before its first element.
+// Header is an address view, never a host representation of guest bytes.
+// Keep one origin even when a slice is selected from another array.
+template <std::uint64_t Stride, class Element, std::uint64_t Displacement = 0,
+          class Header = RecordOrigin>
+struct RecordArray : Header {
+  static_assert(Stride != 0);
+  constexpr Element operator[](std::uint64_t index) const
+      noexcept(noexcept(AddressArray<Stride, Element>{this->address + Displacement}[index])) {
+    return AddressArray<Stride, Element>{this->address + Displacement}[index];
+  }
+};
 }  // namespace abcd::native

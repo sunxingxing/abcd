@@ -140,29 +140,36 @@ ReturnUseSummary Summarize(std::initializer_list<Source> callers) {
   return std::move(rows.front());
 }
 
-void CheckPrefixView(const ReturnUseSummary& summary) {
-  auto text = abcd::arm64::DefineReturnView(summary.target, summary.sites.front().result_register,
-                                            summary.stride, summary.members, summary.displacement,
-                                            summary.prefix, summary.outer_stride);
+std::string CompactView(std::string text, std::source_location where = std::source_location::current()) {
   std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; });
-  const auto array = text.find("structReturnArray0{");
-  const auto wrapper = text.find("function_0_view(");
-  Check(array < wrapper && wrapper != std::string::npos);
-  Check(text.find("GuestField<32>field_4", array) < wrapper);
-  Check(text.find("GuestField<32>field_4") > array);
-  Check(text.find("GuestField<64>field_8") < array);
-  Check(text.find("ReturnView0operator[](std::uint64_t", array) < wrapper);
-  const auto slices = text.find("structReturnSlices0{");
-  Check(text.find("AddressArray<16>elements{address+16ull}", array) < std::min(slices, wrapper));
-  if (!summary.outer_stride) {
-    Check(slices == std::string::npos && text.find("ReturnArray0function_0_view(") < wrapper);
-    return;
+  Check(text.find("operator[]") == std::string::npos &&
+        text.find("structReturnArray") == std::string::npos &&
+        text.find("structReturnSlices") == std::string::npos &&
+        text.find(".elements") == std::string::npos && text.find(".slices") == std::string::npos, where);
+  return text;
+}
+
+void CheckPrefixView(const ReturnUseSummary& summary) {
+  const auto text = CompactView(abcd::arm64::DefineReturnView(
+      summary.target, summary.sites.front().result_register, summary.stride, summary.members,
+      summary.displacement, summary.prefix, summary.outer_stride));
+  const auto view = text.find("structReturnView0{u64address;"
+                              "abcd::native::GuestField<64>field_8{address+8ull};};");
+  const auto header = text.find("structReturnHeader0{u64address;"
+                                "abcd::native::GuestField<32>field_4{address+4ull};};");
+  const auto array = text.find("usingReturnArray0=abcd::native::RecordArray<16,ReturnView0,16,ReturnHeader0>;");
+  const std::string type = summary.outer_stride ? "ReturnSlices0" : "ReturnArray0";
+  const auto wrapper = text.find("[[nodiscard]]" + type +
+                                 "function_0_view(RegisterState&s){function_0(s);return{s.x0};}");
+  Check(view < header && header < array && array < wrapper && wrapper != std::string::npos);
+  Check(text.find("function_0(s);") == text.rfind("function_0(s);"));
+  if (summary.outer_stride) {
+    const auto slices = text.find("usingReturnSlices0=abcd::native::AddressArray<" +
+                                  std::to_string(summary.outer_stride) + ",ReturnArray0>;");
+    Check(array < slices && slices < wrapper);
+  } else {
+    Check(text.find("ReturnSlices") == std::string::npos);
   }
-  Check(array < slices && slices < wrapper);
-  Check(text.find("AddressArray<" + std::to_string(summary.outer_stride) + ">slices", slices) < wrapper);
-  Check(text.find("ReturnArray0operator[](std::uint64_tindex)const", slices) < wrapper);
-  Check(text.find("slices[index]", slices) < wrapper);
-  Check(text.find("ReturnSlices0function_0_view(") < wrapper);
 }
 
 void CheckForwardedArrays() {
@@ -356,14 +363,25 @@ void CheckReturnViews() {
   using abcd::arm64::DefineReturnView;
   Check(DefineReturnView(7, 0, 0, {}).empty());
   Check(DefineReturnView(7, 31, 0, {word}).empty());
+  Check(DefineReturnView(7, 0, 0, {{-1, 32, true, false}}).empty());
+  Check(DefineReturnView(7, 0, 0, {word, word}).empty());
+  Check(DefineReturnView(7, 0, 0, {total, word}).empty());
+  Check(DefineReturnView(7, 0, 0, {{0, 64, true, false}, {4, 32, false, true}}).empty());
+  Check(DefineReturnView(7, 0, 8, {total}).empty());
+  Check(DefineReturnView(7, 0, 16, {word}, 12, {total}).empty());
+  Check(DefineReturnView(7, 0, 16, {word}, INT64_MAX).empty());
+  Check(DefineReturnView(7, 0, 16, {word}, 24, {total, total}).empty());
+  Check(DefineReturnView(7, 0, 16, {{0, 32, false, false}}).empty());
+  Check(DefineReturnView(7, 0, 16, {word}, -1).empty());
+  Check(DefineReturnView(7, 0, 0, {word}, 8).empty());
+  Check(DefineReturnView(7, 0, 0, {word}, 0, {}, 8).empty());
+  Check(DefineReturnView(7, 0, 0, {word}, 0, {word}).empty());
   // A byte-aligned interval can still be invalid for GuestField<Bits>.
   Check(DefineReturnView(7, 0, 0, {word, {4, 24, true, false}}).empty());
 
-  auto compact = [](std::string text) {
-    std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; });
-    return text;
-  };
-  const auto fixed = compact(DefineReturnView(7, 12, 0, {word, total}));
+  Check(DefineReturnView(7, 0, 16, {word}, 24, {{0, 24, true, false}}).empty());
+  const auto fixed = CompactView(DefineReturnView(7, 12, 0, {word, total}));
+  Check(fixed.find("ReturnArray") == std::string::npos && fixed.find("ReturnHeader") == std::string::npos);
   Check(fixed.find("structReturnView7{u64address;") != std::string::npos);
   Check(fixed.find("abcd::native::GuestField<32>field_0{address};") != std::string::npos);
   Check(fixed.find("abcd::native::GuestField<64>field_8{address+8ull};") != std::string::npos);
@@ -373,15 +391,30 @@ void CheckReturnViews() {
   Check(call != std::string::npos && call == fixed.rfind("function_7(s);") &&
         result != std::string::npos && result > call && fixed.find("s.x0") == std::string::npos);
 
+  // A displaced array does not imply an observed header. Keep the offset
+  // on the array type, not on the fields or the wrapper's result register.
+  const auto shifted = CompactView(DefineReturnView(8, 0, 16, {total}, 24));
+  const auto alias = shifted.find("usingReturnArray8=abcd::native::RecordArray<16,ReturnView8,24>;");
+  Check(shifted.find("GuestField<64>field_8{address+8ull};") < alias &&
+        shifted.find("ReturnHeader") == std::string::npos && shifted.find("ReturnSlices") == std::string::npos);
+  const auto wrapper = shifted.find("[[nodiscard]]ReturnArray8function_8_view(RegisterState&s)"
+                                    "{function_8(s);return{s.x0};}");
+  Check(alias < wrapper && wrapper != std::string::npos);
+
   // The magnitude of a high-bit step needs an unsigned decimal literal.
   constexpr auto stride = std::uint64_t{1} << 63;
-  const auto array = compact(DefineReturnView(9, 13, stride, {total}));
-  Check(array.find("structReturnArray9{") != std::string::npos);
-  Check(array.find("abcd::native::AddressArray<9223372036854775808ull>") != std::string::npos);
-  const auto subscript = array.find("ReturnView9operator[](std::uint64_t");
-  Check(array.find(")const", subscript) != std::string::npos);
-  Check(array.find("[[nodiscard]]ReturnArray9function_9_view(RegisterState&s)") != std::string::npos);
-  Check(array.find("s.x13", array.find("function_9(s);")) != std::string::npos);
+  const auto array = CompactView(DefineReturnView(9, 13, stride, {total}));
+  Check(array.find("usingReturnArray9=abcd::native::RecordArray<9223372036854775808ull,ReturnView9>;") !=
+        std::string::npos);
+  Check(array.find("ReturnHeader") == std::string::npos && array.find("ReturnSlices") == std::string::npos);
+  Check(array.find("[[nodiscard]]ReturnArray9function_9_view(RegisterState&s)"
+                   "{function_9(s);return{s.x13};}") != std::string::npos);
+  const auto slices = CompactView(DefineReturnView(10, 1, 16, {word}, 0, {}, stride));
+  Check(slices.find("usingReturnArray10=abcd::native::RecordArray<16,ReturnView10>;") != std::string::npos);
+  Check(slices.find("usingReturnSlices10=abcd::native::AddressArray<9223372036854775808ull,ReturnArray10>;") !=
+        std::string::npos);
+  Check(slices.find("[[nodiscard]]ReturnSlices10function_10_view(RegisterState&s)"
+                    "{function_10(s);return{s.x1};}") != std::string::npos);
 }
 
 void CheckRepeatedCalls() {

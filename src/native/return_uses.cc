@@ -8,7 +8,31 @@
 #include <utility>
 #include <variant>
 
+#include "abcd/native/return_view.h"
 #include "member_composition.h"
+
+namespace abcd::native {
+bool ValidReturnView(std::uint64_t stride, const artifact::AddressMembers& members,
+                     std::int64_t displacement, const artifact::AddressMembers& prefix,
+                     std::uint64_t outer_stride) {
+  const auto ordered = [](const artifact::AddressMembers& fields) {
+    std::int64_t end = 0;
+    for (const auto& field : fields) {
+      if (field.bits != 8 && field.bits != 16 && field.bits != 32 && field.bits != 64) return false;
+      const auto range = detail::MemberRange(field, 0, {});
+      if (!range || field.displacement < end) return false;
+      end = range->end;
+    }
+    return true;
+  };
+  if (members.empty() || !ordered(members)) return false;
+  if (!stride) return !outer_stride && !displacement && prefix.empty();
+  // A slice translates the header and all elements together. It need not
+  // be disjoint from another slice. Only the inner step bounds a field.
+  return ordered(prefix) && detail::ElementCoordinatesFit(
+      stride, members, displacement, prefix.empty() ? nullptr : &prefix);
+}
+}  // namespace abcd::native
 
 namespace abcd::artifact {
 namespace {
@@ -144,9 +168,9 @@ void ReturnUseIndex::Group::FinishLayout() {
     if (!merged) conflict = true;
     else if (summary.displacement || !prefixes.empty()) {
       const auto prefix = native::detail::MergeCallMembers(prefixes, 0);
-      if ((!prefixes.empty() && !prefix) ||
+      if ((!prefixes.empty() && (!prefix || !forward_words)) ||
           !native::detail::ElementCoordinatesFit(
-              {0, summary.stride, merged, summary.displacement, prefix, forward_words}))
+              summary.stride, *merged, summary.displacement, prefix.get()))
         conflict = true;
       else if (prefix) summary.prefix = *prefix;
     }

@@ -36,18 +36,23 @@ inline std::optional<ir::MemoryRange> MemberRange(const artifact::AddressMember&
 
 // The runs have already been checked for overlap and sorted. Validate
 // the translated endpoints without scanning either member list again.
-inline bool ElementCoordinatesFit(const artifact::ElementLayout& layout) {
-  if (!layout.members || layout.members->empty() || !layout.stride || layout.displacement < 0)
-    return false;
-  const auto last = MemberRange(layout.members->back(), layout.displacement, {});
-  if (!last || std::uint64_t(last->end - layout.displacement) > layout.stride) return false;
-  if (!layout.prefix) return true;
-  if (layout.prefix->empty() || !layout.forward_word_indices) return false;
-  const auto field = MemberRange(layout.prefix->back(), 0, {});
-  if (!field || field->end > layout.displacement) return false;
+inline bool ElementCoordinatesFit(std::uint64_t stride, const artifact::AddressMembers& members,
+                                  std::int64_t displacement, const artifact::AddressMembers* prefix) {
+  if (members.empty() || !stride || displacement < 0) return false;
+  const auto last = MemberRange(members.back(), displacement, {});
+  if (!last || std::uint64_t(last->end - displacement) > stride) return false;
+  if (!prefix) return true;
+  if (prefix->empty()) return false;
+  const auto field = MemberRange(prefix->back(), 0, {});
+  if (!field || field->end > displacement) return false;
   // The largest unsigned word must not wrap into the fixed prefix.
   constexpr auto limit = std::numeric_limits<std::int64_t>::max();
-  return layout.stride <= std::uint64_t(limit - last->end) / UINT32_MAX;
+  return stride <= std::uint64_t(limit - last->end) / UINT32_MAX;
+}
+
+inline bool ElementCoordinatesFit(const artifact::ElementLayout& layout) {
+  return layout.members && (!layout.prefix || layout.forward_word_indices) &&
+         ElementCoordinatesFit(layout.stride, *layout.members, layout.displacement, layout.prefix.get());
 }
 
 // Both layouts refer to the caller's entry values. Only the forwarded

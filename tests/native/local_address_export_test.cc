@@ -4,6 +4,7 @@
 #include "cli_fixture.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -133,6 +134,11 @@ constexpr Example examples[] = {
     {"returned_member", "str x30,[sp,#-16]!\nbl member_base\nmov x3,x0\nmov w2,#1\n"
                         "ldr x30,[sp],#16\nb indexed_member"},
     {"indexed_member", "add x1,x3,w2,uxtw #4\nadd x1,x1,#8\nb unsigned_half"},
+    // A translated array with no observed header needs only the displacement.
+    {"offset_base", "add x0,x0,#88\nret"},
+    {"returned_offset", "str x30,[sp,#-16]!\nbl offset_base\nmov x7,x0\nmov w2,#0\n"
+                        "mov w4,#1\nldr x30,[sp],#16\nb offset_elements"},
+    {"offset_elements", "add x6,x7,#24\nb forward_elements"},
     // Independent forward indices leave room for an actual header read.
     {"header_base", "add x0,x0,#96\nret"},
     {"returned_header", "str x30,[sp,#-16]!\nbl header_base\nmov x7,x0\nmov w2,#0\n"
@@ -347,6 +353,9 @@ void CheckConsumption(const Json& layout, const Json& uses, const Json& returns,
 }
 
 void CheckReturnView(std::size_t target, const Json* summary, string code) {
+  // Slice documentation can precede the alias. Compare the declarations themselves.
+  for (auto at = code.find("//"); at != string::npos; at = code.find("//", at))
+    code.erase(at, code.find('\n', at) - at);
   std::erase_if(code, [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; });
   const auto id = std::to_string(target);
   const auto entry = "function_" + id;
@@ -356,7 +365,7 @@ void CheckReturnView(std::size_t target, const Json* summary, string code) {
     Require(adapter != string::npos && adapter == code.rfind(original), code);
   if (!summary || !summary->contains("members")) {
     Require(code.find("ReturnView") == string::npos && code.find("ReturnArray") == string::npos &&
-                code.find("ReturnSlices") == string::npos &&
+                code.find("ReturnSlices") == string::npos && code.find("ReturnHeader") == string::npos &&
                 code.find("_view(RegisterState&") == string::npos, code);
     return;
   }
@@ -373,57 +382,39 @@ void CheckReturnView(std::size_t target, const Json* summary, string code) {
   Require(adapter < record && record < start && start != string::npos &&
               code.find("structReturnView") == code.rfind("structReturnView") &&
               code.find("abcd/native/guest_field.h") < record, code);
-  auto pos = record;
-  const string field = "abcd::native::GuestField<";
-  auto check_fields = [&](const Json& members, std::size_t limit) {
+  auto declaration = [](const string& type, const Json& members) {
+    string text = "struct" + type + "{u64address;";
     for (const auto& member : members) {
-      const auto name = field + member.at("bits").dump() + ">field_" + member.at("displacement").dump();
-      pos = code.find(field, pos);
-      Require(pos < limit && code.compare(pos, name.size(), name) == 0, code);
-      pos += name.size();
-      Require(code.at(pos) == ';' || code.at(pos) == '{', code);
+      const auto offset = member.at("displacement").dump();
+      text += "abcd::native::GuestField<" + member.at("bits").dump() + ">field_" + offset +
+              "{address" + (offset == "0" ? "" : "+" + offset + "ull") + "};";
     }
-    Require(code.find(field, pos) >= limit, code);
+    return text + "};";
   };
-  const auto container = array ? code.find("struct" + inner + "{", record) : start;
-  const auto outer = sliced ? code.find("struct" + result + "{", record) : start;
-  Require(container <= outer && outer <= start, code);
-  if (!sliced) Require(code.find("ReturnSlices") == string::npos, code);
-  check_fields(summary->at("members"), container);
-  auto check_subscript = [&](std::size_t begin, std::size_t limit, const string& element,
-                             const char* stride_key, const string& member) {
-    const auto stride = "abcd::native::AddressArray<" + summary->at(stride_key).dump() + ">";
-    const auto storage = code.find(stride + member, begin);
-    const auto signature = element + "operator[](std::uint64_t";
-    const auto subscript = code.find(signature, begin);
-    const auto end = code.find(")const", subscript);
-    Require(storage < limit && subscript < limit && end < limit && end > subscript + signature.size() &&
-                code.find("abcd/native/address_array.h") < begin, code);
-    const auto index = code.substr(subscript + signature.size(), end - subscript - signature.size());
-    Require(code.find(member + "[" + index + "]", end) < limit, code);
+  auto stride = [&](const char* key) {
+    const auto bytes = summary->at(key).get<std::uint64_t>();
+    return std::to_string(bytes) + (bytes > INT64_MAX ? "ull" : "");
   };
+  string expected = declaration(view, summary->at("members"));
+  const auto header = "ReturnHeader" + id;
   if (array) {
-    pos = container;
-    if (summary->contains("prefix")) check_fields(summary->at("prefix"), outer);
-    if (summary->contains("displacement")) {
-      const auto origin = "elements{address+" + summary->at("displacement").dump() + "ull}";
-      Require(code.find(origin, container) < outer, code);
-    }
-    check_subscript(container, outer, view, "stride_bytes", "elements");
-    if (sliced) check_subscript(outer, start, inner, "outer_stride_bytes", "slices");
-  } else {
-    Require(code.find("ReturnArray") == string::npos, code);
+    Require(code.find("abcd/native/address_array.h") < record, code);
+    const bool prefix = summary->contains("prefix");
+    if (prefix) expected += declaration(header, summary->at("prefix"));
+    expected += "using" + inner + "=abcd::native::RecordArray<" + stride("stride_bytes") + "," + view;
+    if (prefix || summary->contains("displacement"))
+      expected += "," + std::to_string(summary->value("displacement", 0LL));
+    if (prefix) expected += "," + header;
+    expected += ">;";
   }
+  if (sliced)
+    expected += "using" + result + "=abcd::native::AddressArray<" +
+                stride("outer_stride_bytes") + "," + inner + ">;";
 
-  Require(code.find(field, pos) == string::npos, code);
-  // Project the successful result once. The view must not dereference it.
-  const auto call = entry + "(s);";
-  const auto invoke = start + wrapper.size();
-  const auto address = code.find("s.x0", invoke);
-  Require(code.compare(invoke, call.size(), call) == 0 && code.rfind(call) == invoke &&
-              address != string::npos && code.find("return", invoke) < address &&
-              code.find(".load_", record) == string::npos && code.find(".store_", record) == string::npos,
-          code);
+  // Exact suffix excludes per-function subscript bodies, extra members and
+  // memory requests. The wrapper must invoke the original adapter just once.
+  expected += wrapper + entry + "(s);return{s.x0};}";
+  Require(code.compare(record, string::npos, expected) == 0, code);
 }
 
 void CheckExport(const string& cli) {
@@ -449,6 +440,7 @@ void CheckExport(const string& cli) {
       {"array_signed", Json::array({result(4, "array_base")})},
       {"returned_table", Json::array({result(4, "table_base")})},
       {"returned_member", Json::array({result(4, "member_base")})},
+      {"returned_offset", Json::array({result(4, "offset_base")})},
       {"returned_header", Json::array({result(4, "header_base")})},
       {"returned_double", Json::array({result(4, "double_base")})},
       {"returned_slices", Json::array({result(4, "slice_base")})},
@@ -473,6 +465,7 @@ void CheckExport(const string& cli) {
       {"returned_shifted", Json::array({use(4, 16, "inner_container", 4)})},
       {"returned_table", Json::array({use(4, 28, "elements", 6, true)})},
       {"returned_member", Json::array({use(4, 20, "indexed_member", 3)})},
+      {"returned_offset", Json::array({use(4, 24, "offset_elements", 7, true)})},
       {"returned_header", Json::array({use(4, 24, "header_elements", 7, true)})},
       {"returned_double", Json::array({double_index})},
       {"returned_slices", Json::array({slice(use(4, 28, "header_elements", 7, true))})},
@@ -566,6 +559,10 @@ void CheckExport(const string& cli) {
        {{"sites", Json::array({observation("returned_member", 4)})},
         {"unclassified", 0}, {"layout", "array"}, {"stride_bytes", 16},
         {"members", Json::array({field(14, 16, "zero_to_32")})}}},
+      {"offset_base",
+       {{"sites", Json::array({observation("returned_offset", 4)})},
+        {"unclassified", 0}, {"layout", "array"}, {"stride_bytes", 16},
+        {"displacement", 24}, {"members", Json::array({half})}}},
       {"header_base",
        {{"sites", Json::array({observation("returned_header", 4)})},
         {"unclassified", 0}, {"layout", "array"}, {"stride_bytes", 16},
@@ -731,8 +728,10 @@ void CheckExport(const string& cli) {
                     layout.at("members") == Json::array({field(6, 16, "zero_to_32")}), layout.dump());
         continue;
       }
-      if (target.at("symbol") == "header_elements") {
-        Require(layout.at("displacement") == 8 && layout.at("prefix") == prefix &&
+      if (target.at("symbol") == "header_elements" || target.at("symbol") == "offset_elements") {
+        const bool header = target.at("symbol") == "header_elements";
+        Require(layout.at("displacement") == (header ? 8 : 24) &&
+                    (header ? layout.at("prefix") == prefix : !layout.contains("prefix")) &&
                     layout.at("stride_bytes") == 16 && layout.at("members") == Json::array({half}),
                 layout.dump());
         continue;
