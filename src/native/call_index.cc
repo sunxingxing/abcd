@@ -659,13 +659,13 @@ Result CallIndex::Recover(std::size_t index, std::vector<artifact::FunctionArgum
 
 std::optional<artifact::CheckedSource> CallIndex::RecoverChecked(std::size_t index) const {
   if (index >= functions_.size() || functions_[index].exceptions || target_.roles.link >= 32) return {};
-  std::uint32_t checks = 0;
-  auto result = RecoverRoot(index, &checks);
+  detail::CheckedReturns checked;
+  auto result = RecoverRoot(index, &checked);
   auto* source = std::get_if<Source>(&result);
-  if (!checks || !source || source->scalar.result_bits || source->extra_outputs ||
+  if (!checked.registers || !source || source->scalar.result_bits || source->extra_outputs ||
       source->store_bits || source->load_result) return {};
-  checks |= std::uint32_t{1} << target_.roles.link;
-  return artifact::CheckedSource{std::move(*source), checks};
+  checked.registers |= std::uint32_t{1} << target_.roles.link;
+  return artifact::CheckedSource{std::move(*source), checked.registers, std::move(checked.writes)};
 }
 
 static std::optional<std::uint64_t> InitialPointer(
@@ -697,7 +697,7 @@ std::vector<std::size_t> CallIndex::InitialFunctionTable(const artifact::DataWin
   return targets;
 }
 
-Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks,
+Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked,
                               std::vector<artifact::FunctionArgument>* arguments, std::uint32_t inputs,
                               std::span<const artifact::DataWindow> windows) const {
   if (index >= functions_.size())
@@ -705,6 +705,8 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks,
   // Iterative Tarjan traversal. Completed children of an open component
   // retain their graph until its root closes. Ordinary leaves stay local.
   CallFrame root{index};
+  auto* return_checks = checked ? &checked->registers : nullptr;
+  root.effects.checked = checked;
   root.effects.return_checks = return_checks;
   std::vector<CallFrame> frames;
   ActiveCalls active;
@@ -969,7 +971,7 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks,
       // The callee itself returns normally, but can modify a caller save.
       // It has no disjoint footprint or private-frame guarantee.
       caller.effects.private_writes = false;
-      ranges = {};
+      // Retain the closed callee's ranges for checked alias observations.
     } else if (!caller.flow.derives_stack || (ranges.empty() && !proof.abi.HasStoreOffset())) {
       return false;
     }

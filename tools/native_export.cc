@@ -19,6 +19,7 @@
 
 #include "abcd/artifact/frontend.h"
 #include "abcd/artifact/return_uses.h"
+#include "abcd/ir/memory_range.h"
 
 namespace abcd::tools {
 namespace {
@@ -212,6 +213,34 @@ void DescribeMappings(Json& row, std::span<const artifact::MappingRequest> reque
       operand("file_offset", request.file_offset);
     }
     row["mapping_requests"].push_back(std::move(item));
+  }
+}
+
+void DescribeStackAliases(Json& observations, const artifact::CheckedSource& checked) {
+  for (const auto& site : checked.checked_writes) {
+    Json item{{"offset", site.offset}, {"through_call", site.through_call},
+              {"known_footprint", !site.writes.empty()}};
+    std::vector<ir::MemoryRange> saves;
+    for (const auto& save : site.saves) {
+      item["saves"].push_back({{"register", save.reg}, {"begin", save.begin}, {"end", save.end}});
+      ir::IncludeRange(saves, {save.begin, save.end});
+    }
+    for (const auto& write : site.writes) {
+      Json bytes{{"input", write.input}, {"begin", write.begin}, {"end", write.end}};
+      std::vector<ir::MemoryRange> conflicts;
+      for (const auto save : saves) {
+        const auto bases = save.OverlappingBases({write.begin, write.end});
+        if (!bases) {
+          conflicts.clear();
+          break;
+        }
+        ir::IncludeRange(conflicts, *bases);
+      }
+      for (const auto interval : conflicts)
+        bytes["conflicting_input_minus_sp"].push_back({interval.begin, interval.end});
+      item["writes"].push_back(std::move(bytes));
+    }
+    observations["stack_aliases"].push_back(std::move(item));
   }
 }
 
@@ -620,6 +649,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 // publish them as callable facts on the refused function.
                 auto& observations = row["checked_return"]["observations"];
                 observations["diagnostic_only"] = true;
+                DescribeStackAliases(observations, *checked);
                 if (checked->body.stateful.result_bits)
                   observations["body_interface"] = DescribeIntegerInterface(
                       checked->body.stateful, checked->body.stateful_references);

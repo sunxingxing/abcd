@@ -36,6 +36,7 @@ struct Aapcs64 {
     bool Matches(std::int64_t start, unsigned id, std::uint64_t link = 0) const;
   };
   static State Entry(bool track_stack_reads = false);
+  static void DescribeSaves(const State& state, artifact::CheckedWrite& write);
   // Apply a proven helper write on normal return, relative to the caller's entry SP.
   static bool AllowsFrameWrites(const State& state, ir::MemoryRange range);
   static bool ApplyFrameStore(State& state, ir::MemoryRange range);

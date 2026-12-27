@@ -239,7 +239,22 @@ struct ParameterWrites {
   void Forward(const StateCall& call, std::span<const artifact::AddressArgument> arguments);
 };
 
+// Lives only for an explicitly checked root. Ordinary solves and callees
+// neither construct the site directory nor inherit its provisional data.
+struct CheckedReturns {
+  struct Site {
+    artifact::CheckedWrite evidence;
+    std::uint32_t available;
+  };
+  std::uint32_t registers = 0;
+  std::map<std::size_t, Site> sites;
+  std::vector<artifact::CheckedWrite> writes;
+  void Project(const Flow& flow, const RegisterFacts& reads, std::uint32_t inputs,
+               std::span<const StateCall> calls, std::span<const artifact::AddressArgument> arguments);
+};
+
 struct CallEffects {
+  CheckedReturns* checked = nullptr;
   // Borrowed from a closed, immutable call-index record for a direct tail.
   const artifact::MappingRequest* tail_unmap = nullptr;
   ParameterWrites parameter_writes;
@@ -396,6 +411,9 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
             if (reads.At(i, Purpose::kFrameArgument, std::countr_zero(mask)))
               return std::string_view{"unproven_callee"};
           external_writer = true;
+          // The footprint describes possible aliases, not a proven store
+          // into this frame. The checked path still validates every reload.
+          writer = nullptr;
         }
       }
     }
@@ -418,6 +436,15 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     const auto index = op.NeedsStackIndex(base.has_value())
                            ? reads.At(i, Purpose::kStackIndex)
                            : std::nullopt;
+    if (effects.checked && (external_writer ||
+        (op.op == Op::kStore && !op.memory.stack && !base && op.PlainFieldTransfer()))) {
+      auto [it, fresh] = effects.checked->sites.try_emplace(i, CheckedReturns::Site{
+          {flow.graph[i].Word(i) * 4, external_writer}, state.entry_inputs});
+      // Save identities only disappear at merges. Retain the first
+      // snapshot as a conservative superset, intersecting entry identities.
+      if (fresh) Policy::DescribeSaves(state, it->second.evidence);
+      else it->second.available &= state.entry_inputs;
+    }
     // Fold local effects in the existing reachable transfer. The call
     // graph supplies callee effects only after their component closes.
     // A terminal machine fault closes a block but cannot justify
@@ -729,6 +756,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   std::vector<artifact::AddressArgument> arguments;
   if (forwarded && !effects.entry_region)
     arguments = ProjectAddressArguments(flow, reads, Policy::scalar.inputs, layout, roles);
+  if (effects.checked)
+    effects.checked->Project(flow, reads, Policy::scalar.inputs, calls, arguments);
   if (flow.calls.size() == 1 && calls.size() == 1 && !calls.front().parameter_writes.empty() &&
       flow.graph[calls.front().site].operation->op == Op::kTailCall)
     effects.parameter_writes.Forward(calls.front(), arguments);
@@ -1380,7 +1409,7 @@ class CallIndex {
   std::unique_ptr<ProofDirectory> proofs_;
   std::unique_ptr<std::atomic<Published>[]> summaries_;
   const AddressEntry* FindAddress(Location key) const;
-  Result RecoverRoot(std::size_t index, std::uint32_t* return_checks,
+  Result RecoverRoot(std::size_t index, detail::CheckedReturns* checked,
                      std::vector<artifact::FunctionArgument>* arguments = nullptr,
                      std::uint32_t inputs = 0, std::span<const artifact::DataWindow> windows = {}) const;
   void PlanCleanups(std::size_t index, const Flow& flow,

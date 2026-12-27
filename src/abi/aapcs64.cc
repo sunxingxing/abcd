@@ -32,6 +32,12 @@ struct Aapcs64::State::Saves {
   std::array<std::size_t, 40> counts{};
 };
 
+void Aapcs64::DescribeSaves(const State& state, artifact::CheckedWrite& write) {
+  if (!state.slots) return;
+  for (const auto& [slot, origin] : state.slots->origins)
+    write.saves.push_back({origin.id, slot, slot + 8});
+}
+
 Aapcs64::State::Saves& Aapcs64::State::Edit() {
   // States are local to one synchronous solve. Never edit a predecessor.
   if (!slots)

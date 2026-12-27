@@ -127,6 +127,19 @@ void CheckPrivateCallPredecessor(std::pmr::memory_resource& resource) {
 void CheckBounds(std::pmr::memory_resource& resource) {
   using Limits = std::numeric_limits<MemoryRange::Offset>;
   constexpr MemoryRange entire{Limits::min(), Limits::max()};
+  static_assert(!entire.OverlappingBases({-1, 1}));
+  static_assert(!entire.OverlappingBases({0, 2}));
+  static_assert(!entire.OverlappingBases({1, 1}));
+  for (int begin = -12; begin <= 12; ++begin) {
+    for (int width = 1; width <= 16; ++width) {
+      const auto bases = MemoryRange{-16, -8}.OverlappingBases({begin, begin + width});
+      Check(bases.has_value());
+      for (int delta = -48; delta <= 24; ++delta) {
+        const bool overlaps = delta + begin < -8 && delta + begin + width > -16;
+        Check(bases->Contains({delta, delta + 1}) == overlaps);
+      }
+    }
+  }
   FrameDefinitions block(resource);
   Check(block.Lookup({1, 1}) == 0 && block.Lookup({2, 1}) == 0);
   Check(!block.Lookup(entire));

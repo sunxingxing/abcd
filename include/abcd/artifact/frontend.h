@@ -535,12 +535,30 @@ struct Source {
 };
 using Result = std::variant<Source, Failure>;
 
+// Separate the live saves from the possible writes. Their product is not
+// materialized. Empty writes means the footprint could not be resolved.
+struct CheckedWrite {
+  struct Save {
+    unsigned reg;
+    std::int64_t begin, end;
+  };
+  struct Write {
+    unsigned input;
+    std::int64_t begin, end;
+  };
+  std::size_t offset;
+  bool through_call;
+  std::vector<Save> saves{};
+  std::vector<Write> writes{};
+};
+
 // A separate machine-state entry point. Its boolean result says whether
 // the final state satisfies the return contract. On false the caller must
 // consume the actual state, never resume the ordinary continuation.
 struct CheckedSource {
   Source body;
   std::uint32_t checked_registers;
+  std::vector<CheckedWrite> checked_writes{};
 };
 // An encoded operand, never evidence that the target is callable or bound.
 struct RelativeDestination {

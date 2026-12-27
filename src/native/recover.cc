@@ -107,7 +107,7 @@ void detail::ParameterWrites::Observe(std::size_t site, const Operation& op,
 
 void detail::ParameterWrites::Forward(const StateCall& call,
                                       std::span<const artifact::AddressArgument> arguments) {
-  // The only call is the tail transfer. Address arguments already intersect
+  // The caller supplies only arguments of this site. They already intersect
   // ABI identity and SSA provenance across every reachable predecessor.
   // A missing input revokes the entire proof, even when another slot
   // maps to the same caller argument and would give the same output mask.
@@ -125,6 +125,30 @@ void detail::ParameterWrites::Forward(const StateCall& call,
     projected |= 1u << arg->base;
   }
   inputs = projected;
+}
+
+void detail::CheckedReturns::Project(const Flow& flow, const RegisterFacts& reads,
+                                     std::uint32_t inputs, std::span<const StateCall> calls,
+                                     std::span<const artifact::AddressArgument> arguments) {
+  writes.reserve(sites.size());
+  for (auto& [site, checked] : sites) {
+    auto& evidence = checked.evidence;
+    if (evidence.saves.empty()) continue;
+    ParameterWrites footprint;
+    if (evidence.through_call) {
+      const auto call = std::ranges::lower_bound(calls, site, {}, &StateCall::site);
+      if (call != calls.end() && call->site == site)
+        footprint.Forward(*call, std::ranges::equal_range(arguments, evidence.offset, {},
+                                                        &artifact::AddressArgument::offset));
+    } else {
+      footprint.Observe(site, *flow.graph[site].operation, checked.available, reads.address_uses);
+    }
+    if (footprint.inputs && footprint.inputs != UINT32_MAX && !(footprint.inputs & ~inputs))
+      for (const auto& group : footprint.groups)
+        for (const auto& bytes : group.bytes)
+          evidence.writes.push_back({group.slot, bytes.begin, bytes.end});
+    writes.push_back(std::move(evidence));
+  }
 }
 
 // ABI transfer proves untouched slots. The sealed register graph supplies

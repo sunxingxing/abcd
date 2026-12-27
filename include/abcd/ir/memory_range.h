@@ -21,6 +21,20 @@ struct MemoryRange {
   constexpr bool Contains(MemoryRange part) const {
     return begin <= part.begin && part.begin < part.end && part.end <= end;
   }
+  // Integer translations d for which [part.begin+d, part.end+d) intersects
+  // this interval. An unrepresentable endpoint is not a disjointness proof.
+  constexpr std::optional<MemoryRange> OverlappingBases(MemoryRange part) const {
+    if (begin >= end || part.begin >= part.end) return {};
+    const auto subtract = [](Offset a, Offset b) -> std::optional<Offset> {
+      using Bounds = std::numeric_limits<Offset>;
+      if ((b > 0 && a < Bounds::min() + b) || (b < 0 && a > Bounds::max() + b)) return {};
+      return a - b;
+    };
+    const auto first = subtract(begin, part.end - 1);
+    const auto last = subtract(end, part.begin);
+    if (!first || !last) return {};
+    return MemoryRange{*first, *last};
+  }
   static constexpr std::optional<Offset> Shift(Offset base, Offset delta) {
     using Bounds = std::numeric_limits<Offset>;
     if ((delta < 0 && base < Bounds::min() - delta) ||

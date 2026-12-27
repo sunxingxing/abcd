@@ -208,6 +208,20 @@ using Rows = std::map<string, Json>;
 void CheckObservations(const Example& test, const Json& row) {
   const auto& facts = row.at("checked_return").at("observations");
   Require(facts.is_object() && facts.at("diagnostic_only") == true, row.dump());
+  if (test.name == "guarded" || test.name == "guarded_fields" || test.name == "indirect_field") {
+    const auto& alias = facts.at("stack_aliases").at(0);
+    Require(alias.at("saves").at(0).at("register") == 30 && !alias.at("through_call").get<bool>(),
+            alias.dump());
+    if (test.name == "indirect_field") {
+      Require(alias.at("known_footprint") == false && !alias.contains("writes"), alias.dump());
+    } else {
+      const auto delta = test.name == "guarded" ? 0 : 4;
+      const auto& write = alias.at("writes").at(0);
+      Require(write.at("input") == 3 && write.at("begin") == delta && write.at("end") == delta + 4 &&
+              write.at("conflicting_input_minus_sp").at(0) == Json::array({-19 - delta, -8 - delta}),
+              alias.dump());
+    }
+  }
   for (auto it = facts.begin(); it != facts.end(); ++it)
     Require(!row.contains(it.key()), row.dump());
   if (const auto it = facts.find("body_interface"); it != facts.end())

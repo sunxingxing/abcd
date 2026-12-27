@@ -94,6 +94,15 @@ string CheckedTranslation(const artifact::CheckedSource& source, unsigned index,
   // starts at zero, so both XOR and replacement can be tested identically.
   const auto lane = write_offset % 8;
   Require(lane && !frame.slots.empty(), "unsupported alias probe");
+  Require(source.checked_writes.size() == 1, "missing write site " + suffix);
+  const auto& site = source.checked_writes.front();
+  Require(site.offset == frame.write && site.saves.size() == frame.slots.size() &&
+          site.writes.size() == 1 && site.writes.front().input == 0 &&
+          site.writes.front().begin == write_offset && site.writes.front().end == write_offset + 1,
+          "wrong alias footprint " + suffix + " ranges=" + std::to_string(site.writes.size()));
+  for (const auto& save : site.saves)
+    Require(frame.slots.at(save.reg) == save.begin && save.end == save.begin + 8,
+            "wrong save range " + suffix);
   string probes;
   for (const auto& [reg, slot] : frame.slots) {
     Require(slot < 0 && slot % 8 == 0, "unaligned save slot");
@@ -1760,6 +1769,14 @@ void ScoreCheckedRow(Json& group, const Json& strict, const Example& example,
   Count(metrics, "abi_signature", 0, 1);
   if (source) {
     row["checked_registers"] = probe.source->checked_registers;
+    for (const auto& site : probe.source->checked_writes) {
+      Json alias{{"offset", site.offset}, {"through_call", site.through_call}};
+      for (const auto& save : site.saves)
+        alias["saves"].push_back({save.reg, save.begin, save.end});
+      for (const auto& write : site.writes)
+        alias["writes"].push_back({write.input, write.begin, write.end});
+      row["stack_aliases"].push_back(std::move(alias));
+    }
     row["recovered_source"] = source->text;
     AssessBodySignature(row, example, *source);
     if (row.at("interface") != "state" && row.at("result").at("bits") != 0)
