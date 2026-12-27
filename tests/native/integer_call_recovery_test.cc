@@ -59,6 +59,12 @@ std::vector<Example> Examples() {
        0x88, {}, {{3, 64, false, true}, {7, 64, false, true}}, Product{3, 7, false}},
       {"square", "mov x0,x1\nb signed_leaf", 2, {}, surviving, Product{1, 1, true}},
       {"word_copy", "mov w0,w2\nb signed_leaf", 6, {}, surviving, std::nullopt},
+      {"mask_wide", "and x0,x2,#0xffffffff\nb signed_leaf", 6, {}, surviving, std::nullopt},
+      {"mask_half", "and x0,x2,#0x1ffff\nb half_leaf", 4, {}, {{2, 16, true, false}}, std::nullopt},
+      {"mask_short", "and x0,x2,#0x7fff\nb half_leaf", 4, {}, {}, std::nullopt},
+      {"insert_half", Call("half_leaf", "ubfx x0,x2,#0,#16"), 4, {},
+       {{2, 16, true, false}}, std::nullopt},
+      {"half_leaf", "sxth x0,w0\nret", 1, {{0, 16, true, false}}, {}, std::nullopt},
       // Three inputs and a second output force dense ABI packing. A
       // partial dependency must not be rounded up into an interpretation.
       {"masked_tail", "b masked_leaf", 7, {}, {}, std::nullopt},

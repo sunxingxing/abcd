@@ -3297,6 +3297,14 @@ struct IntegerOrigins {
       registers[op.dst] = Read(op.right, roles).LowBits(op.bits);
       return;
     }
+    if (const auto copy = ScalarTransfer::PreservedPrefix(op); copy.bits) {
+      const auto input = Read(copy.reg, roles);
+      // Zero denotes a complete zero, never just a zero low word. A
+      // high-bit insertion can make a zero divisor nonzero.
+      registers[op.dst] = !copy.preserves_zero && Parameter(copy.reg, roles).IsZero()
+                              ? Origin{} : input.LowBits(copy.bits);
+      return;
+    }
     const bool zero = !op.symbolic_pc && ((op.op == Op::kConstant && !op.value) ||
         (ScalarTransfer::CancelsInputs(op) && ScalarTransfer::Describe(op, roles) &&
          !ScalarTransfer::Evaluate(op, 0, 0)));

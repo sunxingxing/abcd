@@ -192,6 +192,57 @@ struct ScalarTransfer {
     }
   }
 
+  struct LowCopy {
+    unsigned reg, bits;
+    bool preserves_zero;
+  };
+
+  // A consumer of the bottom N bits sees the original value only if
+  // every bit in that prefix survives. This is stronger than dependence.
+  static LowCopy PreservedPrefix(const Operation& op) {
+    if (op.left_stack || op.right_stack || op.symbolic_pc ||
+        (op.distance && op.op != Op::kInsert) ||
+        op.left_extension.width || op.right_extension.width ||
+        op.left_view != RegisterView::kGeneral || !op.GeneralData() ||
+        (op.bits != 32 && op.bits != 64)) return {};
+    unsigned source = op.left;
+    unsigned width = 0;
+    bool preserves_zero = true;
+    if (op.op == Op::kInsert) {
+      if (op.distance + 16 > op.bits || (op.value & ~(std::uint64_t{0xffff} << op.distance)))
+        return {};
+      source = op.dst;
+      width = op.distance;
+      preserves_zero = !op.value;
+    } else if (BitFieldTransfer(op.op)) {
+      const auto field = op.field;
+      if (op.immediate || !field.width || field.source + field.width > op.bits ||
+          field.destination + field.width > op.bits) return {};
+      if (op.op == Op::kMergeField && op.dst == op.left && field.source == field.destination) {
+        width = op.bits;
+      } else if (field.destination) {
+        if (op.op != Op::kMergeField) return {};
+        source = op.dst;
+        width = field.destination;
+        preserves_zero = op.dst == op.left;
+      } else {
+        if (field.source) return {};
+        width = field.width;
+        preserves_zero = !ReadsOldField(op) || op.dst == op.left;
+      }
+    } else if (op.immediate) {
+      if (op.op == Op::kAnd) {
+        width = std::countr_one(op.value);
+      } else if (op.op == Op::kOr || op.op == Op::kXor ||
+                 op.op == Op::kAdd || op.op == Op::kSub) {
+        width = std::countr_zero(op.value);
+        preserves_zero = width >= op.bits;
+      }
+      if (width > op.bits) width = op.bits;
+    }
+    return width >= 8 ? LowCopy{source, std::bit_floor(width), preserves_zero} : LowCopy{};
+  }
+
   // Extensions can still distinguish the two reads of the same register.
   static bool PlainRegisterPair(const Operation& op) {
     return !op.immediate && !op.distance && !op.left_stack && !op.right_stack;

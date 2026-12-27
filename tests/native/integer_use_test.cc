@@ -226,6 +226,53 @@ void CheckFrameOrigins() {
   Check(!header.Load(second).Known() && same.Load(second) == word);
 }
 
+// Probe every bit of each input independently. Field transfers only
+// route, replicate or clear bits, so this covers all input combinations.
+void CheckFieldPrefixes() {
+  Operation op{};
+  op.left = 1;
+  for (unsigned bits : {32, 64}) {
+    unsigned verified = 0;
+    op.bits = bits;
+    for (Op kind : {Op::kSignedField, Op::kUnsignedField, Op::kMergeField}) {
+      op.op = kind;
+      for (unsigned dst : {1, 2}) {
+        op.dst = dst;
+        for (unsigned rotate = 0; rotate < bits; ++rotate) {
+          for (unsigned end = 0; end < bits; ++end) {
+            const bool wrap = rotate > end;
+            op.field.source = wrap ? 0 : rotate;
+            op.field.destination = wrap ? bits - rotate : 0;
+            op.field.width = end + 1 - op.field.source;
+            const auto copy = ScalarTransfer::PreservedPrefix(op);
+            if (!copy.bits) continue;
+            ++verified;
+            Check(copy.reg == op.left || copy.reg == dst);
+            Check(copy.bits <= bits && (copy.bits == 8 || copy.bits == 16 ||
+                                        copy.bits == 32 || copy.bits == 64));
+            const auto mask = UINT64_MAX >> (64 - copy.bits);
+            for (unsigned reg = 1; reg <= dst; ++reg) {
+              for (unsigned bit = 0; bit < bits; ++bit) {
+                const auto value = std::uint64_t{1} << bit;
+                const auto result = ScalarTransfer::Evaluate(op, reg == op.left ? value : 0,
+                                                              reg == dst ? value : 0);
+                const auto expected = reg == copy.reg ? value : 0;
+                Check(((result ^ expected) & mask) == 0);
+                if (copy.preserves_zero && !expected) Check(!result);
+              }
+            }
+          }
+        }
+      }
+    }
+    // Six low extractions per width >= 8 and seven shorter self-merges.
+    // At destination d >= 8 there are bits - d possible lengths, for
+    // both aliased and distinct merge inputs.
+    const auto positions = bits - 8;
+    Check(verified == 6 * (bits - 7) + 7 + positions * (positions + 1));
+  }
+}
+
 void CheckArithmetic() {
   Operation op{};
   op.left = op.extra = 1;
@@ -307,6 +354,7 @@ int main() {
   CheckLowBits();
   CheckOrigins();
   CheckFrameOrigins();
+  CheckFieldPrefixes();
   CheckArithmetic();
   CheckPredicates();
 }
