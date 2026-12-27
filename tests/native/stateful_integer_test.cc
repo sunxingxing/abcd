@@ -29,11 +29,13 @@ using std::to_string;
 struct Probe {
   string body;
   std::vector<string> required, excluded;
+  bool stateful = true;
 };
 
 // The body precedes the loop header in physical order. In the third
 // layout, only the ordinary exit executes the subtraction before the join.
-const std::array<Probe, 4> probes{{
+std::vector<Probe> IntegerProbes() {
+  std::vector<Probe> result{
     {"mov x1,#4\nb 2f\n1: add x0,x0,#1\nsub x1,x1,#1\n2: cbnz x1,1b\nadds x0,x0,#9",
      {"while ((value1 != 0))", "value1 = value1 - 1ull;", "s.x1 = value1;", "u64& inout0"},
      {"goto ", "block_", "break;"}},
@@ -47,7 +49,37 @@ const std::array<Probe, 4> probes{{
       "sub_flags(s, value2, input1);", "const u64 value4 = byteswap(value2);",
       "return value4 - input1;"},
      {"scalar_", "byteswap(s.x0)", "sub_flags(s, s.x0", "value3"}},
-}};
+  };
+  // Keep the full register result and NZCV observable. Cross the sign
+  // boundary in both widths, including identical W inputs with different
+  // high halves, and distinguish signed overflow from the sign bit.
+  constexpr const char* conditions[]{"eq", "ne", "hs", "lo", "mi", "pl", "vs", "vc",
+                                     "hi", "ls", "ge", "lt", "gt", "le"};
+  constexpr const char* tests[]{" == ", " != ", " >= ", " < ", "(s.n)", "(!s.n)", "(s.v)", "(!s.v)",
+                                " > ", " <= ", " >= ", " < ", " > ", " <= "};
+  for (const string reg : {"w", "x"}) {
+    for (unsigned i = 0; i < std::size(conditions); ++i) {
+      Probe probe{"cmp " + reg + "0," + reg + "1\ncsel x0,x0,x1," + conditions[i],
+                  {"sub_flags(", tests[i], " ? "}, {}};
+      if (i >= 10) probe.required.push_back(reg == "w" ? "int(" : "static_cast<long long>(");
+      if (i < 4 || i >= 8) probe.excluded = {"s.c", "s.z", "s.v", "s.n"};
+      result.push_back(std::move(probe));
+    }
+  }
+  for (const string select : {"csinc", "csinv", "csneg"})
+    result.push_back({"cmp x0,#1\n" + select + " x0,x0,x1,ne",
+                      {"sub_flags(", " != 1ull", " ? "}, {"s.z"}});
+  // The unchanged arm preserves the physical input. Without entry
+  // snapshots the flag remains the only proven branch operand.
+  result.push_back({"cmp x0,x1\nb.hs 1f\nadd x0,x0,#3\n1: nop",
+                    {"sub_flags(s, s.x0, s.x1)", "if (!(s.c))"}, {"s.x0 < s.x1"}, false});
+  // Both arms define the result. Rendering fallthrough must invert
+  // the relation without changing its unsigned interpretation.
+  result.push_back({"cmp x0,x1\nb.hs 1f\nadd x0,x1,#3\nb 2f\n1: sub x0,x1,#2\n2: nop",
+                    {"sub_flags(", " < ", "if ("}, {"s.c"}});
+  return result;
+}
+const auto probes = IntegerProbes();
 
 struct Input {
   std::uint64_t x0, x1;
@@ -64,7 +96,7 @@ constexpr Input inputs[]{
 };
 constexpr auto trials = std::size(inputs) * 16;
 constexpr auto record_bytes = 3 * sizeof(std::uint64_t);
-constexpr auto snapshot_bytes = 16 + record_bytes * trials * probes.size();
+const auto snapshot_bytes = 16 + record_bytes * trials * probes.size();
 
 void Assemble(const string& name, bool big) {
   RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
@@ -124,7 +156,8 @@ Exported Export(const string& cli, const string& directory, bool profile) {
       Require(source.find(token) != string::npos, symbol + " missing " + token + "\n" + source);
     for (const auto& token : probes[i].excluded)
       Require(source.find(token) == string::npos, symbol + " unexpected " + token + "\n" + source);
-    result.interfaces.push_back(row.at("stateful_interface"));
+    Require(row.contains("stateful_interface") == probes[i].stateful, row.dump());
+    result.interfaces.push_back(probes[i].stateful ? row.at("stateful_interface") : Json(nullptr));
     result.program += source + '\n';
   }
   return result;
@@ -152,12 +185,14 @@ void add_flags(RegisterState& s, u64 a, u64 b) {
   s.c = sum < a;
   s.v = (~(a ^ b) & (a ^ sum)) >> 63;
 }
-void sub_flags(RegisterState& s, u64 a, u64 b) {
+template<class UInt>
+void sub_flags(RegisterState& s, UInt a, UInt b) {
+  constexpr auto sign = sizeof(UInt) * 8 - 1;
   const auto difference = a - b;
-  s.n = difference >> 63;
+  s.n = difference >> sign;
   s.z = difference == 0;
   s.c = a >= b;
-  s.v = ((a ^ b) & (a ^ difference)) >> 63;
+  s.v = ((a ^ b) & (a ^ difference)) >> sign;
 }
 )cpp" << program << "void (*cases[])(RegisterState&) = {";
   for (std::size_t i = 0; i < probes.size(); ++i) host << "function_" << i << ',';

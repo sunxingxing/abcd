@@ -1078,45 +1078,74 @@ void PlanCopyNames(ControlLayout& layout, std::span<const Point> graph, const Re
   }
 }
 
-std::uint32_t StructuredFunction::ZeroTestValue(std::size_t site, const RegisterRoles& roles) const {
+StructuredFunction::FlagInputs StructuredFunction::PredicateInputs(
+    std::size_t site, const RegisterRoles& roles) const {
   const auto& bindings = layout.scalars.bindings;
-  if (site >= graph.size() || bindings.size() != graph.size() ||
-      layout.points.size() != graph.size() || !graph[site].operation ||
-      graph[site].operation->op != Op::kConditional || graph[site].operation->condition > 1)
-    return 0;
-  // A branch ends its physical block, so these backward walks are
-  // disjoint. Cross only scalar operations known to preserve the flags.
+  if (site >= graph.size() || (!bindings.empty() && bindings.size() != graph.size()) ||
+      (!layout.points.empty() && layout.points.size() != graph.size()) ||
+      !graph[site].operation) return {};
+  const auto& consumer = *graph[site].operation;
+  const bool branch = consumer.op == Op::kConditional;
+  if (!branch && consumer.op != Op::kSelect && consumer.op != Op::kSelectIncrement &&
+      consumer.op != Op::kSelectInvert && consumer.op != Op::kSelectNegate) return {};
+  const bool repeat = !layout.points.empty() && layout.points[site].transfer == Transfer::kRepeat;
+  // Stop at other consumers as well as block boundaries. Walks from
+  // distinct branches and selects therefore remain disjoint.
   for (auto i = site; i; ) {
-    if (graph[i].leader || layout.points[i].label || layout.points[i].closes ||
-        layout.points[i].loop != LoopKind::kNone) return 0;
+    if (graph[i].leader) return {};
+    if (!layout.points.empty() && (layout.points[i].label || layout.points[i].closes ||
+        layout.points[i].loop != LoopKind::kNone)) return {};
     --i;
-    if (!graph[i].operation) return 0;
+    if (!graph[i].operation) return {};
     const auto& op = *graph[i].operation;
     if (!op.flags) {
-      if (op.op != Op::kNop && !ScalarBinding::PlainBinary(op, roles)) return 0;
+      // Shifts on logical operands leave the flags untouched.
+      if (op.op != Op::kNop && op.op != Op::kXor && op.op != Op::kOr && op.op != Op::kAnd &&
+          !ScalarBinding::PlainBinary(op, roles)) return {};
       continue;
     }
-    if ((op.op != Op::kAdd && op.op != Op::kSub && op.op != Op::kAnd && op.op != Op::kAndNot) ||
-        !op.GeneralData() || op.dst == roles.zero || (op.bits != 32 && op.bits != 64) ||
-        layout.stateful.Joins(op.dst) || layout.stateful.named_result == i) return 0;
-    const auto& producer = bindings[i];
+    if (!op.GeneralData() || (op.bits != 32 && op.bits != 64)) return {};
+    // A straight-line comparison of entry parameters need not allocate
+    // scalar bindings. It still has exact entry reads at the producer.
+    const auto producer = bindings.empty() ? ScalarBinding{} : bindings[i];
+    FlagInputs result;
+    // Read only an immutable local or a by-value entry snapshot. Never
+    // re-read a register, memory, a mutable Phi or an aliased parameter.
+    auto stable = [&](unsigned reg, std::uint32_t name) {
+      if (!name) return reg == roles.zero ||
+          (layout.stateful.Reads(i, reg) && !layout.stateful.Aliases(reg));
+      if (repeat || name > i) return false;
+      const auto& input = bindings[name - 1];
+      return (input.local || input.initialize) && !input.inline_next && !input.selected &&
+             !input.dead && !input.entry_value && !input.direct_return && !input.reuse_name &&
+             (!input.destination || input.destination == name);
+    };
+    if (op.op == Op::kSub && !op.left_stack && !op.right_stack && !op.distance &&
+        !op.left_extension.width && !op.right_extension.width &&
+        stable(op.left, producer.left) && (op.immediate || stable(op.right, producer.right)))
+      result.subtraction = static_cast<std::uint32_t>(i + 1);
+    if (!branch || consumer.condition > 1 ||
+        (op.op != Op::kAdd && op.op != Op::kSub && op.op != Op::kAnd && op.op != Op::kAndNot) ||
+        op.dst == roles.zero || layout.stateful.Joins(op.dst) || layout.stateful.named_result == i)
+      return result;
     const auto name = producer.destination;
     if (!name || name > bindings.size() || producer.dead || producer.inline_next ||
-        producer.selected || producer.direct_return || bindings[name - 1].reuse_name) return 0;
+        producer.selected || producer.direct_return || bindings[name - 1].reuse_name) return result;
     for (auto j = i + 1; j < site; ++j)
-      if (bindings[j].destination == name) return 0;
+      if (bindings[j].destination == name) return result;
     // A do-while condition is outside the body. Only a prologue local
     // survives the closing brace, even if a body declaration dominates it.
-    if (layout.points[site].transfer == Transfer::kRepeat) {
-      if (producer.local || bindings[name - 1].initialize) return 0;
+    if (repeat) {
+      if (producer.local || bindings[name - 1].initialize) return result;
       if (!layout.local_declarations.empty() &&
           !std::ranges::binary_search(layout.local_declarations, std::pair{0u, name}, {},
               [](auto declaration) { return std::pair{declaration.scope, declaration.name}; }))
-        return 0;
+        return result;
     }
-    return name;
+    result.zero_result = name;
+    return result;
   }
-  return 0;
+  return {};
 }
 
 ControlLayout PlanControl(std::span<const Point> graph) {

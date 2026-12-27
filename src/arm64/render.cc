@@ -947,10 +947,35 @@ string BranchPredicate(const native::StructuredFunction& function, std::size_t s
                        bool negate = false, std::uint32_t pending = 0,
                        PredicateContext context = PredicateContext::kDirect) {
   const auto& op = *function.graph[site].operation;
-  if (op.op == Op::kConditional && op.condition < 2) {
-    if (const auto name = function.ZeroTestValue(site, kRegisters)) {
-      auto test = LocalName(function, name) + ((op.condition == 0) != negate ? " == 0" : " != 0");
+  // Only complementary pairs whose truth follows from a plain
+  // subtraction can use the original operands. MI/PL and VS/VC still
+  // observe individual flags, including signed overflow.
+  constexpr const char* relations[] = {" == ", " != ", " >= ", " < ", nullptr, nullptr,
+                                       nullptr, nullptr, " > ", " <= ", " >= ", " < ", " > ", " <= "};
+  const auto condition = op.condition ^ unsigned(negate);
+  if (condition < std::size(relations) && relations[condition]) {
+    const auto inputs = function.PredicateInputs(site, kRegisters);
+    auto group = [&](string test) {
       return context == PredicateContext::kLeaf ? "(" + test + ")" : std::move(test);
+    };
+    if (inputs.zero_result)
+      return group(LocalName(function, inputs.zero_result) + relations[condition] + "0");
+    if (inputs.subtraction) {
+      const auto index = inputs.subtraction - 1;
+      const auto& sub = *function.graph[index].operation;
+      const auto& bindings = function.layout.scalars.bindings;
+      const auto binding = bindings.empty() ? native::ScalarBinding{} : bindings[index];
+      auto operand = [&](unsigned reg, std::uint32_t name) {
+        if (name) return LocalRead(function, name, sub.bits);
+        return reg == kRegisters.zero ? Constant(0, sub.bits) : EntryValue(function.layout, reg, sub.bits);
+      };
+      auto left = operand(sub.left, binding.left);
+      auto right = sub.immediate ? Constant(sub.value, sub.bits) : operand(sub.right, binding.right);
+      if (condition >= 10) {
+        left = SignedView(sub.bits, left);
+        right = SignedView(sub.bits, right);
+      }
+      return group(left + relations[condition] + right);
     }
   }
   auto test = Predicate(op, &function, site, pending);
@@ -1014,7 +1039,8 @@ string FieldExpression(const Operation& op, const string& input,
 }
 
 string Expression(const Operation& o, string left, const string& right,
-                  const string& accumulator) {
+                  const string& accumulator, const native::StructuredFunction& function,
+                  std::size_t site) {
   auto binary = [&](const string& fn) {
     return fn + "(" + left + ", " + right + ")";
   };
@@ -1091,7 +1117,7 @@ string Expression(const Operation& o, string left, const string& right,
       if (o.op == Op::kSelectInvert) alternative = "~" + right;
       if (o.op == Op::kSelectNegate)
         alternative = Constant(0, o.bits) + " - " + right;
-      return "(" + Predicate(o) + ") ? " + left + " : " + alternative;
+      return "(" + BranchPredicate(function, site) + ") ? " + left + " : " + alternative;
     }
     case Op::kCtz:
       return "ctz(" + left + ")";
@@ -2285,7 +2311,8 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
                : factor ? std::move(left) + " * " + Constant(factor, o.bits)
                : o.DerivesFrameAddress() && !o.flags && !o.StackRegisterOffset()
                    ? Adjusted("s.sp", o.displacement)
-                   : Expression(o, o.flags ? string(left) : std::move(left), right, accumulator);
+                   : Expression(o, o.flags ? string(left) : std::move(left), right, accumulator,
+                                function, index);
   if (value.empty()) return {};
   if (binding.inline_next || expression_only) return value;
   if (o.LogicalStackWrite())

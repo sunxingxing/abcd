@@ -7157,6 +7157,49 @@ void TestDecoder() {
       std::holds_alternative<native::Failure>(arm64::Baseline(0xd503201f, 2)));
 }
 
+void TestComparisonInputs() {
+  std::array<native::Point, 4> graph{};
+  native::ControlLayout layout;
+  layout.points.resize(graph.size());
+  auto& bindings = layout.scalars.bindings;
+  bindings.resize(graph.size());
+  graph[0].operation.emplace(Op::kAnd, 32, 8, 0, 1);
+  bindings[0].initialize = true;
+  bindings[0].destination = 1;
+  auto& sub = graph[1].operation.emplace(Op::kSub, 32, arm64::kRegisters.zero, 8, 1);
+  sub.flags = true;
+  bindings[1].left = 1;
+  layout.stateful.entry_reads = {0, 2, 0, 0};
+  auto& shift = graph[2].operation.emplace(Op::kXor, 64, 8, 1, 2);
+  shift.distance = 3;
+  auto& select = graph[3].operation.emplace(Op::kSelect, 64, 0, 8, 2);
+  const native::StructuredFunction function{graph, layout, graph.size(), artifact::ByteOrder::kLittle};
+  auto comparison = [&] { return function.PredicateInputs(3, arm64::kRegisters).subtraction; };
+  for (auto use : {Op::kSelect, Op::kSelectIncrement, Op::kSelectInvert,
+                   Op::kSelectNegate, Op::kConditional}) {
+    select.op = use;
+    CHECK(comparison() == 2);
+  }
+  layout.stateful.references = 2;
+  CHECK(!comparison());
+  layout.stateful.references = 0;
+  bindings[0].initialize = false;
+  CHECK(!comparison());
+  bindings[0].initialize = true;
+  sub.distance = 1;
+  CHECK(!comparison());
+  sub.distance = 0;
+  shift.flags = true;
+  CHECK(!comparison());
+  shift.flags = false;
+  layout.points[3].transfer = native::Transfer::kRepeat;
+  CHECK(!comparison());
+  layout.points[3].transfer = native::Transfer::kGuard;
+  CHECK(comparison() == 2);
+  graph[3].leader = 1;
+  CHECK(!comparison());
+}
+
 void TestZeroTestValue() {
   std::array<native::Point, 3> graph{};
   native::ControlLayout layout;
@@ -7170,7 +7213,7 @@ void TestZeroTestValue() {
   auto& middle = graph[1].operation.emplace(Op::kAdd, 64, 1, 1, 2);
   auto& branch = graph[2].operation.emplace(Op::kConditional, 64);
   const native::StructuredFunction function{graph, layout, graph.size(), artifact::ByteOrder::kLittle};
-  auto value = [&] { return function.ZeroTestValue(2, arm64::kRegisters); };
+  auto value = [&] { return function.PredicateInputs(2, arm64::kRegisters).zero_result; };
   for (const auto op : {Op::kAdd, Op::kSub, Op::kAnd, Op::kAndNot}) {
     result.op = op;
     for (const auto bits : {32u, 64u}) {
@@ -10819,6 +10862,7 @@ int main(int argc, char** argv) {
   TestDiscardedResults();
   TestDecoder();
   TestZeroTestValue();
+  TestComparisonInputs();
   TestBranchFlagInputs();
   TestArithmeticFlagBounds();
   TestLogicalFlagBounds();
