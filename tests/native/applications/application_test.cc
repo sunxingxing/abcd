@@ -402,6 +402,17 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
       if (!system) {
         const auto& paths = boundary.at("normal_paths");
         const auto& relation = boundary.at("adapter_relation");
+        const auto memory_steps = paths.at("memory_steps").get<unsigned>();
+        Require(boundary.contains("local_fault_relation") == (memory_steps != 0),
+                name + ": unexpected local memory proof scope");
+        if (memory_steps) {
+          const auto& faults = boundary.at("local_fault_relation");
+          Require(faults.at("fault_points") == memory_steps &&
+                  faults.at("kind") == "conditional_memory_prefix" &&
+                  faults.at("scope") == "open_adapter_only" &&
+                  !faults.at("requires").empty() && boundary.at("equivalence") == "unverified",
+                  name + ": incomplete local memory proof");
+        }
         const auto& sites = row.at("call_summary").at("calls");
         Require(relation.at("scope") == "open_adapter_only" &&
                 relation.at("kind") == "conditional_trace_equivalence" &&

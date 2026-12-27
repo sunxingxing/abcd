@@ -1949,7 +1949,8 @@ string NamedResult(const native::StatefulPlan& plan, const string& value,
 string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                        std::size_t offset, const native::FrameAccess* slot,
                        const native::StructuredFunction& function,
-                       const native::AddressUse* use, std::size_t site, PairLoads& pairs) {
+                       const native::AddressUse* use, std::size_t site, PairLoads& pairs,
+                       OpenMemoryOrder* witness = nullptr) {
   const auto& plan = function.layout;
   const auto& access = op.memory;
   if (access.Authenticated()) return AuthenticatedLoad(op, order);
@@ -2194,9 +2195,10 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       call += ", " + LocalRead(function, binding->left, op.bits);
     else if (!parameter && plan.stateful.Reads(site, op.dst))
       call += ", " + EntryValue(plan, op.dst, op.bits);
-    else if (!parameter || op.dst == kRegisters.zero)
+    else if (!parameter || op.dst == kRegisters.zero) {
+      if (witness) witness->StoreInput(op.dst);
       call += ", " + ReadBits(op.data_view, op.dst, op.bits);
-    else if (op.dst == input)
+    } else if (op.dst == input)
       call += ", " + InputAddress(input);
     else if (indexed && op.dst == term.input)
       call += ", " + InputIndex(term.input);
@@ -2205,10 +2207,12 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     if (access.pair) {
       if (binding && binding->accumulator)
         call += ", " + LocalRead(function, binding->accumulator, op.bits);
-      else
-        call += ", " + (plan.stateful.Reads(site, access.second)
-                         ? EntryValue(plan, access.second, op.bits)
-                         : ReadBits(op.data_view, access.second, op.bits));
+      else if (plan.stateful.Reads(site, access.second))
+        call += ", " + EntryValue(plan, access.second, op.bits);
+      else {
+        if (witness) witness->StoreInput(access.second);
+        call += ", " + ReadBits(op.data_view, access.second, op.bits);
+      }
     }
   }
   if (typed) {
@@ -2217,7 +2221,10 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     call += access.stack ? ", true" : ", false";
     call += tagged ? ", true)" : ", false)";
   }
-  auto assign = [&](unsigned id, string value) {
+  if (witness && !typed && !slot && !named && !binding && !pair_field &&
+      !plan.stateful.Reads(site, op.left) && !plan.stateful.Reads(site, op.right))
+    witness->Issue(load, access.bits, access.pair);
+  auto assign = [&](unsigned id, string value, unsigned half = 0) {
     if ((op.GeneralData() && id == kRegisters.zero) || (binding && binding->discard_result))
       return value + ";";
     if (plan.load_result && plan.scalars.read_transform_bits &&
@@ -2227,7 +2234,10 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       value = Transfer(op.bits, {0, 0, access.bits}, true, std::move(value));
     if (op.bits == 32 && (!access.sign || access.bits == 32))
       value = "u32(" + value + ")";
-    if (!op.GeneralData()) return WriteVector(op.data_view, id, value);
+    if (!op.GeneralData()) {
+      if (witness) witness->Publish(half, id);
+      return WriteVector(op.data_view, id, value);
+    }
     if (plan.stateful.named_result == site) return NamedResult(plan.stateful, value, site);
     if (plan.load_result && !plan.scalars.read_transform_bits) return "return " + value + ";";
     if (binding && (binding->local || binding->destination)) {
@@ -2239,6 +2249,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
         statement += "\n  " + Reg(id, 64) + " = " + name + ";";
       return statement;
     }
+    if (witness) witness->Publish(half, id);
     return Reg(id, 64) + " = " + value + ";";
   };
   string statement;
@@ -2248,7 +2259,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     statement = pairs.Read(site, call, !op.GeneralData() || op.dst != kRegisters.zero,
                            !op.GeneralData() || access.second != kRegisters.zero,
                            [&](unsigned half, string value) {
-                             return assign(half ? access.second : op.dst, std::move(value));
+                             return assign(half ? access.second : op.dst, std::move(value), half);
                            });
   } else
     statement = load && !access.discard_result ? assign(op.dst, call) : call + ";";
@@ -2264,6 +2275,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       statement += "\n  const u64 " + name + " = " + address + ";";
       adjusted = name;
     }
+    if (witness && plan.address_updates.empty()) witness->Writeback(op.left);
     statement += "\n  " + writeback() + " = " + adjusted + ";";
   }
   return statement;
@@ -4211,8 +4223,10 @@ native::Result Render(const native::StructuredFunction& function) {
       const auto* use = !uses.empty() && uses.front().site == i
                             ? &uses.front()
                             : nullptr;
-      emit_statement(MemoryStatement(o, order, point.Word(i) * 4, slot, function, use, i, pairs));
-      if (open) state_checks.Record(i);
+      OpenMemoryOrder memory(o);
+      emit_statement(MemoryStatement(o, order, point.Word(i) * 4, slot, function, use, i, pairs,
+                                     open ? &memory : nullptr));
+      if (open) state_checks.Record(i, &memory);
       if (plan.LoadedAddress(i)) emit_view(i, slot);
       continue;
     }

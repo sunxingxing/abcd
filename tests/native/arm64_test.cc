@@ -1226,6 +1226,56 @@ void TestOpenOperandEvidence() {
 
 void TestOpenControlReplay() {
   {
+    using arm64::OpenMemoryOrder;
+    const auto decode = [](unsigned word) {
+      return std::get<native::Operation>(arm64::Baseline(word, 0));
+    };
+    const auto pair = decode(0xa8c17bfdu);  // LDP X29,X30,[SP],#16
+    OpenMemoryOrder good(pair);
+    good.Issue(true, 64, true);
+    good.Publish(0, 29);
+    CHECK(!good.Complete(pair));
+    good.Publish(1, 30);
+    CHECK(!good.Complete(pair));
+    good.Writeback(31);
+    CHECK(good.Complete(pair));
+    const auto other = pair;
+    CHECK(!good.Complete(other));
+    good.Writeback(31);
+    CHECK(!good.Complete(pair));
+    for (unsigned mutation = 0; mutation < 6; ++mutation) {
+      OpenMemoryOrder bad(pair);
+      if (mutation == 0) bad.Publish(0, 29);
+      bad.Issue(true, mutation == 1 ? 32 : 64, mutation != 2);
+      if (mutation == 3) bad.Issue(true, 64, true);
+      bad.Publish(0, 29);
+      if (mutation == 4) bad.Writeback(31);
+      bad.Publish(mutation == 5 ? 0 : 1, 30);
+      if (mutation != 4) bad.Writeback(31);
+      CHECK(!bad.Complete(pair));
+    }
+    const auto save = decode(0xa9bf7bfdu);
+    OpenMemoryOrder swapped(save);
+    swapped.StoreInput(30);
+    swapped.StoreInput(29);
+    swapped.Issue(false, 64, true);
+    swapped.Writeback(31);
+    CHECK(!swapped.Complete(save));
+    const auto discard = decode(0xf940007fu);
+    OpenMemoryOrder zero(discard);
+    zero.Issue(true, 64, false);
+    CHECK(zero.Complete(discard));
+    const auto vector = decode(0x3dc003ffu);
+    OpenMemoryOrder last(vector);
+    last.Issue(true, 128, false);
+    CHECK(!last.Complete(vector));
+    last.Publish(0, 31);
+    CHECK(last.Complete(vector));
+    auto indexed = decode(0xb8a47860u);
+    indexed.subtract_offset = true;
+    CHECK(!arm64::MatchesStateStep(0xb8a47860u, indexed));
+  }
+  {
     // Run the same closure on a diamond and a loop. Omitting a transfer
     // from either predecessor must revoke a provisional join, even if its
     // downstream request has already been visited.
@@ -1248,6 +1298,13 @@ void TestOpenControlReplay() {
         if (i == missing) continue;
         if (op.op == Op::kCall) {
           CHECK(checks.Request(i, {4 * i, false, op.left}).has_value());
+        } else if (op.ReadsMemory()) {
+          arm64::OpenMemoryOrder memory(op);
+          memory.Issue(true, op.memory.bits, op.memory.pair);
+          memory.Publish(0, op.dst);
+          if (op.memory.pair) memory.Publish(1, op.memory.second);
+          if (op.memory.Writeback()) memory.Writeback(op.left);
+          checks.Record(i, &memory);
         } else checks.Record(i);
       }
       return std::move(checks).Finish();
@@ -1348,7 +1405,15 @@ void TestOpenControlReplay() {
     points[0].operation = std::get<native::Operation>(arm64::Baseline(0xa9bf7bfdu, 0));
     points[2].operation = std::get<native::Operation>(arm64::Baseline(0xd65f03c0u, 8));
     arm64::OpenStateChecks prefix(code, points);
-    prefix.Record(0);
+    arm64::OpenStateChecks missing_order(code, points);
+    missing_order.Record(0);
+    CHECK(!missing_order.Evidence().words);
+    arm64::OpenMemoryOrder store(*points[0].operation);
+    store.StoreInput(29);
+    store.StoreInput(30);
+    store.Issue(false, 64, true);
+    store.Writeback(31);
+    prefix.Record(0, &store);
     prefix.Record(2);
     CHECK(prefix.Evidence().words == 1 && !prefix.Evidence().terminal);
   }

@@ -629,6 +629,14 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     ? "conditional_shared_state_no_local_handlers" : "unverified"},
                 {"equivalence", "unverified"}};
             if (related) {
+              if (paths.memory_steps) {
+                row["semantic_verification"]["call_boundary"]["local_fault_relation"] = {
+                    {"scope", "open_adapter_only"}, {"kind", "conditional_memory_prefix"},
+                    {"fault_points", paths.memory_steps},
+                    {"requires", {"equal_pre_access_state", "same_ordered_memory_primitive",
+                                  "same_fault_ordinal_and_effects", "terminal_fault_no_local_handler"}},
+                    {"observes", {"completed_store_prefix", "no_load_commit", "no_base_update"}}};
+              }
               row["semantic_verification"]["call_boundary"]["adapter_relation"] = {
                   {"scope", "open_adapter_only"}, {"kind", "conditional_trace_equivalence"},
                   {"requires", {"equal_entry_state", "fixed_image", "faithful_local_primitives",

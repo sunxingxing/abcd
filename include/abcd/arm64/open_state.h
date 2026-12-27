@@ -11,7 +11,7 @@
 namespace abcd::arm64 {
 // Check the operands of the direct machine-state lowering against the
 // original word. Unsupported forms end the evidence, never the rendering.
-// Memory callbacks must implement the same ordered, successful accesses.
+// Memory callbacks must implement the same ordered accesses.
 inline bool MatchesPlainAccess(std::uint32_t word, const native::Operation& op) {
   using native::AddressMode;
   const auto& access = op.memory;
@@ -59,6 +59,7 @@ inline bool MatchesPlainAccess(std::uint32_t word, const native::Operation& op) 
     if ((word & 0x3b200c00u) == 0x38200800u) {
       const auto option = (word >> 13) & 7;
       return (option & 2) && access.mode == AddressMode::kRegisterOffset && !op.displacement &&
+             !op.subtract_offset &&
              op.right == ((word >> 16) & 31) && op.right_extension.width == ((option & 1) ? 64 : 32) &&
              op.right_extension.sign == bool(option & 4) &&
              op.distance == ((word & 0x1000) ? scale : 0);
@@ -217,6 +218,63 @@ inline bool MatchesControlStep(std::uint32_t word, std::size_t site, const nativ
          op.value == (((word >> 26) & 32) | ((word >> 19) & 31)) && edge(14, 5);
 }
 
+// One witness per emitted memory statement. A plain pair is a single
+// primitive with two ordered fault points. No load result or base update
+// may be published until the primitive has returned both values.
+class OpenMemoryOrder {
+ public:
+  explicit OpenMemoryOrder(const native::Operation& op) : op_(op) {}
+
+  void StoreInput(unsigned id) {
+    if (issued_ || op_.op != native::Op::kStore || next_ >= Count() || Register(next_) != id)
+      valid_ = false;
+    else ++next_;
+  }
+  void Issue(bool load, unsigned bits, bool pair) {
+    if (issued_ || !op_.PlainDataTransfer() || load != op_.ReadsMemory() ||
+        bits != op_.memory.bits || pair != op_.memory.pair || (!load && next_ != Count())) {
+      valid_ = false;
+      return;
+    }
+    issued_ = true;
+    const auto effects = native::ProjectEffects(op_);
+    for (unsigned i = 0; i < Count(); ++i) {
+      const auto step = effects.FaultAt(i);
+      if (!step || step->offset != i * (bits / 8) || step->bytes != bits / 8) valid_ = false;
+    }
+    if (effects.FaultAt(Count())) valid_ = false;
+    SkipDiscarded();
+  }
+  void Publish(unsigned half, unsigned id) {
+    if (!issued_ || updated_ || !op_.ReadsMemory() || next_ >= Count() ||
+        half != next_ || Register(next_) != id) {
+      valid_ = false;
+      return;
+    }
+    ++next_;
+    SkipDiscarded();
+  }
+  void Writeback(unsigned base) {
+    if (!issued_ || updated_ || next_ != Count() || base != op_.left) valid_ = false;
+    updated_ = true;
+  }
+  bool Complete(const native::Operation& op) const {
+    return &op == &op_ && valid_ && issued_ && next_ == Count() && updated_ == op_.memory.Writeback();
+  }
+
+ private:
+  unsigned Count() const { return op_.memory.pair ? 2 : 1; }
+  unsigned Register(unsigned half) const { return half ? op_.memory.second : op_.dst; }
+  void SkipDiscarded() {
+    // V31 is writable. Only an integer load into ZR discards a result.
+    if (op_.GeneralData() && op_.ReadsMemory())
+      while (next_ < Count() && Register(next_) == kRegisters.zero) ++next_;
+  }
+  const native::Operation& op_;
+  unsigned next_ = 0;
+  bool valid_ = true, issued_ = false, updated_ = false;
+};
+
 // Borrow one immutable graph for the entire emission. The only way to mark
 // a request is to bind it and validate the original instruction here.
 class OpenStateChecks {
@@ -234,12 +292,13 @@ class OpenStateChecks {
     if (order_.Consume(site)) MarkLocal(site, true);
     return event;
   }
-  void Record(std::size_t site) {
+  void Record(std::size_t site, const OpenMemoryOrder* memory = nullptr) {
     if (steps_.empty()) return;
     if (!order_.Consume(site)) return;
     const auto& point = graph_[site];
     if (point.Word(site) != site || !point.operation) return;
     const auto& op = *point.operation;
+    if (memory ? !memory->Complete(op) : op.AccessesMemory()) return;
     if (native::Branch(op.op) || op.op == native::Op::kCall || op.op == native::Op::kTailCall) return;
     const auto pc = base_ && 4 * site <= UINT64_MAX - *base_
                         ? std::optional{*base_ + 4 * site} : std::nullopt;
