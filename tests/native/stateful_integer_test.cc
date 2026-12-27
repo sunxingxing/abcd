@@ -41,6 +41,32 @@ struct Probe {
 // layout, only the ordinary exit executes the subtraction before the join.
 std::vector<Probe> IntegerProbes() {
   std::vector<Probe> result{
+    // The live flag writer consumes the reduced value, and the guest
+    // snapshot checks that X9 is still published at its original width.
+    {"mov x9,#0\nmul x9,x0,x9\nadds x0,x1,x9",
+     {"s.x9 = 0ull;", "add_flags("}, {" * "}},
+    {"mov w9,#0\nmsub w9,w9,w0,w1\nadds x0,x0,x9",
+     {"add_flags("}, {" * "}},
+    {"mov w9,#0\numaddl x9,w0,w9,x1\nadds x0,x0,x9",
+     {"add_flags("}, {" * "}},
+    {"mov x9,#0\nand x9,x9,x0\neor x9,x9,x1\nadds x0,x0,x9",
+     {"add_flags("}, {" & ", " ^ "}},
+    {"mov w9,#0\nudiv w9,w1,w9\nadds x0,x0,x9",
+     {"s.x9 = 0u;", "add_flags("}, {" / "}},
+    {"mov x9,#0\nsdiv x9,x9,x1\nadds x0,x0,x9",
+     {"s.x9 = 0ull;", "add_flags("}, {"sdiv_wrap_zero"}},
+    {"mov x9,#0\numulh x9,x1,x9\nadds x0,x0,x9",
+     {"s.x9 = 0ull;", "add_flags("}, {"unsigned_multiply_high"}},
+    {"mov x9,#0\nsmulh x9,x9,x1\nadds x0,x0,x9",
+     {"s.x9 = 0ull;", "add_flags("}, {"signed_multiply_high"}},
+    {"mov x9,#0\nbic x9,x1,x9\nadds x0,x0,x9",
+     {"add_flags("}, {" & ~"}},
+    {"mov x9,#0\nsub x9,x9,x1\nadds x0,x0,x9",
+     {"0ull - ", "add_flags("}, {}},
+    {"mov x9,#0\nadd x9,x9,x1,lsl #3\nadds x0,x0,x9",
+     {" << 3", "add_flags("}, {}},
+    {"mov x9,#0\ncbz x1,1f\nmov x9,#3\n1: mul x9,x0,x9\nadds x0,x1,x9",
+     {" * ", "add_flags("}, {}},
     // Read the same immutable word through a copy and a wider register
     // view. Both physical writes and the carry out remain observable.
     {"mov w9,#-1\nmov w1,w9\nadds x0,x0,x1",

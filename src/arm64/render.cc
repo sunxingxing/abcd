@@ -844,6 +844,8 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
       if (copy.destination) name = copy.destination;
       if (plan.scalars.bindings[name - 1].reuse_name) {
         const auto& source = *function.graph[name - 1].operation;
+        if (plan.scalars.bindings[name - 1].reduction == native::ScalarBinding::Reduction::kZero)
+          return Constant(0, source.bits);
         if (source.op == Op::kConstant) return Constant(source.value, source.bits);
         return EntryValue(plan, source.right, source.bits);
       }
@@ -2568,6 +2570,7 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
         !o.symbolic_pc && !commute && !element && !local_element && !computed && !joined && !slice));
   // A chain transfers its growing buffer through every left operand. Flag
   // writers still need the original operand below, even when Rd aliases it.
+  using Reduction = native::ScalarBinding::Reduction;
   auto value = child ? SubobjectAddress(plan, child->view)
                : binding.reuse_field_address
                    ? ((plan.scalar_fields & (1u << o.left))
@@ -2576,6 +2579,10 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
                : carry ? carry_value()
                : identity ? std::move(left)
                : element || local_element || computed || joined || slice ? std::move(right)
+               : binding.reduction == Reduction::kZero ? Constant(0, o.bits)
+               : binding.reduction == Reduction::kLeft ? std::move(left)
+               : binding.reduction == Reduction::kRight ? std::move(right)
+               : binding.reduction == Reduction::kAccumulator ? accumulator
                : factor ? std::move(left) + " * " + Constant(factor, o.bits)
                : o.DerivesFrameAddress() && !o.flags && !o.StackRegisterOffset()
                    ? Adjusted("s.sp", o.displacement)

@@ -1236,23 +1236,87 @@ void PlanLocalDeclarations(ControlLayout& layout, std::span<const Point> graph,
   layout.scalars.selection = PlanSelection(layout, graph, roles);
 }
 
+namespace {
+// Operands here are already evaluated SSA values. In particular, a load
+// contributing to a zero product still executes at its original site.
+ScalarBinding::Reduction ReduceZero(const Operation& op, const ScalarBinding& binding,
+                                    std::span<const ScalarBinding> prior,
+                                    std::span<const Point> graph, unsigned zero) {
+  using enum ScalarBinding::Reduction;
+  if (op.flags || op.immediate || op.symbolic_pc || op.distance ||
+      op.left_stack || op.right_stack || op.LogicalStackWrite() ||
+      !op.GeneralData() || op.left_view != RegisterView::kGeneral ||
+      (op.bits != 32 && op.bits != 64) || binding.selected ||
+      binding.member_address || binding.element_address || binding.carried_address ||
+      binding.reuse_field_address || binding.entry_value || binding.dead)
+    return kNone;
+  auto known_zero = [&](std::uint32_t name) {
+    if (!name || name > prior.size()) return false;
+    const auto& source = prior[name - 1];
+    if (!source.reuse_name) return false;
+    const auto root = source.destination ? source.destination : name;
+    if (!prior[root - 1].reuse_name) return false;
+    const auto& producer = *graph[root - 1].operation;
+    return prior[root - 1].reduction == kZero ||
+           (producer.op == Op::kConstant && !producer.value);
+  };
+  const bool left = known_zero(binding.left), right = known_zero(binding.right);
+  if (!left && !right) return kNone;
+  // Do not strand a pending inline expression or change its grouping.
+  for (auto name : {binding.left, binding.right})
+    if (name && name <= prior.size() && prior[name - 1].inline_next) return kNone;
+  if (op.op == Op::kMultiplyAdd || op.op == Op::kMultiplySub)
+    return op.extra == zero || known_zero(binding.accumulator) ? kZero : kAccumulator;
+  if (op.left_extension.width || op.right_extension.width) return kNone;
+  switch (op.op) {
+    case Op::kAnd:
+    case Op::kSignedMultiplyHigh:
+    case Op::kUnsignedMultiplyHigh:
+    case Op::kUDiv:
+    case Op::kSDiv:
+      return kZero;
+    case Op::kAdd:
+    case Op::kOr:
+    case Op::kXor:
+      return left && right ? kZero : left ? kRight : kLeft;
+    case Op::kAndNot:
+      return left ? kZero : kLeft;
+    case Op::kSub:
+      return !right ? kNone : left ? kZero : kLeft;
+    default: return kNone;
+  }
+}
+}  // namespace
+
 // Run after placement and address proofs. The original operand IDs still
 // identify physical reads. Only the expression naming the value changes.
 void PlanValueReuse(ControlLayout& layout, std::span<const Point> graph, const RegisterRoles& roles) {
   auto& bindings = layout.scalars.bindings;
   const auto& entry = layout.stateful;
   auto immutable = [](const ScalarBinding& binding) {
-    return (binding.initialize || binding.local) && !binding.selected && !binding.inline_next &&
+    return (binding.initialize || binding.local) && !binding.selected &&
+           (!binding.inline_next || binding.reduction == ScalarBinding::Reduction::kZero) &&
            !binding.entry_value && !binding.publish && !binding.dead &&
            !binding.direct_return && !binding.discard_result;
   };
+  bool has_zero = false;
   for (std::size_t i = 0; i < bindings.size(); ++i) {
     auto& copy = bindings[i];
+    if (has_zero && (copy.left || copy.right) && graph[i].operation)
+      copy.reduction = ReduceZero(*graph[i].operation, copy, std::span(bindings).first(i),
+                                  graph, roles.zero);
     // Straight-line locals use the physical definition ID implicitly.
     if (!immutable(copy) || (copy.destination && copy.destination != i + 1) ||
         copy.carried_address || copy.member_address || copy.element_address ||
         entry.named_result == i || entry.Joins(graph[i].operation->dst)) continue;
     const auto& op = *graph[i].operation;
+    if (copy.reduction == ScalarBinding::Reduction::kZero && !entry.Aliases(op.dst)) {
+      // Replace a single-use inline producer with the literal itself.
+      // No earlier inline expression is pending, as checked in ReduceZero.
+      copy.inline_next = false;
+      copy.reuse_name = true;
+      continue;
+    }
     if (op.flags || !op.GeneralData() ||
         op.left_stack || op.right_stack || op.left_extension.width ||
         op.LogicalStackWrite() || entry.Aliases(op.dst)) continue;
@@ -1260,6 +1324,7 @@ void PlanValueReuse(ControlLayout& layout, std::span<const Point> graph, const R
       // A literal has no register or memory dependency. Never substitute a
       // symbolic address or the storage shared by several reaching values.
       copy.reuse_name = !op.symbolic_pc && (op.bits == 32 || op.bits == 64);
+      has_zero |= copy.reuse_name && !op.value;
       continue;
     }
     if (!op.RegisterMove(roles.zero)) continue;

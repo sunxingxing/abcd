@@ -115,6 +115,10 @@ struct ScalarBinding {
   // Destination points directly to a defining local, a literal producer
   // or the first copy of a by-value parameter. No intermediate storage.
   bool reuse_name : 1 = false;
+  // Value projection only. Operand bindings and observable writes remain
+  // attached to their original instruction, even for a constant result.
+  enum class Reduction : std::uint8_t { kNone, kZero, kLeft, kRight, kAccumulator };
+  Reduction reduction : 3 = Reduction::kNone;
   // Identifies the operation producing a local, not its storage type.
   enum class IntegerRole : std::uint8_t {
     kUnknown, kSignedHighProduct, kUnsignedHighProduct, kSignedQuotient, kUnsignedQuotient,
