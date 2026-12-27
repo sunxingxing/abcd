@@ -17,6 +17,7 @@
 #include <variant>
 #include <vector>
 
+#include "abcd/artifact/callback_projection.h"
 #include "abcd/artifact/frontend.h"
 #include "abcd/artifact/return_uses.h"
 #include "abcd/ir/memory_range.h"
@@ -532,6 +533,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         std::size_t emitted = 0, regions = 0, checked_returns = 0;
         Json entries = Json::array();
         artifact::ReturnUseIndex return_uses;
+        artifact::CallbackProjections callbacks(functions.size());
         std::vector<artifact::FunctionArgument> function_arguments;
         std::map<std::size_t, unsigned> callback_inputs;
         for (const auto& f : functions) {
@@ -555,6 +557,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           const auto recovered = backend.Recover(entries.size(), &function_arguments);
           if (const auto* source = std::get_if<artifact::Source>(&recovered)) {
             return_uses.Observe(entries.size(), *source);
+            callbacks.Observe(entries.size(), *source);
             const auto path = id + ".pseudo.c";
             if (!Write(*output / path, source->text))
               return fail("write_source");
@@ -701,7 +704,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           }
           entries.push_back(std::move(row));
         }
-        std::map<std::uint64_t, bool> observed_tables;
+        std::map<std::uint64_t, std::vector<std::size_t>> observed_tables;
         auto callback_tables = Json::array();
         for (const auto& argument : function_arguments) {
           const auto input = callback_inputs.find(argument.callee);
@@ -711,26 +714,50 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                         {"requires_abi_normal_returns", true},
                         {"basis", argument.file_slot ? "file_initial_value" : "register_value"}};
           if (const auto* table = std::get_if<artifact::VirtualAddress>(&argument.candidate)) {
-            auto [it, fresh] = observed_tables.try_emplace(table->value, false);
+            auto [it, fresh] = observed_tables.try_emplace(table->value);
+            auto& targets = it->second;
             if (fresh) {
-              const auto targets = backend.InitialFunctionTable(*table);
+              targets = backend.InitialFunctionTable(*table);
               if (!targets.empty()) {
                 auto ids = Json::array();
                 for (const auto target : targets) ids.push_back(entries.at(target).at("id"));
                 callback_tables.push_back({{"base_va", table->value},
                     {"stride", 8}, {"initial_targets", std::move(ids)}});
-                it->second = true;
               }
             }
-            if (!it->second) continue;
+            if (targets.empty()) continue;
+            callbacks.IncludeTable(argument.callee, *table, targets);
             evidence["basis"] = "indexed_file_table";
             evidence["table_va"] = table->value;
             entries.at(argument.callee)["callback_table_uses"].push_back(std::move(evidence));
             continue;
           }
-          evidence["candidate"] = entries.at(std::get<std::size_t>(argument.candidate)).at("id");
+          const auto target = std::get<std::size_t>(argument.candidate);
+          callbacks.Include(argument.callee, target);
+          evidence["candidate"] = entries.at(target).at("id");
           if (argument.file_slot) evidence["slot_va"] = *argument.file_slot;
           entries.at(argument.callee)["callback_candidates"].push_back(std::move(evidence));
+        }
+        for (const auto& [receiver, input] : callback_inputs) {
+          const auto summary = callbacks.For(receiver);
+          if (!summary.targets) continue;
+          Json item{{"argument", input}, {"observed_targets", summary.targets},
+                    {"projected_targets", summary.projected}, {"diagnostic_only", true},
+                    {"status", summary.conflict ? "conflict" : summary.Agrees() ? "consistent" : "incomplete"}};
+          for (auto mask = summary.addresses; mask; mask &= mask - 1) {
+            const auto slot = std::countr_zero(mask);
+            const auto bit = 1u << slot;
+            item["common_address_uses"].push_back({{"register", slot},
+                {"all_read", bool(summary.reads & bit)}, {"all_write", bool(summary.writes & bit)}});
+          }
+          if (summary.Agrees()) {
+            auto shape = DescribeIntegerInterface(summary.signature);
+            for (auto& operand : shape.at("inputs"))
+              if (summary.addresses & summary.signature.wide_inputs & (1u << operand.at("register").get<unsigned>()))
+                operand["guest_address"] = true;
+            item["register_projection"] = std::move(shape);
+          }
+          entries.at(receiver)["callback_projection"] = std::move(item);
         }
         for (const auto& summary : std::move(return_uses).Finish()) {
           if (summary.target >= entries.size()) return fail("invalid_return_target");

@@ -354,6 +354,32 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   }
   if (level == "-O2" || level == "-O3")
     Require(candidate_sites >= (app.name == "ledger" ? 2u : 6u), "lost callback evidence");
+  unsigned groups = 0, signatures = 0;
+  for (const auto& [name, row] : functions.items()) {
+    const bool observed = row.contains("callback_candidates") || row.contains("callback_table_uses");
+    Require(row.contains("callback_projection") == observed, name + ": missing or spurious projection");
+    if (!observed) continue;
+    ++groups;
+    const auto& projection = row.at("callback_projection");
+    const bool returns_word = name == "scan" || name == "shortest_paths";
+    const auto count = name == "scan" ? 2 : name == "summarize" ? 1 : 3;
+    Require(projection.at("argument") == callbacks.at(name) && projection.at("diagnostic_only") == true &&
+            projection.at("observed_targets") == count && row.at("refused") == "unproven_register_target" &&
+            projection.at("common_address_uses") == Json::array({
+                {{"register", 0}, {"all_read", true}, {"all_write", !returns_word}}}), projection.dump());
+    if (!returns_word) {
+      Require(projection.at("status") == "incomplete" && !projection.contains("register_projection"),
+              projection.dump());
+      continue;
+    }
+    const auto& shape = projection.at("register_projection");
+    Require(projection.at("status") == "consistent" && projection.at("projected_targets") == count &&
+            shape.at("result_register") == 0 && shape.at("result_bits") == 32 &&
+            shape.at("inputs") == Json::array({{{"register", 0}, {"bits", 64}, {"guest_address", true}}}),
+            projection.dump());
+    ++signatures;
+  }
+  if (level != "-O0") Require(groups == 2 && signatures == 1, "lost observed callback shapes");
   Compare(tools, app, functions, code);
   for (const auto* group : {&app.scalars, &app.actions, &app.readers})
     for (const auto& name : *group)
@@ -368,6 +394,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
           {"unresolved_register_targets", unresolved}, {"abi_callback_origins", full_origins},
           {"distinct_callback_origins", covered},
           {"callback_candidate_sites", candidate_sites},
+          {"callback_groups", groups}, {"consistent_callback_projections", signatures},
           {"callback_tables", tables}, {"callback_table_sites", table_sites},
           {"whole_image", report}, {"business_recovered", code.size()},
           {"business_total", functions.size()}, {"functions", functions}, {"runtime", startup},

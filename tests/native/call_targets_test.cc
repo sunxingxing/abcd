@@ -157,7 +157,13 @@ void SealedReads(const Tools& tools, bool big) {
 
 void CallbackArguments(const Tools& tools, bool big) {
   const auto program =
-      Function("first_target", "ret") + Function("second_target", "ret") +
+      Function("first_target", "ldr w0,[x0]\nret") + Function("second_target", "ldr w0,[x0,#4]\nret") +
+      Function("wide_target", "ldr x0,[x0]\nret") + Function("unknown_shape", "ret") +
+      Function("conflicting", "blr x2\nret") + Function("missing", "blr x2\nret") +
+      Function("table_only", "blr x2\nret") +
+      Function("pass_mixed", "adr x2,first_target\nbl conflicting\nadr x2,wide_target\nbl conflicting\nret") +
+      Function("pass_unknown", "adr x2,first_target\nbl missing\nadr x2,unknown_shape\nbl missing\nret") +
+      Function("pass_table", "adrp x8,table\nadd x8,x8,:lo12:table\nldr x2,[x8,x1,lsl #3]\nbl table_only\nret") +
       Function("dispatch", "mov x9,x2\nblr x9\nret") +
       Function("via_address", "adr x2,first_target\nbl dispatch\nadr x2,second_target\nbl dispatch\nret") +
       Function("via_data", "adrp x8,slot\nldr x2,[x8,:lo12:slot]\nbl dispatch\nret") +
@@ -183,6 +189,26 @@ void CallbackArguments(const Tools& tools, bool big) {
   const auto rows = Entries(tools, "callbacks", output);
   const auto& dispatch = rows.at("dispatch");
   Check(dispatch, unknown_target, output);
+  for (const auto* name : {"dispatch", "table_only", "conflicting", "missing"}) {
+    const auto& row = rows.at(name);
+    Check(row, unknown_target, output);
+    const auto& projection = row.at("callback_projection");
+    Require(projection.at("observed_targets") == 2 && projection.at("argument") == 2 &&
+            projection.at("diagnostic_only") == true, row.dump());
+    const bool missing = string(name) == "missing";
+    Require(projection.contains("common_address_uses") == !missing, projection.dump());
+    Require(projection.at("projected_targets") == (missing ? 1 : 2), row.dump());
+    if (missing || string(name) == "conflicting") {
+      Require(projection.at("status") == (missing ? "incomplete" : "conflict") &&
+              !projection.contains("register_projection"), row.dump());
+      continue;
+    }
+    const auto& shape = projection.at("register_projection");
+    Require(projection.at("status") == "consistent" && shape.at("result_register") == 0 &&
+            shape.at("result_bits") == 32 && shape.at("inputs").size() == 1 &&
+            shape.at("inputs")[0].at("register") == 0 && shape.at("inputs")[0].at("bits") == 64 &&
+            shape.at("inputs")[0].at("guest_address") == true, row.dump());
+  }
   const auto& sites = dispatch.at("callback_candidates");
   const auto manifest = Json::parse(cli_fixture::Read(fs::path(output) / "manifest.json"));
   const auto& tables = manifest.at("callback_tables");
