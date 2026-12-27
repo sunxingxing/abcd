@@ -140,6 +140,9 @@ struct LocalArgument {
   std::uint32_t site, reg, definition;
 };
 struct ScalarPlan {
+  // Physical sites with a local base read. A candidate earns a use only
+  // after join sealing, storage selection and lexical placement.
+  std::vector<std::uint32_t> local_base_sites;
   // Local operands may also require publication before a faulting call.
   // Ordered by physical call site, then by argument register.
   std::vector<LocalArgument> call_arguments;
@@ -442,6 +445,8 @@ struct ControlLayout {
   // observed parameter across a call.
   std::uint32_t complete_fields = 0;
   std::vector<artifact::ParameterLayout> parameter_layouts;
+  std::vector<artifact::LocalDereference> local_dereferences;
+  std::vector<artifact::PointeeLayout> pointee_layouts;
   std::vector<artifact::ElementLayout> element_layouts;
   std::vector<artifact::ArgumentLayout> argument_layouts;
   std::vector<artifact::SubobjectLayout> subobjects;

@@ -591,6 +591,58 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
   return finish();
 }
 
+namespace {
+// Preserve the physical use stream. Only the index is grouped, and only
+// within one immutable pointer definition. An array element describes
+// width and stride, never a shared runtime value of the index register.
+void PlanPointees(ControlLayout& layout) {
+  using artifact::LocalDereference;
+  const auto& uses = layout.local_dereferences;
+  if (uses.empty() || (uses.size() == 1 && !uses.front().index.width)) return;
+  std::vector<const LocalDereference*> order;
+  order.reserve(uses.size());
+  for (const auto& use : uses) order.push_back(&use);
+  auto key = [](const LocalDereference* row) {
+    return std::pair{row->definition, row->member.displacement};
+  };
+  if (!std::ranges::is_sorted(order, {}, key)) std::ranges::sort(order, {}, key);
+  for (std::size_t first = 0; first < order.size();) {
+    const auto& start = *order[first];
+    auto last = first + 1;
+    while (last < order.size() && order[last]->definition == start.definition) ++last;
+    const auto stride = start.index.Stride();
+    if (stride || last - first > 1) {
+      AddressMembers members;
+      std::int64_t end = 0;
+      bool valid = true;
+      for (auto i = first; i < last; ++i) {
+        const auto& use = *order[i];
+        const auto& item = use.member;
+        const auto range = MemberRange(item, 0, use.index);
+        if (!range || use.index.Stride() != stride ||
+            (stride && (item.displacement || item.bits / 8 != stride))) {
+          valid = false;
+          break;
+        }
+        if (!members.empty() && members.back().displacement == range->begin &&
+            members.back().bits == item.bits) {
+          members.back().Include(item);
+        } else if (range->begin < end) {
+          valid = false;
+          break;
+        } else {
+          members.push_back(item);
+          end = range->end;
+        }
+      }
+      if (valid && (stride || members.size() > 1))
+        layout.pointee_layouts.push_back({start.definition, stride, std::move(members)});
+    }
+    first = last;
+  }
+}
+}  // namespace
+
 std::vector<artifact::LocalAddressUse> ProjectLocalAddressUses(
     const Flow& flow, const RegisterRoles& roles, ControlLayout& layout,
     std::span<const artifact::AddressArgument> arguments) {
@@ -623,6 +675,7 @@ std::vector<artifact::LocalAddressUse> ProjectLocalAddressUses(
       name = binding.right;
     }
     for (const auto copy : definitions.copies) roots[copy - 1] = root;
+    if (root) bindings[root - 1].loaded_address = true;
     return root;
   };
 
@@ -650,10 +703,8 @@ std::vector<artifact::LocalAddressUse> ProjectLocalAddressUses(
       auto project = [&](const auto& shapes) {
         for (const auto& shape : shapes) {
           if (shape.base != local.reg || !shape.members || shape.members->empty()) continue;
-          if (const auto root = loaded(local.definition, local.reg)) {
-            bindings[root - 1].loaded_address = true;
+          if (const auto root = loaded(local.definition, local.reg))
             result.push_back({flow.graph[root - 1].Word(root - 1) * 4, offset, point.target, shape});
-          }
           return true;
         }
         return false;
@@ -661,6 +712,38 @@ std::vector<artifact::LocalAddressUse> ProjectLocalAddressUses(
       if (!project(call.parameter_layouts)) project(call.element_layouts);
     }
   }
+
+  // The effect binder captures a right operand only for an unnamed,
+  // non-frame base. Recheck the sealed name, not a provisional SSA ID.
+  // Compact accepted sites in place for the second (nested pointer) step.
+  auto& sites = layout.scalars.local_base_sites;
+  auto& uses = layout.local_dereferences;
+  for (const auto site : sites) {
+    const auto& point = flow.graph[site];
+    const auto& op = *point.operation;
+    if (!op.PlainFieldTransfer() || op.memory.Writeback() || !bindings[site].right) continue;
+    AddressIndex index{};
+    if (op.memory.Indexed() && op.right != roles.zero) {
+      if (op.distance >= 64 || (op.right_extension.width != 32 && op.right_extension.width != 64))
+        continue;
+      auto step = std::uint64_t{1} << op.distance;
+      index = {static_cast<std::uint8_t>(op.right), static_cast<std::uint8_t>(op.right_extension.width),
+               op.right_extension.sign, op.subtract_offset ? 0 - step : step};
+    }
+    const auto root = loaded(bindings[site].right, op.left);
+    if (!root) continue;
+    const bool read = op.op == Op::kLoad;
+    const auto interpretation = read ? artifact::MemberUses::Read(op.memory.bits, op.bits, op.memory.sign)
+                                     : artifact::MemberUses{};
+    sites[uses.size()] = site;
+    uses.push_back({flow.graph[root - 1].Word(root - 1) * 4, point.Word(site) * 4,
+                    {op.AccessDisplacement(), op.memory.bits, read, !read, interpretation}, index});
+  }
+  sites.resize(uses.size());
+  // A load can itself supply a later base, including across blocks.
+  for (std::size_t i = 0; i < uses.size(); ++i)
+    uses[i].member.uses.address = layout.LoadedAddress(sites[i]);
+  PlanPointees(layout);
   return result;
 }
 

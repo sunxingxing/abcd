@@ -1468,7 +1468,7 @@ class Coverage(unittest.TestCase):
 
     def test_lsui_requires_matching_forms_and_faults(self):
         modes = [dict(oracle=oracle, byte_order=order, word=1, probe="transfer0",
-                      test="native_memory_execution_test",
+                      test="native_unprivileged_execution_test",
                       executions=count, disabled="requires_lsui", native_available=False,
                       scope="accessible_memory_sequence" if oracle=="qemu_sequence" else None)
                  for oracle, count in (("callback", 2), ("qemu_sequence", 4), ("integer_model", 1024))

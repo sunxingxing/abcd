@@ -103,7 +103,7 @@ struct MemberUses {
   bool zero_to_32 : 1 = false;
   bool zero_to_64 : 1 = false;
   bool update : 1 = false;
-  // A full-width read supplied a callee's address operand. The pointee
+  // A full-width read supplied a direct or callee address operand. The pointee
   // belongs to that use, never to this enclosing record's byte ranges.
   bool address : 1 = false;
 
@@ -247,6 +247,21 @@ struct LocalAddressUse {
   std::size_t definition, offset, target;
   std::variant<ParameterLayout, ElementLayout> layout;
 };
+// One physical access through a previously loaded address. Both offsets
+// are byte positions in this function. An index is a register read here,
+// never a promise that the same register held this value at entry.
+struct LocalDereference {
+  std::size_t definition, offset;
+  AddressMember member;
+  AddressIndex index{};
+};
+// A fixed record has at least two disjoint fields. A nonzero stride
+// describes one element observed at independently evaluated subscripts.
+struct PointeeLayout {
+  std::size_t definition;
+  std::uint64_t stride;
+  AddressMembers members;
+};
 // Names of entry operands in the emitted interface, independent of the
 // proof that allows a particular memory operation to use one of them.
 struct ParameterRoles {
@@ -343,6 +358,8 @@ struct Source {
   std::vector<SubobjectLayout> subobjects{};
   std::vector<SubobjectInstance> subobject_instances{};
   std::vector<LocalAddressUse> local_address_uses{};
+  std::vector<LocalDereference> local_dereferences{};
+  std::vector<PointeeLayout> pointee_layouts{};
 };
 using Result = std::variant<Source, Failure>;
 

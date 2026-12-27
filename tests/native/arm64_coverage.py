@@ -276,12 +276,12 @@ PROBES = {
     "lscp_data.be": "native_ordered_memory_test",
     "lscp.o.le": "native_ordered_memory_test",
     "lscp.o.be": "native_ordered_memory_test",
-    "lsui.o.le": "native_memory_execution_test",
-    "lsui.o.be": "native_memory_execution_test",
-    "accessible.le": "native_memory_execution_test",
-    "accessible.be": "native_memory_execution_test",
-    "privilege.le": "native_memory_execution_test",
-    "privilege.be": "native_memory_execution_test",
+    "lsui.o.le": "native_unprivileged_execution_test",
+    "lsui.o.be": "native_unprivileged_execution_test",
+    "accessible.le": "native_unprivileged_execution_test",
+    "accessible.be": "native_unprivileged_execution_test",
+    "privilege.le": "native_unprivileged_execution_test",
+    "privilege.be": "native_unprivileged_execution_test",
     "bulk.o.le": "native_memory_execution_test",
     "bulk.o.be": "native_memory_execution_test",
     "stages.le": "native_memory_execution_test",
@@ -700,7 +700,7 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
         for stem, test in (("mixed","native_floating_execution_test"),
                            ("compare","native_elf_cli_test"), ("cpa","native_elf_cli_test"),
                            ("lscp","native_ordered_memory_test"),
-                           ("rcpc3","native_ordered_memory_test"), ("lsui","native_memory_execution_test"),
+                           ("rcpc3","native_ordered_memory_test"), ("lsui","native_unprivileged_execution_test"),
                            ("checked","native_memory_execution_test")):
             if (directory / f"{stem}_guest.{order}.json").is_file():
                 objects[stem+"_guest."+order] = test
@@ -1993,7 +1993,8 @@ def check_unprivileged_transfers(rows):
     for name in sorted(expected):
         word = check_transfer_evidence(name,rows[name].get("probes",[]),"requires_lsui",4,1024,
                                        "accessible_memory_sequence","accessible_guest",
-                                       ["x0","x1","x2","x3","x4","v0","v1","memory64"])
+                                       ["x0","x1","x2","x3","x4","v0","v1","memory64"],
+                                       producer="native_unprivileged_execution_test")
         require(word not in seen, ("duplicate unprivileged transfer", name))
         seen.add(word)
 

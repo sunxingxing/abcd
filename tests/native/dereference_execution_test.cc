@@ -1,0 +1,325 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "cli_fixture.h"
+
+#include <array>
+#include <cstdint>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+namespace {
+namespace fs = std::filesystem;
+using cli_fixture::Read;
+using cli_fixture::Require;
+using cli_fixture::RunChecked;
+using Json = nlohmann::json;
+using std::string;
+using std::to_string;
+
+// Link the writable window at a known guest address. Pointers can then be
+// compared as actual register and memory values, including after a reload.
+constexpr std::uint64_t base = 0x40000;
+constexpr std::array<std::uint64_t, 10> registers{
+    0xabcdef0123456701, 0xfedcba988123fe81, 0x76543210ffffffff, base,
+    0xfedcba9800000001, base + 96, 66, 77, 88, 3};
+constexpr std::array<std::uint64_t, 16> memory{
+    base + 64, base + 80, 2, 3, 4, 5, 6, 7, base + 96, 0x8192839485968798,
+    0x9182938495869788, 0x0123456789abcdef, 0xfedcba9887654321,
+    0x1122334455667788, 0x90abcdef11223344, 0xaabbccddeeff0011};
+constexpr auto register_bytes = registers.size() * 8;
+constexpr auto record_bytes = register_bytes + memory.size() * 8;
+
+struct Step {
+  const char* access;
+  const char* before = "";
+};
+
+struct Probe {
+  string name;
+  std::vector<Step> steps;
+  std::vector<string> ordered;
+  std::vector<string> forbidden{};
+};
+
+std::vector<Probe> Probes(bool big) {
+  const string order = big ? "be" : "le";
+  return {
+      {"fields",
+       {{"ldr x6,[x3,#8]"}, {"ldrsb x0,[x6]"}, {"ldrsh w4,[x6,#2]"},
+        {"str w1,[x6,#8]"}, {"ldr w5,[x6,#8]"}, {"str x0,[x6,#16]"}},
+       {"const u64 loaded_address1 =", "pointee1.field_0.load_signed_" + order + "<64>(s)",
+        "pointee1.field_2.load_signed_" + order + "<32>(s)", "pointee1.field_8.store_" + order,
+        "pointee1.field_8.load_" + order, "pointee1.field_16.store_" + order}},
+      // The upper word is garbage. SXTW turns the first index into -1;
+      // the intervening W write makes it +1 for both later requests.
+      {"signed_indices",
+       {{"ldr x6,[x3,#8]"}, {"ldrsh x0,[x6,w2,sxtw #1]"},
+        {"strh w1,[x6,w2,sxtw #1]", "add w2,w2,#2"}, {"ldrsh w4,[x6,w2,sxtw #1]"}},
+       {"const u64 loaded_address1 =", "AddressArray<2> elements1", "elements1[", "elements1[", "elements1["}},
+      {"unsigned_indices",
+       {{"ldr x6,[x3,#8]"}, {"ldr w0,[x6,w4,uxtw #2]"},
+        {"str w1,[x6,w4,uxtw #2]", "add w4,w4,#1"}, {"ldrsw x4,[x6,w4,uxtw #2]"}},
+       {"const u64 loaded_address1 =", "AddressArray<4> elements1", "elements1[", "elements1[", "elements1["}},
+      // The second pointer is itself a field of the first. A full copy
+      // preserves its identity even when the final load replaces X7.
+      {"chain",
+       {{"ldr x6,[x3]"}, {"ldr x7,[x6]"}, {"ldrsb w0,[x6,#8]"},
+        {"ldrsh x8,[x9,#4]", "mov x9,x7"}, {"str x8,[x7,#8]"}, {"ldr x7,[x7,#8]"}},
+       {"const u64 loaded_address1 =", "const u64 loaded_address2 =", "pointee1.field_0.load_" + order,
+        "pointee1.field_8.load_signed_" + order, "pointee2.field_4.load_signed_" + order,
+        "pointee2.field_8.store_" + order, "pointee2.field_8.load_" + order}},
+      // Replace the pointer in memory. The second definition must not
+      // inherit a view or an address from the first load of the same slot.
+      {"replace",
+       {{"ldr x6,[x3,#8]"}, {"ldr w0,[x6]"}, {"str x5,[x3,#8]"}, {"ldr x6,[x3,#8]"},
+        {"str w0,[x6]"}, {"ldr x8,[x6,#8]"}},
+       {"const u64 loaded_address1 =", "const u64 loaded_address4 =", "pointee4.field_0.store_" + order,
+        "pointee4.field_8.load_" + order}, {"pointee1."}},
+      {"overlap",
+       {{"ldr x6,[x3,#8]"}, {"ldr x0,[x6]"}, {"strh w1,[x6,#2]"}, {"ldr x4,[x6]"}},
+       {"const u64 loaded_address1 =", "s.load_" + order + "<64>(loaded_address1",
+        "s.store_" + order + "<16>(loaded_address1"}, {"pointee", "elements"}},
+      {"mixed",
+       {{"ldr x6,[x3,#8]"}, {"ldursh x0,[x6,#-2]"}, {"strb w1,[x6,x9]"}, {"ldr w4,[x6,#8]"}},
+       {"const u64 loaded_address1 =", "s.load_" + order + "<16>(loaded_address1",
+        "s.store_" + order + "<8>("}, {"pointee", "elements"}},
+      // The small guest address survives numerically. A W copy is still
+      // insufficient evidence for a full-width pointer definition.
+      {"truncated",
+       {{"ldr x6,[x3,#8]"}, {"ldr w0,[x7]", "mov w7,w6"}, {"str w1,[x7,#8]"}},
+       {}, {"loaded_address", "pointee", "elements"}},
+  };
+}
+
+void Assemble(const string& name, bool big) {
+  RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
+              "-Wa,-march=armv8-a", "-c", name + ".S", "-o", name + ".o"});
+}
+
+void Emit(std::ostream& out, const Probe& probe, std::size_t completed) {
+  for (std::size_t i = 0; i < probe.steps.size(); ++i) {
+    const auto& step = probe.steps[i];
+    out << step.before << '\n';
+    if (i == completed) break;
+    out << step.access << '\n';
+  }
+}
+
+std::vector<string> Export(const string& cli, const std::vector<Probe>& probes, bool big) {
+  std::ofstream out;
+  out.exceptions(std::ios::failbit | std::ios::badbit);
+  out.open("probes.S");
+  out << ".text\n";
+  for (const auto& probe : probes) {
+    const auto& name = probe.name;
+    out << ".global " << name << "\n.type " << name << ",%function\n" << name << ":\n";
+    Emit(out, probe, probe.steps.size());
+    out << "ret\n.size " << name << ",.-" << name << '\n';
+  }
+  out.close();
+  Assemble("probes", big);
+  const auto report = Json::parse(RunChecked({cli, "d", "--json", "probes.o", "-o", "out",
+                                             "--require-complete"}));
+  const auto rows = Json::parse(Read("out/manifest.json")).at("entries");
+  Require(report.at("byte_order") == (big ? "big" : "little") && report.at("written") == probes.size() &&
+          rows.size() == probes.size(), report.dump());
+  std::vector<string> sources;
+  for (std::size_t i = 0; i < probes.size(); ++i) {
+    const auto& row = rows.at(i);
+    const auto& probe = probes[i];
+    Require(row.at("symbol") == probe.name && row.at("id") == "function_" + to_string(i), row.dump());
+    const auto& text = sources.emplace_back(Read(fs::path("out") / row.at("source").get<string>()));
+    // The batch must not mask a missing dependency with a previous source.
+    if (text.find("GuestField<") != string::npos)
+      Require(text.find("#include \"abcd/native/guest_field.h\"") != string::npos, text);
+    if (text.find("AddressArray<") != string::npos)
+      Require(text.find("#include \"abcd/native/address_array.h\"") != string::npos, text);
+    std::size_t pos = 0;
+    for (const auto& fragment : probe.ordered) {
+      pos = text.find(fragment, pos);
+      Require(pos != string::npos, probe.name + " missing " + fragment + "\n" + text);
+      pos += fragment.size();
+    }
+    for (const auto& fragment : probe.forbidden)
+      Require(text.find(fragment) == string::npos, probe.name + " unexpected " + fragment + "\n" + text);
+  }
+  return sources;
+}
+
+// Success runs the very object passed to the CLI. For a fault on access k,
+// run the prefix ending just before k on QEMU. These plain transfers have
+// no writeback or partial destination update on a synchronous fault.
+string Guest(const std::vector<Probe>& probes, bool big) {
+  std::ofstream out;
+  out.exceptions(std::ios::failbit | std::ios::badbit);
+  out.open("guest.S");
+  out << ".text\n.global _start\n_start:\n"
+         "ldr x19,=buffer\nldr x20,=records\nmov x21,sp\nldr x22,=seed\n"
+         "mov x16,#" << base << "\ncmp x19,x16\nb.ne failed\n";
+  std::size_t bytes = 0;
+  for (const auto& probe : probes) {
+    for (std::size_t completed = 0; completed <= probe.steps.size(); ++completed) {
+      out << "bl reset\n";
+      if (completed == probe.steps.size()) {
+        out << "bl " << probe.name << "\n1: adr x16,1b\ncmp x30,x16\nb.ne failed\n";
+      } else {
+        Emit(out, probe, completed);
+      }
+      out << "bl snapshot\n";
+      bytes += record_bytes;
+    }
+  }
+  out << "mov x0,#1\nldr x1,=records\nldr x2,=" << bytes << R"(
+mov x8,#64
+svc #0
+cmp x0,x2
+b.ne failed
+mov x0,#0
+b exit
+failed:
+mov x0,#1
+exit:
+mov x8,#93
+svc #0
+reset:
+)";
+  for (std::size_t i = 0; i < registers.size(); ++i)
+    out << "ldr x" << i << ",=" << registers[i] << '\n';
+  for (std::size_t i = 0; i < memory.size() * 8; i += 16)
+    out << "ldp x16,x17,[x22,#" << i << "]\nstp x16,x17,[x19,#" << i << "]\n";
+  out << "ret\nsnapshot:\ncmp sp,x21\nb.ne failed\n";
+  for (std::size_t i = 0; i < registers.size(); i += 2)
+    out << "stp x" << i << ",x" << i + 1 << ",[x20,#" << i * 8 << "]\n";
+  for (std::size_t i = 0; i < memory.size() * 8; i += 16)
+    out << "ldp x16,x17,[x19,#" << i << "]\nstp x16,x17,[x20,#" << register_bytes + i << "]\n";
+  out << "add x20,x20,#" << record_bytes << "\nret\n.ltorg\n.data\n.balign 16\nbuffer:\n.skip "
+      << memory.size() * 8 << "\nseed:\n";
+  for (auto word : memory) out << ".quad " << word << '\n';
+  out << "records:\n.skip " << bytes << '\n';
+  out.close();
+  Assemble("guest", big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-static", "-Ttext=0x30000",
+              "-Tdata=0x40000", "-e", "_start", "-o", "app", "probes.o", "guest.o"});
+  auto output = RunChecked({big ? "qemu-aarch64_be" : "qemu-aarch64", "app"});
+  Require(output.size() == bytes, "incomplete QEMU snapshots");
+  return output;
+}
+
+string Host(const std::vector<Probe>& probes, const std::vector<string>& sources,
+            const fs::path& native, const string& compiler, bool big) {
+  std::ofstream out;
+  out.exceptions(std::ios::failbit | std::ios::badbit);
+  out.open("host.cc");
+  out << "#define ABCD_TEST_MEMORY_BYTES " << base + memory.size() * 8 << '\n'
+      << Read(native / "memory_state.inc") << '\n';
+  for (const auto& text : sources) out << text << '\n';
+  out << "constexpr u64 base = " << base << ";\nconstexpr bool big = " << big << ";\n"
+         "constexpr u64 memory_words[] = {";
+  for (auto word : memory) out << word << "ull,";
+  out << R"cpp(};
+void encode(unsigned char* p, u64 value) {
+  for (unsigned i = 0; i < 8; ++i)
+    p[big ? 7 - i : i] = static_cast<unsigned char>(value >> (8 * i));
+}
+bool capture(Procedure run, int count, const char* symbol) {
+  for (int completed = 0; completed <= count; ++completed) {
+    RegisterState s;
+)cpp";
+  for (std::size_t i = 0; i < registers.size(); ++i)
+    out << "    s.x" << i << " = " << registers[i] << "ull;\n";
+  out << R"cpp(
+    for (unsigned i = 0; i < sizeof(memory_words) / 8; ++i)
+      encode(s.memory.data() + base + 8 * i, memory_words[i]);
+    const bool inject = completed < count;
+    s.fault = inject ? completed : -1;
+    bool faulted = false;
+    try {
+      run(s);
+    } catch (int code) {
+      if (code != 1) throw;
+      faulted = true;
+    }
+    if (faulted != inject || s.accesses != unsigned(completed + inject) ||
+        s.last_stack || !s.last_tag_check || s.sp != 128 || s.x30 != 30 ||
+        s.x19 != 19 || s.x20 != 20 || s.x29 != 29 || s.n || s.z || s.c || s.v) {
+      std::fprintf(stderr, "%s after %d accesses: fault=%d requests=%u stack=%d tag=%d\n",
+                   symbol, completed, faulted, s.accesses, s.last_stack, s.last_tag_check);
+      return false;
+    }
+    for (u64 value : {s.x0, s.x1, s.x2, s.x3, s.x4, s.x5, s.x6, s.x7, s.x8, s.x9}) {
+      unsigned char bytes[8];
+      encode(bytes, value);
+      if (std::fwrite(bytes, 1, 8, stdout) != 8) return false;
+    }
+    if (std::fwrite(s.memory.data() + base, 1, sizeof(memory_words), stdout) != sizeof(memory_words))
+      return false;
+  }
+  return true;
+}
+int main() {
+)cpp";
+  for (std::size_t i = 0; i < probes.size(); ++i)
+    out << "  if (!capture(function_" << i << ", " << probes[i].steps.size() << ", \""
+        << probes[i].name << "\")) return 1;\n";
+  out << "  return std::fflush(stdout) != 0;\n}\n";
+  out.close();
+  const auto include = native.parent_path().parent_path() / "include";
+  RunChecked({"ccache", compiler, "-std=c++20", "-O2", "-I", include.string(),
+              "-c", "host.cc", "-o", "host.o"});
+  RunChecked({compiler, "host.o", "-o", "host"});
+  return RunChecked({"./host"});
+}
+
+void Compare(const string& cli, const fs::path& native, const string& compiler, bool big) {
+  cli_fixture::Workspace workspace;
+  const auto probes = Probes(big);
+  const auto sources = Export(cli, probes, big);
+  const auto expected = Guest(probes, big);
+  const auto actual = Host(probes, sources, native, compiler, big);
+  const string order = big ? "BE" : "LE";
+  Require(actual.size() == expected.size(), order + " incomplete host snapshots");
+  std::size_t pos = 0;
+  for (const auto& probe : probes) {
+    for (std::size_t completed = 0; completed <= probe.steps.size(); ++completed) {
+      for (std::size_t i = 0; i < record_bytes; ++i, ++pos) {
+        if (actual[pos] == expected[pos]) continue;
+        const auto location = i < register_bytes ? "X" + to_string(i / 8)
+                                                 : "buffer+" + to_string(i - register_bytes);
+        const auto point = completed == probe.steps.size() ? "return" : probe.steps[completed].access;
+        Require(false, order + " " + probe.name + " at " + point + " " + location +
+                       " expected byte " + to_string(std::uint8_t(expected[pos])) +
+                       " got " + to_string(std::uint8_t(actual[pos])));
+      }
+    }
+  }
+  std::cout << order << ": " << probes.size() << " returns and "
+            << pos / record_bytes - probes.size() << " fault prefixes\n";
+}
+}  // namespace
+
+int main(int argc, char** argv) try {
+  Require(argc == 3, "usage: native_dereference_execution_test abcd host_cxx");
+  const auto native = fs::canonical(__FILE__).parent_path();
+  const auto cli = fs::absolute(argv[1]).string();
+  const fs::path host(argv[2]);
+  const auto compiler = host.has_parent_path() ? fs::absolute(host).string() : host.string();
+  for (const auto* tool : {"ccache", "aarch64-linux-gnu-gcc", "aarch64-linux-gnu-ld",
+                           "qemu-aarch64", "qemu-aarch64_be", cli.c_str(), compiler.c_str()}) {
+    if (!cli_fixture::Available(tool)) {
+      std::cerr << "missing " << tool << '\n';
+      return 77;
+    }
+  }
+  for (bool big : {false, true}) Compare(cli, native, compiler, big);
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << error.what() << '\n';
+  return 1;
+}

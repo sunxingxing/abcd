@@ -23,6 +23,34 @@ std::string Dump(const Json& value) {
   return value.dump(-1, ' ', false, Json::error_handler_t::replace);
 }
 
+void DescribeIndex(Json& item, const artifact::AddressIndex& index) {
+  if (!index.width) return;
+  item["index_register"] = index.input;
+  item["index_bits"] = index.width;
+  item["sign_extend"] = index.sign;
+  item["subtract"] = index.Subtract();
+  item["stride_bytes"] = index.Stride();
+}
+
+Json DescribeMember(const artifact::AddressMember& member) {
+  Json item{{"displacement", member.displacement}, {"bits", member.bits},
+            {"read", member.read}, {"write", member.write}};
+  const auto& uses = member.uses;
+  if (uses.sign_to_32) item["uses"]["sign_to_32"] = true;
+  if (uses.sign_to_64) item["uses"]["sign_to_64"] = true;
+  if (uses.zero_to_32) item["uses"]["zero_to_32"] = true;
+  if (uses.zero_to_64) item["uses"]["zero_to_64"] = true;
+  if (uses.update) item["uses"]["update"] = true;
+  if (uses.address) item["uses"]["address"] = true;
+  return item;
+}
+
+Json DescribeMembers(const artifact::AddressMembers& fields) {
+  auto members = Json::array();
+  for (const auto& member : fields) members.push_back(DescribeMember(member));
+  return members;
+}
+
 void DescribeLocalAddressUses(Json& row, const artifact::Source& source) {
   // A closed target has at most one layout per base in each table. Refer
   // to its existing manifest entry so even large member lists are emitted
@@ -32,6 +60,21 @@ void DescribeLocalAddressUses(Json& row, const artifact::Source& source) {
     row["local_address_uses"].push_back({
         {"definition", use.definition}, {"offset", use.offset}, {"target", use.target},
         {"argument_register", slot}, {"elements", std::holds_alternative<artifact::ElementLayout>(use.layout)}});
+  }
+  for (const auto& use : source.local_dereferences) {
+    auto item = DescribeMember(use.member);
+    item["definition"] = use.definition;
+    item["offset"] = use.offset;
+    // The index is the physical register at this instruction, even if
+    // an earlier definition in the same register supplied another index.
+    DescribeIndex(item, use.index);
+    if (use.index.width) item["index_role"] = "physical";
+    row["local_dereferences"].push_back(std::move(item));
+  }
+  for (const auto& layout : source.pointee_layouts) {
+    Json item{{"definition", layout.definition}, {"stride_bytes", layout.stride}};
+    item["members"] = DescribeMembers(layout.members);
+    row["pointee_layouts"].push_back(std::move(item));
   }
 }
 
@@ -283,13 +326,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             auto address = [](const auto& use) {
               Json item = {{"base_register", use.base},
                            {"displacement", use.displacement}};
-              if (const auto index = use.index; index.width) {
-                item["index_register"] = index.input;
-                item["index_bits"] = index.width;
-                item["sign_extend"] = index.sign;
-                item["subtract"] = index.Subtract();
-                item["stride_bytes"] = index.Stride();
-              }
+              DescribeIndex(item, use.index);
               return item;
             };
             if (!source->address_arguments.empty()) {
@@ -326,36 +363,20 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             for (const auto& value : source->subobject_instances)
               row["subobject_instances"].push_back({{"offset", value.offset}, {"view", value.view},
                                                     {"reloaded", value.reloaded}});
-            auto member_list = [](const abcd::artifact::AddressMembers& fields) {
-              auto members = Json::array();
-              for (const auto& member : fields) {
-                Json item{{"displacement", member.displacement}, {"bits", member.bits},
-                          {"read", member.read}, {"write", member.write}};
-                const auto& uses = member.uses;
-                if (uses.sign_to_32) item["uses"]["sign_to_32"] = true;
-                if (uses.sign_to_64) item["uses"]["sign_to_64"] = true;
-                if (uses.zero_to_32) item["uses"]["zero_to_32"] = true;
-                if (uses.zero_to_64) item["uses"]["zero_to_64"] = true;
-                if (uses.update) item["uses"]["update"] = true;
-                if (uses.address) item["uses"]["address"] = true;
-                members.push_back(std::move(item));
-              }
-              return members;
-            };
             for (const auto& layout : source->parameter_layouts) {
               if (!layout.members || layout.members->empty()) continue;
               auto item = address(layout);
               item["through_call"] = layout.through_call;
               if (layout.combined) item["combined"] = true;
-              item["members"] = member_list(*layout.members);
+              item["members"] = DescribeMembers(*layout.members);
               row["parameter_layouts"].push_back(std::move(item));
             }
             for (const auto& element : source->element_layouts) {
               if (!element.members || element.members->empty()) continue;
               Json item{{"base_register", element.base}, {"stride_bytes", element.stride},
-                        {"members", member_list(*element.members)}};
+                        {"members", DescribeMembers(*element.members)}};
               if (element.displacement) item["displacement"] = element.displacement;
-              if (element.prefix) item["prefix"] = member_list(*element.prefix);
+              if (element.prefix) item["prefix"] = DescribeMembers(*element.prefix);
               row["element_layouts"].push_back(std::move(item));
             }
             if (!source->address_fields.empty()) {

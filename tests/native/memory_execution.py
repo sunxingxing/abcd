@@ -16,7 +16,6 @@ import tag_execution
 import bulk_execution
 import checked_execution
 import floating_atomics
-import unprivileged_transfers
 import prefetch_execution
 
 
@@ -693,6 +692,5 @@ if __name__ == "__main__":
         tag_execution.verify(sys.argv[2])
         bulk_execution.verify(sys.argv[2])
         checked_execution.verify(sys.argv[2])
-        unprivileged_transfers.verify(sys.argv[2])
         floating_atomics.verify(sys.argv[2])
         execute()

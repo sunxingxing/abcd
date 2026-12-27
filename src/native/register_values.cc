@@ -2424,6 +2424,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       effect.Bind(plan[i], [&](unsigned reg) {
         return tracked_.Has(reg) ? read(block, reg) : Id{0};
       });
+      if (effect.plain_memory && plan[i].right)
+        projection.local_base_sites.push_back(static_cast<Id>(i));
       const StateCall* returning = nullptr;
       if (memory_call != state_calls.end() && op.PlainDirectCall()) {
         while (memory_call != state_calls.end() && memory_call->site < i) ++memory_call;
@@ -3977,6 +3979,8 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       if (!transfer) {
         const auto effect = forward.At(i, op, roles);
         effect.Bind(plan[i], consume);
+        if (effect.plain_memory && plan[i].right)
+          result.local_base_sites.push_back(static_cast<std::uint32_t>(i));
         if (!effect.preserved) {
           current.fill(0);
         } else {

@@ -656,7 +656,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   // Resolve the operand identity before collecting field uses. Only the
   // use of the loaded bits can flow back into the enclosing layout.
   std::vector<artifact::LocalAddressUse> local_uses;
-  if (forwarded && !effects.entry_region && !layout.scalars.call_arguments.empty())
+  if (!effects.entry_region && !effects.cleanup && !layout.scalars.bindings.empty() &&
+      (!layout.scalars.local_base_sites.empty() || (forwarded && !layout.scalars.call_arguments.empty())))
     local_uses = ProjectLocalAddressUses(flow, target.roles, layout, arguments);
   if (!effects.entry_region && !effects.cleanup &&
       (layout.addresses.Registers() || !arguments.empty()))
@@ -728,6 +729,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     source->address_arguments = std::move(arguments);
     source->address_steps = std::move(steps);
     source->local_address_uses = std::move(local_uses);
+    source->local_dereferences = std::move(layout.local_dereferences);
+    source->pointee_layouts = std::move(layout.pointee_layouts);
     for (const auto& argument : source->address_arguments) {
       if (argument.displacement || argument.index.width) continue;
       const auto bit = std::uint32_t{1} << argument.base;
