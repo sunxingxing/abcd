@@ -5485,6 +5485,81 @@ void TestLocalDeclarations() {
   linear.points[2].label = true;
   CHECK(!initializes(linear, 1));
 
+  // The first W write initializes a mutable X local. The later wider
+  // definition owns the name and width, but not the declaration site.
+  {
+    native::Flow flow;
+    flow.graph.resize(5);
+    auto& p = flow.graph;
+    p[0].operation.emplace(Op::kAdd, 32, 8, 1, 2);
+    p[1].operation.emplace(Op::kZero, 64, 0, 3);
+    p[1].target = 3;
+    p[2].operation.emplace(Op::kSub, 64, 8, 8, 4);
+    p[3].operation.emplace(Op::kAdd, 64, 0, 8, 5);
+    p[4].operation.emplace(Op::kReturn, 64);
+    auto plan = layout(p.size());
+    plan.points[1].transfer = Transfer::kGuard;
+    plan.points[3].closes = 1;
+    auto& values = plan.scalars.bindings;
+    values[0].destination = values[2].destination = 3;
+    values[2].left = values[3].left = 3;
+    auto placed = [&] {
+      native::PlanLocalDeclarations(plan, p, arm64::kRegisters);
+      CHECK(!values[0].initialize && !values[2].initialize);
+      CHECK(values[0].declares_mutable == values[2].declared_in_body);
+      return values[0].declares_mutable;
+    };
+    CHECK(placed());
+    const native::StructuredFunction function{p, plan, p.size(), artifact::ByteOrder::kLittle};
+    const auto text = std::get<artifact::Source>(arm64::Render(function)).text;
+    const auto first = text.find("u64 value3 = u32(");
+    const auto guard = text.find("if (");
+    const auto update = text.find("value3 = value3 - ");
+    CHECK(first < guard && guard < update && update != std::string::npos);
+    CHECK(text.find("u64 value3;") == std::string::npos && text.find("const u64 value3") == std::string::npos);
+    values[0].right = 3;
+    CHECK(!placed());  // Old value read before the first write.
+    values[0].right = 0;
+    values[2].entry_value = true;
+    CHECK(!placed());
+    values[2].entry_value = false;
+    plan.points[3].label = true;
+    CHECK(!placed());  // Fallback clears both marks.
+    plan.points[3].label = false;
+    CHECK(placed());
+    plan.points[0].loop = native::LoopKind::kPostTest;
+    plan.points[4].transfer = Transfer::kRepeat;
+    CHECK(!placed());  // Do not reinitialize a loop-carried local.
+    plan.points[0].loop = native::LoopKind::kNone;
+    plan.points[4].transfer = Transfer::kOriginal;
+    plan.points[0].transfer = Transfer::kGuard;
+    CHECK(!placed());
+  }
+
+  // Even with a plain transfer in the layout, a conditional jump can
+  // bypass the first physical write and enter the other arm.
+  {
+    native::Flow flow;
+    flow.leaders = 4;
+    flow.graph.resize(5);
+    auto& p = flow.graph;
+    p[0].operation.emplace(Op::kZero, 64, 0, 3);
+    p[0].target = 3;
+    p[1].leader = 1;
+    p[1].operation.emplace(Op::kAdd, 64, 0, 1, 2).flags = true;
+    p[2].operation.emplace(Op::kBranch, 64);
+    p[2].target = 4;
+    p[3].leader = 2;
+    p[3].operation.emplace(Op::kSub, 64, 0, 1, 2);
+    p[4].leader = 3;
+    p[4].operation.emplace(Op::kReturn, 64);
+    native::ControlLayout plan;
+    plan.points.resize(p.size());
+    plan.points[3].label = plan.points[4].label = true;
+    const auto result = native::PlanStatefulInterface(flow, plan, arm64::kRegisters, abi::Aapcs64::scalar);
+    CHECK(result.joined_result && result.joined_initializer == SIZE_MAX);
+  }
+
   auto argument = layout(4);
   argument.points[0].transfer = Transfer::kGuard;
   argument.points[3].closes = 1;
@@ -7350,6 +7425,11 @@ void TestZeroTestValue() {
   CHECK(!value());
   bindings[0].initialize = false;
   layout.local_declarations = {{1, 1}};
+  CHECK(!value());
+  layout.local_declarations = {{1, 2}};
+  bindings[0].declared_in_body = true;  // Mutable storage in the preheader.
+  CHECK(value() == 1);
+  bindings[0].declared_in_body = false;
   CHECK(!value());
   layout.local_declarations = {{0, 1}, {1, 2}};
   CHECK(value() == 1);
@@ -9335,10 +9415,17 @@ void TestStatefulRestoredResults() {
     CHECK(body->find("s.x0=") == body->rfind("s.x0="));
   }
 
-  auto joined_result = [](const std::string& body, const char* declaration) {
+  auto joined_result = [](const std::string& body, bool entry_write) {
     const auto save_link = body.find("s.store_le<64>(");
-    CHECK(body.find(declaration) < save_link && save_link != std::string::npos);
     const auto first = body.find("s.x0=result;");
+    CHECK(save_link != std::string::npos);
+    if (entry_write) {
+      const auto init = body.find("u64result=");
+      CHECK(save_link < init && init < first && body.rfind("u64result=") == init);
+      CHECK(body.find("u64result;") == std::string::npos);
+    } else {
+      CHECK(body.find("u32result;") < save_link && body.find("u32result=") == std::string::npos);
+    }
     const auto second = body.rfind("s.x0=result;");
     const auto reload = body.find("s.load_le<64>(");
     const auto finish = body.find("returnresult;");
@@ -9351,7 +9438,7 @@ void TestStatefulRestoredResults() {
   constexpr auto skip = 0xb4000042u;
   constexpr auto sub = 0xd1000420u;
   const auto joined = recover({save, add, skip, sub, restore, ret}, 64);
-  joined_result(joined, "u64result;");
+  joined_result(joined, true);
   const auto guard = joined.find("if(");
   CHECK(joined.find("result=input1+1ull;s.x0=result;") < guard);
   CHECK(guard < joined.find("result=input1-1ull;s.x0=result;"));
@@ -9360,15 +9447,15 @@ void TestStatefulRestoredResults() {
   // A full diamond assigns W0 on both arms, with no incoming result.
   const auto diamond = recover({save, 0xb4000062u, 0x11000420u, 0x14000002u,
                                 0x51000420u, restore, ret}, 32);
-  joined_result(diamond, "u32result;");
+  joined_result(diamond, false);
   CHECK(diamond.find("if(") < diamond.find("s.x0=result;"));
   CHECK(diamond.find("result=u32(input1+1u);s.x0=result;") != std::string::npos);
   CHECK(diamond.find("result=u32(input1-1u);s.x0=result;") != std::string::npos);
 
   // ADD X8,X0,#5 also consumes the initial definition. Reuse its SSA local.
   const auto shared = recover({save, add, 0x91001408u, skip, sub, restore, ret}, 64);
-  joined_result(shared, "u64result;");
-  CHECK(shared.find("constu64value2=input1+1ull;result=value2;s.x0=result;") != std::string::npos);
+  joined_result(shared, true);
+  CHECK(shared.find("constu64value2=input1+1ull;u64result=value2;s.x0=result;") != std::string::npos);
   CHECK(shared.find("s.x8=value2+5ull;") < shared.find("if("));
   CHECK(shared.find("input1+1ull") == shared.rfind("input1+1ull"));
 

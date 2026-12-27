@@ -592,7 +592,7 @@ void CompareStateLocals(StateLeaf test, const char* cli, const char* compiler, c
     const auto name = source.substr(begin, source.find(';', begin) - begin);
     Require(name.starts_with("value") && name.size() > 5 &&
             name.find_first_not_of("0123456789", 5) == string::npos, source);
-    const string declaration = "u64 " + name + (incoming ? " = s.x2;" : ";");
+    const string declaration = "u64 " + name + (incoming ? " = s.x2;" : " = s.x8 + s.x1;");
     const auto init = source.find(declaration);
     Require(init < first && init == source.rfind(declaration) &&
             source.find(prefix + name + ";", last) == last, source);
@@ -606,7 +606,9 @@ void CompareStateLocals(StateLeaf test, const char* cli, const char* compiler, c
       if (guard) Require(source.find(name, control) < next, source);
       if (entry_loop) Require(source.find(name + " = " + name + " + s.x8;") == next, source);
     } else {
-      Require(first < next, source);
+      const auto body_start = source.find("do {");
+      Require(loop && first < body_start && body_start < next &&
+                  source.find("u64 " + name + ";") == string::npos, source);
     }
   }
   std::ofstream host("host.cc");
@@ -644,7 +646,7 @@ string CheckPublishedX2(const string& source, const PreservedX0Case& test, bool 
             source.find("value4 = ") == source.rfind("value4 = "), source);
     wide = true;
   }
-  // Each definition must publish the same local on the immediately following line.
+  // Publish immediately after the definition or its pure loop's closing test.
   const string prefix = "s.x2 = ";
   const auto first = source.find(prefix);
   Require(first != string::npos, source);
@@ -655,14 +657,26 @@ string CheckPublishedX2(const string& source, const PreservedX0Case& test, bool 
   if (!test.selection.empty()) Require(name == "value4" && writes == 1, source);
   const bool linear = writes == 1;
   const string declaration = linear ? (wide ? "const u64 " : "const u32 ") + name + " = "
-                                    : "u64 " + name + ";";
+                                    : "u64 " + name + " = s.x0 + s.x1;";
   Require(source.find(declaration) < first, source);
+  if (!linear) {
+    const auto loop = source.find("do {");
+    const auto update = source.find(name + " = " + name + " - 1ull;");
+    Require(first < loop && loop < update && update != string::npos &&
+            source.find("u64 " + name + ";") == string::npos, source);
+  }
   std::size_t cursor = 0;
   for (unsigned i = 0; i < writes; ++i) {
     const auto definition = source.find(name + " = ", cursor);
     const auto mirror = source.find(prefix, cursor);
-    Require(definition < mirror && mirror != string::npos &&
-            source.find_first_not_of(" \t\n", source.find(';', definition) + 1) == mirror &&
+    Require(definition < mirror && mirror != string::npos, source);
+    auto next = source.find_first_not_of(" \t\n", source.find(';', definition) + 1);
+    if (!linear && i == 1) {
+      const string condition = "} while (" + name + " != 0);";
+      Require(source.find(condition, next) == next, source);
+      next = source.find_first_not_of(" \t\n", next + condition.size());
+    }
+    Require(next == mirror &&
             source.find(prefix + name + ";", mirror) == mirror, source);
     cursor = mirror + prefix.size();
   }

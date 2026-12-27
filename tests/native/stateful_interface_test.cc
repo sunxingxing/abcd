@@ -1283,7 +1283,7 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
   }
   if (symbol == "result_join") {
     const auto& text = source.text;
-    const auto declaration = text.find("u64 result;");
+    const auto declaration = text.find("u64 result = ");
     const auto first = text.find("result = ");
     const auto publish = text.find("s.x0 = result;");
     const auto guard = text.find("if (");
@@ -1292,7 +1292,8 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
     const auto restore = text.find("s.load_le<64>(");
     const auto finish = text.find("return result;");
     Require(entry.result_bits == 64 && entry.result_register == 0 && !source.adapter_commits_result &&
-                declaration < first && first < publish && publish < guard && guard < second &&
+                declaration != string::npos && declaration + 4 == first && text.find("u64 result;") == string::npos &&
+                first < publish && publish < guard && guard < second &&
                 second < overwrite && overwrite < restore && restore < finish && finish != string::npos &&
                 text.find("s.x0 = ") == publish && text.find("s.x0 = ", publish + 1) == overwrite &&
                 text.rfind("s.x0 = ") == overwrite,

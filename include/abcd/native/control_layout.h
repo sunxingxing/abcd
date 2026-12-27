@@ -93,6 +93,11 @@ struct ScalarBinding {
   bool entry_value : 1 = false;
   // The sole definition dominates every use in the final lexical layout.
   bool initialize : 1 = false;
+  // Mutable storage has a separate identity from its first write. The
+  // widest contributing definition owns the name. The first write may
+  // be narrower. Neither fact licenses immutable substitution.
+  bool declares_mutable : 1 = false;
+  bool declared_in_body : 1 = false;
   // The shared declaration is emitted at its guard, not at either write.
   bool selected : 1 = false;
   // A private definition consumed once by the next live binary expression.
@@ -416,6 +421,7 @@ struct StatefulPlan {
   std::optional<std::size_t> named_result;
   // Every reaching scalar definition publishes the same-width result.
   bool joined_result = false;
+  std::size_t joined_initializer = SIZE_MAX;
   bool Joins(unsigned reg) const {
     return joined_result && reg == signature.result_register;
   }

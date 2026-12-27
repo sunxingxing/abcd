@@ -1766,10 +1766,12 @@ string AtomicBlockStatement(const Operation& op, artifact::ByteOrder order,
 }
 
 string NamedResult(const native::StatefulPlan& plan, const string& value,
-                   bool commit = true) {
+                   std::size_t site, bool commit = true) {
   string statement = "result = " + value + ";";
   if (plan.declare_at_definition)
     statement.insert(0, plan.signature.result_bits == 64 ? "const u64 " : "const u32 ");
+  else if (plan.joined_initializer == site)
+    statement.insert(0, plan.signature.result_bits == 64 ? "u64 " : "u32 ");
   if (commit && plan.publish_at_definition)
     statement += "\n  " + Reg(plan.signature.result_register, 64) + " = result;";
   return statement;
@@ -2018,7 +2020,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     if (op.bits == 32 && (!access.sign || access.bits == 32))
       value = "u32(" + value + ")";
     if (!op.GeneralData()) return WriteVector(op.data_view, id, value);
-    if (plan.stateful.named_result == site) return NamedResult(plan.stateful, value);
+    if (plan.stateful.named_result == site) return NamedResult(plan.stateful, value, site);
     if (plan.load_result && !plan.scalars.read_transform_bits) return "return " + value + ";";
     if (binding && (binding->local || binding->destination)) {
       const auto name = LocalName(function, binding->destination ? binding->destination : site + 1, slot);
@@ -2456,8 +2458,10 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
     }
     if (binding.local || binding.initialize) {
       result += o.bits == 32 ? "const u32 " : "const u64 ";
-    } else if (o.bits == 32) {
-      value = "u32(" + value + ")";
+    } else {
+      if (binding.declares_mutable)
+        result += LocalWidth(function, name) == 32 ? "u32 " : "u64 ";
+      if (o.bits == 32) value = "u32(" + value + ")";
     }
     result += LocalName(function, name) + " = " + value + ";";
     if (logical) result += "\n  logical_flags(s, " + LocalRead(function, name, o.bits) + ");";
@@ -2481,7 +2485,7 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
     const auto& stateful = function.layout.stateful;
     if (o.bits == 32) value = "u32(" + value + ")";
     if (stateful.named_result == index || stateful.Joins(o.dst))
-      return result + NamedResult(stateful, value);
+      return result + NamedResult(stateful, value, index);
     const auto output = stateful.Aliases(o.dst) ? "inout" + to_string(o.dst) : Reg(o.dst, 64);
     result += output + " = " + value + ";";
   }
@@ -3003,7 +3007,8 @@ native::Result Render(const native::StructuredFunction& function) {
   const auto& stateful = plan.stateful.signature;
   if (stateful.result_bits) {
     if (plan.stateful.named_result || plan.stateful.joined_result) {
-      if (!plan.stateful.declare_at_definition && !plan.stateful.direct_return)
+      if (!plan.stateful.declare_at_definition && !plan.stateful.direct_return &&
+          plan.stateful.joined_initializer == SIZE_MAX)
         emit(stateful.result_bits == 64 ? "  u64 result;\n" : "  u32 result;\n");
       return_statement = "return result;\n";
     } else {
@@ -3091,7 +3096,8 @@ native::Result Render(const native::StructuredFunction& function) {
     emit("  const auto " + SlotAddress(slot.offset) + " = " +
          Adjusted("s.sp", slot.offset) + ";\n");
   auto declare = [&](std::uint32_t name) {
-    if (name <= plan.scalars.bindings.size() && plan.scalars.bindings[name - 1].selected) return;
+    if (name <= plan.scalars.bindings.size() &&
+        (plan.scalars.bindings[name - 1].selected || plan.scalars.bindings[name - 1].declared_in_body)) return;
     const auto bits = LocalWidth(function, name);
     string declaration = string(bits == 32 ? "  u32 " : "  u64 ") + "value" + to_string(name);
     if (name <= plan.scalars.bindings.size() && plan.scalars.bindings[name - 1].entry_value) {
@@ -3392,7 +3398,7 @@ native::Result Render(const native::StructuredFunction& function) {
         emit("  s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
         if (named) {
           // An effect helper may already have published its normal result.
-          emit("  " + NamedResult(plan.stateful, syntax.expression, commit) + "\n");
+          emit("  " + NamedResult(plan.stateful, syntax.expression, i, commit) + "\n");
           return true;
         }
         const auto& binding = plan.scalars.bindings[i];
@@ -3909,7 +3915,7 @@ native::Result Render(const native::StructuredFunction& function) {
       const auto output = plan.stateful.Aliases(o.dst) ? "inout" + to_string(o.dst) : Reg(o.dst, 64);
       const auto value = LocalName(function, destination ? destination : i + 1);
       if (plan.stateful.Joins(o.dst))
-        emit("  " + NamedResult(plan.stateful, value) + "\n");
+        emit("  " + NamedResult(plan.stateful, value, i) + "\n");
       else
         emit("  " + output + " = " + value + ";\n");
     }

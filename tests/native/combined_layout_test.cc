@@ -542,7 +542,10 @@ void Check(const Example& test, const artifact::Source& source, const Slots& slo
     } else {
       const auto snapshot = before_call("const u64 value5 = value2;");
       const auto publish = before_call("s.x9 = value5;");
-      Require(text.find("u64 value2;") < snapshot && snapshot < publish &&
+      const auto init = before_call("u64 value2 = input0;");
+      const auto change = before_call("value2 = value2 + 1ull;");
+      Require(init < change && change < snapshot && snapshot < publish &&
+                  text.find("const u64 value2") == string::npos && text.find("u64 value2;") == string::npos &&
                   publish < before_call("s.x0 = value5;") &&
                   text.find(helper + "value5);") == call && text.find("value6") == string::npos,
               name + ": mutable Phi escaped as the call snapshot\n" + text);

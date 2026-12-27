@@ -401,6 +401,19 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
         first_write + 1 < after_last_write && joined_width == signature.result_bits) {
       plan.joined_result = true;
       plan.publish_at_definition = true;
+      // A write in the straight-line entry prefix executes before every
+      // remaining path. A branch arm or loop body cannot own this lifetime.
+      if (layout.ranges.empty() && layout.points.size() == flow.graph.size()) {
+        for (std::size_t i = 0; i <= first_write; ++i) {
+          const auto& point = layout.points[i];
+          const auto& op = flow.graph[i].operation;
+          // An unstructured branch retains kOriginal even when it jumps
+          // over the proposed initializer to a label later in the body.
+          if (!op || Branch(op->op) || point.label || point.closes ||
+              point.loop != LoopKind::kNone || point.transfer != Transfer::kOriginal) break;
+          if (i == first_write) plan.joined_initializer = i;
+        }
+      }
     }
   }
   plan.forward_tail_result = pending_tail && !committed_exit;

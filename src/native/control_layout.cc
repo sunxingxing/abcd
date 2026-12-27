@@ -797,6 +797,7 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
   bool candidates = layout.scalars.output_names != 0;
   for (auto& binding : bindings) {
     binding.initialize = binding.selected = false;
+    binding.declares_mutable = binding.declared_in_body = false;
     if (binding.destination) binding.inline_next = false;
     candidates |= binding.destination != 0;
   }
@@ -827,6 +828,7 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
   };
   struct Placement {
     std::uint32_t scope = UINT32_MAX;
+    std::uint32_t first_write = 0;
     bool initialize = false;
     bool used = false, adjacent = false;
     std::uint8_t definitions = 0;
@@ -861,11 +863,12 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
   // own a local Phi, even when it has no projected call interface.
   const bool local_choices = chain && layout.ranges.empty() &&
                              (layout.scalars.extra_outputs || !layout.scalars.BodyInterface().result_bits);
-  auto reference = [&](std::uint32_t name, bool definition = false, bool adjacent = false) {
+  auto reference = [&](std::uint32_t name, bool definition = false, bool adjacent = false,
+                       std::uint32_t write = 0) {
     if (!name) return;
     auto& placement = names[name - 1];
     if (placement.scope == UINT32_MAX) {
-      placement = {current, definition, !definition, false, static_cast<std::uint8_t>(definition)};
+      placement = {current, write, definition, !definition, false, static_cast<std::uint8_t>(definition)};
       return;
     }
     // Saturate after two definitions. A read before both writes rules out
@@ -881,6 +884,7 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
     // At each successive use the closest still-open ancestor of the old
     // placement is the common scope. Compress only closed parent links.
     auto& scope = placement.scope;
+    if (scopes[scope].closed) placement.first_write = 0;
     if (definition || scopes[scope].closed) placement.initialize = false;
     while (scopes[scope].closed) {
       auto& parent = scopes[scope].parent;
@@ -920,7 +924,7 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
         previous = i + 1;
       while (argument != arguments.end() && argument->site == i)
         reference((argument++)->definition);
-      reference(bindings[i].destination, true);
+      reference(bindings[i].destination, true, false, static_cast<std::uint32_t>(i + 1));
       while (output != outputs.end() && output->site == i)
         reference((output++)->definition, true);
       const auto first_leaf = i;
@@ -1003,6 +1007,24 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
       }
       continue;
     }
+    // All reads (including the old destination) were visited before the
+    // write. A surviving first write therefore precedes all references in
+    // its still-open scope. Never restart a loop-carried lifetime.
+    if (chain && layout.ranges.empty() && i < bindings.size() && !bindings[i].entry_value &&
+        placement.first_write && placement.definitions > 1 && placement.used &&
+        scopes[placement.scope].lifetime == placement.scope) {
+      const auto site = placement.first_write - 1;
+      auto& first = bindings[site];
+      const auto& op = graph[site].operation;
+      if (op && (layout.points.empty() || layout.points[site].transfer == Transfer::kOriginal) &&
+          !first.local && !first.dead && !first.discard_result && !first.direct_return &&
+          !first.call_result_bits && !first.publish && !first.entry_value &&
+          detail::ScalarTransfer::Describe(*op, roles)) {
+        first.declares_mutable = true;
+        bindings[i].declared_in_body = true;
+        continue;
+      }
+    }
     nested |= scopes[placement.scope].lifetime != 0;
     ++count;
   }
@@ -1034,7 +1056,7 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
     auto& placement = names[i];
     if (placement.scope == UINT32_MAX) continue;
     if (i < bindings.size() && (bindings[i].destination != i + 1 || bindings[i].initialize ||
-                               bindings[i].selected))
+                               bindings[i].selected || bindings[i].declared_in_body))
       continue;
     auto& head = scopes[scopes[placement.scope].lifetime].first;
     placement.scope = head;
@@ -1261,11 +1283,11 @@ PredicateCursor::FlagInputs PredicateCursor::Resolve(std::size_t site, bool bran
         producer.selected || producer.direct_return || bindings[name - 1].reuse_name) return result;
     for (auto j = i + 1; j < site; ++j)
       if (bindings[j].destination == name) return result;
-    // A do-while condition is outside the body. Only a prologue local
-    // survives the closing brace, even if a body declaration dominates it.
+    // A do-while condition is outside the body. An initialized mutable
+    // name is already proved to live outside every enclosing loop body.
     if (repeat) {
       if (producer.local || bindings[name - 1].initialize) return result;
-      if (!layout.local_declarations.empty() &&
+      if (!bindings[name - 1].declared_in_body && !layout.local_declarations.empty() &&
           !std::ranges::binary_search(layout.local_declarations, std::pair{0u, name}, {},
               [](auto declaration) { return std::pair{declaration.scope, declaration.name}; }))
         return result;
