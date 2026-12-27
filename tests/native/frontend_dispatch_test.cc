@@ -590,6 +590,10 @@ void ReadingLocals(const string& cli, const string& compiler) {
       Function("unchecked_suffix", "blr x3\nsbfx x0,x0,#3,#9\nret") +
       Function("checked_suffix", "blr x3\nrev x0,x0\nret") +
       Function("word_moves", "mov w1,w0\nmov x2,x0\nblr x3\nmov w0,w0\nret") +
+      Function("reload_base", "ldr x8,[sp,#8]\nldr w0,[x8,#4]\nblr x3\n"
+               "ldr x8,[sp,#8]\nstr w0,[x8,#4]\nret") +
+      Function("lost_base", "ldr x8,[sp,#8]\nblr x3\nldr w0,[x8,#4]\nret") +
+      Function("narrow_base", "blr x3\nldr w8,[sp,#8]\nldr w0,[x8,#4]\nret") +
       Function("permission_loop", "1: blr x3\nfmov s0,s1\ncbnz w0,1b\nret") +
       Function("compare_after", "blr x3\ncmp w1,w2\ncsel w0,w4,w5,lo\nret") +
       Function("compare_memory", "blr x3\ncmp x1,x2\nstp w1,w2,[x6]\nldp w7,w8,[x6]\ncsel x0,x4,x5,lo\nret") +
@@ -726,6 +730,65 @@ int main() {
             invalid.find("s.x1 < s.x2") == string::npos, invalid);
   }
   const auto moves = read_view("word_moves");
+  const auto reload = read_view("reload_base");
+  Require(reload.find("const u64 sp_plus_8_read1 = s.load_le<64>") != string::npos &&
+          reload.find("s.load_le<32>(sp_plus_8_read1 + 4ull") != string::npos &&
+          reload.find("const u64 sp_plus_8_read4 = s.load_le<64>") != string::npos &&
+          reload.find("s.store_le<32>(sp_plus_8_read4 + 4ull") != string::npos, reload);
+  Write("reload.cc", R"(
+using u32 = unsigned;
+using u64 = unsigned long long;
+static unsigned step, mode;
+struct State {
+  u64 x0=0,x3=7,x8=0,x30=9,sp=128;
+  template<unsigned bits> u64 load_le(u64 address, bool stack, bool) {
+    if (step == 0 && bits == 64 && stack && address == 136) { ++step; return 256; }
+    if (step == 1 && bits == 32 && !stack && x8 == 256 && address == 260) { ++step; return 5; }
+    if (step == 3 && bits == 64 && stack && address == (mode ? 520 : 136) && x8 == 99) {
+      ++step;
+      if (mode == 2) throw 2;
+      return 768;
+    }
+    throw 1;
+  }
+  template<unsigned bits> void store_le(u64 address, u64 value, bool stack, bool) {
+    if (step != 4 || bits != 32 || stack || address != 772 || x8 != 768 || value != 11) throw 3;
+    ++step;
+  }
+};
+State normal_return_of(u64 target, State s, unsigned at) {
+  if (step != 2 || at != 8 || target != 7 || s.x8 != 256 || s.x0 != 5) throw 4;
+  ++step;
+  if (mode) s.sp = 512;
+  s.x8 = 99;
+  s.x0 = 11;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (step != 5 || target != 9 || s.x8 != 768) throw 5;
+  ++step;
+}
+void run(State s) {
+  unsigned site;
+)" + reload + R"(
+}
+int main() {
+  for (mode = 0; mode != 3; ++mode) {
+    step = 0;
+    try { run({}); } catch (int error) { return mode != 2 || error != 2 || step != 4; }
+    if (step != 6 || mode == 2) return 6;
+  }
+  return 7;
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "reload.cc", "-o", "reload.o"});
+  RunChecked({compiler, "reload.o", "-o", "reload"});
+  RunChecked({"./reload"});
+  for (const auto* name : {"lost_base", "narrow_base"}) {
+    const auto lost = read_view(name);
+    Require(lost.find("sp_plus_") == string::npos &&
+            lost.find("s.load_le<32>(s.x8 + 4ull") != string::npos, lost);
+  }
   Require(moves.find("s.x1 = u32(s.x0);") != string::npos &&
           moves.find("s.x2 = s.x0;") != string::npos &&
           moves.find("s.x0 = u32(s.x0);") != string::npos &&

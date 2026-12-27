@@ -2930,6 +2930,24 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     }
   }
   const bool mirror_leaf = state_leaf && (!computation || (inputs & ~convention.inputs));
+  if (layout && !layout->reading_calls.empty()) {
+    // One dereference is enough to identify a stack reload as an address.
+    // Use the reaching definition at the base read, never the last store
+    // to this displacement. Opaque calls have already killed old values.
+    for (const auto site : projection.local_base_sites) {
+      const auto id = plan[site].right;
+      if (id <= zero || info[id].count || info[id].first == absent) continue;
+      const auto source = info[id].first;
+      const auto& load = *flow_.graph[source].operation;
+      if (load.op != Op::kLoad || !load.PlainScalarTransfer() || load.memory.bits != 64 ||
+          !load.memory.stack || load.memory.mode != AddressMode::kOffset ||
+          load.memory.discard_result || !flow_.graph[site].operation->PlainScalarTransfer())
+        continue;
+      auto& group = web(id);
+      if (group.storage == Storage::kState) group.storage = Storage::kMirrored;
+      plan[source].loaded_address = true;
+    }
+  }
   if (mirror_leaf || mode == JoinMode::kStateRegions) {
     // Mirror only live internal uses, never an observation or Phi edge alone.
     auto consume = [&](Id id, bool predicate_input = false) {
@@ -3074,6 +3092,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     binding.right = resolve(binding.right);
     if (binding.accumulator) binding.accumulator = resolve(binding.accumulator);
     const auto& destination = web(binding.destination);
+    // A mutable join cannot borrow one writer's stack origin.
+    if (binding.loaded_address && destination.multiple_definitions) binding.loaded_address = false;
     binding.destination = destination.storage == Storage::kState ? 0 : destination.name;
     binding.constant_web = destination.multiple_definitions && destination.same_literal &&
                            binding.destination && binding.destination <= plan.size();
