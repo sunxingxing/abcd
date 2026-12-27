@@ -592,14 +592,20 @@ struct Operation {
            Bulk() || TagStore() || BlockStore() || op == Op::kStoreScalablePredicate;
   }
   bool AccessesMemory() const { return ReadsMemory() || WritesMemory(); }
-  bool PlainScalarTransfer() const {
+  bool PlainIntegerTransfer() const {
     return (op == Op::kLoad || op == Op::kStore) && GeneralData() &&
            (memory.bits == 8 || memory.bits == 16 || memory.bits == 32 || memory.bits == 64) &&
            memory.mode != AddressMode::kLiteral && memory.mode != AddressMode::kRuntimeScaled &&
            memory.layout == StructureLayout::kNone && memory.order == MemoryOrder::kPlain &&
-           memory.write_check == ir::WriteCheck::kNone && !memory.pair &&
+           memory.write_check == ir::WriteCheck::kNone &&
            !memory.combined_pair && !memory.exclusive && !memory.Authenticated() &&
            !memory.non_temporal && !memory.unprivileged_request;
+  }
+  bool PlainScalarTransfer() const { return !memory.pair && PlainIntegerTransfer(); }
+  // Two field observations, still one pair operation in the effect graph.
+  bool PlainFieldPair() const {
+    return memory.pair && !memory.stack && memory.mode == AddressMode::kOffset &&
+           (memory.bits == 32 || memory.bits == 64) && PlainIntegerTransfer();
   }
   // Guest fields do not own stack alignment or frame lifetime checks.
   bool PlainFieldTransfer() const { return !memory.stack && PlainScalarTransfer(); }

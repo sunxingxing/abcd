@@ -326,6 +326,10 @@ int main(int argc, char** argv) try {
   probes.push_back({"stur w0,[x3,#-4]\nldur w1,[x3,#-4]"});
   // Equal runtime addresses do not combine different entry slots.
   probes.push_back({"str w0,[x3]\nldr w1,[x4]"});
+  const auto pairs = probes.size();
+  probes.push_back({"ldp x0,x1,[x3]"});
+  probes.push_back({"ldpsw x0,x1,[x3,#4]"});
+  probes.push_back({"stp w0,w1,[x3,#4]"});
   Cases transfers{
       {"strb w0,[x3]\nldrsb w1,[x3]\nstr x1,[x3,#8]", 1, FaultOrder::None, 8, 32},
       {"strb w0,[x3]\nldrsb x1,[x3]\nstr x1,[x3,#8]", 1, FaultOrder::None, 8, 64},
@@ -478,6 +482,14 @@ int main(int argc, char** argv) try {
   const auto& distinct = output[single + 6];
   Require(distinct.text.find("GuestField<") == string::npos && !distinct.row.contains("address_fields"),
           distinct.text);
+  for (unsigned i = 0; i < 3; ++i) {
+    const auto& [row, text] = output[pairs + i];
+    const string operation = i == 2 ? "s.store_pair_le" : "s.load_pair_le";
+    const string location = i ? "<32>(record3.field_4.address" : "<64>(record3.field_0.address";
+    Require(row.at("address_fields").size() == 2 &&
+                text.find(operation + location) != string::npos &&
+                text.find(operation) == text.rfind(operation), text);
+  }
   Compare(probes, output, host, state, include);
   const auto ordinary = transfers.size();
   transfers.insert(transfers.end(), repeated.begin(), repeated.end());

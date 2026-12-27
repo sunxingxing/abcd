@@ -307,8 +307,19 @@ void CheckView(const Recovered& output, bool big) {
     const auto loads = Count(text, target + "load_" + suffix + "(s)") +
                        Count(text, target + "load_signed_" + suffix + "<32>(s)") +
                        Count(text, target + "load_signed_" + suffix + "<64>(s)");
-    Require(loads == field.at("loads").get<unsigned>() &&
-                Count(text, target + "store_" + suffix + "(s, ") == field.at("stores").get<unsigned>(),
+    const auto stores = Count(text, target + "store_" + suffix + "(s, ");
+    // The two adjacent fields of a pair share one request at the lower
+    // address. Check both intervals rather than demanding scalar calls.
+    const auto paired = [&](const string& action) {
+      const auto bits = field.at("bits").get<unsigned>();
+      const auto prefix = "s." + action + "_pair_" + suffix + "<" + to_string(bits) + ">(record3.field_";
+      auto count = Count(text, prefix + to_string(offset) + ".address,");
+      if (offset >= bits / 8)
+        count += Count(text, prefix + to_string(offset - bits / 8) + ".address,");
+      return count;
+    };
+    Require(loads + paired("load") == field.at("loads").get<unsigned>() &&
+                stores + paired("store") == field.at("stores").get<unsigned>(),
             text);
   }
   if (indexed) {

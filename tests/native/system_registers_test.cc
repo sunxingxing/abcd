@@ -13,7 +13,7 @@ using Json = nlohmann::json;
 
 // A system trap and a memory fault must both leave the entire destination
 // pair untouched. The second system read must not reuse the first result.
-static void CheckPairSnapshots(const string& cli, const string& compiler) {
+static void CheckPairSnapshots(const string& cli, const string& compiler, const string& include) {
   std::ofstream("pairs.S") << R"(
 .text
 .type mixed,%function
@@ -66,13 +66,13 @@ int main() {
   }
 }
 )cpp";
-  RunTo({"ccache", compiler, "-std=c++20", "-c", "pairs.cc", "-o", "pairs_host.o"});
+  RunTo({"ccache", compiler, "-std=c++20", "-I", include, "-c", "pairs.cc", "-o", "pairs_host.o"});
   RunTo({compiler, "pairs_host.o", "-o", "pairs_host"});
   RunTo({"./pairs_host"});
 }
 
 int main(int argc, char** argv) try {
-  Require(argc == 3, "expected CLI and C++ compiler");
+  Require(argc == 4, "expected CLI, C++ compiler and include directory");
   for (auto tool : {"ccache", "aarch64-linux-gnu-gcc", "aarch64-linux-gnu-ld",
                     "qemu-aarch64"}) {
     if (!Available(tool)) {
@@ -82,7 +82,7 @@ int main(int argc, char** argv) try {
   }
   const auto cli = fs::canonical(argv[1]).string();
   Workspace workspace;
-  CheckPairSnapshots(cli, argv[2]);
+  CheckPairSnapshots(cli, argv[2], argv[3]);
   // The guest has no runtime using its thread pointer. Capture all three
   // live general registers after the write, read and reset sequence.
   std::ofstream("guest.S") << R"(

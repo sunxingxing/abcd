@@ -121,6 +121,17 @@ constexpr Example examples[] = {
                         "ldrb w9,[x3]\neor w0,w9,w1\nstrb w0,[x3]\nret"},
     {"field_cancel", "ldrsw x8,[x3]\neor x8,x8,x8\nstr w8,[x3]\nldr w0,[x3,#8]\nret"},
     {"one_interval", "ldrh w8,[x3,#6]\nldrsh x9,[x3,#6]\nadd x0,x9,#1\nstrh w0,[x3,#6]\nret"},
+    {"paired_load", "ldp x1,x2,[x0,#8]\nadd x0,x1,x2\nret"},
+    {"separate_loads", "ldr x1,[x0,#8]\nldr x2,[x0,#16]\nadd x0,x1,x2\nret"},
+    {"paired_tail", "add x0,x3,#16\nb paired_load"},
+    {"paired_store", "stp w1,w2,[x0,#4]\nret"},
+    {"paired_signed", "ldpsw x1,x2,[x0,#4]\nadd x0,x1,x2\nret"},
+    {"paired_overlap", "ldp x1,x2,[x0]\nldr w0,[x0,#4]\nret"},
+    {"paired_merge", "ldp x1,x2,[x0]\nstr x1,[x0,#8]\nret"},
+    {"paired_stream", "ldnp x1,x2,[x0]\nret"},
+    {"paired_post", "ldp x1,x2,[x0],#16\nret"},
+    {"paired_index", "add x8,x0,x1,lsl #4\nldp x2,x3,[x8]\nret"},
+    {"paired_cross", "add x8,x0,x1,lsl #4\nldp x2,x3,[x8,#8]\nret"},
     {"signed_half", "ldrsh x0,[x3,#6]\nret"},
     {"unsigned_half", "ldrh w0,[x3,#6]\nret"},
     {"signed_child", "add x3,x1,#8\nb signed_half"},
@@ -179,6 +190,7 @@ void CheckExport(const string& cli) {
                 address.at("argument_register") == argument, row.dump());
   };
   step("outer", 0, "middle", 4, 0);
+  step("paired_tail", 0, "paired_load", 4, 0);
   step("middle", 0, "inner", 4, 0);
   step("offset_argument", 0, "single_read", 4, 3);
   step("negative_argument", 0, "single_read", 4, 3);
@@ -294,10 +306,11 @@ void CheckExport(const string& cli) {
                       {{"offset", 32}, {"view", 0}, {"reloaded", false}}}), row.dump());
       continue;
     }
-    if (name == "outer" || name == "middle" || name == "relay_combined" || name == "relay_reads") {
+    if (name == "outer" || name == "middle" || name == "relay_combined" || name == "relay_reads" ||
+        name == "paired_tail") {
       // The outer argument is +16 even though the first load is at +24.
       const unsigned hop = name == "middle" ? 8 : 16;
-      const unsigned base = name == "relay_reads" ? 5 : 0;
+      const unsigned base = name == "relay_reads" ? 5 : name == "paired_tail" ? 3 : 0;
       const auto window = Json::array({{{"base", base}, {"displacement", hop},
                                         {"first_member", 0}, {"member_count", 2}, {"rendered", false}}});
       Require(row.at("subobjects") == window &&
@@ -305,7 +318,7 @@ void CheckExport(const string& cli) {
       const auto text = cli_fixture::Read(std::filesystem::path("out") / row.at("source").get<string>());
       Require(text.find("GuestSubobject<" + std::to_string(hop) + "> child1{address" +
                         std::to_string(base) + "};") != string::npos &&
-                  text.find(base ? "s.x1 = child1.address;" : "s.x0 = child1.address;") != string::npos, text);
+                  text.find(base == 5 ? "s.x1 = child1.address;" : "s.x0 = child1.address;") != string::npos, text);
       continue;
     }
     const auto expected = instances.find(name);
@@ -391,6 +404,29 @@ void CheckExport(const string& cli) {
     const auto& row = rows.at(name);
     Require(row.contains("parameter_layouts") && row.at("parameter_layouts") == expected, row.dump());
   };
+  const auto pair_reads = Json::array({Member(8, 64, true, false), Member(16, 64, true, false)});
+  check("paired_load", Json::array({Layout(0, 0, false, pair_reads)}));
+  check("separate_loads", Json::array({Layout(0, 0, false, pair_reads)}));
+  check("paired_tail", Json::array({Layout(3, 16, true, pair_reads)}));
+  Require(rows.at("paired_load").at("address_fields") == rows.at("separate_loads").at("address_fields"),
+          rows.at("paired_load").dump());
+  check("paired_store", Json::array({Layout(0, 0, false, Json::array({
+      Member(4, 32, false, true), Member(8, 32, false, true)}))}));
+  check("paired_signed", Json::array({Layout(0, 0, false, Json::array({
+      Member(4, 32, true, false, {"sign_to_64"}), Member(8, 32, true, false, {"sign_to_64"})}))}));
+  check("paired_merge", Json::array({Layout(0, 0, false, Json::array({
+      Member(0, 64, true, false), Member(8, 64, true, true)}))}));
+  for (auto name : {"paired_overlap", "paired_stream", "paired_post", "paired_cross"}) {
+    const auto& row = rows.at(name);
+    Require(!row.contains("address_fields") && !row.contains("parameter_layouts"), row.dump());
+  }
+  for (auto name : {"paired_load", "paired_signed", "paired_store", "paired_index"}) {
+    const auto& row = rows.at(name);
+    const auto code = cli_fixture::Read(std::filesystem::path("out") / row.at("source").get<string>());
+    Require(row.at("address_fields").size() == 2 && code.find("_pair_le<") != string::npos &&
+                code.find("_pair_le<") == code.rfind("_pair_le<") &&
+                code.find(">(record0.field_") != string::npos, code);
+  }
   const auto fields = Json::array({Member(0, 32, true, false), Member(8, 64, true, false)});
   check("inner", Json::array({Layout(0, 0, false, fields)}));
   check("middle", Json::array({Layout(0, 8, true, fields)}));

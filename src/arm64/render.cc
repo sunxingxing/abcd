@@ -1981,6 +1981,11 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const bool tagged =
       !literal && (!access.stack || access.Writeback() || access.Indexed());
   const auto* field = named && !slot ? plan.TransferField(op, use) : nullptr;
+  if (named && !slot && op.PlainFieldPair() && (plan.complete_fields & (1u << input))) {
+    // Use the first field's address, never two independent scalar callbacks.
+    if (const auto* first = plan.Field(input, op.AccessDisplacement(displacement), term))
+      adjusted = FieldName(plan, *first) + ".address";
+  }
   // A local leading field can be part of a wider shared record.
   auto element_bits = pointee ? pointee->LeadingFieldBits() : 0;
   if (element_bits && ReloadAt(plan, pointee->definition)) element_bits = 0;

@@ -781,7 +781,7 @@ if(ABCD_BUILD_TOOLS)
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER} "${CMAKE_CURRENT_SOURCE_DIR}/include"
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/memory_state.inc)
     add_test(NAME native_system_registers_test COMMAND native_system_registers_test
-      $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
+      $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER} "${CMAKE_CURRENT_SOURCE_DIR}/include")
     add_test(NAME native_sve_length_test COMMAND native_sve_length_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER} "${CMAKE_CURRENT_SOURCE_DIR}/include")
     add_test(NAME native_stateful_integer_test COMMAND native_stateful_integer_test

@@ -243,7 +243,7 @@ std::vector<artifact::AddressArgument> ProjectAddressArguments(
 struct ParameterSites {
   std::array<std::size_t, 8> first;
   std::uint32_t seen = 0, multiple = 0;
-  void Observe(unsigned base, std::size_t site) {
+  void Observe(unsigned base, std::size_t site, const Operation& op) {
     if (base >= first.size()) return;
     const auto bit = 1u << base;
     if (!(seen & bit)) {
@@ -252,6 +252,7 @@ struct ParameterSites {
     } else if (first[base] != site) {
       multiple |= bit;
     }
+    if (op.PlainFieldPair()) multiple |= bit;
   }
 };
 std::vector<artifact::ParameterLayout> ProjectParameterLayouts(
@@ -358,7 +359,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       if (!(state.entry_inputs & bit) || op.memory.mode == AddressMode::kRuntimeScaled) {
         candidates &= ~bit;
       } else {
-        parameter_sites.Observe(op.left, i);
+        parameter_sites.Observe(op.left, i, op);
         if (!distinct_offsets) observe_offset(op.AccessDisplacement());
         if (op.ReadsMemory()) addresses.reads |= bit;
         if (op.WritesMemory()) addresses.writes |= bit;
@@ -500,7 +501,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       const auto& point = flow.graph[use.site];
       const auto& op = *point.operation;
       if (!bit) continue;
-      parameter_sites.Observe(use.input, slot);
+      parameter_sites.Observe(use.input, slot, op);
       if (!use.CanNameBase(op, Policy::scalar.inputs)) {
         eligible_arrays &= ~bit;
         continue;

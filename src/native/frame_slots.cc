@@ -95,10 +95,11 @@ std::uint32_t PlanAddressFields(std::span<const Point> graph, ControlLayout& lay
     ir::MemoryRange range;
     unsigned base;
     bool scalar, load, address;
+    bool sign_pair = false;
   };
   auto eligible = layout.addresses.Registers();
   std::array<artifact::AddressIndex, 32> terms{};
-  std::uint32_t seen = 0;
+  std::uint32_t seen = 0, paired = 0;
   std::vector<Access> accesses;
   auto observe = [&](std::size_t site, const Operation& op, unsigned base, std::uint64_t delta,
                      artifact::AddressIndex term, bool folded_offset) {
@@ -118,12 +119,22 @@ std::uint32_t PlanAddressFields(std::span<const Point> graph, ControlLayout& lay
     }
     terms[base] = term;
     seen |= bit;
-    const auto range = ir::MemoryRange::Project(op.AccessDisplacement(delta),
-                                                op.TransferSequence());
+    const auto sequence = op.TransferSequence();
+    const auto range = ir::MemoryRange::Project(op.AccessDisplacement(delta), sequence);
     if (!range ||
         (term.width && (range->begin < 0 ||
                         static_cast<std::uint64_t>(range->end) > term.Stride()))) {
       eligible &= ~bit;
+      return;
+    }
+    if (op.PlainFieldPair() && sequence.count == 2 && range->begin >= 0) {
+      // Bounds for the entire ordered transfer have already been checked.
+      // Do not attribute a pointer use of one result to both halves.
+      paired |= bit;
+      const auto middle = range->begin + sequence.step_bytes;
+      const bool load = op.op == Op::kLoad;
+      accesses.push_back({{range->begin, middle}, base, true, load, false, load && memory.sign});
+      accesses.push_back({{middle, range->end}, base, true, load, false, load && memory.sign});
       return;
     }
     accesses.push_back({*range, base, op.PlainFieldTransfer(), op.op == Op::kLoad,
@@ -171,6 +182,7 @@ std::uint32_t PlanAddressFields(std::span<const Point> graph, ControlLayout& lay
                  use.range.end == range.end;
         loads += use.load;
         uses.address |= use.address;
+        uses.sign_to_64 |= use.sign_pair;
       }
       complete &= valid;
       if (valid)
@@ -178,6 +190,8 @@ std::uint32_t PlanAddressFields(std::span<const Point> graph, ControlLayout& lay
                           range.begin, loads, next - loads, terms[base], uses});
       group = group.subspan(next);
     }
+    // Losing either half would make the remaining record misleading.
+    if (!complete && (paired & bit)) fields.resize(before);
     if (fields.size() == before + 1) {
       if (complete && (candidates & bit))
         provisional |= bit;
