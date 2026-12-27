@@ -364,6 +364,26 @@ constexpr Example examples[] = {
   ldr x30,[sp],#16
   ret
 )", true},
+    // W8 supplies a zero-extended subscript. The first copy is private:
+    // X8 is replaced before the first fault or exit can observe it.
+    {"private_index", R"(
+  mov w8,w1
+  add x0,x0,x8,lsl #4
+  add x8,x2,#1
+  b word_leaf
+)", true},
+    {"visible_index", R"(
+  mov w8,w1
+  add x0,x0,x8,lsl #4
+  b word_leaf
+)", true},
+    // Reading X1 again at full width makes the W copy a real truncation.
+    {"narrow_index", R"(
+  mov w8,w1
+  add x0,x0,x8,lsl #4
+  add x8,x1,#1
+  b word_leaf
+)", true},
     // Both readers use the same entry expression. Only the second must
     // consume the values actually returned by the two post-call loads.
     {"reload_pair", R"(
@@ -1010,6 +1030,34 @@ void CheckFieldArgument(const string& symbol, const artifact::Source& source,
   }
 }
 
+bool CopyIndex(std::string_view symbol) {
+  return symbol == "private_index" || symbol == "visible_index" || symbol == "narrow_index";
+}
+
+void CheckIndexCopy(const string& symbol, const artifact::Source& source) {
+  const bool visible = symbol == "visible_index";
+  const bool narrow = symbol == "narrow_index";
+  const auto& entry = source.stateful;
+  const artifact::AddressIndex index{1, 32, false, 16};
+  Require(entry.result_bits == 32 && entry.ParameterBits(1) == (narrow ? 64u : 32u) &&
+              !source.stateful_references && source.address_arguments.size() == 1 &&
+              source.address_arguments.front().index == index && source.address_arrays == 1,
+          symbol + ": missing word index or reader interface\n" + source.text);
+  string text = source.text;
+  std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; });
+  const auto copy = text.find("constu32value1=u32(index1);");
+  const string operand = narrow ? "value1" : "index1";
+  auto element = text.find("array0[u64(" + operand + ")]");
+  if (element == string::npos) element = text.find("array0[" + operand + "]");
+  const auto write = text.find("s.x8=");
+  const auto invoke = text.find("s.x0=read_");
+  Require(element < invoke && write < invoke && invoke != string::npos &&
+              write == text.rfind("s.x8=") && (narrow ? copy < element : text.find("value1=") == string::npos),
+          symbol + ": wrong subscript copy or publication count\n" + source.text);
+  Require(visible ? write < element && text.find("s.x8=index1;") == write : element < write,
+          symbol + ": X8 publication moved across the address computation\n" + source.text);
+}
+
 void CheckInterface(const string& symbol, const artifact::Source& source,
                     std::span<const artifact::Function> functions) {
   const auto& entry = source.stateful;
@@ -1284,6 +1332,7 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
             symbol + ": missing ordered element and member computations\n" + source.text);
     return;
   }
+  if (CopyIndex(symbol)) return CheckIndexCopy(symbol, source);
   if (symbol == "reload_pair") {
     Require(source.element_layouts.empty(), symbol + ": one index is not a multi-index layout");
     const artifact::AddressIndex index{1, 32, false, 16};
@@ -1432,7 +1481,8 @@ std::map<string, Code> Inspect(const string& image, std::vector<quality::Transla
         auto& source = std::get<artifact::Source>(result);
         CheckInterface(symbol, source, backend.Functions());
         CheckEffect(symbol, source, backend);
-        if (EffectFor(symbol) || ReaderFor(symbol) || DynamicTail(symbol) || symbol == "reload_pair" ||
+        if (EffectFor(symbol) || ReaderFor(symbol) || DynamicTail(symbol) || CopyIndex(symbol) ||
+            symbol == "reload_pair" ||
             symbol == "independent_pair" || symbol == "saved_pair" || symbol.starts_with("field_") ||
             symbol == volatile_read.symbol || symbol == "address_target") {
           const auto cached = std::get<artifact::Source>(backend.Recover(index));
@@ -2036,7 +2086,7 @@ void CheckFaults(const std::vector<quality::Translation>& functions,
     if (fn.symbol == "reloaded_address") continue;
     const bool caller = ReaderFor(fn.symbol) || AddressCaller(fn.symbol) ||
                         fn.symbol == "call_low_word" || fn.symbol == "call_loop";
-    if (!caller && !DynamicTail(fn.symbol) && !fn.symbol.starts_with("flags_") &&
+    if (!caller && !DynamicTail(fn.symbol) && !CopyIndex(fn.symbol) && !fn.symbol.starts_with("flags_") &&
         fn.symbol != "packet_reader" &&
         fn.symbol != "packet_writer" && !fn.symbol.starts_with("load_") &&
         fn.symbol != "update_outer" && fn.symbol != "update_relay" && fn.symbol != "reset_relay" &&
@@ -2407,6 +2457,21 @@ bool check_effect_call(bool loop) {
 }
 
 int main() {
+  for (auto run : {private_index, visible_index, narrow_index}) {
+    RegisterState s;
+    s.x0 = 16;
+    s.x1 = 0x100000002ull;
+    s.x2 = 41;
+    s.fault = 0;
+    try {
+      run(s);
+      return 39;
+    } catch (int error) {
+      const u64 expected = run == visible_index ? 2 : run == private_index ? 42 : s.x1 + 1;
+      if (error != 1 || s.accesses != 1 || s.x0 != 48 || s.x8 != expected ||
+          s.x1 != 0x100000002ull || s.x2 != 41 || s.x30 != 30) return 40;
+    }
+  }
   for (auto run : {before_store, update}) {
     for (int fault : {0, 1}) {
       RegisterState s;
@@ -2510,7 +2575,7 @@ std::vector<quality::Trial> Inputs() {
         trial.pointer = item.pointer;
         trial.arguments = {item.pointer ? 0ull : 0x12345678fffffff0ull, value, guard};
         // Each indexed load must fit wholly inside the 64-byte buffer.
-        if (trial.symbol == "reload_pair")
+        if (trial.symbol == "reload_pair" || CopyIndex(trial.symbol))
           trial.arguments[1] = guard | ((row / 2) % 4);  // Four 16-byte elements, upper word ignored.
         if (trial.symbol == "pair_outer" || trial.symbol == "pair_computed") {
           trial.arguments[1] = guard | (row % 4);
@@ -2534,7 +2599,8 @@ std::vector<quality::Trial> Inputs() {
           trial.arguments[1] = 0;  // The caller must replace this before the load.
         if (trial.symbol == "prepared_index")
           trial.arguments[2] = guard | (row % 7);  // W2 + 1 selects slots 1 through 7.
-        const bool reader = trial.symbol == "saved_pair" || trial.symbol == "reload_pair" ||
+        const bool reader = CopyIndex(trial.symbol) || trial.symbol == "saved_pair" ||
+                            trial.symbol == "reload_pair" ||
                             trial.symbol == "upper_leaf" || trial.symbol == "independent_pair" ||
                             trial.symbol == "member_leaf" || trial.symbol.starts_with("pair_") ||
                             ReaderFor(trial.symbol) || trial.symbol == "word_leaf" ||

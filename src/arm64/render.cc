@@ -3542,7 +3542,10 @@ native::Result Render(const native::StructuredFunction& function) {
     if (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].reuse_name) {
       if (!folded.text.empty())
         return Failure{point.Word(i) * 4, "unconsumed_scalar", artifact::Stage::kRender};
-      emit("  " + Reg(o.dst, 64) + " = " + LocalName(function, i + 1) + ";\n");
+      // A private move contributes only its SSA identity. Mirrored moves
+      // still commit here, before any subsequent fault or external call.
+      if (plan.scalars.bindings[i].write_state)
+        emit("  " + Reg(o.dst, 64) + " = " + LocalName(function, i + 1) + ";\n");
       continue;
     }
     auto statement = Assignment(o, function, i, pending, &folded, false, &argument_arrays);

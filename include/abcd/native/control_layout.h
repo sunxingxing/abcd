@@ -161,7 +161,8 @@ struct ScalarPlan {
   // be visible to the next fault site, even for the eventual result slot.
   std::uint8_t read_transform_bits = 0, read_count = 0;
   bool publish_last_read = false;
-  bool mirrored_moves = false;
+  // Live register copies may have a private name even without a state write.
+  bool named_moves = false;
   // The dual case computes a value before the final store.
   bool computed_store = false;
   std::uint8_t memory_inputs = 0, wide_memory_inputs = 0;

@@ -1018,7 +1018,7 @@ void PlanCopyNames(ControlLayout& layout, std::span<const Point> graph, const Re
   };
   for (std::size_t i = 0; i < bindings.size(); ++i) {
     auto& copy = bindings[i];
-    if (!copy.write_state || copy.destination != i + 1 || !immutable(copy) ||
+    if (copy.destination != i + 1 || !immutable(copy) ||
         copy.carried_address || copy.member_address || copy.element_address ||
         entry.deferred_result == i) continue;
     const auto& op = *graph[i].operation;

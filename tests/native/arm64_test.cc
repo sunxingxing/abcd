@@ -7956,6 +7956,74 @@ void TestStatefulCopyNames() {
   }
 }
 
+void TestPrivateStatefulCopies() {
+  using namespace artifact;
+  const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
+  constexpr auto save = 0xf81f0ffeu;     // STR X30,[SP,#-16]!
+  constexpr auto restore = 0xf84107feu;  // LDR X30,[SP],#16
+  constexpr auto ret = 0xd65f03c0u;
+  constexpr auto skip = 0xb4000042u;     // CBZ X2,.+8
+  constexpr auto spill = 0xf90007e0u;    // STR X0,[SP,#8]
+  constexpr auto twice = 0x8b080100u;    // ADD X0,X8,X8
+  constexpr auto replace = 0x91000448u;  // ADD X8,X2,#1
+  auto recover = [&](std::initializer_list<std::uint32_t> words, unsigned references = 0) {
+    const auto bytes = MemoryCode(words);
+    const auto source = std::get<Source>(native::Recover<abi::Aapcs64>(bytes, target));
+    CHECK(source.stateful.result_bits == 64 && source.stateful_references == references);
+    const auto body = CompactMemoryText(source.text);
+    CHECK(body.find("s.store_le<64>(") < body.find("s.load_le<64>("));
+    CHECK(body.find("s.load_le<64>(") != std::string::npos);
+    return body;
+  };
+
+  // Two uses rule out expression inlining. The only MOV is overwritten
+  // before either memory observation, so no mirrored move triggers planning.
+  const auto entry = recover({save, 0xaa0003e8u, twice, replace, skip, spill, restore, ret});
+  CHECK(entry.find("value2") == std::string::npos);
+  const auto sum = entry.find("input0+input0;");
+  const auto write = entry.find("s.x8=input2+1ull;");
+  CHECK(sum < write && write < entry.rfind("s.store_le<64>("));
+  CHECK(entry.find("s.x8=") == write && entry.rfind("s.x8=") == write);
+
+  // X8 stays observable, but the copy in X9 is private. A W copy must
+  // still truncate the sum before its two full-width consumers read it.
+  for (bool narrow : {false, true}) {
+    const auto body = recover({
+        save, 0x8b010008u,                     // ADD X8,X0,X1
+        narrow ? 0x2a0803e9u : 0xaa0803e9u,  // MOV W9,W8 or MOV X9,X8
+        0x8b090120u,                          // ADD X0,X9,X9
+        0x91000449u,                          // ADD X9,X2,#1
+        skip, spill, restore, ret});
+    const auto root = body.find("constu64value2=input0+input1;s.x8=value2;");
+    const auto use = body.find(narrow ? "u64(value3)+u64(value3);" : "value2+value2;");
+    const auto overwrite = body.find("s.x9=input2+1ull;");
+    CHECK(root < use && use < overwrite && overwrite < body.rfind("s.store_le<64>("));
+    CHECK(body.find("s.x9=") == overwrite && body.rfind("s.x9=") == overwrite);
+    if (narrow) {
+      const auto snapshot = body.find("constu32value3=u32(value2);");
+      CHECK(root < snapshot && snapshot < use);
+    } else {
+      CHECK(body.find("value3") == std::string::npos);
+    }
+  }
+
+  // A conditional update aliases the incoming X1 slot. The MOV captures
+  // its old value even on the path that increments X1 before the addition.
+  const auto alias = recover({save, 0xaa0103e8u, skip, 0x91000421u,  // MOV X8,X1; CBZ; ADD X1,X1,#1
+                              0x8b010100u, replace, restore, ret},  // ADD X0,X8,X1
+                             1u << 1);
+  const auto snapshot = alias.find("constu64value2=inout1;");
+  const auto change = alias.find("inout1=inout1+1ull;");
+  const auto consume = alias.find("value2+inout1;");
+  CHECK(snapshot < change && change < consume && consume != std::string::npos);
+
+  // The joined X8 must keep a shared name, even though each arm is a MOV.
+  const auto joined = recover({save, 0xb4000062u, 0xaa0003e8u,  // CBZ X2,.+12; MOV X8,X0
+                               0x14000002u, 0xaa0103e8u,        // B .+8; MOV X8,X1
+                               twice, replace, restore, ret});
+  CHECK(joined.find("value3+value3;") != std::string::npos);
+}
+
 void TestScalarWriterChains() {
   using namespace artifact;
   const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
@@ -10172,6 +10240,7 @@ int main(int argc, char** argv) {
   TestObservedScalarUpdates();
   TestPairStoreIdentity();
   TestStatefulCopyNames();
+  TestPrivateStatefulCopies();
   TestScalarWriterChains();
   TestMultiRegisterMemoryChains();
   TestConsecutiveMemoryReads();

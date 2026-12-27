@@ -2719,8 +2719,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     }
     binding.write_state = group.storage == Storage::kMirrored &&
                           (mode != JoinMode::kStateRegions || info[binding.destination].observed);
-    if (binding.write_state && flow_.graph[i].operation->RegisterMove(roles_.zero))
-      projection.mirrored_moves = true;
+    if (!projection.named_moves && flow_.graph[i].operation->RegisterMove(roles_.zero))
+      projection.named_moves = true;
     if (!group.name || definition_bits(group.name - 1) < definition_bits(i))
       group.name = static_cast<Id>(i + 1);
   }
