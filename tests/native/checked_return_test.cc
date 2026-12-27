@@ -76,6 +76,18 @@ begin reload_call
   ret
 finish reload_call
 
+begin reload_after_writer
+  sub sp,sp,#32
+  str x30,[sp,#24]
+  str x3,[sp,#8]
+  bl writer
+  ldr x0,[sp,#8]
+  bl read_byte
+  ldr x30,[sp,#24]
+  add sp,sp,#32
+  ret
+finish reload_after_writer
+
 begin read_byte
   ldrb w0,[x0,#4]
   ret
@@ -133,6 +145,14 @@ finish recursive_call
 // Use the existing memory oracle for both executions, but model instruction
 // order and register commits independently of the generated source.
 constexpr char driver[] = R"cpp(
+void reference_writer(RegisterState& s, u64 link) {
+  s.x30 = link;
+  s.x8 = s.load_le<8>(s.x0, false, true);
+  s.x8 = u32(s.x8 + s.x1);
+  s.store_le<8>(s.x0, s.x8, false, true);
+  s.x0 = s.x8 + s.x1;
+}
+
 bool reference(RegisterState& s, bool call) {
   const auto sp = s.sp, saved = s.x19, link = s.x30;
   s.sp -= 16;
@@ -140,11 +160,7 @@ bool reference(RegisterState& s, bool call) {
   s.store_le<64>(s.sp + 8, s.x30, true, false);
   s.x19 = s.x1;
   if (call) {
-    s.x30 = return_pc;
-    s.x8 = s.load_le<8>(s.x0, false, true);
-    s.x8 = u32(s.x8 + s.x1);
-    s.store_le<8>(s.x0, s.x8, false, true);
-    s.x0 = s.x8 + s.x1;
+    reference_writer(s, return_pc);
   } else if (s.x2) {
     s.store_le<8>(s.x0, s.x1, false, true);
   }
@@ -227,6 +243,46 @@ int main() {
           !same(expected, actual) || (fault < 0 && actual.x0 != (alias ? 42u : 41u))) return 3;
     }
   }
+  // Both calls complete before checking the restored link. A changed
+  // pointer spill redirects the reader without invalidating the return.
+  const auto entry_sp = RegisterState{}.sp;
+  for (u64 destination : {32ull, entry_sp - 24, entry_sp - 8}) {
+    for (u64 increment : {0ull, 1ull}) {
+      RegisterState initial;
+      initial.x0 = destination;
+      initial.x1 = increment;
+      initial.x3 = 16;
+      initial.memory[20] = 41;
+      initial.memory[21] = 42;
+      initial.memory[32] = 73;
+      const bool redirected = destination == initial.sp - 24 && increment;
+      const bool corrupt = destination == initial.sp - 8 && increment;
+      for (int fault = -1; fault < 7; ++fault) {
+        auto expected = initial, actual = initial;
+        expected.fault = actual.fault = fault;
+        const auto want = outcome(expected, [](RegisterState& s) {
+          const auto sp = s.sp, link = s.x30;
+          s.sp -= 32;
+          s.store_le<64>(s.sp + 24, link, true, false);
+          s.store_le<64>(s.sp + 8, s.x3, true, false);
+          reference_writer(s, spill_writer_pc);
+          s.x0 = s.load_le<64>(s.sp + 8, true, false);
+          s.x30 = spill_reader_pc;
+          s.x0 = s.load_le<8>(s.x0 + 4, false, true);
+          s.x30 = s.load_le<64>(s.sp + 24, true, false);
+          s.sp += 32;
+          return s.sp == sp && s.x30 == link;
+        });
+        const auto got = outcome(actual, run_reload_after_writer);
+        if (want != (fault >= 0 ? -1 : corrupt ? 0 : 1) || got != want ||
+            !same(expected, actual) || (fault < 0 && actual.x0 != (redirected ? 42u : 41u))) {
+          std::fprintf(stderr, "writer destination=%llu increment=%llu fault=%d want=%d got=%d\n",
+                       destination, increment, fault, want, got);
+          return 4;
+        }
+      }
+    }
+  }
   for (bool call : {false, true}) {
     for (bool write : {false, true}) {
       if (call && !write) continue;
@@ -282,8 +338,8 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
         auto result = backend.Recover(id);
         const auto* failure = std::get_if<artifact::Failure>(&result);
         Require(failure != nullptr, name + ": checked proof escaped into strict recovery");
-        if (id == caller) {
-          Require(failure->reason == "unproven_callee" && failure->offset == 16,
+        if (id == caller || name == "reload_after_writer") {
+          Require(failure->reason == "unproven_callee" && failure->offset == (id == caller ? 16u : 12u),
                   name + ": expected strict rejection at BL");
         } else if (name == "reload_call") {
           Require(failure->reason == "link_register_modified" && failure->offset == 20,
@@ -302,12 +358,25 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
       const auto mask = (name.starts_with("reload_") ? 0u : (1u << 19)) | (1u << 30);
       Require(checked && checked->checked_registers == mask, name + ": wrong saved register mask");
       const auto& text = checked->body.text;
-      if (name == "reload_call") {
+      if (name == "reload_call" || name == "reload_after_writer") {
         const auto& uses = checked->body.local_address_uses;
         Require(uses.size() == 1 && uses.front().definition == 16 && uses.front().offset == 20 &&
-                    uses.front().target == slots.at("read_byte") && checked->body.address_arguments.empty() &&
+                    uses.front().target == slots.at("read_byte") &&
                     text.find("const u64 loaded_address5 = s.load_le<64>") != string::npos,
                 "lost or misattributed post-store address\n" + text);
+        const auto& arguments = checked->body.address_arguments;
+        if (name == "reload_call") {
+          Require(arguments.empty(), "post-store pointer escaped to entry arguments");
+        } else {
+          Require(arguments.size() == 1 && arguments.front().offset == 12 &&
+                      arguments.front().argument == 0 && arguments.front().base == 0 &&
+                      arguments.front().read && arguments.front().write,
+                  "only the writer may consume a proven entry address\n" + text);
+          const auto* layout = std::get_if<artifact::ParameterLayout>(&uses.front().layout);
+          Require(layout && layout->base == 0 && layout->members &&
+                      *layout->members == artifact::AddressMembers{{4, 8, true, false, {.zero_to_32 = true}}},
+                  "reader layout must belong to the reloaded value");
+        }
       }
       const auto suffix = std::to_string(id);
       const auto symbol = "checked_function_" + suffix;
@@ -330,6 +399,7 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
     check("conditional_write", "run_conditional");
     check("reload_argument", "run_reload");
     check("reload_call", "run_reload_call");
+    check("reload_after_writer", "run_reload_after_writer");
     for (const auto name : {"vector_save", "known_overlap", "ordered_write", "tail_writer",
                             "recursive_call"})
       Require(!backend.RecoverChecked(slots.at(name)), string(name) + ": unsafe checked recovery");
@@ -345,6 +415,10 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
           backend.Functions()[slots.at("reload_call")].start).value;
       out << std::get<artifact::Source>(reader).text
           << "\nconstexpr u64 read_return_pc = " << read_start + 24 << "ull;\n";
+      const auto spill_start = std::get<artifact::VirtualAddress>(
+          backend.Functions()[slots.at("reload_after_writer")].start).value;
+      out << "constexpr u64 spill_writer_pc = " << spill_start + 16 << "ull;\n"
+          << "constexpr u64 spill_reader_pc = " << spill_start + 24 << "ull;\n";
     }
     return 0;
   });

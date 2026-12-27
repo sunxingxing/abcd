@@ -21,6 +21,7 @@ struct FrameConflict {
   const char* reason;
   std::size_t offset, save, write, reload;
   std::uint32_t saved_registers;
+  std::map<unsigned, int> slots;
 };
 
 // Independently locate the live saved pair in the linked straight-line
@@ -31,6 +32,7 @@ inline std::optional<FrameConflict> InspectFrame(std::string_view code, std::siz
   if (call >= code.size() || code.size() % 4 || call % 4 ||
       (Word(code, call) >> 26) != 0x25) return {};
   std::map<int, unsigned> saves;
+  std::map<unsigned, int> slots;
   // Offset from the pointer in X0 at entry. Never treat a non-SP base
   // as external solely because its physical register is different.
   std::array<std::optional<std::uint64_t>, 32> bases{};
@@ -89,8 +91,12 @@ inline std::optional<FrameConflict> InspectFrame(std::string_view code, std::siz
         if (pc >= call || store || !saves.emplace(slot, registers).second) return {};
         // All accepted saves precede the writer and survive to the reload.
         // Padding, zero registers and volatile temporaries are not ABI checks.
-        for (unsigned reg : {dst, (word >> 10) & 31u})
-          if (reg >= 19 && reg <= 30) saved_registers |= std::uint32_t{1} << reg;
+        for (unsigned lane = 0; lane < 2; ++lane) {
+          const unsigned reg = lane ? (word >> 10) & 31u : dst;
+          if (reg < 19 || reg > 30) continue;
+          if (!slots.emplace(reg, slot + 8 * int(lane)).second) return {};
+          saved_registers |= std::uint32_t{1} << reg;
+        }
         spills.erase(slot);
         spills.erase(slot + 8);
         if ((word & 31) == 30 || ((word >> 10) & 31) == 30) link_save = pc;
@@ -115,7 +121,7 @@ inline std::optional<FrameConflict> InspectFrame(std::string_view code, std::siz
   return FrameConflict{writing_callee ? "unproven_callee" :
                        *store < call ? "link_register_modified" : "preserved_register_modified",
                        *store <= call ? call : *first_reload, *link_save, *store, *first_reload,
-                       saved_registers};
+                       saved_registers, std::move(slots)};
 }
 
 // Expectations for local observations come from the source access list.

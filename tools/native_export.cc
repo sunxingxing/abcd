@@ -123,6 +123,118 @@ void DescribeLocalAddressUses(Json& row, const artifact::Source& source) {
   }
 }
 
+void DescribeMemoryEvidence(Json& row, const artifact::Source& source) {
+  auto address_inputs = [&](const char* key, const artifact::AddressInputs& addresses) {
+    if (!addresses.Registers()) return;
+    auto inputs = Json::array();
+    for (unsigned id = 0; id < 32; ++id) {
+      const auto bit = std::uint32_t{1} << id;
+      if (!(addresses.Registers() & bit)) continue;
+      inputs.push_back({{"register", id},
+                        {"read", bool(addresses.reads & bit)},
+                        {"write", bool(addresses.writes & bit)},
+                        {"indexed", bool(addresses.indexed & bit)}});
+    }
+    row[key] = std::move(inputs);
+  };
+  address_inputs("address_inputs", source.addresses);
+  address_inputs("forwarded_address_inputs", source.forwarded_addresses);
+  auto address = [](const auto& use) {
+    Json item = {{"base_register", use.base},
+                 {"displacement", use.displacement}};
+    DescribeIndex(item, use.index);
+    return item;
+  };
+  if (!source.address_arguments.empty()) {
+    auto arguments = Json::array();
+    for (const auto& argument : source.address_arguments) {
+      auto item = address(argument);
+      item["offset"] = argument.offset;
+      item["argument_register"] = argument.argument;
+      item["callee_read"] = argument.read;
+      item["callee_write"] = argument.write;
+      item["callee_indexed"] = argument.indexed;
+      arguments.push_back(std::move(item));
+    }
+    row["address_arguments"] = std::move(arguments);
+  }
+  for (const auto& step : source.address_steps)
+    row["address_steps"].push_back({{"argument_index", step.argument_index}, {"target", step.target}});
+  for (const auto& view : source.argument_layouts)
+    row["argument_layouts"].push_back({{"argument_index", view.argument_index},
+                                       {"target", view.target},
+                                       {"displacement", view.displacement},
+                                       {"first_member", view.first_member},
+                                       {"first_displacement", view.first_displacement},
+                                       {"member_count", view.member_count},
+                                       {"observed_members", view.observed_members},
+                                       {"elements", view.elements}});
+  for (const auto& view : source.subobjects) {
+    Json item{{"base", view.base}, {"displacement", view.displacement},
+              {"first_member", view.first_member}, {"member_count", view.member_count},
+              {"rendered", view.rendered}};
+    if (view.parent) item["parent"] = *view.parent;
+    row["subobjects"].push_back(std::move(item));
+  }
+  for (const auto& value : source.subobject_instances)
+    row["subobject_instances"].push_back({{"offset", value.offset}, {"view", value.view},
+                                          {"reloaded", value.reloaded}});
+  for (const auto& layout : source.parameter_layouts) {
+    if (!layout.members || layout.members->empty()) continue;
+    auto item = address(layout);
+    item["through_call"] = layout.through_call;
+    if (layout.combined) item["combined"] = true;
+    item["members"] = DescribeMembers(*layout.members);
+    row["parameter_layouts"].push_back(std::move(item));
+  }
+  for (const auto& element : source.element_layouts) {
+    if (!element.members || element.members->empty()) continue;
+    Json item{{"base_register", element.base}, {"stride_bytes", element.stride},
+              {"members", DescribeMembers(*element.members)}};
+    if (element.displacement) item["displacement"] = element.displacement;
+    if (element.prefix) item["prefix"] = DescribeMembers(*element.prefix);
+    row["element_layouts"].push_back(std::move(item));
+  }
+  if (!source.address_fields.empty()) {
+    auto fields = Json::array();
+    for (const auto& field : source.address_fields) {
+      auto item = address(field);
+      item["bits"] = field.bits;
+      item["loads"] = field.loads;
+      item["stores"] = field.stores;
+      if (field.uses.address) item["uses"]["address"] = true;
+      fields.push_back(std::move(item));
+    }
+    row["address_fields"] = std::move(fields);
+    for (const auto& use : source.field_extensions)
+      row["field_extensions"].push_back({
+          {"offset", use.offset}, {"bits", use.bits},
+          {"result_bits", use.result_bits}, {"sign", use.sign}});
+    for (const auto& update : source.field_updates)
+      row["field_updates"].push_back({
+          {"load_offset", update.load_offset}, {"store_offset", update.store_offset}});
+  }
+  if (!source.indexed_accesses.empty()) {
+    auto sites = Json::array();
+    for (const auto& use : source.indexed_accesses) {
+      auto item = address(use);
+      item["offset"] = use.offset;
+      item["element_bits"] = use.element_bits;
+      sites.push_back(std::move(item));
+    }
+    row["indexed_accesses"] = std::move(sites);
+  }
+  if (!source.frame_slots.empty()) {
+    auto slots = Json::array();
+    for (const auto& slot : source.frame_slots)
+      slots.push_back({{"entry_sp_offset", slot.offset},
+                       {"bits", slot.bits},
+                       {"loads", slot.loads},
+                       {"stores", slot.stores}});
+    row["frame_slots"] = std::move(slots);
+  }
+}
+
 // Only the register layout is shared. Purity and effects belong to the
 // enclosing contract, not to the integer widths.
 Json DescribeIntegerInterface(const artifact::ScalarInterface& signature,
@@ -355,116 +467,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   row["narrow_parameters"].push_back({{"register", id}, {"bits", bits}});
               }
             }
-            auto address_inputs = [&](const char* key, const artifact::AddressInputs& addresses) {
-              if (!addresses.Registers()) return;
-              auto inputs = Json::array();
-              for (unsigned id = 0; id < 32; ++id) {
-                const auto bit = std::uint32_t{1} << id;
-                if (!(addresses.Registers() & bit)) continue;
-                inputs.push_back({{"register", id},
-                                  {"read", bool(addresses.reads & bit)},
-                                  {"write", bool(addresses.writes & bit)},
-                                  {"indexed", bool(addresses.indexed & bit)}});
-              }
-              row[key] = std::move(inputs);
-            };
-            address_inputs("address_inputs", source->addresses);
-            address_inputs("forwarded_address_inputs", source->forwarded_addresses);
             DescribeLocalAddressUses(row, *source);
-            auto address = [](const auto& use) {
-              Json item = {{"base_register", use.base},
-                           {"displacement", use.displacement}};
-              DescribeIndex(item, use.index);
-              return item;
-            };
-            if (!source->address_arguments.empty()) {
-              auto arguments = Json::array();
-              for (const auto& argument : source->address_arguments) {
-                auto item = address(argument);
-                item["offset"] = argument.offset;
-                item["argument_register"] = argument.argument;
-                item["callee_read"] = argument.read;
-                item["callee_write"] = argument.write;
-                item["callee_indexed"] = argument.indexed;
-                arguments.push_back(std::move(item));
-              }
-              row["address_arguments"] = std::move(arguments);
-            }
-            for (const auto& step : source->address_steps)
-              row["address_steps"].push_back({{"argument_index", step.argument_index}, {"target", step.target}});
-            for (const auto& view : source->argument_layouts)
-              row["argument_layouts"].push_back({{"argument_index", view.argument_index},
-                                                 {"target", view.target},
-                                                 {"displacement", view.displacement},
-                                                 {"first_member", view.first_member},
-                                                 {"first_displacement", view.first_displacement},
-                                                 {"member_count", view.member_count},
-                                                 {"observed_members", view.observed_members},
-                                                 {"elements", view.elements}});
-            for (const auto& view : source->subobjects) {
-              Json item{{"base", view.base}, {"displacement", view.displacement},
-                        {"first_member", view.first_member}, {"member_count", view.member_count},
-                        {"rendered", view.rendered}};
-              if (view.parent) item["parent"] = *view.parent;
-              row["subobjects"].push_back(std::move(item));
-            }
-            for (const auto& value : source->subobject_instances)
-              row["subobject_instances"].push_back({{"offset", value.offset}, {"view", value.view},
-                                                    {"reloaded", value.reloaded}});
-            for (const auto& layout : source->parameter_layouts) {
-              if (!layout.members || layout.members->empty()) continue;
-              auto item = address(layout);
-              item["through_call"] = layout.through_call;
-              if (layout.combined) item["combined"] = true;
-              item["members"] = DescribeMembers(*layout.members);
-              row["parameter_layouts"].push_back(std::move(item));
-            }
-            for (const auto& element : source->element_layouts) {
-              if (!element.members || element.members->empty()) continue;
-              Json item{{"base_register", element.base}, {"stride_bytes", element.stride},
-                        {"members", DescribeMembers(*element.members)}};
-              if (element.displacement) item["displacement"] = element.displacement;
-              if (element.prefix) item["prefix"] = DescribeMembers(*element.prefix);
-              row["element_layouts"].push_back(std::move(item));
-            }
-            if (!source->address_fields.empty()) {
-              auto fields = Json::array();
-              for (const auto& field : source->address_fields) {
-                auto item = address(field);
-                item["bits"] = field.bits;
-                item["loads"] = field.loads;
-                item["stores"] = field.stores;
-                if (field.uses.address) item["uses"]["address"] = true;
-                fields.push_back(std::move(item));
-              }
-              row["address_fields"] = std::move(fields);
-              for (const auto& use : source->field_extensions)
-                row["field_extensions"].push_back({
-                    {"offset", use.offset}, {"bits", use.bits},
-                    {"result_bits", use.result_bits}, {"sign", use.sign}});
-              for (const auto& update : source->field_updates)
-                row["field_updates"].push_back({
-                    {"load_offset", update.load_offset}, {"store_offset", update.store_offset}});
-            }
-            if (!source->indexed_accesses.empty()) {
-              auto sites = Json::array();
-              for (const auto& use : source->indexed_accesses) {
-                auto item = address(use);
-                item["offset"] = use.offset;
-                item["element_bits"] = use.element_bits;
-                sites.push_back(std::move(item));
-              }
-              row["indexed_accesses"] = std::move(sites);
-            }
-            if (!source->frame_slots.empty()) {
-              auto slots = Json::array();
-              for (const auto& slot : source->frame_slots)
-                slots.push_back({{"entry_sp_offset", slot.offset},
-                                 {"bits", slot.bits},
-                                 {"loads", slot.loads},
-                                 {"stores", slot.stores}});
-              row["frame_slots"] = std::move(slots);
-            }
+            DescribeMemoryEvidence(row, *source);
             if (source->cleanup_calls) {
               row["cleanup_calls"] = source->cleanup_calls;
               row["unwind_contract"] = "phase2_resume_v1";
@@ -492,6 +496,14 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                          {"registers", std::move(registers)}, {"stack_pointer", true},
                                          {"instructions", checked->body.instructions}};
                 DescribeLocalAddressUses(row["checked_return"], checked->body);
+                // These describe the body under the return guard. Never
+                // publish them as callable facts on the refused function.
+                auto& observations = row["checked_return"]["observations"];
+                observations["diagnostic_only"] = true;
+                if (checked->body.stateful.result_bits)
+                  observations["body_interface"] = DescribeIntegerInterface(
+                      checked->body.stateful, checked->body.stateful_references);
+                DescribeMemoryEvidence(observations, checked->body);
                 ++checked_returns;
               }
             }

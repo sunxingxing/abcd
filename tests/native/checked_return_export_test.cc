@@ -45,6 +45,11 @@ Examples Mixed() {
       {"before", save_link + "bl guarded\n" + restore_link, unproven, {}, "guarded", 4},
       {"guarded", external, link_modified, {30}},
       {"after", save_link + "bl guarded\n" + restore_link, unproven, {}, "guarded", 4},
+      // Even a typed body with a complete field layout cannot discharge a BL.
+      {"before_fields", save_link + "bl guarded_fields\n" + restore_link, unproven, {}, "guarded_fields", 4},
+      {"guarded_fields", save_link + "ldr x0,[x3,#8]\nstr w1,[x3,#4]\n" + restore_link, link_modified, {30}},
+      {"after_fields", save_link + "bl guarded_fields\n" + restore_link, unproven, {}, "guarded_fields", 4},
+      {"indirect_field", save_link + "ldr x8,[x3]\nstr w1,[x8,#8]\n" + restore_link, link_modified, {30}},
       // Both normal exits must check the values actually loaded on their path.
       {"split", "stp x19,x30,[sp,#-16]!\nmov x19,x3\nstrb w1,[x19]\ncbz x2,1f\n"
                 "add x0,x0,#1\nldp x19,x30,[sp],#16\nret\n"
@@ -58,6 +63,10 @@ Examples Mixed() {
                           "str w0,[x19]\nldp x19,x30,[sp],#16\nret",
        saved_modified, {19, 30}, "reader", 8},
       {"reader", "ldr w0,[x3]\nret"},
+      // An external write may replace the saved pointer. Only the actual
+      // reload can supply the reader, independently of the entry layout.
+      {"reload_call", save_link + "str x3,[sp,#8]\nstrb w1,[x3,#4]\nldr x3,[sp,#8]\n"
+                                  "bl reader\n" + restore_link, link_modified, {30}, "reader", 16},
       {"write_call", save_link + "bl writer\n" + restore_link, unproven, {30}, "writer", 4},
       {"writer", "ldr w8,[x3]\nadd w0,w8,#1\nstr w0,[x3]\nret"},
       {"write_again", save_link + "bl writer\n" + restore_link, unproven, {30}, "writer", 4},
@@ -112,15 +121,93 @@ void Assemble(const string& image, const Examples& examples) {
 
 using Rows = std::map<string, Json>;
 
+void CheckObservations(const Example& test, const Json& row) {
+  const auto& facts = row.at("checked_return").at("observations");
+  Require(facts.is_object() && facts.at("diagnostic_only") == true, row.dump());
+  for (auto it = facts.begin(); it != facts.end(); ++it)
+    Require(!row.contains(it.key()), row.dump());
+  if (const auto it = facts.find("body_interface"); it != facts.end())
+    Require(it->is_object() && it->size() == 3 && it->at("inputs").is_array() &&
+                it->at("result_register") == 0 &&
+                (it->at("result_bits") == 32 || it->at("result_bits") == 64), row.dump());
+  for (const auto* key : {"stateful_interface", "scalar_projection", "local_address_uses",
+                          "local_dereferences", "return_address_uses"})
+    Require(!facts.contains(key), row.dump());
+
+  auto address = [](bool read, bool write) {
+    return Json::array({{{"register", 3}, {"read", read}, {"write", write}, {"indexed", false}}});
+  };
+  auto layout = [](bool forwarded, const Json& members) {
+    return Json::array({{{"base_register", 3}, {"displacement", 0}, {"through_call", forwarded},
+                         {"members", members}}});
+  };
+  auto input = [](unsigned reg, unsigned bits) -> Json {
+    return {{"register", reg}, {"bits", bits}, {"aliases_state_slot", false}};
+  };
+  auto signature = [](const Json& inputs, unsigned bits) -> Json {
+    return {{"inputs", inputs}, {"result_register", 0}, {"result_bits", bits}};
+  };
+  if (test.name == "guarded") {
+    const Json store{{"displacement", 0}, {"bits", 32}, {"read", false}, {"write", true}};
+    Require(facts.at("address_inputs") == address(false, true) &&
+                facts.at("parameter_layouts") == layout(false, Json::array({store})) &&
+                !facts.contains("address_fields") && !facts.contains("body_interface"), row.dump());
+  } else if (test.name == "guarded_fields") {
+    const auto members = Json::array({
+        {{"displacement", 4}, {"bits", 32}, {"read", false}, {"write", true}},
+        {{"displacement", 8}, {"bits", 64}, {"read", true}, {"write", false}}});
+    const auto fields = Json::array({
+        {{"base_register", 3}, {"displacement", 4}, {"bits", 32}, {"loads", 0}, {"stores", 1}},
+        {{"base_register", 3}, {"displacement", 8}, {"bits", 64}, {"loads", 1}, {"stores", 0}}});
+    Require(facts.at("address_inputs") == address(true, true) &&
+                facts.at("parameter_layouts") == layout(false, members) &&
+                facts.at("address_fields") == fields && !facts.contains("forwarded_address_inputs") &&
+                facts.at("body_interface") == signature(Json::array({input(1, 32), input(3, 64)}), 64),
+            row.dump());
+  } else if (test.name == "indirect_field") {
+    // The write belongs to the loaded pointer, not the entry record.
+    const Json pointer{{"displacement", 0}, {"bits", 64}, {"read", true}, {"write", false},
+                       {"uses", {{"address", true}}}};
+    Require(facts.at("address_inputs") == address(true, false) &&
+                facts.at("parameter_layouts") == layout(false, Json::array({pointer})) &&
+                !facts.contains("address_fields"), row.dump());
+  } else if (test.name == "write_call" || test.name == "write_again") {
+    // The callee owns the physical read and store, even on a warm lookup.
+    const Json update{{"displacement", 0}, {"bits", 32}, {"read", true}, {"write", true},
+                      {"uses", {{"update", true}}}};
+    Require(facts.at("forwarded_address_inputs") == address(true, true) &&
+                facts.at("parameter_layouts") == layout(true, Json::array({update})) &&
+                facts.at("body_interface") == signature(Json::array({input(3, 64)}), 32) &&
+                !facts.contains("address_inputs") && !facts.contains("address_fields") &&
+                !facts.contains("field_updates"), row.dump());
+  } else if (test.name == "reload_call") {
+    Require(!facts.contains("forwarded_address_inputs") && !facts.contains("address_arguments"),
+            row.dump());
+  }
+}
+
 void CheckBody(const Example& test, const Json& row, const Rows& rows, const fs::path& directory) {
   const auto id = row.at("id").get<string>();
   const string entry = "checked_" + id;
   const string path = id + ".checked.inc";
   // These bodies have one line per instruction and no padding or data.
   const auto instructions = 1 + std::ranges::count(test.body, '\n');
-  const Json expected{{"path", path}, {"entry", entry}, {"registers", test.registers},
-                      {"stack_pointer", true}, {"instructions", instructions}};
-  Require(row.at("checked_return") == expected && row.at("size") == instructions * 4, row.dump());
+  CheckObservations(test, row);
+  auto checked = row.at("checked_return");
+  checked.erase("observations");
+  Json expected{{"path", path}, {"entry", entry}, {"registers", test.registers},
+                {"stack_pointer", true}, {"instructions", instructions}};
+  if (test.name == "indirect_field") {
+    expected["local_dereferences"] = Json::array({
+        {{"definition", 4}, {"offset", 8}, {"displacement", 8}, {"bits", 32},
+         {"read", false}, {"write", true}}});
+  } else if (test.name == "reload_call") {
+    const auto target = rows.at(test.stop_target).at("id").get<string>();
+    expected["local_address_uses"] = Json::array({
+        {{"definition", 12}, {"offset", 16}, {"target", std::stoull(target.substr(string("function_").size()))},
+         {"argument_register", 3}, {"elements", false}}});
+  }
+  Require(checked == expected && row.at("size") == instructions * 4, row.dump());
   auto text = Read(directory / path);
   std::erase_if(text, [](unsigned char c) { return std::isspace(c); });
   const auto definition = "bool" + entry + "(RegisterState&s){";
@@ -204,7 +291,9 @@ Files Export(const string& cli, const string& image, const Examples& examples, b
   for (const auto& test : examples) {
     const auto& row = rows.at(test.name);
     const auto id = row.at("id").get<string>();
-    Require(row.contains("checked_return") == !test.registers.empty() &&
+    Require(!row.contains("observations") && !row.contains("diagnostic_only") &&
+                !row.contains("body_interface") &&
+                row.contains("checked_return") == !test.registers.empty() &&
                 row.contains("entry_region") == !test.stop_target.empty(), row.dump());
     if (test.refusal.empty()) {
       Require(!row.contains("refused") && row.at("source") == id + ".pseudo.c", row.dump());
@@ -214,6 +303,12 @@ Files Export(const string& cli, const string& image, const Examples& examples, b
     Require(row.at("refused") == test.refusal && row.contains("byte_offset") &&
                 row.contains("stage") && !row.contains("source") && !row.contains("instructions") &&
                 !row.contains("stateful_interface"), row.dump());
+    for (const auto* key : {"stateful_calls", "scalar_projection", "address_inputs",
+                            "forwarded_address_inputs", "address_arguments", "address_steps",
+                            "argument_layouts", "parameter_layouts", "element_layouts", "address_fields",
+                            "field_extensions", "field_updates", "local_address_uses", "local_dereferences",
+                            "returned_addresses", "return_address_uses"})
+      Require(!row.contains(key), row.dump());
     if (test.refusal == unproven)
       Require(row.at("byte_offset") == test.stop_offset, row.dump());
     if (!test.registers.empty()) {

@@ -240,6 +240,37 @@ void CheckSourceLayouts(const Json& entries, const std::map<string, std::size_t>
   Require(!checked.contains("parameter_layouts") && !checked.contains("element_layouts") &&
               !checked.at("checked_return").contains("parameter_layouts") &&
               !checked.at("checked_return").contains("address_fields"), checked.dump());
+  // The external byte store can replace the spilled pointer. The reader's
+  // signed load at the same offset belongs only to the reloaded value.
+  // A W reload through X6 likewise cannot forward the reader's X3 base.
+  auto check_observations = [&](const Json& entry, unsigned base, unsigned offset,
+                                unsigned bits, bool read) {
+    const auto& body = entry.at("checked_return");
+    const auto& observations = body.at("observations");
+    Require(observations.at("diagnostic_only") == true &&
+                !observations.contains("forwarded_address_inputs") &&
+                !observations.contains("address_arguments") && !observations.contains("address_steps") &&
+                !observations.contains("element_layouts") && !observations.contains("address_fields") &&
+                !observations.contains("local_address_uses") && !observations.contains("local_dereferences"),
+            entry.dump());
+    const Json address{{"register", base}, {"read", read}, {"write", true}, {"indexed", false}};
+    const Json access{{"displacement", offset}, {"bits", bits}, {"read", read}, {"write", true}};
+    const Json layout{{"base_register", base}, {"displacement", 0}, {"through_call", false},
+                      {"members", Json::array({access})}};
+    Require(observations.at("address_inputs") == Json::array({address}) &&
+                observations.at("parameter_layouts") == Json::array({layout}), entry.dump());
+    const Json inputs = Json::array({{{"register", 1}, {"bits", 32}, {"aliases_state_slot", false}},
+                                     {{"register", base}, {"bits", 64}, {"aliases_state_slot", false}}});
+    const Json signature{{"inputs", inputs}, {"result_register", 0}, {"result_bits", 64}};
+    Require(observations.at("body_interface") == signature, entry.dump());
+    Require(!entry.contains("observations"), entry.dump());
+    for (const auto* key : {"address_inputs", "forwarded_address_inputs",
+                            "parameter_layouts", "element_layouts", "address_fields", "body_interface",
+                            "stateful_interface", "scalar_projection", "address_arguments", "address_steps"})
+      Require(!entry.contains(key) && !body.contains(key), entry.dump());
+  };
+  check_observations(checked, 3, 4, 8, false);
+  check_observations(row("checked_word"), 6, 0, 32, true);
   const auto& known = row("known_spill");
   Require(known.at("parameter_layouts") == Json::array({
               {{"base_register", 3}, {"displacement", 0}, {"through_call", true},

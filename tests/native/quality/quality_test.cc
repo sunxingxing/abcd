@@ -85,10 +85,32 @@ bool CheckedEntry(const string& text, unsigned index) {
 
 // This adapter exists only in the host harness. A failed check must never
 // produce a comparable record, even if X0 and the buffer happen to match.
-string CheckedTranslation(const artifact::CheckedSource& source, unsigned index) {
+string CheckedTranslation(const artifact::CheckedSource& source, unsigned index,
+                          const member_uses::FrameConflict& frame, unsigned write_offset) {
   const auto suffix = std::to_string(index);
+  // Place the source object on the independently decoded save slot. Its
+  // first byte stays aligned, even for a nested writer. The selected byte
+  // starts at zero, so both XOR and replacement can be tested identically.
+  const auto lane = write_offset % 8;
+  Require(lane && !frame.slots.empty(), "unsupported alias probe");
+  string probes;
+  for (const auto& [reg, slot] : frame.slots) {
+    Require(slot < 0 && slot % 8 == 0, "unaligned save slot");
+    const auto name = "x" + std::to_string(reg);
+    probes += "  for (u64 byte : {0ull, (s.x1 & 255ull) | 1ull}) {\n"
+              "    auto a = s;\n"
+              "    const auto at = a.sp - " + std::to_string(-slot - int(lane)) + ";\n"
+              "    a.x0 = at - " + std::to_string(write_offset) + ";\n"
+              "    a.x1 = byte;\n"
+              "    const auto changed = byte << " + std::to_string(8 * lane) + ";\n"
+              "    const bool accepted = checked_function_" + suffix + "(a);\n"
+              "    if (accepted != (byte == 0) || a.sp != s.sp || a.memory[at] != byte ||\n"
+              "        a." + name + " != (s." + name + " | changed)) {\n"
+              "      std::fputs(\"checked alias " + name + " failed\", stderr); throw 1;\n"
+              "    }\n  }\n";
+  }
   return source.body.text + "\nvoid function_" + suffix + "(RegisterState& s) {\n"
-      "  const auto link = s.x30;\n"
+      + probes + "  const auto link = s.x30;\n"
       "  if (!checked_function_" + suffix + "(s)) { std::fputs(\"checked return false: \", stderr); throw 1; }\n"
       "  if (s.x30 != link) { std::fputs(\"changed x30: \", stderr); throw 1; }\n"
       "}\n";
@@ -1722,6 +1744,11 @@ void ScoreCheckedRow(Json& group, const Json& strict, const Example& example,
     ScoreLocalAddress(row, catalog, units, example, frame, source, valid);
   }
   const bool success = stable && mask && row.at("status") == "matched";
+  // Each ordinary record is emitted only after both host probes for
+  // every independently identified slot complete without throwing.
+  const auto cases = frame.slots.size() * 8;
+  Count(metrics, "saved_byte_changed", success ? cases : 0, cases);
+  Count(metrics, "saved_byte_preserved", success ? cases : 0, cases);
   Count(metrics, "end_to_end", success, 1);
   if (!success)
     std::cerr << row.at("language") << " " << row.at("optimization") << " " << example.symbol
@@ -1738,6 +1765,11 @@ void RequireCheckedEvidence(const Json& group) {
             << " signatures " << group.at("signature_statuses") << " member uses " << metrics.at("member_uses")
             << '\n';
   Require(group.at("rows") == 26, "wrong checked return corpus");
+  for (const auto* name : {"saved_byte_changed", "saved_byte_preserved"}) {
+    const auto& result = metrics.at(name);
+    Require(result.at("total") == 672 && result.at("matched") == result.at("total"),
+            string("incomplete checked alias evidence for ") + name + ": " + result.dump());
+  }
   for (const auto* key : {"strict_unchanged", "recovered", "register_masks", "checked_entries",
                           "abi_signature", "recompiled", "executed", "end_to_end", "matching_trials"}) {
     const auto total = std::string_view(key) == "matching_trials" ? 208 : 26;
@@ -1849,7 +1881,27 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
     for (const auto& [name, other] : checked)
       if (name != symbol && other.source)
         Require(other.source->body.text.find(entry) == string::npos, name + ": nested checked root " + symbol);
-    translations.push_back({symbol, index, CheckedTranslation(*probe.source, index)});
+    const auto example = std::ranges::find(catalog.examples, symbol, &Example::symbol);
+    Require(example != catalog.examples.end() && example->read_argument, "missing checked writer");
+    const auto& edge = *example->read_argument;
+    const auto call = DirectTransfer(units.at(symbol), units.at(edge.target));
+    Require(call && !call->tail, "missing checked call");
+    Require(edge.write || !example->accesses.empty(), "missing external byte store");
+    const auto anchor = edge.write ? edge.displacement : example->accesses.back().displacement;
+    const auto frame = member_uses::InspectFrame(units.at(symbol).code, call->offset, edge.write, anchor);
+    Require(frame.has_value(), "missing checked alias frame");
+    auto offset = anchor;
+    if (edge.write) {
+      const auto field = std::ranges::find(edge.members, true, &artifact::AddressMember::write);
+      Require(field != edge.members.end() && field->bits == 8 && field->uses.update && !edge.stride,
+              "expected a byte update by the linked writer");
+      offset += edge.callee_displacement + field->displacement;
+    } else {
+      Require(example->accesses.back().bits == 8 && example->accesses.back().write,
+              "expected an external byte store");
+    }
+    Require(offset >= 0 && offset < 64, "unsupported checked write offset");
+    translations.push_back({symbol, index, CheckedTranslation(*probe.source, index, *frame, offset)});
   }
   std::ranges::sort(translations, {}, &Translation::index);
   auto runs = Host(trials, translations, tools.host, tools.include_dir, tools.state);
@@ -2304,7 +2356,7 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 31;
+  report["schema"] = 32;
   report["pointee_calls"]["contract"] = {
       {"verified_pointee_calls", "Linked argument, field operand and independent callee observation."},
       {"exact_pointee_calls", "Every local and remote use and layout agrees, including rejection cases."},
@@ -2338,7 +2390,9 @@ int Main(int argc, char** argv) {
       {"named_local_reloads", "Immutable loaded_addressN defined by the actual stack load after the write."},
       {"consumed_local_reloads", "The linked reader consumes the actual reload directly or through its verified record address."},
       {"unproven_entry_merges", "Local-only caller observations retained with no invented entry projection."},
-      {"limits", "Disjoint trial buffers only. No alias failure or fault injection coverage."}};
+      {"saved_byte_changed", "Host only. A changed saved byte must return false with the actual restored register."},
+      {"saved_byte_preserved", "Host only. An identical byte at the same saved location must allow return."},
+      {"limits", "Guest comparisons use disjoint buffers. Alias probes run on recompiled bodies only, without fault injection."}};
   report["member_uses"]["contract"] = {
       {"scope", "Separate from the 380 original and 100 mutation rows. One bit per member and interpretation."},
       {"member_uses", "Source uses matched at their own anchor, index, field offset, width and direction."},
