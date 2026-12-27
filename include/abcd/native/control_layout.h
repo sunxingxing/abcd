@@ -445,9 +445,9 @@ struct AddressUpdate {
 // the displacement. The name follows this immutable local definition.
 struct CarriedAddress {
   std::uint32_t definition;
-  std::uint64_t displacement;
+  std::int64_t displacement;
 };
-// The ADD owns the argument address. This sparse proof describes a
+// The ADD or SUB owns the argument address. This sparse proof describes a
 // further scalar access in a callee, not a local transfer.
 struct FieldBaseUse {
   std::uint32_t definition;

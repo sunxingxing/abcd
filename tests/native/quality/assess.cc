@@ -2778,6 +2778,20 @@ void CheckSubobjectScoring() {
 
 void CheckInstanceScoring() {
   using cli_fixture::Require;
+  {
+    ReadArgument arg{3, 0, -8, 0};
+    arg.members.push_back({12, 32, true, false});
+    const Json subtract = Json::array({0xd1002003u, 0x14000000u});
+    const Json add = Json::array({0x91002003u, 0x14000000u});
+    Require(instances::Definition(subtract, 4, arg) == 0 && !instances::Definition(add, 4, arg) &&
+                subobjects::FieldBaseType(arg) == "abcd::native::FieldBase<-8,12,32>",
+            "negative caller displacement lost its sign");
+    arg.displacement = 8;
+    arg.callee_displacement = -16;
+    Require(instances::Definition(add, 4, arg) == 0 && !instances::Definition(subtract, 4, arg) &&
+                subobjects::FieldBaseType(arg) == "abcd::native::FieldBase<8,-4,32>",
+            "negative downstream coordinate folded into caller address");
+  }
   // A tail call may pass an unchanged scalar alongside the child address.
   // Neither a missing scalar nor another slot proves this source call.
   auto writer = [](const string& arguments) {

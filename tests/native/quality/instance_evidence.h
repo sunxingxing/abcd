@@ -32,15 +32,15 @@ inline std::optional<std::size_t> Definition(const Json& words, std::size_t call
       continue;
     }
     if ((word & 31u) != reg) continue;
-    if ((word & 0xff800000u) != 0x91000000u || left == 31) return {};
-    const auto amount = ((word >> 10) & 4095u) << ((word & (1u << 22)) ? 12 : 0);
-    if (amount != argument.displacement) return {};
+    if ((word & 0xbf800000u) != 0x91000000u || left == 31) return {};
+    const std::int64_t amount = ((word >> 10) & 4095u) << ((word & (1u << 22)) ? 12 : 0);
+    if ((word & (1u << 30) ? -amount : amount) != argument.displacement) return {};
     return i * 4;
   }
   return {};
 }
 
-// Check the ADD's position relative to every callback and direct call,
+// Check the address definition relative to every callback and direct call,
 // including stack accesses that parameter layouts intentionally omit.
 inline std::vector<string> EvaluationOrder(const Json& words, std::span<const std::size_t> offsets) {
   std::vector<string> operations;

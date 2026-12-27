@@ -16,9 +16,13 @@
 #include <vector>
 
 #include "abcd/artifact/frontend.h"
+#include "abcd/native/address_array.h"
 #include "cli_fixture.h"
 
 namespace {
+static_assert(abcd::native::FieldBase<-8, 12, 32>{4}.address == UINT64_MAX - 3);
+static_assert(abcd::native::FieldBase<16, -8, 64>{UINT64_MAX}.address == 15);
+static_assert(abcd::native::FieldBase<16, -8, 64>::field_offset == -8);
 namespace artifact = abcd::artifact;
 using cli_fixture::Require;
 using std::string;
@@ -147,6 +151,12 @@ std::vector<Example> Examples() {
        {{12, 3, 0, 8, {}, true, false, false}}, {{0, "leaf", 8}}},
       {"negative", Call("sub x3,x0,#8", "leaf"),
        {{8, 3, 0, -8, {}, true, false, false}}, {{0, "leaf", -8}}},
+      {"negative_split", Call("sub x8,x0,#4\nsub x3,x8,#4", "leaf"),
+       {{12, 3, 0, -8, {}, true, false, false}}, {{0, "leaf", -8}}},
+      {"negative_reload", Call("sub x8,x0,#8\nstr x8,[sp,#8]\nldr x3,[sp,#8]", "leaf"),
+       {{16, 3, 0, -8, {}, true, false, false}}, {{0, "leaf", -8}}},
+      {"before_member", Call("add x0,x0,#16", "negative"),
+       {{8, 0, 0, 16, {}, true, false, false}}, {{0, "negative", 8}}},
       {"two_sites", "cbz x2,1f\nadd x3,x0,#8\nb leaf\n1: add x3,x0,#8\nb other_leaf",
        {{8, 3, 0, 8, {}, true, false, false}, {16, 3, 0, 8, {}, true, false, false}},
        {{0, "leaf", 8}, {1, "other_leaf", 8}}},
@@ -289,6 +299,17 @@ void CheckRendering(const string& name, const artifact::Source& source, const Sl
   } else if (name == "middle") {
     ordered({"constu64member_8_address2=", "+8ull;", "s.x3=member_8_address2;", "s.x30=",
              read + "member_8_address2)"});
+  } else if (name == "before_member") {
+    ordered({"FieldBase<16,-8,64>field_base2{address0};", "s.x0=field_base2.address;",
+             "effect_" + std::to_string(slots.at("negative")) + "(s,field_base2.address)"});
+  } else if (name == "negative_reload") {
+    const string load = big ? "s.load_be<64>" : "s.load_le<64>";
+    ordered({"constu64prior_address2=", "-8ull;", "constu64prior_address4=" + load,
+             "s.x3=prior_address4;", read + "prior_address4)"});
+    Require(text.find("FieldBase<") == string::npos, "reloaded pointer bypassed physical memory");
+  } else if (name == "negative") {
+    ordered({"FieldBase<-8,0,64>field_base2{address0};", "s.x3=field_base2.address;",
+             read + "field_base2.address)"});
   } else if (name == "outer") {
     ordered({"constabcd::native::FieldBase<16,8,64>field_base2{address0};",
              "s.x0=field_base2.address;", "s.x30=", effect + "field_base2.address)"});
@@ -367,6 +388,7 @@ void CheckRendering(const string& name, const artifact::Source& source, const Sl
               "recomputed the element instead of using its reload\n" + source.text);
     }
   } else if (name != "two_sites") {
+    Require(text.find("FieldBase<") == string::npos, name + ": unproved field base\n" + source.text);
     Require(text.find("member_") == string::npos && text.find("constu64element") == string::npos,
             name + ": named an unproved definition\n" + source.text);
   }

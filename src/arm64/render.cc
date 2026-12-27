@@ -811,9 +811,11 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
     if (binding.carried_address) {
       const auto& names = plan.carried_addresses;
       const auto it = std::ranges::lower_bound(names, name, {}, &native::CarriedAddress::definition);
-      if (it != names.end() && it->definition == name)
-        return it->displacement ? MemberName(it->displacement, name)
+      if (it != names.end() && it->definition == name) {
+        if (it->displacement < 0) return "prior_address" + to_string(name);
+        return it->displacement ? MemberName(static_cast<std::uint64_t>(it->displacement), name)
                                 : "element" + to_string(name) + "_address";
+      }
     }
     if (binding.member_address) {
       if (binding.array_view) {
@@ -828,7 +830,9 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
       if (binding.element_field_bits)
         return "element_field" + to_string(name) + ".address";
       if (plan.FieldBaseAt(name)) return "field_base" + to_string(name) + ".address";
-      return MemberName(function.graph[name - 1].operation->value, name);
+      const auto& producer = *function.graph[name - 1].operation;
+      if (producer.op == Op::kSub) return "prior_address" + to_string(name);
+      return MemberName(producer.value, name);
     }
     if (binding.element_address) return "element" + to_string(name) + "_address";
     if (binding.loaded_address) return "loaded_address" + to_string(name);
@@ -2278,7 +2282,8 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
   if (binding.member_address) {
     if (const auto* field = plan.FieldBaseAt(index + 1)) {
       if (argument_arrays) argument_arrays->field_base = true;
-      return "const abcd::native::FieldBase<" + to_string(o.value) + ", " + to_string(field->offset) +
+      const auto displacement = (o.op == Op::kSub ? "-" : "") + to_string(o.value);
+      return "const abcd::native::FieldBase<" + displacement + ", " + to_string(field->offset) +
              ", " + to_string(field->bits) + "> field_base" + to_string(index + 1) + "{" + left + "};";
     }
   }

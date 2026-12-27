@@ -307,8 +307,10 @@ struct AddressDefinitions {
     if (argument.displacement) {
       // The local displacement must be one exact operation. In particular,
       // never use a flattened callee offset or the last of two partial adds.
-      if (argument.displacement < 0 || op->op != Op::kAdd || !op->immediate ||
-          op->value != static_cast<std::uint64_t>(argument.displacement)) return false;
+      const bool subtract = argument.displacement < 0;
+      const auto delta = static_cast<std::uint64_t>(argument.displacement);
+      if (op->op != (subtract ? Op::kSub : Op::kAdd) || !op->immediate ||
+          op->value != (subtract ? 0 - delta : delta)) return false;
       member = &bindings[name - 1];
       if (!argument.index.width) {
         if (Input(name - 1, member->left, op->left, argument.base, 64, entry_only)) {
@@ -377,7 +379,7 @@ struct AddressDefinitions {
     auto& binding = layout.scalars.bindings[name - 1];
     if (binding.carried_address) return;
     binding.carried_address = true;
-    layout.carried_addresses.push_back({name, static_cast<std::uint64_t>(displacement)});
+    layout.carried_addresses.push_back({name, displacement});
   }
 
   bool Reload(const artifact::AddressArgument& argument, std::uint32_t name) {
@@ -426,7 +428,7 @@ struct AddressDefinitions {
         forward_word = Arithmetic(argument, name, reg, origin);
         if (projected && origin) {
           const auto& edge = layout.argument_layouts.back();
-          // Preserve both coordinates. The local add produces the call
+          // Preserve both coordinates. The local instruction produces the call
           // operand, while the callee owns any remaining displacement.
           if (edge.elements && edge.displacement >= 0 && !argument.index.width &&
               binding.member_address && !binding.direct_return) {
@@ -459,11 +461,18 @@ struct AddressDefinitions {
   }
 
   bool Mark(const artifact::AddressArgument& argument, std::uint32_t name, const MemberWindow* projected) {
-    if (argument.displacement < 0) return false;
+    // Array and subobject wrappers require forward offsets. Only a
+    // scalar view can describe an argument before its incoming base.
+    if (argument.displacement < 0) {
+      if (!projected || argument.indexed || argument.index.width) return false;
+      const auto& edge = layout.argument_layouts.back();
+      if (edge.elements || edge.observed_members != 1 ||
+          (layout.complete_fields & (1u << argument.base))) return false;
+    }
     const bool forward_word = Operand(argument, name, argument.argument, projected);
     // Only the instruction consuming the entry itself can share its
     // prologue address. A reload must still use the value it returned.
-    if (projected && argument.displacement && !argument.index.width &&
+    if (projected && argument.displacement > 0 && !argument.index.width &&
         !layout.address_fields.empty() && name && name <= layout.scalars.bindings.size()) {
       auto& binding = layout.scalars.bindings[name - 1];
       if (binding.member_address && !binding.left &&
@@ -1323,7 +1332,8 @@ std::vector<artifact::AddressStep> PlanAddressSteps(
       while (i < bases.size() && bases[i].definition == candidate.definition)
         valid &= bases[i++] == candidate;
       if (!valid) binding.element_field_bits = 0;
-      else if (candidate.offset > 0) bases[written++] = candidate;
+      else if (candidate.offset || flow.graph[candidate.definition - 1].operation->op == Op::kSub)
+        bases[written++] = candidate;
     }
     bases.resize(written);
   }

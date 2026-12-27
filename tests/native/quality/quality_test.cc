@@ -2482,7 +2482,7 @@ int Main(int argc, char** argv) {
       {"guest_mutation_buffers", "All external bytes independently predicted from each source write."},
       {"matching_trials", "Returned bits and all 64 buffer bytes. No fault injection or atomicity claim."}};
   report["instance_contract"] = {
-      {"field_base_arguments", "Separate caller ADD and callee field offset with linked operand, index, width and reload evidence."},
+      {"field_base_arguments", "Separate caller ADD or SUB and signed callee field offset with linked operand, index, width and reload evidence."},
       {"published_field_bases", "Verified address bases among all emitted FieldBase declarations."},
       {"element_field_arguments", "One exact scalar field address per eligible indexed call, checked against the linked ADD, operand source and call."},
       {"published_element_fields", "Verified scalar address arguments among all emitted ElementField declarations."},

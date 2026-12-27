@@ -118,14 +118,15 @@ inline string ElementFieldType(const ReadArgument& argument) {
 }
 
 inline string FieldBaseType(const ReadArgument& argument) {
-  if (argument.displacement <= 0 || argument.callee_stride || argument.members.size() != 1)
+  if (!argument.displacement || argument.callee_stride || argument.members.size() != 1 ||
+      (argument.displacement < 0 && argument.stride))
     return {};
   const auto& field = argument.members.front();
   const auto base = argument.callee_displacement;
   using Limits = std::numeric_limits<std::int64_t>;
   if ((base > 0 && field.displacement > Limits::max() - base) ||
       (base < 0 && field.displacement < Limits::min() - base) ||
-      base + field.displacement <= 0) return {};
+      (argument.displacement > 0 && base + field.displacement == 0)) return {};
   return "abcd::native::FieldBase<" + std::to_string(argument.displacement) + "," +
          std::to_string(base + field.displacement) + "," + std::to_string(field.bits) + ">";
 }

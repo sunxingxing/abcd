@@ -231,6 +231,10 @@ void CheckExport(const string& cli) {
       {"mixed_origin", Json::array({instance(20, 0, true)})},
   };
   for (const auto& [name, row] : rows) {
+    if (name == "negative_argument") {
+      const auto text = cli_fixture::Read(std::filesystem::path("out") / row.at("source").get<string>());
+      Require(text.find("FieldBase<-8, 12, 32>") != string::npos, text);
+    }
     if (name == "field_base_shared" || name == "field_base_conflict" || name == "field_base_direct") {
       const auto text = cli_fixture::Read(std::filesystem::path("out") / row.at("source").get<string>());
       Require(row.at("argument_layouts").size() == 2, row.dump());
