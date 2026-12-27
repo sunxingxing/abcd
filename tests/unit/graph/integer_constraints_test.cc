@@ -117,6 +117,20 @@ void CheckMembers(KnownBits actual, unsigned members, unsigned left, unsigned ri
   Require(actual.known == (ones | zeros) && actual.value == ones, __LINE__, left, right);
 }
 
+template <class Shift>
+void CheckShift(KnownBits data, KnownBits count, unsigned left, unsigned right, Shift shift) {
+  unsigned members = 0;
+  for (unsigned x = 0; x < 16; ++x) {
+    if (!(left & (1u << x))) continue;
+    for (unsigned y = 0; y < 16; ++y)
+      if (right & (1u << y)) members |= 1u << shift(x, y % 4);
+  }
+  auto result = data.MaskedShift(4, count, shift);
+  Require(result.Covers(~Word{15}) && !(result.value & ~Word{15}), __LINE__, left, right);
+  result.known &= 15;
+  CheckMembers(result, members, left, right);
+}
+
 void CheckSmallSets() {
   // Enumerate all 3^4 states (unknown, zero or one at each position).
   // An assumption intersects sets. A join abstracts their union, which
@@ -153,6 +167,14 @@ void CheckSmallSets() {
           auto joined = initial;
           joined.Join(alternate);
           CheckMembers(joined, left | right, left, right);
+          CheckShift(initial, alternate, left, right, [](Word x, unsigned n) { return (x << n) & 15; });
+          CheckShift(initial, alternate, left, right, [](Word x, unsigned n) { return x >> n; });
+          CheckShift(initial, alternate, left, right, [](Word x, unsigned n) {
+            return ((x & 8 ? x | ~Word{15} : x) >> n) & 15;
+          });
+          CheckShift(initial, alternate, left, right, [](Word x, unsigned n) {
+            return ((x >> n) | (x << (4 - n))) & 15;
+          });
 
           // Equal constraints do not imply equal operands. Even when the
           // sets coincide, XOR must allow distinct choices of x and y.

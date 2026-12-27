@@ -613,6 +613,13 @@ void RecordIntegerOperands(ScalarPlan& plan, std::size_t size, std::size_t site,
   }
 }
 
+// A logical immediate can fix just the bits consumed by a later shift
+// or branch. Both scalar projections must retain that partial seed.
+bool SeedsIntegerFacts(const Operation& op) {
+  return op.op == Op::kConstant || ScalarTransfer::CancelsInputs(op) ||
+         (op.immediate && (op.op == Op::kAnd || op.op == Op::kOr));
+}
+
 // Shared by the register SSA solver and the scalar return projection.
 // The caller supplies logical operands before extension and shifting.
 ir::KnownBits PartialResult(const Operation& op, ir::KnownBits left, ir::KnownBits right) {
@@ -651,8 +658,13 @@ ir::KnownBits PartialResult(const Operation& op, ir::KnownBits left, ir::KnownBi
     case Op::kLsr:
     case Op::kAsr:
     case Op::kRor:
-      if (!op.immediate && !right.Covers(UINT64_MAX)) break;
-      [[fallthrough]];
+      if (!op.immediate && (op.right_extension.width || op.distance)) break;
+      return left.MaskedShift(op.bits, op.immediate ? KnownBits::Exact(op.value) : right,
+                              [&](std::uint64_t data, unsigned distance) -> std::uint64_t {
+        if (op.bits == 32)
+          return ScalarTransfer::WordOperation<std::uint32_t>(op, static_cast<std::uint32_t>(data), distance);
+        return ScalarTransfer::WordOperation<std::uint64_t>(op, data, distance);
+      });
     case Op::kRev:
     case Op::kReverse16:
     case Op::kReverse32:
@@ -3546,7 +3558,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     else if (last && last->op == Op::kStore) transfer.store = true;
   }
   ScalarPlan plan;
-  bool has_constant = false;
+  bool has_integer_seed = false;
   for (std::size_t i = 0; i < flow.graph.size(); ++i) {
     const auto& point = flow.graph[i];
     if (!point.operation) continue;
@@ -3556,7 +3568,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                           !flow.graph[point.target].operation ||
                           (point.target && !flow.graph[point.target].leader)))
       return {};
-    has_constant |= op.op == Op::kConstant || ScalarTransfer::CancelsInputs(op);
+    has_integer_seed |= SeedsIntegerFacts(op);
     RecordIntegerOperands(plan, flow.graph.size(), i, op, roles, UINT64_MAX);
     if (op.op == Op::kTailCall) {
       if ((!pure && !register_only) || tail == tails.end() || tail->site != i ||
@@ -3725,7 +3737,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       !(facts.inputs & ~convention.inputs)) {
     facts.result_register = convention.result;
     const auto widths = TraceResult(flow, convention.result, roles, tails, plan,
-                                    tails.empty() && has_constant);
+                                    tails.empty() && has_integer_seed);
     if (widths.output && widths.constant) {
       facts.result_bits = widths.output;
       plan.interface_facts = facts;
@@ -3983,7 +3995,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   // Compute demand backwards, then bind the live suffix once in execution
   // order. Effects stop dead-write elimination even when identities survive.
   std::size_t end = graph.size() - 1, first_local = end, first_visible_use = end;
-  bool has_constant = false;
+  bool has_integer_seed = false;
   const Operation* result_op = nullptr;
   // A private version can connect two output registers even when the
   // final write to its register has no consumers. Track uses per version.
@@ -4071,7 +4083,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
           return j < inputs.count && inputs.inputs[j] == convention.result ? value : 0;
         };
         value = ScalarTransfer::Evaluate(op, operand(0), operand(1), operand(2));
-      } else if (pure_result && has_constant) {
+      } else if (pure_result && has_integer_seed) {
         partial = ScalarResultAfter(op, inputs, roles, convention.result, partial);
       }
     }
@@ -4184,7 +4196,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     cross_reads &= ~bit;
     register_only &= !inputs->reads_state;
     if (inputs->reads_state || op.dst != convention.result) pure = false;
-    has_constant |= op.op == Op::kConstant || ScalarTransfer::CancelsInputs(op);
+    has_integer_seed |= SeedsIntegerFacts(op);
     if (!result_op) result_op = &op;
     const auto output = register_only && (overwritten & bit) ? needs[op.dst] : UINT64_MAX;
     RecordIntegerOperands(result, graph.size(), i, op, roles, output);

@@ -144,6 +144,32 @@ struct KnownBits {
     return {};
   }
 
+  // A masked shift/rotate routes each output bit from a single input
+  // bit or a constant. The callback operates at width and zero-extends
+  // the result. It must compose by adding distances below width.
+  template <class Shift>
+  constexpr KnownBits MaskedShift(unsigned width, KnownBits count, Shift shift) const {
+    if (width > 64 || !std::has_single_bit(width)) return {};
+    const auto mask = UINT64_MAX >> (64 - width);
+    const auto fixed = unsigned(count.value & count.known) & (width - 1);
+    unsigned pending = unsigned(~count.known) & (width - 1);
+    if (!fixed && !(known & mask)) return {~mask, 0};
+    auto route = [&](KnownBits input, unsigned distance) {
+      const std::uint64_t low = shift(input.value & input.known & mask, distance);
+      const std::uint64_t high = shift((input.value | ~input.known) & mask, distance);
+      return KnownBits{~(low ^ high), low & high};
+    };
+    auto result = route(*this, fixed);
+    // Routing distributes over bitwise join. Each unknown distance bit
+    // adds one optional stage, without enumerating possible counts.
+    while (pending && (result.known & mask)) {
+      const auto step = pending & (0u - pending);
+      result.Join(route(result, step));
+      pending &= pending - 1;
+    }
+    return result;
+  }
+
   constexpr void Join(KnownBits other) {
     known &= other.known & ~(value ^ other.value);
     value &= known;

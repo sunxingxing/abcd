@@ -69,6 +69,15 @@ std::vector<Probe> IntegerProbes() {
                           {"lsl(", "lsr(", "asr("}});
     }
   }
+  // ASRV preserves the sign bit for every count, including counts
+  // above the operation width. Neither register is an ABI input.
+  result.push_back({"mov w0,#0x80000000\nasrv w0,w0,w1\nlsr w0,w0,#31",
+                    {"return 1u;", "() {"}, {"input1", "s.x1", "asr_masked"}, false, true});
+  result.push_back({"mov x0,#0x8000000000000000\nasrv x0,x0,x1\nlsr x0,x0,#63",
+                    {"return 1ull;", "() {"}, {"input1", "s.x1", "asr_masked"}, false, true});
+  // The low five count bits suffice for W even when value and count alias.
+  result.push_back({"orr x0,x1,#31\nlslv w0,w0,w0\nlsr w0,w0,#31",
+                    {"return 1u;", "() {"}, {"input1", "s.x1", " << "}, false, true});
   // CMP is the final consumer of the first result. One layout bypasses
   // the flag update, but both paths overwrite the register before RET.
   result.push_back({"add x0,x0,x1\ncmp x0,x1\nmov x0,x1",

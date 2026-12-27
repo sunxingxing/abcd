@@ -1959,27 +1959,32 @@ void TestVariableShiftDemand() {
       shift.op = kind;
       for (unsigned source = 0; source < bits; ++source) {
         data.value = std::uint64_t{1} << source;
-        std::uint64_t possible = 0;
+        std::uint64_t possible = 0, guaranteed = UINT64_MAX;
         for (unsigned n = 0; n < bits; ++n) {
+          std::uint64_t shifted;
           if (kind == Op::kLsl)
-            possible |= data.value << n;
+            shifted = data.value << n;
           else if (kind == Op::kRor)
-            possible |= std::uint64_t{1} << ((source + bits - n) % bits);
+            shifted = std::uint64_t{1} << ((source + bits - n) % bits);
           else if (kind == Op::kAsr && source + 1 == bits)
-            possible |= UINT64_MAX << (source - n);
+            shifted = UINT64_MAX << (source - n);
           else
-            possible |= data.value >> n;
+            shifted = data.value >> n;
+          possible |= shifted;
+          guaranteed &= shifted;
         }
         for (unsigned bit = 0; bit < bits; ++bit) {
           mask.value = std::uint64_t{1} << bit;
           const auto plan = native::PlanScalarLocals(
               graph, arm64::kRegisters, abi::Aapcs64::scalar);
-          const bool reaches = possible & mask.value;
+          // The sign bit of a negative ASR source stays set for every
+          // count. A reachable one alone does not imply input dependence.
+          const bool varies = (possible ^ guaranteed) & mask.value;
           CHECK(plan.interface_facts.result_bits == bits);
-          CHECK(plan.interface_facts.inputs == (reaches ? 2u : 0u));
+          CHECK(plan.interface_facts.inputs == (varies ? 2u : 0u));
           CHECK(!plan.interface_facts.wide_inputs);
-          CHECK(plan.constant_result.has_value() == !reaches);
-          if (!reaches) CHECK(*plan.constant_result == 0);
+          CHECK(plan.constant_result.has_value() == !varies);
+          if (!varies) CHECK(*plan.constant_result == (guaranteed & mask.value));
         }
       }
     }
@@ -2581,6 +2586,17 @@ void TestPartialScalarTransfers() {
   CHECK(!result(6));
   CHECK(result(60) == 7);  // Zero fill begins at bit 60.
   CHECK(!result(59));
+
+  // Only the low five bits of the count are fixed. A word shift
+  // by 31 moves bit 0 to bit 31, whereas X0 may shift by 31 or 63.
+  seed.op = Op::kOr;
+  seed.value = 31;
+  p[1].operation.emplace(Op::kLsl, 32, 0, 0, 0);
+  CHECK(result(31) == 8);
+  CHECK(result(32) == 7);
+  p[1].operation.emplace(Op::kLsl, 64, 0, 0, 0);
+  CHECK(!result(31));
+  CHECK(result(30) == 7);
 
   for (auto kind : {Op::kAdd, Op::kSub}) {
     const bool add = kind == Op::kAdd;
@@ -6591,6 +6607,19 @@ void TestPartialRegisterProofs() {
     test.value = 0x80;
     CHECK(!target());
   }
+
+  // X3 contains a variable shift distance. The high bits cannot affect
+  // the target. Varying a consumed bit must withdraw the target proof.
+  mask.value = ~std::uint64_t{63};
+  force.value = 2;
+  p[2].operation.emplace(Op::kConstant, 64, 5).value = 64;
+  p[3].operation.emplace(Op::kLsl, 64, 4, 5, 3);
+  p[5].operation.emplace(Op::kNop, 64);
+  p[6].operation.emplace(Op::kNop, 64);
+  call.left = 4;
+  CHECK(target() == 256);
+  mask.value |= 1;
+  CHECK(!target());
 }
 
 void TestPointerDifference() {
