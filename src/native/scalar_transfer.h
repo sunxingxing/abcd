@@ -58,6 +58,11 @@ struct ScalarTransfer {
     if (op.bits != 32 && op.bits != 64) return {};
     switch (op.op) {
       case Op::kSignedField:
+        // An arithmetic right shift reads the original sign bit, unlike
+        // extraction of an interior signed field. A one-bit remainder
+        // is a sign mask and does not establish an arithmetic use.
+        if (!operand && !op.immediate && op.ArithmeticRightImmediate() && op.field.width > 1)
+          uses.Observe(op.bits, Interpretation::kSigned);
         // Only a low prefix can carry the entry's integer identity.
         // A shifted insertion may still sign-fill above the placed field.
         if (!operand && !op.immediate && !op.field.source &&

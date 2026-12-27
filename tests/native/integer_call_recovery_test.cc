@@ -47,6 +47,10 @@ std::vector<Example> Examples() {
   const Uses aggregate{{0, 64, true, false}, {1, 64, true, false}, {2, 64, false, true}};
 
   return {
+      {"shift_relay", "b shift_caller", 4, {}, {{2, 64, true, false}}, std::nullopt},
+      {"shift_caller", Call("shift_leaf", "mov x0,x2"), 4, {}, {{2, 64, true, false}}, std::nullopt},
+      {"shift_narrow", Call("shift_leaf", "mov w0,w2"), 4, {}, {}, std::nullopt},
+      {"shift_leaf", "asr x0,x0,#4\nret", 1, {{0, 64, true, false}}, {}, std::nullopt},
       // Callers precede their targets. A reverse sweep sees the same proofs
       // through already published summaries, without borrowing a leaf Source.
       {"outer", "b middle", 3, {}, signed_words, signed_pair},

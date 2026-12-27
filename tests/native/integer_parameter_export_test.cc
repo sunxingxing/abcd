@@ -59,6 +59,7 @@ constexpr Example examples[] = {
                       ".inst 0x7442c061\nmov x0,#3\nret\nmov x0,#7\nret"},
     {"neutral", "add x0,x1,x2\nret"},
     {"extend_half", "sxth x0,w3\nret"},
+    {"shift_signed", "asr w0,w3,#17\nret"},
     {"forward_half", "mov w3,w1\nb extend_half"},
     {"truncate_half", "sxth x0,w3\nand x0,x0,#65535\nret"},
     {"address_index", "ldrsb x0,[x3,w2,sxtw]\nret"},
@@ -109,6 +110,7 @@ void CheckExport(const string& cli) {
   };
   check("signed_divide", Json::array({Use(1, 64, true, false), Use(7, 64, true, false)}));
   check("extend_half", Json::array({Use(3, 16, true, false)}));
+  check("shift_signed", Json::array({Use(3, 32, true, false)}));
   check("extended_output", Json::array({Use(1, 32, true, false)}));
   auto computation = [&](const string& name, const string& type, const string& parameters,
                          const string& arguments, const string& body) {

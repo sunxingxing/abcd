@@ -33,6 +33,8 @@ struct Probe {
   bool scalar = false;
   unsigned shift_width = 0;
   bool uses_count = false;
+  enum class ShiftUse { Unchecked, Mask, SignedWord, SignedLong };
+  ShiftUse shift_use = ShiftUse::Unchecked;
 };
 
 // The body precedes the loop header in physical order. In the third
@@ -68,8 +70,10 @@ std::vector<Probe> IntegerProbes() {
     const string consume = "\nadds " + reg + "0," + reg + "9," + reg + "1";
     result.push_back({"asr " + operands + "#" + distance + consume,
                       {view, " >> " + distance + ")", "sign_mask"}, {" ^ 1u"}});
+    result.back().shift_use = Probe::ShiftUse::Mask;
     result.push_back({"asr " + operands + "#7" + consume,
                       {view, " >> 7)"}, {"sign_mask"}});
+    result.back().shift_use = reg == "w" ? Probe::ShiftUse::SignedWord : Probe::ShiftUse::SignedLong;
     result.push_back({"sbfx " + operands + "#7,#1" + consume,
                       {" >> 7", " & 1u"}, {"sign_mask", view}});
     result.push_back({"lsr " + operands + "#" + distance + consume,
@@ -380,6 +384,17 @@ Exported Export(const string& cli, const string& directory, bool profile) {
                 row.contains("source") && !row.contains("refused") &&
                 row.contains("scalar_projection") == probes[i].scalar,
             row.dump());
+    if (const auto use = probes[i].shift_use; use != Probe::ShiftUse::Unchecked) {
+      if (use == Probe::ShiftUse::Mask) {
+        Require(!row.contains("integer_parameter_uses"), row.dump());
+      } else {
+        const unsigned bits = use == Probe::ShiftUse::SignedWord ? 32 : 64;
+        const Json expected = Json::array({{{"register", 0}, {"bits", bits},
+                                            {"signed", true}, {"unsigned", false}}});
+        Require(row.contains("integer_parameter_uses") && row.at("integer_parameter_uses") == expected,
+                row.dump());
+      }
+    }
     if (const auto bits = probes[i].shift_width) {
       Json args = Json::array({{{"register", 0}, {"bits", bits}}});
       if (probes[i].uses_count) args.push_back({{"register", 1}, {"bits", 32}});

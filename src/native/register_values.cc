@@ -631,7 +631,12 @@ void RecordIntegerOperands(ScalarPlan& plan, std::size_t size, std::size_t site,
     const auto end = extended ? op.distance + op.right_extension.width
                               : op.field.destination + op.field.width;
     const auto result_mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
-    operands[extended ? 1 : 0] = ((output & result_mask) >> end) ? use : ir::IntegerUses{};
+    const auto demanded = output & result_mask;
+    // A mask of just the sign and its replicas is not evidence that
+    // the shifted magnitude participates in a signed calculation.
+    const bool magnitude = !op.ArithmeticRightImmediate() ||
+                           (demanded & ((std::uint64_t{1} << (end - 1)) - 1));
+    operands[extended ? 1 : 0] = magnitude && (demanded >> end) ? use : ir::IntegerUses{};
     return;
   }
   if (op.op == Op::kCompareBranch) {

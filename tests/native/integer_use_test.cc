@@ -244,6 +244,12 @@ void CheckFieldPrefixes() {
             op.field.source = wrap ? 0 : rotate;
             op.field.destination = wrap ? bits - rotate : 0;
             op.field.width = end + 1 - op.field.source;
+            if (op.field.source) {
+              const auto expected = kind == Op::kSignedField && end == bits - 1 &&
+                                    op.field.source < bits - 1 ? Single(bits, kSigned) : IntegerUses{};
+              Check(ScalarTransfer::IntegerUsesFor(op, 0) == expected);
+              Check(ScalarTransfer::IntegerUsesFor(op, 1).Empty());
+            }
             const auto copy = ScalarTransfer::PreservedPrefix(op);
             if (!copy.bits) continue;
             ++verified;
