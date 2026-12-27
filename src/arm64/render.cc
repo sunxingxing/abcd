@@ -825,6 +825,8 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
       if (const auto* use = plan.SubobjectAt(name - 1);
           use && use->kind != native::SubobjectUse::Kind::kRecord)
         return ChildValue(name) + ".address";
+      if (binding.element_field_bits)
+        return "element_field" + to_string(name) + ".address";
       return MemberName(function.graph[name - 1].operation->value, name);
     }
     if (binding.element_address) return "element" + to_string(name) + "_address";
@@ -2267,6 +2269,10 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
   const auto* child = binding.member_address ? plan.SubobjectAt(index) : nullptr;
   if (child && child->kind != native::SubobjectUse::Kind::kRecord)
     return DeclareSubobject(plan, *child, left);
+  if (binding.element_field_bits)
+    return "const abcd::native::ElementField<" + to_string(o.value) + ", " +
+           to_string(binding.element_field_bits) + "> element_field" + to_string(index + 1) +
+           "{" + left + "};";
   const auto& entry = function.layout.stateful;
   const artifact::ParameterLayout* element = nullptr;
   // Express a proven subscript in bytes. Keep unsigned 64-bit arithmetic,

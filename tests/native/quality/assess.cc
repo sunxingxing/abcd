@@ -1091,6 +1091,7 @@ ChildDeclarations InspectGuestFields(Json& row, const Example& example, string_v
     if (token == "#" && text.starts_with(array_header.substr(1))) ++array_includes;
     if (token == "#" && text.starts_with(instances::Syntax::header.substr(1))) ++declarations_seen.syntax.headers;
     if (token == "GuestSubobject") ++declarations_seen.syntax.declarations;
+    if (token == "ElementField") ++declarations_seen.syntax.element_fields;
     types += token == "GuestField";
     words.push_back(token);
   }
@@ -1355,6 +1356,39 @@ void ScoreSubobjects(Json& row, const Example& example, const Source* source,
   metrics["published_subobject_declarations"] = Score{views.matched, declarations.published}.Report();
   metrics["subobject_arguments"] = arguments.Report();
   metrics["subobject_reloads"] = reloads.Report();
+}
+
+// The catalog supplies width, offset and index. The linked code supplies
+// the definition site. The emitted address must reach that exact call.
+void ScoreElementFields(Json& row, const Example& example, const Source* source,
+                        const instances::Syntax& syntax) {
+  Score fields;
+  auto score = [&](const ReadArgument& argument, std::size_t position) {
+    const auto type = subobjects::ElementFieldType(argument);
+    if (type.empty()) return;
+    ++fields.total;
+    if (!source || !source->text.starts_with("#include \"abcd/native/address_array.h\"") ||
+        !row.contains("expected_argument_layouts") || !row.contains("linked_words") ||
+        !row.contains("assessment")) return;
+    const auto& edge = row.at("expected_argument_layouts").at(position);
+    if (edge.at("matched") != true || edge.at("site").is_null()) return;
+    const auto site = instances::Definition(row.at("linked_words"), edge.at("site").get<std::size_t>(), argument);
+    if (!site) return;
+    const auto& evaluation = row.at("assessment");
+    const auto& use = example.read_pair ? evaluation.at("read_arguments").at(position)
+                                        : evaluation.at("address_expression");
+    const auto& field = use.at("instance");
+    if (field.at("type") == type && field.at("name") == "element_field" + std::to_string(*site / 4 + 1) &&
+        field.at("verified") == true && use.at(example.read_pair ? "verified" : "consumed") == true &&
+        use.at(example.read_pair ? "consumes_reload" : "member_from_reload") == (row.at("optimization") == "-O0"))
+      ++fields.matched;
+  };
+  if (example.read_argument) score(*example.read_argument, 0);
+  if (example.read_pair)
+    for (std::size_t i = 0; i < example.read_pair->calls.size(); ++i)
+      score(example.read_pair->calls[i], i);
+  row["metrics"]["element_field_arguments"] = fields.Report();
+  row["metrics"]["published_element_fields"] = Score{fields.matched, syntax.element_fields}.Report();
 }
 
 // A proved frame join passes a complete address reloaded after two ADDs.
@@ -3568,6 +3602,7 @@ void AssessGuestFields(Json& row, const Example& example, const Source* source,
   const auto text = source ? string_view(source->text) : string_view{};
   const auto declarations = InspectGuestFields(row, example, text, forest, source, stable);
   ScoreSubobjects(row, example, source, forest, declarations);
+  ScoreElementFields(row, example, source, declarations.syntax);
   ScoreInstances(row, example, source, forest, declarations.syntax);
 }
 

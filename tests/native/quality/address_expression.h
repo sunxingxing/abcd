@@ -60,7 +60,8 @@ struct AddressExpression {
       if (line.size() > 5 && line.front() == "const" && line.back() == "}" &&
           line[line.size() - 3] == "{" && Join(line.subspan(1, line.size() - 5)) == type) {
         const auto id = line[line.size() - 4];
-        if (!name.empty() || scope != 1 || !Numbered(id, "child")) {
+        const auto prefix = type.starts_with("abcd::native::ElementField<") ? "element_field" : "child";
+        if (!name.empty() || scope != 1 || !Numbered(id, prefix)) {
           valid = false;
           return {};
         }

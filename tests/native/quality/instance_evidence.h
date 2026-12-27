@@ -62,6 +62,7 @@ inline std::vector<string> EvaluationOrder(const Json& words, std::span<const st
 
 struct Syntax {
   std::size_t headers = 0, declarations = 0;
+  std::size_t element_fields = 0;
   bool ordered = false;
   std::vector<string> operations;
 

@@ -398,7 +398,7 @@ struct AddressDefinitions {
   // immutable full-width copies only. A mutable name is never a proof
   // even when its current inputs all have the same address expression.
   bool Operand(const artifact::AddressArgument& argument, std::uint32_t name, unsigned reg,
-               bool projected = false) {
+               const MemberWindow* projected = nullptr) {
     bool forward_word = false;
     copies.clear();
     auto& bindings = layout.scalars.bindings;
@@ -437,6 +437,14 @@ struct AddressDefinitions {
               binding.array_view = 1 + (shape - shapes.begin());
           } else if (!edge.elements && edge.observed_members >= 2) {
             members.push_back({layout.argument_layouts.size() - 1, name - 1, *origin});
+          } else if (!edge.elements && argument.index.width && !edge.displacement &&
+                     !edge.first_displacement && binding.member_address && !binding.direct_return &&
+                     !(layout.complete_fields & (1u << argument.base))) {
+            // Project already checked the member's exact offset and width.
+            // Arithmetic proved this ADD consumes the actual selected element.
+            const auto width = (*projected->fields)[edge.first_member].bits;
+            if (width == 8 || width == 16 || width == 32 || width == 64)
+              binding.element_field_bits = width;
           }
         }
         if (!binding.member_address && !binding.element_address) return false;
@@ -447,7 +455,7 @@ struct AddressDefinitions {
     return forward_word;
   }
 
-  bool Mark(const artifact::AddressArgument& argument, std::uint32_t name, bool projected) {
+  bool Mark(const artifact::AddressArgument& argument, std::uint32_t name, const MemberWindow* projected) {
     if (argument.displacement < 0) return false;
     const bool forward_word = Operand(argument, name, argument.argument, projected);
     // Only the instruction consuming the entry itself can share its
@@ -1248,7 +1256,7 @@ std::vector<artifact::AddressStep> PlanAddressSteps(
     if (accepted & base) steps.push_back({i, point.target});
     const auto projection = parents[argument.base].Project(call, argument, i, point.target,
                                                            layout.argument_layouts);
-    const bool projected = projection != MemberWindow::Projection::kAbsent;
+    const auto* projected = projection == MemberWindow::Projection::kAbsent ? nullptr : &parents[argument.base];
     // Check the selector at its owner. Only a projected callee term or
     // its complete element summary can certify a nonlocal selection.
     if (!argument.index.width && argument.indexed) {

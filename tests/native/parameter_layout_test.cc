@@ -810,13 +810,13 @@ void CheckElements(const Example& example, const artifact::Source& source,
   }
   const bool offset = name == "element_offsets";
   const string element = reload ? "element4_address" : "element5_address";
-  const string argument = offset ? "member_4_address6" : element;
+  const string argument = offset ? "element_field6.address" : element;
   const auto word = call("read_word", argument);
   Require(text.find(element + "=" + access + "[index2];") < word &&
               first < word && word < second,
           name + ": wrong first element or call order\n" + source.text);
   if (offset)
-    Require(text.find(argument + "=" + element + "+4ull;") < word,
+    Require(text.find("constabcd::native::ElementField<4,32>element_field6{" + element + "};") < word,
             name + ": lost the actual member displacement\n" + source.text);
   const string next = offset || reload ? "element8_address" : "element7_address";
   const auto wide = call("read_wide", next);

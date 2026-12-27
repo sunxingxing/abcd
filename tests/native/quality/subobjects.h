@@ -109,13 +109,21 @@ inline Forest Expected(const Example& example) {
   return Nest(std::move(candidates));
 }
 
+inline string ElementFieldType(const ReadArgument& argument) {
+  if (!argument.stride || argument.displacement <= 0 || argument.callee_displacement ||
+      argument.callee_stride || argument.members.size() != 1 || argument.members.front().displacement)
+    return {};
+  return "abcd::native::ElementField<" + std::to_string(argument.displacement) + "," +
+         std::to_string(argument.members.front().bits) + ">";
+}
+
 // Derive the path from source windows, not the published parent chain.
 // A flattened displacement with the same sum is a different view.
 inline string InstanceType(const Forest& forest, const ReadArgument& argument) {
   auto it = std::ranges::find_if(forest, [&](const Node& node) {
     return node.base == argument.base && node.begin == argument.displacement;
   });
-  if (it == forest.end()) return {};
+  if (it == forest.end()) return ElementFieldType(argument);
   string path;
   const Node* node = &*it;
   while (node) {

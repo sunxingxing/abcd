@@ -84,6 +84,14 @@ std::vector<Example> Examples() {
        {{0, 0, 0, 0, {}, true, false, true}}, {{0, "indexed", 8}}},
       {"indexed", Call("add x8,x0,w1,uxtw #4\nadd x3,x8,#8", "leaf"),
        {{12, 3, 0, 8, scaled, true, false, false}}, {{0, "leaf", 8}}},
+      {"indexed_byte", Call("add x8,x0,w1,sxtw #4\nadd x3,x8,#15", "byte_at_start"),
+       {{12, 3, 0, 15, signed_word, true, false, false}}, {{0, "byte_at_start", 15}}},
+      {"byte_at_start", "ldrb w0,[x3]\nret", {}, {}},
+      {"indexed_half", Call("add x8,x0,w1,uxtw #4\nadd x3,x8,#14", "half_at_start"),
+       {{12, 3, 0, 14, scaled, true, false, false}}, {{0, "half_at_start", 14}}},
+      {"half_at_start", "ldrh w0,[x3]\nret", {}, {}},
+      {"indexed_container", Call("add x8,x0,w1,uxtw #4\nadd x3,x8,#8", "word_leaf"),
+       {{12, 3, 0, 8, scaled, true, false, false}}, {{0, "word_leaf", 8}}},
       {"full_width", Call("add x8,x0,x1,sxtx #4\nadd x3,x8,#8", "leaf"),
        {{12, 3, 0, 8, {1, 64, false, 16}, true, false, false}}, {{0, "leaf", 8}}},
       {"spilled", "sub sp,sp,#32\nstr x30,[sp,#16]\nstr x0,[sp,#8]\nstr w1,[sp,#4]\n"
@@ -285,18 +293,28 @@ void CheckRendering(const string& name, const artifact::Source& source, const Sl
     ordered({"constu64member_16_address2=", "+16ull;", "s.x0=member_16_address2;", "s.x30=",
              effect + "member_16_address2)"});
     Require(text.find("member_24_") == string::npos, "composed displacement used locally");
+  } else if (name == "indexed_byte" || name == "indexed_half") {
+    const bool byte = name == "indexed_byte";
+    const string helper = "read_" + std::to_string(slots.at(byte ? "byte_at_start" : "half_at_start"));
+    ordered({"constu64element2_address=", byte ? "ElementField<15,8>" : "ElementField<14,16>",
+             "element_field3{element2_address};", "s.x3=element_field3.address;",
+             helper + "(s,element_field3.address)"});
+  } else if (name == "indexed_container") {
+    Require(text.find("ElementField<") == string::npos, "callee adds four more bytes to the argument");
+    ordered({"constu64member_8_address3=element2_address+8ull;", "s.x3=member_8_address3;",
+             "read_" + std::to_string(slots.at("word_leaf")) + "(s,member_8_address3)"});
   } else if (name == "indexed" || name == "full_width") {
     ordered({"AddressArray<16>array0{address0}", "constu64element2_address=array0[index1];",
              "s.x8=element2_address;",
-             "constu64member_8_address3=element2_address+8ull;", "s.x3=member_8_address3;",
-             "s.x30=", read + "member_8_address3)"});
+             "constabcd::native::ElementField<8,64>element_field3{element2_address};", "s.x3=element_field3.address;",
+             "s.x30=", read + "element_field3.address)"});
   } else if (name == "spilled") {
     const string load = big ? "s.load_be<" : "s.load_le<";
     ordered({"stack_24_value5=" + load + "64>", "stack_28_value6=", load + "32>",
              "constu64element7_address=abcd::native::AddressArray<16>{stack_24_value5}[stack_28_value6];",
              "s.x8=element7_address;",
-             "constu64member_8_address8=element7_address+8ull;", "s.x3=member_8_address8;",
-             "s.x30=", read + "member_8_address8)", load + "64>"});
+             "constabcd::native::ElementField<8,64>element_field8{element7_address};", "s.x3=element_field8.address;",
+             "s.x30=", read + "element_field8.address)", load + "64>"});
     const auto element = text.find("constu64element7_address=");
     const auto definition = text.substr(element, text.find(';', element) - element);
     Require(text.find("#include\"abcd/native/address_array.h\"") != string::npos &&

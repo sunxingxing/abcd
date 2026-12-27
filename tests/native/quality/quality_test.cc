@@ -2480,6 +2480,8 @@ int Main(int argc, char** argv) {
       {"guest_mutation_buffers", "All external bytes independently predicted from each source write."},
       {"matching_trials", "Returned bits and all 64 buffer bytes. No fault injection or atomicity claim."}};
   report["instance_contract"] = {
+      {"element_field_arguments", "One exact scalar field address per eligible indexed call, checked against the linked ADD, operand source and call."},
+      {"published_element_fields", "Verified scalar address arguments among all emitted ElementField declarations."},
       {"scope", "All 380 rows. Address instances replace scalar ADD definitions outside record views."},
       {"instance_sites", "Full-width immediate ADD definitions reaching the linked argument slot."},
       {"instance_headers", "Each translation includes guest_subobject.h once after array and field headers."},
@@ -3048,6 +3050,8 @@ int Main(int argc, char** argv) {
     require_layout(key, 72);
   require_layout("instance_memory_order", 90);
   require_layout("instance_reloads", 20);
+  require_layout("element_field_arguments", 20);
+  require_layout("published_element_fields", 20);
   for (const auto& row : report.at("functions")) {
     const bool forwarded = row.contains("product_call");
     const bool joined = row.contains("join_case");

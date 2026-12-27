@@ -1594,10 +1594,10 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
     const auto index = text.find("s.load_le<32>(", first_call);
     const auto base = text.find("s.load_le<64>(", index);
     const auto second = text.find("element8_address=abcd::native::AddressArray<16>{", base);
-    const auto member = text.find("member_8_address9=element8_address+8ull;", second);
+    const auto member = text.find("ElementField<8,64>element_field9{element8_address};", second);
     Require(first < first_call && first_call < index && index < base &&
                 base < second && second < member &&
-                text.find("(s,member_8_address9)", member) != string::npos,
+                text.find("(s,element_field9.address)", member) != string::npos,
             symbol + ": missing ordered element and member computations\n" + source.text);
     return;
   }

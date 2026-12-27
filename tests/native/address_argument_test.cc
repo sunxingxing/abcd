@@ -122,19 +122,19 @@ void Check(const Example& example, const artifact::Source& source) {
     Require(source.address_fields.empty() && source.text.find("InputElement") == string::npos,
             example.symbol + ": address forwarding invented a local record\n" + source.text);
   if (example.symbol == "scaled_field") {
+    const auto member = source.text.find("ElementField<8, 64> element_field3{element2_address};");
     Require(source.text.find("AddressArray<16> array1{address1}") != string::npos &&
-                source.text.find("element2_address = array1[index2]") <
-                    source.text.find("member_8_address3 = element2_address + 8ull") &&
-                source.text.find("member_8_address3 = element2_address + 8ull") != string::npos &&
+                source.text.find("element2_address = array1[index2]") < member &&
+                member != string::npos && source.text.find("(s, element_field3.address);", member) != string::npos &&
                 source.stateful.ParameterBits(2) == 32, "missing word subscript\n" + source.text);
   } else if (example.symbol == "word_field") {
     const auto publish = source.text.find("s.x8 = index2;");
     const auto element = source.text.find("element3_address = array1[index2];");
-    const auto member = source.text.find("member_8_address4 = element3_address + 8ull;");
+    const auto member = source.text.find("ElementField<8, 64> element_field4{element3_address};");
     Require(source.text.find("AddressArray<32> array1{address1}") != string::npos &&
                 source.stateful.ParameterBits(2) == 32 && source.text.find("value2") == string::npos &&
                 publish == source.text.rfind("s.x8 = index2;") && publish < element && element < member &&
-                member != string::npos && source.text.find("(s, member_8_address4);", member) != string::npos,
+                member != string::npos && source.text.find("(s, element_field4.address);", member) != string::npos,
             "lost the zero-extended input or its publication\n" + source.text);
   } else if (example.symbol == "negative_stride") {
     Require(source.text.find("AddressArray<8> array1{address1}") != string::npos &&

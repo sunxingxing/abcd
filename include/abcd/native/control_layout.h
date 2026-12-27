@@ -116,6 +116,8 @@ struct ScalarBinding {
   // One-based immutable ABI input shared by distinct subscript producers.
   // Only the base is common. Each site still evaluates its own index.
   std::uint8_t entry_array : 4 = 0;
+  // One observed scalar at the exact address passed from an indexed ADD.
+  std::uint8_t element_field_bits = 0;
   // The caller proves single use and adjacency. Substitution must not
   // suppress a state write, an output or a shared Phi initializer.
   bool CanSubstitute(std::uint32_t definition, const ScalarBinding& consumer) const {
