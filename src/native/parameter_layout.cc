@@ -1151,12 +1151,16 @@ void ProjectJoinedBases(const Flow& flow, const RegisterRoles& roles, ControlLay
       layout.returned_addresses.push_back({offset, point.target, result_register});
     }
     std::ranges::sort(view.calls);
-    if (view.accesses.size() > 1) {
+    const auto stride = view.accesses.front().index.Stride();
+    if (stride || view.accesses.size() > 1) {
       order.clear();
       for (const auto& access : view.accesses) order.push_back(&access);
       std::ranges::sort(order, {}, [](auto* item) { return item->member.displacement; });
-      auto members = CollectPointeeMembers(order, 0);
-      if (members.size() > 1) {
+      auto members = CollectPointeeMembers(order, stride);
+      // An indexed transfer can use a scalar field view only when all
+      // observations agree on its width, leading offset and element step.
+      if (stride ? members.size() == 1 && !members.front().displacement : members.size() > 1) {
+        view.stride = stride;
         view.members = std::move(members);
         for (const auto& access : view.accesses)
           layout.joined_fields.push_back({access.offset, layout.joined_pointees.size()});

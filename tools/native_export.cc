@@ -135,6 +135,7 @@ void DescribeLocalAddressUses(Json& row, const artifact::Source& source) {
   }
   for (const auto& view : source.joined_pointees) {
     Json item{{"calls", view.calls}};
+    if (view.stride) item["stride_bytes"] = view.stride;
     for (const auto& use : view.accesses) {
       auto access = DescribeMember(use.member);
       access["offset"] = use.offset;

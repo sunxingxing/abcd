@@ -222,16 +222,27 @@ void CheckRegisterJoins(const string& cli, const string& compiler) {
   emit("table", "ldr x0,[x0,#16]\nret");
   emit("indexed", "str x30,[sp,#-32]!\ncbz x1,1f\nbl table\nb 2f\n1: bl table\n"
        "2: mov x3,#4\nldr w0,[x0,x3,lsl #2]" + end);
+  const string indexed = "str x30,[sp,#-32]!\ncbz x1,1f\nbl table\nb 2f\n"
+                         "1: add x0,x0,#8\nbl table\n2: ldr x30,[sp],#32\n";
+  emit("indexed_update", indexed + "mov x3,#-1\nldr w2,[x0,w3,sxtw #2]\n"
+       "mov x3,#2\nmovk x3,#1,lsl #32\nstr w2,[x0,w3,uxtw #2]\n"
+       "mov x3,#3\nldrsw x0,[x0,x3,lsl #2]\nret");
+  // Different step, fixed plus dynamic, and a transfer wider than its step.
+  const string incompatible = "str x30,[sp,#-32]!\ncbz x1,1f\nbl other\nb 2f\n"
+                              "1: bl other\n2: mov x3,#2\n";
+  emit("mixed_steps", incompatible + "ldrb w2,[x0,x3]\nldr w0,[x0,x3,lsl #2]" + end);
+  emit("mixed_fixed", incompatible + "ldr w2,[x0,#8]\nldr w0,[x0,x3,lsl #2]" + end);
+  emit("short_step", incompatible + "ldr w0,[x0,x3]" + end);
   assembly.close();
   LinkSample("make");
   RunChecked({cli, "d", "--json", "sample", "-o", "registers"});
   const auto rows = Json::parse(Read("registers/manifest.json")).at("entries");
-  Require(rows.size() == 10, rows.dump());
+  Require(rows.size() == 14, rows.dump());
   const auto& table = rows[8];
   Require(table.contains("return_address_uses") &&
           table["return_address_uses"]["layout"] == "array" &&
           table["return_address_uses"]["stride_bytes"] == 4 &&
-          table["return_address_uses"]["sites"].size() == 2 &&
+          table["return_address_uses"]["sites"].size() == 4 &&
           table["return_address_uses"]["unclassified"] == 0, table.dump() + rows[9].dump());
   Require(rows[7].value("refused", "") == "link_register_modified" &&
           rows[7].at("checked_return").contains("joined_pointees") &&
@@ -249,6 +260,20 @@ void CheckRegisterJoins(const string& cli, const string& compiler) {
     return Read(std::filesystem::path("registers") / row.at("source").get<string>());
   };
   const auto body = code(good);
+  const auto update = code(rows[10]);
+  Require(update.find("].load_signed_le<64>(s)") != string::npos &&
+          update.find("].store_le(s,") != string::npos, update);
+  for (auto i : {9, 10}) {
+    const auto& array = rows[i].at("joined_pointees").front();
+    Require(array.value("stride_bytes", 0) == 4 && array.at("members").size() == 1 &&
+            code(rows[i]).find("abcd::native::GuestArray<32>{") != string::npos &&
+            code(rows[i]).find("JoinedRecord") == string::npos, code(rows[i]));
+  }
+  for (auto i : {11, 12, 13}) {
+    const auto& rejected = rows[i].at("joined_pointees").front();
+    Require(!rejected.contains("stride_bytes") && !rejected.contains("members") &&
+            code(rows[i]).find("GuestArray<") == string::npos, rows[i].dump());
+  }
   Require(body.find(".field_12.load_le(s)") != string::npos &&
           body.find(".field_16.store_le(s,") != string::npos &&
           body.find(".field_20.load_le(s)") != string::npos &&
@@ -262,42 +287,52 @@ void CheckRegisterJoins(const string& cli, const string& compiler) {
 using u64 = std::uint64_t;
 using u32 = std::uint32_t;
 struct RegisterState {
-  u64 x0 = 8, x1 = 0, x2 = 0, x30 = 71, sp = 256;
+  u64 x0 = 8, x1 = 0, x2 = 0, x3 = 0, x30 = 71, sp = 256;
+  bool indexed = false;
   unsigned step = 0, fault = 0;
   u64 base() const { return x1 ? 128 : 512; }
   template<unsigned Bits> u64 load_le(u64 address, bool stack, bool tagged) {
     switch (++step) {
-      case 2: if (!stack && tagged && Bits == 64 && address == (x1 ? 8 : 16)) return base(); break;
+      case 2: if (!stack && tagged && Bits == 64 &&
+                  address == (x1 ? 8 : 16) + (indexed ? 16 : 0)) return base(); break;
       case 3: if (stack && tagged && Bits == 64 && address == 224) return 71; break;
-      case 4: if (!stack && tagged && Bits == 32 && address == base() + 12) return 42; break;
-      case 6: if (!stack && tagged && Bits == 32 && address == base() + 20) {
+      case 4: if (!stack && tagged && Bits == 32 && address == (indexed ? base() - 4 : base() + 12))
+                return 42;
+              break;
+      case 6: if (!stack && tagged && Bits == 32 && address == base() + (indexed ? 12 : 20)) {
         if (fault == 6) throw step;
-        return 99;
+        return indexed ? 0x80000063u : 99u;
       } break;
     }
     std::abort();
   }
   template<unsigned Bits> void store_le(u64 address, u64 value, bool stack, bool tagged) {
     if (++step == 1 && stack && tagged && Bits == 64 && address == 224 && value == 71) return;
-    if (step == 5 && !stack && tagged && Bits == 32 && address == base() + 16 && value == 42) {
+    if (step == 5 && !stack && tagged && Bits == 32 && address == base() + (indexed ? 8 : 16) &&
+        value == 42) {
       if (fault == 5) throw step;
       return;
     }
     std::abort();
   }
 };
-)cpp" << code(rows[0]) << '\n' << body << R"cpp(
+)cpp" << code(rows[0]) << '\n' << body << '\n' << code(table) << '\n' << update << R"cpp(
 int main() {
+  for (bool indexed : {false, true})
   for (unsigned arm = 0; arm < 2; ++arm) for (unsigned fault : {0u, 5u, 6u}) {
     RegisterState s;
+    s.indexed = indexed;
     s.x1 = arm;
     s.fault = fault;
     try {
-      function_2(s);
-      if (fault || s.step != 6 || s.x0 != 99 || s.x2 != 42 || s.x30 != 71 || s.sp != 256) return 1;
+      if (indexed) function_10(s);
+      else function_2(s);
+      if (fault || s.step != 6 || s.x0 != (indexed ? 0xffffffff80000063ull : 99ull) ||
+          s.x2 != 42 || s.x30 != 71 || s.sp != 256) return 1;
     } catch (unsigned step) {
       if (step != fault || s.x0 != s.base() || s.x2 != 42 || s.x30 != 71 || s.sp != 256) return 2;
     }
+    if (indexed && s.x3 != (fault == 5 ? 0x100000002ull : 3ull)) return 3;
   }
 }
 )cpp";

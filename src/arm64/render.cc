@@ -1460,10 +1460,14 @@ string FieldType(unsigned bits, bool address) {
   return "abcd::native::GuestField<" + to_string(bits) + ">";
 }
 
+string FieldArrayType(std::uint64_t stride, unsigned bits, bool address) {
+  return !address && stride == bits / 8 ? "abcd::native::GuestArray<" + to_string(bits) + ">"
+      : ArrayType(stride, FieldType(bits, address));
+}
+
 string DeclareFieldArray(std::uint64_t stride, unsigned bits, const string& name, const string& origin,
                          bool address = false) {
-  const auto type = !address && stride == bits / 8 ? "abcd::native::GuestArray<" + to_string(bits) + ">"
-      : ArrayType(stride, FieldType(bits, address));
+  const auto type = FieldArrayType(stride, bits, address);
   return "  const " + type + " " + name + "{" + origin + "};\n";
 }
 
@@ -1839,14 +1843,23 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
           ? Adjusted(origin,
                      std::bit_cast<std::int64_t>(displacement + op.displacement))
           : Adjusted(base, op.displacement);
+  const auto* joined = !named && !slot && !plan.joined_fields.empty()
+      ? LayoutAt(plan.joined_fields, plan.joined_pointees, offset) : nullptr;
   if (access.Indexed() && !term.width && !(named && use && use->folded_offset)) {
     auto raw = binding && binding->accumulator ? LocalRead(function, binding->accumulator, 64)
                : plan.stateful.Reads(site, op.right) ? EntryValue(plan, op.right, 64) : string{};
-    if (pointee && pointee->stride && !index_offset)
-      adjusted = PointeeName(*pointee) + "[" + (op.subtract_offset ? "0ull - " : "") +
-                 MemoryIndex(op, std::move(raw)) + "]";
-    else
+    if ((joined && joined->stride) || (pointee && pointee->stride && !index_offset)) {
+      if (joined) {
+        const auto& member = joined->members.front();
+        adjusted = FieldArrayType(joined->stride, member.bits, member.uses.address) + "{" + base + "}";
+      } else {
+        adjusted = PointeeName(*pointee);
+      }
+      adjusted += op.subtract_offset ? "[0ull - " : "[";
+      adjusted += MemoryIndex(op, std::move(raw)) + "]";
+    } else {
       adjusted = IndexedAddress(op, std::move(adjusted), std::move(raw));
+    }
   }
   if (op.Prefetch()) {
     const auto code = to_string(access.prefetch_code);
@@ -1864,14 +1877,13 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const auto element_bits = pointee ? pointee->LeadingFieldBits() : 0;
   const bool local_field = pointee && (!pointee->stride || (index_offset && !element_bits));
   const bool scalar_field = named && !slot && (plan.scalar_fields & (1u << input));
-  const auto* joined = !named && !slot && !plan.joined_fields.empty()
-      ? LayoutAt(plan.joined_fields, plan.joined_pointees, offset) : nullptr;
   const bool typed = field || local_field || record || element_bits || array || scalar_field || joined;
   const bool signed_field = typed && load && access.sign && access.bits < op.bits;
   string call;
   if (typed) {
     if (joined) {
-      call = JoinedType(*joined) + "{" + base + "}.field_" + to_string(op.AccessDisplacement());
+      call = joined->stride ? std::move(adjusted)
+                            : JoinedType(*joined) + "{" + base + "}.field_" + to_string(op.AccessDisplacement());
     } else if (scalar_field) {
       call = "field" + to_string(input);
     } else if (array || element_bits) {
@@ -3082,7 +3094,7 @@ native::Result Render(const native::StructuredFunction& function) {
   }
   DeclareAddressViews(body, plan);
   for (const auto& layout : plan.joined_pointees)
-    if (!layout.members.empty()) body += DeclareRecord(JoinedType(layout), layout.members);
+    if (!layout.stride && !layout.members.empty()) body += DeclareRecord(JoinedType(layout), layout.members);
   for (const auto& layout : plan.reloaded_pointee_layouts)
     body += DeclareRecord(StoredType(layout), layout.members);
   for (const auto& layout : plan.call_pointee_layouts)

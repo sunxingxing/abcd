@@ -306,7 +306,10 @@ struct JoinedPointee {
   };
   std::vector<std::size_t> calls;
   std::vector<Access> accesses;
-  AddressMembers members;  // Nonempty only for a proven fixed record.
+  AddressMembers members;
+  // Zero for a fixed record or an unproven layout. A nonzero step
+  // describes a field at the start of each guest element, not its extent.
+  std::uint64_t stride = 0;
 };
 // A fixed record has at least two disjoint fields. A nonzero stride
 // describes one element observed at independently evaluated subscripts.
