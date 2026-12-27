@@ -8,6 +8,7 @@
 #include <bit>
 #include <utility>
 
+#include "abcd/graph/unique_phi_origin.h"
 #include "abcd/ir/memory_range.h"
 #include "frame_sources.h"
 #include "member_composition.h"
@@ -498,9 +499,9 @@ struct AddressDefinitions {
         const auto& row = paths->joins[origin.join];
         for (auto input : row.Inputs<FrameSources::Origin>(paths->inputs))
           pending.push_back(input);
-      } else if (origin.store < layout.scalars.bindings.size() && layout.frame.At(origin.store)) {
-        const auto& store = *flow.graph[origin.store].operation;
-        Operand(argument, layout.scalars.bindings[origin.store].left, store.dst);
+      } else if (origin.definition < layout.scalars.bindings.size() && layout.frame.At(origin.definition)) {
+        const auto& store = *flow.graph[origin.definition].operation;
+        Operand(argument, layout.scalars.bindings[origin.definition].left, store.dst);
       }
     }
     return forward_word;
@@ -764,56 +765,6 @@ AddressMembers CollectPointeeMembers(const auto& rows, std::uint64_t stride) {
   return members;
 }
 
-// Resolve only demanded slot Phis, on the sealed projection. A visiting
-// row is provisionally rejected so a cycle can never prove itself. Cache
-// failures too, including a missing incoming store or conflicting sites.
-class UniqueFrameStore {
-  using Sources = RegisterFacts::FrameSources;
-  struct Pending {
-    std::uint32_t join;
-    std::span<const Sources::Origin> inputs;
-    std::uint32_t store = UINT32_MAX;
-  };
-  const Sources& paths_;
-  std::vector<std::optional<std::uint32_t>> resolved_;
-  std::vector<Pending> stack_;
-
-  void Enter(std::uint32_t join) {
-    resolved_[join] = UINT32_MAX;
-    stack_.push_back({join, paths_.joins[join].Inputs<Sources::Origin>(paths_.inputs)});
-  }
-
- public:
-  explicit UniqueFrameStore(const Sources& paths) : paths_(paths) {}
-
-  std::uint32_t operator()(Sources::Origin origin) {
-    if (origin.join == UINT32_MAX) return origin.store;
-    if (resolved_.empty()) resolved_.resize(paths_.joins.size());
-    if (!resolved_[origin.join]) Enter(origin.join);
-    while (!stack_.empty()) {
-      auto& current = stack_.back();
-      if (current.inputs.empty()) {
-        resolved_[current.join] = current.store;
-        stack_.pop_back();
-        continue;
-      }
-      const auto input = current.inputs.front();
-      if (input.join != UINT32_MAX && !resolved_[input.join]) {
-        Enter(input.join);
-        continue;
-      }
-      const auto site = input.join == UINT32_MAX ? input.store : *resolved_[input.join];
-      if (site == UINT32_MAX || (current.store != UINT32_MAX && site != current.store)) {
-        stack_.pop_back();
-        continue;
-      }
-      current.store = site;
-      current.inputs = current.inputs.subspan(1);
-    }
-    return *resolved_[origin.join];
-  }
-};
-
 // Resolve each slot origin once. Non-frame pointers keep their individual
 // identities. The sorted access and argument streams remain unmodified.
 struct PointerRoot {
@@ -823,7 +774,7 @@ struct PointerRoot {
 
 void CollectReloads(const Flow& flow, const RegisterFacts::FrameSources& paths,
                     const ControlLayout& layout, std::vector<PointerRoot>& roots) {
-  UniqueFrameStore unique(paths);
+  graph::UniquePhiOrigin unique(paths.joins, paths.inputs);
   for (const auto& reload : paths.reloads) {
     if (!layout.LoadedAddress(reload.site)) continue;
     const auto* load = layout.frame.At(reload.site);

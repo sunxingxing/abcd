@@ -7,6 +7,7 @@
 #include <optional>
 #include <vector>
 
+#include "abcd/ir/phi_origin.h"
 #include "abcd/ir/phi_row.h"
 #include "abcd/native/recover.h"
 
@@ -15,10 +16,7 @@ namespace abcd::native {
 // names its physical store. A join indexes a row of the very same operands
 // used for the slot's SSA value, including parallel edges and backedges.
 struct RegisterFacts::FrameSources {
-  struct Origin {
-    std::uint32_t store = UINT32_MAX;
-    std::uint32_t join = UINT32_MAX;
-  };
+  using Origin = ir::PhiOrigin;
   struct Reload {
     std::uint32_t site;
     Origin origin;

@@ -84,6 +84,16 @@ struct Probe {
   std::vector<std::uint64_t> inputs4{registers[4]};
   std::optional<Call> call{};
   std::optional<ScalarArray> scalar_array{};
+  // Repeat the suffix with X9 as countdown. Fault prefixes use the
+  // independently unrolled dynamic trace, not a branch into omitted code.
+  std::optional<std::size_t> loop_begin{};
+  std::size_t TraceCount() const {
+    return steps.size() + (loop_begin ? (registers[9] - 1) * (steps.size() - *loop_begin) : 0);
+  }
+  std::size_t StaticIndex(std::size_t step) const {
+    if (step < steps.size()) return step;
+    return *loop_begin + (step - *loop_begin) % (steps.size() - *loop_begin);
+  }
 };
 
 std::vector<Probe> Probes(bool big) {
@@ -271,6 +281,15 @@ std::vector<Probe> Probes(bool big) {
         "pointee4.field_0.load_" + order + "(s)", "const u64 loaded_address7" + reload,
         "const StoredRecord3 pointee7{loaded_address7};", "pointee7.field_8.load_signed_" + order + "<64>(s)"},
        {}, true, shared},
+      {.name = "loop_shared_spill",
+       .steps = {{"ldr x6,[x3,#8]"}, spill, first, {"ldr x0,[x7]"},
+                 {"ldr x8,[sp]", "mov x7,xzr", true}, {"ldrsw x1,[x8,#8]"},
+                 {"str x9,[sp,#8]", "", true}},
+       .ordered = {"const StoredRecord3 pointee4{loaded_address4};",
+                   "pointee4.field_0.load_" + order + "(s)",
+                   "const StoredRecord3 pointee7{loaded_address7};",
+                   "pointee7.field_8.load_signed_" + order + "<64>(s)"},
+       .frame = true, .reloaded = shared, .loop_begin = 2},
       // Run identical code with X4 either pointing at the saved pointer
       // or disjoint from it. The second field is at 104 or 88 respectively.
       {"external_spill_write",
@@ -453,11 +472,18 @@ void Assemble(const string& name, bool big) {
 
 void Emit(std::ostream& out, const Probe& probe, std::size_t completed) {
   if (probe.frame) out << "sub sp,sp,#16\n";
-  for (std::size_t i = 0; i < probe.steps.size(); ++i) {
-    const auto& step = probe.steps[i];
+  const bool complete = completed == probe.TraceCount();
+  const auto limit = complete ? probe.steps.size() : completed + 1;
+  for (std::size_t i = 0; i < limit; ++i) {
+    const auto index = probe.StaticIndex(i);
+    if (index == probe.loop_begin) {
+      if (complete) out << "1:\n";
+      else if (i != index) out << "sub x9,x9,#1\n";
+    }
+    const auto& step = probe.steps[index];
     out << step.before << '\n';
     if (probe.call && probe.call->step == i) {
-      if (completed == probe.steps.size()) {
+      if (complete) {
         out << ".if (. - " << probe.name << ") != " << probe.call->offset
             << "\n.error \"unexpected call offset\"\n.endif\n";
         out << (probe.frame ? "bl " : "b ") << probe.name << "_leaf\n";
@@ -470,6 +496,7 @@ void Emit(std::ostream& out, const Probe& probe, std::size_t completed) {
     if (i == completed) return;
     out << step.access << '\n';
   }
+  if (probe.loop_begin) out << "sub x9,x9,#1\ncbnz x9,1b\n";
   if (probe.frame) out << "add sp,sp,#16\n";
 }
 
@@ -775,7 +802,7 @@ std::vector<string> Export(const string& cli, const std::vector<Probe>& probes, 
   for (const auto& probe : probes) {
     const auto& name = probe.name;
     out << ".global " << name << "\n.type " << name << ",%function\n" << name << ":\n";
-    Emit(out, probe, probe.steps.size());
+    Emit(out, probe, probe.TraceCount());
     if (!probe.call || probe.frame) out << "ret\n";
     out << ".size " << name << ",.-" << name << '\n';
   }
@@ -877,10 +904,10 @@ string Guest(const std::vector<Probe>& probes, bool big) {
   std::size_t bytes = 0;
   for (const auto& probe : probes) {
     for (auto input4 : probe.inputs4) {
-      for (std::size_t completed = 0; completed <= probe.steps.size(); ++completed) {
+      for (std::size_t completed = 0; completed <= probe.TraceCount(); ++completed) {
         out << "bl reset\nldr x4,=" << input4 << '\n';
         if (probe.frame) out << "add sp,x19,#" << entry_sp - base << '\n';
-        const bool success = completed == probe.steps.size();
+        const bool success = completed == probe.TraceCount();
         if (success) {
           out << "bl " << probe.name << "\n1: adr x16,1b\ncmp x30,x16\nb.ne failed\n";
           // Verify the guest return address before normalizing both its
@@ -1087,7 +1114,8 @@ int main() {
   for (std::size_t i = 0; i < probes.size(); ++i) {
     const auto& probe = probes[i];
     string accesses;
-    for (const auto& step : probe.steps) accesses += step.stack ? 'S' : 'M';
+    for (std::size_t step = 0; step < probe.TraceCount(); ++step)
+      accesses += probe.steps[probe.StaticIndex(step)].stack ? 'S' : 'M';
     for (auto input4 : probe.inputs4)
       out << "  if (!capture(function_" << i << ", " << accesses.size() << ", \""
           << probe.name << "\", \"" << accesses << "\", " << probe.frame
@@ -1115,12 +1143,13 @@ void Compare(const string& cli, const fs::path& native, const string& compiler, 
   for (const auto& probe : probes) {
     for (auto input4 : probe.inputs4) {
       ++returns;
-      for (std::size_t completed = 0; completed <= probe.steps.size(); ++completed) {
+      for (std::size_t completed = 0; completed <= probe.TraceCount(); ++completed) {
         for (std::size_t i = 0; i < record_bytes; ++i, ++pos) {
           if (actual[pos] == expected[pos]) continue;
           const auto location = i < registers.size() * 8 ? "X" + to_string(i / 8)
                                 : i < register_bytes ? "X30" : "buffer+" + to_string(i - register_bytes);
-          const auto point = completed == probe.steps.size() ? "return" : probe.steps[completed].access;
+          const auto point = completed == probe.TraceCount() ? "return" :
+              probe.steps[probe.StaticIndex(completed)].access;
           Require(false, order + " " + probe.name + " X4=" + to_string(input4) + " at " + point +
                          " " + location + " expected byte " + to_string(std::uint8_t(expected[pos])) +
                          " got " + to_string(std::uint8_t(actual[pos])));

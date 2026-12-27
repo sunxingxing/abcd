@@ -1238,7 +1238,7 @@ class RegisterValues {
 
   void ObserveReload(std::size_t site, Id value, Origin origin) {
     if (site < absent && flow_.graph[site].operation->memory.bits == 64 &&
-        (origin.store != absent || origin.join != absent))
+        (origin.definition != absent || origin.join != absent))
       frame_reloads_.push_back({static_cast<Id>(site), value, origin});
   }
 
@@ -1352,7 +1352,7 @@ class RegisterValues {
       return false;
     }
     Origin origin;
-    const auto source = local_spills_.Lookup(*range, &origin.store).value_or(unknown);
+    const auto source = local_spills_.Lookup(*range, &origin.definition).value_or(unknown);
     if (source == unknown) {
       // Record only the physical write. The ordinary load must still
       // define a fresh unknown value in the register projection.
@@ -1459,7 +1459,7 @@ class RegisterValues {
     const auto first_phi = static_cast<Id>(values_.size());
     const auto lookup = [&](Id block, ir::MemoryRange range, Origin& origin) -> Id {
       if (const auto it = exits.find(block); it != exits.end()) {
-        if (auto value = it->second.Lookup(range, &origin.store)) return *value;
+        if (auto value = it->second.Lookup(range, &origin.definition)) return *value;
       }
       if (!block || first_[block] == absent) return unknown;
       auto [it, fresh] = entries.try_emplace(Key{block, range.begin, range.end});

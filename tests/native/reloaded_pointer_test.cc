@@ -204,11 +204,13 @@ void CheckControlFlow() {
   NoSharing(Recover({allocate, pointer, save, reload, read_code, reload, read_total, save,
                      0xd1000442, 0xb5ffff42, release, ret},  // SUB X2,X2,#1; CBNZ X2,-24
                     {{12, 16, code}, {20, 24, total}}));
-  // Without a new write to the slot the backedge reads the slot Phi
-  // itself. The current proof requires a resolved, acyclic origin.
-  NoSharing(Recover({allocate, pointer, save, reload, read_code, reload, read_total, save_next,
-                     0xd1000442, 0xb5ffff42, release, ret},
-                    {{12, 16, code}, {20, 24, total}}));
+  // Only the neighboring slot changes. Both reloads keep the same
+  // external definition through every iteration of the slot Phi.
+  const auto loop = Recover({allocate, pointer, save, reload, read_code, reload, read_total,
+                             save_next, 0xd1000442, 0xb5ffff42, release, ret},
+                            {{12, 16, code}, {20, 24, total}});
+  Check(loop.reloaded_pointee_layouts.size() == 1);
+  Layout(loop, 0, 8, -16, {12, 20}, {code, total});
 }
 
 void CheckBarriers() {

@@ -11,6 +11,7 @@
 #include <source_location>
 #include <type_traits>
 
+#include "abcd/graph/unique_phi_origin.h"
 #include "frame_definitions.h"
 
 namespace {
@@ -177,9 +178,45 @@ void CheckOverlaps(std::pmr::memory_resource& resource) {
     }
   }
 }
+void CheckPhiOrigins() {
+  using abcd::ir::PhiOrigin;
+  using abcd::ir::PhiRow;
+  constexpr std::array<PhiRow, 3> rows{{{0, 2}, {2, 2}, {4, 2}}};
+  constexpr std::array<PhiOrigin, 6> operands{{
+      {0}, {17}, {}, {UINT32_MAX, 0}, {UINT32_MAX, 1}, {UINT32_MAX, 2}}};
+  // Exhaust every pair of incoming edges at three Phis. The independent
+  // oracle computes transitive reachability, including ungrounded cycles.
+  for (unsigned code = 0; code < 46656; ++code) {
+    std::array<PhiOrigin, 6> inputs;
+    std::array<unsigned, 3> reachable{8, 16, 32};
+    unsigned digits = code;
+    for (unsigned i = 0; i < inputs.size(); ++i) {
+      const auto operand = digits % operands.size();
+      digits /= operands.size();
+      inputs[i] = operands[operand];
+      reachable[i / 2] |= 1u << operand;
+    }
+    for (unsigned mid = 0; mid < rows.size(); ++mid)
+      for (auto& set : reachable)
+        if (set & (8u << mid)) set |= reachable[mid];
+    for (unsigned first = 0; first < rows.size(); ++first) {
+      abcd::graph::UniquePhiOrigin unique(rows, inputs);
+      for (unsigned offset = 0; offset < rows.size(); ++offset) {
+        const auto id = (first + offset) % 3;
+        const auto set = reachable[id];
+        auto expected = (set & 7) == 1 ? 0u : (set & 7) == 2 ? 17u : UINT32_MAX;
+        for (unsigned dep = 0; dep < rows.size(); ++dep)
+          if ((set & (8u << dep)) && !(reachable[dep] & 7)) expected = UINT32_MAX;
+        Check(unique({UINT32_MAX, id}) == expected);
+      }
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
+  CheckPhiOrigins();
   std::pmr::unsynchronized_pool_resource resource;
   CheckOverwrite(resource);
   CheckBarrier(resource);
