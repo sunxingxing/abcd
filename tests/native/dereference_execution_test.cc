@@ -495,7 +495,7 @@ void CheckCall(const Probe& probe, const Json& row, std::size_t target, const st
 
 // Check the actual CLI append against the backend for this linked image.
 // The same source is then compiled and executed by Host.
-void CheckReturnViews(const std::vector<Probe>& probes, const std::vector<string>& sources) {
+void CheckReturnViews(const std::vector<Probe>& probes, std::vector<string>& sources) {
   using namespace abcd::artifact;
   const auto image = Read("linked");
   const Bytes bytes{reinterpret_cast<const std::uint8_t*>(image.data()), image.size()};
@@ -515,12 +515,22 @@ void CheckReturnViews(const std::vector<Probe>& probes, const std::vector<string
     Require(summaries.size() == expected, "missing return summaries");
     for (auto& summary : summaries) {
       const auto view = backend.RenderReturnView(summary);
-      const auto& text = sources.at(summary.target);
+      auto& text = sources.at(summary.target);
       Require(!view.empty() && text.find(view) != string::npos, text);
       const auto invoke = "function_" + to_string(summary.target) + "(s)";
       Require(view.find(invoke) != string::npos && view.find(invoke) == view.rfind(invoke), view);
-      if (summary.layout == ReturnLayout::kArray)
+      if (summary.layout == ReturnLayout::kArray) {
         Require(view.find("AddressArray<16>") != string::npos, view);
+        // Render a second interpretation of the same real producer. Keep
+        // its types separate and reuse the global function and headers.
+        auto displaced = summary;
+        displaced.displacement = 24;
+        displaced.prefix = {{0, 64, true, false}, {22, 16, true, false}};
+        const auto extra = backend.RenderReturnView(displaced);
+        Require(extra.find(invoke) != string::npos && extra.find(invoke) == extra.rfind(invoke),
+                "missing or repeated displaced return producer");
+        text += "\nnamespace displaced {\n" + extra + "\n}\n";
+      }
       ++summary.unclassified;
       Require(!backend.RenderReturnView(summary).empty(), "unclassified consumer suppressed view");
       for (auto rejected : {ReturnLayout::kIncomplete, ReturnLayout::kIncompatible}) {
@@ -807,6 +817,16 @@ int main() {
              "      if (!check_fields(array[i], address + i * 16)) return false;\n"
              "    return true;\n"
              "  })) return 3;\n";
+      out << "  if (!check_view<displaced::ReturnArray" << id << ">(displaced::" << run
+          << ", [](const auto& array, u64 address) {\n"
+             "    static_assert(std::is_same_v<decltype(array.field_0), abcd::native::GuestField<64>>);\n"
+             "    static_assert(std::is_same_v<decltype(array.field_22), abcd::native::GuestField<16>>);\n"
+             "    static_assert(std::is_same_v<decltype(array[std::uint64_t{}]), displaced::" << record << ">);\n"
+             "    if (array.field_0.address != address || array.field_22.address != address + 22) return false;\n"
+             "    for (u64 i : {0ull, 1ull, 2ull, 0x100000001ull})\n"
+             "      if (!check_fields(array[i], address + 24 + i * 16)) return false;\n"
+             "    return true;\n"
+             "  })) return 4;\n";
     }
   }
   for (std::size_t i = 0; i < probes.size(); ++i) {

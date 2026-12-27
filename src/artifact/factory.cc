@@ -39,7 +39,7 @@ class NativeBackend final : public Backend {
     if (!std::ranges::all_of(use.sites, [reg](const auto& site) {
           return site.result_register == reg;
         })) return {};
-    return DefineReturnView(use.target, reg, use.stride, use.members);
+    return DefineReturnView(use.target, reg, use.stride, use.members, use.displacement, use.prefix);
   }
   std::optional<CheckedSource> RecoverChecked(std::size_t index) const override {
     auto result = Calls().RecoverChecked(index);

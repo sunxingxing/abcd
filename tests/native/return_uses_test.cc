@@ -10,6 +10,7 @@
 #include <source_location>
 #include <string>
 #include <utility>
+#include <variant>
 
 #include "abcd/arm64/decode.h"
 #include "abcd/artifact/frontend.h"
@@ -121,6 +122,112 @@ void CheckArrays() {
   Site(rows[1], 1, 11, 4);
 }
 
+Source Forwarded(std::variant<ParameterLayout, ElementLayout> shape, AddressIndex outer = {}) {
+  Source source{};
+  source.returned_addresses = {{0, 0, 0}};
+  source.local_address_uses = {{0, 8, 9, std::move(shape), outer}};
+  if (outer.width) source.local_address_uses.front().index_offset = 4;
+  return source;
+}
+
+ReturnUseSummary Summarize(std::initializer_list<Source> callers) {
+  ReturnUseIndex index;
+  auto caller = callers.size();
+  for (const auto& source : callers) index.Observe(caller--, source);
+  auto rows = std::move(index).Finish();
+  Check(rows.size() == 1 && rows.front().target == 0 && rows.front().sites.size() == callers.size());
+  return std::move(rows.front());
+}
+
+// Use the public renderer so the original four-argument ARM64 API stays
+// covered independently. The image has one RX segment with MOV X0,X1; RET.
+void CheckPrefixView(const ReturnUseSummary& summary) {
+  auto text = abcd::arm64::DefineReturnView(summary.target, summary.sites.front().result_register,
+                                            summary.stride, summary.members, summary.displacement,
+                                            summary.prefix);
+  std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; });
+  const auto array = text.find("structReturnArray0{");
+  const auto wrapper = text.find("function_0_view(");
+  Check(array < wrapper && wrapper != std::string::npos);
+  Check(text.find("GuestField<32>field_4", array) < wrapper);
+  Check(text.find("GuestField<32>field_4") > array);
+  Check(text.find("GuestField<64>field_8") < array);
+  Check(text.find("ReturnView0operator[](std::uint64_t", array) < wrapper);
+  Check(text.find("+16ull", array) != std::string::npos);
+}
+
+void CheckForwardedArrays() {
+  // An indexed parameter translates its fields within the element.
+  // The same stride can be observed in a different register or direction.
+  auto indexed = Fields(8, {{0, 64, true, false}});
+  indexed.index = backward;
+  Source direct{};
+  direct.returned_addresses = {{0, 0, 0}};
+  direct.local_dereferences = {{0, 8, word, forward, 4}};
+  const ElementLayout elements{2, 16, Fields(0, {{0, 32, false, true}}).members};
+  const auto row = Summarize({Forwarded(indexed), direct, Forwarded(elements)});
+  Check(row.layout == ReturnLayout::kArray && row.stride == 16 && !row.displacement &&
+        row.prefix.empty() && row.members == AddressMembers{{0, 32, true, true}, total});
+  Site(row, 0, 1, 0);
+  Site(row, 2, 3, 0);
+  Check(indexed.members->front().displacement == 0 && !elements.members->front().read);
+
+  auto rejected = [](const ReturnUseSummary& result, ReturnLayout kind,
+                     std::source_location where = std::source_location::current()) {
+    Check(result.layout == kind && result.members.empty() && result.prefix.empty() &&
+          !result.stride && !result.displacement, where);
+  };
+  rejected(Summarize({direct, Forwarded(indexed, forward)}), ReturnLayout::kIncomplete);
+  rejected(Summarize({Forwarded(elements, backward)}), ReturnLayout::kIncomplete);
+  rejected(Summarize({Forwarded(indexed), Forwarded(Fields(0, {word}))}), ReturnLayout::kIncompatible);
+  ++indexed.displacement;  // The translated interval now ends one byte past the stride.
+  rejected(Summarize({Forwarded(indexed)}), ReturnLayout::kIncompatible);
+
+  // A positive element origin does not move the element's fields. An
+  // unrestricted index is valid until a fixed prefix must be protected.
+  ElementLayout shifted{1, 16, Fields(0, {total}).members, 16};
+  const auto bare = Summarize({Forwarded(shifted)});
+  Check(bare.layout == ReturnLayout::kArray && bare.displacement == 16 && bare.stride == 16 &&
+        bare.prefix.empty() && bare.members == AddressMembers{total});
+  rejected(Summarize({Forwarded(shifted), direct}), ReturnLayout::kIncompatible);
+  auto other = shifted;
+  other.displacement += 16;  // Even an exact stride changes the origin.
+  rejected(Summarize({Forwarded(shifted), Forwarded(other)}), ReturnLayout::kIncompatible);
+  other = shifted;
+  other.stride = 32;
+  rejected(Summarize({Forwarded(other), Forwarded(shifted)}), ReturnLayout::kIncompatible);
+
+  const ElementLayout first{1, 16, Fields(0, {word}).members, 16, Fields(0, {word}).members, true};
+  auto last = shifted;
+  last.forward_word_indices = true;
+  last.prefix = Fields(0, {{0, 32, false, true}, total}).members;
+  const auto combined = Summarize({Forwarded(last), Forwarded(first)});
+  Check(combined.layout == ReturnLayout::kArray && combined.stride == 16 && combined.displacement == 16);
+  Check(combined.prefix == AddressMembers{{0, 32, true, true}, total});
+  Check(combined.members == AddressMembers{word, total});
+  Check(!first.prefix->front().write && !last.prefix->front().read);
+  // An unbounded source without its own prefix must still veto the union.
+  rejected(Summarize({Forwarded(shifted), Forwarded(first)}), ReturnLayout::kIncompatible);
+  rejected(Summarize({Forwarded(first), Forwarded(shifted)}), ReturnLayout::kIncompatible);
+  last.prefix = Fields(0, {{2, 32, true, false}}).members;
+  rejected(Summarize({Forwarded(first), Forwarded(last)}), ReturnLayout::kIncompatible);
+  last.prefix = Fields(0, {total}).members;
+  auto rendered = last;
+  rendered.prefix = Fields(0, {{4, 32, true, false}}).members;
+  CheckPrefixView(Summarize({Forwarded(rendered)}));
+  last.displacement = 15;
+  rejected(Summarize({Forwarded(last)}), ReturnLayout::kIncompatible);
+
+  // The last possible unsigned word subscript must still leave space
+  // for the entire final member, including its exclusive end.
+  last.displacement = INT64_MAX - 16 - 16LL * UINT32_MAX;
+  const auto limit = Summarize({Forwarded(last)});
+  Check(limit.layout == ReturnLayout::kArray && limit.displacement == last.displacement &&
+        limit.prefix == AddressMembers{total} && limit.members == AddressMembers{total});
+  ++last.displacement;
+  rejected(Summarize({Forwarded(last)}), ReturnLayout::kIncompatible);
+}
+
 void CheckConflicts() {
   ReturnUseIndex index;
   Source first{};
@@ -159,7 +266,7 @@ void CheckIncomplete() {
   ReturnUseIndex partial;
   source.returned_addresses = {{4, 11, 0}, {12, 12, 0}, {20, 11, 0}};
   source.local_dereferences = {{4, 8, word}, {12, 16, word}};
-  // An element type alone does not identify an actual selected position.
+  // The fixed read at 12 conflicts with a forwarded array on the same result.
   // The last call at 20 has no matching observation at all.
   source.local_address_uses = {{12, 24, 9, ElementLayout{3, 16,
       std::make_shared<const AddressMembers>(AddressMembers{word, total})}}};
@@ -170,7 +277,7 @@ void CheckIncomplete() {
         rows[0].unclassified == 1);
   Site(rows[0], 0, 2, 4);
   Site(rows[0], 1, 2, 20);
-  Check(rows[1].layout == ReturnLayout::kIncomplete && rows[1].sites.size() == 1);
+  Check(rows[1].layout == ReturnLayout::kIncompatible && rows[1].sites.size() == 1);
   Site(rows[1], 0, 2, 12);
 }
 
@@ -235,6 +342,7 @@ void CheckRepeatedCalls() {
 int main() {
   CheckFixed();
   CheckArrays();
+  CheckForwardedArrays();
   CheckConflicts();
   CheckIncomplete();
   CheckReturnViews();

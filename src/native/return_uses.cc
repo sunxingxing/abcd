@@ -11,10 +11,49 @@
 #include "member_composition.h"
 
 namespace abcd::artifact {
-void ReturnUseIndex::Group::UseStride(std::uint64_t stride) {
-  if (coordinates && summary.stride != stride) conflict = true;
+void ReturnUseIndex::Group::Coordinates(std::uint64_t stride, std::int64_t displacement,
+                                        bool forward) {
+  if (coordinates && (summary.stride != stride || summary.displacement != displacement))
+    conflict = true;
   coordinates = true;
   summary.stride = stride;
+  summary.displacement = displacement;
+  forward_words &= forward;
+}
+
+void ReturnUseIndex::Group::ObserveIndex(AddressIndex index) {
+  if ((index.width && index.width != 32 && index.width != 64) ||
+      bool(index.width) != bool(index.Stride())) conflict = true;
+  Coordinates(index.Stride(), 0, index.width == 32 && !index.sign && !index.Subtract());
+}
+
+void ReturnUseIndex::Group::Forward(const LocalAddressUse& use) {
+  // Capture direction and origin before deduplication. Identical member
+  // tables can be selected with different index extensions at each site.
+  auto append = [](auto& list, const auto& members, std::int64_t offset) {
+    if (!list.empty() && list.back().members == members && list.back().displacement == offset)
+      return;
+    list.push_back({0, offset, {}, members, true});
+  };
+  if (const auto* shape = std::get_if<ParameterLayout>(&use.layout)) {
+    if (!shape->members || shape->members->empty() || (shape->index.width && use.index.width)) {
+      incomplete = true;
+      return;
+    }
+    ObserveIndex(shape->index.width ? shape->index : use.index);
+    if (!conflict) append(runs, shape->members, shape->displacement);
+    return;
+  }
+  const auto& elements = std::get<ElementLayout>(use.layout);
+  if (use.index.width || !elements.members || elements.members->empty() || !elements.stride) {
+    incomplete = true;
+    return;
+  }
+  Coordinates(elements.stride, elements.displacement, elements.forward_word_indices);
+  if (conflict) return;
+  // The array anchor is independent of its element-relative fields.
+  append(runs, elements.members, 0);
+  if (elements.prefix) append(prefixes, elements.prefix, 0);
 }
 
 void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
@@ -47,7 +86,7 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
     if (it == origins.end()) continue;
     auto& group = *it->second.group;
     it->second.used = true;
-    group.UseStride(use.index.Stride());
+    group.ObserveIndex(use.index);
     if (!native::detail::MemberRange(use.member, 0, use.index)) group.conflict = true;
     if (!group.conflict) group.summary.members.push_back(use.member);
   }
@@ -56,19 +95,7 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
     if (it == origins.end()) continue;
     auto& group = *it->second.group;
     it->second.used = true;
-    const auto* shape = std::get_if<ParameterLayout>(&use.layout);
-    if (!shape || shape->index.width || !shape->members || shape->members->empty()) {
-      group.incomplete = true;
-      continue;
-    }
-    group.UseStride(use.index.Stride());
-    if (group.conflict) continue;
-    // Adjacent uses of the same immutable callee table still count as
-    // separate sites. Their identical interval run contributes only once.
-    auto& runs = group.runs;
-    if (!runs.empty() && runs.back().members == shape->members &&
-        runs.back().displacement == shape->displacement) continue;
-    runs.push_back({0, shape->displacement, {}, shape->members, true});
+    group.Forward(use);
   }
   for (const auto& [offset, origin] : origins)
     if (!origin.used) origin.group->incomplete = true;
@@ -102,11 +129,21 @@ void ReturnUseIndex::Group::FinishLayout() {
     if (summary.stride)
       for (auto& run : runs) run.index = {0, 64, false, summary.stride};
     const auto merged = native::detail::MergeCallMembers(runs, 0);
-    if (merged) fields = *merged;
-    else conflict = true;
+    if (!merged) conflict = true;
+    else if (summary.displacement || !prefixes.empty()) {
+      const auto prefix = native::detail::MergeCallMembers(prefixes, 0);
+      if ((!prefixes.empty() && !prefix) ||
+          !native::detail::ElementCoordinatesFit(
+              {0, summary.stride, merged, summary.displacement, prefix, forward_words}))
+        conflict = true;
+      else if (prefix) summary.prefix = *prefix;
+    }
+    if (!conflict) fields = *merged;
   }
   if (conflict || incomplete || fields.empty()) {
     fields.clear();
+    summary.displacement = 0;
+    summary.prefix.clear();
     summary.stride = 0;
     summary.layout = conflict ? ReturnLayout::kIncompatible : ReturnLayout::kIncomplete;
   } else {

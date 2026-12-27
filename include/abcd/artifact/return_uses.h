@@ -26,6 +26,9 @@ struct ReturnUseSummary {
   ReturnLayout layout = ReturnLayout::kIncomplete;
   std::uint64_t stride = 0;
   AddressMembers members;
+  // Unlike element-relative members, prefix offsets refer to the result.
+  std::int64_t displacement = 0;
+  AddressMembers prefix;
 };
 
 // One closed module projection. Submit each successfully recovered caller
@@ -39,9 +42,12 @@ class ReturnUseIndex {
  private:
   struct Group {
     ReturnUseSummary summary;
-    std::vector<ParameterLayout> runs;
+    std::vector<ParameterLayout> runs, prefixes;
     bool coordinates = false, incomplete = false, conflict = false;
-    void UseStride(std::uint64_t stride);
+    bool forward_words = true;
+    void Coordinates(std::uint64_t stride, std::int64_t displacement, bool forward);
+    void ObserveIndex(AddressIndex index);
+    void Forward(const LocalAddressUse& use);
     void FinishLayout();
   };
   std::unordered_map<std::size_t, Group> groups_;

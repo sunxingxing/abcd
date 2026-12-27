@@ -1489,12 +1489,16 @@ string CallRecordType(const artifact::CallPointeeLayout& layout) {
   return "CallRecord" + to_string(layout.definitions.front() / 4 + 1);
 }
 
-string DeclareRecord(const string& type, const artifact::AddressMembers& members,
-                     const string& indent = "  ") {
-  string declaration = indent + "struct " + type + " {\n" + indent + "  u64 address;\n";
+void AppendFields(string& declaration, const artifact::AddressMembers& members, const string& indent) {
   for (const auto& member : members)
     declaration += indent + "  abcd::native::GuestField<" + to_string(member.bits) + "> field_" +
                    to_string(member.displacement) + "{" + Adjusted("address", member.displacement) + "};\n";
+}
+
+string DeclareRecord(const string& type, const artifact::AddressMembers& members,
+                     const string& indent = "  ") {
+  string declaration = indent + "struct " + type + " {\n" + indent + "  u64 address;\n";
+  AppendFields(declaration, members, indent);
   return declaration + indent + "};\n";
 }
 
@@ -2474,24 +2478,28 @@ void DefineChecked(artifact::CheckedSource& checked, std::size_t index) {
 }
 
 std::string DefineReturnView(std::size_t index, unsigned result_register,
-                             std::uint64_t stride, const artifact::AddressMembers& members) {
+                             std::uint64_t stride, const artifact::AddressMembers& members,
+                             std::int64_t displacement, const artifact::AddressMembers& prefix) {
   if (result_register >= kRegisters.zero || members.empty()) return {};
+  if (displacement < 0 || (!stride && (displacement || !prefix.empty()))) return {};
   const auto suffix = to_string(index);
   const auto record = "ReturnView" + suffix;
   const auto type = stride ? "ReturnArray" + suffix : record;
   string body = "\n// Optional projection of observed uses. No guest memory is read by the view.\n"
                 "#include \"abcd/native/guest_field.h\"\n";
   if (stride) body += "#include \"abcd/native/address_array.h\"\n";
-  for (const auto& member : members)
-    if (member.bits != 8 && member.bits != 16 && member.bits != 32 && member.bits != 64)
-      return {};
+  const auto supported = [](const auto& member) {
+    return member.bits == 8 || member.bits == 16 || member.bits == 32 || member.bits == 64;
+  };
+  if (!std::ranges::all_of(members, supported) || !std::ranges::all_of(prefix, supported)) return {};
   body += DeclareRecord(record, members, "");
   auto values = Reg(result_register, 64);
   if (stride) {
-    body += "struct " + type + " {\n  " + ArrayType(stride) + " elements;\n"
+    body += "struct " + type + " {\n  u64 address;\n";
+    AppendFields(body, prefix, "");
+    body += "  " + ArrayType(stride) + " elements{" + Adjusted("address", displacement) + "};\n"
             "  " + record + " operator[](std::uint64_t index) const {\n"
             "    return {elements[index]};\n  }\n};\n";
-    values = "{" + values + "}";
   }
   return body + "[[nodiscard]] " + type + " function_" + suffix + "_view(RegisterState& s) {\n"
          "  function_" + suffix + "(s);\n  return {" + values + "};\n}\n";

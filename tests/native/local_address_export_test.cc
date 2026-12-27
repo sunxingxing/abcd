@@ -127,6 +127,25 @@ constexpr Example examples[] = {
     {"table_base", "add x0,x0,#64\nret"},
     {"returned_table", "str x30,[sp,#-16]!\nbl table_base\nmov x6,x0\nmov w2,#0\n"
                        "mov w4,#1\nmov x5,#0\nldr x30,[sp],#16\nb elements"},
+    // A single target index translates the halfword to byte 8 + 6 within
+    // each element. It does not move the origin of the returned array.
+    {"member_base", "add x0,x0,#80\nret"},
+    {"returned_member", "str x30,[sp,#-16]!\nbl member_base\nmov x3,x0\nmov w2,#1\n"
+                        "ldr x30,[sp],#16\nb indexed_member"},
+    {"indexed_member", "add x1,x3,w2,uxtw #4\nadd x1,x1,#8\nb unsigned_half"},
+    // Independent forward indices leave room for an actual header read.
+    {"header_base", "add x0,x0,#96\nret"},
+    {"returned_header", "str x30,[sp,#-16]!\nbl header_base\nmov x7,x0\nmov w2,#0\n"
+                        "mov w4,#1\nldr x30,[sp],#16\nb header_elements"},
+    {"header_elements", "ldr w8,[x7,#4]\nadd x6,x7,#8\nb forward_elements"},
+    {"forward_elements", "stp x19,x20,[sp,#-32]!\nstr x30,[sp,#16]\nmov x19,x6\nmov w20,w4\n"
+                         "add x1,x19,w2,uxtw #4\nbl unsigned_half\nadd x1,x19,w20,uxtw #4\n"
+                         "bl signed_half\nldr x30,[sp,#16]\nldp x19,x20,[sp],#32\nret"},
+    // A physical subscript before a second, target-side index cannot be
+    // represented by a single stride. Keep the original call observation.
+    {"double_base", "add x0,x0,#112\nret"},
+    {"returned_double", "str x30,[sp,#-16]!\nbl double_base\nmov w4,#1\nadd x3,x0,w4,uxtw #4\n"
+                        "mov w2,#1\nldr x30,[sp],#16\nb indexed"},
 };
 
 void Assemble() {
@@ -312,16 +331,22 @@ void CheckReturnView(std::size_t target, const Json* summary, string code) {
               code.find("abcd/native/guest_field.h") < record, code);
   auto pos = record;
   const string field = "abcd::native::GuestField<";
-  for (const auto& member : summary->at("members")) {
-    const auto name = field + member.at("bits").dump() + ">field_" + member.at("displacement").dump();
-    pos = code.find(field, pos);
-    Require(pos < start && code.compare(pos, name.size(), name) == 0, code);
-    pos += name.size();
-    Require(code.at(pos) == ';' || code.at(pos) == '{', code);
-  }
-  Require(code.find(field, pos) == string::npos, code);
+  auto check_fields = [&](const Json& members, std::size_t limit) {
+    for (const auto& member : members) {
+      const auto name = field + member.at("bits").dump() + ">field_" + member.at("displacement").dump();
+      pos = code.find(field, pos);
+      Require(pos < limit && code.compare(pos, name.size(), name) == 0, code);
+      pos += name.size();
+      Require(code.at(pos) == ';' || code.at(pos) == '{', code);
+    }
+    Require(code.find(field, pos) >= limit, code);
+  };
+  const auto container = array ? code.find("struct" + result + "{", record) : start;
+  Require(container <= start, code);
+  check_fields(summary->at("members"), container);
   if (array) {
-    const auto container = code.find("struct" + result + "{", pos);
+    pos = container;
+    if (summary->contains("prefix")) check_fields(summary->at("prefix"), start);
     const auto stride = "abcd::native::AddressArray<" + summary->at("stride_bytes").dump() + ">";
     const auto elements = code.find(stride, container);
     const auto signature = view + "operator[](std::uint64_t";
@@ -336,6 +361,7 @@ void CheckReturnView(std::size_t target, const Json* summary, string code) {
     Require(code.find("ReturnArray") == string::npos, code);
   }
 
+  Require(code.find(field, pos) == string::npos, code);
   // Project the successful result once. The view must not dereference it.
   const auto call = entry + "(s);";
   const auto invoke = start + wrapper.size();
@@ -368,17 +394,27 @@ void CheckExport(const string& cli) {
       {"array_word", Json::array({result(4, "array_base")})},
       {"array_signed", Json::array({result(4, "array_base")})},
       {"returned_table", Json::array({result(4, "table_base")})},
+      {"returned_member", Json::array({result(4, "member_base")})},
+      {"returned_header", Json::array({result(4, "header_base")})},
+      {"returned_double", Json::array({result(4, "double_base")})},
   };
   auto use = [&](unsigned definition, unsigned offset, const char* target, unsigned slot,
                  bool elements = false) -> Json {
     return {{"definition", definition}, {"offset", offset}, {"target", targets.at(target)},
             {"argument_register", slot}, {"elements", elements}};
   };
+  auto double_index = use(4, 24, "indexed", 3);
+  double_index.update({{"index_offset", 12}, {"index_register", 4}, {"index_bits", 32},
+                       {"index_role", "physical"}, {"sign_extend", false}, {"subtract", false},
+                       {"stride_bytes", 16}});
   const std::map<string, Json> expected{
       {"returned_forward", Json::array({use(4, 12, "record_reader", 3)})},
       {"returned_twice", Json::array({use(4, 8, "fetch_pointer", 0)})},
       {"returned_shifted", Json::array({use(4, 16, "inner_container", 4)})},
       {"returned_table", Json::array({use(4, 28, "elements", 6, true)})},
+      {"returned_member", Json::array({use(4, 20, "indexed_member", 3)})},
+      {"returned_header", Json::array({use(4, 24, "header_elements", 7, true)})},
+      {"returned_double", Json::array({double_index})},
       {"field_tail", Json::array({use(0, 4, "signed_byte", 3)})},
       {"two_sites", Json::array({use(4, 12, "signed_byte", 3), use(4, 20, "unsigned_half", 1)})},
       {"nested_pointer", Json::array({use(4, 8, "record_reader", 3)})},
@@ -442,6 +478,9 @@ void CheckExport(const string& cli) {
   };
   const auto fixed = Json::array({field(0, 32), field(4, 32), field(8, 64), field(16, 64),
                                   field(24, 64, "address")});
+  auto half = field(6, 16, "zero_to_32");
+  half["uses"]["sign_to_64"] = true;
+  const auto prefix = Json::array({field(4, 32)});
   const std::map<string, Json> summaries{
       // result_arithmetic and result_join are unclassified. tail_fetch is excluded.
       {"fetch_pointer",
@@ -458,6 +497,18 @@ void CheckExport(const string& cli) {
         {"members", Json::array({field(0, 32, "sign_to_64")})}}},
       {"table_base",
        {{"sites", Json::array({observation("returned_table", 4)})},
+        {"unclassified", 0}, {"layout", "array"}, {"stride_bytes", 16},
+        {"members", Json::array({half})}}},
+      {"member_base",
+       {{"sites", Json::array({observation("returned_member", 4)})},
+        {"unclassified", 0}, {"layout", "array"}, {"stride_bytes", 16},
+        {"members", Json::array({field(14, 16, "zero_to_32")})}}},
+      {"header_base",
+       {{"sites", Json::array({observation("returned_header", 4)})},
+        {"unclassified", 0}, {"layout", "array"}, {"stride_bytes", 16},
+        {"displacement", 8}, {"prefix", prefix}, {"members", Json::array({half})}}},
+      {"double_base",
+       {{"sites", Json::array({observation("returned_double", 4)})},
         {"unclassified", 0}, {"layout", "incomplete"}}},
   };
   const Json no_returns = Json::array();
@@ -598,6 +649,19 @@ void CheckExport(const string& cli) {
       if (target.at("symbol") == "inner_container") {
         // CheckSourceLayouts separately checks the unshifted child members.
         Require(layout.at("displacement") == 16, layout.dump());
+        continue;
+      }
+      if (target.at("symbol") == "indexed_member") {
+        Require(layout.at("displacement") == 8 && layout.at("index_register") == 2 &&
+                    layout.at("index_bits") == 32 && !layout.at("sign_extend").get<bool>() &&
+                    !layout.at("subtract").get<bool>() && layout.at("stride_bytes") == 16 &&
+                    layout.at("members") == Json::array({field(6, 16, "zero_to_32")}), layout.dump());
+        continue;
+      }
+      if (target.at("symbol") == "header_elements") {
+        Require(layout.at("displacement") == 8 && layout.at("prefix") == prefix &&
+                    layout.at("stride_bytes") == 16 && layout.at("members") == Json::array({half}),
+                layout.dump());
         continue;
       }
       const bool byte = target.at("symbol") == "signed_byte";
