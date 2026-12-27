@@ -185,7 +185,13 @@ struct ScalarBinding {
   }
 };
 struct LocalArgument {
-  std::uint32_t site, reg, definition;
+  std::uint32_t site;
+  std::uint16_t reg;
+  // Width of a reading snapshot, never a callee signature constraint.
+  std::uint16_t bits = 64;
+  std::uint32_t definition;
+  constexpr LocalArgument(std::uint32_t site, unsigned reg, std::uint32_t definition)
+      : site(site), reg(static_cast<std::uint16_t>(reg)), definition(definition) {}
 };
 struct ScalarPlan {
   // Only computed nonzero literals need storage. Physical site order is

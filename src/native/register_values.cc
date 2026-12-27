@@ -850,7 +850,7 @@ class RegisterValues {
                                        JoinMode mode, std::span<const ScalarCall> ordinary,
                                        std::span<const StateCall> state_calls,
                                        const ControlLayout* layout, MemoryLeaf transfer,
-                                       std::uint32_t observed_bases);
+                                       std::uint32_t observations, bool observe_words);
 
   RegisterFacts Run() {
     if (!SelectRegisters() || tracked_.Empty()) return {};
@@ -2564,7 +2564,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     ScalarConvention convention, ScalarPlan& projection,
     JoinMode mode, std::span<const ScalarCall> ordinary,
     std::span<const StateCall> state_calls,
-    const ControlLayout* layout, MemoryLeaf transfer, std::uint32_t observed_bases) {
+    const ControlLayout* layout, MemoryLeaf transfer, std::uint32_t observations,
+    bool observe_words) {
   auto* computation = mode == JoinMode::kComputation ? &projection : nullptr;
   // A bypass edge can carry the original register through a conditional
   // update. Preserve that entry identity separately from unknown state.
@@ -2704,7 +2705,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       effect.Bind(plan[i], [&](unsigned reg) {
         return tracked_.Has(reg) ? read(block, reg) : Id{0};
       });
-      if ((effect.plain_memory || (observed_bases && op.memory.pair &&
+      if ((effect.plain_memory || (observations && op.memory.pair &&
                                    (op.op == Op::kLoad || op.op == Op::kStore))) && plan[i].right)
         projection.local_base_sites.push_back(static_cast<Id>(i));
       const StateCall* returning = nullptr;
@@ -2776,8 +2777,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       }
       // These are independent observations of the new state. Never
       // forward a pre-call address based on the ABI register class.
-      if (observed_bases && op.op == Op::kCall) {
-        for (auto mask = observed_bases; mask; mask &= mask - 1) {
+      if (observations && op.op == Op::kCall) {
+        for (auto mask = observations; mask; mask &= mask - 1) {
           const unsigned reg = std::countr_zero(mask);
           const auto id = Slot(block, reg) = fresh();
           results.push_back({static_cast<Id>(i), reg, id});
@@ -2815,6 +2816,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     bool base_read : 1 = false;
     bool repeated_base : 1 = false;
     bool concrete_writer : 1 = false;
+    bool scaled_word : 1 = false;
+    bool stored_word : 1 = false;
+    bool wide_read : 1 = false;
     Role role = Role::kUnknown;
   };
   std::pmr::vector<Value> info(count, &memory_);
@@ -2960,7 +2964,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     // to this displacement. Opaque calls have already killed old values.
     for (const auto site : projection.local_base_sites) {
       const auto id = plan[site].right;
-      if (observed_bases && id > zero) {
+      if (observations && id > zero) {
         auto& group = web(id);
         group.repeated_base |= group.base_read;
         group.base_read = true;
@@ -3002,13 +3006,26 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
              definition_bits(info[input].first) == op.bits;
     };
     // Mirror only live internal uses, never an observation or Phi edge alone.
-    auto consume = [&](Id id, bool predicate_input = false, bool factor = false) {
+    auto consume = [&](Id id, bool name_input = false, bool factor = false,
+                       const Operation* left = nullptr) {
       if (id <= zero) return;
       auto& group = web(id);
+      // Reuse the sealed group lookup, including after it was promoted.
+      // Any unclassified reader, index or address can observe the high half.
+      if (observe_words && !group.wide_read) {
+        if (left && left->op == Op::kUnsignedField && left->bits == 64 &&
+            !left->field.source && left->field.destination &&
+            ScalarTransfer::RequiredBits(*left, 0, UINT64_MAX) == UINT32_MAX)
+          group.scaled_word = true;
+        else if (left && left->op == Op::kStore && left->memory.bits == 32 &&
+                 left->PlainScalarTransfer())
+          group.stored_word = true;
+        else group.wide_read = true;
+      }
       if (group.storage != Storage::kState) return;
       // A single use of an already observable register would introduce a
       // redundant declaration plus a second assignment in a reading view.
-      if (layout && !layout->reading_calls.empty() && !group.consumed_once && !predicate_input &&
+      if (layout && !layout->reading_calls.empty() && !group.consumed_once && !name_input &&
           !reuse_input(id, factor)) {
         group.consumed_once = true;
         return;
@@ -3021,7 +3038,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         const auto& op = *flow_.graph[i].operation;
         if (op.op != Op::kLoad && !op.flags) continue;
       }
-      if (observed_bases && binding.destination) web(binding.destination).concrete_writer = true;
+      if (observations && binding.destination) web(binding.destination).concrete_writer = true;
       // A destructive compare has another reader: the following condition
       // needs the input before Rd was replaced. Name that reaching value
       // through the same web. PredicateCursor still checks its lifetime.
@@ -3033,7 +3050,20 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           i + 1 < plan.size() && !flow_.graph[i + 1].leader && flow_.graph[i + 1].operation &&
           flow_.graph[i + 1].operation->op == Op::kConditional;
       const bool multiply = op.op == Op::kMultiplyAdd || op.op == Op::kMultiplySub;
-      consume(binding.left, compare && op.dst == op.left, multiply);
+      const bool scale = op.op == Op::kUnsignedField && op.bits == 64 &&
+                         !op.field.source && op.field.destination;
+      // Keep the load at its original fault site while giving its
+      // widened length computation a directly traceable source.
+      bool scaled_load = false;
+      if (scale && layout && !layout->reading_calls.empty() && binding.left > zero) {
+        const auto& input = info[binding.left];
+        if (!input.count && input.first != absent) {
+          const auto& source = *flow_.graph[input.first].operation;
+          scaled_load = source.op == Op::kLoad && source.PlainScalarTransfer() &&
+                        source.bits == 32 && source.memory.bits == 32;
+        }
+      }
+      consume(binding.left, scaled_load || (compare && op.dst == op.left), multiply, &op);
       consume(binding.right, compare && !op.immediate && op.dst == op.right, multiply);
       consume(binding.accumulator);
     }
@@ -3044,11 +3074,12 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     // Reference outputs instead require their architectural lvalue.
     for (const auto& output : results) {
       auto& group = web(output.definition);
-      if (observed_bases) {
+      if (observations) {
         // Count writers, not Phi aliases. A second response or an
         // ordinary assignment revokes the whole group's nomination
         // before any name is published. Unknown roots stay pinned below.
-        group.storage = group.repeated_base && !group.concrete_writer
+        const bool word = group.scaled_word && group.stored_word && !group.wide_read;
+        group.storage = (group.repeated_base || word) && !group.concrete_writer
                             ? Storage::kLocal : Storage::kState;
         group.concrete_writer = true;
       } else if (group.storage == Storage::kMirrored) group.storage = Storage::kState;
@@ -3142,6 +3173,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       group.name = static_cast<Id>(plan.size()) + ++projection.output_names;
     }
     result.definition = group.name;
+    if (observations && !group.repeated_base) result.bits = 32;
     projection.call_outputs.push_back(result);
     changed = true;
   }
@@ -3928,6 +3960,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   EffectOperandCursor<> cursor(layout);
   std::uint32_t written = 0, repeated = 0, consumed = 0;
   std::uint32_t seen_bases = 0, observed_bases = 0;
+  std::uint32_t scaled_words = 0, stored_words = 0;
   artifact::ScalarInterface facts{};
   bool pure = convention.result < roles.size && tails.size() == flow.calls.size();
   bool returns = false;
@@ -4017,6 +4050,8 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
           (i + 2 == flow.graph.size() && effect.left < roles.size && transfer.store);
       if (!effect.plain_memory || !on_boundary) transfer = {};
       consumed |= effect.Mask();
+      if (op.op == Op::kStore && op.memory.bits == 32 && effect.left < roles.size)
+        stored_words |= std::uint32_t{1} << effect.left;
       if (layout && !layout->reading_calls.empty() && effect.right < roles.size &&
           (op.op == Op::kLoad || op.op == Op::kStore)) {
         const auto bit = std::uint32_t{1} << effect.right;
@@ -4036,6 +4071,9 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       if (reg >= roles.size) return {};
       consumed |= std::uint32_t{1} << reg;
     }
+    if (op.op == Op::kUnsignedField && op.bits == 64 && !op.field.source &&
+        op.field.destination && op.field.width == 32 && op.left < roles.size)
+      scaled_words |= std::uint32_t{1} << op.left;
     pure &= op.dst == convention.result;
     const auto bit = std::uint32_t{1} << op.dst;
     repeated |= written & bit;
@@ -4104,12 +4142,13 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   // read. The call's fault edge and other outputs remain observable.
   repeated |= loaded & written;
   written |= loaded & consumed;
+  std::uint32_t observations = 0;
   if (layout && !layout->reading_calls.empty() && layout->reading_register < roles.size &&
       layout->reading_register != roles.zero && tails.empty() && state_calls.empty()) {
     const auto primary = std::uint32_t{1} << layout->reading_register;
-    observed_bases &= roles.PreservedMask() & ~primary;
-    written |= consumed & (primary | observed_bases);
-  } else observed_bases = 0;
+    observations = (observed_bases | (scaled_words & stored_words)) & roles.PreservedMask() & ~primary;
+    written |= consumed & (primary | observations);
+  }
   // Without a result definition, only read-after-write candidates and
   // potentially dead repeated definitions need SSA. Calls keep their barriers.
   const bool state_leaf = register_only && returns && !multi && !pure && flow.calls.empty();
@@ -4126,7 +4165,8 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                                    roles, std::nullopt)
                         .BindJoins(candidates, trace_tails || multi ? tails : tails.first(0),
                                    convention, plan, mode, replaced ? tails : tails.first(0),
-                                   state_calls, layout, transfer, observed_bases);
+                                   state_calls, layout, transfer, observations,
+                                   (observations & scaled_words & stored_words) != 0);
   // With only the primary result mutable, untouched outputs on bypass
   // paths must retain every entry bit, independent of callee input width.
   const auto preserved = tail_outputs & ~common_outputs;

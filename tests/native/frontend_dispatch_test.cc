@@ -590,6 +590,12 @@ void ReadingLocals(const string& cli, const string& compiler) {
       Function("unchecked_suffix", "blr x3\nsbfx x0,x0,#3,#9\nret") +
       Function("checked_suffix", "blr x3\nrev x0,x0\nret") +
       Function("word_moves", "mov w1,w0\nmov x2,x0\nblr x3\nmov w0,w0\nret") +
+      Function("reply_length", "blr x3\nubfiz x1,x19,#4,#32\nstr w19,[x6]\nret") +
+      Function("reply_address", "blr x3\nubfiz x1,x19,#4,#32\nstr w19,[x6]\n"
+               "ldr w4,[x19]\nret") +
+      Function("reply_wide", "blr x3\nubfiz x1,x19,#4,#32\nstr w19,[x6]\nmov x4,x19\nret") +
+      Function("length_split", "blr x3\nubfiz x1,x19,#4,#32\nblr x3\nstr w19,[x6]\nret") +
+      Function("length_reload", "blr x3\nldr w4,[x6]\nldr x0,[x6,#8]\nlsl x1,x4,#4\nret") +
       Function("reply_bases", "1: blr x3\nstr x0,[x19]\nstr x1,[x20]\n"
                "str x0,[x19,#8]\nstr x1,[x20,#16]\ncbnz w2,1b\nret") +
       Function("reply_changed", "blr x3\nstr x0,[x19],#8\nstr x1,[x19]\nret") +
@@ -750,6 +756,75 @@ int main() {
             invalid.find("s.x1 < s.x2") == string::npos, invalid);
   }
   const auto moves = read_view("word_moves");
+  const auto length = read_view("reply_length"), address = read_view("reply_address");
+  const auto split = read_view("length_split"), loaded = read_view("length_reload");
+  Require(length.find("const u32 word_w19_after_call1 = u32(s.x19);") != string::npos &&
+          length.find("u64(word_w19_after_call1) << 4") != string::npos &&
+          length.find("s.store_le<32>(s.x6, word_w19_after_call1") != string::npos, length);
+  for (const auto& view : {address, split, read_view("reply_wide")})
+    Require(view.find("word_w19_after_call") == string::npos, view);
+  Require(loaded.find("u64(value2) << 4") != string::npos, loaded);
+  Write("length.cc", R"(
+using u32 = unsigned;
+using u64 = unsigned long long;
+constexpr u64 first = 0xf000000180000001ull, second = 0x100000003ull;
+constexpr u64 scaled = u64(u32(first)) << 4;
+static unsigned mode, calls, loads, stores;
+static bool done;
+struct State {
+  u64 x0=0,x1=0,x3=11,x4=0,x6=128,x19=42,x30=9;
+  template<unsigned bits> void store_le(u64 at, u64 value, bool stack, bool) {
+    if (stores++ || stack || at != 128 || bits != 32 || x1 != scaled ||
+        value != u32(mode == 2 ? second : first)) throw 1;
+  }
+  template<unsigned bits> u64 load_le(u64 at, bool stack, bool) {
+    if (stack) throw 2;
+    if (++loads == 1) {
+      if (at != (mode == 1 ? first : 128) || bits != 32) throw 3;
+      return u32(first);
+    }
+    if (at != 136 || bits != 64 || x4 != u32(first) || x1) throw 4;
+    if (mode == 4) throw 5;
+    return 17;
+  }
+};
+State normal_return_of(u64 target, State s, unsigned site) {
+  if (target != 11 || site != calls*8 || (calls && s.x1 != scaled)) throw 6;
+  s.x19 = ++calls == 1 ? first : second;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (target != 9 || done || s.x1 != scaled || s.x19 != (mode == 2 ? second : first) ||
+      calls != (mode == 2 ? 2 : 1) || stores != (mode < 3) ||
+      loads != (mode >= 3 ? 2 : mode == 1) || (mode == 3 && s.x0 != 17)) throw 7;
+  done = true;
+}
+void run(State s) {
+  unsigned site;
+  if (!mode) {
+)" + length + R"(
+  } else if (mode == 1) {
+)" + address + R"(
+  } else if (mode == 2) {
+)" + split + R"(
+  } else {
+)" + loaded + R"(
+  }
+}
+int main() {
+  for (mode = 0; mode < 5; ++mode) {
+    done = false; calls = stores = loads = 0;
+    try { run({}); } catch (int error) {
+      if (mode != 4 || error != 5 || done || loads != 2 || calls != 1) return 1;
+      continue;
+    }
+    if (!done || mode == 4) return 2;
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "length.cc", "-o", "length.o"});
+  RunChecked({compiler, "length.o", "-o", "length"});
+  RunChecked({"./length"});
   const auto bases = read_view("reply_bases");
   Require(bases.find("const u64 base_x19_after_call1 = s.x19;") != string::npos &&
           bases.find("const u64 base_x20_after_call1 = s.x20;") != string::npos &&

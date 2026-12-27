@@ -856,7 +856,8 @@ string VariableName(const native::ControlLayout& plan, std::size_t name) {
   if (!plan.reading_calls.empty() && name > plan.scalars.bindings.size()) {
     // Reading observations are single-definition and densely numbered.
     const auto& output = plan.scalars.call_outputs[name - plan.scalars.bindings.size() - 1];
-    return "base_x" + to_string(output.reg) + "_after_call" + to_string(output.site + 1);
+    return (output.bits == 32 ? "word_w" : "base_x") + to_string(output.reg) +
+           "_after_call" + to_string(output.site + 1);
   }
   // A selection can reuse one arm's ID for a synthetic join with an entry value.
   if (name && name != plan.scalars.selection.phi && name <= plan.scalars.bindings.size()) {
@@ -952,7 +953,10 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
 }
 
 unsigned LocalWidth(const native::StructuredFunction& function, std::uint32_t name) {
-  if (name > function.graph.size()) return 64;  // Helper output reference.
+  if (name > function.graph.size()) {
+    if (function.layout.reading_calls.empty()) return 64;  // Helper output reference.
+    return function.layout.scalars.call_outputs[name - function.graph.size() - 1].bits;
+  }
   const auto& selection = function.layout.scalars.selection;
   if (selection.phi && name == selection.phi) return selection.phi_bits;
   const auto& binding = function.layout.scalars.bindings[name - 1];
@@ -2689,6 +2693,12 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
   // publication. A folded producer or an arithmetic result can be wider.
   bool narrow_result = o.bits == 32;
   auto expression = [&] {
+    // LocalRead has widened the unsigned snapshot before the shift.
+    // An inlined expression has no such storage guarantee.
+    if (o.op == Op::kUnsignedField && o.bits == 64 && !o.field.source &&
+        o.field.width == 32 && o.field.destination && binding.left > function.graph.size() &&
+        LocalWidth(function, binding.left) == 32)
+      return "(" + left + " << " + to_string(o.field.destination) + ")";
     if (right_word && !commute && o.RegisterMove(kRegisters.zero)) {
       narrow_result = false;
       return std::move(right);
@@ -3283,9 +3293,9 @@ native::Result Render(const native::StructuredFunction& function) {
     append_number(address);
     body += "ull";
   };
-  auto emit_copy = [&](std::string_view target, std::string_view value, bool initialize = false) {
+  auto emit_copy = [&](std::string_view target, std::string_view value, unsigned declare_bits = 0) {
     body.append(indent + 2, ' ');
-    if (initialize) body += "const u64 ";
+    if (declare_bits) body += declare_bits == 32 ? "const u32 " : "const u64 ";
     body += target;
     body += " = ";
     body += value;
@@ -3839,11 +3849,11 @@ native::Result Render(const native::StructuredFunction& function) {
           const auto& observation = plan.scalars.bindings[i];
           if (observation.call_result_bits && observation.destination)
             emit_copy(VariableName(plan, observation.destination), Reg(plan.reading_register, 64),
-                      observation.initialize);
+                      observation.initialize ? 64 : 0);
           if (plan.scalars.output_names)
-            for (const auto& base : plan.scalars.OutputsAt(i))
-              emit_copy(VariableName(plan, base.definition), Reg(base.reg, 64),
-                        plan.scalars.inline_observations);
+            for (const auto& output : plan.scalars.OutputsAt(i))
+              emit_copy(VariableName(plan, output.definition), Reg(output.reg, output.bits),
+                        plan.scalars.inline_observations ? output.bits : 0);
         }
         continue;
       }
