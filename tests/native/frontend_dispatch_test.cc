@@ -466,9 +466,18 @@ void ReadingLocals(const string& cli, const string& compiler) {
       "add w9,w19,w9\nadd w0,w9,#1\nmov x9,xzr\nret") +
       // An independently rendered REV is outside the current state proof.
       // A verified call followed by an unchecked step cannot seal the body.
-      Function("unchecked_suffix", "blr x3\nrev x0,x0\nret"));
+      Function("unchecked_suffix", "blr x3\nrev x0,x0\nret") +
+      Function("compare_after", "blr x3\ncmp w1,w2\ncsel w0,w4,w5,lo\nret") +
+      Function("compare_before", "cmp w1,w2\nblr x3\ncsel w0,w4,w5,lo\nret"));
   RunChecked({"aarch64-linux-gnu-ld", "-e", "observer", "locals.o", "-o", "locals"});
   const auto rows = PartialExport(cli, "locals", "locals-out");
+  auto read_view = [&](const char* name) {
+    return Read(fs::path("locals-out") / rows.at(name).at("reading").at("path").get<string>());
+  };
+  const auto after = read_view("compare_after"), before = read_view("compare_before");
+  Require(after.find("u32(s.x1) < u32(s.x2)") != string::npos &&
+          after.find("sub_flags(") != string::npos && before.find("!s.c") != string::npos &&
+          before.find("u32(s.x1) < u32(s.x2)") == string::npos, after + before);
   const auto& suffix = rows.at("unchecked_suffix");
   const auto& boundary = suffix.at("semantic_verification").at("call_boundary");
   Require(suffix.contains("open_adapter") && suffix.contains("reading") &&

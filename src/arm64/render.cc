@@ -1033,6 +1033,10 @@ string ProvenPredicate(native::PredicateCursor& predicates, std::size_t site,
     };
     if (inputs.zero_result)
       return group(LocalName(function, inputs.zero_result) + relations[condition] + "0");
+    if (inputs.state_zero_site) {
+      const auto& result = *function.graph[inputs.state_zero_site - 1].operation;
+      return group(Reg(result.dst, result.bits) + relations[condition] + "0");
+    }
     if (inputs.subtraction) {
       const auto index = inputs.subtraction - 1;
       const auto& sub = *function.graph[index].operation;
@@ -1040,6 +1044,7 @@ string ProvenPredicate(native::PredicateCursor& predicates, std::size_t site,
       const auto binding = bindings.empty() ? native::ScalarBinding{} : bindings[index];
       auto operand = [&](unsigned reg, std::uint32_t name) {
         if (name) return LocalRead(function, name, sub.bits);
+        if (reg < 32 && (inputs.state_inputs & (std::uint32_t{1} << reg))) return Reg(reg, sub.bits);
         return reg == kRegisters.zero ? Constant(0, sub.bits) : EntryValue(function.layout, reg, sub.bits);
       };
       auto left = operand(sub.left, binding.left);

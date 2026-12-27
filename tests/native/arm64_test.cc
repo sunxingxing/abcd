@@ -7808,6 +7808,50 @@ void TestComparisonInputs() {
   CHECK(!comparison());
 }
 
+void TestReadingComparison() {
+  std::array<native::Point, 3> graph{};
+  auto& cmp = graph[0].operation.emplace(Op::kSub, 64, arm64::kRegisters.zero, 8, 1);
+  cmp.flags = true;
+  auto& reader = graph[1].operation.emplace(Op::kSelect, 32, 9, 4, 5);
+  graph[2].operation.emplace(Op::kConditional, 64);
+  native::ControlLayout layout;
+  const std::array<artifact::ReadingCall, 1> calls{{{16, false, 3}}};
+  layout.reading_calls = calls;
+  const native::StructuredFunction function{graph, layout, graph.size(), artifact::ByteOrder::kLittle};
+  auto check = [&](bool first, bool second) {
+    native::PredicateCursor cursor(function, arm64::kRegisters);
+    CHECK(bool(cursor.Inputs(1).subtraction) == first);
+    const auto warm = cursor.Inputs(2);
+    const auto cold = native::PredicateCursor(function, arm64::kRegisters).Inputs(2);
+    CHECK(bool(warm.subtraction) == second && warm.subtraction == cold.subtraction);
+    if (second) CHECK(warm.state_inputs == 258 && warm.state_inputs == cold.state_inputs);
+  };
+  check(true, true);
+  reader.dst = 8;  // W8 destroys the X8 input even though the flags survive.
+  check(true, false);
+  reader.dst = 1;
+  check(true, false);
+  reader.dst = 9;
+  layout.open_call_base = 0;
+  check(false, false);
+  layout.open_call_base.reset();
+  graph[2].leader = 1;
+  check(true, false);
+  graph[2].leader = 0;
+  reader.op = Op::kCall;
+  check(false, false);
+  reader.op = Op::kNop;
+  cmp.dst = 8;
+  auto zero = [&] { return native::PredicateCursor(function, arm64::kRegisters).Inputs(2).state_zero_site; };
+  CHECK(zero() == 1);
+  graph[2].operation->condition = 2;
+  CHECK(!zero());
+  graph[2].operation->condition = 1;
+  reader.op = Op::kXor;
+  reader.dst = 8;
+  CHECK(!zero());
+}
+
 void TestSharedComparison() {
   std::array<native::Point, 7> graph{};
   native::ControlLayout layout;
@@ -11831,6 +11875,7 @@ int main(int argc, char** argv) {
   TestDecoder();
   TestZeroTestValue();
   TestComparisonInputs();
+  TestReadingComparison();
   TestSharedComparison();
   TestBranchFlagInputs();
   TestArithmeticFlagBounds();

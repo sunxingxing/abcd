@@ -1418,7 +1418,7 @@ PredicateCursor::FlagInputs PredicateCursor::Inputs(std::size_t site) {
   const auto result = Resolve(site, false);
   if (!graph[site].operation->flags) {
     last_flag_reader = site;
-    subtraction = result.subtraction;
+    cached = result;
   }
   return result;
 }
@@ -1431,8 +1431,17 @@ PredicateCursor::FlagInputs PredicateCursor::Resolve(std::size_t site, bool bran
       (!layout.points.empty() && layout.points.size() != graph.size())) return {};
   const auto& consumer = *graph[site].operation;
   const bool repeat = !layout.points.empty() && layout.points[site].transfer == Transfer::kRepeat;
-  // A select or carry reader can overwrite a mutable result without
-  // changing NZCV. Only the subtraction's immutable inputs survive.
+  // A reading view can still access the current physical state. Never
+  // infer this for ABI projections or change the executable adapter.
+  const bool state = !layout.reading_calls.empty() && !layout.open_call_base &&
+                     !layout.scalars.computation.result_bits && !layout.scalars.local_outputs &&
+                     !layout.scalars.result_storage_bits && !layout.stateful.signature.inputs;
+  auto physical = [&](unsigned reg) -> std::uint32_t {
+    return state && reg < 32 && reg != roles.zero ? std::uint32_t{1} << reg : 0;
+  };
+  std::uint32_t changed = 0;
+  // A select or carry reader can overwrite an operand without changing
+  // NZCV. A cached comparison must survive the reader's own write too.
   bool crossed_reader = false;
   for (auto i = site; i; ) {
     if (graph[i].leader) return {};
@@ -1442,11 +1451,13 @@ PredicateCursor::FlagInputs PredicateCursor::Resolve(std::size_t site, bool bran
     if (!graph[i].operation) return {};
     const auto& op = *graph[i].operation;
     if (!op.flags) {
+      if (op.op != Op::kNop) changed |= physical(op.dst);
       if (detail::Selects(op.op) || detail::UsesCarry(op.op)) {
         // Encounter the cached site along the actual predecessor chain.
         // Reordered visits work cold. A loop latch outside the body must
         // recheck the lifetime of the operands at its own lexical point.
-        if (i == last_flag_reader && !repeat) return {0, subtraction};
+        if (i == last_flag_reader && !repeat)
+          return (cached.state_inputs & changed) ? FlagInputs{} : cached;
         crossed_reader = true;
         continue;
       }
@@ -1460,11 +1471,17 @@ PredicateCursor::FlagInputs PredicateCursor::Resolve(std::size_t site, bool bran
     // scalar bindings. It still has exact entry reads at the producer.
     const auto producer = bindings.empty() ? ScalarBinding{} : bindings[i];
     FlagInputs result;
-    // Read only an immutable local or a by-value entry snapshot. Never
-    // re-read a register, memory, a mutable Phi or an aliased parameter.
+    // A physical input must survive both the producer and all intervening
+    // instructions. W and X writes invalidate the same physical identity.
     auto stable = [&](unsigned reg, std::uint32_t name) {
-      if (!name) return reg == roles.zero ||
-          (layout.stateful.Reads(i, reg) && !layout.stateful.Aliases(reg));
+      if (!name) {
+        if (reg == roles.zero) return true;
+        if (layout.stateful.Reads(i, reg)) return !layout.stateful.Aliases(reg);
+        const auto bit = physical(reg);
+        if (!bit || (bit & changed) || op.dst == reg || layout.stateful.Aliases(reg)) return false;
+        result.state_inputs |= bit;
+        return true;
+      }
       if (repeat || name > i) return false;
       const auto& input = bindings[name - 1];
       return (input.local || input.initialize) && !input.inline_next && !input.selected &&
@@ -1481,6 +1498,11 @@ PredicateCursor::FlagInputs PredicateCursor::Resolve(std::size_t site, bool bran
         op.dst == roles.zero || layout.stateful.Joins(op.dst) || layout.stateful.named_result == i)
       return result;
     const auto name = producer.destination;
+    if (!name && !result.subtraction && (physical(op.dst) & ~changed) &&
+        !producer.discard_result && !producer.dead && !producer.inline_next &&
+        !producer.selected && !producer.local && !producer.initialize && !producer.direct_return &&
+        !layout.stateful.Aliases(op.dst) && !op.destination_stack)
+      result.state_zero_site = static_cast<std::uint32_t>(i + 1);
     if (!name || name > bindings.size() || producer.dead || producer.inline_next ||
         producer.selected || producer.direct_return || bindings[name - 1].reuse_name) return result;
     for (auto j = i + 1; j < site; ++j)

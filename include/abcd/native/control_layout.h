@@ -720,6 +720,9 @@ class PredicateCursor {
   struct FlagInputs {
     std::uint32_t zero_result = 0;
     std::uint32_t subtraction = 0;
+    // Physical register reads are valid only up to the first alias write.
+    std::uint32_t state_inputs = 0;
+    std::uint32_t state_zero_site = 0;
   };
   FlagInputs Inputs(std::size_t site);
 
@@ -727,7 +730,7 @@ class PredicateCursor {
   FlagInputs Resolve(std::size_t site, bool branch) const;
   const RegisterRoles roles;
   std::size_t last_flag_reader = SIZE_MAX;
-  std::uint32_t subtraction = 0;
+  FlagInputs cached{};
 };
 // Empty for straight-line functions. Input has passed DecodeFlow and ABI
 // checks.
