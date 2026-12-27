@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "operand_view.h"
-#include "semantic_operation.h"
 #include "abcd/analysis/value_import.h"
 
 namespace abcd::analysis {
@@ -51,10 +50,7 @@ std::optional<OperandViewError> OperandView::Populate(const SemanticInstruction&
     operands_.emplace<ArgumentWindow>(snapshot->window);
     return {};
   }
-  if (IsSemanticOperation<OrdinaryCall>(instruction.operation) ||
-      IsSemanticOperation<ReceiverCall>(instruction.operation) ||
-      IsSemanticOperation<ConstructorCall>(instruction.operation) ||
-      IsSemanticOperation<SuperRange>(instruction.operation)) {
+  if (CallOperands::Supports(instruction.operation)) {
     auto result = CallOperands::Build(instruction);
     if (auto* call = std::get_if<CallOperands>(&result)) {
       operands_.emplace<CallOperands>(std::move(*call));
@@ -102,5 +98,30 @@ std::optional<InputOperand> OperandView::At(std::uint32_t index) const {
 std::optional<ScalarSlot> OperandView::Write() const {
   if (const auto* scalar = std::get_if<ValueOperands>(&operands_)) return scalar->write;
   return Accumulator{};
+}
+
+// The generator compares fixed read roles before pairing SSA values. Project
+// fixed construction from the same validated calls as import, never truncate
+// a variable-length invocation to fit the scalar result.
+std::variant<ValueOperands, OperandError> DescribeValueOperands(
+    const SemanticInstruction& instruction) {
+  ValueOperands plan;
+  if (!CallOperands::FixedConstruction(instruction.operation)) {
+    if (auto error = DescribeValueOperands(instruction, plan)) return *error;
+    return plan;
+  }
+  const auto result = CallOperands::Build(instruction);
+  if (const auto* error = std::get_if<CallOperandError>(&result)) {
+    if (*error == CallOperandError::kCount) return OperandError::kReadCount;
+    if (*error == CallOperandError::kSlot) return OperandError::kReadSlot;
+    if (*error == CallOperandError::kWrite) return OperandError::kWriteSlot;
+    return OperandError::kUnsupportedOperation;
+  }
+  const auto& call = std::get<CallOperands>(result);
+  if (call.Count() > plan.operands.size()) return OperandError::kReadCount;
+  for (; plan.count < call.Count(); ++plan.count)
+    plan.operands[plan.count] = *call.At(plan.count);
+  plan.write = Accumulator{};
+  return plan;
 }
 }  // namespace abcd::analysis

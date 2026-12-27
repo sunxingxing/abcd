@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "call_operands.h"
+#include "operand_view.h"
 #include "abcd/analysis/exception_edge.h"
 
 #include <cstdlib>
@@ -135,6 +136,50 @@ void SuperCalls() {
     Check(std::get<CallOperandError>(CallOperands::Build(instruction)) == CallOperandError::kCount);
   }
 }
+void FixedConstruction() {
+  const abc::RegisterId reg{7};
+  for (const auto& operation : {SemanticOperation{ApplyConstructorCall{reg, 1}},
+                                SemanticOperation{SuperSpread{reg, 2}},
+                                SemanticOperation{SuperForward{reg}}}) {
+    SemanticInstruction instruction{{24}, operation, {}};
+    instruction.origin = abc::CodeOffset{12};
+    instruction.effects.exceptional = ExceptionalCompletion::kMayThrow;
+    const bool forward = std::holds_alternative<SuperForward>(operation);
+    const bool spread = std::holds_alternative<SuperSpread>(operation);
+    auto& effect = instruction.effects.normal_registers;
+    effect.read_count = forward ? 1 : 2;
+    effect.reads[spread ? 1 : 0] = reg;
+    effect.reads[spread ? 0 : 1] = Accumulator{};
+    effect.write = Accumulator{};
+    Check(CallOperands::Supports(operation));
+    const auto plan = std::get<CallOperands>(CallOperands::Build(instruction));
+    const auto view = plan.View(instruction);
+    Check(view.MatchesTransfer(12, ir::TargetSource::kIndirect, false));
+    Check(!view.Unresolved().ExactTransfer() && view.effects.abrupt == ir::Completion::kMayThrow);
+    Check(plan.Count() == effect.read_count && !plan.At(effect.read_count));
+    Check(plan.At(0)->role == OperandRole::kConstructor);
+    Check(plan.At(0)->purpose == (forward ? ReadPurpose::kProtocol : ReadPurpose::kOperand));
+    if (!forward) Check(plan.At(1)->role == OperandRole::kInput);
+    const auto imported = std::get<OperandView>(OperandView::Build(instruction));
+    const auto scalar = std::get<ValueOperands>(DescribeValueOperands(instruction));
+    Check(imported.Count() == effect.read_count && scalar.count == imported.Count());
+    for (unsigned i = 0; i < imported.Count(); ++i) {
+      const auto read = *imported.At(i);
+      Check(read.read_ordinal == i && scalar.operands[i].read_ordinal == i);
+      Check(scalar.operands[i].role == read.role && scalar.operands[i].purpose == read.purpose);
+      Check(read.role == plan.At(i)->role && read.purpose == plan.At(i)->purpose);
+      Check(std::holds_alternative<Accumulator>(read.value) == (spread == (i == 0)));
+    }
+    effect.range = RegisterRange{{0}, 0};
+    Check(std::get<CallOperandError>(CallOperands::Build(instruction)) == CallOperandError::kCount);
+    effect.range.reset();
+    effect.reads[0] = abc::RegisterId{8};
+    Check(std::get<OperandViewError>(OperandView::Build(instruction)) == OperandViewError::kMismatch);
+    Check(std::get<OperandError>(DescribeValueOperands(instruction)) == OperandError::kReadSlot);
+    Check(std::get<CallOperandError>(CallOperands::Build(instruction)) == CallOperandError::kSlot);
+  }
+  Check(!CallOperands::Supports(SemanticOperation{NoOperation{}}));
+}
 void Construction() {
   SemanticInstruction instruction{{0}, ConstructorCall{CallRange{{10}, 3}, {}}, {}};
   auto& effects = instruction.effects.normal_registers;
@@ -144,6 +189,17 @@ void Construction() {
   Check(plan.Count() == 3 && plan.At(0)->role == OperandRole::kConstructor);
   Check(plan.At(1)->role == OperandRole::kArgument);
   Check(std::get<abc::RegisterId>(plan.At(2)->value).value == 12);
+  const abc::RegisterId last{UINT32_MAX};
+  std::get<ConstructorCall>(instruction.operation).inputs = CallRange{last, 1};
+  effects.range = RegisterRange{last, 1};
+  const auto empty = std::get<CallOperands>(CallOperands::Build(instruction));
+  Check(empty.Count() == 1 && !empty.At(1));
+  Check(std::get<abc::RegisterId>(empty.At(0)->value) == last);
+  const abc::RegisterId before_last{UINT32_MAX - 1};
+  std::get<ConstructorCall>(instruction.operation).inputs = CallRange{before_last, 2};
+  effects.range = RegisterRange{before_last, 2};
+  const auto boundary = std::get<CallOperands>(CallOperands::Build(instruction));
+  Check(boundary.Count() == 2 && std::get<abc::RegisterId>(boundary.At(1)->value) == last);
   std::get<ConstructorCall>(instruction.operation).inputs.count = 0;
   Check(std::get<CallOperandError>(CallOperands::Build(instruction)) == CallOperandError::kCount);
   std::get<ConstructorCall>(instruction.operation).inputs =
@@ -151,4 +207,4 @@ void Construction() {
   Check(std::get<CallOperandError>(CallOperands::Build(instruction)) == CallOperandError::kCount);
 }
 }  // namespace
-int main() { FixedCalls(); Ranges(); Construction(); SuperCalls(); }
+int main() { FixedCalls(); Ranges(); Construction(); SuperCalls(); FixedConstruction(); }

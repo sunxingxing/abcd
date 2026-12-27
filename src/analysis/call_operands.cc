@@ -4,7 +4,6 @@
 #include "call_operands.h"
 
 #include <limits>
-#include <type_traits>
 
 namespace abcd::analysis {
 namespace {
@@ -26,63 +25,85 @@ bool ValidArguments(const std::variant<CallRegisters, CallRange>& arguments) {
 }
 }  // namespace
 
-std::uint32_t CallOperands::Count() const {
-  return std::visit([](const auto& call) -> std::uint32_t {
-    using T = std::decay_t<decltype(call)>;
-    if constexpr (std::is_same_v<T, SuperRange>) return call.count + (call.callee == SuperCalleeSource::kAccumulator ? 1U : 0U);
-    else if constexpr (std::is_same_v<T, ConstructorCall>) return call.inputs.count;
-    else if constexpr (std::is_same_v<T, ReceiverCall>) return call.Count() + kReceiverPrefix;
-    else return call.Count() + kCalleeOperands;
-  }, call_);
-}
+std::uint32_t CallOperands::Count() const { return count_; }
+
 std::optional<InputOperand> CallOperands::At(std::uint32_t index) const {
-  if (index >= Count()) return {};
-  return std::visit([&](const auto& call) -> std::optional<InputOperand> {
-    using T = std::decay_t<decltype(call)>;
-    const auto operand = [&](OperandRole role, ScalarValue value) {
-      return InputOperand{role, value, ReadPurpose::kOperand, index};
-    };
-    if constexpr (std::is_same_v<T, SuperRange>) {
-      const auto prefix = call.callee == SuperCalleeSource::kAccumulator ? 1U : 0U;
-      if (prefix && index == 0) return operand(OperandRole::kConstructor, Accumulator{});
-      return operand(OperandRole::kArgument, abc::RegisterId{call.first.value + index - prefix});
-    } else if constexpr (std::is_same_v<T, ConstructorCall>) {
-      if (index == 0) return operand(OperandRole::kConstructor, call.inputs.first);
-      const auto argument = call.ArgumentAt(index - kCalleeOperands);
-      if (argument) return operand(OperandRole::kArgument, *argument);
-    } else {
-      if (index == 0)
-        return operand(OperandRole::kCallee, std::visit([](auto slot) -> ScalarValue { return slot; }, call.callee));
-      auto argument_index = index - kCalleeOperands;
-      if constexpr (std::is_same_v<T, ReceiverCall>) {
-        if (index == kCalleeOperands) return operand(OperandRole::kReceiver, call.receiver);
-        argument_index = index - kReceiverPrefix;
-      }
-      const auto argument = call.At(argument_index);
-      if (argument) return operand(OperandRole::kArgument, *argument);
-    }
-    return {};
-  }, call_);
+  if (index >= count_) return {};
+  if (!index && form_ != Form::kImplicit) {
+    const auto role = form_ == Form::kOrdinary || form_ == Form::kReceiver
+                          ? OperandRole::kCallee : OperandRole::kConstructor;
+    const auto purpose = form_ == Form::kForward ? ReadPurpose::kProtocol : ReadPurpose::kOperand;
+    return InputOperand{role, std::visit([](auto slot) -> ScalarValue { return slot; }, target_),
+                        purpose, index};
+  }
+  if (form_ == Form::kReceiver && index == 1)
+    return InputOperand{OperandRole::kReceiver, receiver_, ReadPurpose::kOperand, index};
+  if (form_ == Form::kApply)
+    return InputOperand{OperandRole::kInput, Accumulator{}, ReadPurpose::kOperand, index};
+  const auto prefix = form_ == Form::kImplicit ? 0U :
+                      form_ == Form::kReceiver ? kReceiverPrefix : kCalleeOperands;
+  const auto offset = index - prefix;
+  const auto slot = range_ ? abc::RegisterId{arguments_[0].value + offset} : arguments_[offset];
+  const auto role = form_ == Form::kSpread ? OperandRole::kInput : OperandRole::kArgument;
+  return InputOperand{role, slot, ReadPurpose::kOperand, index};
 }
 
 std::variant<CallOperands, CallOperandError> CallOperands::Build(
     const SemanticInstruction& instruction) {
   using Error = CallOperandError;
-  std::optional<CallOperands> plan;
+  CallOperands plan;
+  const auto set_range = [&](abc::RegisterId first, std::uint16_t count) {
+    plan.arguments_[0] = first;
+    plan.range_ = true;
+    plan.count_ += count;
+  };
+  const auto set_arguments = [&](const auto& call) {
+    plan.target_ = call.callee;
+    if (const auto* fixed = std::get_if<CallRegisters>(&call.arguments)) {
+      plan.arguments_ = fixed->values;
+      plan.count_ += fixed->count;
+    } else {
+      const auto range = std::get<CallRange>(call.arguments);
+      set_range(range.first, range.count);
+    }
+  };
+  plan.count_ = kCalleeOperands;
   if (const auto* call = std::get_if<OrdinaryCall>(&instruction.operation)) {
     if (!ValidArguments(call->arguments)) return Error::kCount;
-    plan = CallOperands{*call};
+    set_arguments(*call);
   } else if (const auto* call = std::get_if<ReceiverCall>(&instruction.operation)) {
     if (!ValidArguments(call->arguments)) return Error::kCount;
-    plan = CallOperands{*call};
+    plan.form_ = Form::kReceiver;
+    plan.receiver_ = call->receiver;
+    plan.count_ = kReceiverPrefix;
+    set_arguments(*call);
   } else if (const auto* call = std::get_if<ConstructorCall>(&instruction.operation)) {
-    if (call->inputs.count == 0 || !ValidArguments(call->inputs)) return Error::kCount;
-    plan = CallOperands{*call};
+    if (!call->inputs.count || !ValidArguments(call->inputs)) return Error::kCount;
+    plan.form_ = Form::kConstructor;
+    plan.target_ = call->inputs.first;
+    if (call->inputs.count > 1)
+      set_range({call->inputs.first.value + 1}, call->inputs.count - 1);
   } else if (const auto* call = std::get_if<SuperRange>(&instruction.operation)) {
     if (!ValidArguments(CallRange{call->first, call->count})) return Error::kCount;
-    plan = CallOperands{*call};
-  } else return Error::kUnsupported;
-  const auto count = plan->Count();
+    plan.form_ = call->callee == SuperCalleeSource::kAccumulator ? Form::kConstructor : Form::kImplicit;
+    if (plan.form_ == Form::kImplicit) plan.count_ = 0;
+    set_range(call->first, call->count);
+  } else {
+    if (const auto* call = std::get_if<ApplyConstructorCall>(&instruction.operation)) {
+      plan.form_ = Form::kApply;
+      plan.target_ = call->constructor;
+      ++plan.count_;
+    } else if (const auto* call = std::get_if<SuperSpread>(&instruction.operation)) {
+      plan.form_ = Form::kSpread;
+      plan.arguments_[0] = call->arguments;
+      ++plan.count_;
+    } else if (const auto* call = std::get_if<SuperForward>(&instruction.operation)) {
+      plan.form_ = Form::kForward;
+      plan.target_ = call->constructor;
+    } else return Error::kUnsupported;
+    if (instruction.effects.normal_registers.range) return Error::kCount;
+  }
+  const auto count = plan.Count();
   // Encoded range counts remain uint16, but callee/receiver add occurrences.
   // The shared SSA/value occurrence index must not inherit the encoding width.
   const auto& effect = instruction.effects.normal_registers;
@@ -93,7 +114,7 @@ std::variant<CallOperands, CallOperandError> CallOperands::Build(
       effect.range->count - 1U > UINT32_MAX - effect.range->first.value)
     return Error::kCount;
   if (!effect.write || !std::holds_alternative<Accumulator>(*effect.write)) return Error::kWrite;
-  const auto call = plan->View(instruction);
+  const auto call = plan.View(instruction);
   const auto binding = call.Unresolved();
   if (!count && binding.ReadsTarget()) return Error::kCount;
   const bool valid = call.MatchReads(count, [&](std::uint32_t i, const InputOperand& expected) {
@@ -110,6 +131,7 @@ std::variant<CallOperands, CallOperandError> CallOperands::Build(
     return SameSlot(actual, expected.value);
   });
   if (!valid) return Error::kSlot;
-  return *plan;
+  return plan;
 }
+
 }  // namespace abcd::analysis

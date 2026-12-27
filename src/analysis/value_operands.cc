@@ -98,10 +98,6 @@ std::optional<OperandError> DescribeValueOperands(
       Append(plan, OperandRole::kInput, op.value);
       Append(plan, OperandRole::kCondition, op.done);
       plan.write = Accumulator{};
-    } else if constexpr (std::is_same_v<T, ApplyConstructorCall>) {
-      Append(plan, OperandRole::kConstructor, op.constructor);
-      Append(plan, OperandRole::kInput, Accumulator{});
-      plan.write = Accumulator{};
     } else if constexpr (std::is_same_v<T, NamedWrite> || std::is_same_v<T, OwnWrite> ||
                          std::is_same_v<T, IndexedWrite>) {
       Append(plan, OperandRole::kBase, op.object);
@@ -182,15 +178,6 @@ std::optional<OperandError> DescribeValueOperands(
           break;
         default: return false;
       }
-    } else if constexpr (std::is_same_v<T, SuperForward>) {
-      Append(plan, OperandRole::kConstructor, op.constructor, ReadPurpose::kProtocol);
-      plan.write = Accumulator{};
-    } else if constexpr (std::is_same_v<T, SuperSpread>) {
-      // The accumulator is the actual current constructor, not the parent.
-      // The register holds one aggregate argument array, not one JS argument.
-      Append(plan, OperandRole::kConstructor, Accumulator{});
-      Append(plan, OperandRole::kInput, op.arguments);
-      plan.write = Accumulator{};
     } else if constexpr (std::is_same_v<T, SuperCheck>) {
       Append(plan, OperandRole::kGuardValue, Accumulator{}, ReadPurpose::kProtocol);
     } else if constexpr (std::is_same_v<T, ObjectCheck>) {
@@ -230,11 +217,5 @@ std::optional<OperandError> DescribeValueOperands(
       (plan.write && !SameSlot(*plan.write, *effect.write)))
     return OperandError::kWriteSlot;
   return {};
-}
-std::variant<ValueOperands, OperandError> DescribeValueOperands(
-    const SemanticInstruction& instruction) {
-  ValueOperands plan;
-  if (auto error = DescribeValueOperands(instruction, plan)) return *error;
-  return plan;
 }
 }  // namespace abcd::analysis
