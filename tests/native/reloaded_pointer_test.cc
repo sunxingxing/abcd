@@ -152,6 +152,30 @@ void CheckPhysicalReads() {
         merged.text.find("pointee7.field_8.store_le(s,") != string::npos);
 }
 
+void CheckSharedElements() {
+  constexpr unsigned forward = 0x8b021065;   // ADD X5,X3,X2,LSL #4
+  constexpr unsigned backward = 0xcb011065;  // SUB X5,X3,X1,LSL #4
+  constexpr unsigned field = 0xb94000a8;     // LDR W8,[X5]
+  constexpr unsigned tail = 0xf94004a9;      // LDR X9,[X5,#8]
+  constexpr artifact::AddressIndex plus{2, 64, false, 16};
+  constexpr artifact::AddressIndex minus{1, 64, false, std::uint64_t{0} - 16};
+  const auto shared = Recover({allocate, pointer, save, reload, forward, field,
+                               reload, backward, tail, release, ret},
+                              {{12, 20, code, plus, 16}, {24, 32, total, minus, 28}});
+  Check(shared.reloaded_pointee_layouts.size() == 1 && shared.pointee_layouts.size() == 2);
+  const auto& layout = shared.reloaded_pointee_layouts.front();
+  Check(layout.stride == 16 && layout.store == 8 && layout.displacement == -16 &&
+        layout.definitions == std::vector<std::size_t>{12, 24} &&
+        layout.members == AddressMembers{code, total});
+  Check(shared.text.find("item5=elements4[") != string::npos &&
+        shared.text.find("item8=elements7[0ull-") != string::npos);
+  // A later incompatible observation must retract the whole shared type.
+  NoSharing(Recover({allocate, pointer, save, reload, forward, field, reload, backward, tail,
+                     reload, forward, 0xf94000a8, release, ret},
+                    {{12, 20, code, plus, 16}, {24, 32, total, minus, 28},
+                     {36, 44, {0, 64, true, false}, plus, 40}}));
+}
+
 void CheckStoreIdentity() {
   // The stores carry the same X4. Their first consumers arrive in reverse
   // order, so sorting by slot or first use would reverse the two layouts.
@@ -276,6 +300,7 @@ void CheckMemberBoundaries() {
 
 int main() try {
   CheckPhysicalReads();
+  CheckSharedElements();
   CheckStoreIdentity();
   CheckControlFlow();
   CheckBarriers();

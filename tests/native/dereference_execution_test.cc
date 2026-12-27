@@ -108,6 +108,8 @@ std::vector<Probe> Probes(bool big) {
        {"uses", {{"sign_to_64", true}}}}});
   const Json shared = Json::array({
       {{"store", 8}, {"displacement", -16}, {"definitions", {12, 24}}, {"members", fields}}});
+  auto shared_array = shared;
+  shared_array.at(0)["stride_bytes"] = 16;
   return {
       {"strided_leading",
        {{"ldr x6,[x3,#8]"}, {"ldrsh x0,[x7]", "add x7,x6,w4,uxtw #4"},
@@ -290,6 +292,28 @@ std::vector<Probe> Probes(bool big) {
                    "const StoredRecord3 pointee7{loaded_address7};",
                    "pointee7.field_8.load_signed_" + order + "<64>(s)"},
        .frame = true, .reloaded = shared, .loop_begin = 2},
+      // W4 selects +1, W2 selects -1. Only the element type is shared.
+      // Each reload and both actual address calculations stay in the loop.
+      {.name = "loop_reloaded_elements",
+       .steps = {{"ldr x6,[x3,#8]"}, spill, first,
+                 {"ldr x0,[x7]", "add x7,x7,w4,uxtw #4"}, second,
+                 {"ldrsw x1,[x8,#8]", "add x8,x8,w2,sxtw #4"},
+                 {"str x9,[sp,#8]", "", true}},
+       .ordered = {"AddressArray<16, StoredRecord3> elements4{loaded_address4};",
+                   "item5 = elements4[", "item5.field_0.load_" + order + "(s)",
+                   "AddressArray<16, StoredRecord3> elements7{loaded_address7};",
+                   "item8 = elements7[", "item8.field_8.load_signed_" + order + "<64>(s)"},
+       .frame = true, .reloaded = shared_array, .loop_begin = 2},
+      {"different_spill_strides",
+       {{"ldr x6,[x3,#8]"}, spill, first,
+        {"ldr x0,[x7]", "add x7,x7,w4,uxtw #4"}, second,
+        {"ldrsw x1,[x8,#8]", "sub x8,x8,x4,lsl #5"}},
+       {"AddressArray<16,", "AddressArray<32,"}, {"StoredRecord"}, true, Json::array(), {1}},
+      {"different_spill_writers",
+       {{"ldr x6,[x3,#8]"}, spill, first,
+        {"ldr x0,[x7]", "add x7,x7,w4,uxtw #4"}, spill, second,
+        {"ldrsw x1,[x8,#8]", "add x8,x8,w2,sxtw #4"}},
+       {"elements4[", "elements8["}, {"StoredRecord"}, true},
       // Run identical code with X4 either pointing at the saved pointer
       // or disjoint from it. The second field is at 104 or 88 respectively.
       {"external_spill_write",

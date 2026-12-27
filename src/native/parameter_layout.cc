@@ -885,6 +885,7 @@ void PlanSharedPointees(const Flow& flow, const RegisterFacts& facts,
     definitions.clear();
     arguments.clear();
     bool independent = false;
+    bool selected_elements = true;
     for (const auto& root : group) {
       const auto args = std::ranges::equal_range(by_definition, root.definition, {}, definition);
       arguments.insert(arguments.end(), args.begin(), args.end());
@@ -893,28 +894,33 @@ void PlanSharedPointees(const Flow& flow, const RegisterFacts& facts,
       if (uses.empty()) continue;
       const auto local = std::ranges::lower_bound(layout.pointee_layouts, root.definition, {},
                                                    &artifact::PointeeLayout::definition);
-      independent |= local != layout.pointee_layouts.end() && local->definition == root.definition &&
-                     !local->ScalarCell();
+      const bool present = local != layout.pointee_layouts.end() && local->definition == root.definition;
+      independent |= present && !local->ScalarCell();
+      selected_elements &= present && local->stride;
       fields.insert(fields.end(), uses.begin(), uses.end());
       definitions.push_back(root.definition);
     }
+    // A stored element type can unite complementary observations, but
+    // must not absorb a callee's layout or turn a fixed use into an index.
+    const bool array = store && selected_elements && arguments.empty() && definitions.size() > 1 &&
+        std::ranges::all_of(fields, [](const auto* use) { return use->index_offset.has_value(); });
     if (!fields.empty())
       std::erase_if(arguments, [&](auto i) { return calls[i].index_offset.has_value(); });
-    if (arguments.empty() && (independent || definitions.size() < 2)) continue;
+    if (!array && arguments.empty() && (independent || definitions.size() < 2)) continue;
     if (definitions.size() > 1)
       std::ranges::sort(fields, {}, [](const auto* row) { return row->member.displacement; });
-    auto members = CollectPointeeMembers(fields, 0);
+    const auto stride = array ? fields.front()->index.Stride() : 0;
+    auto members = CollectPointeeMembers(fields, stride);
     // No direct accesses is distinct from conflicting direct evidence.
     // Never repair the latter by dropping it and retaining only the calls.
     if (!fields.empty() && members.empty()) continue;
     std::optional<std::size_t> writer;
     if (store) writer = flow.graph[store->site].Word(store->site) * 4;
-    if (writer && !independent && definitions.size() > 1 && members.size() > 1) {
-      // Preserve the existing direct-only evidence and presentation.
+    if (writer && (array || !independent) && definitions.size() > 1 && members.size() > 1) {
       for (const auto offset : definitions)
         layout.reloaded_pointees.push_back({offset, layout.reloaded_pointee_layouts.size()});
       layout.reloaded_pointee_layouts.push_back({
-          *writer, store->range.begin, std::move(definitions), std::move(members)});
+          *writer, store->range.begin, std::move(definitions), std::move(members), stride});
     } else if (!arguments.empty()) {
       PlanCallRecord(layout, writer, definitions, arguments, std::move(members));
     }

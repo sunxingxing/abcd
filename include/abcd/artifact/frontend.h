@@ -359,6 +359,9 @@ struct ReloadedPointeeLayout {
   std::int64_t displacement;
   std::vector<std::size_t> definitions;
   AddressMembers members;
+  // Nonzero for a shared element type. Per-load layouts retain the
+  // individual observations and their own subscript evaluation sites.
+  std::uint64_t stride = 0;
 };
 // By-value calls and any direct accesses observe a common pointer
 // shape. Arguments index Source::local_address_uses. A shared

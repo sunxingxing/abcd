@@ -172,9 +172,10 @@ void DescribeLocalAddressUses(Json& row, const artifact::Source& source) {
     row["pointee_layouts"].push_back(std::move(item));
   }
   for (const auto& layout : source.reloaded_pointee_layouts) {
-    row["reloaded_pointee_layouts"].push_back({
-        {"store", layout.store}, {"displacement", layout.displacement},
-        {"definitions", layout.definitions}, {"members", DescribeMembers(layout.members)}});
+    Json item{{"store", layout.store}, {"displacement", layout.displacement},
+              {"definitions", layout.definitions}, {"members", DescribeMembers(layout.members)}};
+    if (layout.stride) item["stride_bytes"] = layout.stride;
+    row["reloaded_pointee_layouts"].push_back(std::move(item));
   }
   for (const auto& layout : source.call_pointee_layouts) {
     Json item{{"definitions", layout.definitions}, {"arguments", layout.arguments},

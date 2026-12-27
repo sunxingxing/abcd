@@ -1678,9 +1678,13 @@ string RecordName(std::size_t definition) {
   return "pointee" + to_string(definition / 4 + 1);
 }
 
+string ElementArrayName(std::size_t definition) {
+  return "elements" + to_string(definition / 4 + 1);
+}
+
 string PointeeName(const artifact::PointeeLayout& layout) {
   if (layout.ScalarCell()) return "cell" + to_string(layout.definition / 4 + 1);
-  return layout.stride ? "elements" + to_string(layout.definition / 4 + 1) : RecordName(layout.definition);
+  return layout.stride ? ElementArrayName(layout.definition) : RecordName(layout.definition);
 }
 
 string JoinedType(const artifact::JoinedPointee& layout) {
@@ -1949,7 +1953,9 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const bool tagged =
       !literal && (!access.stack || access.Writeback() || access.Indexed());
   const auto* field = named && !slot ? plan.TransferField(op, use) : nullptr;
-  const auto element_bits = pointee ? pointee->LeadingFieldBits() : 0;
+  // A local leading field can be part of a wider shared record.
+  auto element_bits = pointee ? pointee->LeadingFieldBits() : 0;
+  if (element_bits && ReloadAt(plan, pointee->definition)) element_bits = 0;
   const bool local_field = pointee && (!pointee->stride || (index_offset && !element_bits));
   const bool scalar_field = named && !slot && (plan.scalar_fields & (1u << input));
   const bool typed = field || local_field || record || element_bits || array || scalar_field || joined;
@@ -3101,11 +3107,12 @@ native::Result Render(const native::StructuredFunction& function) {
       }
       emit("  const " + type + " " + RecordName(definition) + "{" +
            LocalName(function, site + 1, slot) + "};\n");
+    } else if (const auto* shared = ReloadAt(plan, definition)) {
+      const auto type = shared->stride ? ArrayType(shared->stride, StoredType(*shared)) : StoredType(*shared);
+      const auto name = shared->stride ? ElementArrayName(definition) : RecordName(definition);
+      emit("  const " + type + " " + name + "{" + LocalName(function, site + 1, slot) + "};\n");
     } else if (const auto* pointee = PointeeAt(plan, definition))
       emit(DeclarePointee(*pointee, LocalName(function, site + 1, slot)));
-    else if (const auto* shared = ReloadAt(plan, definition))
-      emit("  const " + StoredType(*shared) + " " + RecordName(definition) + "{" +
-           LocalName(function, site + 1, slot) + "};\n");
   };
   const auto& scalar = plan.scalars.BodyInterface();
   // A layout that wraps the entry in a nested scope cannot expose a
