@@ -11,20 +11,31 @@
 #include "member_composition.h"
 
 namespace abcd::artifact {
+namespace {
+bool ValidIndex(AddressIndex index) {
+  if (!index.width) return !index.coefficient;
+  return (index.width == 32 || index.width == 64) && index.Stride();
+}
+}  // namespace
+
 void ReturnUseIndex::Group::Coordinates(std::uint64_t stride, std::int64_t displacement,
-                                        bool forward) {
-  if (coordinates && (summary.stride != stride || summary.displacement != displacement))
+                                        bool forward, AddressIndex outer) {
+  if (!ValidIndex(outer) || (outer.width && !stride)) conflict = true;
+  if (coordinates && (summary.stride != stride || summary.displacement != displacement ||
+                      summary.outer_stride != outer.Stride()))
     conflict = true;
   coordinates = true;
   summary.stride = stride;
+  summary.outer_stride = outer.Stride();
   summary.displacement = displacement;
+  // Only the inner selector can move an element into its own prefix.
+  // The outer selector translates both together, even for reverse steps.
   forward_words &= forward;
 }
 
-void ReturnUseIndex::Group::ObserveIndex(AddressIndex index) {
-  if ((index.width && index.width != 32 && index.width != 64) ||
-      bool(index.width) != bool(index.Stride())) conflict = true;
-  Coordinates(index.Stride(), 0, index.width == 32 && !index.sign && !index.Subtract());
+void ReturnUseIndex::Group::ObserveIndex(AddressIndex index, AddressIndex outer) {
+  if (!ValidIndex(index)) conflict = true;
+  Coordinates(index.Stride(), 0, index.width == 32 && !index.sign && !index.Subtract(), outer);
 }
 
 void ReturnUseIndex::Group::Forward(const LocalAddressUse& use) {
@@ -36,20 +47,21 @@ void ReturnUseIndex::Group::Forward(const LocalAddressUse& use) {
     list.push_back({0, offset, {}, members, true});
   };
   if (const auto* shape = std::get_if<ParameterLayout>(&use.layout)) {
-    if (!shape->members || shape->members->empty() || (shape->index.width && use.index.width)) {
+    if (!shape->members || shape->members->empty()) {
       incomplete = true;
       return;
     }
-    ObserveIndex(shape->index.width ? shape->index : use.index);
+    if (shape->index.width || shape->index.coefficient) ObserveIndex(shape->index, use.index);
+    else ObserveIndex(use.index);
     if (!conflict) append(runs, shape->members, shape->displacement);
     return;
   }
   const auto& elements = std::get<ElementLayout>(use.layout);
-  if (use.index.width || !elements.members || elements.members->empty() || !elements.stride) {
+  if (!elements.members || elements.members->empty() || !elements.stride) {
     incomplete = true;
     return;
   }
-  Coordinates(elements.stride, elements.displacement, elements.forward_word_indices);
+  Coordinates(elements.stride, elements.displacement, elements.forward_word_indices, use.index);
   if (conflict) return;
   // The array anchor is independent of its element-relative fields.
   append(runs, elements.members, 0);
@@ -145,6 +157,7 @@ void ReturnUseIndex::Group::FinishLayout() {
     summary.displacement = 0;
     summary.prefix.clear();
     summary.stride = 0;
+    summary.outer_stride = 0;
     summary.layout = conflict ? ReturnLayout::kIncompatible : ReturnLayout::kIncomplete;
   } else {
     summary.layout = summary.stride ? ReturnLayout::kArray : ReturnLayout::kFixed;

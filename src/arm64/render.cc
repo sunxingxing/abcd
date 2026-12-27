@@ -2479,12 +2479,13 @@ void DefineChecked(artifact::CheckedSource& checked, std::size_t index) {
 
 std::string DefineReturnView(std::size_t index, unsigned result_register,
                              std::uint64_t stride, const artifact::AddressMembers& members,
-                             std::int64_t displacement, const artifact::AddressMembers& prefix) {
+                             std::int64_t displacement, const artifact::AddressMembers& prefix,
+                             std::uint64_t outer_stride) {
   if (result_register >= kRegisters.zero || members.empty()) return {};
-  if (displacement < 0 || (!stride && (displacement || !prefix.empty()))) return {};
+  if (displacement < 0 || (!stride && (outer_stride || displacement || !prefix.empty()))) return {};
   const auto suffix = to_string(index);
   const auto record = "ReturnView" + suffix;
-  const auto type = stride ? "ReturnArray" + suffix : record;
+  auto type = stride ? "ReturnArray" + suffix : record;
   string body = "\n// Optional projection of observed uses. No guest memory is read by the view.\n"
                 "#include \"abcd/native/guest_field.h\"\n";
   if (stride) body += "#include \"abcd/native/address_array.h\"\n";
@@ -2500,6 +2501,15 @@ std::string DefineReturnView(std::size_t index, unsigned result_register,
     body += "  " + ArrayType(stride) + " elements{" + Adjusted("address", displacement) + "};\n"
             "  " + record + " operator[](std::uint64_t index) const {\n"
             "    return {elements[index]};\n  }\n};\n";
+  }
+  if (outer_stride) {
+    const auto slices = "ReturnSlices" + suffix;
+    body += "// Supply extended, direction-adjusted indices. Slices may overlap.\n"
+            "struct " + slices + " {\n  " + ArrayType(outer_stride) + " slices;\n"
+            "  " + type + " operator[](std::uint64_t index) const {\n"
+            "    return {slices[index]};\n  }\n};\n";
+    type = slices;
+    values = "{" + values + "}";
   }
   return body + "[[nodiscard]] " + type + " function_" + suffix + "_view(RegisterState& s) {\n"
          "  function_" + suffix + "(s);\n  return {" + values + "};\n}\n";

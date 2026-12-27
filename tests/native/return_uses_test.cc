@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -139,12 +140,10 @@ ReturnUseSummary Summarize(std::initializer_list<Source> callers) {
   return std::move(rows.front());
 }
 
-// Use the public renderer so the original four-argument ARM64 API stays
-// covered independently. The image has one RX segment with MOV X0,X1; RET.
 void CheckPrefixView(const ReturnUseSummary& summary) {
   auto text = abcd::arm64::DefineReturnView(summary.target, summary.sites.front().result_register,
                                             summary.stride, summary.members, summary.displacement,
-                                            summary.prefix);
+                                            summary.prefix, summary.outer_stride);
   std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; });
   const auto array = text.find("structReturnArray0{");
   const auto wrapper = text.find("function_0_view(");
@@ -153,7 +152,17 @@ void CheckPrefixView(const ReturnUseSummary& summary) {
   Check(text.find("GuestField<32>field_4") > array);
   Check(text.find("GuestField<64>field_8") < array);
   Check(text.find("ReturnView0operator[](std::uint64_t", array) < wrapper);
-  Check(text.find("+16ull", array) != std::string::npos);
+  const auto slices = text.find("structReturnSlices0{");
+  Check(text.find("AddressArray<16>elements{address+16ull}", array) < std::min(slices, wrapper));
+  if (!summary.outer_stride) {
+    Check(slices == std::string::npos && text.find("ReturnArray0function_0_view(") < wrapper);
+    return;
+  }
+  Check(array < slices && slices < wrapper);
+  Check(text.find("AddressArray<" + std::to_string(summary.outer_stride) + ">slices", slices) < wrapper);
+  Check(text.find("ReturnArray0operator[](std::uint64_tindex)const", slices) < wrapper);
+  Check(text.find("slices[index]", slices) < wrapper);
+  Check(text.find("ReturnSlices0function_0_view(") < wrapper);
 }
 
 void CheckForwardedArrays() {
@@ -166,7 +175,7 @@ void CheckForwardedArrays() {
   direct.local_dereferences = {{0, 8, word, forward, 4}};
   const ElementLayout elements{2, 16, Fields(0, {{0, 32, false, true}}).members};
   const auto row = Summarize({Forwarded(indexed), direct, Forwarded(elements)});
-  Check(row.layout == ReturnLayout::kArray && row.stride == 16 && !row.displacement &&
+  Check(row.layout == ReturnLayout::kArray && row.stride == 16 && !row.outer_stride && !row.displacement &&
         row.prefix.empty() && row.members == AddressMembers{{0, 32, true, true}, total});
   Site(row, 0, 1, 0);
   Site(row, 2, 3, 0);
@@ -175,10 +184,12 @@ void CheckForwardedArrays() {
   auto rejected = [](const ReturnUseSummary& result, ReturnLayout kind,
                      std::source_location where = std::source_location::current()) {
     Check(result.layout == kind && result.members.empty() && result.prefix.empty() &&
-          !result.stride && !result.displacement, where);
+          !result.stride && !result.outer_stride && !result.displacement, where);
   };
-  rejected(Summarize({direct, Forwarded(indexed, forward)}), ReturnLayout::kIncomplete);
-  rejected(Summarize({Forwarded(elements, backward)}), ReturnLayout::kIncomplete);
+  rejected(Summarize({direct, Forwarded(indexed, forward)}), ReturnLayout::kIncompatible);
+  const auto equal = Summarize({Forwarded(elements, backward)});
+  Check(equal.layout == ReturnLayout::kArray && equal.outer_stride == 16 && equal.stride == 16 &&
+        equal.members == *elements.members);
   rejected(Summarize({Forwarded(indexed), Forwarded(Fields(0, {word}))}), ReturnLayout::kIncompatible);
   ++indexed.displacement;  // The translated interval now ends one byte past the stride.
   rejected(Summarize({Forwarded(indexed)}), ReturnLayout::kIncompatible);
@@ -226,6 +237,66 @@ void CheckForwardedArrays() {
         limit.prefix == AddressMembers{total} && limit.members == AddressMembers{total});
   ++last.displacement;
   rejected(Summarize({Forwarded(last)}), ReturnLayout::kIncompatible);
+}
+
+void CheckSlices() {
+  constexpr AddressIndex outer{1, 32, false, 8};
+  constexpr AddressIndex reverse{2, 64, false, 0 - std::uint64_t{8}};
+  auto indexed = Fields(8, {{0, 64, true, false}});
+  indexed.index = backward;
+  const ElementLayout elements{2, 16, Fields(0, {word}).members};
+  const auto left = Forwarded(indexed, outer);
+  const auto right = Forwarded(elements, reverse);
+
+  // Outer positions can overlap. Only the inner stride bounds fields.
+  for (const auto& row : {Summarize({left, right}), Summarize({right, left})}) {
+    Check(row.layout == ReturnLayout::kArray && row.outer_stride == 8 && row.stride == 16 &&
+          !row.displacement && row.prefix.empty() && row.members == AddressMembers{word, total});
+    Site(row, 0, 1, 0);
+    Site(row, 1, 2, 0);
+  }
+
+  auto conflict = [](const Source& a, const Source& b,
+                     std::source_location where = std::source_location::current()) {
+    for (const auto& row : {Summarize({a, b}), Summarize({b, a})})
+      Check(row.layout == ReturnLayout::kIncompatible && !row.outer_stride && !row.stride &&
+            !row.displacement && row.prefix.empty() && row.members.empty(), where);
+  };
+  conflict(left, Forwarded(indexed));           // Single inner index.
+  conflict(left, Forwarded(indexed, forward));  // Outer stride alone differs.
+  auto wider = elements;
+  wider.stride = 32;
+  conflict(right, Forwarded(wider, reverse));   // Inner stride alone differs.
+  auto swapped = Fields(0, {word});
+  swapped.index = outer;
+  const auto transposed = Forwarded(swapped, forward);
+  const auto row = Summarize({transposed});
+  Check(row.layout == ReturnLayout::kArray && row.outer_stride == 16 && row.stride == 8);
+  conflict(left, transposed);
+
+  // The prefix belongs to the selected slice. Only the inner index needs
+  // a forward word bound to keep it out of the prefix.
+  const ElementLayout prefixed{2, 16, Fields(0, {total}).members, 16,
+                               Fields(0, {{4, 32, true, false}}).members, true};
+  const auto slice = Forwarded(prefixed, reverse);
+  const auto result = Summarize({slice});
+  Check(result.layout == ReturnLayout::kArray && result.outer_stride == 8 && result.stride == 16 &&
+        result.displacement == 16 && result.prefix == *prefixed.prefix &&
+        result.members == AddressMembers{total});
+  CheckPrefixView(result);
+  auto shifted = prefixed;
+  shifted.displacement += 16;
+  conflict(slice, Forwarded(shifted, reverse));
+  conflict(slice, Forwarded(prefixed));
+  auto unbounded = prefixed;
+  unbounded.prefix.reset();
+  unbounded.forward_word_indices = false;
+  conflict(slice, Forwarded(unbounded, outer));
+  Source missing{};
+  missing.returned_addresses = {{0, 0, 0}};
+  const auto partial = Summarize({slice, missing});
+  Check(partial.layout == ReturnLayout::kIncomplete && !partial.stride && !partial.outer_stride &&
+        !partial.displacement && partial.members.empty() && partial.prefix.empty());
 }
 
 void CheckConflicts() {
@@ -343,6 +414,7 @@ int main() {
   CheckFixed();
   CheckArrays();
   CheckForwardedArrays();
+  CheckSlices();
   CheckConflicts();
   CheckIncomplete();
   CheckReturnViews();

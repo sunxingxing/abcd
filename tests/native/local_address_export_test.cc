@@ -141,11 +141,21 @@ constexpr Example examples[] = {
     {"forward_elements", "stp x19,x20,[sp,#-32]!\nstr x30,[sp,#16]\nmov x19,x6\nmov w20,w4\n"
                          "add x1,x19,w2,uxtw #4\nbl unsigned_half\nadd x1,x19,w20,uxtw #4\n"
                          "bl signed_half\nldr x30,[sp,#16]\nldp x19,x20,[sp],#32\nret"},
-    // A physical subscript before a second, target-side index cannot be
-    // represented by a single stride. Keep the original call observation.
+    // The caller selects a slice before the callee indexes a halfword.
     {"double_base", "add x0,x0,#112\nret"},
     {"returned_double", "str x30,[sp,#-16]!\nbl double_base\nmov w4,#1\nadd x3,x0,w4,uxtw #4\n"
                         "mov w2,#1\nldr x30,[sp],#16\nb indexed"},
+    // Equal strides still represent two independent inputs. W4 is overwritten
+    // after selecting the slice, whose own header precedes element zero.
+    {"slice_base", "add x0,x0,#128\nret"},
+    {"returned_slices", "str x30,[sp,#-16]!\nbl slice_base\nmov w4,#1\nadd x7,x0,w4,uxtw #4\n"
+                        "mov w2,#1\nmov w4,#0\nldr x30,[sp],#16\nb header_elements"},
+    // The same inner use cannot reconcile callers with and without a slice.
+    {"mixed_base", "add x0,x0,#144\nret"},
+    {"mixed_single", "str x30,[sp,#-16]!\nbl mixed_base\nmov x3,x0\nmov w2,#1\n"
+                     "ldr x30,[sp],#16\nb indexed"},
+    {"mixed_double", "str x30,[sp,#-16]!\nbl mixed_base\nmov w4,#1\nadd x3,x0,w4,uxtw #4\n"
+                     "mov w2,#1\nldr x30,[sp],#16\nb indexed"},
 };
 
 void Assemble() {
@@ -315,6 +325,7 @@ void CheckReturnView(std::size_t target, const Json* summary, string code) {
     Require(adapter != string::npos && adapter == code.rfind(original), code);
   if (!summary || !summary->contains("members")) {
     Require(code.find("ReturnView") == string::npos && code.find("ReturnArray") == string::npos &&
+                code.find("ReturnSlices") == string::npos &&
                 code.find("_view(RegisterState&") == string::npos, code);
     return;
   }
@@ -322,7 +333,9 @@ void CheckReturnView(std::size_t target, const Json* summary, string code) {
   // Use the independent expected members, including translated callee offsets.
   const bool array = summary->at("layout") == "array";
   const auto view = "ReturnView" + id;
-  const auto result = array ? "ReturnArray" + id : view;
+  const bool sliced = summary->contains("outer_stride_bytes");
+  const auto inner = "ReturnArray" + id;
+  const auto result = sliced ? "ReturnSlices" + id : (array ? inner : view);
   const auto record = code.find("struct" + view + "{");
   const auto wrapper = "[[nodiscard]]" + result + entry + "_view(RegisterState&s){";
   const auto start = code.find(wrapper);
@@ -341,22 +354,32 @@ void CheckReturnView(std::size_t target, const Json* summary, string code) {
     }
     Require(code.find(field, pos) >= limit, code);
   };
-  const auto container = array ? code.find("struct" + result + "{", record) : start;
-  Require(container <= start, code);
+  const auto container = array ? code.find("struct" + inner + "{", record) : start;
+  const auto outer = sliced ? code.find("struct" + result + "{", record) : start;
+  Require(container <= outer && outer <= start, code);
+  if (!sliced) Require(code.find("ReturnSlices") == string::npos, code);
   check_fields(summary->at("members"), container);
+  auto check_subscript = [&](std::size_t begin, std::size_t limit, const string& element,
+                             const char* stride_key, const string& member) {
+    const auto stride = "abcd::native::AddressArray<" + summary->at(stride_key).dump() + ">";
+    const auto storage = code.find(stride + member, begin);
+    const auto signature = element + "operator[](std::uint64_t";
+    const auto subscript = code.find(signature, begin);
+    const auto end = code.find(")const", subscript);
+    Require(storage < limit && subscript < limit && end < limit && end > subscript + signature.size() &&
+                code.find("abcd/native/address_array.h") < begin, code);
+    const auto index = code.substr(subscript + signature.size(), end - subscript - signature.size());
+    Require(code.find(member + "[" + index + "]", end) < limit, code);
+  };
   if (array) {
     pos = container;
-    if (summary->contains("prefix")) check_fields(summary->at("prefix"), start);
-    const auto stride = "abcd::native::AddressArray<" + summary->at("stride_bytes").dump() + ">";
-    const auto elements = code.find(stride, container);
-    const auto signature = view + "operator[](std::uint64_t";
-    const auto subscript = code.find(signature, container);
-    const auto end = code.find(")const", subscript);
-    Require(container < start && elements < start && subscript < start &&
-                end < start && end > subscript + signature.size() &&
-                code.find("abcd/native/address_array.h") < container, code);
-    const auto index = code.substr(subscript + signature.size(), end - subscript - signature.size());
-    Require(code.find("[" + index + "]", end) < start, code);
+    if (summary->contains("prefix")) check_fields(summary->at("prefix"), outer);
+    if (summary->contains("displacement")) {
+      const auto origin = "elements{address+" + summary->at("displacement").dump() + "ull}";
+      Require(code.find(origin, container) < outer, code);
+    }
+    check_subscript(container, outer, view, "stride_bytes", "elements");
+    if (sliced) check_subscript(outer, start, inner, "outer_stride_bytes", "slices");
   } else {
     Require(code.find("ReturnArray") == string::npos, code);
   }
@@ -397,16 +420,22 @@ void CheckExport(const string& cli) {
       {"returned_member", Json::array({result(4, "member_base")})},
       {"returned_header", Json::array({result(4, "header_base")})},
       {"returned_double", Json::array({result(4, "double_base")})},
+      {"returned_slices", Json::array({result(4, "slice_base")})},
+      {"mixed_single", Json::array({result(4, "mixed_base")})},
+      {"mixed_double", Json::array({result(4, "mixed_base")})},
   };
   auto use = [&](unsigned definition, unsigned offset, const char* target, unsigned slot,
                  bool elements = false) -> Json {
     return {{"definition", definition}, {"offset", offset}, {"target", targets.at(target)},
             {"argument_register", slot}, {"elements", elements}};
   };
-  auto double_index = use(4, 24, "indexed", 3);
-  double_index.update({{"index_offset", 12}, {"index_register", 4}, {"index_bits", 32},
-                       {"index_role", "physical"}, {"sign_extend", false}, {"subtract", false},
-                       {"stride_bytes", 16}});
+  auto slice = [](Json argument) {
+    argument.update({{"index_offset", 12}, {"index_register", 4}, {"index_bits", 32},
+                     {"index_role", "physical"}, {"sign_extend", false}, {"subtract", false},
+                     {"stride_bytes", 16}});
+    return argument;
+  };
+  const auto double_index = slice(use(4, 24, "indexed", 3));
   const std::map<string, Json> expected{
       {"returned_forward", Json::array({use(4, 12, "record_reader", 3)})},
       {"returned_twice", Json::array({use(4, 8, "fetch_pointer", 0)})},
@@ -415,6 +444,9 @@ void CheckExport(const string& cli) {
       {"returned_member", Json::array({use(4, 20, "indexed_member", 3)})},
       {"returned_header", Json::array({use(4, 24, "header_elements", 7, true)})},
       {"returned_double", Json::array({double_index})},
+      {"returned_slices", Json::array({slice(use(4, 28, "header_elements", 7, true))})},
+      {"mixed_single", Json::array({use(4, 20, "indexed", 3)})},
+      {"mixed_double", Json::array({double_index})},
       {"field_tail", Json::array({use(0, 4, "signed_byte", 3)})},
       {"two_sites", Json::array({use(4, 12, "signed_byte", 3), use(4, 20, "unsigned_half", 1)})},
       {"nested_pointer", Json::array({use(4, 8, "record_reader", 3)})},
@@ -509,7 +541,15 @@ void CheckExport(const string& cli) {
         {"displacement", 8}, {"prefix", prefix}, {"members", Json::array({half})}}},
       {"double_base",
        {{"sites", Json::array({observation("returned_double", 4)})},
-        {"unclassified", 0}, {"layout", "incomplete"}}},
+        {"unclassified", 0}, {"layout", "array"}, {"outer_stride_bytes", 16}, {"stride_bytes", 2},
+        {"members", Json::array({field(0, 16, "sign_to_64")})}}},
+      {"slice_base",
+       {{"sites", Json::array({observation("returned_slices", 4)})},
+        {"unclassified", 0}, {"layout", "array"}, {"outer_stride_bytes", 16}, {"stride_bytes", 16},
+        {"displacement", 8}, {"prefix", prefix}, {"members", Json::array({half})}}},
+      {"mixed_base",
+       {{"sites", Json::array({observation("mixed_single", 4), observation("mixed_double", 4)})},
+        {"unclassified", 0}, {"layout", "incompatible"}}},
   };
   const Json no_returns = Json::array();
   for (const auto& example : examples) {

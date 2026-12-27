@@ -530,6 +530,14 @@ void CheckReturnViews(const std::vector<Probe>& probes, std::vector<string>& sou
         Require(extra.find(invoke) != string::npos && extra.find(invoke) == extra.rfind(invoke),
                 "missing or repeated displaced return producer");
         text += "\nnamespace displaced {\n" + extra + "\n}\n";
+        // The slices deliberately overlap. Their stride is independent
+        // of both the prefix extent and the element stride.
+        auto slices = displaced;
+        slices.outer_stride = 8;
+        const auto nested = backend.RenderReturnView(slices);
+        Require(nested.find(invoke) != string::npos && nested.find(invoke) == nested.rfind(invoke),
+                "missing or repeated slice return producer");
+        text += "\nnamespace sliced {\n" + nested + "\n}\n";
       }
       ++summary.unclassified;
       Require(!backend.RenderReturnView(summary).empty(), "unclassified consumer suppressed view");
@@ -756,6 +764,26 @@ bool check_fields(const Record& record, u64 address) {
   static_assert(std::is_same_v<decltype(record.field_8), abcd::native::GuestField<32>>);
   return record.field_0.address == address && record.field_8.address == address + 8;
 }
+template<class Record, class Array>
+bool check_displaced(const Array& array, u64 address) {
+  static_assert(std::is_same_v<decltype(array.field_0), abcd::native::GuestField<64>>);
+  static_assert(std::is_same_v<decltype(array.field_22), abcd::native::GuestField<16>>);
+  static_assert(std::is_same_v<decltype(array[std::uint64_t{}]), Record>);
+  if (array.field_0.address != address || array.field_22.address != address + 22) return false;
+  for (u64 i : {0ull, 1ull, 2ull, 0x100000001ull, 0ull - 2, (1ull << 60) + 3})
+    if (!check_fields(array[i], address + 24 + i * 16)) return false;
+  return true;
+}
+template<class Array, class Record, class Slices>
+bool check_slices(const Slices& slices, u64 address) {
+  static_assert(std::is_same_v<decltype(slices.slices), abcd::native::AddressArray<8>>);
+  static_assert(std::is_same_v<decltype(slices[std::uint64_t{}]), Array>);
+  // Inputs already encode direction. The final index selects -8 modulo
+  // 2^64 for either aligned base, wrapping the prefix and element zero.
+  for (u64 i : {0ull, 1ull, 0ull - 1, 0x100000002ull, (1ull << 61) + 5, 0ull - address / 8 - 1})
+    if (!check_displaced<Record>(slices[i], address + i * 8)) return false;
+  return true;
+}
 bool capture(Procedure run, int count, const char* symbol, const char* accesses,
              bool frame, u64 input4) {
   for (int completed = 0; completed <= count; ++completed) {
@@ -818,15 +846,11 @@ int main() {
              "    return true;\n"
              "  })) return 3;\n";
       out << "  if (!check_view<displaced::ReturnArray" << id << ">(displaced::" << run
-          << ", [](const auto& array, u64 address) {\n"
-             "    static_assert(std::is_same_v<decltype(array.field_0), abcd::native::GuestField<64>>);\n"
-             "    static_assert(std::is_same_v<decltype(array.field_22), abcd::native::GuestField<16>>);\n"
-             "    static_assert(std::is_same_v<decltype(array[std::uint64_t{}]), displaced::" << record << ">);\n"
-             "    if (array.field_0.address != address || array.field_22.address != address + 22) return false;\n"
-             "    for (u64 i : {0ull, 1ull, 2ull, 0x100000001ull})\n"
-             "      if (!check_fields(array[i], address + 24 + i * 16)) return false;\n"
-             "    return true;\n"
-             "  })) return 4;\n";
+          << ", check_displaced<displaced::" << record << ", displaced::ReturnArray" << id
+          << ">)) return 4;\n";
+      out << "  if (!check_view<sliced::ReturnSlices" << id << ">(sliced::" << run
+          << ", check_slices<sliced::ReturnArray" << id << ", sliced::" << record
+          << ", sliced::ReturnSlices" << id << ">)) return 5;\n";
     }
   }
   for (std::size_t i = 0; i < probes.size(); ++i) {

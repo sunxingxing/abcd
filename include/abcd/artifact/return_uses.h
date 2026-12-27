@@ -29,6 +29,9 @@ struct ReturnUseSummary {
   // Unlike element-relative members, prefix offsets refer to the result.
   std::int64_t displacement = 0;
   AddressMembers prefix;
+  // Nonzero when a caller selects a slice before forwarding its address.
+  // This describes address arithmetic only, never a bound or row size.
+  std::uint64_t outer_stride = 0;
 };
 
 // One closed module projection. Submit each successfully recovered caller
@@ -45,8 +48,9 @@ class ReturnUseIndex {
     std::vector<ParameterLayout> runs, prefixes;
     bool coordinates = false, incomplete = false, conflict = false;
     bool forward_words = true;
-    void Coordinates(std::uint64_t stride, std::int64_t displacement, bool forward);
-    void ObserveIndex(AddressIndex index);
+    void Coordinates(std::uint64_t stride, std::int64_t displacement, bool forward,
+                     AddressIndex outer);
+    void ObserveIndex(AddressIndex index, AddressIndex outer = {});
     void Forward(const LocalAddressUse& use);
     void FinishLayout();
   };

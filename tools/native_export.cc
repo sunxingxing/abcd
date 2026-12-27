@@ -64,6 +64,7 @@ Json DescribeReturnUses(const artifact::ReturnUseSummary& result) {
     case Layout::kArray:
       observation["layout"] = result.layout == Layout::kArray ? "array" : "fixed";
       observation["stride_bytes"] = result.stride;
+      if (result.outer_stride) observation["outer_stride_bytes"] = result.outer_stride;
       observation["members"] = DescribeMembers(result.members);
       if (result.displacement) observation["displacement"] = result.displacement;
       if (!result.prefix.empty()) observation["prefix"] = DescribeMembers(result.prefix);

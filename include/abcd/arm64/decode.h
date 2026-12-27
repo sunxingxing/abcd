@@ -10,7 +10,8 @@ native::Result Render(const native::StructuredFunction& function);
 void DefineFunction(native::Source& source, std::size_t index);
 std::string DefineReturnView(std::size_t index, unsigned result_register,
                              std::uint64_t stride, const artifact::AddressMembers& members,
-                             std::int64_t displacement = 0, const artifact::AddressMembers& prefix = {});
+                             std::int64_t displacement = 0, const artifact::AddressMembers& prefix = {},
+                             std::uint64_t outer_stride = 0);
 void DefineChecked(artifact::CheckedSource& source, std::size_t index);
 struct Features {
   bool cssc = false;
