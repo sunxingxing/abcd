@@ -170,5 +170,8 @@ struct Image {
   ByteOrder data_order;
   std::vector<Function> functions;
   std::vector<DataWindow> data_windows{};
+  // Non-overlapping sized data definitions, never inferred by scanning
+  // adjacent pointers. Views borrow the same backing file as data_windows.
+  std::vector<DataWindow> data_objects{};
 };
 }  // namespace abcd::artifact

@@ -165,22 +165,49 @@ void CallbackArguments(const Tools& tools, bool big) {
       Function("interior", "adr x2,first_target+1\nbl dispatch\nret") +
       Function("ambiguous", "adr x2,first_target\ncbz x0,1f\nadr x2,second_target\n1: bl dispatch\nret") +
       Function("partial", "adrp x8,slot\nldr w2,[x8,:lo12:slot]\nbl dispatch\nret") +
-      ".data\n.balign 8\nslot: .quad second_target\n";
+      Function("dynamic", "adrp x8,table\nadd x8,x8,:lo12:table\nldr x2,[x8,x1,lsl #3]\nbl dispatch\nret") +
+      Function("extended", "adrp x8,table\nadd x8,x8,:lo12:table\nldr x2,[x8,w1,uxtw #3]\nbl dispatch\nret") +
+      Function("fixed_index", "adrp x8,table\nadd x8,x8,:lo12:table\nmov x1,#1\n"
+                              "ldr x2,[x8,x1,lsl #3]\nbl dispatch\nret") +
+      Function("bad_scale", "adrp x8,table\nadd x8,x8,:lo12:table\nldr x2,[x8,x1]\nbl dispatch\nret") +
+      Function("overlap", "adrp x8,outer\nadd x8,x8,:lo12:outer\nldr x2,[x8,x1,lsl #3]\nbl dispatch\nret") +
+      Function("invalid", "adrp x8,mixed\nadd x8,x8,:lo12:mixed\nldr x2,[x8,x1,lsl #3]\nbl dispatch\nret") +
+      Function("unsized", "adrp x8,slot\nadd x8,x8,:lo12:slot\nldr x2,[x8,x1,lsl #3]\nbl dispatch\nret") +
+      ".data\n.balign 8\nslot: .quad second_target\n"
+      ".type table,%object\ntable: .quad first_target,second_target,first_target\n.size table,.-table\n"
+      ".type outer,%object\nouter: .quad first_target\n.type inner,%object\ninner: .quad second_target\n"
+      ".size outer,.-outer\n.size inner,.-inner\n"
+      ".type mixed,%object\nmixed: .quad first_target,second_target+1\n.size mixed,.-mixed\n";
   Link("callbacks", program, big);
   const string output = big ? "callbacks-be" : "callbacks-le";
   const auto rows = Entries(tools, "callbacks", output);
   const auto& dispatch = rows.at("dispatch");
   Check(dispatch, unknown_target, output);
   const auto& sites = dispatch.at("callback_candidates");
-  Require(sites.size() == 3, output + ": " + sites.dump());
+  const auto manifest = Json::parse(cli_fixture::Read(fs::path(output) / "manifest.json"));
+  const auto& tables = manifest.at("callback_tables");
+  const auto& uses = dispatch.at("callback_table_uses");
+  const auto& first = rows.at("first_target").at("id");
+  const auto& second = rows.at("second_target").at("id");
+  Require(tables.size() == 1 && tables[0].at("stride") == 8 &&
+              tables[0].at("initial_targets") == Json::array({first, second, first}) &&
+              uses.size() == 2, output + ": " + tables.dump() + uses.dump());
+  for (unsigned i = 0; i < uses.size(); ++i) {
+    const auto& use = uses[i];
+    Require(use.at("table_va") == tables[0].at("base_va") &&
+                use.at("caller") == rows.at(i ? "extended" : "dynamic").at("id") &&
+                use.at("basis") == "indexed_file_table" && !use.contains("candidate") &&
+                use.at("argument") == 2 && use.at("byte_offset") == 12, use.dump());
+  }
+  Require(sites.size() == 4, output + ": " + sites.dump());
   for (unsigned i = 0; i < sites.size(); ++i) {
     const auto& site = sites[i];
-    Require(site.at("caller") == rows.at(i == 2 ? "via_data" : "via_address").at("id") &&
-                site.at("byte_offset") == std::array{4, 12, 8}[i] &&
+    Require(site.at("caller") == rows.at(i == 3 ? "fixed_index" : i == 2 ? "via_data" : "via_address").at("id") &&
+                site.at("byte_offset") == std::array{4, 12, 8, 16}[i] &&
                 site.at("argument") == 2 && site.at("requires_abi_normal_returns") == true &&
                 site.at("candidate") == rows.at(i ? "second_target" : "first_target").at("id") &&
-                site.at("basis") == (i == 2 ? "file_initial_value" : "register_value") &&
-                site.contains("slot_va") == (i == 2), output + ": " + site.dump());
+                site.at("basis") == (i >= 2 ? "file_initial_value" : "register_value") &&
+                site.contains("slot_va") == (i >= 2), output + ": " + site.dump());
   }
 }
 

@@ -557,7 +557,9 @@ struct Description {
 struct ReturnUseSummary;
 // Site-specific evidence only. A file slot is never a runtime constant.
 struct FunctionArgument {
-  std::size_t caller, offset, callee, candidate;
+  std::size_t caller, offset, callee;
+  // Either a function index or the exact base of an indexed pointer table.
+  std::variant<std::size_t, VirtualAddress> candidate;
   unsigned slot;
   std::optional<std::uint64_t> file_slot;
 };
@@ -570,6 +572,7 @@ class Backend {
   virtual Description Describe() const = 0;
   virtual std::span<const Function> Functions() const = 0;
   virtual Result Recover(std::size_t index, std::vector<FunctionArgument>* arguments = nullptr) const = 0;
+  virtual std::vector<std::size_t> InitialFunctionTable(VirtualAddress) const { return {}; }
   // Optional companion for a strict definition. Only pass the finished
   // observation for that target from this backend's current module.
   virtual std::string RenderReturnView(const ReturnUseSummary&) const { return {}; }

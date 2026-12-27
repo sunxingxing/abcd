@@ -781,7 +781,21 @@ struct Parser {
         index = 0;  // Linked VA domain without section identity.
       } else {
         Require(index < sections.size(), "symbol_section");
-        if (!(sections[index].flags & 4)) continue;
+        if (!(sections[index].flags & 4)) {
+          const auto& section = sections[index];
+          if (out.kind == Kind::kExecutable && (info & 15) == 1 && section.type == 1 &&
+              (section.flags & 2) && !(section.flags & (0x400 | 0x800))) {
+            const auto address = r.Get(p + 8, 8), bytes = r.Get(p + 16, 8);
+            if (bytes && address >= section.addr && bytes <= UINT64_MAX - address &&
+                Contains(section.size, address - section.addr, bytes)) {
+              const auto offset = FileOffset(address, bytes);
+              if (offset && *offset == section.file + (address - section.addr) &&
+                  (std::prev(loads.upper_bound(address))->second.flags & 5) == 4)
+                out.image.data_objects.push_back({address, r.Range(*offset, bytes)});
+            }
+          }
+          continue;
+        }
       }
       auto value = r.Get(p + 8, 8), length = r.Get(p + 16, 8);
       const auto type = info & 15;
@@ -1367,6 +1381,24 @@ std::variant<Object, Error> Parse(artifact::Bytes bytes) {
     Require(stable || !parser.sections.empty() || !parser.definitions.empty(),
             "dynamic_binding_unverified");
     parser.Functions(stable);
+    // Equal aliases share one extent. Any other overlap invalidates all
+    // members of the connected group, regardless of symbol table order.
+    auto& objects = parser.out.image.data_objects;
+    if (!stable) objects.clear();
+    std::ranges::sort(objects, {}, &artifact::DataWindow::address);
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < objects.size();) {
+      const auto first = objects[i++];
+      auto end = first.address + first.bytes.size();
+      bool ambiguous = false;
+      while (i < objects.size() && objects[i].address < end) {
+        const auto& other = objects[i++];
+        ambiguous |= other.address != first.address || other.bytes.size() != first.bytes.size();
+        end = std::max(end, other.address + other.bytes.size());
+      }
+      if (!ambiguous) objects[kept++] = first;
+    }
+    objects.resize(kept);
     if (stable && parser.out.kind == Kind::kExecutable) {
       for (const auto& [address, segment] : parser.loads)
         if ((segment.flags & 4) && !(segment.flags & 1) && segment.filesz)

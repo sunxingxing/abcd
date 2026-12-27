@@ -655,6 +655,22 @@ static std::optional<std::uint64_t> InitialPointer(
   return value;
 }
 
+std::vector<std::size_t> CallIndex::InitialFunctionTable(const artifact::DataWindow& object) const {
+  if (model_ != AddressModel::kFixed || object.address % 8 || object.bytes.size() % 8 ||
+      object.bytes.size() > UINT64_MAX - object.address) return {};
+  std::vector<std::size_t> targets;
+  for (std::size_t offset = 0; offset < object.bytes.size(); offset += 8) {
+    const auto value = InitialPointer({&object, 1}, object.address + offset, target_.data_order);
+    if (!value) return {};
+    const auto* candidate = FindAddress({0, *value});
+    if (!candidate || functions_[candidate->index].preemptible ||
+        !functions_[candidate->index].refusal.empty() || functions_[candidate->index].code.empty())
+      return {};
+    targets.push_back(candidate->index);
+  }
+  return targets;
+}
+
 Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks,
                               std::vector<artifact::FunctionArgument>* arguments, std::uint32_t inputs,
                               std::span<const artifact::DataWindow> windows) const {
@@ -851,6 +867,12 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks,
       const auto start = std::get<artifact::VirtualAddress>(functions_[index].start).value;
       const auto facts = ProveRegisterReads(flow, target_.roles, CallDomain{start, true, true}, inputs);
       for (const auto& read : facts.reads) {
+        const auto& point = flow.graph[read.instruction];
+        if (read.purpose == Purpose::kPointerTable) {
+          arguments->push_back({index, point.Word(read.instruction) * 4, point.target,
+                                artifact::VirtualAddress{read.value}, read.argument, {}});
+          continue;
+        }
         std::optional<std::uint64_t> slot;
         auto address = read.value;
         if (read.purpose == Purpose::kPointerSlot) {
@@ -863,7 +885,6 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks,
         if (!candidate || functions_[candidate->index].preemptible ||
             !functions_[candidate->index].refusal.empty() || functions_[candidate->index].code.empty())
           continue;
-        const auto& point = flow.graph[read.instruction];
         arguments->push_back({index, point.Word(read.instruction) * 4, point.target,
                               candidate->index, read.argument, slot});
       }

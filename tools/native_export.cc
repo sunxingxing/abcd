@@ -635,14 +635,34 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           }
           entries.push_back(std::move(row));
         }
+        std::map<std::uint64_t, bool> observed_tables;
+        auto callback_tables = Json::array();
         for (const auto& argument : function_arguments) {
           const auto input = callback_inputs.find(argument.callee);
           if (input == callback_inputs.end() || input->second != argument.slot) continue;
           Json evidence{{"caller", entries.at(argument.caller).at("id")},
                         {"byte_offset", argument.offset}, {"argument", argument.slot},
-                        {"candidate", entries.at(argument.candidate).at("id")},
                         {"requires_abi_normal_returns", true},
                         {"basis", argument.file_slot ? "file_initial_value" : "register_value"}};
+          if (const auto* table = std::get_if<artifact::VirtualAddress>(&argument.candidate)) {
+            auto [it, fresh] = observed_tables.try_emplace(table->value, false);
+            if (fresh) {
+              const auto targets = backend.InitialFunctionTable(*table);
+              if (!targets.empty()) {
+                auto ids = Json::array();
+                for (const auto target : targets) ids.push_back(entries.at(target).at("id"));
+                callback_tables.push_back({{"base_va", table->value},
+                    {"stride", 8}, {"initial_targets", std::move(ids)}});
+                it->second = true;
+              }
+            }
+            if (!it->second) continue;
+            evidence["basis"] = "indexed_file_table";
+            evidence["table_va"] = table->value;
+            entries.at(argument.callee)["callback_table_uses"].push_back(std::move(evidence));
+            continue;
+          }
+          evidence["candidate"] = entries.at(std::get<std::size_t>(argument.candidate)).at("id");
           if (argument.file_slot) evidence["slot_va"] = *argument.file_slot;
           entries.at(argument.callee)["callback_candidates"].push_back(std::move(evidence));
         }
@@ -663,6 +683,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         report["coverage"] = description.coverage;
         if (file.CheckUnchanged()) return fail("input_changed");
         auto manifest = report;
+        if (!callback_tables.empty()) manifest["callback_tables"] = std::move(callback_tables);
         manifest["entries"] = std::move(entries);
         if (!Write(*output / "manifest.json", Dump(manifest) + "\n"))
           return fail("write_manifest");

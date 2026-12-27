@@ -32,6 +32,12 @@ class NativeBackend final : public Backend {
       DefineFunction(*source, index);
     return result;
   }
+  std::vector<std::size_t> InitialFunctionTable(VirtualAddress base) const override {
+    const auto& objects = image_.data_objects;
+    const auto it = std::ranges::lower_bound(objects, base.value, {}, &DataWindow::address);
+    if (it == objects.end() || it->address != base.value) return {};
+    return Calls().InitialFunctionTable(*it);
+  }
   std::string RenderReturnView(const ReturnUseSummary& use) const override {
     if (use.target >= Functions().size() || use.sites.empty() || use.members.empty() ||
         use.layout != (use.stride ? ReturnLayout::kArray : ReturnLayout::kFixed)) return {};

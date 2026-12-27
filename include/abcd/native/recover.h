@@ -58,7 +58,7 @@ struct RegisterFacts {
   enum class Purpose {
     kStackIndex, kCallTarget, kFrameBase, kUnwindFrame, kAddressIndex, kLinkSite, kForwardedAddress,
     kFrameArgument, kStoredInput, kDerivedArgument, kForwardedWord, kAddressUpdate, kEntryTarget,
-    kCodeArgument, kPointerSlot
+    kCodeArgument, kPointerSlot, kPointerIndex, kPointerTable
   };
   struct Read {
     std::size_t instruction;
@@ -1016,6 +1016,7 @@ class CallIndex {
                  std::uint32_t inputs = 0, std::span<const artifact::DataWindow> windows = {}) const;
   std::optional<artifact::CheckedSource> RecoverChecked(std::size_t index) const;
   std::optional<artifact::EntryRegion> RecoverEntry(std::size_t index) const;
+  std::vector<std::size_t> InitialFunctionTable(const artifact::DataWindow& object) const;
 
  private:
   // Domain zero denotes linked virtual addresses. Section IDs are nonzero.

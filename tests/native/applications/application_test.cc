@@ -261,10 +261,33 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   }
   Require(expected.empty() && runtime.empty() && report.at("written") == recovered &&
           report.at("refused") == index - recovered, report.dump());
+  const auto tables = manifest.value("callback_tables", Json::array());
+  unsigned table_sites = 0;
+  const bool ledger = app.name == "ledger";
+  const auto& table_user = functions.at(ledger ? "post" : "shortest_paths");
+  if (table_user.contains("callback_table_uses")) {
+    const auto& uses = table_user.at("callback_table_uses");
+    const auto& caller = functions.at(ledger ? "process" : "plan_routes");
+    const auto expected_targets = ledger ? std::array{"credit", "debit", "rebate"}
+                                         : std::array{"travel_time", "economical", "avoid_tolls"};
+    Require(tables.size() == 1 && tables[0].at("stride") == 8 &&
+                tables[0].at("initial_targets").size() == expected_targets.size(), tables.dump());
+    for (unsigned i = 0; i < expected_targets.size(); ++i)
+      Require(tables[0].at("initial_targets")[i] == functions.at(expected_targets[i]).at("id"),
+              "incorrect callback table order " + tables.dump());
+    for (const auto& use : uses) {
+      Require(use.at("caller") == caller.at("id") && use.at("argument") == 3 &&
+                  use.at("byte_offset") < caller.at("size") && use.at("requires_abi_normal_returns") == true &&
+                  use.at("table_va") == tables[0].at("base_va") && use.at("basis") == "indexed_file_table",
+              "incorrect table projection " + use.dump());
+      ++table_sites;
+    }
+  }
+  if (level == "-O1" || level == "-Os" || (ledger && level != "-O0"))
+    Require(table_sites != 0, "lost indexed callback evidence");
   unsigned candidate_sites = 0;
   for (const auto& [name, row] : functions.items()) {
     if (!row.contains("callback_candidates")) continue;
-    const bool ledger = app.name == "ledger";
     const auto& caller = functions.at(ledger ? "process" : "plan_routes");
     const std::vector<string> targets = name == "scan" ? std::vector<string>{"net", "fingerprint"}
         : name == "shortest_paths" ? std::vector<string>{"travel_time", "economical", "avoid_tolls"}
@@ -302,6 +325,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
           {"unresolved_register_targets", unresolved}, {"abi_callback_origins", full_origins},
           {"distinct_callback_origins", covered},
           {"callback_candidate_sites", candidate_sites},
+          {"callback_tables", tables}, {"callback_table_sites", table_sites},
           {"whole_image", report}, {"business_recovered", code.size()},
           {"business_total", functions.size()}, {"functions", functions}, {"runtime", startup}};
 }

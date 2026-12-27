@@ -880,7 +880,7 @@ class RegisterValues {
         continue;
       }
       const auto fact = values_[read.value].fact;
-      if (read.purpose == Purpose::kPointerSlot) continue;
+      if (read.purpose == Purpose::kPointerSlot || read.purpose == Purpose::kPointerIndex) continue;
       if (read.purpose == Purpose::kCodeArgument) {
         if (fact.kind == Kind::kExact) {
           result.reads.push_back({read.instruction, fact.bits, read.purpose, read.argument});
@@ -897,8 +897,22 @@ class RegisterValues {
           const auto base = values_[it->value].fact;
           if (base.kind != Kind::kExact) break;
           const auto& op = *flow_.graph[site].operation;
-          result.reads.push_back({read.instruction, base.bits + op.AccessDisplacement(),
-                                  Purpose::kPointerSlot, read.argument});
+          auto address = base.bits + op.AccessDisplacement();
+          auto purpose = Purpose::kPointerSlot;
+          if (op.memory.Indexed()) {
+            const auto index = std::next(it);
+            if (index == reads_.end() || index->instruction != site ||
+                index->purpose != Purpose::kPointerIndex) break;
+            const auto value = values_[index->value].fact;
+            if (value.kind == Kind::kExact) {
+              std::int64_t delta = 0;
+              if (!AddressProjection::IndexOffset(op, roles_, value.bits, delta)) break;
+              address += static_cast<std::uint64_t>(delta);
+            } else {
+              purpose = Purpose::kPointerTable;
+            }
+          }
+          result.reads.push_back({read.instruction, address, purpose, read.argument});
           break;
         }
         continue;
@@ -1132,7 +1146,10 @@ class RegisterValues {
     for (const auto& point : flow_.graph) {
       if (!point.operation) continue;
       const auto& op = *point.operation;
-      if (PointerLoad(op)) dependencies[op.dst].Add(op.left);
+      if (PointerLoad(op)) {
+        dependencies[op.dst].Add(op.left);
+        if (op.memory.Indexed() && op.right != roles_.zero) dependencies[op.dst].Add(op.right);
+      }
       if (flow_.TrackExpressions() || calls_) {
         if (flow_.track_bases && op.DerivesFrameAddress() && !op.StackRegisterOffset() &&
             op.dst < roles_.size && op.dst != roles_.zero)
@@ -1304,8 +1321,11 @@ class RegisterValues {
 
   bool PointerLoad(const Operation& op) const {
     return calls_ && calls_->collect_arguments && op.op == Op::kLoad &&
-           op.PlainFieldTransfer() && op.memory.mode == AddressMode::kOffset &&
-           !op.memory.Indexed() && op.memory.bits == 64 && op.bits == 64 &&
+           op.PlainFieldTransfer() && !op.memory.register_post_index &&
+           (op.memory.mode == AddressMode::kOffset ||
+            (op.memory.mode == AddressMode::kRegisterOffset && op.distance == 3 &&
+             op.right < roles_.size && (op.right_extension.width == 32 || op.right_extension.width == 64))) &&
+           op.memory.bits == 64 && op.bits == 64 &&
            op.dst < roles_.size && op.dst != roles_.zero && op.left < roles_.size &&
            op.left != roles_.zero;
   }
@@ -1707,6 +1727,8 @@ class RegisterValues {
       } else if (!(flow_.TrackExpressions() || target_spills_) || !LiftSpill(block, i, op)) {
         if (PointerLoad(op) && tracked_.Has(op.dst)) {
           reads_.push_back({i, ReadValue(block, op.left), Purpose::kPointerSlot});
+          if (op.memory.Indexed())
+            reads_.push_back({i, ReadValue(block, op.right), Purpose::kPointerIndex});
           Slot(block, op.dst) = Define({0, Kind::kUnknown}, i);
           return;
         }
