@@ -65,6 +65,8 @@ struct AccessTrace final : RegisterState::AccessObserver {
     unsigned half;
     u64 flags;
     std::array<u64, 32> regs;
+    decltype(Snapshot::vectors) vectors;
+    std::array<u64, 2> data{};
   };
   std::vector<Access> events;
   unsigned current = 0, fail = 0;
@@ -79,6 +81,10 @@ struct AccessTrace final : RegisterState::AccessObserver {
         throw "bad access trace";
       for (auto& value : row.regs)
         if (!(input >> value)) throw "truncated register file";
+      for (auto& lanes : row.vectors)
+        if (!(input >> lanes[0] >> lanes[1])) throw "truncated vector state";
+      if (row.write && !(input >> row.data[0] >> row.data[1])) throw "missing store value";
+      if (!row.bytes || row.bytes > 16 || row.half > 1) throw "invalid transfer";
       events.push_back(row);
     }
   }
@@ -88,26 +94,22 @@ struct AccessTrace final : RegisterState::AccessObserver {
     if (calls != event.calls) throw "access crossed an external call";
     if (event.address != address || event.bytes != bytes || event.write != write)
       throw "wrong memory transfer";
-    // The first integer store of STP is already visible at the second
-    // callback, even when the second transfer is about to fail.
-    if (write && event.half) {
-      const auto word = event.pc - image;
-      const unsigned first = linked.at(word) & 31;
-      if (!(linked.at(word + 3) & 4)) {
-        const auto value = first == 31 ? 0 : event.regs[first];
-        for (unsigned i = 0; i < bytes; ++i)
-          if (s.memory.at(address - bytes + i) != ((value >> (8 * i)) & 255))
-            throw "missing first pair write";
-      }
+    // The expected state never comes from the adapter. Replay only stores
+    // that precede the interruption, including the first half of a pair.
+    if (!fail || fail == current) {
+      std::copy_n(event.regs.begin(), 31, before.registers.begin());
+      before.sp = event.regs[31];
+      before.flags = event.flags;
+      before.vectors = event.vectors;
+      before.destination = event.pc;
+      Match(before, Observe(s, event.pc));
+      if (fail) throw MemoryFault{event.pc, event.half};
     }
-    if (fail && fail != current) return;
-    for (unsigned i = 0; i < 31; ++i)
-      if (event.regs[i] != s.*registers[i]) throw "pre-access register mismatch";
-    if (event.regs[31] != s.sp || event.flags != (u64(8 * s.n + 4 * s.z + 2 * s.c + s.v) << 28))
-      throw "pre-access SP or flags mismatch";
-    if (fail) {
-      before = Observe(s, event.pc);
-      throw MemoryFault{event.pc, event.half};
+    if (write) {
+      const auto offset = address - visible;
+      if (offset > before.memory.size() - bytes) throw "guest write outside visible window";
+      for (unsigned i = 0; i < bytes; ++i)
+        before.memory[offset + i] = event.data[i / 8] >> (8 * (i % 8));
     }
   }
 };
@@ -173,6 +175,10 @@ struct Environment {
     s.n = s.v = true;
     s.c = s.z = false;
     s.vectors[0].fill(0x5a5a5a5a5a5a5a5aull);
+    auto& memory = trace.before.memory;
+    if (std::fread(memory.data(), 1, memory.size(), input) != memory.size() ||
+        !std::equal(memory.begin(), memory.end(), s.memory.begin() + visible))
+      throw "callback memory mismatch";
     s.observer = observer;
     ++trace.calls;
     if (++calls != stop) return true;
@@ -225,6 +231,7 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter) {
       s.c = row.flags & (1ull << 29);
       s.v = row.flags & (1ull << 28);
       s.vectors = row.vectors;
+      trace.before.memory = row.memory;
       std::copy(row.memory.begin(), row.memory.end(), s.memory.begin() + visible);
       try {
         adapter(s, env);

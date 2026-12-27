@@ -161,6 +161,18 @@ reply_allocate_pages:
 reply_lookup:
   add x0,x0,#512
 resume:
+  // The next local memory prefix starts from the guest callback's writes.
+  // Scratch space is private to capture. Restore the result before resume.
+  str x0,[sp]
+  mov x0,#1
+  mov x1,#0x10000
+  add x1,x1,#8192
+  mov x2,#4096
+  mov x8,#64
+  svc #0
+  cmp x0,#4096
+  b.ne failed
+  ldr x0,[sp]
   mov x1,#41
   mov x2,#42
   mov x8,#48
@@ -188,6 +200,29 @@ stop:
 )";
 }
 
+// QEMU prints high lanes first. With SVE enabled Q aliases the low 128
+// bits of Z. Never borrow lanes from the next instruction's CPU dump.
+inline auto VectorState(std::istream& log) {
+  std::array<std::array<Address, 2>, 32> vectors;
+  string token;
+  while (log >> token && !token.starts_with("Q00=") && !token.starts_with("Z00="))
+    Require(token != "Trace" && !token.starts_with("PC="), "missing vector state");
+  Require(bool(log), "truncated vector state");
+  const char kind = token.front();
+  for (unsigned i = 0; i < vectors.size(); ++i) {
+    if (i) Require(bool(log >> token), "truncated vector register");
+    const auto name = string(1, kind) + (i < 10 ? "0" : "") + std::to_string(i) + "=";
+    Require(token.starts_with(name) && token.size() >= name.size() + 33 &&
+            token[token.size() - 17] == ':', "bad vector field " + name);
+    for (unsigned lane = 0; lane < 2; ++lane) {
+      const auto end = token.data() + token.size() - lane * 17;
+      auto parsed = std::from_chars(end - 16, end, vectors[i][lane], 16);
+      Require(parsed.ec == std::errc{} && parsed.ptr == end, "bad vector lane " + name);
+    }
+  }
+  return vectors;
+}
+
 // Independent oracle for the plain load/store encodings exercised here.
 // Consume the guest CPU dump before the instruction, never the decoded IR.
 inline void Access(std::istream& log, std::ostream& out, Address pc, unsigned word, unsigned calls) {
@@ -208,6 +243,7 @@ inline void Access(std::istream& log, std::ostream& out, Address pc, unsigned wo
     regs[i] = field(string(i < 10 ? "X0" : "X") + std::to_string(i) + "=");
   regs[31] = field("SP=");
   const auto flags = field("PSTATE=") & 0xf0000000;
+  const auto vectors = VectorState(log);
   const auto base = (word >> 5) & 31;
   const bool vector = word & (1u << 26);
   const auto size = word >> 30;
@@ -231,10 +267,20 @@ inline void Access(std::istream& log, std::ostream& out, Address pc, unsigned wo
   } else if (((word >> 10) & 3) != 1) {
     address += Address(int(((word >> 12) & 511) ^ 256) - 256);
   }
+  // Integer sign-extending loads select the destination width with bit
+  // 22. Vector transfers and pairs still use that bit as the direction.
+  const auto kind = (word >> 22) & 3;
+  const bool write = (pair || vector) ? !(kind & 1) : kind == 0;
   for (unsigned half = 0; half <= unsigned(pair); ++half) {
     out << pc << ' ' << calls << ' ' << address + half * bytes << ' ' << bytes << ' '
-        << !(word & (1u << 22)) << ' ' << half << ' ' << flags;
+        << write << ' ' << half << ' ' << flags;
     for (auto reg : regs) out << ' ' << reg;
+    for (const auto& lanes : vectors) out << ' ' << lanes[0] << ' ' << lanes[1];
+    if (write) {
+      const auto source = (word >> (half ? 10 : 0)) & 31;
+      out << ' ' << (vector ? vectors[source][0] : source == 31 ? 0 : regs[source])
+          << ' ' << (vector ? vectors[source][1] : 0);
+    }
     out << '\n';
   }
 }
@@ -344,7 +390,7 @@ inline void Probe(const Entries& entries, const string& bytes, const Json& row, 
     try {
       static const auto step = RunChecked({"qemu-aarch64", "-help"}).find("-one-insn-per-tb") !=
           string::npos ? "-one-insn-per-tb" : "-singlestep";
-      return cli_fixture::Run({"qemu-aarch64", step, "-d", "exec,cpu,nochain", "-D",
+      return cli_fixture::Run({"qemu-aarch64", step, "-d", "exec,cpu,fpu,nochain", "-D",
                                "boundary.log", "./boundary"});
     } catch (const std::exception& error) {
       throw std::runtime_error(name + " boundary execution: " + error.what());
