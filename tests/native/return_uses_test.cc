@@ -16,6 +16,7 @@
 #include "abcd/arm64/decode.h"
 #include "abcd/artifact/frontend.h"
 #include "abcd/artifact/return_uses.h"
+#include "abcd/native/guest_field.h"
 
 namespace {
 using abcd::artifact::AddressIndex;
@@ -147,6 +148,83 @@ std::string CompactView(std::string text, std::source_location where = std::sour
         text.find("structReturnSlices") == std::string::npos &&
         text.find(".elements") == std::string::npos && text.find(".slices") == std::string::npos, where);
   return text;
+}
+
+void CheckNestedResults() {
+  using abcd::artifact::ReturnPointee;
+  constexpr AddressMember left{0, 64, true, false, {.address = true}};
+  constexpr AddressMember right{8, 64, true, false, {.address = true}};
+  Source a{};
+  a.returned_addresses = {{0, 0, 0}};
+  // The deepest use is physically before the incoming definitions.
+  a.local_dereferences = {{12, 4, word}, {0, 8, right}, {16, 12, left},
+                          {0, 16, left}, {8, 20, total}};
+  Source b{};
+  b.returned_addresses = {{0, 0, 0}};
+  b.local_dereferences = {{0, 8, left}, {8, 12, left}};
+  b.local_address_uses = {{12, 16, 9, Fields(8, {word})}};
+  const auto result = Summarize({a, b});
+  const AddressMember next{8, 32, true, false};
+  Check(result.members == AddressMembers{left, right});
+  Check(result.pointees == std::vector<ReturnPointee>{
+      {0, 0, {left}}, {0, 8, {total}}, {1, 0, {word, next}}});
+  Check(Summarize({b, a}).pointees == result.pointees);
+  auto render = [&](const auto& children) {
+    return abcd::arm64::DefineReturnView(7, 0, 0, result.members, 0, {}, 0, children);
+  };
+  const auto text = CompactView(render(result.pointees));
+  Check(text.find("GuestPointerField<ReturnView7Child3>field_0{address};") != std::string::npos &&
+        text.find("GuestPointerField<ReturnView7Child2>field_8{address+8ull};") != std::string::npos &&
+        text.find("structReturnView7Child3{") < text.find("structReturnView7Child1{") &&
+        text.find("load_") == std::string::npos);
+  auto broken = result.pointees;
+  broken.back().parent = 3;
+  Check(render(broken).empty());
+  broken.back().parent = 2;  // The second child has no pointer at offset zero.
+  Check(render(broken).empty());
+  broken = result.pointees;
+  broken[1].offset = 0;
+  Check(render(broken).empty());
+  // A conflicting interval cuts off just the first branch and its child.
+  b.local_dereferences.push_back({8, 20, word});
+  const auto partial = Summarize({a, b});
+  Check(partial.members == result.members &&
+        partial.pointees == std::vector<ReturnPointee>{{0, 8, {total}}});
+  a.local_dereferences.push_back({32, 28, left});
+  a.local_dereferences.push_back({28, 32, right});
+  Check(Summarize({a}).pointees.size() == 3);
+  a.local_dereferences.front().index = forward;
+  Check(Summarize({a}).pointees.size() == 2);
+}
+
+struct Memory {
+  unsigned reads = 0;
+  template <unsigned Bits>
+  std::uint64_t load_le(std::uint64_t address, bool stack, bool tagged) {
+    Check(Bits == 64 && address == 24 && !stack && tagged);
+    ++reads;
+    return 128;
+  }
+  template <unsigned Bits>
+  std::uint64_t load_be(std::uint64_t address, bool stack, bool tagged) {
+    Check(Bits == 64 && address == 24 && !stack && tagged);
+    ++reads;
+    return UINT64_MAX;
+  }
+};
+
+void CheckPointerField() {
+  struct Child {
+    std::uint64_t address;
+    abcd::native::GuestField<32> field_4{address + 4};
+  };
+  Memory memory;
+  const abcd::native::GuestPointerField<Child> slot{24};
+  Check(memory.reads == 0);
+  const auto a = slot.load_view_le(memory);
+  Check(memory.reads == 1 && a.address == 128 && a.field_4.address == 132);
+  const auto b = slot.load_view_be(memory);
+  Check(memory.reads == 2 && b.address == UINT64_MAX && b.field_4.address == 3);
 }
 
 void CheckPrefixView(const ReturnUseSummary& summary) {
@@ -502,6 +580,8 @@ void CheckRepeatedCalls() {
 }  // namespace
 
 int main() {
+  CheckNestedResults();
+  CheckPointerField();
   CheckFixed();
   CheckArrays();
   CheckForwardedArrays();

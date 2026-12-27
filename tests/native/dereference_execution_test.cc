@@ -65,6 +65,7 @@ struct Call {
   Json index = Json::object();
   std::size_t accesses = 1;
   bool returns_address = false;
+  bool single_field = false;
 };
 
 struct ScalarArray {
@@ -337,6 +338,8 @@ std::vector<Probe> CallProbes() {
   const auto negative = index(12, 2, 32, true, false, 16);
   const auto short_stride = index(4, 2, 32, true, true, 8);
   const Json fields = Json::array({word, signed_word});
+  const Json pointer_slot = {{"displacement", 0}, {"bits", 64}, {"read", true},
+                             {"write", false}, {"uses", {{"address", true}}}};
   const Json single = Json::array({
       {{"displacement", 0}, {"bits", 64}, {"read", true}, {"write", false}}});
   return {
@@ -367,9 +370,8 @@ std::vector<Probe> CallProbes() {
        .steps = {save, {"ldr x6,[x3]"}, {"ldr x3,[x6]"}, {"ldr w2,[x3]"}, read, restore},
        .frame = true,
        .call = Call{.step = 3, .offset = 16, .definition = 12,
-                    .sites = sites(8, 12, {{"displacement", 0}, {"bits", 64}, {"read", true},
-                                           {"write", false}, {"uses", {{"address", true}}}}),
-                    .layouts = layout(12, word, signed_word), .accesses = 2}},
+                    .sites = sites(8, 12, pointer_slot), .layouts = layout(12, word, signed_word),
+                    .independent = array(8, 0, Json::array({pointer_slot})), .accesses = 2}},
       {.name = "tail_field", .steps = {pointer, {"ldr w2,[x3]"}, read},
        .call = Call{2, 8, 0, sites(0, 4, word), layout(0, word, signed_word)}},
       // The full-width copy remains observable even if the leaf faults.
@@ -395,7 +397,8 @@ std::vector<Probe> CallProbes() {
       // The first object is at 80, the second at 64. Both observations
       // survive, but neither forms a record with the other.
       {.name = "replaced_call", .steps = {{"ldr x6,[x3,#8]"}, {"ldr w2,[x6]"}, {"ldr x3,[x3]"}, read},
-       .forbidden = {"CallRecord"}, .call = Call{3, 12, 8, sites(0, 4, word), Json::array()}},
+       .forbidden = {"CallRecord"}, .call = Call{.step = 3, .offset = 12, .definition = 8,
+           .sites = sites(0, 4, word), .layouts = Json::array(), .single_field = true}},
 
       // 80 + 16 = 96. Changing W4 after the local access must not
       // redirect the leaf from 104 to 120. X4 has a nonzero high word.
@@ -539,11 +542,27 @@ void CheckRecordArray(const Json& row, const Json& layout, const string& text) {
   Require(position == string::npos, text);
 }
 
+// A pointer can come from a raw slot, an argument field or a nested field.
+// In each case its definition must perform the actual load before the view.
+std::size_t PointerLoad(const string& code, const string& id, const string& order, std::size_t pos = 0) {
+  const auto lhs = "constu64loaded_address" + id + "=";
+  const auto at = code.find(lhs, pos);
+  if (at == string::npos) return at;
+  const auto start = at + lhs.size();
+  const auto end = code.find(';', start);
+  const auto rhs = code.substr(start, end - start);
+  if (rhs.starts_with("s.load_" + order + "<64>(")) return at;
+  const auto suffix = ".load_" + order + "(s)";
+  if (!rhs.ends_with(suffix)) return string::npos;
+  const auto name = rhs.substr(0, rhs.size() - suffix.size());
+  return code.find("GuestAddressField" + name + "{") < at ? at : string::npos;
+}
+
 void CheckElementCall(const Call& call, const string& code, const string& helper,
                       const string& order, const string& text) {
   const auto root = to_string(call.definition / 4 + 1);
   const string elements = "elements" + root;
-  const auto load = code.find("constu64loaded_address" + root + "=s.load_" + order + "<64>(");
+  const auto load = PointerLoad(code, root, order);
   Require(load != string::npos && code.find("CallRecord") == string::npos, text);
   if (call.independent.empty()) {
     // A rejected layout still has a real computed argument and two
@@ -620,6 +639,13 @@ void CheckCall(const Probe& probe, const Json& row, std::size_t target, const st
     return;
   }
   if (call.layouts.empty()) {
+    if (call.single_field) {
+      const auto name = "pointee" + argument_id;
+      const auto view = code.find("PointeeField<8,32>" + name + "{loaded_address" + argument_id + "};");
+      Require(view != string::npos && code.find(helper + name + ".address)", view) != string::npos &&
+              code.find("pointee1") == string::npos, text);
+      return;
+    }
     Require(code.find(helper + "loaded_address" + argument_id + ")") != string::npos, text);
     return;
   }
@@ -629,7 +655,7 @@ void CheckCall(const Probe& probe, const Json& row, std::size_t target, const st
   std::size_t pos = 0;
   for (const auto& definition : definitions) {
     const auto id = to_string(definition.get<unsigned>() / 4 + 1);
-    const auto load = code.find("constu64loaded_address" + id + "=s.load_" + order + "<64>(", pos);
+    const auto load = PointerLoad(code, id, order, pos);
     const auto view = code.find("const" + type + "pointee" + id + "{loaded_address" + id + "};", load);
     Require(load < view && view != string::npos, text);
     pos = view;

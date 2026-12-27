@@ -4,8 +4,9 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 
-#include "abcd/artifact/frontend.h"
+#include "abcd/artifact/return_uses.h"
 
 namespace abcd::native {
 // Validate the geometry of an already selected return projection. Evidence
@@ -13,4 +14,6 @@ namespace abcd::native {
 bool ValidReturnView(std::uint64_t stride, const artifact::AddressMembers& members,
                      std::int64_t displacement, const artifact::AddressMembers& prefix,
                      std::uint64_t outer_stride);
+bool ValidReturnPointees(const artifact::AddressMembers& root,
+                         std::span<const artifact::ReturnPointee> pointees);
 }  // namespace abcd::native

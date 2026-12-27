@@ -66,6 +66,9 @@ Json DescribeReturnUses(const artifact::ReturnUseSummary& result) {
       observation["stride_bytes"] = result.stride;
       if (result.outer_stride) observation["outer_stride_bytes"] = result.outer_stride;
       observation["members"] = DescribeMembers(result.members);
+      for (const auto& child : result.pointees)
+        observation["pointees"].push_back({{"parent", child.parent}, {"offset", child.offset},
+                                            {"members", DescribeMembers(child.members)}});
       if (result.displacement) observation["displacement"] = result.displacement;
       if (!result.prefix.empty()) observation["prefix"] = DescribeMembers(result.prefix);
       break;

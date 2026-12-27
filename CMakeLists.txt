@@ -733,7 +733,7 @@ if(ABCD_BUILD_TOOLS)
     add_test(NAME native_ordered_memory_test COMMAND native_ordered_memory_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
     add_test(NAME native_local_address_export_test COMMAND native_local_address_export_test
-      $<TARGET_FILE:abc_structure>)
+      $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
     add_test(NAME native_stack_index_execution_test COMMAND native_stack_index_execution_test
       $<TARGET_FILE:abc_structure>)
     add_test(NAME native_dereference_export_test COMMAND native_dereference_export_test

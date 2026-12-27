@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <unordered_map>
 #include <vector>
 
@@ -17,6 +18,15 @@ struct ReturnUseSite {
   std::size_t caller, definition;
   unsigned result_register;
   bool operator==(const ReturnUseSite&) const = default;
+};
+
+// Root is 0. Children are numbered from 1 in breadth-first order.
+// The offset names a pointer slot in the parent, never a flattened field.
+struct ReturnPointee {
+  std::size_t parent;
+  std::int64_t offset;
+  AddressMembers members;
+  bool operator==(const ReturnPointee&) const = default;
 };
 
 struct ReturnUseSummary {
@@ -32,6 +42,7 @@ struct ReturnUseSummary {
   // Nonzero when a caller selects a slice before forwarding its address.
   // This describes address arithmetic only, never a bound or row size.
   std::uint64_t outer_stride = 0;
+  std::vector<ReturnPointee> pointees;
 };
 
 // One closed module projection. Submit each successfully recovered caller
@@ -44,6 +55,7 @@ class ReturnUseIndex {
 
  private:
   struct Group {
+    std::size_t node = 0;
     ReturnUseSummary summary;
     using Runs = std::vector<ParameterLayout>;
     Runs runs, prefixes, single;
@@ -56,6 +68,13 @@ class ReturnUseIndex {
     void Forward(const LocalAddressUse& use);
     void FinishLayout();
   };
+  // Allocate paths only for results followed through a loaded pointer.
+  struct Paths {
+    std::map<std::pair<std::size_t, std::int64_t>, Group> children;
+    Group& Child(const Group& parent, std::int64_t offset);
+    void Publish(ReturnUseSummary& root);
+  };
+  std::unordered_map<std::size_t, Paths> paths_;
   std::unordered_map<std::size_t, Group> groups_;
   std::unordered_map<std::size_t, std::size_t> other_;
 };

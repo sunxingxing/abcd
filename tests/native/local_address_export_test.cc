@@ -116,6 +116,8 @@ constexpr Example examples[] = {
     {"returned_shifted", "str x30,[sp,#-16]!\nbl fetch_pointer\nmov x4,x0\n"
                          "ldr x30,[sp],#16\nb inner_container"},
     {"tail_fetch", "b fetch_pointer"},
+    {"returned_nested", "str x30,[sp,#-16]!\nbl fetch_pointer\nldr x8,[x0,#24]\n"
+                        "ldr w0,[x8,#4]\nldr x30,[sp],#16\nret"},
     // Two independent consumers read a four-byte element. Only one
     // sign-extends the word, and both accesses have a signed W index.
     {"array_base", "add x0,x0,#32\nret"},
@@ -391,7 +393,7 @@ void CheckReturnView(std::size_t target, const Json* summary, string code) {
   const auto wrapper = "[[nodiscard]]" + result + entry + "_view(RegisterState&s){";
   const auto start = code.find(wrapper);
   Require(adapter < record && record < start && start != string::npos &&
-              code.find("structReturnView") == code.rfind("structReturnView") &&
+              record == code.rfind("struct" + view + "{") &&
               code.find("abcd/native/guest_field.h") < record, code);
   auto declaration = [](const string& type, const Json& members) {
     string text = "struct" + type + "{u64address;";
@@ -407,6 +409,17 @@ void CheckReturnView(std::size_t target, const Json* summary, string code) {
     return std::to_string(bytes) + (bytes > INT64_MAX ? "ull" : "");
   };
   string expected = declaration(view, summary->at("members"));
+  auto first_record = record;
+  if (summary->contains("pointees")) {
+    const auto child = view + "Child1";
+    const auto& link = summary->at("pointees").at(0);
+    const auto field = expected.find("GuestAddressFieldfield_" + link.at("offset").dump() + "{");
+    Require(field != string::npos, code);
+    expected.replace(field, string("GuestAddressField").size(), "GuestPointerField<" + child + ">");
+    expected = declaration(child, link.at("members")) + expected;
+    first_record = code.find("struct" + child + "{");
+  }
+  Require(adapter < first_record && first_record == code.find("structReturnView"), code);
   const auto header = "ReturnHeader" + id;
   if (array) {
     Require(code.find("abcd/native/address_array.h") < record, code);
@@ -425,10 +438,44 @@ void CheckReturnView(std::size_t target, const Json* summary, string code) {
   // Exact suffix excludes per-function subscript bodies, extra members and
   // memory requests. The wrapper must invoke the original adapter just once.
   expected += wrapper + entry + "(s);return{s.x0};}";
-  Require(code.compare(record, string::npos, expected) == 0, code);
+  Require(code.compare(first_record, string::npos, expected) == 0, code);
 }
 
-void CheckExport(const string& cli) {
+void ExecuteNestedView(const string& compiler, const string& code, std::size_t target) {
+  const auto include = std::filesystem::canonical(__FILE__).parent_path().parent_path().parent_path() / "include";
+  std::ofstream out("nested.cc");
+  out << R"cpp(
+#include <cstdint>
+#include <cstdlib>
+using u64 = std::uint64_t;
+struct RegisterState {
+  u64 x0 = 8;
+  unsigned reads = 0;
+  template<unsigned Bits> u64 load_le(u64 address, bool stack, bool tagged) {
+    if (stack || !tagged) std::abort();
+    switch (++reads) {
+      case 1: if (Bits == 64 && address == 8) return 128; break;
+      case 2: if (Bits == 64 && address == 152) return 256; break;
+      case 3: if (Bits == 32 && address == 260) return 42; break;
+    }
+    std::abort();
+  }
+};
+)cpp" << code << "\nint main() {\n  RegisterState s;\n  const auto root = function_" << target << R"cpp(_view(s);
+  if (s.reads != 1 || s.x0 != 128) return 1;
+  const auto child = root.field_24.load_view_le(s);
+  if (s.reads != 2 || child.address != 256) return 2;
+  return child.field_4.load_le(s) == 42 && s.reads == 3 ? 0 : 3;
+}
+)cpp";
+  out.close();
+  Require(out.good(), "writing nested view probe");
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include.string(), "-c", "nested.cc", "-o", "nested.o"});
+  RunChecked({compiler, "nested.o", "-o", "nested"});
+  RunChecked({"./nested"});
+}
+
+void CheckExport(const string& cli, const string& compiler) {
   const auto report = Json::parse(RunChecked({cli, "d", "--json", "sample", "-o", "out"}));
   const auto entries = Json::parse(Read("out/manifest.json")).at("entries");
   Require(entries.size() == std::size(examples) && report.at("written") == entries.size() - 2 &&
@@ -442,6 +489,7 @@ void CheckExport(const string& cli) {
     return {{"definition", definition}, {"target", targets.at(producer)}, {"result_register", 0}};
   };
   const std::map<string, Json> returned{
+      {"returned_nested", Json::array({result(4, "fetch_pointer")})},
       {"returned_fields", Json::array({result(4, "fetch_pointer")})},
       {"returned_index", Json::array({result(4, "advance_pointer")})},
       {"returned_forward", Json::array({result(4, "fetch_pointer")})},
@@ -522,6 +570,7 @@ void CheckExport(const string& cli) {
   auto signed_word = indexed_word;
   signed_word["uses"]["sign_to_64"] = true;
   const std::map<string, Json> sites{
+      {"returned_nested", Json::array({site(4, 8, field(24, 64, "address")), site(8, 12, field(4, 32))})},
       {"nested_pointer", Json::array({site(0, 4, field(8, 64, "address"))})},
       {"returned_fields", Json::array({site(4, 8, field(0, 32)), site(4, 12, field(8, 64))})},
       {"header_count", Json::array({site(4, 8, field(0, 32))})},
@@ -556,7 +605,9 @@ void CheckExport(const string& cli) {
       // result_arithmetic and result_join are unclassified. tail_fetch is excluded.
       {"fetch_pointer",
        {{"sites", Json::array({observation("returned_fields", 4), observation("returned_forward", 4),
-                               observation("returned_twice", 8), observation("returned_shifted", 4)})},
+                               observation("returned_twice", 8), observation("returned_shifted", 4),
+                               observation("returned_nested", 4)})},
+        {"pointees", Json::array({{{"parent", 0}, {"offset", 24}, {"members", Json::array({field(4, 32)})}}})},
         {"unclassified", 2}, {"layout", "fixed"}, {"stride_bytes", 0}, {"members", fixed}}},
       // An indexed word and a fixed pointer load cannot share a layout.
       {"advance_pointer",
@@ -614,6 +665,7 @@ void CheckExport(const string& cli) {
     const auto path = body.at(checked ? "path" : "source").get<string>();
     const auto text = Read(std::filesystem::path("out") / path);
     CheckReturnView(targets.at(name), summary == summaries.end() ? nullptr : &summary->second, text);
+    if (name == "fetch_pointer") ExecuteNestedView(compiler, text, targets.at(name));
     const auto producer = returned.find(name);
     const auto& returns = producer == returned.end() ? no_returns : producer->second;
     if (returns.empty()) {
@@ -621,7 +673,7 @@ void CheckExport(const string& cli) {
               body.dump() + text);
     } else {
       Require(body.value("returned_addresses", Json::array()) == returns &&
-                  text.find("loaded_address") == string::npos, body.dump() + text);
+                  (name == "returned_nested" || text.find("loaded_address") == string::npos), body.dump() + text);
       std::size_t pos = 0;
       for (const auto& item : returns) {
         const auto target = item.at("target").get<std::size_t>();
@@ -637,7 +689,14 @@ void CheckExport(const string& cli) {
       Require(body.at("local_dereferences") == it->second, body.dump());
     else
       Require(!body.contains("local_dereferences"), body.dump());
-    if (name == "nested_pointer") {
+    if (name == "returned_nested") {
+      const Json layout{{"definition", 4}, {"stride_bytes", 0},
+                        {"members", Json::array({field(24, 64, "address")})}};
+      Require(body.at("pointee_layouts") == Json::array({layout}), body.dump());
+      const auto view = text.find("GuestAddressField cell2{returned_address2 + 24ull};");
+      const auto load = text.find("loaded_address3 = cell2.load_le(s);");
+      Require(view < load && load != string::npos, text);
+    } else if (name == "nested_pointer") {
       const Json layout{{"definition", 0}, {"stride_bytes", 0},
                         {"members", Json::array({field(8, 64, "address")})}};
       Require(body.at("pointee_layouts") == Json::array({layout}), body.dump());
@@ -689,7 +748,10 @@ void CheckExport(const string& cli) {
     }
     const auto found = expected.find(name);
     if (found == expected.end()) {
-      Require(!body.contains("local_address_uses") && text.find("loaded_address") == string::npos,
+      const bool nested = name == "returned_nested";
+      Require(!body.contains("local_address_uses") &&
+                  (nested ? text.find("s.load_le<32>(loaded_address3 + 4ull, false, true)") != string::npos
+                          : text.find("loaded_address") == string::npos),
               row.dump() + text);
       continue;
     }
@@ -803,7 +865,7 @@ void CheckExport(const string& cli) {
 }  // namespace
 
 int main(int argc, char** argv) try {
-  Require(argc == 2, "usage: local_address_export_test abcd");
+  Require(argc == 3, "usage: local_address_export_test abcd compiler");
   for (const auto* tool : {"ccache", "clang", "aarch64-linux-gnu-ld"}) {
     if (!cli_fixture::Available(tool)) {
       std::cerr << "missing " << tool << '\n';
@@ -813,7 +875,7 @@ int main(int argc, char** argv) try {
   const auto cli = std::filesystem::absolute(argv[1]).string();
   cli_fixture::Workspace workspace;
   Assemble();
-  CheckExport(cli);
+  CheckExport(cli, argv[2]);
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

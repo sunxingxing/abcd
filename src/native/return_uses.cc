@@ -32,6 +32,20 @@ bool ValidReturnView(std::uint64_t stride, const artifact::AddressMembers& membe
   return ordered(prefix) && detail::ElementCoordinatesFit(
       stride, members, displacement, prefix.empty() ? nullptr : &prefix);
 }
+bool ValidReturnPointees(const artifact::AddressMembers& root,
+                         std::span<const artifact::ReturnPointee> pointees) {
+  for (std::size_t i = 0; i < pointees.size(); ++i) {
+    const auto& child = pointees[i];
+    if (child.parent > i || !ValidReturnView(0, child.members, 0, {}, 0)) return false;
+    if (i && std::pair{child.parent, child.offset} <=
+                 std::pair{pointees[i - 1].parent, pointees[i - 1].offset}) return false;
+    const auto& parent = child.parent ? pointees[child.parent - 1].members : root;
+    const auto field = std::ranges::lower_bound(parent, child.offset, {}, &artifact::AddressMember::displacement);
+    if (field == parent.end() || field->displacement != child.offset || field->bits != 64 ||
+        !field->read || !field->uses.address) return false;
+  }
+  return true;
+}
 }  // namespace abcd::native
 
 namespace abcd::artifact {
@@ -107,6 +121,15 @@ void ReturnUseIndex::Group::Forward(const LocalAddressUse& use) {
   if (elements.prefix) append(prefixes, elements.prefix, 0);
 }
 
+auto ReturnUseIndex::Paths::Child(const Group& parent, std::int64_t offset) -> Group& {
+  auto [it, inserted] = children.try_emplace(std::pair{parent.node, offset});
+  if (inserted) {
+    it->second.node = children.size();
+    it->second.summary.target = parent.summary.target;
+  }
+  return it->second;
+}
+
 void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
   for (const auto& use : source.unclassified_returns) ++other_[use.target];
   if (source.returned_addresses.empty()) return;
@@ -132,8 +155,39 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
     }
     row.sites.push_back({caller, result.definition, result.result_register});
   }
+  // Resolve only links that reach this caller's returned values. Load
+  // definitions need not precede consumers in physical block order.
+  std::unordered_map<std::size_t, const LocalDereference*> links;
   for (const auto& use : source.local_dereferences) {
-    const auto it = origins.find(use.definition);
+    if (!use.member.uses.address || use.index.width || use.index_offset ||
+        !native::detail::MemberRange(use.member, 0, {})) continue;
+    auto [it, unique] = links.emplace(use.offset, &use);
+    if (!unique) it->second = nullptr;
+  }
+  std::vector<const LocalDereference*> chain;
+  auto resolve = [&](std::size_t definition) {
+    auto found = origins.find(definition);
+    if (found != origins.end() || links.empty()) return found;
+    chain.clear();
+    while (found == origins.end()) {
+      const auto link = links.find(definition);
+      if (link == links.end() || !link->second) return origins.end();
+      const auto* edge = link->second;
+      links.erase(link);  // Consume once. Cycles cannot resolve themselves.
+      chain.push_back(edge);
+      definition = edge->definition;
+      found = origins.find(definition);
+    }
+    auto* parent = found->second.group;
+    auto& paths = paths_[parent->summary.target];
+    for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+      parent = &paths.Child(*parent, (*it)->member.displacement);
+      found = origins.emplace((*it)->offset, Origin{parent}).first;
+    }
+    return found;
+  };
+  for (const auto& use : source.local_dereferences) {
+    const auto it = resolve(use.definition);
     if (it == origins.end()) continue;
     auto& group = *it->second.group;
     it->second.used = true;
@@ -145,7 +199,7 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
     }
   }
   for (const auto& use : source.local_address_uses) {
-    const auto it = origins.find(use.definition);
+    const auto it = resolve(use.definition);
     if (it == origins.end()) continue;
     auto& group = *it->second.group;
     it->second.used = true;
@@ -241,6 +295,23 @@ void ReturnUseIndex::Group::FinishLayout() {
   }
 }
 
+void ReturnUseIndex::Paths::Publish(ReturnUseSummary& root) {
+  if (root.layout != ReturnLayout::kFixed) return;
+  // Translate discovery IDs into stable IDs without recursive traversal.
+  // A conflict only cuts off its own descendants.
+  std::vector<std::size_t> pending{0};
+  for (std::size_t parent = 0; parent < pending.size(); ++parent) {
+    const auto id = pending[parent];
+    for (auto it = children.lower_bound({id, 0}); it != children.end() && it->first.first == id; ++it) {
+      auto& child = it->second;
+      child.FinishLayout();
+      if (child.summary.layout != ReturnLayout::kFixed) continue;
+      root.pointees.push_back({parent, it->first.second, std::move(child.summary.members)});
+      pending.push_back(child.node);
+    }
+  }
+}
+
 std::vector<ReturnUseSummary> ReturnUseIndex::Finish() && {
   std::vector<ReturnUseSummary> result;
   result.reserve(groups_.size());
@@ -253,6 +324,7 @@ std::vector<ReturnUseSummary> ReturnUseIndex::Finish() && {
     };
     if (!std::ranges::is_sorted(row.sites, {}, key)) std::ranges::sort(row.sites, {}, key);
     group.FinishLayout();
+    if (auto paths = paths_.find(target); paths != paths_.end()) paths->second.Publish(row);
     result.push_back(std::move(row));
   }
   std::ranges::sort(result, {}, &ReturnUseSummary::target);

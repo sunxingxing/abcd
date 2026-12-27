@@ -1643,17 +1643,22 @@ string CallRecordType(const artifact::CallPointeeLayout& layout) {
   return "CallRecord" + to_string(layout.definitions.front() / 4 + 1);
 }
 
-void AppendFields(string& declaration, const artifact::AddressMembers& members, const string& indent) {
+string DeclareRecord(const string& type, const artifact::AddressMembers& members,
+                     const string& indent = "  ",
+                     std::span<const artifact::ReturnPointee> children = {},
+                     std::size_t child_id = 0, const string& child_prefix = {}) {
+  string declaration = indent + "struct " + type + " {\n" + indent + "  u64 address;\n";
   for (const auto& member : members) {
     declaration += indent + "  ";
-    AppendField(declaration, member.bits, member.displacement, true, member.uses.address);
+    if (!children.empty() && children.front().offset == member.displacement) {
+      declaration += "abcd::native::GuestPointerField<" + child_prefix + to_string(child_id++) +
+                     "> field_" + to_string(member.displacement) +
+                     "{" + Adjusted("address", member.displacement) + "};\n";
+      children = children.subspan(1);
+    } else {
+      AppendField(declaration, member.bits, member.displacement, true, member.uses.address);
+    }
   }
-}
-
-string DeclareRecord(const string& type, const artifact::AddressMembers& members,
-                     const string& indent = "  ") {
-  string declaration = indent + "struct " + type + " {\n" + indent + "  u64 address;\n";
-  AppendFields(declaration, members, indent);
   return declaration + indent + "};\n";
 }
 
@@ -2747,16 +2752,28 @@ void DefineChecked(artifact::CheckedSource& checked, std::size_t index) {
 std::string DefineReturnView(std::size_t index, unsigned result_register,
                              std::uint64_t stride, const artifact::AddressMembers& members,
                              std::int64_t displacement, const artifact::AddressMembers& prefix,
-                             std::uint64_t outer_stride) {
+                             std::uint64_t outer_stride, std::span<const artifact::ReturnPointee> pointees) {
   if (result_register >= kRegisters.zero ||
-      !native::ValidReturnView(stride, members, displacement, prefix, outer_stride)) return {};
+      !native::ValidReturnView(stride, members, displacement, prefix, outer_stride) ||
+      (!pointees.empty() && (stride || !native::ValidReturnPointees(members, pointees)))) return {};
   const auto suffix = to_string(index);
   const auto record = "ReturnView" + suffix;
   auto type = stride ? "ReturnArray" + suffix : record;
   string body = "\n// Optional projection of observed uses. No guest memory is read by the view.\n"
                 "#include \"abcd/native/guest_field.h\"\n";
   if (stride) body += "#include \"abcd/native/address_array.h\"\n";
-  body += DeclareRecord(record, members, "");
+  // Children precede parents in source. IDs are stable regardless of
+  // caller discovery order. Each edge participates in exactly one range.
+  const auto child_prefix = record + "Child";
+  auto end = pointees.size();
+  for (auto node = end + 1; node-- > 0;) {
+    auto begin = end;
+    while (begin && pointees[begin - 1].parent == node) --begin;
+    body += DeclareRecord(node ? child_prefix + to_string(node) : record,
+                          node ? pointees[node - 1].members : members, "",
+                          pointees.subspan(begin, end - begin), begin + 1, child_prefix);
+    end = begin;
+  }
   const auto values = Reg(result_register, 64);
   if (stride) {
     const auto header = "ReturnHeader" + suffix;

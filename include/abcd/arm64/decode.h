@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #pragma once
+#include <span>
 #include "abcd/native/operation.h"
+namespace abcd::artifact { struct ReturnPointee; }
 namespace abcd::arm64 {
 inline constexpr native::RegisterRoles kRegisters{30, 18, 19, 29, 31, 32, 29};
 static_assert(kRegisters.Valid());
@@ -11,7 +13,8 @@ void DefineFunction(native::Source& source, std::size_t index);
 std::string DefineReturnView(std::size_t index, unsigned result_register,
                              std::uint64_t stride, const artifact::AddressMembers& members,
                              std::int64_t displacement = 0, const artifact::AddressMembers& prefix = {},
-                             std::uint64_t outer_stride = 0);
+                             std::uint64_t outer_stride = 0,
+                             std::span<const artifact::ReturnPointee> pointees = {});
 void DefineChecked(artifact::CheckedSource& source, std::size_t index);
 struct Features {
   bool cssc = false;

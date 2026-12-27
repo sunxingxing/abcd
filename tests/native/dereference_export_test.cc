@@ -96,7 +96,8 @@ Examples Cases() {
       {"single", {"ldr x8,[x3]\nldrsw x0,[x8,#4]\nret", Json::array({Site(0, 4, signed_word)})}},
       // Read the old X8 as base before the successful load replaces it.
       {"in_place", {"ldr x8,[x3]\nldr x8,[x8,#8]\nldrsb w0,[x8]\nret",
-                    Json::array({Site(0, 4, pointer), Site(4, 8, Member(0, 8, true, false, "sign_to_32"))})}},
+                    Json::array({Site(0, 4, pointer), Site(4, 8, Member(0, 8, true, false, "sign_to_32"))}),
+                    Json::array({Layout(0, 0, Json::array({pointer}))})}},
       {"negative", {"ldr x8,[x3]\nldur w1,[x8,#-4]\nldr x0,[x8,#8]\nret",
                     Json::array({Site(0, 4, Member(-4, 32, true, false)), Site(0, 8, wide)})}},
       {"overlap", {"ldr x8,[x3]\nldr x1,[x8]\nldrsw x0,[x8,#4]\nret",
@@ -166,8 +167,14 @@ void CheckBody(const Json& row, const Example& example) {
     Require(header < load && load < view && view < text.find("elements1[") &&
                 text.find("AddressArray<2>") == string::npos, text);
   }
+  const bool cell = row.at("symbol") == "in_place";
+  if (cell) {
+    const auto slot = text.find("GuestAddressField cell1{loaded_address1 + 8ull};");
+    const auto read = text.find("loaded_address2 = cell1.load_le(s);");
+    Require(slot < read && read != string::npos, text);
+  }
   Require((text.find("loaded_address") != string::npos) == !example.sites.empty() &&
-              (text.find("pointee") != string::npos) == (!example.layouts.empty() && !array) &&
+              (text.find("pointee") != string::npos) == (!example.layouts.empty() && !array && !cell) &&
               (text.find("elements1[") != string::npos) == array, text);
   for (const auto& site : example.sites) {
     const auto name = "loaded_address" + std::to_string(site.at("definition").get<unsigned>() / 4 + 1);

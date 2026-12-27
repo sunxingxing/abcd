@@ -57,6 +57,17 @@ struct GuestField {
 // A word observed as a guest address. The caller still receives raw bits.
 using GuestAddressField = GuestField<64>;
 
+// Constructing a record never follows a pointer. Each explicit projection
+// reads the slot exactly once and creates a view only after a successful load.
+template <class View>
+struct GuestPointerField : GuestAddressField {
+  explicit constexpr GuestPointerField(std::uint64_t slot) : GuestAddressField{slot} {}
+  template <class State>
+  View load_view_le(State& state) const { return View{load_le(state)}; }
+  template <class State>
+  View load_view_be(State& state) const { return View{load_be(state)}; }
+};
+
 // A scalar element view, never a host pointer. Computing a subscript
 // performs no access and preserves wrapping guest address arithmetic.
 template <unsigned Bits>
