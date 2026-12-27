@@ -859,7 +859,11 @@ string VariableName(const native::ControlLayout& plan, std::size_t name) {
     if (!binding.entry_value && !binding.selected && (binding.local || binding.destination == name)) {
       if (const auto* role = IntegerName(binding.integer_role)) return role + to_string(name);
       // A mutable join can share the call's ID with non-call definitions.
-      if (binding.initialize && binding.call_result_bits) return "call_result" + to_string(name);
+      if (binding.initialize && binding.call_result_bits) {
+        if (!plan.reading_calls.empty())
+          return "x" + to_string(plan.reading_register) + "_after_call" + to_string(name);
+        return "call_result" + to_string(name);
+      }
     }
   }
   return "value" + to_string(name);
@@ -3808,7 +3812,17 @@ native::Result Render(const native::StructuredFunction& function) {
         // The operand is read before BLR replaces LR, including BLR X30.
         const auto site = ", site=+" + to_string(offset) + ");\n";
         if (call->tail) emit("  tail_transfer(" + destination + ", s" + site);
-        else emit("  s = normal_return_of(" + destination + ", s" + site);
+        else {
+          emit("  s = normal_return_of(" + destination + ", s" + site);
+          if (!plan.scalars.bindings.empty()) {
+            const auto& observation = plan.scalars.bindings[i];
+            if (observation.call_result_bits && observation.destination) {
+              const string prefix = observation.initialize ? "  const u64 " : "  ";
+              emit(prefix + VariableName(plan, observation.destination) + " = " +
+                   Reg(plan.reading_register, 64) + ";\n");
+            }
+          }
+        }
         continue;
       }
       if (!o.symbolic_pc && !o.value)

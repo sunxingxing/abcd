@@ -525,6 +525,8 @@ struct SubobjectUse {
 };
 struct ControlLayout {
   std::span<const artifact::ReadingCall> reading_calls{};
+  // Optional architectural observation on normal resume. No signature fact.
+  unsigned reading_register = 32;
   std::optional<std::uint64_t> open_call_base{};
   ir::CallTargets<artifact::DispatchTarget> dispatch_targets{};
   std::uint32_t dispatch_return_checks = 0;

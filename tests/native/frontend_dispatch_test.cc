@@ -590,6 +590,13 @@ void ReadingLocals(const string& cli, const string& compiler) {
       Function("unchecked_suffix", "blr x3\nsbfx x0,x0,#3,#9\nret") +
       Function("checked_suffix", "blr x3\nrev x0,x0\nret") +
       Function("word_moves", "mov w1,w0\nmov x2,x0\nblr x3\nmov w0,w0\nret") +
+      Function("two_replies", "blr x3\nadd x4,x0,#1\nadd w5,w0,#2\n"
+               "blr x3\nadd x6,x0,#3\nadd w7,w0,#4\nret") +
+      Function("bypass_reply", "cbz w1,1f\nblr x3\n1: add x4,x0,#1\nadd w5,w0,#2\nret") +
+      Function("merge_reply", "cbz w1,1f\nblr x3\nb 2f\n1: mov w0,#7\n"
+               "2: add x4,x0,#1\nadd w5,w0,#2\nret") +
+      Function("loop_reply", "1: blr x3\nadd x4,x0,#1\nadd w5,w0,#2\ncbnz w1,1b\nret") +
+      Function("unused_reply", "blr x3\nmov x0,x2\nadd x4,x0,#1\nadd w5,w0,#2\nret") +
       Function("word_scale", "ldr w9,[x6]\nmov w9,w9\nmov x8,#24\numull x1,w8,w9\nblr x3\nret") +
       Function("word_narrow", "ldr x9,[x6]\nmov w9,w9\nlsl x1,x9,#2\nblr x3\nret") +
       Function("word_reset", "ldr w9,[x6]\nmov w9,w9\nblr x3\nlsl x1,x9,#2\nret") +
@@ -733,6 +740,70 @@ int main() {
             invalid.find("s.x1 < s.x2") == string::npos, invalid);
   }
   const auto moves = read_view("word_moves");
+  const auto replies = read_view("two_replies");
+  Require(replies.find("const u64 x0_after_call1 = s.x0;") != string::npos &&
+          replies.find("const u64 x0_after_call4 = s.x0;") != string::npos &&
+          replies.find("u32(x0_after_call4)") != string::npos, replies);
+  const auto bypass = read_view("bypass_reply");
+  const auto merge = read_view("merge_reply"), repeated = read_view("loop_reply");
+  Require(read_view("unused_reply").find("_after_call") == string::npos, read_view("unused_reply"));
+  Write("reply.cc", R"(
+using u32 = unsigned;
+using u64 = unsigned long long;
+static unsigned count, mode;
+static bool done;
+constexpr u64 first = 0x100000001ull, second = 0x200000003ull;
+struct State { u64 x0=7,x1=0,x3=11,x4=0,x5=0,x6=0,x7=0,x30=9; };
+State normal_return_of(u64 target, State s, unsigned site) {
+  if (target != 11 || site != (mode < 2 ? count * 12 : mode == 6 ? 0 : 4)) throw 1;
+  if (mode == 6) s.x1 = !count;
+  if (++count == 2) {
+    if (s.x4 != first+1 || s.x5 != 3) throw 2;
+    if (mode == 1) throw 3;
+    s.x0 = second;
+  } else s.x0 = first;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (target != 9 || done) throw 4;
+  if (mode < 2) {
+    if (count != 2 || s.x6 != second+3 || s.x7 != 7) throw 5;
+  } else {
+    const u64 input = mode == 6 ? second : mode % 2 ? first : 7;
+    if (count != (mode == 6 ? 2 : mode % 2) || s.x4 != input+1 || s.x5 != u32(input)+2) throw 6;
+  }
+  done = true;
+}
+void run(State s) {
+  unsigned site;
+  if (mode < 2) {
+)" + replies + R"(
+  } else if (mode < 4) {
+    s.x1 = mode-2;
+)" + bypass + R"(
+  } else if (mode < 6) {
+    s.x0 = 42;
+    s.x1 = mode-4;
+)" + merge + R"(
+  } else {
+)" + repeated + R"(
+  }
+}
+int main() {
+  for (mode=0; mode<7; ++mode) {
+    count = 0;
+    done = false;
+    try { run({}); } catch (int error) {
+      if (mode != 1 || error != 3 || done || count != 2) return 1;
+      continue;
+    }
+    if (!done || mode == 1) return 2;
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "reply.cc", "-o", "reply.o"});
+  RunChecked({compiler, "reply.o", "-o", "reply"});
+  RunChecked({"./reply"});
   const auto scale = read_view("word_scale");
   Require(scale.find("s.x1 = 24ull * u64(value1);") != string::npos &&
           scale.find("s.x9 = value1;") != string::npos &&

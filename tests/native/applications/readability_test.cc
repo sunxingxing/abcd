@@ -3,6 +3,7 @@
 
 #include "readability.h"
 
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -65,6 +66,16 @@ void Inventory(const char* path) {
 int main(int argc, char** argv) try {
   Test();
   if (argc == 3 && string(argv[1]) == "--inventory") Inventory(argv[2]);
+  else if (argc == 4 && string(argv[1]) == "--review") {
+    // Reassess archived bodies after a review-only edit. Keep execution
+    // evidence untouched and never overwrite the input benchmark.
+    std::ifstream file(argv[2]);
+    auto report = Json::parse(file);
+    readability::Assess(report, std::filesystem::path(argv[3]));
+    const auto& counts = report.at("readability");
+    std::cout << counts.dump() << '\n';
+    Check(counts.at("unassessed") == 0 && counts.at("unused_reviews") == 0);
+  }
   else Check(argc == 1);
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

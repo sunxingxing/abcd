@@ -195,8 +195,9 @@ CallIndex::CallIndex(CallIndex&&) noexcept = default;
 CallIndex& CallIndex::operator=(CallIndex&&) noexcept = default;
 
 CallIndex::CallIndex(std::span<const artifact::Function> functions,
-                     AddressModel model, Target target, Solver solve)
-    : functions_(functions), model_(model), target_(target), solve_(solve) {
+                     AddressModel model, Target target, Solver solve, unsigned reading_register)
+    : functions_(functions), model_(model), target_(target), solve_(solve),
+      reading_register_(reading_register) {
   addresses_.reserve(functions.size());
   for (std::size_t i = 0; i < functions.size(); ++i) {
     const auto& address = functions[i].start;
@@ -1002,6 +1003,9 @@ void CallIndex::ReadControl(std::size_t index, const Flow& flow,
   // No call signatures or preserved registers are assumed. A nonempty
   // call set and empty summaries select state regions in the shared SSA
   // planner. Each opaque call observes the old state and kills all names.
+  // The ABI suggests a register to observe after a normal response.
+  // Its contents are unconstrained, including when the callee returns void.
+  layout.reading_register = reading_register_;
   layout.scalars = PlanScalarJoins(flow, target_.roles, {}, {}, {}, &layout);
   if (!layout.scalars.bindings.empty()) {
     PlanLocalDeclarations(layout, flow.graph, target_.roles);

@@ -2762,6 +2762,15 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         if (!returning->load_result)
           plan[i].integer_role = call_role(returning->integers, returning->normal.bits);
         bind_success(convention.result);
+      } else if (mode == JoinMode::kStateRegions && layout && !layout->reading_calls.empty() &&
+                 op.op == Op::kCall && layout->reading_register < roles_.size &&
+                 tracked_.Has(layout->reading_register)) {
+        // The call already supplied the entire new state. Capture only
+        // its normal-edge observation. Never publish a second register
+        // write or infer a scalar signature from this snapshot.
+        plan[i].call_result_bits = 64;
+        bind_success(layout->reading_register);
+        exposed.push_back({plan[i].destination, Demand::kObserved});
       }
       return;
     }
@@ -4060,6 +4069,9 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   // read. The call's fault edge and other outputs remain observable.
   repeated |= loaded & written;
   written |= loaded & consumed;
+  if (layout && !layout->reading_calls.empty() && layout->reading_register < roles.size &&
+      layout->reading_register != roles.zero)
+    written |= consumed & (std::uint32_t{1} << layout->reading_register);
   // Without a result definition, only read-after-write candidates and
   // potentially dead repeated definitions need SSA. Calls keep their barriers.
   const bool state_leaf = register_only && returns && !multi && !pure && flow.calls.empty();
