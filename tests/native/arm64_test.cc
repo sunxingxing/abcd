@@ -8351,8 +8351,22 @@ void TestEntryScalarFields() {
     CHECK(!source.scalar_fields && source.address_fields.empty());
     CHECK(source.text.find("GuestField<") == std::string::npos);
   };
-  reject({read, read, ret});
-  reject({write, write, ret});
+  reject({read, ret});
+  reject({write, ret});
+  for (const bool reading : {false, true}) {
+    const auto repeated = reading ? recover({read, read, ret}) : recover({write, write, ret});
+    CHECK(repeated.scalar_fields == 8 && repeated.address_fields.empty());
+    CHECK(repeated.parameter_layouts.size() == 1);
+    const auto& members = repeated.parameter_layouts.front().members;
+    CHECK(members && members->size() == 1);
+    CHECK(members->front().read == reading && members->front().write == !reading);
+    const auto code = CompactMemoryText(repeated.text);
+    const auto transfer = reading ? "field3.load_signed_le<64>(s)" : "field3.store_le(s,";
+    const auto first = code.find(transfer);
+    const auto second = code.rfind(transfer);
+    CHECK(code.find("GuestField<8>field3{address3+4ull};") < first && first < second);
+    CHECK(code.find(transfer, first + 1) == second);
+  }
   reject({read, 0xb9000461u, ret});           // STR W1,[X3,#4] overlaps the byte.
   reject({read, 0x39001081u, ret});           // STRB W1,[X4,#4] has a different origin.
   reject({0x385ff060u, 0x381ff061u, ret});    // LDURB/STURB at X3 - 1.
@@ -8495,7 +8509,11 @@ void TestConsecutiveMemoryReads() {
         const auto receiver = "record3." + name;
         CHECK(read >= receiver.size() && body.find(receiver + ".load_le(s)", cursor) == read - receiver.size());
       } else {
-        CHECK(body.find("s.load_le<" + std::to_string(bits) + ">(", cursor) == read);
+        CHECK(source.scalar_fields == 8 && source.address_fields.empty());
+        CHECK(body.find("GuestField<" + std::to_string(bits) + ">field3{address3};") < read);
+        const std::string receiver = "field3";
+        CHECK(read >= receiver.size() &&
+              body.find(receiver + ".load_le(s)", cursor) == read - receiver.size());
       }
       const auto next = next_load(read + 1);
       // A later fault must observe every successful read, even an X0
@@ -8526,7 +8544,7 @@ void TestConsecutiveMemoryReads() {
 
   // Two loads feed ADD. Even identical addresses require two actual reads.
   const auto same = reader(MemoryCode({load2, 0xf9400061u, add, ret}), {{2, 64}, {1, 64}}, 64);
-  CHECK(same.find('+', same.rfind("s.load_le<")) != std::string::npos);
+  CHECK(same.find('+', same.rfind("field3.load_le(s)")) != std::string::npos);
   // LDR X0; LDR W1; LDR X2,[X3,#16]; ADD X0,X0,X1; ADD X0,X0,X2.
   const auto triple = reader(MemoryCode({load0, word1, 0xf9400862u, 0x8b010000u, 0x8b020000u, ret}),
                              {{0, 64, 0}, {1, 32, 8}, {2, 64, 16}}, 64);

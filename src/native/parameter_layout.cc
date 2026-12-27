@@ -461,13 +461,14 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
     layout.shared_elements &= layout.element_arrays;
     if (const auto discard = provisional & ~promoted) {
       layout.complete_fields &= ~discard;
-      // A single interval is not a record. Retain its address only if
-      // physical reads AND writes occur here, independently of callee uses.
+      // Repeated physical transfers share the address only. Each load
+      // retains its own extension and each store its own fault point.
+      // Callee observations cannot count as a local use.
       std::uint32_t local_cells = 0;
       std::erase_if(layout.address_fields, [&](const auto& field) {
         const auto bit = 1u << field.base;
         if (!(discard & bit)) return false;
-        if (!field.index.width && field.loads && field.stores) local_cells |= bit;
+        if (!field.index.width && field.loads + field.stores > 1) local_cells |= bit;
         return true;
       });
       std::erase_if(layout.field_sites, [discard](const auto& site) { return discard & (1u << site.base); });

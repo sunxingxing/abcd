@@ -201,8 +201,7 @@ void CheckView(const Recovered& output, bool big) {
                   !layout.contains("index_register") && layout.at("through_call") == false &&
                   members.size() == 1, row.dump());
       const auto& member = members.front();
-      Require(member.at("read") == true && member.at("write") == true &&
-                  member.at("displacement") >= 0, row.dump());
+      Require(member.at("displacement") >= 0, row.dump());
       const auto offset = member.at("displacement").get<unsigned>();
       const auto bits = member.at("bits").get<unsigned>();
       const auto delta = offset ? " + " + to_string(offset) + "ull" : "";
@@ -212,8 +211,9 @@ void CheckView(const Recovered& output, bool big) {
       const auto loads = Count(text, "field3.load_" + suffix + "(s)") +
                          Count(text, "field3.load_signed_" + suffix + "<32>(s)") +
                          Count(text, "field3.load_signed_" + suffix + "<64>(s)");
-      Require(loads == 1 && Count(text, "field3.store_" + suffix + "(s, ") == 1 &&
-                  Count(text, "field3.") == 2, text);
+      const auto stores = Count(text, "field3.store_" + suffix + "(s, ");
+      Require(loads + stores == 2 && Count(text, "field3.") == 2 &&
+                  member.at("read") == (loads != 0) && member.at("write") == (stores != 0), text);
       return;
     }
     if (!Count(text, "GuestArray<")) {

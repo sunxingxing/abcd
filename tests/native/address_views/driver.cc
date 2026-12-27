@@ -318,6 +318,11 @@ int main(int argc, char** argv) try {
   probes.push_back({"ldrb w0,[x3,#4]\nadd w0,w0,#1\nstrb w0,[x3,#4]"});
   probes.push_back({"ldr w0,[x3]\nldr w1,[x3]"});
   probes.push_back({"str w0,[x3]\nstr w1,[x3]"});
+  const Cases repeated{
+      {"ldr x1,[x3,#8]\nldr x0,[x3,#8]", 1, FaultOrder::RepeatedLoad},
+      {"str x0,[x3,#8]\nstr x1,[x3,#8]", 1, FaultOrder::RepeatedStore},
+  };
+  probes.insert(probes.end(), repeated.begin(), repeated.end());
   probes.push_back({"stur w0,[x3,#-4]\nldur w1,[x3,#-4]"});
   // Equal runtime addresses do not combine different entry slots.
   probes.push_back({"str w0,[x3]\nldr w1,[x4]"});
@@ -419,13 +424,33 @@ int main(int argc, char** argv) try {
           update.row.dump());
   const auto write = update.text.find("field3.store_le(s, ");
   Require(update.text.find("field3.load_le(s)") < write && write != string::npos, update.text);
-  for (const auto& item : Outputs(output).subspan(single + 1, 4))
+  for (unsigned i = 0; i < 4; ++i) {
+    const auto& [row, text] = output[single + 1 + i];
+    const bool load = i % 2 == 0;
+    const Json member{{"displacement", i < 2 ? 0 : 8}, {"bits", i < 2 ? 32 : 64},
+                      {"read", load}, {"write", !load}};
+    Require(!row.contains("address_fields") &&
+                row.at("parameter_layouts").at(0).at("members") == Json::array({member}), row.dump());
+    const auto op = load ? "field3.load_le(s)" : "field3.store_le(s, ";
+    const auto first = text.find(op);
+    const auto last = text.rfind(op);
+    Require(text.find("GuestField<") < first && first < last &&
+                text.find(op, first + 1) == last, text);
+  }
+  for (const auto& item : Outputs(output).subspan(single + 5, 2))
     Require(item.text.find("GuestField<") == string::npos && !item.row.contains("address_fields"),
             item.text);
   Compare(probes, output, host, state, include);
+  const auto ordinary = transfers.size();
+  transfers.insert(transfers.end(), repeated.begin(), repeated.end());
   Assemble(transfers, true);
   const auto big = Export(engine, transfers.size(), true);
-  check_transfers(big, true);
+  check_transfers(Outputs(big).first(ordinary), true);
+  for (const auto& item : Outputs(big).last(repeated.size())) {
+    const auto op = item.row.at("address_inputs").at(0).at("read").get<bool>()
+                        ? "field3.load_be(s)" : "field3.store_be(s, ";
+    Require(item.text.find(op) < item.text.rfind(op), item.text);
+  }
   Compare(transfers, big, host, state, include, true);
   std::cout << probes.size() << " little-endian address programs match QEMU\n"
             << transfers.size() << " big-endian field and array programs match the byte oracle"

@@ -16,7 +16,8 @@ namespace address_views {
 using std::string;
 using Json = nlohmann::json;
 
-enum class FaultOrder { None, PostStore, ArrayStore, ReverseLoads, AliasedReload };
+enum class FaultOrder { None, PostStore, ArrayStore, ReverseLoads, AliasedReload,
+                        RepeatedLoad, RepeatedStore };
 
 struct Probe {
   string body;

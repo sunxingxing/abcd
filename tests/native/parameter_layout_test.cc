@@ -767,7 +767,14 @@ void Check(const Example& example, const artifact::Source& source) {
       name == "shifted" || name == "ordinary" || name == "outer" || name == "scaled") {
     Require(source.address_fields.empty() && source.field_extensions.empty() &&
                 source.field_updates.empty(), name + ": invented a record or site");
-    if (name == "updated_half" || name == "replaced_half") {
+    if (name == "repeated_half") {
+      const auto declaration = source.text.find("GuestField<16> field3{address3};");
+      const auto zero = source.text.find("field3.load_le(s)");
+      const auto word = source.text.find("field3.load_signed_le<32>(s)");
+      const auto wide = source.text.find("field3.load_signed_le<64>(s)");
+      Require(source.scalar_fields == 8 && declaration < zero && zero < word && word < wide &&
+                  wide != string::npos, name + ": wrong load extensions\n" + source.text);
+    } else if (name == "updated_half" || name == "replaced_half") {
       const auto declaration = source.text.find("GuestField<16> field3{address3 + 6ull};");
       const auto read = source.text.find("field3.load_le(s)");
       const auto write = source.text.find("field3.store_le(s, ");
@@ -775,7 +782,7 @@ void Check(const Example& example, const artifact::Source& source) {
               name + ": wrong scalar field\n" + source.text);
     } else {
       Require(!source.scalar_fields && source.text.find("GuestField<") == string::npos,
-              name + ": single-direction or forwarded member invented a local field");
+              name + ": single access or forwarded member invented a local field");
     }
   }
   if (name == "conflict" || name == "same_anchor" || name == "two_bases")

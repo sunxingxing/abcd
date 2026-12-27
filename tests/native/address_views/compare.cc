@@ -150,6 +150,35 @@ void aliased_reload(Procedure run) {
         state.x2 != expected.x2 || state.x3 != expected.x3) std::abort();
   }
 }
+// Two independent transfers of the same 64-bit cell at X3 + 8.
+void repeated(Procedure run, bool load, bool big) {
+  for (int fault : {-1, 0, 1}) {
+    RegisterState state;
+    state.memory.fill(0x5a);
+    state.memory[24] = 0x81;
+    auto expected = state;
+    const int completed = fault < 0 ? 2 : fault;
+    if (load) {
+      const u64 word = big ? 0x815a5a5a5a5a5a5aull : 0x5a5a5a5a5a5a5a81ull;
+      if (completed) expected.x1 = word;
+      if (completed == 2) expected.x0 = word;
+    } else if (completed) {
+      const auto value = completed == 1 ? state.x0 : state.x1;
+      for (unsigned i = 0; i < 8; ++i)
+        expected.memory[24 + (big ? 7 - i : i)] = value >> (8 * i);
+    }
+    state.fault = fault;
+    try {
+      run(state);
+      if (fault >= 0) std::abort();
+    } catch (int code) {
+      if (fault < 0 || code != 1) std::abort();
+    }
+    if (state.accesses != unsigned(completed + (fault >= 0)) || state.last_stack ||
+        !state.last_tag_check || state.memory != expected.memory || state.x3 != expected.x3 ||
+        state.x0 != expected.x0 || state.x1 != expected.x1) std::abort();
+  }
+}
 // Independent byte oracle. Begin at an unaligned address and leave sentinel
 // bytes around each field so that an over-wide store cannot go unnoticed.
 void transfer(Procedure run, unsigned store_bits, unsigned bits, unsigned displacement,
@@ -213,6 +242,9 @@ int main() {
     const auto& id = output[i].row.at("id").get_ref<const string&>();
     if (const auto order = cases[i].faults; order == FaultOrder::AliasedReload)
       out << "  aliased_reload(" << id << ");\n";
+    else if (order == FaultOrder::RepeatedLoad || order == FaultOrder::RepeatedStore)
+      out << "  repeated(" << id << ", " << (order == FaultOrder::RepeatedLoad)
+          << ", " << big << ");\n";
     else if (order != FaultOrder::None)
       out << "  faults(" << id << ", " << (order == FaultOrder::PostStore) << ", "
           << (order == FaultOrder::ReverseLoads) << ");\n";
@@ -237,7 +269,9 @@ void Compare(std::span<const Probe> cases, Outputs output, const string& compile
              const string& state, const string& include_dir, bool big) {
   Require(!cases.empty() && cases.size() == output.size(), "address view probe count mismatch");
   if (big)
-    for (const auto& probe : cases) Require(probe.field_bits != 0, "missing big-endian oracle");
+    for (const auto& probe : cases)
+      Require(probe.field_bits != 0 || probe.faults == FaultOrder::RepeatedLoad ||
+                  probe.faults == FaultOrder::RepeatedStore, "missing big-endian oracle");
   auto actual = Host(cases, output, compiler, state, include_dir, big);
   Require(actual.size() == cases.size() * record_bytes, "unexpected host snapshot count");
   if (big && !cli_fixture::Available("qemu-aarch64_be")) return;
