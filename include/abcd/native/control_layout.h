@@ -487,6 +487,9 @@ struct ControlLayout {
   // Groups of disjoint fields have their own proof in address_fields.
   std::uint32_t element_arrays = 0;
   std::uint32_t strided_fields = 0;
+  // Subset of element_arrays whose consumers use one immutable entry
+  // index, including its width, extension and signed coefficient.
+  std::uint32_t shared_elements = 0;
   // One fixed local interval read and written through this entry. Its
   // coordinates belong to the final parameter layout, not a record.
   std::uint32_t scalar_fields = 0;

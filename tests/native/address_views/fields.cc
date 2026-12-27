@@ -3,6 +3,7 @@
 
 #include "contract.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <initializer_list>
 #include <iterator>
@@ -148,6 +149,14 @@ void CheckPair(const Recovered& output, unsigned stride = 0) {
 }
 }  // namespace
 
+static bool SameSelection(const Json& accesses) {
+  return accesses.size() > 1 && std::ranges::all_of(accesses, [&](const auto& access) {
+    for (const auto key : {"index_register", "index_bits", "sign_extend", "subtract"})
+      if (access.at(key) != accesses.front().at(key)) return false;
+    return true;
+  });
+}
+
 void CheckView(const Recovered& output, bool big) {
   const auto& [row, text] = output;
   constexpr string_view header = "#include \"abcd/native/guest_field.h\"";
@@ -165,10 +174,13 @@ void CheckView(const Recovered& output, bool big) {
       for (const auto& access : accesses)
         Require(access.at("base_register") == 3 && access.at("displacement") == offset &&
                     access.at("element_bits") == bits && access.at("stride_bytes") == stride, row.dump());
-      const auto member = offset ? "].field_" + to_string(offset) : "]";
+      const bool shared = SameSelection(accesses);
+      const string owner = shared ? "element3" : "]";
+      const auto member = offset ? owner + ".field_" + to_string(offset) : owner;
       Require(Count(text, header) == 1 && Count(text, array) == 1 && !Count(text, "record3") &&
                   !Count(text, "GuestArray<") && Count(text, "GuestField<" + to_string(bits) + ">") == 1 &&
-                  Count(text, "array3[") == accesses.size() &&
+                  Count(text, "array3[") == (shared ? 1 : accesses.size()) &&
+                  Count(text, "const auto element3 = array3[") == std::size_t(shared) &&
                   Count(text, member + ".load_" + suffix) + Count(text, member + ".store_" + suffix) +
                       Count(text, member + ".load_signed_" + suffix) == accesses.size(), text);
       Ordered(text, {array, header, "AddressArray<", "array3["});
@@ -220,9 +232,13 @@ void CheckView(const Recovered& output, bool big) {
     Require(Count(text, header) == 1 && Count(text, "GuestArray<") == 1 &&
                 Count(text, declaration) == 1 && !Count(text, "AddressArray<"), text);
     Ordered(text, {header, declaration, "array3["});
-    Require(Count(text, "].load_" + suffix + "(s)") + Count(text, "].store_" + suffix + "(s, ") +
-                Count(text, "].load_signed_" + suffix + "<32>(s)") +
-                Count(text, "].load_signed_" + suffix + "<64>(s)") == accesses.size(), text);
+    const bool shared = SameSelection(accesses);
+    const string owner = shared ? "element3" : "]";
+    Require(Count(text, "array3[") == (shared ? 1 : accesses.size()) &&
+                Count(text, "const auto element3 = array3[") == std::size_t(shared) &&
+                Count(text, owner + ".load_" + suffix + "(s)") + Count(text, owner + ".store_" + suffix + "(s, ") +
+                Count(text, owner + ".load_signed_" + suffix + "<32>(s)") +
+                Count(text, owner + ".load_signed_" + suffix + "<64>(s)") == accesses.size(), text);
     return;
   }
   Require(!Count(text, "GuestArray<"), text);

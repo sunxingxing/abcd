@@ -1350,6 +1350,10 @@ string Subscript(const native::ControlLayout& plan, unsigned input, const artifa
   return Subscript(input, term, word ? InputIndex(term.input) : IndexExpression(term));
 }
 
+string EntryElement(unsigned base) {
+  return "element" + to_string(base);
+}
+
 string StrideLiteral(std::uint64_t stride) {
   return to_string(stride) + (stride > INT64_MAX ? "ull" : "");
 }
@@ -1472,6 +1476,9 @@ void DeclareAddressViews(string& body, const native::ControlLayout& plan) {
           body += DeclareFieldArray(access.index.Stride(), access.element_bits,
                                     "array" + to_string(access.base), InputAddress(access.base));
         }
+        if (plan.shared_elements & (1u << access.base))
+          body += "  const auto " + EntryElement(access.base) + " = " +
+                  Subscript(plan, access.base, access.index) + ";\n";
         remaining &= ~(1u << access.base);
         if (!remaining) break;
       }
@@ -1693,7 +1700,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const bool indexed = named && plan.NamedIndex(use);
   const auto term = indexed ? use->index : artifact::AddressIndex{};
   const bool array = indexed && (plan.element_arrays & (1u << input));
-  auto origin = array ? Subscript(plan, input, term)
+  auto origin = array && (plan.shared_elements & (1u << input)) ? EntryElement(input)
+                : array ? Subscript(plan, input, term)
                 : named ? AddressExpression(input, term)
                 : access.stack ? string("s.sp")
                 : binding && binding->right ? LocalRead(function, binding->right, 64)
@@ -2195,8 +2203,9 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
     // entry, never a reload. A local record already owns its subscript.
     if (element->through_call && !record) {
       if (!(function.layout.element_arrays & bit)) argument_arrays->entries |= bit;
-      right = binding.right ? Subscript(element->base, element->index, std::move(right))
-                            : Subscript(function.layout, element->base, element->index);
+      right = plan.shared_elements & bit ? EntryElement(element->base)
+              : binding.right ? Subscript(element->base, element->index, std::move(right))
+                              : Subscript(function.layout, element->base, element->index);
       if (function.layout.element_arrays & bit) right += ".address";
     } else {
       right = ElementAddress(element->base);

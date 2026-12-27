@@ -8418,10 +8418,12 @@ void TestLoadedScalarArrays() {
     }
     const auto& code = source.text;
     const auto declaration = code.find("const abcd::native::GuestArray<16> array3{address3};");
-    const auto store = code.find("array3[index2].store_le(s, ");
-    const auto reload = code.find(narrow ? "array3[index2].load_signed_le<32>(s)"
-                                         : "array3[index2].load_signed_le<64>(s)");
-    CHECK(declaration < store && store < reload && reload != std::string::npos);
+    const auto select = code.find("const auto element3 = array3[index2];");
+    const auto store = code.find("element3.store_le(s, ");
+    const auto reload = code.find(narrow ? "element3.load_signed_le<32>(s)"
+                                         : "element3.load_signed_le<64>(s)");
+    CHECK(declaration < select && select < store && store < reload && reload != std::string::npos);
+    CHECK(code.find("array3[") == code.rfind("array3["));
     CHECK(code.find(".store_le") == code.rfind(".store_le") && code.find(".load_") == code.rfind(".load_"));
   }
 
@@ -8433,8 +8435,10 @@ void TestLoadedScalarArrays() {
   constexpr auto get = 0xf9400500u;     // LDR X0,[X8,#8]
   const auto interior = recover({step16, put, get, ret});
   CHECK(interior.address_arrays == 8 && interior.strided_fields == 8 && !interior.scalar_arrays);
-  const auto first = interior.text.find("array3[index2].field_8.store_le(s, ");
-  const auto second = interior.text.find("array3[index2].field_8.load_le(s)");
+  const auto first = interior.text.find("element3.field_8.store_le(s, ");
+  const auto second = interior.text.find("element3.field_8.load_le(s)");
+  CHECK(interior.text.find("const auto element3 = array3[index2];") < first &&
+        interior.text.find("array3[") == interior.text.rfind("array3["));
   CHECK(interior.text.find("GuestField<64> field_8{address + 8ull};") < first &&
         first < second && second != std::string::npos);
   const auto mismatch = recover({step16, put, step32, get, step16, put, ret});

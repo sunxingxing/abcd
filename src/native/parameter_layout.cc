@@ -458,6 +458,7 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
     // A single interval can still be a valid parameter observation.
     // Revoke only its local record projection and physical record sites.
     layout.element_arrays &= ~promoted;
+    layout.shared_elements &= layout.element_arrays;
     if (const auto discard = provisional & ~promoted) {
       layout.complete_fields &= ~discard;
       // A single interval is not a record. Retain its address only if
@@ -596,6 +597,10 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
       }
       item.members = std::move(members);
       item.through_call = item.combined = true;
+      // MergeAddressMembers requires exact entry-index identity. A
+      // promoted record will own its subscript instead at finalization.
+      if (item.index.width && !(sites.multiple & bit))
+        layout.shared_elements |= layout.element_arrays & bit;
       if (item.members->size() > 1) promoted |= provisional & bit;
     }
   }

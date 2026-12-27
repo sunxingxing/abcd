@@ -489,6 +489,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     // vector growth cannot invalidate it.
     std::array<std::size_t, 32> first_access;
     std::uint32_t eligible_arrays = Policy::scalar.inputs;
+    std::uint32_t distinct_indices = 0;
     for (std::size_t slot = 0; slot < reads.address_uses.size(); ++slot) {
       const auto& use = reads.address_uses[slot];
       const auto bit = Policy::scalar.inputs & (std::uint32_t{1} << use.input);
@@ -519,6 +520,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
           if (stride != memory.bits / 8) layout.strided_fields |= bit;
         } else {
           const auto& first = layout.indexed_accesses[first_access[use.input]];
+          if (first.index != use.index) distinct_indices |= bit;
+          else layout.shared_elements |= bit;
           if (first.element_bits != memory.bits || first.displacement != offset ||
               first.index.Stride() != stride)
             eligible_arrays &= ~bit;
@@ -532,6 +535,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         layout.addresses.indexed |= bit;
     }
     layout.element_arrays &= eligible_arrays;
+    layout.shared_elements &= layout.element_arrays & ~distinct_indices;
   }
   if (!effects.entry_region && !environment_access && frame_accesses.size() > 1 &&
       std::ranges::none_of(layout.ranges, [](const LayoutRange& part) {

@@ -156,13 +156,13 @@ void CheckArrayTransfers(Outputs output, bool big) {
     const auto& sites = row.at("indexed_accesses");
     Require(sites.size() == 2 && sites.front().at("offset") == 0 && sites.back().at("offset") == 4 &&
                 sites.front().at("element_bits") == probe.field_bits, row.dump());
-    const auto store = text.find("array3[index2].store_" + order + "(s, ");
-    const auto load = text.find(probe.field_bits == 64 ? "array3[index2].load_" + order + "(s)"
-        : "array3[index2].load_signed_" + order + "<" + std::to_string(probe.result_bits) + ">(s)");
+    const auto select = text.find("const auto element3 = array3[index2];");
+    const auto store = text.find("element3.store_" + order + "(s, ");
+    const auto load = text.find(probe.field_bits == 64 ? "element3.load_" + order + "(s)"
+        : "element3.load_signed_" + order + "<" + std::to_string(probe.result_bits) + ">(s)");
     const auto publish = text.find("s.store_" + order + "<64>(");
     Require(store < load && load < publish && publish != string::npos &&
-                text.find("array3[") == store && text.find("array3[", store + 1) == load &&
-                text.rfind("array3[") == load &&
+                select < store && text.find("array3[") == text.rfind("array3[") &&
                 text.find(".load_") == text.rfind(".load_"), text);
   }
 }
@@ -300,6 +300,12 @@ int main(int argc, char** argv) try {
   probes.push_back({"ldr x1,[x3,#8]\nldr x0,[x3]", 1, FaultOrder::ReverseLoads});
   probes.push_back({"sub sp,sp,#16\nstr x3,[sp]\nstr x2,[x3]\nldr x8,[sp]\n"
                     "ldrsb x0,[x8,#8]\nadd sp,sp,#16", 32, FaultOrder::AliasedReload});
+  // A captured index survives a register change. An opposite direction
+  // between equal accesses must revoke sharing for the entire entry.
+  const auto selections = probes.size();
+  probes.push_back({"add x8,x3,x2,lsl #4\nstr w0,[x8,#8]\nmov x2,#0\nldrsw x1,[x8,#8]", 1});
+  probes.push_back({"str x0,[x3,x2,lsl #3]\nsub x8,x3,x2,lsl #3\nldr x1,[x8]\n"
+                    "str x0,[x3,x2,lsl #3]", 1});
   // Same nominal stride, but different widths, transfer ordering or
   // privilege. None is a uniform array of ordinary scalar elements.
   const auto incompatible = probes.size();
@@ -356,8 +362,10 @@ int main(int argc, char** argv) try {
   Require(word.find("GuestArray<32> array3{address3}") != string::npos &&
           word.find("array3[index2].load_signed_le<64>(s)") != string::npos, word);
   const auto& same = output[extra + 2].text;
-  const auto store = same.find("array3[index2].store_le(s, ");
-  const auto reload = same.find("array3[index2].load_le(s)");
+  const auto store = same.find("element3.store_le(s, ");
+  const auto reload = same.find("element3.load_le(s)");
+  Require(same.find("const auto element3 = array3[index2];") < store &&
+              same.find("array3[") == same.rfind("array3["), same);
   Require(same.find("GuestArray<64>") < store && same.find("GuestArray<64>") ==
           same.rfind("GuestArray<64>") && store < reload && reload != string::npos, same);
   for (auto i : {extra + 3, extra + 4})
@@ -385,6 +393,15 @@ int main(int argc, char** argv) try {
                 text.find("s.load_le<32>(") < text.find(method) && text.find(method) != string::npos, text);
   }
   const auto& update = output[single];
+  const auto& strided = output[selections].text;
+  const auto selected = strided.find("const auto element3 = array3[index2];");
+  const auto written = strided.find("element3.field_8.store_le(s, ");
+  const auto loaded = strided.find("element3.field_8.load_signed_le<64>(s)");
+  Require(selected < written && written < loaded && loaded != string::npos &&
+              strided.find("array3[") == strided.rfind("array3["), strided);
+  const auto& reversed = output[selections + 1].text;
+  Require(reversed.find("const auto element3") == string::npos &&
+              reversed.find("array3[0ull - index2].load_le(s)") != string::npos, reversed);
   const Json updated{{"displacement", 4}, {"bits", 8}, {"read", true}, {"write", true},
                      {"uses", {{"zero_to_32", true}, {"update", true}}}};
   Require(update.row.at("parameter_layouts").at(0).at("members") == Json::array({updated}),

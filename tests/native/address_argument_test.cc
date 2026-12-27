@@ -54,6 +54,8 @@ const std::vector<Example> examples{
      {{4, 3, 1, 0, {2, 64, false, 8}, true, false, false}}},
     {"read_then_forward", "ldr x9,[x1,x2,lsl #3]\nadd x3,x1,x2,lsl #3", "ldr x0,[x3]", false,
      {{8, 3, 1, 0, {2, 64, false, 8}, true, false, false}}, {}, 2},
+    {"interior_then_forward", "add x3,x1,x2,lsl #4\nldr x9,[x3,#8]", "ldr x0,[x3,#8]", false,
+     {{8, 3, 1, 0, {2, 64, false, 16}, true, false, false}}, {}, 2},
     {"signed_index", "add x3,x1,w2,sxtw #2", "ldr w0,[x3]", true,
      {{8, 3, 1, 0, {2, 32, true, 4}, true, false, false}}},
     {"scaled_field", "add x3,x1,w2,uxtw #4\nadd x3,x3,#8", "ldr x0,[x3]", true,
@@ -144,12 +146,23 @@ void Check(const Example& example, const artifact::Source& source) {
   Require(actual.reads == expected.reads && actual.writes == expected.writes &&
               actual.indexed == expected.indexed,
           example.symbol + ": incorrect identity forwarding");
-  const bool shared = example.symbol == "read_then_forward";
-  if (shared) {
-    const auto load = source.text.find("array1[index2].load_le(s)");
-    const auto forward = source.text.find("array1[index2].address");
+  const bool interior = example.symbol == "interior_then_forward";
+  const bool shared = example.symbol == "read_then_forward" || interior;
+  if (interior) {
+    const auto select = source.text.find("const auto element1 = array1[index2];");
+    const auto address = source.text.find("element1.address");
+    const auto load = source.text.find("element1.field_8.load_le(s)");
+    Require(source.strided_fields == 2 && !source.scalar_arrays && source.address_arrays == 2 &&
+                select < address && address < load && load != string::npos &&
+                source.text.find("array1[") == source.text.rfind("array1[") &&
+                source.text.find("element1.field_8.address") == string::npos, source.text);
+  } else if (shared) {
+    const auto select = source.text.find("const auto element1 = array1[index2];");
+    const auto load = source.text.find("element1.load_le(s)");
+    const auto forward = source.text.find("element1.address");
     Require(source.scalar_arrays == 2 && source.address_arrays == 2 &&
-                source.text.find("GuestArray<64> array1{address1}") < load &&
+                source.text.find("GuestArray<64> array1{address1}") < select && select < load &&
+                source.text.find("array1[") == source.text.rfind("array1[") &&
                 load < forward && forward != string::npos &&
                 source.text.find("AddressArray<") == string::npos, source.text);
   }
