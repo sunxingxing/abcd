@@ -270,8 +270,8 @@ struct ReturnedAddress {
 struct ReloadedResult {
   std::size_t reload, call;
 };
-// A single direct definition supplies the unmodified full-width result
-// on every normal exit. This alone says nothing about its interpretation.
+// Each normal exit preserves a full-width result from the same producer.
+// Each physical call appears once. This does not establish a pointer type.
 struct ForwardedResult {
   std::size_t definition, target;
   unsigned result_register;
@@ -452,7 +452,7 @@ struct Source {
   // Other known full-width direct results. Lack of an address observation
   // does not establish integer use, even for a discarded return.
   std::vector<ReturnedAddress> unclassified_returns{};
-  std::optional<ForwardedResult> forwarded_result{};
+  std::vector<ForwardedResult> forwarded_results{};
   std::vector<LocalAddressUse> local_address_uses{};
   std::vector<LocalDereference> local_dereferences{};
   std::vector<PointeeLayout> pointee_layouts{};

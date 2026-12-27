@@ -239,10 +239,36 @@ void CheckReloadOrigins(const string& cli) {
     if (path.forwarded) expected.push_back(i * 4);
   }
   const auto forwarded = expected.size();
+  emit("other_producer", "ldr x0,[x0,#8]\nret");
+  emit("two_tails", "cbz x1,1f\nb producer\n1: add x0,x0,#8\nb producer");
+  emit("mixed_tails", "cbz x1,1f\nb producer\n1: b other_producer");
+  emit("two_returns", "cbz x1,1f\n" + save + "producer" + restore +
+                      "\n1: " + save + "producer" + restore);
+  emit("read_tails", save + "two_tails\nldr w0,[x0,#48]" + restore);
+  emit("read_mixed", save + "mixed_tails\nldr w0,[x0,#52]" + restore);
+  emit("read_returns", save + "two_returns\nldr w0,[x0,#56]" + restore);
+  const string split = "str x30,[sp,#-32]!\ncbz x1,1f\nbl producer\n";
+  emit("joined", split + "b 2f\n1: bl producer\n2: mov x8,x0\nmov x0,x8" + restore);
+  emit("joined_slot", split + "str x0,[sp,#8]\nb 2f\n1: bl producer\nstr x0,[sp,#8]\n"
+                       "2: ldr x0,[sp,#8]" + restore);
+  emit("joined_bad", split + "b 2f\n1: bl other_producer\n2: mov x8,x0\nmov x0,x8" + restore);
+  emit("read_joined", save + "joined\nldr w0,[x0,#72]" + restore);
+  emit("read_joined_slot", save + "joined_slot\nldr w0,[x0,#76]" + restore);
+  emit("read_joined_bad", save + "joined_bad\nldr w0,[x0,#80]" + restore);
+  const string backedge = split + "b 2f\n1: bl producer\n2: mov x8,x0\nmov w9,#2\n3: mov x0,x8\n";
+  emit("joined_loop", backedge + "subs w9,w9,#1\nb.ne 3b" + restore);
+  emit("revoked_loop", backedge + "mov x8,#5\nsubs w9,w9,#1\nb.ne 3b" + restore);
+  emit("read_loop", save + "joined_loop\nldr w0,[x0,#84]" + restore);
+  emit("read_revoked", save + "revoked_loop\nldr w0,[x0,#88]" + restore);
+  expected.push_back(48);
+  expected.push_back(56);
   emit("twice", save + "producer\nstr x0,[sp,#8]\nldr x8,[sp,#8]\nldr w2,[x8,#64]\n"
                 "ldr x9,[sp,#8]\nldr w0,[x9,#68]" + restore);
   expected.push_back(64);
   expected.push_back(68);
+  expected.push_back(72);
+  expected.push_back(76);
+  expected.push_back(84);
   out.close();
   LinkSample("producer");
   RunChecked({cli, "d", "--json", "sample", "-o", "origins"});
@@ -261,8 +287,19 @@ void CheckReloadOrigins(const string& cli) {
   const auto& producer = entries.at(ids.at("producer")).at("return_address_uses");
   Json fields = Json::array();
   for (const auto& member : producer.at("members")) fields.push_back(member.at("displacement"));
-  Require(fields == expected && producer.at("unclassified") == std::size(paths) - forwarded &&
-              producer.at("sites").size() == forwarded + 1, producer.dump());
+  // One incompatible producer arm and both overwritten loop inputs remain unclassified.
+  Require(fields == expected && producer.at("unclassified") == std::size(paths) - forwarded + 3 &&
+              producer.at("sites").size() == forwarded + 11, producer.dump());
+  Require(!entries.at(ids.at("joined_slot")).contains("reloaded_results"), producer.dump());
+  Json tails = Json::array(), returns = Json::array();
+  for (const auto& site : producer.at("sites")) {
+    if (site.at("caller") == ids.at("two_tails") && site.value("tail", false))
+      tails.push_back(site.at("definition"));
+    if (site.at("caller") == ids.at("two_returns") && !site.value("tail", false) &&
+        site.value("forwarded", false)) returns.push_back(site.at("definition"));
+  }
+  Require(tails == Json::array({4, 12}) && returns == Json::array({8, 24}) &&
+              !entries.at(ids.at("other_producer")).contains("return_address_uses"), producer.dump());
   for (const auto& path : paths) {
     const auto& row = entries.at(ids.at(path.name));
     Require(row.contains("return_address_uses"), row.dump());

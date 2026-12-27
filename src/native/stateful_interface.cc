@@ -5,6 +5,7 @@
 
 #include <array>
 #include <bit>
+#include <iterator>
 
 #include "abcd/native/register_access.h"
 #include "condition_values.h"
@@ -43,9 +44,37 @@ struct CallOrigin {
   std::size_t site = SIZE_MAX;
   bool Known() const { return site != SIZE_MAX; }
   bool operator==(const CallOrigin&) const = default;
-  bool Merge(CallOrigin other) {
-    if (!Known() || *this == other) return false;
-    site = SIZE_MAX;
+};
+
+// Singletons are physical sites. Larger IDs name immutable, sorted sets
+// local to this solve. Equal targets prove a common producer, never equal
+// runtime values or a unique definition for a reloaded address.
+struct OriginSets {
+  const Flow& flow;
+  std::vector<std::vector<std::size_t>> sets{};
+
+  std::span<const std::size_t> Sites(const CallOrigin& origin) const {
+    if (!origin.Known()) return {};
+    if (origin.site < flow.graph.size()) return {&origin.site, 1};
+    return sets[origin.site - flow.graph.size()];
+  }
+
+  bool Merge(CallOrigin& prior, const CallOrigin& next) {
+    if (!prior.Known() || prior == next) return false;
+    const auto left = Sites(prior), right = Sites(next);
+    if (right.empty() || flow.graph[left.front()].target != flow.graph[right.front()].target) {
+      prior = {};
+    } else if (std::ranges::includes(left, right)) {
+      return false;
+    } else if (std::ranges::includes(right, left)) {
+      prior = next;
+    } else {
+      std::vector<std::size_t> merged;
+      merged.reserve(left.size() + right.size());
+      std::ranges::set_union(left, right, std::back_inserter(merged));
+      prior.site = flow.graph.size() + sets.size();
+      sets.push_back(std::move(merged));
+    }
     return true;
   }
 };
@@ -55,13 +84,13 @@ struct CallVersions : Versions {
   std::uint32_t known = 0;
   detail::FrameValues<CallOrigin> frame;
 
-  static JoinResult Join(CallVersions& prior, const CallVersions& next) {
+  static JoinResult Join(CallVersions& prior, const CallVersions& next, OriginSets& origins) {
     auto result = JoinVersions(prior, next);
-    result.changed |= prior.frame.Merge(next.frame);
+    result.changed |= prior.frame.Merge(next.frame, [&](auto& a, const auto& b) { origins.Merge(a, b); });
     for (auto mask = prior.known; mask; mask &= mask - 1) {
       const auto reg = std::countr_zero(mask);
-      if (prior.registers[reg].Merge(next.registers[reg])) {
-        prior.known &= ~Bit(reg);
+      if (origins.Merge(prior.registers[reg], next.registers[reg])) {
+        if (!prior.registers[reg].Known()) prior.known &= ~Bit(reg);
         result.changed = true;
       }
     }
@@ -69,7 +98,8 @@ struct CallVersions : Versions {
   }
 
   void Transfer(std::size_t site, const Operation& op, const RegisterRoles& roles,
-                const FramePlan& plan, StatefulPlan& output, unsigned width, std::uint32_t killed) {
+                const FramePlan& plan, StatefulPlan& output, unsigned width, std::uint32_t killed,
+                std::size_t site_count) {
     // Read the old sources before killing destinations, including an
     // in-place move. Never identify a truncated value with its input.
     CallOrigin origin;
@@ -91,8 +121,9 @@ struct CallVersions : Versions {
         origin = frame.Load(*slot);
         // Replace the provisional observation on every block replay.
         auto& origins = output.reload_origins;
-        if (origin.Known() && origins.empty()) origins.resize(plan.accesses.size(), SIZE_MAX);
-        if (!origins.empty()) origins[slot - plan.accesses.data()] = origin.site;
+        const auto unique = origin.site < site_count ? origin.site : SIZE_MAX;
+        if (unique != SIZE_MAX && origins.empty()) origins.resize(plan.accesses.size(), SIZE_MAX);
+        if (!origins.empty()) origins[slot - plan.accesses.data()] = unique;
       }
     } else if (op.AdjustsStack() || op.WritesMemory() || op.UnknownStorageEffect()) {
       frame.Forget();
@@ -190,11 +221,18 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
   // Monotone across worklist revisits. A regular return or a callee
   // committing its own result prevents a uniform caller-side commit.
   bool pending_tail = false, committed_exit = false;
-  bool saw_exit = false;
+  OriginSets origins{flow};
+  bool lost_origin = false;
   auto observe_exit = [&](std::size_t origin) {
-    if (!saw_exit) plan.forwarded_call = origin;
-    saw_exit = true;
-    if (origin == SIZE_MAX || plan.forwarded_call != origin) plan.forwarded_call.reset();
+    if (lost_origin) return;
+    auto& calls = plan.forwarded_calls;
+    if (origin == SIZE_MAX || (!calls.empty() &&
+        flow.graph[calls.front()].target != flow.graph[origin].target)) {
+      lost_origin = true;
+      calls.clear();
+    } else if (calls.empty() || calls.back() != origin) {
+      calls.push_back(origin);
+    }
   };
   std::size_t after_last_write = 0;
   // A join must survive every worklist revisit. Check the existing write
@@ -208,8 +246,11 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
       entry_initializers |= Bit(op.dst);
     if (layout.scalars.Elided(site, op)) return {};
     if (op.PlainReturn()) {
-      if constexpr (requires { state.registers; })
-        observe_exit(state.registers[convention.result].site);
+      if constexpr (requires { state.registers; }) {
+        const auto sites = origins.Sites(state.registers[convention.result]);
+        if (sites.empty()) observe_exit(SIZE_MAX);
+        for (auto call : sites) observe_exit(call);
+      }
       committed_exit = true;
       earlier_return |= site + 1 != flow.graph.size();
       forwards_entry |= (state.incoming & result) != 0;
@@ -344,7 +385,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
     state.incoming &= ~(writes | clobbers);
     state.written |= writes;
     if constexpr (requires { state.registers; })
-      state.Transfer(site, op, roles, layout.frame, plan, width, writes | clobbers);
+      state.Transfer(site, op, roles, layout.frame, plan, width, writes | clobbers, flow.graph.size());
     if (writes & result) {
       state.result_bits = width;
       if (joinable) {
@@ -376,9 +417,19 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
     }
     return true;
   };
+  auto join_calls = [&](CallVersions& prior, const CallVersions& next) {
+    return CallVersions::Join(prior, next, origins);
+  };
   const bool solved = flow.calls.empty() ? solve(Versions{}, JoinVersions)
-                                         : solve(CallVersions{}, CallVersions::Join);
+                                         : solve(CallVersions{}, join_calls);
   if (!solved) return {};
+  // Revisiting an exit adds no physical observation. A later unknown
+  // origin has already revoked the entire proof in observe_exit.
+  if (plan.forwarded_calls.size() > 1) {
+    auto& calls = plan.forwarded_calls;
+    std::ranges::sort(calls);
+    calls.erase(std::unique(calls.begin(), calls.end()), calls.end());
+  }
   if (!effect || !signature.inputs || (signature.result_bits != 32 && signature.result_bits != 64) ||
       ((layout.addresses.Registers() | layout.index_inputs) & ~signature.inputs))
     return {};

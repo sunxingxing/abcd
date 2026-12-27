@@ -144,15 +144,32 @@ auto ReturnUseIndex::Paths::Child(std::size_t target, std::size_t parent, bool f
 
 void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
   for (const auto& use : source.unclassified_returns) ++other_[use.target];
-  if (source.forwarded_result) {
-    const auto& edge = *source.forwarded_result;
-    auto same = [&](const ReturnedAddress& use) {
-      return use.definition == edge.definition && use.target == edge.target &&
-             use.result_register == edge.result_register;
+  if (!source.forwarded_results.empty()) {
+    std::vector<Forward> sites;
+    sites.reserve(source.forwarded_results.size());
+    for (const auto& edge : source.forwarded_results) sites.push_back({edge, false, false});
+    const auto offset = [](const Forward& link) { return link.edge.definition; };
+    if (!std::ranges::is_sorted(sites, {}, offset)) std::ranges::sort(sites, {}, offset);
+    const auto& first = sites.front().edge;
+    auto mark = [&](const ReturnedAddress& use, bool Forward::*flag) {
+      if (use.target != first.target || use.result_register != first.result_register) return;
+      const auto it = std::ranges::lower_bound(sites, use.definition, {}, offset);
+      if (it != sites.end() && offset(*it) == use.definition) (*it).*flag = true;
     };
-    const bool direct = std::ranges::any_of(source.returned_addresses, same);
-    const bool counted = std::ranges::any_of(source.unclassified_returns, same);
-    if (edge.tail || direct || counted) forwards_.emplace(caller, Forward{edge, direct, counted});
+    for (const auto& use : source.returned_addresses) mark(use, &Forward::direct);
+    for (const auto& use : source.unclassified_returns) mark(use, &Forward::counted);
+    // Never propagate just the subset of exits that happened to match.
+    bool complete = true;
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+      const auto& [edge, direct, counted] = sites[i];
+      if (edge.target != first.target || edge.result_register != first.result_register ||
+          (i && edge.definition == offset(sites[i - 1])) ||
+          (!edge.tail && !direct && !counted)) {
+        complete = false;
+        break;
+      }
+    }
+    if (complete) forwards_.emplace(caller, std::move(sites));
   }
   if (source.returned_addresses.empty()) return;
 
@@ -386,7 +403,7 @@ void ReturnUseIndex::Paths::Include(std::size_t target, Paths& source) {
 void ReturnUseIndex::PropagateReturns() {
   if (forwards_.empty() || groups_.empty()) return;
   std::unordered_map<std::size_t, std::size_t> incoming;
-  for (const auto& [caller, link] : forwards_) ++incoming[link.edge.target];
+  for (const auto& [caller, sites] : forwards_) ++incoming[sites.front().edge.target];
   std::vector<std::size_t> ready;
   for (const auto& [caller, link] : forwards_)
     if (!incoming.contains(caller)) ready.push_back(caller);
@@ -395,7 +412,8 @@ void ReturnUseIndex::PropagateReturns() {
   while (!ready.empty()) {
     const auto caller = ready.back();
     ready.pop_back();
-    const auto& [edge, direct, counted] = forwards_.at(caller);
+    const auto& sites = forwards_.at(caller);
+    const auto& edge = sites.front().edge;
     if (!--incoming.at(edge.target) && forwards_.contains(edge.target)) ready.push_back(edge.target);
     const auto from = groups_.find(caller);
     if (from == groups_.end()) continue;
@@ -408,8 +426,9 @@ void ReturnUseIndex::PropagateReturns() {
     row.target = edge.target;
     if (!row.sites.empty() && row.sites.front().result_register != edge.result_register)
       dest.conflict = true;
-    if (!direct) {
-      row.sites.push_back({caller, edge.definition, edge.result_register, true, edge.tail});
+    for (const auto& [site, direct, counted] : sites) {
+      if (direct) continue;
+      row.sites.push_back({caller, site.definition, site.result_register, true, site.tail});
       if (counted) --other_.at(edge.target);
     }
     dest.Include(source);

@@ -96,7 +96,8 @@ class ReturnUseIndex {
     ForwardedResult edge;
     bool direct, counted;
   };
-  std::unordered_map<std::size_t, Forward> forwards_;
+  // One logical edge per caller, one observation per physical site.
+  std::unordered_map<std::size_t, std::vector<Forward>> forwards_;
   void PropagateReturns();
 };
 }  // namespace abcd::artifact

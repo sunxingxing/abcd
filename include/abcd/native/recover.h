@@ -721,18 +721,19 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     source->stateful_roles = roles;
     source->stateful_references = layout.stateful.references;
     source->adapter_commits_result = layout.stateful.AdapterCommitsResult();
-    auto forwarded = layout.stateful.forwarded_call;
+    auto& forwarded = layout.stateful.forwarded_calls;
     // A bare jump may already have a closed scalar or reader signature
     // and therefore never enter the stateful dataflow pass.
     if (!effects.entry_region && !effects.cleanup && flow.BareDirectTail() &&
         ((layout.load_result == Policy::scalar.result && !calls.empty() && calls.front().load_bits == 64) ||
          (source->scalar.result_bits == 64 && source->scalar.result_register == Policy::scalar.result)))
-      forwarded = 0;
-    if (forwarded) {
-      const auto& point = flow.graph[*forwarded];
-      source->forwarded_result = artifact::ForwardedResult{
-          point.Word(*forwarded) * 4, point.target, Policy::scalar.result,
-          point.operation->op == Op::kTailCall};
+      forwarded.assign(1, 0);
+    source->forwarded_results.reserve(forwarded.size());
+    for (const auto site : forwarded) {
+      const auto& point = flow.graph[site];
+      source->forwarded_results.push_back({
+          point.Word(site) * 4, point.target, Policy::scalar.result,
+          point.operation->op == Op::kTailCall});
     }
     // Project only proven address consumers after rendering. Reclassifying
     // a call must never replace the actual reload with a cached value.

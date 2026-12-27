@@ -44,6 +44,10 @@ class FrameValues {
   // Merge in key order, detaching only at the first actual withdrawal.
   // Queue scheduling depends on changed facts, never on pointer identity.
   bool Merge(const FrameValues& other) {
+    return Merge(other, [](Value& prior, const Value& next) { prior.Merge(next); });
+  }
+  template <class Join>
+  bool Merge(const FrameValues& other, Join join) {
     if (!slots_ || slots_ == other.slots_) return false;
     if (!other.slots_) {
       Forget();
@@ -55,7 +59,7 @@ class FrameValues {
       while (next != other.slots_->end() && next->first < here->first) ++next;
       auto origin = here->second;
       if (next == other.slots_->end() || next->first != here->first) origin = {};
-      else origin.Merge(next->second);
+      else join(origin, next->second);
       if (origin == here->second) {
         ++here;
         continue;

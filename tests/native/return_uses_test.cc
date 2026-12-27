@@ -266,7 +266,7 @@ struct Memory {
 void CheckForwardedResults() {
   auto relay = [](std::size_t target, bool tail = false) {
     Source source{};
-    source.forwarded_result = abcd::artifact::ForwardedResult{4, target, 0, tail};
+    source.forwarded_results.push_back({4, target, 0, tail});
     if (!tail) source.unclassified_returns = {{4, target, 0}};
     return source;
   };
@@ -280,7 +280,34 @@ void CheckForwardedResults() {
   // The wrapper itself dereferences the same result. Its one physical
   // site remains direct, while the downstream constraints still travel.
   auto direct = independent;
-  direct.forwarded_result = abcd::artifact::ForwardedResult{4, 1, 0, false};
+  direct.forwarded_results.push_back({4, 1, 0, false});
+  // Three exits, one producer. Merge the nested pointer layout only once.
+  auto exits = direct;
+  exits.forwarded_results.push_back({20, 1, 0, true});
+  exits.forwarded_results.push_back({12, 1, 0, false});
+  exits.unclassified_returns = {{12, 1, 0}};
+  auto through = [&](const Source& wrapper) {
+    ReturnUseIndex index;
+    index.Observe(3, wrapper);
+    index.Observe(5, consumer);
+    return std::move(index).Finish();
+  };
+  const auto combined = through(exits);
+  Check(combined.size() == 2 && combined[0].target == 1 && combined[0].sites.size() == 3 &&
+        !combined[0].unclassified && !combined[0].sites[0].forwarded &&
+        combined[0].sites[1].definition == 12 && combined[0].sites[1].forwarded &&
+        combined[0].sites[2].tail && combined[0].members == AddressMembers{word, slot} &&
+        combined[0].pointees.size() == 1 && combined[0].pointees[0].stride == 16);
+  for (auto invalid : {0, 1, 2, 3}) {
+    auto broken = exits;
+    if (invalid == 0) broken.forwarded_results.back().definition = 4;
+    if (invalid == 1) broken.forwarded_results[1].target = 2;
+    if (invalid == 2) broken.forwarded_results[1].result_register = 1;
+    if (invalid == 3) broken.forwarded_results.back().definition = 24;
+    const auto isolated = through(broken);
+    Check(isolated.size() == 2 && isolated[0].members == AddressMembers{word} &&
+          isolated[0].sites.size() == 1 && isolated[0].unclassified == 1);
+  }
   for (bool reverse : {false, true}) {
     ReturnUseIndex index;
     if (reverse) index.Observe(5, consumer);
