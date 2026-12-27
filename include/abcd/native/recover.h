@@ -734,6 +734,25 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
           point.Word(*forwarded) * 4, point.target, Policy::scalar.result,
           point.operation->op == Op::kTailCall};
     }
+    // Project only proven address consumers after rendering. Reclassifying
+    // a call must never replace the actual reload with a cached value.
+    const auto& origins = layout.stateful.reload_origins;
+    for (std::size_t i = 0; i < origins.size(); ++i) {
+      const auto site = origins[i];
+      const auto load = layout.frame.accesses[i].site;
+      if (site == SIZE_MAX || !layout.LoadedAddress(load)) continue;
+      const auto& point = flow.graph[site];
+      const auto call = point.Word(site) * 4;
+      source->reloaded_results.push_back({flow.graph[load].Word(load) * 4, call});
+      if (!layout.scalars.bindings[site].returned_address) {
+        layout.returned_addresses.push_back({call, point.target, Policy::scalar.result});
+        layout.scalars.bindings[site].returned_address = true;
+      }
+    }
+    if (!source->reloaded_results.empty()) {
+      std::ranges::sort(source->reloaded_results, {}, &artifact::ReloadedResult::reload);
+      std::ranges::sort(layout.returned_addresses, {}, &artifact::ReturnedAddress::definition);
+    }
     auto observe_result = [&](std::size_t site, unsigned reg, unsigned bits) {
       if (bits != 64 || (site < layout.scalars.bindings.size() &&
                          layout.scalars.bindings[site].returned_address)) return;

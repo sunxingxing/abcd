@@ -265,6 +265,11 @@ struct ReturnedAddress {
   std::size_t definition, target;
   unsigned result_register;
 };
+// Preserve the physical reload and its fault boundary. Only the observed
+// address uses are attributed to the defining call in this same function.
+struct ReloadedResult {
+  std::size_t reload, call;
+};
 // A single direct definition supplies the unmodified full-width result
 // on every normal exit. This alone says nothing about its interpretation.
 struct ForwardedResult {
@@ -443,6 +448,7 @@ struct Source {
   std::vector<SubobjectLayout> subobjects{};
   std::vector<SubobjectInstance> subobject_instances{};
   std::vector<ReturnedAddress> returned_addresses{};
+  std::vector<ReloadedResult> reloaded_results{};
   // Other known full-width direct results. Lack of an address observation
   // does not establish integer use, even for a discarded return.
   std::vector<ReturnedAddress> unclassified_returns{};

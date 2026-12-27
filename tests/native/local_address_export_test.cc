@@ -116,8 +116,12 @@ constexpr Example examples[] = {
     {"returned_shifted", "str x30,[sp,#-16]!\nbl fetch_pointer\nmov x4,x0\n"
                          "ldr x30,[sp],#16\nb inner_container"},
     {"tail_fetch", "b fetch_pointer"},
-    {"relay", "str x30,[sp,#-16]!\nbl tail_fetch\nldr x30,[sp],#16\nret"},
+    {"relay", "str x30,[sp,#-16]!\nbl tail_fetch\nmov x9,x0\nstr x9,[sp,#8]\n"
+              "mov x0,#0\nmov x9,#1\nldr x10,[sp,#8]\nmov x0,x10\nldr x30,[sp],#16\nret"},
+    {"relay_overwritten", "str x30,[sp,#-16]!\nbl tail_fetch\nstr x0,[sp,#8]\n"
+                          "mov x9,#1\nstr x9,[sp,#8]\nldr x0,[sp,#8]\nldr x30,[sp],#16\nret"},
     {"use_relay", "str x30,[sp,#-16]!\nbl relay\nldr w0,[x0,#40]\nldr x30,[sp],#16\nret"},
+    {"use_overwritten", "str x30,[sp,#-16]!\nbl relay_overwritten\nldr w0,[x0,#56]\nldr x30,[sp],#16\nret"},
     {"use_adjusted", "str x30,[sp,#-16]!\nbl result_arithmetic\nldr w0,[x0,#48]\nldr x30,[sp],#16\nret"},
     {"returned_nested", "str x30,[sp,#-16]!\nbl fetch_pointer\nldr x8,[x0,#24]\n"
                         "ldr w0,[x8,#4]\nldr x30,[sp],#16\nret"},
@@ -177,6 +181,13 @@ constexpr Example examples[] = {
                      "mov w2,#1\nldr x30,[sp],#16\nb indexed"},
 };
 
+void LinkSample(const char* entry) {
+  RunChecked({"ccache", "clang", "--target=aarch64-linux-gnu", "-march=armv8-a",
+              "-c", "local.S", "-o", "local.o"});
+  RunChecked({"aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-e", entry,
+              "-o", "sample", "local.o"});
+}
+
 void Assemble() {
   std::ofstream out;
   out.exceptions(std::ios::failbit | std::ios::badbit);
@@ -186,10 +197,80 @@ void Assemble() {
     out << ".global " << name << "\n.type " << name << ",%function\n" << name << ":\n"
         << body << "\n.size " << name << ",.-" << name << '\n';
   out.close();
-  RunChecked({"ccache", "clang", "--target=aarch64-linux-gnu", "-march=armv8-a",
-              "-c", "local.S", "-o", "local.o"});
-  RunChecked({"aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-e", "field_tail",
-              "-o", "sample", "local.o"});
+  LinkSample("field_tail");
+}
+
+void CheckReloadOrigins(const string& cli) {
+  // Every consumer reads a distinct displacement. A wrong reaching
+  // definition therefore changes the producer's published field set.
+  struct Path {
+    const char* name;
+    const char* body;
+    bool forwarded;
+  };
+  constexpr Path paths[] = {
+      {"copy", "mov x8,x0\nmov x0,#1\nmov x0,x8", true},
+      {"narrow", "mov w8,w0\nmov x0,x8", false},
+      {"same_join", "mov x8,x0\ncbz x0,1f\nmov x8,x0\n1: mov x0,x8", true},
+      {"mixed_join", "mov x8,x0\ncbz x0,1f\nmov x8,#2\n1: mov x0,x8", false},
+      {"disjoint", "str x0,[sp,#8]\nstr xzr,[sp,#16]\nldr x0,[sp,#8]", true},
+      {"overlap", "str x0,[sp,#8]\nstr wzr,[sp,#12]\nldr x0,[sp,#8]", false},
+      {"lost_slot", "str x0,[sp,#8]\ncbz x0,1f\nstr xzr,[sp,#8]\n1: ldr x0,[sp,#8]", false},
+      {"same_slot", "str x0,[sp,#8]\ncbz x0,1f\nstr x0,[sp,#8]\n1: ldr x0,[sp,#8]", true},
+      {"loop_copy", "mov x8,x0\nmov w9,#2\n1: mov x0,x8\nsubs w9,w9,#1\nb.ne 1b", true},
+      {"loop_kill", "mov x8,x0\nmov w9,#2\n1: mov x0,x8\nmov x8,#7\nsubs w9,w9,#1\nb.ne 1b", false},
+  };
+  std::ofstream out("local.S");
+  out.exceptions(std::ios::failbit | std::ios::badbit);
+  out << ".text\n";
+  auto emit = [&](const string& name, const string& body) {
+    out << ".global " << name << "\n.type " << name << ",%function\n" << name << ":\n"
+        << body << "\n.size " << name << ",.-" << name << '\n';
+  };
+  emit("producer", "ldr x0,[x0]\nret");
+  const string save = "str x30,[sp,#-32]!\nbl ";
+  const string restore = "\nldr x30,[sp],#32\nret";
+  Json expected = Json::array();
+  for (std::size_t i = 0; i < std::size(paths); ++i) {
+    const auto& path = paths[i];
+    emit(path.name, save + "producer\n" + path.body + restore);
+    emit(string("read_") + path.name,
+         save + path.name + "\nldr w0,[x0,#" + std::to_string(i * 4) + "]" + restore);
+    if (path.forwarded) expected.push_back(i * 4);
+  }
+  const auto forwarded = expected.size();
+  emit("twice", save + "producer\nstr x0,[sp,#8]\nldr x8,[sp,#8]\nldr w2,[x8,#64]\n"
+                "ldr x9,[sp,#8]\nldr w0,[x9,#68]" + restore);
+  expected.push_back(64);
+  expected.push_back(68);
+  out.close();
+  LinkSample("producer");
+  RunChecked({cli, "d", "--json", "sample", "-o", "origins"});
+  const auto entries = Json::parse(Read("origins/manifest.json")).at("entries");
+  std::map<string, std::size_t> ids;
+  for (const auto& row : entries) {
+    Require(row.contains("source"), row.dump());
+    ids.emplace(row.at("symbol").get<string>(), ids.size());
+  }
+  const auto& twice = entries.at(ids.at("twice"));
+  Require(twice.value("reloaded_results", Json::array()) ==
+              Json::array({{{"reload", 12}, {"call", 4}}, {{"reload", 20}, {"call", 4}}}) &&
+              twice.at("returned_addresses").size() == 1 &&
+              twice.at("local_dereferences")[0].at("definition") == 12 &&
+              twice.at("local_dereferences")[1].at("definition") == 20, twice.dump());
+  const auto& producer = entries.at(ids.at("producer")).at("return_address_uses");
+  Json fields = Json::array();
+  for (const auto& member : producer.at("members")) fields.push_back(member.at("displacement"));
+  Require(fields == expected && producer.at("unclassified") == std::size(paths) - forwarded &&
+              producer.at("sites").size() == forwarded + 1, producer.dump());
+  for (const auto& path : paths) {
+    const auto& row = entries.at(ids.at(path.name));
+    Require(row.contains("return_address_uses"), row.dump());
+    bool found = false;
+    for (const auto& site : producer.at("sites"))
+      if (site.at("caller") == ids.at(path.name)) found = site.value("forwarded", false);
+    Require(found == path.forwarded, row.dump());
+  }
 }
 
 void CheckSourceLayouts(const Json& entries, const std::map<string, std::size_t>& targets) {
@@ -508,6 +589,7 @@ void CheckExport(const string& cli, const string& compiler) {
   };
   const std::map<string, Json> returned{
       {"use_relay", Json::array({result(4, "relay")})},
+      {"use_overwritten", Json::array({result(4, "relay_overwritten")})},
       {"use_adjusted", Json::array({result(4, "result_arithmetic")})},
       {"returned_nested", Json::array({result(4, "fetch_pointer")})},
       {"returned_vector", Json::array({result(4, "fetch_pointer")})},
@@ -595,6 +677,7 @@ void CheckExport(const string& cli, const string& compiler) {
   signed_word["uses"]["sign_to_64"] = true;
   const std::map<string, Json> sites{
       {"use_relay", Json::array({site(4, 8, field(40, 32))})},
+      {"use_overwritten", Json::array({site(4, 8, field(56, 32))})},
       {"use_adjusted", Json::array({site(4, 8, field(48, 32))})},
       {"returned_nested", Json::array({site(4, 8, field(24, 64, "address")), site(8, 12, field(4, 32))})},
       {"returned_vector", Json::array({site(4, 8, field(32, 64, "address")), vector_item})},
@@ -635,7 +718,9 @@ void CheckExport(const string& cli, const string& compiler) {
   const std::map<string, Json> summaries{
       {"relay", {{"sites", Json::array({observation("use_relay", 4)})}, {"unclassified", 0},
                  {"layout", "fixed"}, {"stride_bytes", 0}, {"members", Json::array({field(40, 32)})}}},
-      {"tail_fetch", {{"sites", Json::array({relay_site})}, {"unclassified", 0},
+      {"relay_overwritten", {{"sites", Json::array({observation("use_overwritten", 4)})}, {"unclassified", 0},
+                             {"layout", "fixed"}, {"stride_bytes", 0}, {"members", Json::array({field(56, 32)})}}},
+      {"tail_fetch", {{"sites", Json::array({relay_site})}, {"unclassified", 1},
                       {"layout", "fixed"}, {"stride_bytes", 0}, {"members", Json::array({field(40, 32)})}}},
       {"result_arithmetic", {{"sites", Json::array({observation("use_adjusted", 4)})}, {"unclassified", 0},
                              {"layout", "fixed"}, {"stride_bytes", 0}, {"members", Json::array({field(48, 32)})}}},
@@ -720,7 +805,8 @@ void CheckExport(const string& cli, const string& compiler) {
         const auto local = AddressName(item.at("definition").get<unsigned>(), returns);
         const auto declaration = "const u64 " + local + " = ";
         const string helper = target == targets.at("fetch_pointer") ? "read_" :
-                              name == "use_relay" || name == "use_adjusted" ? "effect_" : "scalar_";
+                              name == "use_relay" || name == "use_adjusted" || name == "use_overwritten"
+                                  ? "effect_" : "scalar_";
         pos = text.find(declaration + helper + std::to_string(target) + "(", pos);
         Require(pos != string::npos && pos == text.rfind(declaration) &&
                     text.find(local, pos + declaration.size()) != string::npos, text);
@@ -932,6 +1018,7 @@ int main(int argc, char** argv) try {
   cli_fixture::Workspace workspace;
   Assemble();
   CheckExport(cli, argv[2]);
+  CheckReloadOrigins(cli);
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

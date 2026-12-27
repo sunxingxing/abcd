@@ -91,6 +91,8 @@ Json DescribeReturnUses(const artifact::ReturnUseSummary& result) {
 }
 
 void DescribeLocalAddressUses(Json& row, const artifact::Source& source) {
+  for (const auto& link : source.reloaded_results)
+    row["reloaded_results"].push_back({{"reload", link.reload}, {"call", link.call}});
   for (const auto& result : source.returned_addresses)
     row["returned_addresses"].push_back({{"definition", result.definition}, {"target", result.target},
                                          {"result_register", result.result_register}});

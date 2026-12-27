@@ -427,6 +427,8 @@ struct StatefulPlan {
   // Every normal exit transfers its pending result to the same adapter.
   bool forward_tail_result = false;
   std::optional<std::size_t> forwarded_call{};
+  // Sparse by function, indexed by FramePlan::accesses when present.
+  std::vector<std::size_t> reload_origins;
   bool AdapterCommitsResult() const {
     return (named_result && !publish_at_definition) || forward_tail_result;
   }

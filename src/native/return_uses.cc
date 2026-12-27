@@ -187,7 +187,14 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
     if (!unique) it->second = nullptr;
   }
   std::vector<const LocalDereference*> chain;
+  auto physical_origin = [&](std::size_t definition) {
+    const auto& reloads = source.reloaded_results;
+    if (reloads.empty()) return definition;
+    const auto slot = std::ranges::lower_bound(reloads, definition, {}, &ReloadedResult::reload);
+    return slot != reloads.end() && slot->reload == definition ? slot->call : definition;
+  };
   auto resolve = [&](std::size_t definition) {
+    definition = physical_origin(definition);
     auto found = origins.find(definition);
     if (found != origins.end() || links.empty()) return found;
     chain.clear();
@@ -197,7 +204,7 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
       const auto* edge = link->second;
       links.erase(link);  // Consume once. Cycles cannot resolve themselves.
       chain.push_back(edge);
-      definition = edge->definition;
+      definition = physical_origin(edge->definition);
       found = origins.find(definition);
     }
     auto* parent = found->second.group;

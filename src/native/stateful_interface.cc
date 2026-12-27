@@ -3,8 +3,12 @@
 
 #include "abcd/native/recover.h"
 
+#include <array>
+#include <bit>
+
 #include "abcd/native/register_access.h"
 #include "condition_values.h"
+#include "frame_origins.h"
 #include "scalar_transfer.h"
 
 namespace abcd::native {
@@ -15,7 +19,6 @@ struct Versions {
   std::uint32_t incoming = UINT32_MAX, written = 0;
   std::uint32_t clobbered = 0;
   unsigned result_bits = 0;
-  std::size_t result_call = SIZE_MAX;
   bool local_flags = false;
   bool operator==(const Versions&) const = default;
 };
@@ -26,7 +29,6 @@ JoinResult JoinVersions(Versions& prior, const Versions& next) {
   prior.written |= next.written;
   prior.clobbered |= next.clobbered;
   prior.result_bits = std::max(prior.result_bits, next.result_bits);
-  if (prior.result_call != next.result_call) prior.result_call = SIZE_MAX;
   prior.local_flags &= next.local_flags;
   return {prior != old};
 }
@@ -34,6 +36,79 @@ JoinResult JoinVersions(Versions& prior, const Versions& next) {
 constexpr std::uint32_t Bit(unsigned reg) {
   return reg < 32 ? std::uint32_t{1} << reg : 0;
 }
+
+// Identity is a must fact. Only a full-width, unmodified normal result
+// can transfer return-use constraints to its producer.
+struct CallOrigin {
+  std::size_t site = SIZE_MAX;
+  bool Known() const { return site != SIZE_MAX; }
+  bool operator==(const CallOrigin&) const = default;
+  bool Merge(CallOrigin other) {
+    if (!Known() || *this == other) return false;
+    site = SIZE_MAX;
+    return true;
+  }
+};
+
+struct CallVersions : Versions {
+  std::array<CallOrigin, 32> registers{};
+  std::uint32_t known = 0;
+  detail::FrameValues<CallOrigin> frame;
+
+  static JoinResult Join(CallVersions& prior, const CallVersions& next) {
+    auto result = JoinVersions(prior, next);
+    result.changed |= prior.frame.Merge(next.frame);
+    for (auto mask = prior.known; mask; mask &= mask - 1) {
+      const auto reg = std::countr_zero(mask);
+      if (prior.registers[reg].Merge(next.registers[reg])) {
+        prior.known &= ~Bit(reg);
+        result.changed = true;
+      }
+    }
+    return result;
+  }
+
+  void Transfer(std::size_t site, const Operation& op, const RegisterRoles& roles,
+                const FramePlan& plan, StatefulPlan& output, unsigned width, std::uint32_t killed) {
+    // Read the old sources before killing destinations, including an
+    // in-place move. Never identify a truncated value with its input.
+    CallOrigin origin;
+    auto destination = op.dst;
+    if (op.op == Op::kCall || op.op == Op::kTailCall) {
+      frame.Forget();
+      destination = output.signature.result_register;
+      if (width == 64 && op.op == Op::kCall) origin.site = site;
+    } else if (op.op == Op::kStore || op.op == Op::kLoad) {
+      const auto* slot = op.memory.Writeback() ? nullptr : plan.At(site);
+      if (op.memory.Writeback()) {
+        frame.Forget();
+      } else if (op.op == Op::kStore) {
+        if (slot)
+          frame.Store(*slot, op.memory.bits == 64 && op.dst < roles.size ? registers[op.dst] : CallOrigin{});
+        else if (!std::ranges::binary_search(plan.isolated_stores, site))
+          frame.Forget();
+      } else if (slot && op.memory.bits == 64 && op.bits == 64) {
+        origin = frame.Load(*slot);
+        // Replace the provisional observation on every block replay.
+        auto& origins = output.reload_origins;
+        if (origin.Known() && origins.empty()) origins.resize(plan.accesses.size(), SIZE_MAX);
+        if (!origins.empty()) origins[slot - plan.accesses.data()] = origin.site;
+      }
+    } else if (op.AdjustsStack() || op.WritesMemory() || op.UnknownStorageEffect()) {
+      frame.Forget();
+    } else if (op.bits == 64 && op.RegisterMove(roles.zero) && !op.left_extension.width &&
+               op.GeneralData() && op.right < roles.size) {
+      origin = registers[op.right];
+    }
+    for (auto mask = killed & known; mask; mask &= mask - 1)
+      registers[std::countr_zero(mask)] = {};
+    known &= ~killed;
+    if (origin.Known() && (killed & Bit(destination)) && destination != roles.zero) {
+      registers[destination] = origin;
+      known |= Bit(destination);
+    }
+  }
+};
 
 bool ScalarResult(const Operation& op, unsigned result) {
   return op.dst == result && op.HasFixedDataResult() && !op.memory.pair &&
@@ -128,12 +203,13 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
   std::size_t first_write = flow.graph.size();
   unsigned joined_width = 0;
   std::uint32_t entry_initializers = 0;
-  auto transfer = [&](std::size_t site, const Operation& op, Versions& state) -> std::string_view {
+  auto transfer = [&](std::size_t site, const Operation& op, auto& state) -> std::string_view {
     if (!layout.scalars.bindings.empty() && layout.scalars.bindings[site].entry_value)
       entry_initializers |= Bit(op.dst);
     if (layout.scalars.Elided(site, op)) return {};
     if (op.PlainReturn()) {
-      observe_exit(state.result_call);
+      if constexpr (requires { state.registers; })
+        observe_exit(state.registers[convention.result].site);
       committed_exit = true;
       earlier_return |= site + 1 != flow.graph.size();
       forwards_entry |= (state.incoming & result) != 0;
@@ -267,8 +343,9 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
     state.clobbered = (state.clobbered | clobbers) & ~writes;
     state.incoming &= ~(writes | clobbers);
     state.written |= writes;
+    if constexpr (requires { state.registers; })
+      state.Transfer(site, op, roles, layout.frame, plan, width, writes | clobbers);
     if (writes & result) {
-      state.result_call = op.op == Op::kCall && width == 64 ? site : SIZE_MAX;
       state.result_bits = width;
       if (joinable) {
         first_write = std::min(first_write, site);
@@ -288,17 +365,20 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
     }
     return {};
   };
-  if (flow.leaders == 1 && !flow.graph.front().leader) {
-    Versions state;
+  auto solve = [&](auto state, auto join) {
+    if (flow.leaders != 1 || flow.graph.front().leader)
+      return !detail::Propagate(flow, std::move(state), join, transfer,
+                                artifact::Stage::kCallingConvention);
     for (std::size_t i = 0; i < flow.graph.size(); ++i) {
       const auto& op = flow.graph[i].operation;
       if (!op || Branch(op->op) || (op->PlainReturn() && i + 1 != flow.graph.size()) ||
-          !transfer(i, *op, state).empty()) return {};
+          !transfer(i, *op, state).empty()) return false;
     }
-  } else if (detail::Propagate(flow, Versions{}, JoinVersions, transfer,
-                                artifact::Stage::kCallingConvention)) {
-    return {};
-  }
+    return true;
+  };
+  const bool solved = flow.calls.empty() ? solve(Versions{}, JoinVersions)
+                                         : solve(CallVersions{}, CallVersions::Join);
+  if (!solved) return {};
   if (!effect || !signature.inputs || (signature.result_bits != 32 && signature.result_bits != 64) ||
       ((layout.addresses.Registers() | layout.index_inputs) & ~signature.inputs))
     return {};
