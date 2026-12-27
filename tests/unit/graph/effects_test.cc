@@ -20,6 +20,13 @@ static_assert(Range{-32, 0}.Contains(*Range::Project(-32, {4, 8})));
 static_assert(!Range{-32, 0}.Contains(*Range::Project(-33, {4, 8})));
 static_assert(!Range{-32, 0}.Contains(*Range::Project(-31, {4, 8})));
 static_assert(!Range{-32, 0}.Contains({-16, -16}));
+static_assert(!Range{1, 1}.Translated(0));
+static_assert(!Range{2, 1}.Translated(3));
+static_assert(!Range{-1, 0}.Translated(INT64_MIN));
+static_assert(!Range{0, 1}.Translated(INT64_MAX));
+static_assert(Range{0, 1}.Translated(INT64_MIN)->begin == INT64_MIN);
+static_assert(Range{-1, 0}.Translated(INT64_MAX)->end == INT64_MAX);
+static_assert(Range{-2, 2}.Translated(7)->Translated(-8)->begin == -3);
 
 bool CheckDefinedBytes() {
   // An independent byte mask checks holes, adjacent fragments, idempotent

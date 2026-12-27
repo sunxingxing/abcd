@@ -34,5 +34,12 @@ struct MemoryRange {
     if (!end) return {};
     return MemoryRange{start, *end};
   }
+  constexpr std::optional<MemoryRange> Translated(Offset displacement) const {
+    if (begin >= end) return {};
+    const auto first = Shift(begin, displacement);
+    const auto last = Shift(end, displacement);
+    if (!first || !last) return {};
+    return MemoryRange{*first, *last};
+  }
 };
 }  // namespace abcd::ir

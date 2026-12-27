@@ -213,24 +213,9 @@ std::optional<Failure> Propagate(const Graph& flow, State initial, Join join,
 struct ParameterWrites {
   std::uint32_t input = 0;
   ir::MemoryRange bytes{};
-  void Observe(const Operation& op, std::uint32_t available) {
-    if (input == UINT32_MAX) return;
-    const auto bit = op.left < 8 ? 1u << op.left : 0u;
-    if (!(available & bit) || (input && bit != input) || !op.PlainFieldTransfer() ||
-        op.memory.mode != AddressMode::kOffset) {
-      input = UINT32_MAX;
-      return;
-    }
-    const auto start = op.AccessDisplacement();
-    const auto end = ir::MemoryRange::Shift(start, op.memory.bits / 8);
-    if (!end || *end <= start) {
-      input = UINT32_MAX;
-      return;
-    }
-    bytes = input ? ir::MemoryRange{std::min(bytes.begin, start), std::max(bytes.end, *end)}
-                  : ir::MemoryRange{start, *end};
-    input = bit;
-  }
+  void Observe(std::size_t site, const Operation& op, std::uint32_t available,
+               std::span<const AddressUse> uses);
+  void Forward(const StateCall& call, std::span<const artifact::AddressArgument> arguments);
 };
 
 struct CallEffects {
@@ -363,7 +348,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     StateCall* writer = nullptr;
     bool first_writer_visit = false;
     if (flow.calls.empty() && op.WritesMemory() && !op.memory.stack)
-      effects.parameter_writes.Observe(op, state.entry_inputs);
+      effects.parameter_writes.Observe(i, op, state.entry_inputs, reads.address_uses);
     bool external_writer = false;
     if (!calls.empty() && op.PlainDirectCall()) {
       auto call = std::ranges::lower_bound(calls, i, {}, &StateCall::site);
@@ -478,19 +463,16 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       } else {
         return std::string_view{"unproven_callee"};
       }
-      const auto offset = std::bit_cast<std::int64_t>(*origin);
-      const auto begin = ir::MemoryRange::Shift(offset, relative.begin);
-      const auto end = ir::MemoryRange::Shift(offset, relative.end);
-      if (!begin || !end) return std::string_view{"unproven_callee"};
+      const auto written = relative.Translated(std::bit_cast<std::int64_t>(*origin));
+      if (!written) return std::string_view{"unproven_callee"};
       const auto failure = apply();
       if (!failure.empty()) return failure;
-      const ir::MemoryRange written{*begin, *end};
-      if (writer->parameter_writes ? !Policy::AllowsFrameWrites(state, written)
-                                   : !Policy::ApplyFrameStore(state, written))
+      if (writer->parameter_writes ? !Policy::AllowsFrameWrites(state, *written)
+                                   : !Policy::ApplyFrameStore(state, *written))
         return std::string_view{"unproven_callee"};
       // A call is not a plain local store. Block only overlapping frame
       // slot candidates while preserving disjoint scalar promotion.
-      if (first_writer_visit) frame_accesses.push_back({i, written});
+      if (first_writer_visit) frame_accesses.push_back({i, *written});
       writer->frame_store = !writer->parameter_writes;
       return std::string_view{};
     }
@@ -712,6 +694,9 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   std::vector<artifact::AddressArgument> arguments;
   if (forwarded && !effects.entry_region)
     arguments = ProjectAddressArguments(flow, reads, Policy::scalar.inputs, layout, roles);
+  if (flow.calls.size() == 1 && calls.size() == 1 && calls.front().parameter_writes &&
+      flow.graph[calls.front().site].operation->op == Op::kTailCall)
+    effects.parameter_writes.Forward(calls.front(), arguments);
   // Resolve the operand identity before collecting field uses. Only the
   // use of the loaded bits can flow back into the enclosing layout.
   if (!effects.entry_region && !effects.cleanup &&

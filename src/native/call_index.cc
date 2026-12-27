@@ -823,29 +823,25 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks) c
     // save belongs to this caller afterwards. An enclosing BL still cannot
     // assume the destination is disjoint from its own stack.
     if (!op.PlainDirectCall()) return false;
+    const bool stateful = proof.abi.Status() == Summary::kTailWriter;
+    const auto* range = stateful && proof.record ? &proof.record->parameter_writes : nullptr;
+    if (range && range->begin >= range->end) range = nullptr;
     if (op.op == Op::kTailCall) {
-      if (proof.abi.Status() == Summary::kTailWriter) caller.forwards_writer = true;
+      if (stateful) caller.forwards_writer = true;
       caller.effects.private_writes = false;
-    } else if (caller.effects.return_checks && proof.abi.Status() == Summary::kTailWriter) {
+    } else if (caller.effects.return_checks && stateful) {
       // The callee itself returns normally, but can modify a caller save.
       // It has no disjoint footprint or private-frame guarantee.
       caller.effects.private_writes = false;
-    } else if (proof.abi.Status() == Summary::kTailWriter && proof.record &&
-               proof.record->parameter_writes.begin < proof.record->parameter_writes.end &&
-               caller.flow.derives_stack) {
-      // Do not change the callable interface or the callee's global status.
-      // Only the caller can establish the actual destination at this site.
-      proof.Attach(caller.effects, site);
-      caller.effects.state_calls.back().parameter_writes = &proof.record->parameter_writes;
-      caller.effects.no_abrupt = false;
-      return true;
-    } else if (!proof.abi.HasStoreOffset() || !caller.flow.derives_stack) {
+      range = nullptr;
+    } else if (!caller.flow.derives_stack || (!range && !proof.abi.HasStoreOffset())) {
       return false;
     }
     // Ordinary calls still need a footprint proof in the caller's ABI
     // state at every reachable visit, before attaching any local syntax.
     caller.effects.no_abrupt = false;
     proof.Attach(caller.effects, site);
+    if (range) caller.effects.state_calls.back().parameter_writes = range;
     return true;
   };
   auto advance = [&](std::size_t current) -> Step {
@@ -909,7 +905,7 @@ Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks) c
         proof = Published::From(Summary::kTailWriter, *writer);
       if (proof.Status() != Summary::kUnproven) {
         const auto& footprint = frame.effects.parameter_writes;
-        const bool bounded = proof.Status() == Summary::kTailWriter && frame.flow.calls.empty() &&
+        const bool bounded = proof.Status() == Summary::kTailWriter &&
             std::has_single_bit(footprint.input) && footprint.input == proof.StatefulWrites();
         const auto attached = publish(frame.id, proof, writer, UINT32_MAX,
                                       bounded ? footprint.bytes : ir::MemoryRange{});

@@ -11,6 +11,44 @@
 #include "discovery.h"
 
 namespace abcd::native {
+void detail::ParameterWrites::Observe(std::size_t site, const Operation& op,
+                                      std::uint32_t available, std::span<const AddressUse> uses) {
+  if (input == UINT32_MAX) return;
+  const auto previous = std::exchange(input, UINT32_MAX);
+  if (!op.PlainFieldTransfer() || op.memory.Writeback()) return;
+  auto base = op.left;
+  std::uint64_t displacement = 0;
+  if (base >= 32 || !(available & (1u << base)) || op.memory.Indexed()) {
+    // Never drop a dynamic term or mistake a physical index for zero.
+    const auto use = std::ranges::lower_bound(uses, site, {}, &AddressUse::site);
+    if (use == uses.end() || use->site != site || use->index.width ||
+        (op.memory.Indexed() && !use->folded_offset)) return;
+    base = use->input;
+    displacement = use->displacement;
+  }
+  if (base >= 32 || (previous && previous != (1u << base))) return;
+  const auto range = ir::MemoryRange::Project(op.AccessDisplacement(displacement), op.TransferSequence());
+  if (!range) return;
+  bytes = previous ? ir::MemoryRange{std::min(bytes.begin, range->begin), std::max(bytes.end, range->end)}
+                   : *range;
+  input = 1u << base;
+}
+
+void detail::ParameterWrites::Forward(const StateCall& call,
+                                      std::span<const artifact::AddressArgument> arguments) {
+  // The only call is the tail transfer. Address arguments already intersect
+  // ABI identity and SSA provenance across every reachable predecessor.
+  for (const auto& argument : arguments) {
+    if (!argument.write || argument.index.width || argument.base >= 32 ||
+        argument.argument >= 32 || call.inputs.writes != (1u << argument.argument)) continue;
+    const auto range = call.parameter_writes->Translated(argument.displacement);
+    if (!range) return;
+    input = 1u << argument.base;
+    bytes = *range;
+    return;
+  }
+}
+
 // ABI transfer proves untouched slots. The sealed register graph supplies
 // copies and translated values. A prepass for indirect calls may have asked
 // about more operands, so intersect with the actual callee at this site.

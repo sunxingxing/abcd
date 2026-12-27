@@ -53,6 +53,7 @@ struct Example {
   artifact::AddressField local{};
   FieldEvidence evidence{};
   std::optional<std::size_t> rejected_call{};
+  artifact::Stage rejection_stage = artifact::Stage::kControl;
 };
 
 string Ordinary(const string& prepare, const string& callee) {
@@ -159,18 +160,25 @@ void AddWriterCases(std::vector<Example>& examples) {
   const auto members = std::make_shared<const Members>(Members{
       {6, 16, true, true, {.sign_to_32 = true, .update = true}}, {8, 64, true, false}});
   const string body = "ldrsh w8,[x3,#6]\nadd w0,w8,#1\nstrh w0,[x3,#6]\nldr x9,[x3,#8]\nret";
-  auto reject = [&](string name, string instructions, std::size_t offset) {
+  auto reject = [&](string name, string instructions, std::size_t offset,
+                    artifact::Stage stage = artifact::Stage::kControl) {
     Example caller{std::move(name), std::move(instructions), {}};
     caller.rejected_call = offset;
+    caller.rejection_stage = stage;
     examples.push_back(std::move(caller));
   };
   // Forward order discovers the entire chain through a forbidden BL.
   // Reverse order publishes the leaf and both wrappers before any BL.
   reject("call_writer_chain", Ordinary("mov x3,x1", "writer_outer"), 8);
   reject("call_writer_leaf", Ordinary("mov x3,x1", "writer_leaf"), 8);
-  // Even a disjoint stack destination cannot use the single-store BL proof.
-  reject("call_writer_frame", "str x30,[sp,#-32]!\nadd x3,sp,#8\nbl writer_middle\n"
-                              "ldr x30,[sp],#32\nret", 8);
+  // The wrapper forwards a stateful write at [X3+6,X3+8). The local
+  // destination [SP+14,SP+16) is disjoint from the saved link at [SP,SP+8).
+  examples.push_back({"call_writer_frame", "str x30,[sp,#-32]!\nadd x3,sp,#8\nbl writer_middle\n"
+                                           "ldr x30,[sp],#32\nret", {}});
+  reject("call_writer_overlap", "str x30,[sp,#-32]!\nadd x3,sp,#1\nbl writer_middle\n"
+                                "ldr x30,[sp],#32\nret", 8, artifact::Stage::kCallingConvention);
+  reject("call_writer_escape", "str x30,[sp,#-32]!\nadd x3,sp,#25\nbl writer_middle\n"
+                               "ldr x30,[sp],#32\nret", 8, artifact::Stage::kCallingConvention);
   reject("indirect_writer", "adr x10,writer_leaf\nbr x10", 4);
   examples.push_back({"writer_outer", "b writer_middle", {{3, 0, {}, members, true}}});
   examples.push_back({"writer_middle", "b writer_leaf", {{3, 0, {}, members, true}}});
@@ -1306,8 +1314,10 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
       if (example.rejected_call) {
         const auto* refusal = std::get_if<artifact::Failure>(&result);
         Require(refusal && refusal->reason == "unproven_callee" &&
-                    refusal->offset == *example.rejected_call && refusal->stage == artifact::Stage::kControl,
-                example.symbol + ": expected rejection at the caller transfer");
+                    refusal->offset == *example.rejected_call && refusal->stage == example.rejection_stage,
+                example.symbol + ": expected rejection at the caller transfer, got " +
+                    (refusal ? string(refusal->reason) + " at " + std::to_string(refusal->offset) +
+                               " stage " + std::to_string(static_cast<int>(refusal->stage)) : "source"));
         return string(refusal->reason);
       }
       if (example.symbol == "elements_read_write") {
@@ -1326,7 +1336,14 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
       CheckProjections(name, source, slots);
       CheckForest(name, source);
       using Steps = std::vector<artifact::AddressStep>;
-      if (name == "writer_outer" || name == "writer_middle") {
+      if (name == "call_writer_frame") {
+        Require(source.stateful_calls.size() == 1 && !source.stateful_calls.front().tail &&
+                    source.stateful_calls.front().offset == 8 &&
+                    source.stateful_calls.front().target == slots.at("writer_middle") &&
+                    source.stateful_calls.front().signature.inputs == 8 &&
+                    source.address_arguments.empty() && !source.store_bits && !source.load_result,
+                name + ": frame write must keep the original stateful call");
+      } else if (name == "writer_outer" || name == "writer_middle") {
         const auto target = slots.at(name == "writer_outer" ? "writer_middle" : "writer_leaf");
         Require(source.address_steps == Steps{{0, target}} &&
                     source.address_arguments == std::vector<artifact::AddressArgument>{

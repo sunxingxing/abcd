@@ -111,6 +111,23 @@ begin frame_writer
   ret
 finish frame_writer
 
+begin translated_writer
+  sub sp,sp,#16
+  str x30,[sp,#8]
+  strb w2,[sp,#7]
+  add x0,sp,#3
+  bl shifted
+  ldrb w0,[sp,#7]
+  ldr x30,[sp,#8]
+  add sp,sp,#16
+  ret
+finish translated_writer
+
+begin shifted
+  add x0,x0,#4
+  b writer
+finish shifted
+
 begin writer
   ldrb w8,[x0]
   add w8,w8,w1
@@ -202,26 +219,31 @@ bool same(const RegisterState& a, const RegisterState& b) {
 }
 
 int main() {
-  for (int fault = -1; fault < 6; ++fault) {
-    RegisterState initial;
-    initial.fault = fault;
-    initial.x2 = 245;
-    auto expected = initial, actual = initial;
-    const auto want = outcome(expected, [](RegisterState& s) {
-      s.sp -= 16;
-      s.store_le<64>(s.sp + 8, s.x30, true, false);
-      s.store_le<8>(s.sp + 7, s.x2, true, false);
-      s.x0 = s.sp + 7;
-      reference_writer(s, local_return_pc);
-      s.x0 = s.load_le<8>(s.sp + 7, true, false);
-      s.x30 = s.load_le<64>(s.sp + 8, true, false);
-      s.sp += 16;
-      return true;
-    });
-    const auto got = outcome(actual, [](RegisterState& s) { run_local(s); return true; });
-    if (want != (fault < 0 ? 1 : -1) || want != got || !same(expected, actual)) {
-      std::fprintf(stderr, "frame writer mismatch at fault %d\n", fault);
-      return 5;
+  for (bool translated : {false, true}) {
+    for (int fault = -1; fault < 6; ++fault) {
+      RegisterState initial;
+      initial.fault = fault;
+      initial.x2 = 245;
+      auto expected = initial, actual = initial;
+      const auto want = outcome(expected, [translated](RegisterState& s) {
+        s.sp -= 16;
+        s.store_le<64>(s.sp + 8, s.x30, true, false);
+        s.store_le<8>(s.sp + 7, s.x2, true, false);
+        s.x0 = s.sp + 7;
+        reference_writer(s, translated ? translated_return_pc : local_return_pc);
+        s.x0 = s.load_le<8>(s.sp + 7, true, false);
+        s.x30 = s.load_le<64>(s.sp + 8, true, false);
+        s.sp += 16;
+        return true;
+      });
+      const auto got = outcome(actual, [translated](RegisterState& s) {
+        (translated ? run_translated : run_local)(s);
+        return true;
+      });
+      if (want != (fault < 0 ? 1 : -1) || want != got || !same(expected, actual)) {
+        std::fprintf(stderr, "frame writer mismatch at fault %d\n", fault);
+        return 5;
+      }
     }
   }
   // The return checks all pass even though the store changes the pointer
@@ -367,6 +389,7 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
     const auto caller = slots.at("call_writer");
     const auto writer = slots.at("writer");
     const auto local = slots.at("frame_writer");
+    const auto translated = slots.at("translated_writer");
     auto local_body = [&] {
       const auto result = backend.Recover(local);
       const auto* body = std::get_if<artifact::Source>(&result);
@@ -374,6 +397,11 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
       return body->text;
     };
     if (strict_first) bodies.emplace("frame_writer", local_body());
+    const auto wrapper = backend.Recover(translated);
+    Require(std::holds_alternative<artifact::Source>(wrapper), "translated writer rejected");
+    const auto& translated_text = std::get<artifact::Source>(wrapper).text;
+    if (strict_first) bodies.emplace("translated_writer", translated_text);
+    else Require(bodies.at("translated_writer") == translated_text, "translated writer cache mismatch");
     auto check = [&](const string& name, const string& entry) {
       const auto id = slots.at(name);
       auto strict = [&] {
@@ -453,6 +481,11 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
     if (!strict_first) {
       const auto start = std::get<artifact::VirtualAddress>(backend.Functions()[caller].start).value;
       out << source->text << "\nconstexpr u64 return_pc = " << start + 20 << "ull;\n";
+      const auto translated_start =
+          std::get<artifact::VirtualAddress>(backend.Functions()[translated].start).value;
+      out << std::get<artifact::Source>(backend.Recover(slots.at("shifted"))).text
+          << translated_text << "\nconstexpr auto run_translated = function_" << translated
+          << ";\nconstexpr u64 translated_return_pc = " << translated_start + 20 << "ull;\n";
       const auto local_start = std::get<artifact::VirtualAddress>(backend.Functions()[local].start).value;
       out << bodies.at("frame_writer") << "\nconstexpr auto run_local = function_" << local
           << ";\nconstexpr u64 local_return_pc = " << local_start + 20 << "ull;\n";
