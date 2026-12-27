@@ -115,6 +115,11 @@ struct ScalarBinding {
   // The immutable copy shares its source name. Destination points directly
   // to the defining local or the first copy of a by-value parameter.
   bool reuse_name : 1 = false;
+  // Identifies the operation producing a local, not its storage type.
+  enum class IntegerRole : std::uint8_t {
+    kUnknown, kSignedHighProduct, kUnsignedHighProduct, kSignedQuotient, kUnsignedQuotient
+  };
+  IntegerRole integer_role : 3 = IntegerRole::kUnknown;
   // One-based index in the finalized element layouts (at most eight
   // entry slots). A positive remaining offset identifies the enclosing
   // record. Only zero denotes the actual array base.
@@ -206,6 +211,9 @@ struct ScalarPlan {
   // Only outputs assigned by this body need local storage. Other outputs
   // can be passed through to the terminal callee by reference.
   std::uint32_t local_outputs = 0;
+  // Indexed by the same register IDs as local_outputs. Incoming values
+  // and conflicting definitions preclude a specific operation name.
+  std::array<ScalarBinding::IntegerRole, 32> output_roles{};
   // Mutable storage may be narrower than the architectural output slot.
   std::uint32_t wide_local_outputs = 0;
   // A single storage definition in the non-reentrant entry block. Its

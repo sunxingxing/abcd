@@ -40,6 +40,18 @@ string EntryValue(const native::ControlLayout& layout, unsigned reg, unsigned bi
   return (bits == 64 ? "u64(" : "u32(") + value + ")";
 }
 
+const char* IntegerName(native::ScalarBinding::IntegerRole role) {
+  using Role = native::ScalarBinding::IntegerRole;
+  switch (role) {
+    case Role::kSignedHighProduct: return "signed_high_product";
+    case Role::kUnsignedHighProduct: return "unsigned_high_product";
+    case Role::kSignedQuotient: return "signed_quotient";
+    case Role::kUnsignedQuotient: return "unsigned_quotient";
+    case Role::kUnknown: return nullptr;
+  }
+  return nullptr;
+}
+
 // The consumer may apply its own narrowing cast directly to the storage.
 string ScalarStorage(const native::ScalarPlan* plan, unsigned id,
                      std::uint32_t pending = 0) {
@@ -50,7 +62,11 @@ string ScalarStorage(const native::ScalarPlan* plan, unsigned id,
   if (!plan->selection.predicate_count && plan->result_storage_bits &&
       id == plan->BodyInterface().result_register)
     return "result";
-  if (plan->local_outputs & (std::uint32_t{1} << id)) return "local" + to_string(id);
+  if (plan->local_outputs & (std::uint32_t{1} << id)) {
+    if (const auto* role = IntegerName(plan->output_roles[id]))
+      return string(role) + "_local" + to_string(id);
+    return "local" + to_string(id);
+  }
   if (plan->ignored_inputs & (std::uint32_t{1} << id)) return "0u";
   return "input" + to_string(id);
 }
@@ -804,6 +820,17 @@ string SliceName(std::size_t name) {
   return "slice" + to_string(name);
 }
 
+string VariableName(const native::ControlLayout& plan, std::size_t name) {
+  // A selection can reuse one arm's ID for a synthetic join with an entry value.
+  if (name && name != plan.scalars.selection.phi && name <= plan.scalars.bindings.size()) {
+    const auto& binding = plan.scalars.bindings[name - 1];
+    if (!binding.entry_value && !binding.selected && (binding.local || binding.destination == name)) {
+      if (const auto* role = IntegerName(binding.integer_role)) return role + to_string(name);
+    }
+  }
+  return "value" + to_string(name);
+}
+
 string LocalName(const native::StructuredFunction& function, std::size_t name,
                  const native::FrameAccess* access = nullptr) {
   const auto& plan = function.layout;
@@ -862,7 +889,7 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
       if (access) return StackName(access->range.begin) + "_value" + to_string(name);
     }
   }
-  return "value" + to_string(name);
+  return VariableName(plan, name);
 }
 
 unsigned LocalWidth(const native::StructuredFunction& function, std::uint32_t name) {
@@ -3188,7 +3215,7 @@ native::Result Render(const native::StructuredFunction& function) {
     if (name <= plan.scalars.bindings.size() &&
         (plan.scalars.bindings[name - 1].selected || plan.scalars.bindings[name - 1].declared_in_body)) return;
     const auto bits = LocalWidth(function, name);
-    string declaration = string(bits == 32 ? "  u32 " : "  u64 ") + "value" + to_string(name);
+    string declaration = string(bits == 32 ? "  u32 " : "  u64 ") + VariableName(plan, name);
     if (name <= plan.scalars.bindings.size() && plan.scalars.bindings[name - 1].entry_value) {
       const auto reg = graph[name - 1].operation->dst;
       const auto entry = memory_helper ? MemoryOperand(plan.memory_parameters, reg, 64)
@@ -3499,7 +3526,7 @@ native::Result Render(const native::StructuredFunction& function) {
                                 ? (binding.call_result_bits == 32 ? "const u32 " : "const u64 ")
                                 : "";
         const auto value = binding.returned_address ? LocalName(function, i + 1)
-                                                    : "value" + to_string(binding.destination);
+                                                    : VariableName(plan, binding.destination);
         emit("  " + type + value + " = " + syntax.expression + ";\n");
         if (commit && binding.write_state) emit("  " + Reg(result, 64) + " = " + value + ";\n");
         if (binding.returned_address) emit_view(i);

@@ -90,6 +90,17 @@ std::vector<Example> Examples() {
       {"calculated", Call("signed_leaf", "add x0,x2,#1"), 6, {}, surviving, std::nullopt},
       {"unknown_result", Call("signed_leaf", {}, "eor x0,x0,x2"), 7, {}, signed_words, std::nullopt},
       {"biased", Call("signed_leaf", {}, "add x0,x0,#1"), 3, {}, signed_words, std::nullopt},
+      {"biased_corrected", Call("corrected_leaf", {}, "add x0,x0,#1"), 3, {}, unsigned_words,
+       std::nullopt},
+      {"biased_relay", Call("biased_corrected", {}, "add x0,x0,#2"), 3, {}, unsigned_words,
+       std::nullopt},
+      {"divide_then_adjust", "sdiv x3,x0,x1\nadd x0,x3,#7\nret", 3, signed_words, {}, std::nullopt},
+      {"quotient_join", "cbz x2,1f\nudiv x3,x0,x1\nb 2f\n1: udiv x3,x1,x0\n"
+                        "2: add x0,x3,#1\nret", 7, unsigned_words, {}, std::nullopt},
+      {"incoming_quotient", "cbz x2,1f\nudiv x3,x0,x1\n1: add x0,x3,#1\nret",
+       15, unsigned_words, {}, std::nullopt},
+      {"mixed_quotient", "cbz x2,1f\nudiv x3,x0,x1\nb 2f\n1: sdiv x3,x1,x0\n"
+                         "2: add x0,x3,#1\nret", 7, conflict, {}, std::nullopt},
 
       // The division consumes the returned X0, never the old argument.
       // A further caller observes both kinds of use as forwarded evidence.
@@ -201,6 +212,15 @@ void Check(const Example& example, const artifact::Source& source) {
   if (name == "merged_other" || name == "word_copy")
     Require(factors.signed_inputs == 2 && !factors.unsigned_inputs, name + ": stale factor");
   Require(source.high_product_result == example.result, name + ": incorrect high product result");
+  const auto has = [&](const char* text) { return source.text.find(text) != string::npos; };
+  if (name == "biased" || name == "biased_corrected")
+    Require(has("const u64 signed_high_product") && !has("unsigned_high_product"), source.text);
+  if (name == "biased_relay")
+    Require(factors.signed_inputs == 3 && !has("high_product"), source.text);
+  if (name == "divide_then_adjust") Require(has("const u64 signed_quotient"), source.text);
+  if (name == "quotient_join") Require(has("unsigned_quotient"), source.text);
+  if (name == "mixed_quotient" || name == "incoming_quotient")
+    Require(!has("quotient"), source.text);
 }
 
 using Sources = std::map<string, string>;

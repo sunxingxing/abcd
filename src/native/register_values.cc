@@ -597,6 +597,17 @@ void RecordIntegerOperands(ScalarPlan& plan, std::size_t size, std::size_t site,
   }
 }
 
+ScalarBinding::IntegerRole IntegerResultRole(Op op) {
+  using Role = ScalarBinding::IntegerRole;
+  switch (op) {
+    case Op::kSignedMultiplyHigh: return Role::kSignedHighProduct;
+    case Op::kUnsignedMultiplyHigh: return Role::kUnsignedHighProduct;
+    case Op::kSDiv: return Role::kSignedQuotient;
+    case Op::kUDiv: return Role::kUnsignedQuotient;
+    default: return Role::kUnknown;
+  }
+}
+
 // A logical immediate can fix just the bits consumed by a later shift
 // or branch. Both scalar projections must retain that partial seed.
 bool SeedsIntegerFacts(const Operation& op) {
@@ -2366,6 +2377,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       arguments.push_back({site, reg, read(block, reg)});
     }
   };
+  using Role = ScalarBinding::IntegerRole;
+  auto call_role = [](const detail::IntegerCallFacts* facts, unsigned width) {
+    if (width != 64 || !facts || !facts->product) return Role::kUnknown;
+    return facts->product->is_signed ? Role::kSignedHighProduct : Role::kUnsignedHighProduct;
+  };
   auto bind_call = [&](Id block, Id site, const ScalarCall& call, bool terminal) {
     // Only a returning call updates the link before the helper runs.
     if (!terminal && available.Has(roles_.link)) {
@@ -2387,6 +2403,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     }
     if (tracked_.Has(convention.result)) {
       plan[site].call_result_bits = static_cast<std::uint8_t>(call.scalar.result_bits);
+      plan[site].integer_role = call_role(call.integers, call.scalar.result_bits);
       plan[site].destination = Slot(block, convention.result) = fresh();
       define(convention.result);
     }
@@ -2500,6 +2517,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // Result identities are born only on the normal edge.
       if (returning && op.op == Op::kCall && tracked_.Has(convention.result)) {
         plan[i].call_result_bits = returning->load_result ? returning->load_bits : returning->normal.bits;
+        if (!returning->load_result)
+          plan[i].integer_role = call_role(returning->integers, returning->normal.bits);
         bind_success(convention.result);
       }
       return;
@@ -2527,6 +2546,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     // Publication belongs to the reaching definition, not its shared
     // variable. A loop's initial load and update may share only a name.
     bool observed : 1 = false;
+    Role role = Role::kUnknown;
   };
   std::pmr::vector<Value> info(count, &memory_);
   // Syntactic uses still need bindings when their bit demand cancels.
@@ -2694,6 +2714,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   web(unknown).storage = web(zero).storage = Storage::kState;
   bool changed = false;
   std::uint32_t outputs = 0, wide_outputs = 0, entry_constants = 0;
+  std::array<Role, 32> output_roles{};
   bool in_entry = computation && first_[0] == absent;
   for (std::size_t i = 0; i < plan.size(); ++i) {
     if (flow_.graph[i].leader) in_entry = false;
@@ -2718,6 +2739,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         const auto bit = std::uint32_t{1} << op.dst;
         // Private SSA definitions have independent names. Only another
         // write to this same visible storage invalidates its initializer.
+        const auto role = IntegerResultRole(op.op);
+        auto& shared = output_roles[op.dst];
+        shared = !(outputs & bit) || shared == role ? role : Role::kUnknown;
         if (in_entry && !(outputs & bit))
           entry_constants |= bit;
         else
@@ -2731,6 +2755,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
                           (mode != JoinMode::kStateRegions || info[binding.destination].observed);
     if (!projection.named_moves && flow_.graph[i].operation->RegisterMove(roles_.zero))
       projection.named_moves = true;
+    // Only a role shared by every live definition can name the SSA web.
+    const auto role = binding.integer_role == Role::kUnknown
+                          ? IntegerResultRole(flow_.graph[i].operation->op)
+                          : binding.integer_role;
+    group.role = !group.name || group.role == role ? role : Role::kUnknown;
     if (!group.name || definition_bits(group.name - 1) < definition_bits(i))
       group.name = static_cast<Id>(i + 1);
   }
@@ -2770,7 +2799,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     binding.left = resolve(binding.left);
     binding.right = resolve(binding.right);
     if (binding.accumulator) binding.accumulator = resolve(binding.accumulator);
-    binding.destination = resolve(binding.destination);
+    const auto& destination = web(binding.destination);
+    binding.destination = destination.storage == Storage::kState ? 0 : destination.name;
+    binding.integer_role = binding.destination ? destination.role : Role::kUnknown;
     changed |= binding.destination != 0;
   }
   if (computation) {
@@ -2790,6 +2821,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       computation->ignored_inputs = referenced & ~inputs;
       computation->extra_outputs = candidates & ~result;
       computation->local_outputs = outputs & ~result;
+      for (auto regs = computation->local_outputs & ~inputs; regs; regs &= regs - 1) {
+        const auto id = std::countr_zero(regs);
+        computation->output_roles[id] = output_roles[id];
+      }
       computation->entry_constants = entry_constants;
       computation->computation = {inputs, wide, convention.result, wide_return ? 64u : 32u};
       RecordPrecision(computation->computation, precision.needs);
@@ -4058,6 +4093,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
         plan[i].publish = !plan[i].local;
         plan[i].local = true;
       }
+      if (plan[i].local) plan[i].integer_role = IntegerResultRole(op.op);
       BindInputs(plan[i], inputs, consume);
       if (previous != end && plan[previous].inline_next) {
         // A private definition can feed a state write as well as a
