@@ -210,10 +210,12 @@ struct MemberWindow {
     return static_cast<std::size_t>(position - fields->begin());
   }
 
-  bool Project(const StateCall& call, const artifact::AddressArgument& argument,
-               std::size_t index, std::size_t target,
-               std::vector<artifact::ArgumentLayout>& output) const {
-    if (!fields || (call.normal.references & (1u << argument.argument))) return false;
+  enum class Projection { kAbsent, kMembers, kForwardWord };
+
+  Projection Project(const StateCall& call, const artifact::AddressArgument& argument,
+                     std::size_t index, std::size_t target,
+                     std::vector<artifact::ArgumentLayout>& output) const {
+    if (!fields || (call.normal.references & (1u << argument.argument))) return Projection::kAbsent;
     auto record = [&](const auto& shape, bool elements) {
       if (!shape.members || shape.members->empty()) return false;
       const auto anchor = MemoryRange::Shift(argument.displacement, shape.displacement);
@@ -231,11 +233,17 @@ struct MemberWindow {
                         child.front().displacement});
       return true;
     };
-    for (const auto& shape : call.parameter_layouts)
-      if (shape.base == argument.argument) return record(shape, false);
-    for (const auto& shape : call.element_layouts)
-      if (shape.base == argument.argument) return record(shape, true);
-    return false;
+    for (const auto& shape : call.parameter_layouts) {
+      if (shape.base != argument.argument) continue;
+      if (!record(shape, false)) return Projection::kAbsent;
+      return shape.index.ForwardWord() ? Projection::kForwardWord : Projection::kMembers;
+    }
+    for (const auto& shape : call.element_layouts) {
+      if (shape.base != argument.argument) continue;
+      if (!record(shape, true)) return Projection::kAbsent;
+      return shape.forward_word_indices ? Projection::kForwardWord : Projection::kMembers;
+    }
+    return Projection::kAbsent;
   }
 };
 
@@ -352,7 +360,7 @@ struct AddressDefinitions {
       member->member_address = true;
       origin = entry_only ? Origin::kEntry : Origin::kReload;
     }
-    return term.width == 32 && !term.sign && op->op == Op::kAdd;
+    return term.ForwardWord();
   }
 
   using FrameSources = RegisterFacts::FrameSources;
@@ -1237,11 +1245,15 @@ std::vector<artifact::AddressStep> PlanAddressSteps(
     // Element layout evidence can name each real computation, but it
     // never certifies one shared object at a concrete argument path.
     if (accepted & base) steps.push_back({i, point.target});
-    const bool projected = parents[argument.base].Project(call, argument, i, point.target,
-                                                          layout.argument_layouts);
-    // A local word selection cannot certify the range of an independent
-    // selection performed inside a callee. Inherited proofs stay intact.
-    if (!argument.index.width && argument.indexed) unknown_range |= elements & base;
+    const auto projection = parents[argument.base].Project(call, argument, i, point.target,
+                                                           layout.argument_layouts);
+    const bool projected = projection != MemberWindow::Projection::kAbsent;
+    // Check the selector at its owner. Only a projected callee term or
+    // its complete element summary can certify a nonlocal selection.
+    if (!argument.index.width && argument.indexed) {
+      if (projection == MemberWindow::Projection::kForwardWord) proven_words |= elements & base;
+      else unknown_range |= elements & base;
+    }
     if (!argument.displacement && !argument.index.width) continue;
     const auto selecting = argument.index.width ? elements & base : 0u;
     if (call.normal.references & (1u << argument.argument)) {

@@ -72,7 +72,7 @@ auto ReturnUseIndex::Group::Coordinates(std::uint64_t stride, std::int64_t displ
 
 auto ReturnUseIndex::Group::ObserveIndex(AddressIndex index, AddressIndex outer) -> Runs& {
   if (!ValidIndex(index)) conflict = true;
-  return Coordinates(index.Stride(), 0, index.width == 32 && !index.sign && !index.Subtract(), outer);
+  return Coordinates(index.Stride(), 0, index.ForwardWord(), outer);
 }
 
 void ReturnUseIndex::Group::Forward(const LocalAddressUse& use) {

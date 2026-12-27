@@ -91,6 +91,7 @@ struct AddressIndex {
   bool operator==(const AddressIndex&) const = default;
   // The high bit alone is its own additive inverse. Prefer positive there.
   constexpr bool Subtract() const { return coefficient > (std::uint64_t{1} << 63); }
+  constexpr bool ForwardWord() const { return width == 32 && !sign && coefficient && !Subtract(); }
   constexpr std::uint64_t Stride() const {
     return Subtract() ? 0 - coefficient : coefficient;
   }

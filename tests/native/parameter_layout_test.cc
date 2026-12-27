@@ -285,6 +285,12 @@ std::vector<Example> Examples() {
       {"elements_underflow", "sub x5,x6,#24\nb elements_shifted", {}, {shifted(4, 6, 5, -24)}},
       // Translate fixed fields exactly once per hop. The half-open field
       // [12,16) ends at element zero and is physically loaded twice.
+      {"prefix_indirect", "ldr w8,[x5,#12]\nadd x1,x5,#16\nb element_remapped", {},
+       {shifted(8, 5, 1, 16)}, record, 16, 16, header, true, {5, 32, 12, 1, 0}},
+      {"prefix_mixed", "ldr w8,[x5,#12]\nadd x1,x5,#16\nb mixed_words", {},
+       {shifted(8, 5, 1, 16)}, relative, 16, 16, header, true, {5, 32, 12, 1, 0}},
+      {"prefix_mixed_signed", "ldr w8,[x5,#12]\nadd x1,x5,#16\nb mixed_signed", {},
+       {shifted(8, 5, 1, 16)}, {}, 16, 0, {}, false, {5, 32, 12, 1, 0}},
       {"prefix_translated", "add x6,x7,#12\nb prefix_extended", {},
        {shifted(4, 7, 6, 12)}, relative, 16, 36, translated, true},
       {"prefix_extended", "ldr x8,[x6]\nadd x5,x6,#8\nb prefix_header", {},
@@ -319,6 +325,10 @@ std::vector<Example> Examples() {
        {inherited(4), argument(12, {})}},
       {"elements_mixed_reverse", "cbz x0,1f\nmov x3,x1\nb read_word\n1: b element_reads", {},
        {argument(8, {}), inherited(12)}},
+      {"mixed_words", "cbz x0,1f\nb element_words\n1: add x3,x1,w2,uxtw #4\nb read_word", {},
+       {inherited(4), argument(12, scaled)}, relative, 16, 0, {}, true},
+      {"mixed_signed", "cbz x0,1f\nb element_signed\n1: add x3,x1,w2,uxtw #4\nb read_word", {},
+       {inherited(4), argument(12, scaled)}, relative},
       {"mixed_summary", "cbz x0,1f\nb element_reads\n1: add x3,x1,x6,lsl #4\nb read_word", {},
        {inherited(4), argument(12, {6, 64, false, 16})}, relative},
       {"mixed_reverse", "cbz x0,1f\nadd x3,x1,x6,lsl #4\nb read_word\n1: b element_reads", {},
@@ -540,12 +550,13 @@ std::vector<Example> Examples() {
       // forwards the original array base and the callee selects X4.
       {"element_inherited", "cbz x0,1f\nadd x3,x1,w2,uxtw #4\nb read_record\n"
                             "1: mov x3,x1\nmov x2,x4\nb indexed_leaf",
-       {}, {argument(8, scaled), {20, 3, 1, 0, {}, true, false, true}}, record},
+       {}, {argument(8, scaled), {20, 3, 1, 0, {}, true, false, true}}, record, 16, 0, {}, true},
       {"element_callees", "mov x3,x1\ncbz x0,1f\nb indexed_leaf\n"
                            "1: mov w2,w4\nb indexed_leaf",
-       {}, {{8, 3, 1, 0, {}, true, false, true}, {16, 3, 1, 0, {}, true, false, true}}, record},
+       {}, {{8, 3, 1, 0, {}, true, false, true}, {16, 3, 1, 0, {}, true, false, true}},
+       record, 16, 0, {}, true},
       {"element_remapped", "mov w4,w5\nb element_callees",
-       {}, {{4, 1, 1, 0, {}, true, false, true}}, record},
+       {}, {{4, 1, 1, 0, {}, true, false, true}}, record, 16, 0, {}, true},
       {"element_shifted_origin", "cbz x0,1f\nadd x3,x1,w2,uxtw #4\nb read_record\n"
                                  "1: add x3,x1,#4\nmov x2,x4\nb indexed_leaf",
        {}, {argument(8, scaled), {20, 3, 1, 4, {}, true, false, true}}},
@@ -665,13 +676,19 @@ void CheckElements(const Example& example, const artifact::Source& source,
   if (name == "element_inherited" || name == "element_callees" || name == "element_remapped") {
     const auto expected = (1u << 2) | (1u << (name == "element_remapped" ? 5 : 4));
     Require(shape.index_uses.word == expected && !shape.index_uses.wide &&
-                !shape.forward_word_indices, name + ": lost an index or invented a range proof");
+                shape.forward_word_indices, name + ": lost an index or range proof");
     if (name == "element_inherited") {
       Require(source.text.find("[index2]") != string::npos &&
                   source.text.find("[index4]") == string::npos,
               name + ": moved a callee selection into its caller\n" + source.text);
       return;
     }
+  }
+  if (name == "mixed_words" || name == "mixed_signed") {
+    Require(shape.index_uses.word == ((1u << 2) | (1u << 4)) && !shape.index_uses.wide &&
+                source.text.find("[index2]") != string::npos,
+            name + ": lost a word selection\n" + source.text);
+    return;
   }
   if (name == "mixed_summary" || name == "mixed_reverse") {
     Require(shape.index_uses.wide == ((1u << 2) | (1u << 4) | (1u << 6)) &&

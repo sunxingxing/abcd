@@ -352,8 +352,12 @@ int main(int argc, char** argv) try {
                       .index = index, .terminator = "b 6b"});
   // The even arm passes the whole array to an already indexed wrapper.
   for (unsigned index : {1u, 2u})
-    probes.push_back({.body = "tbz w2,#0,1f\nadd x3,x3,w2,uxtw #3\nb 5b\n1:",
+    probes.push_back({.body = "9: tbz w2,#0,1f\nadd x3,x3,w2,uxtw #3\nb 5b\n1:",
                       .index = index, .terminator = "b 8b"});
+  const auto header_sites = probes.size();
+  for (unsigned index : {1u, 2u})
+    probes.push_back({.body = "ldr w1,[x3]\nadd x3,x3,#8",
+                      .index = index, .terminator = "b 9b"});
   // A local label keeps the tail edge relocation-free in the object file.
   // The first element overlaps the seeded bytes, so a doubled child offset is observable.
   probes.push_back({"7: ldr w0,[x3]\nldr w8,[x3,#4]\nadd w0,w0,w8"});
@@ -372,6 +376,17 @@ int main(int argc, char** argv) try {
                 row.at("element_layouts").at(0).at("stride_bytes") == 8 &&
                 text.find("[index2]") != string::npos && text.find("[index5]") == string::npos,
             "misplaced cross-call element selection\n" + row.dump() + "\n" + text);
+  }
+  for (const auto& [row, text] : Outputs(output).subspan(header_sites, 2)) {
+    const auto& shape = row.at("element_layouts").at(0);
+    const auto header = text.find("record3.field_0.load_le(s)");
+    const auto array = text.find("AddressArray<8> entries");
+    const auto origin = text.find("{address3 + 8ull}", array);
+    const auto call = text.find("return effect_", origin);
+    Require(shape.at("stride_bytes") == 8 && shape.at("displacement") == 8 &&
+                shape.at("prefix").size() == 1 && shape.at("prefix").at(0).at("bits") == 32 &&
+                header < array && array < origin && origin < call && call != string::npos,
+            "lost a fixed header through two downstream selections\n" + row.dump() + "\n" + text);
   }
   CheckNested(Outputs(output).subspan(nested_start, update_start - nested_start));
   CheckUpdates(Outputs(output).subspan(update_start, updates.size()));
