@@ -535,6 +535,16 @@ void AssessElementForward(Json& report, const ElementForward& forward, const Sou
       MatchesElementLayout(*target->callee, forward.slot, forward.stride, forward.members,
                            projection.anchor - projection.hop);
   metrics["callee_element_layouts"] = Score{downstream, 1}.Report();
+  const auto matches_children = [&](const Source& owner) {
+    if (owner.element_layouts.size() != 1) return false;
+    const auto& children = owner.element_layouts.front().subobjects;
+    return children ? *children == forward.children : forward.children.empty();
+  };
+  const bool inherited = downstream && matches_children(*target->callee) &&
+      MatchesElementLayout(source, forward.base, forward.stride, forward.members, projection.anchor) &&
+      matches_children(source) && source.subobjects.empty() && source.subobject_instances.empty();
+  evidence["expected_children"] = forward.children.size();
+  metrics["forwarded_element_structure"] = Score{inherited, 1}.Report();
   const string helper = target ? "effect_" + std::to_string(target->index) : string{};
   const bool invoked = target && calls.size() == 1 && calls.front() == helper;
   metrics["element_call_rendering"] = Score{invoked, 1}.Report();
@@ -3379,6 +3389,11 @@ void CheckElementForwardScoring() {
   for (const auto* key : {"stateful_calls", "address_arguments", "element_layouts", "callee_element_layouts",
                           "forwarded_indexed_roles", "element_call_rendering", "no_invented_positions"})
     check(key, true);
+  check("forwarded_element_structure", true);
+  source.element_layouts.front().subobjects = std::make_shared<const abcd::artifact::ElementSubobjects>(
+      abcd::artifact::ElementSubobjects{{4, 0, 1}});
+  check("forwarded_element_structure", false);
+  source.element_layouts.front().subobjects.reset();
   check("forwarded_index_inputs", false);
   source.stateful_roles.forwarded_indices = 6;
   auto& uses = source.element_layouts.front().index_uses;

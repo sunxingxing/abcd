@@ -352,11 +352,14 @@ Catalog Examples(bool cpp) {
   add("q33", "element_forward", "u64 q33(const struct Envelope* entries, u32 left, u32 right)",
       "  return q32(entries, left, right);\n", {kPointer, kU32, kU32}, kU64, 0);
   catalog.examples.back().stateful_call = ExpectedStatefulCall{"q32", 7, 1, 0, 64, 0};
-  catalog.examples.back().element_forward = ElementForward{0, 0, 32, envelope_reads, false, 0};
+  const abcd::artifact::ElementSubobjects envelope_children{{8, 0, 4}, {16, 1, 3, 0}};
+  catalog.examples.back().element_forward =
+      ElementForward{0, 0, 32, envelope_reads, false, 0, envelope_children};
   add("q34", "element_forward", "u64 q34(const struct Envelope* entries, u32 left, u32 right)",
       "  return q33(entries, right, left) + 1;\n", {kPointer, kU32, kU32}, kU64, 0);
   catalog.examples.back().stateful_call = ExpectedStatefulCall{"q33", 7, 1, 0, 64, 0};
-  catalog.examples.back().element_forward = ElementForward{0, 0, 32, envelope_reads, true, 1};
+  catalog.examples.back().element_forward =
+      ElementForward{0, 0, 32, envelope_reads, true, 1, envelope_children};
 
   // An array of two packets fits even behind both headers. Neither
   // header is read. Their combined size is exactly one array stride.

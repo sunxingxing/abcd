@@ -232,6 +232,15 @@ struct ElementIndexUses {
   std::uint32_t word = 0, wide = 0;
   std::uint32_t Inputs() const { return word | wide; }
 };
+// Relative to one element, with parent indices local to this forest.
+// No register, evaluation site or rendering decision crosses a call.
+struct ElementSubobject {
+  std::int64_t displacement;
+  std::size_t first_member, member_count;
+  std::optional<std::size_t> parent{};
+  bool operator==(const ElementSubobject&) const = default;
+};
+using ElementSubobjects = std::vector<ElementSubobject>;
 // Member observations shared by several independently indexed elements.
 // Only the local AddressArgument owns a concrete subscript, extension
 // and sign. The entry uses below are not part of the shared member type.
@@ -247,6 +256,7 @@ struct ElementLayout {
   // scaled value. This is not an array length or an alias guarantee.
   bool forward_word_indices = false;
   ElementIndexUses index_uses{};
+  std::shared_ptr<const ElementSubobjects> subobjects{};
 };
 // An address use on the normal continuation of this particular call.
 // The target may have other consumers that interpret the result as bits.

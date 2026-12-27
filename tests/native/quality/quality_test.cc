@@ -1360,7 +1360,8 @@ constexpr const char* element_forward_requirements[]{
     "verified_element_transfers", "element_layouts", "published_element_layouts",
     "stateful_interfaces", "stateful_calls", "published_stateful_calls", "element_call_rendering",
     "callee_element_layouts", "address_arguments", "published_address_arguments",
-    "forwarded_indexed_roles", "forwarded_index_inputs", "no_invented_positions",
+    "forwarded_indexed_roles", "forwarded_index_inputs", "forwarded_element_structure",
+    "no_invented_positions",
     "abi_signature", "machine_abi_signature"};
 
 // Compare each source wrapper against the independently executed callee.
@@ -2035,7 +2036,7 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
       Count(metrics, "local_element_views", 0, elements);
       if (example.element_forward) {
         for (const auto* key : {"address_arguments", "stateful_interfaces", "stateful_calls", "callee_element_layouts",
-                                "forwarded_indexed_roles", "forwarded_index_inputs",
+                                "forwarded_indexed_roles", "forwarded_index_inputs", "forwarded_element_structure",
                                 "no_invented_positions", "element_call_rendering"})
           Count(metrics, key, 0, 1);
         Count(metrics, "published_address_arguments", 0, 0);
@@ -2523,6 +2524,7 @@ int Main(int argc, char** argv) {
       {"address_arguments", "Identity base at the linked site with no displacement or dynamic term."},
       {"forwarded_indexed_roles", "Only the forwarded base inherits an indexed read role."},
       {"forwarded_index_inputs", "Both u32 indices retain their independent entry roles."},
+      {"forwarded_element_structure", "Exact element-relative member slices and parents, without local instances."},
       {"callee_element_layouts", "Immediate callee shape checked against the source member list."},
       {"no_invented_positions", "No single position, address step, local access or array view."},
       {"element_input_pairs", "Both equal and both unequal index combinations, each twice."},

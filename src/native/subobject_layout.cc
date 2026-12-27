@@ -165,6 +165,26 @@ void AssignFields(ControlLayout& layout, std::span<const Window> windows,
     else layout.field_parents[f] = top.dense;
   }
 }
+// Both outputs are sorted by base. Remove function-local coordinates
+// exactly once before the call index shares the immutable type evidence.
+void PublishElementSubobjects(ControlLayout& layout) {
+  std::size_t next = 0;
+  for (auto& element : layout.element_layouts) {
+    while (next < layout.subobjects.size() && layout.subobjects[next].base < element.base) ++next;
+    const auto begin = next;
+    while (next < layout.subobjects.size() && layout.subobjects[next].base == element.base) ++next;
+    if (begin == next || !layout.subobjects[begin].element_relative) continue;
+    auto forest = std::make_shared<artifact::ElementSubobjects>();
+    forest->reserve(next - begin);
+    for (auto i = begin; i < next; ++i) {
+      const auto& view = layout.subobjects[i];
+      auto parent = view.parent;
+      if (parent) *parent -= begin;
+      forest->push_back({view.displacement, view.first_member, view.member_count, parent});
+    }
+    element.subobjects = std::move(forest);
+  }
+}
 }  // namespace
 
 void PlanSubobjects(ControlLayout& layout, std::span<const artifact::AddressArgument> arguments,
@@ -194,6 +214,7 @@ void PlanSubobjects(ControlLayout& layout, std::span<const artifact::AddressArgu
   std::ranges::sort(windows, {}, &Window::Key);
   std::vector<std::size_t> accepted;
   BuildForest(layout, windows, accepted);
+  if (!layout.element_layouts.empty()) PublishElementSubobjects(layout);
   auto& uses = layout.subobject_uses;
   if (uses.empty()) return;
   std::ranges::sort(uses, {}, &SubobjectUse::site);

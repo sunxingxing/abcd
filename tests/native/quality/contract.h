@@ -70,6 +70,7 @@ struct ElementForward {
   abcd::artifact::AddressMembers members;
   bool swap_indices;
   std::uint64_t increment;
+  abcd::artifact::ElementSubobjects children{};
 };
 // Source coordinates of a two-element subarray. Only the hop belongs
 // to the actual argument. The anchor includes all downstream prefixes.

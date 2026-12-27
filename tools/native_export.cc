@@ -194,6 +194,14 @@ void DescribeMemoryEvidence(Json& row, const artifact::Source& source) {
               {"members", DescribeMembers(*element.members)}};
     if (element.displacement) item["displacement"] = element.displacement;
     if (element.prefix) item["prefix"] = DescribeMembers(*element.prefix);
+    if (element.subobjects) {
+      for (const auto& child : *element.subobjects) {
+        Json node{{"displacement", child.displacement}, {"first_member", child.first_member},
+                  {"member_count", child.member_count}};
+        if (child.parent) node["parent"] = *child.parent;
+        item["subobjects"].push_back(std::move(node));
+      }
+    }
     row["element_layouts"].push_back(std::move(item));
   }
   if (!source.address_fields.empty()) {

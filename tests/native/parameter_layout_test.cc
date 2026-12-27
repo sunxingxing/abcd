@@ -248,12 +248,23 @@ std::vector<Example> Examples() {
       Members{{0, 64, true, false}, {20, 32, true, false}});
   const auto translated = std::make_shared<const Members>(
       Members{{12, 64, true, false}, {32, 32, true, false}});
+  const auto child_fields = std::make_shared<const Members>(Members{
+      {8, 64, true, false}, {16, 16, true, false, {.zero_to_32 = true}}});
+  const auto combined_fields = std::make_shared<const Members>(Members{
+      {0, 32, true, false}, {8, 64, true, false}, {16, 16, true, false, {.zero_to_32 = true}}});
   std::vector<Example> examples{
       // Recover the outermost caller first, before any leaf is cached.
       {"elements_outer", "mov x5,x7\nb elements_middle", {}, {inherited(4, 7, 5)}, relative},
       {"elements_middle", Ordinary("mov x1,x5", "elements_tail"), {},
        {inherited(8, 5)}, relative},
       {"elements_tail", "b element_reads", {}, {inherited(0)}, relative},
+      {"children_bridge", "mov x5,x7\nb children_shift", {}, {inherited(4, 7, 5)}, child_fields, 32, 16},
+      {"children_shift", "add x1,x5,#16\nb children_tail", {}, {shifted(4, 5, 1, 16)}, child_fields, 32, 16},
+      {"children_tail", "b element_children", {}, {inherited(0)}, child_fields, 32},
+      {"children_union", "cbz x0,1f\nb element_children\n1: b element_stride32", {},
+       {inherited(4), inherited(8)}, combined_fields, 32},
+      {"children_reverse", "cbz x0,1f\nb element_stride32\n1: b element_children", {},
+       {inherited(4), inherited(8)}, combined_fields, 32},
       // The element type is valid inside element_update, but its mixed
       // external effects prove neither private writes nor a single store.
       {"elements_read_write", "b element_update", {}},
@@ -462,8 +473,7 @@ std::vector<Example> Examples() {
       {"element_children", sequence("add x8,x19,x2,lsl #5\nadd x3,x8,#8\nbl read_record\n"
                                     "add x8,x19,x20,lsl #5\nadd x3,x8,#8\nbl read_record"),
        {}, {argument(24, {2, 64, false, 32}, 8), argument(36, {4, 64, false, 32}, 8)},
-       std::make_shared<const Members>(Members{
-           {8, 64, true, false}, {16, 16, true, false, {.zero_to_32 = true}}}), 32},
+       child_fields, 32},
       // The observations fit a common stride but [8,20) and [12,24)
       // cross. Keep the flat type and reject both child projections.
       {"element_cross", sequence("add x8,x19,x2,lsl #5\nadd x3,x8,#8\nbl span8\n"
@@ -1139,6 +1149,7 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
   Require(frontend && frontend->Format() == "elf", "expected ELF frontend");
   std::shared_ptr<const Members> retained;
   std::shared_ptr<const Members> retained_elements;
+  std::shared_ptr<const artifact::ElementSubobjects> retained_children;
   std::shared_ptr<const Members> retained_union;
   std::shared_ptr<const Members> retained_prefix;
   using Types = artifact::ArgumentTypes;
@@ -1259,6 +1270,14 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
     auto source = [&](const char* name) {
       return std::get<artifact::Source>(backend.Recover(slots.at(name)));
     };
+    retained_children = source("children_bridge").element_layouts.at(0).subobjects;
+    Require(retained_children &&
+                source("children_tail").element_layouts.at(0).subobjects == retained_children &&
+                source("children_shift").element_layouts.at(0).subobjects == retained_children,
+            "forwarding copied or lost the element forest");
+    Require(!source("children_union").element_layouts.at(0).subobjects &&
+                !source("children_reverse").element_layouts.at(0).subobjects,
+            "a heterogeneous union retained unproven child indices");
     auto chain = Types::Project(source("window_chain"), 0);
     const auto middle = source("window_middle");
     const auto shared = source("common_reads");
@@ -1290,6 +1309,8 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
           "argument types did not survive destruction of the backend");
   Require(retained && *retained == Members{{5, 8, true, false, {.sign_to_64 = true}}},
           "members must outlive the backend and the call index");
+  Require(retained_children && *retained_children == artifact::ElementSubobjects{{8, 0, 2}},
+          "invalid element forest after backend destruction");
   Require(retained_elements &&
               *retained_elements == Members{{0, 32, true, false}, {8, 64, true, false}},
           "element members must outlive the backend and the call index");

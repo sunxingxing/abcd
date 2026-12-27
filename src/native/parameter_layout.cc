@@ -42,6 +42,7 @@ struct CallLayouts {
   std::int64_t element_origin = 0;
   std::vector<ParameterLayout> prefixes;
   bool forward_words = true;
+  bool same_subobjects = true;
   bool direct_indices = true;
   bool different_terms = false;
   artifact::ElementIndexUses index_uses;
@@ -65,6 +66,14 @@ struct CallLayouts {
       element_origin = *origin;
       return true;
     }
+    // Equal strides alone cannot preserve member indices after a union.
+    // Compare separate producers by value, but keep forwarding O(1) when
+    // the immutable proofs already share their owners.
+    if (same_subobjects && inherited->subobjects != shape.subobjects)
+      same_subobjects = inherited->subobjects && shape.subobjects &&
+                        *inherited->subobjects == *shape.subobjects;
+    if (same_subobjects && inherited->subobjects && inherited->members != shape.members)
+      same_subobjects = *inherited->members == *shape.members;
     if (inherited->members == shape.members ||
         (!sources.empty() && sources.back().members == shape.members)) return true;
     // Only a heterogeneous union needs scratch runs. They all start at
@@ -83,6 +92,7 @@ struct CallLayouts {
     if (!members) return {};
     ElementLayout result{base, stride, std::move(members), element_origin, {}, forward_words,
                          index_uses};
+    if (same_subobjects) result.subobjects = inherited->subobjects;
     if (local) {
       if (local->index.width) return {};
       prefixes.push_back(*local);
