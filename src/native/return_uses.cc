@@ -45,10 +45,15 @@ bool ValidIndex(AddressIndex index) {
 void ReturnUseIndex::Group::Coordinates(std::uint64_t stride, std::int64_t displacement,
                                         bool forward, AddressIndex outer) {
   if (!ValidIndex(outer) || (outer.width && !stride)) conflict = true;
-  if (coordinates && (summary.stride != stride || summary.displacement != displacement ||
-                      summary.outer_stride != outer.Stride()))
+  // Fixed accesses are relative to the returned address. Defer classification
+  // as a record or header until all consumers have supplied their coordinates.
+  if (!stride) {
+    fixed_origin = true;
+    return;
+  }
+  if (summary.stride && (summary.stride != stride || summary.displacement != displacement ||
+                         summary.outer_stride != outer.Stride()))
     conflict = true;
-  coordinates = true;
   summary.stride = stride;
   summary.outer_stride = outer.Stride();
   summary.displacement = displacement;
@@ -77,7 +82,8 @@ void ReturnUseIndex::Group::Forward(const LocalAddressUse& use) {
     }
     if (shape->index.width || shape->index.coefficient) ObserveIndex(shape->index, use.index);
     else ObserveIndex(use.index);
-    if (!conflict) append(runs, shape->members, shape->displacement);
+    const bool indexed = shape->index.width || use.index.width;
+    if (!conflict) append(indexed ? runs : prefixes, shape->members, shape->displacement);
     return;
   }
   const auto& elements = std::get<ElementLayout>(use.layout);
@@ -124,7 +130,10 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
     it->second.used = true;
     group.ObserveIndex(use.index);
     if (!native::detail::MemberRange(use.member, 0, use.index)) group.conflict = true;
-    if (!group.conflict) group.summary.members.push_back(use.member);
+    if (!group.conflict) {
+      auto& fields = use.index.width ? group.summary.members : group.summary.prefix;
+      fields.push_back(use.member);
+    }
   }
   for (const auto& use : source.local_address_uses) {
     const auto it = origins.find(use.definition);
@@ -137,11 +146,12 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
     if (!origin.used) origin.group->incomplete = true;
 }
 
-void ReturnUseIndex::Group::FinishLayout() {
+namespace {
+bool CoalesceDirect(AddressMembers& fields) {
   // Coalesce equal intervals and validate each independent coordinate
   // before combining immutable, translated target runs. The synthetic
   // index is only a stride bound; no caller's physical register escapes.
-  auto& fields = summary.members;
+  if (fields.size() < 2) return true;
   std::ranges::sort(fields, {}, &AddressMember::displacement);
   std::size_t count = 0;
   std::int64_t end = 0;
@@ -151,14 +161,27 @@ void ReturnUseIndex::Group::FinishLayout() {
       fields[count - 1].Include(field);
       continue;
     }
-    if (field.displacement < end) {
-      conflict = true;
-      break;
-    }
+    if (field.displacement < end) return false;
     end = field.displacement + field.bits / 8;  // MemberRange checked on insertion.
     fields[count++] = field;
   }
   fields.resize(count);
+  return true;
+}
+}  // namespace
+
+void ReturnUseIndex::Group::FinishLayout() {
+  auto& fields = summary.members;
+  if (!summary.stride) {
+    fields.swap(summary.prefix);
+    runs.swap(prefixes);
+  } else if (fixed_origin && (summary.outer_stride || !forward_words || summary.displacement <= 0)) {
+    // A fixed access cannot follow a selected slice or an unbounded index.
+    conflict = true;
+  }
+  if (!conflict && (!CoalesceDirect(fields) || !CoalesceDirect(summary.prefix))) conflict = true;
+  if (!conflict && !summary.prefix.empty())
+    prefixes.push_back({0, 0, {}, std::make_shared<const AddressMembers>(std::move(summary.prefix)), false});
   if (!conflict && !runs.empty()) {
     if (!fields.empty())
       runs.push_back({0, 0, {}, std::make_shared<const AddressMembers>(std::move(fields)), false});

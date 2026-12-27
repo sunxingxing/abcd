@@ -46,7 +46,7 @@ class ReturnUseIndex {
   struct Group {
     ReturnUseSummary summary;
     std::vector<ParameterLayout> runs, prefixes;
-    bool coordinates = false, incomplete = false, conflict = false;
+    bool fixed_origin = false, incomplete = false, conflict = false;
     bool forward_words = true;
     void Coordinates(std::uint64_t stride, std::int64_t displacement, bool forward,
                      AddressIndex outer);

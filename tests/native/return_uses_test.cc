@@ -246,6 +246,40 @@ void CheckForwardedArrays() {
   rejected(Summarize({Forwarded(last)}), ReturnLayout::kIncompatible);
 }
 
+void CheckDistributedHeader() {
+  Source header{};
+  header.returned_addresses = {{0, 0, 0}};
+  header.local_dereferences = {{0, 4, {4, 32, true, false}}};
+  const auto writer = Forwarded(Fields(4, {{0, 32, false, true}}));
+  ElementLayout data{1, 16, Fields(0, {total}).members, 16, {}, true};
+  const auto array = Forwarded(data);
+  for (const auto& result : {Summarize({header, writer, array}), Summarize({array, writer, header})}) {
+    Check(result.layout == ReturnLayout::kArray && result.displacement == 16 &&
+          result.stride == 16 && result.prefix == AddressMembers{{4, 32, true, true}} &&
+          result.members == AddressMembers{total});
+    CheckPrefixView(result);
+  }
+  auto same = array;
+  same.local_dereferences = header.local_dereferences;
+  CheckPrefixView(Summarize({same}));
+  data.prefix = Fields(0, {word}).members;
+  Check(Summarize({header, Forwarded(data)}).prefix == AddressMembers{word, {4, 32, true, false}});
+
+  auto incompatible = [](const ReturnUseSummary& row) {
+    Check(row.layout == ReturnLayout::kIncompatible && !row.stride && !row.displacement &&
+          !row.outer_stride && row.prefix.empty() && row.members.empty());
+  };
+  incompatible(Summarize({header, Forwarded(data, forward)}));
+  incompatible(Summarize({array, Forwarded(Fields(14, {word}))}));
+  incompatible(Summarize({header, array, Forwarded(Fields(6, {word}))}));
+  data.forward_word_indices = false;
+  data.prefix.reset();
+  incompatible(Summarize({Forwarded(data), header}));
+  data.forward_word_indices = true;
+  data.displacement = INT64_MAX - 15 - 16LL * UINT32_MAX;
+  incompatible(Summarize({writer, Forwarded(data)}));
+}
+
 void CheckSlices() {
   constexpr AddressIndex outer{1, 32, false, 8};
   constexpr AddressIndex reverse{2, 64, false, 0 - std::uint64_t{8}};
@@ -447,6 +481,7 @@ int main() {
   CheckFixed();
   CheckArrays();
   CheckForwardedArrays();
+  CheckDistributedHeader();
   CheckSlices();
   CheckConflicts();
   CheckIncomplete();

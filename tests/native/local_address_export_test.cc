@@ -143,6 +143,9 @@ constexpr Example examples[] = {
     {"header_base", "add x0,x0,#96\nret"},
     {"returned_header", "str x30,[sp,#-16]!\nbl header_base\nmov x7,x0\nmov w2,#0\n"
                         "mov w4,#1\nldr x30,[sp],#16\nb header_elements"},
+    // A separate caller reads only the first word. Its evidence belongs
+    // to the result header, never to the independently indexed element.
+    {"header_count", "str x30,[sp,#-16]!\nbl header_base\nldr w0,[x0]\nldr x30,[sp],#16\nret"},
     {"header_elements", "ldr w8,[x7,#4]\nadd x6,x7,#8\nb forward_elements"},
     {"forward_elements", "stp x19,x20,[sp,#-32]!\nstr x30,[sp,#16]\nmov x19,x6\nmov w20,w4\n"
                          "add x1,x19,w2,uxtw #4\nbl unsigned_half\nadd x1,x19,w20,uxtw #4\n"
@@ -442,6 +445,7 @@ void CheckExport(const string& cli) {
       {"returned_member", Json::array({result(4, "member_base")})},
       {"returned_offset", Json::array({result(4, "offset_base")})},
       {"returned_header", Json::array({result(4, "header_base")})},
+      {"header_count", Json::array({result(4, "header_base")})},
       {"returned_double", Json::array({result(4, "double_base")})},
       {"returned_slices", Json::array({result(4, "slice_base")})},
       {"mixed_single", Json::array({result(4, "mixed_base")})},
@@ -511,6 +515,7 @@ void CheckExport(const string& cli) {
   const std::map<string, Json> sites{
       {"nested_pointer", Json::array({site(0, 4, field(8, 64, "address"))})},
       {"returned_fields", Json::array({site(4, 8, field(0, 32)), site(4, 12, field(8, 64))})},
+      {"header_count", Json::array({site(4, 8, field(0, 32))})},
       {"returned_index", Json::array({indexed_word})},
       {"array_word", Json::array({indexed_word})},
       {"array_signed", Json::array({signed_word})},
@@ -564,9 +569,10 @@ void CheckExport(const string& cli) {
         {"unclassified", 0}, {"layout", "array"}, {"stride_bytes", 16},
         {"displacement", 24}, {"members", Json::array({half})}}},
       {"header_base",
-       {{"sites", Json::array({observation("returned_header", 4)})},
+       {{"sites", Json::array({observation("returned_header", 4), observation("header_count", 4)})},
         {"unclassified", 0}, {"layout", "array"}, {"stride_bytes", 16},
-        {"displacement", 8}, {"prefix", prefix}, {"members", Json::array({half})}}},
+        {"displacement", 8}, {"prefix", Json::array({field(0, 32), field(4, 32)})},
+        {"members", Json::array({half})}}},
       {"double_base",
        {{"sites", Json::array({observation("returned_double", 4)})},
         {"unclassified", 0}, {"layout", "array"}, {"outer_stride_bytes", 16}, {"stride_bytes", 2},
