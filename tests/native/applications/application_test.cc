@@ -4,6 +4,7 @@
 #include "../quality/contract.h"
 #include "cli_fixture.h"
 #include "open_trace.h"
+#include "readability.h"
 #include "route_reference.h"
 
 #include <array>
@@ -672,6 +673,7 @@ int main(int argc, char** argv) try {
                 << '/' << result.at("business_total") << std::endl;
       report["variants"].push_back(std::move(result));
     }
+  readability::Assess(report, tools.native / "applications");
   std::ofstream out;
   out.exceptions(std::ios::failbit | std::ios::badbit);
   out.open(path);
