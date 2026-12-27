@@ -1167,6 +1167,16 @@ native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
     op.predicate_logic = action;
     return op;
   }
+  // PUNPKLO/HI widen B predicate bits to H groups. Bit 16 selects
+  // the source half, not a second register or a fixed vector width.
+  if ((w & 0xfffefe10u) == 0x05304000u) {
+    if (!features.scalable_vectors) return fail("requires_sve");
+    Operation op{Op::kScalablePredicateUnpack, 0, w & 15, (w >> 5) & 15};
+    op.data_view = op.left_view = native::RegisterView::kScalablePredicate;
+    op.element_bits = 16;
+    op.upper_half = (w & (1u << 16)) != 0;
+    return op;
+  }
   // REV Pd.T, Pn.T reverses whole predicate groups across the active VL.
   if ((w & 0xff3ffe10u) == 0x05344000u) {
     if (!features.scalable_vectors) return fail("requires_sve");

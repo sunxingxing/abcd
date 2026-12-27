@@ -1,5 +1,13 @@
 # 可扩展谓词排列
 
+## 单源解包
+
+非流式 SVE 的 `PUNPKLO Pd.H, Pn.B` 和 `PUNPKHI Pd.H, Pn.B` 共用掩码 `0xfffefe10` 和匹配值 `0x05304000`。第 16 位选择源谓词的低半或高半。分界由运行时向量长度决定。先读取整个源谓词，再将所选半部的每一位依次写入目标偶数位，奇数位清零。源和目标可重叠，不改变条件标志、通用寄存器或向量寄存器。
+
+[单源测试框架](../../tests/native/sve_predicate_unary.h)与反转指令共享解码和执行证据采集。[解包测试](../../tests/native/sve_predicate_unpack_test.cc)对 512 个编码做三种配置检查，共 1536 项，另检查相邻编码。执行参考模型逐位取值，独立于实现中的半字节查表。64 个编码、5 组输入、19 组 CPU 与向量长度、两种端序共 12160 次执行对照通过。
+
+在构建目录运行 `./native_sve_predicate_unpack_test ./abcd clang++ "$include" "$reverse_report" "$unpack_report"`，参数依次指向项目头文件目录、已含反转证据的报告和新报告路径。本轮输出为 `artifacts/elf/logs/arm64-coverage-sve-predicate-unpack.json`。在 2026-03 清单中，仅 `punpklo_p_p_` 与 `punpkhi_p_p_` 从未验证变为部分验证。SVE 共 829 种形式，其中 44 种部分验证，785 种未验证。流式运行状态仍缺证据。
+
 ## 单源反转
 
 非流式 SVE 的 `REV Pd.T, Pn.T` 对应 Arm ARM64 指令清单 2026-03 的 `rev_p_p_`。掩码为 `0xff3ffe10`，匹配值为 `0x05344000`。位 23 至 22 选择 B、H、S、D。只读取一个 P 源，按当前向量长度反转元素顺序，组内各位顺序保持不变。复用 `native::LanePermutation`，源索引为元素数减一再减目标索引。读取长度或输入失败时不写目标。就地操作先完成所有读取再写回，不修改条件标志或同编号的其他寄存器组。

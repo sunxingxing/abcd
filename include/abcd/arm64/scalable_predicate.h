@@ -108,6 +108,23 @@ class ScalablePredicate {
     return result;
   }
 
+  static ScalablePredicate Unpack(unsigned vector_bits, bool upper,
+                                  std::span<const std::uint8_t> input) {
+    ScalablePredicate result;
+    result.size_ = ScalablePredicateBytes(vector_bits, {input});
+    const auto half = result.size_ / 2;
+    // Each source nibble supplies four two-bit groups with clear high bits.
+    constexpr std::array<std::uint8_t, 16> spread{
+        0x00, 0x01, 0x04, 0x05, 0x10, 0x11, 0x14, 0x15,
+        0x40, 0x41, 0x44, 0x45, 0x50, 0x51, 0x54, 0x55};
+    for (unsigned i = 0; i < half; ++i) {
+      const auto byte = input[(upper ? half : 0) + i];
+      result.bytes_[2 * i] = spread[byte & 15];
+      result.bytes_[2 * i + 1] = spread[byte >> 4];
+    }
+    return result;
+  }
+
   static ScalablePredicate Permute(unsigned vector_bits, unsigned element_bits,
                                    native::LanePermutation permutation,
                                    std::span<const std::uint8_t> left,

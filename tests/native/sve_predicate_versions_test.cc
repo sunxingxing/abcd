@@ -111,6 +111,12 @@ string EncodingBytes() {
         emit("rev " + Predicate(pd, size) + "," + Predicate(pn, size),
              0x05344000u | (size << 22) | (pn << 5) | pd);
   Require(unique.size() == 43680, "predicate reverse inventory");
+  for (unsigned high : {0u, 1u})
+    for (unsigned pn = 0; pn < 16; ++pn)
+      for (unsigned pd = 0; pd < 16; ++pd)
+        emit((high ? "punpkhi " : "punpklo ") + Predicate(pd, 1) + "," + Predicate(pn, 0),
+             0x05304000u | (high << 16) | (pn << 5) | pd);
+  Require(unique.size() == 44192, "predicate unpack inventory");
   source.close();
   return expected;
 }

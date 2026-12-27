@@ -3475,13 +3475,18 @@ native::Result Render(const native::StructuredFunction& function) {
              "    s.n = flags.n;\n    s.z = flags.z;\n    s.c = flags.c;\n    s.v = false;\n");
       };
       const bool permutation = o.PermutesScalablePredicates();
-      const bool unary = o.op == Op::kScalablePredicateReverse;
-      const string first = permutation ? "left" : "mask";
+      const bool unpack = o.op == Op::kScalablePredicateUnpack;
+      const bool unary = unpack || o.op == Op::kScalablePredicateReverse;
+      const string first = permutation || unpack ? "left" : "mask";
       emit("  {\n    const auto vector_bits = s.sve_vector_bits();\n"
            "    const auto " + first + " = " + read(o.left) + ";\n");
       if (!unary)
         emit("    const auto operand = " + (o.left == o.right ? first : read(o.right)) + ";\n");
-      if (permutation) {
+      if (unpack) {
+        emit("    const auto result = abcd::arm64::ScalablePredicate::Unpack(vector_bits, " +
+             string(o.upper_half ? "true" : "false") + ", left);\n    s.write_sve_predicate(" +
+             to_string(o.dst) + ", result);\n");
+      } else if (permutation) {
         emit("    const auto result = abcd::arm64::ScalablePredicate::Permute(vector_bits, " +
              to_string(o.element_bits) + ", " + LanePermutationExpression(o.Permutation()) +
              (unary ? ", left" : ", left, operand") + ");\n    s.write_sve_predicate(" +
