@@ -412,6 +412,8 @@ struct StatefulPlan {
   // Later effects can fault and observe the completed definition.
   bool publish_at_definition = false;
   bool declare_at_definition = false;
+  // Only a pure register expression may cross stack restoration.
+  bool direct_return = false;
   // Every normal exit transfers its pending result to the same adapter.
   bool forward_tail_result = false;
   bool AdapterCommitsResult() const {

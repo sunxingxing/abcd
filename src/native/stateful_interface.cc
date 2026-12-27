@@ -5,6 +5,7 @@
 
 #include "abcd/native/register_access.h"
 #include "condition_values.h"
+#include "scalar_transfer.h"
 
 namespace abcd::native {
 namespace {
@@ -42,7 +43,7 @@ bool ScalarResult(const Operation& op, unsigned result) {
 // A physical last write is a reaching definition only if every path to
 // the sole return executes it. Never move publication past a later observer.
 void PlanNamedResult(const Flow& flow, const ControlLayout& layout, StatefulPlan& plan,
-                     std::size_t after_last_write) {
+                     std::size_t after_last_write, const RegisterRoles& roles) {
   const auto result = plan.signature.result_register;
   bool publish = false;
   const auto end = flow.graph.size();
@@ -75,7 +76,12 @@ void PlanNamedResult(const Flow& flow, const ControlLayout& layout, StatefulPlan
   }
   plan.named_result = site;
   plan.publish_at_definition = publish;
-  plan.declare_at_definition = publish && flow.leaders == 1 && !flow.graph.front().leader;
+  const bool linear = flow.leaders == 1 && !flow.graph.front().leader;
+  // The suffix can only change SP. Keep faulting loads at their original
+  // evaluation point even when the adapter owns the final register write.
+  plan.direct_return = linear && !publish && !plan.Aliases(result) &&
+                       detail::ScalarTransfer::Describe(op, roles).has_value();
+  plan.declare_at_definition = linear && !plan.direct_return;
 }
 }  // namespace
 
@@ -294,7 +300,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
       (plan.references & (layout.addresses.Registers() | layout.index_inputs | entry_initializers)))
     return {};
   if (!earlier_return) {
-    PlanNamedResult(flow, layout, plan, after_last_write);
+    PlanNamedResult(flow, layout, plan, after_last_write, roles);
     // incoming is unioned at every join. Its absence at the return proves
     // initialization even for a zero-trip loop or a single-arm override.
     if (!plan.named_result && joinable && !forwards_entry && !plan.Aliases(convention.result) &&

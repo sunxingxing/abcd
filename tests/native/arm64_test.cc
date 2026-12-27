@@ -9266,8 +9266,16 @@ void TestCallIndex() {
           std::string::npos);
     CHECK(local.text.find("s.x2 = stack_16_value3;") != std::string::npos);
     CHECK(local.stateful.inputs == 2 && local.adapter_commits_result);
-    CHECK(local.text.find("result = stack_16_value3 * stack_16_value3;") != std::string::npos);
-    CHECK(local.text.find("s.sp = s.sp + 16ull;\n  return result;") != std::string::npos);
+    CHECK(local.text.find("u64 result;") == std::string::npos);
+    CHECK(local.text.find("s.sp = s.sp + 16ull;\n  return stack_16_value3 * stack_16_value3;") !=
+          std::string::npos);
+    constexpr std::uint8_t stack_load[] = {
+        0xff, 0x43, 0, 0xd1, 0xe1, 3, 0, 0xf9, 0xe0, 3, 0x40, 0xf9,
+        0xff, 0x43, 0, 0x91, 0xc0, 3, 0x5f, 0xd6};
+    const auto faulting = recover_leaf(stack_load);
+    const auto load_site = faulting.text.find("const u64 result = s.load_le<64>(");
+    const auto cleanup = faulting.text.find("s.sp = s.sp + 16ull;\n  return result;");
+    CHECK(load_site < cleanup && cleanup != std::string::npos);
 
     // Save X1 and X4 in adjacent slots. CBZ X3 selects which one feeds X2.
     constexpr std::uint8_t stack_phi[] = {

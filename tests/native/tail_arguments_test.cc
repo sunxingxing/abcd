@@ -774,7 +774,7 @@ void CheckLinearLoad(const string& source, bool byte) {
   Require(publish != string::npos && publish == source.find(';', definition), source);
   const string operand = byte ? "u64(value3)" : "value3";
   const auto after = source.find("const u64 value4 = " + operand + " + value2;\n  s.x1 = value4;");
-  const auto last_use = source.find("result = value4 ^ " + operand + ";");
+  const auto last_use = source.find("return value4 ^ " + operand + ";");
   Require(publish < after && after < last_use && last_use != string::npos, source);
   Require(source.rfind("value1") < load && source.find("value4") > load, source);
 }
@@ -835,9 +835,9 @@ void CompareStackReload(bool byte, const char* cli, const char* compiler, const 
               string::npos, source);
   const auto publish = code.find(";s.x2=" + name + ";", load);
   const string operand = byte ? "u64(" + name + ")" : name;
-  const auto use = code.find("result=" + operand + "+input1;");
+  const auto use = code.find("s.sp=s.sp+16ull;return" + operand + "+input1;");
   Require(entries.at(0).at("stateful_interface").at("adapter_commits_result") &&
-          code.find("returnresult;") < code.find("s.x0=effect_0(") &&
+          use < code.find("s.x0=effect_0(") &&
           code.find("s.x0=effect_0(") != string::npos, source);
   Require(publish == code.find(';', load) && publish < use && use != string::npos, source);
 
@@ -1445,9 +1445,16 @@ void CompareStore(const StoreCase& test, bool tail, const char* cli, const char*
 
   if (expression) {
     const auto publish = source.find("s.x1 = ");
-    const auto store = source.find("s.store_le<" + std::to_string(test.bytes * 8) + ">(");
+    const auto width = std::to_string(test.bytes * 8);
+    const auto store = source.find(".store_le");
+    if (test.index_bits) {
+      Require(source.find("GuestArray<" + width + "> array3{address3};") < publish &&
+              source.find("array3[u64(u32(index2))].store_le(s, value1);") < store, source);
+    } else {
+      Require(source.find("s.store_le<" + width + ">(") < store, source);
+    }
     Require(source.find(signature) < publish && publish < store && store < source.find(adapter) &&
-            publish == source.rfind("s.x1 = ") && store == source.rfind("s.store_le<"), source);
+            publish == source.rfind("s.x1 = ") && store == source.rfind(".store_le"), source);
     const auto body = source.substr(source.find(signature) + signature.size(),
                                     store - source.find(signature) - signature.size());
     Require(body.find("input0") != string::npos &&
@@ -1618,7 +1625,7 @@ void CheckMemoryBindings(const char* cli) {
     return text;
   };
   check(0, {"const u32 value1", "value2 = u64(value1) ^ input1;", "s.x0 = value2;",
-            "s.store_le<64>(address3, value2,", "result = value2 - 3ull + input1;"});
+            "s.store_le<64>(address3, value2,", "return value2 - 3ull + input1;"});
   for (unsigned index : {1u, 2u}) {
     const auto selection = index == 1
         ? "const u64 value4 = (input2 == 0) ? input0 - 1ull : u32(input0) + 1u;"
@@ -1629,7 +1636,8 @@ void CheckMemoryBindings(const char* cli) {
             text.find("s.x0 = value4;") == string::npos, text);
   }
   check(3, {"value1 = input0 + 7ull;", "s.x0 = value1;", "s.store_le", "result = value1 - 1ull + input1;"});
-  const auto reload = check(4, {"value3 = input0 + 1ull;", "value3 = s.load_le",
+  const auto reload = check(4, {"field3.store_le(s, input1);", "value3 = input0 + 1ull;",
+                                "value3 = field3.load_le(s);",
                                 "result = value3 - 1ull + input1;"});
   Require(reload.find("s.x0 = value3;") == string::npos, reload);
   check(5, {"value1 = value1 - 1ull;", "while (value1 != 0);", "s.store_le"});
@@ -1801,10 +1809,18 @@ void CompareForwardedRead(const ForwardedReadCase& test, const char* cli, const 
   const string prototype = "(RegisterState&, u64" + types + ");";
   Require(outer.find(type + "read_1" + prototype) != string::npos, outer);
   Require(wrapper.find(type + "read_2" + prototype) != string::npos, wrapper);
-  const auto access = leaf.find("s.load_le<" + std::to_string(test.load_bits) + ">(");
+  const auto width = std::to_string(test.load_bits);
+  const auto access = leaf.find(".load_le");
+  if (leaf.find("GuestArray<") != string::npos) {
+    Require(indexed && leaf.find("GuestArray<" + width + "> array3{address3};") < access &&
+            leaf.find("array3[") < access && leaf.find("index4", leaf.find("array3[")) < access &&
+            leaf.find("].load_le(s)") + 1 == access, leaf);
+  } else {
+    Require(leaf.find("s.load_le<" + width + ">(") < access, leaf);
+  }
   const auto commit = leaf.find("s.x0 = read_2(s, s.x3" + argument + ");");
   Require(leaf.find(type + "read_2" + signature) < access && access < commit &&
-          commit != string::npos && leaf.find("s.load_le<") == leaf.rfind("s.load_le<") &&
+          commit != string::npos && access == leaf.rfind(".load_le") &&
           leaf.find("s.x0 = ") == commit && leaf.rfind("s.x0 = ") == commit, leaf);
   if (!test.operations.empty()) {
     const auto begin = leaf.find(';', access);

@@ -45,7 +45,7 @@ const std::array<Probe, 4> probes{{
     {"clz w0,w0\nadd x0,x0,x1\ncmp x0,x1\nrev x0,x0\nsub x0,x0,x1",
      {"const u32 value1", "const u64 value2 = u64(value1) + input1;", "s.x0 = value2;",
       "sub_flags(s, value2, input1);", "const u64 value4 = byteswap(value2);",
-      "result = value4 - input1;", "return result;"},
+      "return value4 - input1;"},
      {"scalar_", "byteswap(s.x0)", "sub_flags(s, s.x0", "value3"}},
 }};
 

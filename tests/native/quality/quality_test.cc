@@ -2679,7 +2679,7 @@ int Main(int argc, char** argv) {
   const auto& syntax = pointees.at("lexical").at("body");
   Require(syntax.at("goto") == 0 && syntax.at("array_subscripts") == 18 &&
               syntax.at("field_references") == 134 && syntax.at("address_views") == 78 &&
-              syntax.at("local_declarations") == 406 && syntax.at("state_register_reads") == 0 &&
+              syntax.at("local_declarations") == 358 && syntax.at("state_register_reads") == 0 &&
               syntax.at("state_register_writes") == 294,
           "unexpected pointer view syntax " + syntax.dump());
   const auto& mutations_group = report.at("field_mutations");

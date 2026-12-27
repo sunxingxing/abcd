@@ -2805,7 +2805,7 @@ native::Result Render(const native::StructuredFunction& function) {
   const auto& stateful = plan.stateful.signature;
   if (stateful.result_bits) {
     if (plan.stateful.named_result || plan.stateful.joined_result) {
-      if (!plan.stateful.declare_at_definition)
+      if (!plan.stateful.declare_at_definition && !plan.stateful.direct_return)
         emit(stateful.result_bits == 64 ? "  u64 result;\n" : "  u32 result;\n");
       return_statement = "return result;\n";
     } else {
@@ -3665,7 +3665,9 @@ native::Result Render(const native::StructuredFunction& function) {
         emit("  " + Reg(o.dst, 64) + " = " + LocalName(function, i + 1) + ";\n");
       continue;
     }
-    const bool direct_return = !plan.scalars.bindings.empty() && plan.scalars.bindings[i].direct_return;
+    const bool direct_return =
+        (plan.stateful.direct_return && plan.stateful.named_result == i) ||
+        (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].direct_return);
     auto statement = Assignment(o, function, i, pending, &folded, direct_return, &argument_arrays);
     if (!folded.text.empty())
       return Failure{point.Word(i) * 4, "unconsumed_scalar", artifact::Stage::kRender};
