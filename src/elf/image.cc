@@ -130,7 +130,9 @@ struct Parser {
   struct Relocation {
     unsigned span = 0;
     bool tail = false;
+    bool duplicate = false;
     std::optional<artifact::SectionOffset> call;
+    U32 symbol_table = 0, symbol_index = 0;
   };
   std::map<Key, Relocation> relocations;
   static bool OrdinaryCode(const Section& section) {
@@ -163,9 +165,15 @@ struct Parser {
     return {};
   }
   void AddRelocation(U32 domain, U64 address, U32 type,
-                     std::optional<artifact::SectionOffset> call = {}) {
+                     std::optional<artifact::SectionOffset> call = {},
+                     U32 symbol_table = 0, U32 symbol_index = 0) {
     auto& entry = relocations[{domain, address}];
+    entry.duplicate |= entry.span != 0;
     entry.call = entry.span ? std::nullopt : call;
+    if (entry.call) {
+      entry.symbol_table = symbol_table;
+      entry.symbol_index = symbol_index;
+    }
     entry.tail = type == 282;
     entry.span = std::max(entry.span, FixupBytes(type));
   }
@@ -625,9 +633,15 @@ struct Parser {
         if (!index || !verified_symbols) continue;
         auto symbol = std::ranges::lower_bound(
             imports, index, {}, &artifact::UndefinedSymbol::index);
-        if (symbol != imports.end() && symbol->index == index)
+        if (symbol != imports.end() && symbol->index == index) {
+          if (address == kJumpRel && fixup == DynamicFixup::kJumpSlot && !(at % 8) &&
+              !r.Get(*offset + pos + 16, 8) && !sections.empty() &&
+              (symbol->kind == artifact::SymbolKind::kFunction ||
+               symbol->kind == artifact::SymbolKind::kUnknown))
+            out.procedure_slots.push_back(writes.size());
           writes.push_back({index, {at}, type, FixupBytes(type),
                             std::bit_cast<std::int64_t>(r.Get(*offset + pos + 16, 8))});
+        }
       }
       return true;
     };
@@ -640,6 +654,35 @@ struct Parser {
   }
 
   bool Relative() const { return out.kind == Kind::kObject; }
+  void IndexProcedureSlots() {
+    if (out.procedure_slots.empty()) return;
+    if (!out.module || !out.module->import_writes) {
+      out.procedure_slots.clear();
+      return;
+    }
+    const auto& writes = *out.module->import_writes;
+    const auto slot = [&](std::size_t id) { return writes[id].destination.value; };
+    // The loader view was matched against section fixups. Reject partial
+    // overlaps and duplicates even when the other write has no symbol.
+    std::erase_if(out.procedure_slots, [&](std::size_t id) {
+      const auto address = slot(id);
+      auto it = relocations.lower_bound({0, FirstPossibleFixup(address)});
+      bool found = false;
+      for (; it != relocations.end() && !it->first.first; ++it) {
+        const auto at = it->first.second;
+        if (at < address && address - at >= it->second.span) continue;
+        if (at > address && at - address >= 8) break;
+        if (at != address || it->second.duplicate || it->second.span != 8) return true;
+        found = true;
+      }
+      return !found;
+    });
+    if (out.procedure_slots.empty()) return;
+    std::ranges::sort(out.procedure_slots, {}, slot);
+    for (const auto& [address, segment] : loads)
+      if ((segment.flags & 3) == 1 && segment.filesz)
+        out.linkage_code.push_back({address, r.Range(segment.file, segment.filesz)});
+  }
   void Headers() {
     Require(r.Get(20, 4) == 1 && r.Get(52, 2) == 64, "header_version_or_size");
     Require(r.Get(18, 2) == 183, "unsupported_machine");
@@ -872,7 +915,7 @@ struct Parser {
           if ((type == 282 || type == 283) && s.type == 4 && !(at % 4) &&
               Contains(sections[s.info].size, at, 4))
             call = LocalCall(symbols, info >> 32, r.Get(s.file + off + 16, 8));
-          AddRelocation(s.info, at, type, call);
+          AddRelocation(s.info, at, type, call, s.link, static_cast<U32>(info >> 32));
         } else {
           if (s.info) {
             const auto& target = sections[s.info];
@@ -1308,7 +1351,8 @@ struct Parser {
           unresolved = true;
           break;
         }
-        f.calls.push_back({at - start, *fixup.call, fixup.tail});
+        f.calls.push_back({at - start, *fixup.call, fixup.tail,
+                           fixup.symbol_table, fixup.symbol_index});
       }
       if (unresolved) {
         refuse("unresolved_relocation");
@@ -1342,6 +1386,22 @@ struct Parser {
   }
 };
 }  // namespace
+
+artifact::Bytes Object::CodeAt(std::uint64_t address) const {
+  const auto next = std::ranges::upper_bound(linkage_code, address, {}, &artifact::CodeWindow::address);
+  if (next == linkage_code.begin()) return {};
+  const auto& window = *std::prev(next);
+  const auto offset = address - window.address;
+  return offset < window.bytes.size() ? window.bytes.subspan(offset) : artifact::Bytes{};
+}
+
+const artifact::ImportWrite* Object::ProcedureSlot(std::uint64_t address) const {
+  if (procedure_slots.empty()) return nullptr;
+  const auto& writes = *module->import_writes;
+  const auto slot = [&](std::size_t id) { return writes[id].destination.value; };
+  const auto it = std::ranges::lower_bound(procedure_slots, address, {}, slot);
+  return it != procedure_slots.end() && slot(*it) == address ? &writes[*it] : nullptr;
+}
 
 bool Matches(artifact::Bytes bytes) {
   constexpr std::uint8_t magic[]{127, 'E', 'L', 'F'};
@@ -1404,7 +1464,10 @@ std::variant<Object, Error> Parse(artifact::Bytes bytes) {
         if ((segment.flags & 4) && !(segment.flags & 1) && segment.filesz)
           parser.out.image.data_windows.push_back({address, r.Range(segment.file, segment.filesz)});
     }
-    if (stable) parser.EntryWindows();
+    if (stable) {
+      parser.EntryWindows();
+      parser.IndexProcedureSlots();
+    } else parser.out.procedure_slots.clear();
     return std::move(parser.out);
   } catch (const Error& error) {
     return error;

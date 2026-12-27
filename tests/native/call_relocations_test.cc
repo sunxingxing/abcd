@@ -104,6 +104,16 @@ local_target:
       continue;
     }
     const auto source = Source(output, row);
+    const auto& calls = row.at("call_summary").at("calls");
+    Require(calls.size() == test.calls, context);
+    for (const auto& edge : calls) {
+      Require(edge.at("address_domain") == "section" && !edge.contains("target_va") &&
+              edge.at("target_section") == entries.at("local_target").at("section") &&
+              edge.at("target_offset") == entries.at("local_target").at("offset") &&
+              edge.at("target_evidence") == "relocation" &&
+              edge.at("link_symbol").at("table") != 0 && edge.at("link_symbol").at("index") != 0 &&
+              edge.at("entry_symbol") == "local_target", context);
+    }
     Require(Count(source, "s.require_direct_call(") == test.calls && Count(source, assignment) == test.calls,
             context + "\n" + source);
   }

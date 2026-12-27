@@ -6,6 +6,7 @@
 
 #include "abcd/abi/aapcs64.h"
 #include "abcd/abi/linux_arm64.h"
+#include "abcd/abi/sysv_arm64.h"
 #include "abcd/arm64/decode.h"
 #include "abcd/artifact/frontend.h"
 #include "abcd/artifact/return_uses.h"
@@ -14,15 +15,15 @@
 
 namespace abcd::artifact {
 namespace {
-template <class Policy, auto DefineFunction, auto DefineChecked, auto DefineReturnView>
+template <class Policy, auto DefineFunction, auto DefineChecked, auto DefineReturnView, class Linkage>
 class NativeBackend final : public Backend {
  public:
   NativeBackend(const Image& image, Description description,
-                native::Target target, native::AddressModel model)
+                native::Target target, native::AddressModel model, const Linkage& linkage)
       : image_(image),
         description_(description),
         target_(target),
-        model_(model) {}
+        model_(model), linkage_(linkage) {}
   Description Describe() const override { return description_; }
   std::span<const Function> Functions() const override {
     return image_.functions;
@@ -30,6 +31,7 @@ class NativeBackend final : public Backend {
   Result Recover(std::size_t index, std::vector<FunctionArgument>* arguments,
                  RecoveryEvidence* evidence) const override {
     auto result = Calls().Recover(index, arguments, Policy::scalar.inputs, image_.data_windows, evidence);
+    if (evidence) linkage_(evidence->summary);
     if (auto* source = std::get_if<Source>(&result))
       DefineFunction(*source, index);
     return result;
@@ -76,6 +78,7 @@ class NativeBackend final : public Backend {
   const Description description_;
   const native::Target target_;
   const native::AddressModel model_;
+  const Linkage& linkage_;
   mutable std::once_flag initialize_;
   mutable std::optional<native::CallIndex> calls_;
 };
@@ -108,15 +111,24 @@ class ElfFactory final : public FrontendFactory {
     if (!object.code_windows.empty())
       object.image.functions = native::DiscoverFunctions(
           object.code_windows, object.entry, target, model);
+    const auto linkage = [&](CallSummary& summary) {
+      if (object.procedure_slots.empty()) return;
+      for (auto& call : summary.calls) {
+        if (!call.address || call.function || call.preemptible) continue;
+        const auto at = call.address->value;
+        if (const auto slot = abi::ProcedureLinkageSlot(object.CodeAt(at), at, target.decode))
+          call.imported = object.ProcedureSlot(*slot);
+      }
+    };
     const NativeBackend<abi::Aapcs64, arm64::DefineFunction, arm64::DefineChecked,
-                        arm64::DefineReturnView> backend(
+                        arm64::DefineReturnView, decltype(linkage)> backend(
         object.image,
         {Format(), "arm64",
          object.code_windows.empty() ? "sized_function_symbols"
                                      : "entry_control_flow",
          profile, 64, static_cast<unsigned>(object.kind),
          object.image.data_order, object.entry, object.module ? &*object.module : nullptr},
-        target, model);
+        target, model, linkage);
     return visitor(backend);
   }
 };

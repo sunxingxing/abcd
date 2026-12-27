@@ -309,6 +309,12 @@ void DynamicImages(const Tools& tools, bool register_call) {
     const auto rows = Export(tools, name, name + "-out", 0);
     Require(rows.size() == 2 && rows.at(0).at("symbol") == "outer" && rows.at(1).at("symbol") == "inner",
             name + ": " + rows.dump());
+    const auto& edge = rows.at(0).at("call_summary").at("calls").at(0);
+    Require(edge.at("address_domain") == "image" && edge.at("target_va") == rows.at(1).at("va") &&
+            edge.at("target_source") == (register_call ? "indirect" : "direct") &&
+            edge.at("target_evidence") == (register_call ? "register_dataflow" : "encoded_displacement") &&
+            edge.at("function") == 1 && edge.at("entry_symbol") == "inner" &&
+            !edge.contains("link_symbol"), edge.dump());
     const auto source = Recovered(name + "-out", rows);
     Require(source.find("s.function_address(0)") != string::npos && source.find("function_1(s);") != string::npos,
             name + ": " + source);
@@ -338,6 +344,12 @@ void DynamicImages(const Tools& tools, bool register_call) {
   const auto results = Export(tools, "public", "public-out", 3);
   Require(results.at(0).at("refused") == "preemptible_call_target" && results.at(1).contains("source"),
           "public: " + results.dump());
+  const auto& public_edge = results.at(0).at("call_summary").at("calls").at(0);
+  Require(!public_edge.contains("function") &&
+          public_edge.at("implementation") == "preemptible" &&
+          public_edge.at("target_va") == results.at(1).at("va") &&
+          public_edge.at("target_source") == (register_call ? "indirect" : "direct"),
+          public_edge.dump());
 
   // An unproven PLT call must not invalidate the unrelated outer and inner functions.
   const auto importer = floating_guest::Function("importer", "str x30,[sp,#-16]!\nbl imported\nldr x30,[sp],#16\nret");
@@ -349,6 +361,30 @@ void DynamicImages(const Tools& tools, bool register_call) {
   Require(entries.at("outer").contains("source") && entries.at("inner").contains("source") &&
               entries.at("importer").at("refused") == "unresolved_call_target",
           "mixed: " + mixed.dump());
+  const auto& imported = entries.at("importer").at("call_summary").at("calls").at(0);
+  Require(imported.at("target_source") == "direct" && imported.at("transfer_owner") == "internal" &&
+          imported.at("link_symbol").at("linkage") == "external" &&
+          imported.at("implementation") == "unknown" && !imported.contains("function"), imported.dump());
+  Image damaged{Read("mixed"), false};
+  const auto entry_offset = damaged.Offset(imported.at("target_va").get<uint64_t>());
+  const auto relocation = damaged.Offset(damaged.Get(damaged.TagValues(true).at(DT_JMPREL)));
+  Require(imported.at("link_symbol").at("slot_va") == damaged.Get(relocation) &&
+          imported.at("link_symbol").at("index") == (damaged.Get(relocation + 8) >> 32),
+          imported.dump());
+  const auto reject = [&](const string& name, Image image, uint64_t at, uint64_t value, unsigned width) {
+    image.Set(at, value, width);
+    Write(name, image.bytes);
+    const auto wrong = Export(tools, name, name + "-out", 3);
+    for (const auto& row : wrong) {
+      if (row.at("symbol") != "importer") continue;
+      Require(!row.at("call_summary").at("calls").at(0).contains("link_symbol"), row.dump());
+      return;
+    }
+    throw std::runtime_error(name + ": missing importer");
+  };
+  reject("wrong-branch", damaged, entry_offset + 12, 0xd61f0200, 4);  // BR X16
+  reject("wrong-offset", damaged, entry_offset + 8, 0x91000610, 4);  // ADD X16, X16, #1
+  reject("wrong-addend", damaged, relocation + 16, 8, 8);
 }
 
 }  // namespace

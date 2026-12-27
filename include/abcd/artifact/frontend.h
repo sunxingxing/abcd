@@ -614,6 +614,13 @@ struct ReadingCall {
   std::optional<VirtualAddress> address{};
   std::optional<std::size_t> function{};
   std::string_view symbol{};
+  // Mutually exclusive with a virtual address. The relocation is borrowed
+  // from the pinned image. A preemptible definition is not a bound callee.
+  std::optional<SectionOffset> section_target{};
+  const DirectCallFixup* relocation = nullptr;
+  const ImportWrite* imported = nullptr;  // Loader binding, never a runtime provider.
+  bool preemptible = false;
+  bool image_relative = false;
 };
 // Local observations of decoded normal control, independent of a callee
 // contract. Unknown calls do not imply that any register or memory survives.

@@ -12,6 +12,12 @@ struct Object {
   artifact::Image image;
   std::vector<artifact::CodeWindow> code_windows{};
   std::optional<artifact::ModuleInfo> module{};
+  // Indices into module.import_writes for unique loader jump slots.
+  // Keep entry discovery windows separate from linkage inspection.
+  std::vector<std::size_t> procedure_slots{};
+  std::vector<artifact::CodeWindow> linkage_code{};
+  artifact::Bytes CodeAt(std::uint64_t address) const;
+  const artifact::ImportWrite* ProcedureSlot(std::uint64_t address) const;
 };
 struct Error {
   std::string_view reason;

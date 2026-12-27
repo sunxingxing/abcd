@@ -1477,7 +1477,8 @@ class CallIndex {
                      std::vector<artifact::FunctionArgument>* arguments = nullptr,
                      std::uint32_t inputs = 0, std::span<const artifact::DataWindow> windows = {},
                      artifact::RecoveryEvidence* evidence = nullptr) const;
-  artifact::CallSummary DescribeCalls(std::size_t index, const Flow& flow) const;
+  enum class CallResolution { kProvisional, kAddresses, kBound };
+  artifact::CallSummary DescribeCalls(std::size_t index, const Flow& flow, CallResolution resolution) const;
   void ReadControl(std::size_t index, const Flow& flow, artifact::RecoveryEvidence& evidence) const;
   void PlanCleanups(std::size_t index, const Flow& flow,
                     detail::CallEffects& effects) const;

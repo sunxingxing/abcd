@@ -42,6 +42,9 @@ struct DirectCallFixup {
   std::uint64_t offset;  // Bytes from this function's entry.
   SectionOffset target;
   bool tail = false;  // Branch without a new return address.
+  // Image-local relocation identity. A section symbol need not name the
+  // destination function; the addend participates in resolving the entry.
+  std::uint32_t symbol_table = 0, symbol_index = 0;
 };
 // Half-open byte interval relative to the function entry. Preserve offsets
 // even when inline data separates two reachable pieces of code.

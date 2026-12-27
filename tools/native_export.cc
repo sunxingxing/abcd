@@ -555,10 +555,32 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               // Only describe the first transfer here. A local veneer
               // does not establish the identity of its final implementation.
               edge["target_source"] = call.target_register ? "indirect" : "direct";
-              edge["transfer_owner"] = call.function ? "internal" : "unknown";
-              edge["transfer_resolution"] = call.address ? "exact" : "unknown";
+              edge["transfer_owner"] = call.function || call.preemptible || call.imported
+                  ? "internal" : "unknown";
+              edge["transfer_resolution"] = call.address || call.section_target ? "exact" : "unknown";
+              edge["target_evidence"] = call.relocation ? "relocation"
+                  : !call.target_register ? "encoded_displacement"
+                  : call.address || call.section_target ? "register_dataflow" : "unresolved";
+              edge["implementation"] = call.preemptible ? "preemptible"
+                  : call.function ? "local_entry" : "unknown";
+              if (!call.symbol.empty()) edge["entry_symbol"] = call.symbol;
+              if (call.imported) {
+                edge["link_symbol"] = {{"table", "dynamic"}, {"index", call.imported->symbol_index},
+                                       {"slot_va", call.imported->destination.value},
+                                       {"linkage", "external"}, {"evidence", "procedure_linkage_table"}};
+              }
+              if (call.relocation && call.relocation->symbol_table)
+                edge["link_symbol"] = {{"table", call.relocation->symbol_table},
+                                       {"index", call.relocation->symbol_index}};
               if (call.target_register) edge["target_register"] = *call.target_register;
-              if (call.address) edge["target_va"] = call.address->value;
+              if (call.address) {
+                edge["target_va"] = call.address->value;
+                edge["address_domain"] = call.image_relative ? "image" : "fixed";
+              } else if (call.section_target) {
+                edge["address_domain"] = "section";
+                edge["target_section"] = call.section_target->section;
+                edge["target_offset"] = call.section_target->offset;
+              }
               if (call.function) edge["function"] = *call.function;
               calls.push_back(std::move(edge));
             }
