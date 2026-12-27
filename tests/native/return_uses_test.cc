@@ -1,0 +1,207 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <initializer_list>
+#include <iostream>
+#include <memory>
+#include <source_location>
+#include <utility>
+
+#include "abcd/artifact/frontend.h"
+#include "abcd/artifact/return_uses.h"
+
+namespace {
+using abcd::artifact::AddressIndex;
+using abcd::artifact::AddressMember;
+using abcd::artifact::AddressMembers;
+using abcd::artifact::ElementLayout;
+using abcd::artifact::ParameterLayout;
+using abcd::artifact::ReturnLayout;
+using abcd::artifact::ReturnUseIndex;
+using abcd::artifact::ReturnUseSummary;
+using abcd::artifact::Source;
+
+void Check(bool ok, std::source_location where = std::source_location::current()) {
+  if (!ok) {
+    std::cerr << where.file_name() << ':' << where.line() << '\n';
+    std::abort();
+  }
+}
+
+constexpr AddressMember word{0, 32, true, false};
+constexpr AddressMember total{8, 64, true, false};
+constexpr AddressIndex forward{4, 64, false, 16};
+constexpr AddressIndex backward{5, 32, true, 0 - std::uint64_t{16}};
+
+ParameterLayout Fields(std::int64_t displacement, std::initializer_list<AddressMember> members) {
+  return {3, displacement, {}, std::make_shared<const AddressMembers>(members), true};
+}
+
+void Site(const ReturnUseSummary& row, std::size_t position, std::size_t caller,
+          std::size_t definition, unsigned reg = 0,
+          std::source_location where = std::source_location::current()) {
+  const auto& site = row.sites.at(position);
+  Check(site.caller == caller && site.definition == definition && site.result_register == reg, where);
+}
+
+void CheckFixed() {
+  ReturnUseIndex index;
+  Source unknown{};
+  unknown.unclassified_returns = {{0, 7, 0}, {4, 9, 0}, {8, 7, 0}};
+  index.Observe(18, unknown);
+
+  Source later{};
+  later.returned_addresses = {{0, 7, 0}, {16, 2, 0}, {28, 7, 0}};
+  later.local_dereferences = {
+      {0, 4, {4, 8, true, false, {.zero_to_32 = true}}},
+      {0, 8, {4, 8, false, true}},
+      {12, 20, {0, 64, true, false}},  // An unrelated pointer load.
+      {16, 24, word},
+      {28, 32, total}};
+  later.local_address_uses = {
+      {0, 36, 31, Fields(4, {{0, 8, true, false, {.sign_to_64 = true}},
+                             {4, 64, true, false, {.address = true}}})},
+      {12, 40, 32, Fields(0, {{0, 64, true, false}})}};
+  index.Observe(13, later);
+
+  Source earlier{};
+  earlier.returned_addresses = {{0, 7, 0}};
+  earlier.local_address_uses = {{0, 4, 33, Fields(0, {word})}};
+  earlier.unclassified_returns = {{8, 7, 0}};
+  index.Observe(3, earlier);
+
+  const auto rows = std::move(index).Finish();
+  Check(rows.size() == 2 && rows[0].target == 2 && rows[1].target == 7);
+  const auto& single = rows[0];
+  Check(single.layout == ReturnLayout::kFixed && single.stride == 0 &&
+        single.members == AddressMembers{word} && single.sites.size() == 1 && !single.unclassified);
+  Site(single, 0, 13, 16);
+  const auto& record = rows[1];
+  Check(record.layout == ReturnLayout::kFixed && record.stride == 0 &&
+        record.sites.size() == 3 && record.unclassified == 3);
+  Site(record, 0, 3, 0);
+  Site(record, 1, 13, 0);
+  Site(record, 2, 13, 28);
+  // Independent reads and writes do not prove a read-modify-write.
+  Check(record.members == AddressMembers{
+      word, {4, 8, true, true, {.sign_to_64 = true, .zero_to_32 = true}},
+      {8, 64, true, false, {.address = true}}});
+}
+
+void CheckArrays() {
+  ReturnUseIndex index;
+  {
+    Source source{};
+    source.returned_addresses = {{4, 6, 0}, {20, 1, 0}};
+    source.local_dereferences = {{4, 12, total, forward, 8},
+                                 {20, 24, word, {2, 32, false, 4}}};
+    index.Observe(11, source);
+  }
+  {
+    Source source{};
+    source.returned_addresses = {{8, 6, 0}};
+    // The element was selected by the caller, not by slot 3 of the consumer.
+    source.local_address_uses = {{8, 16, 20, Fields(0, {word}), backward, 12}};
+    index.Observe(4, source);
+  }
+  const auto rows = std::move(index).Finish();
+  Check(rows.size() == 2);
+  Check(rows[0].target == 1 && rows[0].layout == ReturnLayout::kArray &&
+        rows[0].stride == 4 && rows[0].members == AddressMembers{word} && rows[0].sites.size() == 1);
+  Site(rows[0], 0, 11, 20);
+  Check(rows[1].target == 6 && rows[1].layout == ReturnLayout::kArray &&
+        rows[1].stride == 16 && rows[1].members == AddressMembers{word, total} &&
+        rows[1].sites.size() == 2);
+  Site(rows[1], 0, 4, 8);
+  Site(rows[1], 1, 11, 4);
+}
+
+void CheckConflicts() {
+  ReturnUseIndex index;
+  Source first{};
+  first.returned_addresses = {{0, 1, 0}, {8, 2, 0}, {16, 3, 0}, {24, 4, 0}};
+  first.local_dereferences = {{0, 4, word}, {8, 12, word, {2, 64, false, 4}},
+                               {16, 20, word}, {24, 32, total, forward, 28}};
+  index.Observe(10, first);
+  Source last{};
+  last.returned_addresses = {{0, 1, 0}, {12, 2, 0}, {24, 3, 1}, {36, 4, 0}};
+  last.local_dereferences = {
+      {0, 4, {2, 32, true, false}},  // Partial overlap.
+      {24, 28, word}};              // Different result register.
+  // The same word at a different stride. No field overlap conflict.
+  last.local_address_uses.push_back({12, 20, 26, Fields(0, {word}), {2, 64, false, 8}, 16});
+  // A disjoint member starts exactly at the next element after translation.
+  last.local_address_uses.push_back({36, 44, 25, Fields(8, {total}), forward, 40});
+  index.Observe(5, last);
+  const auto rows = std::move(index).Finish();
+  Check(rows.size() == 4);
+  for (std::size_t i = 0; i < rows.size(); ++i) {
+    const auto& row = rows[i];
+    Check(row.target == i + 1 && row.layout == ReturnLayout::kIncompatible &&
+          row.sites.size() == 2 && !row.unclassified);
+    Site(row, 0, 5, i * 12, i == 2 ? 1 : 0);
+    Site(row, 1, 10, i * 8);
+  }
+}
+
+void CheckIncomplete() {
+  ReturnUseIndex index;
+  Source source{};
+  source.unclassified_returns = {{0, 11, 0}};
+  index.Observe(1, source);
+  Check(std::move(index).Finish().empty());
+
+  ReturnUseIndex partial;
+  source.returned_addresses = {{4, 11, 0}, {12, 12, 0}, {20, 11, 0}};
+  source.local_dereferences = {{4, 8, word}, {12, 16, word}};
+  // An element type alone does not identify an actual selected position.
+  // The last call at 20 has no matching observation at all.
+  source.local_address_uses = {{12, 24, 9, ElementLayout{3, 16,
+      std::make_shared<const AddressMembers>(AddressMembers{word, total})}}};
+  partial.Observe(2, source);
+  const auto rows = std::move(partial).Finish();
+  Check(rows.size() == 2 && rows[0].target == 11 && rows[1].target == 12);
+  Check(rows[0].layout == ReturnLayout::kIncomplete && rows[0].sites.size() == 2 &&
+        rows[0].unclassified == 1);
+  Site(rows[0], 0, 2, 4);
+  Site(rows[0], 1, 2, 20);
+  Check(rows[1].layout == ReturnLayout::kIncomplete && rows[1].sites.size() == 1);
+  Site(rows[1], 0, 2, 12);
+}
+
+void CheckRepeatedCalls() {
+  constexpr std::size_t callers = 128, calls = 64;
+  ReturnUseIndex index;
+  const auto fields = Fields(0, {word, total});
+  for (std::size_t caller = callers; caller-- > 0;) {
+    Source source{};
+    for (std::size_t i = 0; i < calls; ++i) {
+      const auto definition = 16 * i;
+      source.returned_addresses.push_back({definition, 0, 0});
+      source.local_address_uses.push_back({definition, definition + 4, 1, fields});
+      source.local_address_uses.push_back({definition, definition + 8, 1, fields});
+      source.unclassified_returns.push_back({definition + 12, 0, 0});
+    }
+    index.Observe(caller + 2, source);
+  }
+  const auto rows = std::move(index).Finish();
+  Check(rows.size() == 1);
+  const auto& row = rows.front();
+  Check(row.target == 0 && row.layout == ReturnLayout::kFixed && !row.stride &&
+        row.members == AddressMembers{word, total} && row.sites.size() == callers * calls &&
+        row.unclassified == callers * calls);
+  for (std::size_t i = 0; i < row.sites.size(); ++i)
+    Site(row, i, 2 + i / calls, 16 * (i % calls));
+}
+}  // namespace
+
+int main() {
+  CheckFixed();
+  CheckArrays();
+  CheckConflicts();
+  CheckIncomplete();
+  CheckRepeatedCalls();
+}

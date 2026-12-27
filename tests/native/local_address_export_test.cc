@@ -109,6 +109,23 @@ constexpr Example examples[] = {
     {"result_narrow", "str x30,[sp,#-16]!\nbl advance_word\nldr w0,[x0]\nldr x30,[sp],#16\nret"},
     {"result_join", "str x30,[sp,#-16]!\ncbz x1,1f\nbl fetch_pointer\nb 2f\n"
                     "1: bl advance_pointer\n2: ldr w0,[x0]\nldr x30,[sp],#16\nret"},
+
+    // Project inner_container's +16 anchor onto the returned pointer.
+    // Jumping directly to a producer contributes no normal call site.
+    {"returned_shifted", "str x30,[sp,#-16]!\nbl fetch_pointer\nmov x4,x0\n"
+                         "ldr x30,[sp],#16\nb inner_container"},
+    {"tail_fetch", "b fetch_pointer"},
+    // Two independent consumers read a four-byte element. Only one
+    // sign-extends the word, and both accesses have a signed W index.
+    {"array_base", "add x0,x0,#32\nret"},
+    {"array_word", "str x30,[sp,#-16]!\nbl array_base\nmov w2,#-1\n"
+                   "ldr w0,[x0,w2,sxtw #2]\nldr x30,[sp],#16\nret"},
+    {"array_signed", "str x30,[sp,#-16]!\nbl array_base\nmov w2,#1\n"
+                     "ldrsw x0,[x0,w2,sxtw #2]\nldr x30,[sp],#16\nret"},
+    // The downstream element type has no unique fixed parameter position.
+    {"table_base", "add x0,x0,#64\nret"},
+    {"returned_table", "str x30,[sp,#-16]!\nbl table_base\nmov x6,x0\nmov w2,#0\n"
+                       "mov w4,#1\nmov x5,#0\nldr x30,[sp],#16\nb elements"},
 };
 
 void Assemble() {
@@ -286,6 +303,10 @@ void CheckExport(const string& cli) {
       {"returned_index", Json::array({result(4, "advance_pointer")})},
       {"returned_forward", Json::array({result(4, "fetch_pointer")})},
       {"returned_twice", Json::array({result(4, "advance_pointer"), result(8, "fetch_pointer")})},
+      {"returned_shifted", Json::array({result(4, "fetch_pointer")})},
+      {"array_word", Json::array({result(4, "array_base")})},
+      {"array_signed", Json::array({result(4, "array_base")})},
+      {"returned_table", Json::array({result(4, "table_base")})},
   };
   auto use = [&](unsigned definition, unsigned offset, const char* target, unsigned slot,
                  bool elements = false) -> Json {
@@ -295,6 +316,8 @@ void CheckExport(const string& cli) {
   const std::map<string, Json> expected{
       {"returned_forward", Json::array({use(4, 12, "record_reader", 3)})},
       {"returned_twice", Json::array({use(4, 8, "fetch_pointer", 0)})},
+      {"returned_shifted", Json::array({use(4, 16, "inner_container", 4)})},
+      {"returned_table", Json::array({use(4, 28, "elements", 6, true)})},
       {"field_tail", Json::array({use(0, 4, "signed_byte", 3)})},
       {"two_sites", Json::array({use(4, 12, "signed_byte", 3), use(4, 20, "unsigned_half", 1)})},
       {"nested_pointer", Json::array({use(4, 8, "record_reader", 3)})},
@@ -330,25 +353,60 @@ void CheckExport(const string& cli) {
   auto indexed_word = site(4, 12, field(0, 32));
   indexed_word.update({{"index_register", 2}, {"index_bits", 32}, {"index_role", "physical"},
                        {"sign_extend", true}, {"subtract", false}, {"stride_bytes", 4}});
+  auto signed_word = indexed_word;
+  signed_word["uses"]["sign_to_64"] = true;
   const std::map<string, Json> sites{
       {"nested_pointer", Json::array({site(0, 4, field(8, 64, "address"))})},
       {"returned_fields", Json::array({site(4, 8, field(0, 32)), site(4, 12, field(8, 64))})},
       {"returned_index", Json::array({indexed_word})},
+      {"array_word", Json::array({indexed_word})},
+      {"array_signed", Json::array({signed_word})},
       {"returned_twice", Json::array({site(8, 12, field(0, 32))})},
   };
   const auto translated = Json::array({field(16, 64), field(24, 64, "address")});
   const std::map<string, Json> records{
       {"returned_forward", {{"definitions", {4}}, {"arguments", {0}}, {"members", record}}},
+      {"returned_shifted", {{"definitions", {4}}, {"arguments", {0}}, {"members", translated}}},
       {"two_sites", {{"definitions", {4}}, {"arguments", {0, 1}}, {"members", narrow}}},
       {"nested_pointer", {{"definitions", {4}}, {"arguments", {0}}, {"members", record}}},
       {"loaded_container", {{"definitions", {0}}, {"arguments", {0}}, {"members", translated}}},
       {"two_slots", {{"definitions", {0}}, {"arguments", {0, 1}}, {"members", pair}}},
       {"two_reloads", {{"definitions", {12, 16}}, {"arguments", {0, 1}}, {"members", pair}, {"store", 8}}},
   };
+
+  // Count BL sites from the assembly above, independently of the exported
+  // caller facts. Neither branch of result_join proves an address origin.
+  auto observation = [&](const char* caller, unsigned definition) -> Json {
+    return {{"caller", targets.at(caller)}, {"definition", definition}, {"result_register", 0}};
+  };
+  const auto fixed = Json::array({field(0, 32), field(4, 32), field(8, 64), field(16, 64),
+                                  field(24, 64, "address")});
+  const std::map<string, Json> summaries{
+      // result_arithmetic and result_join are unclassified. tail_fetch is excluded.
+      {"fetch_pointer",
+       {{"sites", Json::array({observation("returned_fields", 4), observation("returned_forward", 4),
+                               observation("returned_twice", 8), observation("returned_shifted", 4)})},
+        {"unclassified", 2}, {"layout", "fixed"}, {"stride_bytes", 0}, {"members", fixed}}},
+      // An indexed word and a fixed pointer load cannot share a layout.
+      {"advance_pointer",
+       {{"sites", Json::array({observation("returned_index", 4), observation("returned_twice", 4)})},
+        {"unclassified", 1}, {"layout", "incompatible"}}},
+      {"array_base",
+       {{"sites", Json::array({observation("array_word", 4), observation("array_signed", 4)})},
+        {"unclassified", 0}, {"layout", "array"}, {"stride_bytes", 4},
+        {"members", Json::array({field(0, 32, "sign_to_64")})}}},
+      {"table_base",
+       {{"sites", Json::array({observation("returned_table", 4)})},
+        {"unclassified", 0}, {"layout", "incomplete"}}},
+  };
   const Json no_returns = Json::array();
   for (const auto& example : examples) {
     const string name = example.name;
     const auto& row = entries.at(targets.at(name));
+    if (const auto it = summaries.find(name); it != summaries.end())
+      Require(row.value("return_address_uses", Json::object()) == it->second, row.dump());
+    else
+      Require(!row.contains("return_address_uses"), row.dump());
     const bool checked = name == "checked_spill" || name == "checked_word";
     Require(row.contains("checked_return") == checked && row.contains("source") != checked, row.dump());
     if (checked)
@@ -380,10 +438,12 @@ void CheckExport(const string& cli) {
       Require(body.at("local_dereferences") == it->second, body.dump());
     else
       Require(!body.contains("local_dereferences"), body.dump());
-    if (name == "returned_fields" || name == "returned_index") {
-      const bool array = name == "returned_index";
+    if (name == "returned_fields" || name == "returned_index" || name == "array_word" ||
+        name == "array_signed") {
+      const bool array = name != "returned_fields";
+      const auto member = field(0, 32, name == "array_signed" ? "sign_to_64" : nullptr);
       const Json layout{{"definition", 4}, {"stride_bytes", array ? 4 : 0},
-                        {"members", array ? Json::array({field(0, 32)}) : pair}};
+                        {"members", array ? Json::array({member}) : pair}};
       Require(body.at("pointee_layouts") == Json::array({layout}), body.dump());
       if (array) {
         const auto view = text.find("AddressArray<4> elements2{returned_address2};");
@@ -413,9 +473,9 @@ void CheckExport(const string& cli) {
       continue;
     }
     Require(body.at("local_address_uses") == found->second, row.dump());
-    if (name == "returned_forward") {
+    if (name == "returned_forward" || name == "returned_shifted") {
       // X0 at the first call still denotes the entry pointer. Its result
-      // supplies X3 at the second call, never a second entry projection.
+      // supplies the next call's address, never a second entry projection.
       const auto& args = body.at("address_arguments");
       const auto& steps = body.at("address_steps");
       const auto& layouts = body.at("argument_layouts");

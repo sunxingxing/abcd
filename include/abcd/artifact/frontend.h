@@ -384,6 +384,9 @@ struct Source {
   std::vector<SubobjectLayout> subobjects{};
   std::vector<SubobjectInstance> subobject_instances{};
   std::vector<ReturnedAddress> returned_addresses{};
+  // Other known full-width direct results. Lack of an address observation
+  // does not establish integer use, even for a discarded return.
+  std::vector<ReturnedAddress> unclassified_returns{};
   std::vector<LocalAddressUse> local_address_uses{};
   std::vector<LocalDereference> local_dereferences{};
   std::vector<PointeeLayout> pointee_layouts{};

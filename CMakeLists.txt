@@ -47,7 +47,8 @@ add_library(abcd_native
   src/arm64/decode.cc src/arm64/memory_decode.cc src/arm64/floating_decode.cc
   src/arm64/vector_decode.cc src/arm64/render.cc src/native/recover.cc src/native/register_values.cc
   src/native/control_layout.cc src/native/frame_slots.cc src/native/call_index.cc
-  src/native/parameter_layout.cc src/native/subobject_layout.cc src/native/stateful_interface.cc)
+  src/native/parameter_layout.cc src/native/subobject_layout.cc src/native/stateful_interface.cc
+  src/native/return_uses.cc)
 target_compile_features(abcd_native PUBLIC cxx_std_20)
 target_include_directories(abcd_native PUBLIC include)
 
@@ -99,7 +100,7 @@ if(BUILD_TESTING)
   target_include_directories(graph_components_test PRIVATE include)
   add_test(NAME graph_components_test COMMAND graph_components_test)
   foreach(suite arm64 dynamic_relocations integer_effects integer_use integer_call high_product_algebra member_composition frame_definitions
-                local_address dereference element_dereference reloaded_pointer call_pointee
+                local_address dereference element_dereference reloaded_pointer call_pointee return_uses
                 recovery_boundaries frontend logical_masks branch_offsets immediate_forms single_offsets pair_offsets memory_alias)
     add_executable(native_${suite}_test tests/native/${suite}_test.cc)
     target_link_libraries(native_${suite}_test PRIVATE abcd_native Threads::Threads)

@@ -702,8 +702,19 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     source->stateful_roles = roles;
     source->stateful_references = layout.stateful.references;
     source->adapter_commits_result = layout.stateful.deferred_result.has_value();
+    auto observe_result = [&](std::size_t site, unsigned reg, unsigned bits) {
+      if (bits != 64 || (site < layout.scalars.bindings.size() &&
+                         layout.scalars.bindings[site].returned_address)) return;
+      const auto& point = flow.graph[site];
+      if (point.operation->op == Op::kCall && point.operation->PlainDirectCall())
+        source->unclassified_returns.push_back({point.Word(site) * 4, point.target, reg});
+    };
+    for (const auto& call : layout.scalar_calls)
+      observe_result(call.site, call.scalar.result_register, call.scalar.result_bits);
     for (const auto& call : layout.state_calls) {
       const auto& normal = call.normal;
+      if (normal.bits) observe_result(call.site, normal.result_register, normal.bits);
+      else if (call.load_result) observe_result(call.site, *call.load_result, call.load_bits);
       if (!normal.bits) continue;
       const auto& point = flow.graph[call.site];
       source->stateful_calls.push_back({point.Word(call.site) * 4, point.target, normal.Signature(),

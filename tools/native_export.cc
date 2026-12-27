@@ -15,6 +15,7 @@
 #include <variant>
 
 #include "abcd/artifact/frontend.h"
+#include "abcd/artifact/return_uses.h"
 
 namespace abcd::tools {
 namespace {
@@ -49,6 +50,26 @@ Json DescribeMembers(const artifact::AddressMembers& fields) {
   auto members = Json::array();
   for (const auto& member : fields) members.push_back(DescribeMember(member));
   return members;
+}
+
+Json DescribeReturnUses(const artifact::ReturnUseSummary& result) {
+  auto sites = Json::array();
+  for (const auto& site : result.sites)
+    sites.push_back({{"caller", site.caller}, {"definition", site.definition},
+                     {"result_register", site.result_register}});
+  Json observation{{"sites", std::move(sites)}, {"unclassified", result.unclassified}};
+  using Layout = artifact::ReturnLayout;
+  switch (result.layout) {
+    case Layout::kFixed:
+    case Layout::kArray:
+      observation["layout"] = result.layout == Layout::kArray ? "array" : "fixed";
+      observation["stride_bytes"] = result.stride;
+      observation["members"] = DescribeMembers(result.members);
+      break;
+    case Layout::kIncompatible: observation["layout"] = "incompatible"; break;
+    case Layout::kIncomplete: observation["layout"] = "incomplete"; break;
+  }
+  return observation;
 }
 
 void DescribeLocalAddressUses(Json& row, const artifact::Source& source) {
@@ -263,6 +284,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           return fail("new_output_required");
         std::size_t emitted = 0, regions = 0, checked_returns = 0;
         Json entries = Json::array();
+        artifact::ReturnUseIndex return_uses;
         for (const auto& f : functions) {
           const auto id = "function_" + std::to_string(entries.size());
           Json row = {{"id", id}, {"symbol", f.name}, {"size", f.code.size()}};
@@ -283,6 +305,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             row["va"] = std::get<artifact::VirtualAddress>(f.start).value;
           const auto recovered = backend.Recover(entries.size());
           if (const auto* source = std::get_if<artifact::Source>(&recovered)) {
+            return_uses.Observe(entries.size(), *source);
             const auto path = id + ".pseudo.c";
             if (!Write(*output / path, source->text))
               return fail("write_source");
@@ -502,6 +525,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             }
           }
           entries.push_back(std::move(row));
+        }
+        for (const auto& summary : std::move(return_uses).Finish()) {
+          if (summary.target >= entries.size()) return fail("invalid_return_target");
+          auto& entry = entries[summary.target];
+          if (entry.contains("source")) entry["return_address_uses"] = DescribeReturnUses(summary);
         }
         report["written"] = emitted;
         if (checked_returns) report["checked_returns"] = checked_returns;
