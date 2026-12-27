@@ -12,6 +12,7 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <system_error>
+#include <variant>
 
 #include "abcd/artifact/frontend.h"
 
@@ -21,6 +22,19 @@ using Json = nlohmann::json;
 std::string Dump(const Json& value) {
   return value.dump(-1, ' ', false, Json::error_handler_t::replace);
 }
+
+void DescribeLocalAddressUses(Json& row, const artifact::Source& source) {
+  // A closed target has at most one layout per base in each table. Refer
+  // to its existing manifest entry so even large member lists are emitted
+  // only there. Both the base and any index name the target's input slots.
+  for (const auto& use : source.local_address_uses) {
+    const auto slot = std::visit([](const auto& layout) { return layout.base; }, use.layout);
+    row["local_address_uses"].push_back({
+        {"definition", use.definition}, {"offset", use.offset}, {"target", use.target},
+        {"argument_register", slot}, {"elements", std::holds_alternative<artifact::ElementLayout>(use.layout)}});
+  }
+}
+
 // Only the register layout is shared. Purity and effects belong to the
 // enclosing contract, not to the integer widths.
 Json DescribeIntegerInterface(const artifact::ScalarInterface& signature,
@@ -265,6 +279,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             };
             address_inputs("address_inputs", source->addresses);
             address_inputs("forwarded_address_inputs", source->forwarded_addresses);
+            DescribeLocalAddressUses(row, *source);
             auto address = [](const auto& use) {
               Json item = {{"base_register", use.base},
                            {"displacement", use.displacement}};
@@ -322,6 +337,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 if (uses.zero_to_32) item["uses"]["zero_to_32"] = true;
                 if (uses.zero_to_64) item["uses"]["zero_to_64"] = true;
                 if (uses.update) item["uses"]["update"] = true;
+                if (uses.address) item["uses"]["address"] = true;
                 members.push_back(std::move(item));
               }
               return members;
@@ -349,6 +365,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 item["bits"] = field.bits;
                 item["loads"] = field.loads;
                 item["stores"] = field.stores;
+                if (field.uses.address) item["uses"]["address"] = true;
                 fields.push_back(std::move(item));
               }
               row["address_fields"] = std::move(fields);
@@ -405,6 +422,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 row["checked_return"] = {{"path", path}, {"entry", "checked_" + id},
                                          {"registers", std::move(registers)}, {"stack_pointer", true},
                                          {"instructions", checked->body.instructions}};
+                DescribeLocalAddressUses(row["checked_return"], checked->body);
                 ++checked_returns;
               }
             }

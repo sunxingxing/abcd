@@ -152,10 +152,10 @@ inline AddressMembers Expected(const Example& example) {
   return Local(example);
 }
 
-inline constexpr std::array names{"sign_to_32", "sign_to_64", "zero_to_32", "zero_to_64", "update"};
+inline constexpr std::array names{"sign_to_32", "sign_to_64", "zero_to_32", "zero_to_64", "update", "address"};
 
 inline std::array<bool, names.size()> Flags(MemberUses uses) {
-  return {uses.sign_to_32, uses.sign_to_64, uses.zero_to_32, uses.zero_to_64, uses.update};
+  return {uses.sign_to_32, uses.sign_to_64, uses.zero_to_32, uses.zero_to_64, uses.update, uses.address};
 }
 
 inline Json Describe(MemberUses uses) {

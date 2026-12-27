@@ -140,7 +140,8 @@ struct CallLayouts {
 void Single(std::vector<ParameterLayout>& result, const Flow& flow, const ControlLayout& layout,
             unsigned base, std::size_t slot, bool derived) {
   const auto* use = derived ? &layout.address_uses[slot] : nullptr;
-  const auto& op = *flow.graph[use ? use->site : slot].operation;
+  const auto site = use ? use->site : slot;
+  const auto& op = *flow.graph[site].operation;
   const auto& access = op.memory;
   if (!layout.NamedBase(op, use) || !op.GeneralData() ||
       (op.op != Op::kLoad && op.op != Op::kStore) || !access.bits ||
@@ -155,8 +156,9 @@ void Single(std::vector<ParameterLayout>& result, const Flow& flow, const Contro
   if (!range || (term.width && (range->begin < 0 || std::uint64_t(range->end) > term.Stride())))
     return;
   auto members = std::make_shared<AddressMembers>();
-  const auto uses = op.op == Op::kLoad ? artifact::MemberUses::Read(access.bits, op.bits, access.sign)
-                                        : artifact::MemberUses{};
+  auto uses = op.op == Op::kLoad ? artifact::MemberUses::Read(access.bits, op.bits, access.sign)
+                                  : artifact::MemberUses{};
+  uses.address = layout.LoadedAddress(site);
   members->push_back({offset, access.bits, op.op == Op::kLoad, op.op == Op::kStore, uses});
   result.push_back({base, 0, term, std::move(members), false});
 }
@@ -587,6 +589,79 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
       return ((conflicts | independent) & bit) || ((shared & bit) && !item.combined);
     });
   return finish();
+}
+
+std::vector<artifact::LocalAddressUse> ProjectLocalAddressUses(
+    const Flow& flow, const RegisterRoles& roles, ControlLayout& layout,
+    std::span<const artifact::AddressArgument> arguments) {
+  // A load names a new value even when the same frame address was used
+  // before. Only follow immutable copies of that value, never a reaching
+  // store. Compress shared copy paths, including those ending at a Phi.
+  AddressDefinitions definitions{flow, roles, layout, nullptr};
+  auto& bindings = layout.scalars.bindings;
+  std::vector<std::uint32_t> roots;
+  auto loaded = [&](std::uint32_t name, unsigned reg) {
+    definitions.copies.clear();
+    std::uint32_t root = 0;
+    while (const auto* op = definitions.Producer(name, reg)) {
+      const auto& binding = bindings[name - 1];
+      if (op->bits != 64 || binding.discard_result) break;
+      if (op->op == Op::kLoad) {
+        if (op->PlainScalarTransfer() && op->memory.bits == 64 && !op->memory.Writeback())
+          root = name;
+        break;
+      }
+      if (!op->RegisterMove(roles.zero) || op->left_extension.width ||
+          !binding.right || binding.right >= name) break;
+      if (roots.empty()) roots.resize(bindings.size(), UINT32_MAX);
+      if (roots[name - 1] != UINT32_MAX) {
+        root = roots[name - 1];
+        break;
+      }
+      definitions.copies.push_back(name);
+      reg = op->right;
+      name = binding.right;
+    }
+    for (const auto copy : definitions.copies) roots[copy - 1] = root;
+    return root;
+  };
+
+  // All three projections are already ordered by physical site. Prefer
+  // an established entry origin for the same operand. Do not infer one
+  // from an unrelated argument or from a numerically equal displacement.
+  std::vector<artifact::LocalAddressUse> result;
+  std::span<const LocalArgument> locals = layout.scalars.call_arguments;
+  for (const auto& call : layout.state_calls) {
+    if (locals.empty()) break;
+    if (!call.observed || (call.parameter_layouts.empty() && call.element_layouts.empty())) continue;
+    const auto& point = flow.graph[call.site];
+    if (!point.operation || !point.operation->PlainDirectCall()) continue;
+    const auto offset = point.Word(call.site) * 4;
+    auto slots = call.inputs.Registers();
+    if (call.normal.bits) slots &= call.normal.Wide() & ~std::uint32_t{call.normal.references};
+    while (!arguments.empty() && arguments.front().offset <= offset) {
+      if (arguments.front().offset == offset) slots &= ~(1u << arguments.front().argument);
+      arguments = arguments.subspan(1);
+    }
+    while (!locals.empty() && locals.front().site <= call.site) {
+      const auto local = locals.front();
+      locals = locals.subspan(1);
+      if (local.site != call.site || local.reg >= 32 || !(slots & (1u << local.reg))) continue;
+      auto project = [&](const auto& shapes) {
+        for (const auto& shape : shapes) {
+          if (shape.base != local.reg || !shape.members || shape.members->empty()) continue;
+          if (const auto root = loaded(local.definition, local.reg)) {
+            bindings[root - 1].loaded_address = true;
+            result.push_back({flow.graph[root - 1].Word(root - 1) * 4, offset, point.target, shape});
+          }
+          return true;
+        }
+        return false;
+      };
+      if (!project(call.parameter_layouts)) project(call.element_layouts);
+    }
+  }
+  return result;
 }
 
 std::vector<artifact::AddressStep> PlanAddressSteps(

@@ -1,0 +1,282 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "cli_fixture.h"
+
+#include <cstddef>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <nlohmann/json.hpp>
+#include <string>
+
+namespace {
+using cli_fixture::Read;
+using cli_fixture::Require;
+using cli_fixture::RunChecked;
+using Json = nlohmann::json;
+using std::string;
+
+struct Example {
+  const char* name;
+  const char* body;
+};
+
+constexpr Example examples[] = {
+    // A forward reference, two sites with the same physical definition and
+    // different callee coordinates, and a backward reference below.
+    {"field_tail", "ldr x3,[x6,#8]\nb signed_byte"},
+    {"two_sites", "stp x19,x30,[sp,#-16]!\nldr x19,[x6]\nmov x3,x19\nbl signed_byte\n"
+                  "mov x1,x19\nbl unsigned_half\nldp x19,x30,[sp],#16\nret"},
+    {"signed_byte", "ldrsb x0,[x3,#4]\nret"},
+    {"unsigned_half", "ldrh w0,[x1,#6]\nret"},
+    {"indexed", "ldrsh x0,[x3,w2,sxtw #1]\nret"},
+    {"index_caller", "ldr x8,[x6]\nmov x3,x8\nmov w2,w5\nb indexed"},
+    // Independent indices give an element type, not a single selected index.
+    {"elements", "cbz x5,1f\nadd x1,x6,w2,uxtw #4\nb unsigned_half\n"
+                 "1: add x1,x6,w4,sxtw #4\nb signed_half"},
+    {"signed_half", "ldrsh x0,[x1,#6]\nret"},
+    {"element_caller", "ldr x6,[x7]\nb elements"},
+
+    // The container holds a pointer at +8. Its pointee's signed byte at
+    // +4 belongs only to signed_byte, including through both forwarding hops.
+    {"container", "ldr x3,[x6]\nldr x3,[x6,#8]\nb signed_byte"},
+    {"inner_container", "add x6,x4,#16\nb container"},
+    {"outer_container", "add x4,x0,#8\nb inner_container"},
+    {"local_observer", "ldr x8,[x6,#8]\nb container"},
+    {"repeated", "ldr x8,[x6,#8]\nldr x3,[x6,#8]\nb signed_byte"},
+    {"pointer_table", "ldr x3,[x6,w4,sxtw #3]\nb signed_byte"},
+    {"container_array", "cbz x5,1f\nadd x6,x0,w2,uxtw #4\nb container\n"
+                        "1: add x6,x0,w4,sxtw #4\nb container"},
+    // Two loads consumed through state references do not prove addresses.
+    {"by_reference", "ldr x0,[x6]\nldr x2,[x6,#8]\nb accumulate"},
+    {"accumulate", "ands x8,x1,#7\nb.eq 2f\n1: add x0,x0,x2\nadd x2,x2,#5\n"
+                   "subs x8,x8,#1\nb.ne 1b\n2: ret"},
+
+    // The external write may change both the saved link and the spilled
+    // pointer. Only the reloaded value can carry the reader's local use.
+    {"checked_spill", "str x30,[sp,#-16]!\nstr x3,[sp,#8]\nstrb w1,[x3,#4]\n"
+                      "ldr x3,[sp,#8]\nbl signed_byte\nldr x30,[sp],#16\nret"},
+    {"known_spill", "str x30,[sp,#-16]!\nstr x3,[sp,#8]\nldr x3,[sp,#8]\n"
+                    "bl signed_byte\nldr x30,[sp],#16\nret"},
+    {"checked_word", "str x30,[sp,#-16]!\nstr w1,[x6]\nldr w3,[x6]\n"
+                     "bl signed_byte\nldr x30,[sp],#16\nret"},
+    {"extended", "ldrsw x3,[x6]\nb signed_byte"},
+    {"truncated", "ldr x8,[x6]\nmov w3,w8\nb signed_byte"},
+    {"writeback", "ldr x3,[x6],#8\nb signed_byte"},
+    {"different_paths", "cbz x1,1f\nldr x3,[x6]\nb 2f\n1: ldr x3,[x7]\n2: b signed_byte"},
+};
+
+void Assemble() {
+  std::ofstream out;
+  out.exceptions(std::ios::failbit | std::ios::badbit);
+  out.open("local.S");
+  out << ".text\n";
+  for (const auto& [name, body] : examples)
+    out << ".global " << name << "\n.type " << name << ",%function\n" << name << ":\n"
+        << body << "\n.size " << name << ",.-" << name << '\n';
+  out.close();
+  RunChecked({"ccache", "clang", "--target=aarch64-linux-gnu", "-march=armv8-a",
+              "-c", "local.S", "-o", "local.o"});
+  RunChecked({"aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-e", "field_tail",
+              "-o", "sample", "local.o"});
+}
+
+void CheckSourceLayouts(const Json& entries, const std::map<string, std::size_t>& targets) {
+  auto row = [&](const char* name) -> const Json& { return entries.at(targets.at(name)); };
+  auto member = [](unsigned offset, bool address) {
+    Json item{{"displacement", offset}, {"bits", 64}, {"read", true}, {"write", false}};
+    if (address) item["uses"]["address"] = true;
+    return item;
+  };
+  auto field = [](unsigned offset, bool address) {
+    Json item{{"base_register", 6}, {"displacement", offset}, {"bits", 64}, {"loads", 1}, {"stores", 0}};
+    if (address) item["uses"]["address"] = true;
+    return item;
+  };
+  auto check = [&](const char* name, unsigned base, unsigned displacement, const Json& members) {
+    const auto& source = row(name);
+    Json layout{{"base_register", base}, {"displacement", displacement},
+                {"through_call", displacement != 0}, {"members", members}};
+    Require(source.at("parameter_layouts") == Json::array({layout}) &&
+                !source.contains("element_layouts"), source.dump());
+  };
+
+  const auto one = Json::array({member(0, true)});
+  const auto pair = Json::array({member(0, false), member(8, true)});
+  check("field_tail", 6, 0, Json::array({member(8, true)}));
+  check("repeated", 6, 0, Json::array({member(8, true)}));
+  check("two_sites", 6, 0, one);
+  check("index_caller", 6, 0, one);
+  check("element_caller", 7, 0, one);
+  check("container", 6, 0, pair);
+  check("inner_container", 4, 16, pair);
+  check("outer_container", 0, 24, pair);
+  const auto& container = row("container");
+  Require(container.at("address_fields") == Json::array({field(0, false), field(8, true)}),
+          container.dump());
+  // A callee uses the same field as a pointer. That evidence belongs to
+  // the merged layout, never to the caller's independent physical read.
+  const auto& observer = row("local_observer");
+  Require(observer.at("parameter_layouts") == Json::array({
+              {{"base_register", 6}, {"displacement", 0}, {"through_call", true},
+               {"combined", true}, {"members", pair}}}) &&
+              observer.at("address_fields") == Json::array({field(8, false)}), observer.dump());
+  const auto& array = row("container_array");
+  Require(array.at("element_layouts") == Json::array({
+              {{"base_register", 0}, {"stride_bytes", 16}, {"members", pair}}}) &&
+              !array.contains("parameter_layouts"), array.dump());
+  const auto& table = row("pointer_table");
+  Require(table.at("parameter_layouts") == Json::array({
+              {{"base_register", 6}, {"displacement", 0}, {"through_call", false},
+               {"index_register", 4}, {"index_bits", 32}, {"sign_extend", true},
+               {"subtract", false}, {"stride_bytes", 8}, {"members", one}}}), table.dump());
+
+  // Local record events are never inherited, or invented for one interval.
+  for (const auto* name : {"field_tail", "repeated", "two_sites", "index_caller", "element_caller",
+                           "inner_container", "outer_container", "pointer_table", "container_array",
+                           "known_spill", "checked_spill"}) {
+    const auto& source = row(name);
+    Require(!source.contains("address_fields") && !source.contains("field_extensions") &&
+                !source.contains("field_updates"), source.dump());
+  }
+  const auto& checked = row("checked_spill");
+  Require(!checked.contains("parameter_layouts") && !checked.contains("element_layouts") &&
+              !checked.at("checked_return").contains("parameter_layouts") &&
+              !checked.at("checked_return").contains("address_fields"), checked.dump());
+  const auto& known = row("known_spill");
+  Require(known.at("parameter_layouts") == Json::array({
+              {{"base_register", 3}, {"displacement", 0}, {"through_call", true},
+               {"members", row("signed_byte").at("parameter_layouts").at(0).at("members")}}}),
+          known.dump());
+
+  check("truncated", 6, 0, Json::array({member(0, false)}));
+  check("by_reference", 6, 0, Json::array({member(0, false), member(8, false)}));
+  const auto& reference = row("by_reference");
+  const auto& calls = reference.at("stateful_calls");
+  Require(reference.at("address_fields") == Json::array({field(0, false), field(8, false)}) &&
+              calls.size() == 1 && calls.at(0).at("target") == targets.at("accumulate") &&
+              calls.at(0).at("inputs") == Json::array({
+                  {{"register", 0}, {"bits", 64}, {"aliases_state_slot", true}},
+                  {{"register", 1}, {"bits", 64}, {"aliases_state_slot", false}},
+                  {{"register", 2}, {"bits", 64}, {"aliases_state_slot", true}}}), reference.dump());
+  for (const auto* name : {"extended", "writeback", "different_paths"}) {
+    const auto& source = row(name);
+    for (const auto& layout : source.value("parameter_layouts", Json::array()))
+      for (const auto& item : layout.at("members"))
+        Require(!item.contains("uses") || !item.at("uses").contains("address"), source.dump());
+  }
+}
+
+void CheckExport(const string& cli) {
+  const auto report = Json::parse(RunChecked({cli, "d", "--json", "sample", "-o", "out"}));
+  const auto entries = Json::parse(Read("out/manifest.json")).at("entries");
+  Require(entries.size() == std::size(examples) && report.at("written") == entries.size() - 2 &&
+              report.at("refused") == 2 && report.at("checked_returns") == 2, report.dump());
+  std::map<string, std::size_t> targets;
+  for (const auto& row : entries)
+    Require(targets.emplace(row.at("symbol").get<string>(), targets.size()).second, row.dump());
+  CheckSourceLayouts(entries, targets);
+
+  auto use = [&](unsigned definition, unsigned offset, const char* target, unsigned slot,
+                 bool elements = false) -> Json {
+    return {{"definition", definition}, {"offset", offset}, {"target", targets.at(target)},
+            {"argument_register", slot}, {"elements", elements}};
+  };
+  const std::map<string, Json> expected{
+      {"field_tail", Json::array({use(0, 4, "signed_byte", 3)})},
+      {"two_sites", Json::array({use(4, 12, "signed_byte", 3), use(4, 20, "unsigned_half", 1)})},
+      {"index_caller", Json::array({use(0, 12, "indexed", 3)})},
+      {"element_caller", Json::array({use(0, 4, "elements", 6, true)})},
+      {"container", Json::array({use(4, 8, "signed_byte", 3)})},
+      {"repeated", Json::array({use(4, 8, "signed_byte", 3)})},
+      {"pointer_table", Json::array({use(0, 4, "signed_byte", 3)})},
+      {"checked_spill", Json::array({use(12, 16, "signed_byte", 3)})},
+  };
+  for (const auto& example : examples) {
+    const string name = example.name;
+    const auto& row = entries.at(targets.at(name));
+    const bool checked = name == "checked_spill" || name == "checked_word";
+    Require(row.contains("checked_return") == checked && row.contains("source") != checked, row.dump());
+    if (checked)
+      Require(row.at("refused") == "link_register_modified" && !row.contains("local_address_uses"),
+              row.dump());
+    const auto& body = checked ? row.at("checked_return") : row;
+    const auto path = body.at(checked ? "path" : "source").get<string>();
+    const auto text = Read(std::filesystem::path("out") / path);
+    const auto found = expected.find(name);
+    if (found == expected.end()) {
+      Require(!body.contains("local_address_uses") && text.find("loaded_address") == string::npos,
+              row.dump() + text);
+      continue;
+    }
+    Require(body.at("local_address_uses") == found->second && !body.contains("address_arguments") &&
+                !body.contains("argument_layouts") && !body.contains("address_steps"), row.dump());
+    for (const auto& item : body.at("local_address_uses")) {
+      const auto definition = item.at("definition").get<unsigned>();
+      const auto local = "loaded_address" + std::to_string(definition / 4 + 1);
+      const auto declaration = "const u64 " + local + " = ";
+      const auto where = text.find(declaration);
+      Require(where != string::npos && where == text.rfind(declaration) &&
+                  text.find(local, where + declaration.size()) != string::npos, text);
+
+      // Resolve the compact reference exactly as a manifest consumer would.
+      const auto id = item.at("target").get<std::size_t>();
+      if (name == "container") {
+        const auto first = text.find("record6.field_0.load_le(s)");
+        const auto second = text.find(declaration + "record6.field_8.load_le(s);");
+        Require(first < second && second == where && text.find("loaded_address1") == string::npos, text);
+      }
+      if (checked || name == "field_tail" || name == "container" || name == "pointer_table" ||
+          name == "repeated")
+        Require(text.find("read_" + std::to_string(id) + "(s, " + local + ")", where) != string::npos, text);
+      const auto& target = entries.at(id);
+      const auto table = item.at("elements").get<bool>() ? "element_layouts" : "parameter_layouts";
+      const auto& layouts = target.at(table);
+      Require(layouts.size() == 1 && layouts.at(0).at("base_register") == item.at("argument_register"),
+              target.dump());
+      const auto& layout = layouts.at(0);
+      const bool byte = target.at("symbol") == "signed_byte";
+      const bool indexed = target.at("symbol") == "indexed";
+      const bool elements = target.at("symbol") == "elements";
+      Json uses = Json::object();
+      if (byte || indexed || elements) uses["sign_to_64"] = true;
+      if (!byte && !indexed) uses["zero_to_32"] = true;
+      const Json member{{"displacement", byte ? 4 : indexed ? 0 : 6}, {"bits", byte ? 8 : 16},
+                        {"read", true}, {"write", false}, {"uses", uses}};
+      Require(layout.at("members") == Json::array({member}), layout.dump());
+      if (indexed)
+        Require(layout.at("index_register") == 2 && layout.at("index_bits") == 32 &&
+                    layout.at("sign_extend") == true && layout.at("subtract") == false &&
+                    layout.at("stride_bytes") == 2, layout.dump());
+      if (elements)
+        Require(!layout.contains("index_register") && layout.at("stride_bytes") == 16, layout.dump());
+    }
+  }
+  const auto& known = entries.at(targets.at("known_spill"));
+  const auto& arguments = known.at("address_arguments");
+  Require(arguments.size() == 1 && arguments.at(0).at("argument_register") == 3 &&
+              arguments.at(0).at("base_register") == 3 && arguments.at(0).at("offset") == 12, known.dump());
+}
+}  // namespace
+
+int main(int argc, char** argv) try {
+  Require(argc == 2, "usage: local_address_export_test abcd");
+  for (const auto* tool : {"ccache", "clang", "aarch64-linux-gnu-ld"}) {
+    if (!cli_fixture::Available(tool)) {
+      std::cerr << "missing " << tool << '\n';
+      return 77;
+    }
+  }
+  const auto cli = std::filesystem::absolute(argv[1]).string();
+  cli_fixture::Workspace workspace;
+  Assemble();
+  CheckExport(cli);
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << error.what() << '\n';
+  return 1;
+}

@@ -90,13 +90,13 @@ std::uint32_t PlanAddressFields(std::span<const Point> graph, ControlLayout& lay
   struct Access {
     ir::MemoryRange range;
     unsigned base;
-    bool scalar, load;
+    bool scalar, load, address;
   };
   auto eligible = layout.addresses.Registers();
   std::array<artifact::AddressIndex, 32> terms{};
   std::uint32_t seen = 0;
   std::vector<Access> accesses;
-  auto observe = [&](const Operation& op, unsigned base, std::uint64_t delta,
+  auto observe = [&](std::size_t site, const Operation& op, unsigned base, std::uint64_t delta,
                      artifact::AddressIndex term, bool folded_offset) {
     if (base >= terms.size()) return;
     const auto bit = std::uint32_t{1} << base;
@@ -122,17 +122,18 @@ std::uint32_t PlanAddressFields(std::span<const Point> graph, ControlLayout& lay
       eligible &= ~bit;
       return;
     }
-    accesses.push_back({*range, base, op.PlainFieldTransfer(), op.op == Op::kLoad});
+    accesses.push_back({*range, base, op.PlainFieldTransfer(), op.op == Op::kLoad,
+                        layout.LoadedAddress(site)});
   };
   if (derived) {
     for (const auto& use : layout.address_uses)
-      observe(*graph[use.site].operation, use.input, use.displacement, use.index,
+      observe(use.site, *graph[use.site].operation, use.input, use.displacement, use.index,
               use.folded_offset);
   } else {
-    for (const auto& point : graph)
-      if (const auto& op = point.operation;
+    for (std::size_t site = 0; site < graph.size(); ++site)
+      if (const auto& op = graph[site].operation;
           op && op->AccessesMemory() && op->ReadsAddressBase())
-        observe(*op, op->left, 0, {}, false);
+        observe(site, *op, op->left, 0, {}, false);
   }
   if (accesses.empty() || !eligible || (accesses.size() < 2 && !candidates)) return 0;
   std::uint32_t provisional = 0;
@@ -157,15 +158,17 @@ std::uint32_t PlanAddressFields(std::span<const Point> graph, ControlLayout& lay
       const auto range = group.front().range;
       bool valid = range.begin >= 0;
       std::size_t loads = 0;
+      artifact::MemberUses uses{};
       for (const auto& use : group.first(next)) {
         valid &= use.scalar && use.range.begin == range.begin &&
                  use.range.end == range.end;
         loads += use.load;
+        uses.address |= use.address;
       }
       complete &= valid;
       if (valid)
         fields.push_back({base, unsigned(range.end - range.begin) * 8,
-                          range.begin, loads, next - loads, terms[base]});
+                          range.begin, loads, next - loads, terms[base], uses});
       group = group.subspan(next);
     }
     if (fields.size() == before + 1) {

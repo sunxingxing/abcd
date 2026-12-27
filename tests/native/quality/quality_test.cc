@@ -7,6 +7,7 @@
 #include "high_product.h"
 #include "join_evidence.h"
 #include "join_signature.h"
+#include "local_address.h"
 #include "member_uses.h"
 #include "writeback_evidence.h"
 
@@ -202,6 +203,68 @@ void CheckMutationEvidence() {
   check(narrow, "field_extensions", 0, 2);
 }
 
+void CheckLocalAddress(const argument_layouts::Edge& edge) {
+  // SUB SP,#32; save FP/LR; spill X0; STRB through X0; reload X0; BL.
+  auto code = [](std::uint32_t load) {
+    return Encode({0xd10083ffu, 0xa9017bfdu, 0xf90007e0u, 0x39001001u, load, 0x94000010u,
+                   0xa9417bfdu, 0x910083ffu, 0xd65f03c0u});
+  };
+  const auto reload = local_address::Inspect(code(0xf94007e0u), 12, 20, 3, 0);
+  Require(reload && reload->definition == 16 && reload->entry_offset == -24 &&
+          !local_address::Inspect(code(0xb9400be0u), 12, 20, 3, 0) &&
+          !local_address::Inspect(code(0xf94007e1u), 12, 20, 3, 0) &&
+          !local_address::Inspect(code(0xf94007e0u), 16, 20, 3, 0), "unverified local argument reload");
+  const string store = "const auto stack_24_address = s.sp - 24ull;\n"
+                       "s.store_le<8>(address0 + 4ull, input1, false, true);\n";
+  const string load = "const u64 loaded_address5 = s.load_le<64>(stack_24_address, true, false);\n";
+  const string call = "s.x0 = effect_3(s, loaded_address5);\n";
+  artifact::Source source{};
+  source.text = store + load + call;
+  auto members = std::make_shared<artifact::AddressMembers>(edge.child.members);
+  source.local_address_uses.push_back({16, 20, 3, artifact::ParameterLayout{0, 0, {}, members, false}});
+  auto inspect = [&] { return local_address::Compare(source, *reload, edge.argument.argument, edge.child, 8); };
+  const auto valid = inspect();
+  Require(valid.site && valid.shape && valid.uses && valid.rendering.consumed, "missed local argument");
+  source.address_arguments.push_back(edge.argument);
+  source.address_arguments.back().offset = reload->call;
+  Require(!inspect().site, "credited both entry and reloaded identities at one call slot");
+  source.address_arguments.clear();
+  auto& use = source.local_address_uses.front();
+  use.definition = 12;
+  Require(!inspect().site, "accepted a different load definition");
+  use.definition = 16;
+  use.offset = 16;
+  Require(!inspect().site, "accepted a different call site");
+  use.offset = 20;
+  use.target = 4;
+  Require(!inspect().site, "accepted a different callee");
+  use.target = 3;
+  auto& layout = std::get<artifact::ParameterLayout>(use.layout);
+  layout.base = 1;
+  Require(!inspect().shape, "accepted a different callee slot");
+  layout.base = 0;
+  layout.index = {1, 32, false, 8};
+  Require(!inspect().shape, "accepted an invented index");
+  layout.index = {};
+  members->front().uses = {.zero_to_32 = true};
+  Require(inspect().shape && !inspect().uses, "accepted an incorrect extension");
+  *members = edge.child.members;
+  members->front().uses.update = true;
+  Require(!inspect().uses, "accepted a caller update on a read-only callee");
+  use.layout = artifact::ElementLayout{0, 8, members};
+  Require(!inspect().shape, "accepted an element layout instead of a single location");
+  use.layout = artifact::ParameterLayout{0, 0, {}, members, false};
+  source.local_address_uses.push_back(use);
+  Require(!inspect().site, "accepted duplicate local arguments");
+  auto consumes = [&](const string& text) { return local_address::InspectText(text, *reload, 8).consumed; };
+  Require(consumes(store + load + "s.x0 = read_3(s, loaded_address5);") &&
+          !consumes(load + store + call) && !consumes(store + load + "s.x0 = loaded_address5;") &&
+          !consumes(store + load + "s.x0 = effect_3(s, address0);") &&
+          !consumes(store + "const u64 loaded_address5 = s.load_le<64>(s.sp, true, false);\n" + call) &&
+          !consumes(store + "const u64 loaded_address5 = address0;\n" + call),
+          "local reload declaration and consumption not distinguished");
+}
+
 void CheckMemberEvidence() {
   const string entry = "bool checked_function_1(RegisterState& s) { return true; }";
   Require(CheckedEntry(entry, 1) && !CheckedEntry(entry, 11) &&
@@ -233,6 +296,7 @@ void CheckMemberEvidence() {
   const AddressMembers child{{4, 8, true, false, {.sign_to_32 = true}}};
   example.read_argument = ReadArgument{0, 0, 0, 0, child, 0, 0, "reader"};
   example.combined_members = {{4, 8, true, true, {.sign_to_32 = true, .zero_to_32 = true}}};
+  CheckLocalAddress(argument_layouts::Expectations(example).front());
   artifact::Source source{};
   auto members = std::make_shared<AddressMembers>(example.combined_members);
   source.parameter_layouts.push_back({0, 0, {}, members, true, true});
@@ -249,6 +313,9 @@ void CheckMemberEvidence() {
   check("independent_read_write", 0, 1);
   check("published_member_uses", 2, 3);
   uses.update = false;
+  uses.address = true;
+  check("published_member_uses", 2, 3);
+  uses.address = false;
   uses.zero_to_32 = false;
   uses.zero_to_64 = true;
   check("member_uses", 1, 2);
@@ -1463,9 +1530,72 @@ std::optional<member_uses::FrameConflict> ScoreMemberRow(
   return conflict;
 }
 
-void ScoreCheckedRow(Json& group, const Json& strict, const Example& example, const Unit& unit,
+void ScoreLocalAddress(Json& row, const Catalog& catalog, const Units& units, const Example& example,
+                       const member_uses::FrameConflict& frame, const artifact::Source* source,
+                       bool local_only) {
+  const auto edges = argument_layouts::Expectations(example);
+  Require(edges.size() == 1, "expected a single reloaded argument");
+  const auto& edge = edges.front();
+  const auto& caller = units.at(example.symbol);
+  const auto& target = units.at(edge.target);
+  const auto transfer = DirectTransfer(caller, target);
+  const auto reload = local_address::Inspect(caller.code, frame.write, frame.offset, target.index,
+                                             edge.argument.argument);
+  const auto leaf = std::ranges::find(catalog.examples, edge.target, &Example::symbol);
+  Require(leaf != catalog.examples.end(), "missing source operand for " + edge.target);
+  auto& detail = row["local_address"];
+  detail["callee"] = edge.target;
+  detail["callee_evidence"] = mutations::Inspect(*leaf, target.code);
+  const bool verified = transfer && !transfer->tail && transfer->offset == frame.offset && reload &&
+                        detail.at("callee_evidence").at("verified") == true &&
+                        member_uses::Local(*leaf) == edge.child.members;
+  if (reload) {
+    detail["expected"] = {{"definition", reload->definition}, {"offset", reload->call},
+                          {"target", reload->target}, {"slot", edge.argument.argument},
+                          {"stack_offset", reload->entry_offset}};
+  }
+  const auto evidence = verified && source
+      ? local_address::Compare(*source, *reload, edge.argument.argument, edge.child,
+                               example.accesses.back().bits)
+      : local_address::Evidence{};
+  if (source) {
+    for (const auto& use : source->local_address_uses) {
+      Json item{{"definition", use.definition}, {"offset", use.offset}, {"target", use.target}};
+      if (const auto* layout = std::get_if<artifact::ParameterLayout>(&use.layout)) {
+        item["base"] = layout->base;
+        item["displacement"] = layout->displacement;
+        item["index"] = {{"input", layout->index.input}, {"width", layout->index.width},
+                         {"sign", layout->index.sign}, {"coefficient", layout->index.coefficient}};
+        item["through_call"] = layout->through_call;
+        item["combined"] = layout->combined;
+        if (layout->members)
+          for (const auto& member : *layout->members)
+            item["members"].push_back({{"displacement", member.displacement}, {"bits", member.bits},
+                {"read", member.read}, {"write", member.write}, {"uses", member_uses::Describe(member.uses)}});
+      } else item["elements"] = true;
+      detail["published"].push_back(std::move(item));
+    }
+  }
+  const bool isolated = local_only && source && source->address_steps.empty() &&
+                        row.at("metrics").at("member_layouts").at("matched") == 0;
+  detail["entry_merge"] = isolated ? "unproven" : "unexpected_or_missing_local";
+  auto& metrics = row.at("metrics");
+  Count(metrics, "verified_local_reloads", verified, 1);
+  Count(metrics, "local_address_sites", evidence.site, 1);
+  Count(metrics, "local_pointer_layouts", evidence.shape, 1);
+  Count(metrics, "published_local_pointer_layouts", evidence.shape,
+        source ? source->local_address_uses.size() : 0);
+  Count(metrics, "local_callee_uses", evidence.uses, 1);
+  Count(metrics, "named_local_reloads", evidence.rendering.declared, 1);
+  Count(metrics, "consumed_local_reloads", evidence.rendering.consumed, 1);
+  Count(metrics, "unproven_entry_merges", isolated, 1);
+}
+
+void ScoreCheckedRow(Json& group, const Json& strict, const Example& example,
+                     const Catalog& catalog, const Units& units,
                      const member_uses::FrameConflict& frame, const CheckedProbe& probe,
                      std::span<const Trial> trials, std::string_view expected, const Execution* run) {
+  const auto& unit = units.at(example.symbol);
   Json row{{"symbol", example.symbol}, {"index", unit.index}, {"language", strict.at("language")},
            {"optimization", strict.at("optimization")}, {"source_locals", example.source_locals},
            {"live_save", strict.at("live_save")}, {"expected_registers", frame.saved_registers},
@@ -1520,6 +1650,7 @@ void ScoreCheckedRow(Json& group, const Json& strict, const Example& example, co
     Count(metrics, "local_only_layouts", valid, 1);
     metrics["local_only_uses"] = observed.at("member_uses");
     metrics["published_local_only_uses"] = observed.at("published_member_uses");
+    ScoreLocalAddress(row, catalog, units, example, frame, source, valid);
   }
   const bool success = stable && mask && row.at("status") == "matched";
   Count(metrics, "end_to_end", success, 1);
@@ -1552,6 +1683,13 @@ void RequireCheckedEvidence(const Json& group) {
           metrics.at("member_layouts").at("total") == 26 &&
           metrics.at("member_uses").at("matched") == 44 &&
           metrics.at("member_uses").at("total") == 52, "checked member coverage changed");
+  for (const auto* key : {"verified_local_reloads", "local_address_sites", "local_pointer_layouts",
+                          "published_local_pointer_layouts", "local_callee_uses", "named_local_reloads",
+                          "consumed_local_reloads", "unproven_entry_merges"}) {
+    const auto& score = metrics.at(key);
+    Require(score.at("matched") == 4 && score.at("total") == 4,
+            string("incomplete checked local pointer evidence for ") + key + ": " + score.dump());
+  }
 }
 
 void RequireMemberEvidence(const Json& group) {
@@ -1905,7 +2043,7 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
         const CheckedProbe unavailable{};
         const auto probe = checked.find(symbol);
         const auto run = checked_runs.find(symbol);
-        ScoreCheckedRow(report["checked_returns"], row, example, unit->second, *frame,
+        ScoreCheckedRow(report["checked_returns"], row, example, catalog, units, *frame,
                         probe == checked.end() ? unavailable : probe->second,
                         trials, expected, run == checked_runs.end() ? nullptr : &run->second);
       }
@@ -1944,6 +2082,25 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
                   << " layout=" << row.at("layout_status") << " gaps=" << row.at("layout_gaps") << '\n';
     } else if (example.Joined()) {
       AssessJoinRow(row, example, recovered, trials, expected);
+      // Different incoming pointers prohibit a fixed entry projection.
+      // The loaded value still has one use and the callee has an independently
+      // specified member list. Do not award this credit to branchless forms.
+      const auto& join = row.at("join_evidence");
+      if (example.join == AddressJoin::kDifferent && join.at("kind") == "cross_block") {
+        const auto& target = units.at(example.unproven_target);
+        const auto leaf = std::ranges::find(catalog.examples, example.unproven_target, &Example::symbol);
+        Require(leaf != catalog.examples.end(), "missing dynamic reader");
+        const auto members = member_uses::Local(*leaf);
+        const local_address::Reload reload{join.at("reload"), join.at("use"), target.index,
+                                           join.at("slot_offset"), join.at("entry_offset")};
+        const auto evidence = recovered
+            ? local_address::Compare(std::get<artifact::Source>(unit->second.result), reload,
+                                     0, {members}, std::nullopt)
+            : local_address::Evidence{};
+        Count(metrics, "join_local_addresses",
+              !members.empty() && evidence.site && evidence.shape && evidence.uses &&
+              evidence.rendering.declared && evidence.rendering.consumed, 1);
+      }
       Aggregate(report["joins"][language][row.at("join_case").get<string>()], row);
     } else if (example.read_pair) {
       AssessReadPairRow(row, *example.read_pair, recovered);
@@ -2051,7 +2208,7 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 27;
+  report["schema"] = 28;
   report["checked_returns"]["contract"] = {
       {"scope", "Separate replay of linked live-save conflicts. No strict recovery or execution credit."},
       {"strict_unchanged", "Same strict refusal stage, site and reason before and after checked recovery."},
@@ -2059,6 +2216,14 @@ int Main(int argc, char** argv) {
       {"checked_entries", "Only bool checked_function_N is wrapped for this root by the host harness."},
       {"matching_trials", "True return, preserved registers, ABI result bits and all 64 guest buffer bytes."},
       {"observations", "Body signatures, layouts and member uses are diagnostic only. Missing evidence is unknown."},
+      {"verified_local_reloads", "Linked post-write SP reload, direct BL and independently checked leaf accesses."},
+      {"local_address_sites", "Physical load and call byte offsets and direct target index."},
+      {"local_pointer_layouts", "Callee slot, anchor, index and all member intervals with their directions."},
+      {"published_local_pointer_layouts", "Exact shapes among all local address uses on these reload rows."},
+      {"local_callee_uses", "Exact complete use sets on those shapes. Never credited as entry observations."},
+      {"named_local_reloads", "Immutable loaded_addressN defined by the actual stack load after the write."},
+      {"consumed_local_reloads", "The linked reader consumes the same named value."},
+      {"unproven_entry_merges", "Local-only caller observations retained with no invented entry projection."},
       {"limits", "Disjoint trial buffers only. No alias failure or fault injection coverage."}};
   report["member_uses"]["contract"] = {
       {"scope", "Separate from the 380 original and 100 mutation rows. One bit per member and interpretation."},
@@ -2198,6 +2363,7 @@ int Main(int argc, char** argv) {
       {"join_address_arguments", "The linked value parameter consumes that reload or a full-width named copy."},
       {"join_call_rendering", "Rendered effect calls agree with the published call count."},
       {"join_conflict_rejected", "No unique argument, forwarded layout or step for a memory-selected pointer."},
+      {"join_local_addresses", "A verified divergent frame join supplies a local reader operand and child layout."},
       {"cross_block_proofs", "Correct decisions on verified two-store joins only."},
       {"join_shapes", "Linked forward diamond with shared reload, branchless prefix, or unknown."}};
   report["combined_layout_contract"] = {
@@ -2429,6 +2595,11 @@ int Main(int argc, char** argv) {
       Require(straight > 0 && group.at("metrics").at(evidence_key).at("total") == straight &&
               group.at("metrics").at(evidence_key).at("matched") == straight,
               string(language) + " " + kind + " missing linked signature evidence");
+      if (std::string_view(kind) == "different") {
+        const auto& locals = group.at("metrics").at("join_local_addresses");
+        Require(locals.at("matched") == blocks && locals.at("total") == blocks,
+                string(language) + " lost local reader evidence for divergent frame joins");
+      }
       if (std::string_view(kind) == "forwarded") {
         for (const auto* key : {"join_address_stores", "join_address_reloads", "join_address_arguments"}) {
           const auto& score = group.at("metrics").at(key);

@@ -18,6 +18,7 @@ namespace abcd::native::detail {
 inline bool ValidUses(const artifact::AddressMember& member) {
   const auto& uses = member.uses;
   return (member.read || member.write) &&
+         (!uses.address || (member.read && member.bits == 64)) &&
          (!uses.update || (member.read && member.write)) &&
          (!(uses.sign_to_32 || uses.zero_to_32) || (member.read && member.bits < 32)) &&
          (!(uses.sign_to_64 || uses.zero_to_64) || (member.read && member.bits < 64));

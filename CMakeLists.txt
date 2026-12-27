@@ -99,6 +99,7 @@ if(BUILD_TESTING)
   target_include_directories(graph_components_test PRIVATE include)
   add_test(NAME graph_components_test COMMAND graph_components_test)
   foreach(suite arm64 dynamic_relocations integer_effects integer_use integer_call high_product_algebra member_composition frame_definitions
+                local_address
                 recovery_boundaries frontend logical_masks branch_offsets immediate_forms single_offsets pair_offsets memory_alias)
     add_executable(native_${suite}_test tests/native/${suite}_test.cc)
     target_link_libraries(native_${suite}_test PRIVATE abcd_native Threads::Threads)
@@ -637,6 +638,7 @@ if(ABCD_BUILD_TOOLS)
                   call_entries call_windows call_dynamic_entries call_dynamic_images call_relocatable_execution
                   call_unwind_ranges call_cleanup elf_frontend_cli constrained_returns memory_observers frame_paths
                   frontend_dispatch system_registers checked_return_export ordered_memory
+                  local_address_export stack_index_execution
                   sve_length stateful_integer
                   atomic_pair_execution structure_execution stateful_call_export
                   sve_predicate_memory sve_predicate sve_predicate_reads sve_predicate_logic
@@ -724,6 +726,10 @@ if(ABCD_BUILD_TOOLS)
       $<TARGET_FILE:abc_structure>)
     add_test(NAME native_ordered_memory_test COMMAND native_ordered_memory_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
+    add_test(NAME native_local_address_export_test COMMAND native_local_address_export_test
+      $<TARGET_FILE:abc_structure>)
+    add_test(NAME native_stack_index_execution_test COMMAND native_stack_index_execution_test
+      $<TARGET_FILE:abc_structure>)
     add_test(NAME native_call_windows_test COMMAND native_call_windows_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
     set_tests_properties(native_call_transfer_test native_call_frame_test native_call_targets_test native_call_traps_test
@@ -731,6 +737,7 @@ if(ABCD_BUILD_TOOLS)
       native_call_dynamic_images_test native_call_relocatable_execution_test native_call_unwind_ranges_test
       native_call_cleanup_test native_elf_frontend_cli_test native_constrained_returns_test native_memory_observers_test
       native_frame_paths_test native_checked_return_export_test native_ordered_memory_test
+      native_local_address_export_test native_stack_index_execution_test
       PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(native_call_layout_test
       tests/native/call_layout/driver.cc tests/native/call_layout/programs.cc

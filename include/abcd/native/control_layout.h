@@ -100,6 +100,9 @@ struct ScalarBinding {
   bool reuse_field_address : 1 = false;
   bool element_address : 1 = false;
   bool carried_address : 1 = false;
+  // The actual loaded value supplies a proved pointer operand. This is
+  // a naming fact only, never a license to substitute its original base.
+  bool loaded_address : 1 = false;
   // The immutable copy shares its source name. Destination points directly
   // to the defining local or the first copy of a by-value parameter.
   bool reuse_name : 1 = false;
@@ -455,6 +458,9 @@ struct ControlLayout {
   // Borrowed from the sealed register facts until rendering completes.
   std::span<const AddressUse> address_uses{};
 
+  bool LoadedAddress(std::size_t site) const {
+    return site < scalars.bindings.size() && scalars.bindings[site].loaded_address;
+  }
   const artifact::AddressField* Field(unsigned base, std::int64_t displacement,
                                       artifact::AddressIndex index) const;
   const artifact::AddressField* TransferField(const Operation& op, const AddressUse* use) const;

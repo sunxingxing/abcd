@@ -257,6 +257,9 @@ std::vector<artifact::ParameterLayout> ProjectParameterLayouts(
 std::vector<artifact::AddressStep> PlanAddressSteps(
     const Flow& flow, const RegisterFacts& facts, const RegisterRoles& roles, ControlLayout& layout,
     std::span<const artifact::AddressArgument> arguments);
+std::vector<artifact::LocalAddressUse> ProjectLocalAddressUses(
+    const Flow& flow, const RegisterRoles& roles, ControlLayout& layout,
+    std::span<const artifact::AddressArgument> arguments);
 template <class Policy>
 Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   if (!target.roles.Valid())
@@ -650,6 +653,11 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   std::vector<artifact::AddressArgument> arguments;
   if (forwarded && !effects.entry_region)
     arguments = ProjectAddressArguments(flow, reads, Policy::scalar.inputs, layout, roles);
+  // Resolve the operand identity before collecting field uses. Only the
+  // use of the loaded bits can flow back into the enclosing layout.
+  std::vector<artifact::LocalAddressUse> local_uses;
+  if (forwarded && !effects.entry_region && !layout.scalars.call_arguments.empty())
+    local_uses = ProjectLocalAddressUses(flow, target.roles, layout, arguments);
   if (!effects.entry_region && !effects.cleanup &&
       (layout.addresses.Registers() || !arguments.empty()))
     layout.parameter_layouts = ProjectParameterLayouts(flow, reads, target.roles, Policy::scalar.inputs,
@@ -719,6 +727,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     }
     source->address_arguments = std::move(arguments);
     source->address_steps = std::move(steps);
+    source->local_address_uses = std::move(local_uses);
     for (const auto& argument : source->address_arguments) {
       if (argument.displacement || argument.index.width) continue;
       const auto bit = std::uint32_t{1} << argument.base;

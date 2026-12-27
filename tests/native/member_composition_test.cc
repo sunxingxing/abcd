@@ -21,6 +21,7 @@ using abcd::native::detail::MemberRange;
 using abcd::native::detail::MergeAddressMembers;
 using abcd::native::detail::MergeCallMembers;
 using abcd::native::detail::MergeElementMembers;
+using abcd::native::detail::ValidUses;
 
 void Check(bool value, std::source_location where = std::source_location::current()) {
   if (!value) {
@@ -96,6 +97,11 @@ void CheckUseBounds() {
   // A second observation cannot supply a missing read or write to make an
   // invalid use valid. Check both inputs before combining their directions.
   constexpr AddressMember invalid[]{
+      {0, 8, true, false, {.address = true}},
+      {0, 16, true, false, {.address = true}},
+      {0, 32, true, true, {.address = true}},
+      {0, 64, false, true, {.address = true}},
+      {0, 128, true, false, {.address = true}},
       {0, 8, false, true, {.sign_to_32 = true}},
       {0, 16, false, true, {.zero_to_64 = true}},
       {0, 16, true, false, {.update = true}},
@@ -108,6 +114,7 @@ void CheckUseBounds() {
       {0, 64, true, false, {.zero_to_64 = true}},
   };
   for (const auto& member : invalid) {
+    Check(!ValidUses(member));
     Check(!MemberRange(member, 0, {}));
     auto bad = Forwarded(0, {member});
     auto valid = Local({{0, member.bits, true, true}});
@@ -121,6 +128,33 @@ void CheckUseBounds() {
   Check(MemberRange({0, 8, true, false}, 0, {}).has_value());
   Check(MemberRange({0, 32, true, true, {.sign_to_64 = true, .zero_to_64 = true,
                                         .update = true}}, 0, {}).has_value());
+}
+
+void CheckAddressUse() {
+  const auto plain = Local({{0, 64, true, false}});
+  auto pointer = Forwarded(0, {{0, 64, true, false, {.address = true}}});
+  auto update = Forwarded(0, {{0, 64, true, true, {.update = true}}});
+  const auto original = *pointer.members, arithmetic = *update.members;
+  Check(ValidUses(original.front()) && MemberRange(original.front(), 0, {}).has_value());
+  Check(MergeAddressMembers(plain, pointer) == pointer.members);
+  Check(MergeCallMembers(std::array{plain, pointer}, 0) == pointer.members);
+
+  // Only the union carries both independent uses. Neither borrowed table
+  // may acquire the other observation, even after a failed merge.
+  const AddressMembers both{{0, 64, true, true, {.update = true, .address = true}}};
+  const auto joined = MergeAddressMembers(update, pointer);
+  Check(joined && *joined == both && joined != pointer.members && joined != update.members);
+  const auto calls = MergeCallMembers(std::array{pointer, plain, update}, 0);
+  Check(calls && *calls == both);
+  pointer.index = {1, 32, false, 16};
+  update.index = {2, 32, false, 16};
+  const auto elements = MergeElementMembers(std::array{pointer, update});
+  Check(elements && *elements == both);
+  auto conflict = Forwarded(0, {{4, 32, true, false}});
+  conflict.index = update.index;
+  Check(!MergeElementMembers(std::array{pointer, update, conflict}));
+  Check(*pointer.members == original && *update.members == arithmetic);
+  Check(!plain.members->front().uses.address && *joined == both);
 }
 
 void CheckUseUnion() {
@@ -419,6 +453,7 @@ int main() {
   CheckUnion();
   CheckUseBounds();
   CheckUseUnion();
+  CheckAddressUse();
   CheckElementCoordinates();
   CheckCalls();
   CheckCallBounds();

@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "abcd/artifact/image.h"
@@ -102,6 +103,9 @@ struct MemberUses {
   bool zero_to_32 : 1 = false;
   bool zero_to_64 : 1 = false;
   bool update : 1 = false;
+  // A full-width read supplied a callee's address operand. The pointee
+  // belongs to that use, never to this enclosing record's byte ranges.
+  bool address : 1 = false;
 
   bool operator==(const MemberUses&) const = default;
   constexpr void Include(MemberUses other) {
@@ -110,6 +114,7 @@ struct MemberUses {
     zero_to_32 |= other.zero_to_32;
     zero_to_64 |= other.zero_to_64;
     update |= other.update;
+    address |= other.address;
   }
   static constexpr MemberUses Read(unsigned bits, unsigned result_bits, bool sign) {
     if (bits >= result_bits) return {};
@@ -234,6 +239,14 @@ struct ElementLayout {
   // scaled value. This is not an array length or an alias guarantee.
   bool forward_word_indices = false;
 };
+// The pointer was loaded at definition and passed by value at offset.
+// Both are instruction byte offsets in this body. The shape is expressed
+// in target's argument coordinates, including any independent array index.
+// It describes a use, not a contract on the caller or on the load's base.
+struct LocalAddressUse {
+  std::size_t definition, offset, target;
+  std::variant<ParameterLayout, ElementLayout> layout;
+};
 // Names of entry operands in the emitted interface, independent of the
 // proof that allows a particular memory operation to use one of them.
 struct ParameterRoles {
@@ -329,6 +342,7 @@ struct Source {
   std::vector<ArgumentLayout> argument_layouts{};
   std::vector<SubobjectLayout> subobjects{};
   std::vector<SubobjectInstance> subobject_instances{};
+  std::vector<LocalAddressUse> local_address_uses{};
 };
 using Result = std::variant<Source, Failure>;
 

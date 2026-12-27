@@ -64,6 +64,23 @@ begin reload_argument
   ret
 finish reload_argument
 
+begin reload_call
+  sub sp,sp,#32
+  str x30,[sp,#24]
+  str x0,[sp,#8]
+  strb w1,[x0]
+  ldr x0,[sp,#8]
+  bl read_byte
+  ldr x30,[sp,#24]
+  add sp,sp,#32
+  ret
+finish reload_call
+
+begin read_byte
+  ldrb w0,[x0,#4]
+  ret
+finish read_byte
+
 begin call_writer
   save
   bl writer
@@ -182,6 +199,34 @@ int main() {
     if (outcome(actual, run_reload) != want || !same(expected, actual) ||
         (fault < 0 && actual.x0 != 42)) return 2;
   }
+  // The same store may or may not redirect a subsequent call argument.
+  // Both paths restore the link register. Inspect the faulting call's
+  // actual argument and PC as well as its eventual result.
+  for (bool alias : {false, true}) {
+    for (int fault = -1; fault < 6; ++fault) {
+      RegisterState initial;
+      initial.x0 = alias ? initial.sp - 24 : 16;
+      initial.x1 = 17;
+      initial.memory[20] = 41;
+      initial.memory[21] = 42;
+      initial.fault = fault;
+      auto expected = initial, actual = initial;
+      const auto want = outcome(expected, [](RegisterState& s) {
+        s.sp -= 32;
+        s.store_le<64>(s.sp + 24, s.x30, true, false);
+        s.store_le<64>(s.sp + 8, s.x0, true, false);
+        s.store_le<8>(s.x0, s.x1, false, true);
+        s.x0 = s.load_le<64>(s.sp + 8, true, false);
+        s.x30 = read_return_pc;
+        s.x0 = s.load_le<8>(s.x0 + 4, false, true);
+        s.x30 = s.load_le<64>(s.sp + 24, true, false);
+        s.sp += 32;
+        return true;
+      });
+      if (want != (fault < 0 ? 1 : -1) || outcome(actual, run_reload_call) != want ||
+          !same(expected, actual) || (fault < 0 && actual.x0 != (alias ? 42u : 41u))) return 3;
+    }
+  }
   for (bool call : {false, true}) {
     for (bool write : {false, true}) {
       if (call && !write) continue;
@@ -240,6 +285,9 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
         if (id == caller) {
           Require(failure->reason == "unproven_callee" && failure->offset == 16,
                   name + ": expected strict rejection at BL");
+        } else if (name == "reload_call") {
+          Require(failure->reason == "link_register_modified" && failure->offset == 20,
+                  name + ": expected strict rejection at reader call");
         } else if (name == "reload_argument") {
           Require(failure->reason == "link_register_modified" && failure->offset == 24,
                   name + ": expected strict rejection at link restore");
@@ -251,9 +299,16 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
       };
       if (strict_first) strict();
       const auto checked = backend.RecoverChecked(id);
-      const auto mask = (name == "reload_argument" ? 0u : (1u << 19)) | (1u << 30);
+      const auto mask = (name.starts_with("reload_") ? 0u : (1u << 19)) | (1u << 30);
       Require(checked && checked->checked_registers == mask, name + ": wrong saved register mask");
       const auto& text = checked->body.text;
+      if (name == "reload_call") {
+        const auto& uses = checked->body.local_address_uses;
+        Require(uses.size() == 1 && uses.front().definition == 16 && uses.front().offset == 20 &&
+                    uses.front().target == slots.at("read_byte") && checked->body.address_arguments.empty() &&
+                    text.find("const u64 loaded_address5 = s.load_le<64>") != string::npos,
+                "lost or misattributed post-store address\n" + text);
+      }
       const auto suffix = std::to_string(id);
       const auto symbol = "checked_function_" + suffix;
       Require(text.find("bool " + symbol + "(RegisterState& s)") != string::npos &&
@@ -274,6 +329,7 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
     check("call_writer", "run_writer");
     check("conditional_write", "run_conditional");
     check("reload_argument", "run_reload");
+    check("reload_call", "run_reload_call");
     for (const auto name : {"vector_save", "known_overlap", "ordered_write", "tail_writer",
                             "recursive_call"})
       Require(!backend.RecoverChecked(slots.at(name)), string(name) + ": unsafe checked recovery");
@@ -284,6 +340,11 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
     if (!strict_first) {
       const auto start = std::get<artifact::VirtualAddress>(backend.Functions()[caller].start).value;
       out << source->text << "\nconstexpr u64 return_pc = " << start + 20 << "ull;\n";
+      const auto reader = backend.Recover(slots.at("read_byte"));
+      const auto read_start = std::get<artifact::VirtualAddress>(
+          backend.Functions()[slots.at("reload_call")].start).value;
+      out << std::get<artifact::Source>(reader).text
+          << "\nconstexpr u64 read_return_pc = " << read_start + 24 << "ull;\n";
     }
     return 0;
   });

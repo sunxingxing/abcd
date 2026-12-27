@@ -792,6 +792,7 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
       return MemberName(function.graph[name - 1].operation->value, name);
     }
     if (binding.element_address) return "element" + to_string(name) + "_address";
+    if (binding.loaded_address) return "loaded_address" + to_string(name);
     if (!plan.frame.accesses.empty() && (binding.local || binding.initialize) &&
         function.graph[name - 1].operation->op == Op::kLoad) {
       if (!access) access = plan.frame.At(name - 1);
