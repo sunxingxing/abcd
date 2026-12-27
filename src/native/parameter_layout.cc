@@ -373,6 +373,16 @@ struct AddressDefinitions {
       name = Root(member->left, op->left);
       if (!name) return false;
       op = &*flow.graph[name - 1].operation;
+      if (op->op == Op::kLoad) {
+        // The displacement belongs to this ADD, not to the element
+        // saved in the frame. Keep the load as the physical operand.
+        if (Reload(argument, name, 0)) {
+          member->member_address = true;
+          origin = Origin::kReload;
+        }
+        // A recovered expression does not prove the original index range.
+        return false;
+      }
     }
     bool entry_base = false;
     if (!op || !Subscript(name, *op, argument.base, argument.index, entry_only, entry_base))
@@ -462,7 +472,11 @@ struct AddressDefinitions {
   std::optional<unsigned> result_register{};
   std::vector<std::uint32_t> roots{};
   std::array<std::uint32_t, 8> first_subscript{};
-  std::vector<FrameSources::Origin> pending{};
+  struct ReachingAddress {
+    FrameSources::Origin origin;
+    std::int64_t displacement;
+  };
+  std::vector<ReachingAddress> pending{};
   std::vector<std::uint8_t> expanded{};
   std::vector<std::uint32_t> copies{};
   std::vector<std::uint8_t> traced_copies{};
@@ -475,17 +489,20 @@ struct AddressDefinitions {
     layout.carried_addresses.push_back({name, displacement});
   }
 
-  bool Reload(const artifact::AddressArgument& argument, std::uint32_t name) {
+  bool Reload(const artifact::AddressArgument& argument, std::uint32_t name,
+              std::int64_t displacement) {
     if (!paths || !layout.frame.At(name - 1)) return false;
     const auto& reloads = paths->reloads;
     auto it = std::ranges::lower_bound(reloads, name - 1, {}, &FrameSources::Reload::site);
     if (it == reloads.end() || it->site != name - 1) return false;
     if (!it->expression) return false;
     const auto& expression = *it->expression;
-    if (expression.base != argument.base || expression.displacement != argument.displacement ||
+    if (expression.base != argument.base || expression.displacement != displacement ||
         expression.index != argument.index) return false;
-    Carry(name, argument.displacement);
-    pending.push_back(it->origin);
+    if (!layout.scalars.bindings[name - 1].carried_address) {
+      Carry(name, displacement);
+      pending.push_back({it->origin, displacement});
+    }
     return true;
   }
 
@@ -515,7 +532,7 @@ struct AddressDefinitions {
         continue;
       }
       if (op->op == Op::kLoad) {
-        if (!Reload(argument, name)) return false;
+        if (!Reload(argument, name, argument.displacement)) return false;
       } else {
         std::optional<Origin> origin;
         forward_word = Arithmetic(argument, name, reg, origin);
@@ -577,7 +594,7 @@ struct AddressDefinitions {
     // shared slice once across all uses, never by enumerating CFG paths
     // or by matching other stores with the same slot or numeric offset.
     while (!pending.empty()) {
-      const auto origin = pending.back();
+      const auto [origin, displacement] = pending.back();
       pending.pop_back();
       if (origin.join != UINT32_MAX) {
         if (expanded.empty()) expanded.resize(paths->joins.size());
@@ -585,10 +602,12 @@ struct AddressDefinitions {
         expanded[origin.join] = true;
         const auto& row = paths->joins[origin.join];
         for (auto input : row.Inputs<FrameSources::Origin>(paths->inputs))
-          pending.push_back(input);
+          pending.push_back({input, displacement});
       } else if (origin.definition < layout.scalars.bindings.size() && layout.frame.At(origin.definition)) {
         const auto& store = *flow.graph[origin.definition].operation;
-        Operand(argument, layout.scalars.bindings[origin.definition].left, store.dst);
+        auto stored = argument;
+        stored.displacement = displacement;
+        Operand(stored, layout.scalars.bindings[origin.definition].left, store.dst);
       }
     }
     return forward_word;

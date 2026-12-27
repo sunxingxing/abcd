@@ -125,6 +125,12 @@ std::vector<Example> Examples() {
        {{28, 0, 0, 24, record_index, true, false, false},
         {28, 1, 0, 8, record_index, true, false, false}},
        {{0, "children", 0}, {1, "children", 0}}},
+      {"spilled_children", "sub sp,sp,#16\nadd x9,x0,x2,lsl #6\nstr x9,[sp,#8]\n"
+                           "ldr x8,[sp,#8]\nadd x1,x8,#8\nadd x0,x8,#24\n"
+                           "add sp,sp,#16\nb children",
+       {{28, 0, 0, 24, record_index, true, false, false},
+        {28, 1, 0, 8, record_index, true, false, false}},
+       {{0, "children", 0}, {1, "children", 0}}},
       {"children", "ldr x2,[x1]\nldr x3,[x1,#32]\nldr w4,[x0]\nldr x5,[x0,#8]\n"
                    "add x0,x4,x5\nret", {}, {}},
       // Only the middle store reaches the reload. All three compute the
@@ -148,6 +154,16 @@ std::vector<Example> Examples() {
       {"narrow_slot", Call("add x8,x0,#8\nstr w8,[sp,#8]\nldr w3,[sp,#8]", "leaf"), {}, {}},
       {"spilled_element", Call("add x8,x0,w1,uxtw #4\nstr x8,[sp,#8]\nldr x3,[sp,#8]", "leaf"),
        {{16, 3, 0, 0, scaled, true, false, false}}, {{0, "leaf", 0}}},
+      {"spilled_field", Call("add x8,x0,w1,uxtw #4\nstr x8,[sp,#8]\nldr x9,[sp,#8]\n"
+                             "add x3,x9,#8", "leaf"),
+       {{20, 3, 0, 8, scaled, true, false, false}}, {{0, "leaf", 8}}},
+      {"spilled_field_copy", Call("add x8,x0,w1,uxtw #4\nstr x8,[sp,#8]\nldr x9,[sp,#8]\n"
+                                  "mov x10,x9\nadd x3,x10,#8", "leaf"),
+       {{24, 3, 0, 8, scaled, true, false, false}}, {{0, "leaf", 8}}},
+      {"spilled_field_partial", Call("add x8,x0,w1,uxtw #4\nstr x8,[sp,#8]\nstr w2,[sp,#8]\n"
+                                     "ldr x9,[sp,#8]\nadd x3,x9,#8", "leaf"), {}, {}},
+      {"spilled_field_conflict", Call("add x8,x0,w1,uxtw #4\nstr x8,[sp,#8]\ncbz x2,1f\n"
+                                      "str x2,[sp,#8]\n1: ldr x9,[sp,#8]\nadd x3,x9,#8", "leaf"), {}, {}},
       {"spilled_short", Call("add x8,x0,w1,uxtw #2\nstr x8,[sp,#8]\nldr x3,[sp,#8]", "leaf"),
        {{16, 3, 0, 0, {1, 32, false, 4}, true, false, false}}, {}},
       // Equal addresses at a join do not make the shared definition immutable.
@@ -234,8 +250,9 @@ void CheckRendering(const string& name, const artifact::Source& source, const Sl
             name + ": duplicate index or imported callee field\n" + source.text);
     return;
   }
-  if (name == "indexed_children" || name == "reloaded_children") {
-    const bool reload = name == "reloaded_children";
+  if (name == "indexed_children" || name == "reloaded_children" || name == "spilled_children") {
+    const bool reload = name != "indexed_children";
+    const bool spilled = name == "spilled_children";
     const string element = reload ? "element4_address" : "element1_address";
     const string outer = reload ? "child5" : "child2";
     const string inner = reload ? "child6" : "child3";
@@ -243,12 +260,13 @@ void CheckRendering(const string& name, const artifact::Source& source, const Sl
                 {0, 8, 0, 4, {}, false}, {0, 24, 1, 2, 0, false}} &&
                 source.subobject_instances == std::vector<artifact::SubobjectInstance>{
                     {reload ? 16u : 4u, 0, reload}, {reload ? 20u : 8u, 1, reload}} &&
-                source.address_fields.empty() && source.uses_local_address_array == reload &&
+                source.address_fields.empty() && source.uses_local_address_array == (reload && !spilled) &&
                 text.find("InputElement") == string::npos,
             name + ": incorrect indexed address instances");
     ordered({"#include\"abcd/native/address_array.h\"", "#include\"abcd/native/guest_subobject.h\"",
              "constu64" + element + "=",
-             reload ? "abcd::native::AddressArray<64>{stack_8_value3}[index2];" : "array0[index2];",
+             spilled ? (big ? "s.load_be<64>(stack_8_address," : "s.load_le<64>(stack_8_address,")
+                 : reload ? "abcd::native::AddressArray<64>{stack_8_value3}[index2];" : "array0[index2];",
              "s.x8=" + element + ";",
              "constabcd::native::GuestSubobject<8>" + outer + "{" + element + "};",
              "s.x1=" + outer + ".address;",
@@ -256,7 +274,11 @@ void CheckRendering(const string& name, const artifact::Source& source, const Sl
              "s.x0=" + inner + ".address;",
              "effect_" + std::to_string(slots.at("children")) + "(s," + inner + ".address," +
                  outer + ".address)"});
-    if (reload) {
+    if (spilled) {
+      ordered({"element2_address=array0[index2];", "s.x9=element2_address;",
+               "stack_8_address,element2_address,", "constu64" + element + "="});
+      Require(text.find("array0[index2]") == text.rfind("array0[index2]"), name + ": repeated element");
+    } else if (reload) {
       ordered({big ? "stack_8_value3=s.load_be<64>(" : "stack_8_value3=s.load_le<64>(",
                "constu64" + element + "="});
       Require(text.find("array0[index2]") == string::npos, name + ": skipped the reload");
@@ -356,6 +378,15 @@ void CheckRendering(const string& name, const artifact::Source& source, const Sl
                 definition.find("stack_28_value6") != string::npos &&
                 text.find("array0[index1]") == string::npos,
             "entry operands bypassed stack reloads\n" + source.text);
+  } else if (name == "spilled_field" || name == "spilled_field_copy") {
+    const string store = big ? "s.store_be<64>" : "s.store_le<64>";
+    const string load = big ? "s.load_be<64>" : "s.load_le<64>";
+    const string field = name == "spilled_field" ? "element_field5" : "element_field6";
+    ordered({"constu64element2_address=array0[index1];", store + "(stack_8_address,element2_address,",
+             "constu64element4_address=" + load + "(stack_8_address,", "s.x9=element4_address;",
+             "ElementField<8,64>" + field + "{element4_address};", "s.x3=" + field + ".address;",
+             read + field + ".address)"});
+    Require(text.find("array0[index1]") == text.rfind("array0[index1]"), name + ": repeated index");
   } else if (name == "member_loop" || name == "member_chain") {
     const string store = big ? "s.store_be<64>(stack_8_address," : "s.store_le<64>(stack_8_address,";
     const string load = big ? "s.load_be<64>(stack_8_address," : "s.load_le<64>(stack_8_address,";
