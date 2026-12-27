@@ -8106,6 +8106,22 @@ void TestReadingComparison() {
     if (second) CHECK(warm.state_inputs == 258 && warm.state_inputs == cold.state_inputs);
   };
   check(true, true);
+  // Unprojected executable bodies use the same surviving register reads.
+  layout.reading_calls = {};
+  check(true, true);
+  layout.scalars.interface_facts.result_bits = 32;
+  check(false, false);
+  layout.scalars.interface_facts.result_bits = 0;
+  layout.load_result = 0;
+  check(false, false);
+  layout.load_result.reset();
+  layout.stateful.references = 1u << 8;
+  check(false, false);
+  layout.stateful.references = 0;
+  reader.dst = 8;
+  check(true, false);
+  reader.dst = 9;
+  layout.reading_calls = calls;
   reader.dst = 8;  // W8 destroys the X8 input even though the flags survive.
   check(true, false);
   reader.dst = 1;
@@ -8846,6 +8862,54 @@ std::string CompactMemoryText(std::string text) {
   return text;
 }
 
+void TestLoopComparisonScope() {
+  std::array<native::Point, 5> graph{};
+  graph[0].operation.emplace(Op::kLoad, 32, 8, 0).memory.bits = 32;
+  auto& compare = graph[1].operation.emplace(Op::kSub, 32, arm64::kRegisters.zero, 8);
+  compare.flags = compare.immediate = true;
+  compare.value = 13;
+  graph[2].operation.emplace(Op::kStore, 32, 8, 0).memory.bits = 32;
+  graph[3].operation.emplace(Op::kConditional, 64).condition = 8;
+  graph[3].target = 0;
+  graph[4].operation.emplace(Op::kReturn, 64);
+  auto layout = native::PlanControl(graph);
+  CHECK(layout.points[3].transfer == native::Transfer::kRepeat);
+  CHECK(layout.points[3].exclusive_latch);
+  layout.scalars.bindings.resize(graph.size());
+  auto& local = layout.scalars.bindings[0];
+  local.initialize = true;
+  local.destination = 1;
+  layout.scalars.bindings[1].left = 1;
+  auto check = [&](bool inside) {
+    auto candidate = layout;
+    native::PlanLoopPublications(candidate, graph, arm64::kRegisters);
+    CHECK(candidate.points[0].loop == (inside ? native::LoopKind::kUnconditional
+                                              : native::LoopKind::kPostTest));
+    CHECK(candidate.points[3].transfer == (inside ? native::Transfer::kExitTest
+                                                  : native::Transfer::kRepeat));
+    CHECK(candidate.loop_publications.empty());
+    if (inside) {
+      const native::StructuredFunction body{graph, candidate, graph.size(), artifact::ByteOrder::kBig};
+      CHECK(native::PredicateCursor(body, arm64::kRegisters).Inputs(3).arithmetic_site == 2);
+    }
+  };
+  check(true);
+  local.initialize = false;  // Existing outer storage needs no layout change.
+  check(false);
+  local.initialize = true;
+  layout.points[3].exclusive_latch = false;
+  check(false);
+  layout.points[3].exclusive_latch = true;
+  graph[2].operation->op = Op::kCall;
+  check(false);
+  graph[2].operation.emplace(Op::kZero, 32, 0, 9);
+  graph[2].target = 3;
+  graph[0].operation.emplace(Op::kNonzero, 32, 0, 9);
+  graph[0].target = 3;
+  const auto shared = native::PlanControl(graph);
+  CHECK(!shared.points[3].exclusive_latch);
+}
+
 void TestLoopPublications() {
   native::Flow flow;
   flow.graph.resize(3);
@@ -9059,7 +9123,9 @@ void TestObservedScalarUpdates() {
     const auto left = published(dead, 8, "u64");
     const auto right = published(dead, 9, "u64");
     const auto update = add_flags(dead, left, right);
-    const auto choice = dead.find("(s.z)?" + right + ":");
+    // MOV clears physical X8 but not the named, pre-ADDS input. Compare
+    // modulo 2^32 and use the new X8 only in the false arm.
+    const auto choice = dead.find("(u32(" + left + ")==(0u-u32(" + right + ")))?" + right + ":");
     CHECK(dead.find("s.store_le<64>(") < update && update < choice && choice != std::string::npos);
     CHECK(dead.find("_flags(s,") == dead.rfind("_flags(s,"));
     const auto cleared = dead.find("s.x8=", update);
@@ -12295,6 +12361,7 @@ int main(int argc, char** argv) {
   TestFlagEncodings();
   TestRanges();
   TestScalarReaderChains();
+  TestLoopComparisonScope();
   TestLoopPublications();
   TestLoopResultPredicate();
   TestObservedScalarUpdates();

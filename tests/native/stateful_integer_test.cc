@@ -342,10 +342,9 @@ std::vector<Probe> IntegerProbes() {
   // a second select consumes the same condition code.
   result.push_back({"cmp x0,x1\ncsel x0,x0,x1,ne\ncmp x1,#1\ncsel x0,x0,x1,ne",
                     {"input0 != input1", "input1 != 1ull"}, {"s.z"}});
-  // The unchanged arm preserves the physical input. Without entry
-  // snapshots the flag remains the only proven branch operand.
+  // Both inputs survive to the branch, even without entry snapshots.
   result.push_back({"cmp x0,x1\nb.hs 1f\nadd x0,x0,#3\n1: nop",
-                    {"sub_flags(s, s.x0, s.x1)", "if (!s.c)"}, {"s.x0 < s.x1"}, false});
+                    {"sub_flags(s, s.x0, s.x1)", "if (s.x0 < s.x1)"}, {"if (!s.c)"}, false});
   // Both arms define the result. Rendering fallthrough must invert
   // the relation without changing its unsigned interpretation.
   result.push_back({"cmp x0,x1\nb.hs 1f\nadd x0,x1,#3\nb 2f\n1: sub x0,x1,#2\n2: nop",

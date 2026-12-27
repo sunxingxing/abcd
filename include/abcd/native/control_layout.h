@@ -48,6 +48,9 @@ struct LayoutPoint {
   bool negated = false;
   PredicateJoin after = PredicateJoin::kLeaf;
   bool label = false;
+  // No branch enters this post-test directly. A continue to the test
+  // would change meaning if the comparison moved inside the loop body.
+  bool exclusive_latch = false;
 };
 // Physical instruction IDs remain stable when a structured traversal
 // changes block order. Scope boundaries have no instruction of their own.

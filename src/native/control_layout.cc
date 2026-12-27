@@ -166,6 +166,7 @@ ControlLayout BuildLayout(std::span<const Point> graph,
             } else {
               header.loop = LoopKind::kPostTest;
               layout[i - 1].transfer = Transfer::kRepeat;
+              layout[i - 1].exclusive_latch = edges[i - 1].sources.first == SIZE_MAX;
             }
           } else {
             layout[i - 1].transfer = Transfer::kLoopEnd;
@@ -1087,6 +1088,18 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
     for (auto name = scopes[id].first; name; name = names[name - 1].scope)
       layout.local_declarations.push_back({id, name});
 }
+
+struct PredicateProof {
+  using FlagInputs = PredicateCursor::FlagInputs;
+  std::span<const Point> graph;
+  const ControlLayout& layout;
+  const RegisterRoles& roles;
+  bool allow_body_local = false;
+  bool needs_body = false;
+
+  FlagInputs Resolve(std::size_t site, bool branch, std::size_t last_flag_reader = SIZE_MAX,
+                     FlagInputs cached = {});
+};
 }  // namespace
 
 // In a single-block post-test loop every definition executes at least once.
@@ -1210,7 +1223,23 @@ void PlanLoopPublications(ControlLayout& layout, std::span<const Point> graph,
       repeated |= writes & bit;
       writes |= bit;
     }
-    if (i != end) continue;
+    if (i != end) {
+      // This loop cannot defer register publication. A comparison can
+      // nevertheless use an immutable body local at its original site.
+      // Keep the post-test whenever its outer scope already suffices.
+      auto& tail = layout.points[end];
+      if (!tail.exclusive_latch || tail.label || tail.closes ||
+          latch.op != Op::kConditional || latch.condition >= 14 ||
+          (latch.condition >= 4 && latch.condition <= 7)) continue;
+      PredicateProof proof{graph, layout, roles, true};
+      const auto inputs = proof.Resolve(end, true);
+      if (proof.needs_body && inputs.arithmetic_site && !inputs.zero_result &&
+          graph[inputs.arithmetic_site - 1].operation->op == Op::kSub) {
+        layout.points[first].loop = LoopKind::kUnconditional;
+        tail.transfer = Transfer::kExitTest;
+      }
+      continue;
+    }
     // The exit test executes before publication, including on the last
     // iteration. A raw predicate operand must still see its register.
     observe(end, predicate);
@@ -1434,18 +1463,24 @@ PredicateCursor::FlagInputs PredicateCursor::Inputs(std::size_t site) {
 }
 
 PredicateCursor::FlagInputs PredicateCursor::Resolve(std::size_t site, bool branch) const {
-  const auto& graph = function.graph;
-  const auto& layout = function.layout;
+  return PredicateProof{function.graph, function.layout, roles}.Resolve(
+      site, branch, last_flag_reader, cached);
+}
+
+PredicateProof::FlagInputs PredicateProof::Resolve(std::size_t site, bool branch,
+                                                  std::size_t last_flag_reader, FlagInputs cached) {
   const auto& bindings = layout.scalars.bindings;
   if ((!bindings.empty() && bindings.size() != graph.size()) ||
       (!layout.points.empty() && layout.points.size() != graph.size())) return {};
   const auto& consumer = *graph[site].operation;
   const bool repeat = !layout.points.empty() && layout.points[site].transfer == Transfer::kRepeat;
-  // A reading view can still access the current physical state. Never
-  // infer this for ABI projections or change the executable adapter.
-  const bool state = !layout.reading_calls.empty() && !layout.open_call_base &&
+  // An unbound operand in a register-state body still reads the actual
+  // register. A projected argument, deferred publication or open adapter
+  // cannot use this witness. Entry snapshots are proved separately below.
+  const bool state = !layout.open_call_base && !layout.scalars.BodyInterface().result_bits &&
                      !layout.scalars.computation.result_bits && !layout.scalars.local_outputs &&
-                     !layout.scalars.result_storage_bits && !layout.stateful.signature.inputs;
+                     !layout.scalars.result_storage_bits && !layout.load_result &&
+                     !layout.store_operand && layout.loop_publications.empty();
   auto physical = [&](unsigned reg) -> std::uint32_t {
     return state && reg < 32 && reg != roles.zero ? std::uint32_t{1} << reg : 0;
   };
@@ -1523,17 +1558,20 @@ PredicateCursor::FlagInputs PredicateCursor::Resolve(std::size_t site, bool bran
         if (reg == roles.zero) return true;
         if (layout.stateful.Reads(i, reg)) return !layout.stateful.Aliases(reg);
         const auto bit = physical(reg);
-        if (!bit || (bit & changed) || op.dst == reg || layout.stateful.Aliases(reg)) return false;
+        if (!bit || (bit & changed) || op.dst == reg || layout.stateful.Aliases(reg) ||
+            layout.stateful.Joins(reg) || layout.stateful.named_result) return false;
         result.state_inputs |= bit;
         return true;
       }
       if (name > bindings.size()) return false;
       const auto& input = bindings[name - 1];
       if (input.inline_next || input.selected || input.dead || input.direct_return) return false;
-      if (input.local || input.initialize)
-        return !repeat && name <= i && !input.entry_value &&
+      if (input.local || input.initialize) {
+        if (repeat) needs_body = true;
+        return (!repeat || allow_body_local) && name <= i && !input.entry_value &&
                (!input.reuse_name || graph[name - 1].operation->op == Op::kConstant) &&
                (!input.destination || input.destination == name);
+      }
       // A mutable name identifies storage, not the site of its first
       // definition. The producer already reads it. Include its own write
       // in the interval, e.g. SUBS counter, counter, #1.
