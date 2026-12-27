@@ -40,13 +40,20 @@ struct Probe {
 std::vector<Probe> IntegerProbes() {
   std::vector<Probe> result{
     {"mov x1,#4\nb 2f\n1: add x0,x0,#1\nsub x1,x1,#1\n2: cbnz x1,1b\nadds x0,x0,#9",
-     {"while (value1 != 0)", "value1 = value1 - 1ull;", "s.x1 = value1;", "u64& inout0"},
+     {"while (countdown1 != 0)", "--countdown1;", "s.x1 = countdown1;", "u64& inout0"},
      {"goto ", "block_", "break;"}},
     {"mov x1,#4\nb 2f\n1: add x0,x0,#1\nsub x1,x1,#1\ncbz x0,3f\n2: cbnz x1,1b\n3: adds x0,x0,#9",
-     {"while (value1 != 0)", "s.x1 = value1;", "break;", "inout0 == 0"}, {"goto ", "block_"}},
+     {"while (countdown1 != 0)", "--countdown1;", "s.x1 = countdown1;", "break;", "inout0 == 0"},
+     {"goto ", "block_"}},
     {"mov x1,#4\nb 2f\n1: add x0,x0,#1\nsub x1,x1,#1\ncbz x0,3f\n2: cbnz x1,1b\n"
      "sub x0,x0,#5\n3: adds x0,x0,#9",
      {"for (;;)", "break;", "inout0 - 5ull", "continue;"}, {"goto ", "block_"}},
+    {"mov x1,#4\n1: cbz x1,2f\nadd x0,x0,x1\nsub x1,x1,#1\nb 1b\n2: adds x0,x0,#9",
+     {"while (countdown1 != 0)", "--countdown1;", "s.x1 = countdown1;"}, {"goto "}},
+    {"mov x1,#4\n1: cbz x1,2f\nsub x1,x1,#1\nsub x1,x1,#1\nb 1b\n2: adds x0,x0,#9",
+     {"while ("}, {"countdown"}},
+    {"mov x1,#4\nb 2f\n1: add x0,x0,#1\nsub x1,x1,#2\n2: cbnz x1,1b\nadds x0,x0,#9",
+     {"while ("}, {"countdown"}},
     {"clz w0,w0\nadd x0,x0,x1\ncmp x0,x1\nrev x0,x0\nsub x0,x0,x1",
      {"const u32 value1", "const u64 value2 = u64(value1) + input1;",
       "sub_flags(s, value2, input1);", "const u64 value4 = byteswap(value2);",

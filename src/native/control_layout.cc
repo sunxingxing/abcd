@@ -1075,10 +1075,66 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
 void PlanLoopPublications(ControlLayout& layout, std::span<const Point> graph,
                           const RegisterRoles& roles) {
   auto& bindings = layout.scalars.bindings;
-  if (!layout.ranges.empty() || graph.size() != bindings.size() ||
+  if (graph.size() != bindings.size() ||
       layout.points.size() != graph.size() || graph.size() > UINT32_MAX ||
       !roles.Valid() || roles.size > 32 || layout.scalars.extra_outputs) return;
+  // A single physical update must consume and define the same SSA
+  // storage. Keep the flag computation in place, reading the old value.
+  auto countdown = [&](std::size_t site, std::uint32_t repeated, std::size_t limit) {
+    const auto& op = *graph[site].operation;
+    auto& update = bindings[site];
+    const auto name = update.destination;
+    if (op.op != Op::kSub || !op.immediate || op.value != 1 || op.left != op.dst ||
+        op.left_stack || op.right_stack || op.left_extension.width || op.distance ||
+        op.dst == roles.zero || (repeated & (1u << op.dst)) || !name || name > limit ||
+        update.left != name || update.local || update.initialize || update.dead ||
+        update.reuse_name || update.inline_next || update.declares_mutable ||
+        update.direct_return || update.discard_result) return;
+    auto& owner = bindings[name - 1];
+    const auto& definition = graph[name - 1].operation;
+    if (!definition || definition->dst != op.dst || owner.destination != name ||
+        owner.entry_value || owner.selected || owner.initialize || owner.reuse_name ||
+        owner.DefinitionBits(definition->bits) != op.bits) return;
+    owner.integer_role = ScalarBinding::IntegerRole::kCountdown;
+    update.decrement = true;
+  };
   for (std::size_t end = 0; end < graph.size(); ++end) {
+    if (layout.points[end].transfer == Transfer::kWhile && graph[end].operation &&
+        layout.points[end].after == PredicateJoin::kLeaf) {
+      // Follow the nonzero edge in the physical graph, even when recovery
+      // scheduled the header before a physically earlier body. Only a
+      // straight-line body with an optional final side exit is eligible.
+      const auto& test = *graph[end].operation;
+      if ((test.op != Op::kZero && test.op != Op::kNonzero) ||
+          layout.points[end].negated != (test.op == Op::kZero) ||
+          test.left_view != RegisterView::kGeneral || test.left >= roles.size ||
+          !bindings[end].left) continue;
+      const auto first = test.op == Op::kZero ? end + 1 : graph[end].target;
+      const auto exit = test.op == Op::kZero ? graph[end].target : end + 1;
+      auto update = graph.size();
+      for (auto i = first; i < graph.size(); ++i) {
+        if (i == end || i == exit || !graph[i].operation || (i != first && graph[i].leader)) break;
+        const auto& op = *graph[i].operation;
+        if (Branch(op.op)) {
+          const bool backedge = op.op == Op::kBranch ? graph[i].target == end
+              : (graph[i].target == end && i + 1 == exit) ||
+                (graph[i].target == exit && i + 1 == end);
+          if (!backedge) break;
+        } else {
+          if (!detail::ScalarTransfer::Describe(op, roles) || op.destination_stack) break;
+          if (op.dst == test.left) {
+            if (update != graph.size() || op.bits != test.bits ||
+                bindings[i].destination != bindings[end].left) break;
+            update = i;
+          }
+          if (i + 1 != end) continue;
+        }
+        if (update != graph.size()) countdown(update, 0, graph.size());
+        break;
+      }
+      continue;
+    }
+    if (!layout.ranges.empty()) continue;
     if (layout.points[end].transfer != Transfer::kRepeat || !graph[end].operation ||
         graph[end].leader || layout.points[end].after != PredicateJoin::kLeaf) continue;
     const auto first = graph[end].target;
@@ -1138,32 +1194,12 @@ void PlanLoopPublications(ControlLayout& layout, std::span<const Point> graph,
     // The exit test executes before publication, including on the last
     // iteration. A raw predicate operand must still see its register.
     observe(end, predicate);
-    // A single physical update must consume and define the same SSA
-    // storage. Keep the flag computation in place, reading the old value.
-    auto countdown = [&](std::size_t site) {
-      const auto& op = *graph[site].operation;
-      auto& update = bindings[site];
-      const auto name = update.destination;
-      if (op.op != Op::kSub || !op.immediate || op.value != 1 || op.left != op.dst ||
-          op.left_stack || op.right_stack || op.left_extension.width || op.distance ||
-          op.dst == roles.zero || (repeated & (1u << op.dst)) || !name || name > end ||
-          update.left != name || update.local || update.initialize || update.dead ||
-          update.reuse_name || update.inline_next || update.declares_mutable ||
-          update.direct_return || update.discard_result) return;
-      auto& owner = bindings[name - 1];
-      const auto& definition = graph[name - 1].operation;
-      if (!definition || definition->dst != op.dst || owner.destination != name ||
-          owner.entry_value || owner.selected || owner.initialize || owner.reuse_name ||
-          owner.DefinitionBits(definition->bits) != op.bits) return;
-      owner.integer_role = ScalarBinding::IntegerRole::kCountdown;
-      update.decrement = true;
-    };
     if (latch.op == Op::kConditional && latch.condition == 1 && flag_writer != end)
-      countdown(flag_writer);
+      countdown(flag_writer, repeated, end);
     if (latch.op == Op::kNonzero && latch.left < roles.size && latest[latch.left]) {
       const auto site = latest[latch.left] - 1;
       if (bindings[end].left == bindings[site].destination && latch.bits == graph[site].operation->bits)
-        countdown(site);
+        countdown(site, repeated, end);
     }
     // Decide per register before suppressing even one intermediate write.
     auto pending = writes & ~excluded;
