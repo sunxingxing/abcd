@@ -261,6 +261,15 @@ std::vector<Probe> IntegerProbes() {
                       {"do {", "} while (", "s.x9 = value", "s.x0 = value"},
                       {"goto ", "while (s.x9", "while ((s.x9"},
                       false});
+  // The second write replaces the first and also feeds the latch.
+  // Read the first value separately so dead assignment removal cannot
+  // turn this into a single-definition loop.
+  for (const string width : {"x", "w"})
+    for (const string branch : {"cbnz x9,1b", "tbnz w9,#0,1b"})
+      result.push_back({"and x1,x1,#15\ncbz x1,2f\n1: eor x9,x0,x1\nadd x0,x9,x0\nsub " +
+                        width + "9," + width + "1,#1\nmov x1,x9\n" + branch + "\nadd x0,x0,x9\n2:",
+                        {"do {", "} while (", "s.x9 = value", "s.x1 = value1;"},
+                        {"goto ", "while (s.x9", "while ((s.x9"}, false});
   return result;
 }
 const auto probes = IntegerProbes();
@@ -350,6 +359,13 @@ Exported Export(const string& cli, const string& directory, bool profile) {
     const auto before = mismatches.size();
     for (const auto& token : probes[i].required) {
       if (source.find(token) == string::npos) mismatches += symbol + " missing " + token + "\n";
+      if (token == "s.x1 = value1;" && source.find("do {") != string::npos) {
+        const auto loop = source.find("do {");
+        const auto latch = source.find("} while (", loop);
+        if (source.find(token) >= loop || source.find(token, loop) <= latch ||
+            source.find(token, loop) == string::npos)
+          mismatches += symbol + " misplaced preheader or carried counter publication\n";
+      }
       if (token == "s.x0 = value" && source.find(token) < source.find("} while ("))
         mismatches += symbol + " published the loop-carried value before exit\n";
       if (token == "s.x9 = value" && (source.find(token) < source.find("} while (") ||

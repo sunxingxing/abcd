@@ -4,6 +4,8 @@
 #include "abcd/native/control_layout.h"
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <memory_resource>
 #include <tuple>
 
@@ -1057,6 +1059,9 @@ void PlanLoopPublications(ControlLayout& layout, std::span<const Point> graph,
     const auto predicate = detail::PredicateInputs(latch);
     if (latch.op != Op::kConditional &&
         (!predicate.count || latch.left_view != RegisterView::kGeneral)) continue;
+    // Physical sites are one-based. SSA names can refer to a different
+    // site when the preheader and backedge share a mutable Phi local.
+    std::array<std::uint32_t, 32> latest{}, incoming{};
     std::uint32_t writes = 0, excluded = 1u << roles.zero;
     auto observe = [&](std::size_t i, const detail::ScalarTransfer& transfer) {
       const auto& binding = bindings[i];
@@ -1068,13 +1073,20 @@ void PlanLoopPublications(ControlLayout& layout, std::span<const Point> graph,
           break;
         }
         const auto name = inputs[j];
-        // A read before the sole definition is valid only for the same
-        // mutable local initialized in the prologue and carried around
-        // the backedge. It never reloads the architectural register.
-        if (name <= first || name > end || (name > i && !bindings[name - 1].entry_value) ||
-            bindings[name - 1].destination != name || !graph[name - 1].operation ||
-            graph[name - 1].operation->dst != reg)
+        if (!name || name > end || bindings[name - 1].destination != name ||
+            !graph[name - 1].operation || graph[name - 1].operation->dst != reg) {
           excluded |= 1u << reg;
+          continue;
+        }
+        if (latest[reg]) {
+          if (bindings[latest[reg] - 1].destination != name) excluded |= 1u << reg;
+        } else {
+          // Reads before the first write must use the local that will
+          // also carry the last definition around the backedge.
+          if ((name > first && !bindings[name - 1].entry_value) ||
+              (incoming[reg] && incoming[reg] != name)) excluded |= 1u << reg;
+          incoming[reg] = name;
+        }
       }
     };
     auto i = first;
@@ -1087,22 +1099,38 @@ void PlanLoopPublications(ControlLayout& layout, std::span<const Point> graph,
       if (!transfer || op.destination_stack || op.dst >= roles.size) break;
       observe(i, *transfer);
       const auto bit = 1u << op.dst;
-      excluded |= writes & bit;
+      if (layout.stateful.named_result == i) excluded |= bit;
+      latest[op.dst] = static_cast<std::uint32_t>(i + 1);
       writes |= bit;
     }
     if (i != end) continue;
     // The exit test executes before publication, including on the last
     // iteration. A raw predicate operand must still see its register.
     observe(end, predicate);
-    if (!(writes & ~excluded)) continue;
+    // Decide per register before suppressing even one intermediate write.
+    auto pending = writes & ~excluded;
+    for (auto bits = pending; bits; bits &= bits - 1) {
+      const unsigned reg = std::countr_zero(bits);
+      const auto& last = bindings[latest[reg] - 1];
+      const auto name = last.destination;
+      if (!last.write_state || !name || name > end || last.reuse_name || last.local ||
+          (incoming[reg] && incoming[reg] != name) || layout.stateful.Aliases(reg) ||
+          layout.stateful.Joins(reg) || layout.load_result == reg) {
+        pending &= ~(1u << reg);
+        continue;
+      }
+      const auto& storage = bindings[name - 1];
+      if (storage.destination != name || storage.initialize || storage.selected ||
+          storage.reuse_name || storage.local || !graph[name - 1].operation ||
+          graph[name - 1].operation->dst != reg) pending &= ~(1u << reg);
+    }
+    if (!pending) continue;
     for (i = first; i < end; ++i) {
       auto& binding = bindings[i];
       const auto reg = graph[i].operation->dst;
-      if (!binding.write_state || binding.destination != i + 1 || binding.initialize ||
-          binding.selected || binding.reuse_name || binding.local ||
-          (excluded & (1u << reg)) || layout.stateful.Aliases(reg) || layout.stateful.Joins(reg) ||
-          layout.stateful.named_result == i || layout.load_result == reg) continue;
-      layout.loop_publications.push_back({static_cast<std::uint32_t>(end), reg, binding.destination});
+      if (!(pending & (1u << reg))) continue;
+      if (latest[reg] == i + 1)
+        layout.loop_publications.push_back({static_cast<std::uint32_t>(end), reg, binding.destination});
       binding.write_state = false;
     }
   }

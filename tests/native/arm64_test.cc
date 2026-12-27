@@ -8013,6 +8013,28 @@ void TestLoopPublications() {
   graph[1].leader = 0;
   graph[1].operation->dst = 9;
   check(false);
+  // A later mirrored definition supersedes the first one only if the
+  // latch uses that exact value and its declaration survives the loop.
+  auto& final = layout.scalars.bindings[1];
+  final.destination = 2;
+  graph[2].operation.emplace(Op::kNonzero, 64, 0, 9);
+  auto repeated = [&](unsigned read, bool deferred) {
+    predicate.left = read;
+    definition.write_state = final.write_state = true;
+    layout.loop_publications.clear();
+    native::PlanLoopPublications(layout, graph, arm64::kRegisters);
+    CHECK(definition.write_state == !deferred && final.write_state == !deferred);
+    CHECK(layout.loop_publications.size() == unsigned(deferred));
+    if (!layout.loop_publications.empty())
+      CHECK(layout.loop_publications.front().definition == 2);
+  };
+  repeated(2, true);
+  repeated(1, false);
+  repeated(0, false);
+  final.initialize = true;
+  repeated(2, false);
+  final = {};
+  graph[2].operation.emplace(Op::kConditional, 64);
   graph[1].operation.emplace(Op::kLoad, 64, 0, 1).memory.bits = 64;
   check(false);  // Even a load through another base can fault.
   graph[1].operation.emplace(Op::kCall, 64);
