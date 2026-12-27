@@ -632,7 +632,16 @@ void CheckExport(const string& cli) {
       Require(body.at("local_dereferences") == it->second, body.dump());
     else
       Require(!body.contains("local_dereferences"), body.dump());
-    if (name == "returned_fields" || name == "returned_index" || name == "array_word" ||
+    if (name == "slice_count") {
+      const Json layout{{"definition", 4}, {"stride_bytes", 16},
+                        {"members", Json::array({field(0, 32)})}};
+      Require(body.at("pointee_layouts") == Json::array({layout}), body.dump());
+      const auto view = text.find("AddressArray<16, abcd::native::GuestField<32>> elements2{returned_address2};");
+      const auto select = text.find("const auto item4 = elements2[");
+      const auto read = text.find("item4.load_le(s)");
+      Require(view < select && select < read && read != string::npos &&
+                  text.find("GuestArray<") == string::npos, text);
+    } else if (name == "returned_fields" || name == "returned_index" || name == "array_word" ||
         name == "array_signed") {
       const bool array = name != "returned_fields";
       const auto member = field(0, 32, name == "array_signed" ? "sign_to_64" : nullptr);

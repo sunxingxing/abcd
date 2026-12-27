@@ -166,8 +166,18 @@ void CheckIntervals() {
   ObservationsOnly(Recover({pointer, forward, 0xb85fc0a8, wide, ret}),  // LDUR W8,[X5,#-4]
                    {{0, 8, {-4, 32, true, false}, unsigned_word, 4},
                     {0, 12, total, unsigned_word, 4}});
-  // A single partial field cannot stand for a full 16-byte element.
-  ObservationsOnly(Recover({pointer, forward, word, ret}), {{0, 8, code, unsigned_word, 4}});
+  // A leading word is not the full element. Preserve both quantities.
+  const auto leading = Recover({pointer, forward, word, ret});
+  Sites(leading, {{0, 8, code, unsigned_word, 4}});
+  Layout(leading, 0, 16, {code});
+  Check(!leading.pointee_layouts.front().ScalarElementBits() &&
+        leading.text.find("GuestArray<") == std::string::npos &&
+        leading.text.find("item2.load_le(s)") != std::string::npos);
+  const auto interior = Recover({pointer, backward, wide, store, ret});
+  Layout(interior, 0, 16, {{8, 64, true, true}});
+  Check(!interior.pointee_layouts.front().LeadingFieldBits() &&
+        interior.text.find("item2.field_8.load_le(s)") != std::string::npos &&
+        interior.text.find("item2.field_8.store_le(s,") != std::string::npos);
   ObservationsOnly(Recover({pointer, forward, word, scaled, element, ret}),
                    {{0, 8, code, unsigned_word, 4}, {0, 16, value, doubleword, 12}});
 }

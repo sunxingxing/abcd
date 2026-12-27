@@ -1558,6 +1558,10 @@ string DeclarePointee(const artifact::PointeeLayout& layout, const string& origi
   }
   if (const auto bits = layout.ScalarElementBits())
     return DeclareScalarArray(bits, name, origin);
+  if (const auto bits = layout.LeadingFieldBits()) {
+    const auto field = "abcd::native::GuestField<" + to_string(bits) + ">";
+    return "  const " + ArrayType(layout.stride, field) + " " + name + "{" + origin + "};\n";
+  }
   if (layout.stride) {
     const auto type = ElementType(layout);
     return DeclareRecord(type, layout.members) + "  const " + ArrayType(layout.stride, type) +
@@ -1733,8 +1737,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const bool tagged =
       !literal && (!access.stack || access.Writeback() || access.Indexed());
   const auto* field = named && !slot ? plan.TransferField(op, use) : nullptr;
-  const bool local_field = pointee && (!pointee->stride || (index_offset && pointee->members.size() > 1));
-  const auto element_bits = pointee ? pointee->ScalarElementBits() : 0;
+  const auto element_bits = pointee ? pointee->LeadingFieldBits() : 0;
+  const bool local_field = pointee && (!pointee->stride || (index_offset && !element_bits));
   const bool scalar_field = named && !slot && (plan.scalar_fields & (1u << input));
   const bool typed = field || local_field || record || element_bits || array || scalar_field;
   const bool signed_field = typed && load && access.sign && access.bits < op.bits;
@@ -1743,7 +1747,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     if (scalar_field) {
       call = "field" + to_string(input);
     } else if (array || element_bits) {
-      // Natural element accesses have zero combined displacement. A
+      // Leading field accesses have zero combined displacement. A
       // previously selected local remains valid across index changes.
       call = index_offset ? ElementName(*index_offset) : std::move(adjusted);
     } else if (local_field || record) {

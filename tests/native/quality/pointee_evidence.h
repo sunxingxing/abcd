@@ -52,10 +52,7 @@ inline std::vector<artifact::PointeeLayout> ExpectedLayouts(const Observation& o
   for (const auto& [definition, group] : groups) {
     if (group.conflict || !group.stride) continue;
     const auto stride = *group.stride;
-    if (group.fields.size() == 1) {
-      const auto& [start, field] = *group.fields.begin();
-      if (start || field.bits / 8 != stride) continue;
-    }
+    if (!stride && group.fields.size() == 1) continue;
     artifact::AddressMembers members;
     std::int64_t end = 0;
     for (const auto& [start, field] : group.fields) {
@@ -394,13 +391,19 @@ inline void Check() {
   scalar(0xcb21cd08, 32, true, true);    // SUB X8,X8,W1,SXTW #3
   scalar(0xcb21ed08, 64, true, true);    // SUB X8,X8,X1,SXTX #3
 
-  // A lone subfield or a second field past the stride has no layout.
+  // One observed field preserves the step independently of its width.
   const auto lone = words({0xf9400008, 0x8b011108, 0xf9400100, ret});
   artifact::Source part{};
   part.local_dereferences = {{0, 8, {0, 64, true, false}, {1, 64, false, 16}, 4}};
+  metric(score(lone, &part), "exact_pointees", 0, 1);
+  part.pointee_layouts = {{0, 8, {{0, 64, true, false}}}};
+  metric(score(lone, &part), "exact_pointees", 0, 1);
+  part.pointee_layouts.front().stride = 16;
   metric(score(lone, &part), "exact_pointees", 1, 1);
   const auto outside = words({0xf9400008, 0x8b011108, 0xf9400100, 0xf9000902, ret});
   part.local_dereferences.push_back({0, 12, {16, 64, false, true}, {1, 64, false, 16}, 4});
+  metric(score(outside, &part), "exact_pointees", 0, 1);
+  part.pointee_layouts.clear();
   metric(score(outside, &part), "exact_pointees", 1, 1);
 
   // Equal roots with different strides cannot form one array. Each ADD

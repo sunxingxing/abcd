@@ -8393,9 +8393,12 @@ void TestLoadedScalarArrays() {
 
   // A partial element cannot give the loaded pointer a scalar array view.
   const auto partial = recover({pointer, scaled, word, ret});
-  CHECK(partial.local_dereferences.size() == 1 && partial.pointee_layouts.empty());
+  CHECK(partial.local_dereferences.size() == 1 && partial.pointee_layouts.size() == 1);
+  const auto& layout = partial.pointee_layouts.front();
+  CHECK(layout.stride == 8 && layout.LeadingFieldBits() == 32 && !layout.ScalarElementBits());
   CHECK(partial.text.find("GuestArray<") == std::string::npos &&
-        partial.text.find("s.load_le<32>(") != std::string::npos);
+        partial.text.find("AddressArray<8, abcd::native::GuestField<32>>") != std::string::npos &&
+        partial.text.find("item2.load_le(s)") != std::string::npos);
   const auto entry = recover({indexed, ret});
   CHECK(entry.local_dereferences.empty() && entry.pointee_layouts.empty());
   CHECK(entry.address_arrays == 8 && entry.text.find("array3[index4].load_le(s)") != std::string::npos);

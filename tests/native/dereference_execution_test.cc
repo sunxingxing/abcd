@@ -98,6 +98,18 @@ std::vector<Probe> Probes(bool big) {
   const Json shared = Json::array({
       {{"store", 8}, {"displacement", -16}, {"definitions", {12, 24}}, {"members", fields}}});
   return {
+      {"strided_leading",
+       {{"ldr x6,[x3,#8]"}, {"ldrsh x0,[x7]", "add x7,x6,w4,uxtw #4"},
+        {"strh w1,[x7]", "add w4,w4,#1"}},
+       {"AddressArray<16, abcd::native::GuestField<16>> elements1{loaded_address1};",
+        "item2 = elements1[", "item2.load_signed_" + order + "<64>(s)", "s.x4 = ",
+        "item2.store_" + order + "(s,"}, {"GuestArray<"}},
+      {"strided_interior",
+       {{"ldr x6,[x3,#8]"}, {"ldrsh x0,[x7,#6]", "sub x7,x6,w4,uxtw #4"},
+        {"strh w1,[x7,#6]"}},
+       {"AddressArray<16, Element1> elements1", "item2 = elements1[",
+        "item2.field_6.load_signed_" + order + "<64>(s)", "item2.field_6.store_" + order + "(s,"},
+       {"GuestArray<"}},
       {"fixed_cell",
        {{"ldr x6,[x3,#8]"}, {"ldrsh x0,[x6,#2]"}, {"strh w1,[x6,#2]"}, {"ldrh w5,[x6,#2]"}},
        {"const u64 loaded_address1 =", "GuestField<16> cell1{loaded_address1 + 2ull};",
@@ -403,6 +415,15 @@ std::vector<Probe> CallProbes() {
        .steps = {root, {"ldr x0,[x3]", "sub x3,x6,x9,lsl #3\nsub x9,x9,#1"}},
        .call = Call{1, 12, 0, Json::array(), Json::array(), false,
                     array(0, 8, single), index(4, 9, 64, false, true, 8)}},
+      // Only the callee reads a field. In both cases it must receive the
+      // selected element origin, including when the field is at +8.
+      {.name = "strided_argument",
+       .steps = {root, {"ldr x0,[x3]", "add x3,x6,w4,uxtw #4"}},
+       .call = Call{1, 8, 0, Json::array(), Json::array(), false, array(0, 16, single), positive}},
+      {.name = "interior_argument",
+       .steps = {root, {read.access, "add x3,x6,w4,uxtw #4"}},
+       .call = Call{1, 8, 0, Json::array(), Json::array(), false,
+                    array(0, 16, Json::array({signed_word})), positive}},
       // [8,16) and [8,12) overlap inside the same 16-byte element.
       {.name = "element_overlap",
        .steps = {root, {"ldr x7,[x3,#8]", "add x3,x6,w4,uxtw #4"}, read},
@@ -533,9 +554,12 @@ void CheckElementCall(const Call& call, const string& code, const string& helper
   }
   const auto& layout = call.independent.at(0);
   const auto stride = layout.at("stride_bytes").get<unsigned>();
-  const bool scalar = layout.at("members").size() == 1;
-  const auto type = scalar ? "GuestArray<" + to_string(stride * 8) + ">"
-                           : "AddressArray<" + to_string(stride) + ",Element" + root + ">";
+  const auto& members = layout.at("members");
+  const auto bits = members.at(0).at("bits").get<unsigned>();
+  const bool leading = members.size() == 1 && members.at(0).at("displacement") == 0;
+  const auto element = leading ? "abcd::native::GuestField<" + to_string(bits) + ">" : "Element" + root;
+  const auto type = leading && bits == stride * 8 ? "GuestArray<" + to_string(bits) + ">"
+                         : "AddressArray<" + to_string(stride) + "," + element + ">";
   const auto array = code.find(type + elements + "{loaded_address" + root + "};", load);
   const auto subscript = code.find(elements + "[", array);
   Require(array < subscript && subscript != string::npos && subscript == code.rfind(elements + "["), text);
@@ -543,9 +567,9 @@ void CheckElementCall(const Call& call, const string& code, const string& helper
   const auto declaration = code.find("constauto" + item + "=" + elements + "[", array);
   const auto invoke = code.find(helper + item + ".address)", subscript);
   Require(declaration < subscript && subscript < invoke && invoke != string::npos, text);
-  if (scalar) {
+  if (call.sites.empty()) {
     // Pass the selected address without loading a value in the caller.
-    Require(code.find(item + ".load_") == string::npos, text);
+    Require(code.find(item + ".load_") == string::npos && code.find(item + ".field_") == string::npos, text);
     return;
   }
   const auto field = code.find(item + ".field_0.load_" + order + "(s)", subscript);

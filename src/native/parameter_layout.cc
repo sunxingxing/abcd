@@ -883,7 +883,14 @@ void PlanPointees(const Flow& flow, const RegisterFacts& facts, ControlLayout& l
     if (combined) members = *combined;
     artifact::PointeeLayout candidate{root, stride, std::move(members)};
     if (candidate.ScalarCell()) has_cells = true;
-    else if (candidate.members.size() < 2 && !candidate.ScalarElementBits()) continue;
+    else if (candidate.members.size() < 2 && !candidate.ScalarElementBits()) {
+      // A partial view describes just the observed field. Never discard
+      // conflicting callees to obtain an apparently consistent interval.
+      if (!stride || candidate.members.empty()) continue;
+      const bool has_calls = indexed_calls ? nargs != 0
+                                           : std::ranges::binary_search(by_definition, root, {}, definition);
+      if (has_calls && !combined) continue;
+    }
     const auto slot = layout.pointee_layouts.size();
     for (const auto* field : fields)
       if (field->index_offset) layout.pointee_elements.push_back({*field->index_offset, slot});

@@ -275,11 +275,18 @@ struct PointeeLayout {
     return !stride && members.size() == 1 && members.front().read && members.front().write;
   }
 
-  // A single partial observation does not prove a scalar element.
-  unsigned ScalarElementBits() const {
+  // Only a field at offset zero can also supply the original element
+  // address to register writeback and to a forwarded pointer argument.
+  unsigned LeadingFieldBits() const {
     if (!stride || members.size() != 1 || members.front().displacement) return 0;
     const auto bits = members.front().bits;
-    return (bits == 8 || bits == 16 || bits == 32 || bits == 64) && bits / 8 == stride ? bits : 0;
+    return (bits == 8 || bits == 16 || bits == 32 || bits == 64) && bits / 8 <= stride ? bits : 0;
+  }
+
+  // A single partial observation does not prove a scalar element.
+  unsigned ScalarElementBits() const {
+    const auto bits = LeadingFieldBits();
+    return bits / 8 == stride ? bits : 0;
   }
 };
 // A record type observed through multiple distinct loads of one frame
