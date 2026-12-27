@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "abcd/ir/phi_row.h"
@@ -21,7 +22,8 @@ struct RegisterFacts::FrameSources {
   struct Reload {
     std::uint32_t site;
     Origin origin;
-    ArgumentExpression expression;
+    // The physical origin can outlive any knowledge of the stored bits.
+    std::optional<ArgumentExpression> expression;
   };
   std::vector<Reload> reloads;
   std::vector<ir::PhiRow> joins;

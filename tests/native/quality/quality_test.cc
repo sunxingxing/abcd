@@ -2254,12 +2254,16 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 29;
+  report["schema"] = 30;
   report["pointees"]["contract"] = {
       {"verified_pointees", "Independent instruction walk covers all memory bases in the function."},
       {"local_dereferences", "Physical load, transfer, access interpretation and original index definition."},
       {"pointee_layouts", "Disjoint member intervals and stride per observed pointer definition."},
       {"exact_pointees", "Every observed site and layout matches with no extras or duplicates."},
+      {"reloaded_pointee_layouts", "Fixed fields grouped by one intact stack write across distinct reloads."},
+      {"published_reloaded_pointee_layouts", "Published store, entry SP offset, definitions and members agree."},
+      {"exact_reloaded_pointees", "Exact physical observations and all shared layouts in store order."},
+      {"rendered_reloaded_pointees", "Each view consumes its own loaded address and issues its own field requests."},
       {"guest_pointee_returns", "Guest ABI return agrees with independent logical object model."},
       {"guest_pointee_buffers", "All external bytes agree after each pointer slot was verified and restored."},
       {"matching_trials", "Recompiled result and full external buffer agree with QEMU."}};
@@ -2500,15 +2504,19 @@ int Main(int argc, char** argv) {
   for (const auto* key : {"guest_pointee_returns", "guest_pointee_buffers", "matching_trials"})
     require_pointees(key, 480);
   for (const auto* key : {"abi_signature", "machine_abi_signature", "recompiled", "executed",
-                          "verified_pointees", "exact_pointees"})
+                          "verified_pointees", "exact_pointees", "exact_reloaded_pointees"})
     require_pointees(key, 60);
   for (const auto* key : {"local_dereferences", "published_local_dereferences"})
     require_pointees(key, 160);
   for (const auto* key : {"pointee_layouts", "published_pointee_layouts"})
     require_pointees(key, 42);
+  for (const auto* key : {"reloaded_pointee_layouts", "published_reloaded_pointee_layouts",
+                          "rendered_reloaded_pointees"})
+    require_pointees(key, 8);
   const auto& syntax = pointees.at("lexical").at("body");
   Require(syntax.at("goto") == 0 && syntax.at("array_subscripts") == 18 &&
-              syntax.at("field_references") == 116,
+              syntax.at("field_references") == 134 && syntax.at("address_views") == 78 &&
+              syntax.at("local_declarations") == 404,
           "unexpected pointer view syntax " + syntax.dump());
   const auto& mutations_group = report.at("field_mutations");
   std::cout << "field_mutations " << mutations_group.at("statuses") << '\n';

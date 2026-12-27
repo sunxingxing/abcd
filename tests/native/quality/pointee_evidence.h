@@ -8,7 +8,9 @@
 #include <algorithm>
 #include <initializer_list>
 #include <map>
+#include <set>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -68,6 +70,38 @@ inline std::vector<artifact::PointeeLayout> ExpectedLayouts(const Observation& o
   return layouts;
 }
 
+// Project only a copy of the field observations into store coordinates.
+// Actual sites always refer to the reload, even for a spilled indexed ADD.
+inline std::vector<artifact::ReloadedPointeeLayout> ExpectedReloads(
+    const Observation& observed, const std::vector<artifact::PointeeLayout>& independent) {
+  Observation projected;
+  std::map<std::size_t, std::set<std::size_t>> roots;
+  std::set<std::size_t> excluded_stores;
+  for (auto site : observed.sites) {
+    const auto origin = observed.origins.find(site.definition);
+    if (origin == observed.origins.end()) continue;
+    const auto store = origin->second.store;
+    if (site.index.width ||
+        std::ranges::binary_search(independent, site.definition, {}, &artifact::PointeeLayout::definition)) {
+      excluded_stores.insert(store);
+      continue;
+    }
+    roots[store].insert(site.definition);
+    site.definition = store;
+    projected.sites.push_back(site);
+  }
+  std::vector<artifact::ReloadedPointeeLayout> result;
+  for (auto& layout : ExpectedLayouts(projected)) {
+    const auto store = layout.definition;
+    const auto& definitions = roots.at(store);
+    if (excluded_stores.contains(store) || definitions.size() < 2) continue;
+    const auto displacement = observed.origins.at(*definitions.begin()).displacement;
+    result.push_back({store, displacement, {definitions.begin(), definitions.end()},
+                      std::move(layout.members)});
+  }
+  return result;
+}
+
 inline Json Describe(const artifact::AddressMember& member) {
   const auto uses = member.uses;
   return {{"displacement", member.displacement}, {"bits", member.bits},
@@ -90,6 +124,48 @@ inline Json Describe(const artifact::PointeeLayout& layout) {
   auto members = Json::array();
   for (const auto& member : layout.members) members.push_back(Describe(member));
   return {{"definition", layout.definition}, {"stride", layout.stride}, {"members", members}};
+}
+
+inline Json Describe(const artifact::ReloadedPointeeLayout& layout) {
+  auto members = Json::array();
+  for (const auto& member : layout.members) members.push_back(Describe(member));
+  return {{"store", layout.store}, {"displacement", layout.displacement},
+          {"definitions", layout.definitions}, {"members", members}};
+}
+
+// Score presentation separately from the machine evidence. Each view must
+// use its own successful load, and field calls must follow instruction order.
+inline bool Rendered(const artifact::ReloadedPointeeLayout& layout,
+                     const Observation& observed, std::string_view text) {
+  const string type = "StoredRecord" + std::to_string(layout.store / 4 + 1);
+  if (text.find("struct" + type + "{") == text.npos) return false;
+  std::map<std::size_t, string> events;
+  for (auto definition : layout.definitions) {
+    const auto id = std::to_string(definition / 4 + 1);
+    events.emplace(definition, "const" + type + "pointee" + id + "{loaded_address" + id + "};");
+  }
+  for (const auto& site : observed.sites) {
+    if (!std::ranges::binary_search(layout.definitions, site.definition)) continue;
+    const auto& member = site.member;
+    string call = "pointee" + std::to_string(site.definition / 4 + 1) +
+                  ".field_" + std::to_string(member.displacement);
+    if (member.uses.sign_to_32 || member.uses.sign_to_64)
+      call += member.uses.sign_to_32 ? ".load_signed_le<32>(s)" : ".load_signed_le<64>(s)";
+    else
+      call += member.read ? ".load_le(s)" : ".store_le(s,";
+    events.emplace(site.offset, std::move(call));
+  }
+  for (const auto& [pc, token] : events) {
+    if (observed.origins.contains(pc)) {
+      const auto load = text.find("loaded_address" + std::to_string(pc / 4 + 1) + "=s.load_le<64>(");
+      if (load == text.npos) return false;
+      text.remove_prefix(load);
+    }
+    const auto position = text.find(token);
+    if (position == text.npos) return false;
+    text.remove_prefix(position + token.size());
+  }
+  return true;
 }
 
 inline void Score(Json& row, std::string_view code, const artifact::Source* source) {
@@ -146,9 +222,29 @@ inline void Score(Json& row, std::string_view code, const artifact::Source* sour
   };
   const bool sites = compare("local_dereferences", observed.sites,
                              &artifact::Source::local_dereferences, &artifact::LocalDereference::offset);
-  const bool layouts = compare("pointee_layouts", ExpectedLayouts(observed),
+  const auto independent = ExpectedLayouts(observed);
+  const bool layouts = compare("pointee_layouts", independent,
                                &artifact::Source::pointee_layouts, &artifact::PointeeLayout::definition);
   ratio("exact_pointees", sites && layouts, 1);
+
+  const auto expected = ExpectedReloads(observed, independent);
+  const bool reloads = compare("reloaded_pointee_layouts", expected,
+                              &artifact::Source::reloaded_pointee_layouts,
+                              &artifact::ReloadedPointeeLayout::store);
+  const bool ordered = source && std::ranges::is_sorted(source->reloaded_pointee_layouts, {},
+                                                        &artifact::ReloadedPointeeLayout::store);
+  proof["reloaded_pointee_layouts"]["ordered"] = ordered;
+  proof["reloaded_pointee_layouts"]["exact"] = reloads && ordered;
+  ratio("exact_reloaded_pointees", sites && layouts && reloads && ordered, 1);
+
+  std::size_t rendered = 0;
+  if (source && !expected.empty()) {
+    string text = source->text;
+    std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; });
+    for (const auto& layout : expected)
+      if (Rendered(layout, observed, text)) ++rendered;
+  }
+  ratio("rendered_reloaded_pointees", rendered, expected.size());
 }
 
 // Synthetic linked words and expectations are intentionally specified
@@ -229,12 +325,15 @@ inline void Check() {
   separate.local_dereferences = {{20, 24, {0, 32, true, false}, {}},
                                  {28, 32, {4, 32, false, true}, {}},
                                  {36, 40, {0, 64, true, false}, {}}};
+  separate.reloaded_pointee_layouts = {{16, -8, {20, 28}, {{0, 32, true, false}, {4, 32, false, true}}}};
   metric(score(spills, &separate), "exact_pointees", 1, 1);
+  metric(score(spills, &separate), "exact_reloaded_pointees", 1, 1);
   separate.local_dereferences[1].definition = 20;
   separate.pointee_layouts = {{20, 0, {{0, 32, true, false}, {4, 32, false, true}}}};
   row = score(spills, &separate);
   metric(row, "local_dereferences", 2, 3);
   metric(row, "published_pointee_layouts", 0, 1);
+  metric(row, "exact_reloaded_pointees", 0, 1);
 
   // Equal register numbers or field coordinates cannot unite two roots.
   const auto distinct = words({0xf9400008, 0xf9400409, 0xb9400101, 0xf9400520, ret});
@@ -321,9 +420,98 @@ inline void Check() {
   artifact::Source reloaded{};
   reloaded.local_dereferences = {{16, 20, {0, 32, true, false}, {}},
                                  {24, 28, {8, 64, true, false}, {}}};
-  metric(score(spilled, &reloaded), "exact_pointees", 1, 1);
+  reloaded.reloaded_pointee_layouts = {{12, -16, {16, 24}, {{0, 32, true, false}, {8, 64, true, false}}}};
+  reloaded.text = R"(
+    struct StoredRecord4 { GuestField<32> field_0; GuestField<64> field_8; };
+    const u64 loaded_address5 = s.load_le<64>(sp, true, false);
+    const StoredRecord4 pointee5{loaded_address5};
+    auto a = pointee5.field_0.load_le(s);
+    const u64 loaded_address7 = s.load_le<64>(sp, true, false);
+    const StoredRecord4 pointee7{loaded_address7};
+    auto b = pointee7.field_8.load_le(s);)";
+  row = score(spilled, &reloaded);
+  metric(row, "exact_pointees", 1, 1);
+  metric(row, "exact_reloaded_pointees", 1, 1);
+  metric(row, "rendered_reloaded_pointees", 1, 1);
+  metric(score(spilled, nullptr), "reloaded_pointee_layouts", 0, 1);
+  wrong = reloaded;
+  const string second = "{loaded_address7}";
+  wrong.text.replace(wrong.text.find(second), second.size(), "{loaded_address5}");
+  metric(score(spilled, &wrong), "rendered_reloaded_pointees", 0, 1);
+  auto reject_layout = [&](auto change) {
+    auto bad = reloaded;
+    change(bad.reloaded_pointee_layouts.front());
+    const auto result = score(spilled, &bad);
+    metric(result, "reloaded_pointee_layouts", 0, 1);
+    metric(result, "published_reloaded_pointee_layouts", 0, 1);
+    metric(result, "exact_pointees", 1, 1);
+    metric(result, "exact_reloaded_pointees", 0, 1);
+  };
+  reject_layout([](auto& layout) { layout.store = 8; });
+  reject_layout([](auto& layout) { layout.displacement = 0; });
+  reject_layout([](auto& layout) { layout.definitions = {24, 16}; });
+  reject_layout([](auto& layout) { layout.definitions = {16, 16, 24}; });
+  reject_layout([](auto& layout) { layout.members.back().write = true; });
+  wrong = reloaded;
+  wrong.reloaded_pointee_layouts.push_back(reloaded.reloaded_pointee_layouts.front());
+  metric(score(spilled, &wrong), "published_reloaded_pointee_layouts", 1, 2);
   reloaded.pointee_layouts = elements.pointee_layouts;
   metric(score(spilled, &reloaded), "published_pointee_layouts", 0, 1);
+
+  // Independent slots can have identical shapes. Even a complete
+  // multiset must be published in increasing store order.
+  const auto two_slots = words({0xd10043ff, 0xf9400008, 0xf90007e8, 0xf90003e8,
+                                0xf94007e9, 0xb940012a, 0xf94003e9, 0xb940012a,
+                                0xf94007e9, 0xf940052b, 0xf94003e9, 0xf9400520,
+                                0x910043ff, ret});
+  artifact::Source twins{};
+  twins.local_dereferences = {{16, 20, {0, 32, true, false}, {}},
+                              {24, 28, {0, 32, true, false}, {}},
+                              {32, 36, {8, 64, true, false}, {}},
+                              {40, 44, {8, 64, true, false}, {}}};
+  const auto& fields = reloaded.reloaded_pointee_layouts.front().members;
+  twins.reloaded_pointee_layouts = {{8, -8, {16, 32}, fields}, {12, -16, {24, 40}, fields}};
+  metric(score(two_slots, &twins), "exact_reloaded_pointees", 1, 1);
+  std::ranges::reverse(twins.reloaded_pointee_layouts);
+  row = score(two_slots, &twins);
+  metric(row, "reloaded_pointee_layouts", 2, 2);
+  metric(row, "exact_reloaded_pointees", 0, 1);
+
+  // Three loads reach the same spill. The third supplies the first
+  // external write, which kills the spill for the fourth load only.
+  const auto barrier = words({0xd10043ff, 0xf9400008, 0xf90003e8, 0xf94003e9, 0xb940012a,
+                              0xf94003e9, 0xf940052b, 0xf94003e9, 0xb900012a, 0xf94003e9,
+                              0xf9400520, 0x910043ff, ret});
+  artifact::Source before_write{};
+  before_write.local_dereferences = {{12, 16, {0, 32, true, false}, {}},
+                                     {20, 24, {8, 64, true, false}, {}},
+                                     {28, 32, {0, 32, false, true}, {}},
+                                     {36, 40, {8, 64, true, false}, {}}};
+  before_write.reloaded_pointee_layouts = {{8, -16, {12, 20, 28},
+                                            {{0, 32, true, true}, {8, 64, true, false}}}};
+  metric(score(barrier, &before_write), "exact_reloaded_pointees", 1, 1);
+  before_write.reloaded_pointee_layouts.front().definitions.push_back(36);
+  metric(score(barrier, &before_write), "reloaded_pointee_layouts", 0, 1);
+
+  // Keep both physical accesses observable even when grouping is invalid.
+  auto ungrouped = [&](std::uint32_t between, std::uint32_t next, std::uint32_t use) {
+    const auto code = words({0xd10043ff, 0xf9400008, 0xf90003e8, 0xf94003e9, 0xb940012a,
+                             between, next, 0xf94003e9, use, 0x910043ff, ret});
+    artifact::Source extra{};
+    extra.reloaded_pointee_layouts = {{8, -16, {12, 28}, fields}};
+    const auto result = score(code, &extra);
+    metric(result, "verified_pointees", 1, 1);
+    metric(result, "local_dereferences", 0, 2);
+    metric(result, "reloaded_pointee_layouts", 0, 0);
+    metric(result, "published_reloaded_pointee_layouts", 0, 1);
+  };
+  constexpr auto nop = 0xd503201fu;
+  ungrouped(0xf90003e8, nop, 0xf9400520);  // New STR X8 to the same slot.
+  ungrouped(0x39001fe1, nop, 0xf9400520);  // STRB W1,[SP,#7].
+  ungrouped(0x910043ff, 0xd10043ff, 0xf9400520);  // Release and reallocate.
+  ungrouped(nop, nop, 0xb9400120);  // Only one distinct field.
+  ungrouped(nop, nop, 0xf8402120);  // LDUR X0,[X9,#2] overlaps W at 0.
+  ungrouped(nop, nop, 0xf8617920);  // LDR X0,[X9,X1,LSL #3].
 
   const artifact::Source empty{};
   metric(score(words({ret}), &empty), "exact_pointees", 0, 1);

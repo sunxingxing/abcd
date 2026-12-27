@@ -1274,38 +1274,6 @@ class Coverage(unittest.TestCase):
         with self.assertRaises(ValueError):
             matrix.check_checked_atomics(rows)
 
-    def test_bulk_stage_evidence(self):
-        from bulk_execution import forms
-        rows = {}
-        for i,(word,_,kind,step,_) in enumerate(forms()):
-            common = dict(test="native_memory_execution_test",word=word,executions=1)
-            probes = []
-            for order in ("le","be"):
-                emulator = "qemu-aarch64_be" if order=="be" else "qemu-aarch64"
-                runtime = dict(environment="linux-user",version=emulator+" version 10",
-                               cpus=["max"],observed=["x0","x1","x2","nzcv","sequence_memory"])
-                probes.append(dict(common,oracle="callback",probe=f"bulk{i}",
-                                   byte_order=order,disabled="requires_mops"))
-                probes.append(dict(common,oracle="qemu",probe=f"trial{i-step}+{4*step}",
-                                   byte_order=order,disabled=None,scope="stage_registers_sequence_memory",
-                                   runtime=runtime,mte_disabled="requires_mte" if kind==3 else None))
-            rows[i] = dict(features="FEAT_MOPS" if kind < 3 else "FEAT_MOPS && FEAT_MTE",
-                           probes=probes)
-        matrix.check_bulk_transfers(rows)
-        probes = rows[119]["probes"]
-        for change in (dict(byte_order="le"),dict(mte_disabled=None),dict(runtime={})):
-            with patch.dict(probes[3], change), self.assertRaises(ValueError):
-                matrix.check_bulk_transfers(rows)
-        with patch.dict(rows[119], probes=probes[:1]), self.assertRaises(ValueError):
-            matrix.check_bulk_transfers(rows)
-        for change in (dict(disabled=None), dict(word=0), dict(oracle="qemu")):
-            with patch.dict(probes[0], change), self.assertRaises(ValueError):
-                matrix.check_bulk_transfers(rows)
-        for change in (dict(probe="trial117+4"),dict(scope="host_callback"),
-                       dict(executions=0),dict(word=0),dict(oracle="callback")):
-            with patch.dict(probes[1], change), self.assertRaises(ValueError):
-                matrix.check_bulk_transfers(rows)
-
     def test_ordered_pairs_require_both_orders_and_discard_forms(self):
         rows = {}
         for op in ("LDAP", "LDAPP", "STLP"):

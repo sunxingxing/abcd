@@ -67,7 +67,9 @@ class FrameDefinitions {
         else prior->second = {range.begin, 0};
       }
     }
-    const Write current{range.end, definition, definition ? site : UINT32_MAX};
+    // A complete write is still identifiable when the stored bits are
+    // unknown. Fragments and barriers never carry a physical site.
+    const Write current{range.end, definition, site};
     if (next != writes_.end() && next->first == range.begin) {
       covered_end = next->second.end;
       next->second = current;

@@ -36,10 +36,15 @@ constexpr std::array<std::uint64_t, 16> memory{
     0x1122334455667788, 0x90abcdef11223344, 0xaabbccddeeff0011};
 constexpr auto register_bytes = registers.size() * 8;
 constexpr auto record_bytes = register_bytes + memory.size() * 8;
+// Only framed probes reserve [112,128). Both possible pointees end before it.
+constexpr auto entry_sp = base + memory.size() * 8;
+constexpr auto spill_slot = entry_sp - 16;
+static_assert(spill_slot % 16 == 0 && base + 96 + 16 <= spill_slot);
 
 struct Step {
   const char* access;
   const char* before = "";
+  bool stack = false;
 };
 
 struct Probe {
@@ -47,10 +52,23 @@ struct Probe {
   std::vector<Step> steps;
   std::vector<string> ordered;
   std::vector<string> forbidden{};
+  bool frame = false;
+  Json reloaded = Json::array();
+  std::vector<std::uint64_t> inputs4{registers[4]};
 };
 
 std::vector<Probe> Probes(bool big) {
   const string order = big ? "be" : "le";
+  const string reload = " = s.load_" + order + "<64>(";
+  const Step spill{"str x6,[sp]", "", true};
+  const Step first{"ldr x7,[sp]", "", true};
+  const Step second{"ldr x8,[sp]", "", true};
+  const Json fields = Json::array({
+      {{"displacement", 0}, {"bits", 64}, {"read", true}, {"write", false}},
+      {{"displacement", 8}, {"bits", 32}, {"read", true}, {"write", false},
+       {"uses", {{"sign_to_64", true}}}}});
+  const Json shared = Json::array({
+      {{"store", 8}, {"displacement", -16}, {"definitions", {12, 24}}, {"members", fields}}});
   return {
       {"fields",
        {{"ldr x6,[x3,#8]"}, {"ldrsb x0,[x6]"}, {"ldrsh w4,[x6,#2]"},
@@ -148,6 +166,34 @@ std::vector<Probe> Probes(bool big) {
       {"next_element",
        {{"ldr x6,[x3,#8]"}, {"ldr x0,[x7]", "add x7,x6,w4,uxtw #4"}, {"str x1,[x7,#16]"}},
        {}, {"AddressArray<16>"}},
+
+      // One reaching store, two distinct loads. Clobber the first base
+      // before reloading so the second view must use its own definition.
+      {"shared_spill",
+       {{"ldr x6,[x3,#8]"}, spill, first, {"ldr x0,[x7]"},
+        {"ldr x8,[sp]", "mov x7,xzr", true}, {"ldrsw x1,[x8,#8]"}},
+       {"const u64 loaded_address4" + reload, "const StoredRecord3 pointee4{loaded_address4};",
+        "pointee4.field_0.load_" + order + "(s)", "const u64 loaded_address7" + reload,
+        "const StoredRecord3 pointee7{loaded_address7};", "pointee7.field_8.load_signed_" + order + "<64>(s)"},
+       {}, true, shared},
+      // Run identical code with X4 either pointing at the saved pointer
+      // or disjoint from it. The second field is at 104 or 88 respectively.
+      {"external_spill_write",
+       {{"ldr x6,[x3,#8]"}, spill, first, {"ldr x0,[x7]"}, {"str x5,[x4]"}, second,
+        {"ldr x1,[x8,#8]"}},
+       {"const u64 loaded_address4" + reload, "s.load_" + order + "<64>(loaded_address4,",
+        "s.store_" + order + "<64>(", "const u64 loaded_address7" + reload,
+        "s.load_" + order + "<64>(loaded_address7 + 8ull,"},
+       {"StoredRecord"}, true, Json::array(), {spill_slot, base + 32}},
+      // Even a store through the first pointer can alias the spill.
+      // The completed write must survive faults at either later load.
+      {"field_before_reload",
+       {{"ldr x6,[x3,#8]"}, spill, first, {"ldr x0,[x7]"}, {"str x1,[x7]"}, second,
+        {"ldr x1,[x8,#8]"}},
+       {"const u64 loaded_address4" + reload, "s.load_" + order + "<64>(loaded_address4,",
+        "s.store_" + order + "<64>(loaded_address4,", "const u64 loaded_address7" + reload,
+        "s.load_" + order + "<64>(loaded_address7 + 8ull,"},
+       {"StoredRecord"}, true},
   };
 }
 
@@ -157,12 +203,14 @@ void Assemble(const string& name, bool big) {
 }
 
 void Emit(std::ostream& out, const Probe& probe, std::size_t completed) {
+  if (probe.frame) out << "sub sp,sp,#16\n";
   for (std::size_t i = 0; i < probe.steps.size(); ++i) {
     const auto& step = probe.steps[i];
     out << step.before << '\n';
-    if (i == completed) break;
+    if (i == completed) return;
     out << step.access << '\n';
   }
+  if (probe.frame) out << "add sp,sp,#16\n";
 }
 
 std::vector<string> Export(const string& cli, const std::vector<Probe>& probes, bool big) {
@@ -188,7 +236,18 @@ std::vector<string> Export(const string& cli, const std::vector<Probe>& probes, 
     const auto& row = rows.at(i);
     const auto& probe = probes[i];
     Require(row.at("symbol") == probe.name && row.at("id") == "function_" + to_string(i), row.dump());
+    Require(row.value("reloaded_pointee_layouts", Json::array()) == probe.reloaded, row.dump());
     const auto& text = sources.emplace_back(Read(fs::path("out") / row.at("source").get<string>()));
+    for (const auto& layout : probe.reloaded) {
+      const auto store = layout.at("store").get<std::size_t>();
+      Require(text.find("struct StoredRecord" + to_string(store / 4 + 1) + " ") != string::npos, text);
+      for (const auto& definition : layout.at("definitions")) {
+        bool used = false;
+        for (const auto& site : row.at("local_dereferences"))
+          if (site.at("definition") == definition) used = true;
+        Require(used, row.dump());
+      }
+    }
     // The batch must not mask a missing dependency with a previous source.
     if (text.find("GuestField<") != string::npos)
       Require(text.find("#include \"abcd/native/guest_field.h\"") != string::npos, text);
@@ -218,15 +277,24 @@ string Guest(const std::vector<Probe>& probes, bool big) {
          "mov x16,#" << base << "\ncmp x19,x16\nb.ne failed\n";
   std::size_t bytes = 0;
   for (const auto& probe : probes) {
-    for (std::size_t completed = 0; completed <= probe.steps.size(); ++completed) {
-      out << "bl reset\n";
-      if (completed == probe.steps.size()) {
-        out << "bl " << probe.name << "\n1: adr x16,1b\ncmp x30,x16\nb.ne failed\n";
-      } else {
-        Emit(out, probe, completed);
+    for (auto input4 : probe.inputs4) {
+      for (std::size_t completed = 0; completed <= probe.steps.size(); ++completed) {
+        out << "bl reset\nldr x4,=" << input4 << '\n';
+        if (probe.frame) out << "add sp,x19,#" << entry_sp - base << '\n';
+        const bool success = completed == probe.steps.size();
+        if (success) {
+          out << "bl " << probe.name << "\n1: adr x16,1b\ncmp x30,x16\nb.ne failed\n";
+        } else {
+          Emit(out, probe, completed);
+        }
+        // Fault prefixes still own the frame. Check SP before restoring
+        // the harness stack, leaving the spill bytes in the snapshot.
+        if (probe.frame)
+          out << "add x16,x19,#" << (success ? entry_sp : spill_slot) - base
+              << "\ncmp sp,x16\nb.ne failed\nmov sp,x21\n";
+        out << "bl snapshot\n";
+        bytes += record_bytes;
       }
-      out << "bl snapshot\n";
-      bytes += record_bytes;
     }
   }
   out << "mov x0,#1\nldr x1,=records\nldr x2,=" << bytes << R"(
@@ -244,7 +312,7 @@ svc #0
 reset:
 )";
   for (std::size_t i = 0; i < registers.size(); ++i)
-    out << "ldr x" << i << ",=" << registers[i] << '\n';
+    if (i != 4) out << "ldr x" << i << ",=" << registers[i] << '\n';
   for (std::size_t i = 0; i < memory.size() * 8; i += 16)
     out << "ldp x16,x17,[x22,#" << i << "]\nstp x16,x17,[x19,#" << i << "]\n";
   out << "ret\nsnapshot:\ncmp sp,x21\nb.ne failed\n";
@@ -281,13 +349,17 @@ void encode(unsigned char* p, u64 value) {
   for (unsigned i = 0; i < 8; ++i)
     p[big ? 7 - i : i] = static_cast<unsigned char>(value >> (8 * i));
 }
-bool capture(Procedure run, int count, const char* symbol) {
+bool capture(Procedure run, int count, const char* symbol, const char* accesses,
+             bool frame, u64 input4) {
   for (int completed = 0; completed <= count; ++completed) {
     RegisterState s;
 )cpp";
   for (std::size_t i = 0; i < registers.size(); ++i)
-    out << "    s.x" << i << " = " << registers[i] << "ull;\n";
+    if (i != 4) out << "    s.x" << i << " = " << registers[i] << "ull;\n";
   out << R"cpp(
+    s.x4 = input4;
+    const u64 entry_sp = frame ? base + sizeof(memory_words) : 128;
+    if (frame) s.sp = entry_sp;
     for (unsigned i = 0; i < sizeof(memory_words) / 8; ++i)
       encode(s.memory.data() + base + 8 * i, memory_words[i]);
     const bool inject = completed < count;
@@ -299,11 +371,13 @@ bool capture(Procedure run, int count, const char* symbol) {
       if (code != 1) throw;
       faulted = true;
     }
+    const bool stack = accesses[inject ? completed : count - 1] == 'S';
+    const auto expected_sp = inject && frame ? entry_sp - 16 : entry_sp;
     if (faulted != inject || s.accesses != unsigned(completed + inject) ||
-        s.last_stack || !s.last_tag_check || s.sp != 128 || s.x30 != 30 ||
+        s.last_stack != stack || s.last_tag_check == stack || s.sp != expected_sp || s.x30 != 30 ||
         s.x19 != 19 || s.x20 != 20 || s.x29 != 29 || s.n || s.z || s.c || s.v) {
-      std::fprintf(stderr, "%s after %d accesses: fault=%d requests=%u stack=%d tag=%d\n",
-                   symbol, completed, faulted, s.accesses, s.last_stack, s.last_tag_check);
+      std::fprintf(stderr, "%s X4=%llu after %d accesses: fault=%d requests=%u stack=%d tag=%d SP=%llu\n",
+                   symbol, input4, completed, faulted, s.accesses, s.last_stack, s.last_tag_check, s.sp);
       return false;
     }
     for (u64 value : {s.x0, s.x1, s.x2, s.x3, s.x4, s.x5, s.x6, s.x7, s.x8, s.x9}) {
@@ -318,9 +392,15 @@ bool capture(Procedure run, int count, const char* symbol) {
 }
 int main() {
 )cpp";
-  for (std::size_t i = 0; i < probes.size(); ++i)
-    out << "  if (!capture(function_" << i << ", " << probes[i].steps.size() << ", \""
-        << probes[i].name << "\")) return 1;\n";
+  for (std::size_t i = 0; i < probes.size(); ++i) {
+    const auto& probe = probes[i];
+    string accesses;
+    for (const auto& step : probe.steps) accesses += step.stack ? 'S' : 'M';
+    for (auto input4 : probe.inputs4)
+      out << "  if (!capture(function_" << i << ", " << accesses.size() << ", \""
+          << probe.name << "\", \"" << accesses << "\", " << probe.frame
+          << ", " << input4 << "ull)) return 1;\n";
+  }
   out << "  return std::fflush(stdout) != 0;\n}\n";
   out.close();
   const auto include = native.parent_path().parent_path() / "include";
@@ -339,21 +419,25 @@ void Compare(const string& cli, const fs::path& native, const string& compiler, 
   const string order = big ? "BE" : "LE";
   Require(actual.size() == expected.size(), order + " incomplete host snapshots");
   std::size_t pos = 0;
+  std::size_t returns = 0;
   for (const auto& probe : probes) {
-    for (std::size_t completed = 0; completed <= probe.steps.size(); ++completed) {
-      for (std::size_t i = 0; i < record_bytes; ++i, ++pos) {
-        if (actual[pos] == expected[pos]) continue;
-        const auto location = i < register_bytes ? "X" + to_string(i / 8)
-                                                 : "buffer+" + to_string(i - register_bytes);
-        const auto point = completed == probe.steps.size() ? "return" : probe.steps[completed].access;
-        Require(false, order + " " + probe.name + " at " + point + " " + location +
-                       " expected byte " + to_string(std::uint8_t(expected[pos])) +
-                       " got " + to_string(std::uint8_t(actual[pos])));
+    for (auto input4 : probe.inputs4) {
+      ++returns;
+      for (std::size_t completed = 0; completed <= probe.steps.size(); ++completed) {
+        for (std::size_t i = 0; i < record_bytes; ++i, ++pos) {
+          if (actual[pos] == expected[pos]) continue;
+          const auto location = i < register_bytes ? "X" + to_string(i / 8)
+                                                   : "buffer+" + to_string(i - register_bytes);
+          const auto point = completed == probe.steps.size() ? "return" : probe.steps[completed].access;
+          Require(false, order + " " + probe.name + " X4=" + to_string(input4) + " at " + point +
+                         " " + location + " expected byte " + to_string(std::uint8_t(expected[pos])) +
+                         " got " + to_string(std::uint8_t(actual[pos])));
+        }
       }
     }
   }
-  std::cout << order << ": " << probes.size() << " returns and "
-            << pos / record_bytes - probes.size() << " fault prefixes\n";
+  std::cout << order << ": " << returns << " returns and "
+            << pos / record_bytes - returns << " fault prefixes\n";
 }
 }  // namespace
 

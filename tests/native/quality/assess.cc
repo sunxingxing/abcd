@@ -1767,7 +1767,9 @@ Json Lexical(string_view text, bool helper, std::vector<string_view>* read_calls
       // though the guest address is initialized with braces.
       if (depth && older == ">" && numbered(previous, "child"))
         ++(adapter ? wrapper : body).declarations;
-      if (!record_depth && (previous == "struct" || (older == "struct" && numbered(previous, "Element"))))
+      // Named and anonymous record fields are never scalar locals. A
+      // declaration of an instance has its type and variable before '{'.
+      if (!record_depth && (previous == "struct" || older == "struct"))
         record_depth = depth + 1;
       ++depth;
     } else if (token == "}") {
@@ -3020,6 +3022,14 @@ void CheckScoring() {
   Require(indirect.at("address_views") == 3 && indirect.at("field_references") == 2 &&
           indirect.at("array_subscripts") == 1 && indirect.at("local_declarations") == 0,
           "incorrect pointer field or subscript counts");
+  const auto reloaded = Lexical("u64 f() { struct StoredRecord3 { u64 address;"
+                                "GuestField<32> field_0{address}; GuestField<64> field_8{address + 8}; };"
+                                "const u64 x = first(); const StoredRecord3 pointee4{x};"
+                                "const StoredRecord3 pointee7{second()};"
+                                "return pointee4.field_0.load_le(s) + pointee7.field_8.load_le(s); }",
+                                false).at("body");
+  Require(reloaded.at("local_declarations") == 1 && reloaded.at("address_views") == 2 &&
+          reloaded.at("field_references") == 2, "shared type counted as a scalar declaration");
   Require(matched("abi_signature") && matched("field_accesses") && matched("indexed_accesses") &&
           counts.at("body").at("goto") == 0 && counts.at("body").at("state_registers") == 1 &&
           counts.at("body").at("state_aliases") == 1 && counts.at("wrapper").at("state_aliases") == 0 &&

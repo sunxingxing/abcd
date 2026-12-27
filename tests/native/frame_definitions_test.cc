@@ -45,7 +45,9 @@ void CheckOverwrite(std::pmr::memory_resource& resource) {
   Check(block.Lookup({-12, -8}, &writer) == 0 && writer == UINT32_MAX);
   Check(!block.Lookup({-24, -16}, &writer) && writer == UINT32_MAX);
   Check(block.Lookup({-8, 0}) == 1);
-  block.Store({-14, -2}, 0);
+  block.Store({-14, -2}, 0, 21);
+  Check(block.Lookup({-14, -2}, &writer) == 0 && writer == 21);
+  Check(block.Lookup({-16, -14}, &writer) == 0 && writer == UINT32_MAX);
   Check(block.Lookup({-16, -14}) == 0);
   Check(block.Lookup({-14, -2}) == 0);
   Check(block.Lookup({-2, 0}) == 0);

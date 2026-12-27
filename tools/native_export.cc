@@ -77,6 +77,11 @@ void DescribeLocalAddressUses(Json& row, const artifact::Source& source) {
     item["members"] = DescribeMembers(layout.members);
     row["pointee_layouts"].push_back(std::move(item));
   }
+  for (const auto& layout : source.reloaded_pointee_layouts) {
+    row["reloaded_pointee_layouts"].push_back({
+        {"store", layout.store}, {"displacement", layout.displacement},
+        {"definitions", layout.definitions}, {"members", DescribeMembers(layout.members)}});
+  }
 }
 
 // Only the register layout is shared. Purity and effects belong to the

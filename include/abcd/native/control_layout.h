@@ -447,12 +447,15 @@ struct ControlLayout {
   std::vector<artifact::ParameterLayout> parameter_layouts;
   std::vector<artifact::LocalDereference> local_dereferences;
   std::vector<artifact::PointeeLayout> pointee_layouts;
-  // One row per materialized element address, not per field access.
-  struct PointeeElement {
+  // One row per materialized address, not per field access.
+  struct PointeeSite {
     std::size_t offset, layout;
-    bool operator==(const PointeeElement&) const = default;
+    bool operator==(const PointeeSite&) const = default;
   };
-  std::vector<PointeeElement> pointee_elements;
+  std::vector<PointeeSite> pointee_elements;
+  std::vector<artifact::ReloadedPointeeLayout> reloaded_pointee_layouts;
+  // Index by physical reload offset for declaration and use sites alike.
+  std::vector<PointeeSite> reloaded_pointees;
   std::vector<artifact::ElementLayout> element_layouts;
   std::vector<artifact::ArgumentLayout> argument_layouts;
   std::vector<artifact::SubobjectLayout> subobjects;

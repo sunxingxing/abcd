@@ -262,6 +262,15 @@ struct PointeeLayout {
   std::uint64_t stride;
   AddressMembers members;
 };
+// A record type observed through multiple distinct loads of one frame
+// definition. Store and definitions are physical byte offsets in the body.
+// Displacement is relative to entry SP. No two runtime values are equated.
+struct ReloadedPointeeLayout {
+  std::size_t store;
+  std::int64_t displacement;
+  std::vector<std::size_t> definitions;
+  AddressMembers members;
+};
 // Names of entry operands in the emitted interface, independent of the
 // proof that allows a particular memory operation to use one of them.
 struct ParameterRoles {
@@ -360,6 +369,7 @@ struct Source {
   std::vector<LocalAddressUse> local_address_uses{};
   std::vector<LocalDereference> local_dereferences{};
   std::vector<PointeeLayout> pointee_layouts{};
+  std::vector<ReloadedPointeeLayout> reloaded_pointee_layouts{};
 };
 using Result = std::variant<Source, Failure>;
 

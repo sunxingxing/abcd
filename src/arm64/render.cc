@@ -766,11 +766,19 @@ string UpdatedArgument(const native::StructuredFunction& function, std::size_t s
 
 // Only a single immutable definition can carry the origin of its load.
 // The canonical name of a mutable Phi may also receive unrelated values.
+template <class Layout>
+const Layout* LayoutAt(std::span<const native::ControlLayout::PointeeSite> sites,
+                       const std::vector<Layout>& layouts, std::size_t offset) {
+  const auto found = std::ranges::lower_bound(sites, offset, {}, &native::ControlLayout::PointeeSite::offset);
+  return found != sites.end() && found->offset == offset ? &layouts[found->layout] : nullptr;
+}
+
 const artifact::PointeeLayout* ElementAt(const native::ControlLayout& plan, std::size_t offset) {
-  const auto& elements = plan.pointee_elements;
-  const auto found = std::ranges::lower_bound(elements, offset, {},
-                                              &native::ControlLayout::PointeeElement::offset);
-  return found != elements.end() && found->offset == offset ? &plan.pointee_layouts[found->layout] : nullptr;
+  return LayoutAt(plan.pointee_elements, plan.pointee_layouts, offset);
+}
+
+const artifact::ReloadedPointeeLayout* ReloadAt(const native::ControlLayout& plan, std::size_t offset) {
+  return LayoutAt(plan.reloaded_pointees, plan.reloaded_pointee_layouts, offset);
 }
 
 string ElementName(std::size_t offset) {
@@ -1460,8 +1468,24 @@ const artifact::PointeeLayout* PointeeAt(const native::ControlLayout& plan, std:
   return found != layouts.end() && found->definition == definition ? &*found : nullptr;
 }
 
+string RecordName(std::size_t definition) {
+  return "pointee" + to_string(definition / 4 + 1);
+}
+
 string PointeeName(const artifact::PointeeLayout& layout) {
-  return (layout.stride ? "elements" : "pointee") + to_string(layout.definition / 4 + 1);
+  return layout.stride ? "elements" + to_string(layout.definition / 4 + 1) : RecordName(layout.definition);
+}
+
+string StoredType(const artifact::ReloadedPointeeLayout& layout) {
+  return "StoredRecord" + to_string(layout.store / 4 + 1);
+}
+
+string DeclareRecord(const string& type, const artifact::AddressMembers& members) {
+  string declaration = "  struct " + type + " {\n    u64 address;\n";
+  for (const auto& member : members)
+    declaration += "    abcd::native::GuestField<" + to_string(member.bits) + "> field_" +
+                   to_string(member.displacement) + "{" + Adjusted("address", member.displacement) + "};\n";
+  return declaration + "  };\n";
 }
 
 string ElementType(const artifact::PointeeLayout& layout) {
@@ -1477,11 +1501,7 @@ string DeclarePointee(const artifact::PointeeLayout& layout, const string& origi
     if (layout.members.size() > 1) {
       // Define each record type once, independently of the number of
       // subscript calculations. Its fields hold addresses, not snapshots.
-      declaration += "  struct " + ElementType(layout) + " {\n    u64 address;\n";
-      for (const auto& member : layout.members)
-        declaration += "    abcd::native::GuestField<" + to_string(member.bits) + "> field_" +
-                       to_string(member.displacement) + "{" + Adjusted("address", member.displacement) + "};\n";
-      declaration += "  };\n";
+      declaration += DeclareRecord(ElementType(layout), layout.members);
     }
     return declaration;
   }
@@ -1580,11 +1600,14 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const bool named = plan.NamedBase(op, use);
   const artifact::PointeeLayout* pointee = nullptr;
   std::optional<std::size_t> index_offset;
-  if (!plan.pointee_layouts.empty() && binding && binding->right && !named && !slot) {
+  std::optional<std::size_t> reloaded;
+  if ((!plan.pointee_layouts.empty() || !plan.reloaded_pointees.empty()) &&
+      binding && binding->right && !named && !slot) {
     const auto& rows = plan.local_dereferences;
     const auto row = std::ranges::lower_bound(rows, offset, {}, &artifact::LocalDereference::offset);
     if (row != rows.end() && row->offset == offset) {
       pointee = PointeeAt(plan, row->definition);
+      if (!pointee && ReloadAt(plan, row->definition)) reloaded = row->definition;
       index_offset = row->index_offset;
     }
   }
@@ -1642,13 +1665,17 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       !literal && (!access.stack || access.Writeback() || access.Indexed());
   const auto* field = named && !slot ? plan.TransferField(op, use) : nullptr;
   const bool local_field = pointee && (!pointee->stride || (index_offset && pointee->members.size() > 1));
-  const bool typed = field || local_field;
+  const bool typed = field || local_field || reloaded;
   const bool signed_field = typed && load && access.sign && access.bits < op.bits;
   string call;
   if (typed) {
-    call = local_field ? (index_offset ? ElementName(*index_offset) : PointeeName(*pointee)) +
-                             ".field_" + to_string(op.AccessDisplacement())
-                       : FieldName(plan, *field);
+    if (local_field || reloaded) {
+      call = reloaded ? RecordName(*reloaded)
+                      : index_offset ? ElementName(*index_offset) : PointeeName(*pointee);
+      call += ".field_" + to_string(op.AccessDisplacement());
+    } else {
+      call = FieldName(plan, *field);
+    }
     call += load ? ".load" : ".store";
   } else {
     call = atomic ? "s.atomic" : load ? "s.load" : "s.store";
@@ -2362,7 +2389,7 @@ string SourcePrelude(const Source& source) {
   if (source.address_arrays || source.uses_local_address_array ||
       std::ranges::any_of(source.pointee_layouts, [](const auto& layout) { return layout.stride; }))
     prelude += "#include \"abcd/native/address_array.h\"\n";
-  if (!source.address_fields.empty() ||
+  if (!source.address_fields.empty() || !source.reloaded_pointee_layouts.empty() ||
       std::ranges::any_of(source.pointee_layouts, [](const auto& layout) { return layout.members.size() > 1; }))
     prelude += "#include \"abcd/native/guest_field.h\"\n";
   if (!source.subobject_instances.empty())
@@ -2645,6 +2672,8 @@ native::Result Render(const native::StructuredFunction& function) {
     }
   }
   DeclareAddressViews(body, plan);
+  for (const auto& layout : plan.reloaded_pointee_layouts)
+    body += DeclareRecord(StoredType(layout), layout.members);
   const auto prologue = body.size();
   ArgumentArrays argument_arrays;
   if (linear_read) {
@@ -3369,9 +3398,14 @@ native::Result Render(const native::StructuredFunction& function) {
                             : nullptr;
       emit("  " + MemoryStatement(o, order, point.Word(i) * 4, slot, function, use, i) +
            "\n");
-      if (plan.LoadedAddress(i))
-        if (const auto* pointee = PointeeAt(plan, point.Word(i) * 4))
+      if (plan.LoadedAddress(i)) {
+        const auto definition = point.Word(i) * 4;
+        if (const auto* pointee = PointeeAt(plan, definition))
           emit(DeclarePointee(*pointee, LocalName(function, i + 1, slot)));
+        else if (const auto* shared = ReloadAt(plan, definition))
+          emit("  const " + StoredType(*shared) + " " + RecordName(definition) + "{" +
+               LocalName(function, i + 1, slot) + "};\n");
+      }
       continue;
     }
     if (o.op == Op::kRelativeAddress) {

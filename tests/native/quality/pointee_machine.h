@@ -20,7 +20,13 @@ namespace artifact = abcd::artifact;
 
 // This oracle reads the linked bytes directly. It knows no decoder, SSA,
 // binding names, sample IDs or optimization levels.
+struct StackOrigin {
+  std::size_t store;
+  std::int64_t displacement;
+};
+
 struct Observation {
+  std::map<std::size_t, StackOrigin> origins;  // Reload PC -> intact stack write.
   std::vector<artifact::LocalDereference> sites;
   Json computed = Json::array();
   Json reloads = Json::array();
@@ -126,7 +132,11 @@ inline Observation Inspect(std::string_view code) {
   for (unsigned i = 0; i < 8; ++i) registers[i] = {Kind::kEntry, i};
   // Only intact full-width entry spills carry identity through memory.
   // Reloading a computed element address starts a fresh physical root.
-  std::map<std::int64_t, Value> spills;
+  struct Spill {
+    std::size_t store;
+    std::optional<std::size_t> entry;
+  };
+  std::map<std::int64_t, Spill> spills;
   std::int64_t sp = 0;
   Observation result;
   auto fail = [&](std::size_t pc, const char* reason) {
@@ -189,11 +199,25 @@ inline Observation Inspect(std::string_view code) {
       if (!a.read) {
         spills.erase(spills.lower_bound(start - 7), spills.lower_bound(end));
         const auto value = registers[dst];
-        if (full && value.kind == Kind::kEntry) spills[start] = value;
+        // A real full-width store identifies an effect even when the
+        // register's value is not available to the independent observer.
+        if (full && dst != 31) {
+          Spill spill{pc, std::nullopt};
+          if (value.kind == Kind::kEntry) spill.entry = value.site;
+          spills[start] = spill;
+        }
       } else if (full) {
-        if (const auto saved = spills.find(start); saved != spills.end()) next = saved->second;
-        result.reloads.push_back({{"definition", pc}, {"entry_sp_offset", start},
-                                  {"entry_proven", next.kind == Kind::kEntry}});
+        Json reload{{"definition", pc}, {"entry_sp_offset", start}};
+        if (const auto saved = spills.find(start); saved != spills.end()) {
+          const auto& spill = saved->second;
+          reload["store"] = spill.store;
+          if (spill.entry)
+            next = {Kind::kEntry, *spill.entry};
+          else
+            result.origins.emplace(pc, StackOrigin{spill.store, start});
+        }
+        reload["entry_proven"] = next.kind == Kind::kEntry;
+        result.reloads.push_back(reload);
       }
     } else {
       // Snapshot Rn before replacing Rt, including LDR Xn,[Xn].

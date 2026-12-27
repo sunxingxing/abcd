@@ -330,7 +330,8 @@ struct AddressDefinitions {
     const auto& reloads = paths->reloads;
     auto it = std::ranges::lower_bound(reloads, name - 1, {}, &FrameSources::Reload::site);
     if (it == reloads.end() || it->site != name - 1) return false;
-    const auto& expression = it->expression;
+    if (!it->expression) return false;
+    const auto& expression = *it->expression;
     if (expression.base != argument.base || expression.displacement != argument.displacement ||
         expression.index != argument.index) return false;
     Carry(name, argument.displacement);
@@ -592,10 +593,143 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
 }
 
 namespace {
+using Dereferences = std::span<const artifact::LocalDereference* const>;
+
+// Sorted by field offset. Both an individual load and a shared record must
+// prove exactly the same width, extent, alias and use constraints.
+AddressMembers PointeeMembers(Dereferences rows, std::uint64_t stride) {
+  AddressMembers members;
+  std::int64_t end = 0;
+  for (const auto* use : rows) {
+    const auto& item = use->member;
+    const auto range = MemberRange(item, 0, use->index);
+    if (!range || use->index.Stride() != stride) return {};
+    if (!members.empty() && members.back().displacement == range->begin &&
+        members.back().bits == item.bits) {
+      members.back().Include(item);
+    } else if (range->begin < end) {
+      return {};
+    } else {
+      members.push_back(item);
+      end = range->end;
+    }
+  }
+  if (members.size() == 1 && members.front().bits / 8 != stride) return {};
+  return members;
+}
+
+// Resolve only demanded slot Phis, on the sealed projection. A visiting
+// row is provisionally rejected so a cycle can never prove itself. Cache
+// failures too, including a missing incoming store or conflicting sites.
+class UniqueFrameStore {
+  using Sources = RegisterFacts::FrameSources;
+  struct Pending {
+    std::uint32_t join;
+    std::span<const Sources::Origin> inputs;
+    std::uint32_t store = UINT32_MAX;
+  };
+  const Sources& paths_;
+  std::vector<std::optional<std::uint32_t>> resolved_;
+  std::vector<Pending> stack_;
+
+  void Enter(std::uint32_t join) {
+    resolved_[join] = UINT32_MAX;
+    stack_.push_back({join, paths_.joins[join].Inputs<Sources::Origin>(paths_.inputs)});
+  }
+
+ public:
+  explicit UniqueFrameStore(const Sources& paths) : paths_(paths) {}
+
+  std::uint32_t operator()(Sources::Origin origin) {
+    if (origin.join == UINT32_MAX) return origin.store;
+    if (resolved_.empty()) resolved_.resize(paths_.joins.size());
+    if (!resolved_[origin.join]) Enter(origin.join);
+    while (!stack_.empty()) {
+      auto& current = stack_.back();
+      if (current.inputs.empty()) {
+        resolved_[current.join] = current.store;
+        stack_.pop_back();
+        continue;
+      }
+      const auto input = current.inputs.front();
+      if (input.join != UINT32_MAX && !resolved_[input.join]) {
+        Enter(input.join);
+        continue;
+      }
+      const auto site = input.join == UINT32_MAX ? input.store : *resolved_[input.join];
+      if (site == UINT32_MAX || (current.store != UINT32_MAX && site != current.store)) {
+        stack_.pop_back();
+        continue;
+      }
+      current.store = site;
+      current.inputs = current.inputs.subspan(1);
+    }
+    return *resolved_[origin.join];
+  }
+};
+
+void PlanReloadedPointees(const Flow& flow, const RegisterFacts::FrameSources& paths,
+                          ControlLayout& layout, Dereferences order) {
+  struct Reload {
+    const FrameAccess* store;
+    std::size_t definition;
+  };
+  std::vector<Reload> reloads;
+  UniqueFrameStore unique(paths);
+  for (const auto& reload : paths.reloads) {
+    if (!layout.LoadedAddress(reload.site)) continue;
+    const auto* load = layout.frame.At(reload.site);
+    if (!load) continue;
+    const auto* store = layout.frame.At(unique(reload.origin));
+    if (!store || store->range.begin != load->range.begin || store->range.end != load->range.end)
+      continue;
+    reloads.push_back({store, flow.graph[reload.site].Word(reload.site) * 4});
+  }
+  if (reloads.size() < 2) return;
+  std::ranges::sort(reloads, {}, [](const Reload& row) {
+    return std::pair{row.store->site, row.definition};
+  });
+  std::vector<const artifact::LocalDereference*> fields;
+  std::vector<std::size_t> definitions;
+  for (std::size_t first = 0; first < reloads.size();) {
+    const auto* store = reloads[first].store;
+    auto next = first + 1;
+    while (next < reloads.size() && reloads[next].store == store) ++next;
+    const auto group = std::span(reloads).subspan(first, next - first);
+    first = next;
+    if (group.size() < 2) continue;
+    fields.clear();
+    definitions.clear();
+    for (const auto& reload : group) {
+      const auto uses = std::ranges::equal_range(order, reload.definition, {},
+          [](const auto* use) { return use->definition; });
+      if (uses.empty()) continue;
+      // Never replace an independent array or a richer local record.
+      if (std::ranges::binary_search(layout.pointee_layouts, reload.definition, {},
+                                     &artifact::PointeeLayout::definition)) {
+        definitions.clear();
+        break;
+      }
+      fields.insert(fields.end(), uses.begin(), uses.end());
+      definitions.push_back(reload.definition);
+    }
+    if (definitions.size() < 2) continue;
+    std::ranges::sort(fields, {}, [](const auto* row) { return row->member.displacement; });
+    auto members = PointeeMembers(fields, 0);
+    if (members.empty()) continue;
+    for (const auto definition : definitions)
+      layout.reloaded_pointees.push_back({definition, layout.reloaded_pointee_layouts.size()});
+    layout.reloaded_pointee_layouts.push_back({
+        flow.graph[store->site].Word(store->site) * 4, store->range.begin,
+        std::move(definitions), std::move(members)});
+  }
+  std::ranges::sort(layout.reloaded_pointees, {}, &ControlLayout::PointeeSite::offset);
+}
+
 // Preserve the physical use stream. Only the index is grouped, and only
 // within one immutable pointer definition. An array element describes
 // width and stride, never a shared runtime value of the index register.
-void PlanPointees(ControlLayout& layout) {
+void PlanPointees(const Flow& flow, const RegisterFacts& facts, ControlLayout& layout) {
   using artifact::LocalDereference;
   const auto& uses = layout.local_dereferences;
   if (uses.empty() || (uses.size() == 1 && !uses.front().index.width)) return;
@@ -612,31 +746,8 @@ void PlanPointees(ControlLayout& layout) {
     while (last < order.size() && order[last]->definition == start.definition) ++last;
     const auto stride = start.index.Stride();
     if (stride || last - first > 1) {
-      AddressMembers members;
-      std::int64_t end = 0;
-      bool valid = true;
-      for (auto i = first; i < last; ++i) {
-        const auto& use = *order[i];
-        const auto& item = use.member;
-        const auto range = MemberRange(item, 0, use.index);
-        if (!range || use.index.Stride() != stride) {
-          valid = false;
-          break;
-        }
-        if (!members.empty() && members.back().displacement == range->begin &&
-            members.back().bits == item.bits) {
-          members.back().Include(item);
-        } else if (range->begin < end) {
-          valid = false;
-          break;
-        } else {
-          members.push_back(item);
-          end = range->end;
-        }
-      }
-      // A partial scalar is not enough to infer a record. Every range
-      // must fit the stride, including fields formed by separate adds.
-      if (valid && (members.size() > 1 || (stride && members.front().bits / 8 == stride))) {
+      auto members = PointeeMembers(Dereferences(order).subspan(first, last - first), stride);
+      if (!members.empty()) {
         for (auto i = first; i < last; ++i)
           if (const auto index = order[i]->index_offset)
             layout.pointee_elements.push_back({*index, layout.pointee_layouts.size()});
@@ -645,9 +756,11 @@ void PlanPointees(ControlLayout& layout) {
     }
     first = last;
   }
+  if (!layout.frame.slots.empty() && facts.frame_sources && facts.frame_sources->reloads.size() > 1)
+    PlanReloadedPointees(flow, *facts.frame_sources, layout, order);
   auto& elements = layout.pointee_elements;
   if (elements.size() > 1) {
-    std::ranges::sort(elements, {}, &ControlLayout::PointeeElement::offset);
+    std::ranges::sort(elements, {}, &ControlLayout::PointeeSite::offset);
     elements.erase(std::unique(elements.begin(), elements.end()), elements.end());
   }
 }
@@ -670,7 +783,7 @@ std::optional<AddressIndex> LocalIndex(const Operation& op, const RegisterRoles&
 }  // namespace
 
 std::vector<artifact::LocalAddressUse> ProjectLocalAddressUses(
-    const Flow& flow, const RegisterRoles& roles, ControlLayout& layout,
+    const Flow& flow, const RegisterFacts& facts, const RegisterRoles& roles, ControlLayout& layout,
     std::span<const artifact::AddressArgument> arguments) {
   // A load names a new value even when the same frame address was used
   // before. Only follow immutable copies of that value, never a reaching
@@ -787,7 +900,7 @@ std::vector<artifact::LocalAddressUse> ProjectLocalAddressUses(
   // A load can itself supply a later base, including across blocks.
   for (std::size_t i = 0; i < uses.size(); ++i)
     uses[i].member.uses.address = layout.LoadedAddress(sites[i]);
-  PlanPointees(layout);
+  PlanPointees(flow, facts, layout);
   return result;
 }
 

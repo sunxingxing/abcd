@@ -861,7 +861,8 @@ class RegisterValues {
       if (fact.kind == expected)
         result.reads.push_back({read.instruction, fact.bits, read.purpose});
     }
-    if (!result.derived_arguments.empty()) PublishFrameSources(result);
+    if (!result.derived_arguments.empty() || (flow_.track_inputs && frame_reloads_.size() > 1))
+      PublishFrameSources(result);
     return result;
   }
 
@@ -1213,8 +1214,7 @@ class RegisterValues {
   }
 
   void ObserveReload(std::size_t site, Id value, Origin origin) {
-    if (flow_.address_arguments && site < absent &&
-        values_[value].transform->memory.bits == 64 &&
+    if (site < absent && flow_.graph[site].operation->memory.bits == 64 &&
         (origin.store != absent || origin.join != absent))
       frame_reloads_.push_back({static_cast<Id>(site), value, origin});
   }
@@ -1237,10 +1237,13 @@ class RegisterValues {
     };
     for (const auto& reload : frame_reloads_) {
       const auto& fact = values_[reload.value].fact;
-      if (fact.kind != Kind::kInput || (!fact.bits && !fact.index)) continue;
+      std::optional<RegisterFacts::ArgumentExpression> expression;
+      if (fact.kind == Kind::kInput && (fact.bits || fact.index))
+        expression.emplace(fact.origin, std::bit_cast<std::int64_t>(fact.bits), Term(fact.index));
+      else if (!flow_.track_inputs || frame_reloads_.size() < 2)
+        continue;
       if (!paths) paths = std::make_shared<FrameSources>();
-      paths->reloads.push_back({reload.site, project(reload.origin),
-          {fact.origin, std::bit_cast<std::int64_t>(fact.bits), Term(fact.index)}});
+      paths->reloads.push_back({reload.site, project(reload.origin), expression});
     }
     for (std::size_t i = 0; i < pending.size(); ++i) {
       const auto first = paths->inputs.size();
@@ -1327,7 +1330,12 @@ class RegisterValues {
     }
     Origin origin;
     const auto source = local_spills_.Lookup(*range, &origin.store).value_or(unknown);
-    if (source == unknown) return false;
+    if (source == unknown) {
+      // Record only the physical write. The ordinary load must still
+      // define a fresh unknown value in the register projection.
+      ObserveReload(site, unknown, origin);
+      return false;
+    }
     ObserveReload(site, Reload(block, op, source), origin);
     return true;
   }

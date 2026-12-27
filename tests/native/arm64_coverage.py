@@ -282,10 +282,10 @@ PROBES = {
     "accessible.be": "native_unprivileged_execution_test",
     "privilege.le": "native_unprivileged_execution_test",
     "privilege.be": "native_unprivileged_execution_test",
-    "bulk.o.le": "native_memory_execution_test",
-    "bulk.o.be": "native_memory_execution_test",
-    "stages.le": "native_memory_execution_test",
-    "stages.be": "native_memory_execution_test",
+    "bulk.o.le": "native_bulk_execution_test",
+    "bulk.o.be": "native_bulk_execution_test",
+    "stages.le": "native_bulk_execution_test",
+    "stages.be": "native_bulk_execution_test",
     "checked_sequence.le": "native_memory_execution_test",
     "checked_sequence.be": "native_memory_execution_test",
     "checked.o.le": "native_memory_execution_test",
@@ -1873,7 +1873,7 @@ def check_bulk_transfers(rows):
         if "FEAT_MOPS" not in features:
             continue
         counts[features] += 1
-        probes = [p for p in row.get("probes", []) if p["test"] == "native_memory_execution_test"]
+        probes = [p for p in row.get("probes", []) if p["test"] == "native_bulk_execution_test"]
         by_mode = {(p["byte_order"], p["oracle"]):p for p in probes}
         require(len(probes)==4 and set(by_mode)=={(order, oracle) for order in ("le","be")
                                                   for oracle in ("callback","qemu")},
