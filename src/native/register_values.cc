@@ -880,7 +880,8 @@ class RegisterValues {
         continue;
       }
       const auto fact = values_[read.value].fact;
-      if (read.purpose == Purpose::kForwardedAddress || read.purpose == Purpose::kStoredInput) {
+      if (read.purpose == Purpose::kForwardedAddress || read.purpose == Purpose::kStoredInput ||
+          read.purpose == Purpose::kEntryTarget) {
         if (fact.kind == Kind::kFrame && read.purpose == Purpose::kForwardedAddress) {
           result.reads.push_back({read.instruction, fact.bits, Purpose::kFrameArgument, read.argument});
           continue;
@@ -1383,6 +1384,16 @@ class RegisterValues {
   // Both the linear lift and the sealed spill events visit physical sites
   // in order. Advance borrowed views without allocating a second call index.
   void ApplySpillBarrier(detail::FrameDefinitions& slots, std::size_t site, const Operation& op) {
+    // Narrow and zero-register stores need no value node. Their physical
+    // footprint still kills exactly the covered bytes, including across a
+    // block boundary. Never attach a reusable value or a defining site.
+    if (op.op == Op::kStore && op.memory.stack && op.PlainScalarTransfer() &&
+        op.memory.mode == AddressMode::kOffset && !op.memory.Indexed()) {
+      if (const auto range = SpillRange(op, 0)) {
+        slots.Store(*range, unknown);
+        return;
+      }
+    }
     if (op.op == Op::kCall && op.PlainDirectCall()) {
       auto preserves = [site](auto& calls) {
         while (!calls.empty() && calls.front().site < site) calls = calls.subspan(1);
@@ -1602,6 +1613,9 @@ class RegisterValues {
   }
 
   void LiftOperation(Id block, std::size_t i, const Operation& op) {
+    if (op.op == Op::kRegionExit && op.register_target && op.left < roles_.size &&
+        op.left != roles_.zero && tracked_.Has(op.left))
+      reads_.push_back({i, ReadValue(block, op.left), Purpose::kEntryTarget});
     if (op.op == Op::kConditional && tracked_.Has(flags) &&
         op.condition < detail::conditions.size()) {
       if (branch_tests_.empty()) branch_tests_.resize(flow_.leaders, SIZE_MAX);

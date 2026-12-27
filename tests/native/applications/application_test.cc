@@ -199,6 +199,11 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   const auto report = Json::parse(RunChecked({tools.cli, "d", "--json", app.name, "-o", dir}));
   const auto manifest = Json::parse(cli_fixture::Read(fs::path(dir) / "manifest.json"));
   auto expected = app.functions;
+  // Source-side oracle only. The exported transfer can precede the
+  // callback, so measure indirect boundaries separately from refusals.
+  const std::map<string, unsigned> callbacks{
+      {"post", 3}, {"scan", 1}, {"relax", 3}, {"shortest_paths", 3}, {"summarize", 2}};
+  unsigned indirect = 0, origins = 0;
   std::set<string> runtime{"application_start", "allocate_pages", "release_pages"};
   std::vector<quality::Translation> code;
   Json functions = Json::object(), startup = Json::object();
@@ -222,6 +227,16 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
       ++recovered;
     } else {
       Require(entry.contains("refused"), entry.dump());
+      if (entry.contains("entry_region")) {
+        for (const auto& stop : entry.at("entry_region").at("transfers")) {
+          if (!stop.contains("target_register")) continue;
+          ++indirect;
+          Require(stop.contains("target_entry_register"), name + ": missing callback origin " + stop.dump());
+          Require(callbacks.contains(name) && stop.at("target_entry_register") == callbacks.at(name),
+                  name + ": wrong callback origin " + stop.dump());
+          ++origins;
+        }
+      }
     }
     ++index;
   }
@@ -237,6 +252,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   if (app.name == "ledger" && level != "-O0")
     Require(functions.at("lookup").at("model_batches_matched") == 16, "lost lookup coverage");
   return {{"language", language}, {"optimization", level}, {"original_batches_matched", 16},
+          {"indirect_boundaries", indirect}, {"verified_callback_origins", origins},
           {"whole_image", report}, {"business_recovered", code.size()},
           {"business_total", functions.size()}, {"functions", functions}, {"runtime", startup}};
 }

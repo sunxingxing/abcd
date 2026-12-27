@@ -565,6 +565,7 @@ std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) 
   Flow flow;
   using Stop = artifact::EntryStop;
   std::vector<Stop> stops;
+  std::uint32_t target_registers = 0;
   bool has_body = false;
   const Decoder bounded = [&](std::uint32_t word, std::size_t offset) -> Decoded {
     auto decoded = target_.decode(word, offset);
@@ -581,6 +582,13 @@ std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) 
     if (op->register_target) {
       stops.push_back({offset, kind,
                        artifact::RegisterDestination{op->left, op->AuthenticatesTarget()}});
+      if (!op->AuthenticatesTarget() && op->left < 32 && op->left != target_.roles.zero) {
+        target_registers |= 1u << op->left;
+        Operation boundary{Op::kRegionExit};
+        boundary.register_target = true;
+        boundary.left = op->left;
+        return boundary;
+      }
     } else {
       artifact::RelativeDestination operand{op->displacement, {}};
       if (auto va = detail::RelativeTarget(address->value + offset, op->displacement))
@@ -594,6 +602,18 @@ std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) 
     return {};
   detail::CallEffects effects;
   effects.entry_region = true;
+  if (target_registers) {
+    // Use only the prefix projection, including its own Phi and stack
+    // definitions. The ABI walk consumes the same sealed register facts.
+    const auto& facts = flow.sealed_reads.emplace(
+        ProveRegisterReads(flow, target_.roles, {}, target_registers));
+    for (auto& stop : stops) {
+      auto* reg = std::get_if<artifact::RegisterDestination>(&stop.destination);
+      if (!reg || reg->authenticated) continue;
+      if (const auto origin = facts.At(stop.offset / 4, RegisterFacts::Purpose::kEntryTarget))
+        reg->entry_register = static_cast<unsigned>(*origin);
+    }
+  }
   auto result = solve_(flow, target_, effects);
   auto* source = std::get_if<Source>(&result);
   if (!source) return {};

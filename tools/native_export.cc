@@ -609,6 +609,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   } else {
                     const auto reg = std::get<artifact::RegisterDestination>(stop.destination);
                     item["target_register"] = reg.number;
+                    if (reg.entry_register) item["target_entry_register"] = *reg.entry_register;
                     item["requires_authentication"] = reg.authenticated;
                   }
                   transfers.push_back(std::move(item));

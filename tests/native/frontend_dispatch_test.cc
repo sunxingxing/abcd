@@ -234,6 +234,18 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
              Function("head", "blr x3\nret") +
              Function("padding", "nop\nb 1f\n1: blr x3\nret") +
              Function("tail", "sub x1,x1,#2\nbr x5") +
+             Function("copy", "mov x9,x0\nmov x0,#1\nblr x9\nret") +
+             Function("spill", "sub sp,sp,#16\nstr x2,[sp,#8]\nldr x9,[sp,#8]\nblr x9\nret") +
+             Function("neighbor", "sub sp,sp,#16\nstr x1,[sp,#8]\nstr wzr,[sp,#4]\n"
+                                  "cbz x0,1f\nstrb w4,[sp,#7]\n1: ldr x8,[sp,#8]\nblr x8\nret") +
+             Function("zero_alias", "sub sp,sp,#16\nstr x1,[sp,#8]\nstr wzr,[sp,#8]\n"
+                                    "ldr x8,[sp,#8]\nblr x8\nret") +
+             Function("agree", "mov x9,x3\ncbz x0,1f\nmov x9,x3\n1: br x9") +
+             Function("conflict", "mov x9,x3\ncbz x0,1f\nmov x9,x4\n1: br x9") +
+             Function("shifted", "add x9,x3,#4\nbr x9") +
+             Function("narrow", "mov w9,w3\nbr x9") +
+             Function("loaded", "ldr x9,[x3]\nbr x9") +
+             Function("lost", "sub sp,sp,#16\nstr x2,[sp,#8]\nstrb w3,[sp,#9]\nldr x9,[sp,#8]\nbr x9") +
              Function("normal", "add x0,x0,#2\nret") +
              Function("unsafe_prefix", "mov x18,x1\nblr x2\nret") +
              Function("later_decode", "add x3,x1,#5\nbl imported\n.inst 0xffffffff") +
@@ -249,7 +261,7 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
     const auto output = stem + "-out";
     auto entries = PartialExport(cli, stem + ".so", output);
     const auto manifest = Json::parse(Read(fs::path(output) / "manifest.json"));
-    Require(manifest.at("entry_regions") == 5 && manifest.at("written") == 2,
+    Require(manifest.at("entry_regions") == 15 && manifest.at("written") == 2,
             "partial entry counted as complete " + manifest.dump());
     auto region = [&](const string& name, Json exits, unsigned count) {
       const auto& row = entries.at(name);
@@ -277,10 +289,20 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
     };
     Require(transfers("split").size() == 2 &&
                 transfers("split")[0] == Json{{"byte_offset", 8}, {"kind", "call"},
-                                              {"target_register", 2}, {"requires_authentication", false}} &&
+                                              {"target_register", 2}, {"target_entry_register", 2},
+                                              {"requires_authentication", false}} &&
                 transfers("tail") == Json::array({Json{{"byte_offset", 4}, {"kind", "jump"},
-                                                     {"target_register", 5}, {"requires_authentication", false}}}),
+                                                     {"target_register", 5}, {"target_entry_register", 5},
+                                                     {"requires_authentication", false}}}),
             "wrong indirect transfer operands");
+    Require(transfers("copy")[0].at("target_entry_register") == 0 &&
+                transfers("spill")[0].at("target_entry_register") == 2 &&
+                transfers("neighbor")[0].at("target_entry_register") == 1 &&
+                transfers("agree")[0].at("target_entry_register") == 3,
+            "missing callback origin");
+    for (const auto* name : {"conflict", "shifted", "narrow", "loaded", "lost", "zero_alias"})
+      Require(!transfers(name)[0].contains("target_entry_register"),
+              string(name) + " spurious callback origin");
     const auto& linked = transfers("later_abi").at(0);
     const auto delta = entries.at("helper").at("va").get<std::int64_t>() -
                        entries.at("later_abi").at("va").get<std::int64_t>() - 4;
@@ -308,6 +330,7 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
     auto rows = Export(cli, stem + ".so", stem + "-auth", 3, "arm64+pauth");
     const auto& jump = rows.at(0).at("entry_region").at("transfers").at(0);
     Require(jump.at("requires_authentication") && jump.at("target_register") == 7 &&
+                !jump.contains("target_entry_register") &&
                 !jump.contains("target_va") && jump.at("kind") == "jump", "authentication lost");
     rows = Export(cli, stem + ".so", stem + "-disabled", 3);
     Require(!rows.at(0).contains("entry_region"), "disabled feature created an exit");

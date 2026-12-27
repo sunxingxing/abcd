@@ -524,6 +524,8 @@ struct RelativeDestination {
 struct RegisterDestination {
   unsigned number;
   bool authenticated;
+  // Full-width identity at the stop, not an address or a callable proof.
+  std::optional<unsigned> entry_register{};
 };
 struct EntryStop {
   enum class Kind { kCall, kJump };
