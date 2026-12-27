@@ -24,9 +24,11 @@ BindingDescription DescribeBinding(const ReadingCall& call) {
   using Proof = ir::AddressProof;
   return {facts->source == ir::TargetSource::kIndirect ? "indirect" : "direct",
           facts->first_hop == ir::TargetOwner::kInternal ? "internal" : "unknown",
-          facts->ExactTransfer() ? "exact" : "unknown",
+          facts->ExactTransfer() ? "exact" :
+          facts->address == Proof::kConditionalDataFlow ? "conditional" : "unknown",
           facts->address == Proof::kRelocation ? "relocation"
-          : facts->address == Proof::kDataFlow ? "register_dataflow"
+          : facts->address == Proof::kDataFlow || facts->address == Proof::kConditionalDataFlow
+              ? "register_dataflow"
           : facts->source == ir::TargetSource::kDirect ? "encoded_displacement" : "unresolved",
           call.preemptible ? "preemptible" : call.function ? "local_entry" : "unknown",
           facts->linkage == ir::TargetOwner::kExternal ? "external" : "unknown"};
@@ -42,6 +44,12 @@ std::optional<ir::CallBinding> ProjectBinding(const artifact::ReadingCall& call)
       (call.function && call.preemptible) || (local && !call.address && !call.section_target) ||
       (call.imported && (local || !call.address))) return {};
   ir::CallBinding facts{call.target_register ? ir::TargetSource::kIndirect : ir::TargetSource::kDirect};
+  if (call.requires_preservation) {
+    if (!call.target_register || local || call.imported || call.relocation ||
+        !call.symbol.empty() || (!call.address && !call.section_target)) return {};
+    facts.address = ir::AddressProof::kConditionalDataFlow;
+    return facts;
+  }
   if (const auto* fixup = call.relocation) {
     if (call.target_register || !call.section_target || fixup->offset != call.offset ||
         fixup->tail != call.tail || fixup->target.section != call.section_target->section ||
@@ -200,7 +208,7 @@ namespace {
 // the same SSA definitions and solved facts as the ABI stack projection.
 std::optional<Failure> ResolveSealedCalls(Flow& flow,
                                           const Target& target,
-                                          CallDomain domain) {
+                                          CallDomain domain, bool collect_partial) {
   const auto& roles = target.roles;
   if (!roles.Valid() || roles.size > 32)
     return Failure{0, "invalid_register_roles", Stage::kControl};
@@ -214,20 +222,23 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
     auto& op = *point.operation;
     if (!op.register_target) continue;
     auto value = reads.At(i, RegisterFacts::Purpose::kCallTarget);
-    if (!value) {
-      Failure failure{point.Word(i) * 4, "unproven_register_target", Stage::kControl};
-      if (const auto entry = reads.At(i, RegisterFacts::Purpose::kEntryTarget))
-        failure.call_origin = artifact::IndirectCallOrigin{
-            static_cast<std::uint8_t>(op.left), static_cast<std::uint8_t>(*entry)};
+    if (!value || *value % 4) {
+      Failure failure{point.Word(i) * 4, value ? "misaligned_target" : "unproven_register_target",
+                      Stage::kControl};
+      if (!value) {
+        if (const auto entry = reads.At(i, RegisterFacts::Purpose::kEntryTarget))
+          failure.call_origin = artifact::IndirectCallOrigin{
+              static_cast<std::uint8_t>(op.left), static_cast<std::uint8_t>(*entry)};
+      }
+      if (collect_partial && flow.calls.size() > 1) flow.sealed_reads.emplace(std::move(reads));
       return failure;
     }
-    if (*value % 4)
-      return Failure{point.Word(i) * 4, "misaligned_target", Stage::kControl};
     op.value = *value;
     point.target = SIZE_MAX;  // Register address available, entry not yet bound.
     point.target_observed = true;
   }
-  if (flow.NeedsRegisterFacts() || copies || environment) flow.sealed_reads.emplace(std::move(reads));
+  if (flow.NeedsRegisterFacts() || copies || environment || (collect_partial && flow.calls.size() > 1))
+    flow.sealed_reads.emplace(std::move(reads));
   return {};
 }
 
@@ -838,6 +849,9 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
   const auto* start = std::get_if<artifact::VirtualAddress>(&fn.start);
   const auto* section = std::get_if<artifact::SectionOffset>(&fn.start);
   auto fixup = fn.calls.begin();
+  std::span<const RegisterFacts::Read> partial;
+  if (resolution == CallResolution::kPartial && flow.sealed_reads)
+    partial = flow.sealed_reads->reads;
   const bool fixed = model_ == AddressModel::kFixed && start && fn.calls.empty() &&
                      fn.code.size() <= UINT64_MAX - start->value;
   artifact::CallSummary result;
@@ -868,9 +882,20 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
         section && fixup->tail == call.tail)
       call.relocation = &*fixup;
     call.image_relative = model_ == AddressModel::kRebased;
-    const bool known_register = call.target_register && point.target_observed &&
-                                resolution != CallResolution::kProvisional;
-    if (resolution == CallResolution::kBound || (known_register && point.target != SIZE_MAX)) {
+    // Merge the existing ordered SSA reads into this walk. Strict binding
+    // may have stopped before or after this site, independently of its value.
+    const RegisterFacts::Read* settled = nullptr;
+    if (call.target_register && !partial.empty()) {
+      while (!partial.empty() && partial.front().instruction <= i) {
+        const auto& read = partial.front();
+        if (read.instruction == i && read.purpose == RegisterFacts::Purpose::kCallTarget &&
+            read.value % 4 == 0) settled = &read;
+        partial = partial.subspan(1);
+      }
+    }
+    const bool known_register = settled || (call.target_register && point.target_observed &&
+                                             resolution == CallResolution::kAddresses);
+    if (resolution == CallResolution::kBound || (!settled && known_register && point.target != SIZE_MAX)) {
       // Resolve has already checked the exact entry in this address domain.
       // op.value may now hold a link PC, not the original BLR operand.
       const auto& target = functions_[point.target];
@@ -885,8 +910,9 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
       // prevented target convergence. Direct transfers remain independent.
       const auto base = start ? start->value : section->offset;
       if (known_register) {
-        if (section) call.section_target = artifact::SectionOffset{section->section, op.value};
-        else call.address = artifact::VirtualAddress{op.value};
+        const auto value = settled ? settled->value : op.value;
+        if (section) call.section_target = artifact::SectionOffset{section->section, value};
+        else call.address = artifact::VirtualAddress{value};
       } else if (call.relocation) call.section_target = call.relocation->target;
       else if (call.offset <= UINT64_MAX - base) {
         if (const auto destination = detail::RelativeTarget(base + call.offset, op.displacement)) {
@@ -895,7 +921,11 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
         }
       }
       if (!call.address && !call.section_target) result.open_control = true;
-      else {
+      else if (settled && !settled->local_constant) {
+        // The sealed solve assumes ABI preservation across returning calls.
+        // Keep the value for inspection only, never as a resolved entry.
+        call.requires_preservation = true;
+      } else {
         const auto key = call.section_target
             ? Location{call.section_target->section, call.section_target->offset}
             : Location{0, call.address->value};
@@ -1014,6 +1044,12 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   // Iterative Tarjan traversal. Completed children of an open component
   // retain their graph until its root closes. Ordinary leaves stay local.
   CallFrame root{index};
+  // An address discovered through a preserved register may outlive the
+  // callee proof. Select its reporting scope only after the component closes.
+  auto report_scope = [&] {
+    return root.flow.sealed_reads && root.flow.calls.size() > 1
+               ? CallResolution::kPartial : CallResolution::kAddresses;
+  };
   auto* return_checks = checked ? &checked->registers : nullptr;
   root.effects.checked = checked;
   root.effects.return_checks = return_checks;
@@ -1084,26 +1120,26 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         if (std::holds_alternative<std::monostate>(base) ||
             fn.code.size() > UINT64_MAX - start)
           return Failure{0, "unverified_call_address", Stage::kControl};
-        const auto failure =
-            (frame.flow.has_register_jumps || frame.flow.has_authenticated_calls)
-                ? detail::ProveRegisterTargets(frame.flow, start, base, fn.code,
-                                               target_)
-                : ResolveSealedCalls(
-                      frame.flow, target_,
-                      {start,
-                       std::holds_alternative<artifact::VirtualAddress>(base)});
+        const bool sealed = !frame.flow.has_register_jumps && !frame.flow.has_authenticated_calls;
+        const bool observing = evidence && &frame == &root;
+        const auto failure = sealed
+            ? ResolveSealedCalls(frame.flow, target_,
+                                 {start, std::holds_alternative<artifact::VirtualAddress>(base)}, observing)
+            : detail::ProveRegisterTargets(frame.flow, start, base, fn.code, target_);
         if (failure) {
-          if (evidence && &frame == &root)
-            evidence->summary = DescribeCalls(id, frame.flow, CallResolution::kProvisional);
+          if (observing)
+            evidence->summary = DescribeCalls(id, frame.flow, sealed ? CallResolution::kPartial
+                                                                     : CallResolution::kProvisional);
           return failure;
         }
       }
     }
     const auto resolution = Resolve(id, frame.flow);
-    if (evidence && &frame == &root && !fn.fragmented_instructions)
-      evidence->summary = DescribeCalls(id, frame.flow, resolution ? CallResolution::kAddresses
-                                                                  : CallResolution::kBound);
-    if (resolution) return resolution;
+    if (resolution) {
+      if (evidence && &frame == &root && !fn.fragmented_instructions)
+        evidence->summary = DescribeCalls(id, frame.flow, report_scope());
+      return resolution;
+    }
     if (frame.effects.return_checks) {
       // Only the root may have a checked return. Every call it consumes
       // must already have an unconditional, closed control contract.
@@ -1510,8 +1546,10 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     output.emplace(reject());
   if (evidence) {
     evidence->verification.local_abi_verified = root.effects.local_abi_verified;
-    if (std::holds_alternative<Failure>(*output))
-      ReadControl(index, root.flow, *evidence);
+    const bool refused = std::holds_alternative<Failure>(*output);
+    if (!functions_[index].fragmented_instructions)
+      evidence->summary = DescribeCalls(index, root.flow, refused ? report_scope() : CallResolution::kBound);
+    if (refused) ReadControl(index, root.flow, *evidence);
   }
   return std::move(*output);
 }

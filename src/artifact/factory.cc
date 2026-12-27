@@ -114,7 +114,7 @@ class ElfFactory final : public FrontendFactory {
     const auto linkage = [&](CallSummary& summary) {
       if (object.procedure_slots.empty()) return;
       for (auto& call : summary.calls) {
-        if (!call.address || call.function || call.preemptible) continue;
+        if (!call.address || call.function || call.preemptible || call.requires_preservation) continue;
         const auto at = call.address->value;
         if (const auto slot = abi::ProcedureLinkageSlot(object.CodeAt(at), at, target.decode))
           call.imported = object.ProcedureSlot(*slot);

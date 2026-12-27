@@ -621,6 +621,9 @@ struct ReadingCall {
   const ImportWrite* imported = nullptr;  // Loader binding, never a runtime provider.
   bool preemptible = false;
   bool image_relative = false;
+  // A sealed register value can depend on preceding calls preserving the
+  // ABI state. Never bind this observation to a local entry or an import.
+  bool requires_preservation = false;
 };
 // Local observations of decoded normal control, independent of a callee
 // contract. Unknown calls do not imply that any register or memory survives.

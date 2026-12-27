@@ -69,6 +69,9 @@ struct RegisterFacts {
     std::uint64_t value;
     Purpose purpose;
     std::uint8_t argument = 0;
+    // Call target already known during straight-line lifting, without
+    // predecessor, spill, or normal-return preservation assumptions.
+    bool local_constant = false;
   };
   std::vector<Read> reads;
   std::vector<AddressUse> address_uses;
@@ -1489,7 +1492,7 @@ class CallIndex {
                      std::vector<artifact::FunctionArgument>* arguments = nullptr,
                      std::uint32_t inputs = 0, std::span<const artifact::DataWindow> windows = {},
                      artifact::RecoveryEvidence* evidence = nullptr) const;
-  enum class CallResolution { kProvisional, kAddresses, kBound };
+  enum class CallResolution { kProvisional, kPartial, kAddresses, kBound };
   artifact::CallSummary DescribeCalls(std::size_t index, const Flow& flow, CallResolution resolution) const;
   void ReadControl(std::size_t index, const Flow& flow, artifact::RecoveryEvidence& evidence) const;
   void PlanCleanups(std::size_t index, const Flow& flow,

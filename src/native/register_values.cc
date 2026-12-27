@@ -332,6 +332,7 @@ struct Read {
   Id value;
   Purpose purpose;
   std::uint8_t argument = 0;
+  bool local_constant = false;
 };
 
 // Borrow one sealed projection. Never mix local instruction numbers or
@@ -862,8 +863,11 @@ class RegisterValues {
           {static_cast<std::uint64_t>(flow_.entry.stack_offset), Kind::kFrame});
     if (flow_.entry.frame_origin && tracked_.Has(roles_.frame))
       entry_frame_ = Define({*flow_.entry.frame_origin, Kind::kFrame});
+    auto local_begin = values_.size();
     Lift([&](Id block, std::size_t i, const Operation& op) {
-      LiftOperation(block, i, op);
+      if (flow_.graph[i].leader) local_begin = values_.size();
+      LiftOperation(block, i, op, local_begin);
+      if (op.op == Op::kCall || op.EnvironmentTransfer()) local_begin = values_.size();
     });
     Seal([&](Id block, unsigned reg) { return ReadValue(block, reg); });
     SealSpills();
@@ -1012,7 +1016,7 @@ class RegisterValues {
           read.purpose == Purpose::kUnwindFrame)
         expected = Kind::kFrame;
       if (fact.kind == expected)
-        result.reads.push_back({read.instruction, fact.bits, read.purpose});
+        result.reads.push_back({read.instruction, fact.bits, read.purpose, 0, read.local_constant});
     }
     // Call operands can be the only consumers of two reloads. Their
     // common physical store is independent of entry-expression recovery.
@@ -1688,7 +1692,7 @@ class RegisterValues {
     }
   }
 
-  void LiftOperation(Id block, std::size_t i, const Operation& op) {
+  void LiftOperation(Id block, std::size_t i, const Operation& op, std::size_t local_begin) {
     if (op.op == Op::kRegionExit && flow_.stop_selector && i + 1 == flow_.graph.size()) {
       const auto reg = *flow_.stop_selector;
       if (reg < roles_.size && tracked_.Has(reg))
@@ -1740,8 +1744,14 @@ class RegisterValues {
       updates_ = {};
     }
     if (calls_ && op.register_target && op.op == Op::kCall &&
-        op.left < roles_.size && op.left != roles_.zero)
-      reads_.push_back({i, ReadValue(block, op.left), Purpose::kCallTarget});
+        op.left < roles_.size && op.left != roles_.zero) {
+      // A fresh Phi is still pending here. A copy keeps the definition ID,
+      // so copying a preserved value cannot turn it into a local constant.
+      const auto value = ReadValue(block, op.left);
+      const bool local = value >= local_begin &&
+          values_[value].fact.kind == (calls_->fixed ? Kind::kExact : Kind::kRelative);
+      reads_.push_back({i, value, Purpose::kCallTarget, 0, local});
+    }
     const auto path = LocalPath(op.op);
     if (path == ir::NormalPath::kTerminal) return;
     if (!ir::HasTaken(path)) {

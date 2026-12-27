@@ -242,6 +242,14 @@ void IndirectCalls(const string& cli) {
                         {"ambiguous", "cmn", "x19", "unproven_register_target"},
                         {"clobbered", "cmp", "x9", "unrestored_register"}};
   string program = Function("leaf", ".Lcallee: ret");
+  // Strong and weak evidence coexist in one graph. A callback may
+  // clobber X8; X19 only survives under the normal-return ABI premise.
+  program += Function("mixed", "adr x19,.Lcallee\nadr x8,.Lcallee\nblr x3\n"
+                              "blr x19\nblr x8\nadr x9,.Lcallee\nblr x9\nbl .Lcallee\nret");
+  program += Function("reversed", "adr x8,.Lcallee\nblr x8\nblr x4\nret");
+  program += Function("unaligned", "mov x8,#3\nblr x8\nadr x9,.Lcallee\nblr x9\nret");
+  program += Function("dependent", "adr x19,.Lcallee\nbl .Lopaque\nmov x8,x19\nblr x8\nret");
+  program += Function("opaque_target", ".Lopaque: blr x7\nret");
   for (const auto& test : cases) {
     program += Function(test.name, test.compare + " x0,x1\nb.ne 1f\nstp x19,x30,[sp,#-16]!\n"
                         "adr x19,.Lcallee\ncsel x8,x19,x1,cs\nblr x8\nldp " +
@@ -253,8 +261,54 @@ void IndirectCalls(const string& cli) {
     for (const string image : {"paths.o", "paths"}) {
       const auto output = (big ? "paths-be-" : "paths-le-") + image;
       const auto entries = PartialExport(cli, image, output);
-      Require(entries.size() == 1 + std::size(cases), output + ": unexpected symbol set");
+      Require(entries.size() == 6 + std::size(cases), output + ": unexpected symbol set");
       Require(entries.at("leaf").contains("source"), output + ": missing leaf source");
+      const auto conditional = [&](const Json& edge, unsigned reg) {
+        Require(edge.at("target_register") == reg && edge.at("target_source") == "indirect" &&
+                edge.at("transfer_resolution") == "conditional" && !edge.contains("function") &&
+                !edge.contains("target_va") && !edge.contains("target_section") &&
+                !edge.contains("link_symbol") && edge.at("implementation") == "unknown", edge.dump());
+        const auto& value = edge.at("conditional_transfer");
+        Require(value.at("requires") == "preceding_normal_returns_preserve_abi_state", value.dump());
+        if (image == "paths.o")
+          Require(value.at("address_domain") == "section" && value.at("target_offset") == 0, value.dump());
+        else
+          Require(value.at("address_domain") == "fixed" &&
+                  value.at("target_va") == entries.at("leaf").at("va"), value.dump());
+      };
+      const auto& mixed = entries.at("mixed");
+      const auto& dependent = entries.at("dependent");
+      Require(dependent.at("refused") == "unproven_callee" && !dependent.contains("source"),
+              dependent.dump());
+      conditional(dependent.at("call_summary").at("calls").at(1), 8);
+      const auto& calls = mixed.at("call_summary").at("calls");
+      Require(calls.size() == 5 && mixed.at("refused") == "unproven_register_target" &&
+              mixed.at("byte_offset") == 8 && !mixed.contains("source") &&
+              mixed.at("indirect_call_origin").at("target_entry_register") == 3, mixed.dump());
+      conditional(calls.at(1), 19);
+      const auto local = [&](const Json& edge, unsigned reg) {
+        Require(edge.at("transfer_resolution") == "exact" && edge.at("target_register") == reg &&
+                edge.at("target_source") == "indirect" && edge.at("entry_symbol") == "leaf" &&
+                !edge.contains("conditional_transfer"), edge.dump());
+      };
+      local(calls.at(3), 9);
+      for (const auto i : {0, 2})
+        Require(calls.at(i).at("transfer_resolution") == "unknown" &&
+                !calls.at(i).contains("conditional_transfer"), calls.at(i).dump());
+      Require(calls.at(4).at("transfer_resolution") == "exact" &&
+              calls.at(4).contains("function"), calls.at(4).dump());
+      const auto& reversed = entries.at("reversed");
+      Require(reversed.at("byte_offset") == 8 && !reversed.contains("source"), reversed.dump());
+      local(reversed.at("call_summary").at("calls").at(0), 8);
+      if (image == "paths") {
+        const auto& unaligned = entries.at("unaligned");
+        Require(unaligned.at("refused") == "misaligned_target" &&
+                unaligned.at("byte_offset") == 4, unaligned.dump());
+        local(unaligned.at("call_summary").at("calls").at(1), 9);
+        const auto adapter = Read(fs::path(output) / mixed.at("open_adapter").at("path").get<string>());
+        Require(adapter.find("target = s.x19;") != string::npos &&
+                adapter.find("target = s.x9;") != string::npos, adapter);
+      }
       for (const auto& test : cases) CheckCall(entries, output, test.name, test.reason);
     }
   }

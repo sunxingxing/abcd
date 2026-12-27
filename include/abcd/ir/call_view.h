@@ -35,14 +35,17 @@ enum class TargetOwner : std::uint8_t { kUnknown, kInternal, kExternal };
 
 // A resolved first hop is not an exhaustive set of implementations.
 // These facts carry no effect, termination or calling-convention guarantees.
-enum class AddressProof : std::uint8_t { kUnknown, kEncoded, kRelocation, kDataFlow };
+enum class AddressProof : std::uint8_t { kUnknown, kEncoded, kRelocation, kDataFlow, kConditionalDataFlow };
 struct CallBinding {
   TargetSource source;
   AddressProof address = AddressProof::kUnknown;
   TargetOwner first_hop = TargetOwner::kUnknown;
   TargetOwner linkage = TargetOwner::kUnknown;
 
-  constexpr bool ExactTransfer() const { return address != AddressProof::kUnknown; }
+  constexpr bool ExactTransfer() const {
+    return address == AddressProof::kEncoded || address == AddressProof::kRelocation ||
+           address == AddressProof::kDataFlow;
+  }
   constexpr bool ReadsTarget() const { return source == TargetSource::kIndirect; }
 };
 

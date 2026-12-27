@@ -59,7 +59,16 @@ void CallViews() {
   CHECK(binding->first_hop == ir::TargetOwner::kInternal &&
         binding->linkage == ir::TargetOwner::kExternal);
   CHECK(artifact::DescribeBinding(edge).implementation == "unknown");
+  edge.requires_preservation = true;
+  CHECK(!native::ProjectBinding(edge));
+  edge.imported = nullptr;
+  const auto conditional = native::ProjectBinding(edge);
+  CHECK(conditional && conditional->ReadsTarget() && !conditional->ExactTransfer());
+  CHECK(conditional->address == ir::AddressProof::kConditionalDataFlow);
   edge.function = 0;
+  CHECK(!native::ProjectBinding(edge));
+  edge.requires_preservation = false;
+  edge.imported = &imported;
   CHECK(!native::ProjectBinding(edge) && artifact::DescribeBinding(edge).conflicting);
   edge.imported = nullptr;
   edge.preemptible = true;
@@ -1514,6 +1523,9 @@ void TestOpenControlReplay() {
     };
     const auto event = bind();
     CHECK(event && std::get<unsigned>(event->target) == 30 && event->resume == 260);
+    call.requires_preservation = true;
+    CHECK(bind() && std::get<unsigned>(bind()->target) == 30);
+    call.requires_preservation = false;
     call.function = 0;
     call.preemptible = true;
     CHECK(!bind());

@@ -575,13 +575,16 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 edge["link_symbol"] = {{"table", call.relocation->symbol_table},
                                        {"index", call.relocation->symbol_index}};
               if (call.target_register) edge["target_register"] = *call.target_register;
+              auto& transfer = call.requires_preservation ? edge["conditional_transfer"] : edge;
+              if (call.requires_preservation)
+                transfer["requires"] = "preceding_normal_returns_preserve_abi_state";
               if (call.address) {
-                edge["target_va"] = call.address->value;
-                edge["address_domain"] = call.image_relative ? "image" : "fixed";
+                transfer["target_va"] = call.address->value;
+                transfer["address_domain"] = call.image_relative ? "image" : "fixed";
               } else if (call.section_target) {
-                edge["address_domain"] = "section";
-                edge["target_section"] = call.section_target->section;
-                edge["target_offset"] = call.section_target->offset;
+                transfer["address_domain"] = "section";
+                transfer["target_section"] = call.section_target->section;
+                transfer["target_offset"] = call.section_target->offset;
               }
               if (call.function) edge["function"] = *call.function;
               calls.push_back(std::move(edge));
