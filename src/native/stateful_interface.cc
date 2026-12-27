@@ -39,23 +39,28 @@ constexpr std::uint32_t Bit(unsigned reg) {
   return reg < 32 ? std::uint32_t{1} << reg : 0;
 }
 
-// Identity is a must fact. Only a full-width, unmodified normal result
-// can transfer return-use constraints to its producer.
+// Identity is a must fact. A copied selection retains its own instruction
+// identity, never the identity of the underlying call result.
 struct CallOrigin {
   std::size_t site = SIZE_MAX;
   bool Known() const { return site != SIZE_MAX; }
   bool operator==(const CallOrigin&) const = default;
 };
 
-// Singletons are physical sites. Larger IDs name immutable, sorted sets
-// local to this solve. Equal targets prove a common producer, never equal
-// runtime values or a unique definition for a reloaded address.
+// A physical site identifies either a call or an element selection, never
+// both. Only call origins can be unioned into a larger, solve-local ID.
 struct OriginSets {
   const Flow& flow;
   std::vector<std::vector<std::size_t>> sets{};
 
+  bool Element(CallOrigin origin) const {
+    if (origin.site >= flow.graph.size()) return false;
+    const auto op = flow.graph[origin.site].operation->op;
+    return op == Op::kAdd || op == Op::kSub;
+  }
+
   std::span<const std::size_t> Sites(const CallOrigin& origin) const {
-    if (!origin.Known()) return {};
+    if (!origin.Known() || Element(origin)) return {};
     if (origin.site < flow.graph.size()) return {&origin.site, 1};
     return sets[origin.site - flow.graph.size()];
   }
@@ -63,7 +68,10 @@ struct OriginSets {
   bool Merge(CallOrigin& prior, const CallOrigin& next) {
     if (!prior.Known() || prior == next) return false;
     const auto left = Sites(prior), right = Sites(next);
-    if (right.empty() || flow.graph[left.front()].target != flow.graph[right.front()].target) {
+    // The identical selection case returned above. Distinct selections
+    // need not have evaluated the same index, even on the same base.
+    if (left.empty() || right.empty() ||
+        flow.graph[left.front()].target != flow.graph[right.front()].target) {
       prior = {};
     } else if (std::ranges::includes(left, right)) {
       return false;
@@ -100,10 +108,9 @@ struct CallVersions : Versions {
 
   void Transfer(std::size_t site, const Operation& op, const RegisterRoles& roles,
                 const FramePlan& plan, StatefulPlan& output, unsigned width, std::uint32_t killed,
-                std::vector<CallOrigin>& reloads) {
+                std::vector<CallOrigin>& reloads, CallOrigin origin) {
     // Read the old sources before killing destinations, including an
     // in-place move. Never identify a truncated value with its input.
-    CallOrigin origin;
     auto destination = op.dst;
     if (op.op == Op::kCall || op.op == Op::kTailCall) {
       frame.Forget();
@@ -246,14 +253,21 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
     if (!layout.scalars.bindings.empty() && layout.scalars.bindings[site].entry_value)
       entry_initializers |= Bit(op.dst);
     if (layout.scalars.Elided(site, op)) return {};
+    CallOrigin selection;
     if constexpr (requires { state.registers; }) {
       // Track the base before either a transfer or an address calculation.
       // Arithmetic consumes the origin, never forwards it as an identity.
       const bool address = (op.op == Op::kAdd || op.op == Op::kSub) &&
                            !op.immediate && op.bits == 64 && !op.flags;
-      if (op.left < roles.size && (address || (op.PlainFieldTransfer() && !op.memory.Writeback()))) {
+      if (flow.calls.size() > 1 && op.left < roles.size &&
+          (address || (op.PlainFieldTransfer() && !op.memory.Writeback()))) {
         const auto base = state.registers[op.left];
-        if (base.Known() && base.site >= flow.graph.size()) joined_bases[site] = base;
+        // Track the selection from the first incoming call onward. Later
+        // predecessors may widen the base to a set or revoke it entirely.
+        const bool element = origins.Element(base);
+        if (address && base.Known() && !element) selection.site = site;
+        if (base.Known() && (base.site >= flow.graph.size() || (!address && element)))
+          joined_bases[site] = base;
         else if (!joined_bases.empty()) joined_bases.erase(site);
       }
     }
@@ -397,7 +411,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
     state.incoming &= ~(writes | clobbers);
     state.written |= writes;
     if constexpr (requires { state.registers; })
-      state.Transfer(site, op, roles, layout.frame, plan, width, writes | clobbers, reloads);
+      state.Transfer(site, op, roles, layout.frame, plan, width, writes | clobbers, reloads, selection);
     if (writes & result) {
       state.result_bits = width;
       if (joinable) {
@@ -485,10 +499,18 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
     return std::ranges::lexicographical_compare(a, b);
   })> groups;
   for (const auto& [site, origin] : joined_bases) {
-    const auto calls = origins.Sites(origin);
+    if (!flow.graph[site].operation->PlainFieldTransfer()) continue;
+    const auto selection = origins.Element(origin) ? origin.site : SIZE_MAX;
+    auto base = &origin;
+    if (selection != SIZE_MAX) {
+      const auto found = joined_bases.find(selection);
+      if (found == joined_bases.end()) continue;
+      base = &found->second;
+    }
+    const auto calls = origins.Sites(*base);
     const auto [it, inserted] = groups.emplace(calls, plan.joined_bases.size());
     if (inserted) plan.joined_bases.push_back({{calls.begin(), calls.end()}, {}});
-    plan.joined_bases[it->second].uses.push_back(site);
+    plan.joined_bases[it->second].uses.push_back({site, selection});
   }
   // Address consumers are projected later. Preserve converged physical
   // origins here and never export solver-local set IDs.

@@ -438,7 +438,9 @@ struct StatefulPlan {
   struct ReloadOrigin { std::size_t load, call; };
   std::vector<ReloadOrigin> reload_origins;
   struct JoinedBase {
-    std::vector<std::size_t> calls, uses;
+    struct Use { std::size_t site, selection; };
+    std::vector<std::size_t> calls;
+    std::vector<Use> uses;
   };
   std::vector<JoinedBase> joined_bases;
   bool AdapterCommitsResult() const {
@@ -526,6 +528,7 @@ struct ControlLayout {
   struct JoinedField {
     std::size_t offset, layout;
     std::optional<std::size_t> index_offset;
+    bool through_copy;
   };
   std::vector<JoinedField> joined_fields;
   std::vector<PointeeSite> joined_elements;

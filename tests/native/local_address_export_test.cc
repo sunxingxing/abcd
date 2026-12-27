@@ -241,11 +241,29 @@ void CheckRegisterJoins(const string& cli, const string& compiler) {
   emit("past_element", incompatible + "add x4,x0,x3,lsl #4\nldr w2,[x4,#4]\nldr x0,[x4,#16]" + end);
   emit("two_indices", incompatible + "add x4,x0,x3,lsl #4\nldr w0,[x4,x3,lsl #2]" + end);
   emit("shift_right", incompatible + "add x4,x0,x3,lsr #4\nldr w2,[x4,#4]\nldr x0,[x4,#8]" + end);
+  const string selected = "str x30,[sp,#-32]!\ncbz x1,1f\nbl records\nb 2f\n"
+      "1: add x0,x0,#8\nbl records\n2: ldr x30,[sp],#32\nmov x3,#2\nadd x4,x0,x3,lsl #4\n";
+  const string access_copy = "mov x3,#7\nmov x4,#0\nldr w2,[x5,#4]\n"
+                             "str w2,[x5,#8]\nldrsw x0,[x5,#12]\nret";
+  emit("copy_join", selected + "tbz x0,#7,3f\nmov x5,x4\nb 4f\n"
+       "3: mov x6,x4\nmov x5,x6\n4: " + access_copy);
+  emit("narrow_element", selected + "mov w5,w4\n" + access_copy);
+  emit("different_element", selected + "tbz x0,#7,3f\nmov x5,x4\nb 4f\n"
+       "3: mov x3,#1\nadd x5,x0,x3,lsl #4\n4: " + access_copy);
+  emit("element_backedge", selected + "mov x5,x4\nmov w6,#2\n3: ldr w2,[x5,#4]\n"
+       "mov x5,#128\nsubs w6,w6,#1\nb.ne 3b\nmov x0,x2\nret");
+  emit("return_element", selected + "mov x0,x4\nret");
+  emit("read_returned_element", "str x30,[sp,#-32]!\nbl return_element\nldr w0,[x0,#28]" + end);
   assembly.close();
   LinkSample("make");
   RunChecked({cli, "d", "--json", "sample", "-o", "registers"});
   const auto rows = Json::parse(Read("registers/manifest.json")).at("entries");
-  Require(rows.size() == 19, rows.dump());
+  Require(rows.size() == 25, rows.dump());
+  // The caller observes a displaced result, not the producer's array base.
+  Require(rows[23].at("return_address_uses").at("members").front().at("displacement") == 28 &&
+          rows[14].at("return_address_uses").at("sites").size() == 4, rows[23].dump());
+  for (const auto& site : rows[14].at("return_address_uses").at("sites"))
+    Require(site.at("caller") == 15 || site.at("caller") == 19, site.dump());
   const auto& table = rows[8];
   Require(table.contains("return_address_uses") &&
           table["return_address_uses"]["layout"] == "array" &&
@@ -288,6 +306,16 @@ void CheckRegisterJoins(const string& cli, const string& compiler) {
   Require(!rows[16].at("joined_pointees").front().contains("members"), rows[16].dump());
   for (auto i : {17, 18})
     Require(rows[i].contains("source") && !rows[i].contains("joined_pointees"), rows[i].dump());
+  const auto copy = code(rows[19]);
+  Require(rows[19].contains("joined_pointees"), copy);
+  const auto& copied = rows[19].at("joined_pointees").front();
+  Require(copied.at("members") == layout.at("members") && copied.at("accesses").size() == 3 &&
+          copy.find("AddressArray<16, JoinedRecord") != string::npos &&
+          copy.find("}.field_4.load_le(s)") != string::npos, copy);
+  for (const auto& access : copied.at("accesses"))
+    Require(access.value("through_copy", false) && access.at("index_offset") == 32, access.dump());
+  for (auto i : {20, 21, 22})
+    Require(rows[i].contains("source") && !rows[i].contains("joined_pointees"), rows[i].dump());
   const auto update = code(rows[10]);
   Require(update.find("].load_signed_le<64>(s)") != string::npos &&
           update.find("].store_le(s,") != string::npos, update);
@@ -315,7 +343,7 @@ void CheckRegisterJoins(const string& cli, const string& compiler) {
 using u64 = std::uint64_t;
 using u32 = std::uint32_t;
 struct RegisterState {
-  u64 x0 = 8, x1 = 0, x2 = 0, x3 = 0, x4 = 0, x30 = 71, sp = 256;
+  u64 x0 = 8, x1 = 0, x2 = 0, x3 = 0, x4 = 0, x5 = 0, x6 = 0, x30 = 71, sp = 256;
   bool indexed = false, records = false;
   unsigned step = 0, fault = 0;
   u64 base() const { return x1 ? 128 : 512; }
@@ -346,17 +374,18 @@ struct RegisterState {
   }
 };
 )cpp" << code(rows[0]) << '\n' << body << '\n' << code(table) << '\n' << update
-      << '\n' << code(rows[14]) << '\n' << record << R"cpp(
+      << '\n' << code(rows[14]) << '\n' << record << '\n' << copy << R"cpp(
 int main() {
-  for (unsigned kind : {0u, 1u, 2u})
+  for (unsigned kind : {0u, 1u, 2u, 3u})
   for (unsigned arm = 0; arm < 2; ++arm) for (unsigned fault : {0u, 5u, 6u}) {
     RegisterState s;
     s.indexed = kind != 0;
-    s.records = kind == 2;
+    s.records = kind >= 2;
     s.x1 = arm;
     s.fault = fault;
     try {
-      if (s.records) function_15(s);
+      if (kind == 3) function_19(s);
+      else if (s.records) function_15(s);
       else if (s.indexed) function_10(s);
       else function_2(s);
       if (fault || s.step != 6 || s.x0 != (s.indexed ? 0xffffffff80000063ull : 99ull) ||
@@ -365,7 +394,9 @@ int main() {
       if (step != fault || s.x0 != s.base() || s.x2 != 42 || s.x30 != 71 || s.sp != 256) return 2;
     }
     if (kind == 1 && s.x3 != (fault == 5 ? 0x100000002ull : 3ull)) return 3;
-    if (s.records && (s.x4 != s.base() + 32 || s.x3 != 7)) return 4;
+    if (kind == 2 && (s.x4 != s.base() + 32 || s.x3 != 7)) return 4;
+    if (kind == 3 && (s.x3 != 7 || s.x4 != 0 || s.x5 != s.base() + 32 ||
+                      s.x6 != (arm ? 0 : s.x5))) return 5;
   }
 }
 )cpp";

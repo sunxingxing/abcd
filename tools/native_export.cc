@@ -140,6 +140,7 @@ void DescribeLocalAddressUses(Json& row, const artifact::Source& source) {
       auto access = DescribeMember(use.member);
       access["offset"] = use.offset;
       if (use.index_offset) access["index_offset"] = *use.index_offset;
+      if (use.through_copy) access["through_copy"] = true;
       DescribeIndex(access, use.index);
       if (use.index.width) access["index_role"] = "physical";
       item["accesses"].push_back(std::move(access));

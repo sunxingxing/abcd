@@ -304,6 +304,7 @@ struct JoinedPointee {
     AddressMember member;
     AddressIndex index;
     std::optional<std::size_t> index_offset{};
+    bool through_copy = false;
   };
   std::vector<std::size_t> calls;
   std::vector<Access> accesses;

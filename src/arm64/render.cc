@@ -1855,12 +1855,14 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                      std::bit_cast<std::int64_t>(displacement + op.displacement))
           : Adjusted(base, op.displacement);
   const artifact::JoinedPointee* joined = nullptr;
+  bool copied_element = false;
   if (!named && !slot && !plan.joined_fields.empty()) {
     const auto it = std::ranges::lower_bound(plan.joined_fields, offset, {},
                                              &native::ControlLayout::JoinedField::offset);
     if (it != plan.joined_fields.end() && it->offset == offset) {
       joined = &plan.joined_pointees[it->layout];
       index_offset = it->index_offset;
+      copied_element = it->through_copy;
     }
   }
   if (access.Indexed() && !term.width && !(named && use && use->folded_offset)) {
@@ -1899,7 +1901,10 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   string call;
   if (typed) {
     if (joined) {
-      if (!joined->stride) call = JoinedType(*joined) + "{" + base + "}";
+      if (copied_element && joined->LeadingField()) {
+        const auto& member = joined->members.front();
+        call = FieldType(member.bits, member.uses.address) + "{" + base + "}";
+      } else if (!joined->stride || copied_element) call = JoinedType(*joined) + "{" + base + "}";
       else call = index_offset ? ElementName(*index_offset) : std::move(adjusted);
       if (!joined->LeadingField()) call += ".field_" + to_string(op.AccessDisplacement());
     } else if (scalar_field) {

@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <map>
 #include <utility>
 
 #include "abcd/ir/memory_range.h"
@@ -1123,41 +1122,44 @@ static std::optional<AddressIndex> PhysicalIndex(const Operation& op, const Regi
                       op.right_extension.sign, op.subtract_offset ? 0 - step : step};
 }
 
-using ElementConsumers = std::map<std::size_t, std::vector<std::size_t>>;
-
 static void ProjectJoinedBases(const Flow& flow, const RegisterRoles& roles, ControlLayout& layout,
-                               unsigned result_register, const ElementConsumers& consumers) {
+                               unsigned result_register) {
   using Access = artifact::JoinedPointee::Access;
+  AddressDefinitions definitions{flow, roles, layout, nullptr};
+  const auto& bindings = layout.scalars.bindings;
   std::vector<const Access*> order;
   for (const auto& group : layout.stateful.joined_bases) {
     artifact::JoinedPointee view;
-    auto observe = [&](std::size_t site, AddressIndex index, std::optional<std::size_t> step) {
+    for (const auto& [site, selection] : group.uses) {
       const auto& point = flow.graph[site];
       const auto offset = point.Word(site) * 4;
       const auto& op = *point.operation;
+      // A physical reload already owns its local layout and fault point.
+      if (std::ranges::binary_search(layout.local_dereferences, offset, {},
+                                     &artifact::LocalDereference::offset)) continue;
+      std::optional<std::size_t> step;
+      bool through_copy = false;
+      auto index = PhysicalIndex(op, roles);
+      if (selection != SIZE_MAX) {
+        if (op.memory.Indexed() || selection >= bindings.size()) continue;
+        const auto& address = flow.graph[selection];
+        const auto& base = bindings[selection];
+        if (!definitions.Producer(selection + 1, address.operation->dst) ||
+            base.discard_result || base.member_address || base.array_view || base.element_address ||
+            base.reuse_field_address || base.direct_return) continue;
+        index = LocalIndex(*address.operation, roles);
+        step = address.Word(selection) * 4;
+        // A copy may outlive the element's lexical scope. Its current
+        // address, not the earlier local name, owns the actual access.
+        through_copy = bindings[site].right != selection + 1;
+      }
+      if (!index) continue;
       const bool read = op.op == Op::kLoad;
       auto uses = read ? artifact::MemberUses::Read(op.memory.bits, op.bits, op.memory.sign)
                        : artifact::MemberUses{};
       uses.address = read && layout.LoadedAddress(site);
       view.accesses.push_back({offset, {op.AccessDisplacement(), op.memory.bits, read, !read, uses},
-                               index, step});
-    };
-    for (const auto site : group.uses) {
-      const auto& point = flow.graph[site];
-      const auto offset = point.Word(site) * 4;
-      const auto& op = *point.operation;
-      if (!op.PlainFieldTransfer()) {
-        const auto found = consumers.find(site);
-        if (found == consumers.end()) continue;
-        if (const auto term = LocalIndex(op, roles))
-          for (const auto use : found->second) observe(use, *term, offset);
-        continue;
-      }
-      // A physical reload already owns its local layout and fault point.
-      if (std::ranges::binary_search(layout.local_dereferences, offset, {},
-                                     &artifact::LocalDereference::offset)) continue;
-      const auto index = PhysicalIndex(op, roles);
-      if (index) observe(site, *index, std::nullopt);
+                               *index, step, through_copy});
     }
     if (view.accesses.empty()) continue;
     for (auto site : group.calls) {
@@ -1185,7 +1187,8 @@ static void ProjectJoinedBases(const Flow& flow, const RegisterRoles& roles, Con
           if (access.index_offset && (layout.joined_elements.empty() ||
               layout.joined_elements.back().offset != *access.index_offset))
             layout.joined_elements.push_back({*access.index_offset, layout.joined_pointees.size()});
-          layout.joined_fields.push_back({access.offset, layout.joined_pointees.size(), access.index_offset});
+          layout.joined_fields.push_back({access.offset, layout.joined_pointees.size(),
+                                          access.index_offset, access.through_copy});
         }
       }
     }
@@ -1193,6 +1196,8 @@ static void ProjectJoinedBases(const Flow& flow, const RegisterRoles& roles, Con
   }
   std::ranges::sort(layout.joined_fields, {}, &ControlLayout::JoinedField::offset);
   std::ranges::sort(layout.joined_elements, {}, &ControlLayout::PointeeSite::offset);
+  auto& elements = layout.joined_elements;
+  elements.erase(std::ranges::unique(elements).begin(), elements.end());
 }
 
 void ProjectLocalAddressUses(
@@ -1203,11 +1208,7 @@ void ProjectLocalAddressUses(
   // store. Compress shared copy paths, including those ending at a Phi.
   AddressDefinitions definitions{flow, roles, layout, nullptr};
   auto& bindings = layout.scalars.bindings;
-  if (bindings.empty()) return ProjectJoinedBases(flow, roles, layout, result_register, {});
-  ElementConsumers consumers;
-  for (const auto& group : layout.stateful.joined_bases)
-    for (auto site : group.uses)
-      if (!flow.graph[site].operation->PlainFieldTransfer()) consumers.try_emplace(site);
+  if (bindings.empty()) return ProjectJoinedBases(flow, roles, layout, result_register);
   std::vector<std::uint32_t> roots;
   auto origin = [&](std::uint32_t name, unsigned reg) {
     definitions.copies.clear();
@@ -1333,18 +1334,6 @@ void ProjectLocalAddressUses(
     auto index = *physical;
     auto root = origin(bindings[site].right, op.left);
     if (!root) continue;
-    // A sealed immutable element address keeps its original evaluation
-    // point. A mutable copy, second index or independent projection cannot
-    // acquire the element's scope merely by sharing its register.
-    if (!consumers.empty() && root == bindings[site].right && !op.memory.Indexed()) {
-      const auto found = consumers.find(root - 1);
-      const auto& base = bindings[root - 1];
-      if (found != consumers.end() && !base.member_address && !base.array_view &&
-          !base.element_address && !base.reuse_field_address && !base.direct_return) {
-        found->second.push_back(site);
-        continue;
-      }
-    }
     std::optional<std::size_t> index_offset;
     if (!resolve_address(root, index, index_offset)) continue;
     const bool read = op.op == Op::kLoad;
@@ -1362,7 +1351,7 @@ void ProjectLocalAddressUses(
   std::ranges::sort(layout.returned_addresses, {}, &artifact::ReturnedAddress::definition);
   PlanPointees(flow, facts, layout);
   if (!layout.stateful.joined_bases.empty())
-    ProjectJoinedBases(flow, roles, layout, result_register, consumers);
+    ProjectJoinedBases(flow, roles, layout, result_register);
 }
 
 std::vector<artifact::AddressStep> PlanAddressSteps(
