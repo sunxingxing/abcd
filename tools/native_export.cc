@@ -607,9 +607,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                    {"resume", "normal_pc_plus_4"}, {"address_model", "fixed"}};
             const auto& prefix = facts.verification.open_entry;
             const auto& paths = facts.verification.open_paths;
+            const bool related = facts.HasOpenRelation();
             row["semantic_verification"]["call_boundary"] = {
                 {"normal_paths", {{"reachable_steps", paths.reachable}, {"matched_steps", paths.matched},
                                   {"requests", paths.requests},
+                                  {"tail_requests", paths.tails}, {"return_sites", paths.returns},
+                                  {"memory_steps", paths.memory_steps},
                                   {"requires", "equal_entry_and_matching_normal_completions"}}},
                 {"entry_prefix", {{"bytes", prefix.words * 4}, {"requests", prefix.requests},
                                   {"terminal", prefix.terminal},
@@ -620,9 +623,18 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 {"control_relation", facts.verification.open_control_verified
                                          ? "verified_normal_edges" : "unverified"},
                 {"environment", "same_dynamic_events_and_completions"},
-                {"completion_relation", facts.verification.open_completions_verified
+                {"completion_relation", related
                     ? "conditional_shared_state_no_local_handlers" : "unverified"},
                 {"equivalence", "unverified"}};
+            if (related) {
+              row["semantic_verification"]["call_boundary"]["adapter_relation"] = {
+                  {"scope", "open_adapter_only"}, {"kind", "conditional_trace_equivalence"},
+                  {"requires", {"equal_entry_state", "fixed_image", "faithful_local_primitives",
+                                "successful_local_memory", "same_dynamic_replies_and_effects",
+                                "normal_resume_at_link", "no_local_handlers"}},
+                  {"observes", {"ordered_requests", "shared_state", "return_target",
+                                "tail_transfer", "propagated_completion"}}};
+            }
           }
           if (const auto* source = std::get_if<artifact::Source>(&recovered)) {
             return_uses.Observe(entries.size(), *source);

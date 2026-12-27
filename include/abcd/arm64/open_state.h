@@ -5,6 +5,7 @@
 
 #include "abcd/arm64/decode.h"
 #include "abcd/arm64/open_integer.h"
+#include "abcd/arm64/open_transfer.h"
 #include "abcd/native/open_paths.h"
 
 namespace abcd::arm64 {
@@ -206,42 +207,55 @@ inline bool MatchesControlStep(std::uint32_t word, std::size_t site, const nativ
          op.value == (((word >> 26) & 32) | ((word >> 19) & 31)) && edge(14, 5);
 }
 
-// One operand check feeds both sequential and all-path evidence. Calls
-// have already passed VerifyOpenRequest. The layout verifier independently
-// checks that the same physical evaluation points occur in the right order.
+// Borrow one immutable graph for the entire emission. The only way to mark
+// a request is to bind it and validate the original instruction here.
 class OpenStateChecks {
  public:
-  OpenStateChecks(artifact::Bytes bytes, std::size_t points, std::optional<std::uint64_t> base = {})
-      : bytes_(bytes), base_(base), steps_(bytes.size() / 4 >= points ? points : 0) {}
-  void Record(std::size_t site, const native::Point& point) {
-    if (site >= steps_.size() || point.Word(site) != site || !point.operation) return;
+  OpenStateChecks(artifact::Bytes bytes, std::span<const native::Point> graph,
+                  std::optional<std::uint64_t> base = {})
+      : bytes_(bytes), graph_(graph), base_(base),
+        steps_(bytes.size() / 4 >= graph.size() ? graph.size() : 0) {}
+  std::optional<native::OpenTransfer> Request(std::size_t site, const artifact::ReadingCall& call) {
+    if (!base_ || site >= steps_.size() || steps_[site] != native::OpenStep::kMissing ||
+        graph_[site].Word(site) != site) return {};
+    auto event = native::BindOpenTransfer(graph_, site, call, *base_, kRegisters);
+    if (!event || !VerifyOpenRequest(bytes_, *base_, call.offset, *event)) return {};
+    Mark(site, true);
+    return event;
+  }
+  void Record(std::size_t site) {
+    if (site >= steps_.size()) return;
+    const auto& point = graph_[site];
+    if (point.Word(site) != site || !point.operation) return;
     const auto& op = *point.operation;
-    const bool call = op.op == native::Op::kCall || op.op == native::Op::kTailCall;
-    if (!call) {
-      const auto pc = base_ && 4 * site <= UINT64_MAX - *base_
-                          ? std::optional{*base_ + 4 * site} : std::nullopt;
-      if (!MatchesStateStep(Word(site), op, pc)) return;
-    }
-    steps_[site] = native::OpenStep::kMatched;
-    if (site != evidence_.words || evidence_.terminal) return;
-    if (call) ++evidence_.requests;
-    evidence_.terminal = op.PlainReturn() || op.op == native::Op::kTailCall;
-    ++evidence_.words;
+    if (op.op == native::Op::kCall || op.op == native::Op::kTailCall) return;
+    const auto pc = base_ && 4 * site <= UINT64_MAX - *base_
+                        ? std::optional{*base_ + 4 * site} : std::nullopt;
+    if (MatchesStateStep(Word(site), op, pc)) Mark(site, false);
   }
   artifact::OpenEntryEvidence Evidence() const { return evidence_; }
-  artifact::OpenPathEvidence Finish(std::span<const native::Point> graph) && {
-    return native::VerifyOpenPaths(graph, steps_, [&](std::size_t site, const native::Point& point) {
+  artifact::OpenPathEvidence Finish() && {
+    return native::VerifyOpenPaths(graph_, steps_, [&](std::size_t site, const native::Point& point) {
       return MatchesControlStep(Word(site), site, point);
     });
   }
 
  private:
+  void Mark(std::size_t site, bool call) {
+    steps_[site] = native::OpenStep::kMatched;
+    if (site != evidence_.words || evidence_.terminal) return;
+    if (call) ++evidence_.requests;
+    const auto& op = *graph_[site].operation;
+    evidence_.terminal = op.PlainReturn() || op.op == native::Op::kTailCall;
+    ++evidence_.words;
+  }
   std::uint32_t Word(std::size_t site) const {
     std::uint32_t word = 0;
     for (unsigned i = 0; i != 4; ++i) word |= std::uint32_t{bytes_[4 * site + i]} << (8 * i);
     return word;
   }
   artifact::Bytes bytes_;
+  std::span<const native::Point> graph_;
   std::optional<std::uint64_t> base_;
   std::vector<native::OpenStep> steps_;
   artifact::OpenEntryEvidence evidence_;

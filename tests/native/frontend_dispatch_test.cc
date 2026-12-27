@@ -355,7 +355,9 @@ void OpenCalls(const string& cli, const string& compiler) {
   const auto& drive = rows.at("drive");
   const auto& prefix = drive.at("semantic_verification").at("call_boundary").at("entry_prefix");
   const auto& paths = drive.at("semantic_verification").at("call_boundary").at("normal_paths");
-  Require(paths.at("requests") == 2 && paths.at("matched_steps") == 13 &&
+  Require(paths.at("requests") == 2 && paths.at("tail_requests") == 1 &&
+          paths.at("return_sites") == 0 && paths.at("memory_steps") == 1 &&
+          paths.at("matched_steps") == 13 &&
           paths.at("reachable_steps") == 13, paths.dump());
   Require(prefix.at("bytes") == 28 && prefix.at("requests") == 1 &&
           !prefix.at("terminal").get<bool>(), prefix.dump());
@@ -461,9 +463,19 @@ void ReadingLocals(const string& cli, const string& compiler) {
   Assemble("locals", Function("observer",
       "add w9,w0,#3\nadd w10,w9,w1\nadd w9,w10,#5\nmov w10,wzr\n"
       "cbz w2,1f\nadd w9,w9,#7\n1: mov x19,x9\nblr x3\n"
-      "add w9,w19,w9\nadd w0,w9,#1\nmov x9,xzr\nret"));
+      "add w9,w19,w9\nadd w0,w9,#1\nmov x9,xzr\nret") +
+      // An independently rendered REV is outside the current state proof.
+      // A verified call followed by an unchecked step cannot seal the body.
+      Function("unchecked_suffix", "blr x3\nrev x0,x0\nret"));
   RunChecked({"aarch64-linux-gnu-ld", "-e", "observer", "locals.o", "-o", "locals"});
   const auto rows = PartialExport(cli, "locals", "locals-out");
+  const auto& suffix = rows.at("unchecked_suffix");
+  const auto& boundary = suffix.at("semantic_verification").at("call_boundary");
+  Require(suffix.contains("open_adapter") && suffix.contains("reading") &&
+          boundary.at("normal_paths").at("requests") == 1 &&
+          boundary.at("normal_paths").at("matched_steps") == 1 &&
+          !boundary.contains("adapter_relation") && boundary.at("completion_relation") == "unverified",
+          suffix.dump());
   const auto& row = rows.at("observer");
   Require(row.at("recovery_level") == "conservative" && !row.contains("source"), row.dump());
   const auto& summary = row.at("call_summary");

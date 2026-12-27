@@ -642,6 +642,14 @@ struct OpenPathEvidence {
   std::size_t reachable = 0;
   std::size_t matched = 0;
   std::size_t requests = 0;
+  std::size_t tails = 0;
+  std::size_t returns = 0;
+  std::size_t memory_steps = 0;
+  // A loop need not have any local return. Do not infer termination.
+  bool Covers(std::size_t sites) const {
+    return reachable && matched == reachable && sites && requests == sites &&
+           tails <= requests && requests <= matched && returns <= matched - requests;
+  }
 };
 struct SemanticVerification {
   bool local_abi_verified = false;
@@ -660,6 +668,13 @@ struct RecoveryEvidence {
   // Executable only with a matching external event environment. Never a
   // closed Source or an input to ABI inference.
   std::string open_body;
+  // Use only this emission's own summary. A different image can have
+  // exactly the same counts and still have unrelated call targets.
+  bool HasOpenRelation() const {
+    return !open_body.empty() && summary.decoded && !summary.open_control &&
+           verification.open_control_verified && verification.open_requests_verified &&
+           verification.open_completions_verified && verification.open_paths.Covers(summary.calls.size());
+  }
 };
 
 struct DispatchTarget {

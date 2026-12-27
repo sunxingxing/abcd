@@ -1188,11 +1188,15 @@ void TestOpenControlReplay() {
         for (unsigned n = 0; n < 4; ++n) bytes.push_back(std::uint8_t(word >> (8 * n)));
         ++site;
       }
-      arm64::OpenStateChecks checks(bytes, points.size());
-      for (std::size_t i = 0; i < points.size(); ++i)
-        if (i != missing && !native::Branch(points[i].operation->op))
-          checks.Record(i, points[i]);
-      return std::move(checks).Finish(points);
+      arm64::OpenStateChecks checks(bytes, points, 0);
+      for (std::size_t i = 0; i < points.size(); ++i) {
+        const auto& op = *points[i].operation;
+        if (i == missing || native::Branch(op.op)) continue;
+        if (op.op == Op::kCall) {
+          CHECK(checks.Request(i, {4 * i, false, op.left}).has_value());
+        } else checks.Record(i);
+      }
+      return std::move(checks).Finish();
     };
     const auto diamond = {0xb4000060u, 0xd2800021u, 0x14000002u, 0xd2800041u,
                           0xd63f0060u, 0xd65f03c0u};
@@ -1205,6 +1209,31 @@ void TestOpenControlReplay() {
     CHECK(solve(loop, SIZE_MAX).requests == 1);
     const auto lost = solve(loop, 2);
     CHECK(lost.reachable == 5 && lost.matched == 1 && lost.requests == 0);
+    // Losing the backedge also revokes the pair load and the exit.
+    const auto reload = {0xd2800021u, 0xd63f0060u, 0xa8c17bfdu, 0x8b0000c6u,
+                         0xb5ffffa2u, 0xd65f03c0u};
+    const auto complete = solve(reload, SIZE_MAX);
+    CHECK(complete.Covers(1) && complete.memory_steps == 2 && complete.returns == 1);
+    const auto revoked = solve(reload, 3);
+    CHECK(!revoked.Covers(1) && !revoked.memory_steps && !revoked.requests && !revoked.returns);
+    artifact::RecoveryEvidence result;
+    auto& proof = result.verification;
+    auto& summary = result.summary;
+    summary.decoded = true;
+    summary.calls.push_back({4, false, 3});
+    proof.open_control_verified = proof.open_requests_verified = proof.open_completions_verified = true;
+    proof.open_paths = complete;
+    CHECK(!result.HasOpenRelation());
+    result.open_body = "adapter";
+    CHECK(result.HasOpenRelation() && !proof.closed);
+    summary.open_control = true;
+    CHECK(!result.HasOpenRelation());
+    summary.open_control = false;
+    proof.open_completions_verified = false;
+    CHECK(!result.HasOpenRelation());
+    proof.open_completions_verified = true;
+    proof.open_paths = revoked;
+    CHECK(!result.HasOpenRelation());
     const auto dead = solve({0x14000002u, 0xd2800021u, 0xd63f0060u, 0xd65f03c0u}, 1);
     CHECK(dead.reachable == 3 && dead.matched == 3 && dead.requests == 1);
     for (auto word : {0x34000040u, 0x37080040u, 0xb6080040u, 0x54000041u}) {
@@ -1257,12 +1286,12 @@ void TestOpenControlReplay() {
     CHECK(!MatchesStateStep(0xa9bf7bfdu, save));
     const std::array<std::uint8_t, 12> code{0xfd, 0x7b, 0xbf, 0xa9, 0, 0, 0, 0,
                                             0xc0, 0x03, 0x5f, 0xd6};
-    native::Point point{};
-    point.operation = std::get<native::Operation>(arm64::Baseline(0xa9bf7bfdu, 0));
-    arm64::OpenStateChecks prefix(code, 3);
-    prefix.Record(0, point);
-    point.operation = std::get<native::Operation>(arm64::Baseline(0xd65f03c0u, 8));
-    prefix.Record(2, point);
+    std::array<native::Point, 3> points{};
+    points[0].operation = std::get<native::Operation>(arm64::Baseline(0xa9bf7bfdu, 0));
+    points[2].operation = std::get<native::Operation>(arm64::Baseline(0xd65f03c0u, 8));
+    arm64::OpenStateChecks prefix(code, points);
+    prefix.Record(0);
+    prefix.Record(2);
     CHECK(prefix.Evidence().words == 1 && !prefix.Evidence().terminal);
   }
   {
@@ -1326,6 +1355,18 @@ void TestOpenControlReplay() {
     };
     const auto event = bind();
     CHECK(event && std::get<unsigned>(event->target) == 30 && event->resume == 260);
+    const std::array<std::uint8_t, 8> raw{0xc0, 3, 0x3f, 0xd6, 0xc0, 3, 0x5f, 0xd6};
+    arm64::OpenStateChecks bypass(raw, points, 256);
+    bypass.Record(0);
+    CHECK(!bypass.Evidence().words && !std::move(bypass).Finish().requests);
+    auto wrong = raw;
+    wrong[0] = 0xa0;  // Original BLR X29 conflicts with both graph and reading.
+    arm64::OpenStateChecks conflict(wrong, points, 256);
+    CHECK(!conflict.Request(0, call) && !conflict.Evidence().words);
+    arm64::OpenStateChecks validated(raw, points, 256);
+    CHECK(!validated.Request(0, {0, true, 30}));
+    CHECK(validated.Request(0, call) && !validated.Request(0, call));
+    CHECK(validated.Evidence().requests == 1 && std::move(validated).Finish().requests == 1);
     CHECK(!bind(UINT64_MAX - 3));
     points[1].original_word = 2;
     CHECK(!bind());

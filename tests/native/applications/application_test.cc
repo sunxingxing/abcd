@@ -400,7 +400,15 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
       row["open_adapter_compiled"] = true;
       if (!system) {
         const auto& paths = boundary.at("normal_paths");
-        Require(boundary.at("completion_relation") == "conditional_shared_state_no_local_handlers" &&
+        const auto& relation = boundary.at("adapter_relation");
+        const auto& sites = row.at("call_summary").at("calls");
+        Require(relation.at("scope") == "open_adapter_only" &&
+                relation.at("kind") == "conditional_trace_equivalence" &&
+                !relation.at("requires").empty() && !relation.at("observes").empty() &&
+                paths.at("tail_requests") == std::ranges::count_if(sites, [](const Json& site) {
+                  return site.at("tail").get<bool>();
+                }) &&
+                boundary.at("completion_relation") == "conditional_shared_state_no_local_handlers" &&
                 paths.at("requests") == boundary.at("sites") &&
                 paths.at("matched_steps") == paths.at("reachable_steps") &&
                 paths.at("reachable_steps").get<unsigned>() > 0,

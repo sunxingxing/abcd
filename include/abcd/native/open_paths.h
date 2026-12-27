@@ -28,10 +28,22 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
     auto& state = steps[id];
     if (state == kLost || (state == kReached && !lost)) return false;
     const auto& op = *graph[id].operation;
-    const bool call = op.op == Op::kCall || op.op == Op::kTailCall;
+    // Account once per physical site. A late predecessor can withdraw
+    // every observation at the site, including both halves of a pair.
+    auto account = [&](bool add) {
+      auto update = [&](std::size_t& field, unsigned count = 1) {
+        if (add) field += count;
+        else field -= count;
+      };
+      update(result.matched);
+      if (op.op == Op::kCall || op.op == Op::kTailCall) {
+        update(result.requests);
+        if (op.op == Op::kTailCall) update(result.tails);
+      } else if (op.PlainReturn()) update(result.returns);
+      else if (op.AccessesMemory()) update(result.memory_steps, op.TransferSequence().count);
+    };
     if (state == kReached) {
-      --result.matched;
-      if (call) --result.requests;
+      account(false);
     } else {
       ++result.reachable;
       if (Branch(op.op) || op.PlainReturn() || op.op == Op::kNop) {
@@ -46,10 +58,7 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
           lost = true;
         }
       } else if (state != kMatched) lost = true;
-      if (!lost) {
-        ++result.matched;
-        if (call) ++result.requests;
-      }
+      if (!lost) account(true);
     }
     state = lost ? kLost : kReached;
     return true;

@@ -3200,12 +3200,16 @@ native::Result Render(const native::StructuredFunction& function) {
       plan.scalars.result_storage_bits ? "return result;\n" : "return;\n";
   if (!plan.reading_calls.empty()) return_statement = "return_to(s.x30, s);\n";
   if (plan.open_call_base) return_statement = "return env.return_to(s, s.x30);\n";
-  std::vector<bool> emitted_calls(plan.open_call_base ? plan.reading_calls.size() : 0);
+  std::size_t emitted_calls = 0;
   OpenStateChecks state_checks(open && plan.open_call_base && plan.scalars.bindings.empty() &&
                          plan.frame.accesses.empty() && plan.address_uses.empty() &&
                          plan.stateful.entry_reads.empty() && plan.local_selections.empty() &&
-                         !plan.dispatch_return_checks && !cleanups && !cleanup_body
-                             ? open->code : artifact::Bytes{}, graph.size(), plan.open_call_base);
+                         !plan.dispatch_return_checks && !cleanups && !cleanup_body &&
+                         !plan.stateful.signature.result_bits && !plan.scalars.interface_facts.result_bits &&
+                         !plan.scalars.result_storage_bits && !plan.scalars.extra_outputs &&
+                         !plan.load_result && !plan.store_operand && plan.state_calls.empty() &&
+                         plan.scalar_calls.empty() && plan.loop_publications.empty()
+                             ? open->code : artifact::Bytes{}, graph, plan.open_call_base);
   if (plan.dispatch_return_checks) {
     const auto condition = ReturnCondition(body, plan.dispatch_return_checks);
     return_statement = "return (" + condition + ") ? void() : s.incomplete_return();\n";
@@ -3382,7 +3386,7 @@ native::Result Render(const native::StructuredFunction& function) {
   for (std::size_t i = 0;; ++i) {
     while (i == end) {
       if (range == plan.ranges.size()) {
-        if (plan.open_call_base && std::ranges::find(emitted_calls, false) != emitted_calls.end())
+        if (plan.open_call_base && emitted_calls != plan.reading_calls.size())
           return Failure{0, "omitted_open_call", artifact::Stage::kRender};
         if (argument_arrays.entries) {
           for (const auto& shape : plan.parameter_layouts)
@@ -3398,11 +3402,11 @@ native::Result Render(const native::StructuredFunction& function) {
         source.address_arrays = argument_arrays.entries;
         source.uses_local_address_array = argument_arrays.local;
         source.uses_field_base = argument_arrays.field_base;
-        if (open && !emitted_calls.empty()) {
+        if (open && emitted_calls) {
           open->requests_verified = true;
           open->completions_verified = !cleanups && !cleanup_body;
           open->entry = state_checks.Evidence();
-          open->paths = std::move(state_checks).Finish(graph);
+          open->paths = std::move(state_checks).Finish();
         }
         source.computation = plan.scalars.computation;
         source.extra_outputs = plan.scalars.extra_outputs;
@@ -3620,13 +3624,10 @@ native::Result Render(const native::StructuredFunction& function) {
         if (call == plan.reading_calls.end() || call->offset != offset)
           return Failure{offset, "missing_reading_call", artifact::Stage::kRender};
         if (plan.open_call_base) {
-          const auto slot = call - plan.reading_calls.begin();
-          const auto event = native::BindOpenTransfer(graph, i, *call, *plan.open_call_base, kRegisters);
-          if (emitted_calls[slot] || !event ||
-              !open || !VerifyOpenRequest(open->code, *plan.open_call_base, offset, *event))
+          const auto event = state_checks.Request(i, *call);
+          if (!event)
             return Failure{offset, "inconsistent_open_call", artifact::Stage::kRender};
-          emitted_calls[slot] = true;
-          state_checks.Record(i, point);
+          ++emitted_calls;
           const auto* reg = std::get_if<unsigned>(&event->target);
           const auto target = reg ? Reg(*reg, 64)
               : Constant(std::get<artifact::VirtualAddress>(event->target).value, 64);
@@ -3982,7 +3983,7 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.op == Op::kReturn) {
-      if (open) state_checks.Record(i, point);
+      if (open) state_checks.Record(i);
       if (publications.empty())
         publish(0);
       else
@@ -4024,7 +4025,7 @@ native::Result Render(const native::StructuredFunction& function) {
         return Failure{point.Word(i) * 4, "unsupported_vector_operation",
                        artifact::Stage::kRender};
       emit("  " + expression + "\n");
-      if (open && o.op == Op::kBroadcast) state_checks.Record(i, point);
+      if (open && o.op == Op::kBroadcast) state_checks.Record(i);
       continue;
     }
     if (o.op == Op::kFloatMultiplyAdd || o.op == Op::kFloatMultiplySubtract ||
@@ -4104,7 +4105,7 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.op == Op::kBitMove) {
-      if (open) state_checks.Record(i, point);
+      if (open) state_checks.Record(i);
       const auto value = o.immediate ? Constant(o.value, o.bits)
                                      : ReadBits(o.left_view, o.left, o.bits);
       if (!o.GeneralData())
@@ -4152,7 +4153,7 @@ native::Result Render(const native::StructuredFunction& function) {
                             : nullptr;
       emit("  " + MemoryStatement(o, order, point.Word(i) * 4, slot, function, use, i, pairs) +
            "\n");
-      if (open) state_checks.Record(i, point);
+      if (open) state_checks.Record(i);
       if (plan.LoadedAddress(i)) emit_view(i, slot);
       continue;
     }
@@ -4184,7 +4185,7 @@ native::Result Render(const native::StructuredFunction& function) {
                                : Adjusted(base, o.displacement);
       emit("  " + dest + " = " +
            (o.TruncatesStack() ? "u32(" + address + ")" : address) + ";\n");
-      if (open) state_checks.Record(i, point);
+      if (open) state_checks.Record(i);
       continue;
     }
     if (plan.scalars.Elided(i, o))
@@ -4229,7 +4230,7 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     emit("  " + statement + "\n");
-    if (open) state_checks.Record(i, point);
+    if (open) state_checks.Record(i);
     if (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].write_state &&
         !(structured_read && plan.load_result == o.dst)) {
       const auto destination = plan.scalars.bindings[i].destination;
