@@ -229,6 +229,48 @@ void transfer(Procedure run, unsigned store_bits, unsigned bits, unsigned displa
       std::abort();
   }
 }
+void paired(Procedure run, bool load, unsigned bits, unsigned result_bits,
+            unsigned offset, int writeback, bool big) {
+  const unsigned width = bits / 8;
+  for (int fault : {-1, 0, 1}) {
+    RegisterState state;
+    const auto start = state.x3 + offset;
+    for (unsigned i = 0; i < 2 * width; ++i)
+      state.memory.at(start + i) = (i < width ? 0x80 : 0x40) + i;
+    auto expected = state;
+    // The test runtime commits load destinations together, but exposes
+    // the completed store prefix if the second access faults.
+    for (unsigned member = 0; member < 2; ++member) {
+      auto& reg = member ? expected.x1 : expected.x0;
+      u64 value = 0;
+      for (unsigned i = 0; i < width; ++i) {
+        const auto address = start + member * width + i;
+        const auto shift = 8 * (big ? width - 1 - i : i);
+        if (load) value |= u64(state.memory.at(address)) << shift;
+        else if (fault < 0 || int(member) < fault)
+          expected.memory.at(address) = reg >> shift;
+      }
+      if (load && fault < 0) {
+        if (bits == 32 && result_bits == 64 && (value & 0x80000000ull))
+          value |= 0xffffffff00000000ull;
+        reg = value;
+      }
+    }
+    if (fault < 0) expected.x3 += writeback;
+    state.fault = fault;
+    try {
+      run(state);
+      if (fault >= 0) std::abort();
+    } catch (int code) {
+      if (fault < 0 || code != 1) std::abort();
+    }
+    if (state.accesses != (fault == 0 ? 1u : 2u) || state.last_stack ||
+        !state.last_tag_check || state.memory != expected.memory ||
+        state.x0 != expected.x0 || state.x1 != expected.x1 ||
+        state.x2 != expected.x2 || state.x3 != expected.x3)
+      std::abort();
+  }
+}
 void transfers(Procedure run, unsigned store_bits, unsigned bits, unsigned displacement,
                unsigned result_bits, bool big) {
   const u64 sign = 1ull << (bits - 1);
@@ -241,7 +283,14 @@ int main() {
   // then emits all four register values and the entire observable window.
   for (std::size_t i = 0; i < cases.size(); ++i) {
     const auto& id = output[i].row.at("id").get_ref<const string&>();
-    if (const auto order = cases[i].faults; order == FaultOrder::AliasedReload)
+    const auto& probe = cases[i];
+    const auto order = probe.faults;
+    const bool pair = order == FaultOrder::PairLoad || order == FaultOrder::PairStore;
+    if (pair)
+      out << "  paired(" << id << ", " << (order == FaultOrder::PairLoad) << ", "
+          << probe.field_bits << ", " << probe.result_bits << ", " << probe.transfer_offset
+          << ", " << probe.pair_writeback << ", " << big << ");\n";
+    else if (order == FaultOrder::AliasedReload)
       out << "  aliased_reload(" << id << ");\n";
     else if (order == FaultOrder::RepeatedLoad || order == FaultOrder::RepeatedStore)
       out << "  repeated(" << id << ", " << (order == FaultOrder::RepeatedLoad)
@@ -249,8 +298,7 @@ int main() {
     else if (order != FaultOrder::None)
       out << "  faults(" << id << ", " << (order == FaultOrder::PostStore) << ", "
           << (order == FaultOrder::ReverseLoads) << ");\n";
-    const auto& probe = cases[i];
-    if (probe.field_bits) {
+    if (probe.field_bits && !pair) {
       const auto bits = probe.reload_bits ? probe.reload_bits : probe.field_bits;
       out << "  transfers(" << id << ", " << probe.field_bits << ", " << bits << ", "
           << probe.transfer_offset << ", " << probe.result_bits << ", " << big << ");\n";

@@ -1981,11 +1981,13 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const bool tagged =
       !literal && (!access.stack || access.Writeback() || access.Indexed());
   const auto* field = named && !slot ? plan.TransferField(op, use) : nullptr;
-  if (named && !slot && op.PlainFieldPair() && (plan.complete_fields & (1u << input))) {
-    // Use the first field's address, never two independent scalar callbacks.
-    if (const auto* first = plan.Field(input, op.AccessDisplacement(displacement), term))
-      adjusted = FieldName(plan, *first) + ".address";
-  }
+  // Only a pre-indexed transfer writes back the actual field address.
+  // Post-indexing reads the old address and publishes the adjustment
+  // separately, after the complete pair request succeeds.
+  const auto* pair_field = named && !slot && op.PlainFieldPair() && (plan.complete_fields & (1u << input))
+                               ? plan.Field(input, op.AccessDisplacement(displacement), term) : nullptr;
+  if (pair_field && access.mode != native::AddressMode::kPostIndex)
+    adjusted = FieldName(plan, *pair_field) + ".address";
   // A local leading field can be part of a wider shared record.
   auto element_bits = pointee ? pointee->LeadingFieldBits() : 0;
   if (element_bits && ReloadAt(plan, pointee->definition)) element_bits = 0;
@@ -2088,6 +2090,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   } else {
     call += "<" + to_string(access.bits) + ">(";
     if (slot) call += SlotAddress(slot->range.begin);
+    else if (pair_field && access.mode == native::AddressMode::kPostIndex)
+      call += FieldName(plan, *pair_field) + ".address";
     else call += access.mode == native::AddressMode::kPostIndex ? base : adjusted;
   }
   if (atomic && !op.GeneralData()) {

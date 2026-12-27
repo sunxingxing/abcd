@@ -17,18 +17,19 @@ using std::string;
 using Json = nlohmann::json;
 
 enum class FaultOrder { None, PostStore, ArrayStore, ReverseLoads, AliasedReload,
-                        RepeatedLoad, RepeatedStore };
+                        RepeatedLoad, RepeatedStore, PairLoad, PairStore };
 
 struct Probe {
   string body;
   std::uint64_t index = 1;
   FaultOrder faults = FaultOrder::None;
-  // Nonzero for store, signed (or full-width) reload, and X store probes.
+  // Width of a scalar field or one member of a pair.
   unsigned field_bits = 0, result_bits = 0;
   string terminator = "ret";
   // The first two transfers share a displacement. Zero reload_bits
   // means the reload has the same width as the preceding store.
   unsigned transfer_offset = 0, reload_bits = 0;
+  int pair_writeback = 0;
 };
 struct Recovered {
   Json row;

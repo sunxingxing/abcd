@@ -130,6 +130,7 @@ constexpr Example examples[] = {
     {"paired_merge", "ldp x1,x2,[x0]\nstr x1,[x0,#8]\nret"},
     {"paired_stream", "ldnp x1,x2,[x0]\nret"},
     {"paired_post", "ldp x1,x2,[x0],#16\nret"},
+    {"paired_pre_negative", "ldp x1,x2,[x0,#-8]!\nret"},
     {"paired_index", "add x8,x0,x1,lsl #4\nldp x2,x3,[x8]\nret"},
     {"paired_cross", "add x8,x0,x1,lsl #4\nldp x2,x3,[x8,#8]\nret"},
     {"signed_half", "ldrsh x0,[x3,#6]\nret"},
@@ -416,7 +417,9 @@ void CheckExport(const string& cli) {
       Member(4, 32, true, false, {"sign_to_64"}), Member(8, 32, true, false, {"sign_to_64"})}))}));
   check("paired_merge", Json::array({Layout(0, 0, false, Json::array({
       Member(0, 64, true, false), Member(8, 64, true, true)}))}));
-  for (auto name : {"paired_overlap", "paired_stream", "paired_post", "paired_cross"}) {
+  check("paired_post", Json::array({Layout(0, 0, false, Json::array({
+      Member(0, 64, true, false), Member(8, 64, true, false)}))}));
+  for (auto name : {"paired_overlap", "paired_stream", "paired_pre_negative", "paired_cross"}) {
     const auto& row = rows.at(name);
     Require(!row.contains("address_fields") && !row.contains("parameter_layouts"), row.dump());
   }

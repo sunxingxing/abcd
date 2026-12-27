@@ -327,9 +327,22 @@ int main(int argc, char** argv) try {
   // Equal runtime addresses do not combine different entry slots.
   probes.push_back({"str w0,[x3]\nldr w1,[x4]"});
   const auto pairs = probes.size();
-  probes.push_back({"ldp x0,x1,[x3]"});
-  probes.push_back({"ldpsw x0,x1,[x3,#4]"});
-  probes.push_back({"stp w0,w1,[x3,#4]"});
+  const Cases pair_transfers{
+      {.body = "ldp x0,x1,[x3]", .faults = FaultOrder::PairLoad, .field_bits = 64, .result_bits = 64},
+      {.body = "ldpsw x0,x1,[x3,#4]", .faults = FaultOrder::PairLoad, .field_bits = 32,
+       .result_bits = 64, .transfer_offset = 4},
+      {.body = "stp w0,w1,[x3,#4]", .faults = FaultOrder::PairStore, .field_bits = 32, .transfer_offset = 4},
+      {.body = "ldp w0,w1,[x3],#8", .faults = FaultOrder::PairLoad, .field_bits = 32,
+       .result_bits = 32, .pair_writeback = 8},
+      {.body = "ldp x0,x1,[x3],#-16", .faults = FaultOrder::PairLoad, .field_bits = 64,
+       .result_bits = 64, .pair_writeback = -16},
+      {.body = "ldpsw x0,x1,[x3,#4]!", .faults = FaultOrder::PairLoad, .field_bits = 32,
+       .result_bits = 64, .transfer_offset = 4, .pair_writeback = 4},
+      {.body = "stp w0,w1,[x3],#8", .faults = FaultOrder::PairStore, .field_bits = 32, .pair_writeback = 8},
+      {.body = "stp x0,x1,[x3,#8]!", .faults = FaultOrder::PairStore, .field_bits = 64,
+       .transfer_offset = 8, .pair_writeback = 8},
+  };
+  probes.insert(probes.end(), pair_transfers.begin(), pair_transfers.end());
   Cases transfers{
       {"strb w0,[x3]\nldrsb w1,[x3]\nstr x1,[x3,#8]", 1, FaultOrder::None, 8, 32},
       {"strb w0,[x3]\nldrsb x1,[x3]\nstr x1,[x3,#8]", 1, FaultOrder::None, 8, 64},
@@ -482,20 +495,30 @@ int main(int argc, char** argv) try {
   const auto& distinct = output[single + 6];
   Require(distinct.text.find("GuestField<") == string::npos && !distinct.row.contains("address_fields"),
           distinct.text);
-  for (unsigned i = 0; i < 3; ++i) {
-    const auto& [row, text] = output[pairs + i];
-    const string operation = i == 2 ? "s.store_pair_le" : "s.load_pair_le";
-    const string location = i ? "<32>(record3.field_4.address" : "<64>(record3.field_0.address";
-    Require(row.at("address_fields").size() == 2 &&
-                text.find(operation + location) != string::npos &&
-                text.find(operation) == text.rfind(operation), text);
-  }
+  const auto check_pairs = [&](Outputs results, bool big_endian) {
+    for (std::size_t i = 0; i < pair_transfers.size(); ++i) {
+      const auto& probe = pair_transfers[i];
+      const auto& [row, text] = results[i];
+      const auto& fields = row.at("address_fields");
+      string operation = probe.faults == FaultOrder::PairStore ? "s.store_pair_" : "s.load_pair_";
+      operation += big_endian ? "be" : "le";
+      const string location = "<" + std::to_string(probe.field_bits) + ">(record3.field_" +
+                              std::to_string(probe.transfer_offset) + ".address";
+      Require(fields.size() == 2 && fields[0].at("displacement") == probe.transfer_offset &&
+                  fields[1].at("displacement") == probe.transfer_offset + probe.field_bits / 8 &&
+                  text.find(operation + location) != string::npos &&
+                  text.find(operation) == text.rfind(operation), text);
+    }
+  };
+  check_pairs(Outputs(output).subspan(pairs, pair_transfers.size()), false);
   Compare(probes, output, host, state, include);
   const auto ordinary = transfers.size();
+  transfers.insert(transfers.end(), pair_transfers.begin(), pair_transfers.end());
   transfers.insert(transfers.end(), repeated.begin(), repeated.end());
   Assemble(transfers, true);
   const auto big = Export(engine, transfers.size(), true);
   check_transfers(Outputs(big).first(ordinary), true);
+  check_pairs(Outputs(big).subspan(ordinary, pair_transfers.size()), true);
   for (const auto& item : Outputs(big).last(repeated.size())) {
     const auto op = item.row.at("address_inputs").at(0).at("read").get<bool>()
                         ? "field3.load_be(s)" : "field3.store_be(s, ";
