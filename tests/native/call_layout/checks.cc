@@ -143,7 +143,8 @@ void CheckSource(unsigned i, const Layout& layout, const Json& rows, const std::
   };
   auto scalar = [&](const string& symbol) { return "scalar_" + to_string(Index(layout, symbol)); };
   auto effect = [&](unsigned bits, std::initializer_list<unsigned> inputs, bool alias = false) {
-    CheckEffect(row, caller, outer, bits, inputs, alias, i == 34 || i == 35);
+    const bool named = i == 34 || i == 35 || (i >= 64 && i < 68) || i >= 72;
+    CheckEffect(row, caller, outer, bits, inputs, alias, named);
   };
   if (i < 32) {
     const unsigned width = i < 30 ? 32 : 64;
@@ -225,9 +226,9 @@ void CheckSource(unsigned i, const Layout& layout, const Json& rows, const std::
     // The reference output follows the six instruction-based names.
     effect(i < 66 ? 64 : 32, {64, 64});
     const auto call = "const u64 value2 = " + worker + "(input0, input1, value7);";
-    Ordered(caller, {"u64 value7;", call, i < 66 ? "s.x0 = value2 + value7;"
-                                                 : "s.x0 = u32(u32(value2) + u32(value7));",
-                     "s.x1 = 17ull;"});
+    Ordered(caller, {"u64 value7;", call, i < 66 ? "const u64 result = value2 + value7;"
+                                                 : "const u32 result = u32(u32(value2) + u32(value7));",
+                     "s.x0 = result;", "s.x1 = 17ull;", "return result;"});
     Ordered(caller, {link(8), call});
     Require(Count(caller, "s.x1") == 2, caller);
   } else if (i < 72) {
@@ -239,14 +240,16 @@ void CheckSource(unsigned i, const Layout& layout, const Json& rows, const std::
     effect(64, {32, 64});
     Ordered(caller, {"const u64 value2 = input1 | ", link(12),
                      "const u32 value3 = " + scalar("worker") + "(input0, u32(value2));",
-                     "s.x0 = u64(value3) + value2;", "s.x1 = 17ull;"});
+                     "const u64 result = u64(value3) + value2;", "s.x0 = result;",
+                     "s.x1 = 17ull;", "return result;"});
     Require(Count(caller, "s.x1") == 2, caller);
   } else {
     effect(64, {32, 64});
     Ordered(caller, {"const u64 value3 = 7ull;",
                      "const u32 value4 = " + scalar("middle") + "(input0, u32(value2));",
                      "const u64 value5 = " + scalar("worker") + "(u64(value4), value2);",
-                     "s.x0 = value5 + value3;"});
+                     "const u64 result = value5 + value3;", "s.x0 = result;",
+                     "s.x1 = 17ull;", "s.x2 = 19ull;", "return result;"});
     Require(Count(caller, "s.x1") == 2 && Count(caller, "s.x2") == 1, caller);
   }
 }

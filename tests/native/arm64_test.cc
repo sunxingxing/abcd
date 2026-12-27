@@ -8733,25 +8733,32 @@ void TestStatefulRestoredResults() {
     CHECK(body.find("voidfunction_0(RegisterState&s){effect_0(s,") != std::string::npos);
     return body;
   };
-  // A fault during the restore must expose the successful result in X0.
-  auto published = [](const std::string& body, const char* assignment, const char* reload) {
+  // Each later fault must observe the successfully computed result in X0.
+  auto published = [](const std::string& body, const char* assignment,
+                      std::initializer_list<const char*> suffix) {
     const auto produce = body.find(assignment);
     const auto commit = body.find(";s.x0=result;");
-    const auto access = body.find(reload, commit);
-    const auto pop = body.find("s.sp=s.sp+16ull;", access);
-    const auto finish = body.find("returnresult;");
     CHECK(produce < commit && commit == body.find(';', produce));
-    CHECK(commit < access && access < pop && pop < finish && finish != std::string::npos);
     CHECK(body.find("s.x0=") == body.rfind("s.x0="));
+    auto prior = commit;
+    for (const auto* effect : suffix) {
+      const auto access = body.find(effect);
+      CHECK(prior < access && access != std::string::npos);
+      prior = access;
+    }
+    const auto finish = body.find("returnresult;");
+    CHECK(prior < finish && finish != std::string::npos);
     CHECK(body.find("returns.x0;") == std::string::npos);
   };
-  published(recover({save, add, restore, ret}, 64), "result=input1+1ull;", "s.load_le<64>(");
+  constexpr auto pop = "s.sp=s.sp+16ull;";
+  constexpr auto sum = "constu64result=input1+1ull;";
+  published(recover({save, add, restore, ret}, 64), sum, {"s.load_le<64>(", pop});
   // ADD W0,W1,#1 zero-extends before the potentially faulting LDR.
-  published(recover({save, 0x11000420u, restore, ret}, 32), "result=u32(input1+1u);",
-            "s.load_le<64>(");
+  published(recover({save, 0x11000420u, restore, ret}, 32), "constu32result=u32(input1+1u);",
+            {"s.load_le<64>(", pop});
   // STP X29,X30,[SP,#-16]!; LDR X0,[X3]; NOP; LDP X29,X30,[SP]; ADD SP,SP,#16.
   const auto loaded = recover({0xa9bf7bfdu, 0xf9400060u, nop, 0xa9407bfdu, 0x910043ffu, nop, ret}, 64);
-  published(loaded, "result=s.load_le<64>(address3,", "s.load_pair_le<64>(");
+  published(loaded, "constu64result=s.load_le<64>(address3,", {"s.load_pair_le<64>(", pop});
   CHECK(loaded.find("s.load_le<64>(") == loaded.rfind("s.load_le<64>("));
 
   // STP X30,X2,[SP,#-16]!; ADD; LDP X30,X0,[SP],#16 replaces X0 on success.
@@ -8761,11 +8768,33 @@ void TestStatefulRestoredResults() {
   CHECK(replaced.find("s.x0=pair[1];") < replaced.find("returns.x0;"));
   CHECK(replaced.find("returns.x0;") != std::string::npos);
 
-  // A second non-stack memory access is not part of the epilogue.
-  const auto other = recover({save, add, 0xf9400068u, restore, ret}, 64);  // LDR X8,[X3]
-  const auto read = other.find("s.load_le<64>(address3,");
-  CHECK(other.find("s.x0=input1+1ull;") < read && read < other.find("returns.x0;"));
-  CHECK(other.find("returns.x0;") != std::string::npos);
+  // LDR X8,[X3] observes the published result before the stack restore.
+  const auto other = recover({save, add, 0xf9400068u, restore, ret}, 64);
+  published(other, sum, {"s.load_le<64>(address3,", "s.x30=s.load_le<64>(", pop});
+
+  // LDR W0,[X3]; STR X2,[X3,#8]. Only a successful load publishes X0.
+  const auto fields = recover({0xb9400060u, 0xf9000462u, ret}, 32);
+  published(fields, "constu32result=u32(record3.field_0.load_le(s));",
+            {"record3.field_8.store_le(s,input2);"});
+  CHECK(fields.find(".load_le(s)") == fields.rfind(".load_le(s)"));
+
+  // ADD; STR X2,[X3]; STR W4,[X3,#8]. Neither store replaces X0.
+  const auto stores = recover({add, 0xf9000062u, 0xb9000864u, ret}, 64);
+  published(stores, sum, {"record3.field_0.store_le(s,input2);",
+                          "record3.field_8.store_le(s,input4);"});
+
+  // LDR X8,[X0],#8 and STR X2,[X0],#8 both change the result on success.
+  for (bool load : {false, true}) {
+    const auto updated = recover({add, load ? 0xf8408408u : 0xf8008402u, ret}, 64);
+    const auto access = updated.find(load ? "s.load_le<64>(" : "s.store_le<64>(");
+    const auto writeback = updated.rfind("s.x0=");
+    CHECK(updated.find("s.x0=") < access && access < writeback);
+    // The folded address is the entry base plus 1, then plus 8 on success.
+    CHECK(updated.find("s.x0=address1+1ull;") < access);
+    CHECK(updated.find("(address1+1ull,", access) < writeback);
+    CHECK(updated.find("s.x0=address1+9ull;returns.x0;") == writeback);
+    CHECK(updated.find("returnresult;") == std::string::npos);
+  }
 
   // CBZ X2 skips SUB X0,X1,#1 and enters the restore with the earlier ADD result.
   const auto joined = recover({save, add, 0xb4000042u, 0xd1000420u, restore, ret}, 64);

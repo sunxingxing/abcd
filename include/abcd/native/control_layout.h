@@ -389,7 +389,7 @@ struct StatefulPlan {
   std::vector<std::uint32_t> entry_reads;
   std::uint32_t references = 0;
   std::optional<std::size_t> named_result;
-  // A later stack access can fault and observe the completed definition.
+  // Later effects can fault and observe the completed definition.
   bool publish_at_definition = false;
   bool declare_at_definition = false;
   // Every normal exit transfers its pending result to the same adapter.

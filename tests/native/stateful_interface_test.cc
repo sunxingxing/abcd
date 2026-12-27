@@ -640,6 +640,21 @@ constexpr Example examples[] = {
   ldr x30,[sp],#32
   ret
 )", true},
+    {"result_field_word", R"(
+  mov x8,x0
+  ldr w0,[x8]
+  str w1,[x8,#8]
+  ldr x9,[x8,#16]
+  ret
+)", true},
+    {"result_field_sum", R"(
+  mov x8,x0
+  ldr x10,[x8]
+  add x0,x10,x1
+  str x1,[x8,#8]
+  ldr x9,[x8,#16]
+  ret
+)", true},
     {"result_single", R"(
   sub sp,sp,#16
   str x30,[sp,#8]
@@ -1150,6 +1165,22 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
   if (symbol == "result_single" || symbol == "result_pair" || symbol == "address_target" ||
       symbol == "call_index" || symbol == "offset_word" || symbol == "prepared_index")
     CheckPublishedResult(symbol, source);
+  if (symbol == "result_field_word" || symbol == "result_field_sum") {
+    const bool word = symbol == "result_field_word";
+    const auto& text = source.text;
+    const auto produce = text.find(word ? "const u32 result = " : "const u64 result = ");
+    const auto load = text.find("record0.field_0.load_le(s)");
+    const auto publish = text.find("s.x0 = result;");
+    const auto store = text.find("record0.field_8.store_le(s, ");
+    const auto next = text.find("record0.field_16.load_le(s)");
+    const auto finish = text.find("return result;");
+    Require(entry.result_register == 0 && entry.result_bits == (word ? 32u : 64u) &&
+                !source.adapter_commits_result && (word ? produce < load : load < produce) &&
+                load < publish && produce < publish && publish < store && store < next &&
+                next < finish && finish != string::npos && text.find("s.x0 = ") == publish &&
+                text.rfind("s.x0 = ") == publish,
+            symbol + ": expected result publication before both later field accesses\n" + text);
+  }
   if (symbol == "result_join")
     Require(entry.result_bits == 64 && !source.adapter_commits_result &&
                 source.text.find("return result;") == string::npos,
@@ -2493,6 +2524,53 @@ bool check_reader(Procedure run, u64 link, u64 base, u64 index, u64 result, u64 
          s.x1 == index && s.x2 == initial.x2;
 }
 
+bool check_field_result(Procedure run) {
+  const bool word = run == result_field_word;
+  RegisterState initial;
+  initial.x0 = 16;
+  initial.x1 = 7;
+  initial.x8 = 81;
+  initial.x9 = 91;
+  initial.x10 = 101;
+  initial.write<64, false>(16, 0xfffffffffffffffeull, false, true);
+  initial.write<64, false>(24, 0x1122334455667788ull, false, true);
+  initial.write<64, false>(32, 0x8877665544332211ull, false, true);
+  initial.accesses = 0;
+  auto expected = initial;
+  auto matches = [&](const RegisterState& s) {
+    return s.memory == expected.memory && s.x0 == expected.x0 && s.x1 == initial.x1 &&
+           s.x8 == expected.x8 && s.x9 == expected.x9 && s.x10 == expected.x10 &&
+           s.sp == initial.sp && s.x30 == initial.x30 && !s.last_stack && s.last_tag_check;
+  };
+  auto fault = [&] {
+    auto s = initial;
+    s.fault = expected.accesses;
+    try {
+      run(s);
+      return false;
+    } catch (int error) {
+      return error == 1 && s.accesses == expected.accesses + 1 && matches(s);
+    }
+  };
+  expected.x8 = initial.x0;
+  if (!fault()) return false;
+  if (word) {
+    expected.x0 = expected.read<32, false>(16, false, true);
+  } else {
+    expected.x10 = expected.read<64, false>(16, false, true);
+    expected.x0 = expected.x10 + initial.x1;
+  }
+  // The store sees the published result, but leaves its destination intact on fault.
+  if (!fault()) return false;
+  if (word) expected.write<32, false>(24, initial.x1, false, true);
+  else expected.write<64, false>(24, initial.x1, false, true);
+  if (!fault()) return false;
+  expected.x9 = expected.read<64, false>(32, false, true);
+  auto s = initial;
+  run(s);
+  return s.accesses == 3 && matches(s);
+}
+
 bool check_result_restore(Procedure run, u64 selector) {
   const bool pair = run == result_pair;
   const bool join = run == result_join;
@@ -2658,6 +2736,7 @@ int main() {
         !check_result_restore(result_join, selector)) return 44;
   }
   if (!check_result_restore(result_pair, 0)) return 45;
+  if (!check_field_result(result_field_word) || !check_field_result(result_field_sum)) return 46;
   for (auto run : {private_index, visible_index, narrow_index}) {
     RegisterState s;
     s.x0 = 16;

@@ -32,41 +32,38 @@ constexpr std::uint32_t Bit(unsigned reg) {
   return reg < 32 ? std::uint32_t{1} << reg : 0;
 }
 
-// Value identity survives independent stack restores. Publication cannot
-// move across them: a failing restore observes the original register state.
-void PlanNamedResult(const Flow& flow, const ControlLayout& layout, StatefulPlan& plan) {
+// A physical last write is a reaching definition only if every path to
+// the sole return executes it. Never move publication past a later observer.
+void PlanNamedResult(const Flow& flow, const ControlLayout& layout, StatefulPlan& plan,
+                     std::size_t after_last_write) {
   const auto result = plan.signature.result_register;
-  bool restores = false;
-  auto end = flow.graph.size();
-  if (!end || !flow.graph.back().operation ||
+  bool publish = false;
+  const auto end = flow.graph.size();
+  if (!after_last_write || after_last_write >= end || !flow.graph.back().operation ||
       !flow.graph.back().operation->PlainReturn()) return;
-  for (auto site = end - 1; site;) {
+  for (auto site = end - 1; site >= after_last_write; --site) {
     if (flow.graph[site].leader) return;
-    const auto& point = flow.graph[--site];
-    if (!point.operation) return;
-    const auto& op = *point.operation;
-    if (op.op == Op::kNop || op.op == Op::kAdjustStack) continue;
-    if (op.op == Op::kLoad && op.memory.stack && !op.memory.Indexed() &&
-        op.dst != result && (!op.memory.pair || op.memory.second != result)) {
-      restores = true;
-      continue;
-    }
-    if (op.dst != result || !op.HasFixedDataResult() || op.memory.pair ||
-        op.op == Op::kCall || op.op == Op::kRelativeAddress || op.op == Op::kTaggedOffset ||
-        Branch(op.op) || op.flags || op.AdjustsStack() ||
-        op.DerivesFrameAddress() || op.bits != plan.signature.result_bits ||
-        (restores && plan.Aliases(result))) return;
-    if (!layout.scalars.bindings.empty()) {
-      const auto& binding = layout.scalars.bindings[site];
-      if (binding.local || binding.initialize || binding.destination || binding.dead ||
-          binding.discard_result || binding.write_state || binding.inline_next || binding.selected)
-        return;
-    }
-    plan.named_result = site;
-    plan.publish_at_definition = restores;
-    plan.declare_at_definition = restores && flow.leaders == 1 && !flow.graph.front().leader;
-    return;
+    if (site == end - 1) continue;
+    const auto& suffix = flow.graph[site].operation;
+    if (!suffix || Branch(suffix->op) || suffix->op == Op::kReturn) return;
+    if (suffix->op != Op::kNop && suffix->op != Op::kAdjustStack) publish = true;
   }
+  const auto site = after_last_write - 1;
+  const auto& op = *flow.graph[site].operation;
+  if (op.dst != result || !op.HasFixedDataResult() || op.memory.pair ||
+      op.op == Op::kCall || op.op == Op::kRelativeAddress || op.op == Op::kTaggedOffset ||
+      Branch(op.op) || op.flags || op.AdjustsStack() ||
+      op.DerivesFrameAddress() || op.bits != plan.signature.result_bits ||
+      (publish && plan.Aliases(result))) return;
+  if (!layout.scalars.bindings.empty()) {
+    const auto& binding = layout.scalars.bindings[site];
+    if (binding.local || binding.initialize || binding.destination || binding.dead ||
+        binding.discard_result || binding.write_state || binding.inline_next || binding.selected)
+      return;
+  }
+  plan.named_result = site;
+  plan.publish_at_definition = publish;
+  plan.declare_at_definition = publish && flow.leaders == 1 && !flow.graph.front().leader;
 }
 }  // namespace
 
@@ -98,6 +95,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
   // Monotone across worklist revisits. A regular return or a callee
   // committing its own result prevents a uniform caller-side commit.
   bool pending_tail = false, committed_exit = false;
+  std::size_t after_last_write = 0;
   std::uint32_t entry_initializers = 0;
   auto transfer = [&](std::size_t site, const Operation& op, Versions& state) -> std::string_view {
     if (!layout.scalars.bindings.empty() && layout.scalars.bindings[site].entry_value)
@@ -233,7 +231,12 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
     state.clobbered = (state.clobbered | clobbers) & ~writes;
     state.incoming &= ~(writes | clobbers);
     state.written |= writes;
-    if (writes & result) state.result_bits = width;
+    if (writes & result) {
+      state.result_bits = width;
+      // Reuse the transfer's complete write set, including pair lanes,
+      // address writeback and calls. Worklist order is not program order.
+      after_last_write = std::max(after_last_write, site + 1);
+    }
     return {};
   };
   if (flow.leaders == 1 && !flow.graph.front().leader) {
@@ -261,7 +264,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
   if ((plan.references & ~signature.wide_inputs) ||
       (plan.references & (layout.addresses.Registers() | layout.index_inputs | entry_initializers)))
     return {};
-  if (!earlier_return) PlanNamedResult(flow, layout, plan);
+  if (!earlier_return) PlanNamedResult(flow, layout, plan, after_last_write);
   plan.forward_tail_result = pending_tail && !committed_exit;
   return plan;
 }
