@@ -26,6 +26,11 @@ void FixedCalls() {
   Check(view.site.position == 16 && view.MatchesTransfer(8, ir::TargetSource::kIndirect, false));
   Check(!view.MatchesTransfer(16, ir::TargetSource::kIndirect, false));
   Check(view.HasLocalContinuation() && view.effects.abrupt == ir::Completion::kMayThrow);
+  instruction.effects.exceptional = ExceptionalCompletion::kAlwaysThrow;
+  Check(!plan.View(instruction).HasLocalContinuation());
+  Check(!ir::CallContract::FromCompletion(ir::Completion::kImpossible)
+             .Proves(ir::CallGuarantee::kNoMemoryWrite));
+  instruction.effects.exceptional = ExceptionalCompletion::kMayThrow;
   Check(view.MatchReads(4, [](auto ordinal, const auto& read) { return ordinal == read.read_ordinal; }));
   Check(!view.MatchReads(3, [](auto, const auto&) { return true; }));
   Check(!view.MatchReads(4, [](auto ordinal, const auto&) { return ordinal != 2; }));

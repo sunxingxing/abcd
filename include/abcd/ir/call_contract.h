@@ -1,0 +1,68 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+#include "abcd/ir/effects.h"
+
+namespace abcd::ir {
+enum class TargetEvidence : std::uint8_t { kUnresolved, kCandidates, kExhaustive };
+// Only positive guarantees are stored. Missing bits never authorize
+// transformations. In particular a private stack store is still a write.
+enum class CallGuarantee : std::uint16_t {
+  kReturnConvention = 1,
+  kPreservesCallerFrame = 2,
+  kNoMemoryRead = 4,
+  kNoMemoryWrite = 8,
+  kNoThrow = 16,
+  kNoFault = 32,
+  kNoNormalReturn = 64,
+  kTerminates = 128
+};
+
+class CallContract {
+ public:
+  static constexpr CallContract FromCompletion(Completion completion) {
+    CallContract facts;
+    if (completion == Completion::kImpossible) {
+      facts.Establish(CallGuarantee::kNoThrow);
+      facts.Establish(CallGuarantee::kNoFault);
+    } else if (completion == Completion::kAlwaysThrow || completion == Completion::kAlwaysFault) {
+      facts.Establish(CallGuarantee::kNoNormalReturn);
+    }
+    return facts;
+  }
+  constexpr bool Proves(CallGuarantee fact) const {
+    return (guarantees_ & static_cast<std::uint16_t>(fact)) != 0;
+  }
+  constexpr void Establish(CallGuarantee fact) {
+    guarantees_ |= static_cast<std::uint16_t>(fact);
+  }
+  constexpr void Intersect(CallContract other) { guarantees_ &= other.guarantees_; }
+  constexpr bool Opaque() const { return guarantees_ == 0; }
+  constexpr bool NoAbruptExit() const {
+    return Proves(CallGuarantee::kNoThrow) && Proves(CallGuarantee::kNoFault);
+  }
+ private:
+  std::uint16_t guarantees_ = 0;
+};
+
+// Recompute from the current target evidence, never from a prior join.
+// A guarded arm can use its own intersection. The caller cannot rely on
+// it outside the guard unless the target set was proved exhaustive.
+class CallAlternatives {
+ public:
+  constexpr void Include(CallContract target) {
+    if (observed_) common_.Intersect(target);
+    else common_ = target;
+    observed_ = true;
+  }
+  constexpr CallContract OnMatch() const { return common_; }
+  constexpr CallContract Unconditional(TargetEvidence evidence) const {
+    return evidence == TargetEvidence::kExhaustive ? common_ : CallContract{};
+  }
+ private:
+  CallContract common_;
+  bool observed_ = false;
+};
+}  // namespace abcd::ir

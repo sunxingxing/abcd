@@ -14,6 +14,7 @@
 
 #include "abcd/graph/block_flow.h"
 #include "abcd/ir/exception_routes.h"
+#include "abcd/ir/call_contract.h"
 #include "abcd/native/control_layout.h"
 namespace abcd::native {
 // Decode reachable words once. Only joins and block entries need snapshots.
@@ -1193,6 +1194,31 @@ class CallIndex {
     Published(Summary status = Summary::kUnknown) : state(static_cast<std::uint8_t>(status)) {}
     Summary Status() const {
       return static_cast<Summary>(state & ((1u << status_bits) - 1));
+    }
+    // Project only guarantees of the closed summary. A validated normal
+    // return does not prove termination, purity, or a unique return value.
+    ir::CallContract Contract() const {
+      using G = ir::CallGuarantee;
+      ir::CallContract facts;
+      switch (Status()) {
+        case Summary::kPrivateNoAbrupt:
+          facts.Establish(G::kNoThrow);
+          facts.Establish(G::kNoFault);
+          [[fallthrough]];
+        case Summary::kPrivate:
+          facts.Establish(G::kPreservesCallerFrame);
+          [[fallthrough]];
+        case Summary::kSingleStore:
+        case Summary::kLeafWriter:
+        case Summary::kTailWriter:
+          facts.Establish(G::kReturnConvention);
+          break;
+        case Summary::kUnmap:
+        case Summary::kUnproven:
+        case Summary::kUnknown:
+          break;
+      }
+      return facts;
     }
 
     std::uint32_t StatefulWrites() const {

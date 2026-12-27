@@ -22,6 +22,7 @@
 #include "abcd/arm64/tag_block.h"
 #include "abcd/arm64/tagged_address.h"
 #include "abcd/elf/image.h"
+#include "abcd/ir/call_contract.h"
 #include "abcd/native/call_view.h"
 #include "abcd/native/control_layout.h"
 #include "abcd/native/recover.h"
@@ -65,6 +66,22 @@ void CallViews() {
   CHECK(set.Unique() == owners && !set.NeedsFallback());
   set.entries = owners;
   CHECK(!set.Unique());
+  using G = ir::CallGuarantee;
+  ir::CallContract reader;
+  reader.Establish(G::kNoMemoryWrite);
+  reader.Establish(G::kNoThrow);
+  CHECK(!reader.NoAbruptExit() && !reader.Proves(G::kNoMemoryRead));
+  ir::CallAlternatives group;
+  group.Include(reader);
+  CHECK(group.Unconditional(ir::TargetEvidence::kCandidates).Opaque());
+  CHECK(group.Unconditional(ir::TargetEvidence::kExhaustive).Proves(G::kNoMemoryWrite));
+  ir::CallContract writer;
+  writer.Establish(G::kNoThrow);
+  group.Include(writer);
+  CHECK(!group.OnMatch().Proves(G::kNoMemoryWrite) && group.OnMatch().Proves(G::kNoThrow));
+  group.Include({});
+  CHECK(group.OnMatch().Opaque() && group.Unconditional(ir::TargetEvidence::kExhaustive).Opaque());
+  CHECK(!group.OnMatch().Proves(G::kNoNormalReturn));
 }
 
 // Export representative words only after their effect assertions ran. The

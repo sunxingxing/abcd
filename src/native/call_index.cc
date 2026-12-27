@@ -7,6 +7,7 @@
 #include <unordered_map>
 
 #include "abcd/graph/strong_components.h"
+#include "abcd/ir/call_contract.h"
 #include "abcd/ir/exception_routes.h"
 #include "abcd/native/call_view.h"
 #include "abcd/native/recover.h"
@@ -685,19 +686,18 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   const auto* start = unique_entry(index);
   if (!start || !functions_[index].calls.empty()) return {};
   std::vector<artifact::DispatchTarget> targets;
-  auto supported = [&](std::size_t id, bool& writes) {
-    const auto status = summaries_[id].load(std::memory_order_acquire).Status();
-    if (status == Summary::kPrivate || status == Summary::kPrivateNoAbrupt) return true;
-    if (status != Summary::kLeafWriter && status != Summary::kSingleStore &&
-        status != Summary::kTailWriter) return false;
-    writes = true;
-    return true;
+  using Guarantee = ir::CallGuarantee;
+  auto contract = [&](std::size_t id) {
+    return summaries_[id].load(std::memory_order_acquire).Contract();
   };
-  bool callback_writes = false;
+  ir::CallAlternatives matched;
   for (auto id : candidates) {
     const auto* address = unique_entry(id);
     if (!address || id == index) continue;
-    if (supported(id, callback_writes)) targets.push_back({id, address->value});
+    const auto facts = contract(id);
+    if (!facts.Proves(Guarantee::kReturnConvention)) continue;
+    matched.Include(facts);
+    targets.push_back({id, address->value});
   }
   if (targets.empty()) return {};
   std::ranges::sort(targets, {}, &artifact::DispatchTarget::address);
@@ -728,19 +728,20 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   detail::CallEffects effects;
   effects.entry_region = true;
   effects.dispatch_targets = {targets, ir::TargetEvidence::kCandidates};
-  if (callback_writes) effects.external_write_sites.push_back(site);
+  if (!matched.OnMatch().Proves(Guarantee::kPreservesCallerFrame))
+    effects.external_write_sites.push_back(site);
   std::vector<std::size_t> dependencies;
   for (const auto call : flow.calls) {
     if (call == site) continue;
     const auto id = flow.graph[call].target;
-    bool writes = false;
     if (id == index || !unique_entry(id)) return {};
-    if (!supported(id, writes)) {
+    const auto facts = contract(id);
+    if (!facts.Proves(Guarantee::kReturnConvention)) {
       if (!std::ranges::binary_search(checked_entries, id)) return {};
       dependencies.push_back(id);
-      writes = true;
     }
-    if (writes) effects.external_write_sites.push_back(call);
+    if (!facts.Proves(Guarantee::kPreservesCallerFrame))
+      effects.external_write_sites.push_back(call);
   }
   std::ranges::sort(dependencies);
   dependencies.erase(std::ranges::unique(dependencies).begin(), dependencies.end());
@@ -1194,8 +1195,10 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         if (!attach_unmap(frame, site, summary)) return {Step::kReject};
         continue;
       }
-      if (status == Summary::kPrivateNoAbrupt || status == Summary::kPrivate) {
-        frame.effects.no_abrupt &= status == Summary::kPrivateNoAbrupt;
+      const auto contract = summary.abi.Contract();
+      if (contract.Proves(ir::CallGuarantee::kReturnConvention) &&
+          contract.Proves(ir::CallGuarantee::kPreservesCallerFrame)) {
+        frame.effects.no_abrupt &= contract.NoAbruptExit();
         summary.Attach(frame.effects, site);
         continue;
       }

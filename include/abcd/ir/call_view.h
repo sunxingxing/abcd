@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <span>
 
-#include "abcd/ir/effects.h"
+#include "abcd/ir/call_contract.h"
 
 namespace abcd::ir {
 // Positions are relative to the owning method and its current graph.
@@ -18,7 +18,6 @@ struct CallSite {
 enum class TargetSource : std::uint8_t { kImplicit, kDirect, kIndirect };
 enum class CallTransfer : std::uint8_t { kOrdinary, kTail };
 enum class TargetOwner : std::uint8_t { kUnknown, kInternal, kExternal };
-enum class TargetEvidence : std::uint8_t { kUnresolved, kCandidates, kExhaustive };
 
 // The target records retain their own identities and binding domains.
 // An empty, closed set differs from an unresolved lookup. In particular,
@@ -57,7 +56,7 @@ struct CallView {
 
   constexpr bool HasLocalContinuation() const {
     return transfer == CallTransfer::kOrdinary &&
-           effects.abrupt != Completion::kAlwaysThrow && effects.abrupt != Completion::kAlwaysFault;
+           !CallContract::FromCompletion(effects.abrupt).Proves(CallGuarantee::kNoNormalReturn);
   }
   constexpr bool MatchesTransfer(std::size_t origin, TargetSource kind, bool tail) const {
     return site.origin == origin && source == kind && tail == (transfer == CallTransfer::kTail);
