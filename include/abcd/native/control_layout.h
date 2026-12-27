@@ -691,6 +691,11 @@ struct CleanupPlan {
 };
 // Borrowed for the duration of one backend emission. A backend cannot
 // ask the analysis engine to choose a different layout while printing.
+struct OpenLowering {
+  artifact::Bytes code;
+  bool requests_verified = false;
+  artifact::OpenEntryEvidence entry{};
+};
 struct StructuredFunction {
   std::span<const Point> graph;
   const ControlLayout& layout;
@@ -698,8 +703,7 @@ struct StructuredFunction {
   artifact::ByteOrder data_order;
   const CleanupPlan* cleanups = nullptr;
   const CleanupPath* cleanup_body = nullptr;
-  // Original instruction extent borrowed only while lowering an open adapter.
-  artifact::Bytes open_code{};
+  OpenLowering* open = nullptr;
 };
 
 // Bound to one finalized function and one traversal. Concurrent renders

@@ -346,6 +346,9 @@ void OpenCalls(const string& cli, const string& compiler) {
   if (cli_fixture::Available("qemu-aarch64")) RunChecked({"qemu-aarch64", "./events"}, 87);
   const auto rows = PartialExport(cli, "events", "events-out");
   const auto& drive = rows.at("drive");
+  const auto& prefix = drive.at("semantic_verification").at("call_boundary").at("entry_prefix");
+  Require(prefix.at("bytes") == 28 && prefix.at("requests") == 1 &&
+          !prefix.at("terminal").get<bool>(), prefix.dump());
   Require(drive.at("refused") == "unproven_register_target" &&
           drive.at("semantic_verification").at("call_boundary").at("control_relation") ==
               "verified_normal_edges" &&

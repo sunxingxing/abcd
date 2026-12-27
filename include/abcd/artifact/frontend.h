@@ -506,8 +506,6 @@ struct Source {
   // not imply a named array at the function's entry.
   bool uses_local_address_array = false;
   bool uses_field_base = false;
-  // Evidence for open transfer lowering only. Never a callee guarantee.
-  bool open_requests_verified = false;
   // Subset of address_arrays with a proven natural-width scalar view.
   // Address-only forwarding and indexed records do not establish this.
   std::uint32_t scalar_arrays = 0;
@@ -633,12 +631,19 @@ struct CallSummary {
   bool open_control = false;
   std::vector<ReadingCall> calls;
 };
+// Normal, sequential execution from a common entry. No ABI guarantees.
+struct OpenEntryEvidence {
+  std::size_t words = 0;
+  std::size_t requests = 0;
+  bool terminal = false;
+};
 struct SemanticVerification {
   bool local_abi_verified = false;
   bool closed = false;
   std::optional<Failure> refusal;
   bool open_control_verified = false;
   bool open_requests_verified = false;
+  OpenEntryEvidence open_entry{};
 };
 struct RecoveryEvidence {
   CallSummary summary;

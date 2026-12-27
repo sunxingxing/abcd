@@ -605,7 +605,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                        facts.open_body)) return fail("write_open_body");
             row["open_adapter"] = {{"path", path}, {"state", "shared_machine_state"},
                                    {"resume", "normal_pc_plus_4"}, {"address_model", "fixed"}};
+            const auto& prefix = facts.verification.open_entry;
             row["semantic_verification"]["call_boundary"] = {
+                {"entry_prefix", {{"bytes", prefix.words * 4}, {"requests", prefix.requests},
+                                  {"terminal", prefix.terminal},
+                                  {"requires", "equal_entry_and_matching_normal_completions"}}},
                 {"sites", summary.calls.size()}, {"site_coverage", "one_per_static_transfer"},
                 {"request_relation", facts.verification.open_requests_verified
                                          ? "verified_transfer_from_equal_state" : "unverified"},

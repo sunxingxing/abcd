@@ -25,6 +25,7 @@
 #include "abcd/ir/call_contract.h"
 #include "abcd/native/call_view.h"
 #include "abcd/arm64/open_transfer.h"
+#include "abcd/arm64/open_state.h"
 #include "abcd/native/control_layout.h"
 #include "abcd/native/recover.h"
 #include "abcd/native/vector.h"
@@ -1125,6 +1126,40 @@ void TestSharedReturnPath() {
 }
 
 void TestOpenControlReplay() {
+  {
+    // Compare actual instruction words with the state operation at the
+    // emission boundary, including both stack addressing directions.
+    using arm64::MatchesStateStep;
+    for (auto word : {0xa9bf7bfdu, 0xa8c17bfdu, 0xd10043ffu, 0x910003fdu,
+                      0xf90007e0u, 0xf94007e0u, 0xaa1e03e5u, 0x52800006u,
+                      0x8b0000c6u, 0xd1000484u, 0xd65f03c0u}) {
+      auto op = std::get<native::Operation>(arm64::Baseline(word, 0));
+      CHECK(MatchesStateStep(word, op));
+      CHECK(!MatchesStateStep(word ^ 1, op));
+      if (op.AccessesMemory()) {
+        op.memory.stack = false;
+        CHECK(!MatchesStateStep(word, op));
+        op.memory.stack = true;
+        op.displacement += 8;
+        CHECK(!MatchesStateStep(word, op));
+      }
+    }
+    auto save = std::get<native::Operation>(arm64::Baseline(0xa9bf7bfdu, 0));
+    save.memory.mode = native::AddressMode::kPostIndex;
+    CHECK(!MatchesStateStep(0xa9bf7bfdu, save));
+    save.memory.mode = native::AddressMode::kPreIndex;
+    save.memory.second = 28;
+    CHECK(!MatchesStateStep(0xa9bf7bfdu, save));
+    const std::array<std::uint8_t, 12> code{0xfd, 0x7b, 0xbf, 0xa9, 0, 0, 0, 0,
+                                            0xc0, 0x03, 0x5f, 0xd6};
+    native::Point point{};
+    point.operation = std::get<native::Operation>(arm64::Baseline(0xa9bf7bfdu, 0));
+    arm64::OpenStatePrefix prefix(code);
+    prefix.Record(0, point);
+    point.operation = std::get<native::Operation>(arm64::Baseline(0xd65f03c0u, 8));
+    prefix.Record(2, point);
+    CHECK(prefix.Evidence().words == 1 && !prefix.Evidence().terminal);
+  }
   {
     using enum arm64::RequestStep;
     constexpr arm64::RequestStep reordered[]{kPublishLink, kCapture, kInvokeOnState};
