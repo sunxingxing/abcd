@@ -41,6 +41,27 @@ struct Probe {
 // layout, only the ordinary exit executes the subtraction before the join.
 std::vector<Probe> IntegerProbes() {
   std::vector<Probe> result{
+    // A W write and an X write both clear the full register. The widest
+    // storage owner can be the second arm or a later loop backedge.
+    {"cbz x1,1f\nmov w9,#0\nb 2f\n1: mov x9,#0\n2: mul x9,x0,x9\nadds x0,x1,x9",
+     {"s.x9 = 0ull;", "add_flags(s, input1, 0ull);"}, {" * ", " ? ", " + 0ull"}},
+    {"cbz x1,1f\nmov w9,#0\nmov x1,#4\nb 2f\n1: mov x9,#0\nmov x1,#5\n"
+     "2: adds x0,x0,x9\neor x0,x0,x1",
+     {"s.x9 = 0ull;", "add_flags(", " ? "}, {" ? 0ull : 0u", " + 0ull"}},
+    {"mov x9,#0\ncbz x1,1f\nmov w9,#0\n1: mul x9,x0,x9\nadds x0,x1,x9",
+     {"add_flags("}, {" * "}},
+    {"mov w9,#0\nmov x1,#2\n1: mul x0,x0,x9\nadd x0,x0,#1\nmov x9,#0\n"
+     "sub x1,x1,#1\ncbnz x1,1b\nadds x0,x0,#7",
+     {"add_flags("}, {" * "}},
+    // A nonzero high half, a bypass carrying the original input and a
+    // nonzero backedge must each veto the whole-register zero proof.
+    {"cbz x1,1f\nmov w9,#0\nb 2f\n1: mov x9,#0x100000000\n2: mul x9,x0,x9\nadds x0,x1,x9",
+     {" * ", "add_flags("}, {}},
+    {"cbz x0,1f\nmov x1,#0\n1: mul x9,x1,x1\nadds x0,x0,x9",
+     {" * ", "add_flags("}, {}},
+    {"mov w9,#0\nmov x1,#2\n1: mul x0,x0,x9\nadd x0,x0,#1\nmov x9,#3\n"
+     "sub x1,x1,#1\ncbnz x1,1b\nadds x0,x0,#7",
+     {" * ", "add_flags("}, {}},
     // The live flag writer consumes the reduced value, and the guest
     // snapshot checks that X9 is still published at its original width.
     {"mov x9,#0\nmul x9,x0,x9\nadds x0,x1,x9",

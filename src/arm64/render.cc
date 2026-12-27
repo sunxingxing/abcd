@@ -2580,8 +2580,8 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
                : identity ? std::move(left)
                : element || local_element || computed || joined || slice ? std::move(right)
                : binding.reduction == Reduction::kZero ? Constant(0, o.bits)
-               : binding.reduction == Reduction::kLeft ? std::move(left)
-               : binding.reduction == Reduction::kRight ? std::move(right)
+               : binding.reduction == Reduction::kLeft ? (o.flags ? left : std::move(left))
+               : binding.reduction == Reduction::kRight ? (o.flags ? right : std::move(right))
                : binding.reduction == Reduction::kAccumulator ? accumulator
                : factor ? std::move(left) + " * " + Constant(factor, o.bits)
                : o.DerivesFrameAddress() && !o.flags && !o.StackRegisterOffset()
@@ -3422,14 +3422,16 @@ native::Result Render(const native::StructuredFunction& function) {
       std::span<const native::SelectionValue> values(&single, 1);
       std::size_t leaf = region.guard;
       string predicate;
-      if (region.value_count) {
+      if (region.value_count)
         values = std::span(plan.selection_values).subspan(region.first_value, region.value_count);
-        predicate = "take" + to_string(region.guard);
-        emit("  const bool " + predicate + " = ");
-        AppendPredicate(body, predicate_cursor, leaf, true, inputs);
-        body += ";\n";
-      }
       for (const auto& value : values) {
+        if (value.name && plan.scalars.bindings[value.name - 1].reuse_name) continue;
+        if (region.value_count && predicate.empty()) {
+          predicate = "take" + to_string(region.guard);
+          emit("  const bool " + predicate + " = ");
+          AppendPredicate(body, predicate_cursor, leaf, true, inputs);
+          body += ";\n";
+        }
         const auto taken = expression(value.taken_begin, value.taken_end, 2, inputs);
         const auto fallthrough = expression(value.fallthrough_begin, value.fallthrough_end, 2, inputs);
         if (taken.empty() || fallthrough.empty())
