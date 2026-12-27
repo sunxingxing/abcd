@@ -637,6 +637,12 @@ struct OpenEntryEvidence {
   std::size_t requests = 0;
   bool terminal = false;
 };
+// Counts of distinct physical steps, after all normal predecessors settle.
+struct OpenPathEvidence {
+  std::size_t reachable = 0;
+  std::size_t matched = 0;
+  std::size_t requests = 0;
+};
 struct SemanticVerification {
   bool local_abi_verified = false;
   bool closed = false;
@@ -644,6 +650,7 @@ struct SemanticVerification {
   bool open_control_verified = false;
   bool open_requests_verified = false;
   OpenEntryEvidence open_entry{};
+  OpenPathEvidence open_paths{};
 };
 struct RecoveryEvidence {
   CallSummary summary;

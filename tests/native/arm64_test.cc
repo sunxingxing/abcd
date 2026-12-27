@@ -1127,6 +1127,56 @@ void TestSharedReturnPath() {
 
 void TestOpenControlReplay() {
   {
+    // Run the same closure on a diamond and a loop. Omitting a transfer
+    // from either predecessor must revoke a provisional join, even if its
+    // downstream request has already been visited.
+    const auto solve = [](std::initializer_list<std::uint32_t> words, std::size_t missing,
+                          bool wrong_target = false) {
+      std::vector<std::uint8_t> bytes;
+      std::vector<native::Point> points(words.size());
+      std::size_t site = 0;
+      for (auto word : words) {
+        auto& point = points[site];
+        point.operation = std::get<native::Operation>(arm64::Baseline(word, site * 4));
+        if (native::Branch(point.operation->op))
+          point.target = site + point.operation->displacement / 4 + wrong_target;
+        for (unsigned n = 0; n < 4; ++n) bytes.push_back(std::uint8_t(word >> (8 * n)));
+        ++site;
+      }
+      arm64::OpenStateChecks checks(bytes, points.size());
+      for (std::size_t i = 0; i < points.size(); ++i)
+        if (i != missing && !native::Branch(points[i].operation->op))
+          checks.Record(i, points[i]);
+      return std::move(checks).Finish(points);
+    };
+    const auto diamond = {0xb4000060u, 0xd2800021u, 0x14000002u, 0xd2800041u,
+                          0xd63f0060u, 0xd65f03c0u};
+    const auto joined = solve(diamond, SIZE_MAX);
+    CHECK(joined.reachable == 6 && joined.matched == 6 && joined.requests == 1);
+    CHECK(solve(diamond, 1).requests == 0);
+    CHECK(solve(diamond, 3).requests == 0);
+    CHECK(solve(diamond, SIZE_MAX, true).reachable == 0);
+    const auto loop = {0xd2800021u, 0xd63f0060u, 0x91000421u, 0xb5ffffc2u, 0xd65f03c0u};
+    CHECK(solve(loop, SIZE_MAX).requests == 1);
+    const auto lost = solve(loop, 2);
+    CHECK(lost.reachable == 5 && lost.matched == 1 && lost.requests == 0);
+    const auto dead = solve({0x14000002u, 0xd2800021u, 0xd63f0060u, 0xd65f03c0u}, 1);
+    CHECK(dead.reachable == 3 && dead.matched == 3 && dead.requests == 1);
+    for (auto word : {0x34000040u, 0x37080040u, 0xb6080040u, 0x54000041u}) {
+      native::Point point{};
+      point.operation = std::get<native::Operation>(arm64::Baseline(word, 0));
+      point.target = 2;
+      CHECK(arm64::MatchesControlStep(word, 0, point));
+      CHECK(!arm64::MatchesControlStep(word ^ 1, 0, point));
+      CHECK(!arm64::MatchesControlStep(word ^ (1u << 24), 0, point));
+    }
+    for (auto word : {0xf100041fu, 0xeb02001fu}) {
+      const auto cmp = std::get<native::Operation>(arm64::Baseline(word, 0));
+      CHECK(arm64::MatchesStateStep(word, cmp));
+      CHECK(!arm64::MatchesStateStep(word ^ (1u << 29), cmp));
+    }
+  }
+  {
     // Compare actual instruction words with the state operation at the
     // emission boundary, including both stack addressing directions.
     using arm64::MatchesStateStep;
@@ -1145,6 +1195,16 @@ void TestOpenControlReplay() {
       }
     }
     auto save = std::get<native::Operation>(arm64::Baseline(0xa9bf7bfdu, 0));
+    for (auto word : {0x3dc003e0u, 0x3c804260u, 0xfc190fe8u, 0x6d0127e8u, 0xad401fe6u}) {
+      auto op = std::get<native::Operation>(arm64::Baseline(word, 0));
+      CHECK(MatchesStateStep(word, op));
+      CHECK(!MatchesStateStep(word ^ (1u << 26), op));
+      CHECK(!MatchesStateStep(word ^ (1u << 22), op));
+      op.data_view = native::RegisterView::kVectorHigh;
+      CHECK(!MatchesStateStep(word, op));
+    }
+    CHECK(MatchesStateStep(0x2a1f03f6u,
+          std::get<native::Operation>(arm64::Baseline(0x2a1f03f6u, 0))));
     save.memory.mode = native::AddressMode::kPostIndex;
     CHECK(!MatchesStateStep(0xa9bf7bfdu, save));
     save.memory.mode = native::AddressMode::kPreIndex;
@@ -1154,7 +1214,7 @@ void TestOpenControlReplay() {
                                             0xc0, 0x03, 0x5f, 0xd6};
     native::Point point{};
     point.operation = std::get<native::Operation>(arm64::Baseline(0xa9bf7bfdu, 0));
-    arm64::OpenStatePrefix prefix(code);
+    arm64::OpenStateChecks prefix(code, 3);
     prefix.Record(0, point);
     point.operation = std::get<native::Operation>(arm64::Baseline(0xd65f03c0u, 8));
     prefix.Record(2, point);

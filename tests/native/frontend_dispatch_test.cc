@@ -347,6 +347,9 @@ void OpenCalls(const string& cli, const string& compiler) {
   const auto rows = PartialExport(cli, "events", "events-out");
   const auto& drive = rows.at("drive");
   const auto& prefix = drive.at("semantic_verification").at("call_boundary").at("entry_prefix");
+  const auto& paths = drive.at("semantic_verification").at("call_boundary").at("normal_paths");
+  Require(paths.at("requests") == 2 && paths.at("matched_steps") == 13 &&
+          paths.at("reachable_steps") == 13, paths.dump());
   Require(prefix.at("bytes") == 28 && prefix.at("requests") == 1 &&
           !prefix.at("terminal").get<bool>(), prefix.dump());
   Require(drive.at("refused") == "unproven_register_target" &&

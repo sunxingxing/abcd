@@ -592,14 +592,17 @@ struct Operation {
            Bulk() || TagStore() || BlockStore() || op == Op::kStoreScalablePredicate;
   }
   bool AccessesMemory() const { return ReadsMemory() || WritesMemory(); }
-  bool PlainIntegerTransfer() const {
-    return (op == Op::kLoad || op == Op::kStore) && GeneralData() &&
-           (memory.bits == 8 || memory.bits == 16 || memory.bits == 32 || memory.bits == 64) &&
+  bool PlainDataTransfer() const {
+    return (op == Op::kLoad || op == Op::kStore) &&
            memory.mode != AddressMode::kLiteral && memory.mode != AddressMode::kRuntimeScaled &&
            memory.layout == StructureLayout::kNone && memory.order == MemoryOrder::kPlain &&
            memory.write_check == ir::WriteCheck::kNone &&
            !memory.combined_pair && !memory.exclusive && !memory.Authenticated() &&
            !memory.non_temporal && !memory.unprivileged_request;
+  }
+  bool PlainIntegerTransfer() const {
+    return GeneralData() && PlainDataTransfer() &&
+           (memory.bits == 8 || memory.bits == 16 || memory.bits == 32 || memory.bits == 64);
   }
   bool PlainScalarTransfer() const { return !memory.pair && PlainIntegerTransfer(); }
   // Two field observations, still one pair operation in the effect graph.

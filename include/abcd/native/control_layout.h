@@ -695,6 +695,7 @@ struct OpenLowering {
   artifact::Bytes code;
   bool requests_verified = false;
   artifact::OpenEntryEvidence entry{};
+  artifact::OpenPathEvidence paths{};
 };
 struct StructuredFunction {
   std::span<const Point> graph;

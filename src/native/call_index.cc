@@ -893,8 +893,10 @@ void CallIndex::ReadControl(std::size_t index, const Flow& flow,
     if (auto* source = std::get_if<Source>(&adapter)) {
       evidence.verification.open_control_verified = VerifyOpenControl(flow.graph, layout);
       evidence.verification.open_requests_verified = open.requests_verified;
-      if (open.requests_verified && evidence.verification.open_control_verified)
+      if (open.requests_verified && evidence.verification.open_control_verified) {
         evidence.verification.open_entry = open.entry;
+        evidence.verification.open_paths = open.paths;
+      }
       evidence.open_body = std::move(source->text);
     }
     layout.open_call_base.reset();
