@@ -1129,7 +1129,14 @@ static void ProjectJoinedBases(const Flow& flow, const RegisterRoles& roles, Con
   AddressDefinitions definitions{flow, roles, layout, nullptr};
   const auto& bindings = layout.scalars.bindings;
   std::vector<const Access*> order;
-  for (auto& group : layout.stateful.joined_bases) {
+  auto materializable = [&](std::size_t site) {
+    if (site >= bindings.size() || !definitions.Producer(site + 1, flow.graph[site].operation->dst))
+      return false;
+    const auto& base = bindings[site];
+    return !base.discard_result && !base.member_address && !base.array_view && !base.element_address &&
+           !base.reuse_field_address && !base.direct_return && !base.carried_address && !base.element_field_bits;
+  };
+  for (const auto& group : layout.stateful.joined_bases) {
     artifact::JoinedPointee view;
     for (const auto& [site, selection] : group.uses) {
       const auto& point = flow.graph[site];
@@ -1142,19 +1149,15 @@ static void ProjectJoinedBases(const Flow& flow, const RegisterRoles& roles, Con
       bool through_copy = false;
       auto index = PhysicalIndex(op, roles);
       if (selection != SIZE_MAX) {
-        if (op.memory.Indexed() || selection >= bindings.size()) continue;
+        if (op.memory.Indexed() || !materializable(selection)) continue;
         const auto& address = flow.graph[selection];
-        const auto& base = bindings[selection];
-        if (!definitions.Producer(selection + 1, address.operation->dst) ||
-            base.discard_result || base.member_address || base.array_view || base.element_address ||
-            base.reuse_field_address || base.direct_return) continue;
         index = LocalIndex(*address.operation, roles);
         step = address.Word(selection) * 4;
         // A copy may outlive the element's lexical scope. Its current
         // address, not the earlier local name, owns the actual access.
         through_copy = bindings[site].right != selection + 1;
       }
-      if (!index || (!group.slices.empty() && !index->width)) continue;
+      if (!index || (!group.slice_sites.empty() && !index->width)) continue;
       const bool read = op.op == Op::kLoad;
       auto uses = read ? artifact::MemberUses::Read(op.memory.bits, op.bits, op.memory.sign)
                        : artifact::MemberUses{};
@@ -1163,7 +1166,11 @@ static void ProjectJoinedBases(const Flow& flow, const RegisterRoles& roles, Con
                                *index, step, through_copy});
     }
     if (view.accesses.empty()) continue;
-    view.slices = std::move(group.slices);
+    view.slices.reserve(group.slice_sites.size());
+    for (auto site : group.slice_sites) {
+      const auto& point = flow.graph[site];
+      view.slices.push_back({*LocalIndex(*point.operation, roles), point.Word(site) * 4});
+    }
     for (auto site : group.calls) {
       const auto& point = flow.graph[site];
       const auto offset = point.Word(site) * 4;
@@ -1185,6 +1192,11 @@ static void ProjectJoinedBases(const Flow& flow, const RegisterRoles& roles, Con
       if (leading || record) {
         view.stride = stride;
         view.members = std::move(members);
+        for (std::size_t level = 0; level < group.slice_sites.size(); ++level) {
+          const auto site = group.slice_sites[level];
+          if (materializable(site))
+            layout.joined_slices.push_back({site + 1, layout.joined_pointees.size(), level});
+        }
         for (const auto& access : view.accesses) {
           if (access.index_offset && (layout.joined_elements.empty() ||
               layout.joined_elements.back().offset != *access.index_offset))
@@ -1200,6 +1212,23 @@ static void ProjectJoinedBases(const Flow& flow, const RegisterRoles& roles, Con
   std::ranges::sort(layout.joined_elements, {}, &ControlLayout::PointeeSite::offset);
   auto& elements = layout.joined_elements;
   elements.erase(std::ranges::unique(elements).begin(), elements.end());
+  // A shared prefix may have incompatible consumers. Keep the original
+  // integer definition when another view already owns its local name.
+  auto& slices = layout.joined_slices;
+  std::ranges::sort(slices, {}, &ControlLayout::JoinedSlice::name);
+  std::size_t count = 0;
+  for (std::size_t i = 0; i < slices.size();) {
+    const auto entry = slices[i++];
+    if (i < slices.size() && slices[i].name == entry.name) {
+      while (i < slices.size() && slices[i].name == entry.name) ++i;
+      continue;
+    }
+    const auto offset = layout.joined_pointees[entry.layout].slices[entry.level].offset;
+    if (!std::ranges::binary_search(elements, offset, {}, &ControlLayout::PointeeSite::offset) &&
+        !std::ranges::binary_search(layout.pointee_elements, offset, {}, &ControlLayout::PointeeSite::offset))
+      slices[count++] = entry;
+  }
+  slices.resize(count);
 }
 
 void ProjectLocalAddressUses(

@@ -442,7 +442,7 @@ struct StatefulPlan {
     struct Use { std::size_t site, selection; };
     std::vector<std::size_t> calls;
     std::vector<Use> uses;
-    std::vector<artifact::ReturnSelection> slices{};
+    std::vector<std::size_t> slice_sites{};
   };
   std::vector<JoinedBase> joined_bases;
   bool AdapterCommitsResult() const {
@@ -534,6 +534,9 @@ struct ControlLayout {
   };
   std::vector<JoinedField> joined_fields;
   std::vector<PointeeSite> joined_elements;
+  // One-based immutable definition, owning layout and dimension.
+  struct JoinedSlice { std::size_t name, layout, level; };
+  std::vector<JoinedSlice> joined_slices;
   std::vector<artifact::ReloadedPointeeLayout> reloaded_pointee_layouts;
   // Index by physical reload offset for declaration and use sites alike.
   std::vector<PointeeSite> reloaded_pointees;

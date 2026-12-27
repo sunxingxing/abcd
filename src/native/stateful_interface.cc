@@ -460,15 +460,14 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
   if (!solved) return {};
   // A new predecessor can widen the base without changing the selection
   // identity, so the return block need not have been scheduled again.
-  auto resolve = [&](const CallOrigin& start, std::vector<artifact::ReturnSelection>& steps) {
+  auto resolve = [&](const CallOrigin& start, auto& steps, auto project) {
     auto* current = &start;
     while (origins.Element(*current)) {
       const auto base = joined_bases.find(current->site);
       // A longer chain must repeat a physical definition. A missing
       // link was withdrawn by a later predecessor.
       if (base == joined_bases.end() || steps.size() == joined_bases.size()) break;
-      const auto& point = flow.graph[current->site];
-      steps.push_back({*detail::LocalIndex(*point.operation, roles), point.Word(current->site) * 4});
+      steps.push_back(project(current->site));
       current = &base->second;
     }
     const auto sites = origins.Sites(*current);
@@ -477,7 +476,10 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
     return sites;
   };
   if (!lost_origin && selector != SIZE_MAX) {
-    const auto sites = resolve(CallOrigin{selector}, plan.return_selections);
+    const auto sites = resolve(CallOrigin{selector}, plan.return_selections, [&](std::size_t site) {
+      const auto& point = flow.graph[site];
+      return artifact::ReturnSelection{*detail::LocalIndex(*point.operation, roles), point.Word(site) * 4};
+    });
     if (!sites.empty()) plan.forwarded_calls.assign(sites.begin(), sites.end());
   }
   // Revisiting an exit adds no physical observation. A later unknown
@@ -546,7 +548,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
       auto [entry, fresh] = slices.try_emplace(base->site, SIZE_MAX);
       if (fresh) {
         StatefulPlan::JoinedBase group;
-        const auto calls = resolve(*base, group.slices);
+        const auto calls = resolve(*base, group.slice_sites, [](std::size_t site) { return site; });
         if (calls.empty()) continue;
         group.calls.assign(calls.begin(), calls.end());
         entry->second = plan.joined_bases.size();

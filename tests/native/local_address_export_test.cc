@@ -290,11 +290,19 @@ void CheckRegisterJoins(const string& cli, const string& compiler) {
   emit("update_grid", grid + "add x5,x4,x3,lsl #4\nmov x3,#7\nldr w2,[x5,#4]\n"
        "str w2,[x5,#8]\nldrsw x0,[x5,#12]\nret");
   emit("lost_grid", grid + "mov w4,w4\nadd x5,x4,x3,lsl #4\nldr w0,[x5,#4]\nret");
+  emit("direct_volume", "str x30,[sp,#-32]!\nbl volume\nldr x30,[sp],#32\n"
+       "mov x3,#1\nadd x4,x0,x3,lsl #14\nmov x3,#2\nsub x5,x4,x3,lsl #10\n"
+       "mov x3,#3\nadd x6,x5,x3,lsl #6\nmov w3,#4\nldr w0,[x6,w3,uxtw #2]\nret");
+  // One row address has both a direct consumer and a deeper selection.
+  // Neither interpretation may take over the shared definition.
+  emit("shared_slice", "str x30,[sp,#-32]!\nbl other\nldr x30,[sp],#32\n"
+       "mov x3,#2\nadd x4,x0,x3,lsl #7\nmov x3,#3\nldr w2,[x4,x3,lsl #2]\n"
+       "add x5,x4,x3,lsl #5\nmov x3,#1\nldr x0,[x5,x3,lsl #3]\nret");
   assembly.close();
   LinkSample("make");
   RunChecked({cli, "d", "--json", "sample", "-o", "registers"});
   const auto rows = Json::parse(Read("registers/manifest.json")).at("entries");
-  Require(rows.size() == 47, rows.dump());
+  Require(rows.size() == 49, rows.dump());
   const auto& grid_layout = rows[44].at("return_address_uses");
   Require(grid_layout.at("outer_stride_bytes") == 128 && grid_layout.at("stride_bytes") == 16 &&
           grid_layout.at("members").size() == 3 && grid_layout.at("sites").size() == 1 &&
@@ -316,7 +324,7 @@ void CheckRegisterJoins(const string& cli, const string& compiler) {
   const auto& volume = rows[32].at("return_address_uses");
   Require(volume.at("slice_strides_bytes") == Json::array({16384, 1024, 64}) &&
           volume.at("stride_bytes") == 4 && !volume.contains("outer_stride_bytes") &&
-          volume.at("sites").size() == 2 && volume.at("unclassified") == 0, volume.dump());
+          volume.at("sites").size() == 3 && volume.at("unclassified") == 0, volume.dump());
   const auto& matrix = rows[29].at("return_address_uses");
   Require(matrix.value("outer_stride_bytes", 0) == 64 && matrix.at("stride_bytes") == 4 &&
           matrix.at("unclassified") == 2 && matrix.at("sites").size() == 3 &&
@@ -379,7 +387,19 @@ void CheckRegisterJoins(const string& cli, const string& compiler) {
             direct.at("slices").front().at("stride_bytes") == (i == 17 ? 16 : 64) &&
             code(rows[i]).find("GuestArray<32>") != string::npos, direct.dump());
   }
-  Require(code(rows[45]).find("AddressArray<16, JoinedRecord") != string::npos, code(rows[45]));
+  const auto grid_code = code(rows[45]);
+  Require(grid_code.find("AddressArray<128, abcd::native::AddressArray<16, JoinedRecord") != string::npos &&
+          grid_code.find("const auto item7 = slice5[") != string::npos &&
+          grid_code.find("s.x4 = slice5.base;") != string::npos, grid_code);
+  const auto volume_code = code(rows[47]);
+  const auto shared_code = code(rows[48]);
+  Require(rows[48].at("joined_pointees").size() == 2 &&
+          shared_code.find("const auto slice5") == string::npos &&
+          shared_code.find("const auto slice8") != string::npos &&
+          shared_code.find("slice8[") != string::npos, shared_code);
+  Require(volume_code.find("const auto slice7 = slice5[0ull - ") != string::npos &&
+          volume_code.find("const auto slice9 = slice7[") != string::npos &&
+          volume_code.find("slice9[") != string::npos, volume_code);
   Require(rows[18].contains("source") && !rows[18].contains("joined_pointees"), rows[18].dump());
   const auto copy = code(rows[19]);
   Require(rows[19].contains("joined_pointees"), copy);
@@ -419,16 +439,24 @@ using u64 = std::uint64_t;
 using u32 = std::uint32_t;
 struct RegisterState {
   u64 x0 = 8, x1 = 0, x2 = 0, x3 = 0, x4 = 0, x5 = 0, x6 = 0, x30 = 71, sp = 256;
-  bool indexed = false, records = false, selected = false, grid = false;
+  bool indexed = false, records = false, selected = false, grid = false, volume = false;
+  bool shared = false;
   unsigned step = 0, fault = 0;
   u64 base() const { return x1 ? 128 : 512; }
   template<unsigned Bits> u64 load_le(u64 address, bool stack, bool tagged) {
+    if (shared && !stack && tagged) {
+      if (++step == 2 && Bits == 64 && address == 16) return 1024;
+      if (step == 4 && Bits == 32 && address == 1292) return 42;
+      if (step == 5 && Bits == 64 && address == 1384) return 99;
+      std::abort();
+    }
     if (Bits == 64 && (grid ? address == 56 : address == 40 || address == 48) && !stack && tagged &&
         step == (selected ? 1u : 0u)) {
       ++step;
       return 1024;
     }
-    if (selected && step == 3 && !stack && tagged && Bits == 32 && address == (grid ? 1332 : 1164)) {
+    if (selected && step == 3 && !stack && tagged && Bits == 32 &&
+        address == (grid ? 1332 : volume ? 1024 + 16384 - 2048 + 192 + 16 : 1164)) {
       ++step;
       return 42;
     }
@@ -468,8 +496,14 @@ struct RegisterState {
 )cpp" << code(rows[0]) << '\n' << body << '\n' << code(table) << '\n' << update
       << '\n' << code(rows[14]) << '\n' << record << '\n' << copy << '\n' << code(rows[29])
       << '\n' << code(rows[32]) << '\n' << code(rows[37]) << '\n' << code(rows[39])
-      << '\n' << code(rows[43]) << '\n' << code(rows[44]) << '\n' << code(rows[45]) << R"cpp(
+      << '\n' << code(rows[43]) << '\n' << code(rows[44]) << '\n' << grid_code << '\n' << volume_code
+      << '\n' << code(rows[1]) << '\n' << shared_code << R"cpp(
 int main() {
+  RegisterState shared;
+  shared.shared = true;
+  function_48(shared);
+  if (shared.step != 5 || shared.x0 != 99 || shared.x2 != 42 ||
+      shared.x4 != 1280 || shared.x5 != 1376) return 15;
   RegisterState direct;
   direct.selected = true;
   function_43(direct);
@@ -489,6 +523,12 @@ int main() {
   }
   RegisterState volume;
   const auto data = function_32_view(volume);
+  RegisterState sample;
+  sample.selected = sample.volume = true;
+  function_47(sample);
+  if (sample.step != 4 || sample.x0 != 42 || sample.x3 != 4 || sample.x4 != data[1].base ||
+      sample.x5 != data[1][u64(0) - 2].base || sample.x6 != data[1][u64(0) - 2][3].address ||
+      sample.sp != 256 || sample.x30 != 71) return 14;
   if (data[1][2][3][4].field_0.address != 1024 + 16384 + 2048 + 192 + 16 ||
       data[0][0][1][2].address != 1096 || volume.step != 1 || volume.x0 != 1024) return 7;
   RegisterState matrix;

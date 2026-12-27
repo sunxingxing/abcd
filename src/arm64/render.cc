@@ -793,6 +793,17 @@ string ElementName(std::size_t offset) {
   return "item" + to_string(offset / 4 + 1);
 }
 
+const native::ControlLayout::JoinedSlice* SliceAt(const native::ControlLayout& plan, std::size_t name) {
+  const auto& slices = plan.joined_slices;
+  if (!name || slices.empty()) return nullptr;
+  const auto it = std::ranges::lower_bound(slices, name, {}, &native::ControlLayout::JoinedSlice::name);
+  return it != slices.end() && it->name == name ? &*it : nullptr;
+}
+
+string SliceName(std::size_t name) {
+  return "slice" + to_string(name);
+}
+
 string LocalName(const native::StructuredFunction& function, std::size_t name,
                  const native::FrameAccess* access = nullptr) {
   const auto& plan = function.layout;
@@ -805,6 +816,7 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
       }
     }
     const auto& binding = plan.scalars.bindings[name - 1];
+    if (SliceAt(plan, name)) return SliceName(name) + ".base";
     if (!plan.joined_elements.empty()) {
       const auto offset = function.graph[name - 1].Word(name - 1) * 4;
       if (LayoutAt(plan.joined_elements, plan.joined_pointees, offset))
@@ -1654,6 +1666,23 @@ string JoinedArrayType(const artifact::JoinedPointee& layout) {
   return FieldArrayType(layout.stride, member.bits, member.uses.address);
 }
 
+// Reuse only the exact typed definition at the preceding dimension.
+// A copy or a different lexical owner still supplies a valid raw base.
+string SliceExpression(const native::ControlLayout& plan, const artifact::JoinedPointee& view,
+                       std::size_t level, std::size_t definition, const string& base) {
+  if (level) {
+    const auto* parent = SliceAt(plan, definition);
+    if (parent && &plan.joined_pointees[parent->layout] == &view && parent->level + 1 == level)
+      return SliceName(definition);
+  }
+  string type;
+  for (auto i = level; i < view.slices.size(); ++i)
+    type += "abcd::native::AddressArray<" + StrideLiteral(view.slices[i].index.Stride()) + ", ";
+  type += JoinedArrayType(view);
+  type.append(view.slices.size() - level, '>');
+  return type + "{" + base + "}";
+}
+
 string StoredType(const artifact::ReloadedPointeeLayout& layout) {
   return "StoredRecord" + to_string(layout.store / 4 + 1);
 }
@@ -1870,7 +1899,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                : plan.stateful.Reads(site, op.right) ? EntryValue(plan, op.right, 64) : string{};
     if ((joined && joined->stride) || (pointee && pointee->stride && !index_offset)) {
       if (joined) {
-        adjusted = JoinedArrayType(*joined) + "{" + base + "}";
+        adjusted = SliceExpression(plan, *joined, joined->slices.size(), binding ? binding->right : 0, base);
       } else {
         adjusted = PointeeName(*pointee);
       }
@@ -2363,6 +2392,7 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
                              !o.left_extension.width;
   const auto* joined = plan.joined_elements.empty() ? nullptr :
       LayoutAt(plan.joined_elements, plan.joined_pointees, function.graph[index].Word(index) * 4);
+  const auto* slice = SliceAt(plan, index + 1);
   const auto* computed = !plan.pointee_elements.empty() && binding.left
                              ? ElementAt(plan, function.graph[index].Word(index) * 4) : nullptr;
   auto right = o.op == Op::kMergeField ? operand(o.dst, {}, binding.right, o.bits)
@@ -2370,14 +2400,17 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
                    ? operand(o.right, {}, binding.left, o.bits)
                : o.immediate ? Constant(o.value, o.bits)
                : operand(o.right, o.right_extension, binding.right,
-                         o.RightRegisterBits(), o.right_stack, computed || joined || element || local_element);
+                         o.RightRegisterBits(), o.right_stack, computed || joined || slice || element || local_element);
   if (commute) left.swap(right);
   std::uint64_t factor = 0;
-  if (computed || joined) {
+  if (computed || joined || slice) {
     // Evaluate the index here even if the first transfer is in another
     // block or the same register is subsequently defined again.
     if (o.op == Op::kSub) right = "0ull - (" + right + ")";
-    const auto array = joined ? JoinedArrayType(*joined) + "{" + left + "}" : PointeeName(*computed);
+    const auto array = slice ? SliceExpression(plan, plan.joined_pointees[slice->layout], slice->level,
+                                              binding.left, left)
+                     : joined ? SliceExpression(plan, *joined, joined->slices.size(), binding.left, left)
+                              : PointeeName(*computed);
     right = array + "[" + right + "]";
   } else if (element) {
     const auto bit = 1u << element->base;
@@ -2453,7 +2486,7 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
       (o.op == Op::kAsr || o.op == Op::kRor || o.op == Op::kLsl || o.op == Op::kLsr ||
        (o.PreservesLeftPrefix() && o.distance && o.shift == native::Shift::kLeft &&
         !o.left_extension.width && !o.right_extension.width && !o.left_stack &&
-        !o.symbolic_pc && !commute && !element && !local_element && !computed));
+        !o.symbolic_pc && !commute && !element && !local_element && !computed && !joined && !slice));
   // A chain transfers its growing buffer through every left operand. Flag
   // writers still need the original operand below, even when Rd aliases it.
   auto value = child ? SubobjectAddress(plan, child->view)
@@ -2461,7 +2494,7 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
                    ? FieldName(plan, *plan.Field(o.left, static_cast<std::int64_t>(o.value), {})) + ".address"
                : carry ? carry_value()
                : identity ? std::move(left)
-               : element || local_element || computed || joined ? std::move(right)
+               : element || local_element || computed || joined || slice ? std::move(right)
                : factor ? std::move(left) + " * " + Constant(factor, o.bits)
                : o.DerivesFrameAddress() && !o.flags && !o.StackRegisterOffset()
                    ? Adjusted("s.sp", o.displacement)
@@ -2492,6 +2525,7 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
     const auto name = binding.destination ? binding.destination : index + 1;
     // Keep the address and its fields in a single local. Physical register
     // publication and any non-field consumers read this same address.
+    if (slice) return "const auto " + SliceName(index + 1) + " = " + value + ";";
     if (computed || joined)
       return "const auto " + ElementName(function.graph[index].Word(index) * 4) + " = " + value + ";";
     if (binding.array_view) {
