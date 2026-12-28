@@ -631,6 +631,11 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("pair_index", "ldp x8,x9,[x1]\nldr x0,[x2,x9,lsl #3]\nblr x3\nret") +
       Function("load_index", "ldr w19,[x1]\nstr w2,[x0,x19,lsl #2]\nblr x3\nmov w0,w19\nret") +
       Function("load_index_kill", "ldr w19,[x1]\nblr x3\nstr w2,[x0,x19,lsl #2]\nret") +
+      Function("computed_index", "mul w8,w1,w2\nsub w9,w3,w8\nldr x4,[x5,w9,uxtw #3]\n"
+               "and w9,w6,#255\nadd w0,w9,#1\nbl observer\nret") +
+      Function("computed_kill", "sub w8,w1,w2\nblr x3\nadd w0,w8,#1\nbl observer\nret") +
+      Function("computed_merge", "cbz x4,1f\nsub w8,w1,w2\nb 2f\n1: add w8,w1,w2\n"
+               "2: add w0,w8,#1\nbl observer\nret") +
       Function("callback_guard", "mov x19,x3\nblr x4\ncbz x0,1f\nblr x19\n1: ret") +
       Function("callback_bypass", "cbz x0,1f\nblr x4\n1: blr x19\nret") +
       Function("callback_merge", "cbz w2,1f\nblr x4\nb 2f\n1: blr x5\n2: blr x19\nret") +
@@ -1024,6 +1029,63 @@ int main() {
   const auto pair_index = read_view("pair_index");
   Require(pair_index.find("u64(pair_at_1[1]) << 3") != string::npos, pair_index);
   const auto load_index = read_view("load_index");
+  const auto computed_index = read_view("computed_index");
+  Require(computed_index.find("const u32 value1 = ") != string::npos &&
+          computed_index.find("const u32 value2 = ") != string::npos &&
+          computed_index.find("const u32 value4 = ") != string::npos &&
+          computed_index.find("value4 + 1u") != string::npos, computed_index);
+  const auto killed_input = read_view("computed_kill");
+  // Run the actual projection with word overflow and a failing indexed
+  // read. The callback must see the second definition, never the index.
+  Write("computed.cc", R"(
+using u32 = unsigned;
+using u64 = unsigned long long;
+static constexpr unsigned observer = 0;
+static constexpr u64 function_0[] = {37};
+static unsigned loads, calls;
+static bool fault;
+struct State {
+  u64 x0=99, x1=0xffffffffull, x2=3, x3=0xfffffffcull, x4=0, x5=32, x6=255,
+      x8=0, x9=0, x30=17;
+  template<unsigned bits> u64 load_le(u64 base, bool, bool) {
+    static_assert(bits == 64);
+    if (++loads != 1 || base != 32 + (0xffffffffull << 3)) throw 1;
+    if (fault) throw 2;
+    return 43;
+  }
+};
+State normal_return_of(u64 target, State s, unsigned at) {
+  if (++calls != 1 || target != 37 || at != 20 || loads != 1 || s.x4 != 43 ||
+      s.x8 != 0xfffffffdull || s.x9 != 255 || s.x0 != 256) throw 3;
+  s.x0 = 47;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (target != 17 || s.x0 != 47) throw 4;
+  throw 5;
+}
+void run(State s) {
+  unsigned site;
+)" + computed_index + R"(
+}
+int main() {
+  for (int i = 0; i != 2; ++i) {
+    fault = i;
+    calls = loads = 0;
+    try { run({}); return 1; }
+    catch (int code) {
+      if (code != (fault ? 2 : 5) || loads != 1 || calls != unsigned(!fault)) return 2;
+    }
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "computed.cc", "-o", "computed.o"});
+  RunChecked({compiler, "computed.o", "-o", "computed"});
+  RunChecked({"./computed"});
+  Require(killed_input.find("u32(s.x8) + 1u") != string::npos, killed_input);
+  const auto merged_input = read_view("computed_merge");
+  Require(merged_input.find("const u32 value2 = ") == string::npos &&
+          merged_input.find("const u32 value4 = ") == string::npos, merged_input);
   Require(load_index.find("u64(value1) << 2") != string::npos &&
           load_index.find("s.x0 = u32(s.x19)") != string::npos, load_index);
   const auto killed_index = read_view("load_index_kill");

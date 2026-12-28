@@ -3252,15 +3252,16 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
              !info[input].count && info[input].first != absent &&
              definition_bits(info[input].first) == op.bits;
     };
-    // Reuse the drained demand queue for the backwards slice of variable
-    // shifts. Each sealed definition is visited once, even for shared counts.
-    // This changes naming only: the load and all state writes stay in place.
-    auto name_shift_input = [&](Id id) {
+    // Reuse the drained demand queue for shared arithmetic slices. A
+    // memory observation can be named, but is never traversed or replayed.
+    auto name_input = [&](Id id, bool arithmetic_only = false) {
       if (id <= zero) return;
       auto& value = info[id];
       if (value.count || value.queued || value.first == absent || value.demand == Demand::kDead ||
           plan[value.first].destination != id) return;
       const auto& source = *flow_.graph[value.first].operation;
+      if (arithmetic_only && (source.op == Op::kLoad || source.op == Op::kConstant ||
+                              source.RegisterMove(roles_.zero))) return;
       if (!source.GeneralData() || source.flags || source.symbolic_pc ||
           (source.op == Op::kLoad ? !source.PlainScalarTransfer() : !LocalInputs(source, roles_)))
         return;
@@ -3269,8 +3270,13 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       value.queued = true;
       work.push_back(id);
     };
+    auto name_operands = [&](const ScalarBinding& binding) {
+      name_input(binding.left, true);
+      name_input(binding.right, true);
+      name_input(binding.accumulator, true);
+    };
     // Mirror only live internal uses, never an observation or Phi edge alone.
-    auto consume = [&](Id id, bool name_input = false, bool factor = false,
+    auto consume = [&](Id id, bool require_name = false, bool factor = false,
                        const Operation* left = nullptr) {
       if (id <= zero) return;
       auto& group = web(id);
@@ -3295,7 +3301,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (group.storage != Storage::kState) return;
       // A single use of an already observable register would introduce a
       // redundant declaration plus a second assignment in a reading view.
-      if (layout && !layout->reading_calls.empty() && !group.consumed_once && !name_input &&
+      if (layout && !layout->reading_calls.empty() && !group.consumed_once && !require_name &&
           !reuse_input(id, factor)) {
         group.consumed_once = true;
         return;
@@ -3319,9 +3325,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (origins && !op.immediate && op.GeneralData() &&
           (op.op == Op::kLsl || op.op == Op::kLsr || op.op == Op::kAsr || op.op == Op::kRor) &&
           (binding.left > zero || binding.right > zero) && can_initialize()) {
-        name_shift_input(binding.destination);
-        name_shift_input(binding.left);
-        name_shift_input(binding.right);
+        name_input(binding.destination);
+        name_input(binding.left);
+        name_input(binding.right);
       }
       const bool compare = layout && !layout->reading_calls.empty() && op.flags &&
           op.op == Op::kSub && op.dst != roles_.zero && !op.distance &&
@@ -3403,48 +3409,48 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       consume(binding.right, response_copy || response_and_slot ||
               (compare && !op.immediate && op.dst == op.right),
               multiply);
-      // A loaded subscript names the particular memory observation used
-      // for this address. The same register after dispatch is unrelated.
-      bool loaded_index = false;
+      // Keep a subscript distinct from later reuse of the same register.
       if (origins && binding.accumulator > zero && op.memory.Indexed() &&
-          op.PlainScalarTransfer()) {
-        const auto& value = info[binding.accumulator];
-        if (!value.count && value.first != absent &&
-            plan[value.first].destination == binding.accumulator) {
-          const auto& source = *flow_.graph[value.first].operation;
-          loaded_index = source.op == Op::kLoad && source.PlainScalarTransfer() && can_initialize();
-        }
-      }
-      consume(binding.accumulator, loaded_index);
+          op.PlainScalarTransfer() && can_initialize())
+        name_input(binding.accumulator);
+      consume(binding.accumulator);
+    }
+    // The snapshot proves what reaches a possible input slot, not that
+    // the callee consumes it. Keep the final assignment at its original site.
+    for (const auto& slot : snapshots) {
+      const auto& value = info[slot.definition];
+      if (value.count || value.first >= plan.size() || value.demand == Demand::kDead) continue;
+      const auto& producer = *flow_.graph[value.first].operation;
+      const auto& binding = plan[value.first];
+      if (binding.destination == slot.definition && !producer.flags &&
+          (binding.left > zero || binding.right > zero || binding.accumulator > zero) &&
+          LocalInputs(producer, roles_) && can_initialize())
+        name_operands(binding);
+      // A copy may forward a secondary observation of a normal return.
+      // Never substitute a pre-call register or a merged response.
+      if (!observations || !producer.RegisterMove(roles_.zero) || producer.right >= roles_.size ||
+          !(observations & (std::uint32_t{1} << producer.right))) continue;
+      const auto source = binding.right;
+      if (source > zero && !info[source].count && info[source].first < plan.size() &&
+          flow_.graph[info[source].first].operation->op == Op::kCall)
+        web(source).forwarded = true;
     }
     while (!work.empty()) {
       const auto site = info[work.back()].first;
       work.pop_back();
       const auto kind = flow_.graph[site].operation->op;
-      if (kind != Op::kAnd && kind != Op::kAndNot && kind != Op::kOr &&
-          kind != Op::kOrNot && kind != Op::kXor && kind != Op::kXorNot) continue;
-      name_shift_input(plan[site].left);
-      name_shift_input(plan[site].right);
+      if (kind == Op::kLoad) continue;
+      if (kind == Op::kAnd || kind == Op::kAndNot || kind == Op::kOr ||
+          kind == Op::kOrNot || kind == Op::kXor || kind == Op::kXorNot) {
+        name_input(plan[site].left);
+        name_input(plan[site].right);
+      } else {
+        name_operands(plan[site]);
+      }
     }
     // Pass the reaching value by copy. A read-only parameter can still
     // require its original full-width architectural write.
     for (const auto& argument : arguments) consume(argument.definition);
-    // A copy into a later call slot may read a secondary observation of
-    // an earlier normal return. Demand the reaching value, never the
-    // pre-call register or a merged response from distinct paths.
-    if (observations && origins) {
-      for (const auto& input : snapshots) {
-        const auto& copy = info[input.definition];
-        if (copy.count || copy.first >= plan.size() || copy.demand == Demand::kDead) continue;
-        const auto& op = *flow_.graph[copy.first].operation;
-        if (!op.RegisterMove(roles_.zero) || op.right >= roles_.size ||
-            !(observations & (std::uint32_t{1} << op.right))) continue;
-        const auto source = plan[copy.first].right;
-        if (source > zero && !info[source].count && info[source].first < plan.size() &&
-            flow_.graph[info[source].first].operation->op == Op::kCall)
-          web(source).forwarded = true;
-      }
-    }
     // A primary return can be published from its local after the call.
     // Reference outputs instead require their architectural lvalue.
     for (const auto& output : results) {
