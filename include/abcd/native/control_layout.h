@@ -591,6 +591,7 @@ struct ReadingOrigins {
   std::vector<artifact::ReadingCallPosition>& positions;
   std::uint64_t base;
   std::span<const artifact::Function> functions;
+  bool image_relative = false;
   bool MatchesCall(std::span<const Point> graph, std::size_t site,
                    const artifact::ReadingCall& call, const RegisterRoles& roles) const;
   std::vector<LocalArgument> producers{};

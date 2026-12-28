@@ -4276,6 +4276,8 @@ native::Result Render(const native::StructuredFunction& function) {
             body += call->symbol;
             body += ']';
           }
+        } else if (call->image_relative) {
+          body += "image_address(" + Constant(call->address->value, 64) + ")";
         } else body += Constant(call->address->value, 64);
         const auto position = body.size();
         body += ", s, site=+";

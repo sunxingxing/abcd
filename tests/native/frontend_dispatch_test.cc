@@ -3736,6 +3736,21 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
     const auto output = stem + "-out";
     auto entries = PartialExport(cli, stem + ".so", output);
     const auto manifest = Json::parse(Read(fs::path(output) / "manifest.json"));
+    // A load bias changes absolute addresses, not the identity or order
+    // of the two call sites. Neither reading supplies an executable PC.
+    for (const auto* name : {"split", "head"}) {
+      const auto& row = entries.at(name);
+      Require(row.contains("reading") && row.contains("refused") &&
+                  !row.contains("open_adapter") && !row.contains("source"), row.dump());
+      const auto view = Read(fs::path(output) / row.at("reading").at("path").get<string>());
+      if (string(name) == "split") {
+        Require(view.find("normal_return_of(s.x2,") != string::npos &&
+                    view.find("normal_return_of(image_address(") != string::npos, view);
+      } else {
+        Require(view.find("normal_return_of(s.x3,") != string::npos, view);
+      }
+    }
+    Require(!entries.at("tail").contains("reading"), "unknown jump became a call");
     Require(manifest.at("entry_regions") == 15 && manifest.at("written") == 2,
             "partial entry counted as complete " + manifest.dump());
     auto region = [&](const string& name, Json exits, unsigned count) {

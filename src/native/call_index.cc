@@ -93,17 +93,19 @@ std::optional<ir::CallBinding> ProjectBinding(const artifact::ReadingCall& call)
   return facts;
 }
 
-std::optional<OpenTransfer> BindOpenTransfer(std::span<const Point> graph, std::size_t site,
-                                             const artifact::ReadingCall& call,
-                                             std::uint64_t base, const RegisterRoles& roles) {
+// A relative coordinate is sufficient to compare displacements, never to
+// publish a runtime request. Only BindOpenTransfer exposes an executable PC.
+static std::optional<OpenTransfer> MatchTransfer(
+    std::span<const Point> graph, std::size_t site, const artifact::ReadingCall& call,
+    std::uint64_t base, const RegisterRoles& roles, bool image_relative) {
   if (site >= graph.size() || graph[site].Word(site) > (UINT64_MAX - base) / 4 ||
-      call.image_relative || call.section_target || call.relocation) return {};
+      call.image_relative != image_relative || call.section_target || call.relocation) return {};
   const auto view = ProjectCall(graph[site], site);
   const auto binding = ProjectBinding(call);
   if (!view || !binding || !view->MatchesTransfer(call.offset, binding->source, call.tail)) return {};
   const auto& op = view->inputs.operation;
   if (view->NormalControl() != LocalPath(op.op) || op.AuthenticatesTarget() ||
-      op.relocated_call || op.symbolic_pc) return {};
+      op.relocated_call || (op.symbolic_pc && !image_relative)) return {};
   if (!view->MatchReads(call.target_register ? 1u : 0u, [&](auto, TransferOperand input) {
         return input.role == TransferOperand::Role::kTarget && !input.stack &&
                input.reg < roles.size && input.reg != roles.zero && call.target_register == input.reg;
@@ -126,11 +128,17 @@ std::optional<OpenTransfer> BindOpenTransfer(std::span<const Point> graph, std::
   return event;
 }
 
+std::optional<OpenTransfer> BindOpenTransfer(std::span<const Point> graph, std::size_t site,
+                                             const artifact::ReadingCall& call,
+                                             std::uint64_t base, const RegisterRoles& roles) {
+  return MatchTransfer(graph, site, call, base, roles, false);
+}
+
 bool ReadingOrigins::MatchesCall(std::span<const Point> graph, std::size_t site,
                                  const artifact::ReadingCall& call, const RegisterRoles& roles) const {
   // Share the physical transfer contract, not the adapter's proof. A
   // reading may survive rejection of an unrelated executable step.
-  if (!BindOpenTransfer(graph, site, call, base, roles)) return false;
+  if (!MatchTransfer(graph, site, call, base, roles, image_relative)) return false;
   if (!call.function) return true;
   // A resolved indirect call still reads its register. The local entry
   // may additionally supply argument annotations, never a replacement PC.
@@ -920,11 +928,11 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
   std::span<const RegisterFacts::Read> partial;
   if (resolution == CallResolution::kPartial && flow.sealed_reads)
     partial = flow.sealed_reads->reads;
-  const bool fixed = model_ == AddressModel::kFixed && start && fn.calls.empty() &&
-                     fn.code.size() <= UINT64_MAX - start->value;
+  const bool located = model_ != AddressModel::kSections && start && fn.calls.empty() &&
+                       fn.code.size() <= UINT64_MAX - start->value;
   artifact::CallSummary result;
   result.decoded = true;
-  result.open_control = !fixed || fn.exceptions || fn.fragmented_instructions ||
+  result.open_control = !located || fn.exceptions || fn.fragmented_instructions ||
       (flow.has_register_jumps && resolution == CallResolution::kProvisional) ||
       flow.has_authenticated_calls || flow.supervisor_calls;
   result.calls.reserve(flow.calls.size());
@@ -1085,7 +1093,7 @@ void CallIndex::ReadControl(std::size_t index, const Flow& flow,
   layout.reading_calls = summary.calls;
   // Share the structural plan, but expose all machine writes to the
   // environment before introducing reading-only local substitutions.
-  {
+  if (model_ == AddressModel::kFixed) {
     layout.open_call_base = std::get<artifact::VirtualAddress>(functions_[index].start).value;
     OpenLowering open{functions_[index].code};
     auto adapter = target_.render({flow.graph, layout, flow.instructions, target_.data_order,
@@ -1115,6 +1123,7 @@ void CallIndex::ReadControl(std::size_t index, const Flow& flow,
   // Its contents are unconstrained, including when the callee returns void.
   ReadingOrigins origins{evidence.reading_inputs, evidence.reading_positions,
                          std::get<artifact::VirtualAddress>(functions_[index].start).value, functions_};
+  origins.image_relative = model_ == AddressModel::kRebased;
   layout.reading_origins = &origins;
   layout.reading_register = reading_.result;
   layout.scalars = PlanScalarJoins(flow, target_.roles, reading_, {}, {}, &layout);
