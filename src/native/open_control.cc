@@ -26,6 +26,9 @@ class ControlReplay {
   std::vector<Region> regions_;
   std::vector<graph::PredicateFrame> predicates_;
   std::vector<Id> redirects_;
+  // Consecutive blocks cover every physical position, including leaves
+  // consumed inside BranchStep. Only a gap needs a visited suffix.
+  Id prefix_ = 0;
   std::vector<bool> seen_;
   Id next_ = none, loop_ = none, scope_ = none, progress_ = 0;
 
@@ -119,16 +122,22 @@ class ControlReplay {
     return false;
   }
 
+  bool Visit(Id site) {
+    if (site < prefix_) return false;
+    if (seen_.empty()) return true;
+    if (seen_[site - prefix_]) return false;
+    seen_[site - prefix_] = true;
+    return true;
+  }
   bool BranchStep(Id& i, Id end, const LayoutPoint& step) {
     const auto first = i;
     const bool conditional = graph_[i].operation->op != Op::kBranch;
     if (!conditional && (!graph_[i].operation->PlainJump() || graph_[i].operation->register_target))
       return false;
     while (Step(i).after != PredicateJoin::kLeaf) {
-      if (!conditional || ++i >= end || seen_[i] || !graph_[i].operation ||
+      if (!conditional || ++i >= end || !graph_[i].operation || !Visit(i) ||
           LocalPath(graph_[i].operation->op) != ir::NormalPath::kBranch || Step(i).label)
         return false;
-      seen_[i] = true;
     }
     const auto arcs = [&](Id site) {
       return graph::PredicateGraph<Id>::Outcomes{Anchor(graph_[site].target), Anchor(site + 1)};
@@ -179,14 +188,14 @@ class ControlReplay {
 
   bool Block(Id first, Id end) {
     if (first >= end || end > graph_.size()) return false;
+    if (seen_.empty() && first != prefix_) seen_.resize(graph_.size() - prefix_);
     for (auto i = first; i < end; ++i) {
       const auto step = Step(i);
       for (auto n = step.closes; n; --n) if (!Close(false)) return false;
       if (!graph_[i].operation) continue;
       const auto& op = *graph_[i].operation;
       const auto here = Anchor(i);
-      if (seen_[i] || here == invalid || (next_ != none && next_ != here)) return false;
-      seen_[i] = true;
+      if (!Visit(i) || here == invalid || (next_ != none && next_ != here)) return false;
       if (step.loop == LoopKind::kPostTest || step.loop == LoopKind::kUnconditional)
         Loop(here, none, step.loop == LoopKind::kPostTest);
       if (here == i) {
@@ -201,12 +210,13 @@ class ControlReplay {
         if (next_ == invalid) return false;
       }
     }
+    if (seen_.empty() && first == prefix_) prefix_ = end;
     return true;
   }
 
  public:
   ControlReplay(std::span<const Point> graph, std::span<const LayoutPoint> steps)
-      : graph_(graph), steps_(steps), seen_(graph.size()) {}
+      : graph_(graph), steps_(steps) {}
   bool Verify(std::span<const LayoutRange> ranges) {
     if (graph_.empty() || (!steps_.empty() && steps_.size() != graph_.size())) return false;
     next_ = Anchor(0);
@@ -216,8 +226,8 @@ class ControlReplay {
       for (const auto& range : ranges) if (!Boundary(range)) return false;
     }
     if (next_ != none || !regions_.empty()) return false;
-    for (Id i = 0; i < graph_.size(); ++i) {
-      if (seen_[i] || !graph_[i].operation) continue;
+    for (Id i = prefix_; i < graph_.size(); ++i) {
+      if ((!seen_.empty() && seen_[i - prefix_]) || !graph_[i].operation) continue;
       const auto anchor = Anchor(i);
       if (Step(i).label || anchor == i || anchor == invalid) return false;
     }

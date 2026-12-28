@@ -1823,6 +1823,17 @@ void TestOpenControlReplay() {
   CHECK(VerifyOpenControl(jump, labels));
   labels.ranges = {{Kind::kBlock, 0, 2}};
   CHECK(!VerifyOpenControl(jump, labels));
+  // Both returns have the same continuation identity. Coverage must
+  // still reject repeated positions in the prefix and reordered suffix.
+  labels.ranges = {{Kind::kBlock, 0, 1}, {Kind::kBlock, 2, 3}, {Kind::kBlock, 1, 2}};
+  CHECK(VerifyOpenControl(jump, labels));
+  labels.ranges.push_back({Kind::kBlock, 2, 3});
+  CHECK(!VerifyOpenControl(jump, labels));
+  labels.ranges = {{Kind::kBlock, 0, 3}, {Kind::kBlock, 2, 3}};
+  CHECK(!VerifyOpenControl(jump, labels));
+  labels.ranges = {{Kind::kBlock, 0, 1}, {Kind::kBlock, 2, 3}};
+  labels.points[1].label = true;
+  CHECK(!VerifyOpenControl(jump, labels));
   jump[0].operation.emplace(Op::kBranch, 64);
   jump[0].target = 1;
   jump[1] = sequence[0];
