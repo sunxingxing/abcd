@@ -398,6 +398,12 @@ void RedirectedCalls(const string& cli, const string& compiler) {
       Function("increment", "add x0,x0,#3\nret") +
       Function("to_service", "b service_body") +
       Function("service_body", "mov x8,#9\nsvc #37\ncbnz x0,1f\nret\n1: svc #21") +
+      "nop\n" +  // Preserve the out-of-dispatch sequential handoff.
+      Function("to_terminal", "b terminal_service") +
+      Function("terminal_service", "svc #65535") +
+      "nop\n" +  // The sequential address is outside every function.
+      Function("to_prefixed", "b prefixed_service") +
+      Function("prefixed_service", "mov x8,#19\nsvc #0") +
       Function("entry", "sub sp,sp,#48\nmov x1,sp\nmov x2,sp\nadr x3,divert\n"
                         "bl bridge\nstr x0,[sp,#8]\nstp x6,x7,[sp,#16]\nstp x19,x30,[sp,#32]\n"
                            "mov x0,#1\nmov x1,sp\nmov x2,#48\nmov x8,#64\nsvc #0\n"
@@ -406,10 +412,14 @@ void RedirectedCalls(const string& cli, const string& compiler) {
   const auto rows = PartialExport(cli, "redirect", "redirect-out");
   const auto manifest = Json::parse(Read("redirect-out/manifest.json"));
   const auto& dispatch = manifest.at("open_dispatch");
-  Require(dispatch.at("entries") == 6 && dispatch.at("miss") == "unchanged_state", dispatch.dump());
+  Require(dispatch.at("entries") == 8 && dispatch.at("miss") == "unchanged_state", dispatch.dump());
+  Require(!rows.at("terminal_service").contains("entry_region") &&
+          !rows.at("terminal_service").contains("source") &&
+          !rows.at("prefixed_service").contains("source"), dispatch.dump());
   Require(!rows.at("service_body").contains("source") &&
           dispatch.at("chain").at("tail_chain").at("supervisor_entries") ==
-              Json::array({rows.at("service_body").at("va")}), dispatch.dump());
+              Json::array({rows.at("service_body").at("va"), rows.at("terminal_service").at("va"),
+                           rows.at("prefixed_service").at("va")}), dispatch.dump());
   Require(rows.at("increment").contains("source") &&
           dispatch.at("chain").at("tail_chain").at("verified_leaf_entries") ==
               Json::array({rows.at("increment").at("va")}), dispatch.dump());
@@ -427,7 +437,8 @@ void RedirectedCalls(const string& cli, const string& compiler) {
   }
   string addresses;
   for (const auto* name : {"origin", "divert", "landing", "reply", "entry", "unchecked", "bridge",
-                           "outside", "handoff", "increment", "to_service", "service_body"})
+                           "outside", "handoff", "increment", "to_service", "service_body",
+                           "to_terminal", "terminal_service", "to_prefixed", "prefixed_service"})
     addresses += string("constexpr u64 ") + name + " = " + rows.at(name).at("va").dump() + "ull;\n";
   Write("redirect.cc", "#include <cstdio>\nusing u32 = unsigned;\nusing u64 = unsigned long long;\n" + addresses + R"(
 constexpr u64 complete = entry + 20;
@@ -657,6 +668,35 @@ int main() {
     catch (Service::Fault e) { if (mode != 5 || e.pc != service_body + 4) return 34; }
     if (service.requests != (mode == 6 ? 2 : 1) || state.x30 != 91 ||
         service.redirects != (mode == 3 || mode == 6)) return 35;
+  }
+  struct Terminal : Trials {
+    unsigned tails = 0, services = 0;
+    void observe_tail_transfer(const State& state, u64 pc, u64 target) {
+      if (state.x30 != complete || ++tails != 1 ||
+          (limit ? pc != to_terminal || target != terminal_service
+                 : pc != to_prefixed || target != prefixed_service)) throw 36;
+    }
+    Reply supervisor_with_resume(State& state, u64 pc, unsigned immediate) {
+      if (++services != 1 || state.x30 != complete ||
+          (limit ? pc != terminal_service || immediate != 65535 || state.x8
+                 : pc != prefixed_service + 4 || immediate || state.x8 != 19)) throw 37;
+      state.x30 = 77;
+      return {limit != 0, limit == 2 ? pc + 4 : 0};
+    }
+    void redirect(State& state, u64 pc, u64 dest) {
+      if (state.x30 != 77 || ++redirects != 1 || pc != terminal_service ||
+          dest != (limit == 2 ? pc + 4 : 0)) throw 38;
+    }
+  };
+  for (unsigned mode = 0; mode < 3; ++mode) {
+    Terminal host{{mode}};
+    State state;
+    const auto result = open_tail_chain(state, host, mode ? to_terminal : to_prefixed);
+    if (host.tails != 1 || host.services != 1 || state.x30 != 77 ||
+        host.redirects != unsigned(mode != 0) || result.terminal_target) return 39;
+    if (!mode && result.completion != OpenChainEnd::Stopped) return 40;
+    if (mode && (!result.missed || result.destination != (mode == 2 ? terminal_service + 4 : 0)))
+      return 41;
   }
   Observer faulty;
   faulty.next = 0;

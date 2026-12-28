@@ -3918,7 +3918,8 @@ native::Result Render(const native::StructuredFunction& function) {
           open->requests_verified = true;
           open->completions_verified = !cleanups && !cleanup_body;
           open->entry = state_checks.Evidence();
-          open->paths = std::move(state_checks).Finish();
+          open->paths = std::move(state_checks).Finish(
+              supervisor_events ? &open->terminal_supervisor : nullptr);
           // The site cursor and Request bind each terminal to its own
           // physical transfer. Cross-check the emitted routes against the
           // settled path proof after all backedge withdrawals.

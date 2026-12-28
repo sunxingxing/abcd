@@ -1066,7 +1066,8 @@ std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t ind
   auto* source = std::get_if<Source>(&result);
   const auto& paths = proof.paths;
   if (!source || source->text.empty() || !proof.completions_verified ||
-      !paths.returns || paths.requests || paths.reachable != paths.matched ||
+      (!paths.returns && !(supervisor && proof.terminal_supervisor)) ||
+      paths.requests || paths.reachable != paths.matched ||
       paths.unresolved_local_exits || paths.ordered_fault_steps != paths.memory_steps) return {};
   return artifact::OpenTailLeaf{std::move(source->text), supervisor};
 }

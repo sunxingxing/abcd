@@ -370,11 +370,18 @@ class OpenStateChecks {
   artifact::OpenEntryEvidence Evidence() const {
     return order_.Valid() ? evidence_ : artifact::OpenEntryEvidence{};
   }
-  artifact::OpenPathEvidence Finish() && {
+  artifact::OpenPathEvidence Finish(bool* terminal_supervisor = nullptr) && {
+    if (terminal_supervisor) *terminal_supervisor = false;
     if (steps_.empty() || !order_.Finish()) return {};
-    return native::VerifyOpenPaths(graph_, steps_, [&](std::size_t site, const native::Point& point) {
+    auto paths = native::VerifyOpenPaths(graph_, steps_, [&](std::size_t site, const native::Point& point) {
       return MatchesControlStep(Word(site), site, point);
     });
+    // Supervisor() only accepts a final SVC as a region exit. Query the
+    // settled step after all backedge withdrawals, never the decode flag.
+    if (terminal_supervisor && paths.reachable && paths.matched == paths.reachable)
+      *terminal_supervisor = steps_.back().supervisor_checked &&
+                             steps_.back().state == native::OpenStep::kReached;
+    return paths;
   }
 
  private:

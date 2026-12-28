@@ -1580,8 +1580,34 @@ void TestOpenControlReplay() {
     CHECK(!proof.Supervisor(1));
     graph[1].operation->op = Op::kRegionExit;
     CHECK(proof.Supervisor(1));
-    const auto paths = std::move(proof).Finish();
+    bool terminal = false;
+    const auto paths = std::move(proof).Finish(&terminal);
     CHECK(paths.matched == 2 && paths.reachable == 2 && !paths.unresolved_local_exits);
+    CHECK(terminal && !paths.returns && !paths.requests);
+    arm64::OpenStateChecks missing(code, graph, 0);
+    CHECK(missing.Supervisor(1));
+    std::move(missing).Finish(&terminal);
+    CHECK(!terminal);
+    // The taken edge reaches the service before the other predecessor
+    // withdraws its proof. An unverified region boundary is not a service.
+    std::array<native::Point, 3> fork;
+    fork[0].operation = std::get<native::Operation>(arm64::Baseline(0xb4000040, 0));
+    fork[0].target = 2;
+    fork[1].operation = std::get<native::Operation>(arm64::Baseline(0xd2800021, 4));
+    fork[2].operation = graph[1].operation;
+    const std::uint8_t image[]{0x40, 0, 0, 0xb4, 0x21, 0, 0x80, 0xd2, 0xe1, 0xff, 0x1f, 0xd4};
+    const auto handoff = [&](bool valid, bool checked) {
+      arm64::OpenStateChecks checks(image, fork, 0);
+      checks.Record(0);
+      if (valid) checks.Record(1);
+      if (checked) CHECK(checks.Supervisor(2));
+      bool witness = true;
+      std::move(checks).Finish(&witness);
+      return witness;
+    };
+    CHECK(handoff(true, true));
+    CHECK(!handoff(false, true));
+    CHECK(!handoff(true, false));
     arm64::OpenStateChecks overflow(code, graph, UINT64_MAX - 3);
     CHECK(!overflow.Supervisor(0));
   }

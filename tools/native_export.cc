@@ -1453,7 +1453,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               const bool closed = row.contains("source") && row.contains("call_summary") &&
                   row.at("call_summary").at("calls").empty() &&
                   row.at("call_summary").at("open_control") == false;
-              if (!closed && !row.contains("entry_region")) continue;
+              // A lone service request has no preceding entry region.
+              // Existing open adapters already have their own dispatch.
+              if (row.contains("open_adapter")) continue;
               auto leaf = backend.RecoverOpenLeaf(id);
               if (!leaf || (!closed && !leaf->requires_supervisor)) continue;
               const auto address = row.at("va").get<std::uint64_t>();
