@@ -681,6 +681,13 @@ struct ReadingInput {
   std::size_t call_offset, definition_offset;
   unsigned reg, bits;
   std::string expression;
+  enum class Evaluation { kAtDefinition, kAfterReturn, kImmutable };
+  Evaluation evaluation = Evaluation::kAtDefinition;
+};
+// Byte positions after the target and statement in this reading body.
+// Neither position has meaning in the executable adapter.
+struct ReadingCallPosition {
+  std::size_t call_offset, position, end, call_index, inputs_end;
 };
 struct RecoveryEvidence {
   CallSummary summary;
@@ -690,6 +697,7 @@ struct RecoveryEvidence {
   // closed Source or an input to ABI inference.
   std::string open_body;
   std::vector<ReadingInput> reading_inputs;
+  std::vector<ReadingCallPosition> reading_positions;
   // Use only this emission's own summary. A different image can have
   // exactly the same counts and still have unrelated call targets.
   bool HasOpenRelation() const {

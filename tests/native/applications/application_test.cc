@@ -683,8 +683,18 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
           const auto id = entry->at("id").get<string>();
           const auto key = entry->contains("stateful_interface") ? "stateful_interface" : "scalar_projection";
           const auto& text = row.at("reading_text").get_ref<const string&>();
+          const auto marker = "site=+" + view.at("byte_offset").dump() + ");";
+          const auto end = text.find(marker);
+          Require(end != string::npos && Count(text, marker) == 1, view.dump());
+          const auto start = text.rfind('\n', end) + 1;
+          const auto line = text.substr(start, end - start);
+          const auto& shape = entry->at(key);
+          const auto result = " // on normal return -> reg[" + shape.at("result_register").dump() +
+                              "]:" + shape.at("result_bits").dump();
+          Require(text.compare(end + marker.size(), result.size(), result) == 0, line);
           Require(view.at("function") == call.at("function") && view.at("entry_interface") == key &&
-                  Count(text, "// +" + view.at("byte_offset").dump() + " " + id + "(") == 1, view.dump());
+                  line.find(id + "[") != string::npos && line.find("](") != string::npos &&
+                  line.ends_with("), s, "), line);
           if (view.contains("input_origins")) {
             std::set<unsigned> seen;
             for (const auto& origin : view.at("input_origins")) {
@@ -695,6 +705,12 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
               });
               Require(input != inputs.end() && seen.insert(reg).second &&
                       origin.at("definition_offset") < view.at("byte_offset"), origin.dump());
+              const auto evaluation = origin.at("evaluation").get<string>();
+              const auto anchor = evaluation == "normal_return" ? "after_return(+" : "at(+";
+              Require((evaluation == "immutable" ||
+                       ((evaluation == "normal_return" || evaluation == "definition") &&
+                        line.find(anchor + origin.at("definition_offset").dump()) != string::npos)) &&
+                      line.find(origin.value("expression", "")) != string::npos, line);
               const auto bits = origin.at("definition_bits").get<unsigned>();
               const auto width = input->at("bits").get<unsigned>();
               Require((bits == 32 || bits == 64) && origin.value("conversion", "") ==

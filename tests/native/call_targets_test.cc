@@ -60,6 +60,7 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("computed_input", "blr x3\nldr w0,[x4,#8]\nadd w2,w5,#3\nbl sum_leaf\nret") +
       Function("kill_input", "mov w2,#5\nblr x3\nbl sum_leaf\nret") +
       Function("merge_input", "blr x3\ncbz w1,1f\nmov w2,#3\nb 2f\n1: mov w2,#7\n2: bl sum_leaf\nret") +
+      Function("twice_input", "blr x3\nmov w2,#3\nbl sum_leaf\nmov w2,#5\nbl sum_leaf\nret") +
       Function("before_leaf", "blr x3\nbl sum_leaf\nret") +
       Function("sum_leaf", "add w0,w0,w2\nret") +
       Function("after_leaf", "blr x3\nbl sum_leaf\nret") +
@@ -88,27 +89,30 @@ void ReadingControl(const Tools& tools, bool big) {
             edges.back().value("entry_interface", "") == "scalar_projection" &&
             !row.at("call_summary").at("calls").back().contains("entry_interface"), row.dump());
     const auto text = body(name);
-    Require(text.find("// +4 " + leaf.at("id").get<string>() +
-                      "(reg[0]:32 <- low32(s.x0 after normal return @+0), reg[2]:32) on normal return -> reg[0]:32") != string::npos, text);
+    Require(text.find(leaf.at("id").get<string>() +
+                      "[sum_leaf](low32(after_return(+0, s.x0)), reg[2]:32), s, site=+4);"
+                      " // on normal return -> reg[0]:32") != string::npos, text);
   }
+  const auto twice = body("twice_input");
+  const auto second = twice.find(", 5u), s, site=+16);");
+  Require(second != string::npos && twice.find(", 3u), s, site=+8);") < second, twice);
   Require(body("before_leaf") == body("after_leaf"), "callee order affected reading");
   const auto copy = body("copy_input");
   const auto computed = body("computed_input");
-  Require(computed.find("read 32 at s.x4 + 8ull @+4") != string::npos &&
-          computed.find("u32(u32(s.x5) + 3u) @+8") != string::npos, computed);
+  Require(computed.find("[sum_leaf](at(+4, read_u32(s.x4 + 8ull)), "
+                        "at(+8, u32(u32(s.x5) + 3u))), s, site=+12);") != string::npos, computed);
   const auto wide = body("wide_input");
-  Require(wide.find("reg[2]:64 <- zero_extend64(7u @+4)") != string::npos, wide);
+  Require(wide.find("[wide_leaf](after_return(+0, s.x0), zero_extend64(7u))") != string::npos, wide);
   const auto& origins = rows.at("wide_input").at("reading").at("calls").back().at("input_origins");
   Require(origins.size() == 2 && origins.at(1).at("register") == 2 &&
           origins.at(1).at("definition_offset") == 4 && origins.at(1).at("definition_bits") == 32 &&
           origins.at(1).at("conversion") == "zero_extend64", origins.dump());
-  Require(copy.find("reg[2]:32 <- u32(x0_after_call1) @+4") != string::npos &&
-          copy.find("reg[0]:32 <- stack read 32 at SP+8 @+8") != string::npos, copy);
+  Require(copy.find("[sum_leaf](at(+8, read_u32(s.sp + 8ull)), u32(x0_after_call1)), s, site=+12)") != string::npos, copy);
   for (const auto name : {"kill_input", "merge_input"}) {
     const auto text = body(name);
-    Require(text.find("reg[2]:32 <-") == string::npos, text);
+    Require(text.find(", reg[2]:32), s, site=") != string::npos, text);
   }
-  Require(body("caller").find("Local entry projections") == string::npos, "refused target projected");
+  Require(body("caller").find("[opaque], s, site=") != string::npos, "refused target projected");
   Require(child.find("normal_return_of(s.x1") < child.find("s.store_") &&
           child.find("s.store_") < child.find("return_to(s.x30"), child);
   const auto caller = body("caller");

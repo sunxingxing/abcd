@@ -2840,29 +2840,33 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
     const auto bits = op.op == Op::kCall ? 64u : op.bits;
     if (bits != 32 && bits != 64) continue;
     const auto* binding = bindings.empty() ? nullptr : &bindings[index];
+    using Evaluation = artifact::ReadingInput::Evaluation;
+    auto evaluation = Evaluation::kAtDefinition;
     string expression;
     if (binding && binding->initialize && binding->destination == it->definition) {
       expression = LocalRead(function, it->definition, bits);
+      evaluation = Evaluation::kImmutable;
     } else if (op.op == Op::kCall) {
-      expression = Reg(it->reg, bits) + " after normal return";
+      expression = Reg(it->reg, bits);
+      evaluation = Evaluation::kAfterReturn;
     } else if (op.RegisterMove(kRegisters.zero)) {
       expression = binding && binding->right ? LocalRead(function, binding->right, bits)
                                               : Reg(op.right, bits);
+      if (binding && binding->right && binding->right <= bindings.size()) {
+        const auto& input = bindings[binding->right - 1];
+        if (input.initialize && !input.reuse_name && !input.inline_next)
+          evaluation = Evaluation::kImmutable;
+      }
     } else if (op.op == Op::kConstant && !op.symbolic_pc) {
       expression = Constant(op.value, bits);
+      evaluation = Evaluation::kImmutable;
     } else if (op.op == Op::kLoad && op.PlainScalarTransfer() &&
                op.memory.mode == native::AddressMode::kOffset && !op.memory.discard_result) {
       const auto delta = op.AccessDisplacement();
-      if (op.memory.sign) expression = "signed ";
-      if (op.memory.stack) expression += "stack ";
-      expression += "read " + to_string(op.memory.bits) + " at ";
-      if (op.memory.stack) {
-        expression += string("SP") + (delta < 0 ? "" : "+") + to_string(delta);
-      } else {
-        const auto base = binding && binding->right ? LocalRead(function, binding->right, 64)
-                                                     : Reg(op.left, 64);
-        expression += Adjusted(base, delta);
-      }
+      const auto base = op.memory.stack ? string("s.sp")
+          : binding && binding->right ? LocalRead(function, binding->right, 64) : Reg(op.left, 64);
+      expression = string(op.memory.sign ? "read_s" : "read_u") + to_string(op.memory.bits) +
+                   "(" + Adjusted(base, delta) + ")";
     } else if ((native::ScalarBinding::PlainBinary(op, kRegisters) || op.op == Op::kUnsignedField) &&
                (!index || bindings.empty() || !bindings[index - 1].inline_next)) {
       // Reuse the scalar renderer without disturbing the main traversal's
@@ -2871,7 +2875,7 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
       expression = Assignment(op, local, index, 0, nullptr, true);
       if (!expression.empty() && bits == 32) expression = "u32(" + expression + ")";
     }
-    origins.output.push_back({offset, point.Word(index) * 4, it->reg, bits, std::move(expression)});
+    origins.output.push_back({offset, point.Word(index) * 4, it->reg, bits, std::move(expression), evaluation});
   }
 }
 
@@ -3628,7 +3632,14 @@ native::Result Render(const native::StructuredFunction& function) {
             if (argument_arrays.entries & (1u << shape.base))
               declarations += DeclareArray(shape.base, shape.stride);
         }
-        if (!declarations.empty()) body.insert(prologue, declarations);
+        if (!declarations.empty()) {
+          body.insert(prologue, declarations);
+          if (plan.reading_origins)
+            for (auto& site : plan.reading_origins->positions) {
+              site.position += declarations.size();
+              site.end += declarations.size();
+            }
+        }
         Source source{std::move(body), count, cleanups ? cleanups->edges.size() : 0,
                       plan.scalars.interface_facts};
         source.address_arrays = argument_arrays.entries;
@@ -3918,9 +3929,16 @@ native::Result Render(const native::StructuredFunction& function) {
             body += ']';
           }
         } else body += Constant(call->address->value, 64);
+        const auto position = body.size();
         body += ", s, site=+";
         append_number(offset);
-        body += ");\n";
+        body += ");";
+        if (plan.reading_origins && call->function)
+          plan.reading_origins->positions.push_back({
+              offset, position, body.size(),
+              static_cast<std::size_t>(call - plan.reading_calls.begin()),
+              plan.reading_origins->output.size()});
+        body += '\n';
         if (!call->tail && !plan.scalars.bindings.empty()) {
           const auto& observation = plan.scalars.bindings[i];
           if (observation.call_result_bits && observation.destination)

@@ -548,6 +548,7 @@ struct SubobjectUse {
 // producer sites before the workspace expires. No contract flows back.
 struct ReadingOrigins {
   std::vector<artifact::ReadingInput>& output;
+  std::vector<artifact::ReadingCallPosition>& positions;
   std::vector<LocalArgument> producers{};
 };
 struct ControlLayout {

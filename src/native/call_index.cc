@@ -1008,7 +1008,7 @@ void CallIndex::ReadControl(std::size_t index, const Flow& flow,
   // planner. Each opaque call observes the old state and kills all names.
   // The ABI suggests a register to observe after a normal response.
   // Its contents are unconstrained, including when the callee returns void.
-  ReadingOrigins origins{evidence.reading_inputs};
+  ReadingOrigins origins{evidence.reading_inputs, evidence.reading_positions};
   layout.reading_origins = &origins;
   layout.reading_register = reading_.result;
   layout.scalars = PlanScalarJoins(flow, target_.roles, reading_, {}, {}, &layout);
@@ -1020,8 +1020,10 @@ void CallIndex::ReadControl(std::size_t index, const Flow& flow,
   auto rendered = target_.render({flow.graph, layout, flow.instructions, target_.data_order});
   if (auto* source = std::get_if<Source>(&rendered))
     evidence.reading = std::move(source->text);
-  else
+  else {
     evidence.reading_inputs.clear();
+    evidence.reading_positions.clear();
+  }
 }
 
 Result CallIndex::Recover(std::size_t index, std::vector<artifact::FunctionArgument>* arguments,
