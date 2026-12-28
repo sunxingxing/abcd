@@ -1326,6 +1326,18 @@ void TestSharedReturnPath() {
 
 void TestOpenOperandEvidence() {
   using arm64::MatchesStateStep;
+  for (unsigned wide : {0u, 1u}) for (unsigned invert : {0u, 1u})
+    for (unsigned shift = 0; shift < 4; ++shift) for (unsigned dst : {1u, 31u}) {
+      const auto distance = wide ? 63u : 31u;
+      const auto word = 0x6a020020u | (wide << 31) | (shift << 22) | (invert << 21) |
+                        (distance << 10) | dst;
+      auto op = std::get<native::Operation>(arm64::Baseline(word, 0));
+      CHECK(MatchesStateStep(word, op));
+      for (unsigned bit : {0u, 5u, 10u, 16u, 21u, 22u, 29u, 30u, 31u})
+        CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+      op.flags = false;
+      CHECK(!MatchesStateStep(word, op));
+    }
   const auto decode = [](std::uint32_t word) {
     return std::get<native::Operation>(arm64::Baseline(word, 0));
   };

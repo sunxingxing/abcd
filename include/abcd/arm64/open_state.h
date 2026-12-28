@@ -162,24 +162,29 @@ inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
   if ((word & 0x1f800000u) == 0x12000000u) return MatchesLogicalMask(word, op);
   if ((word & 0x1f800000u) == 0x13000000u) return MatchesFieldTransfer(word, op);
   if ((word & 0x1f000000u) == 0x1a000000u) return MatchesRegisterStep(word, op);
+  // Logical shifted registers encode flag publication in opc, separately
+  // from inversion of the shifted input. TST discards Rd but still sets NZCV.
+  if (!op.immediate && (word & 0x1f000000u) == 0x0a000000u) {
+    const auto kind = (word >> 29) & 3;
+    const bool invert = word & (1u << 21);
+    const auto expected = kind == 1 ? (invert ? Op::kOrNot : Op::kOr)
+                        : kind == 2 ? (invert ? Op::kXorNot : Op::kXor)
+                                    : (invert ? Op::kAndNot : Op::kAnd);
+    // ORR of two zero registers is normalized to a literal before lifting.
+    if (op.op == Op::kConstant)
+      return !op.flags && !op.value && (word & 0x7fffffe0u) == 0x2a1f03e0u;
+    return op.flags == (kind == 3) && op.op == expected && op.left == ((word >> 5) & 31) &&
+           op.right == ((word >> 16) & 31) && op.distance == ((word >> 10) & 63) &&
+           op.distance < op.bits && unsigned(op.shift) == ((word >> 22) & 3);
+  }
   if (op.flags && op.op != Op::kAdd && op.op != Op::kSub) return false;
   if ((word & 0x7f800000u) == 0x72800000u) {
     const auto shift = ((word >> 21) & 3) * 16;
     return op.op == Op::kInsert && op.distance == shift && shift < op.bits &&
            op.value == (std::uint64_t{(word >> 5) & 65535} << shift);
   }
-  // ORR of two zero registers is normalized to a literal before lifting.
-  if (op.op == Op::kConstant && !op.value && (word & 0x7fffffe0u) == 0x2a1f03e0u)
-    return true;
   // Shifted operands name ZR, not SP. Do not accept an immediate, a
   // normalized copy from another encoding or a narrowed shift count.
-  if (!op.immediate && (word & 0x1f000000u) == 0x0a000000u) {
-    constexpr Op logical[]{Op::kAnd, Op::kAndNot, Op::kOr, Op::kOrNot, Op::kXor, Op::kXorNot};
-    const auto kind = (word >> 29) & 3;
-    return kind < 3 && op.op == logical[2 * kind + ((word >> 21) & 1)] && op.left == ((word >> 5) & 31) &&
-           op.right == ((word >> 16) & 31) && op.distance == ((word >> 10) & 63) &&
-           op.distance < op.bits && unsigned(op.shift) == ((word >> 22) & 3);
-  }
   if (!op.immediate && (word & 0x1f200000u) == 0x0b000000u)
     return op.flags == bool(word & (1u << 29)) &&
            op.op == ((word & (1u << 30)) ? Op::kSub : Op::kAdd) &&

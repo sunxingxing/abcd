@@ -945,6 +945,8 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("compare_base", "blr x3\ncmp x1,x2\nstr w4,[x1],#4\ncsel x0,x4,x5,lo\nret") +
       Function("compare_saved", "blr x3\nldr w8,[x6]\nsubs w8,w8,w9\nb.hs 1f\nmov x0,x4\n1: ret") +
       Function("mask_select", "blr x3\ntst w2,#3\nmov w1,#7\ncsel x0,x4,x5,ne\nret") +
+      Function("reply_flags", "mov x8,x30\nblr x3\nbics w2,w2,w9,lsl #1\nblr x3\n"
+               "tst x2,x9,lsr #1\nmov x30,x8\nret") +
       Function("mask_overwrite", "blr x3\ntst x2,x5\nmov w5,#1\ncsel x0,x4,x5,ne\nret") +
       Function("compare_before", "cmp w1,w2\nblr x3\ncsel w0,w4,w5,lo\nret") +
       Function("only_read", "ldr x0,[x1]\nret") +
@@ -1075,16 +1077,22 @@ int main() {
           saved.find("sub_flags(s, value2, u32(s.x9))") != string::npos &&
           saved.find("s.c") == string::npos, saved);
   const auto mask = read_view("mask_select");
+  const auto& flags = rows.at("reply_flags");
+  const auto& flags_boundary = flags.at("semantic_verification").at("call_boundary");
+  Require(flags_boundary.contains("terminal_fault_relation") && flags_boundary.at("sites") == 2 &&
+          flags_boundary.at("normal_paths").at("matched_steps") == 7, flags_boundary.dump());
+  const auto flags_body = Read(fs::path("locals-out") / flags.at("open_adapter").at("path").get<string>());
   Require(mask.find("(u32(s.x2) & 3u) != 0") != string::npos &&
           read_view("mask_overwrite").find("!s.z") != string::npos, mask);
   // Execute the actual reading projections against a replacement callback.
   // The load can fault. A carried subtraction must use its old input once.
   Write("conditions.cc", R"(
+#include <cstdio>
 using u32 = unsigned;
 using u64 = unsigned long long;
 struct State {
   u64 x0=17,x1=0,x2=0,x3=7,x4=41,x5=51,x6=0,x8=0,x9=0,x30=9;
-  bool c=false,z=false;
+  bool c=false,z=false,n=false,v=false;
   template<unsigned> u32 load_le(u64, bool, bool);
 };
 static u32 input, other, loads, returns;
@@ -1104,7 +1112,36 @@ State normal_return_of(u64 target, State s, unsigned at) {
   return s;
 }
 void sub_flags(State& s, u32 a, u32 b) { s.c = a >= b; s.z = a == b; }
-void logical_flags(State& s, u32 value) { s.z = !value; }
+template<class T> void logical_flags(State& s, T value) {
+  s.n = value >> (sizeof(T)*8-1); s.z = !value; s.c = s.v = false;
+}
+void observe_flags(const State& s) {
+  const u64 nzcv = u64(s.n)<<31 | u64(s.z)<<30 | u64(s.c)<<29 | u64(s.v)<<28;
+  const u64 pair[]{s.x2, nzcv};
+  if (std::fwrite(pair, sizeof(pair), 1, stdout) != 1) throw 12;
+}
+struct Env {
+  unsigned calls=0;
+  bool call(State& s, u64 pc, u64 target) {
+    if (target != 7 || s.x30 != pc+4 || ++calls > 2) throw 8;
+    if (calls == 2) {
+      const u32 expected = input & ~(other*2u);
+      if (s.x2 != expected || s.n != (expected >> 31) || s.z != !expected || s.c || s.v) throw 9;
+      observe_flags(s);
+    }
+    s.c = s.v = true;
+    s.x2 = 0xffffffff00000000ull | input;
+    s.x9 = calls == 1 ? other : u64(other)<<32;
+    return true;
+  }
+  void return_to(State& s, u64 target) {
+    if (target != 9 || target != s.x30 || ++returns != 1) throw 10;
+    observe_flags(s);
+  }
+};
+void flags_after_reply(State& s, Env& env) {
+)" + flags_body + R"(
+}
 void return_to(u64 target, State s) {
   if (target != 9 || ++returns != 1) throw 4;
   result = s;
@@ -1121,6 +1158,13 @@ int main() {
   constexpr u32 words[] = {0,1,2,3,4,0x7fffffff,0x80000000,0xffffffff};
   for (u32 a : words) for (u32 b : words) {
     input = a; other = b; returns = loads = 0;
+    Env env;
+    State state;
+    flags_after_reply(state, env);
+    const u64 bits = 0xffffffff00000000ull | a;
+    if (env.calls != 2 || returns != 1 || state.x2 != bits || state.n || state.c || state.v ||
+        state.z != !(bits & (u64(b)<<31))) return 11;
+    returns = 0;
     compare({});
     if (!returns || !loads || result.x0 != (a < b ? 41 : 17) ||
         result.x8 != a - b || result.c != (a >= b) || result.z != (a == b)) return 5;
@@ -1136,7 +1180,62 @@ int main() {
 )");
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "conditions.cc", "-o", "conditions.o"});
   RunChecked({compiler, "conditions.o", "-o", "conditions"});
-  RunChecked({"./conditions"});
+  const auto host_flags = RunChecked({"./conditions"});
+  Require(host_flags.size() == 64 * 32, "missing callback flag observations");
+  if (cli_fixture::Available("qemu-aarch64")) {
+    // Link the same object used for recovery. Observe NZCV before the
+    // second callback overwrites its inputs and at the original return.
+    Assemble("flags_driver", R"(
+.text
+.global flags_entry
+flags_entry:
+  sub sp,sp,#2048
+  mov x11,sp
+  adr x3,callback
+  adr x12,words
+  adr x14,words_end
+1:
+  ldr w4,[x12],#4
+  adr x13,words
+2:
+  ldr w5,[x13],#4
+  mov x7,#0
+  bl reply_flags
+  mrs x10,nzcv
+  stp x2,x10,[x11],#16
+  cmp x13,x14
+  b.ne 2b
+  cmp x12,x14
+  b.ne 1b
+  mov x0,#1
+  mov x1,sp
+  mov x2,#2048
+  mov x8,#64
+  svc #0
+  mov x0,#0
+  mov x8,#93
+  svc #0
+callback:
+  cbnz x7,3f
+  mov x7,#1
+  mov x9,x5
+  b 4f
+3:
+  mrs x10,nzcv
+  stp x2,x10,[x11],#16
+  lsl x9,x5,#32
+4:
+  orr x2,x4,#0xffffffff00000000
+  mov x10,#0x30000000
+  msr nzcv,x10
+  ret
+.section .rodata
+words: .word 0,1,2,3,4,0x7fffffff,0x80000000,0xffffffff
+words_end:
+)");
+    RunChecked({"aarch64-linux-gnu-ld", "-e", "flags_entry", "flags_driver.o", "locals.o", "-o", "flags"});
+    Require(RunChecked({"qemu-aarch64", "./flags"}) == host_flags, "callback register or NZCV mismatch");
+  }
   Require(memory.find("s.x1 < s.x2") != string::npos &&
           memory.find("sub_flags(") < memory.find("store_pair_le") &&
           memory.find("store_pair_le") < memory.find("load_pair_le") &&
