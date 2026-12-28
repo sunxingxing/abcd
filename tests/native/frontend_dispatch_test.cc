@@ -386,9 +386,10 @@ void RedirectedCalls(const string& cli, const string& compiler) {
   // intact. The second resumes normally after destroying that register.
   Assemble("redirect", Function("origin", "mov x5,x30\nblr x3\nmov x0,#99\nret") +
       Function("divert", "mov x19,#23\nstr x19,[x1]\nadr x3,reply\nadr x8,landing\nbr x8") +
-      Function("landing", "mov x6,x30\nblr x3\nmov x7,x30\nldr x0,[x2]\nadd x0,x0,x19\nmov x30,x5\nret") +
+      Function("landing", "mov x6,x30\nblr x3\nmov x7,x30\nldr x0,[x2]\nadd x0,x0,x19\n"
+               "bfi x0,x19,#8,#8\nsbfx w0,w0,#0,#13\nsbfiz x0,x0,#2,#13\nmov x30,x5\nret") +
       Function("reply", "mov x8,x30\nmov x30,#123\nadd x19,x19,#4\nbr x8") +
-      Function("unchecked", "blr x3\nsbfx x0,x0,#3,#9\nret") +
+      Function("unchecked", "blr x3\nextr x0,x0,x1,#9\nret") +
       Function("entry", "sub sp,sp,#48\nmov x1,sp\nmov x2,sp\nadr x3,divert\n"
                         "bl origin\nstr x0,[sp,#8]\nstp x6,x7,[sp,#16]\nstp x19,x30,[sp,#32]\n"
                            "mov x0,#1\nmov x1,sp\nmov x2,#48\nmov x8,#64\nsvc #0\n"
@@ -412,7 +413,7 @@ void RedirectedCalls(const string& cli, const string& compiler) {
   string addresses;
   for (const auto* name : {"origin", "divert", "landing", "reply", "entry", "unchecked"})
     addresses += string("constexpr u64 ") + name + " = " + rows.at(name).at("va").dump() + "ull;\n";
-  Write("redirect.cc", "#include <cstdio>\nusing u64 = unsigned long long;\n" + addresses + R"(
+  Write("redirect.cc", "#include <cstdio>\nusing u32 = unsigned;\nusing u64 = unsigned long long;\n" + addresses + R"(
 constexpr u64 complete = entry + 20;
 struct State {
   u64 x0=0, x1=8, x2=8, x3=divert, x5=0, x6=0, x7=0, x19=0, x30=complete, memory=0;
@@ -510,7 +511,7 @@ int main() {
     env.next = 0;
     if (!dispatch(s, env, destination)) return 2;
   }
-  if (env.reads != 2 || env.redirects != 1 || env.returns != 1 || s.memory != 23 || s.x0 != 50 ||
+  if (env.reads != 2 || env.redirects != 1 || env.returns != 1 || s.memory != 23 || s.x0 != u64(-4920) ||
       s.x6 != origin+8 || s.x7 != 123 || s.x19 != 27 || s.x30 != complete) return 3;
   struct Observer : Environment {
     void redirect(State&, u64 pc, u64 dest) {
@@ -755,7 +756,8 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       "add w9,w19,w9\nadd w0,w9,#1\nmov x9,xzr\nret") +
       // A signed field extraction is outside the current state proof.
       // A verified call followed by an unchecked step cannot seal the body.
-      Function("unchecked_suffix", "blr x3\nsbfx x0,x0,#3,#9\nret") +
+      Function("unchecked_suffix", "blr x3\nextr x0,x0,x1,#9\nret") +
+      Function("signed_suffix", "blr x3\nsbfx x0,x0,#3,#9\nret") +
       Function("vector_run", "blr x3\nstp q0,q1,[x4,#16]\nstp q0,q1,[x4,#48]\n"
                "stp q0,q1,[x4,#80]\nstp q0,q1,[x4,#112]\nret") +
       Function("vector_entry", "blr x3\ncbz x0,1f\nstp q0,q1,[x4,#16]\n"
@@ -2250,6 +2252,9 @@ int main() {
           after.find("sub_flags(") != string::npos && before.find("!s.c") != string::npos &&
           before.find("u32(s.x1) < u32(s.x2)") == string::npos, after + before);
   const auto& suffix = rows.at("unchecked_suffix");
+  const auto& signed_suffix = rows.at("signed_suffix").at("semantic_verification");
+  Require(signed_suffix.at("call_boundary").contains("terminal_fault_relation") &&
+          signed_suffix.at("strict") == false, signed_suffix.dump());
   const auto& checked = rows.at("checked_suffix").at("semantic_verification");
   Require(checked.at("call_boundary").contains("adapter_relation") &&
           checked.at("strict") == false, checked.dump());

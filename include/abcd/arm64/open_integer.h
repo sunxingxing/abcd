@@ -93,9 +93,17 @@ inline bool MatchesRegisterStep(std::uint32_t word, const native::Operation& op)
   }
 }
 
-// UBFM aliases share one non-wrapping source and destination interval.
-inline bool MatchesUnsignedField(std::uint32_t word, const native::Operation& op) {
-  if (op.op != native::Op::kUnsignedField || op.flags || op.immediate ||
+// Reconstruct the encoding from the normalized transfer. The opcode
+// determines sign fill, preservation of the old destination, or zero fill.
+inline bool MatchesFieldTransfer(std::uint32_t word, const native::Operation& op) {
+  unsigned opcode;
+  switch (op.op) {
+    case native::Op::kSignedField: opcode = 0; break;
+    case native::Op::kMergeField: opcode = 1; break;
+    case native::Op::kUnsignedField: opcode = 2; break;
+    default: return false;
+  }
+  if (((word >> 29) & 3) != opcode || op.flags || op.immediate ||
       op.left != ((word >> 5) & 31) || ((word >> 22) & 1) != (word >> 31)) return false;
   const auto& field = op.field;
   if (!field.width || (field.source && field.destination) ||

@@ -1326,6 +1326,24 @@ void TestOpenOperandEvidence() {
     CHECK(!MatchesStateStep(word, op));
   }
   CHECK(!MatchesStateStep(0x5ac00c20u, decode(0x5ac00820u)));
+  // Every legal interval including full-width, shifted and wrapping aliases.
+  for (unsigned bits : {32u, 64u}) {
+    for (unsigned kind = 0; kind < 3; ++kind) {
+      for (unsigned rotate = 0; rotate < bits; ++rotate) {
+        for (unsigned last = 0; last < bits; ++last) {
+          const auto word = (bits == 64 ? 0x93400020u : 0x13000020u) |
+                            (kind << 29) | (rotate << 16) | (last << 10);
+          auto op = decode(word);
+          CHECK(MatchesStateStep(word, op));
+          for (unsigned bit : {0u, 5u, 10u, 16u, 22u, 29u, 30u, 31u})
+            CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+          CHECK(!MatchesStateStep(word | (3u << 29), op));
+          op.field.width = 0;
+          CHECK(!MatchesStateStep(word, op));
+        }
+      }
+    }
+  }
   for (auto word : {0x39801060u, 0x39c01060u, 0x79800460u, 0x79c00460u,
                     0xb9800460u, 0xb8a47860u, 0x69400460u, 0x68c10460u}) {
     auto op = decode(word);
