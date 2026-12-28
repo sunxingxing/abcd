@@ -628,6 +628,10 @@ void ReadingLocals(const string& cli, const string& compiler) {
       Function("word_reset", "ldr w9,[x6]\nmov w9,w9\nblr x3\nlsl x1,x9,#2\nret") +
       Function("reload_target", "ldr x8,[sp,#16]\nblr x8\nldr x8,[sp,#16]\nblr x8\nret") +
       Function("link_target", "ldr x30,[sp,#8]\nblr x30\nret") +
+      Function("slot_reply", "blr x3\nldr w8,[sp,#12]\nadd w4,w8,w0\nstr w4,[sp,#12]\nret") +
+      Function("reply_slot", "blr x3\nldur x8,[sp,#-8]\nsub x4,x0,x8\nret") +
+      Function("slot_kill", "blr x3\nmov x0,x2\nldr w8,[sp,#12]\nadd w4,w8,w0\nret") +
+      Function("slot_index", "blr x3\nldr x8,[sp,x1]\nsub x4,x0,x8\nret") +
       Function("reply_target", "blr x3\nblr x0\nret") +
       Function("lost_target", "ldr x8,[sp,#16]\nblr x3\nblr x8\nret") +
       Function("narrow_target", "ldr w8,[sp,#16]\nblr x8\nret") +
@@ -1154,6 +1158,57 @@ int main() {
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "word.cc", "-o", "word.o"});
   RunChecked({compiler, "word.o", "-o", "word"});
   RunChecked({"./word"});
+  const auto slot_reply = read_view("slot_reply"), reply_slot = read_view("reply_slot");
+  Require(slot_reply.find("sp_plus_12_read2 + u32(x0_after_call1)") != string::npos, slot_reply);
+  Require(reply_slot.find("x0_after_call1 - sp_minus_8_read2") != string::npos, reply_slot);
+  Require(read_view("slot_kill").find("_after_call") == string::npos, read_view("slot_kill"));
+  Require(read_view("slot_index").find("sp_plus_") == string::npos, read_view("slot_index"));
+  Write("slot_reply.cc", R"(
+using u32 = unsigned;
+using u64 = unsigned long long;
+static unsigned step;
+static bool fault;
+struct State {
+  u64 x0=0,x3=7,x4=9,x8=10,x30=11,sp=128;
+  template<unsigned bits> u64 load_le(u64 address, bool stack, bool) {
+    if (step != 1 || !stack || bits != 32 || address != 268 || x0 != 0x100000003ull) throw 1;
+    ++step;
+    if (fault) throw 2;
+    return 0xffffffffu;
+  }
+  template<unsigned bits> void store_le(u64 address, u64 value, bool stack, bool) {
+    if (step != 2 || !stack || bits != 32 || address != 268 || value != 2 ||
+        x4 != 2 || x8 != 0xffffffffu) throw 3;
+    ++step;
+  }
+};
+State normal_return_of(u64 target, State s, unsigned at) {
+  if (step || at || target != 7 || s.sp != 128) throw 4;
+  ++step;
+  s.sp = 256;
+  s.x0 = 0x100000003ull;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (step != 3 || target != 11 || s.x0 != 0x100000003ull) throw 5;
+  ++step;
+}
+void run(State s) {
+  unsigned site;
+)" + slot_reply + R"(
+}
+int main() {
+  run({});
+  if (step != 4) return 6;
+  step = 0;
+  fault = true;
+  try { run({}); } catch (int error) { return error != 2 || step != 2; }
+  return 7;
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "slot_reply.cc", "-o", "slot_reply.o"});
+  RunChecked({compiler, "slot_reply.o", "-o", "slot_reply"});
+  RunChecked({"./slot_reply"});
   const auto targets = read_view("reload_target");
   Require(targets.find("normal_return_of(sp_plus_16_read1,") != string::npos &&
           targets.find("normal_return_of(sp_plus_16_read3,") != string::npos, targets);

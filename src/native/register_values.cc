@@ -3004,9 +3004,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (id <= zero || info[id].count || info[id].first == absent) continue;
       const auto source = info[id].first;
       const auto& load = *flow_.graph[source].operation;
-      if (load.op != Op::kLoad || !load.PlainScalarTransfer() || load.memory.bits != 64 ||
-          !load.memory.stack || load.memory.mode != AddressMode::kOffset ||
-          load.memory.discard_result || !flow_.graph[site].operation->PlainScalarTransfer())
+      if (!load.StackOffsetRead() || load.memory.bits != 64 ||
+          !flow_.graph[site].operation->PlainScalarTransfer())
         continue;
       auto& group = web(id);
       if (group.storage == Storage::kState) group.storage = Storage::kMirrored;
@@ -3112,12 +3111,28 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           const auto& source = *flow_.graph[input.first].operation;
           target = source.op == Op::kLoad && source.PlainScalarTransfer() &&
                    source.memory.bits == 64 && !source.memory.discard_result;
-          if (target && source.memory.stack && source.memory.mode == AddressMode::kOffset)
+          if (target && source.StackOffsetRead())
             plan[input.first].loaded_address = true;
           target |= plan[input.first].call_result_bits == 64;
         }
       }
-      consume(binding.left, target || scaled_input || (compare && op.dst == op.left), multiply, &op);
+      // A calculation combining a normal-edge register snapshot and a
+      // stack read needs both origins. Keep the read at its effect point.
+      bool response_and_slot = false;
+      if (layout && !layout->reading_calls.empty() && !layout->open_call_base &&
+          binding.left > zero && binding.right > zero && !op.AccessesMemory() &&
+          (op.left == layout->reading_register || op.right == layout->reading_register)) {
+        const auto& a = info[binding.left];
+        const auto& b = info[binding.right];
+        if (!a.count && !b.count && a.first != absent && b.first != absent) {
+          response_and_slot =
+              ((plan[a.first].call_result_bits && flow_.graph[b.first].operation->StackOffsetRead()) ||
+               (plan[b.first].call_result_bits && flow_.graph[a.first].operation->StackOffsetRead())) &&
+              can_initialize();
+        }
+      }
+      consume(binding.left, target || scaled_input || response_and_slot ||
+              (compare && op.dst == op.left), multiply, &op);
       // A shuffle can overwrite the response register before the next
       // call. Tie the copy to its actual normal-edge producer even when
       // it is the only use. Never carry an observation across a Phi.
@@ -3129,7 +3144,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         response_copy = !input.count && input.first != absent && plan[input.first].call_result_bits &&
                         can_initialize();
       }
-      consume(binding.right, response_copy || (compare && !op.immediate && op.dst == op.right),
+      consume(binding.right, response_copy || response_and_slot ||
+              (compare && !op.immediate && op.dst == op.right),
               multiply);
       consume(binding.accumulator);
     }

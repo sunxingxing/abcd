@@ -606,6 +606,11 @@ struct Operation {
            (memory.bits == 8 || memory.bits == 16 || memory.bits == 32 || memory.bits == 64);
   }
   bool PlainScalarTransfer() const { return !memory.pair && PlainIntegerTransfer(); }
+  // Relative to the SP at this read, not necessarily the entry frame.
+  bool StackOffsetRead() const {
+    return op == Op::kLoad && memory.stack && memory.mode == AddressMode::kOffset &&
+           !memory.discard_result && PlainScalarTransfer();
+  }
   // Only the address base can be written in the general register bank.
   bool PlainVectorTransfer() const {
     return (data_view == RegisterView::kVectorFull || data_view == RegisterView::kVectorLow) &&

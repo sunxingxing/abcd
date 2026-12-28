@@ -930,17 +930,17 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
       return MemberName(producer.value, name);
     }
     if (binding.element_address) return "element" + to_string(name) + "_address";
-    if (binding.loaded_address) {
-      if (!plan.reading_calls.empty() && (binding.local || binding.initialize)) {
-        // This is a value read relative to the SP at this instruction.
-        // It does not denote entry-relative storage or a stable pointer.
-        const auto delta = function.graph[name - 1].operation->AccessDisplacement();
-        const auto offset = static_cast<std::uint64_t>(delta);
-        return string(delta < 0 ? "sp_minus_" : "sp_plus_") +
-               to_string(delta < 0 ? 0 - offset : offset) + "_read" + to_string(name);
-      }
-      return "loaded_address" + to_string(name);
+    if (!plan.reading_calls.empty() &&
+        ((binding.loaded_address && (binding.local || binding.initialize)) ||
+         (!plan.open_call_base && binding.initialize && !binding.entry_value &&
+          function.graph[name - 1].operation->StackOffsetRead()))) {
+      // A read relative to this instruction's SP, not entry-frame storage.
+      const auto delta = function.graph[name - 1].operation->AccessDisplacement();
+      const auto offset = static_cast<std::uint64_t>(delta);
+      return string(delta < 0 ? "sp_minus_" : "sp_plus_") +
+             to_string(delta < 0 ? 0 - offset : offset) + "_read" + to_string(name);
     }
+    if (binding.loaded_address) return "loaded_address" + to_string(name);
     if (binding.returned_address) return "returned_address" + to_string(name);
     if (binding.local && plan.stateful.named_result == name - 1) return "result";
     if (!plan.frame.accesses.empty() && (binding.local || binding.initialize) &&
