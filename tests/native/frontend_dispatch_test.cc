@@ -623,6 +623,14 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("pair_kill", "ldp x19,x20,[x1]\nblr x3\nadd x0,x19,x20\nret") +
       Function("pair_join", "ldp x8,x9,[x1]\ncbz x2,1f\nblr x3\n1: add x0,x8,x9\nret") +
       Function("pair_replace", "blr x3\nldp x8,x9,[x1]\nmov w8,w4\nadd x0,x8,x9\nret") +
+      Function("pair_local", "1: ldp x8,x9,[x1]\nadd x0,x8,x9\nblr x3\ncbnz x2,1b\nret") +
+      Function("pair_outer_jump", "cbz x2,2f\n1: ldp x8,x9,[x1]\nadd x0,x8,x9\n"
+               "cbz x4,3f\nblr x3\ncbnz x2,1b\n2: ret\n3: mov x0,x5\nret") +
+      Function("pair_escape", "1: ldp x8,x9,[x1]\ncbnz x2,1b\nadd x0,x8,x9\nblr x3\nret") +
+      Function("pair_latch", "1: ldp x8,x9,[x1]\ncmp x8,x9\nb.ne 1b\nblr x3\nret") +
+      Function("pair_index", "ldp x8,x9,[x1]\nldr x0,[x2,x9,lsl #3]\nblr x3\nret") +
+      Function("load_index", "ldr w19,[x1]\nstr w2,[x0,x19,lsl #2]\nblr x3\nmov w0,w19\nret") +
+      Function("load_index_kill", "ldr w19,[x1]\nblr x3\nstr w2,[x0,x19,lsl #2]\nret") +
       Function("callback_guard", "mov x19,x3\nblr x4\ncbz x0,1f\nblr x19\n1: ret") +
       Function("callback_bypass", "cbz x0,1f\nblr x4\n1: blr x19\nret") +
       Function("callback_merge", "cbz w2,1f\nblr x4\nb 2f\n1: blr x5\n2: blr x19\nret") +
@@ -1011,6 +1019,21 @@ int main() {
     Require(killed.find("pair_at_") == string::npos, killed);
   }
   const auto replaced = read_view("pair_replace");
+  const auto local_pair = read_view("pair_local");
+  const auto outer_jump = read_view("pair_outer_jump");
+  const auto pair_index = read_view("pair_index");
+  Require(pair_index.find("u64(pair_at_1[1]) << 3") != string::npos, pair_index);
+  const auto load_index = read_view("load_index");
+  Require(load_index.find("u64(value1) << 2") != string::npos &&
+          load_index.find("s.x0 = u32(s.x19)") != string::npos, load_index);
+  const auto killed_index = read_view("load_index_kill");
+  Require(killed_index.find("s.x19 << 2") != string::npos, killed_index);
+  Require(local_pair.find("const auto pair_at_1 = s.load_pair_le<64>") != string::npos &&
+          local_pair.find("u64 pair_at_1[2]") == string::npos, local_pair);
+  for (auto name : {"pair_escape", "pair_latch"}) {
+    const auto escaping = read_view(name);
+    Require(escaping.find("u64 pair_at_1[2]") != string::npos, escaping);
+  }
   Require(replaced.find("u64(pair_at_2[0])") == string::npos &&
           replaced.find("u64(pair_at_2[1])") != string::npos, replaced);
   // Exercise the generated reads. A fault before dispatch must not call
@@ -1022,7 +1045,7 @@ using u64 = unsigned long long;
 static unsigned calls, loads;
 static bool fail_load;
 struct State {
-  u64 x0=0, x1=13, x3=7, x8=8, x9=9, x30=17;
+  u64 x0=0, x1=13, x2=0, x3=7, x4=1, x5=23, x8=8, x9=9, x30=17;
   template<unsigned bits> auto load_pair_le(u64 base, bool, bool) {
     if (++loads != 1 || base != (bits == 32 ? 13 : 19)) throw 1;
     if (fail_load) throw 2;
@@ -1034,14 +1057,19 @@ State normal_return_of(u64 target, State s, unsigned at) {
   if (at == 8) {
     if (loads != 1 || s.x0 != 0x100000001ull || s.x8 != 0xffffffffull || s.x9 != 2) throw 4;
     s.x0 = 11;
+  } else if (at == 16) {
+    if (loads != 1 || s.x0 != 0x300000001ull) throw 7;
+    s.x2 = 0;
   } else if (at || loads) throw 5;
   s.x1 = 19;
   return s;
 }
 static u64 result;
-void return_to(u64 target, State s) {
+struct Returned {};
+[[noreturn]] void return_to(u64 target, State s) {
   if (target != 17 || result) throw 6;
   result = s.x0;
+  throw Returned{};
 }
 void before(State s) {
   unsigned site;
@@ -1051,12 +1079,33 @@ void after(State s) {
   unsigned site;
 )" + after_pair + R"(
 }
+void guarded(State s) {
+  unsigned site;
+)" + outer_jump + R"(
+}
 int main() {
+  for (unsigned path = 0; path < 3; ++path) {
+    result = calls = loads = 0;
+    State s;
+    s.x0 = 29;
+    s.x1 = 19;
+    s.x2 = path;
+    s.x4 = path == 1;
+    try {
+      guarded(s);
+      return 5;
+    } catch (Returned) {
+    } catch (int code) { return 10 * (path + 1) + code; }
+    if (result != (path == 0 ? 29 : path == 1 ? 0x300000001ull : 23) ||
+        loads != unsigned(path != 0) || calls != unsigned(path == 1)) return 4;
+  }
   for (auto run : {before, after}) for (bool fault : {false, true}) {
     result = calls = loads = 0;
     fail_load = fault;
     try {
       run({});
+      return 6;
+    } catch (Returned) {
       if (fault || result != (run == before ? 11 : 0x300000001ull)) return 1;
     } catch (int code) {
       if (code != 2 || !fault || result) return 2;
@@ -1067,7 +1116,11 @@ int main() {
 )");
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "pair_calls.cc", "-o", "pair_calls.o"});
   RunChecked({compiler, "pair_calls.o", "-o", "pair_calls"});
-  RunChecked({"./pair_calls"});
+  try {
+    RunChecked({"./pair_calls"});
+  } catch (const std::exception& error) {
+    throw std::runtime_error(outer_jump + error.what());
+  }
   Require(latest.find("normal_return_of(x19_after_call2, s, site=+8)") != string::npos &&
           latest.find("x19_after_call1") == string::npos, latest);
   const auto guard = read_view("callback_guard");

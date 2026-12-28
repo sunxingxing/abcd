@@ -1407,7 +1407,9 @@ struct PairLoads {
               bool named = false) {
     ++emitted;
     const auto name = named ? PairName(site) : emitted == 1 ? "pair" : "pair" + to_string(emitted);
-    const bool scoped = site < jump_end;
+    // A named result already has a proved lexical lifetime. An outer
+    // jump leaving that scope must not hide it from its consumers.
+    const bool scoped = !named && site < jump_end;
     const auto line = scoped ? "\n    " : "\n  ";
     string statement = scoped ? "{\n    " : "";
     statement += "const auto " + name + " = " + call + ";";
@@ -2080,7 +2082,10 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   }
   const bool reading_element = binding && binding->reading_subscript;
   if (access.Indexed() && !term.width && !(named && use && use->folded_offset)) {
+    const auto* pair_index = plan.reading_origins && (!binding || !binding->accumulator)
+                                 ? plan.scalars.PairOperand(site, op.right) : nullptr;
     auto raw = binding && binding->accumulator ? LocalRead(function, binding->accumulator, 64)
+               : pair_index ? PairValue(function, *pair_index, 64)
                : plan.stateful.Reads(site, op.right) ? EntryValue(plan, op.right, 64) : string{};
     if (reading_element) {
       const auto source = binding->right - 1;
@@ -2089,6 +2094,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       const bool narrow = op.right_extension.width == 32 && !op.right_extension.sign;
       if (entry) raw = EntryIndexName(op.right, narrow ? 32 : 64);
       else if (narrow) raw = binding->accumulator ? LocalRead(function, binding->accumulator, 32)
+                                                 : pair_index ? PairValue(function, *pair_index, 32)
                                                  : Reg(op.right, 32);
       auto index = narrow ? std::move(raw) : MemoryIndex(op, std::move(raw));
       adjusted = ElementArrayName(function.graph[source].Word(source) * 4) + "[" + index + "]";
@@ -3622,7 +3628,7 @@ native::Result Render(const native::StructuredFunction& function) {
     emit("  const auto " + SlotAddress(slot.offset) + " = " +
          Adjusted("s.sp", slot.offset) + ";\n");
   for (const auto& read : plan.scalars.pair_reads) {
-    if (read.declare_snapshot)
+    if (read.declare_snapshot && plan.scalars.bindings[read.producer].capture_pair)
       emit("  u64 " + PairName(read.producer) + "[2];\n");
   }
   auto declare = [&](std::uint32_t name) {

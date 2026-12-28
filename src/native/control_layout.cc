@@ -813,7 +813,17 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
   layout.local_selections.clear();
   layout.selection_values.clear();
   layout.local_declarations.clear();
-  bool candidates = layout.scalars.output_names != 0;
+  const auto& pairs = layout.scalars.pair_reads;
+  bool place_pairs = false;
+  for (const auto& read : pairs) {
+    if (!read.declare_snapshot) continue;
+    // Restore the SSA fallback before replanning a different layout.
+    bindings[read.producer].capture_pair = true;
+    place_pairs = true;
+  }
+  place_pairs &= !layout.reading_calls.empty() && layout.ranges.empty() &&
+                 graph.size() == bindings.size() && graph.size() < UINT32_MAX;
+  bool candidates = layout.scalars.output_names != 0 || place_pairs;
   layout.scalars.inline_observations = false;
   for (auto& binding : bindings) {
     binding.initialize = binding.selected = false;
@@ -845,6 +855,7 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
   struct Scope {
     std::uint32_t parent, lifetime, first = 0;
     bool closed = false;
+    std::uint32_t last_label = 0;
   };
   struct Placement {
     std::uint32_t scope = UINT32_MAX;
@@ -858,6 +869,13 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
   std::pmr::vector<Placement> names(bindings.size() + layout.scalars.output_names,
                                     Placement{}, &memory);
   std::pmr::vector<Scope> scopes(&memory);
+  // Pair results do not own scalar names. Only allocate this scratch
+  // when a physical-order reading view has a snapshot to discharge.
+  std::pmr::vector<std::uint32_t> pair_scopes(&memory);
+  if (place_pairs) pair_scopes.resize(bindings.size());
+  auto pair_read = pairs.begin();
+  auto flag_reads = pairs.end();
+  std::uint32_t last_label = 0;
   struct Guard {
     std::uint32_t first, last, scope;
   };
@@ -875,6 +893,7 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
   auto leave = [&] {
     if (!current) return false;
     scopes[current].closed = true;
+    scopes[current].last_label = last_label;
     current = scopes[current].parent;
     return true;
   };
@@ -927,13 +946,32 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
       const auto& point = layout.points.empty() ? linear : layout.points[i];
       // A goto can bypass an initializer even when the value is dead on
       // that edge. Keep the prologue for unstructured layouts.
-      if (point.label) return false;
+      if (point.label && !place_pairs) return false;
       for (auto n = point.closes; n; --n)
         if (!leave()) return false;
+      if (point.label) last_label = static_cast<std::uint32_t>(i + 1);
       if (point.loop == LoopKind::kPostTest || point.loop == LoopKind::kUnconditional)
         enter(true);
       // The trailing predicate of do/while is outside its body.
       if (point.transfer == Transfer::kRepeat && !leave()) return false;
+      if (place_pairs) {
+        if (bindings[i].named_pair && pair_scopes[i] != UINT32_MAX)
+          pair_scopes[i] = current;
+        auto use = [&](const ScalarPlan::PairRead& read) {
+          auto& scope = pair_scopes[read.producer];
+          if (scope != UINT32_MAX && (read.producer >= i || scopes[scope].closed))
+            scope = UINT32_MAX;
+        };
+        // A comparison in the body may be rendered a second time in
+        // the trailing condition, outside the lifetime of body locals.
+        if (graph[i].leader) flag_reads = pairs.end();
+        if (point.transfer == Transfer::kRepeat && flag_reads != pairs.end())
+          for (auto it = flag_reads; it != pairs.end() && it->site == flag_reads->site; ++it)
+            use(*it);
+        if (graph[i].operation && graph[i].operation->flags)
+          flag_reads = pair_read != pairs.end() && pair_read->site == i ? pair_read : pairs.end();
+        while (pair_read != pairs.end() && pair_read->site == i) use(*pair_read++);
+      }
       const bool contiguous = chain && i > first && !graph[i].leader && !point.closes &&
                               point.loop == LoopKind::kNone && point.transfer == Transfer::kOriginal &&
                               (layout.points.empty() ||
@@ -1000,6 +1038,17 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
       }
     }
   }
+  if (place_pairs && pair_read == pairs.end() && !current) {
+    scopes.front().last_label = last_label;
+    for (const auto& read : pairs) {
+      if (!read.declare_snapshot) continue;
+      const auto id = pair_scopes[read.producer];
+      // A jump leaving the scope cannot bypass a declaration inside it.
+      if (id != UINT32_MAX && scopes[id].last_label <= read.producer + 1)
+        bindings[read.producer].capture_pair = false;
+    }
+  }
+  if (last_label) return;  // Preserve the existing scalar prologue.
   // Keep the common lexical scope until every selection is proved.
   if (!layout.reading_calls.empty() && layout.scalars.output_names) {
     const auto outputs = std::span(names).subspan(bindings.size());

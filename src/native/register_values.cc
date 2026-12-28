@@ -2767,6 +2767,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (pair_mask && (op.flags || effect.plain_memory)) {
         pair_read(i, effect.left, plan[i].left);
         pair_read(i, effect.right, plan[i].right);
+        if (origins && effect.plain_memory && op.memory.Indexed() &&
+            effect.accumulator != effect.left && effect.accumulator != effect.right)
+          pair_read(i, effect.accumulator, plan[i].accumulator);
       }
       // Snapshot the already tracked ABI slots before the call kills them.
       // These observations never root values or alter the callee contract.
@@ -3400,7 +3403,19 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       consume(binding.right, response_copy || response_and_slot ||
               (compare && !op.immediate && op.dst == op.right),
               multiply);
-      consume(binding.accumulator);
+      // A loaded subscript names the particular memory observation used
+      // for this address. The same register after dispatch is unrelated.
+      bool loaded_index = false;
+      if (origins && binding.accumulator > zero && op.memory.Indexed() &&
+          op.PlainScalarTransfer()) {
+        const auto& value = info[binding.accumulator];
+        if (!value.count && value.first != absent &&
+            plan[value.first].destination == binding.accumulator) {
+          const auto& source = *flow_.graph[value.first].operation;
+          loaded_index = source.op == Op::kLoad && source.PlainScalarTransfer() && can_initialize();
+        }
+      }
+      consume(binding.accumulator, loaded_index);
     }
     while (!work.empty()) {
       const auto site = info[work.back()].first;
