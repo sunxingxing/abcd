@@ -8926,6 +8926,87 @@ std::string CompactMemoryText(std::string text) {
   return text;
 }
 
+void TestPrivateFrameCallResult() {
+  native::Flow flow;
+  flow.leaders = 1;
+  flow.calls = {0, 2};
+  flow.graph.resize(5);
+  flow.graph[0].operation.emplace(Op::kCall, 64);
+  auto& store = flow.graph[1].operation.emplace(Op::kStore, 64, 0);
+  store.memory.bits = 64;
+  store.memory.stack = true;
+  flow.graph[2].operation.emplace(Op::kCall, 64);
+  auto& load = flow.graph[3].operation.emplace(Op::kLoad, 64, 0);
+  load.memory.bits = 64;
+  load.memory.stack = true;
+  flow.graph[4].operation.emplace(Op::kReturn, 64);
+  native::ControlLayout layout;
+  layout.frame = native::PlanFrameSlots(flow.graph, arm64::kRegisters,
+                                        {{1, {-16, -8}}, {3, {-16, -8}}});
+  layout.scalar_calls = {{0, {1, 1, 0, 64}}, {2, {1, 1, 0, 64}}};
+  auto check = [&](bool retained) {
+    const auto plan = native::PlanStatefulInterface(flow, layout, arm64::kRegisters,
+                                                     abi::Aapcs64::scalar);
+    CHECK(plan.signature.result_bits == 64);
+    CHECK(plan.reload_origins.size() == unsigned(retained));
+    CHECK(plan.forwarded_calls.size() == unsigned(retained));
+    if (retained) {
+      CHECK(plan.reload_origins.front().load == 3 && plan.reload_origins.front().call == 0);
+      CHECK(plan.forwarded_calls.front() == 0);
+    }
+  };
+  check(false);
+  layout.scalar_calls[1].preserves_caller_frame = true;
+  check(true);
+  layout.scalar_calls[1].preserves_caller_frame = false;
+  check(false);
+}
+
+void TestPrivateFrameIntegerUse() {
+  native::Flow flow;
+  flow.leaders = 1;
+  flow.graph.resize(4);
+  flow.calls = {1};
+  auto& store = flow.graph[0].operation.emplace(Op::kStore, 32, 1);
+  store.memory.bits = 32;
+  store.memory.stack = true;
+  auto& call = flow.graph[1].operation.emplace(Op::kCall, 64);
+  auto& load = flow.graph[2].operation.emplace(Op::kLoad, 64, 8);
+  load.memory.bits = 32;
+  load.memory.stack = load.memory.sign = true;
+  flow.graph[3].operation.emplace(Op::kReturn, 64);
+  native::ControlLayout layout;
+  layout.frame = native::PlanFrameSlots(flow.graph, arm64::kRegisters,
+                                        {{0, {-16, -12}}, {2, {-16, -12}}});
+  auto known = [&] {
+    artifact::Source source{};
+    source.computation = {2, 0, 0, 32};
+    native::PublishIntegerUses(flow, layout, arm64::kRegisters, source);
+    const auto& uses = source.integer_parameter_uses;
+    CHECK(uses.empty() || (uses.size() == 1 && uses[0].slot == 1 &&
+                          uses[0].bits == 32 && uses[0].signed_use));
+    return !uses.empty();
+  };
+  layout.scalar_calls.push_back({1, {0, 0, 0, 64}});
+  CHECK(!known());
+  layout.scalar_calls.front().preserves_caller_frame = true;
+  CHECK(known());
+  call.register_target = true;
+  CHECK(!known());
+  call.register_target = false;
+  layout.scalar_calls.clear();
+  native::StateCall calls[] = {{1, {1}, 0}};
+  layout.state_calls = calls;
+  CHECK(!known());
+  calls[0].preserves_caller_frame = true;
+  CHECK(known());
+  store.displacement = load.displacement = -4;
+  CHECK(!known());
+  store.displacement = load.displacement = 0;
+  calls[0].site = 0;
+  CHECK(!known());
+}
+
 void TestReorderedComparisonScope() {
   using Kind = native::LayoutRange::Kind;
   std::array<native::Point, 3> graph{};
@@ -12524,6 +12605,8 @@ int main(int argc, char** argv) {
   TestFlagEncodings();
   TestRanges();
   TestScalarReaderChains();
+  TestPrivateFrameCallResult();
+  TestPrivateFrameIntegerUse();
   TestReorderedComparisonScope();
   TestLoopComparisonScope();
   TestLoopPublications();

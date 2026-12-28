@@ -18,27 +18,60 @@ template <class Value>
 class FrameValues {
   using Offset = ir::MemoryRange::Offset;
   using Key = std::pair<Offset, Offset>;
-  using Slots = std::map<Key, Value>;
+  struct Slot {
+    Value origin;
+    bool caller_owned;
+    bool operator==(const Slot&) const = default;
+  };
+  using Slots = std::map<Key, Slot>;
+  struct Storage {
+    Slots values;
+    // Conservative until the next private call. No scan for owned-only frames.
+    bool may_expose = false;
+  };
 
  public:
   void Forget() { slots_.reset(); }
 
   Value Load(const FrameAccess& access) const {
     if (!slots_) return {};
-    const auto found = slots_->find({access.range.begin, access.range.end});
-    return found == slots_->end() ? Value{} : found->second;
+    const auto found = slots_->values.find({access.range.begin, access.range.end});
+    return found == slots_->values.end() ? Value{} : found->second.origin;
   }
 
-  void Store(const FrameAccess& access, Value value) {
-    if (Load(access) == value) return;
+  // Entry-relative storage is not necessarily above the current SP.
+  // The transfer must forget this witness on every stack adjustment.
+  void Store(const FrameAccess& access, Value value, const Operation* store = nullptr) {
     const Key key{access.range.begin, access.range.end};
+    const Slot slot{value, store && store->memory.stack &&
+                           store->memory.mode == AddressMode::kOffset &&
+                           !store->memory.Indexed() && store->AccessDisplacement() >= 0};
+    if (slots_) {
+      const auto it = slots_->values.find(key);
+      if (it == slots_->values.end() ? !value.Known() : it->second == slot) return;
+    }
     if (value.Known()) {
-      Edit().insert_or_assign(key, value);
-    } else if (!slots_ || slots_->size() == 1) {
+      Edit().insert_or_assign(key, slot);
+      slots_->may_expose |= !slot.caller_owned;
+    } else if (!slots_ || slots_->values.size() == 1) {
       Forget();
     } else {
       Edit().erase(key);
     }
+  }
+
+  bool Empty() const { return !slots_; }
+
+  // Normal continuation only. A closed private callee may still write
+  // below its entry SP. Detach shared storage only on a real withdrawal.
+  void AfterCall(bool preserves_caller_frame) {
+    if (!slots_) return;
+    if (!preserves_caller_frame) return Forget();
+    if (!slots_->may_expose) return;
+    auto& slots = Edit();
+    std::erase_if(slots, [](const auto& item) { return !item.second.caller_owned; });
+    slots_->may_expose = false;
+    if (slots.empty()) Forget();
   }
 
   // Merge in key order, detaching only at the first actual withdrawal.
@@ -54,13 +87,16 @@ class FrameValues {
       return true;
     }
     bool changed = false;
-    auto next = other.slots_->begin();
-    for (auto here = slots_->begin(); here != slots_->end();) {
-      while (next != other.slots_->end() && next->first < here->first) ++next;
-      auto origin = here->second;
-      if (next == other.slots_->end() || next->first != here->first) origin = {};
-      else join(origin, next->second);
-      if (origin == here->second) {
+    auto next = other.slots_->values.begin();
+    for (auto here = slots_->values.begin(); here != slots_->values.end();) {
+      while (next != other.slots_->values.end() && next->first < here->first) ++next;
+      auto merged = here->second;
+      if (next == other.slots_->values.end() || next->first != here->first) merged = {};
+      else {
+        join(merged.origin, next->second.origin);
+        merged.caller_owned &= next->second.caller_owned;
+      }
+      if (merged == here->second) {
         ++here;
         continue;
       }
@@ -69,24 +105,25 @@ class FrameValues {
         here = Edit().find(key);
       }
       changed = true;
-      if (origin.Known()) {
-        here->second = origin;
+      if (merged.origin.Known()) {
+        here->second = merged;
+        slots_->may_expose |= !merged.caller_owned;
         ++here;
       } else {
-        here = slots_->erase(here);
+        here = slots_->values.erase(here);
       }
     }
-    if (slots_->empty()) Forget();
+    if (slots_->values.empty()) Forget();
     return changed;
   }
 
  private:
   Slots& Edit() {
-    if (!slots_) slots_ = std::make_shared<Slots>();
-    else if (slots_.use_count() != 1) slots_ = std::make_shared<Slots>(*slots_);
-    return *slots_;
+    if (!slots_) slots_ = std::make_shared<Storage>();
+    else if (slots_.use_count() != 1) slots_ = std::make_shared<Storage>(*slots_);
+    return slots_->values;
   }
-  std::shared_ptr<Slots> slots_;
+  std::shared_ptr<Storage> slots_;
 };
 using FrameOrigins = FrameValues<ParameterOrigin>;
 }  // namespace abcd::native::detail

@@ -4027,25 +4027,29 @@ struct IntegerOrigins {
         }
       }
     };
-    if (forwarded && op.PlainDirectCall()) {
+    bool preserves_frame = false;
+    if ((forwarded || !frame.Empty()) && op.PlainDirectCall()) {
       if (explicit_scalar) {
-        if (scalar->integers) project(scalar->scalar, *scalar->integers);
+        preserves_frame = scalar->preserves_caller_frame;
+        if (forwarded && scalar->integers) project(scalar->scalar, *scalar->integers);
       } else {
         const auto effect = std::ranges::lower_bound(layout.state_calls, site, {}, &StateCall::site);
-        if (effect != layout.state_calls.end() && effect->site == site &&
-            effect->normal.bits && effect->integers)
-          project(effect->normal.Signature(), *effect->integers);
+        if (effect != layout.state_calls.end() && effect->site == site) {
+          preserves_frame = effect->preserves_caller_frame;
+          if (forwarded && effect->normal.bits && effect->integers)
+            project(effect->normal.Signature(), *effect->integers);
+        }
       }
     }
     if (op.op == Op::kTailCall) return returned;
+    frame.AfterCall(preserves_frame);
     if (explicit_scalar) {
-      frame.Forget();
       for (auto mask = ReplacedRegisters(*scalar); mask; mask &= mask - 1)
         Kill(std::countr_zero(mask));
       Kill(roles.link);
     } else {
-      // Effects may change referenced inputs or unrelated storage.
-      *this = {};
+      // The frame footprint cannot prove any register survived.
+      registers = {};
     }
     if constexpr (Products) {
       if (destination < roles.size && destination != roles.zero)
@@ -4088,7 +4092,7 @@ struct IntegerOrigins {
     const auto* access = op.memory.Writeback() ? nullptr : plan.At(site);
     if (op.op == Op::kStore) {
       if (access) {
-        frame.Store(*access, Read(op.dst, roles).LowBits(op.memory.bits));
+        frame.Store(*access, Read(op.dst, roles).LowBits(op.memory.bits), &op);
       } else if (!std::ranges::binary_search(plan.isolated_stores, site)) {
         frame.Forget();  // An unclassified write may alias any live slot.
       }

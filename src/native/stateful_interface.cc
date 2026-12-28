@@ -108,12 +108,12 @@ struct CallVersions : Versions {
 
   void Transfer(std::size_t site, const Operation& op, const RegisterRoles& roles,
                 const FramePlan& plan, StatefulPlan& output, unsigned width, std::uint32_t killed,
-                std::vector<CallOrigin>& reloads, CallOrigin origin) {
+                std::vector<CallOrigin>& reloads, CallOrigin origin, bool preserves_frame) {
     // Read the old sources before killing destinations, including an
     // in-place move. Never identify a truncated value with its input.
     auto destination = op.dst;
     if (op.op == Op::kCall || op.op == Op::kTailCall) {
-      frame.Forget();
+      frame.AfterCall(preserves_frame);
       destination = output.signature.result_register;
       if (width == 64 && op.op == Op::kCall) origin.site = site;
     } else if (op.op == Op::kStore || op.op == Op::kLoad) {
@@ -122,7 +122,7 @@ struct CallVersions : Versions {
         frame.Forget();
       } else if (op.op == Op::kStore) {
         if (slot)
-          frame.Store(*slot, op.memory.bits == 64 && op.dst < roles.size ? registers[op.dst] : CallOrigin{});
+          frame.Store(*slot, op.memory.bits == 64 && op.dst < roles.size ? registers[op.dst] : CallOrigin{}, &op);
         else if (!std::ranges::binary_search(plan.isolated_stores, site))
           frame.Forget();
       } else if (slot && op.memory.bits == 64 && op.bits == 64) {
@@ -323,6 +323,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
     if (op.TransformsLink() || op.register_target || op.relocated_call) return "indirect_control";
     std::uint32_t uses = 0, wide = 0, writes = 0, clobbers = 0;
     unsigned width = op.bits;
+    bool preserves_frame = false;
     auto read = [&](unsigned reg, unsigned bits) {
       if (reg == roles.zero) return;
       uses |= Bit(reg);
@@ -336,6 +337,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
             !call->scalar.result_bits)
           return "opaque_call";
         uses = call->scalar.inputs;
+        preserves_frame = call->preserves_caller_frame;
         wide = call->scalar.wide_inputs;
         width = call->scalar.result_bits;
         writes = result | call->extra_outputs | Bit(roles.link);
@@ -343,6 +345,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
         const auto reader = std::ranges::lower_bound(
             layout.state_calls, site, {}, &StateCall::site);
         if (reader == layout.state_calls.end() || reader->site != site) return "opaque_call";
+        preserves_frame = reader->preserves_caller_frame;
         if (!reader->normal.bits) {
           // A prepared base need not be the original entry slot. Consume
           // the physical operands here and let Versions select entry reads.
@@ -448,7 +451,8 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
     state.incoming &= ~(writes | clobbers);
     state.written |= writes;
     if constexpr (requires { state.registers; })
-      state.Transfer(site, op, roles, layout.frame, plan, width, writes | clobbers, reloads, selection);
+      state.Transfer(site, op, roles, layout.frame, plan, width, writes | clobbers, reloads,
+                     selection, preserves_frame);
     if (writes & result) {
       state.result_bits = width;
       if (joinable) {

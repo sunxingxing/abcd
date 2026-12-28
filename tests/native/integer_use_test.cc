@@ -224,6 +224,28 @@ void CheckFrameOrigins() {
   bypass.Forget();
   Check(header.Merge(bypass) && !header.Merge(entry));
   Check(!header.Load(second).Known() && same.Load(second) == word);
+
+  abcd::native::Operation store{abcd::native::Op::kStore, 64};
+  store.memory.stack = true;
+  store.memory.bits = 64;
+  FrameOrigins live;
+  live.Store(second, parameter, &store);
+  store.displacement = -16;
+  live.Store(first, word, &store);
+  auto caller = live;
+  caller.AfterCall(true);
+  Check(caller.Load(second) == parameter && !caller.Load(first).Known());
+  Check(live.Load(first) == word);
+  // Equal origins do not imply equal lifetime evidence on both edges.
+  auto alternate = caller;
+  store.memory.stack = false;
+  alternate.Store(second, parameter, &store);
+  Check(caller.Merge(alternate) && !caller.Merge(alternate));
+  Check(caller.Load(second) == parameter);
+  caller.AfterCall(true);
+  Check(caller.Empty());
+  live.AfterCall(false);
+  Check(live.Empty());
 }
 
 // Probe every bit of each input independently. Field transfers only

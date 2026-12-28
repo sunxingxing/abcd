@@ -127,7 +127,12 @@ void AddSpills(std::vector<Example>& examples) {
   add("after_call", "str x30,[sp]\nbl divide\n" + save + reload + "\nldr x30,[sp]",
       {dividend, divisor}, {7});
   add("across_call", "str x30,[sp]\n" + save + "bl divide\n" + reload + "\nldr x30,[sp]",
-      {divisor}, {7});
+      {dividend, divisor}, {7});
+  // The leaf cannot write this slot, but a later pointer store may alias it.
+  // Restore LR first so that the write can invalidate the data without
+  // also invalidating the independent return-address proof.
+  add("across_call_alias", "str x30,[sp]\n" + save + "bl divide\nldr x30,[sp]\nstr x4,[x3]\n" +
+      reload, {divisor}, {31});
 
   // Neither half of an X store qualifies as an equal-width W slot, even
   // when that half happens to hold the low word in the current byte order.
