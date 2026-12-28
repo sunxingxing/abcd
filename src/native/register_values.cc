@@ -2986,18 +2986,22 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     // literal factor through a multiply. This only nominates the value.
     // PlanValueReuse checks immutable storage after all Phi writers join.
     std::optional<bool> permits_initializer;
+    auto can_initialize = [&] {
+      // A jump past a declaration forces prologue storage. In that
+      // layout neither a single-writer substitution nor a local response
+      // name is guaranteed. Do not promote a single use on that basis.
+      if (!permits_initializer)
+        permits_initializer = std::ranges::none_of(layout->points,
+            [](const auto& point) { return point.label; });
+      return *permits_initializer;
+    };
     auto reuse_input = [&](Id id, bool factor) {
       const auto& value = info[id];
       if (value.count || value.first == absent) return false;
       const auto& op = *flow_.graph[value.first].operation;
       if (op.op == Op::kConstant) {
         if (!factor || op.symbolic_pc) return false;
-        // A jump past a declaration forces prologue storage. In that
-        // layout PlanValueReuse cannot substitute a single writer.
-        if (!permits_initializer)
-          permits_initializer = std::ranges::none_of(layout->points,
-              [](const auto& point) { return point.label; });
-        return *permits_initializer;
+        return can_initialize();
       }
       if (!op.RegisterMove(roles_.zero)) return false;
       const auto input = plan[value.first].right;
@@ -3068,7 +3072,19 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         }
       }
       consume(binding.left, scaled_input || (compare && op.dst == op.left), multiply, &op);
-      consume(binding.right, compare && !op.immediate && op.dst == op.right, multiply);
+      // A shuffle can overwrite the response register before the next
+      // call. Tie the copy to its actual normal-edge producer even when
+      // it is the only use. Never carry an observation across a Phi.
+      bool response_copy = false;
+      if (layout && !layout->reading_calls.empty() && binding.right > zero &&
+          op.RegisterMove(roles_.zero) && op.right == layout->reading_register &&
+          op.dst != op.right) {
+        const auto& input = info[binding.right];
+        response_copy = !input.count && input.first != absent && plan[input.first].call_result_bits &&
+                        can_initialize();
+      }
+      consume(binding.right, response_copy || (compare && !op.immediate && op.dst == op.right),
+              multiply);
       consume(binding.accumulator);
     }
     // Pass the reaching value by copy. A read-only parameter can still

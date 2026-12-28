@@ -615,6 +615,9 @@ void ReadingLocals(const string& cli, const string& compiler) {
                "2: add x4,x0,#1\nadd w5,w0,#2\nret") +
       Function("loop_reply", "1: blr x3\nadd x4,x0,#1\nadd w5,w0,#2\ncbnz w1,1b\nret") +
       Function("unused_reply", "blr x3\nmov x0,x2\nadd x4,x0,#1\nadd w5,w0,#2\nret") +
+      Function("handoff", "blr x3\nmov w1,w0\nmov x0,x5\nblr x6\nmov x2,x0\nret") +
+      Function("handoff_kill", "blr x3\nmov w0,w4\nmov x2,x0\nret") +
+      Function("handoff_bypass", "cbz w1,1f\nblr x3\n1: mov x2,x0\nret") +
       Function("word_scale", "ldr w9,[x6]\nmov w9,w9\nmov x8,#24\numull x1,w8,w9\nblr x3\nret") +
       Function("word_narrow", "ldr x9,[x6]\nmov w9,w9\nlsl x1,x9,#2\nblr x3\nret") +
       Function("word_reset", "ldr w9,[x6]\nmov w9,w9\nblr x3\nlsl x1,x9,#2\nret") +
@@ -927,14 +930,27 @@ int main() {
   const auto bypass = read_view("bypass_reply");
   const auto merge = read_view("merge_reply"), repeated = read_view("loop_reply");
   Require(read_view("unused_reply").find("_after_call") == string::npos, read_view("unused_reply"));
+  const auto handoff = read_view("handoff");
+  Require(handoff.find("s.x1 = u32(x0_after_call1);") != string::npos &&
+          handoff.find("s.x2 = x0_after_call4;") != string::npos, handoff);
+  for (auto name : {"handoff_kill", "handoff_bypass"})
+    Require(read_view(name).find("_after_call") == string::npos, read_view(name));
   Write("reply.cc", R"(
 using u32 = unsigned;
 using u64 = unsigned long long;
 static unsigned count, mode;
 static bool done;
 constexpr u64 first = 0x100000001ull, second = 0x200000003ull;
-struct State { u64 x0=7,x1=0,x3=11,x4=0,x5=0,x6=0,x7=0,x30=9; };
+struct State { u64 x0=7,x1=0,x2=0,x3=11,x4=0,x5=0,x6=0,x7=0,x30=9; };
 State normal_return_of(u64 target, State s, unsigned site) {
+  if (mode == 7) {
+    if (site != count * 12 || target != (count ? 23u : 11u)) throw 7;
+    if (count && (s.x1 != u32(first) || s.x0 != 42)) throw 8;
+    s.x0 = count++ ? second : first;
+    s.x5 = 42;
+    s.x6 = 23;
+    return s;
+  }
   if (target != 11 || site != (mode < 2 ? count * 12 : mode == 6 ? 0 : 4)) throw 1;
   if (mode == 6) s.x1 = !count;
   if (++count == 2) {
@@ -946,7 +962,9 @@ State normal_return_of(u64 target, State s, unsigned site) {
 }
 void return_to(u64 target, State s) {
   if (target != 9 || done) throw 4;
-  if (mode < 2) {
+  if (mode == 7) {
+    if (count != 2 || s.x2 != second || s.x1 != u32(first)) throw 9;
+  } else if (mode < 2) {
     if (count != 2 || s.x6 != second+3 || s.x7 != 7) throw 5;
   } else {
     const u64 input = mode == 6 ? second : mode % 2 ? first : 7;
@@ -965,12 +983,14 @@ void run(State s) {
     s.x0 = 42;
     s.x1 = mode-4;
 )" + merge + R"(
-  } else {
+  } else if (mode == 6) {
 )" + repeated + R"(
+  } else {
+)" + handoff + R"(
   }
 }
 int main() {
-  for (mode=0; mode<7; ++mode) {
+  for (mode=0; mode<8; ++mode) {
     count = 0;
     done = false;
     try { run({}); } catch (int error) {
