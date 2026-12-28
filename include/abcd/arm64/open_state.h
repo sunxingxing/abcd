@@ -353,6 +353,20 @@ class OpenStateChecks {
     if (MatchesStateStep(Word(site), op, pc))
       MarkLocal(site, false, vector_check.has_value(), memory && memory->Ordered());
   }
+  bool Supervisor(std::size_t site) {
+    if (!base_ || site >= steps_.size() || steps_[site].state != native::OpenStep::kMissing ||
+        !graph_[site].operation || graph_[site].Word(site) != site ||
+        site >= (UINT64_MAX - *base_) / 4) return false;
+    const auto& op = *graph_[site].operation;
+    const bool last = site + 1 == graph_.size();
+    if (op.op != (last ? native::Op::kRegionExit : native::Op::kSupervisorCall) ||
+        op.value > 0xffff || Word(site) != (0xd4000001u | (op.value << 5)) ||
+        (!last && (!graph_[site + 1].operation || graph_[site + 1].Word(site + 1) != site + 1)) ||
+        !order_.Consume(site)) return false;
+    MarkLocal(site, false);
+    steps_[site].supervisor_checked = true;
+    return true;
+  }
   artifact::OpenEntryEvidence Evidence() const {
     return order_.Valid() ? evidence_ : artifact::OpenEntryEvidence{};
   }

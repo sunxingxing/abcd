@@ -1563,6 +1563,29 @@ void TestOpenControlReplay() {
     CHECK(!arm64::MatchesStateStep(0xb8a47860u, indexed));
   }
   {
+    // A request must match the actual SVC word, immediate and successor.
+    // Only the final word can be projected as an out-of-extent handoff.
+    const std::uint8_t code[]{0x21, 0, 0, 0xd4, 0xe1, 0xff, 0x1f, 0xd4};
+    std::array<native::Point, 2> graph;
+    graph[0].operation = std::get<native::Operation>(arm64::Baseline(0xd4000021, 0));
+    graph[1].operation = std::get<native::Operation>(arm64::Baseline(0xd41fffe1, 4));
+    arm64::OpenStateChecks proof(code, graph, 0);
+    graph[0].operation->value = 2;
+    CHECK(!proof.Supervisor(0));
+    graph[0].operation->value = 1;
+    graph[0].operation->op = Op::kRegionExit;
+    CHECK(!proof.Supervisor(0));
+    graph[0].operation->op = Op::kSupervisorCall;
+    CHECK(proof.Supervisor(0) && !proof.Supervisor(0));
+    CHECK(!proof.Supervisor(1));
+    graph[1].operation->op = Op::kRegionExit;
+    CHECK(proof.Supervisor(1));
+    const auto paths = std::move(proof).Finish();
+    CHECK(paths.matched == 2 && paths.reachable == 2 && !paths.unresolved_local_exits);
+    arm64::OpenStateChecks overflow(code, graph, UINT64_MAX - 3);
+    CHECK(!overflow.Supervisor(0));
+  }
+  {
     // Run the same closure on a diamond and a loop. Omitting a transfer
     // from either predecessor must revoke a provisional join, even if its
     // downstream request has already been visited.

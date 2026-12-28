@@ -60,7 +60,7 @@ class NativeBackend final : public Backend {
   std::optional<EntryRegion> RecoverEntry(std::size_t index) const override {
     return Calls().RecoverEntry(index);
   }
-  std::optional<std::string> RecoverOpenLeaf(std::size_t index) const override {
+  std::optional<OpenTailLeaf> RecoverOpenLeaf(std::size_t index) const override {
     return Calls().RecoverOpenLeaf(index);
   }
   std::optional<GuardedDispatch> RecoverDispatch(

@@ -791,6 +791,7 @@ struct OpenLowering {
   artifact::OpenResumeProof resume = artifact::OpenResumeProof::kUnverified;
   artifact::OpenEntryEvidence entry{};
   artifact::OpenPathEvidence paths{};
+  bool supervisor_events = false;  // One-shot input, never evidence.
 };
 struct StructuredFunction {
   std::span<const Point> graph;

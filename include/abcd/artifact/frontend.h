@@ -785,6 +785,11 @@ struct GuardedDispatch {
   MatchedTargetGuarantees on_match{};
 };
 
+struct OpenTailLeaf {
+  std::string body;
+  bool requires_supervisor = false;
+};
+
 class Backend {
  public:
   Backend() = default;
@@ -803,7 +808,7 @@ class Backend {
   virtual std::optional<EntryRegion> RecoverEntry(std::size_t index) const = 0;
   // Independent physical state proof for an exact tail destination. The
   // ordinary ABI projection may omit observable register writes.
-  virtual std::optional<std::string> RecoverOpenLeaf(std::size_t) const { return {}; }
+  virtual std::optional<OpenTailLeaf> RecoverOpenLeaf(std::size_t) const { return {}; }
   // Last argument lists emitted checked entries in ascending directory
   // order from this same backend. They can only be used behind a guard.
   virtual std::optional<GuardedDispatch> RecoverDispatch(

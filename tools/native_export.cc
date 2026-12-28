@@ -646,6 +646,14 @@ struct OpenChainRelay {
   auto call_with_resume(Machine& state, u64 pc, u64 target) {
     return host.call_with_resume(state, pc, target);
   }
+  bool supervisor(Machine& state, u64 pc, unsigned immediate, bool local_successor) {
+    const auto reply = host.supervisor_with_resume(state, pc, immediate);
+    if (!reply.resumed) return false;
+    const u64 destination = reply.destination;
+    if (local_successor && destination == pc + 4) return true;
+    redirect(state, pc, destination);
+    return false;
+  }
   void redirect(Machine& state, u64 pc, u64 address) {
     host.redirect(state, pc, address);
     next = address;
@@ -1351,19 +1359,25 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           if (chainable) {
             std::string chain = open_chain_begin;
             Json leaves = Json::array();
+            Json services = Json::array();
             for (auto id : tail_destinations) {
               const auto& row = entries.at(id);
-              if (!row.contains("source") || !row.contains("va") ||
-                  !row.contains("call_summary") || !row.at("call_summary").at("calls").empty() ||
-                  row.at("call_summary").at("open_control") != false) continue;
+              if (!row.contains("va")) continue;
+              const bool closed = row.contains("source") && row.contains("call_summary") &&
+                  row.at("call_summary").at("calls").empty() &&
+                  row.at("call_summary").at("open_control") == false;
+              if (!closed && !row.contains("entry_region")) continue;
               auto leaf = backend.RecoverOpenLeaf(id);
-              if (!leaf) continue;
+              if (!leaf || (!closed && !leaf->requires_supervisor)) continue;
               const auto address = row.at("va").get<std::uint64_t>();
-              leaves.push_back(address);
-              chain += "          case " + std::to_string(address) + "ull:\n"
-                       "            [&]() -> void {\n";
-              chain += *leaf;
+              (leaf->requires_supervisor ? services : leaves).push_back(address);
+              chain += "          case " + std::to_string(address) + "ull:\n";
+              if (leaf->requires_supervisor)
+                chain += "            if constexpr (requires { host.supervisor_with_resume(s, u64{}, 0u); }) {\n";
+              chain += "            [&]() -> void {\n";
+              chain += leaf->body;
               chain += "\n            }();\n            return true;\n";
+              if (leaf->requires_supervisor) chain += "            } else return false;\n";
             }
             chain += open_chain_end;
             if (!Write(*output / "open_chain.inc", chain)) return fail("write_open_chain");
@@ -1375,6 +1389,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 {"continues", "redirect_to_verified_exact_entry"},
                 {"tail_chain", {{"entry", "open_tail_chain"},
                                 {"verified_leaf_entries", std::move(leaves)},
+                                {"supervisor_entries", std::move(services)},
+                                {"supervisor_protocol", "explicit_resume_or_miss_before_entry"},
                                 {"requires", "observer_only_tail_transfer"},
                                 {"continues", "redirect_or_tail_to_verified_exact_entry"},
                                 {"miss", "after_notification_before_target"},

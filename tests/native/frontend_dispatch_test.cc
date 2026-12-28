@@ -396,6 +396,8 @@ void RedirectedCalls(const string& cli, const string& compiler) {
       Function("outside", "b unchecked") +
       Function("handoff", "blr x3\nb increment") +
       Function("increment", "add x0,x0,#3\nret") +
+      Function("to_service", "b service_body") +
+      Function("service_body", "mov x8,#9\nsvc #37\ncbnz x0,1f\nret\n1: svc #21") +
       Function("entry", "sub sp,sp,#48\nmov x1,sp\nmov x2,sp\nadr x3,divert\n"
                         "bl bridge\nstr x0,[sp,#8]\nstp x6,x7,[sp,#16]\nstp x19,x30,[sp,#32]\n"
                            "mov x0,#1\nmov x1,sp\nmov x2,#48\nmov x8,#64\nsvc #0\n"
@@ -404,7 +406,10 @@ void RedirectedCalls(const string& cli, const string& compiler) {
   const auto rows = PartialExport(cli, "redirect", "redirect-out");
   const auto manifest = Json::parse(Read("redirect-out/manifest.json"));
   const auto& dispatch = manifest.at("open_dispatch");
-  Require(dispatch.at("entries") == 5 && dispatch.at("miss") == "unchanged_state", dispatch.dump());
+  Require(dispatch.at("entries") == 6 && dispatch.at("miss") == "unchanged_state", dispatch.dump());
+  Require(!rows.at("service_body").contains("source") &&
+          dispatch.at("chain").at("tail_chain").at("supervisor_entries") ==
+              Json::array({rows.at("service_body").at("va")}), dispatch.dump());
   Require(rows.at("increment").contains("source") &&
           dispatch.at("chain").at("tail_chain").at("verified_leaf_entries") ==
               Json::array({rows.at("increment").at("va")}), dispatch.dump());
@@ -422,7 +427,7 @@ void RedirectedCalls(const string& cli, const string& compiler) {
   }
   string addresses;
   for (const auto* name : {"origin", "divert", "landing", "reply", "entry", "unchecked", "bridge",
-                           "outside", "handoff", "increment"})
+                           "outside", "handoff", "increment", "to_service", "service_body"})
     addresses += string("constexpr u64 ") + name + " = " + rows.at(name).at("va").dump() + "ull;\n";
   Write("redirect.cc", "#include <cstdio>\nusing u32 = unsigned;\nusing u64 = unsigned long long;\n" + addresses + R"(
 constexpr u64 complete = entry + 20;
@@ -607,6 +612,52 @@ int main() {
   const auto resumed = open_tail_chain(leaf_state, leaf, handoff);
   if (resumed.completion != OpenChainEnd::Returned || resumed.terminal_target != 123 ||
       leaf.tails != 1 || leaf_state.x0 != 44) return 21;
+  struct ServiceEdge : Trials {
+    void observe_tail_transfer(const State& state, u64 pc, u64 target) {
+      if (pc != to_service || target != service_body || state.x8) throw 23;
+    }
+  } unsupported{{1}};
+  State untouched;
+  const auto absent = open_tail_chain(untouched, unsupported, to_service);
+  if (!absent.missed || absent.destination != service_body || untouched != State{}) return 24;
+  struct Service : ServiceEdge {
+    unsigned requests = 0;
+    Reply supervisor_with_resume(State& state, u64 pc, unsigned immediate) {
+      if (++requests == 1) {
+        if (state.x8 != 9 || pc != service_body + 4 || immediate != 37) throw 25;
+        state.x30 = 91;
+        state.x0 = limit != 1;
+        if (limit == 2) return {false, pc + 4};
+        if (limit == 3) return {true, 0};
+        if (limit == 4) throw 26;
+        if (limit == 5) throw Fault{pc};
+      } else if (requests != 2 || pc != service_body + 16 || immediate != 21 || state.x30 != 91)
+        throw 27;
+      return {true, pc + 4};
+    }
+    struct Fault { u64 pc; };
+    void redirect(State&, u64 pc, u64 dest) {
+      if (++redirects != 1 || pc != service_body + (limit == 3 ? 4 : 16) ||
+          dest != (limit == 3 ? 0 : service_body + 20)) throw 28;
+    }
+    void return_to(State&, u64 dest) { if (limit != 1 || dest != 91) throw 29; }
+  };
+  for (unsigned mode = 1; mode <= 6; ++mode) {
+    State state;
+    Service service{{{mode}}};
+    try {
+      auto result = open_tail_chain(state, service, to_service);
+      if (mode == 1) {
+        if (result.completion != OpenChainEnd::Returned || result.terminal_target != 91) return 30;
+      } else if (mode == 2) {
+        if (result.completion != OpenChainEnd::Stopped) return 31;
+      } else if ((mode != 3 && mode != 6) || !result.missed ||
+                 result.destination != (mode == 3 ? 0 : service_body + 20)) return 32;
+    } catch (int e) { if (mode != 4 || e != 26) return 33; }
+    catch (Service::Fault e) { if (mode != 5 || e.pc != service_body + 4) return 34; }
+    if (service.requests != (mode == 6 ? 2 : 1) || state.x30 != 91 ||
+        service.redirects != (mode == 3 || mode == 6)) return 35;
+  }
   Observer faulty;
   faulty.next = 0;
   State probe;

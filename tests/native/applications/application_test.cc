@@ -398,6 +398,15 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
               adapter_entries.emplace(address.get<std::uint64_t>(), &*it).second,
               "invalid tail leaf");
     }
+    for (const auto& address : chain.at("supervisor_entries")) {
+      const auto& entries = manifest.at("entries");
+      const auto it = std::ranges::find_if(entries, [&](const Json& item) {
+        return item.at("va") == address;
+      });
+      Require(it != entries.end() && it->contains("entry_region") &&
+              adapter_entries.emplace(address.get<std::uint64_t>(), &*it).second,
+              "invalid supervisor leaf");
+    }
     adapters = "#include \"" + dir + "/" + dispatch.at("chain").at("path").get<string>() + "\"\n"
                "bool dispatch(RegisterState& s, Environment& env, u64 destination) {\n"
                "#include \"" + dir + "/" + dispatch.at("path").get<string>() + "\"\n}\n";
@@ -633,8 +642,8 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
     while (results >> symbol) {
       if (symbol == "handoff") {
         std::uint64_t pc, target;
-        unsigned requests, accesses, stores;
-        Require(bool(results >> symbol >> pc >> target >> requests >> accesses >> stores) &&
+        unsigned requests, accesses, stores, supervisors;
+        Require(bool(results >> symbol >> pc >> target >> requests >> accesses >> stores >> supervisors) &&
                 stores <= accesses, "invalid handoff");
         const auto expected_edge = pending_handoffs.find(symbol);
         Require(expected_edge != pending_handoffs.end() && expected_edge->second == std::pair{pc, target},
@@ -643,7 +652,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
         handoffs.push_back({{"caller", symbol}, {"pc", pc}, {"target", target},
                             {"callee", adapter_entries.at(target)->at("symbol")},
                             {"successor_calls", requests}, {"successor_access_events", accesses},
-                            {"successor_store_events", stores}});
+                            {"successor_store_events", stores}, {"supervisor_events", supervisors}});
         continue;
       }
       Require(bool(results >> calls >> tail >> count), "truncated trace " + symbol);

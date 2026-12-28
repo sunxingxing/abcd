@@ -97,7 +97,7 @@ struct AccessTrace final : RegisterState::AccessObserver {
       for (auto& lanes : row.vectors)
         if (!(input >> lanes[0] >> lanes[1])) throw "truncated vector state";
       if (row.write && !(input >> row.data[0] >> row.data[1])) throw "missing store value";
-      if ((!row.bytes && (row.address || row.write || row.half)) || row.bytes > 16 || row.half > 1)
+      if ((!row.bytes && (row.address > 65536 || row.write || row.half)) || row.bytes > 16 || row.half > 1)
         throw "invalid transfer";
       events.push_back(row);
     }
@@ -114,7 +114,7 @@ struct AccessTrace final : RegisterState::AccessObserver {
     Boundary();
     if (current >= events.size()) throw "extra vector access";
     const auto& event = events[current++];
-    if (event.bytes || event.pc != pc || calls != event.calls) throw "wrong vector access";
+    if (event.bytes || event.address || event.pc != pc || calls != event.calls) throw "wrong vector access";
     MatchState(s, event, pc);
     if (fail == current) throw VectorDenied{pc};
   }
@@ -202,6 +202,22 @@ struct Environment {
       throw "guest control transfer";
   }
   struct Reply { bool resumed; u64 destination; };
+  unsigned supervisors = 0;
+  Reply supervisor_with_resume(RegisterState& s, u64 pc, unsigned immediate) {
+    trace.Boundary();
+    if (!successor || ended || trace.current >= trace.events.size()) throw "extra supervisor";
+    const auto& event = trace.events[trace.current++];
+    if (event.pc != pc || event.bytes || event.address != immediate + 1 || event.calls != calls)
+      throw "wrong supervisor event";
+    trace.MatchState(s, event, pc);
+    // The only supported guest response here unmaps a separate fixture
+    // page. No host syscall and no write to the visible state window.
+    if (immediate || s.x8 != 215 || s.x0 != visible + 8192 || !s.x1 || s.x1 > 4096)
+      throw "unsupported test service";
+    ++supervisors;
+    s.x0 = 0;
+    return {true, pc + 4};
+  }
   Reply call_with_resume(RegisterState& s, u64 pc, u64 target) {
     Crossing(pc, target);
     if (s.x30 != pc + 4 || s.x30 == finish) throw "invalid resume";
@@ -358,8 +374,9 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter,
           if (!env.successor) throw "missing tail handoff";
           const auto writes = std::count_if(trace.events.begin(), trace.events.end(),
                                             [](const auto& event) { return event.write; });
-          std::printf("handoff %s %llu %llu %u %u %zu\n", name, env.tail_site,
-                      env.handoff_target, env.calls, trace.current, static_cast<std::size_t>(writes));
+          std::printf("handoff %s %llu %llu %u %u %zu %u\n", name, env.tail_site,
+                      env.handoff_target, env.calls, trace.current - env.supervisors,
+                      static_cast<std::size_t>(writes), env.supervisors);
           return;
         }
         ordinary = env.calls;

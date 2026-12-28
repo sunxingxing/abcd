@@ -83,7 +83,10 @@ inline void Inputs(std::ostream& out, const string& name) {
   } else if (name == "open_ledger" || name == "network_open" || name == "frontier_open") {
     out << "  mov x1,#4\n";
   } else if (name == "network_close" || name == "frontier_close") {
-    out << "  stp x1,x2,[x0]\n  str w4,[x0,#16]\n";
+    // A separate page of the guest arena, outside both the observation
+    // stack and visible data. The terminal release can complete normally.
+    out << "  add x1,x0,#8192\n  stp x1,x2,[x0]\n  str w4,[x0,#16]\n"
+           "  str w4,[x0,#24]\n  str w4,[x0,#28]\n";
   } else if (name == "populate") {
     // The second region must have space for roads after the tail handoff.
     out << "  stp x2,x3,[x0]\n  str w4,[x0,#16]\n  str w7,[x0,#24]\n";
@@ -237,7 +240,8 @@ inline void Access(std::istream& log, std::ostream& out, Address pc, unsigned wo
   // instruction list in the renderer. V selects the vector memory bank.
   const bool guard = observe_vectors && ((word & 0x0e000000u) == 0x0e000000u ||
                                          (memory && (word & (1u << 26))));
-  if (!memory && !guard) return;
+  const bool supervisor = (word & 0xffe0001fu) == 0xd4000001u;
+  if (!memory && !guard && !supervisor) return;
   auto field = [&](const string& name) {
     string token;
     Require(bool(log >> token) && token.starts_with(name), "missing CPU field " + name);
@@ -254,9 +258,11 @@ inline void Access(std::istream& log, std::ostream& out, Address pc, unsigned wo
   regs[31] = field("SP=");
   const auto flags = field("PSTATE=") & 0xf0000000;
   const auto vectors = VectorState(log);
-  if (guard) {
-    // Zero width distinguishes the permission event before the first access.
-    out << pc << ' ' << calls << " 0 0 0 0 " << flags;
+  if (guard || supervisor) {
+    // Zero width identifies a non-memory event. A supervisor request
+    // carries immediate + 1, distinct from a vector permission check.
+    out << pc << ' ' << calls << ' ' << (supervisor ? 1 + ((word >> 5) & 65535) : 0)
+        << " 0 0 0 " << flags;
     for (auto reg : regs) out << ' ' << reg;
     for (const auto& lanes : vectors) out << ' ' << lanes[0] << ' ' << lanes[1];
     out << '\n';
@@ -381,7 +387,7 @@ inline void Probe(const Entries& entries, const string& bytes, const Json& row, 
   out.open("boundary.S");
   out << R"(
 .section .arena,"aw",%nobits
-.space 12288
+.space 20480
 .text
 .macro observe destination
   sub sp,sp,#8192

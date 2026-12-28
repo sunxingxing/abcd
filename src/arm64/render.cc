@@ -3367,6 +3367,8 @@ native::Result Render(const native::StructuredFunction& function) {
   using native::Transfer;
   native::PredicateCursor predicate_cursor(function, kRegisters);
   const auto& [graph, plan, count, order, cleanups, cleanup_body, open] = function;
+  // Consume the requested protocol before resetting per-emission proofs.
+  const bool supervisor_events = open && open->supervisor_events;
   // The input bytes are borrowed. Every proof belongs to this emission,
   // including when an early return rejects the new layout.
   if (open) *open = native::OpenLowering{open->code};
@@ -3939,6 +3941,16 @@ native::Result Render(const native::StructuredFunction& function) {
       enter_scope();
     }
     const auto& o = *point.operation;
+    if (supervisor_events &&
+        (o.op == Op::kSupervisorCall || o.op == Op::kRegionExit)) {
+      if (!state_checks.Supervisor(i))
+        return Failure{i * 4, "unverified_supervisor_request", artifact::Stage::kRender};
+      const bool terminal = o.op == Op::kRegionExit;
+      const auto pc = *plan.open_call_base + i * 4;
+      emit("  if (!env.supervisor(s, " + Constant(pc, 64) + ", " +
+           Constant(o.value, 32) + (terminal ? ", false)) return;\n" : ", true)) return;\n"));
+      continue;
+    }
     if (o.op == Op::kRegionExit) {
       emit("  return s.incomplete_before(" + to_string(point.Word(i) * 4) + ");\n");
       continue;

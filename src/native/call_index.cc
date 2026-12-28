@@ -1030,7 +1030,7 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
   return result;
 }
 
-std::optional<std::string> CallIndex::RecoverOpenLeaf(std::size_t index) const {
+std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t index) const {
   if (model_ != AddressModel::kFixed || index >= functions_.size()) return {};
   const auto& fn = functions_[index];
   const auto* base = std::get_if<artifact::VirtualAddress>(&fn.start);
@@ -1039,14 +1039,26 @@ std::optional<std::string> CallIndex::RecoverOpenLeaf(std::size_t index) const {
       !OwnsEntry(index, {0, base->value})) return {};
   // The original solver's graph has already retired. Re-lift just the
   // demanded entry, without replaying ABI inference or solving callees.
+  bool supervisor = false;
+  // An explicit reply may resume outside the extent. Only the local
+  // projection ends here. No termination fact enters the ABI solver.
+  const Decoder bounded = [&](std::uint32_t word, std::size_t offset) {
+    auto decoded = target_.decode(word, offset);
+    if (auto* op = std::get_if<Operation>(&decoded); op && op->op == Op::kSupervisorCall) {
+      supervisor = true;
+      if (fn.code.size() - offset == 4) op->op = Op::kRegionExit;
+    }
+    return decoded;
+  };
   Flow flow;
-  if (DecodeFlow(fn.code, target_.decode, flow, *base, {}, fn.embedded_data) ||
-      !flow.calls.empty() || flow.supervisor_calls || flow.has_register_jumps ||
+  if (DecodeFlow(fn.code, bounded, flow, *base, {}, fn.embedded_data) ||
+      !flow.calls.empty() || flow.has_register_jumps ||
       flow.has_authenticated_calls) return {};
   auto layout = PlanControl(flow.graph);
   layout.open_call_base = base->value;
   if (!VerifyOpenControl(flow.graph, layout)) return {};
   OpenLowering proof{fn.code};
+  proof.supervisor_events = supervisor;
   auto result = target_.render({flow.graph, layout, flow.instructions, target_.data_order,
                                 nullptr, nullptr, &proof});
   auto* source = std::get_if<Source>(&result);
@@ -1054,7 +1066,7 @@ std::optional<std::string> CallIndex::RecoverOpenLeaf(std::size_t index) const {
   if (!source || source->text.empty() || !proof.completions_verified ||
       !paths.returns || paths.requests || paths.reachable != paths.matched ||
       paths.unresolved_local_exits || paths.ordered_fault_steps != paths.memory_steps) return {};
-  return std::move(source->text);
+  return artifact::OpenTailLeaf{std::move(source->text), supervisor};
 }
 
 void CallIndex::ReadControl(std::size_t index, const Flow& flow,
