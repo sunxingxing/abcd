@@ -1746,6 +1746,72 @@ PredicateProof::FlagInputs PredicateProof::Resolve(std::size_t site, bool branch
   return {};
 }
 
+std::vector<PackedWord> PlanPackedWords(std::span<const Point> graph) {
+  using enum Op;
+  using enum RegisterView;
+  if (graph.size() > UINT32_MAX) return {};
+  // Track only definitions expressible as two words. An unsupported step
+  // ends the run. No assumption about a live-in register or a later load.
+  std::array<std::uint32_t, 32> current{};
+  std::vector<PackedWord> rows;
+  for (std::size_t i = 0; i < graph.size(); ++i) {
+    const auto& point = graph[i];
+    if (!point.operation || point.leader) return {};
+    const auto& op = *point.operation;
+    const auto site = static_cast<std::uint32_t>(i);
+    if (op.dst >= current.size()) return {};
+    auto& dst = current[op.dst];
+    if (op.PlainVectorTransfer() && op.data_view == kVectorLow && op.bits == 64 &&
+        op.memory.bits == 64 && !op.memory.pair && !op.memory.discard_result &&
+        !op.memory.sign && op.memory.mode == AddressMode::kOffset) {
+      if (op.op == kLoad) {
+        rows.push_back({site, 0, 0});
+        dst = static_cast<std::uint32_t>(rows.size());
+      } else if (dst && graph[rows[dst - 1].site].operation->op == kInsertLane) {
+        rows.push_back({site, dst, 0, true});
+      }
+      continue;
+    }
+    if (!op.element_bits || op.immediate || op.flags || op.indexed_right ||
+        op.input_element_bits || op.lane_pattern != LanePattern::kIndependent ||
+        op.left_view != kVectorFull || op.left >= current.size() || op.right >= current.size()) {
+      current.fill(0);
+      continue;
+    }
+    const bool insert = op.op == kInsertLane && op.bits == 128 && op.element_bits == 32 &&
+                        op.data_view == kVectorLow && op.extra == op.dst &&
+                        op.source_lane < 2 && op.destination_lane < 2;
+    const bool arithmetic = op.element_bits == 32 && (op.op == kAdd || op.op == kSub);
+    const bool bitwise = op.op == kXor || op.op == kAnd || op.op == kOr;
+    if (!insert && !(op.data_view == kVectorFull && op.bits == 64 && (arithmetic || bitwise))) {
+      current.fill(0);
+      continue;
+    }
+    // Both operands precede the architectural write, including INS aliases.
+    const auto left = insert ? dst : current[op.left];
+    const auto right = current[insert ? op.left : op.right];
+    dst = 0;
+    if (left && right) {
+      rows.push_back({site, left, right});
+      dst = static_cast<std::uint32_t>(rows.size());
+    }
+  }
+  // Only materialize producers feeding a stored lane merge. Resolve row
+  // references before compaction, while indices are still stable.
+  for (auto it = rows.rbegin(); it != rows.rend(); ++it) {
+    auto& row = *it;
+    if (!row.required) continue;
+    for (auto* input : {&row.left, &row.right}) {
+      if (!*input) continue;
+      auto& source = rows[*input - 1];
+      source.required = true;
+      *input = source.site + 1;
+    }
+  }
+  std::erase_if(rows, [](const auto& row) { return !row.required; });
+  return rows;
+}
+
 ControlLayout PlanControl(std::span<const Point> graph) {
   detail::NormalControl control(graph);
   return BuildLayout(graph, control);

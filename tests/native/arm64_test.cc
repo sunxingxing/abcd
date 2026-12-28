@@ -10069,6 +10069,43 @@ void TestLoopResultPredicate() {
   }
 }
 
+void TestPackedWordProjection() {
+  using namespace artifact;
+  const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
+  // Both loads must be evaluated once. The second producer aliases its left input.
+  const auto bytes = MemoryCode({0xfd400020u, 0xfd400041u, 0x0ea18402u, 0x2e211c00u,
+                                 0x6e0c2402u, 0xfd000002u, 0xd65f03c0u});
+  const auto text = CompactMemoryText(std::get<Source>(native::Recover<abi::Aapcs64>(bytes, target)).text);
+  CHECK(text.find("low_sum3=u32(packed1)+u32(packed2);") != std::string::npos);
+  CHECK(text.find("high_xor4=u32(packed1>>32)^u32(packed2>>32);") != std::string::npos);
+  CHECK(text.find("packed5=u64(low_sum3)|(u64(high_xor4)<<32);") != std::string::npos);
+  CHECK(text.find("s.vectors[2][0]=packed5;") != std::string::npos);
+  CHECK(text.find(",packed5,false,true);") != std::string::npos);
+
+  std::array<native::Point, 5> graph{};
+  auto put = [&](unsigned site, unsigned word) {
+    graph[site].operation = std::get<native::Operation>((*arm64::SelectDecoder("arm64"))(word, 4 * site));
+  };
+  put(0, 0xfd400020u);
+  put(1, 0xfd400041u);
+  put(2, 0x0ea18402u);
+  put(3, 0x6e042402u);  // insert the high source into the low destination
+  put(4, 0xfd000002u);
+  const auto rows = native::PlanPackedWords(graph);
+  CHECK(rows.size() == 5 && rows[3].left == 3 && rows[3].right == 1 && rows[4].left == 4);
+  graph[3].leader = 1;
+  CHECK(native::PlanPackedWords(graph).empty());
+  graph[3].leader = 0;
+  put(2, 0xd63f0060u);  // No register provenance through a callback.
+  CHECK(native::PlanPackedWords(graph).empty());
+  put(2, 0x0ea18402u);
+  put(3, 0x6e142402u);  // Upper 64 bits are outside this projection.
+  CHECK(native::PlanPackedWords(graph).empty());
+  put(3, 0x6e042402u);
+  put(4, 0xfd000001u);  // An unrelated store does not demand the merge.
+  CHECK(native::PlanPackedWords(graph).empty());
+}
+
 void TestObservedScalarUpdates() {
   using namespace artifact;
   const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
@@ -13534,6 +13571,7 @@ int main(int argc, char** argv) {
   TestLoopPublications();
   TestLoopResultPredicate();
   TestObservedScalarUpdates();
+  TestPackedWordProjection();
   TestPairLoadScopes();
   TestMemoryLoopEntry();
   TestPairComponentIdentity();

@@ -626,7 +626,16 @@ struct ReadingOrigins {
                ? &response_fields[output] : nullptr;
   }
 };
+// Ordered projection of two independent 32-bit components in a low word.
+// Input IDs are one-based producer sites. Zero denotes a memory input.
+struct PackedWord {
+  std::uint32_t site, left, right;
+  bool required = false;
+};
+std::vector<PackedWord> PlanPackedWords(std::span<const Point> graph);
+
 struct ControlLayout {
+  std::vector<PackedWord> packed_words;
   std::span<const artifact::ReadingCall> reading_calls{};
   ReadingOrigins* reading_origins = nullptr;
   // Optional architectural observation on normal resume. No signature fact.

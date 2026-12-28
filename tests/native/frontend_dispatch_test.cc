@@ -151,6 +151,60 @@ int main() {
   RunChecked({"./groups-host"});
 }
 
+void PackedWordEvents(const string& cli, const string& compiler) {
+  for (bool big : {false, true}) {
+    const string stem = big ? "words-big" : "words-little";
+    Assemble(stem, Function("blend", "ldr d0,[x1]\nldr d1,[x2]\nsub v3.2s,v0.2s,v1.2s\n"
+                                     "and v1.8b,v1.8b,v0.8b\nins v3.s[0],v1.s[1]\nstr d3,[x0]\nret"), big);
+    const auto entries = Export(cli, stem + ".o", stem, 0);
+    const auto& row = entries.at(0);
+    const auto source = Read(fs::path(stem) / row.at("source").get<string>());
+    Require(source.find("u64(high_and4) | (u64(high_difference3) << 32)") != string::npos, source);
+    string host = R"cpp(
+#include <array>
+using u32 = unsigned;
+using u64 = unsigned long long;
+struct RegisterState {
+  u64 x0=0, x1=8, x2=16, output=0;
+  std::array<u64,2> vectors[4]{{11,12},{21,22},{31,32},{41,42}};
+  unsigned visits=0, stop;
+  void visit(u64 address, bool stack, bool tagged) {
+    if (stack || !tagged || address != (visits==0 ? 8 : visits==1 ? 16 : 0)) throw 4;
+    if (visits++ == stop) throw stop;
+  }
+  template<unsigned Bits> u64 load_ORDER(u64 address, bool stack, bool tagged) {
+    static_assert(Bits==64);
+    visit(address,stack,tagged);
+    return address==8 ? 0x300000000ull : 0x700000001ull;
+  }
+  template<unsigned Bits> void store_ORDER(u64 address,u64 value,bool stack,bool tagged) {
+    static_assert(Bits==64);
+    visit(address,stack,tagged);
+    output=value;
+  }
+};
+)cpp";
+    while (host.find("_ORDER") != string::npos) host.replace(host.find("_ORDER"), 6, big ? "_be" : "_le");
+    host += source + "\nint main() { auto run = " + row.at("id").get<string>() + ";\n";
+    host += R"cpp(
+  for (unsigned stop=0; stop<=3; ++stop) {
+    RegisterState s;
+    s.stop=stop;
+    try { run(s); if (stop!=3 || s.visits!=3 || s.output!=0xfffffffc00000003ull) return 1; }
+    catch (unsigned event) { if (event!=stop || s.visits!=stop+1 || s.output) return 2; }
+    if (s.vectors[0][0]!=(stop ? 0x300000000ull : 11) || s.vectors[0][1]!=(stop ? 0 : 12)) return 3;
+    if (s.vectors[1][0]!=(stop>=2 ? 0x300000000ull : 21) || s.vectors[1][1]!=(stop>=2 ? 0 : 22)) return 4;
+    if (s.vectors[3][0]!=(stop>=2 ? 0xfffffffc00000003ull : 41) || s.vectors[3][1]!=(stop>=2 ? 0 : 42)) return 5;
+  }
+}
+)cpp";
+    Write("packed.cc", host);
+    RunChecked({"ccache", compiler, "-std=c++20", "-c", "packed.cc", "-o", "packed.o"});
+    RunChecked({compiler, "packed.o", "-o", "packed-host"});
+    RunChecked({"./packed-host"});
+  }
+}
+
 void FloatingEvents(const string& cli, const string& compiler, const string& include) {
   Assemble("float_events", Function("probe", "blr x3\nfmul v0.4s,v0.4s,v0.s[1]\n"
                                             "ucvtf v8.2d,v8.2d\nfmul v8.2d,v8.2d,v8.2d\n"
@@ -4374,6 +4428,7 @@ int main(int argc, char** argv) try {
   LandingPolicy(cli, argv[2]);
   RebasedEvents(cli, argv[2]);
   StructureEvents(cli, argv[2], argv[3]);
+  PackedWordEvents(cli, argv[2]);
   FloatingEvents(cli, argv[2], argv[3]);
   MonitorEvents(cli, argv[2], argv[3]);
   MappingRequests(cli);

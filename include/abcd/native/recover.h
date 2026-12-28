@@ -401,7 +401,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   };
   if (effects.cleanup || effects.entry_region || effects.return_checks)
     effects.guarantees.Intersect(ir::CallContract::FromCompletion(ir::Completion::kImpossible));
-  bool environment_access = false;
+  bool environment_access = false, combines_lanes = false;
   std::vector<FrameAccess> frame_accesses;
   std::vector<bool> observed;
   auto transfer = [&](std::size_t i, const Operation& op,
@@ -411,6 +411,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       return effects.entry_region ? std::string_view{} : std::string_view{"incomplete_control"};
     const bool unknown_storage = op.UnknownStorageEffect();
     environment_access |= unknown_storage;
+    combines_lanes |= op.op == Op::kInsertLane && op.element_bits == 32;
     // Observe before ABI transfer clears caller-saved registers. A replay
     // after a join can revoke provenance at this site, not at other sites.
     StateCall* writer = nullptr;
@@ -867,6 +868,9 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     PlanValueReuse(layout, flow.graph, target.roles);
   if (!layout.points.empty() && !layout.scalars.bindings.empty())
     PlanLoopPublications(layout, flow.graph, target.roles);
+  if (combines_lanes && flow.leaders == 1 && flow.calls.empty() && !effects.entry_region &&
+      !effects.cleanup && !layout.store_operand && !layout.load_result && layout.ranges.empty())
+    layout.packed_words = PlanPackedWords(flow.graph);
   auto result = target.render({flow.graph, layout, instructions, target.data_order,
                                effects.cleanup.get()});
   if (auto* source = std::get_if<Source>(&result)) {

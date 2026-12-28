@@ -253,6 +253,45 @@ string LanePermutationExpression(native::LanePermutation permutation) {
          name(permutation.order) + ", " + to_string(permutation.offset) + "}";
 }
 
+string PackedName(std::uint32_t definition) {
+  return "packed" + to_string(definition);
+}
+
+string WordComponent(const native::StructuredFunction& function, std::uint32_t definition,
+                     unsigned lane) {
+  const auto kind = function.graph[definition - 1].operation->op;
+  if (kind == Op::kLoad || kind == Op::kInsertLane)
+    return "u32(" + PackedName(definition) + (lane ? " >> 32)" : ")");
+  const char* role = kind == Op::kAdd ? "sum" : kind == Op::kSub ? "difference" :
+                     kind == Op::kXor ? "xor" : kind == Op::kAnd ? "and" : "or";
+  return string(lane ? "high_" : "low_") + role + to_string(definition);
+}
+
+string PackedWordExpression(const native::StructuredFunction& function, const native::PackedWord& row) {
+  const auto& op = *function.graph[row.site].operation;
+  const auto join = [](const string& low, const string& high) {
+    return "u64(" + low + ") | (u64(" + high + ") << 32)";
+  };
+  if (op.op == Op::kInsertLane) {
+    const auto kept = WordComponent(function, row.left, 1 - op.destination_lane);
+    const auto inserted = WordComponent(function, row.right, op.source_lane);
+    const auto name = PackedName(row.site + 1);
+    return "const u64 " + name + " = " +
+           (op.destination_lane ? join(kept, inserted) : join(inserted, kept)) +
+           ";\n  s.vectors[" + to_string(op.dst) + "][0] = " + name + ";";
+  }
+  const char* symbol = op.op == Op::kAdd ? " + " : op.op == Op::kSub ? " - " :
+                       op.op == Op::kXor ? " ^ " : op.op == Op::kAnd ? " & " : " | ";
+  string text;
+  string parts[2];
+  for (unsigned lane = 0; lane < 2; ++lane) {
+    parts[lane] = WordComponent(function, row.site + 1, lane);
+    text += "const u32 " + parts[lane] + " = " + WordComponent(function, row.left, lane) +
+            symbol + WordComponent(function, row.right, lane) + ";\n  ";
+  }
+  return text + WriteVector(native::RegisterView::kVectorLow, op.dst, join(parts[0], parts[1]));
+}
+
 string PackedExpression(const Operation& op) {
   string expr;
   bool third = false, writes_status = false;
@@ -2111,7 +2150,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                        std::size_t offset, const native::FrameAccess* slot,
                        const native::StructuredFunction& function,
                        const native::AddressUse* use, std::size_t site, PairLoads& pairs,
-                       OpenMemoryOrder* witness = nullptr, bool repeated_store = false) {
+                       OpenMemoryOrder* witness = nullptr, bool repeated_store = false,
+                       const native::PackedWord* packed = nullptr) {
   const auto& plan = function.layout;
   const auto& access = op.memory;
   if (access.Authenticated()) return AuthenticatedLoad(op, order);
@@ -2385,7 +2425,9 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   } else if (!load) {
     const bool parameter = plan.store_operand && !plan.scalars.computed_store;
     const auto saved = slot ? slot->stored_input : std::nullopt;
-    if (!parameter && saved && *saved < 32 &&
+    if (packed)
+      call += ", " + PackedName(packed->left);
+    else if (!parameter && saved && *saved < 32 &&
         ((plan.addresses.Registers() | plan.index_inputs) & (1u << *saved))) {
       auto value = (plan.addresses.Registers() & (1u << *saved)) ? InputAddress(*saved) : InputIndex(*saved);
       call += ", " + (op.bits == 32 ? "u32(" + value + ")" : value);
@@ -2494,7 +2536,12 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                              return lane + " = " + value + line + assign(reg, lane, half);
                            }, named_pair && !capture);
   } else if (load && !access.discard_result) {
-    statement = assign(op.dst, std::move(call));
+    if (packed) {
+      const auto name = PackedName(packed->site + 1);
+      statement = "const u64 " + name + " = " + call + ";\n  " + assign(op.dst, name);
+    } else {
+      statement = assign(op.dst, std::move(call));
+    }
   } else {
     call += ';';
     statement = std::move(call);
@@ -3474,6 +3521,7 @@ native::Result Render(const native::StructuredFunction& function) {
   // including when an early return rejects the new layout.
   if (open) *open = native::OpenLowering{open->code};
   PairLoads pairs;
+  auto packed_words = std::span(plan.packed_words);
   const auto& layout = plan.points;
   const bool transformed_read = plan.load_result && plan.scalars.read_transform_bits;
   const bool structured_read = transformed_read && !plan.points.empty();
@@ -4700,6 +4748,11 @@ native::Result Render(const native::StructuredFunction& function) {
       emit("  s.clear_exclusive(" + Constant(o.value, 32) + ");\n");
       continue;
     }
+    const native::PackedWord* packed = nullptr;
+    if (!packed_words.empty() && packed_words.front().site == i) {
+      packed = &packed_words.front();
+      packed_words = packed_words.subspan(1);
+    }
     std::optional<std::uint64_t> vector_check;
     if (open && plan.open_call_base && OpenStateChecks::NeedsVectorAccess(o)) {
       if (!vector_guard) {
@@ -4729,7 +4782,7 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.element_bits) {
-      const auto expression = PackedExpression(o);
+      const auto expression = packed ? PackedWordExpression(function, *packed) : PackedExpression(o);
       if (expression.empty())
         return Failure{point.Word(i) * 4, "unsupported_vector_operation",
                        artifact::Stage::kRender};
@@ -4894,7 +4947,7 @@ native::Result Render(const native::StructuredFunction& function) {
         body += ");\n";
       }
       emit_statement(MemoryStatement(o, order, point.Word(i) * 4, slot, function, use, i, pairs,
-                                     open ? &memory : nullptr));
+                                     open ? &memory : nullptr, false, packed));
       if (open) state_checks.Record(i, &memory, vector_check);
       if (plan.LoadedAddress(i)) emit_view(i, slot);
       continue;
