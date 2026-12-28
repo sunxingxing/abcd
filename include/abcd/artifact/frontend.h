@@ -761,6 +761,19 @@ struct DispatchTarget {
   std::uint64_t address;
 };
 
+// Applies to the selected callee only, after the target guard succeeds.
+// False means unknown. This is not a summary of the enclosing function.
+struct MatchedTargetGuarantees {
+  bool return_convention;
+  bool preserves_caller_frame;
+  bool no_memory_read;
+  bool no_memory_write;
+  bool no_throw;
+  bool no_fault;
+  bool no_normal_return;
+  bool terminates;
+};
+
 struct GuardedDispatch {
   std::string text;
   std::size_t offset;
@@ -768,6 +781,8 @@ struct GuardedDispatch {
   std::vector<DispatchTarget> targets;
   std::uint32_t checked_registers = 0;
   std::vector<std::size_t> checked_dependencies;
+  bool exhaustive = false;
+  MatchedTargetGuarantees on_match{};
 };
 
 class Backend {

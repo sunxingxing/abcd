@@ -64,17 +64,22 @@ class CallContract {
 // it outside the guard unless the target set was proved exhaustive.
 class CallAlternatives {
  public:
+  explicit constexpr CallAlternatives(TargetEvidence evidence) : evidence_(evidence) {}
+  constexpr TargetEvidence Evidence() const { return evidence_; }
   constexpr void Include(CallContract target) {
     if (observed_) common_.Intersect(target);
     else common_ = target;
     observed_ = true;
   }
-  constexpr CallContract OnMatch() const { return common_; }
-  constexpr CallContract Unconditional(TargetEvidence evidence) const {
-    return evidence == TargetEvidence::kExhaustive ? common_ : CallContract{};
+  constexpr CallContract OnMatch() const {
+    return evidence_ == TargetEvidence::kUnresolved ? CallContract{} : common_;
+  }
+  constexpr CallContract Unconditional() const {
+    return evidence_ == TargetEvidence::kExhaustive ? common_ : CallContract{};
   }
  private:
   CallContract common_;
+  TargetEvidence evidence_;
   bool observed_ = false;
 };
 }  // namespace abcd::ir

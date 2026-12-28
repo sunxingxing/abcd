@@ -4,6 +4,7 @@
 #include "cli_fixture.h"
 #include "floating_guest.h"
 
+#include <algorithm>
 #include <array>
 #include <exception>
 #include <filesystem>
@@ -366,6 +367,12 @@ void CallbackArguments(const Tools& tools, bool big) {
   const auto& first = rows.at("first_target").at("id");
   const auto& second = rows.at("second_target").at("id");
   const auto& guarded = dispatch.at("guarded_dispatch");
+  const auto& guarantees = guarded.at("matched_target_guarantees");
+  Require(guarded.at("exhaustive") == false && guarded.at("unknown_target") == "incomplete_before" &&
+          std::count(guarantees.begin(), guarantees.end(), "return_convention") == 1 &&
+          std::count(guarantees.begin(), guarantees.end(), "preserves_caller_frame") == 1 &&
+          std::count(guarantees.begin(), guarantees.end(), "no_memory_read") == 0 &&
+          std::count(guarantees.begin(), guarantees.end(), "no_fault") == 0, guarded.dump());
   const auto body = cli_fixture::Read(fs::path(output) / guarded.at("path").get<string>());
   Require(guarded.at("target_register") == 9 && guarded.at("offset") == 8 &&
           guarded.at("targets").size() == 2 &&

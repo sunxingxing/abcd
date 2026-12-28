@@ -827,7 +827,7 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   auto contract = [&](std::size_t id) {
     return summaries_[id].load(std::memory_order_acquire).Contract();
   };
-  ir::CallAlternatives matched;
+  ir::CallAlternatives matched(ir::TargetEvidence::kCandidates);
   for (auto id : candidates) {
     const auto* address = unique_entry(id);
     if (!address || id == index) continue;
@@ -864,8 +864,9 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   // as a summary, or use a candidate's signature to specialize the caller.
   detail::CallEffects effects;
   effects.entry_region = true;
-  effects.dispatch_targets = {targets, ir::TargetEvidence::kCandidates};
-  if (!matched.OnMatch().Proves(Guarantee::kPreservesCallerFrame))
+  effects.dispatch_targets = {targets, matched.Evidence()};
+  const auto common = matched.OnMatch();
+  if (!common.Proves(Guarantee::kPreservesCallerFrame))
     effects.external_write_sites.push_back(site);
   std::vector<std::size_t> dependencies;
   for (const auto call : flow.calls) {
@@ -898,8 +899,14 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   auto result = solve_(flow, target_, effects);
   auto* source = std::get_if<Source>(&result);
   if (!source || !effects.has_return_path) return {};
-  return artifact::GuardedDispatch{std::move(source->text), offset, op.left, std::move(targets),
-                                   checks, std::move(dependencies)};
+  const bool exhaustive = !effects.dispatch_targets.NeedsFallback();
+  return artifact::GuardedDispatch{
+      std::move(source->text), offset, op.left, std::move(targets), checks, std::move(dependencies),
+      exhaustive, {common.Proves(Guarantee::kReturnConvention),
+                   common.Proves(Guarantee::kPreservesCallerFrame),
+                   common.Proves(Guarantee::kNoMemoryRead), common.Proves(Guarantee::kNoMemoryWrite),
+                   common.Proves(Guarantee::kNoThrow), common.Proves(Guarantee::kNoFault),
+                   common.Proves(Guarantee::kNoNormalReturn), common.Proves(Guarantee::kTerminates)}};
 }
 
 artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& flow,

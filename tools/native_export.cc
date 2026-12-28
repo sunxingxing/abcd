@@ -1198,12 +1198,23 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             Json targets = Json::array();
             for (const auto& target : body->targets)
               targets.push_back({{"function", target.function}, {"address", target.address}});
-            entries.at(receiver)["guarded_dispatch"] = {
+            const auto& facts = body->on_match;
+            Json guarantees = Json::array();
+            if (facts.return_convention) guarantees.push_back("return_convention");
+            if (facts.preserves_caller_frame) guarantees.push_back("preserves_caller_frame");
+            if (facts.no_memory_read) guarantees.push_back("no_memory_read");
+            if (facts.no_memory_write) guarantees.push_back("no_memory_write");
+            if (facts.no_throw) guarantees.push_back("no_throw");
+            if (facts.no_fault) guarantees.push_back("no_fault");
+            if (facts.no_normal_return) guarantees.push_back("no_normal_return");
+            if (facts.terminates) guarantees.push_back("terminates");
+            auto& dispatch = entries.at(receiver)["guarded_dispatch"];
+            dispatch = {
                 {"path", path}, {"offset", body->offset}, {"target_register", body->target_register},
-                {"targets", std::move(targets)}, {"exhaustive", false},
-                {"unknown_target", "incomplete_before"}};
+                {"targets", std::move(targets)}, {"exhaustive", body->exhaustive},
+                {"matched_target_guarantees", std::move(guarantees)}};
+            if (!body->exhaustive) dispatch["unknown_target"] = "incomplete_before";
             if (body->checked_registers) {
-              auto& dispatch = entries.at(receiver)["guarded_dispatch"];
               dispatch["invalid_return"] = "incomplete_return";
               dispatch["check_sp"] = true;
               for (const auto id : body->checked_dependencies)

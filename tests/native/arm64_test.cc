@@ -208,29 +208,31 @@ void CallViews() {
   const auto trap = ir::CallContract::FromCompletion(ir::Completion::kAlwaysFault);
   CHECK(trap.Proves(G::kNoNormalReturn) && trap.Proves(G::kNoThrow));
   CHECK(!trap.NoAbruptExit() && !trap.Proves(G::kNoMemoryWrite));
-  ir::CallAlternatives combined;
+  ir::CallAlternatives combined(ir::TargetEvidence::kExhaustive);
+  CHECK(combined.Unconditional().Opaque());
   combined.Include(trap);
   combined.Include(ir::CallContract::FromCompletion(ir::Completion::kAlwaysThrow));
-  const auto both = combined.Unconditional(ir::TargetEvidence::kExhaustive);
+  const auto both = combined.Unconditional();
   CHECK(both.Proves(G::kNoNormalReturn) && !both.Proves(G::kNoFault) &&
         !both.Proves(G::kNoThrow));
-  CHECK(combined.Unconditional(ir::TargetEvidence::kCandidates).Opaque());
   combined.Include(ir::CallContract::FromCompletion(ir::Completion::kUnknown));
-  CHECK(combined.Unconditional(ir::TargetEvidence::kExhaustive).Opaque());
+  CHECK(combined.Unconditional().Opaque());
   ir::CallContract reader;
   reader.Establish(G::kNoMemoryWrite);
   reader.Establish(G::kNoThrow);
   CHECK(!reader.NoAbruptExit() && !reader.Proves(G::kNoMemoryRead));
-  ir::CallAlternatives group;
+  ir::CallAlternatives unresolved(ir::TargetEvidence::kUnresolved);
+  unresolved.Include(reader);
+  CHECK(unresolved.OnMatch().Opaque() && unresolved.Unconditional().Opaque());
+  ir::CallAlternatives group(ir::TargetEvidence::kCandidates);
   group.Include(reader);
-  CHECK(group.Unconditional(ir::TargetEvidence::kCandidates).Opaque());
-  CHECK(group.Unconditional(ir::TargetEvidence::kExhaustive).Proves(G::kNoMemoryWrite));
+  CHECK(group.Unconditional().Opaque() && group.OnMatch().Proves(G::kNoMemoryWrite));
   ir::CallContract writer;
   writer.Establish(G::kNoThrow);
   group.Include(writer);
   CHECK(!group.OnMatch().Proves(G::kNoMemoryWrite) && group.OnMatch().Proves(G::kNoThrow));
   group.Include({});
-  CHECK(group.OnMatch().Opaque() && group.Unconditional(ir::TargetEvidence::kExhaustive).Opaque());
+  CHECK(group.OnMatch().Opaque() && group.Unconditional().Opaque());
   CHECK(!group.OnMatch().Proves(G::kNoNormalReturn));
 }
 
