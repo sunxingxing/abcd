@@ -1125,6 +1125,12 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("narrow_target", "ldr w8,[sp,#16]\nblr x8\nret") +
       Function("copy_record", "mov x8,x1\nldr w0,[x1,#4]\nmov x1,x5\nmov x9,x8\n"
                "str w0,[x9,#8]\nblr x3\nldr w2,[x9,#8]\nret") +
+      Function("node_pair", "ldr x8,[x1]\nmov x19,x8\n1: ldr w0,[x19]\n"
+               "stp w0,w2,[x19,#4]\nldr x19,[x19,#16]\ncbnz x19,1b\nblr x3\nret") +
+      Function("node_pair_overlap", "ldr x8,[x1]\nmov x19,x8\n1: ldr w0,[x19,#12]\n"
+               "stp x0,x2,[x19]\nldr x19,[x19,#16]\ncbnz x19,1b\nblr x3\nret") +
+      Function("pair_members", "ldp x8,x9,[x1,#-8]\nstr x9,[x1,#8]\nmov x0,x8\nblr x3\nret") +
+      Function("pair_reply", "blr x3\nldr w0,[x19]\nstp w0,w1,[x19,#4]\nret") +
       Function("node_walk", "ldr x8,[x1]\nmov x19,x8\n1: ldr w0,[x19]\n"
                "ldr x19,[x19,#16]\ncbnz x19,1b\nblr x3\nret") +
       Function("node_overlap", "ldr x8,[x1]\nmov x19,x8\n1: ldr w0,[x19,#20]\n"
@@ -1850,6 +1856,16 @@ int main() {
           bases.find("base_x20_after_call1{s.x20};") != string::npos &&
           bases.find("base_x19_after_call1.field_8.store_le") != string::npos &&
           bases.find("base_x20_after_call1.field_16.store_le") != string::npos, bases);
+  const auto node_pair = read_view("node_pair");
+  Require(node_pair.find("s.store_pair_le<32>(LocalRecord") != string::npos &&
+          node_pair.find("}.field_4.address") != string::npos &&
+          node_pair.find("/* field_8 */") != string::npos, node_pair);
+  const auto pair_members = read_view("pair_members");
+  Require(pair_members.find("load_pair_le<64>(object1.field_minus_8.address") != string::npos &&
+          pair_members.find("/* field_0 */") != string::npos, pair_members);
+  const auto pair_reply = read_view("pair_reply");
+  Require(pair_reply.find("store_pair_le<32>(base_x19_after_call1.field_4.address") != string::npos &&
+          pair_reply.find("/* field_8 */") != string::npos, pair_reply);
   const auto walk = read_view("node_walk");
   Require(walk.find("struct LocalRecord") != string::npos &&
           walk.find("}.field_0.load_le(s)") != string::npos &&
@@ -1861,7 +1877,17 @@ using u64 = unsigned long long;
 static unsigned step;
 static bool fault;
 struct State {
-  u64 x0=0, x1=32, x3=7, x8=0, x19=0, x30=9;
+  u64 x0=0, x1=32, x2=61, x3=7, x8=0, x19=0, x30=9;
+  static inline unsigned stores = 0;
+  static inline bool fault_second = false;
+  template<unsigned bits> void store_pair_le(u64 address, u64 a, u64 b, bool stack, bool tagged) {
+    if (bits != 32 || stack || !tagged || b != 61 ||
+        !((step == 2 && address == 132 && a == 41 && stores == 0) ||
+          (step == 4 && address == 516 && a == 42 && stores == 2))) throw 5;
+    ++stores;
+    if (fault_second && step == 4) throw 6;
+    ++stores;
+  }
   template<unsigned bits> u64 load_le(u64 address, bool stack, bool tagged) {
     constexpr u64 addresses[]{32,128,144,512,528};
     constexpr u64 data[]{128,41,512,42,0};
@@ -1872,7 +1898,8 @@ struct State {
   }
 };
 State normal_return_of(u64 target, State s, unsigned at) {
-  if (step != 5 || target != 7 || at != 20 || s.x0 != 42 || s.x19 != 0) throw 3;
+  if (step != 5 || target != 7 || at != (State::stores ? 24 : 20) ||
+      s.x0 != 42 || s.x19 != 0) throw 3;
   ++step;
   return s;
 }
@@ -1884,7 +1911,18 @@ void run(State s) {
   unsigned site;
 )" + walk + R"(
 }
+void run_pair(State s) {
+  unsigned site;
+)" + node_pair + R"(
+}
 int main() {
+  run_pair({});
+  if (step != 7 || State::stores != 4) return 3;
+  step = State::stores = 0;
+  State::fault_second = true;
+  try { run_pair({}); return 4; }
+  catch (int code) { if (code != 6 || step != 4 || State::stores != 3) return 5; }
+  step = State::stores = 0;
   run({});
   if (step != 7) return 1;
   step = 0;
@@ -1896,7 +1934,7 @@ int main() {
   RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "node_walk.cc", "-o", "node_walk.o"});
   RunChecked({compiler, "node_walk.o", "-o", "node_walk"});
   RunChecked({"./node_walk"});
-  for (auto name : {"node_overlap", "node_single"}) {
+  for (auto name : {"node_overlap", "node_single", "node_pair_overlap"}) {
     const auto raw = read_view(name);
     Require(raw.find("struct LocalRecord") == string::npos, raw);
   }

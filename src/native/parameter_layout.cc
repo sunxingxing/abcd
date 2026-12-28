@@ -1240,9 +1240,10 @@ static void PlanLoadedFields(const Flow& flow, const RegisterRoles& roles, Contr
   auto operation = [&](const auto& use) -> const Operation& {
     return *flow.graph[use.site].operation;
   };
+  auto displacement = [&](const auto& use) { return use.Offset(operation(use)); };
   std::ranges::sort(uses, [&](const auto& a, const auto& b) {
     if (a.definition != b.definition) return a.definition < b.definition;
-    return operation(a).AccessDisplacement() < operation(b).AccessDisplacement();
+    return displacement(a) < displacement(b);
   });
   std::size_t kept = 0;
   for (std::size_t first = 0; first < uses.size();) {
@@ -1251,27 +1252,28 @@ static void PlanLoadedFields(const Flow& flow, const RegisterRoles& roles, Contr
       // A mutable local shares a layout, never a captured address. Check
       // every interval before publishing any member of this record.
       auto next = first;
-      bool conflict = false, distinct = false, read = false;
+      bool conflict = false, distinct = false, read = false, multiple_sites = false;
       while (next < uses.size() && uses[next].definition == definition) {
         const auto& current = operation(uses[next]);
         read |= current.op == Op::kLoad;
+        multiple_sites |= uses[next].site != uses[first].site;
         if (next != first) {
           const auto& previous = operation(uses[next - 1]);
-          const auto offset = previous.AccessDisplacement();
-          if (current.AccessDisplacement() == offset)
+          const auto offset = uses[next - 1].Offset(previous);
+          const auto begin = uses[next].Offset(current);
+          if (begin == offset)
             conflict |= current.memory.bits != previous.memory.bits;
           else {
             distinct = true;
-            conflict |= current.AccessDisplacement() < offset + previous.memory.bits / 8;
+            conflict |= begin < offset + previous.memory.bits / 8;
           }
         }
         ++next;
       }
-      if (!conflict && distinct && read) {
+      if (!conflict && multiple_sites && distinct && read) {
         for (auto i = first; i != next; ++i) {
           layout.scalars.bindings[uses[i].site].loaded_field = true;
-          if (i == first || operation(uses[i]).AccessDisplacement() !=
-                                operation(uses[kept - 1]).AccessDisplacement())
+          if (i == first || displacement(uses[i]) != displacement(uses[kept - 1]))
             uses[kept++] = uses[i];
         }
       }
@@ -1334,13 +1336,18 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
   };
   // A record here is a set of observations relative to a specific
   // address, not a claim that the address starts an allocation.
-  const auto reading_member = [](const Operation& op, bool address) {
+  const auto append_members = [](AddressMembers& members, const Operation& op, bool address) {
     const bool read = op.op == Op::kLoad;
     artifact::AddressMember field{op.AccessDisplacement(), op.memory.bits, read, !read};
-    field.uses.address = address;
+    field.uses.address = address && !op.memory.pair;
     if (!ValidUses(field) || !MemoryRange::Project(field.displacement, op.TransferSequence()))
-      return std::optional<artifact::AddressMember>{};
-    return std::optional{field};
+      return false;
+    members.push_back(field);
+    if (op.memory.pair) {
+      field.displacement += op.memory.bits / 8;
+      members.push_back(field);
+    }
+    return true;
   };
   auto element_bytes = [&](const Operation& op) -> unsigned {
     if (op.memory.mode != AddressMode::kRegisterOffset || !op.PlainFieldTransfer() ||
@@ -1369,12 +1376,8 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
         continue;
       }
       if (!(bases & bit)) continue;
-      const auto field = reading_member(op, access.loaded_address);
-      if (!field) {
-        access.entry_object = 0;
-        continue;
-      }
-      reading.records[std::popcount(bases & (bit - 1))].members.push_back(*field);
+      auto& members = reading.records[std::popcount(bases & (bit - 1))].members;
+      if (!append_members(members, op, access.loaded_address)) access.entry_object = 0;
       continue;
     }
     if (access.right > bindings.size()) {
@@ -1386,15 +1389,12 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
       const auto& op = *flow.graph[site].operation;
       if (observation.joined_reply || !observation.repeated_base ||
           observation.definition != access.right || observation.bits != 64 ||
-          op.memory.mode != AddressMode::kOffset || !op.PlainFieldTransfer() ||
+          op.memory.mode != AddressMode::kOffset || !(op.PlainFieldTransfer() || op.PlainFieldPair()) ||
           op.memory.discard_result) continue;
-      const auto field = reading_member(op, access.loaded_address);
-      if (!field) continue;
       if (reading.response_fields.empty()) reading.response_fields.resize(layout.scalars.call_outputs.size());
       auto& members = reading.response_fields[output];
       if (members.empty()) members.reserve(2);
-      members.push_back(*field);
-      access.response_field = true;
+      access.response_field = append_members(members, op, access.loaded_address);
       continue;
     }
     if (!access.right) continue;
@@ -1402,10 +1402,12 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     if (source.reuse_name || source.destination != access.right || source.inline_next) continue;
     const auto& op = *flow.graph[site].operation;
     if (!source.initialize) {
-      if (op.memory.mode == AddressMode::kOffset && op.PlainFieldTransfer() &&
+      if (op.memory.mode == AddressMode::kOffset && (op.PlainFieldTransfer() || op.PlainFieldPair()) &&
           !op.memory.discard_result &&
-          MemoryRange::Project(op.AccessDisplacement(), op.TransferSequence()))
+          MemoryRange::Project(op.AccessDisplacement(), op.TransferSequence())) {
         reading.loaded_fields.push_back({access.right, site});
+        if (op.memory.pair) reading.loaded_fields.push_back({access.right, site, true});
+      }
       continue;
     }
     // A captured frame address has the same immutable SSA lifetime as

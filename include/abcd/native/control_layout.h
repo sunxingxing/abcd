@@ -611,6 +611,10 @@ struct ReadingOrigins {
   // never a captured pointer. Reloads never share a value definition.
   struct LoadedField {
     std::uint32_t definition, site;
+    bool second = false;
+    std::int64_t Offset(const Operation& op) const {
+      return op.AccessDisplacement(second ? op.memory.bits / 8 : 0);
+    }
   };
   std::vector<LoadedField> loaded_fields{};
   const artifact::AddressMembers* ResponseFields(std::size_t output) const {

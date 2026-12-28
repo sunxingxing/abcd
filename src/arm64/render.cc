@@ -2124,11 +2124,12 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const auto selection = array ? plan.RepeatedElement(input, term) : 0;
   const auto* pair_base = !named && !access.stack && (!binding || !binding->right)
                               ? plan.scalars.PairOperand(site, op.left) : nullptr;
-  // Reading fields already carry the address. Only fixed, non-indexed
-  // scalar accesses receive this proof, so no writeback needs the base.
+  // Pairs borrow the first member's address but retain the original
+  // request, including its lane order, fault and publication semantics.
   auto field_name = binding && plan.reading_origins ? ReadingField(function, *binding, op) : string{};
-  const bool reading_field = !field_name.empty();
-  auto origin = reading_field ? string{}
+  const bool reading_pair = access.pair && !field_name.empty();
+  const bool reading_field = !access.pair && !field_name.empty();
+  auto origin = !field_name.empty() ? string{}
                 : array && (selection || (plan.shared_elements & (1u << input))) ? EntryElement(input, selection)
                 : array ? Subscript(plan, input, term)
                 : named ? AddressExpression(input, term)
@@ -2153,7 +2154,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     return TagStatement(op, order, base, writeback());
   const bool literal = access.mode == native::AddressMode::kLiteral;
   auto adjusted =
-      reading_field ? string{}
+      reading_pair ? std::move(field_name) + ".address"
+      : reading_field ? string{}
       : array ? base
       : literal ? ProgramAddress(op, offset)
       : !named && access.mode == native::AddressMode::kOffset &&
@@ -2384,13 +2386,15 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     else
       call += ", input" + to_string(op.dst);
     if (access.pair) {
+      call += ", ";
+      if (reading_pair) call += "/* " + FieldIdentifier(op.AccessDisplacement(access.bits / 8)) + " */ ";
       if (binding && binding->accumulator)
-        call += ", " + LocalRead(function, binding->accumulator, op.bits);
+        call += LocalRead(function, binding->accumulator, op.bits);
       else if (plan.stateful.Reads(site, access.second))
-        call += ", " + EntryValue(plan, access.second, op.bits);
+        call += EntryValue(plan, access.second, op.bits);
       else {
         if (witness) witness->StoreInput(access.second);
-        call += ", " + ReadBits(op.data_view, access.second, op.bits);
+        call += ReadBits(op.data_view, access.second, op.bits);
       }
     }
   }
@@ -2458,6 +2462,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                            !op.GeneralData() || access.second != kRegisters.zero,
                            [&](unsigned half, string value) {
                              const auto reg = half ? access.second : op.dst;
+                             if (reading_pair && half)
+                               value += " /* " + FieldIdentifier(op.AccessDisplacement(access.bits / 8)) + " */";
                              if (!capture) return assign(reg, std::move(value), half);
                              const auto lane = PairName(site) + "[" + to_string(half) + "]";
                              const auto line = site < pairs.jump_end ? ";\n    " : ";\n  ";
@@ -3779,9 +3785,10 @@ native::Result Render(const native::StructuredFunction& function) {
       } else {
         string record = "  struct LocalRecord" + to_string(definition) + " {\n    u64 address;\n";
         do {
-          const auto& op = *graph[fields[i++].site].operation;
+          const auto& member = fields[i++];
+          const auto& op = *graph[member.site].operation;
           record += "    ";
-          AppendField(record, op.memory.bits, op.AccessDisplacement(), true);
+          AppendField(record, op.memory.bits, member.Offset(op), true);
         } while (i < fields.size() && fields[i].definition == definition);
         emit(record + "  };\n");
       }

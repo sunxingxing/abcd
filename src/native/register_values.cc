@@ -2801,8 +2801,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
             plan[i].left = read(block, *reg);
         }
       }
-      if ((effect.plain_memory || (observations && op.memory.pair &&
-                                   (op.op == Op::kLoad || op.op == Op::kStore))) && plan[i].right)
+      // Entry and loop-carried bases need pairs even when no preserved
+      // register is observed on a call's normal edge.
+      if ((effect.plain_memory || ((origins || observations) && op.PlainFieldPair())) && plan[i].right)
         projection.local_base_sites.push_back(static_cast<Id>(i));
       const StateCall* returning = nullptr;
       if (memory_call != state_calls.end() && op.PlainDirectCall()) {
@@ -3278,7 +3279,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       }
       const auto id = plan[site].right;
       const bool indexed = access.memory.mode == AddressMode::kRegisterOffset;
-      if (origins && (access.memory.mode == AddressMode::kOffset || indexed) && access.PlainFieldTransfer() &&
+      if (origins && (access.memory.mode == AddressMode::kOffset || indexed) &&
+          (access.PlainFieldTransfer() || access.PlainFieldPair()) &&
           !access.memory.discard_result && id > zero) {
         const auto origin = entries({absent, id});
         if (origin != absent) {
