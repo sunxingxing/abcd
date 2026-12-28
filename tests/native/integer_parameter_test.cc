@@ -117,6 +117,13 @@ void AddSpills(std::vector<Example>& examples) {
   add("disjoint", save + "str x4,[sp]\nldr x5,[sp]\n" + reload + "\nudiv x0,x0,x5",
       {dividend, divisor, {4, 64, unsigned_use}}, {22});
   add("disjoint_write", save + "str x4,[sp]\n" + reload, {dividend, divisor}, {22});
+  // The neighbouring range is unsuitable for scalar recovery, but its
+  // exact write footprint is still independent of the dividend.
+  add("disjoint_link", save + "str x30,[sp]\n" + reload, {dividend, divisor}, {6});
+  add("disjoint_pair", save + "stp w4,w5,[sp]\n" + reload, {dividend, divisor}, {54});
+  add("disjoint_mixed", save + "str x4,[sp]\nstr w4,[sp,#4]\n" + reload,
+      {dividend, divisor}, {22});
+  add("overlapping_pair", save + "stp w4,w5,[sp,#4]\n" + reload, {divisor}, {54, 0});
   add("may_alias", save + "str x4,[x3]\n" + reload, {divisor}, {30});
   add("reallocated", save + "add sp,sp,#16\nsub sp,sp,#16\n" + reload, {divisor}, {6});
   add("adjusted", save + "sub sp,sp,#16\nadd sp,sp,#16\n" + reload, {divisor}, {6});

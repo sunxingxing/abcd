@@ -3989,7 +3989,28 @@ void TestFrameSlots() {
     const auto plan = pair(second);
     CHECK(plan.slots.size() == 1 && plan.slots.front().offset == -8);
     CHECK(plan.accesses.size() == 2 && plan.accesses[0].site == 2 && plan.accesses[1].site == 3);
+    CHECK(plan.isolated_stores.size() == 1 && plan.isolated_stores.front() == 0);
   }
+
+  // A pair needs both lanes. A range describing only the first cannot
+  // establish disjointness, even when the adjacent local is well formed.
+  graph[0].operation->memory.pair = true;
+  graph[0].operation->dst = 0;
+  auto paired = [&](ir::MemoryRange write) {
+    return native::PlanFrameSlots(graph, roles, {{0, write}, {2, second}, {3, second}});
+  };
+  CHECK(paired({-24, -8}).isolated_stores.size() == 1);
+  CHECK(paired(first).isolated_stores.empty());
+  CHECK(paired({-20, -4}).slots.empty());
+  graph[0].operation->memory.pair = false;
+  // One rejected store before a three-access component forces overlapping
+  // source and destination spans during in-place partitioning.
+  graph[1].operation->dst = 1;
+  const auto packed = native::PlanFrameSlots(
+      graph, roles, {{2, first}, {1, second}, {0, second}, {3, second}});
+  CHECK(packed.isolated_stores.size() == 1 && packed.isolated_stores.front() == 2);
+  CHECK(packed.accesses.size() == 3 && packed.At(0) && packed.At(1) && packed.At(3) && !packed.At(2));
+  CHECK(!packed.At(SIZE_MAX) && !local.At(0) && !stores.At(0));
 
   // Equal footprints alone cannot prove the transfer width.
   graph[0].operation->dst = 0;
@@ -8958,6 +8979,19 @@ void TestLeafFrameOrigin() {
   };
   check(true);
   middle.op = Op::kStore;  // An unclassified pointer may overlap the frame.
+  check(false);
+  // A known pair occupies both lanes but is not itself a scalar slot.
+  // Its second lane ends exactly at the adjacent snapshot.
+  middle.memory.stack = middle.memory.pair = true;
+  middle.dst = 2;
+  middle.memory.second = 3;
+  layout.frame = native::PlanFrameSlots(flow.graph, arm64::kRegisters,
+                                        {{1, {-4, 0}}, {2, {-12, -4}}, {3, {-4, 0}}});
+  check(true);
+  middle.memory.stack = middle.memory.pair = false;
+  middle.dst = 9;
+  layout.frame = native::PlanFrameSlots(flow.graph, arm64::kRegisters,
+                                        {{1, {-4, 0}}, {3, {-4, 0}}});
   check(false);
   middle.op = Op::kLoad;
   input.memory.bits = 16;

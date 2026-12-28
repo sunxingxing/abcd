@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <utility>
@@ -61,6 +62,10 @@ class FrameValues {
   }
 
   bool Empty() const { return !slots_; }
+
+  void UntrackedStore(const FramePlan& plan, std::size_t site) {
+    if (!Empty() && !std::ranges::binary_search(plan.isolated_stores, site)) Forget();
+  }
 
   // Normal continuation only. A closed private callee may still write
   // below its entry SP. Detach shared storage only on a real withdrawal.

@@ -441,12 +441,20 @@ struct FrameAccess {
 struct FramePlan {
   std::vector<artifact::FrameSlot> slots;
   std::vector<FrameAccess> accesses;
-  // Only for invalidation. A disjoint write without a load is not a local.
+  // Exact stores outside every retained interval, even when their own
+  // ranges overlap one another. Only for invalidation, never promotion.
   std::vector<std::size_t> isolated_stores;
   // Only accepted intervals can supply an integer parameter origin.
   bool signed_reload = false;
   // The entry-relative offset identifies storage, never a cached value.
-  const FrameAccess* At(std::size_t site) const;
+  const FrameAccess* At(std::size_t site) const {
+    if (accesses.empty() || site < accesses.front().site || site > accesses.back().site)
+      return nullptr;
+    return FindAccess(site);
+  }
+
+ private:
+  const FrameAccess* FindAccess(std::size_t site) const;
 };
 // One validated, nonempty footprint per site. Only intervals starting below
 // entry SP can overlap local storage.

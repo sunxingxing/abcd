@@ -139,9 +139,7 @@ struct FrameVersions : Versions {
         if (op.memory.bits == 64) stored.call = input;
         if (op.bits == op.memory.bits) stored.local = StoredLocal(layout.scalars.bindings, site);
         frame.Store(*slot, stored, &op);
-      } else if (!std::ranges::binary_search(plan.isolated_stores, site)) {
-        frame.Forget();
-      }
+      } else frame.UntrackedStore(plan, site);
     } else if (slot && op.memory.bits == op.bits && (op.bits == 32 || op.bits == 64)) {
       const auto stored = frame.Load(*slot);
       // Replace the provisional observation on every block replay.

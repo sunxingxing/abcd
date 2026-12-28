@@ -4129,9 +4129,7 @@ struct IntegerOrigins {
     if (op.op == Op::kStore) {
       if (access) {
         frame.Store(*access, Read(op.dst, roles).LowBits(op.memory.bits), &op);
-      } else if (!std::ranges::binary_search(plan.isolated_stores, site)) {
-        frame.Forget();  // An unclassified write may alias any live slot.
-      }
+      } else frame.UntrackedStore(plan, site);
       if (op.ConditionalStore()) Kill(op.memory.status);
     } else if (op.GeneralData()) {
       if (op.dst < roles.size && op.dst != roles.zero)

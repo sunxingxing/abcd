@@ -48,13 +48,24 @@ std::size_t OverlapEnd(std::span<const Access> uses, std::size_t first) {
 }
 }  // namespace
 
-const FrameAccess* FramePlan::At(std::size_t site) const {
+const FrameAccess* FramePlan::FindAccess(std::size_t site) const {
   const auto it = std::ranges::lower_bound(accesses, site, {}, &FrameAccess::site);
   return it != accesses.end() && it->site == site ? &*it : nullptr;
 }
 
 FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& roles,
                          std::vector<FrameAccess> accesses) {
+  // Prologues and epilogues often contain only pairs and saved registers.
+  // Reject those frames before sorting. If any load qualifies, retain
+  // every access for the overlap proof, including the ineligible ones.
+  const auto candidate = [&](const Operation& op) {
+    return !op.memory.pair && op.dst != roles.link &&
+           (op.dst < roles.first_preserved || op.dst > roles.last_preserved) && op.GeneralData();
+  };
+  if (std::ranges::none_of(accesses, [&](const FrameAccess& use) {
+        const auto& op = *graph[use.site].operation;
+        return op.op == Op::kLoad && candidate(op);
+      })) return {};
   std::ranges::sort(accesses, {}, [](const FrameAccess& use) {
     return use.range.begin;
   });
@@ -74,10 +85,8 @@ FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& role
       const auto& access = op.memory;
       if (use.range.begin != range.begin || use.range.end != range.end ||
           access.bits != bytes * 8 || access.Authenticated() || access.discard_result ||
-          !op.GeneralData() || access.pair || access.exclusive ||
+          !candidate(op) || access.exclusive ||
           access.unprivileged_request || access.order != MemoryOrder::kPlain ||
-          op.dst == roles.link ||
-          (op.dst >= roles.first_preserved && op.dst <= roles.last_preserved) ||
           (op.op != Op::kLoad && op.op != Op::kStore))
         valid = false;
       if (op.op == Op::kLoad) {
@@ -90,17 +99,29 @@ FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& role
     if (valid && loads && stores) {
       plan.signed_reload |= signed_reload;
       plan.slots.push_back({range.begin, static_cast<unsigned>(bytes) * 8, loads, stores});
-      for (auto i = first; i < next; ++i) accesses[kept++] = accesses[i];
-    } else if (valid && stores) {
-      // OverlapEnd grouped all intersecting intervals, including rejected
-      // accesses. These plain stores cannot change another group's value.
-      for (auto i = first; i < next; ++i) plan.isolated_stores.push_back(accesses[i].site);
+      // Partition only the processed prefix. Keep rejected rows in its
+      // suffix until we know whether any origin can be tracked.
+      if (kept != first)
+        for (auto i = first; i < next; ++i) std::swap(accesses[kept + (i - first)], accesses[i]);
+      kept += next - first;
     }
     first = next;
   }
   // Without a tracked slot no store needs an exclusion. In particular,
   // never expose the temporary range order to site-indexed lookup.
   if (!kept) return {};
+  // Rejected components are disjoint from every retained interval, even
+  // if their own saves, pairs or mixed-width stores overlap. Check each
+  // complete request, never just the first lane or the group's width.
+  for (auto i = kept; i < accesses.size(); ++i) {
+    const auto& use = accesses[i];
+    const auto& op = *graph[use.site].operation;
+    if (op.op != Op::kStore || !op.PlainDataTransfer() || op.memory.Writeback() ||
+        use.range.end > 0) continue;
+    const auto written = ir::MemoryRange::Project(use.range.begin, op.TransferSequence());
+    if (written && written->end == use.range.end)
+      plan.isolated_stores.push_back(use.site);
+  }
   std::ranges::sort(plan.isolated_stores);
   accesses.resize(kept);
   std::ranges::sort(accesses, {}, &FrameAccess::site);
