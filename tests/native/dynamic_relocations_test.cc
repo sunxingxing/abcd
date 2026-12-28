@@ -317,8 +317,93 @@ void CheckPacked(SharedObject image) {
     both.Expect(1026, SharedObject::slots + 8, {}, __LINE__);
     both.Expect(1026, SharedObject::slots + 4, "dynamic_binding_unverified", __LINE__);
   }
+  image.Tag(11, 0x6ffffff9, 1);
+  check({2, 0xa0, 6, 1, 3, 8, 0x83, 8, 1, 0, 8, 0x81, 8}, true, __LINE__);
+  check({1, 0, 1, 0, 0xa0, 6, 0x81, 8}, false, __LINE__);
+  image.Tag(11, 0x6ffffff9, 2);
+  check({1, 0, 1, 0, 0xa0, 6, 0x83, 8}, false, __LINE__);
   image.Tag(11, 7, SharedObject::rela);  // Ambiguous ordinary and packed tables.
   check({1, 0, 1, 0, 0xa0, 6, 0x83, 8}, false, __LINE__);
+}
+
+void CheckRelativeStreams(SharedObject image) {
+  image.Initialize();
+  constexpr auto rejected = "dynamic_binding_unverified";
+  constexpr auto slots = SharedObject::slots;
+  constexpr auto relr = SharedObject::relr;
+  image.Tag(11, 0x70000001, 0);  // BTI-enabled linkage is not a write stream.
+  image.Expect(0x244, slots, {}, __LINE__);
+  image.Expect(0x411, slots, {}, __LINE__);
+  image.Expect((U64{1} << 32) | 0x411, slots, rejected, __LINE__);
+  image.Expect(0x411, SharedObject::end - 7, rejected, __LINE__);
+  image.Tag(12, 0x70000001, 0);
+  image.Expect(1027, slots, rejected, __LINE__);
+  image.Tag(12, 0, 0);
+  image.Tag(11, 0x70000001, 1);
+  image.Expect(1027, slots, rejected, __LINE__);
+  image.Tag(11, 0, 0);
+
+  auto tls = image;
+  tls.Program(2, 2, 6, SharedObject::dynamic, 240);
+  if (tls.sections) tls.Section(6, 6, 3, SharedObject::dynamic, 240, 16, 2);
+  tls.Tag(11, 0x6ffffef6, SharedObject::code);
+  tls.Tag(12, 0x6ffffef7, slots + 15);
+  tls.Expect(1031, slots, rejected, __LINE__);  // No eager-binding evidence.
+  tls.Tag(13, 24, 0);
+  tls.Expect(1031, slots, {}, __LINE__);
+  tls.Tag(13, 30, 8);
+  tls.Expect(1031, slots, {}, __LINE__);
+  tls.Tag(13, 0x6ffffffb, 1);
+  tls.Expect(1031, slots, {}, __LINE__);
+  tls.Expect(1031, SharedObject::end - 8, rejected, __LINE__);
+  tls.Tag(12, 0x6ffffef7, SharedObject::dynamic);
+  tls.Expect(1031, slots, rejected, __LINE__);
+  tls.Tag(12, 0x6ffffef7, slots + 48);
+  tls.Tag(11, 0x6ffffef6, slots);
+  tls.Expect(1031, slots, rejected, __LINE__);
+  tls.Tag(11, 24, 0);
+  tls.Expect(1031, slots, rejected, __LINE__);
+
+  auto legacy = image;
+  legacy.Tag(8, 0x6fffe000, relr);
+  legacy.Tag(9, 0x6fffe001, 8);
+  legacy.Expect(1027, slots, rejected, __LINE__);  // Mixed tag families.
+  legacy.Tag(10, 0x6fffe003, 8);
+  if (legacy.sections) {
+    legacy.Expect(1027, slots, rejected, __LINE__);
+    legacy.Section(5, 0x6fffff00, 2, relr, 8, 8);
+  }
+  legacy.Expect(1027, slots, {}, __LINE__);
+  legacy.Expect(1027, slots + 32, rejected, __LINE__);
+
+  // Alternate writes between two streams, including bitmap entries.
+  constexpr unsigned auth = 408;
+  image.Program(2, 2, 6, SharedObject::dynamic, 240);
+  image.Tag(9, 35, 16);
+  image.Tag(11, 0x70000011, 16);
+  image.Tag(12, 0x70000012, auth);
+  image.Tag(13, 0x70000013, 8);
+  if (image.sections) {
+    image.Put(60, 2, 8);
+    image.Section(5, 19, 2, relr, 16, 8);
+    image.Section(6, 6, 3, SharedObject::dynamic, 240, 16, 2);
+    image.Section(7, 0x70000004, 2, auth, 16, 8);
+  }
+  image.Put(relr + 8, 8, 5);  // +32, +48
+  image.Put(auth, 8, slots + 24);
+  image.Put(auth + 8, 8, 5);  // +24, +40
+  image.Expect(1027, slots, {}, __LINE__);
+  image.Expect(1031, slots + 16, rejected, __LINE__);
+  image.Put(auth + 8, 8, 3);  // aliases +32
+  image.Expect(1027, slots, rejected, __LINE__);
+  image.Put(auth, 8, 3);  // bitmap without base
+  image.Expect(1027, slots, rejected, __LINE__);
+  image.Put(auth, 8, slots + 26);  // partial overlap
+  image.Expect(1027, slots, rejected, __LINE__);
+  image.Put(auth, 8, slots + 24);
+  image.Put(auth + 8, 8, 5);
+  image.Tag(13, 0x70000013, 4);
+  image.Expect(1027, slots, rejected, __LINE__);
 }
 
 void Check(SharedObject image) {
@@ -357,6 +442,7 @@ int main() {
     for (bool sections : {false, true})
       for (bool jump : {false, true}) {
         if (!jump) CheckPacked({big, sections, false});
+        CheckRelativeStreams({big, sections, jump});
         Check({big, sections, jump});
         CheckAliases({big, sections, jump});
         CheckModule({big, sections, jump});

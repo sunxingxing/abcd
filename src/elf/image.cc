@@ -28,6 +28,7 @@ using Key = std::pair<U32, U64>;
 // resulting value (including the result of an indirect resolver).
 enum class DynamicFixup : U32 {
   kAbsolute = 257,
+  kAuthenticatedAbsolute = 0x244,
   kGlobalData = 1025,
   kJumpSlot = 1026,
   kRelative = 1027,
@@ -36,6 +37,7 @@ enum class DynamicFixup : U32 {
   kTlsThreadOffset = 1030,
   kTlsDescriptor = 1031,
   kIndirectRelative = 1032,
+  kAuthenticatedRelative = 0x411,
 };
 constexpr unsigned kMaxFixupBytes = 16;
 constexpr U64 FirstPossibleFixup(U64 address) {
@@ -61,9 +63,11 @@ bool SupportedFixup(DynamicFixup type, U64 symbol) {
   using enum DynamicFixup;
   switch (type) {
     case kRelative:
+    case kAuthenticatedRelative:
     case kIndirectRelative:
       return symbol == 0;
     case kAbsolute:
+    case kAuthenticatedAbsolute:
     case kGlobalData:
     case kJumpSlot:
     case kTlsImplementation1:
@@ -214,33 +218,61 @@ struct Parser {
     const auto& [base, seg] = *--it;
     return (seg.flags & 3) == 2 && Contains(seg.memsz, va - base, width);
   }
-  // Merge increasing RELR writes with ordinary fixups without expanding
-  // the bitmap into one map entry per pointer.
+  static constexpr U32 kStandardRelrSection = 19;
+  static constexpr U32 kAndroidRelrSection = 0x6fffff00;
+  static constexpr U32 kAuthRelrSection = 0x70000004;
+  static bool IsRelr(U32 type) {
+    return type == kStandardRelrSection || type == kAndroidRelrSection ||
+           type == kAuthRelrSection;
+  }
+
+  // Merge ordinary and authenticated relative writes by storage address.
+  // No pointer value or authentication result is inferred from a write.
+  struct RelrCursor {
+    const Section* section;
+    U64 position = 0, base = 0, bits = 0;
+    std::optional<U64> address{};
+    bool Next(const Reader& reader) {
+      address.reset();
+      if (!section) return true;
+      while (!bits) {
+        if (position == section->size) return true;
+        const auto word = reader.Get(section->file + position, 8);
+        position += 8;
+        if (!(word & 1)) {
+          if (word < base || word > UINT64_MAX - 8) return false;
+          address = word;
+          base = word + 8;
+          return true;
+        }
+        if (position == 8 || base > UINT64_MAX - 63 * 8) return false;
+        bits = word >> 1;
+        base += 63 * 8;
+      }
+      address = base - 63 * 8 + 8 * std::countr_zero(bits);
+      bits &= bits - 1;
+      return true;
+    }
+  };
+
   template <class Writable>
-  bool CheckRelr(const Section& section, Writable writable) const {
+  bool CheckRelr(const Section* ordinary, const Section* authenticated, Writable writable) const {
+    RelrCursor plain{ordinary}, auth{authenticated};
+    if (!plain.Next(r) || !auth.Next(r)) return false;
     auto other = relocations.begin();
-    auto check = [&](U64 at) {
-      if (!writable(at, 8)) return false;
+    U64 end = 0;
+    while (plain.address || auth.address) {
+      auto& cursor = !auth.address || (plain.address && *plain.address < *auth.address)
+                         ? plain : auth;
+      const auto at = *cursor.address;
+      if (at < end || !writable(at, 8)) return false;
+      end = at + 8;
       while (other != relocations.end() && other->first.second < at) {
         if (at - other->first.second < other->second.span) return false;
         ++other;
       }
-      return other == relocations.end() || other->first.second - at >= 8;
-    };
-    U64 cursor = 0;
-    constexpr auto limit = std::numeric_limits<U64>::max();
-    for (U64 pos = 0; pos < section.size; pos += 8) {
-      const U64 word = r.Get(section.file + pos, 8);
-      if (!(word & 1)) {
-        if (word < cursor || word > limit - 8 || !check(word)) return false;
-        cursor = word + 8;
-        continue;
-      }
-      if (!pos || cursor > limit - 63 * 8) return false;
-      for (U64 bits = word >> 1; bits; bits &= bits - 1) {
-        if (!check(cursor + 8 * std::countr_zero(bits))) return false;
-      }
-      cursor += 63 * 8;
+      if (other != relocations.end() && other->first.second < end) return false;
+      if (!cursor.Next(r)) return false;
     }
     return true;
   }
@@ -265,6 +297,11 @@ struct Parser {
     kRelrSize = 35,
     kRelr = 36,
     kRelrEntry = 37,
+    kAuthRelrSize = 0x70000011,
+    kAuthRelr = 0x70000012,
+    kAuthRelrEntry = 0x70000013,
+    kTlsDescriptorPlt = 0x6ffffef6,
+    kTlsDescriptorGot = 0x6ffffef7,
     kRelativeCount = 0x6ffffff9,
     kFlags1 = 0x6ffffffb
   };
@@ -330,7 +367,7 @@ struct Parser {
       const auto& [base, segment] = *std::prev(loads.upper_bound(at));
       U64 bytes = segment.filesz - (at - base);
       for (auto tag :
-           {kSymbols, kStrings, kHash, kGnuHash, kRelr, kRela, kAndroidRela, kJumpRel}) {
+           {kSymbols, kStrings, kHash, kGnuHash, kRelr, kAuthRelr, kRela, kAndroidRela, kJumpRel}) {
         if (tag == key || !tags.contains(tag)) continue;
         const auto next = tags.at(tag);
         if (next >= at) bytes = std::min(bytes, next - at);
@@ -444,22 +481,24 @@ struct Parser {
     const Section* android = nullptr;
     const Section* dynamic_section = nullptr;
     const Section* relr = nullptr;
+    const Section* auth_relr = nullptr;
     for (const auto& section : sections) {
       if (section.type == 0x60000002) {  // SHT_ANDROID_RELA
         if (android || !(section.flags & 2) || section.stride != 1 || section.info ||
             section.link >= sections.size() || sections[section.link].type != 11) return false;
         android = &section;
       }
-      if (section.type == 19) {
-        if (relr || !(section.flags & 2) || section.link || section.info)
+      if (IsRelr(section.type)) {
+        auto& stream = section.type == kAuthRelrSection ? auth_relr : relr;
+        if (stream || !(section.flags & 2) || section.link || section.info)
           return false;
-        relr = &section;
+        stream = &section;
       }
       if (section.type != 6) continue;
       if (dynamic_section) return false;
       dynamic_section = &section;
     }
-    if (!dynamic_header) return !interpreter && !dynamic_section && !relr && !android;
+    if (!dynamic_header) return !interpreter && !dynamic_section && !relr && !auth_relr && !android;
     const auto p = *dynamic_header;
     const U64 file = r.Get(p + 8, 8), va = r.Get(p + 16, 8),
               size = r.Get(p + 32, 8);
@@ -475,12 +514,22 @@ struct Parser {
     std::optional<U64> soname;
     bool duplicate_name = false;
     bool supported = true;
+    bool standard_tags = false, android_tags = false;
+    bool bind_now = false;
     bool terminated = false;
     for (U64 off = 0; off < size; off += 16) {
       const U64 tag = r.Get(file + off, 8), value = r.Get(file + off + 8, 8);
       if (!tag) {
         terminated = true;
         break;
+      }
+      // Android's earlier RELR spelling denotes the same bitmap encoding.
+      // Require a single coherent family before normalizing the three keys.
+      if (tag == 0x6fffe000 || tag == 0x6fffe001 || tag == 0x6fffe003) {
+        android_tags = true;
+        const Tag key = tag == 0x6fffe000 ? kRelr : tag == 0x6fffe001 ? kRelrSize : kRelrEntry;
+        if (!tags.emplace(key, value).second) return false;
+        continue;
       }
       switch (tag) {
         case kNeeded:
@@ -505,14 +554,29 @@ struct Parser {
         case kRelaEntry:
         case kPltKind:
         case kJumpRel:
-        case kRelrSize:
-        case kRelr:
-        case kRelrEntry:
+        case kAuthRelrSize:
+        case kAuthRelr:
+        case kAuthRelrEntry:
+        case kTlsDescriptorPlt:
+        case kTlsDescriptorGot:
         case kFlags1:
         case kRelativeCount:
           if (!tags.emplace(tag, value).second) return false;
           break;
+        case kRelrSize:
+        case kRelr:
+        case kRelrEntry:
+          standard_tags = true;
+          if (!tags.emplace(tag, value).second) return false;
+          break;
+        case 0x70000001:  // DT_AARCH64_BTI_PLT describes stubs, not writes.
+          if (value || !tags.emplace(tag, value).second) supported = false;
+          break;
+        case 24:  // DT_BIND_NOW
+          bind_now = true;
+          break;
         case 30:
+          bind_now |= (value & 8) != 0;  // DF_BIND_NOW
           if (value & 4) supported = false;
           break;  // DF_TEXTREL
         // Metadata without additional relocation streams.
@@ -521,7 +585,6 @@ struct Parser {
         case 15:
         case 16:
         case 21:
-        case 24:
         case 25:
         case 26:
         case 27:
@@ -556,26 +619,31 @@ struct Parser {
     ModuleNames(tags, needed, duplicate_name ? std::nullopt : soname);
     out.module.emplace(std::move(module));
     if (!supported) return false;
-    Section packed{};
-    if (sections.empty() && tags.contains(kRelr) && tags.contains(kRelrSize) &&
-        tags.at(kRelrSize)) {
-      packed.addr = tags.at(kRelr);
-      packed.size = tags.at(kRelrSize);
-      if (packed.size % 8) return false;
-      packed.file = MappedTable(packed.addr, packed.size);
-      relr = &packed;
-    }
-    if (relr || tags.contains(kRelr) || tags.contains(kRelrSize) ||
-        tags.contains(kRelrEntry)) {
-      if (!tags.contains(kRelr) || !tags.contains(kRelrSize) ||
-          !tags.contains(kRelrEntry) || tags.at(kRelrEntry) != 8)
-        return false;
-      if (!relr && tags.at(kRelrSize)) return false;
-      if (relr &&
-          (relr->addr != tags.at(kRelr) || relr->size != tags.at(kRelrSize) ||
-           FileOffset(relr->addr, relr->size) != relr->file))
-        return false;
-    }
+    if (android_tags && standard_tags) return false;
+    if (relr && (relr->type == kAndroidRelrSection) != android_tags) return false;
+    Section plain_storage{}, auth_storage{};
+    auto bind_stream = [&](const Section*& section, Section& storage,
+                           Tag address, Tag length, Tag stride) {
+      if (!section && !tags.contains(address) && !tags.contains(length) &&
+          !tags.contains(stride)) return true;
+      if (!tags.contains(address) || !tags.contains(length) ||
+          !tags.contains(stride) || tags.at(stride) != 8) return false;
+      const U64 start = tags.at(address), bytes = tags.at(length);
+      if (bytes % 8) return false;
+      if (section)
+        return section->addr == start && section->size == bytes &&
+               FileOffset(start, bytes) == section->file;
+      if (!bytes) return true;
+      if (!sections.empty()) return false;
+      storage.addr = start;
+      storage.size = bytes;
+      storage.file = MappedTable(start, bytes);
+      section = &storage;
+      return true;
+    };
+    if (!bind_stream(relr, plain_storage, kRelr, kRelrSize, kRelrEntry) ||
+        !bind_stream(auth_relr, auth_storage, kAuthRelr, kAuthRelrSize, kAuthRelrEntry))
+      return false;
     // Resolve protected ranges once, including for dense RELR bitmaps.
     struct Range {
       U64 begin, length;
@@ -589,7 +657,8 @@ struct Parser {
                               range(kRela, kRelaSize),
                               range(kAndroidRela, kAndroidRelaSize),
                               range(kJumpRel, kPltSize),
-                              range(kRelr, kRelrSize)};
+                              range(kRelr, kRelrSize),
+                              range(kAuthRelr, kAuthRelrSize)};
     auto writable = [&](U64 at, U64 width) {
       for (auto [begin, length] : metadata) {
         if (length && (at >= begin ? at - begin < length : begin - at < width))
@@ -598,8 +667,17 @@ struct Parser {
       return DataTarget(at, width);
     };
     if (tags.contains(kPltGot) && !writable(tags.at(kPltGot), 24)) return false;
+    if (tags.contains(kTlsDescriptorPlt) || tags.contains(kTlsDescriptorGot)) {
+      // Only eager resolution makes the lazy TLS trampoline unnecessary.
+      // Its GOT hint is not a relocation or evidence of a callable address.
+      bind_now |= tags.contains(kFlags1) && (tags.at(kFlags1) & 1);  // DF_1_NOW
+      if (!bind_now || !tags.contains(kTlsDescriptorPlt) ||
+          !tags.contains(kTlsDescriptorGot) || tags.at(kTlsDescriptorPlt) % 4 ||
+          Code(tags.at(kTlsDescriptorPlt), 4).empty() ||
+          !writable(tags.at(kTlsDescriptorGot), 8)) return false;
+    }
     const auto count = tags[kRelativeCount];
-    if (count && (!tags.contains(kRelaSize) || count > tags.at(kRelaSize) / 24))
+    if (count && !tags.contains(kAndroidRela) && (!tags.contains(kRelaSize) || count > tags.at(kRelaSize) / 24))
       return false;
     std::vector<artifact::ImportWrite> writes;
     bool verified_symbols = symbols_match && !out.module->incomplete;
@@ -656,7 +734,7 @@ struct Parser {
           return false;
         if (sections.empty() && (info >> 32) >= symbol_count) return false;
         if (!type || type == 256) continue;
-        if (sections.empty() && (relr || has_packed)) AddRelocation(0, at, type);
+        if (sections.empty() && (relr || auth_relr || has_packed)) AddRelocation(0, at, type);
         if (!record(at, info, std::bit_cast<std::int64_t>(r.Get(*offset + pos + 16, 8)),
                     address == kJumpRel)) return false;
       }
@@ -676,7 +754,13 @@ struct Parser {
       if (!offset || (android && (android->addr != start || android->file != *offset ||
                                   android->size != length))) return false;
       const auto symbols = android ? sections[android->link].size / 24 : symbol_count;
+      U64 relative_prefix = count;
       auto accept = [&](U64 at, U64 info, std::int64_t addend, bool implicit) {
+        if (relative_prefix) {
+          if (static_cast<DynamicFixup>(static_cast<U32>(info)) != DynamicFixup::kRelative)
+            return false;
+          --relative_prefix;
+        }
         const auto type = static_cast<U32>(info);
         const auto width = FixupBytes(type);
         if ((info >> 32) >= symbols || (implicit && !FileOffset(at, width))) return false;
@@ -693,9 +777,9 @@ struct Parser {
         AddRelocation(0, at, type);
         return true;
       };
-      if (!PackedRela(r.Range(*offset, length)).Decode(accept)) return false;
+      if (!PackedRela(r.Range(*offset, length)).Decode(accept) || relative_prefix) return false;
     }
-    if (relr && !CheckRelr(*relr, writable)) return false;
+    if ((relr || auth_relr) && !CheckRelr(relr, auth_relr, writable)) return false;
     if (verified_symbols) out.module->import_writes.emplace(std::move(writes));
     return true;
   }
@@ -941,12 +1025,12 @@ struct Parser {
 
   void Relocations() {
     for (const auto& s : sections) {
-      if (s.type != 4 && s.type != 9 && s.type != 19) continue;
+      if (s.type != 4 && s.type != 9 && !IsRelr(s.type)) continue;
       const U64 width = s.type == 4 ? 24 : s.type == 9 ? 16 : 8;
       Require(
           s.stride == width && s.size % width == 0 && s.info < sections.size(),
           "relocation_table");
-      if (s.type == 19) continue;  // Streamed after indexing ordinary fixups.
+      if (IsRelr(s.type)) continue;  // Streamed after indexing ordinary fixups.
       Require(s.link < sections.size(), "relocation_link");
       const auto& symbols = sections[s.link];
       Require(symbols.type == 2 || symbols.type == 11, "relocation_link");
