@@ -856,7 +856,7 @@ string VariableName(const native::ControlLayout& plan, std::size_t name) {
   if (!plan.reading_calls.empty() && name > plan.scalars.bindings.size()) {
     // Reading observations are single-definition and densely numbered.
     const auto& output = plan.scalars.call_outputs[name - plan.scalars.bindings.size() - 1];
-    return (output.bits == 32 ? "word_w" : "base_x") + to_string(output.reg) +
+    return (output.forwarded ? "x" : output.bits == 32 ? "word_w" : "base_x") + to_string(output.reg) +
            "_after_call" + to_string(output.site + 1);
   }
   // A selection can reuse one arm's ID for a synthetic join with an entry value.
@@ -2852,7 +2852,9 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
     } else if (op.RegisterMove(kRegisters.zero)) {
       expression = binding && binding->right ? LocalRead(function, binding->right, bits)
                                               : Reg(op.right, bits);
-      if (binding && binding->right && binding->right <= bindings.size()) {
+      if (binding && binding->right > bindings.size() && function.layout.scalars.inline_observations) {
+        evaluation = Evaluation::kImmutable;
+      } else if (binding && binding->right && binding->right <= bindings.size()) {
         const auto& input = bindings[binding->right - 1];
         if (input.initialize && !input.reuse_name && !input.inline_next)
           evaluation = Evaluation::kImmutable;

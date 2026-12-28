@@ -60,6 +60,10 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("computed_input", "blr x3\nldr w0,[x4,#8]\nadd w2,w5,#3\nbl sum_leaf\nret") +
       Function("kill_input", "mov w2,#5\nblr x3\nbl sum_leaf\nret") +
       Function("merge_input", "blr x3\ncbz w1,1f\nmov w2,#3\nb 2f\n1: mov w2,#7\n2: bl sum_leaf\nret") +
+      Function("forward_input", "blr x3\nmov w2,w19\nbl sum_leaf\nret") +
+      Function("replace_input", "blr x3\nmov x19,#11\nmov w2,w19\nbl sum_leaf\nret") +
+      Function("repeat_input", "blr x3\nblr x4\nmov w2,w19\nbl sum_leaf\nret") +
+      Function("join_input", "cbz w6,1f\nblr x3\nb 2f\n1: blr x4\n2: mov w2,w19\nbl sum_leaf\nret") +
       Function("twice_input", "blr x3\nmov w2,#3\nbl sum_leaf\nmov w2,#5\nbl sum_leaf\nret") +
       Function("before_leaf", "blr x3\nbl sum_leaf\nret") +
       Function("sum_leaf", "add w0,w0,w2\nret") +
@@ -92,6 +96,17 @@ void ReadingControl(const Tools& tools, bool big) {
     Require(text.find(leaf.at("id").get<string>() +
                       "[sum_leaf](low32(after_return(+0, s.x0)), reg[2]:32), s, site=+4);"
                       " // on normal return -> reg[0]:32") != string::npos, text);
+  }
+  const auto forwarded = body("forward_input");
+  Require(forwarded.find("const u64 x19_after_call1 = s.x19;") != string::npos &&
+          forwarded.find("s.x2 = u32(x19_after_call1);") != string::npos &&
+          forwarded.find(", u32(x19_after_call1)), s, site=+8);") != string::npos, forwarded);
+  const auto repeated = body("repeat_input");
+  Require(repeated.find("x19_after_call1") == string::npos &&
+          repeated.find(", u32(x19_after_call2)), s, site=+12);") != string::npos, repeated);
+  for (const auto name : {"replace_input", "join_input"}) {
+    const auto text = body(name);
+    Require(text.find("x19_after_call") == string::npos, text);
   }
   const auto twice = body("twice_input");
   const auto second = twice.find(", 5u), s, site=+16);");
