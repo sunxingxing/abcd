@@ -951,10 +951,17 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
       call.target_register = *reg;
     }
     while (fixup != fn.calls.end() && fixup->offset < call.offset) ++fixup;
-    if (fixup != fn.calls.end() && fixup->offset == call.offset && !call.target_register &&
-        section && fixup->tail == call.tail)
-      call.relocation = &*fixup;
     call.image_relative = model_ == AddressModel::kRebased;
+    if (fixup != fn.calls.end() && fixup->offset == call.offset) {
+      call.relocation = &*fixup;
+      if (!section || call.target_register || fixup->tail != call.tail) {
+        // Keep the conflicting witness for ProjectBinding. An unpatched
+        // displacement must never identify a neighbor or a recursive call.
+        result.open_control = true;
+        result.calls.push_back(call);
+        continue;
+      }
+    }
     // Merge the existing ordered SSA reads into this walk. Strict binding
     // may have stopped before or after this site, independently of its value.
     const RegisterFacts::Read* settled = nullptr;

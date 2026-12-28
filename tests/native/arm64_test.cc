@@ -11372,6 +11372,38 @@ void TestCallIndex() {
   const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters,
                               arm64::Render};
   constexpr auto solve = native::detail::Solve<abi::Aapcs64>;
+  {
+    // Both immediates point to 16. Only the second site has an unpatched
+    // relocation. A virtual image cannot interpret its section domain.
+    constexpr std::uint8_t two_calls[] = {
+        4, 0, 0, 0x94, 3, 0, 0, 0x94, 0xc0, 3, 0x5f, 0xd6};
+    Function entries[] = {
+        {VirtualAddress{0}, Evidence::kDefinedFunction, {}, two_calls, {}, {{4, {2, 32}}}},
+        {VirtualAddress{16}, Evidence::kDefinedFunction, "neighbor", ret, {}},
+        {SectionOffset{2, 32}, Evidence::kDefinedFunction, "relocated", ret, {}}};
+    {
+      const native::CallIndex index(entries, native::AddressModel::kFixed, target, solve);
+      for (int pass = 0; pass < 2; ++pass) {
+        RecoveryEvidence evidence;
+        auto result = index.Recover(0, nullptr, 0, {}, &evidence);
+        CHECK(std::get<Failure>(result).reason == "invalid_call_fixup");
+        const auto& calls = evidence.summary.calls;
+        CHECK(evidence.summary.open_control && calls.size() == 2);
+        CHECK(calls[0].function == 1 && calls[0].symbol == "neighbor");
+        CHECK(!calls[1].function && !calls[1].address && !calls[1].section_target);
+        CHECK(calls[1].symbol.empty() && !native::ProjectBinding(calls[1]));
+      }
+    }
+    entries[0].start = SectionOffset{1, 0};
+    entries[1].start = SectionOffset{1, 16};
+    const native::CallIndex sections(entries, native::AddressModel::kSections, target, solve);
+    RecoveryEvidence evidence;
+    (void)sections.Recover(0, nullptr, 0, {}, &evidence);
+    const auto& calls = evidence.summary.calls;
+    CHECK(calls.size() == 2 && calls[0].function == 1 && calls[1].function == 2);
+    const auto binding = native::ProjectBinding(calls[1]);
+    CHECK(binding && binding->address == ir::AddressProof::kRelocation);
+  }
   // The root solver runs last. Inspect the incoming contract before the
   // root's own stack accesses add a second source of possible faults.
   static thread_local ir::CallContract incoming;
