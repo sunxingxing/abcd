@@ -20,21 +20,39 @@ struct OrderedFaults {
   }
 };
 
+// The default contract covers ordinary transfers only. A synchronized
+// primitive additionally couples ordering, reservation and store outcome
+// at each dynamic occurrence. Never infer that an exclusive store succeeds.
+struct TransferProtocol {
+  Ordering order = Ordering::kPlain;
+  bool exclusive = false;
+
+  constexpr bool Matches(const MemoryEffect& m) const {
+    if (m.order != order || m.exclusive != exclusive ||
+        m.conditional != (exclusive && m.Writes())) return false;
+    if (!exclusive && order == Ordering::kPlain) return true;
+    if (m.sequence.count != 1) return false;
+    return order == Ordering::kPlain ||
+           order == (m.Reads() ? Ordering::kAcquire : Ordering::kRelease);
+  }
+};
+
 template<class Phase>
-constexpr std::optional<OrderedFaults> ProjectOrderedFaults(const EffectView<Phase>& effects) {
+constexpr std::optional<OrderedFaults> ProjectOrderedFaults(const EffectView<Phase>& effects,
+                                                           TransferProtocol protocol = {}) {
   if (effects.abrupt != Completion::kMayFault) return {};
-  const auto plain = [](const EffectPhase& phase) {
+  const auto supported = [protocol](const EffectPhase& phase) {
     const auto& m = phase.memory;
     return !phase.calls && !phase.other && !phase.barrier && !phase.prefetch &&
            !phase.reads_execution_state && m.Reads() != m.Writes() && m.sequence.Bytes() &&
-           m.order == Ordering::kPlain && !m.conditional && !m.atomic_update && !m.exclusive &&
+           protocol.Matches(m) && !m.atomic_update &&
            !m.atomic_transfer && !m.authenticated_address && !m.guarded_stack &&
            !m.highest_address_first && !m.unprivileged_request && m.tags == AllocationTags::kNone &&
            m.write_check == WriteCheck::kNone && m.bulk.action == BulkTransfer::Action::kNone;
   };
   const auto normal = effects.Normal();
   const auto interrupted = effects.BeforeAbrupt();
-  if (!plain(normal) || !plain(interrupted)) return {};
+  if (!supported(normal) || !supported(interrupted)) return {};
   const auto& a = normal.memory;
   const auto& b = interrupted.memory;
   if (a.reads != b.reads || a.writes != b.writes || a.sequence.count != b.sequence.count ||

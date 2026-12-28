@@ -12,6 +12,38 @@ namespace abcd::arm64 {
 // Check the operands of the direct machine-state lowering against the
 // original word. Unsupported forms end the evidence, never the rendering.
 // Memory callbacks must implement the same ordered accesses.
+// Scalar LDAR/STLR and LDXR/STXR families. Pair transfers and
+// unprivileged variants require different fault and permission contracts.
+inline bool SynchronizedScalar(const native::Operation& op) {
+  const auto& m = op.memory;
+  const bool load = op.op == native::Op::kLoad;
+  if ((!load && op.op != native::Op::kStore) || !op.GeneralData() ||
+      m.pair || m.combined_pair || m.mode != native::AddressMode::kOffset ||
+      m.layout != native::StructureLayout::kNone || m.Authenticated() ||
+      m.write_check != ir::WriteCheck::kNone || m.unprivileged_request ||
+      m.non_temporal || m.register_post_index || m.discard_result || m.sign ||
+      op.displacement || op.left_extension.width || op.right_extension.width ||
+      op.element_bits || op.flags || op.left > 31 || op.dst > 31 ||
+      m.stack != (op.left == kRegisters.zero)) return false;
+  return (m.exclusive && m.order == native::MemoryOrder::kPlain) ||
+         m.order == (load ? native::MemoryOrder::kAcquire : native::MemoryOrder::kRelease);
+}
+
+inline bool MatchesSynchronizedAccess(std::uint32_t word, const native::Operation& op) {
+  if (!SynchronizedScalar(op)) return false;
+  const auto& m = op.memory;
+  const bool load = op.op == native::Op::kLoad;
+  const unsigned size = word >> 30;
+  const unsigned status = op.ConditionalStore() ? m.status : kRegisters.zero;
+  if (m.bits != (8u << size) || op.bits != (size == 3 ? 64u : 32u) || status > 31 ||
+      (op.ConditionalStore() && (status == op.dst || (!m.stack && status == op.left))))
+    return false;
+  return word == ((size << 30) | 0x08007c00u | (m.exclusive ? 0 : 1u << 23) |
+                  (load ? 1u << 22 : 0) | (status << 16) |
+                  (m.order == native::MemoryOrder::kPlain ? 0 : 1u << 15) |
+                  (op.left << 5) | op.dst);
+}
+
 inline bool MatchesPlainAccess(std::uint32_t word, const native::Operation& op) {
   using native::AddressMode;
   const auto& access = op.memory;
@@ -140,9 +172,13 @@ inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
       (op.symbolic_pc && op.value != *image_function)) return false;
   if (op.TransformsLink() || op.left_stack || op.right_stack || op.destination_stack)
     return false;
+  if (op.op == Op::kClearExclusive)
+    return !op.flags && op.value <= 15 && word == (0xd503305fu | (op.value << 8));
   if (op.PlainReturn()) return !op.flags && word == 0xd65f03c0u && op.left == kRegisters.link;
   if (op.AccessesMemory()) {
     if (op.memory.mode == native::AddressMode::kLiteral) return pc && MatchesLiteralLoad(word, op, *pc);
+    if (op.memory.exclusive || op.memory.order != native::MemoryOrder::kPlain)
+      return MatchesSynchronizedAccess(word, op);
     return !op.flags && MatchesPlainAccess(word, op);
   }
   if (op.op == Op::kBitMove) return MatchesBitMove(word, op);
@@ -260,7 +296,7 @@ class OpenMemoryOrder {
  public:
   explicit OpenMemoryOrder(const native::Operation& op) : op_(op) {}
   static bool Supports(const native::Operation& op) {
-    return op.PlainDataTransfer() || op.PlainLiteralLoad();
+    return op.PlainDataTransfer() || op.PlainLiteralLoad() || SynchronizedScalar(op);
   }
 
   void Site(std::uint64_t pc, unsigned count) {
@@ -274,14 +310,15 @@ class OpenMemoryOrder {
       valid_ = false;
     else ++next_;
   }
-  void Issue(bool load, unsigned bits, bool pair) {
+  void Issue(bool load, unsigned bits, bool pair, ir::TransferProtocol protocol = {}) {
     if (issued_ || !Supports(op_) || load != op_.ReadsMemory() ||
+        protocol.order != op_.memory.order || protocol.exclusive != op_.memory.exclusive ||
         bits != op_.memory.bits || pair != op_.memory.pair || (!load && next_ != Count())) {
       valid_ = false;
       return;
     }
     issued_ = true;
-    const auto witness = native::VerifyMemoryRequest(op_, load, Count(), bits / 8);
+    const auto witness = native::VerifyMemoryRequest(op_, load, Count(), bits / 8, protocol);
     if (witness == native::MemoryWitness::kMismatch) valid_ = false;
     ordered_ = witness == native::MemoryWitness::kOrdered;
     SkipDiscarded();
@@ -295,12 +332,18 @@ class OpenMemoryOrder {
     ++next_;
     SkipDiscarded();
   }
+  void PublishStatus(unsigned id) {
+    if (!issued_ || status_ || !op_.ConditionalStore() || id != op_.memory.status ||
+        id == kRegisters.zero) valid_ = false;
+    status_ = true;
+  }
   void Writeback(unsigned base) {
     if (!issued_ || updated_ || next_ != Count() || base != op_.left) valid_ = false;
     updated_ = true;
   }
   bool Complete(const native::Operation& op) const {
-    return &op == &op_ && valid_ && issued_ && next_ == Count() && updated_ == op_.memory.Writeback();
+    return &op == &op_ && valid_ && issued_ && next_ == Count() && updated_ == op_.memory.Writeback() &&
+           status_ == (op_.ConditionalStore() && op_.memory.status != kRegisters.zero);
   }
   bool Ordered() const { return ordered_ && Complete(op_); }
 
@@ -315,7 +358,7 @@ class OpenMemoryOrder {
   const native::Operation& op_;
   std::optional<std::uint64_t> pc_;
   unsigned next_ = 0;
-  bool valid_ = true, issued_ = false, updated_ = false, ordered_ = false;
+  bool valid_ = true, issued_ = false, updated_ = false, ordered_ = false, status_ = false;
 };
 
 // Borrow one immutable graph for the entire emission. The only way to mark

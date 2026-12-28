@@ -12,7 +12,7 @@ namespace abcd::native {
 // normal path. A stronger prefix proof also needs the normal phase.
 enum class MemoryWitness { kMismatch, kNormalOnly, kOrdered };
 inline MemoryWitness VerifyMemoryRequest(const Operation& op, bool load, unsigned count,
-                                         unsigned step_bytes) {
+                                         unsigned step_bytes, ir::TransferProtocol protocol = {}) {
   const auto view = ProjectEffects(op);
   if (view.abrupt != ir::Completion::kMayFault) return MemoryWitness::kMismatch;
   const auto interrupted = view.BeforeAbrupt();
@@ -21,7 +21,7 @@ inline MemoryWitness VerifyMemoryRequest(const Operation& op, bool load, unsigne
   if (memory.Reads() != load || memory.Writes() == load ||
       !memory.sequence.Bytes() || memory.sequence.count != count ||
       memory.sequence.step_bytes != step_bytes) return MemoryWitness::kMismatch;
-  const auto faults = ir::ProjectOrderedFaults(ir::Effects{view.Normal(), interrupted, view.abrupt});
+  const auto faults = ir::ProjectOrderedFaults(ir::Effects{view.Normal(), interrupted, view.abrupt}, protocol);
   return faults ? MemoryWitness::kOrdered : MemoryWitness::kNormalOnly;
 }
 
@@ -121,6 +121,8 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
       else if (op.AccessesMemory()) {
         const auto sequence = op.TransferSequence();
         update(result.memory_steps, sequence.count);
+        if (op.memory.order != MemoryOrder::kPlain) update(result.ordered_accesses);
+        if (op.memory.exclusive) update(result.monitor_steps);
         // Reuse the immutable lowering witness on both arrival and
         // withdrawal. A normal match alone says nothing about faults.
         if (!step.ordered_memory) {
@@ -129,6 +131,8 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
           update(result.ordered_fault_steps, sequence.count);
           if (op.WritesMemory()) update(result.store_prefixes, sequence.count - 1);
         }
+      } else if (op.op == Op::kClearExclusive) {
+        update(result.monitor_steps);
       } else if (step.trap_checked && SynchronousTrap(op.op)) {
         update(result.terminal_traps);
       } else if (step.landing_checked && op.op == Op::kBranchTargetIdentification) {

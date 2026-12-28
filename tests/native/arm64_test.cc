@@ -1369,6 +1369,17 @@ void TestOpenOperandEvidence() {
         op.dst = 0;
         CHECK(!MatchesStateStep(word, op));
       }
+  for (auto encoding : {0x9b407c00u, 0x9bc07c00u}) {
+    for (unsigned left : {0u, 5u, 31u}) for (unsigned right : {0u, 5u, 31u}) {
+      const auto word = encoding | (right << 16) | (left << 5) | 5;
+      auto op = decode(word);
+      CHECK(MatchesStateStep(word, op));
+      for (unsigned bit = 0; bit < 32; ++bit)
+        CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+      op.left_extension.width = 32;
+      CHECK(!MatchesStateStep(word, op));
+    }
+  }
   const auto lift_extract = *arm64::SelectDecoder("arm64");
   for (unsigned width : {32u, 64u}) {
     for (unsigned shift = 0; shift < width; ++shift) {
@@ -1517,6 +1528,44 @@ void TestOpenControlReplay() {
     auto acquired = pair;
     acquired.memory.order = native::MemoryOrder::kAcquire;
     CHECK(native::VerifyMemoryRequest(acquired, true, 2, 8) == MemoryWitness::kNormalOnly);
+    for (auto encoding : {0x08dffc20u, 0x089ffc20u, 0x085f7c20u, 0x08047c20u,
+                          0x085ffc20u, 0x0804fc20u}) {
+      for (unsigned size = 0; size < 4; ++size) {
+        const auto word = encoding | (size << 30);
+        const auto op = decode(word);
+        CHECK(arm64::MatchesStateStep(word, op) && OpenMemoryOrder::Supports(op));
+        for (unsigned bit = 0; bit < 32; ++bit)
+          CHECK(!arm64::MatchesStateStep(word ^ (1u << bit), op));
+        OpenMemoryOrder witness(op);
+        const auto load = op.ReadsMemory();
+        if (!load) witness.StoreInput(0);
+        witness.Issue(load, 8u << size, false, {op.memory.order, op.memory.exclusive});
+        if (load) witness.Publish(0, 0);
+        if (op.ConditionalStore()) {
+          CHECK(!witness.Complete(op));
+          witness.PublishStatus(4);
+        }
+        CHECK(witness.Complete(op) && witness.Ordered());
+        OpenMemoryOrder missing(op);
+        if (!load) missing.StoreInput(0);
+        missing.Issue(load, 8u << size, false);
+        if (load) missing.Publish(0, 0);
+        if (op.ConditionalStore()) missing.PublishStatus(4);
+        CHECK(!missing.Complete(op));
+      }
+    }
+    const auto conditional = decode(0xc804fc20u);
+    for (unsigned id : {0u, 4u, 31u}) {
+      OpenMemoryOrder bad(conditional);
+      bad.StoreInput(0);
+      bad.Issue(false, 64, false, {native::MemoryOrder::kRelease, true});
+      bad.PublishStatus(id);
+      if (id == 4) bad.PublishStatus(id);
+      CHECK(!bad.Complete(conditional));
+    }
+    const auto clear = decode(0xd5033f5fu);
+    CHECK(arm64::MatchesStateStep(0xd5033f5fu, clear));
+    CHECK(!arm64::MatchesStateStep(0xd503305fu, clear));
     OpenMemoryOrder good(pair);
     good.Issue(true, 64, true);
     good.Publish(0, 29);

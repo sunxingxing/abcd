@@ -668,6 +668,8 @@ struct OpenPathEvidence {
   std::size_t vector_access_sites = 0;
   std::size_t landing_checks = 0;
   std::size_t terminal_traps = 0;
+  std::size_t ordered_accesses = 0;
+  std::size_t monitor_steps = 0;
   // A loop need not have any local return. Do not infer termination.
   bool Covers(std::size_t sites) const {
     return reachable && matched == reachable && sites && requests == sites &&

@@ -334,6 +334,29 @@ bool CheckNative() {
   if (pair.FaultAt(2)) return false;
   if (ir::ProjectOrderedFaults(pair)) return false;  // Release is not plain.
   {
+    auto scalar = op;
+    scalar.memory.pair = false;
+    scalar.memory.exclusive = true;
+    const auto access = native::ProjectEffects(scalar);
+    const ir::TransferProtocol release{ir::Ordering::kRelease, true};
+    if (ir::ProjectOrderedFaults(access) || ir::ProjectOrderedFaults(pair, release) ||
+        !ir::ProjectOrderedFaults(access, release)) return false;
+    ir::Effects changed{access.Normal(), access.BeforeAbrupt(), access.abrupt};
+    changed.before_abrupt.memory.conditional = false;
+    if (ir::ProjectOrderedFaults(changed, release)) return false;
+    changed.before_abrupt = access.BeforeAbrupt();
+    changed.normal.memory.exclusive = false;
+    if (ir::ProjectOrderedFaults(changed, release)) return false;
+    changed.normal = access.Normal();
+    changed.before_abrupt.memory.order = ir::Ordering::kPlain;
+    if (ir::ProjectOrderedFaults(changed, release)) return false;
+    scalar.op = Op::kLoad;
+    if (ir::ProjectOrderedFaults(access, release)) return false;
+    scalar.memory.order = ir::Ordering::kAcquire;
+    if (!ir::ProjectOrderedFaults(access, {ir::Ordering::kAcquire, true}) ||
+        ir::ProjectOrderedFaults(access, {ir::Ordering::kAcquire, false})) return false;
+  }
+  {
     auto plain = op;
     plain.memory.order = native::MemoryOrder::kPlain;
     const auto writes = ir::ProjectOrderedFaults(native::ProjectEffects(plain));

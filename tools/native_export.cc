@@ -995,7 +995,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                        "// env.check_vector_access(const state, pc) returns void or throws before use. Absent means always enabled.\n"
                        "// s.synchronous_trap_at(pc, word) must propagate a terminal trap without returning.\n"
                        "// BTI requires s.branch_target_identification_at(pc, option) on every visit or propagates a fault.\n"
-                       "// Optional env.observe_memory_site(pc, count) observes plain accesses without changing state.\n" +
+                       "// Optional env.observe_memory_site(pc, count) observes memory requests without changing state.\n" +
                        facts.open_body)) return fail("write_open_body");
             row["open_adapter"] = {{"path", path}, {"state", "shared_machine_state"},
                                    {"resume", "normal_pc_plus_4"}, {"address_model", rebased ? "rebased" : "fixed"}};
@@ -1041,9 +1041,16 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 {"equivalence", "unverified"}};
             if (related) {
               auto& boundary = row["semantic_verification"]["call_boundary"];
-              // Both relations execute the same permission check before
-              // every dynamic vector access, including loop revisits.
+              // Match the event environment per occurrence, including
+              // monitor interference across a call or loop backedge.
+              const auto memory_preconditions = [&](Json& relation) {
+                if (paths.ordered_accesses)
+                  relation["requires"].push_back("same_memory_order_and_external_interleaving");
+                if (paths.monitor_steps)
+                  relation["requires"].push_back("same_monitor_state_interference_and_exclusive_outcomes");
+              };
               const auto access_preconditions = [&](Json& relation) {
+                memory_preconditions(relation);
                 if (paths.terminal_traps)
                   relation["requires"].push_back("same_terminal_trap_at_runtime_pc");
                 if (paths.landing_checks)
@@ -1055,6 +1062,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                          {"vector_access_sites", paths.vector_access_sites},
                                          {"nonempty_store_prefixes", paths.store_prefixes},
                                          {"unresolved_instructions", paths.unresolved_local_exits}};
+              if (paths.ordered_accesses)
+                boundary["local_exits"]["ordered_accesses"] = paths.ordered_accesses;
+              if (paths.monitor_steps)
+                boundary["local_exits"]["monitor_steps"] = paths.monitor_steps;
               if (paths.landing_checks)
                 boundary["local_exits"]["landing_checks"] = paths.landing_checks;
               if (paths.terminal_traps)
@@ -1076,6 +1087,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     relation["observes"].push_back("vector_denial_before_effects");
                   if (paths.landing_checks)
                     relation["observes"].push_back("landing_pc_option_and_denial_before_successor");
+                  if (paths.monitor_steps)
+                    relation["observes"].push_back("monitor_effects_and_conditional_store_status");
                   if (paths.terminal_traps)
                     relation["observes"].push_back("trap_pc_word_and_shared_state");
                   return relation;
@@ -1100,6 +1113,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                   "same_fault_ordinal_and_effects", "terminal_fault_no_local_handler"}},
                     {"observes", {"instruction_pc", "access_ordinal", "completed_store_prefix",
                                   "no_load_commit", "no_base_update"}}};
+                memory_preconditions(boundary["local_fault_relation"]);
+                if (paths.monitor_steps)
+                  boundary["local_fault_relation"]["observes"].push_back("no_faulting_status_commit");
               }
               auto& normal = boundary["adapter_relation"];
               normal = {
@@ -1488,6 +1504,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   {"ordered_fault_steps", paths.ordered_fault_steps},
                   {"vector_access_sites", paths.vector_access_sites},
                   {"requires_supervisor", leaf->requires_supervisor}});
+              if (paths.ordered_accesses) leaf_proofs.back()["ordered_accesses"] = paths.ordered_accesses;
+              if (paths.monitor_steps) leaf_proofs.back()["monitor_steps"] = paths.monitor_steps;
               if (paths.terminal_traps) leaf_proofs.back()["terminal_traps"] = paths.terminal_traps;
               if (paths.landing_checks) leaf_proofs.back()["landing_checks"] = paths.landing_checks;
               (leaf->requires_supervisor ? services : leaves).push_back(address);

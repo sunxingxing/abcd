@@ -2413,7 +2413,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   }
   if (witness && !typed && !slot && !named && !binding && !pair_field &&
       !plan.stateful.Reads(site, op.left) && !plan.stateful.Reads(site, op.right))
-    witness->Issue(load, access.bits, access.pair);
+    witness->Issue(load, access.bits, access.pair, {memory.order, memory.exclusive});
   auto assign = [&](unsigned id, string value, unsigned half = 0) {
     if ((op.GeneralData() && id == kRegisters.zero) || (binding && binding->discard_result) ||
         (plan.load_result && plan.scalars.read_transform_bits &&
@@ -2461,6 +2461,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   };
   string statement;
   if (op.ConditionalStore() && access.status != kRegisters.zero) {
+    if (witness) witness->PublishStatus(access.status);
     statement = Reg(access.status, 64) + " = u32(" + call + ");";
   } else if (load && access.pair) {
     const bool named_pair = binding && binding->named_pair;
@@ -4678,6 +4679,7 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.op == Op::kClearExclusive) {
+      if (open) state_checks.Record(i);
       emit("  s.clear_exclusive(" + Constant(o.value, 32) + ");\n");
       continue;
     }

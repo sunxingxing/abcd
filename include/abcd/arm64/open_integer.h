@@ -50,9 +50,15 @@ inline bool MatchesLogicalMask(std::uint32_t word, const native::Operation& op) 
 inline bool MatchesProduct(std::uint32_t word, const native::Operation& op) {
   using native::Op;
   if (op.flags || op.immediate || op.distance || op.left != ((word >> 5) & 31) ||
-      op.right != ((word >> 16) & 31) || op.extra != ((word >> 10) & 31) ||
-      op.op != ((word & 0x8000) ? Op::kMultiplySub : Op::kMultiplyAdd)) return false;
+      op.right != ((word >> 16) & 31) || op.extra != ((word >> 10) & 31)) return false;
   const auto kind = (word >> 21) & 7;
+  if (kind == 2 || kind == 6) {
+    // The high half has no accumulator, subtraction or narrow variant.
+    return op.bits == 64 && op.extra == kRegisters.zero && !(word & 0x8000) &&
+           !op.left_extension.width && !op.right_extension.width &&
+           op.op == (kind == 2 ? Op::kSignedMultiplyHigh : Op::kUnsignedMultiplyHigh);
+  }
+  if (op.op != ((word & 0x8000) ? Op::kMultiplySub : Op::kMultiplyAdd)) return false;
   if (!kind) return !op.left_extension.width && !op.right_extension.width;
   if (op.bits != 64 || (kind != 1 && kind != 5)) return false;
   return op.left_extension.width == 32 && op.right_extension.width == 32 &&

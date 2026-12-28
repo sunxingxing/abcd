@@ -67,6 +67,101 @@ Entries PartialExport(const string& cli, const string& image, const string& outp
   return entries;
 }
 
+void MonitorEvents(const string& cli, const string& compiler, const string& include) {
+  Assemble("monitor", Function("probe", "ldar w5,[x1]\nldaxr x0,[x1]\nblr x3\n"
+                                       "stlxr w4,x0,[x1]\nclrex\nstlr w4,[x2]\n"
+                                       "smulh x7,x0,x6\numulh x0,x0,x6\nret"));
+  RunChecked({"aarch64-linux-gnu-ld", "-shared", "monitor.o", "-o", "monitor.so"});
+  const auto entries = Export(cli, "monitor.so", "monitor-out", 3);
+  const auto& row = entries.at(0);
+  const auto& boundary = row.at("semantic_verification").at("call_boundary");
+  Require(boundary.contains("terminal_fault_relation") &&
+          boundary.at("local_exits").at("monitor_steps") == 3 &&
+          boundary.at("local_exits").at("ordered_accesses") == 4 &&
+          boundary.at("local_exits").at("ordered_fault_steps") == 4, boundary.dump());
+  const auto body = Read(fs::path("monitor-out") / row.at("open_adapter").at("path").get<string>());
+  Write("monitor.cc", "using u64 = unsigned long long; using u32 = unsigned;\n"
+        "constexpr u64 base = 0x100000000ull + " + row.at("va").dump() + "ull;\n" + R"(
+#include "abcd/native/product.h"
+u64 signed_multiply_high(u64 x, u64 y) { return abcd::native::ProductHigh(x, y, true); }
+u64 unsigned_multiply_high(u64 x, u64 y) { return abcd::native::ProductHigh(x, y, false); }
+struct State {
+  u64 x0=77,x1=8,x2=16,x3=32,x4=99,x5=0,x6=0,x7=0,x30=0;
+  u64 value=41, result=88;
+  unsigned mode=0, cleared=0;
+  bool reserved=false;
+  template<unsigned bits> u64 load_acquire_le(u64 at, bool, bool) {
+    if (bits != 32 || at != 8) throw 1;
+    return value;
+  }
+  template<unsigned bits> u64 load_exclusive_acquire_le(u64 at, bool, bool) {
+    if (bits != 64 || at != 8 || x5 != 41) throw 2;
+    if (mode == 2) throw 12;
+    reserved=true;
+    return value;
+  }
+  template<unsigned bits> unsigned store_exclusive_release_le(u64 at, u64 input, bool, bool) {
+    if (bits != 64 || at != 8 || input != 42 || x4 != 99) throw 3;
+    if (mode == 3) throw 13;
+    const bool success=reserved;
+    reserved=false;
+    if (success) value=input;
+    return !success;
+  }
+  void clear_exclusive(unsigned imm) {
+    if (imm != 15 || x4 != mode || ++cleared != 1) throw 4;
+    reserved=false;
+  }
+  template<unsigned bits> void store_release_le(u64 at, u64 input, bool, bool) {
+    if (bits != 32 || at != 16 || input != mode || cleared != 1) throw 5;
+    result=input;
+  }
+};
+struct Env {
+  unsigned sites=0, calls=0;
+  bool returned=false;
+  u64 image_load_bias() { return 0x100000000ull; }
+  void observe_memory_site(u64 pc, unsigned count) {
+    constexpr unsigned offsets[]{0,4,12,20};
+    if (sites >= 4 || pc != base+offsets[sites++] || count != 1) throw 6;
+  }
+  bool call(State& s, u64 pc, u64 target) {
+    if (pc != base+8 || target != 32 || !s.reserved || s.x0 != 41 || ++calls != 1) throw 7;
+    ++s.x0;
+    s.x6=~0ull;
+    if (s.mode == 1) { s.value=123; s.reserved=false; }
+    return true;
+  }
+  void return_to(State&, u64 pc) {
+    if (pc != base+12) throw 8;
+    returned=true;
+  }
+};
+void run(State& s, Env& env) {
+)" + body + R"(
+}
+int main() {
+  for (unsigned mode=0; mode<4; ++mode) {
+    State s;
+    Env env;
+    s.mode=mode;
+    try {
+      run(s,env);
+      if (mode>1 || !env.returned || env.sites!=4 || s.result!=mode ||
+          s.value!=(mode ? 123u : 42u) || s.reserved || s.x7!=~0ull || s.x0!=41) return 1;
+    } catch (int code) {
+      if (mode<2 || code!=int(mode)+10 || env.returned || s.result!=88 || s.x4!=99 ||
+          s.cleared || s.value!=41 || env.sites!=mode || env.calls!=mode-2 ||
+          s.x0!=(mode==2 ? 77u : 42u)) return 2;
+    }
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "monitor.cc", "-o", "monitor-host.o"});
+  RunChecked({compiler, "monitor-host.o", "-o", "monitor-host"});
+  RunChecked({"./monitor-host"});
+}
+
 void RebasedEvents(const string& cli, const string& compiler) {
   Assemble("slide", Function("probe", ".inst 0xd503245f\nadr x4,1f\nadrp x5,1f\n"
                                       "ldr x6,1f\nbl helper\nblr x30\nret") +
@@ -4100,6 +4195,7 @@ int main(int argc, char** argv) try {
   Profile(cli);
   LandingPolicy(cli, argv[2]);
   RebasedEvents(cli, argv[2]);
+  MonitorEvents(cli, argv[2], argv[3]);
   MappingRequests(cli);
   ForwardedUnmaps(cli, argv[2]);
   TruncatedFormat(cli);
