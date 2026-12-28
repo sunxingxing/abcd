@@ -1264,7 +1264,9 @@ static void PlanLoadedFields(const Flow& flow, ControlLayout& layout) {
     }
     // Stack names connect repeated reads to stores without claiming
     // that two SP values (or their contents) are equal across calls.
-    if (!conflict && offset >= 0 && read && write && (uses[first].definition || reread)) {
+    const auto definition = uses[first].definition;
+    if (!conflict && read && write && (definition || (offset >= 0 && reread))) {
+      if (definition) layout.scalars.bindings[definition - 1].repeated_address = true;
       for (auto i = first; i < next; ++i) layout.scalars.bindings[uses[i].site].loaded_field = true;
       uses[kept++] = uses[first];
     }
@@ -1331,18 +1333,24 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     }
     if (!access.right) continue;
     auto& source = bindings[access.right - 1];
-    if (!source.loaded_address || !source.initialize || source.reuse_name ||
+    if (!source.initialize || source.reuse_name ||
         source.destination != access.right || source.inline_next) continue;
     const auto& op = *flow.graph[site].operation;
-    if (source.repeated_address && op.memory.mode == AddressMode::kOffset &&
+    // A captured frame address has the same immutable SSA lifetime as
+    // a loaded pointer. It does not follow subsequent SP adjustments.
+    const auto& producer = *flow.graph[access.right - 1].operation;
+    const bool frame = producer.DerivesFrameAddress() && !producer.flags &&
+                       !producer.StackRegisterOffset() && !producer.AdjustsStack();
+    if ((frame || (source.loaded_address && source.repeated_address)) &&
+        op.memory.mode == AddressMode::kOffset &&
         op.PlainFieldTransfer() && !op.memory.discard_result) {
-      // Include negative offsets when checking overlaps, even though
-      // only nonnegative offsets can be named as members.
+      // An interior pointer can have fields on either side. The signed
+      // interval test also rejects partial overlaps that cross zero.
       if (MemoryRange::Project(op.AccessDisplacement(), op.TransferSequence()))
         reading.loaded_fields.push_back({access.right, site});
       continue;
     }
-    if (op.memory.mode != AddressMode::kRegisterOffset || !op.PlainFieldTransfer() ||
+    if (!source.loaded_address || op.memory.mode != AddressMode::kRegisterOffset || !op.PlainFieldTransfer() ||
         op.displacement || op.subtract_offset || op.memory.discard_result) continue;
     const auto index = PhysicalIndex(op, roles);
     const auto bytes = op.memory.bits / 8;

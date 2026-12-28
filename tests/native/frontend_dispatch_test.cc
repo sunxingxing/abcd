@@ -1031,6 +1031,11 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("slot_replace", "blr x3\nldr w8,[sp,#8]\nmov w8,w5\nadd w8,w8,#1\n"
                "str w8,[sp,#8]\nret") +
       Function("slot_cursor", "blr x3\nldr x8,[sp]\nldr x8,[x8,#16]\nstr x8,[sp]\nret") +
+      Function("captured_frame", "add x6,sp,#32\nstur w4,[x6,#-8]\nsub sp,sp,#16\n"
+               "ldur w8,[x6,#-8]\nblr x3\nldur w4,[x6,#-8]\nret") +
+      Function("cross_zero", "add x6,sp,#32\nstur x4,[x6,#-4]\nldr w5,[x6]\n"
+               "ldur x8,[x6,#-4]\nblr x3\nret") +
+      Function("interior", "ldr x6,[sp]\nstur w4,[x6,#-8]\nldur w8,[x6,#-8]\nblr x3\nret") +
       Function("dynamic_stack", "str w4,[sp,#12]\nblr x3\nldr w8,[sp,#12]\nldr w4,[sp,#12]\nret") +
       Function("overlap_stack", "str x4,[sp,#8]\nblr x3\nldr x8,[sp,#8]\nldr w4,[sp,#12]\n"
                "ldr x4,[sp,#8]\nret") +
@@ -2564,6 +2569,17 @@ int main() {
   const auto successor = read_view("slot_cursor");
   Require(successor.find("value3 = s.load_le<64>(sp_plus_0_read2 + 16ull") != string::npos &&
           successor.find("store_le<64>(s.sp, value3,") != string::npos, successor);
+  const auto captured_frame = read_view("captured_frame");
+  const auto field_declaration = captured_frame.find("GuestField<32> base1_minus_8{value1 - 8ull}");
+  const auto field_store = captured_frame.find("base1_minus_8.store_le(s,", field_declaration);
+  const auto changed_sp = captured_frame.find("s.sp = s.sp - 16ull", field_store);
+  const auto field_read = captured_frame.find("base1_minus_8.load_le(s)", changed_sp);
+  const auto frame_call = captured_frame.find("normal_return_of(", field_read);
+  Require(field_declaration < field_store && field_store < changed_sp && changed_sp < field_read &&
+          field_read < frame_call && frame_call != string::npos &&
+          captured_frame.find("base1_minus_8", frame_call) == string::npos, captured_frame);
+  Require(read_view("cross_zero").find("base1_minus_4") == string::npos, read_view("cross_zero"));
+  Require(read_view("interior").find("base1_minus_8.load_le(s)") != string::npos, read_view("interior"));
   const auto dynamic_stack = read_view("dynamic_stack");
   Require(dynamic_stack.find("GuestStackSlot<32> sp_slot_12{12ull}") != string::npos &&
           dynamic_stack.find("sp_slot_12.store_le(s,") != string::npos &&
@@ -2576,28 +2592,51 @@ using u32 = unsigned;
 using u64 = unsigned long long;
 static unsigned step;
 struct State {
-  u64 x0=0,x3=7,x4=9,x8=10,x30=11,sp=128;
+  u64 x0=0,x3=7,x4=9,x6=0,x8=10,x30=11,sp=128;
   template<unsigned bits> u64 load_le(u64 at, bool stack, bool tagged) {
+    if (!stack && tagged && bits == 32) {
+      if (step == 6 && sp == 112 && at == 152) return ++step;
+      if (step == 8 && sp == 256 && at == 312) return ++step;
+      throw 5;
+    }
     if (!stack || tagged || bits != 32 || at != 268 || step < 2) throw 1;
     return ++step;
   }
   template<unsigned bits> void store_le(u64 at, u64 value, bool stack, bool tagged) {
+    if (step == 5 && !stack && tagged && bits == 32 && at == 152 && value == 9) {
+      ++step;
+      return;
+    }
     if (!stack || tagged || bits != 32 || at != 140 || value != 9 || step++) throw 2;
   }
 };
 State normal_return_of(u64 target, State s, unsigned at) {
+  if (step == 7 && target == 7 && at == 16 && s.x6 == 160 && s.x8 == 7) {
+    ++step;
+    s.x6 = 320;
+    s.sp = 256;
+    return s;
+  }
   if (step++ != 1 || target != 7 || at != 4) throw 3;
   s.sp = 256;
   return s;
 }
 void return_to(u64 target, State s) {
+  if (step == 9 && s.x4 == 9 && target == 11) {
+    ++step;
+    return;
+  }
   if (step++ != 4 || s.x8 != 3 || s.x4 != 4 || target != 11) throw 4;
 }
 void run(State s) {
   unsigned site;
 )" + dynamic_stack + R"(
 }
-int main() { run({}); return step != 5; }
+void run_frame(State s) {
+  unsigned site;
+)" + captured_frame + R"(
+}
+int main() { run({}); run_frame({}); return step != 10; }
 )");
   RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "dynamic_stack.cc", "-o", "dynamic_stack.o"});
   RunChecked({compiler, "dynamic_stack.o", "-o", "dynamic_stack"});

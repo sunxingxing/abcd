@@ -1671,6 +1671,9 @@ string DeclareArray(unsigned base, std::uint64_t stride, const string& element =
 
 string LoadedFieldName(std::size_t definition, const Operation& op) {
   if (op.memory.stack) return "sp_slot_" + to_string(op.AccessDisplacement());
+  if (op.AccessDisplacement() < 0)
+    return "base" + to_string(definition) + "_minus_" +
+           to_string(0 - static_cast<std::uint64_t>(op.AccessDisplacement()));
   return "read" + to_string(definition) + "_field_" + to_string(op.AccessDisplacement());
 }
 
@@ -4789,6 +4792,9 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     emit_statement(statement);
+    if (plan.reading_origins && o.DerivesFrameAddress() && !plan.scalars.bindings.empty() &&
+        plan.scalars.bindings[i].repeated_address)
+      emit_view(i);
     if (open) state_checks.Record(i);
     if (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].write_state &&
         !(structured_read && plan.load_result == o.dst)) {
