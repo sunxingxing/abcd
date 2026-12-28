@@ -920,6 +920,38 @@ void TestRcpc3() {
   }
 }
 
+void TestOpcodeEffects() {
+  using namespace native;
+  for (unsigned i = 0; i <= static_cast<unsigned>(Op::kFloatNegatedMultiplySubtract); ++i) {
+    const auto code = static_cast<Op>(i);
+    CHECK(LocalPath(code) == native::detail::ClassifyPath(code));
+    if (!native::detail::IntegerOpcode(code)) continue;
+    Operation op{code, 64};
+    CHECK(!op.AccessesMemory() && !op.SystemAccess() && !op.UnknownStorageEffect() &&
+          !op.ReadsScalableLength() && !op.Barrier() && !op.EnvironmentTransfer() &&
+          !op.ExecutionHint() && !op.Waits() && !op.Prefetch() && !op.SystemHint());
+    CHECK(LocalPath(code) == ir::NormalPath::kFallthrough && code != Op::kCall);
+    CHECK(ProjectEffects(op).abrupt == ir::Completion::kImpossible);
+    for (unsigned variant = 0; variant < 4; ++variant) {
+      op.flags = (variant & 1) != 0;
+      op.destination_stack = (variant & 2) != 0;
+      const auto effects = ProjectEffects(op);
+      const bool visible = op.AdjustsStack() || op.flags || code == Op::kReadFlags ||
+                           code == Op::kRandomTag || code == Op::kTaggedOffset;
+      CHECK(effects.Observable() == visible && effects.Normal().other == visible &&
+            !effects.BeforeAbrupt().Observable());
+    }
+    op.data_view = RegisterView::kVectorLow;
+    CHECK(ProjectEffects(op).abrupt == ir::Completion::kUnknown);
+    op.link_modifier = LinkModifier::kStack;
+    CHECK(ProjectEffects(op).abrupt == ir::Completion::kMayFault);
+    op.link_modifier = LinkModifier::kNone;
+    op.register_target = true;
+    op.pointer_action = PointerAction::kAuthenticateCodeA;
+    CHECK(ProjectEffects(op).abrupt == ir::Completion::kMayFault);
+  }
+}
+
 void TestVectorMemoryEffects() {
   using native::AddressMode;
   auto verify = [](unsigned word, unsigned bytes, unsigned count, bool load,
@@ -12302,6 +12334,7 @@ int main(int argc, char** argv) {
   TestBulkTransfers();
   TestLscp();
   TestRcpc3();
+  TestOpcodeEffects();
   TestVectorMemoryEffects();
   TestScalarLane();
   TestScalarSaturation();

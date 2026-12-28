@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #pragma once
+#include <array>
 #include <bit>
 #include <cstdint>
 #include <functional>
@@ -817,7 +818,8 @@ struct Operation {
            pointer_action != PointerAction::kStripData;
   }
 };
-constexpr ir::NormalPath LocalPath(Op op) {
+namespace detail {
+constexpr ir::NormalPath ClassifyPath(Op op) {
   if (SynchronousTrap(op)) return ir::NormalPath::kTerminal;
   switch (op) {
     case Op::kReturn:
@@ -840,6 +842,103 @@ constexpr ir::NormalPath LocalPath(Op op) {
       return ir::NormalPath::kFallthrough;
   }
 }
+// Only opcode-invariant facts belong here. Width, register banks, flags,
+// SP updates and authentication remain properties of each operation.
+constexpr bool IntegerOpcode(Op op) {
+  switch (op) {
+    case Op::kConstant:
+    case Op::kRelativeAddress:
+    case Op::kStackAddress:
+    case Op::kAdjustStack:
+    case Op::kSetStack:
+    case Op::kCheckedPointerOffset:
+    case Op::kCheckedPointerProduct:
+    case Op::kRandomTag:
+    case Op::kTaggedOffset:
+    case Op::kAdd:
+    case Op::kSub:
+    case Op::kReadFlags:
+    case Op::kWriteFlags:
+    // Feature checks happen at decode. These instructions only update NZCV.
+    case Op::kInvertCarry:
+    case Op::kRotateFlags:
+    case Op::kEvaluateFlags:
+    case Op::kFromExternalFlags:
+    case Op::kToExternalFlags:
+    case Op::kAddCarry:
+    case Op::kSubCarry:
+    case Op::kCompareAdd:
+    case Op::kCompareSub:
+    case Op::kAnd:
+    case Op::kOr:
+    case Op::kXor:
+    case Op::kAndNot:
+    case Op::kOrNot:
+    case Op::kXorNot:
+    case Op::kSignedMultiplyHigh:
+    case Op::kUnsignedMultiplyHigh:
+    // Native integer division here has defined zero and overflow results.
+    case Op::kSDiv:
+    case Op::kUDiv:
+    case Op::kCrc32:
+    case Op::kCrc32Castagnoli:
+    case Op::kClz:
+    case Op::kCtz:
+    case Op::kCountLeadingSign:
+    case Op::kPopcount:
+    case Op::kAbs:
+    case Op::kRev:
+    case Op::kReverse16:
+    case Op::kReverse32:
+    case Op::kRbit:
+    case Op::kMaxSigned:
+    case Op::kMaxUnsigned:
+    case Op::kMinSigned:
+    case Op::kMinUnsigned:
+    case Op::kMultiply:
+    case Op::kMultiplyAdd:
+    case Op::kMultiplySub:
+    case Op::kLsl:
+    case Op::kLsr:
+    case Op::kAsr:
+    case Op::kRor:
+    case Op::kSetIndexedBit:
+    case Op::kSelect:
+    case Op::kSelectIncrement:
+    case Op::kSelectInvert:
+    case Op::kSelectNegate:
+    case Op::kUnsignedField:
+    case Op::kSignedField:
+    case Op::kMergeField:
+    case Op::kExtractPair:
+    case Op::kInsert:
+      return true;
+    default:
+      return false;
+  }
+}
+
+struct OpcodeTraits {
+  ir::NormalPath path;
+  bool integer;
+};
+inline constexpr auto opcode_traits = [] {
+  std::array<OpcodeTraits, static_cast<unsigned>(Op::kFloatNegatedMultiplySubtract) + 1> table{};
+  for (unsigned i = 0; i < table.size(); ++i) {
+    const auto op = static_cast<Op>(i);
+    table[i] = {ClassifyPath(op), IntegerOpcode(op)};
+  }
+  return table;
+}();
+
+constexpr OpcodeTraits Traits(Op op) {
+  const auto index = static_cast<unsigned>(op);
+  if (index < opcode_traits.size()) return opcode_traits[index];
+  return {ClassifyPath(op), IntegerOpcode(op)};
+}
+}  // namespace detail
+
+constexpr ir::NormalPath LocalPath(Op op) { return detail::Traits(op).path; }
 constexpr bool Branch(Op op) { return ir::HasTaken(LocalPath(op)); }
 
 // Borrow the operation for this query. A fault may expose a partial
@@ -853,6 +952,12 @@ struct NativePhase {
   // Tail calls and resume are terminal transfers with non-local effects.
   bool LocalControl() const { return op.op == Op::kReturn || Branch(op.op); }
   ir::Completion Completion() const {
+    if (detail::Traits(op.op).integer) {
+      if (op.TransformsLink() || op.AuthenticatesTarget()) return ir::Completion::kMayFault;
+      return op.GeneralData() && op.left_view == RegisterView::kGeneral &&
+                     !op.element_bits && !op.input_element_bits
+                 ? ir::Completion::kImpossible : ir::Completion::kUnknown;
+    }
     if (op.SystemAccess() || op.EnvironmentTransfer() || op.op == Op::kExceptionReturn ||
         op.ReadsScalableLength() ||
         op.Waits() || op.op == Op::kErrorSyncBarrier ||
@@ -871,83 +976,18 @@ struct NativePhase {
     if (op.op == Op::kNop || LocalControl() || op.OrderedHint() ||
         op.ExecutionHint() || op.Prefetch())
       return ir::Completion::kImpossible;
-    if (!op.GeneralData() || op.left_view != RegisterView::kGeneral ||
-        op.element_bits || op.input_element_bits)
-      return ir::Completion::kUnknown;
-    switch (op.op) {
-      case Op::kConstant:
-      case Op::kRelativeAddress:
-      case Op::kStackAddress:
-      case Op::kAdjustStack:
-      case Op::kSetStack:
-      case Op::kCheckedPointerOffset:
-      case Op::kCheckedPointerProduct:
-      case Op::kRandomTag:
-      case Op::kTaggedOffset:
-      case Op::kAdd:
-      case Op::kSub:
-      case Op::kReadFlags:
-      case Op::kWriteFlags:
-      // Feature checks happen at decode. These instructions only update NZCV.
-      case Op::kInvertCarry:
-      case Op::kRotateFlags:
-      case Op::kEvaluateFlags:
-      case Op::kFromExternalFlags:
-      case Op::kToExternalFlags:
-      case Op::kAddCarry:
-      case Op::kSubCarry:
-      case Op::kCompareAdd:
-      case Op::kCompareSub:
-      case Op::kAnd:
-      case Op::kOr:
-      case Op::kXor:
-      case Op::kAndNot:
-      case Op::kOrNot:
-      case Op::kXorNot:
-      case Op::kSignedMultiplyHigh:
-      case Op::kUnsignedMultiplyHigh:
-      // Native integer division here has defined zero and overflow results.
-      case Op::kSDiv:
-      case Op::kUDiv:
-      case Op::kCrc32:
-      case Op::kCrc32Castagnoli:
-      case Op::kClz:
-      case Op::kCtz:
-      case Op::kCountLeadingSign:
-      case Op::kPopcount:
-      case Op::kAbs:
-      case Op::kRev:
-      case Op::kReverse16:
-      case Op::kReverse32:
-      case Op::kRbit:
-      case Op::kMaxSigned:
-      case Op::kMaxUnsigned:
-      case Op::kMinSigned:
-      case Op::kMinUnsigned:
-      case Op::kMultiply:
-      case Op::kMultiplyAdd:
-      case Op::kMultiplySub:
-      case Op::kLsl:
-      case Op::kLsr:
-      case Op::kAsr:
-      case Op::kRor:
-      case Op::kSetIndexedBit:
-      case Op::kSelect:
-      case Op::kSelectIncrement:
-      case Op::kSelectInvert:
-      case Op::kSelectNegate:
-      case Op::kUnsignedField:
-      case Op::kSignedField:
-      case Op::kMergeField:
-      case Op::kExtractPair:
-      case Op::kInsert:
-        return ir::Completion::kImpossible;
-      default:
-        return ir::Completion::kUnknown;
-    }
+    return ir::Completion::kUnknown;
+  }
+  bool IntegerEffect() const {
+    return !abrupt && (op.AdjustsStack() || op.op == Op::kRandomTag ||
+                       op.op == Op::kTaggedOffset || op.flags || op.op == Op::kReadFlags);
   }
   ir::EffectPhase Describe() const {
     ir::EffectPhase phase{};
+    if (detail::Traits(op.op).integer) {
+      phase.other = IntegerEffect();
+      return phase;
+    }
     phase.reads_execution_state = op.ReadsScalableLength() || op.op == Op::kSystemRead;
     if (op.UnknownStorageEffect()) {
       // External writes can be visible even if the operation faults.
@@ -957,22 +997,21 @@ struct NativePhase {
       phase.calls = true;
       phase.memory.reads = phase.memory.writes = ir::Storage::kAny;
     } else {
-      phase.other = op.Bulk() ||
+      phase.other = op.Bulk() || IntegerEffect() ||
                     (!abrupt && (LocalControl() || op.ExecutionHint() ||
                                  op.SystemAccess() || op.Waits() || op.SystemHint() ||
                                  op.op == Op::kFeatureCheck || op.op == Op::kSetPointerModifierMode ||
                                  op.op == Op::kExceptionReturn || op.op == Op::kRegionExit ||
-                                 op.op == Op::kPointerTransform ||
-                                 op.AdjustsStack() || op.op == Op::kRandomTag ||
-                                 op.op == Op::kTaggedOffset || op.flags ||
-                                 op.op == Op::kReadFlags));
+                                 op.op == Op::kPointerTransform));
       phase.prefetch = !abrupt && op.Prefetch();
       phase.memory = op.DirectMemory();
       phase.barrier = !abrupt && (op.Barrier() || op.op == Op::kClearExclusive);
     }
     return phase;
   }
-  bool Observable() const { return Describe().Observable(); }
+  bool Observable() const {
+    return detail::Traits(op.op).integer ? IntegerEffect() : Describe().Observable();
+  }
 };
 
 // Machine faults do not imply language-level catch routing. Keep unknown
