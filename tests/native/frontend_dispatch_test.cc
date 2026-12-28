@@ -626,6 +626,11 @@ void ReadingLocals(const string& cli, const string& compiler) {
       Function("word_scale", "ldr w9,[x6]\nmov w9,w9\nmov x8,#24\numull x1,w8,w9\nblr x3\nret") +
       Function("word_narrow", "ldr x9,[x6]\nmov w9,w9\nlsl x1,x9,#2\nblr x3\nret") +
       Function("word_reset", "ldr w9,[x6]\nmov w9,w9\nblr x3\nlsl x1,x9,#2\nret") +
+      Function("reload_target", "ldr x8,[sp,#16]\nblr x8\nldr x8,[sp,#16]\nblr x8\nret") +
+      Function("link_target", "ldr x30,[sp,#8]\nblr x30\nret") +
+      Function("reply_target", "blr x3\nblr x0\nret") +
+      Function("lost_target", "ldr x8,[sp,#16]\nblr x3\nblr x8\nret") +
+      Function("narrow_target", "ldr w8,[sp,#16]\nblr x8\nret") +
       Function("reload_base", "ldr x8,[sp,#8]\nldr w0,[x8,#4]\nblr x3\n"
                "ldr x8,[sp,#8]\nstr w0,[x8,#4]\nret") +
       Function("lost_base", "ldr x8,[sp,#8]\nblr x3\nldr w0,[x8,#4]\nret") +
@@ -1149,6 +1154,48 @@ int main() {
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "word.cc", "-o", "word.o"});
   RunChecked({compiler, "word.o", "-o", "word"});
   RunChecked({"./word"});
+  const auto targets = read_view("reload_target");
+  Require(targets.find("normal_return_of(sp_plus_16_read1,") != string::npos &&
+          targets.find("normal_return_of(sp_plus_16_read3,") != string::npos, targets);
+  const auto link_target = read_view("link_target"), reply_target = read_view("reply_target");
+  Require(link_target.find("normal_return_of(sp_plus_8_read1,") != string::npos, link_target);
+  Require(reply_target.find("normal_return_of(x0_after_call") != string::npos, reply_target);
+  for (auto name : {"lost_target", "narrow_target"}) {
+    const auto view = read_view(name);
+    Require(view.find("normal_return_of(s.x8,") != string::npos, view);
+  }
+  Write("targets.cc", R"(
+using u64 = unsigned long long;
+static unsigned step;
+struct State {
+  u64 x8=0,x30=9,sp=128;
+  template<unsigned bits> u64 load_le(u64 address, bool stack, bool) {
+    if (bits != 64 || !stack || (step != 0 && step != 2) ||
+        address != (step ? 272 : 144) || (step && x8 != 99)) throw 1;
+    return ++step == 1 ? 100 : 200;
+  }
+};
+State normal_return_of(u64 target, State s, unsigned at) {
+  if ((step != 1 && step != 3) || at != step * 4 ||
+      target != (step == 1 ? 100 : 200) || s.x8 != target) throw 2;
+  ++step;
+  s.x8 = 99;
+  s.sp = 256;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (step != 4 || target != 9 || s.x8 != 99) throw 3;
+  ++step;
+}
+void run(State s) {
+  unsigned site;
+)" + targets + R"(
+}
+int main() { run({}); return step != 5; }
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "targets.cc", "-o", "targets.o"});
+  RunChecked({compiler, "targets.o", "-o", "targets"});
+  RunChecked({"./targets"});
   const auto reload = read_view("reload_base");
   Require(reload.find("const u64 sp_plus_8_read1 = s.load_le<64>") != string::npos &&
           reload.find("s.load_le<32>(sp_plus_8_read1 + 4ull") != string::npos &&

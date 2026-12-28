@@ -19,6 +19,7 @@
 #include "abcd/ir/phi_row.h"
 #include "abcd/ir/value_inputs.h"
 #include "abcd/native/address_projection.h"
+#include "abcd/native/call_view.h"
 #include "abcd/native/recover.h"
 #include "condition_values.h"
 #include "frame_definitions.h"
@@ -2726,6 +2727,15 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       effect.Bind(plan[i], [&](unsigned reg) {
         return tracked_.Has(reg) ? read(block, reg) : Id{0};
       });
+      // Target acquisition precedes link publication and every post-call
+      // observation, even when the same register carries the next result.
+      if (op.register_target && layout && !layout->reading_calls.empty() &&
+          !layout->open_call_base && mode == JoinMode::kStateRegions &&
+          op.left < roles_.size && op.left != roles_.zero && tracked_.Has(op.left)) {
+        const auto call = ProjectCall(flow_.graph[i], i);
+        if (call && call->source == ir::TargetSource::kIndirect)
+          plan[i].left = read(block, op.left);
+      }
       if ((effect.plain_memory || (observations && op.memory.pair &&
                                    (op.op == Op::kLoad || op.op == Op::kStore))) && plan[i].right)
         projection.local_base_sites.push_back(static_cast<Id>(i));
@@ -2910,7 +2920,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // A dead result does not suppress a faulting access or a flag
       // update. Calls already root their arguments separately.
       const auto& op = *flow_.graph[i].operation;
-      if (op.op == Op::kLoad || op.flags) operands(i, UINT64_MAX);
+      if (op.op == Op::kLoad || op.flags || (!computation && op.op == Op::kCall && plan[i].left))
+        operands(i, UINT64_MAX);
     } else if (!computation || (flow_.graph[i].operation && Branch(flow_.graph[i].operation->op)))
       operands(i, UINT64_MAX);  // All assignments in a computation are tracked.
   }
@@ -3092,7 +3103,21 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           scaled_input = source.bits == 32 && (word_load || arithmetic);
         }
       }
-      consume(binding.left, scaled_input || (compare && op.dst == op.left), multiply, &op);
+      bool target = false;
+      if (op.register_target && binding.left > zero &&
+          (op.op == Op::kCall || op.op == Op::kTailCall) && layout &&
+          !layout->reading_calls.empty() && !layout->open_call_base) {
+        const auto& input = info[binding.left];
+        if (!input.count && input.first != absent && can_initialize()) {
+          const auto& source = *flow_.graph[input.first].operation;
+          target = source.op == Op::kLoad && source.PlainScalarTransfer() &&
+                   source.memory.bits == 64 && !source.memory.discard_result;
+          if (target && source.memory.stack && source.memory.mode == AddressMode::kOffset)
+            plan[input.first].loaded_address = true;
+          target |= plan[input.first].call_result_bits == 64;
+        }
+      }
+      consume(binding.left, target || scaled_input || (compare && op.dst == op.left), multiply, &op);
       // A shuffle can overwrite the response register before the next
       // call. Tie the copy to its actual normal-edge producer even when
       // it is the only use. Never carry an observation across a Phi.
@@ -4000,6 +4025,11 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     return {};
   EffectOperandCursor<> cursor(layout);
   std::uint32_t written = 0, repeated = 0, consumed = 0;
+  if (layout && !layout->open_call_base) {
+    for (const auto& call : layout->reading_calls)
+      if (call.target_register && *call.target_register < roles.size && *call.target_register != roles.zero)
+        consumed |= std::uint32_t{1} << *call.target_register;
+  }
   std::uint32_t seen_bases = 0, observed_bases = 0;
   std::uint32_t scaled_words = 0, stored_words = 0;
   artifact::ScalarInterface facts{};

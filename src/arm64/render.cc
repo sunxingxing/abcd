@@ -3852,8 +3852,12 @@ native::Result Render(const native::StructuredFunction& function) {
         // The operand is read before BLR replaces LR, including BLR X30.
         body.append(indent + 2, ' ');
         body += call->tail ? "tail_transfer(" : "s = normal_return_of(";
-        if (call->target_register) body += Reg(*call->target_register, 64);
-        else if (call->function) {
+        if (call->target_register) {
+          const auto target = plan.scalars.bindings.empty() ? 0 : plan.scalars.bindings[i].left;
+          if (target && (!o.register_target || *call->target_register != o.left))
+            return Failure{offset, "inconsistent_reading_call", artifact::Stage::kRender};
+          body += target ? LocalRead(function, target, 64) : Reg(*call->target_register, 64);
+        } else if (call->function) {
           body += "function_";
           append_number(*call->function);
           if (!call->symbol.empty() && call->symbol.find_first_not_of(
