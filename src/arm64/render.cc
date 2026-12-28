@@ -1670,6 +1670,7 @@ string DeclareArray(unsigned base, std::uint64_t stride, const string& element =
 }
 
 string LoadedFieldName(std::size_t definition, const Operation& op) {
+  if (op.memory.stack) return "sp_slot_" + to_string(op.AccessDisplacement());
   return "read" + to_string(definition) + "_field_" + to_string(op.AccessDisplacement());
 }
 
@@ -3695,6 +3696,12 @@ native::Result Render(const native::StructuredFunction& function) {
     return Source{std::move(body), count};
   }
   if (plan.reading_origins) {
+    for (const auto& field : plan.reading_origins->loaded_fields) {
+      if (field.definition) break;
+      const auto& op = *graph[field.site].operation;
+      emit("  constexpr abcd::native::GuestStackSlot<" + to_string(op.memory.bits) + "> " +
+           LoadedFieldName(0, op) + "{" + to_string(op.AccessDisplacement()) + "ull};\n");
+    }
     for (const auto& record : plan.reading_origins->records) {
       const auto id = to_string(record.reg);
       const auto type = "EntryRecord" + id;

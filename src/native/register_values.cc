@@ -3714,6 +3714,15 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   for (std::size_t i = 0; i < plan.size(); ++i) {
     if (flow_.graph[i].leader) in_entry = false;
     auto& binding = plan[i];
+    // Collect only after sealing succeeds. These are addressing recipes,
+    // independent of whether the register result itself needs a local.
+    if (origins && !layout->open_call_base && flow_.graph[i].operation) {
+      const auto& op = *flow_.graph[i].operation;
+      if (op.memory.stack && op.memory.mode == AddressMode::kOffset &&
+          op.PlainScalarTransfer() && !op.memory.discard_result &&
+          ir::MemoryRange::Project(op.AccessDisplacement(), op.TransferSequence()))
+        origins->loaded_fields.push_back({0, static_cast<Id>(i)});
+    }
     if (!binding.destination) continue;
     if (info[binding.destination].demand == Demand::kDead) {
       const auto& op = *flow_.graph[i].operation;
@@ -3863,7 +3872,15 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         computation->result_storage_bits = (wide_storage & result) ? 64 : 32;
     }
   }
-  if (!changed && projection.pair_reads.empty() && !(origins && origins->record_bases)) return {};
+  if (!changed && projection.pair_reads.empty() && !(origins && origins->record_bases)) {
+    // Without a binding plan the field planner will not run. A single
+    // write and two independent reads are needed for a shared stack view.
+    if (!origins) return {};
+    if (origins->loaded_fields.size() < 3) {
+      origins->loaded_fields.clear();
+      return {};
+    }
+  }
   // Use the sealed SSA predecessor lists before the method workspace
   // expires. The public plan owns only the proven interface and bindings.
   if (transfer && layout)

@@ -603,7 +603,8 @@ struct ReadingOrigins {
   // Materialized only when a normal-edge observation has field accesses.
   std::vector<artifact::AddressMembers> response_fields{};
   // One representative access per named field, keyed by the physical
-  // pointer definition. Reloads from the same slot never share a key.
+  // pointer definition. Zero denotes an SP-relative addressing recipe,
+  // never a captured pointer. Reloads never share a value definition.
   struct LoadedField {
     std::uint32_t definition, site;
   };

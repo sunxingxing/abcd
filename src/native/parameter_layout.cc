@@ -1231,7 +1231,7 @@ static std::optional<AddressIndex> PhysicalIndex(const Operation& op, const Regi
                       op.right_extension.sign, op.subtract_offset ? 0 - step : step};
 }
 
-// Associate matching reads and writes with the same captured address.
+// Associate matching reads and writes with the same address recipe.
 // Never coalesce the memory operations themselves. An intervening store
 // through another base may still change the value or the pointer slot.
 static void PlanLoadedFields(const Flow& flow, ControlLayout& layout) {
@@ -1249,7 +1249,7 @@ static void PlanLoadedFields(const Flow& flow, ControlLayout& layout) {
     const auto& op = operation(uses[first]);
     const auto offset = op.AccessDisplacement();
     auto end = offset + op.memory.bits / 8;
-    bool conflict = false, read = false, write = false;
+    bool conflict = false, read = false, reread = false, write = false;
     auto next = first;
     while (next < uses.size() && uses[next].definition == uses[first].definition) {
       const auto& other = operation(uses[next]);
@@ -1257,11 +1257,14 @@ static void PlanLoadedFields(const Flow& flow, ControlLayout& layout) {
       if (begin >= end) break;
       conflict |= begin != offset || other.memory.bits != op.memory.bits;
       end = std::max(end, begin + other.memory.bits / 8);
+      reread |= read && other.op == Op::kLoad;
       read |= other.op == Op::kLoad;
       write |= other.op == Op::kStore;
       ++next;
     }
-    if (!conflict && offset >= 0 && read && write) {
+    // Stack names connect repeated reads to stores without claiming
+    // that two SP values (or their contents) are equal across calls.
+    if (!conflict && offset >= 0 && read && write && (uses[first].definition || reread)) {
       for (auto i = first; i < next; ++i) layout.scalars.bindings[uses[i].site].loaded_field = true;
       uses[kept++] = uses[first];
     }

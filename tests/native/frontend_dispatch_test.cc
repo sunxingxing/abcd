@@ -1031,6 +1031,9 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("slot_replace", "blr x3\nldr w8,[sp,#8]\nmov w8,w5\nadd w8,w8,#1\n"
                "str w8,[sp,#8]\nret") +
       Function("slot_cursor", "blr x3\nldr x8,[sp]\nldr x8,[x8,#16]\nstr x8,[sp]\nret") +
+      Function("dynamic_stack", "str w4,[sp,#12]\nblr x3\nldr w8,[sp,#12]\nldr w4,[sp,#12]\nret") +
+      Function("overlap_stack", "str x4,[sp,#8]\nblr x3\nldr x8,[sp,#8]\nldr w4,[sp,#12]\n"
+               "ldr x4,[sp,#8]\nret") +
       Function("slot_reply", "blr x3\nldr w8,[sp,#12]\nadd w4,w8,w0\nstr w4,[sp,#12]\nret") +
       Function("reply_pair", "blr x3\nadd w21,w0,w21\nret") +
       Function("reply_cursor_load", "blr x3\nldr x22,[x22,#24]\nldr x22,[x22,#8]\nret") +
@@ -2561,6 +2564,44 @@ int main() {
   const auto successor = read_view("slot_cursor");
   Require(successor.find("value3 = s.load_le<64>(sp_plus_0_read2 + 16ull") != string::npos &&
           successor.find("store_le<64>(s.sp, value3,") != string::npos, successor);
+  const auto dynamic_stack = read_view("dynamic_stack");
+  Require(dynamic_stack.find("GuestStackSlot<32> sp_slot_12{12ull}") != string::npos &&
+          dynamic_stack.find("sp_slot_12.store_le(s,") != string::npos &&
+          dynamic_stack.find("sp_slot_12.load_le(s)") != string::npos, dynamic_stack);
+  Require(read_view("overlap_stack").find("GuestStackSlot") == string::npos,
+          read_view("overlap_stack"));
+  Write("dynamic_stack.cc", R"(
+#include "abcd/native/guest_field.h"
+using u32 = unsigned;
+using u64 = unsigned long long;
+static unsigned step;
+struct State {
+  u64 x0=0,x3=7,x4=9,x8=10,x30=11,sp=128;
+  template<unsigned bits> u64 load_le(u64 at, bool stack, bool tagged) {
+    if (!stack || tagged || bits != 32 || at != 268 || step < 2) throw 1;
+    return ++step;
+  }
+  template<unsigned bits> void store_le(u64 at, u64 value, bool stack, bool tagged) {
+    if (!stack || tagged || bits != 32 || at != 140 || value != 9 || step++) throw 2;
+  }
+};
+State normal_return_of(u64 target, State s, unsigned at) {
+  if (step++ != 1 || target != 7 || at != 4) throw 3;
+  s.sp = 256;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (step++ != 4 || s.x8 != 3 || s.x4 != 4 || target != 11) throw 4;
+}
+void run(State s) {
+  unsigned site;
+)" + dynamic_stack + R"(
+}
+int main() { run({}); return step != 5; }
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "dynamic_stack.cc", "-o", "dynamic_stack.o"});
+  RunChecked({compiler, "dynamic_stack.o", "-o", "dynamic_stack"});
+  RunChecked({"./dynamic_stack"});
   const auto slot_reply = read_view("slot_reply"), reply_slot = read_view("reply_slot");
   const auto paired = read_view("reply_pair"), reversed = read_view("reply_reverse");
   const auto cursor_load = read_view("reply_cursor_load");
