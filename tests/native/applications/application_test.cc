@@ -368,6 +368,8 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   std::vector<quality::Translation> code;
   Json functions = Json::object(), startup = Json::object();
   string adapters, replay;
+  std::set<std::uint64_t> adapter_entries;
+  unsigned tail_sites = 0, direct_tail_hits = 0;
   if (manifest.contains("open_dispatch")) {
     const auto& dispatch = manifest.at("open_dispatch");
     Require(dispatch.at("scope") == "fixed_image_exact_entry" &&
@@ -375,6 +377,15 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
     Require(dispatch.at("chain").at("continues") == "redirect_to_verified_exact_entry" &&
             dispatch.at("chain").at("miss") == "handoff_before_unmatched_entry" &&
             dispatch.at("chain").at("termination") == "unproved", "wrong redirect scope");
+    const auto& chain = dispatch.at("chain").at("tail_chain");
+    Require(chain.at("entry") == "open_tail_chain" &&
+            chain.at("requires") == "observer_only_tail_transfer" &&
+            chain.at("link") == "unchanged_on_tail", "wrong tail handoff contract");
+    for (const auto& entry : manifest.at("entries"))
+      if (entry.contains("open_adapter"))
+        Require(adapter_entries.insert(entry.at("va").get<std::uint64_t>()).second,
+                "duplicate adapter entry");
+    Require(adapter_entries.size() == dispatch.at("entries"), "incomplete application dispatch");
     adapters = "#include \"" + dir + "/" + dispatch.at("chain").at("path").get<string>() + "\"\n"
                "bool dispatch(RegisterState& s, Environment& env, u64 destination) {\n"
                "#include \"" + dir + "/" + dispatch.at("path").get<string>() + "\"\n}\n";
@@ -467,6 +478,15 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
                   name + ": incomplete local memory proof");
         }
         const auto& sites = row.at("call_summary").at("calls");
+        // Static opportunity only. An opaque guest probe can stop at
+        // this boundary without executing the next adapter.
+        for (const auto& site : sites) {
+          if (!site.at("tail").get<bool>()) continue;
+          ++tail_sites;
+          if (site.at("target_source") == "direct" && site.at("transfer_resolution") == "exact" &&
+              site.contains("target_va") && adapter_entries.contains(site.at("target_va").get<std::uint64_t>()))
+            ++direct_tail_hits;
+        }
         const bool ordinary = std::ranges::any_of(sites, [](const Json& site) {
           return !site.at("tail").get<bool>();
         });
@@ -855,6 +875,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
     Require(functions.at("lookup").at("model_batches_matched") == 16, "lost lookup coverage");
   return {{"language", language}, {"optimization", level}, {"original_batches_matched", 16},
           {"business_levels", std::move(levels)},
+          {"static_tail_sites", tail_sites}, {"exact_direct_tail_adapter_hits", direct_tail_hits},
           {"indirect_boundaries", indirect}, {"verified_callback_origins", origins},
           {"unresolved_register_targets", unresolved}, {"abi_callback_origins", full_origins},
           {"distinct_callback_origins", covered},

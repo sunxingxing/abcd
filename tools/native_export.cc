@@ -636,7 +636,7 @@ struct OpenChainResult {
   OpenChainEnd completion;
   u64 terminal_target;
 };
-template<class Machine, class Host>
+template<class Machine, class Host, bool FollowTails = false>
 struct OpenChainRelay {
   Host& host;
   u64 next = 0;
@@ -651,9 +651,17 @@ struct OpenChainRelay {
     pending = true;
   }
   void tail(Machine& state, u64 pc, u64 target) {
-    host.tail(state, pc, target);
-    next = target;
-    completion = OpenChainEnd::Tail;
+    if constexpr (FollowTails) {
+      // Observe the outgoing edge exactly once, including on a miss.
+      // The host must not run the target or manufacture a reply here.
+      host.observe_tail_transfer(static_cast<const Machine&>(state), pc, target);
+      next = target;
+      pending = true;
+    } else {
+      host.tail(state, pc, target);
+      next = target;
+      completion = OpenChainEnd::Tail;
+    }
   }
   void return_to(Machine& state, u64 target) {
     host.return_to(state, target);
@@ -669,9 +677,9 @@ struct OpenChainRelay {
       host.observe_memory_site(pc, count);
   }
 };
-template<class Host>
-OpenChainResult open_chain(RegisterState& s, Host& host, u64 entry) {
-  OpenChainRelay<RegisterState, Host> env{host};
+template<bool FollowTails, class Host>
+OpenChainResult run_open_chain(RegisterState& s, Host& host, u64 entry) {
+  OpenChainRelay<RegisterState, Host, FollowTails> env{host};
   const auto dispatch_one = [&](u64 destination) -> bool {
 #include "open_dispatch.inc"
   };
@@ -682,6 +690,16 @@ OpenChainResult open_chain(RegisterState& s, Host& host, u64 entry) {
       return {false, 0, env.completion, env.completion == OpenChainEnd::Stopped ? 0 : env.next};
     entry = env.next;
   }
+}
+template<class Host>
+OpenChainResult open_chain(RegisterState& s, Host& host, u64 entry) {
+  return run_open_chain<false>(s, host, entry);
+}
+// Requires observer-only tail notifications and the same fixed image.
+// An unmatched tail destination is handed back before target execution.
+template<class Host>
+OpenChainResult open_tail_chain(RegisterState& s, Host& host, u64 entry) {
+  return run_open_chain<true>(s, host, entry);
 }
 )cpp";
 
@@ -1322,6 +1340,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                               "explicit_destination_on_each_resume", "observer_only_redirect",
                               "per_entry_terminal_fault_premises"}},
                 {"continues", "redirect_to_verified_exact_entry"},
+                {"tail_chain", {{"entry", "open_tail_chain"},
+                                {"requires", "observer_only_tail_transfer"},
+                                {"continues", "redirect_or_tail_to_verified_exact_entry"},
+                                {"miss", "after_notification_before_target"},
+                                {"link", "unchanged_on_tail"}}},
                 {"miss", "handoff_before_unmatched_entry"}, {"termination", "unproved"},
                 {"completion", {"miss", "stopped", "returned", "tail"}},
                 {"terminal_target", "return_or_tail_only"}, {"abrupt", "propagate"}};

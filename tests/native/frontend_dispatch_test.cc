@@ -392,15 +392,18 @@ void RedirectedCalls(const string& cli, const string& compiler) {
       ".balign 8\n.Ldelta:\n.quad 37\n" +
       Function("reply", "mov x8,x30\nmov x30,#123\nadd x19,x19,#4\nbr x8") +
       Function("unchecked", "blr x3\nmrs x0,nzcv\nret") +
+      Function("bridge", "b origin") +
+      Function("outside", "b unchecked") +
       Function("entry", "sub sp,sp,#48\nmov x1,sp\nmov x2,sp\nadr x3,divert\n"
-                        "bl origin\nstr x0,[sp,#8]\nstp x6,x7,[sp,#16]\nstp x19,x30,[sp,#32]\n"
+                        "bl bridge\nstr x0,[sp,#8]\nstp x6,x7,[sp,#16]\nstp x19,x30,[sp,#32]\n"
                            "mov x0,#1\nmov x1,sp\nmov x2,#48\nmov x8,#64\nsvc #0\n"
                            "mov x0,#0\nmov x8,#93\nsvc #0"));
   RunChecked({"aarch64-linux-gnu-ld", "-e", "entry", "redirect.o", "-o", "redirect"});
   const auto rows = PartialExport(cli, "redirect", "redirect-out");
   const auto manifest = Json::parse(Read("redirect-out/manifest.json"));
   const auto& dispatch = manifest.at("open_dispatch");
-  Require(dispatch.at("entries") == 2 && dispatch.at("miss") == "unchanged_state", dispatch.dump());
+  Require(dispatch.at("entries") == 4 && dispatch.at("miss") == "unchanged_state", dispatch.dump());
+  Require(dispatch.at("chain").at("tail_chain").at("entry") == "open_tail_chain", dispatch.dump());
   Require(dispatch.at("chain").at("path") == "open_chain.inc" &&
           dispatch.at("chain").at("completion") == Json::array({"miss", "stopped", "returned", "tail"}) &&
           dispatch.at("chain").at("terminal_target") == "return_or_tail_only" &&
@@ -413,7 +416,7 @@ void RedirectedCalls(const string& cli, const string& compiler) {
             boundary.dump());
   }
   string addresses;
-  for (const auto* name : {"origin", "divert", "landing", "reply", "entry", "unchecked"})
+  for (const auto* name : {"origin", "divert", "landing", "reply", "entry", "unchecked", "bridge", "outside"})
     addresses += string("constexpr u64 ") + name + " = " + rows.at(name).at("va").dump() + "ull;\n";
   Write("redirect.cc", "#include <cstdio>\nusing u32 = unsigned;\nusing u64 = unsigned long long;\n" + addresses + R"(
 constexpr u64 complete = entry + 20;
@@ -460,6 +463,7 @@ struct Environment {
   void return_to(State&, u64 dest) {
     if (++returns != 1 || dest != complete || calls != 2) throw 5;
   }
+  void tail(State&, u64, u64) { throw 14; }
 };
 bool dispatch(State& s, Environment& env, u64 destination) {
 #include "redirect-out/open_dispatch.inc"
@@ -469,21 +473,23 @@ using RegisterState = State;
 struct Trials {
   unsigned limit, calls=0, redirects=0;
   u64 final=0;
+  u64 repeat=origin;
   bool fail=false, stop=false;
   struct Reply { bool resumed; u64 destination; };
   Reply call_with_resume(State& s, u64 pc, u64 target) {
     if (pc != origin+4 || s.x30 != pc+4 || target != divert || s.memory != calls) throw 6;
     s.memory = ++calls;
-    if (calls != limit) return {true, origin};
+    if (calls != limit) return {true, repeat};
     if (fail) throw 7;
     if (stop) return {false, landing};
     return {true, final};
   }
   void redirect(State& s, u64 pc, u64 dest) {
     if (++redirects != calls || s.memory != calls || pc != origin+4 ||
-        dest != (calls == limit ? final : origin)) throw 8;
+        dest != (calls == limit ? final : repeat)) throw 8;
   }
   void return_to(State&, u64) { throw 9; }
+  void tail(State&, u64, u64) { throw 15; }
 };
 int main() {
   State s;
@@ -536,6 +542,44 @@ int main() {
   if (returned.missed || returned.completion != OpenChainEnd::Returned ||
       returned.terminal_target != complete || returned.destination || chained != s || observer.calls != 2 ||
       observer.redirects != 1 || observer.returns != 1 || observer.reads != 2 || observer.loads != 2) return 8;
+  struct Follow : Observer {
+    unsigned tails = 0;
+    void observe_tail_transfer(const State& before, u64 pc, u64 target) {
+      if (++tails != 1 || before.x30 != complete || calls || redirects ||
+          !((pc == bridge && target == origin) || (pc == outside && target == unchecked))) throw 16;
+    }
+  } follow;
+  follow.next = 0;
+  State forwarded;
+  const auto through = open_tail_chain(forwarded, follow, bridge);
+  if (through.completion != OpenChainEnd::Returned || through.terminal_target != complete ||
+      follow.tails != 1 || follow.calls != 2 || follow.redirects != 1 || forwarded != s) return 16;
+  Follow missing;
+  State unhandled;
+  const auto handoff = open_tail_chain(unhandled, missing, outside);
+  if (!handoff.missed || handoff.destination != unchecked || missing.tails != 1 ||
+      missing.calls || unhandled != State{}) return 17;
+  struct Legacy : Observer {
+    void tail(State& state, u64 pc, u64 target) {
+      if (pc != bridge || target != origin || state.x30 != complete) throw 18;
+      state.x30 = 0;
+    }
+  } legacy;
+  const auto terminal = open_chain(unhandled, legacy, bridge);
+  if (terminal.completion != OpenChainEnd::Tail || terminal.terminal_target != origin ||
+      unhandled.x30 || legacy.calls) return 18;
+  struct Cycle : Trials {
+    unsigned tails = 0;
+    void observe_tail_transfer(const State& state, u64 pc, u64 target) {
+      if (pc != bridge || target != origin || state.memory != calls ||
+          state.x30 != (calls ? origin+8 : complete) || tails++ != calls) throw 19;
+    }
+  } cycle{{100000}};
+  cycle.repeat = bridge;
+  State looping;
+  const auto last = open_tail_chain(looping, cycle, bridge);
+  if (!last.missed || last.destination || cycle.tails != cycle.limit ||
+      cycle.redirects != cycle.limit || looping.memory != cycle.limit) return 19;
   Observer faulty;
   faulty.next = 0;
   State probe;
@@ -558,7 +602,7 @@ int main() {
   const auto zero_result = open_chain(original, zero, origin);
   if (zero_result.missed || zero_result.completion != OpenChainEnd::Returned ||
       zero_result.terminal_target || original.x30 != complete) return 10;
-  const u64 words[]{s.memory, s.x0, s.x6, s.x7, s.x19, s.x30};
+  const u64 words[]{forwarded.memory, forwarded.x0, forwarded.x6, forwarded.x7, forwarded.x19, forwarded.x30};
   for (auto word : words)
     for (unsigned shift = 0; shift < 64; shift += 8) std::putchar((word >> shift) & 255);
 }
