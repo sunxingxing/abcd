@@ -3892,10 +3892,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     }
   }
   if (!changed && projection.pair_reads.empty() && !(origins && origins->record_bases)) {
-    // Without a binding plan the field planner will not run. A single
-    // write and two independent reads are needed for a shared stack view.
+    // A store and one later load can already share an SP-relative name.
     if (!origins) return {};
-    if (origins->loaded_fields.size() < 3) {
+    if (origins->loaded_fields.size() < 2) {
       origins->loaded_fields.clear();
       return {};
     }

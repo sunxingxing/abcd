@@ -3003,11 +3003,14 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
       // Only the result at this definition survives. Neither the base
       // register nor the addressed bytes need remain unchanged.
       evaluation = Evaluation::kMemoryRead;
-      const auto delta = op.AccessDisplacement();
-      const auto base = op.memory.stack ? string("s.sp")
-          : binding && binding->right ? LocalRead(function, binding->right, 64) : Reg(op.left, 64);
+      const auto location = [&] {
+        if (binding && binding->loaded_field) return LoadedFieldName(binding->right, op);
+        auto base = op.memory.stack ? string("s.sp")
+            : binding && binding->right ? LocalRead(function, binding->right, 64) : Reg(op.left, 64);
+        return Adjusted(std::move(base), op.AccessDisplacement());
+      };
       expression = string(op.memory.sign ? "read_s" : "read_u") + to_string(op.memory.bits) +
-                   "(" + Adjusted(base, delta) + ")";
+                   "(" + location() + ")";
     } else if ((native::ScalarBinding::PlainBinary(op, kRegisters) || op.op == Op::kUnsignedField) &&
                (!index || bindings.empty() || !bindings[index - 1].inline_next)) {
       // Reuse the scalar renderer without disturbing the main traversal's

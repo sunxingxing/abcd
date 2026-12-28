@@ -199,8 +199,8 @@ void ReadingControl(const Tools& tools, bool big) {
     Require(body(name).find("pre-transfer state") == string::npos, body(name));
   const auto memory = body("memory_slots");
   const auto& loads = rows.at("memory_slots").at("reading").at("calls");
-  Require(memory.find("reg[0]:32=at(+0, read_u32(s.sp + 8ull)), "
-                      "reg[1]:32=at(+8, read_u32(s.sp + 8ull))") != string::npos &&
+  Require(memory.find("reg[0]:32=at(+0, read_u32(sp_slot_8)), "
+                      "reg[1]:32=at(+8, read_u32(sp_slot_8))") != string::npos &&
           loads.front().at("pre_transfer_values").back().at("definition_offset") == 8 &&
           !loads.front().contains("entry_interface") && !loads.back().contains("pre_transfer_values") &&
           !rows.at("memory_slots").at("call_summary").at("calls").front().contains("pre_transfer_values"),

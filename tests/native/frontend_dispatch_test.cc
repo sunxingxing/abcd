@@ -1045,6 +1045,8 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
                "ldur x8,[x6,#-4]\nblr x3\nret") +
       Function("interior", "ldr x6,[sp]\nstur w4,[x6,#-8]\nldur w8,[x6,#-8]\nblr x3\nret") +
       Function("dynamic_stack", "str w4,[sp,#12]\nblr x3\nldr w8,[sp,#12]\nldr w4,[sp,#12]\nret") +
+      Function("slot_once", "str w4,[sp,#12]\nblr x3\nldr w0,[sp,#12]\nblr x6\nret") +
+      Function("saved_only", "str x19,[sp,#16]\nblr x3\nldr x19,[sp,#16]\nret") +
       Function("overlap_stack", "str x4,[sp,#8]\nblr x3\nldr x8,[sp,#8]\nldr w4,[sp,#12]\n"
                "ldr x4,[sp,#8]\nret") +
       Function("slot_reply", "blr x3\nldr w8,[sp,#12]\nadd w4,w8,w0\nstr w4,[sp,#12]\nret") +
@@ -2651,6 +2653,11 @@ int main() {
   Require(read_view("cross_zero").find("base1_minus_4") == string::npos, read_view("cross_zero"));
   Require(read_view("interior").find("base1_minus_8.load_le(s)") != string::npos, read_view("interior"));
   const auto dynamic_stack = read_view("dynamic_stack");
+  const auto slot_once = read_view("slot_once");
+  Require(slot_once.find("sp_slot_12.store_le(s,") < slot_once.find("sp_slot_12.load_le(s)") &&
+          slot_once.find("sp_slot_12.load_le(s)") < slot_once.find("at(+8, read_u32(sp_slot_12))") &&
+          slot_once.find("at(+8, read_u32(sp_slot_12))") != string::npos, slot_once);
+  Require(read_view("saved_only").find("GuestStackSlot") == string::npos, read_view("saved_only"));
   Require(dynamic_stack.find("GuestStackSlot<32> sp_slot_12{12ull}") != string::npos &&
           dynamic_stack.find("sp_slot_12.store_le(s,") != string::npos &&
           dynamic_stack.find("sp_slot_12.load_le(s)") != string::npos, dynamic_stack);

@@ -1234,7 +1234,7 @@ static std::optional<AddressIndex> PhysicalIndex(const Operation& op, const Regi
 // Associate matching reads and writes with the same address recipe.
 // Never coalesce the memory operations themselves. An intervening store
 // through another base may still change the value or the pointer slot.
-static void PlanLoadedFields(const Flow& flow, ControlLayout& layout) {
+static void PlanLoadedFields(const Flow& flow, const RegisterRoles& roles, ControlLayout& layout) {
   auto& uses = layout.reading_origins->loaded_fields;
   if (uses.empty()) return;
   auto operation = [&](const auto& use) -> const Operation& {
@@ -1250,6 +1250,8 @@ static void PlanLoadedFields(const Flow& flow, ControlLayout& layout) {
     const auto offset = op.AccessDisplacement();
     auto end = offset + op.memory.bits / 8;
     bool conflict = false, read = false, reread = false, write = false;
+    auto first_store = UINT32_MAX;
+    std::uint32_t last_load = 0;
     auto next = first;
     while (next < uses.size() && uses[next].definition == uses[first].definition) {
       const auto& other = operation(uses[next]);
@@ -1260,12 +1262,18 @@ static void PlanLoadedFields(const Flow& flow, ControlLayout& layout) {
       reread |= read && other.op == Op::kLoad;
       read |= other.op == Op::kLoad;
       write |= other.op == Op::kStore;
+      if (other.op == Op::kStore) first_store = std::min(first_store, uses[next].site);
+      if (other.op == Op::kLoad) last_load = std::max(last_load, uses[next].site);
       ++next;
     }
-    // Stack names connect repeated reads to stores without claiming
-    // that two SP values (or their contents) are equal across calls.
+    // Site order selects useful names, never a reaching-store proof.
+    // A lone save/restore of the same ABI register adds no local role.
     const auto definition = uses[first].definition;
-    if (!conflict && read && write && (definition || (offset >= 0 && reread))) {
+    const bool save_pair = !definition && next - first == 2 && op.memory.bits == 64 &&
+        (op.dst == roles.link || (op.dst >= roles.first_preserved && op.dst <= roles.last_preserved)) &&
+        op.dst == operation(uses[first + 1]).dst;
+    if (!conflict && read && write && (definition ||
+        (offset >= 0 && (reread || (first_store < last_load && !save_pair))))) {
       if (definition) layout.scalars.bindings[definition - 1].repeated_address = true;
       for (auto i = first; i < next; ++i) layout.scalars.bindings[uses[i].site].loaded_field = true;
       uses[kept++] = uses[first];
@@ -1368,7 +1376,7 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     if (access.entry_store_data) observe(op.dst);
   }
   reading.entry_indices = indices & repeated;
-  PlanLoadedFields(flow, layout);
+  PlanLoadedFields(flow, roles, layout);
   for (auto& members : reading.response_fields) {
     // Repeated reads of one location share its address, never its value.
     // Count uses before coalescing. A solitary access needs no extra name.
