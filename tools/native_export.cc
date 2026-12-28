@@ -553,6 +553,34 @@ void DescribeHandler(Json& row, const artifact::ExceptionTable& table,
     return;
   }
 }
+// One fixed image per export. A hit executes a single adapter, never a
+// recursive chain. The environment owns any subsequent transfer.
+class OpenDispatch {
+ public:
+  void Include(std::uint64_t address, std::size_t index) {
+    auto [it, inserted] = entries_.try_emplace(address, index);
+    if (!inserted) it->second.reset();
+  }
+  std::size_t Emit(std::string& body) const {
+    std::size_t count = 0;
+    for (const auto& [address, index] : entries_) {
+      if (!index) continue;
+      if (!count++)
+        body = "// Body for bool dispatch(RegisterState& s, Environment& env, u64 destination).\n"
+               "// True means one adapter ran. False leaves state untouched.\n"
+               "switch (destination) {\n";
+      // Separate function scopes isolate labels and terminal returns.
+      body += "case " + std::to_string(address) + "ull:\n"
+              "  [&]() -> void {\n#include \"function_" + std::to_string(*index) +
+              ".open.inc\"\n  }();\n  return true;\n";
+    }
+    if (count) body += "default: return false;\n}\n";
+    return count;
+  }
+ private:
+  std::map<std::uint64_t, std::optional<std::size_t>> entries_;
+};
+
 bool Write(const std::filesystem::path& path, const std::string& value,
            std::ios::openmode mode = std::ios::trunc) {
   std::ofstream stream(path, std::ios::binary | mode);
@@ -640,6 +668,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         std::multimap<std::size_t, ReadingBody> waiting;
         std::map<std::size_t, artifact::CallbackSite> callback_inputs;
         std::vector<std::size_t> checked_entries;
+        OpenDispatch open_dispatch;
         for (const auto& f : functions) {
           const auto id = "function_" + std::to_string(entries.size());
           Json row = {{"id", id}, {"symbol", f.name}, {"size", f.code.size()}};
@@ -770,6 +799,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                          {"nonempty_store_prefixes", paths.store_prefixes},
                                          {"unresolved_instructions", paths.unresolved_local_exits}};
               if (facts.CoversTerminalFaults()) {
+                if (const auto* address = std::get_if<artifact::VirtualAddress>(&f.start))
+                  open_dispatch.Include(address->value, entries.size());
                 // Conditional on the same dynamic environment and ordered
                 // memory primitives. No successful-access premise here.
                 boundary["terminal_fault_relation"] = {
@@ -1146,6 +1177,13 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         report["coverage"] = description.coverage;
         if (file.CheckUnchanged()) return fail("input_changed");
         auto manifest = report;
+        std::string dispatch;
+        if (const auto count = open_dispatch.Emit(dispatch)) {
+          if (!Write(*output / "open_dispatch.inc", dispatch)) return fail("write_open_dispatch");
+          manifest["open_dispatch"] = {{"path", "open_dispatch.inc"}, {"entries", count},
+                                       {"scope", "fixed_image_exact_entry"}, {"miss", "unchanged_state"},
+                                       {"hit", "one_open_adapter"}};
+        }
         if (!callback_tables.empty()) manifest["callback_tables"] = std::move(callback_tables);
         manifest["entries"] = std::move(entries);
         if (!Write(*output / "manifest.json", Dump(manifest) + "\n"))

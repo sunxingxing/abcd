@@ -368,6 +368,13 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   std::vector<quality::Translation> code;
   Json functions = Json::object(), startup = Json::object();
   string adapters, replay;
+  if (manifest.contains("open_dispatch")) {
+    const auto& dispatch = manifest.at("open_dispatch");
+    Require(dispatch.at("scope") == "fixed_image_exact_entry" &&
+            dispatch.at("hit") == "one_open_adapter", "wrong open dispatch scope");
+    adapters = "bool dispatch(RegisterState& s, Environment& env, u64 destination) {\n"
+               "#include \"" + dir + "/" + dispatch.at("path").get<string>() + "\"\n}\n";
+  }
   const auto symbols = open_trace::Symbols(app.name);
   // The statically linked data includes resolved callback tables and
   // global offset table entries, not just the literal pool in .rodata.
@@ -398,9 +405,16 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
               boundary.at("control_relation") == "verified_normal_edges" &&
               boundary.at("request_relation") == "verified_transfer_from_equal_state" &&
               boundary.at("sites") == row.at("call_summary").at("calls").size(), name);
-      const auto body = cli_fixture::Read(fs::path(dir) / row.at("open_adapter").at("path").get<string>());
-      adapters += "void open_" + std::to_string(index) +
-                  "(RegisterState& s, Environment& env) {\n" + body + "}\n";
+      const auto wrapper = "void open_" + std::to_string(index) +
+                           "(RegisterState& s, Environment& env) {\n";
+      if (!system) {
+        Require(manifest.contains("open_dispatch"), "missing dispatch");
+        adapters += wrapper + "  if (!dispatch(s, env, " + row.at("va").dump() +
+                    "ull)) throw \"missing adapter entry\";\n}\n";
+      } else {
+        adapters += wrapper + cli_fixture::Read(fs::path(dir) /
+            row.at("open_adapter").at("path").get<string>()) + "}\n";
+      }
       row["open_adapter_compiled"] = true;
       if (!system) {
         const auto& paths = boundary.at("normal_paths");

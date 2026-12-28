@@ -381,6 +381,90 @@ void VariantCallingConvention(const string& cli) {
   }
 }
 
+void RedirectedCalls(const string& cli, const string& compiler) {
+  // The first callback transfers to a different function with the link
+  // intact. The second resumes normally after destroying that register.
+  Assemble("redirect", Function("origin", "mov x5,x30\nblr x3\nmov x0,#99\nret") +
+      Function("divert", "mov x19,#23\nstr x19,[x1]\nadr x3,reply\nadr x8,landing\nbr x8") +
+      Function("landing", "mov x6,x30\nblr x3\nmov x7,x30\nldr x0,[x2]\nadd x0,x0,x19\nmov x30,x5\nret") +
+      Function("reply", "mov x8,x30\nmov x30,#123\nadd x19,x19,#4\nbr x8") +
+      Function("unchecked", "blr x3\nsbfx x0,x0,#3,#9\nret") +
+      Function("entry", "sub sp,sp,#48\nmov x1,sp\nmov x2,sp\nadr x3,divert\n"
+                        "bl origin\nstr x0,[sp,#8]\nstp x6,x7,[sp,#16]\nstp x19,x30,[sp,#32]\n"
+                           "mov x0,#1\nmov x1,sp\nmov x2,#48\nmov x8,#64\nsvc #0\n"
+                           "mov x0,#0\nmov x8,#93\nsvc #0"));
+  RunChecked({"aarch64-linux-gnu-ld", "-e", "entry", "redirect.o", "-o", "redirect"});
+  const auto rows = PartialExport(cli, "redirect", "redirect-out");
+  const auto manifest = Json::parse(Read("redirect-out/manifest.json"));
+  const auto& dispatch = manifest.at("open_dispatch");
+  Require(dispatch.at("entries") == 2 && dispatch.at("miss") == "unchanged_state", dispatch.dump());
+  Require(rows.at("unchecked").contains("open_adapter"), "negative control missing");
+  string addresses;
+  for (const auto* name : {"origin", "divert", "landing", "reply", "entry", "unchecked"})
+    addresses += string("constexpr u64 ") + name + " = " + rows.at(name).at("va").dump() + "ull;\n";
+  Write("redirect.cc", "#include <cstdio>\nusing u64 = unsigned long long;\n" + addresses + R"(
+constexpr u64 complete = entry + 20;
+struct State {
+  u64 x0=0, x1=8, x2=8, x3=divert, x5=0, x6=0, x7=0, x19=0, x30=complete, memory=0;
+  template<unsigned bits> u64 load_le(u64 address, bool, bool) {
+    if (bits != 64 || address != x1) throw 1;
+    return memory;
+  }
+  bool operator==(const State&) const = default;
+};
+struct Environment {
+  unsigned calls=0, redirects=0, returns=0;
+  u64 next=origin;
+  struct Reply { bool resumed; u64 destination; };
+  Reply call_with_resume(State& s, u64 pc, u64 target) {
+    if (s.x30 != pc+4 || next || returns) throw 2;
+    if (++calls == 1 && pc == origin+4 && target == divert) {
+      s.memory = s.x19 = 23;
+      s.x3 = reply;
+      return {true, landing};
+    }
+    if (calls != 2 || pc != landing+4 || target != reply || s.x6 != origin+8) throw 3;
+    s.x30 = 123;
+    s.x19 += 4;
+    return {true, pc+4};
+  }
+  void redirect(State&, u64 pc, u64 dest) {
+    if (++redirects != 1 || pc != origin+4 || dest != landing) throw 4;
+    next = dest;
+  }
+  void return_to(State&, u64 dest) {
+    if (++returns != 1 || dest != complete || calls != 2) throw 5;
+  }
+};
+bool dispatch(State& s, Environment& env, u64 destination) {
+#include "redirect-out/open_dispatch.inc"
+}
+int main() {
+  State s;
+  Environment env;
+  const u64 misses[]{0, landing+4, unchecked};
+  for (auto target : misses)
+    if (dispatch(s, env, target) || s != State{} || env.calls || env.next != origin) return 1;
+  while (env.next) {
+    const auto destination = env.next;
+    env.next = 0;
+    if (!dispatch(s, env, destination)) return 2;
+  }
+  if (env.redirects != 1 || env.returns != 1 || s.memory != 23 || s.x0 != 50 ||
+      s.x6 != origin+8 || s.x7 != 123 || s.x19 != 27 || s.x30 != complete) return 3;
+  const u64 words[]{s.memory, s.x0, s.x6, s.x7, s.x19, s.x30};
+  for (auto word : words)
+    for (unsigned shift = 0; shift < 64; shift += 8) std::putchar((word >> shift) & 255);
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "redirect.cc", "-o", "redirect-host.o"});
+  RunChecked({compiler, "redirect-host.o", "-o", "redirect-host"});
+  const auto host = RunChecked({"./redirect-host"});
+  Require(host.size() == 48, "incomplete redirect observations");
+  if (cli_fixture::Available("qemu-aarch64"))
+    Require(host == RunChecked({"qemu-aarch64", "./redirect"}), "redirect changed state");
+}
+
 void OpenCalls(const string& cli, const string& compiler) {
   // The same BLR executes three times. The callback changes the next
   // target, writes through an alias and clobbers a saved register.
@@ -2294,6 +2378,7 @@ int main(int argc, char** argv) try {
   IndirectCalls(cli);
   ReadingLocals(cli, argv[2], argv[3]);
   OpenCalls(cli, argv[2]);
+  RedirectedCalls(cli, argv[2]);
   ExclusiveSave(cli);
   RecordOptions(cli);
   VariantCallingConvention(cli);
