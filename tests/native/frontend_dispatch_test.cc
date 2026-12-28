@@ -799,6 +799,11 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("length_product", "add w4,w1,w1,lsl #1\nubfiz x1,x4,#4,#32\nblr x3\nret") +
       Function("wide_product", "add x4,x1,x1,lsl #1\nlsl x1,x4,#4\nblr x3\nret") +
       Function("reply_compare", "blr x3\ncmp w21,#8\nb.hs 1f\nmov w0,w21\n1: ret") +
+      Function("reply_update", "1: blr x3\nadd w20,w20,#7\nsub x21,x21,x4\ncbnz w0,1b\nret") +
+      Function("update_argument", "mov w20,#11\n1: mov w1,w20\nblr x3\nadd w20,w20,#7\ncbnz w0,1b\nret") +
+      Function("update_overwrite", "blr x3\nmov x20,x4\nadd x20,x20,#7\nret") +
+      Function("update_bypass", "cbz w0,1f\nblr x3\n1: add x20,x20,#7\nret") +
+      Function("update_merge", "cbz w0,1f\nblr x3\nb 2f\n1: blr x4\n2: add x20,x20,#7\nret") +
       Function("reply_range", "blr x3\ncbz w0,1f\nmov w1,w21\nsub x2,x8,x21\n1: ret") +
       Function("reply_range_split", "blr x3\nmov w1,w21\nblr x4\nsub x2,x8,x21\nret") +
       Function("reply_range_merge", "cbz w0,1f\nblr x3\nb 2f\n1: blr x4\n"
@@ -1355,6 +1360,62 @@ int main() {
   RunChecked({compiler, "length.o", "-o", "length"});
   RunChecked({"./length"});
   const auto comparison = read_view("reply_compare");
+  const auto update = read_view("reply_update");
+  const auto carried = read_view("update_argument");
+  Require(carried.find("x20_after_call3") != string::npos &&
+          carried.find("s.x1 = u32(s.x20)") == string::npos, carried);
+  Require(update.find("u32(x20_after_call1) + 7u") != string::npos &&
+          update.find("x21_after_call1 - s.x4") != string::npos, update);
+  for (auto name : {"update_overwrite", "update_bypass", "update_merge"}) {
+    const auto view = read_view(name);
+    Require(view.find("x20_after_call") == string::npos, view);
+  }
+  Write("update.cc", R"(
+using u32 = unsigned;
+using u64 = unsigned long long;
+struct State { u64 x0=0, x1=0, x3=7, x4=8, x20=31, x21=42, x30=9; };
+static unsigned visits, returns;
+static bool stop, carry;
+State normal_return_of(u64 target, State s, unsigned at) {
+  if (target != 7 || at != (carry ? 8u : 0u) || ++visits > 2) throw 1;
+  if (carry && (s.x1 != (visits == 1 ? 11u : 6u) || s.x20 != s.x1)) throw 8;
+  if (visits == 1) {
+    if (s.x20 != (carry ? 11u : 31u) || s.x21 != 42) throw 2;
+    s.x0 = 1; s.x20 = ~0ull; s.x21 = 1; s.x4 = 3;
+  } else {
+    if (s.x20 != 6 || s.x21 != (carry ? 1ull : ~1ull)) throw 3;
+    if (stop) throw 4;
+    s.x0 = 0; s.x20 = 0xabcd00000002ull; s.x21 = 81; s.x4 = 17;
+  }
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (target != 9 || s.x20 != 9 || s.x21 != (carry ? 81u : 64u) || ++returns != 1) throw 5;
+}
+void run(State s) {
+  unsigned site;
+  if (carry) {
+)" + carried + R"(
+  } else {
+)" + update + R"(
+  }
+}
+int main() {
+  run({});
+  if (visits != 2 || returns != 1) return 6;
+  carry = true;
+  visits = returns = 0;
+  run({});
+  if (visits != 2 || returns != 1) return 9;
+  visits = returns = 0;
+  stop = true;
+  try { run({}); } catch (int code) { return code != 4 || visits != 2 || returns; }
+  return 7;
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "update.cc", "-o", "update.o"});
+  RunChecked({compiler, "update.o", "-o", "update"});
+  RunChecked({"./update"});
   Require(comparison.find("u32(x21_after_call1) < 8u") != string::npos ||
           comparison.find("u32(x21_after_call1) >= 8u") != string::npos, comparison);
   const auto range = read_view("reply_range");

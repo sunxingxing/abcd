@@ -2593,6 +2593,13 @@ struct InputDemands {
   }
 };
 
+// Read-modify-write arithmetic can hide the origin of an updated counter
+// or cursor. Only nominate the old operand. The new state stays visible.
+bool UpdatesLeftOperand(const Operation& op) {
+  return (op.op == Op::kAdd || op.op == Op::kSub) && op.left == op.dst &&
+         !op.left_stack && !op.destination_stack && op.GeneralData();
+}
+
 // This projection keeps the identity of each write, even a move or a
 // constant. Only Phi inputs may join definitions of the same location.
 std::vector<ScalarBinding> RegisterValues::BindJoins(
@@ -2942,6 +2949,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     bool wide_read : 1 = false;
     bool auxiliary_response : 1 = false;
     bool paired_response : 1 = false;
+    bool updated_reply : 1 = false;
+    bool argument_join : 1 = false;
     Role role = Role::kUnknown;
   };
   std::pmr::vector<Value> info(count, &memory_);
@@ -3402,6 +3411,21 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           scaled_input = source.bits == 32 && (word_load || arithmetic);
         }
       }
+      // A register number is only a candidate. A normal-edge definition
+      // must reach the update directly. Mixed writers stay pinned below.
+      if (origins && observations && binding.left > zero && UpdatesLeftOperand(op)) {
+        const auto& input = info[binding.left];
+        if (input.auxiliary_response && !input.count && can_initialize()) {
+          web(binding.left).forwarded = true;
+          // Join the *updated* value with its initializer, never the reply.
+          // The consuming move can precede this update in a loop header.
+          if (binding.destination) {
+            auto& result = web(binding.destination);
+            result.updated_reply = true;
+            if (result.argument_join) result.storage = Storage::kMirrored;
+          }
+        }
+      }
       bool target = false;
       if (op.register_target && binding.left > zero &&
           (op.op == Op::kCall || op.op == Op::kTailCall) && layout &&
@@ -3455,6 +3479,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           op.dst != op.right && op.dst < roles_.size && (convention.inputs & (1u << op.dst))) {
         auto& source = web(binding.right);
         if (source.prior_copy) source.forwarded = true;
+        if (origins && info[binding.right].count) {
+          source.argument_join = true;
+          if (source.updated_reply) source.storage = Storage::kMirrored;
+        }
       }
       if (layout && !layout->reading_calls.empty() && binding.right > zero &&
           op.RegisterMove(roles_.zero) && op.right == layout->reading_register &&
@@ -4568,6 +4596,8 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     const auto bit = std::uint32_t{1} << op.dst;
     // Reuse the validated operand mask. Only a reaching SSA definition
     // can later nominate an observation for a particular call slot.
+    if (layout && layout->reading_origins && UpdatesLeftOperand(op))
+      response_operands |= bit & operands;
     if (local_inputs && !op.flags && (bit & convention.inputs)) forwarded |= operands;
     if ((indirect_targets || (layout && layout->reading_origins)) &&
         op.RegisterMove(roles.zero) && op.right < roles.size) {
