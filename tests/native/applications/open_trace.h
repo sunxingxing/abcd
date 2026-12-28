@@ -63,6 +63,7 @@ inline void Inputs(std::ostream& out, const string& name) {
     out << "  str x2,[x0]\n  add x4,x2,#24\n  str x4,[x2,#16]\n  adr x1,visitor\n";
   } else if (name == "post" || name == "relax") {
     if (name == "post") out << "  str x2,[x0,#248]\n  str w4,[x0,#260]\n  mov x1,#3\n";
+    else out << "  stp x2,x1,[x0]\n  str x3,[x0,#16]\n  str w5,[x3]\n";
     out << "  mov x2,#7\n  adr x3,visitor\n";
   } else if (name == "shortest_paths") {
     // One queued city with one road and a terminal link.
@@ -83,7 +84,10 @@ inline void Inputs(std::ostream& out, const string& name) {
     out << "  mov x1,#4\n";
   } else if (name == "network_close" || name == "frontier_close") {
     out << "  stp x1,x2,[x0]\n  str w4,[x0,#16]\n";
-  } else if (name == "plan_routes" || name == "populate") {
+  } else if (name == "populate") {
+    // The second region must have space for roads after the tail handoff.
+    out << "  stp x2,x3,[x0]\n  str w4,[x0,#16]\n  str w7,[x0,#24]\n";
+  } else if (name == "plan_routes") {
     out << "  str w4,[x0,#16]\n";
   }
 }
@@ -340,7 +344,33 @@ inline void Crossings(std::istream& log, std::ostream& edges, Address entry, Add
   Require(log.eof() && entered && !inside, "incomplete guest execution trace");
 }
 
-inline void Probe(const Entries& entries, const string& bytes, const Json& row, const string& path) {
+// Re-enter another original function with the preceding guest's final
+// Snapshot. The private restore code is outside the linked image. Preserve
+// the original locations of visitor and finished, including the link PC.
+inline void RestoreTail(std::ostream& out, const string& previous, Address entry) {
+  constexpr unsigned header = 784, snapshot = header + 4096;
+  const auto trace = cli_fixture::Read(previous);
+  Require(trace.size() >= snapshot, "missing tail snapshot");
+  const auto start = trace.size() - snapshot;
+  Address target = 0;
+  for (unsigned i = 0; i < 8; ++i)
+    target |= Address(static_cast<unsigned char>(trace[start + 264 + i])) << (8 * i);
+  Require(target == entry, "tail snapshot destination mismatch");
+  out << "  adr x30,prior_state\n  add x0,x30,#784\n  mov x1,#0x10000\n  add x1,x1,#8192\n"
+         "  mov x2,#512\n1: ldr x3,[x0],#8\n  str x3,[x1],#8\n"
+         "  subs x2,x2,#1\n  b.ne 1b\n"
+         "  ldr x1,[x30,#248]\n  mov sp,x1\n"
+         "  ldr x1,[x30,#256]\n  msr nzcv,x1\n";
+  for (unsigned i = 0; i < 32; i += 2)
+    out << "  ldp q" << i << ",q" << i + 1 << ",[x30,#" << 272 + i * 16 << "]\n";
+  for (unsigned i = 0; i < 30; i += 2)
+    out << "  ldp x" << i << ",x" << i + 1 << ",[x30,#" << i * 8 << "]\n";
+  out << "  ldr x30,[x30,#240]\n  observe subject\n  .balign 16\n"
+         "prior_state: .incbin \"" << previous << "\"," << start << "," << snapshot << "\n";
+}
+
+inline void Probe(const Entries& entries, const string& bytes, const Json& row, const string& path,
+                  const string& previous = {}) {
   const auto at = row.at("va").get<Address>();
   const auto name = row.at("symbol").get<string>();
   const auto& entry = entries.at(at);
@@ -393,8 +423,10 @@ inline void Probe(const Entries& entries, const string& bytes, const Json& row, 
   for (const auto& [address, target] : entries)
     if (address != at) out << "observe" << address << ": observe target" << address << '\n';
   out << ".global begin_trial\nbegin_trial:\n";
-  Inputs(out, name);
-  out << "  adr x30,finished\n  observe subject\n";
+  if (previous.empty()) {
+    Inputs(out, name);
+    out << "  adr x30,finished\n  observe subject\n";
+  } else RestoreTail(out, previous, at);
   Capture(out, entries, at);
   out.close();
   RunChecked({"ccache", "clang", "--target=aarch64-linux-gnu", "-c", "boundary.S", "-o", "boundary.o"});

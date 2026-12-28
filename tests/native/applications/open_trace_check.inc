@@ -161,6 +161,9 @@ struct Environment {
   std::set<u64> sites;
   u64 finish = 0, tail_site = 0;
   std::optional<u64> tail_target;
+  const char* continuation = nullptr;
+  u64 handoff_target = 0;
+  std::unique_ptr<std::FILE, decltype(&std::fclose)> successor{nullptr, std::fclose};
   u64 interrupted_pc = 0, interrupted_target = 0;
   void check_vector_access(const RegisterState& s, u64 pc) {
     if (ended) throw "vector access after terminal event";
@@ -247,6 +250,25 @@ struct Environment {
     Match(interrupted, Observe(s, 0));
     ended = true;
   }
+  void observe_tail_transfer(const RegisterState& s, u64 pc, u64 target) {
+    if (!continuation || successor || s.x30 != finish) throw "unexpected tail handoff";
+    Crossing(pc, target);
+    const auto at_tail = Observe(s, target);
+    tail_site = pc;
+    handoff_target = target;
+    Match(Read(), at_tail);
+    if (trace.current != trace.events.size() || std::fgetc(input) != EOF || std::ferror(input) ||
+        !(edges >> std::ws).eof() || edges.bad()) throw "unfinished first segment";
+    // Switch only the oracle. No guest value may repair the host machine.
+    successor.reset(std::fopen(continuation, "rb"));
+    if (!successor) throw "missing next segment";
+    input = successor.get();
+    edges = std::ifstream(std::string(continuation) + ".edges");
+    trace = AccessTrace(continuation);
+    Match(Read(), at_tail);
+    trace.before.memory = at_tail.memory;
+    calls = 0;
+  }
   void tail(RegisterState& s, u64 pc, u64 target) {
     Crossing(pc, target);
     if (target == finish || s.x30 != finish) throw "invalid tail";
@@ -264,7 +286,8 @@ struct Environment {
   }
 };
 using Adapter = void (*)(RegisterState&, Environment&);
-void Replay(const char* name, const char* path, u64 entry, Adapter adapter) {
+void Replay(const char* name, const char* path, u64 entry, Adapter adapter,
+            const char* continuation = nullptr) {
   std::FILE* input = std::fopen(path, "rb");
   if (!input) std::abort();
   unsigned total = 0, ordinary = 0;
@@ -279,6 +302,7 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter) {
     edges.seekg(0);
     const bool memory = mode == Trial::kMemory;
     Environment env{input, edges, trace, memory ? 0 : stop, mode};
+    env.continuation = continuation;
     trace.calls = 0;
     trace.current = 0;
     trace.issued = trace.expected = 0;
@@ -328,8 +352,16 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter) {
         if (env.calls + env.tail_target.has_value() != stop) throw "wrong event";
         Match(env.interrupted, Observe(s, 0));
       } else {
-        if (std::fgetc(input) != EOF || std::ferror(input)) throw "unconsumed events";
+        if (std::fgetc(env.input) != EOF || std::ferror(env.input)) throw "unconsumed events";
         if (!(edges >> std::ws).eof() || edges.bad()) throw "unconsumed guest transfer";
+        if (continuation) {
+          if (!env.successor) throw "missing tail handoff";
+          const auto writes = std::count_if(trace.events.begin(), trace.events.end(),
+                                            [](const auto& event) { return event.write; });
+          std::printf("handoff %s %llu %llu %u %u %zu\n", name, env.tail_site,
+                      env.handoff_target, env.calls, trace.current, static_cast<std::size_t>(writes));
+          return;
+        }
         ordinary = env.calls;
         total = ordinary + env.tail_target.has_value();
         std::printf("%s %u %llu %zu", name, env.calls, env.tail_target ? env.tail_site - entry + 1 : 0,
@@ -342,6 +374,10 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter) {
     }
   };
   run(0, Trial::kNormal);
+  if (continuation) {
+    std::fclose(input);
+    return;
+  }
   unsigned completed = 0, redirects = 0;
   for (unsigned i = 1; i <= total; ++i) {
     run(i, Trial::kStop);

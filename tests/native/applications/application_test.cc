@@ -368,8 +368,10 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   std::vector<quality::Translation> code;
   Json functions = Json::object(), startup = Json::object();
   string adapters, replay;
-  std::set<std::uint64_t> adapter_entries;
+  std::map<std::uint64_t, const Json*> adapter_entries;
   unsigned tail_sites = 0, direct_tail_hits = 0;
+  std::map<string, std::pair<std::uint64_t, std::uint64_t>> pending_handoffs;
+  Json handoffs = Json::array();
   if (manifest.contains("open_dispatch")) {
     const auto& dispatch = manifest.at("open_dispatch");
     Require(dispatch.at("scope") == "fixed_image_exact_entry" &&
@@ -383,7 +385,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
             chain.at("link") == "unchanged_on_tail", "wrong tail handoff contract");
     for (const auto& entry : manifest.at("entries"))
       if (entry.contains("open_adapter"))
-        Require(adapter_entries.insert(entry.at("va").get<std::uint64_t>()).second,
+        Require(adapter_entries.emplace(entry.at("va").get<std::uint64_t>(), &entry).second,
                 "duplicate adapter entry");
     Require(adapter_entries.size() == dispatch.at("entries"), "incomplete application dispatch");
     adapters = "#include \"" + dir + "/" + dispatch.at("chain").at("path").get<string>() + "\"\n"
@@ -428,7 +430,8 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
                     "ull;\n  if (env.mode == Trial::kRedirect) {\n"
                     "    if (!dispatch(s, env, address)) throw \"missing adapter entry\";\n"
                     "    return;\n  }\n"
-                    "  const auto result = open_chain(s, env, address);\n"
+                    "  const auto result = env.continuation ? open_tail_chain(s, env, address)\n"
+                    "                                       : open_chain(s, env, address);\n"
                     "  const auto expected = env.tail_target ? OpenChainEnd::Tail :\n"
                     "      env.mode == Trial::kStop ? OpenChainEnd::Stopped : OpenChainEnd::Returned;\n"
                     "  const auto target = expected == OpenChainEnd::Stopped ? 0 : env.tail_target.value_or(env.finish);\n"
@@ -478,15 +481,6 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
                   name + ": incomplete local memory proof");
         }
         const auto& sites = row.at("call_summary").at("calls");
-        // Static opportunity only. An opaque guest probe can stop at
-        // this boundary without executing the next adapter.
-        for (const auto& site : sites) {
-          if (!site.at("tail").get<bool>()) continue;
-          ++tail_sites;
-          if (site.at("target_source") == "direct" && site.at("transfer_resolution") == "exact" &&
-              site.contains("target_va") && adapter_entries.contains(site.at("target_va").get<std::uint64_t>()))
-            ++direct_tail_hits;
-        }
         const bool ordinary = std::ranges::any_of(sites, [](const Json& site) {
           return !site.at("tail").get<bool>();
         });
@@ -507,6 +501,29 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
         open_trace::Probe(symbols, bytes, row, trace);
         replay += "Replay(\"" + name + "\", \"" + trace + "\", " + row.at("va").dump() +
                   "ull, open_" + std::to_string(index) + ");\n";
+        for (const auto& site : sites) {
+          if (!site.at("tail").get<bool>()) continue;
+          ++tail_sites;
+          if (site.at("target_source") != "direct" || site.at("transfer_resolution") != "exact" ||
+              !site.contains("target_va")) continue;
+          const auto target = site.at("target_va").get<std::uint64_t>();
+          const auto next = adapter_entries.find(target);
+          if (next == adapter_entries.end()) continue;
+          ++direct_tail_hits;
+          // An ordinary call can reach the same target. Join only the
+          // final guest edge, matching both ends against the physical site.
+          std::ifstream edges(trace + ".edges");
+          std::uint64_t pc = 0, destination = 0;
+          while (!(edges >> std::ws).eof())
+            Require(bool(edges >> pc >> destination), "bad tail edge");
+          if (destination != target || pc != row.at("va").get<std::uint64_t>() +
+              site.at("byte_offset").get<std::uint64_t>()) continue;
+          const auto second = trace + ".next";
+          open_trace::Probe(symbols, bytes, *next->second, second, trace);
+          replay += "Replay(\"" + name + "\", \"" + trace + "\", " + row.at("va").dump() +
+                    "ull, open_" + std::to_string(index) + ", \"" + second + "\");\n";
+          Require(pending_handoffs.try_emplace(name, pc, target).second, "duplicate tail probe");
+        }
       }
     }
     if (row.contains("reading")) {
@@ -603,7 +620,23 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
     std::istringstream results(RunChecked({"./adapters"}));
     string symbol;
     unsigned calls, tail, count;
-    while (results >> symbol >> calls >> tail >> count) {
+    while (results >> symbol) {
+      if (symbol == "handoff") {
+        std::uint64_t pc, target;
+        unsigned requests, accesses, stores;
+        Require(bool(results >> symbol >> pc >> target >> requests >> accesses >> stores) &&
+                stores <= accesses, "invalid handoff");
+        const auto expected_edge = pending_handoffs.find(symbol);
+        Require(expected_edge != pending_handoffs.end() && expected_edge->second == std::pair{pc, target},
+                "unexpected handoff " + symbol);
+        pending_handoffs.erase(expected_edge);
+        handoffs.push_back({{"caller", symbol}, {"pc", pc}, {"target", target},
+                            {"callee", adapter_entries.at(target)->at("symbol")},
+                            {"successor_calls", requests}, {"successor_access_events", accesses},
+                            {"successor_store_events", stores}});
+        continue;
+      }
+      Require(bool(results >> calls >> tail >> count), "truncated trace " + symbol);
       auto& record = functions.at(symbol);
       Require(!record.contains("boundary_trace"), "repeated trace " + symbol);
       std::set<unsigned> observed;
@@ -664,6 +697,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
                                   {"memory_reads", faults - writes}, {"memory_writes", writes},
                                   {"second_transfers", seconds}};
     }
+    Require(results.eof() && pending_handoffs.empty(), "missing handoff evidence");
     for (const auto& record : functions)
       Require(record.contains("open_adapter") == record.contains("boundary_trace"), "missing trace");
   }
@@ -876,6 +910,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   return {{"language", language}, {"optimization", level}, {"original_batches_matched", 16},
           {"business_levels", std::move(levels)},
           {"static_tail_sites", tail_sites}, {"exact_direct_tail_adapter_hits", direct_tail_hits},
+          {"matched_tail_handoffs", handoffs.size()}, {"tail_handoffs", std::move(handoffs)},
           {"indirect_boundaries", indirect}, {"verified_callback_origins", origins},
           {"unresolved_register_targets", unresolved}, {"abi_callback_origins", full_origins},
           {"distinct_callback_origins", covered},
