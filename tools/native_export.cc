@@ -562,6 +562,7 @@ class OpenDispatch {
     if (!facts.CanDispatchOpenEntry()) return;
     const auto* address = std::get_if<artifact::VirtualAddress>(&function.start);
     if (!address) return;
+    chainable_ &= facts.CanChainOpenEntry();
     if (!count_)
       body_ = "// Body for bool dispatch(RegisterState& s, Environment& env, u64 destination).\n"
               "// True means one adapter ran. False leaves state untouched.\n"
@@ -572,6 +573,7 @@ class OpenDispatch {
              "  [&]() -> void {\n#include \"" + path + "\"\n  }();\n  return true;\n";
   }
   std::size_t Count() const { return count_; }
+  bool Chainable() const { return count_ && chainable_; }
   std::string Finish() && {
     body_ += "default: return false;\n}\n";
     return std::move(body_);
@@ -579,7 +581,54 @@ class OpenDispatch {
  private:
   std::string body_;
   std::size_t count_ = 0;
+  bool chainable_ = true;
 };
+
+// One dispatcher per fixed image. The relay borrows the same machine and
+// environment on every visit and owns only the pending redirect.
+constexpr auto open_chain = R"cpp(// Include at namespace scope with u64 and RegisterState defined, once per image.
+// Host.redirect observes a transfer without scheduling it or changing state.
+// A miss hands the unmatched address back. Otherwise the adapter stopped
+// without a redirect, not necessarily by returning normally.
+template<class Machine, class Host>
+struct OpenChainRelay {
+  Host& host;
+  u64 next = 0;
+  bool pending = false;
+  auto call_with_resume(Machine& state, u64 pc, u64 target) {
+    return host.call_with_resume(state, pc, target);
+  }
+  void redirect(Machine& state, u64 pc, u64 address) {
+    host.redirect(state, pc, address);
+    next = address;
+    pending = true;
+  }
+  void tail(Machine& state, u64 pc, u64 target) { host.tail(state, pc, target); }
+  void return_to(Machine& state, u64 target) { host.return_to(state, target); }
+  void check_vector_access(const Machine& state, u64 pc) {
+    if constexpr (requires { host.check_vector_access(state, pc); })
+      host.check_vector_access(state, pc);
+  }
+  void observe_memory_site(u64 pc, unsigned count) {
+    if constexpr (requires { host.observe_memory_site(pc, count); })
+      host.observe_memory_site(pc, count);
+  }
+};
+struct OpenChainResult { bool missed; u64 destination; };
+template<class Host>
+OpenChainResult open_chain(RegisterState& s, Host& host, u64 entry) {
+  OpenChainRelay<RegisterState, Host> env{host};
+  const auto dispatch_one = [&](u64 destination) -> bool {
+#include "open_dispatch.inc"
+  };
+  for (;;) {
+    env.pending = false;
+    if (!dispatch_one(entry)) return {true, entry};
+    if (!env.pending) return {false, 0};
+    entry = env.next;
+  }
+}
+)cpp";
 
 bool Write(const std::filesystem::path& path, const std::string& value,
            std::ios::openmode mode = std::ios::trunc) {
@@ -1191,11 +1240,22 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         if (file.CheckUnchanged()) return fail("input_changed");
         auto manifest = report;
         if (const auto count = open_dispatch.Count()) {
+          const bool chainable = open_dispatch.Chainable();
           if (!Write(*output / "open_dispatch.inc", std::move(open_dispatch).Finish()))
             return fail("write_open_dispatch");
           manifest["open_dispatch"] = {{"path", "open_dispatch.inc"}, {"entries", count},
                                        {"scope", "fixed_image_exact_entry"}, {"miss", "unchanged_state"},
                                        {"hit", "one_open_adapter"}};
+          if (chainable) {
+            if (!Write(*output / "open_chain.inc", open_chain)) return fail("write_open_chain");
+            manifest["open_dispatch"]["chain"] = {
+                {"path", "open_chain.inc"}, {"kind", "conditional_redirect_chain"},
+                {"requires", {"same_fixed_image", "same_dynamic_replies_and_effects",
+                              "explicit_destination_on_each_resume", "observer_only_redirect",
+                              "per_entry_terminal_fault_premises"}},
+                {"continues", "redirect_to_verified_exact_entry"},
+                {"miss", "handoff_before_unmatched_entry"}, {"termination", "unproved"}};
+          }
         }
         if (!callback_tables.empty()) manifest["callback_tables"] = std::move(callback_tables);
         manifest["entries"] = std::move(entries);

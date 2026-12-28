@@ -372,7 +372,11 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
     const auto& dispatch = manifest.at("open_dispatch");
     Require(dispatch.at("scope") == "fixed_image_exact_entry" &&
             dispatch.at("hit") == "one_open_adapter", "wrong open dispatch scope");
-    adapters = "bool dispatch(RegisterState& s, Environment& env, u64 destination) {\n"
+    Require(dispatch.at("chain").at("continues") == "redirect_to_verified_exact_entry" &&
+            dispatch.at("chain").at("miss") == "handoff_before_unmatched_entry" &&
+            dispatch.at("chain").at("termination") == "unproved", "wrong redirect scope");
+    adapters = "#include \"" + dir + "/" + dispatch.at("chain").at("path").get<string>() + "\"\n"
+               "bool dispatch(RegisterState& s, Environment& env, u64 destination) {\n"
                "#include \"" + dir + "/" + dispatch.at("path").get<string>() + "\"\n}\n";
   }
   const auto symbols = open_trace::Symbols(app.name);
@@ -409,8 +413,10 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
                            "(RegisterState& s, Environment& env) {\n";
       if (!system) {
         Require(manifest.contains("open_dispatch"), "missing dispatch");
-        adapters += wrapper + "  if (!dispatch(s, env, " + row.at("va").dump() +
-                    "ull)) throw \"missing adapter entry\";\n}\n";
+        adapters += wrapper + "  constexpr u64 address = " + row.at("va").dump() +
+                    "ull;\n  if (env.mode == Trial::kRedirect) {\n"
+                    "    if (!dispatch(s, env, address)) throw \"missing adapter entry\";\n"
+                    "  } else if (open_chain(s, env, address).missed) throw \"missing chain entry\";\n}\n";
       } else {
         adapters += wrapper + cli_fixture::Read(fs::path(dir) /
             row.at("open_adapter").at("path").get<string>()) + "}\n";

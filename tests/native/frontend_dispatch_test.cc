@@ -398,6 +398,8 @@ void RedirectedCalls(const string& cli, const string& compiler) {
   const auto manifest = Json::parse(Read("redirect-out/manifest.json"));
   const auto& dispatch = manifest.at("open_dispatch");
   Require(dispatch.at("entries") == 2 && dispatch.at("miss") == "unchanged_state", dispatch.dump());
+  Require(dispatch.at("chain").at("path") == "open_chain.inc" &&
+          dispatch.at("chain").at("termination") == "unproved", dispatch.dump());
   Require(rows.at("unchecked").contains("open_adapter"), "negative control missing");
   for (const auto* name : {"origin", "landing", "unchecked"}) {
     const auto& boundary = rows.at(name).at("semantic_verification").at("call_boundary");
@@ -450,12 +452,47 @@ struct Environment {
 bool dispatch(State& s, Environment& env, u64 destination) {
 #include "redirect-out/open_dispatch.inc"
 }
+using RegisterState = State;
+#include "redirect-out/open_chain.inc"
+struct Trials {
+  unsigned limit, calls=0, redirects=0;
+  u64 final=0;
+  bool fail=false;
+  struct Reply { bool resumed; u64 destination; };
+  Reply call_with_resume(State& s, u64 pc, u64 target) {
+    if (pc != origin+4 || s.x30 != pc+4 || target != divert || s.memory != calls) throw 6;
+    s.memory = ++calls;
+    if (calls != limit) return {true, origin};
+    if (fail) throw 7;
+    return {true, final};
+  }
+  void redirect(State& s, u64 pc, u64 dest) {
+    if (++redirects != calls || s.memory != calls || pc != origin+4 ||
+        dest != (calls == limit ? final : origin)) throw 8;
+  }
+  void return_to(State&, u64) { throw 9; }
+};
 int main() {
   State s;
   Environment env;
   const u64 misses[]{0, landing+4, unchecked};
   for (auto target : misses)
     if (dispatch(s, env, target) || s != State{} || env.calls || env.next != origin) return 1;
+  for (auto target : misses) {
+    State probe;
+    Trials trial{100000};
+    trial.final = target;
+    const auto miss = open_chain(probe, trial, target);
+    if (!miss.missed || miss.destination != target || probe != State{} || trial.calls) return 4;
+    const auto result = open_chain(probe, trial, origin);
+    if (!result.missed || result.destination != target || trial.calls != trial.limit ||
+        trial.redirects != trial.calls || probe.memory != trial.calls || probe.x0) return 5;
+  }
+  State interrupted;
+  Trials failure{3};
+  failure.fail = true;
+  try { open_chain(interrupted, failure, origin); return 6; }
+  catch (int e) { if (e != 7 || interrupted.memory != 3 || failure.redirects != 2) return 7; }
   while (env.next) {
     const auto destination = env.next;
     env.next = 0;
@@ -463,6 +500,15 @@ int main() {
   }
   if (env.reads != 2 || env.redirects != 1 || env.returns != 1 || s.memory != 23 || s.x0 != 50 ||
       s.x6 != origin+8 || s.x7 != 123 || s.x19 != 27 || s.x30 != complete) return 3;
+  struct Observer : Environment {
+    void redirect(State&, u64 pc, u64 dest) {
+      if (++redirects != 1 || pc != origin+4 || dest != landing) throw 10;
+    }
+  } observer;
+  observer.next = 0;
+  State chained;
+  if (open_chain(chained, observer, origin).missed || chained != s || observer.calls != 2 ||
+      observer.redirects != 1 || observer.returns != 1 || observer.reads != 2) return 8;
   const u64 words[]{s.memory, s.x0, s.x6, s.x7, s.x19, s.x30};
   for (auto word : words)
     for (unsigned shift = 0; shift < 64; shift += 8) std::putchar((word >> shift) & 255);

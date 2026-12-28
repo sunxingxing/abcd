@@ -1541,6 +1541,13 @@ void TestOpenControlReplay() {
     CHECK(!result.CanDispatchOpenEntry());
     proof.unique_open_entry = true;
     CHECK(result.CanDispatchOpenEntry());
+    CHECK(result.CanChainOpenEntry());
+    proof.open_redirect_verified = false;
+    CHECK(result.CanDispatchOpenEntry() && !result.CanChainOpenEntry());
+    proof.open_paths.tails = proof.open_paths.requests;
+    CHECK(result.CanChainOpenEntry());
+    proof.open_paths = complete;
+    proof.open_redirect_verified = true;
     --proof.open_paths.ordered_fault_steps;
     CHECK(!result.CoversRedirectPrefix());
     CHECK(!result.CanDispatchOpenEntry());

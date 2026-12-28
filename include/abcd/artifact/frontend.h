@@ -733,6 +733,10 @@ struct RecoveryEvidence {
     return verification.open_redirect_verified && paths.requests > paths.tails &&
            CoversTerminalFaults();
   }
+  bool CanChainOpenEntry() const {
+    const auto& paths = verification.open_paths;
+    return CanDispatchOpenEntry() && (paths.requests == paths.tails || CoversRedirectPrefix());
+  }
 };
 
 struct DispatchTarget {
