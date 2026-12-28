@@ -767,6 +767,12 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("shared_shift", "mov x8,#15\neor x9,x8,x1\nand x10,x9,x2\n"
                "ror x4,x5,x10\nasr x6,x7,x10\nblr x3\nret") +
       Function("slot_reply", "blr x3\nldr w8,[sp,#12]\nadd w4,w8,w0\nstr w4,[sp,#12]\nret") +
+      Function("reply_pair", "blr x3\nadd w21,w0,w21\nret") +
+      Function("reply_cursor_load", "blr x3\nldr x22,[x22,#24]\nldr x22,[x22,#8]\nret") +
+      Function("reply_cursor_kill", "blr x3\nmov x22,x6\nldr x22,[x22,#24]\nret") +
+      Function("reply_reverse", "blr x3\nsub x4,x19,x0\nret") +
+      Function("reply_replaced", "blr x3\nmov x19,x5\nsub x4,x19,x0\nret") +
+      Function("reply_pair_bypass", "cbz x5,1f\nblr x3\n1: sub x4,x19,x0\nret") +
       Function("reply_slot", "blr x3\nldur x8,[sp,#-8]\nsub x4,x0,x8\nret") +
       Function("slot_kill", "blr x3\nmov x0,x2\nldr w8,[sp,#12]\nadd w4,w8,w0\nret") +
       Function("slot_index", "blr x3\nldr x8,[sp,x1]\nsub x4,x0,x8\nret") +
@@ -1757,6 +1763,16 @@ int main() {
           shared_shift.find("value2 & s.x2") != string::npos &&
           shared_shift.find("value3 & 63") != string::npos, shared_shift);
   const auto slot_reply = read_view("slot_reply"), reply_slot = read_view("reply_slot");
+  const auto paired = read_view("reply_pair"), reversed = read_view("reply_reverse");
+  const auto cursor_load = read_view("reply_cursor_load");
+  Require(cursor_load.find("base_x22_after_call1 + 24ull") != string::npos &&
+          cursor_load.find("base_x22_after_call1 + 8ull") == string::npos, cursor_load);
+  Require(read_view("reply_cursor_kill").find("base_x22_after_call1") == string::npos,
+          read_view("reply_cursor_kill"));
+  Require(paired.find("u32(x0_after_call1) + u32(x21_after_call1)") != string::npos, paired);
+  Require(reversed.find("x19_after_call1 - x0_after_call1") != string::npos, reversed);
+  for (auto name : {"reply_replaced", "reply_pair_bypass"})
+    Require(read_view(name).find("x19_after_call") == string::npos, read_view(name));
   Require(slot_reply.find("sp_plus_12_read2 + u32(x0_after_call1)") != string::npos, slot_reply);
   Require(reply_slot.find("x0_after_call1 - sp_minus_8_read2") != string::npos, reply_slot);
   Require(read_view("slot_kill").find("_after_call") == string::npos, read_view("slot_kill"));
@@ -1767,7 +1783,7 @@ using u64 = unsigned long long;
 static unsigned step;
 static bool fault;
 struct State {
-  u64 x0=0,x3=7,x4=9,x8=10,x30=11,sp=128;
+  u64 x0=0,x3=7,x4=9,x8=10,x30=11,sp=128,x21=8;
   template<unsigned bits> u64 load_le(u64 address, bool stack, bool) {
     if (step != 1 || !stack || bits != 32 || address != 268 || x0 != 0x100000003ull) throw 1;
     ++step;
@@ -1785,9 +1801,14 @@ State normal_return_of(u64 target, State s, unsigned at) {
   ++step;
   s.sp = 256;
   s.x0 = 0x100000003ull;
+  s.x21 = 0x1ffffffffull;
   return s;
 }
 void return_to(u64 target, State s) {
+  if (step == 1 && target == 11 && s.x0 == 0x100000003ull && s.x21 == 2) {
+    ++step;
+    return;
+  }
   if (step != 3 || target != 11 || s.x0 != 0x100000003ull) throw 5;
   ++step;
 }
@@ -1795,7 +1816,14 @@ void run(State s) {
   unsigned site;
 )" + slot_reply + R"(
 }
+void run_pair(State s) {
+  unsigned site;
+)" + paired + R"(
+}
 int main() {
+  run_pair({});
+  if (step != 2) return 8;
+  step = 0;
   run({});
   if (step != 4) return 6;
   step = 0;

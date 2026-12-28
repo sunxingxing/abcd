@@ -2931,6 +2931,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     bool consumed_once : 1 = false;
     bool base_read : 1 = false;
     bool repeated_base : 1 = false;
+    bool overwritten_base : 1 = false;
     bool prior_copy : 1 = false;
     bool read_once : 1 = false;
     bool repeated_read : 1 = false;
@@ -2940,6 +2941,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     bool stored_word : 1 = false;
     bool wide_read : 1 = false;
     bool auxiliary_response : 1 = false;
+    bool paired_response : 1 = false;
     Role role = Role::kUnknown;
   };
   std::pmr::vector<Value> info(count, &memory_);
@@ -3229,6 +3231,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (observations && id > zero) {
         auto& group = web(id);
         group.repeated_base |= group.base_read;
+        // A cursor load consumes the response address before replacing
+        // the same register. Keep the new value and the base distinct.
+        group.overwritten_base |= info[id].auxiliary_response && access.ScalarOffsetRead() &&
+                                  access.memory.bits == 64 && access.left == access.dst;
         group.base_read = true;
       }
       if (id <= zero || info[id].count || info[id].first == absent) continue;
@@ -3390,20 +3396,27 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       }
       // A calculation combining a normal-edge register snapshot and a
       // stack read needs both origins. Keep the read at its effect point.
-      bool response_and_slot = false;
+      bool response_pair = false;
       if (layout && !layout->reading_calls.empty() && !layout->open_call_base &&
           binding.left > zero && binding.right > zero && !op.AccessesMemory() &&
           (op.left == layout->reading_register || op.right == layout->reading_register)) {
         const auto& a = info[binding.left];
         const auto& b = info[binding.right];
         if (!a.count && !b.count && a.first != absent && b.first != absent) {
-          response_and_slot =
+          // Two independent reads of the same normal-edge state. An
+          // intervening definition or a Phi cannot supply this witness.
+          if (a.first == b.first && plan[a.first].call_result_bits &&
+              a.auxiliary_response != b.auxiliary_response && can_initialize()) {
+            web(a.auxiliary_response ? binding.left : binding.right).paired_response = true;
+            response_pair = true;
+          }
+          response_pair |=
               ((plan[a.first].call_result_bits && flow_.graph[b.first].operation->StackOffsetRead()) ||
                (plan[b.first].call_result_bits && flow_.graph[a.first].operation->StackOffsetRead())) &&
               can_initialize();
         }
       }
-      consume(binding.left, target || scaled_input || response_and_slot ||
+      consume(binding.left, target || scaled_input || response_pair ||
               (compare && op.dst == op.left), multiply, &op);
       // A shuffle can overwrite the response register before the next
       // call. Tie the copy to its actual normal-edge producer even when
@@ -3424,7 +3437,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         response_copy = !input.count && input.first != absent && plan[input.first].call_result_bits &&
                         can_initialize();
       }
-      consume(binding.right, response_copy || response_and_slot ||
+      consume(binding.right, response_copy || response_pair ||
               (compare && !op.immediate && op.dst == op.right),
               multiply);
       // Keep a subscript distinct from later reuse of the same register.
@@ -3479,7 +3492,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         // before any name is published. Unknown roots stay pinned below.
         const bool word = group.scaled_word && group.stored_word && !group.wide_read;
         const bool boundary = group.prior_copy && (group.base_read || group.stored_word);
-        const bool useful = boundary || group.repeated_base || word || group.forwarded || group.repeated_read;
+        const bool useful = boundary || group.repeated_base || group.overwritten_base || word || group.forwarded ||
+                            group.repeated_read || group.paired_response;
         group.storage = useful && !group.concrete_writer ? Storage::kLocal : Storage::kState;
         group.concrete_writer = true;
       } else if (group.storage == Storage::kMirrored) group.storage = Storage::kState;
@@ -3573,7 +3587,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       group.name = static_cast<Id>(plan.size()) + ++projection.output_names;
     }
     result.definition = group.name;
-    if (observations && !group.repeated_base && !(group.prior_copy && group.base_read)) {
+    if (observations && !group.repeated_base && !group.overwritten_base &&
+        !(group.prior_copy && group.base_read)) {
       if (!group.forwarded && group.scaled_word && group.stored_word && !group.wide_read)
         result.bits = 32;
       else result.scalar_observation = true;
@@ -4385,7 +4400,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   const auto indirect_targets = flow.calls.size() > 1 ? consumed : 0u;
   if (local_inputs) consumed |= convention.inputs;
   std::uint32_t seen_bases = 0, observed_bases = 0, forwarded = 0;
-  std::uint32_t repeated_reads = 0;
+  std::uint32_t repeated_reads = 0, response_operands = 0;
   std::uint32_t copied_inputs = 0;
   std::uint32_t copied_registers = 0;
   std::uint32_t scaled_words = 0, stored_words = 0;
@@ -4491,6 +4506,8 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
           (op.op == Op::kLoad || op.op == Op::kStore)) {
         const auto bit = std::uint32_t{1} << effect.right;
         observed_bases |= seen_bases & bit;
+        if (op.ScalarOffsetRead() && op.memory.bits == 64 && op.left == op.dst)
+          observed_bases |= bit;
         seen_bases |= bit;
       }
       if ((flow.calls.empty() || ReadingPairs(layout)) && PairLoad(op, effect)) {
@@ -4511,6 +4528,11 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       const auto input = std::uint32_t{1} << reg;
       repeated_reads |= consumed & input;
       consumed |= input;
+    }
+    if (layout && layout->reading_origins && inputs->count >= 2) {
+      const auto a = inputs->inputs[0], b = inputs->inputs[1];
+      if (a == layout->reading_register || b == layout->reading_register)
+        response_operands |= (1u << a) | (1u << b);
     }
     if (op.op == Op::kUnsignedField && op.bits == 64 && !op.field.source &&
         op.field.destination && op.field.width == 32 && op.left < roles.size)
@@ -4595,7 +4617,8 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       layout->reading_register != roles.zero && tails.empty() && state_calls.empty()) {
     const auto primary = std::uint32_t{1} << layout->reading_register;
     const auto boundary = (copied_registers & (seen_bases | stored_words)) | indirect_targets;
-    observations = (observed_bases | forwarded | repeated_reads | boundary | (scaled_words & stored_words)) &
+    observations = (observed_bases | forwarded | repeated_reads | response_operands |
+                    boundary | (scaled_words & stored_words)) &
                    roles.PreservedMask() & ~primary;
     written |= consumed & (primary | observations);
     if (layout->reading_origins) {
