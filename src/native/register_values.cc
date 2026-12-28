@@ -2796,14 +2796,29 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         const auto offset = flow_.graph[i].Word(i) * 4;
         const auto calls = layout->reading_calls;
         while (next_reading < calls.size() && calls[next_reading].offset < offset) ++next_reading;
-        if (next_reading < calls.size() && calls[next_reading].offset == offset &&
-            calls[next_reading].function) {
-          for (auto mask = convention.inputs & static_cast<std::uint32_t>(available.core);
-               mask; mask &= mask - 1) {
+        if (next_reading < calls.size() && calls[next_reading].offset == offset) {
+          auto mask = convention.inputs & static_cast<std::uint32_t>(available.core);
+          // Unresolved calls only consume grouped observations. Delay
+          // allocating a row until a second reaching definition exists.
+          bool grouped = !calls[next_reading].function;
+          if (grouped && std::has_single_bit(mask)) mask = 0;
+          Id pending = absent;
+          unsigned pending_reg = 0;
+          for (; mask; mask &= mask - 1) {
             const unsigned reg = std::countr_zero(mask);
             // Do not create a Phi solely to describe a possible argument.
             const auto id = Slot(block, reg);
-            if (id != absent && id > zero) snapshots.emplace_back(static_cast<Id>(i), reg, id);
+            if (id == absent || id <= zero) continue;
+            if (grouped) {
+              if (pending == absent) {
+                pending = id;
+                pending_reg = reg;
+                continue;
+              }
+              snapshots.emplace_back(static_cast<Id>(i), pending_reg, pending);
+              grouped = false;
+            }
+            snapshots.emplace_back(static_cast<Id>(i), reg, id);
           }
         }
       }
@@ -4595,6 +4610,13 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       spans_call |= point.target < last_normal_end;
     }
     if (op.op == Op::kCall) last_normal_end = i + 1;
+    // Target resolution is independent of caller-side state. Nominate
+    // only registers already written, leaving actual kills and joins to SSA.
+    if (!local_inputs && layout && layout->reading_origins &&
+        (op.op == Op::kCall || op.op == Op::kTailCall)) {
+      const auto prepared = written & convention.inputs;
+      if (std::popcount(prepared) > 1) consumed |= prepared;
+    }
     has_integer_seed |= SeedsIntegerFacts(op);
     RecordIntegerOperands(plan, flow.graph.size(), i, op, roles, UINT64_MAX);
     if (op.op == Op::kTailCall) {

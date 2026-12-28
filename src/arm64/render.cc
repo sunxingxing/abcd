@@ -2939,7 +2939,7 @@ struct ScalarSyntax {
 // Describe the producer at its own evaluation point. Never emit another
 // load, read a register after the call, or guess which slots are arguments.
 void DescribeReadingInputs(const native::StructuredFunction& function, std::size_t site,
-                           std::size_t offset, native::ReadingOrigins& origins) {
+                           std::size_t offset, native::ReadingOrigins& origins, bool state_only) {
   const auto& bindings = function.layout.scalars.bindings;
   const auto& rows = origins.producers;
   auto it = std::ranges::lower_bound(rows, site, {}, &native::LocalArgument::site);
@@ -2957,17 +2957,20 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
       expression = LocalRead(function, it->definition, bits);
       evaluation = Evaluation::kImmutable;
     } else if (op.op == Op::kCall) {
+      if (state_only) continue;
       expression = Reg(it->reg, bits);
       evaluation = Evaluation::kAfterReturn;
     } else if (op.RegisterMove(kRegisters.zero)) {
-      expression = binding && binding->right ? LocalRead(function, binding->right, bits)
-                                              : Reg(op.right, bits);
       if (binding && function.layout.scalars.ImmutableReadingOperand(binding->right))
         evaluation = Evaluation::kImmutable;
+      else if (state_only) continue;
+      expression = binding && binding->right ? LocalRead(function, binding->right, bits)
+                                              : Reg(op.right, bits);
     } else if (op.op == Op::kConstant && !op.symbolic_pc) {
       expression = Constant(op.value, bits);
       evaluation = Evaluation::kImmutable;
     } else if (op.ScalarOffsetRead()) {
+      if (state_only) continue;
       const auto delta = op.AccessDisplacement();
       const auto base = op.memory.stack ? string("s.sp")
           : binding && binding->right ? LocalRead(function, binding->right, 64) : Reg(op.left, 64);
@@ -2977,19 +2980,22 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
                (!index || bindings.empty() || !bindings[index - 1].inline_next)) {
       // Reuse the scalar renderer without disturbing the main traversal's
       // flag cursor. No implicit flag inputs or folded temporaries here.
-      native::PredicateCursor local(function, kRegisters);
-      expression = Assignment(op, local, index, 0, nullptr, true);
       // A pure operation on captured values can describe a prepared
       // slot even if the physical registers have since changed. Keep
       // the original producer offset and the actual machine write.
       const auto& scalars = function.layout.scalars;
-      if (binding && !expression.empty() && op.GeneralData() && !op.symbolic_pc &&
+      if (binding && op.GeneralData() && !op.symbolic_pc &&
           native::ScalarBinding::PlainBinary(op, kRegisters) &&
           scalars.ImmutableReadingOperand(binding->left) &&
           (op.immediate || scalars.ImmutableReadingOperand(binding->right)))
         evaluation = Evaluation::kImmutable;
+      else if (state_only) continue;
+      native::PredicateCursor local(function, kRegisters);
+      expression = Assignment(op, local, index, 0, nullptr, true);
+      if (expression.empty()) evaluation = Evaluation::kAtDefinition;
       if (!expression.empty() && bits == 32) expression = "u32(" + expression + ")";
     }
+    if (state_only && evaluation != Evaluation::kImmutable) continue;
     origins.output.push_back({offset, point.Word(index) * 4, it->reg, bits, std::move(expression), evaluation});
   }
 }
@@ -4090,8 +4096,10 @@ native::Result Render(const native::StructuredFunction& function) {
         // The operand is read before BLR replaces LR, including BLR X30.
         if (!plan.reading_origins || !plan.reading_origins->MatchesCall(graph, i, *call, kRegisters))
           return Failure{offset, "inconsistent_reading_call", artifact::Stage::kRender};
-        if (call->function)
-          DescribeReadingInputs(function, i, offset, *plan.reading_origins);
+        auto& origins = *plan.reading_origins;
+        const auto first_input = origins.output.size();
+        if (!origins.producers.empty())
+          DescribeReadingInputs(function, i, offset, origins, !call->function);
         body.append(indent + 2, ' ');
         body += call->tail ? "tail_transfer(" : "s = normal_return_of(";
         if (call->target_register) {
@@ -4111,11 +4119,11 @@ native::Result Render(const native::StructuredFunction& function) {
         body += ", s, site=+";
         append_number(offset);
         body += ");";
-        if (call->function)
-          plan.reading_origins->positions.push_back({
+        if (call->function || origins.output.size() != first_input)
+          origins.positions.push_back({
               offset, position, body.size(),
               static_cast<std::size_t>(call - plan.reading_calls.data()),
-              plan.reading_origins->output.size()});
+              origins.output.size()});
         body += '\n';
         if (!call->tail && !plan.scalars.bindings.empty()) {
           const auto& observation = plan.scalars.bindings[i];

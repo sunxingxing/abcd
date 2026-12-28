@@ -488,14 +488,14 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
     if (site.call_index >= calls.size() || site.inputs_end < first_input ||
         site.inputs_end > body.origins.size()) return false;
     auto& edge = calls.at(site.call_index);
-    if (!edge.contains("function")) return false;
-    const auto& target = entries.at(edge.at("function").get<std::size_t>());
-    if (target.contains("refused")) edge["target_refusal"] = target.at("refused");
+    const auto* target = edge.contains("function")
+        ? &entries.at(edge.at("function").get<std::size_t>()) : nullptr;
+    if (target && target->contains("refused")) edge["target_refusal"] = target->at("refused");
     if (site.call_offset != edge.at("byte_offset") || site.position <= cursor ||
         site.end <= site.position || site.end > text.size()) return false;
     const auto inputs = std::span(body.origins).subspan(first_input, site.inputs_end - first_input);
     first_input = site.inputs_end;
-    const auto arguments = ReadingArguments(edge, target, inputs);
+    const auto arguments = target ? ReadingArguments(edge, *target, inputs) : std::string{};
     if (arguments.empty()) {
       const auto state = ReadingState(edge, inputs);
       if (state.empty()) continue;
@@ -505,7 +505,7 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
       continue;
     }
     if (!cursor) header(true);
-    const auto& shape = target.at(edge.at("entry_interface").get_ref<const std::string&>());
+    const auto& shape = target->at(edge.at("entry_interface").get_ref<const std::string&>());
     out << text.substr(cursor, site.position - cursor) << arguments
         << text.substr(site.position, site.end - site.position)
         << " // on normal return -> reg[" << shape.at("result_register").get<unsigned>()

@@ -52,6 +52,9 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("opaque", "blr x1\nstr w0,[x2]\nret") +
       Function("caller", "bl opaque\ncbz w0,1f\nstr w0,[x3]\n1: ret") +
       Function("prepared", "blr x3\nmov x0,x19\nmov w2,#7\nbl opaque\nret") +
+      Function("dynamic_slots", "mov w0,#5\nmov x2,#7\nblr x4\nblr x5\nret") +
+      Function("dynamic_mix", "blr x3\nadd x0,x19,#24\nmov w2,#7\nblr x30\nmov w2,#9\nbl sum_leaf\nret") +
+      Function("dynamic_merge", "cbz w1,1f\nmov w2,#7\nb 2f\n1: mov w2,#9\n2: mov x0,#8\nblr x3\nret") +
       Function("prepared_offset", "blr x3\nadd x0,x19,#24\nmov x19,#1\nmov w2,#7\nbl opaque\nret") +
       Function("mixed_offset", "blr x3\nadd x0,x19,x5\nmov w2,#7\nbl opaque\nret") +
       Function("mutable_offset", "cbz w1,1f\nblr x3\nb 2f\n1: blr x4\n2: add x0,x19,#24\nmov w2,#7\nbl opaque\nret") +
@@ -110,6 +113,22 @@ void ReadingControl(const Tools& tools, bool big) {
   }
   const auto forwarded = body("forward_input");
   const auto prepared = body("prepared");
+  const auto dynamic = body("dynamic_slots");
+  const auto& dynamic_calls = rows.at("dynamic_slots").at("reading").at("calls");
+  Require(dynamic.find("normal_return_of(s.x4, s, site=+8); // pre-transfer state only: "
+                       "reg[0]:32=5u, reg[2]:64=7ull") != string::npos, dynamic);
+  Require(!dynamic_calls.front().contains("function") &&
+          !dynamic_calls.front().contains("entry_interface") &&
+          !dynamic_calls.front().contains("input_origins") &&
+          dynamic_calls.front().at("pre_transfer_values").size() == 2 &&
+          !dynamic_calls.back().contains("pre_transfer_values") &&
+          !rows.at("dynamic_slots").at("call_summary").at("calls").front().contains("pre_transfer_values"),
+          dynamic_calls.dump());
+  const auto mixed = body("dynamic_mix");
+  Require(mixed.find("normal_return_of(s.x30, s, site=+12); // pre-transfer state only: "
+                     "reg[0]:64=x19_after_call1 + 24ull, reg[2]:32=7u") != string::npos &&
+          mixed.find("[sum_leaf](low32(after_return(+12, s.x0)), 9u)") != string::npos, mixed);
+  Require(body("dynamic_merge").find("pre-transfer state") == string::npos, body("dynamic_merge"));
   const auto& prepared_row = rows.at("prepared");
   const auto& entry = prepared_row.at("reading").at("calls").back();
   Require(prepared.find("[opaque], s, site=+12); // pre-transfer state only: "
@@ -123,7 +142,13 @@ void ReadingControl(const Tools& tools, bool big) {
   Require(prepared_offset.find("reg[0]:64=x19_after_call1 + 24ull, reg[2]:32=7u") != string::npos &&
           rows.at("prepared_offset").at("reading").at("calls").back()
               .at("pre_transfer_values").front().at("definition_offset") == 4, prepared_offset);
-  for (const auto* name : {"expired", "ambiguous", "mixed_offset", "mutable_offset"})
+  const auto expired = body("expired");
+  const auto& expired_calls = rows.at("expired").at("reading").at("calls");
+  Require(expired.find("site=+8); // pre-transfer state only: reg[0]:64=9ull, reg[2]:32=7u") != string::npos &&
+          expired.find("[opaque], s, site=+12);\n") != string::npos &&
+          expired_calls.front().at("pre_transfer_values").size() == 2 &&
+          !expired_calls.back().contains("pre_transfer_values"), expired);
+  for (const auto* name : {"ambiguous", "mixed_offset", "mutable_offset"})
     Require(body(name).find("pre-transfer state") == string::npos, body(name));
   Require(forwarded.find("const u64 x19_after_call1 = s.x19;") != string::npos &&
           forwarded.find("s.x2 = u32(x19_after_call1);") != string::npos &&
