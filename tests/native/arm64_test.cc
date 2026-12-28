@@ -9298,6 +9298,19 @@ void TestPairComponentIdentity() {
   CHECK(changed.find("u64(pair_at_1[0])") == changed.rfind("u64(pair_at_1[0])"));
   CHECK(recover({signed_words, sum, ret}).find("pair_at_") == std::string::npos);
   CHECK(recover({0xb4000042u, pair, sum, ret}).find("pair_at_") == std::string::npos);
+  // A single fallthrough carries both halves, but a write kills just its lane.
+  const auto guarded = recover({pair, 0xb4000042u, sum, ret});
+  CHECK(guarded.find("u64(pair_at_1[0])+u64(pair_at_1[1])") != std::string::npos);
+  CHECK(guarded.find("constautopair_at_1=") != std::string::npos);
+  CHECK(guarded.find("load_pair_") == guarded.rfind("load_pair_"));
+  const auto scoped = recover({0xb4000062u, pair, sum, ret});
+  CHECK(scoped.find("u64pair_at_2[2];") != std::string::npos);
+  CHECK(scoped.find("u64(pair_at_2[0])+u64(pair_at_2[1])") != std::string::npos);
+  const auto partial = recover({pair, 0xb4000062u, clear, sum, ret});
+  CHECK(partial.find("u64(pair_at_1[0])") == std::string::npos);
+  CHECK(partial.find("u64(pair_at_1[1])") != std::string::npos);
+  // A later backedge reaches the sum without reloading the pair.
+  CHECK(recover({pair, sum, clear, 0xb5ffffc2u, ret}).find("pair_at_") == std::string::npos);
 }
 
 void TestPairStoreIdentity() {

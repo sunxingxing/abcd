@@ -446,6 +446,12 @@ struct EffectOperands {
   }
 };
 
+bool PairLoad(const Operation& op, const EffectOperands& effect) {
+  return op.op == Op::kLoad && op.memory.pair && effect.preserved &&
+         op.PlainIntegerTransfer() && !op.memory.sign && op.memory.bits == op.bits &&
+         op.dst != op.memory.second;
+}
+
 EffectOperands FlagOperands(const Operation& op, const RegisterRoles& roles) {
   // Partial flag writes, stack operations and non-integer banks have
   // different operand contracts. Do not infer GPR effects from flags alone.
@@ -2685,6 +2691,17 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   EffectOperandCursor<> cursor(layout);
   auto memory_call = state_calls.begin();
   auto* origins = layout && mode == JoinMode::kStateRegions ? layout->reading_origins : nullptr;
+  const bool track_pairs = mode == JoinMode::kStateRegions && layout && !layout->points.empty() &&
+                           layout->reading_calls.empty() && !transfer && ordinary.empty() &&
+                           state_calls.empty() && tails.empty();
+  std::array<Id, 32> pair_sites;
+  std::uint32_t pair_mask = 0;
+  auto pair_read = [&](Id site, unsigned reg) {
+    if (reg >= roles_.size || !(pair_mask & (1u << reg))) return;
+    const auto source = pair_sites[reg];
+    projection.pair_reads.push_back({site, source, static_cast<std::uint8_t>(reg),
+        static_cast<std::uint8_t>(flow_.graph[source].operation->memory.second == reg)});
+  };
   std::pmr::vector<LocalArgument> snapshots(&memory_);
   std::size_t next_reading = 0;
   Lift([&](Id block, std::size_t i, const Operation& op) {
@@ -2727,6 +2744,21 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       }
       const auto effect = mode == JoinMode::kStateRegions
                               ? cursor.At(i, op, roles_) : EffectOperands{};
+      if (pair_mask) {
+        if (op.flags || effect.plain_memory) {
+          pair_read(i, effect.left);
+          pair_read(i, effect.right);
+        }
+        pair_mask &= effect.preserved;
+        if (effect.defines) pair_mask &= ~(1u << op.dst);
+      }
+      if (track_pairs && PairLoad(op, effect)) {
+        for (auto reg : {op.dst, unsigned(op.memory.second)}) {
+          if (reg == roles_.zero) continue;
+          pair_sites[reg] = static_cast<Id>(i);
+          pair_mask |= 1u << reg;
+        }
+      }
       effect.Bind(plan[i], [&](unsigned reg) {
         return tracked_.Has(reg) ? read(block, reg) : Id{0};
       });
@@ -2840,6 +2872,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       return;
     }
     auto& binding = plan[i];
+    if (pair_mask) {
+      for (unsigned j = 0; j < inputs->count; ++j) pair_read(i, inputs->inputs[j]);
+      pair_mask &= ~(1u << op.dst);
+    }
     BindInputs(binding, *inputs, [&](unsigned reg) { return read(block, reg); });
     if (tracked_.Has(op.dst)) {
       binding.destination = Slot(block, op.dst) = fresh();
@@ -2938,7 +2974,36 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
          UINT64_MAX >> (64 - observation.width));
   for (const auto& argument : arguments) mark(argument.definition, Demand::kLive);
   for (const auto& result : results) info[result.definition].first = result.site;
+  // Validate tentative component uses against the sealed predecessor lists.
+  // Crossing a leader is safe only on its sole physical fallthrough edge.
+  // This rejects bypasses and backedges, including jumps discovered later.
+  Id region_begin = 0;
+  // An entry-block declaration dominates its consumers in physical
+  // layout. A reordered region or loop needs independent storage.
+  Id entry_end = track_pairs && layout->ranges.empty() && first_[0] == absent &&
+                         layout->points.front().loop == LoopKind::kNone
+                     ? absent : 0;
+  std::size_t next_pair = 0, valid_pairs = 0;
   for (Id i = 0; i < plan.size(); ++i) {
+    if (next_pair < projection.pair_reads.size()) {
+      const auto leader = flow_.graph[i].leader;
+      if (leader) {
+        entry_end = std::min(entry_end, i);
+        const auto edge = first_[leader];
+        if (!i || edge == absent || incoming_[edge].next != absent ||
+            !flow_.graph[i - 1].operation || !ir::HasNext(LocalPath(flow_.graph[i - 1].operation->op)))
+          region_begin = i;
+      }
+      while (next_pair < projection.pair_reads.size() && projection.pair_reads[next_pair].site == i) {
+        auto read = projection.pair_reads[next_pair++];
+        if (read.producer < region_begin) continue;
+        auto& producer = plan[read.producer];
+        producer.capture_pair = read.producer >= entry_end;
+        read.declare_snapshot = producer.capture_pair && !producer.named_pair;
+        producer.named_pair = true;
+        projection.pair_reads[valid_pairs++] = read;
+      }
+    }
     if (plan[i].destination) {
       info[plan[i].destination].first = i;
       // A dead result does not suppress a faulting access or a flag
@@ -2949,6 +3014,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     } else if (!computation || (flow_.graph[i].operation && Branch(flow_.graph[i].operation->op)))
       operands(i, UINT64_MAX);  // All assignments in a computation are tracked.
   }
+  projection.pair_reads.resize(valid_pairs);
   for (const auto& phi : phis_) {
     if (!phi.row.count) continue;
     info[phi.value].first = phi.row.first;
@@ -3467,7 +3533,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         computation->result_storage_bits = (wide_storage & result) ? 64 : 32;
     }
   }
-  if (!changed && !(origins && origins->record_bases)) return {};
+  if (!changed && !valid_pairs && !(origins && origins->record_bases)) return {};
   // Use the sealed SSA predecessor lists before the method workspace
   // expires. The public plan owns only the proven interface and bindings.
   if (transfer && layout)
@@ -4317,6 +4383,10 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
         observed_bases |= seen_bases & bit;
         seen_bases |= bit;
       }
+      if (flow.calls.empty() && PairLoad(op, effect)) {
+        for (auto reg : {op.dst, unsigned(op.memory.second)})
+          if (reg != roles.zero) written |= 1u << reg;
+      }
       if (effect.defines) {
         const auto bit = std::uint32_t{1} << op.dst;
         repeated |= written & bit;
@@ -4723,11 +4793,6 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   const auto entry = EntryReads(graph, roles, layout);
   const auto read_count = entry.ReadCount();
   EffectOperandCursor<true> cursor(layout);
-  auto pair_load = [](const Operation& op, const EffectOperands& effect) {
-    return op.op == Op::kLoad && op.memory.pair && effect.preserved &&
-           op.PlainIntegerTransfer() && !op.memory.sign && op.memory.bits == op.bits &&
-           op.dst != op.memory.second;
-  };
   auto bind_run = [&](bool pure_result, bool state_locals) {
     if (state_locals && first_visible_use < end) {
       if (plan.empty()) plan.resize(graph.size());
@@ -4792,7 +4857,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
           pair_mask &= ~(1u << op.dst);
           current[op.dst] = static_cast<std::uint32_t>(i + 1);
         }
-        if (state_locals && pair_load(op, effect)) {
+        if (state_locals && PairLoad(op, effect)) {
           for (auto reg : {op.dst, unsigned(op.memory.second)}) {
             if (reg == roles.zero) continue;
             current[reg] = static_cast<std::uint32_t>(i + 1);
@@ -4872,7 +4937,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       } else {
         store_target = 0;
       }
-      if (pair_load(op, effect) && (read & ~effect.preserved)) first_visible_use = i;
+      if (PairLoad(op, effect) && (read & ~effect.preserved)) first_visible_use = i;
       // Reads of the old operands precede the successful definition.
       if (effect.defines) {
         const auto dst = std::uint32_t{1} << op.dst;

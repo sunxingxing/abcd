@@ -124,6 +124,7 @@ struct ScalarBinding {
   std::uint8_t entry_object : 6 = 0;
   // A later scalar operand refers to the immutable result of this pair.
   bool named_pair : 1 = false;
+  bool capture_pair : 1 = false;
   bool returned_address : 1 = false;
   // Destination points directly to a defining local, a literal producer
   // or the first copy of a by-value parameter. No intermediate storage.
@@ -212,6 +213,9 @@ struct ScalarPlan {
   struct PairRead {
     std::uint32_t site, producer;
     std::uint8_t reg, component;
+    // A structured path may jump past the load's lexical declaration.
+    // Only the first validated use requests function-scope storage.
+    bool declare_snapshot = false;
   };
   std::vector<PairRead> pair_reads;
   const PairRead* PairOperand(std::size_t site, unsigned reg) const;

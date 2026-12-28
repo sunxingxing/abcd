@@ -2028,11 +2028,14 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const auto term = indexed ? use->index : artifact::AddressIndex{};
   const bool array = indexed && (plan.element_arrays & (1u << input));
   const auto selection = array ? plan.RepeatedElement(input, term) : 0;
+  const auto* pair_base = !named && !access.stack && (!binding || !binding->right)
+                              ? plan.scalars.PairOperand(site, op.left) : nullptr;
   auto origin = array && (selection || (plan.shared_elements & (1u << input))) ? EntryElement(input, selection)
                 : array ? Subscript(plan, input, term)
                 : named ? AddressExpression(input, term)
                 : access.stack ? string("s.sp")
                 : binding && binding->right ? LocalRead(function, binding->right, 64)
+                : pair_base ? PairValue(function, *pair_base, 64)
                 : plan.stateful.Reads(site, op.left) ? EntryValue(plan, op.left, 64)
                                             : Reg(op.left, 64);
   const auto base = displacement && !array
@@ -2267,6 +2270,9 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       call += ", " + EntryIndexName(op.dst, op.bits);
     else if (!parameter && binding && binding->left)
       call += ", " + LocalRead(function, binding->left, op.bits);
+    else if (const auto* pair = !parameter && op.GeneralData()
+                                    ? plan.scalars.PairOperand(site, op.dst) : nullptr)
+      call += ", " + PairValue(function, *pair, op.bits);
     else if (!parameter && plan.stateful.Reads(site, op.dst))
       call += ", " + EntryValue(plan, op.dst, op.bits);
     else if (!parameter || op.dst == kRegisters.zero) {
@@ -2332,11 +2338,17 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   if (op.ConditionalStore() && access.status != kRegisters.zero) {
     statement = Reg(access.status, 64) + " = u32(" + call + ");";
   } else if (load && access.pair) {
+    const bool named_pair = binding && binding->named_pair;
+    const bool capture = named_pair && binding->capture_pair;
     statement = pairs.Read(site, call, !op.GeneralData() || op.dst != kRegisters.zero,
                            !op.GeneralData() || access.second != kRegisters.zero,
                            [&](unsigned half, string value) {
-                             return assign(half ? access.second : op.dst, std::move(value), half);
-                           }, binding && binding->named_pair);
+                             const auto reg = half ? access.second : op.dst;
+                             if (!capture) return assign(reg, std::move(value), half);
+                             const auto lane = PairName(site) + "[" + to_string(half) + "]";
+                             const auto line = site < pairs.jump_end ? ";\n    " : ";\n  ";
+                             return lane + " = " + value + line + assign(reg, lane, half);
+                           }, named_pair && !capture);
   } else if (load && !access.discard_result) {
     statement = assign(op.dst, std::move(call));
   } else {
@@ -3598,6 +3610,10 @@ native::Result Render(const native::StructuredFunction& function) {
   for (const auto& slot : plan.frame.slots)
     emit("  const auto " + SlotAddress(slot.offset) + " = " +
          Adjusted("s.sp", slot.offset) + ";\n");
+  for (const auto& read : plan.scalars.pair_reads) {
+    if (read.declare_snapshot)
+      emit("  u64 " + PairName(read.producer) + "[2];\n");
+  }
   auto declare = [&](std::uint32_t name) {
     if (plan.scalars.inline_observations && name > plan.scalars.bindings.size()) return;
     if (name <= plan.scalars.bindings.size()) {
