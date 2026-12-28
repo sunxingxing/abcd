@@ -9267,6 +9267,18 @@ void TestPairLoadScopes() {
   CHECK(split.find("s.x1=pair2[1];}block_3:;") != std::string::npos);
 }
 
+void TestMemoryLoopEntry() {
+  using namespace artifact;
+  const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
+  // STR X1,[X0] observes every entry bit before the first W1 write.
+  // On later iterations the store must see the zero-extended increment.
+  const auto bytes = MemoryCode({0xf9000001u, 0x11000421u, 0x35ffffc1u, 0xd65f03c0u});
+  const auto body = CompactMemoryText(std::get<Source>(native::Recover<abi::Aapcs64>(bytes, target)).text);
+  CHECK(body.find("u64value2=s.x1;") != std::string::npos);
+  CHECK(body.find("s.x1=value2;") != std::string::npos);
+  CHECK(body.find("s.x1=value2;") == body.rfind("s.x1"));
+}
+
 void TestPairComponentIdentity() {
   using namespace artifact;
   const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
@@ -12487,6 +12499,7 @@ int main(int argc, char** argv) {
   TestLoopResultPredicate();
   TestObservedScalarUpdates();
   TestPairLoadScopes();
+  TestMemoryLoopEntry();
   TestPairComponentIdentity();
   TestPairStoreIdentity();
   TestStatefulCopyNames();

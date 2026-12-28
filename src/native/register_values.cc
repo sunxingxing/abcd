@@ -878,7 +878,8 @@ class RegisterValues {
                                        JoinMode mode, std::span<const ScalarCall> ordinary,
                                        std::span<const StateCall> state_calls,
                                        const ControlLayout* layout, MemoryLeaf transfer,
-                                       std::uint32_t observations, bool observe_words);
+                                       std::uint32_t observations, bool observe_words,
+                                       bool memory_loop_leaf);
 
   RegisterFacts Run() {
     if (!SelectRegisters() || tracked_.Empty()) return {};
@@ -2593,12 +2594,17 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     JoinMode mode, std::span<const ScalarCall> ordinary,
     std::span<const StateCall> state_calls,
     const ControlLayout* layout, MemoryLeaf transfer, std::uint32_t observations,
-    bool observe_words) {
+    bool observe_words, bool memory_loop_leaf) {
   auto* computation = mode == JoinMode::kComputation ? &projection : nullptr;
   // A bypass edge can carry the original register through a conditional
   // update. Preserve that entry identity separately from unknown state.
+  // In a memory region the entry and a loop-carried definition can
+  // share a local. Empty summaries alone do not exclude an opaque call.
+  const bool region_leaf = mode == JoinMode::kStateRegions && memory_loop_leaf &&
+                           layout && !layout->points.empty() && !layout->open_call_base &&
+                           layout->reading_calls.empty() && state_calls.empty();
   const bool state_leaf = (computation || mode == JoinMode::kStateLeaf ||
-                           transfer) &&
+                           region_leaf || transfer) &&
                           tails.empty() && ordinary.empty();
   tracked_.core = candidates;
   Initialize();
@@ -4313,6 +4319,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   }
   ScalarPlan plan;
   bool has_integer_seed = false;
+  bool has_backedge = false, has_guest_memory = false;
   for (std::size_t i = 0; i < flow.graph.size(); ++i) {
     const auto& point = flow.graph[i];
     if (!point.operation) continue;
@@ -4322,6 +4329,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                           !flow.graph[point.target].operation ||
                           (point.target && !flow.graph[point.target].leader)))
       return {};
+    has_backedge |= Branch(op.op) && point.target <= i;
     has_integer_seed |= SeedsIntegerFacts(op);
     RecordIntegerOperands(plan, flow.graph.size(), i, op, roles, UINT64_MAX);
     if (op.op == Op::kTailCall) {
@@ -4383,6 +4391,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     register_only &= inputs && !inputs->reads_state;
     if (!inputs) {
       const auto effect = cursor.At(i, op, roles);
+      has_guest_memory |= effect.plain_memory && !op.memory.stack;
       const bool on_boundary = (effect.defines && i < transfer.ReadCount()) ||
           (i + 2 == flow.graph.size() && effect.left < roles.size && transfer.store);
       if (!effect.plain_memory || !on_boundary) transfer = {};
@@ -4523,7 +4532,8 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                         .BindJoins(candidates, trace_tails || multi ? tails : tails.first(0),
                                    convention, plan, mode, replaced ? tails : tails.first(0),
                                    state_calls, layout, transfer, observations,
-                                   (observations & scaled_words & stored_words) != 0);
+                                   (observations & scaled_words & stored_words) != 0,
+                                   flow.calls.empty() && has_backedge && has_guest_memory);
   // With only the primary result mutable, untouched outputs on bypass
   // paths must retain every entry bit, independent of callee input width.
   const auto preserved = tail_outputs & ~common_outputs;
