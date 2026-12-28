@@ -79,6 +79,11 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("computed_input", "blr x3\nldr w0,[x4,#8]\nadd w2,w5,#3\nbl sum_leaf\nret") +
       Function("kill_input", "mov w2,#5\nblr x3\nbl sum_leaf\nret") +
       Function("merge_input", "blr x3\ncbz w1,1f\nmov w2,#3\nb 2f\n1: mov w2,#7\n2: bl sum_leaf\nret") +
+      Function("shared_input", "blr x3\nmov w2,#11\ncbz w1,1f\nmov w8,#2\n1: bl sum_leaf\nret") +
+      Function("loop_input", "blr x3\nmov w2,#13\n1: sub w1,w1,#1\ncbnz w1,1b\nbl sum_leaf\nret") +
+      Function("killed_arm", "mov w2,#11\ncbz w1,1f\nblr x3\n1: bl sum_leaf\nret") +
+      Function("loop_change", "blr x3\nmov w2,#13\n1: cbz w1,2f\nmov w2,#3\nsub w1,w1,#1\nb 1b\n2: bl sum_leaf\nret") +
+      Function("shared_load", "ldr w0,[sp,#8]\ncbz w3,1f\nstr w7,[sp,#8]\n1: blr x9\nret") +
       Function("forward_input", "blr x3\nmov w2,w19\nbl sum_leaf\nret") +
       Function("offset_input", "blr x3\nadd w2,w19,#7\nbl sum_leaf\nret") +
       Function("latest_offset", "blr x3\nblr x4\nsub x2,x20,x21\nbl wide_leaf\nret") +
@@ -260,7 +265,16 @@ void ReadingControl(const Tools& tools, bool big) {
           origins.at(1).at("definition_offset") == 4 && origins.at(1).at("definition_bits") == 32 &&
           origins.at(1).at("conversion") == "zero_extend64", origins.dump());
   Require(copy.find("[sum_leaf](at(+8, read_u32(s.sp + 8ull)), u32(x0_after_call1)), s, site=+12)") != string::npos, copy);
-  for (const auto name : {"kill_input", "merge_input"}) {
+  for (const auto name : {"shared_input", "loop_input"}) {
+    const auto text = body(name);
+    const auto& edge = rows.at(name).at("reading").at("calls").back();
+    const auto literal = string(name) == "shared_input" ? "11u" : "13u";
+    Require(text.find(string(", ") + literal + "), s, site=") != string::npos &&
+            edge.at("input_origins").back().at("definition_offset") == 4, text);
+  }
+  const auto observed = body("shared_load");
+  Require(observed.find("reg[0]:32=at(+0, read_u32(s.sp + 8ull))") != string::npos, observed);
+  for (const auto name : {"kill_input", "merge_input", "killed_arm", "loop_change"}) {
     const auto text = body(name);
     Require(text.find(", reg[2]:32), s, site=") != string::npos, text);
   }

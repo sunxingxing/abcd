@@ -2784,30 +2784,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
             effect.accumulator != effect.left && effect.accumulator != effect.right)
           pair_read(i, effect.accumulator, plan[i].accumulator);
       }
-      // Snapshot the already tracked ABI slots before the call kills them.
-      // These observations never root values or alter the callee contract.
-      if (origins && (op.op == Op::kCall || op.op == Op::kTailCall)) {
-        if (op.op == Op::kCall) {
-          for (auto mask = observations; mask; mask &= mask - 1) {
-            const auto reg = std::countr_zero(mask);
-            before_call[reg] = Slot(block, reg);
-          }
-        }
-        const auto offset = flow_.graph[i].Word(i) * 4;
-        const auto calls = layout->reading_calls;
-        while (next_reading < calls.size() && calls[next_reading].offset < offset) ++next_reading;
-        if (next_reading < calls.size() && calls[next_reading].offset == offset) {
-          auto mask = convention.inputs & static_cast<std::uint32_t>(available.core);
-          // Even a lone slot can carry a load made before an aliasing
-          // write. Keep its definition until the reading projection can
-          // distinguish that observation from a simple assignment.
-          for (; mask; mask &= mask - 1) {
-            const unsigned reg = std::countr_zero(mask);
-            // Do not create a Phi solely to describe a possible argument.
-            const auto id = Slot(block, reg);
-            if (id == absent || id <= zero) continue;
-            snapshots.emplace_back(static_cast<Id>(i), reg, id);
-          }
+      // Pair normal-return observations only with already tracked values.
+      if (origins && op.op == Op::kCall) {
+        for (auto mask = observations; mask; mask &= mask - 1) {
+          const auto reg = std::countr_zero(mask);
+          before_call[reg] = Slot(block, reg);
         }
       }
       // Target acquisition precedes link publication and every post-call
@@ -2854,6 +2835,26 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         const auto width = (replaced & (std::uint32_t{1} << reg))
                                ? terminal->scalar.DemandWidth(reg) : 64u;
         exposed.push_back({read(block, reg), demand, static_cast<std::uint8_t>(width)});
+      }
+      // State observation may have materialized incoming slots. Borrow
+      // them before the call kill, without rooting any additional reads.
+      if (origins && (op.op == Op::kCall || op.op == Op::kTailCall)) {
+        const auto offset = flow_.graph[i].Word(i) * 4;
+        const auto calls = layout->reading_calls;
+        while (next_reading < calls.size() && calls[next_reading].offset < offset) ++next_reading;
+        if (next_reading < calls.size() && calls[next_reading].offset == offset) {
+          auto mask = convention.inputs & static_cast<std::uint32_t>(available.core);
+          // Even a lone slot can carry a load made before an aliasing
+          // write. Keep its definition until the reading projection can
+          // distinguish that observation from a simple assignment.
+          for (; mask; mask &= mask - 1) {
+            const unsigned reg = std::countr_zero(mask);
+            // Do not create a Phi solely to describe a possible argument.
+            const auto id = Slot(block, reg);
+            if (id == absent || id <= zero) continue;
+            snapshots.emplace_back(static_cast<Id>(i), reg, id);
+          }
+        }
       }
       if (effect.preserved != UINT32_MAX) {
         // Normal return preserves an immutable local only with proof the
@@ -3822,6 +3823,12 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   }
   if (origins) {
     for (auto input : snapshots) {
+      // Only a single concrete writer across all sealed incoming edges
+      // identifies an evaluation point. A shared web name is insufficient.
+      if (info[input.definition].count) {
+        input.definition = unique(components.Origin(input.definition));
+        if (input.definition == absent || info[input.definition].first >= input.site) continue;
+      }
       const auto& value = info[input.definition];
       if (value.count || value.first >= plan.size() || value.demand == Demand::kDead ||
           plan[value.first].destination != input.definition) continue;
