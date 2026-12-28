@@ -651,6 +651,12 @@ void CheckReloadOrigins(const string& cli) {
        "ldr w0,[x8,#104]" + restore);
   expected.push_back(92);
   expected.push_back(96);
+  emit("object_source", "ldr x0,[x0,#16]\nret");
+  emit("private_step", "add x0,x0,#8\nret");
+  const auto spill_result = save + "object_source\nadd x8,sp,#24\nstur x0,[x8,#-16]\nbl private_step\n";
+  const auto consume = "ldr x8,[sp,#8]\nldr w0,[x8,#24]" + restore;
+  emit("derived_result", spill_result + consume);
+  emit("replaced_result", spill_result + "str xzr,[sp,#8]\n" + consume);
   out.close();
   LinkSample("producer");
   RunChecked({cli, "d", "--json", "sample", "-o", "origins"});
@@ -661,6 +667,11 @@ void CheckReloadOrigins(const string& cli) {
     ids.emplace(row.at("symbol").get<string>(), ids.size());
   }
   const auto& twice = entries.at(ids.at("twice"));
+  const auto& derived = entries.at(ids.at("derived_result"));
+  Require(derived.value("reloaded_results", Json::array()) ==
+              Json::array({{{"reload", 20}, {"call", 4}}}), derived.dump());
+  const auto& replaced = entries.at(ids.at("replaced_result"));
+  Require(!replaced.contains("reloaded_results"), replaced.dump());
   Require(twice.value("reloaded_results", Json::array()) ==
               Json::array({{{"reload", 12}, {"call", 4}}, {{"reload", 20}, {"call", 4}}}) &&
               twice.at("returned_addresses").size() == 1 &&

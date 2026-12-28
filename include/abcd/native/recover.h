@@ -615,6 +615,10 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         observed[i] = true;
       }
       FrameAccess access{i, range};
+      // A successful non-writeback frame projection starts at or above
+      // the current SP. Its upper bound must also exclude incoming slots.
+      access.active_frame_store = op.op == Op::kStore && !op.memory.Writeback() &&
+                                  failure.empty() && range.end <= 0;
       if (derived && op.op == Op::kStore) {
         if (const auto origin = reads.At(i, Purpose::kStoredInput))
           access.stored_input = static_cast<std::uint8_t>(*origin);

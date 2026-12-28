@@ -42,11 +42,9 @@ class FrameValues {
 
   // Entry-relative storage is not necessarily above the current SP.
   // The transfer must forget this witness on every stack adjustment.
-  void Store(const FrameAccess& access, Value value, const Operation* store = nullptr) {
+  void Store(const FrameAccess& access, Value value) {
     const Key key{access.range.begin, access.range.end};
-    const Slot slot{value, store && store->memory.stack &&
-                           store->memory.mode == AddressMode::kOffset &&
-                           !store->memory.Indexed() && store->AccessDisplacement() >= 0};
+    const Slot slot{value, access.active_frame_store};
     if (slots_) {
       const auto it = slots_->values.find(key);
       if (it == slots_->values.end() ? !value.Known() : it->second == slot) return;

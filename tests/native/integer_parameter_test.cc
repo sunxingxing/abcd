@@ -135,6 +135,12 @@ void AddSpills(std::vector<Example>& examples) {
       {dividend, divisor}, {7});
   add("across_call", "str x30,[sp]\n" + save + "bl divide\n" + reload + "\nldr x30,[sp]",
       {dividend, divisor}, {7});
+  const string derived = "str x30,[sp]\nadd x8,sp,#16\nstur x1,[x8,#-8]\nbl divide\n";
+  add("derived_call", derived + reload + "\nldr x30,[sp]", {dividend, divisor}, {7});
+  add("derived_call_alias", derived + "ldr x30,[sp]\nstr x4,[x3]\n" + reload,
+      {divisor}, {31});
+  add("derived_call_epoch", derived + "ldr x30,[sp]\nadd sp,sp,#16\nsub sp,sp,#16\n" + reload,
+      {divisor}, {7});
   // The leaf cannot write this slot, but a later pointer store may alias it.
   // Restore LR first so that the write can invalidate the data without
   // also invalidating the independent return-address proof.

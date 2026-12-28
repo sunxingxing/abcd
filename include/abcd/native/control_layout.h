@@ -448,6 +448,9 @@ struct FrameAccess {
   // One witness per direct call, set only after all translated may-write
   // intervals have been submitted to this same frame plan.
   bool complete_call_footprint = false;
+  // The ABI located this entire store in the active frame. Valid only
+  // until SP changes, independently of the register used for addressing.
+  bool active_frame_store = false;
   // One-based scalar origin. The actual reload can still fault.
   std::uint32_t reloaded_local = 0;
 };

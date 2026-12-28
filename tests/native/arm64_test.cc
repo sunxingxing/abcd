@@ -9385,8 +9385,10 @@ void TestPrivateFrameCallResult() {
   load.memory.stack = true;
   flow.graph[4].operation.emplace(Op::kReturn, 64);
   native::ControlLayout layout;
+  native::FrameAccess spill{1, {-16, -8}};
+  spill.active_frame_store = true;
   layout.frame = native::PlanFrameSlots(flow.graph, arm64::kRegisters,
-                                        {{1, {-16, -8}}, {3, {-16, -8}}});
+                                        {spill, {3, {-16, -8}}});
   layout.scalar_calls = {{0, {1, 1, 0, 64}}, {2, {1, 1, 0, 64}}};
   layout.scalars.bindings.resize(flow.graph.size());
   auto& result = layout.scalars.bindings.front();
@@ -9427,7 +9429,7 @@ void TestPrivateFrameCallResult() {
     const native::FrameAccess first{2, overlap ? ir::MemoryRange{-12, -8}
                                                : ir::MemoryRange{-24, -20}};
     layout.frame = native::PlanFrameSlots(flow.graph, arm64::kRegisters,
-        {{1, {-16, -8}}, first, last, {3, {-16, -8}}});
+        {spill, first, last, {3, {-16, -8}}});
   };
   bounded(false, false);
   check(false);
@@ -9452,8 +9454,13 @@ void TestPrivateFrameIntegerUse() {
   load.memory.stack = load.memory.sign = true;
   flow.graph[3].operation.emplace(Op::kReturn, 64);
   native::ControlLayout layout;
-  layout.frame = native::PlanFrameSlots(flow.graph, arm64::kRegisters,
-                                        {{0, {-16, -12}}, {2, {-16, -12}}});
+  auto plan_frame = [&] {
+    native::FrameAccess spill{0, {-16, -12}};
+    spill.active_frame_store = store.displacement >= 0;
+    layout.frame = native::PlanFrameSlots(flow.graph, arm64::kRegisters,
+                                          {spill, {2, {-16, -12}}});
+  };
+  plan_frame();
   auto known = [&] {
     artifact::Source source{};
     source.computation = {2, 0, 0, 32};
@@ -9477,8 +9484,10 @@ void TestPrivateFrameIntegerUse() {
   calls[0].preserves_caller_frame = true;
   CHECK(known());
   store.displacement = load.displacement = -4;
+  plan_frame();
   CHECK(!known());
   store.displacement = load.displacement = 0;
+  plan_frame();
   calls[0].site = 0;
   CHECK(!known());
 }

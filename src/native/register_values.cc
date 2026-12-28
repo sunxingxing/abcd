@@ -4359,7 +4359,7 @@ struct IntegerOrigins {
     const auto* access = op.memory.Writeback() ? nullptr : plan.At(site);
     if (op.op == Op::kStore) {
       if (access) {
-        frame.Store(*access, Read(op.dst, roles).LowBits(op.memory.bits), &op);
+        frame.Store(*access, Read(op.dst, roles).LowBits(op.memory.bits));
       } else frame.UntrackedStore(plan, site);
       if (op.ConditionalStore()) Kill(op.memory.status);
     } else if (op.GeneralData()) {
