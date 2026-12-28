@@ -1574,7 +1574,20 @@ PredicateProof::FlagInputs PredicateProof::Resolve(std::size_t site, bool branch
         result.state_inputs |= bit;
         return true;
       }
-      if (name > bindings.size()) return false;
+      if (name > bindings.size()) {
+        // Reading outputs have one normal-edge writer per SSA name. The
+        // comparison already consumes that snapshot. No call or scope
+        // boundary can intervene on the path walked above.
+        const auto ordinal = name - bindings.size() - 1;
+        const auto& outputs = layout.scalars.call_outputs;
+        if (!state || layout.reading_calls.empty() || ordinal >= outputs.size()) return false;
+        const auto& output = outputs[ordinal];
+        if (output.definition != name || output.reg != reg || output.bits < op.bits ||
+            output.site >= i || !graph[output.site].operation ||
+            graph[output.site].operation->op != Op::kCall) return false;
+        if (repeat) needs_body = true;
+        return !repeat || allow_body_local;
+      }
       const auto& input = bindings[name - 1];
       if (input.inline_next || input.selected || input.dead || input.direct_return) return false;
       if (input.local || input.initialize) {

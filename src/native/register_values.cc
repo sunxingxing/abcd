@@ -2867,6 +2867,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     bool consumed_once : 1 = false;
     bool base_read : 1 = false;
     bool repeated_base : 1 = false;
+    bool read_once : 1 = false;
+    bool repeated_read : 1 = false;
     bool forwarded : 1 = false;
     bool concrete_writer : 1 = false;
     bool scaled_word : 1 = false;
@@ -3135,6 +3137,12 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
                        const Operation* left = nullptr) {
       if (id <= zero) return;
       auto& group = web(id);
+      // Count real operand occurrences, never state exposure or Phi edges.
+      // The writer check below excludes joins of distinct normal replies.
+      if (observations) {
+        group.repeated_read |= group.read_once;
+        group.read_once = true;
+      }
       // Reuse the sealed group lookup, including after it was promoted.
       // Any unclassified reader, index or address can observe the high half.
       if (observe_words && !group.wide_read) {
@@ -3267,8 +3275,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         // ordinary assignment revokes the whole group's nomination
         // before any name is published. Unknown roots stay pinned below.
         const bool word = group.scaled_word && group.stored_word && !group.wide_read;
-        group.storage = (group.repeated_base || word || group.forwarded) && !group.concrete_writer
-                            ? Storage::kLocal : Storage::kState;
+        const bool useful = group.repeated_base || word || group.forwarded || group.repeated_read;
+        group.storage = useful && !group.concrete_writer ? Storage::kLocal : Storage::kState;
         group.concrete_writer = true;
       } else if (group.storage == Storage::kMirrored) group.storage = Storage::kState;
     }
@@ -3362,8 +3370,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     }
     result.definition = group.name;
     if (observations && !group.repeated_base) {
-      if (group.forwarded) result.forwarded = true;
-      else result.bits = 32;
+      if (!group.forwarded && group.scaled_word && group.stored_word && !group.wide_read)
+        result.bits = 32;
+      else result.scalar_observation = true;
     }
     projection.call_outputs.push_back(result);
     changed = true;
@@ -4169,6 +4178,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   }
   if (local_inputs) consumed |= convention.inputs;
   std::uint32_t seen_bases = 0, observed_bases = 0, forwarded = 0;
+  std::uint32_t repeated_reads = 0;
   std::uint32_t copied_inputs = 0;
   std::uint32_t scaled_words = 0, stored_words = 0;
   artifact::ScalarInterface facts{};
@@ -4248,7 +4258,9 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       for (unsigned j = 0; j < inputs.count; ++j) {
         const auto reg = inputs.inputs[j];
         if (reg >= roles.size) return {};
-        consumed |= std::uint32_t{1} << reg;
+        const auto input = std::uint32_t{1} << reg;
+        repeated_reads |= consumed & input;
+        consumed |= input;
       }
       continue;
     }
@@ -4259,7 +4271,9 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       const bool on_boundary = (effect.defines && i < transfer.ReadCount()) ||
           (i + 2 == flow.graph.size() && effect.left < roles.size && transfer.store);
       if (!effect.plain_memory || !on_boundary) transfer = {};
-      consumed |= effect.Mask();
+      const auto reads = effect.Mask();
+      repeated_reads |= consumed & reads;
+      consumed |= reads;
       if (op.op == Op::kStore && op.memory.bits == 32 && effect.left < roles.size)
         stored_words |= std::uint32_t{1} << effect.left;
       if (layout && !layout->reading_calls.empty() && effect.right < roles.size &&
@@ -4279,7 +4293,9 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     for (unsigned j = 0; j < inputs->count; ++j) {
       const auto reg = inputs->inputs[j];
       if (reg >= roles.size) return {};
-      consumed |= std::uint32_t{1} << reg;
+      const auto input = std::uint32_t{1} << reg;
+      repeated_reads |= consumed & input;
+      consumed |= input;
     }
     if (op.op == Op::kUnsignedField && op.bits == 64 && !op.field.source &&
         op.field.destination && op.field.width == 32 && op.left < roles.size)
@@ -4362,7 +4378,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   if (layout && !layout->reading_calls.empty() && layout->reading_register < roles.size &&
       layout->reading_register != roles.zero && tails.empty() && state_calls.empty()) {
     const auto primary = std::uint32_t{1} << layout->reading_register;
-    observations = (observed_bases | forwarded | (scaled_words & stored_words)) &
+    observations = (observed_bases | forwarded | repeated_reads | (scaled_words & stored_words)) &
                    roles.PreservedMask() & ~primary;
     written |= consumed & (primary | observations);
     if (layout->reading_origins) {

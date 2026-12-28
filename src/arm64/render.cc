@@ -856,7 +856,7 @@ string VariableName(const native::ControlLayout& plan, std::size_t name) {
   if (!plan.reading_calls.empty() && name > plan.scalars.bindings.size()) {
     // Reading observations are single-definition and densely numbered.
     const auto& output = plan.scalars.call_outputs[name - plan.scalars.bindings.size() - 1];
-    return (output.forwarded ? "x" : output.bits == 32 ? "word_w" : "base_x") + to_string(output.reg) +
+    return (output.scalar_observation ? "x" : output.bits == 32 ? "word_w" : "base_x") + to_string(output.reg) +
            "_after_call" + to_string(output.site + 1);
   }
   // A selection can reuse one arm's ID for a synthetic join with an entry value.

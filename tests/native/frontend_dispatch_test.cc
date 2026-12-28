@@ -598,6 +598,12 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("length_reload", "blr x3\nldr w4,[x6]\nldr x0,[x6,#8]\nlsl x1,x4,#4\nret") +
       Function("length_product", "add w4,w1,w1,lsl #1\nubfiz x1,x4,#4,#32\nblr x3\nret") +
       Function("wide_product", "add x4,x1,x1,lsl #1\nlsl x1,x4,#4\nblr x3\nret") +
+      Function("reply_compare", "blr x3\ncmp w21,#8\nb.hs 1f\nmov w0,w21\n1: ret") +
+      Function("reply_range", "blr x3\ncbz w0,1f\nmov w1,w21\nsub x2,x8,x21\n1: ret") +
+      Function("reply_range_split", "blr x3\nmov w1,w21\nblr x4\nsub x2,x8,x21\nret") +
+      Function("reply_range_merge", "cbz w0,1f\nblr x3\nb 2f\n1: blr x4\n"
+               "2: mov w1,w21\nsub x2,x8,x21\nret") +
+      Function("reply_range_bypass", "cbz w0,1f\nblr x3\n1: mov w1,w21\nsub x2,x8,x21\nret") +
       Function("reply_bases", "1: blr x3\nstr x0,[x19]\nstr x1,[x20]\n"
                "str x0,[x19,#8]\nstr x1,[x20,#16]\ncbnz w2,1b\nret") +
       Function("reply_changed", "blr x3\nstr x0,[x19],#8\nstr x1,[x19]\nret") +
@@ -924,6 +930,17 @@ int main() {
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "length.cc", "-o", "length.o"});
   RunChecked({compiler, "length.o", "-o", "length"});
   RunChecked({"./length"});
+  const auto comparison = read_view("reply_compare");
+  Require(comparison.find("u32(x21_after_call1) < 8u") != string::npos ||
+          comparison.find("u32(x21_after_call1) >= 8u") != string::npos, comparison);
+  const auto range = read_view("reply_range");
+  Require(range.find("const u64 x21_after_call1 = s.x21;") != string::npos &&
+          range.find("s.x1 = u32(x21_after_call1);") != string::npos &&
+          range.find("s.x8 - x21_after_call1") != string::npos, range);
+  for (auto name : {"reply_range_split", "reply_range_merge", "reply_range_bypass"}) {
+    const auto view = read_view(name);
+    Require(view.find("x21_after_call") == string::npos, view);
+  }
   const auto bases = read_view("reply_bases");
   Require(bases.find("const u64 base_x19_after_call1 = s.x19;") != string::npos &&
           bases.find("const u64 base_x20_after_call1 = s.x20;") != string::npos &&
