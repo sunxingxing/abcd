@@ -802,17 +802,31 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (facts.CoversTerminalFaults()) {
                 // Conditional on the same dynamic environment and ordered
                 // memory primitives. No successful-access premise here.
-                boundary["terminal_fault_relation"] = {
-                    {"scope", "open_adapter_only"}, {"kind", "conditional_trace_with_terminal_faults"},
+                const auto trace = [&](const char* kind, const char* resume) {
+                  Json relation = {
+                    {"scope", "open_adapter_only"}, {"kind", kind},
                     {"requires", {"equal_entry_state", "fixed_image", "faithful_local_primitives",
-                                  "same_dynamic_replies_and_effects", "normal_resume_at_link",
+                                  "same_dynamic_replies_and_effects", resume,
                                   "same_ordered_memory_replies", "synchronous_fault_before_step_commit",
                                   "nonmutating_observer", "no_local_handlers"}},
                     {"observes", {"ordered_requests", "shared_state", "return_target", "tail_transfer",
                                   "propagated_completion", "fault_pc_and_ordinal", "completed_store_prefix"}}};
-                vector_precondition(boundary.at("terminal_fault_relation"));
-                if (paths.vector_access_sites)
-                  boundary.at("terminal_fault_relation")["observes"].push_back("vector_denial_before_effects");
+                  vector_precondition(relation);
+                  if (paths.vector_access_sites)
+                    relation["observes"].push_back("vector_denial_before_effects");
+                  return relation;
+                };
+                boundary["terminal_fault_relation"] =
+                    trace("conditional_trace_with_terminal_faults", "normal_resume_at_link");
+                if (has_ordinary_call && facts.CoversRedirectPrefix()) {
+                  // Same local obligations, but an explicit reply determines
+                  // whether the trace resumes or ends at the handoff.
+                  auto& prefix_relation = boundary["redirect_prefix_relation"];
+                  prefix_relation = trace("conditional_trace_to_redirect", "explicit_destination_on_each_resume");
+                  prefix_relation["requires"].push_back("faithful_redirect_handoff");
+                  prefix_relation["observes"].push_back("redirect_pc_destination_and_shared_state");
+                  prefix_relation["ends_before"] = "execution_at_redirect_destination";
+                }
               }
               if (facts.CoversOrderedMemory()) {
                 row["semantic_verification"]["call_boundary"]["local_fault_relation"] = {

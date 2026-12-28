@@ -399,6 +399,11 @@ void RedirectedCalls(const string& cli, const string& compiler) {
   const auto& dispatch = manifest.at("open_dispatch");
   Require(dispatch.at("entries") == 2 && dispatch.at("miss") == "unchanged_state", dispatch.dump());
   Require(rows.at("unchecked").contains("open_adapter"), "negative control missing");
+  for (const auto* name : {"origin", "landing", "unchecked"}) {
+    const auto& boundary = rows.at(name).at("semantic_verification").at("call_boundary");
+    Require(boundary.contains("redirect_prefix_relation") == (std::string_view(name) != "unchecked"),
+            boundary.dump());
+  }
   string addresses;
   for (const auto* name : {"origin", "divert", "landing", "reply", "entry", "unchecked"})
     addresses += string("constexpr u64 ") + name + " = " + rows.at(name).at("va").dump() + "ull;\n";
@@ -415,18 +420,24 @@ struct State {
 struct Environment {
   unsigned calls=0, redirects=0, returns=0;
   u64 next=origin;
-  struct Reply { bool resumed; u64 destination; };
+  unsigned reads=0;
+  struct Destination {
+    u64 value;
+    unsigned& reads;
+    operator u64() const { ++reads; return value; }
+  };
+  struct Reply { bool resumed; Destination destination; };
   Reply call_with_resume(State& s, u64 pc, u64 target) {
     if (s.x30 != pc+4 || next || returns) throw 2;
     if (++calls == 1 && pc == origin+4 && target == divert) {
       s.memory = s.x19 = 23;
       s.x3 = reply;
-      return {true, landing};
+      return {true, {landing, reads}};
     }
     if (calls != 2 || pc != landing+4 || target != reply || s.x6 != origin+8) throw 3;
     s.x30 = 123;
     s.x19 += 4;
-    return {true, pc+4};
+    return {true, {pc+4, reads}};
   }
   void redirect(State&, u64 pc, u64 dest) {
     if (++redirects != 1 || pc != origin+4 || dest != landing) throw 4;
@@ -450,7 +461,7 @@ int main() {
     env.next = 0;
     if (!dispatch(s, env, destination)) return 2;
   }
-  if (env.redirects != 1 || env.returns != 1 || s.memory != 23 || s.x0 != 50 ||
+  if (env.reads != 2 || env.redirects != 1 || env.returns != 1 || s.memory != 23 || s.x0 != 50 ||
       s.x6 != origin+8 || s.x7 != 123 || s.x19 != 27 || s.x30 != complete) return 3;
   const u64 words[]{s.memory, s.x0, s.x6, s.x7, s.x19, s.x30};
   for (auto word : words)

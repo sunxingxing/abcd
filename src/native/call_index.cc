@@ -1031,6 +1031,7 @@ void CallIndex::ReadControl(std::size_t index, const Flow& flow,
         evidence.verification.open_paths = open.paths;
         evidence.verification.open_completions_verified =
             open.completions_verified && !functions_[index].exceptions;
+        evidence.verification.open_redirect_verified = open.redirect_verified;
       }
       evidence.open_body = std::move(source->text);
     }

@@ -49,6 +49,21 @@ inline constexpr RequestStep tail_request[] = {RequestStep::kTailOnState};
 static_assert(ValidRequestOrder(ordinary_request, false));
 static_assert(ValidRequestOrder(tail_request, true));
 
+// Only the destination-aware protocol certifies an exit to a different
+// address. Stopping must not read a destination, and forwarding the state
+// to another entry must never fall through to the local continuation.
+enum class ResumeStep { kRequest, kStop, kCaptureDestination, kContinueAtLink, kRedirect, kExit };
+inline constexpr ResumeStep resume_steps[] = {
+    ResumeStep::kRequest, ResumeStep::kStop, ResumeStep::kCaptureDestination,
+    ResumeStep::kContinueAtLink, ResumeStep::kRedirect, ResumeStep::kExit};
+constexpr bool ValidResumeOrder(std::span<const ResumeStep> steps) {
+  return invoke_exit.Matches(ir::CallTransfer::kOrdinary) && steps.size() == 6 &&
+         steps[0] == ResumeStep::kRequest && steps[1] == ResumeStep::kStop &&
+         steps[2] == ResumeStep::kCaptureDestination && steps[3] == ResumeStep::kContinueAtLink &&
+         steps[4] == ResumeStep::kRedirect && steps[5] == ResumeStep::kExit;
+}
+static_assert(ValidResumeOrder(resume_steps));
+
 // Re-encode the request independently of the decoded graph and resolved
 // addresses. A match establishes the transfer for any common incoming
 // register state, not equality of the states reaching this instruction.

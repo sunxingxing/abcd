@@ -1532,10 +1532,17 @@ void TestOpenControlReplay() {
     result.open_body = "adapter";
     CHECK(result.HasOpenRelation() && !proof.closed);
     CHECK(result.CoversTerminalFaults() && result.CoversOrderedMemory());
+    CHECK(!result.CoversRedirectPrefix());
+    proof.open_redirect_verified = true;
+    CHECK(result.CoversRedirectPrefix() && !proof.closed);
+    proof.open_paths.tails = proof.open_paths.requests;
+    CHECK(!result.CoversRedirectPrefix());
+    proof.open_paths = complete;
     CHECK(!result.CanDispatchOpenEntry());
     proof.unique_open_entry = true;
     CHECK(result.CanDispatchOpenEntry());
     --proof.open_paths.ordered_fault_steps;
+    CHECK(!result.CoversRedirectPrefix());
     CHECK(!result.CanDispatchOpenEntry());
     CHECK(result.HasOpenRelation() && !result.CoversTerminalFaults() && !result.CoversOrderedMemory());
     proof.open_paths = complete;
@@ -1639,6 +1646,13 @@ void TestOpenControlReplay() {
     static_assert(!arm64::ValidRequestOrder(repeated, false));
     static_assert(!arm64::ValidRequestOrder(arm64::ordinary_request, true));
     static_assert(!arm64::ValidRequestOrder(arm64::tail_request, false));
+    using R = arm64::ResumeStep;
+    constexpr R premature[]{R::kRequest, R::kCaptureDestination, R::kStop,
+                            R::kContinueAtLink, R::kRedirect, R::kExit};
+    constexpr R twice[]{R::kRequest, R::kStop, R::kCaptureDestination,
+                        R::kContinueAtLink, R::kRedirect, R::kRedirect};
+    static_assert(!arm64::ValidResumeOrder(premature) && !arm64::ValidResumeOrder(twice));
+    static_assert(!arm64::ValidResumeOrder(std::span(arm64::resume_steps).first(5)));
     using enum ir::CallRoute;
     static_assert(!arm64::invoke_exit.Matches(ir::CallTransfer::kTail));
     static_assert(!ir::CallRoutes{kResume, kFault, kUnwind, kStop}.Matches(ir::CallTransfer::kOrdinary));

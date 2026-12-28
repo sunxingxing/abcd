@@ -590,6 +590,22 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
               "invalid memory trace counts");
       Require(bool(results >> redirects) && redirects == calls, "missing redirect trials");
       const auto& adapter = record.at("open_adapter");
+      const auto& boundary = record.at("semantic_verification").at("call_boundary");
+      Require(boundary.contains("redirect_prefix_relation") == (calls != 0),
+              symbol + ": unexpected redirect proof coverage");
+      if (calls) {
+        const auto& prefix = boundary.at("redirect_prefix_relation");
+        const auto& requirements = prefix.at("requires");
+        Require(prefix.at("kind") == "conditional_trace_to_redirect" &&
+                prefix.at("scope") == "open_adapter_only" &&
+                prefix.at("ends_before") == "execution_at_redirect_destination" &&
+                std::ranges::count(requirements, "explicit_destination_on_each_resume") == 1 &&
+                std::ranges::count(requirements, "faithful_redirect_handoff") == 1 &&
+                std::ranges::count(requirements, "normal_resume_at_link") == 0 &&
+                std::ranges::count(boundary.at("terminal_fault_relation").at("requires"),
+                                   "normal_resume_at_link") == 1 &&
+                boundary.at("equivalence") == "unverified", prefix.dump());
+      }
       Require(adapter.contains("resume_protocol") == (calls != 0), "unexpected resume protocol");
       if (calls) {
         const auto& protocol = adapter.at("resume_protocol");

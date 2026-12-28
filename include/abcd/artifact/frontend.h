@@ -678,6 +678,7 @@ struct SemanticVerification {
   bool open_control_verified = false;
   bool open_requests_verified = false;
   bool open_completions_verified = false;
+  bool open_redirect_verified = false;
   // Ownership in the complete fixed image, including refused ranges.
   bool unique_open_entry = false;
   OpenEntryEvidence open_entry{};
@@ -724,6 +725,13 @@ struct RecoveryEvidence {
   }
   bool CanDispatchOpenEntry() const {
     return verification.unique_open_entry && CoversTerminalFaults();
+  }
+  // Conditional on an explicit resume destination for each ordinary
+  // call. The observation stops before executing the redirected entry.
+  bool CoversRedirectPrefix() const {
+    const auto& paths = verification.open_paths;
+    return verification.open_redirect_verified && paths.requests > paths.tails &&
+           CoversTerminalFaults();
   }
 };
 
