@@ -667,6 +667,7 @@ struct OpenPathEvidence {
   // Execution permission must be checked on every dynamic visit.
   std::size_t vector_access_sites = 0;
   std::size_t floating_sites = 0;
+  std::size_t packed_floating_sites = 0;
   std::size_t landing_checks = 0;
   std::size_t terminal_traps = 0;
   std::size_t ordered_accesses = 0;

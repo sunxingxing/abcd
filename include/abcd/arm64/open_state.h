@@ -235,8 +235,10 @@ inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
   }
   if (op.op == Op::kBitMove) return MatchesBitMove(word, op);
   if (op.op == Op::kBroadcast) return MatchesBroadcast(word, op);
-  if (op.element_bits)
-    return ScalarFloatingStep(op) ? MatchesScalarFloating(word, op) : MatchesPackedInteger(word, op);
+  if (PackedFloatingBinary(op)) return MatchesPackedFloatingBinary(word, op);
+  if (PackedPrecisionChange(op)) return MatchesPrecisionChange(word, op);
+  if (ConversionLanes(op)) return MatchesConversionLanes(word, op);
+  if (op.element_bits) return MatchesPackedInteger(word, op);
   if ((word & 0x7f000000u) == 0x1e000000u) return MatchesScalarFloating(word, op);
   if ((word & 0x1f000000u) == 0x10000000u)
     return pc && !op.flags && op.GeneralData() && MatchesAddress(word, op, *pc);
@@ -465,11 +467,11 @@ class OpenStateChecks {
     if (order_.Consume(site)) MarkLocal(site, true);
     return event;
   }
-  // Access permission precedes both bit transfers and scalar arithmetic.
+  // Access permission precedes both bit transfers and floating arithmetic.
   // The latter additionally needs the floating status and trap contract.
   static bool NeedsVectorAccess(const native::Operation& op) {
     return op.op == native::Op::kBitMove || op.op == native::Op::kBroadcast ||
-           PackedIntegerStep(op) || ScalarFloatingStep(op) ||
+           PackedIntegerStep(op) || FloatingStep(op) ||
            (!op.GeneralData() && OpenMemoryOrder::Supports(op));
   }
   void Record(std::size_t site, const OpenMemoryOrder* memory = nullptr,
@@ -486,10 +488,10 @@ class OpenStateChecks {
     if (memory && (!pc || !memory->At(*pc))) return;
     if (vector_check && (vector_check != pc || !NeedsVectorAccess(op))) return;
     if (!vector_check && ((memory && NeedsVectorAccess(op)) || PackedIntegerStep(op) ||
-                         ScalarFloatingStep(op))) return;
+                         FloatingStep(op))) return;
     if (MatchesStateStep(Word(site), op, pc, image_function_)) {
       MarkLocal(site, false, vector_check.has_value(), memory && memory->Ordered());
-      steps_[site].floating_checked = vector_check && ScalarFloatingStep(op);
+      steps_[site].floating_checked = vector_check && FloatingStep(op);
     }
   }
   // Bind the landing policy to the physical PC. Its outcome depends on

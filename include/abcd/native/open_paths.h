@@ -115,7 +115,10 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
       };
       update(result.matched);
       if (checked) update(result.vector_access_sites);
-      if (step.floating_checked) update(result.floating_sites);
+      if (step.floating_checked) {
+        update(result.floating_sites);
+        if (op.element_bits && op.bits > op.element_bits) update(result.packed_floating_sites);
+      }
       if (op.op == Op::kCall || op.op == Op::kTailCall) {
         update(result.requests);
         if (op.op == Op::kTailCall) update(result.tails);

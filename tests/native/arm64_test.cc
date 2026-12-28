@@ -1559,7 +1559,17 @@ void TestOpenOperandEvidence() {
     op.indexed_right = true;
     CHECK(!MatchesStateStep(word, op));
   }
-  for (auto word : {0x0f3f54a5u, 0x0f300400u, 0x2e303800u, 0x5ef1b800u, 0x2e30a800u,
+  for (auto word : {0x2eb71f10u, 0x6ee21c20u, 0x2e621c20u}) {
+    auto op = decode(word);
+    op.extra ^= 1;
+    CHECK(!MatchesStateStep(word, op));
+  }
+  for (auto word : {0x2eb71f10u, 0x6ee21c20u, 0x2e621c20u, 0x2e254202u, 0x4ea26020u,
+                    0x2f20a421u, 0x0f10a462u, 0x4f0fa420u, 0x4f819000u, 0x4fd99842u,
+                    0x0e616800u, 0x4e616820u, 0x0e617820u, 0x4e617820u,
+                    0x6e62dc21u, 0x2e22fc20u, 0x4ee2d420u, 0x0e22d420u,
+                    0x6e61d821u, 0x0e21d862u, 0x4ea1b820u, 0x0fba9821u,
+                    0x0f3f54a5u, 0x0f300400u, 0x2e303800u, 0x5ef1b800u, 0x2e30a800u,
                     0x0ea098a5u, 0x0e612821u, 0x4eb1b800u, 0x2e27c0d0u}) {
     auto op = decode(word);
     CHECK(MatchesStateStep(word, op));
@@ -1854,6 +1864,14 @@ void TestOpenControlReplay() {
           float_path.vector_access_sites == 1);
     const auto float_lost = solve(float_loop, 3, false, true);
     CHECK(!float_lost.floating_sites && !float_lost.vector_access_sites && !float_lost.requests);
+    const auto packed_loop = {0xd2800021u, 0xd63f0060u, 0x4f819000u, 0x8b0000c6u,
+                              0xb5ffffa2u, 0xd65f03c0u};
+    CHECK(!solve(packed_loop, SIZE_MAX).Covers(1));
+    const auto packed_path = solve(packed_loop, SIZE_MAX, false, true);
+    CHECK(packed_path.Covers(1) && packed_path.packed_floating_sites == 1 &&
+          packed_path.floating_sites == 1 && !float_path.packed_floating_sites);
+    const auto packed_lost = solve(packed_loop, 3, false, true);
+    CHECK(!packed_lost.packed_floating_sites && !packed_lost.floating_sites && !packed_lost.requests);
     const auto landing_loop = {0xd2800021u, 0xd63f0060u, 0xd503245fu, 0x8b0000c6u,
                                0xb5ffffa2u, 0xd65f03c0u};
     CHECK(solve(landing_loop, SIZE_MAX).landing_checks == 1);

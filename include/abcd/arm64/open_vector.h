@@ -71,7 +71,10 @@ inline bool PackedIntegerStep(const native::Operation& op) {
   if (op.lane_pattern == LanePattern::kReduction)
     return !op.immediate && (op.op == kAdd || op.op == kMaxSigned || op.op == kMaxUnsigned ||
                              op.op == kMinSigned || op.op == kMinUnsigned);
-  if (op.lane_pattern == LanePattern::kWiden) return !op.immediate && op.op == kMultiply;
+  if (op.lane_pattern == LanePattern::kWiden)
+    return !op.immediate && (op.op == kMultiply || op.op == kLsl);
+  if (op.lane_pattern == LanePattern::kNarrowHigh)
+    return !op.immediate && (op.op == kAdd || op.op == kSub);
   if (op.lane_pattern != LanePattern::kIndependent) return false;
   if (op.input_element_bits) return !op.immediate && op.op == kNarrow;
   if (op.immediate) return op.op == kLessSignedMask || op.op == kEqualMask || op.op == kShiftLanes;
@@ -92,10 +95,22 @@ inline bool PackedIntegerStep(const native::Operation& op) {
 inline bool MatchesPackedInteger(std::uint32_t word, const native::Operation& op) {
   using enum native::Op;
   using enum native::RegisterView;
-  if (!PackedIntegerStep(op) || op.flags || op.dst != (word & 31) ||
-      op.left != ((word >> 5) & 31)) return false;
+  if (!PackedIntegerStep(op) || op.flags || op.dst != (word & 31)) return false;
   const bool wide = word & (1u << 30);
   const unsigned width = wide ? 128 : 64;
+  const unsigned first = (word >> 5) & 31, second = (word >> 16) & 31;
+  if (op.op == kBitSelect) {
+    if ((word & 0xbf20fc00u) != 0x2e201c00u || op.element_bits != 8 || op.bits != width ||
+        op.left_view != kVectorFull || op.data_view != kVectorFull) return false;
+    // The lifted expression is extra ? left : right, independently per bit.
+    switch ((word >> 22) & 3) {
+      case 1: return op.extra == op.dst && op.left == first && op.right == second;
+      case 2: return op.extra == second && op.left == first && op.right == op.dst;
+      case 3: return op.extra == second && op.left == op.dst && op.right == first;
+      default: return false;
+    }
+  }
+  if (op.left != first) return false;
   if (op.op == kInsertLane || op.op == kExtractLane) {
     const auto field = (word >> 16) & 31;
     if ((word & 0x9fe08400u) != 0x0e000400u || !(field & 15)) return false;
@@ -116,11 +131,24 @@ inline bool MatchesPackedInteger(std::uint32_t word, const native::Operation& op
   }
   const unsigned element = 8u << ((word >> 22) & 3);
   if (op.left_view != kVectorFull) return false;
+  if (op.lane_pattern == native::LanePattern::kNarrowHigh)
+    return (word & 0x9f20dc00u) == 0x0e204000u && element < 64 &&
+           op.op == ((word & 0x2000) ? kSub : kAdd) && op.right == second &&
+           op.round_shift == bool(word & (1u << 29)) && op.bits == 64 &&
+           op.data_view == (wide ? kVectorHigh : kVectorLow) &&
+           op.element_bits == element && op.input_element_bits == 2 * element;
   if (op.op == kNarrow)
     return (word & 0xbf3ffc00u) == 0x0e212800u && element < 64 && op.bits == 64 &&
            op.data_view == (wide ? kVectorHigh : kVectorLow) && !op.distance && !op.round_shift &&
            op.element_bits == element && op.input_element_bits == 2 * element;
   if (op.data_view != kVectorFull) return false;
+  if (op.op == kLsl) {
+    const unsigned input = op.input_element_bits;
+    return (word & 0x9f80fc00u) == 0x0f00a400u && op.bits == 128 &&
+           (input == 8 || input == 16 || input == 32) && op.element_bits == 2 * input &&
+           op.upper_half == wide && op.unsigned_integer == bool(word & (1u << 29)) &&
+           op.distance < input && ((word >> 16) & 127) == input + op.distance;
+  }
   if (op.lane_pattern == native::LanePattern::kWiden)
     return (word & 0x9f20fc00u) == 0x0e20c000u && element < 64 && op.bits == 128 &&
            op.upper_half == wide && op.unsigned_integer == bool(word & (1u << 29)) &&
@@ -181,10 +209,6 @@ inline bool MatchesPackedInteger(std::uint32_t word, const native::Operation& op
     return (word & 0xbfe08400u) == 0x2e000000u && op.element_bits == 8 &&
            op.distance < width / 8 && op.distance == ((word >> 11) & 15);
   if ((word & 0x9f20fc00u) == 0x0e201c00u) {
-    // BSL uses the old destination as mask. BIT and BIF instead
-    // normalize a source as the mask and need their own register proof.
-    if (op.op == kBitSelect)
-      return (word & 0x20c00000u) == 0x20400000u && op.extra == op.dst && op.element_bits == 8;
     constexpr native::Op logic[]{kAnd, kAndNot, kOr, kOrNot, kXor};
     const unsigned kind = ((word >> 27) & 4) | ((word >> 22) & 3);
     return op.element_bits == 8 && kind < std::size(logic) && op.op == logic[kind];

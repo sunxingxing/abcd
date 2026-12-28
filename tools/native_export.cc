@@ -1062,6 +1062,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 if (paths.floating_sites) {
                   relation["requires"].push_back("same_effective_fpcr_fpsr_standard_scalar_mode_each_visit");
                   relation["requires"].push_back("same_terminal_fp_trap_at_vector_access_pc");
+                  if (paths.packed_floating_sites)
+                    relation["requires"].push_back("same_low_to_high_fp_lane_traps_before_vector_commit");
                 }
               };
               boundary["local_exits"] = {{"ordered_fault_steps", paths.ordered_fault_steps},
@@ -1070,6 +1072,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                          {"unresolved_instructions", paths.unresolved_local_exits}};
               if (paths.floating_sites)
                 boundary["local_exits"]["floating_sites"] = paths.floating_sites;
+              if (paths.packed_floating_sites)
+                boundary["local_exits"]["packed_floating_sites"] = paths.packed_floating_sites;
               if (paths.data_barriers)
                 boundary["local_exits"]["data_barriers"] = paths.data_barriers;
               if (paths.ordered_accesses)
@@ -1517,6 +1521,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   {"vector_access_sites", paths.vector_access_sites},
                   {"requires_supervisor", leaf->requires_supervisor}});
               if (paths.floating_sites) leaf_proofs.back()["floating_sites"] = paths.floating_sites;
+              if (paths.packed_floating_sites)
+                leaf_proofs.back()["packed_floating_sites"] = paths.packed_floating_sites;
               if (paths.data_barriers) leaf_proofs.back()["data_barriers"] = paths.data_barriers;
               if (paths.ordered_accesses) leaf_proofs.back()["ordered_accesses"] = paths.ordered_accesses;
               if (paths.monitor_steps) leaf_proofs.back()["monitor_steps"] = paths.monitor_steps;

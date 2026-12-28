@@ -152,23 +152,28 @@ int main() {
 }
 
 void FloatingEvents(const string& cli, const string& compiler, const string& include) {
-  Assemble("float_events", Function("probe", "blr x3\nscvtf s1,w0\nfcvt d2,s1\n"
+  Assemble("float_events", Function("probe", "blr x3\nfmul v0.4s,v0.4s,v0.s[1]\n"
+                                            "ucvtf v8.2d,v8.2d\nfmul v8.2d,v8.2d,v8.2d\n"
+                                            "fcvtn v8.2s,v8.2d\nfcvtl v8.2d,v8.2s\nscvtf s1,w0\nfcvt d2,s1\n"
                                             "fdiv d4,d2,d5\nfcmpe d4,d6\nfcsel d3,d4,d5,eq\n"
                                             "fccmpe d4,d7,#4,ne\nfcvtzs x0,d4\nret"));
   RunChecked({"aarch64-linux-gnu-ld", "-shared", "float_events.o", "-o", "float_events.so"});
   const auto entries = Export(cli, "float_events.so", "float-out", 3);
   const auto& row = entries.at(0);
   const auto& boundary = row.at("semantic_verification").at("call_boundary");
-  Require(boundary.at("local_exits").at("floating_sites") == 7 &&
-          boundary.at("local_exits").at("vector_access_sites") == 7 &&
+  Require(boundary.at("local_exits").at("floating_sites") == 12 &&
+          boundary.at("local_exits").at("packed_floating_sites") == 5 &&
+          boundary.at("local_exits").at("vector_access_sites") == 12 &&
+          std::ranges::count(boundary.at("terminal_fault_relation").at("requires"),
+                             "same_low_to_high_fp_lane_traps_before_vector_commit") == 1 &&
           std::ranges::count(boundary.at("terminal_fault_relation").at("requires"),
                              "same_terminal_fp_trap_at_vector_access_pc") == 1, boundary.dump());
   const auto body = Read(fs::path("float-out") / row.at("open_adapter").at("path").get<string>());
-  Write("float_events.cc", "#include \"abcd/arm64/floating.h\"\nusing u64 = unsigned long long; using u32 = unsigned;\n"
+  Write("float_events.cc", "#include \"abcd/native/vector.h\"\n#include \"abcd/arm64/floating.h\"\nusing u64 = unsigned long long; using u32 = unsigned;\n"
         "constexpr u64 base = 0x200000000ull + " + row.at("va").dump() + "ull;\n" + R"(
 struct State {
   u64 x0=0, x3=77, x30=0;
-  std::array<u64,2> vectors[8]{};
+  std::array<u64,2> vectors[9]{};
   unsigned fpcr=0, fpsr=0;
   bool n=true, z=false, c=false, v=true;
   void fp_trap(unsigned bit) { throw bit; }
@@ -181,6 +186,8 @@ struct Env {
   bool call(State& s, u64 pc, u64 target) {
     if (pc!=base || target!=77) throw 1;
     s.x0=mode==4 ? 16777217 : 5;
+    s.vectors[8]={3,5};
+    s.vectors[0]={0x400000003f800000ull,mode==6 ? 0x7f80000140400000ull : 0x4080000040400000ull};
     s.vectors[4]={11,12};
     s.vectors[5][0]=mode==1 ? 0 : 0x4000000000000000ull;
     s.vectors[6][0]=mode==2 ? 0x7ff8000000000001ull : 0x4004000000000000ull;
@@ -193,7 +200,7 @@ struct Env {
   }
   void check_vector_access(const State&, u64 pc) {
     if (pc!=base+4*++sites) throw 2;
-    if (mode==5 && sites==3) throw 64u;
+    if (mode==5 && sites==8) throw 64u;
   }
   void return_to(State&, u64 pc) {
     if (pc!=base+4) throw 3;
@@ -204,22 +211,26 @@ void run(State& s, Env& env) {
 )" + body + R"(
 }
 int main() {
-  for (unsigned mode=0; mode<6; ++mode) {
+  for (unsigned mode=0; mode<7; ++mode) {
     State s;
     Env env{mode};
     try {
       run(s,env);
-      if (!env.returned || env.sites!=7 || s.fpsr!=0x8000010 || s.vectors[4][1]) return 1;
+      if (s.vectors[0][0]!=0x4080000040000000ull || s.vectors[0][1]!=0x4100000040c00000ull) return 9;
+      if (s.vectors[8][0]!=0x4022000000000000ull || s.vectors[8][1]!=0x4039000000000000ull) return 11;
+      if (!env.returned || env.sites!=12 || s.fpsr!=0x8000010 || s.vectors[4][1]) return 1;
       if (!mode && (s.x0!=2 || !s.z || s.c || s.n || s.v)) return 2;
       if (mode==4 && (s.vectors[1][0]!=0x4b800001 || s.x0!=8388609 || s.z || !s.c || s.n || s.v)) return 3;
       if (mode!=0 && mode!=4) return 4;
       if (s.vectors[3][0]!=s.vectors[mode ? 5 : 4][0] || s.vectors[3][1]) return 8;
     } catch (unsigned bit) {
-      constexpr unsigned expected[]{0,2,1,16,0,64}, sites[]{0,3,4,7,0,3};
+      constexpr unsigned expected[]{0,2,1,16,0,64,1}, sites[]{0,8,9,12,0,8,1};
+      if (mode==6 && (s.vectors[0][0]!=0x400000003f800000ull ||
+                      s.vectors[0][1]!=0x7f80000140400000ull)) return 10;
       if (!bit || bit!=expected[mode] || env.sites!=sites[mode] || env.returned ||
           s.x0!=5 || s.fpsr!=0x8000000) return 5;
       if (mode==3 ? (!s.z || s.c || s.n || s.v) : (s.z || s.c || !s.n || !s.v)) return 6;
-      if (env.sites==3 && (s.vectors[4][0]!=11 || s.vectors[4][1]!=12)) return 7;
+      if (env.sites==8 && (s.vectors[4][0]!=11 || s.vectors[4][1]!=12)) return 7;
     }
   }
 }

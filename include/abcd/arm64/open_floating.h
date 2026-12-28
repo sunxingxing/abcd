@@ -6,12 +6,13 @@
 #include "abcd/native/operation.h"
 
 namespace abcd::arm64 {
-// Standard scalar operations, including a single SIMD lane with the same
-// exception contract. Packed arithmetic needs a separate lane-order proof.
+inline bool ConversionLanes(const native::Operation& op) {
+  return (op.element_bits == 32 || op.element_bits == 64) &&
+         (op.op == native::Op::kIntegerToFloat || op.op == native::Op::kFloatToInteger);
+}
+
 inline bool ScalarFloatingStep(const native::Operation& op) {
-  if (op.bits != 32 && op.bits != 64) return false;
-  if (op.element_bits) return op.element_bits == op.bits &&
-      (op.op == native::Op::kIntegerToFloat || op.op == native::Op::kFloatToInteger);
+  if (op.element_bits || (op.bits != 32 && op.bits != 64)) return false;
   using enum native::Op;
   switch (op.op) {
     case kFloatAbs:
@@ -37,6 +38,89 @@ inline bool ScalarFloatingStep(const native::Operation& op) {
     default:
       return false;
   }
+}
+
+inline bool PackedFloatingBinary(const native::Operation& op) {
+  using enum native::Op;
+  return (op.op == kFloatMultiply || (!op.indexed_right &&
+          (op.op == kFloatDivide || op.op == kFloatAdd || op.op == kFloatSubtract))) &&
+         (op.element_bits == 32 || op.element_bits == 64) &&
+         op.lane_pattern == native::LanePattern::kIndependent;
+}
+
+inline bool PackedPrecisionChange(const native::Operation& op) {
+  return op.op == native::Op::kFloatConvert && op.element_bits &&
+         op.lane_pattern == native::LanePattern::kIndependent;
+}
+
+inline bool MatchesPrecisionChange(std::uint32_t word, const native::Operation& op) {
+  using enum native::RegisterView;
+  if (!PackedPrecisionChange(op) || (word & 0xbfffec00u) != 0x0e616800u ||
+      op.indexed_right || op.immediate || op.flags || op.rounding != native::Rounding::kCurrent ||
+      op.left_view != kVectorFull || op.left != ((word >> 5) & 31) || op.dst != (word & 31))
+    return false;
+  const bool upper = word & (1u << 30);
+  if (word & 0x1000)
+    return op.bits == 128 && op.input_element_bits == 32 && op.element_bits == 64 &&
+           op.upper_half == upper && op.data_view == kVectorFull;
+  return op.bits == 64 && op.input_element_bits == 64 && op.element_bits == 32 &&
+         !op.upper_half && op.data_view == (upper ? kVectorHigh : kVectorLow);
+}
+
+inline bool FloatingStep(const native::Operation& op) {
+  return ScalarFloatingStep(op) || PackedFloatingBinary(op) ||
+         ConversionLanes(op) || PackedPrecisionChange(op);
+}
+
+// SelectedLane snapshots the multiplier before MapLanes visits low to high.
+// BuildLanes stages the whole result until the last exception check returns.
+inline bool MatchesPackedFloatingBinary(std::uint32_t word, const native::Operation& op) {
+  using enum native::RegisterView;
+  if (!PackedFloatingBinary(op) ||
+      op.immediate || op.flags || op.input_element_bits || op.left_extension.width ||
+      op.right_extension.width || op.data_view != kVectorFull || op.left_view != kVectorFull ||
+      op.dst != (word & 31) || op.left != ((word >> 5) & 31) ||
+      op.right != ((word >> 16) & 31)) return false;
+  const unsigned width = (word & (1u << 30)) ? 128 : 64;
+  const unsigned high = (word >> 11) & 1, low = (word >> 21) & 1;
+  if (op.bits != width) return false;
+  if (!op.indexed_right) {
+    if (op.element_bits != ((word & (1u << 22)) ? 64 : 32) || width <= op.element_bits)
+      return false;
+    switch (word & 0xbfa0fc00u) {
+      case 0x2e20dc00u: return op.op == native::Op::kFloatMultiply;
+      case 0x2e20fc00u: return op.op == native::Op::kFloatDivide;
+      case 0x0e20d400u: return op.op == native::Op::kFloatAdd;
+      case 0x0ea0d400u: return op.op == native::Op::kFloatSubtract;
+      default: return false;
+    }
+  }
+  if ((word & 0xbf80f400u) != 0x0f809000u) return false;
+  if (word & (1u << 22))
+    return width == 128 && !low && op.element_bits == 64 && op.source_lane == high;
+  return op.element_bits == 32 && op.source_lane == 2 * high + low;
+}
+
+inline bool MatchesConversionLanes(std::uint32_t word, const native::Operation& op) {
+  using enum native::RegisterView;
+  using native::Rounding;
+  const unsigned width = word & (1u << 22) ? 64 : 32;
+  const bool scalar = word & (1u << 28), wide = word & (1u << 30);
+  if (!ConversionLanes(op) || op.element_bits != width || op.source_bits != width ||
+      (scalar ? !wide || op.bits != width : op.bits != (wide ? 128 : 64) || op.bits <= width) ||
+      op.left != ((word >> 5) & 31) || op.dst != (word & 31) || op.immediate || op.flags ||
+      op.left_extension.width || op.right_extension.width || op.input_element_bits ||
+      op.fractional_bits || op.data_view != kVectorFull || op.left_view != kVectorFull ||
+      op.indexed_right || op.lane_pattern != native::LanePattern::kIndependent ||
+      op.unsigned_integer != bool(word & (1u << 29))) return false;
+  // Scalar and vector forms have the same rounding fields after checking Q and scalar.
+  const auto form = word & 0x8fbffc00u;
+  if (op.op == native::Op::kIntegerToFloat)
+    return form == 0x0e21d800u && op.rounding == Rounding::kCurrent && !op.signal_inexact;
+  if (!op.signal_inexact) return false;
+  if (form == 0x0e21c800u) return op.rounding == Rounding::kNearestAway;
+  return (word & 0x8f3fec00u) == 0x0e21a800u &&
+         unsigned(op.rounding) == (((word >> 11) & 2) | ((word >> 23) & 1));
 }
 
 // Check the physical request independently of the decoder. The operand
@@ -66,19 +150,6 @@ inline bool MatchesScalarFloating(std::uint32_t word, const native::Operation& o
            op.right == second && (!op.immediate || !second);
   }
   if (op.flags || op.immediate || op.dst != (word & 31)) return false;
-  if (op.element_bits) {
-    if (op.bits != width || op.source_bits != width || op.fractional_bits ||
-        op.data_view != kVectorFull || op.left_view != kVectorFull ||
-        op.indexed_right || op.lane_pattern != native::LanePattern::kIndependent ||
-        op.unsigned_integer != bool(word & (1u << 29))) return false;
-    const auto form = word & 0xdfbffc00u;
-    if (op.op == kIntegerToFloat)
-      return form == 0x5e21d800u && op.rounding == Rounding::kCurrent && !op.signal_inexact;
-    if (!op.signal_inexact) return false;
-    if (form == 0x5e21c800u) return op.rounding == Rounding::kNearestAway;
-    return (word & 0xdf3fec00u) == 0x5e21a800u &&
-           unsigned(op.rounding) == (((word >> 11) & 2) | ((word >> 23) & 1));
-  }
   if (op.op == kIntegerToFloat || op.op == kFloatToInteger) {
     const unsigned integer = word >> 31 ? 64 : 32;
     const bool fixed = !(word & (1u << 21));
