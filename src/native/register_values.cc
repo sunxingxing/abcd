@@ -3339,6 +3339,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (op.register_target && binding.left > zero &&
           (op.op == Op::kCall || op.op == Op::kTailCall) && layout &&
           !layout->reading_calls.empty() && !layout->open_call_base) {
+        // Nominate the sealed web, including transparent Phi edges.
+        // Publication below requires exactly one response writer and
+        // rejects ordinary definitions, mixed calls and unknown roots.
+        if (observations) web(binding.left).forwarded = true;
         const auto& input = info[binding.left];
         if (!input.count && input.first != absent && can_initialize()) {
           const auto& source = *flow_.graph[input.first].operation;
@@ -3370,6 +3374,14 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // call. Tie the copy to its actual normal-edge producer even when
       // it is the only use. Never carry an observation across a Phi.
       bool response_copy = false;
+      // The visible write to an ABI input slot is meaningful even when
+      // the next callback has no known prototype. Do not publish a
+      // parameter fact or substitute the value from before the call.
+      if (observations && binding.right > zero && op.RegisterMove(roles_.zero) &&
+          op.dst != op.right && op.dst < roles_.size && (convention.inputs & (1u << op.dst))) {
+        auto& source = web(binding.right);
+        if (source.prior_copy) source.forwarded = true;
+      }
       if (layout && !layout->reading_calls.empty() && binding.right > zero &&
           op.RegisterMove(roles_.zero) && op.right == layout->reading_register &&
           op.dst != op.right) {
@@ -4325,6 +4337,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
         consumed |= std::uint32_t{1} << *call.target_register;
     }
   }
+  const auto indirect_targets = flow.calls.size() > 1 ? consumed : 0u;
   if (local_inputs) consumed |= convention.inputs;
   std::uint32_t seen_bases = 0, observed_bases = 0, forwarded = 0;
   std::uint32_t repeated_reads = 0;
@@ -4463,7 +4476,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       copied_registers |= bit;
       if (op.bits == 64) copied_inputs |= std::uint32_t{1} << op.right;
     }
-    if (local_inputs && (bit & convention.inputs) && op.RegisterMove(roles.zero) &&
+    if ((local_inputs || indirect_targets) && (bit & convention.inputs) && op.RegisterMove(roles.zero) &&
         op.right < roles.size)
       forwarded |= std::uint32_t{1} << op.right;
     repeated |= written & bit;
@@ -4536,7 +4549,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   if (layout && !layout->reading_calls.empty() && layout->reading_register < roles.size &&
       layout->reading_register != roles.zero && tails.empty() && state_calls.empty()) {
     const auto primary = std::uint32_t{1} << layout->reading_register;
-    const auto boundary = copied_registers & (seen_bases | stored_words);
+    const auto boundary = (copied_registers & (seen_bases | stored_words)) | indirect_targets;
     observations = (observed_bases | forwarded | repeated_reads | boundary | (scaled_words & stored_words)) &
                    roles.PreservedMask() & ~primary;
     written |= consumed & (primary | observations);

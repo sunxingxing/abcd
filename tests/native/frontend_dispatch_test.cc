@@ -615,6 +615,12 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("vector_split", "blr x3\nstr q19,[x19]\nblr x4\nstr q19,[x19]\nret") +
       Function("response_object", "ldr w8,[x1,#4]\nmov x19,x1\nldr w9,[x1,#8]\nblr x3\n"
                "fmov d19,xzr\nfmov d19,d19\nstur q19,[x19,#4]\nret") +
+      Function("callback_slots", "mov x19,x3\nmov w20,w2\nblr x4\nmov w1,w20\nblr x19\nret") +
+      Function("callback_overwrite", "mov x19,x3\nblr x4\nmov x19,x2\nblr x19\nret") +
+      Function("callback_latest", "blr x4\nblr x5\nblr x19\nret") +
+      Function("callback_guard", "mov x19,x3\nblr x4\ncbz x0,1f\nblr x19\n1: ret") +
+      Function("callback_bypass", "cbz x0,1f\nblr x4\n1: blr x19\nret") +
+      Function("callback_merge", "cbz w2,1f\nblr x4\nb 2f\n1: blr x5\n2: blr x19\nret") +
       Function("response_data", "mov w20,w1\nblr x3\nstr w20,[x0,#12]\nret") +
       Function("response_overwrite", "mov x19,x1\nblr x3\nfmov x19,d0\nstr q1,[x19]\nret") +
       Function("response_second", "mov x19,x1\nblr x3\nblr x4\nstr q1,[x19]\nret") +
@@ -985,6 +991,19 @@ int main() {
   Require(object.find("s.x19 = object1.address;") != string::npos &&
           object.find("const u64 base_x19_after_call4 = s.x19;") != string::npos &&
           object.find("base_x19_after_call4 + 4ull") != string::npos, object);
+  const auto slots = read_view("callback_slots");
+  Require(slots.find("const u64 x19_after_call3 = s.x19;") != string::npos &&
+          slots.find("s.x1 = u32(x20_after_call3);") != string::npos &&
+          slots.find("normal_return_of(x19_after_call3, s, site=+16)") != string::npos, slots);
+  const auto latest = read_view("callback_latest");
+  Require(latest.find("normal_return_of(x19_after_call2, s, site=+8)") != string::npos &&
+          latest.find("x19_after_call1") == string::npos, latest);
+  const auto guard = read_view("callback_guard");
+  Require(guard.find("normal_return_of(x19_after_call2, s, site=+12)") != string::npos, guard);
+  for (auto name : {"callback_overwrite", "callback_merge", "callback_bypass"}) {
+    const auto view = read_view(name);
+    Require(view.find("x19_after_call") == string::npos, view);
+  }
   const auto data = read_view("response_data");
   Require(data.find("const u64 x20_after_call2 = s.x20;") != string::npos &&
           data.find("u32(x20_after_call2)") != string::npos, data);
@@ -1165,6 +1184,48 @@ int main() {
               "-o", "response_object.o"});
   RunChecked({compiler, "response_object.o", "-o", "response_object"});
   RunChecked({"./response_object"});
+  // The environment may change both the next target and the full input
+  // register. Only the explicit W move truncates the latter.
+  Write("callback_slots.cc", R"(
+using u32 = unsigned;
+using u64 = unsigned long long;
+struct State { u64 x0{}, x1{}, x2{9}, x3{11}, x4{13}, x19{}, x20{}, x30{}; };
+static unsigned step, stop;
+State normal_return_of(u64 target, State s, unsigned at) {
+  if (++step == 1) {
+    if (at != 8 || target != 13 || s.x19 != 11 || s.x20 != 9) throw 10;
+    s.x19 = 0x100000007ull;
+    s.x20 = 0x200000005ull;
+  } else {
+    if (step != 2 || at != 16 || target != 0x100000007ull || s.x1 != 5 ||
+        s.x20 != 0x200000005ull) throw 20;
+    s.x30 = 17;
+  }
+  if (step == stop) throw 30;
+  return s;
+}
+void return_to(u64 target, State) {
+  if (target != 17 || ++step != 3) throw 40;
+}
+void run(State s) {
+  unsigned site;
+)" + slots + R"(
+}
+int main() {
+  for (stop = 0; stop < 3; ++stop) {
+    step = 0;
+    try {
+      run({});
+      if (stop || step != 3) return 1;
+    } catch (int code) {
+      if (code != 30 || step != stop) return 2;
+    }
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "callback_slots.cc", "-o", "callback_slots.o"});
+  RunChecked({compiler, "callback_slots.o", "-o", "callback_slots"});
+  RunChecked({"./callback_slots"});
   const auto replies = read_view("two_replies");
   Require(replies.find("const u64 x0_after_call1 = s.x0;") != string::npos &&
           replies.find("const u64 x0_after_call4 = s.x0;") != string::npos &&
