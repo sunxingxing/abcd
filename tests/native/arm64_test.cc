@@ -1490,6 +1490,38 @@ void TestOpenOperandEvidence() {
     CHECK(!MatchesStateStep(word ^ mask, op));
     CHECK(!MatchesStateStep(word ^ 1, op));
   }
+  for (unsigned imm = 0; imm < 256; ++imm) {
+    for (auto base : {0x1e201006u, 0x1e601006u}) {
+      const auto word = base | (imm << 13);
+      auto op = decode(word);
+      CHECK(MatchesStateStep(word, op));
+      for (unsigned bit = 0; bit < 32; ++bit)
+        CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+      op.value ^= 1;
+      CHECK(!MatchesStateStep(word, op));
+    }
+    for (auto mode : {0u, 2u, 4u, 6u, 8u, 10u, 12u, 13u, 14u, 15u}) {
+      for (unsigned invert : {0u, 1u}) {
+        const auto word = 0x4f000405u | (invert << 29) | (mode << 12) |
+                          ((imm & 224) << 11) | ((imm & 31) << 5);
+        auto op = decode(word);
+        CHECK(MatchesStateStep(word, op));
+        CHECK(!MatchesStateStep(word ^ 32u, op));
+        if (mode < 12) CHECK(!MatchesStateStep(word | 0x1000u, op));
+        op.value ^= 1;
+        CHECK(!MatchesStateStep(word, op));
+      }
+    }
+  }
+  for (auto word : {0x4e080d00u, 0x0e010f08u, 0x4e040c40u, 0x4e180421u, 0x0e1f0401u}) {
+    auto op = decode(word);
+    CHECK(MatchesStateStep(word, op));
+    for (unsigned bit : {0u, 5u, 11u, 29u, 30u, 31u})
+      CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+    if (word & 0x800) op.source_bits ^= 96;
+    else op.source_lane ^= 1;
+    CHECK(!MatchesStateStep(word, op));
+  }
   native::Operation address{Op::kConstant, 64, 8};
   address.value = 0x41f000;
   CHECK(MatchesStateStep(0xf00000e8, address, 0x400ffc));
@@ -8177,6 +8209,17 @@ void TestDiscardedResults() {
     const auto op = std::get<native::Operation>(decode(word, 0));
     CHECK(op.op == Op::kNop && op.identity_write && op.dst == 19);
     CHECK(std::get<native::Operation>(decode(word ^ (1u << 31), 0)).op != Op::kNop);
+    native::Point point{};
+    point.operation = op;
+    CHECK(arm64::MatchesControlStep(word, 0, point));
+    for (auto mask : {1u, 32u, 1024u, 65536u, 1u << 29, 1u << 31})
+      CHECK(!arm64::MatchesControlStep(word ^ mask, 0, point));
+    CHECK(!arm64::MatchesControlStep(0xd503201fu, 0, point));
+    point.operation->symbolic_pc = true;
+    CHECK(!arm64::MatchesControlStep(word, 0, point));
+    point.operation->symbolic_pc = false;
+    point.operation->identity_write = false;
+    CHECK(!arm64::MatchesControlStep(word, 0, point));
   }
   CHECK(std::get<native::Operation>(decode(0xd10043ff, 0)).AdjustsStack());
   CHECK(std::get<native::Operation>(decode(0xf940001f, 0)).ReadsMemory());

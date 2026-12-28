@@ -1650,7 +1650,8 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("reload_members", "ldr x8,[x6,#8]\nldr w0,[x8,#4]\nldr w1,[x8]\nstr w1,[x8]\n"
                "str w0,[x8,#4]\nblr x3\nret") +
       Function("narrow_base", "blr x3\nldr w8,[sp,#8]\nldr w0,[x8,#4]\nret") +
-      Function("permission_loop", "1: blr x3\nfmov s0,s1\ncbnz w0,1b\nret") +
+      Function("permission_loop", "1: blr x3\nfmov s0,s1\nfmov d2,#-0.5\ndup v3.2d,x3\n"
+               "dup v4.4s,v1.s[0]\nmovi v5.2s,#2\ncbnz w0,1b\nret") +
       Function("compare_after", "blr x3\ncmp w1,w2\ncsel w0,w4,w5,lo\nret") +
       Function("compare_memory", "blr x3\ncmp x1,x2\nstp w1,w2,[x6]\nldp w7,w8,[x6]\ncsel x0,x4,x5,lo\nret") +
       Function("compare_vector", "blr x3\ncmp x1,x2\nldp q1,q2,[x6]\nstr q1,[x6],#16\ncsel x0,x4,x5,lo\nret") +
@@ -1689,26 +1690,30 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
           std::ranges::count(rows.at("observer").at("semantic_verification").at("call_boundary")
                                  .at("adapter_relation").at("requires"), vector_premise) == 0, proof.dump());
   Require(proof.contains("terminal_fault_relation") &&
-          proof.at("local_exits").at("vector_access_sites") == 1, loop.dump());
+          proof.at("local_exits").at("vector_access_sites") == 5, loop.dump());
   const auto adapter = Read(fs::path("locals-out") / loop.at("open_adapter").at("path").get<string>());
-  Write("permission.cc", "#include <array>\nusing u64 = unsigned long long;\nusing u32 = unsigned;\n"
+  Write("permission.cc", "#include \"abcd/native/vector.h\"\n#include <array>\nusing u64 = unsigned long long;\nusing u32 = unsigned;\n"
         "constexpr u64 base = " + loop.at("va").dump() + "ull;\n" + R"(
 struct State {
   u64 x0=0, x3=17, x30=0;
-  std::array<u64,2> vectors[2]{};
+  std::array<u64,2> vectors[6]{};
 };
 struct Env {
   unsigned calls=0, checks=0;
   bool call(State& s, u64 pc, u64 target) {
     if (pc != base || target != 17 || ++calls > 2) throw 1;
-    if (calls == 2 && (s.vectors[0][0] != 42 || s.vectors[0][1])) throw 2;
+    if (calls == 2 && (s.vectors[0][0] != 42 || s.vectors[0][1] ||
+        s.vectors[2][0] != 0xbfe0000000000000ull || s.vectors[2][1] ||
+        s.vectors[3][0] != 17 || s.vectors[3][1] != 17 ||
+        s.vectors[4][0] != 0x2a0000002aull || s.vectors[4][1] != s.vectors[4][0] ||
+        s.vectors[5][0] != 0x200000002ull || s.vectors[5][1])) throw 2;
     s.vectors[1] = {41u + calls, 1};
     s.vectors[0] = {7, 11};
     s.x0 = calls == 1;
     return true;
   }
   void check_vector_access(const State& s, u64 pc) {
-    if (++checks != calls || pc != base+4 || s.vectors[0][1] != 11) throw 3;
+    if (pc != base+4+4*(checks++%5) || (pc == base+4 && s.vectors[0][1] != 11)) throw 3;
     if (calls == 2) throw 4;
   }
   void return_to(State&, u64) { throw 5; }
@@ -1721,12 +1726,12 @@ int main() {
   Env env;
   try { run(s, env); }
   catch (int code) {
-    if (code == 4 && env.checks == 2 && s.vectors[0][0] == 7 && s.vectors[0][1] == 11) return 0;
+    if (code == 4 && env.checks == 6 && s.vectors[0][0] == 7 && s.vectors[0][1] == 11) return 0;
   }
   return 1;
 }
 )");
-  RunChecked({"ccache", compiler, "-std=c++20", "-c", "permission.cc", "-o", "permission.o"});
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "permission.cc", "-o", "permission.o"});
   RunChecked({compiler, "permission.o", "-o", "permission"});
   RunChecked({"./permission"});
   auto read_view = [&](const char* name) {

@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <bit>
+
 #include "abcd/arm64/decode.h"
 #include "abcd/arm64/open_integer.h"
 #include "abcd/arm64/open_transfer.h"
@@ -116,10 +118,25 @@ inline bool MatchesPlainAccess(std::uint32_t word, const native::Operation& op) 
 
 // FMOV copies the selected bits without floating-point conversion. Scalar
 // writes clear the top of the vector even when the register numbers match.
+// Validate the bit pattern without a host floating-point conversion. The
+// exponent starts with the complement of bit 6, then repeats bit 6 up to
+// the six low payload bits (two exponent bits and four fraction bits).
+inline bool MatchesFloatLiteral(unsigned imm, unsigned width, std::uint64_t value) {
+  const unsigned shift = width == 64 ? 48 : width == 32 ? 19 : 6;
+  const auto top = std::uint64_t{1} << (width - 2);
+  const auto prefix = (imm & 64) ? top - (std::uint64_t{64} << shift) : top;
+  return value == ((std::uint64_t{imm >> 7} << (width - 1)) | prefix |
+                   (std::uint64_t{imm & 63} << shift));
+}
+
 inline bool MatchesBitMove(std::uint32_t word, const native::Operation& op) {
   using enum native::RegisterView;
-  if (op.flags || op.immediate || op.element_bits || op.dst != (word & 31) ||
-      op.left != ((word >> 5) & 31)) return false;
+  if (op.flags || op.element_bits || op.dst != (word & 31)) return false;
+  if (op.immediate)
+    return (word & 0xffa01fe0u) == 0x1e201000u && op.data_view == kVectorLow &&
+           op.bits == ((word & (1u << 22)) ? 64 : 32) &&
+           MatchesFloatLiteral((word >> 13) & 255, op.bits, op.value);
+  if (op.left != ((word >> 5) & 31)) return false;
   if ((word & 0xffbffc00u) == 0x1e204000u)
     return op.bits == ((word & (1u << 22)) ? 64 : 32) &&
            op.data_view == kVectorLow && op.left_view == kVectorLow;
@@ -131,12 +148,42 @@ inline bool MatchesBitMove(std::uint32_t word, const native::Operation& op) {
          op.left_view == (to_vector ? kGeneral : kVectorLow);
 }
 
-inline bool MatchesByteBroadcast(std::uint32_t word, const native::Operation& op) {
-  if ((word & 0x9ff8fc00u) != 0x0f00e400u || op.flags || !op.immediate ||
-      op.dst != (word & 31) || op.data_view != native::RegisterView::kVectorFull ||
+inline bool MatchesBroadcast(std::uint32_t word, const native::Operation& op) {
+  using enum native::RegisterView;
+  if (op.flags || op.dst != (word & 31) || op.data_view != kVectorFull ||
       op.bits != ((word & (1u << 30)) ? 128 : 64)) return false;
+  if (!op.immediate) {
+    // DUP from a general register or a lane of the original source.
+    if ((word & 0xbfe0f400u) != 0x0e000400u || op.left != ((word >> 5) & 31)) return false;
+    const unsigned field = (word >> 16) & 31;
+    if (!(field & 15)) return false;
+    const unsigned size = std::countr_zero(field);
+    if (op.element_bits != (8u << size) || op.element_bits >= op.bits) return false;
+    if (word & 0x800)
+      return op.left_view == kGeneral && op.source_bits == (size == 3 ? 64 : 32);
+    return op.left_view == kVectorFull && op.source_lane == (field >> (size + 1));
+  }
+  if ((word & 0x9ff80400u) != 0x0f000400u) return false;
   const unsigned imm = ((word >> 11) & 224) | ((word >> 5) & 31);
-  if (!(word & (1u << 29))) return op.element_bits == 8 && op.value == imm;
+  const unsigned mode = (word >> 12) & 15;
+  const bool invert = word & (1u << 29);
+  const bool half = word & 0x800;
+  if (mode == 15)
+    return !(invert && (half || op.bits == 64)) &&
+           op.element_bits == (half ? 16 : invert ? 64 : 32) &&
+           MatchesFloatLiteral(imm, op.element_bits, op.value);
+  if (half) return false;
+  if (mode < 14) {
+    // Odd modes below 12 read the old destination (ORR/BIC).
+    if (mode < 12 && (mode & 1)) return false;
+    const unsigned width = mode == 8 || mode == 10 ? 16 : 32;
+    const unsigned shift = (mode >= 12 ? mode - 11 : (mode & 7) / 2) * 8;
+    const auto mask = (std::uint64_t{1} << width) - 1;
+    const auto suffix = mode >= 12 ? (1u << shift) - 1 : 0;
+    return op.element_bits == width &&
+           op.value == (((imm << shift) | suffix) ^ (invert ? mask : 0));
+  }
+  if (!invert) return op.element_bits == 8 && op.value == imm;
   if (op.element_bits != 64) return false;
   for (unsigned lane = 0; lane < 8; ++lane)
     if (std::uint8_t(op.value >> (8 * lane)) != ((imm >> lane & 1) ? 255 : 0)) return false;
@@ -182,7 +229,7 @@ inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
     return !op.flags && MatchesPlainAccess(word, op);
   }
   if (op.op == Op::kBitMove) return MatchesBitMove(word, op);
-  if (op.op == Op::kBroadcast) return MatchesByteBroadcast(word, op);
+  if (op.op == Op::kBroadcast) return MatchesBroadcast(word, op);
   if (op.element_bits) return false;
   if ((word & 0x1f000000u) == 0x10000000u)
     return pc && !op.flags && op.GeneralData() && MatchesAddress(word, op, *pc);
@@ -263,7 +310,17 @@ inline bool MatchesControlStep(std::uint32_t word, std::size_t site, const nativ
   using native::Op;
   if (!point.operation) return false;
   const auto& op = *point.operation;
-  if (op.op == Op::kNop) return word == 0xd503201fu;
+  if (op.op == Op::kNop) {
+    if (!op.identity_write) return word == 0xd503201fu;
+    // Reconstruct a full X-register identity independently of the lift.
+    // W writes clear upper bits. Exclude SP, flag writes and symbolic operands.
+    if (op.bits != 64 || op.flags || op.dst >= kRegisters.zero || !op.GeneralData() ||
+        op.symbolic_pc || op.relocated_call || op.destination_stack) return false;
+    const auto reg = op.dst;
+    // MOV Xd, Xd or ADD/SUB Xd, Xd, #0 with either immediate shift.
+    return word == (0xaa0003e0u | (reg << 16) | reg) ||
+           (word & ~0x40400000u) == (0x91000000u | (reg << 5) | reg);
+  }
   if (op.PlainReturn()) return MatchesStateStep(word, op);
   if (op.register_target || op.TransformsLink() || op.flags) return false;
   const auto edge = [&](unsigned bits, unsigned shift) {
@@ -378,7 +435,7 @@ class OpenStateChecks {
     if (order_.Consume(site)) MarkLocal(site, true);
     return event;
   }
-  // Only bit transfers, immediate broadcasts and plain vector memory
+  // Only bit transfers, broadcasts and plain vector memory
   // operations can reduce their local trap to a permission check. Actual
   // operand and instruction identity are checked independently below.
   static bool NeedsVectorAccess(const native::Operation& op) {
