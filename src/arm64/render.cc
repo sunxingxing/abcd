@@ -1693,8 +1693,13 @@ string DeclareFieldArray(std::uint64_t stride, unsigned bits, const string& name
   return "  const " + type + " " + name + "{" + origin + "};\n";
 }
 
+string FieldIdentifier(std::int64_t offset) {
+  if (offset < 0) return "field_minus_" + to_string(0 - static_cast<std::uint64_t>(offset));
+  return "field_" + to_string(offset);
+}
+
 void AppendField(string& body, unsigned bits, std::int64_t offset, bool relative, bool address = false) {
-  body += FieldType(bits, address) + " field_" + to_string(offset);
+  body += FieldType(bits, address) + " " + FieldIdentifier(offset);
   if (relative) body += "{" + Adjusted("address", offset) + "}";
   body += ";\n";
 }
@@ -2193,10 +2198,9 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       call = LoadedFieldName(binding->right, op);
     } else if (response_field) {
       call = VariableName(plan, binding->right);
-      call += ".field_";
-      call += to_string(op.AccessDisplacement());
+      call += "." + FieldIdentifier(op.AccessDisplacement());
     } else if (entry_field) {
-      call = "object" + to_string(binding->entry_object - 1) + ".field_" + to_string(op.AccessDisplacement());
+      call = "object" + to_string(binding->entry_object - 1) + "." + FieldIdentifier(op.AccessDisplacement());
     } else if (scalar_field) {
       call = "field" + to_string(input);
     } else if (array || element_bits || reading_element) {

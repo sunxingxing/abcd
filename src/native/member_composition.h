@@ -16,9 +16,12 @@
 #include "abcd/ir/memory_range.h"
 
 namespace abcd::native::detail {
-// Callers validate individual intervals with MemberRange before insertion.
+// Callers validate individual intervals before insertion. Only reading
+// views may describe offsets relative to an interior address.
+enum class MemberAnchor { kObjectStart, kInterior };
 // Two uses can share a field only when the complete byte intervals agree.
-inline bool CoalesceDirect(artifact::AddressMembers& fields) {
+inline bool CoalesceDirect(artifact::AddressMembers& fields,
+                           MemberAnchor anchor = MemberAnchor::kObjectStart) {
   if (fields.size() < 2) return true;
   std::ranges::sort(fields, {}, &artifact::AddressMember::displacement);
   std::size_t count = 0;
@@ -29,7 +32,7 @@ inline bool CoalesceDirect(artifact::AddressMembers& fields) {
       fields[count - 1].Include(field);
       continue;
     }
-    if (field.displacement < end) return false;
+    if ((count || anchor == MemberAnchor::kObjectStart) && field.displacement < end) return false;
     end = field.displacement + field.bits / 8;
     fields[count++] = field;
   }

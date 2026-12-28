@@ -1293,20 +1293,28 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     seen |= bit;
     return bit;
   };
+  // A record here is a set of observations relative to a specific
+  // address, not a claim that the address starts an allocation.
+  const auto reading_member = [](const Operation& op, bool address) {
+    const bool read = op.op == Op::kLoad;
+    artifact::AddressMember field{op.AccessDisplacement(), op.memory.bits, read, !read};
+    field.uses.address = address;
+    if (!ValidUses(field) || !MemoryRange::Project(field.displacement, op.TransferSequence()))
+      return std::optional<artifact::AddressMember>{};
+    return std::optional{field};
+  };
   for (const auto site : layout.scalars.local_base_sites) {
     auto& access = bindings[site];
     if (access.entry_object) {
       const auto& op = *flow.graph[site].operation;
       const auto bit = std::uint32_t{1} << (access.entry_object - 1);
       if (!(bases & bit)) continue;
-      const bool read = op.op == Op::kLoad;
-      artifact::AddressMember field{op.AccessDisplacement(), op.memory.bits, read, !read};
-      if (!MemberRange(field, 0, {})) {
+      const auto field = reading_member(op, access.loaded_address);
+      if (!field) {
         access.entry_object = 0;
         continue;
       }
-      field.uses.address = access.loaded_address;
-      reading.records[std::popcount(bases & (bit - 1))].members.push_back(field);
+      reading.records[std::popcount(bases & (bit - 1))].members.push_back(*field);
       continue;
     }
     if (access.right > bindings.size()) {
@@ -1319,15 +1327,13 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
       if (!observation.inline_observation || !observation.repeated_base ||
           observation.definition != access.right || observation.bits != 64 ||
           op.memory.mode != AddressMode::kOffset || !op.PlainFieldTransfer() ||
-          op.memory.discard_result || op.AccessDisplacement() < 0) continue;
-      const bool read = op.op == Op::kLoad;
-      artifact::AddressMember field{op.AccessDisplacement(), op.memory.bits, read, !read};
-      if (!MemberRange(field, 0, {})) continue;
+          op.memory.discard_result) continue;
+      const auto field = reading_member(op, access.loaded_address);
+      if (!field) continue;
       if (reading.response_fields.empty()) reading.response_fields.resize(layout.scalars.call_outputs.size());
-      field.uses.address = access.loaded_address;
       auto& members = reading.response_fields[output];
       if (members.empty()) members.reserve(2);
-      members.push_back(field);
+      members.push_back(*field);
       access.response_field = true;
       continue;
     }
@@ -1364,9 +1370,9 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
   reading.entry_indices = indices & repeated;
   PlanLoadedFields(flow, layout);
   for (auto& members : reading.response_fields)
-    if (!CoalesceDirect(members) || members.size() < 2) members.clear();
+    if (!CoalesceDirect(members, MemberAnchor::kInterior) || members.size() < 2) members.clear();
   for (auto& record : reading.records) {
-    if (CoalesceDirect(record.members) && record.members.size() >= 2)
+    if (CoalesceDirect(record.members, MemberAnchor::kInterior) && record.members.size() >= 2)
       reading.record_bases |= std::uint32_t{1} << record.reg;
   }
   if (reading.record_bases != bases)

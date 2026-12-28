@@ -3276,8 +3276,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       }
       const auto id = plan[site].right;
       if (origins && access.memory.mode == AddressMode::kOffset && access.PlainFieldTransfer() &&
-          !access.memory.discard_result && access.AccessDisplacement() >= 0 &&
-          id > zero) {
+          !access.memory.discard_result && id > zero) {
         const auto origin = entries({absent, id});
         if (origin != absent) {
           for (auto mask = candidates & convention.inputs; mask; mask &= mask - 1) {

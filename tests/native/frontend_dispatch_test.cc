@@ -992,6 +992,11 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("reply_bypass", "cbz w2,1f\nblr x3\n1: str x0,[x19]\nstr x1,[x19,#8]\nret") +
       Function("reply_split", "blr x3\nstr x0,[x19]\nblr x3\nstr x1,[x19,#8]\nret") +
       Function("reply_guard", "blr x3\ncbz w2,1f\nstr x0,[x19]\nstr x1,[x19,#8]\n1: ret") +
+      Function("signed_records", "ldur w8,[x1,#-8]\nldr w9,[x1,#4]\nblr x3\n"
+               "stur w8,[x19,#-8]\nldr w9,[x19,#4]\nblr x3\n"
+               "stur w8,[x19,#-8]\nldur w9,[x19,#-4]\nret") +
+      Function("reply_cross_zero", "blr x3\nstur x0,[x19,#-4]\nldr w1,[x19]\nstr x2,[x19,#8]\nret") +
+      Function("entry_cross_zero", "stur x0,[x1,#-4]\nldr w8,[x1]\nstr x2,[x1,#8]\nblr x3\nret") +
       Function("reply_overlap", "blr x3\nstr x0,[x19]\nldr w1,[x19,#4]\nstr x2,[x19,#8]\nret") +
       Function("reply_same", "blr x3\nstr x0,[x19]\nldr x1,[x19]\nret") +
       Function("reply_mixed", "blr x3\nldrsw x0,[x19]\nstr x0,[x19,#8]\nadd x2,x3,w19,sxtw\nret") +
@@ -2183,6 +2188,51 @@ int main() {
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "vector_base.cc", "-o", "vector_base.o"});
   RunChecked({compiler, "vector_base.o", "-o", "vector_base"});
   RunChecked({"./vector_base"});
+  const auto signed_records = read_view("signed_records");
+  Require(signed_records.find("object1.field_minus_8.load_le(s)") != string::npos &&
+          signed_records.find("base_x19_after_call3.field_minus_8.store_le(s,") != string::npos &&
+          signed_records.find("base_x19_after_call6.field_minus_4.load_le(s)") != string::npos,
+          signed_records);
+  Require(read_view("reply_cross_zero").find("ResponseRecord") == string::npos, read_view("reply_cross_zero"));
+  Require(read_view("entry_cross_zero").find("EntryRecord") == string::npos, read_view("entry_cross_zero"));
+  Write("signed_records.cc", R"(
+#include "abcd/native/guest_field.h"
+using u32 = unsigned;
+using u64 = unsigned long long;
+static unsigned step;
+struct State {
+  u64 x1=128,x3=7,x8=0,x9=0,x19=0,x30=9;
+  template<unsigned bits> u64 load_le(u64 address, bool stack, bool tagged) {
+    if (stack || !tagged || bits != 32) throw 1;
+    if ((step==0 && address==120) || (step==1 && address==132) ||
+        (step==4 && address==260) || (step==7 && address==508)) return ++step;
+    throw 2;
+  }
+  template<unsigned bits> void store_le(u64 address, u64 value, bool stack, bool tagged) {
+    if (stack || !tagged || bits != 32 || value != step ||
+        !((step==3 && address==248) || (step==6 && address==504))) throw 3;
+    ++step;
+  }
+};
+State normal_return_of(u64 target, State s, unsigned at) {
+  if (target != 7 || s.x9 != step || !((step==2 && at==8) || (step==5 && at==20))) throw 4;
+  s.x19 = step==2 ? 256 : 512;
+  s.x8 = ++step;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (step != 8 || s.x9 != 8 || target != 9) throw 5;
+  ++step;
+}
+void run(State s) {
+  unsigned site;
+)" + signed_records + R"(
+}
+int main() { run({}); return step != 9; }
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "signed_records.cc", "-o", "signed_records.o"});
+  RunChecked({compiler, "signed_records.o", "-o", "signed_records"});
+  RunChecked({"./signed_records"});
   Write("response_object.cc", R"(
 #include <array>
 #include "abcd/native/guest_field.h"
