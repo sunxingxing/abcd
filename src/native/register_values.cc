@@ -3132,6 +3132,23 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
              !info[input].count && info[input].first != absent &&
              definition_bits(info[input].first) == op.bits;
     };
+    // Reuse the drained demand queue for the backwards slice of variable
+    // shifts. Each sealed definition is visited once, even for shared counts.
+    // This changes naming only: the load and all state writes stay in place.
+    auto name_shift_input = [&](Id id) {
+      if (id <= zero) return;
+      auto& value = info[id];
+      if (value.count || value.queued || value.first == absent || value.demand == Demand::kDead ||
+          plan[value.first].destination != id) return;
+      const auto& source = *flow_.graph[value.first].operation;
+      if (!source.GeneralData() || source.flags || source.symbolic_pc ||
+          (source.op == Op::kLoad ? !source.PlainScalarTransfer() : !LocalInputs(source, roles_)))
+        return;
+      auto& group = web(id);
+      if (group.storage == Storage::kState) group.storage = Storage::kMirrored;
+      value.queued = true;
+      work.push_back(id);
+    };
     // Mirror only live internal uses, never an observation or Phi edge alone.
     auto consume = [&](Id id, bool name_input = false, bool factor = false,
                        const Operation* left = nullptr) {
@@ -3177,6 +3194,15 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // through the same web. PredicateCursor still checks its lifetime.
       if (!flow_.graph[i].operation) continue;
       const auto& op = *flow_.graph[i].operation;
+      // A shift published directly to state may have no local destination.
+      // Its input definitions are still independently reusable.
+      if (origins && !op.immediate && op.GeneralData() &&
+          (op.op == Op::kLsl || op.op == Op::kLsr || op.op == Op::kAsr || op.op == Op::kRor) &&
+          (binding.left > zero || binding.right > zero) && can_initialize()) {
+        name_shift_input(binding.destination);
+        name_shift_input(binding.left);
+        name_shift_input(binding.right);
+      }
       const bool compare = layout && !layout->reading_calls.empty() && op.flags &&
           op.op == Op::kSub && op.dst != roles_.zero && !op.distance &&
           !op.left_extension.width && !op.right_extension.width &&
@@ -3246,6 +3272,15 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
               (compare && !op.immediate && op.dst == op.right),
               multiply);
       consume(binding.accumulator);
+    }
+    while (!work.empty()) {
+      const auto site = info[work.back()].first;
+      work.pop_back();
+      const auto kind = flow_.graph[site].operation->op;
+      if (kind != Op::kAnd && kind != Op::kAndNot && kind != Op::kOr &&
+          kind != Op::kOrNot && kind != Op::kXor && kind != Op::kXorNot) continue;
+      name_shift_input(plan[site].left);
+      name_shift_input(plan[site].right);
     }
     // Pass the reaching value by copy. A read-only parameter can still
     // require its original full-width architectural write.

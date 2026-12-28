@@ -634,6 +634,12 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("word_reset", "ldr w9,[x6]\nmov w9,w9\nblr x3\nlsl x1,x9,#2\nret") +
       Function("reload_target", "ldr x8,[sp,#16]\nblr x8\nldr x8,[sp,#16]\nblr x8\nret") +
       Function("link_target", "ldr x30,[sp,#8]\nblr x30\nret") +
+      Function("masked_shift", "mov w8,#3\nldr w9,[x6,#4]\nbic w8,w8,w1\n"
+               "lsr w21,w9,w8\nmov w2,w21\nblr x3\nret") +
+      Function("shift_barrier", "ldr x8,[x6]\nand x9,x1,#63\nblr x3\n"
+               "lslv x2,x8,x9\nblr x4\nret") +
+      Function("shared_shift", "mov x8,#15\neor x9,x8,x1\nand x10,x9,x2\n"
+               "ror x4,x5,x10\nasr x6,x7,x10\nblr x3\nret") +
       Function("slot_reply", "blr x3\nldr w8,[sp,#12]\nadd w4,w8,w0\nstr w4,[sp,#12]\nret") +
       Function("reply_slot", "blr x3\nldur x8,[sp,#-8]\nsub x4,x0,x8\nret") +
       Function("slot_kill", "blr x3\nmov x0,x2\nldr w8,[sp,#12]\nadd w4,w8,w0\nret") +
@@ -1210,6 +1216,16 @@ int main() {
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "word.cc", "-o", "word.o"});
   RunChecked({compiler, "word.o", "-o", "word"});
   RunChecked({"./word"});
+  const auto shifted = read_view("masked_shift");
+  Require(shifted.find("3u & ~u32(s.x1)") != string::npos &&
+          shifted.find("value2 >> (value3 & 31)") != string::npos &&
+          shifted.find("s.x2 = value4;") != string::npos, shifted);
+  const auto barrier = read_view("shift_barrier");
+  Require(barrier.find("s.x8 << (s.x9 & 63)") != string::npos, barrier);
+  const auto shared_shift = read_view("shared_shift");
+  Require(shared_shift.find("15ull ^ s.x1") != string::npos &&
+          shared_shift.find("value2 & s.x2") != string::npos &&
+          shared_shift.find("value3 & 63") != string::npos, shared_shift);
   const auto slot_reply = read_view("slot_reply"), reply_slot = read_view("reply_slot");
   Require(slot_reply.find("sp_plus_12_read2 + u32(x0_after_call1)") != string::npos, slot_reply);
   Require(reply_slot.find("x0_after_call1 - sp_minus_8_read2") != string::npos, reply_slot);
