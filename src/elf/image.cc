@@ -14,6 +14,7 @@
 #include <tuple>
 #include <utility>
 
+#include "packed_rela.h"
 #include "unwind_rows.h"
 
 namespace abcd::elf {
@@ -257,6 +258,8 @@ struct Parser {
     kRela = 7,
     kRelaSize = 8,
     kRelaEntry = 9,
+    kAndroidRela = 0x60000011,
+    kAndroidRelaSize = 0x60000012,
     kPltKind = 20,
     kJumpRel = 23,
     kRelrSize = 35,
@@ -327,7 +330,7 @@ struct Parser {
       const auto& [base, segment] = *std::prev(loads.upper_bound(at));
       U64 bytes = segment.filesz - (at - base);
       for (auto tag :
-           {kSymbols, kStrings, kHash, kGnuHash, kRelr, kRela, kJumpRel}) {
+           {kSymbols, kStrings, kHash, kGnuHash, kRelr, kRela, kAndroidRela, kJumpRel}) {
         if (tag == key || !tags.contains(tag)) continue;
         const auto next = tags.at(tag);
         if (next >= at) bytes = std::min(bytes, next - at);
@@ -438,9 +441,15 @@ struct Parser {
 
   bool IndexDynamicImage() {
     if (unverified_dynamic) return false;
+    const Section* android = nullptr;
     const Section* dynamic_section = nullptr;
     const Section* relr = nullptr;
     for (const auto& section : sections) {
+      if (section.type == 0x60000002) {  // SHT_ANDROID_RELA
+        if (android || !(section.flags & 2) || section.stride != 1 || section.info ||
+            section.link >= sections.size() || sections[section.link].type != 11) return false;
+        android = &section;
+      }
       if (section.type == 19) {
         if (relr || !(section.flags & 2) || section.link || section.info)
           return false;
@@ -450,7 +459,7 @@ struct Parser {
       if (dynamic_section) return false;
       dynamic_section = &section;
     }
-    if (!dynamic_header) return !interpreter && !dynamic_section && !relr;
+    if (!dynamic_header) return !interpreter && !dynamic_section && !relr && !android;
     const auto p = *dynamic_header;
     const U64 file = r.Get(p + 8, 8), va = r.Get(p + 16, 8),
               size = r.Get(p + 32, 8);
@@ -491,6 +500,8 @@ struct Parser {
         case kPltGot:
         case kRela:
         case kRelaSize:
+        case kAndroidRela:
+        case kAndroidRelaSize:
         case kRelaEntry:
         case kPltKind:
         case kJumpRel:
@@ -526,7 +537,7 @@ struct Parser {
           break;
         default:
           supported =
-              false;  // Includes TEXTREL, REL and Android packed streams.
+              false;  // Includes TEXTREL and implicit-addend REL streams.
       }
     }
     if (!terminated) return false;
@@ -576,6 +587,7 @@ struct Parser {
     };
     const Range metadata[] = {{va, size},
                               range(kRela, kRelaSize),
+                              range(kAndroidRela, kAndroidRelaSize),
                               range(kJumpRel, kPltSize),
                               range(kRelr, kRelrSize)};
     auto writable = [&](U64 at, U64 width) {
@@ -592,8 +604,27 @@ struct Parser {
     std::vector<artifact::ImportWrite> writes;
     bool verified_symbols = symbols_match && !out.module->incomplete;
     const auto& imports = out.module->undefined_symbols;
+    auto record = [&](U64 at, U64 info, std::int64_t addend, bool procedure) {
+      const auto type = static_cast<U32>(info);
+      const auto fixup = static_cast<DynamicFixup>(type);
+      const auto index = info >> 32;
+      if (!SupportedFixup(fixup, index) || !writable(at, FixupBytes(type))) return false;
+      if (!index || !verified_symbols) return true;
+      const auto symbol = std::ranges::lower_bound(
+          imports, index, {}, &artifact::UndefinedSymbol::index);
+      if (symbol == imports.end() || symbol->index != index) return true;
+      if (procedure && fixup == DynamicFixup::kJumpSlot && !(at % 8) &&
+          !addend && !sections.empty() &&
+          (symbol->kind == artifact::SymbolKind::kFunction ||
+           symbol->kind == artifact::SymbolKind::kUnknown))
+        out.procedure_slots.push_back(writes.size());
+      writes.push_back({index, {at}, type, FixupBytes(type), addend});
+      return true;
+    };
     // Match each loader-selected table to exactly the bytes checked by
     // Relocations(). A section alone never establishes loader coverage.
+    const bool has_packed = android || tags.contains(kAndroidRela) ||
+                            tags.contains(kAndroidRelaSize);
     auto table = [&](U64 address, U64 bytes, U64 descriptor, U64 expected) {
       if (!tags.contains(address) && !tags.contains(bytes) &&
           !tags.contains(descriptor))
@@ -625,30 +656,46 @@ struct Parser {
           return false;
         if (sections.empty() && (info >> 32) >= symbol_count) return false;
         if (!type || type == 256) continue;
-        if (sections.empty() && relr) AddRelocation(0, at, type);
-        if (!SupportedFixup(fixup, info >> 32) ||
-            !writable(at, FixupBytes(type)))
-          return false;
-        const auto index = info >> 32;
-        if (!index || !verified_symbols) continue;
-        auto symbol = std::ranges::lower_bound(
-            imports, index, {}, &artifact::UndefinedSymbol::index);
-        if (symbol != imports.end() && symbol->index == index) {
-          if (address == kJumpRel && fixup == DynamicFixup::kJumpSlot && !(at % 8) &&
-              !r.Get(*offset + pos + 16, 8) && !sections.empty() &&
-              (symbol->kind == artifact::SymbolKind::kFunction ||
-               symbol->kind == artifact::SymbolKind::kUnknown))
-            out.procedure_slots.push_back(writes.size());
-          writes.push_back({index, {at}, type, FixupBytes(type),
-                            std::bit_cast<std::int64_t>(r.Get(*offset + pos + 16, 8))});
-        }
+        if (sections.empty() && (relr || has_packed)) AddRelocation(0, at, type);
+        if (!record(at, info, std::bit_cast<std::int64_t>(r.Get(*offset + pos + 16, 8)),
+                    address == kJumpRel)) return false;
       }
       return true;
     };
-    if (!table(kRela, kRelaSize, kRelaEntry, 24) ||
-        !table(kJumpRel, kPltSize, kPltKind, kRela) ||
-        (relr && !CheckRelr(*relr, writable)))
-      return false;
+    if (!has_packed && !table(kRela, kRelaSize, kRelaEntry, 24)) return false;
+    // Include the PLT in the overlap index before streaming packed writes,
+    // even when there is no section table to supply ordinary relocations.
+    if (!table(kJumpRel, kPltSize, kPltKind, kRela)) return false;
+    if (has_packed) {
+      if (!tags.contains(kAndroidRela) || !tags.contains(kAndroidRelaSize) ||
+          tags.contains(kRela) || tags.contains(kRelaSize) ||
+          (tags.contains(kRelaEntry) && tags.at(kRelaEntry) != 24) ||
+          (!sections.empty() && !android) || !symbols_match) return false;
+      const auto start = tags.at(kAndroidRela), length = tags.at(kAndroidRelaSize);
+      const auto offset = FileOffset(start, length);
+      if (!offset || (android && (android->addr != start || android->file != *offset ||
+                                  android->size != length))) return false;
+      const auto symbols = android ? sections[android->link].size / 24 : symbol_count;
+      auto accept = [&](U64 at, U64 info, std::int64_t addend, bool implicit) {
+        const auto type = static_cast<U32>(info);
+        const auto width = FixupBytes(type);
+        if ((info >> 32) >= symbols || (implicit && !FileOffset(at, width))) return false;
+        auto it = relocations.lower_bound({0, FirstPossibleFixup(at)});
+        for (; it != relocations.end() && !it->first.first; ++it) {
+          const auto other = it->first.second;
+          if (other >= at) {
+            if (other - at < width) return false;
+            break;
+          }
+          if (at - other < it->second.span) return false;
+        }
+        if (!record(at, info, addend, false)) return false;
+        AddRelocation(0, at, type);
+        return true;
+      };
+      if (!PackedRela(r.Range(*offset, length)).Decode(accept)) return false;
+    }
+    if (relr && !CheckRelr(*relr, writable)) return false;
     if (verified_symbols) out.module->import_writes.emplace(std::move(writes));
     return true;
   }

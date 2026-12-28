@@ -222,6 +222,19 @@ void CheckModule(SharedObject image) {
     CHECK(std::get<int>(result) == 0);
   };
   verify(true, true, true);
+  if (!image.jump) {
+    const auto original = image;
+    // The packed equivalent must publish the same signed TLS write.
+    constexpr std::uint8_t packed[] = {
+        'A', 'P', 'S', '2', 1, 0, 1, 8, 0xa0, 6, 0x87, 0x88, 0x80, 0x80, 32, 0x6f};
+    image.Tag(5, 0x60000011, SharedObject::rela);
+    image.Tag(6, 0x60000012, sizeof(packed));
+    if (image.sections)
+      image.Section(4, 0x60000002, 2, SharedObject::rela, sizeof(packed), 1, 3);
+    std::ranges::copy(packed, image.bytes.begin() + SharedObject::rela);
+    verify(true, true, true);
+    image = original;
+  }
   image.Tag(12, 1, 7);
   verify(true, false, true);
   image.Tag(12, 14, 3);
@@ -264,6 +277,50 @@ void CheckModule(SharedObject image) {
     published(true, 1);
   }
 }
+void CheckPacked(SharedObject image) {
+  image.Initialize();
+  constexpr unsigned stream = 400;
+  auto check = [&](std::initializer_list<std::uint8_t> data, bool valid, int line) {
+    const unsigned length = 4 + data.size();
+    image.Tag(5, 0x60000011, stream);
+    image.Tag(6, 0x60000012, length);
+    if (image.sections) image.Section(4, 0x60000002, 2, stream, length, 1, 3);
+    constexpr std::uint8_t header[] = {'A', 'P', 'S', '2'};
+    std::ranges::copy(header, image.bytes.begin() + stream);
+    std::ranges::copy(data, image.bytes.begin() + stream + 4);
+    image.Expect(0, 0, valid ? "" : "dynamic_binding_unverified", line);
+  };
+  // Start at 800. Two relative writes with shared type and stride,
+  // followed by a negative delta to the first slot and an explicit addend.
+  check({3, 0xa0, 6, 2, 3, 8, 0x83, 8, 1, 8, 0x70, 0x83, 8, 1}, true, __LINE__);
+  check({2, 0xa0, 6, 2, 15, 8, 0x83, 8, 0x7f}, true, __LINE__);
+  check({1, 0, 1, 0, 0xa0, 6, 0x81, 0x88, 0x80, 0x80, 16}, true, __LINE__);
+  check({1, 0, 1, 0, 0xa0, 6, 0x81, 0x88, 0x80, 0x80, 32}, false, __LINE__);
+  check({1, 0, 0, 0}, false, __LINE__);  // No progress.
+  check({1, 0, 2, 0}, false, __LINE__);
+  check({1, 0, 1, 8, 0xa0, 6, 0x83, 8}, false, __LINE__);  // Missing addend.
+  check({1, 0, 1, 4, 0xa0, 6, 0x83, 8}, false, __LINE__);
+  check({1, 0, 1, 0, 0x80, 2, 0x83, 8}, false, __LINE__);  // Executable load.
+  check({1, 0, 1, 0, 0xc0, 6, 0x83, 8}, false, __LINE__);  // RELR overlap.
+  check({2, 0xa0, 6, 2, 1, 0x83, 8, 0, 4}, false, __LINE__);
+  check({2, 0xa0, 6, 2, 3, 0, 0x83, 8}, false, __LINE__);
+  check({1, 0, 1, 0, 0x7f, 0x83, 8}, false, __LINE__);
+  check({0, 0, 1}, false, __LINE__);
+  check({0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 2, 0}, false, __LINE__);
+  if (!image.sections) {
+    check({1, 0, 1, 0, 0xa0, 6, 0x83, 8}, true, __LINE__);
+    auto both = image;
+    both.Tag(11, 23, SharedObject::rela);
+    both.Tag(12, 2, 24);
+    both.Tag(7, 20, 7);
+    both.Expect(1026, SharedObject::slots, "dynamic_binding_unverified", __LINE__);
+    both.Expect(1026, SharedObject::slots + 8, {}, __LINE__);
+    both.Expect(1026, SharedObject::slots + 4, "dynamic_binding_unverified", __LINE__);
+  }
+  image.Tag(11, 7, SharedObject::rela);  // Ambiguous ordinary and packed tables.
+  check({1, 0, 1, 0, 0xa0, 6, 0x83, 8}, false, __LINE__);
+}
+
 void Check(SharedObject image) {
   constexpr auto rejected = "dynamic_binding_unverified";
   constexpr auto overlap = "unresolved_relocation";
@@ -299,6 +356,7 @@ int main() {
   for (bool big : {false, true})
     for (bool sections : {false, true})
       for (bool jump : {false, true}) {
+        if (!jump) CheckPacked({big, sections, false});
         Check({big, sections, jump});
         CheckAliases({big, sections, jump});
         CheckModule({big, sections, jump});
