@@ -652,7 +652,7 @@ if(ABCD_BUILD_TOOLS)
       add_dependencies(native_${suite}_test abc_structure)
     endforeach()
     add_test(NAME native_frontend_dispatch_test COMMAND native_frontend_dispatch_test
-      $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
+      $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER} ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME native_atomic_pair_execution_test COMMAND native_atomic_pair_execution_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
     set(structure_execution_args $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER}

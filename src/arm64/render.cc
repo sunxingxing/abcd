@@ -2063,10 +2063,17 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       copied_element = it->through_copy;
     }
   }
+  const bool reading_element = binding && binding->reading_subscript;
   if (access.Indexed() && !term.width && !(named && use && use->folded_offset)) {
     auto raw = binding && binding->accumulator ? LocalRead(function, binding->accumulator, 64)
                : plan.stateful.Reads(site, op.right) ? EntryValue(plan, op.right, 64) : string{};
-    if ((joined && joined->stride) || (pointee && pointee->stride && !index_offset)) {
+    if (reading_element) {
+      const auto source = binding->right - 1;
+      auto index = op.right_extension.width == 32 && !op.right_extension.sign
+          ? (binding->accumulator ? LocalRead(function, binding->accumulator, 32) : Reg(op.right, 32))
+          : MemoryIndex(op, std::move(raw));
+      adjusted = ElementArrayName(function.graph[source].Word(source) * 4) + "[" + index + "]";
+    } else if ((joined && joined->stride) || (pointee && pointee->stride && !index_offset)) {
       if (joined) {
         adjusted = SliceExpression(plan, *joined, joined->slices.size(), binding ? binding->right : 0, base);
       } else {
@@ -2103,7 +2110,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   if (element_bits && ReloadAt(plan, pointee->definition)) element_bits = 0;
   const bool local_field = pointee && (!pointee->stride || (index_offset && !element_bits));
   const bool scalar_field = named && !slot && (plan.scalar_fields & (1u << input));
-  const bool typed = field || local_field || record || element_bits || array || scalar_field || joined;
+  const bool typed = field || local_field || record || element_bits || array || scalar_field ||
+                     joined || reading_element;
   const bool signed_field = typed && load && access.sign && access.bits < op.bits;
   string call;
   if (typed) {
@@ -2116,7 +2124,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       if (!joined->LeadingField()) call += ".field_" + to_string(op.AccessDisplacement());
     } else if (scalar_field) {
       call = "field" + to_string(input);
-    } else if (array || element_bits) {
+    } else if (array || element_bits || reading_element) {
       // Leading field accesses have zero combined displacement. A
       // previously selected local remains valid across index changes.
       call = index_offset ? ElementName(*index_offset) : std::move(adjusted);
@@ -3406,6 +3414,12 @@ native::Result Render(const native::StructuredFunction& function) {
   ArgumentArrays argument_arrays;
   auto emit_view = [&](std::size_t site, const native::FrameAccess* slot = nullptr) {
     const auto definition = graph[site].Word(site) * 4;
+    const auto bytes = plan.scalars.bindings[site].reading_element_bytes;
+    if (bytes) {
+      emit(DeclareFieldArray(bytes, bytes * 8, ElementArrayName(definition),
+                             LocalName(function, site + 1, slot)));
+      return;
+    }
     if (const auto* view = CallViewAt(plan, definition)) {
       string type;
       if (const auto* field = std::get_if<native::ControlLayout::CallView::Field>(&view->projection)) {

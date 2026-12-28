@@ -1231,6 +1231,28 @@ static std::optional<AddressIndex> PhysicalIndex(const Operation& op, const Regi
                       op.right_extension.sign, op.subtract_offset ? 0 - step : step};
 }
 
+// A read-only presentation of an address, not evidence of an allocation,
+// extent or disjointness. Only reuse a name valid at the actual dereference.
+void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLayout& layout) {
+  auto& bindings = layout.scalars.bindings;
+  for (const auto site : layout.scalars.local_base_sites) {
+    auto& access = bindings[site];
+    if (!access.right || access.right > bindings.size()) continue;
+    auto& source = bindings[access.right - 1];
+    if (!source.loaded_address || !source.initialize || source.reuse_name ||
+        source.destination != access.right || source.inline_next) continue;
+    const auto& op = *flow.graph[site].operation;
+    if (op.memory.mode != AddressMode::kRegisterOffset || !op.PlainFieldTransfer() ||
+        op.displacement || op.subtract_offset || op.memory.discard_result) continue;
+    const auto index = PhysicalIndex(op, roles);
+    const auto bytes = op.memory.bits / 8;
+    if (!index || !index->width || index->Stride() != bytes ||
+        (source.reading_element_bytes && source.reading_element_bytes != bytes)) continue;
+    source.reading_element_bytes = bytes;
+    access.reading_subscript = true;
+  }
+}
+
 static void ProjectJoinedBases(const Flow& flow, const RegisterRoles& roles, ControlLayout& layout,
                                unsigned result_register) {
   using Access = artifact::JoinedPointee::Access;

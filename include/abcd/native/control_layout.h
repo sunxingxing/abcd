@@ -115,6 +115,9 @@ struct ScalarBinding {
   // The actual loaded value supplies a proved pointer operand. This is
   // a naming fact only, never a license to substitute its original base.
   bool loaded_address : 1 = false;
+  // Reading-only array view on a unique load and its proven subscripts.
+  std::uint8_t reading_element_bytes : 4 = 0;
+  bool reading_subscript : 1 = false;
   // A later scalar operand refers to the immutable result of this pair.
   bool named_pair : 1 = false;
   bool returned_address : 1 = false;

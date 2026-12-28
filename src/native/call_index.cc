@@ -1016,6 +1016,7 @@ void CallIndex::ReadControl(std::size_t index, const Flow& flow,
     PlanLocalDeclarations(layout, flow.graph, target_.roles);
     if (layout.scalars.has_reusable_values)
       PlanValueReuse(layout, flow.graph, target_.roles);
+    detail::PlanReadingElements(flow, target_.roles, layout);
   }
   auto rendered = target_.render({flow.graph, layout, flow.instructions, target_.data_order});
   if (auto* source = std::get_if<Source>(&rendered))

@@ -580,7 +580,7 @@ int main(int argc, char**) {
           "callback fault changed visible memory, registers or resume address");
 }
 
-void ReadingLocals(const string& cli, const string& compiler) {
+void ReadingLocals(const string& cli, const string& compiler, const string& include) {
   Assemble("locals", Function("observer",
       "add w9,w0,#3\nadd w10,w9,w1\nadd w9,w10,#5\nmov w10,wzr\n"
       "cbz w2,1f\nadd w9,w9,#7\n1: mov x19,x9\nblr x3\n"
@@ -635,6 +635,11 @@ void ReadingLocals(const string& cli, const string& compiler) {
       Function("reply_target", "blr x3\nblr x0\nret") +
       Function("lost_target", "ldr x8,[sp,#16]\nblr x3\nblr x8\nret") +
       Function("narrow_target", "ldr w8,[sp,#16]\nblr x8\nret") +
+      Function("array_reply", "blr x3\nldr x8,[x6,#8]\nldr w0,[x8,w1,uxtw #2]\n"
+               "str w0,[x8,x2,lsl #2]\nret") +
+      Function("array_signed", "blr x3\nldr x8,[x6,#8]\nldrsw x0,[x8,w1,sxtw #2]\nret") +
+      Function("array_unscaled", "blr x3\nldr x8,[x6,#8]\nldr w0,[x8,x1]\nret") +
+      Function("array_kill", "ldr x8,[x6,#8]\nblr x3\nldr w0,[x8,x1,lsl #2]\nret") +
       Function("field_base", "ldur x8,[x6,#-8]\nldr w0,[x8,#4]\nblr x3\n"
                "ldur x8,[x6,#-8]\nstr w0,[x8,#4]\nret") +
       Function("field_target", "ldr x8,[x8,#16]\nblr x8\nret") +
@@ -1257,6 +1262,56 @@ int main() { run({}); return step != 5; }
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "targets.cc", "-o", "targets.o"});
   RunChecked({compiler, "targets.o", "-o", "targets"});
   RunChecked({"./targets"});
+  const auto array = read_view("array_reply");
+  Require(array.find("GuestArray<32> elements2{x6_plus_8_read2}") != string::npos &&
+          array.find("elements2[u32(s.x1)].load_le(s)") != string::npos &&
+          array.find("elements2[s.x2].store_le(s,") != string::npos, array);
+  const auto signed_array = read_view("array_signed");
+  Require(signed_array.find("].load_signed_le<64>(s)") != string::npos, signed_array);
+  for (auto name : {"array_unscaled", "array_kill"}) {
+    const auto view = read_view(name);
+    Require(view.find("GuestArray") == string::npos, view);
+  }
+  Write("array_reply.cc", R"(
+#include "abcd/native/guest_field.h"
+using u32 = unsigned;
+using u64 = unsigned long long;
+static unsigned step;
+struct State {
+  u64 x0=0,x1=0,x2=0,x3=7,x6=0,x8=0,x30=9;
+  template<unsigned bits> u64 load_le(u64 address, bool stack, bool tagged) {
+    if (stack || !tagged) throw 1;
+    if (step == 1 && bits == 64 && address == 136) { ++step; return 256; }
+    if (step == 2 && bits == 32 && address == 268 && x8 == 256) { ++step; return 11; }
+    throw 2;
+  }
+  template<unsigned bits> void store_le(u64 address, u64 value, bool stack, bool tagged) {
+    if (step != 3 || bits != 32 || address != 252 || value != 11 || x0 != 11 || stack || !tagged)
+      throw 3;
+    ++step;
+  }
+};
+State normal_return_of(u64 target, State s, unsigned at) {
+  if (target != 7 || step || at) throw 4;
+  ++step;
+  s.x1 = (1ull << 36) + 3;
+  s.x2 = ~0ull;
+  s.x6 = 128;
+  return s;
+}
+void return_to(u64 target, State) {
+  if (target != 9 || step != 4) throw 5;
+  ++step;
+}
+void run(State s) {
+  unsigned site;
+)" + array + R"(
+}
+int main() { run({}); return step != 5; }
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "array_reply.cc", "-o", "array_reply.o"});
+  RunChecked({compiler, "array_reply.o", "-o", "array_reply"});
+  RunChecked({"./array_reply"});
   const auto field = read_view("field_base");
   Require(field.find("s.load_le<32>(x6_minus_8_read1 + 4ull") != string::npos &&
           field.find("s.store_le<32>(x6_minus_8_read4 + 4ull") != string::npos, field);
@@ -1680,7 +1735,7 @@ int main(int argc, char** argv) try {
       return 77;
     }
   }
-  Require(argc == 3, "usage: frontend_dispatch_test <cli> <compiler>");
+  Require(argc == 4, "usage: frontend_dispatch_test <cli> <compiler> <include>");
   const auto cli = fs::canonical(argv[1]).string();
   cli_fixture::Workspace workspace;
   Profile(cli);
@@ -1688,7 +1743,7 @@ int main(int argc, char** argv) try {
   ForwardedUnmaps(cli, argv[2]);
   TruncatedFormat(cli);
   IndirectCalls(cli);
-  ReadingLocals(cli, argv[2]);
+  ReadingLocals(cli, argv[2], argv[3]);
   OpenCalls(cli, argv[2]);
   ExclusiveSave(cli);
   RecordOptions(cli);
