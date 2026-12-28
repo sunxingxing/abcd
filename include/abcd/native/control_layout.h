@@ -595,6 +595,8 @@ struct ReadingOrigins {
                    const artifact::ReadingCall& call, const RegisterRoles& roles) const;
   std::vector<LocalArgument> producers{};
   std::uint32_t entry_indices = 0;
+  // One mask per log2 byte stride. Multiple widths may alias the same base.
+  std::array<std::uint32_t, 4> entry_arrays{};
   struct EntryRecord {
     unsigned reg;
     artifact::AddressMembers members;

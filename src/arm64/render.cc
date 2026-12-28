@@ -2053,10 +2053,14 @@ string ReadingField(const native::ControlLayout& plan, const native::ScalarBindi
       return VariableName(plan, binding.right) + (fields->size() == 1 ? "_" : ".") +
              FieldIdentifier(op.AccessDisplacement());
   }
-  if (binding.entry_object &&
+  if (binding.entry_object && op.memory.mode == native::AddressMode::kOffset &&
       (plan.reading_origins->record_bases & (1u << (binding.entry_object - 1))))
     return "object" + to_string(binding.entry_object - 1) + "." + FieldIdentifier(op.AccessDisplacement());
   return {};
+}
+
+string EntryArrayName(unsigned reg, unsigned bits) {
+  return "entry" + to_string(reg) + "_elements" + to_string(bits);
 }
 
 string ReadingElement(const native::StructuredFunction& function, std::size_t site,
@@ -2076,6 +2080,8 @@ string ReadingElement(const native::StructuredFunction& function, std::size_t si
   else
     index = Reg(op.right, bits);
   if (!narrow) index = MemoryIndex(op, std::move(index));
+  if (binding.entry_object)
+    return EntryArrayName(binding.entry_object - 1, op.memory.bits) + "[" + index + "]";
   const auto source = binding.right - 1;
   return ElementArrayName(function.graph[source].Word(source) * 4) + "[" + index + "]";
 }
@@ -3765,6 +3771,15 @@ native::Result Render(const native::StructuredFunction& function) {
       const auto type = "EntryRecord" + id;
       emit(DeclareRecord(type, record.members) + "  const " + type + " object" + id +
            "{" + Reg(record.reg, 64) + "};\n");
+    }
+    const auto& arrays = plan.reading_origins->entry_arrays;
+    for (unsigned shift = 0; shift < arrays.size(); ++shift) {
+      for (auto mask = arrays[shift]; mask; mask &= mask - 1) {
+        const auto reg = std::countr_zero(mask);
+        const auto base = plan.reading_origins->record_bases & (1u << reg)
+                              ? "object" + to_string(reg) + ".address" : Reg(reg, 64);
+        emit(DeclareFieldArray(1u << shift, 8u << shift, EntryArrayName(reg, 8u << shift), base));
+      }
     }
     for (auto mask = plan.reading_origins->entry_indices; mask; mask &= mask - 1) {
       const auto reg = std::countr_zero(mask);

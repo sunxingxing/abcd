@@ -3208,6 +3208,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     }
   }
   const bool mirror_leaf = state_leaf && (!computation || (inputs & ~convention.inputs));
+  bool indexed_entry = false;
   if (layout && !layout->reading_calls.empty()) {
     // The first external operand of a block-zero Phi is the entry
     // value. Every other unknown (including a call kill) is a veto.
@@ -3276,17 +3277,22 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           plan[site].entry_store_data = from_entry(plan[site].left, access.dst);
       }
       const auto id = plan[site].right;
-      if (origins && access.memory.mode == AddressMode::kOffset && access.PlainFieldTransfer() &&
+      const bool indexed = access.memory.mode == AddressMode::kRegisterOffset;
+      if (origins && (access.memory.mode == AddressMode::kOffset || indexed) && access.PlainFieldTransfer() &&
           !access.memory.discard_result && id > zero) {
         const auto origin = entries({absent, id});
         if (origin != absent) {
           for (auto mask = candidates & convention.inputs; mask; mask &= mask - 1) {
             const auto reg = std::countr_zero(mask);
             if (entry[reg] != origin) continue;
+            plan[site].entry_object = reg + 1;
+            if (indexed) {
+              indexed_entry = true;
+              break;
+            }
             const auto bit = std::uint32_t{1} << reg;
             origins->record_bases |= seen_fields & bit;
             seen_fields |= bit;
-            plan[site].entry_object = reg + 1;
             break;
           }
         }
@@ -3891,7 +3897,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         computation->result_storage_bits = (wide_storage & result) ? 64 : 32;
     }
   }
-  if (!changed && projection.pair_reads.empty() && !(origins && origins->record_bases)) {
+  if (!changed && !indexed_entry && projection.pair_reads.empty() && !(origins && origins->record_bases)) {
     // A store and one later load can already share an SP-relative name.
     if (!origins) return {};
     if (origins->loaded_fields.size() < 2) {

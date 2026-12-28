@@ -1311,11 +1311,32 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
       return std::optional<artifact::AddressMember>{};
     return std::optional{field};
   };
+  auto element_bytes = [&](const Operation& op) -> unsigned {
+    if (op.memory.mode != AddressMode::kRegisterOffset || !op.PlainFieldTransfer() ||
+        op.displacement || op.subtract_offset || op.memory.discard_result) return 0;
+    const auto index = PhysicalIndex(op, roles);
+    const auto bytes = op.memory.bits / 8;
+    return index && index->width && index->Stride() == bytes ? bytes : 0;
+  };
+  auto subscript = [&](ScalarBinding& access, const Operation& op) {
+    access.reading_subscript = true;
+    if (access.entry_subscript) indices |= observe(op.right);
+    if (access.entry_store_data) observe(op.dst);
+  };
   for (const auto site : layout.scalars.local_base_sites) {
     auto& access = bindings[site];
     if (access.entry_object) {
       const auto& op = *flow.graph[site].operation;
       const auto bit = std::uint32_t{1} << (access.entry_object - 1);
+      if (op.memory.mode == AddressMode::kRegisterOffset) {
+        if (const auto bytes = element_bytes(op)) {
+          reading.entry_arrays[std::countr_zero(bytes)] |= bit;
+          subscript(access, op);
+        } else {
+          access.entry_object = 0;
+        }
+        continue;
+      }
       if (!(bases & bit)) continue;
       const auto field = reading_member(op, access.loaded_address);
       if (!field) {
@@ -1364,16 +1385,11 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
         reading.loaded_fields.push_back({access.right, site});
       continue;
     }
-    if (!source.loaded_address || op.memory.mode != AddressMode::kRegisterOffset || !op.PlainFieldTransfer() ||
-        op.displacement || op.subtract_offset || op.memory.discard_result) continue;
-    const auto index = PhysicalIndex(op, roles);
-    const auto bytes = op.memory.bits / 8;
-    if (!index || !index->width || index->Stride() != bytes ||
-        (source.reading_element_bytes && source.reading_element_bytes != bytes)) continue;
+    if (!source.loaded_address) continue;
+    const auto bytes = element_bytes(op);
+    if (!bytes || (source.reading_element_bytes && source.reading_element_bytes != bytes)) continue;
     source.reading_element_bytes = bytes;
-    access.reading_subscript = true;
-    if (access.entry_subscript) indices |= observe(op.right);
-    if (access.entry_store_data) observe(op.dst);
+    subscript(access, op);
   }
   reading.entry_indices = indices & repeated;
   PlanLoadedFields(flow, roles, layout);

@@ -1097,6 +1097,13 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("changed_record", "ldr w0,[x1,#4]\ncbz w4,1f\nmov x1,x5\n"
                "1: str w0,[x1,#8]\nblr x3\nret") +
       Function("signed_record", "ldrsb x0,[x1,#3]\nldr w2,[x1,#4]\nblr x3\nret") +
+      Function("entry_elements", "ldr w8,[x0,#4]\nldr w9,[x0,#8]\nmov x5,x0\n"
+               "ldr w0,[x5,w1,uxtw #2]\nmov w1,#7\nblr x3\nret") +
+      Function("entry_widths", "ldr x8,[x0,x1,lsl #3]\nstr w2,[x0,x1,lsl #2]\n"
+               "mov x0,x8\nblr x3\nret") +
+      Function("entry_replaced", "cbz w4,1f\nmov x0,x5\n1: ldr w0,[x0,w1,uxtw #2]\nblr x3\nret") +
+      Function("entry_after_call", "blr x3\nldr w0,[x0,w1,uxtw #2]\nblr x4\nret") +
+      Function("entry_bad_stride", "ldr w0,[x0,w1,uxtw]\nblr x3\nret") +
       Function("entry_index", "ldr x8,[x6,#8]\nldr w0,[x8,w1,uxtw #2]\n"
                "str w1,[x8,x2,lsl #2]\nmov x1,x0\nblr x3\nret") +
       Function("index_branch", "ldr x8,[x6,#8]\nldr w0,[x8,w1,uxtw #2]\n"
@@ -1797,6 +1804,18 @@ int main() {
           bases.find("base_x20_after_call1{s.x20};") != string::npos &&
           bases.find("base_x19_after_call1.field_8.store_le") != string::npos &&
           bases.find("base_x20_after_call1.field_16.store_le") != string::npos, bases);
+  const auto entry_elements = read_view("entry_elements");
+  Require(entry_elements.find("GuestArray<32> entry0_elements32{object0.address}") != string::npos &&
+          entry_elements.find("entry0_elements32[u32(s.x1)].load_le(s)") != string::npos &&
+          entry_elements.find("at(+12, read_u32(entry0_elements32[u32(s.x1)]))") != string::npos,
+          entry_elements);
+  const auto widths = read_view("entry_widths");
+  Require(widths.find("GuestArray<32> entry0_elements32{s.x0}") != string::npos &&
+          widths.find("GuestArray<64> entry0_elements64{s.x0}") != string::npos, widths);
+  for (auto name : {"entry_replaced", "entry_after_call", "entry_bad_stride"}) {
+    const auto raw = read_view(name);
+    Require(raw.find("_elements32") == string::npos, raw);
+  }
   const auto reply_input = read_view("reply_input");
   Require(reply_input.find("at(+4, read_u64(base_x19_after_call1.field_8))") != string::npos &&
           reply_input.find("at(+8, read_u32(base_x19_after_call1.field_4))") != string::npos, reply_input);
@@ -1925,10 +1944,12 @@ int main() {
   const auto merged_input = read_view("computed_merge");
   Require(merged_input.find("const u32 value2 = ") == string::npos &&
           merged_input.find("const u32 value4 = ") == string::npos, merged_input);
-  Require(load_index.find("u64(value1) << 2") != string::npos &&
+  Require(load_index.find("GuestArray<32> entry0_elements32{s.x0}") != string::npos &&
+          load_index.find("entry0_elements32[u64(value1)].store_le(s, u32(s.x2))") != string::npos &&
           load_index.find("s.x0 = u32(s.x19)") != string::npos, load_index);
   const auto killed_index = read_view("load_index_kill");
-  Require(killed_index.find("s.x19 << 2") != string::npos, killed_index);
+  Require(killed_index.find("s.x19 << 2") != string::npos &&
+          killed_index.find("entry0_elements32") == string::npos, killed_index);
   Require(local_pair.find("const auto pair_at_1 = s.load_pair_le<64>") != string::npos &&
           local_pair.find("u64 pair_at_1[2]") == string::npos, local_pair);
   for (auto name : {"pair_escape", "pair_latch"}) {
