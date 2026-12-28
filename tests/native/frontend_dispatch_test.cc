@@ -1033,6 +1033,9 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("reply_reverse", "blr x3\nsub x4,x19,x0\nret") +
       Function("reply_replaced", "blr x3\nmov x19,x5\nsub x4,x19,x0\nret") +
       Function("reply_pair_bypass", "cbz x5,1f\nblr x3\n1: sub x4,x19,x0\nret") +
+      Function("reply_store", "blr x3\nldr x8,[sp,#8]\nstr w0,[x8,#4]\nret") +
+      Function("reply_store_kill", "blr x3\nmov w0,w5\nstr w0,[x8,#4]\nret") +
+      Function("reply_store_join", "cbz x5,1f\nblr x3\n1: str w0,[x8,#4]\nret") +
       Function("reply_slot", "blr x3\nldur x8,[sp,#-8]\nsub x4,x0,x8\nret") +
       Function("slot_kill", "blr x3\nmov x0,x2\nldr w8,[sp,#12]\nadd w4,w8,w0\nret") +
       Function("slot_index", "blr x3\nldr x8,[sp,x1]\nsub x4,x0,x8\nret") +
@@ -2534,6 +2537,10 @@ int main() {
   Require(shared_shift.find("15ull ^ s.x1") != string::npos &&
           shared_shift.find("value2 & s.x2") != string::npos &&
           shared_shift.find("value3 & 63") != string::npos, shared_shift);
+  const auto stored_reply = read_view("reply_store");
+  Require(stored_reply.find("+ 4ull, u32(x0_after_call1)") != string::npos, stored_reply);
+  for (auto name : {"reply_store_kill", "reply_store_join"})
+    Require(read_view(name).find("x0_after_call") == string::npos, read_view(name));
   const auto slot_reply = read_view("slot_reply"), reply_slot = read_view("reply_slot");
   const auto paired = read_view("reply_pair"), reversed = read_view("reply_reverse");
   const auto cursor_load = read_view("reply_cursor_load");

@@ -3582,7 +3582,18 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
               can_initialize();
         }
       }
-      consume(binding.left, target || scaled_input || response_pair ||
+      // A write through a pointer publishes the normal-edge observation
+      // even if it has no second reader. Match the stored value, never
+      // the address or another register sampled at the same call.
+      bool response_store = false;
+      if (origins && op.op == Op::kStore && !op.memory.stack && op.PlainScalarTransfer() &&
+          binding.left > zero && !layout->open_call_base) {
+        const auto& value = info[binding.left];
+        response_store = !value.count && value.first < plan.size() &&
+                         plan[value.first].destination == binding.left &&
+                         plan[value.first].call_result_bits && can_initialize();
+      }
+      consume(binding.left, target || scaled_input || response_pair || response_store ||
               (compare && op.dst == op.left), multiply, &op);
       // A shuffle can overwrite the response register before the next
       // call. Tie the copy to its actual normal-edge producer even when
