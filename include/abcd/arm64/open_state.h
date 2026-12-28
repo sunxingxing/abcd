@@ -144,8 +144,10 @@ inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
   if (op.element_bits) return false;
   if ((word & 0x1f000000u) == 0x10000000u)
     return pc && !op.flags && op.GeneralData() && MatchesAddress(word, op, *pc);
-  if (op.bits != ((word >> 31) ? 64u : 32u) || op.dst != (word & 31) ||
-      (op.dst == kRegisters.zero && !op.AdjustsStack() && !op.flags) || !op.GeneralData()) return false;
+  if (op.bits != ((word >> 31) ? 64u : 32u) || !op.GeneralData()) return false;
+  if ((word & 0x3fe00410u) == 0x3a400000u) return MatchesConditionalCompare(word, op);
+  if (op.dst != (word & 31) ||
+      (op.dst == kRegisters.zero && !op.AdjustsStack() && !op.flags)) return false;
   if ((word & 0x7f000000u) == 0x1b000000u) return MatchesProduct(word, op);
   if (op.left_extension.width) return false;
   if ((word & 0x1fe00000u) == 0x0b200000u) {

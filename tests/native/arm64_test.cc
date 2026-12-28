@@ -1341,6 +1341,34 @@ void TestOpenOperandEvidence() {
   const auto decode = [](std::uint32_t word) {
     return std::get<native::Operation>(arm64::Baseline(word, 0));
   };
+  for (unsigned opc = 0; opc < 8; ++opc) {
+    for (unsigned lhs : {2u, 31u}) for (unsigned rhs : {2u, 9u, 31u}) {
+      for (unsigned dst : {2u, 9u, 31u}) {
+        const auto word = 0x1a000000u | (opc << 29) | (rhs << 16) | (lhs << 5) | dst;
+        auto op = decode(word);
+        const bool observable = dst != 31 || op.flags;
+        CHECK(MatchesStateStep(word, op) == observable);
+        for (unsigned bit = 0; bit < 32; ++bit)
+          CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+        op.immediate = true;
+        CHECK(!MatchesStateStep(word, op));
+      }
+    }
+  }
+  for (unsigned width : {0u, 1u}) for (unsigned sub : {0u, 1u})
+    for (unsigned immediate : {0u, 1u}) for (unsigned guard = 0; guard < 16; ++guard)
+      for (unsigned fallback = 0; fallback < 16; ++fallback) {
+        const auto word = 0x3a400040u | (width << 31) | (sub << 30) | (9u << 16) |
+                          (guard << 12) | (immediate << 11) | fallback;
+        auto op = decode(word);
+        CHECK(MatchesStateStep(word, op));
+        for (unsigned bit : {4u, 5u, 10u, 11u, 16u, 21u, 22u, 29u, 30u, 31u})
+          CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+        CHECK(MatchesStateStep(word ^ 1u, op) == (guard >= 14));
+        CHECK(!MatchesStateStep(word ^ (1u << 13), op));
+        op.dst = 0;
+        CHECK(!MatchesStateStep(word, op));
+      }
   const auto lift_extract = *arm64::SelectDecoder("arm64");
   for (unsigned width : {32u, 64u}) {
     for (unsigned shift = 0; shift < width; ++shift) {

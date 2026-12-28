@@ -73,10 +73,35 @@ inline bool MatchesUnaryStep(std::uint32_t word, const native::Operation& op) {
   }
 }
 
+// CCMP/CCMN encode the fallback flags where ordinary register operations
+// encode Rd. The guard reads the incoming NZCV, never a callee ABI fact.
+inline bool MatchesConditionalCompare(std::uint32_t word, const native::Operation& op) {
+  using native::Op;
+  const auto condition = (word >> 12) & 15;
+  const auto rhs = (word >> 16) & 31;
+  const bool subtract = word & (1u << 30);
+  if (!op.flags || op.dst != kRegisters.zero || op.distance ||
+      op.left_view != native::RegisterView::kGeneral ||
+      op.left_extension.width || op.right_extension.width ||
+      op.left != ((word >> 5) & 31) || op.immediate != bool(word & (1u << 11)) ||
+      (op.immediate ? op.value : op.right) != rhs) return false;
+  // The lifter removes the fallback only when the predicate always holds.
+  if (condition >= 14) return op.op == (subtract ? Op::kSub : Op::kAdd);
+  return op.op == (subtract ? Op::kCompareSub : Op::kCompareAdd) &&
+         op.condition == condition && op.fallback_flags == (word & 15);
+}
+
 inline bool MatchesRegisterStep(std::uint32_t word, const native::Operation& op) {
   using native::Op;
-  if (op.flags || op.immediate || op.distance || op.left != ((word >> 5) & 31) ||
+  if (op.immediate || op.distance || op.left != ((word >> 5) & 31) ||
       op.right != ((word >> 16) & 31)) return false;
+  // ADC/SBC read C even without the S suffix. With S the flag update
+  // survives a discarded result, including a write to WZR or XZR.
+  if ((word & 0x1fe0fc00u) == 0x1a000000u)
+    return op.left_view == native::RegisterView::kGeneral &&
+           op.op == ((word & (1u << 30)) ? Op::kSubCarry : Op::kAddCarry) &&
+           op.flags == bool(word & (1u << 29));
+  if (op.flags) return false;
   if ((word & 0x3fe00800u) == 0x1a800000u) {
     constexpr Op choices[]{Op::kSelect, Op::kSelectIncrement, Op::kSelectInvert, Op::kSelectNegate};
     return op.op == choices[((word >> 29) & 2) | ((word >> 10) & 1)] &&

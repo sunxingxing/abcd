@@ -391,7 +391,7 @@ void RedirectedCalls(const string& cli, const string& compiler) {
                "ldr x8,.Ldelta\nadd x0,x0,x8\nmov x30,x5\nret") +
       ".balign 8\n.Ldelta:\n.quad 37\n" +
       Function("reply", "mov x8,x30\nmov x30,#123\nadd x19,x19,#4\nbr x8") +
-      Function("unchecked", "blr x3\nadc x0,x0,x1\nret") +
+      Function("unchecked", "blr x3\nmrs x0,nzcv\nret") +
       Function("entry", "sub sp,sp,#48\nmov x1,sp\nmov x2,sp\nadr x3,divert\n"
                         "bl origin\nstr x0,[sp,#8]\nstp x6,x7,[sp,#16]\nstp x19,x30,[sp,#32]\n"
                            "mov x0,#1\nmov x1,sp\nmov x2,#48\nmov x8,#64\nsvc #0\n"
@@ -776,9 +776,13 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       "add w9,w0,#3\nadd w10,w9,w1\nadd w9,w10,#5\nmov w10,wzr\n"
       "cbz w2,1f\nadd w9,w9,#7\n1: mov x19,x9\nblr x3\n"
       "add w9,w19,w9\nadd w0,w9,#1\nmov x9,xzr\nret") +
-      // Carry-in arithmetic is outside the current state proof.
+      // Explicit flag-register transfers are outside the current state proof.
       // A verified call followed by an unchecked step cannot seal the body.
-      Function("unchecked_suffix", "blr x3\nadc x0,x0,x1\nret") +
+      Function("unchecked_suffix", "blr x3\nmrs x0,nzcv\nret") +
+      Function("reply_carry", "mov x8,x30\nblr x3\nadcs w2,w2,w9\nsbc w2,w2,wzr\nblr x3\n"
+               "sbcs x2,x2,x9\nadc x2,x2,xzr\nmov x30,x8\nret") +
+      Function("reply_conditional_compare", "mov x8,x30\nblr x3\nccmp w2,w9,#10,cs\nadc w2,w2,wzr\nblr x3\n"
+               "ccmn x2,#1,#5,cc\nsbc x2,x2,xzr\nmov x30,x8\nret") +
       Function("reply_extract", "mov x8,x30\nblr x3\nextr w2,w9,w2,#31\nblr x3\n"
                "extr x2,x2,x9,#63\nror x2,x2,#9\nextr x2,xzr,x2,#0\nmov x30,x8\nret") +
       Function("signed_suffix", "blr x3\nsbfx x0,x0,#3,#9\nret") +
@@ -1105,6 +1109,15 @@ int main() {
           path.at("normal_paths").at("matched_steps") == 9 &&
           extract_proof.at("strict") == false, extract.dump());
   const auto extract_body = Read(fs::path("locals-out") / extract.at("open_adapter").at("path").get<string>());
+  auto flag_adapter = [&](const char* name) {
+    const auto& row = rows.at(name);
+    const auto& proof = row.at("semantic_verification");
+    const auto& boundary = proof.at("call_boundary");
+    Require(boundary.contains("terminal_fault_relation") && boundary.at("sites") == 2 &&
+            boundary.at("normal_paths").at("matched_steps") == 9 &&
+            proof.at("strict") == false, row.dump());
+    return Read(fs::path("locals-out") / row.at("open_adapter").at("path").get<string>());
+  };
   Require(mask.find("(u32(s.x2) & 3u) != 0") != string::npos &&
           read_view("mask_overwrite").find("!s.z") != string::npos, mask);
   // Execute the actual reading projections against a replacement callback.
@@ -1112,6 +1125,7 @@ int main() {
   Write("conditions.cc", R"(
 #include <bit>
 #include <cstdio>
+#include <initializer_list>
 using u32 = unsigned;
 using u64 = unsigned long long;
 struct State {
@@ -1135,7 +1149,20 @@ State normal_return_of(u64 target, State s, unsigned at) {
   s.x2 = 0xffffffff00000000ull | input;
   return s;
 }
-void sub_flags(State& s, u32 a, u32 b) { s.c = a >= b; s.z = a == b; }
+template<class T> T add_carry_flags(State& s, T a, T b, bool carry) {
+  const T sum = a + b, value = sum + T(carry);
+  constexpr unsigned sign = 8 * sizeof(T) - 1;
+  s.c = sum < a || value < sum;
+  s.v = (~(a ^ b) & (a ^ value)) >> sign;
+  s.n = value >> sign;
+  s.z = value == 0;
+  return value;
+}
+template<class T> void sub_flags(State& s, T a, T b) { add_carry_flags(s, a, T(~b), true); }
+template<class T> void add_flags(State& s, T a, T b) { add_carry_flags(s, a, b, false); }
+void set_nzcv(State& s, u32 bits) {
+  s.n = bits & 8; s.z = bits & 4; s.c = bits & 2; s.v = bits & 1;
+}
 template<class T> void logical_flags(State& s, T value) {
   s.n = value >> (sizeof(T)*8-1); s.z = !value; s.c = s.v = false;
 }
@@ -1147,18 +1174,19 @@ void observe_flags(const State& s) {
 struct Env {
   unsigned calls=0;
   bool extracting=false;
+  bool variable_carry=false;
   bool call(State& s, u64 pc, u64 target) {
     if (target != 7 || s.x30 != pc+4 || ++calls > 2) throw 8;
     if (calls == 2) {
-      if (extracting) {
+      if (!variable_carry && extracting) {
         if (s.x2 != u32(((u64(other)<<32) | input) >> 31) || !s.c || !s.v || s.z || s.n) throw 13;
-      } else {
+      } else if (!variable_carry) {
         const u32 expected = input & ~(other*2u);
         if (s.x2 != expected || s.n != (expected >> 31) || s.z != !expected || s.c || s.v) throw 9;
       }
       observe_flags(s);
     }
-    s.c = s.v = true;
+    set_nzcv(s, variable_carry ? (((calls == 1 ? input : other) & 1) << 1) : 3);
     s.x2 = 0xffffffff00000000ull | input;
     s.x9 = calls == 1 ? other : u64(other)<<32;
     return true;
@@ -1173,6 +1201,12 @@ void flags_after_reply(State& s, Env& env) {
 }
 void extract_after_reply(State& s, Env& env) {
 )" + extract_body + R"(
+}
+void carry_after_reply(State& s, Env& env) {
+)" + flag_adapter("reply_carry") + R"(
+}
+void compare_after_reply(State& s, Env& env) {
+)" + flag_adapter("reply_conditional_compare") + R"(
 }
 void return_to(u64 target, State s) {
   if (target != 9 || ++returns != 1) throw 4;
@@ -1202,6 +1236,13 @@ int main() {
     extract_after_reply(extracted, extracting);
     if (extracting.calls != 2 || returns != 1 || !extracted.c || !extracted.v ||
         extracted.n || extracted.z || extracted.x2 != std::rotr((bits << 1) | (u64(b) >> 31), 9)) return 14;
+    for (auto run : {carry_after_reply, compare_after_reply}) {
+      returns = 0;
+      State current;
+      Env dynamic{0,false,true};
+      run(current, dynamic);
+      if (dynamic.calls != 2 || returns != 1) return 15;
+    }
     returns = 0;
     compare({});
     if (!returns || !loads || result.x0 != (a < b ? 41 : 17) ||
@@ -1219,7 +1260,7 @@ int main() {
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "conditions.cc", "-o", "conditions.o"});
   RunChecked({compiler, "conditions.o", "-o", "conditions"});
   const auto host_flags = RunChecked({"./conditions"});
-  Require(host_flags.size() == 64 * 64, "missing callback or extraction observations");
+  Require(host_flags.size() == 64 * 128, "missing callback result or NZCV observations");
   if (cli_fixture::Available("qemu-aarch64")) {
     // Link the same object used for recovery. Observe NZCV before the
     // second callback overwrites its inputs and at the original return.
@@ -1227,9 +1268,8 @@ int main() {
 .text
 .global flags_entry
 flags_entry:
-  sub sp,sp,#4096
+  sub sp,sp,#8192
   mov x11,sp
-  adr x3,callback
   adr x12,words
   adr x14,words_end
 1:
@@ -1237,6 +1277,7 @@ flags_entry:
   adr x13,words
 2:
   ldr w5,[x13],#4
+  adr x3,callback
   mov x7,#0
   bl reply_flags
   mrs x10,nzcv
@@ -1245,13 +1286,22 @@ flags_entry:
   bl reply_extract
   mrs x10,nzcv
   stp x2,x10,[x11],#16
+  adr x3,carry_callback
+  mov x7,#0
+  bl reply_carry
+  mrs x10,nzcv
+  stp x2,x10,[x11],#16
+  mov x7,#0
+  bl reply_conditional_compare
+  mrs x10,nzcv
+  stp x2,x10,[x11],#16
   cmp x13,x14
   b.ne 2b
   cmp x12,x14
   b.ne 1b
   mov x0,#1
   mov x1,sp
-  mov x2,#4096
+  mov x2,#8192
   mov x8,#64
   svc #0
   mov x0,#0
@@ -1269,6 +1319,22 @@ callback:
 4:
   orr x2,x4,#0xffffffff00000000
   mov x10,#0x30000000
+  msr nzcv,x10
+  ret
+carry_callback:
+  cbnz x7,5f
+  mov x7,#1
+  mov x9,x5
+  and x10,x4,#1
+  b 6f
+5:
+  mrs x10,nzcv
+  stp x2,x10,[x11],#16
+  lsl x9,x5,#32
+  and x10,x5,#1
+6:
+  orr x2,x4,#0xffffffff00000000
+  lsl x10,x10,#29
   msr nzcv,x10
   ret
 .section .rodata
