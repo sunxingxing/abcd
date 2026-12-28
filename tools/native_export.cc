@@ -754,11 +754,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           artifact::RecoveryEvidence facts;
           const auto recovered = backend.Recover(entries.size(), &function_arguments, &facts);
           const auto& summary = facts.summary;
-          bool has_ordinary_call = false;
+          std::size_t summary_tails = 0;
           if (summary.decoded) {
             Json calls = Json::array();
             for (const auto& call : summary.calls) {
-              has_ordinary_call |= !call.tail;
+              summary_tails += call.tail;
               Json edge{{"byte_offset", call.offset}, {"tail", call.tail}};
               // Only describe the first transfer here. A local veneer
               // does not establish the identity of its final implementation.
@@ -825,14 +825,16 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                        facts.open_body)) return fail("write_open_body");
             row["open_adapter"] = {{"path", path}, {"state", "shared_machine_state"},
                                    {"resume", "normal_pc_plus_4"}, {"address_model", "fixed"}};
+            const bool has_ordinary_call = summary_tails < summary.calls.size();
             if (has_ordinary_call)
               row["open_adapter"]["resume_protocol"] = {
                   {"call", "assumed_link_on_true"}, {"call_with_resume", "check_destination_each_visit"},
                   {"mismatch", "redirect_and_exit"}};
-            open_dispatch.Include(facts, f, path);
             const auto& prefix = facts.verification.open_entry;
             const auto& paths = facts.verification.open_paths;
-            const bool related = facts.HasOpenRelation();
+            const bool routes_match = paths.tails == summary_tails;
+            const bool related = routes_match && facts.HasOpenRelation();
+            if (routes_match) open_dispatch.Include(facts, f, path);
             row["semantic_verification"]["call_boundary"] = {
                 {"normal_paths", {{"reachable_steps", paths.reachable}, {"matched_steps", paths.matched},
                                   {"requests", paths.requests},
@@ -848,6 +850,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 {"control_relation", facts.verification.open_control_verified
                                          ? "verified_normal_edges" : "unverified"},
                 {"environment", "same_dynamic_events_and_completions"},
+                {"resume_proof", routes_match && facts.VerifiedResume() != artifact::OpenResumeProof::kUnverified
+                    ? (has_ordinary_call ? "explicit_destination" : "tail_only") : "unverified"},
                 {"completion_relation", related
                     ? "conditional_shared_state_no_local_handlers" : "unverified"},
                 {"equivalence", "unverified"}};

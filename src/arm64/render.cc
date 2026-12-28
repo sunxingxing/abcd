@@ -3295,12 +3295,9 @@ native::Result Render(const native::StructuredFunction& function) {
   using native::Transfer;
   native::PredicateCursor predicate_cursor(function, kRegisters);
   const auto& [graph, plan, count, order, cleanups, cleanup_body, open] = function;
-  if (open) {
-    open->requests_verified = false;
-    open->completions_verified = false;
-    open->entry = {};
-    open->paths = {};
-  }
+  // The input bytes are borrowed. Every proof belongs to this emission,
+  // including when an early return rejects the new layout.
+  if (open) *open = native::OpenLowering{open->code};
   PairLoads pairs;
   const auto& layout = plan.points;
   const bool transformed_read = plan.load_result && plan.scalars.read_transform_bits;
@@ -3595,7 +3592,7 @@ native::Result Render(const native::StructuredFunction& function) {
   // the first signature without allocating a hash table for one callee.
   string declarations;
   bool memory_observer = false;
-  std::size_t guarded_resumes = 0;
+  std::size_t guarded_resumes = 0, forwarded_tails = 0;
   bool vector_guard = false;
   string first_prototype;
   std::unordered_set<string> other_prototypes;
@@ -3732,8 +3729,14 @@ native::Result Render(const native::StructuredFunction& function) {
           open->completions_verified = !cleanups && !cleanup_body;
           open->entry = state_checks.Evidence();
           open->paths = std::move(state_checks).Finish();
-          open->redirect_verified = guarded_resumes && open->paths.tails <= open->paths.requests &&
-              guarded_resumes == open->paths.requests - open->paths.tails;
+          // The site cursor and Request bind each terminal to its own
+          // physical transfer. Cross-check the emitted routes against the
+          // settled path proof after all backedge withdrawals.
+          const auto& paths = open->paths;
+          if (open->completions_verified && paths.Covers(plan.reading_calls.size()) &&
+              forwarded_tails == paths.tails && guarded_resumes == paths.requests - paths.tails)
+            open->resume = guarded_resumes ? artifact::OpenResumeProof::kExplicitDestination
+                                           : artifact::OpenResumeProof::kTailOnly;
         }
         source.computation = plan.scalars.computation;
         source.extra_outputs = plan.scalars.extra_outputs;
@@ -4012,6 +4015,7 @@ native::Result Render(const native::StructuredFunction& function) {
                   body += ", target)) return;\n";
                   emit("  }\n");
                 } else {
+                  ++forwarded_tails;
                   begin_address_line("  return env.tail(s, ", event->pc);
                   body += ", ";
                   body += target;

@@ -467,6 +467,11 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
                   name + ": incomplete local memory proof");
         }
         const auto& sites = row.at("call_summary").at("calls");
+        const bool ordinary = std::ranges::any_of(sites, [](const Json& site) {
+          return !site.at("tail").get<bool>();
+        });
+        Require(boundary.at("resume_proof") == (ordinary ? "explicit_destination" : "tail_only"),
+                name + ": wrong open resume proof");
         Require(relation.at("scope") == "open_adapter_only" &&
                 relation.at("kind") == "conditional_trace_equivalence" &&
                 !relation.at("requires").empty() && !relation.at("observes").empty() &&

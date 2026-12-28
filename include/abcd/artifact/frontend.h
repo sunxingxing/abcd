@@ -671,6 +671,9 @@ struct OpenPathEvidence {
            tails <= requests && requests <= matched && returns <= matched - requests;
   }
 };
+// One emission's verified continuation protocol. Missing evidence cannot
+// stand in for a body whose every transfer was witnessed as a tail.
+enum class OpenResumeProof : std::uint8_t { kUnverified, kTailOnly, kExplicitDestination };
 struct SemanticVerification {
   bool local_abi_verified = false;
   bool closed = false;
@@ -678,7 +681,7 @@ struct SemanticVerification {
   bool open_control_verified = false;
   bool open_requests_verified = false;
   bool open_completions_verified = false;
-  bool open_redirect_verified = false;
+  OpenResumeProof open_resume = OpenResumeProof::kUnverified;
   // Ownership in the complete fixed image, including refused ranges.
   bool unique_open_entry = false;
   OpenEntryEvidence open_entry{};
@@ -728,14 +731,18 @@ struct RecoveryEvidence {
   }
   // Conditional on an explicit resume destination for each ordinary
   // call. The observation stops before executing the redirected entry.
-  bool CoversRedirectPrefix() const {
+  OpenResumeProof VerifiedResume() const {
     const auto& paths = verification.open_paths;
-    return verification.open_redirect_verified && paths.requests > paths.tails &&
-           CoversTerminalFaults();
+    const auto expected = paths.requests == paths.tails
+        ? OpenResumeProof::kTailOnly : OpenResumeProof::kExplicitDestination;
+    return verification.open_resume == expected && CoversTerminalFaults()
+        ? expected : OpenResumeProof::kUnverified;
+  }
+  bool CoversRedirectPrefix() const {
+    return VerifiedResume() == OpenResumeProof::kExplicitDestination;
   }
   bool CanChainOpenEntry() const {
-    const auto& paths = verification.open_paths;
-    return CanDispatchOpenEntry() && (paths.requests == paths.tails || CoversRedirectPrefix());
+    return verification.unique_open_entry && VerifiedResume() != OpenResumeProof::kUnverified;
   }
 };
 

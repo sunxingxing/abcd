@@ -1561,7 +1561,8 @@ void TestOpenControlReplay() {
     CHECK(result.HasOpenRelation() && !proof.closed);
     CHECK(result.CoversTerminalFaults() && result.CoversOrderedMemory());
     CHECK(!result.CoversRedirectPrefix());
-    proof.open_redirect_verified = true;
+    using Resume = artifact::OpenResumeProof;
+    proof.open_resume = Resume::kExplicitDestination;
     CHECK(result.CoversRedirectPrefix() && !proof.closed);
     proof.open_paths.tails = proof.open_paths.requests;
     CHECK(!result.CoversRedirectPrefix());
@@ -1570,12 +1571,19 @@ void TestOpenControlReplay() {
     proof.unique_open_entry = true;
     CHECK(result.CanDispatchOpenEntry());
     CHECK(result.CanChainOpenEntry());
-    proof.open_redirect_verified = false;
+    proof.open_resume = Resume::kUnverified;
     CHECK(result.CanDispatchOpenEntry() && !result.CanChainOpenEntry());
     proof.open_paths.tails = proof.open_paths.requests;
+    CHECK(!result.CanChainOpenEntry());
+    proof.open_resume = Resume::kExplicitDestination;
+    CHECK(!result.CanChainOpenEntry());
+    proof.open_resume = Resume::kTailOnly;
+    summary.calls.front().tail = true;
     CHECK(result.CanChainOpenEntry());
     proof.open_paths = complete;
-    proof.open_redirect_verified = true;
+    summary.calls.front().tail = false;
+    CHECK(!result.CanChainOpenEntry());
+    proof.open_resume = Resume::kExplicitDestination;
     --proof.open_paths.ordered_fault_steps;
     CHECK(!result.CoversRedirectPrefix());
     CHECK(!result.CanDispatchOpenEntry());
@@ -1842,6 +1850,49 @@ void TestOpenControlReplay() {
     call.function.reset();
     call.preemptible = false;
     const std::array<std::uint8_t, 8> raw{0xc0, 3, 0x3f, 0xd6, 0xc0, 3, 0x5f, 0xd6};
+    {
+      // Reuse the same output across success, rejection, a revoked suffix,
+      // and a new image. No proof may survive from the previous emission.
+      using Resume = artifact::OpenResumeProof;
+      auto image = raw;
+      auto graph = points;
+      graph[1].operation = std::get<native::Operation>(arm64::Baseline(0xd65f03c0u, 4));
+      native::OpenLowering proof{image};
+      std::array<artifact::ReadingCall, 2> sites{call, {4, true, 4}};
+      auto render = [&](std::size_t first, std::size_t count) {
+        auto nodes = std::span(graph).subspan(first);
+        auto layout = native::PlanControl(nodes);
+        layout.open_call_base = 256 + first * 4;
+        layout.reading_calls = std::span(sites).subspan(first, count);
+        return arm64::Render({nodes, layout, nodes.size(), artifact::ByteOrder::kLittle,
+                              nullptr, nullptr, &proof});
+      };
+      CHECK(std::holds_alternative<artifact::Source>(render(0, 1)));
+      CHECK(proof.resume == Resume::kExplicitDestination && proof.paths.Covers(1));
+      CHECK(std::get<artifact::Failure>(render(0, 2)).reason == "omitted_open_call");
+      CHECK(proof.resume == Resume::kUnverified && !proof.requests_verified &&
+            !proof.completions_verified && !proof.entry.words && !proof.paths.reachable);
+      image[4] = 0xa0;  // RET X29 in the image, RET X30 in the graph.
+      CHECK(std::holds_alternative<artifact::Source>(render(0, 1)));
+      CHECK(proof.paths.requests == 1 && !proof.paths.Covers(1) &&
+            proof.resume == Resume::kUnverified);
+      image[4] = 0x80;
+      image[5] = 0;
+      image[6] = 0x1f;  // BR X4, an indirect tail after BLR X30.
+      graph[1].operation.emplace(Op::kTailCall, 64, 0, 4);
+      graph[1].operation->register_target = true;
+      CHECK(std::holds_alternative<artifact::Source>(render(0, 2)));
+      CHECK(proof.resume == Resume::kExplicitDestination && proof.paths.Covers(2) &&
+            proof.paths.tails == 1);
+      proof.code = std::span(image).subspan(4);
+      sites[1].offset = 0;
+      graph[1].original_word = 1;  // A stale offset from the enclosing graph.
+      CHECK(std::get<artifact::Failure>(render(1, 1)).reason == "missing_reading_call");
+      CHECK(proof.resume == Resume::kUnverified);
+      graph[1].original_word = 0;
+      CHECK(std::holds_alternative<artifact::Source>(render(1, 1)));
+      CHECK(proof.resume == Resume::kTailOnly && proof.paths.Covers(1) && proof.paths.tails == 1);
+    }
     arm64::OpenStateChecks bypass(raw, points, 256);
     bypass.Record(0);
     CHECK(!bypass.Evidence().words && !std::move(bypass).Finish().requests);
