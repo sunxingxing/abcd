@@ -1412,7 +1412,7 @@ struct PairLoads {
   std::size_t jump_end = 0;
 
   template <class Assign>
-  string Read(std::size_t site, const string& call, bool first, bool second, Assign assign,
+  string Read(std::size_t site, string call, bool first, bool second, Assign assign,
               bool named = false) {
     ++emitted;
     const auto name = named ? PairName(site) : emitted == 1 ? "pair" : "pair" + to_string(emitted);
@@ -1420,12 +1420,22 @@ struct PairLoads {
     // jump leaving that scope must not hide it from its consumers.
     const bool scoped = !named && site < jump_end;
     const auto line = scoped ? "\n    " : "\n  ";
-    string statement = scoped ? "{\n    " : "";
-    statement += "const auto " + name + " = " + call + ";";
-    if (first) statement += line + assign(0, name + "[0]");
-    if (second) statement += line + assign(1, name + "[1]");
-    if (scoped) statement += "\n  }";
-    return statement;
+    // Reuse the load buffer. Append the two publications in architectural
+    // order, without constructing a second copy of the memory expression.
+    call.insert(0, " = ");
+    call.insert(0, name);
+    call.insert(0, scoped ? "{\n    const auto " : "const auto ");
+    call += ';';
+    if (first) {
+      call += line;
+      call += assign(0, name + "[0]");
+    }
+    if (second) {
+      call += line;
+      call += assign(1, name + "[1]");
+    }
+    if (scoped) call += "\n  }";
+    return call;
   }
 };
 
@@ -2197,7 +2207,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   } else {
     // Most machine accesses include a base, width and two policy arguments.
     // Leave space for the destination so publication can reuse this buffer.
-    call.reserve(64);
+    call.reserve(load && access.pair ? 128 : 64);
     call = atomic ? "s.atomic" : load ? "s.load" : "s.store";
   }
   if (signed_field) call += "_signed";
@@ -2343,29 +2353,44 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       !plan.stateful.Reads(site, op.left) && !plan.stateful.Reads(site, op.right))
     witness->Issue(load, access.bits, access.pair);
   auto assign = [&](unsigned id, string value, unsigned half = 0) {
-    if ((op.GeneralData() && id == kRegisters.zero) || (binding && binding->discard_result))
-      return value + ";";
-    if (plan.load_result && plan.scalars.read_transform_bits &&
-        (!binding || (!binding->local && !binding->initialize && !binding->destination)))
-      return value + ";";  // Retain the access when only its effect is live.
+    if ((op.GeneralData() && id == kRegisters.zero) || (binding && binding->discard_result) ||
+        (plan.load_result && plan.scalars.read_transform_bits &&
+         (!binding || (!binding->local && !binding->initialize && !binding->destination)))) {
+      value += ';';  // Retain the access when only its effect is live.
+      return value;
+    }
     if (access.sign && !signed_field)
       value = Transfer(op.bits, {0, 0, access.bits}, true, std::move(value));
-    if (op.bits == 32 && (!access.sign || access.bits == 32))
-      value = "u32(" + value + ")";
+    if (op.bits == 32 && (!access.sign || access.bits == 32)) {
+      value.insert(0, "u32(");
+      value += ')';
+    }
     if (!op.GeneralData()) {
       if (witness) witness->Publish(half, id);
       return WriteVector(op.data_view, id, value);
     }
     if (plan.stateful.named_result == site) return NamedResult(plan.stateful, value, site);
-    if (plan.load_result && !plan.scalars.read_transform_bits) return "return " + value + ";";
+    if (plan.load_result && !plan.scalars.read_transform_bits) {
+      value.insert(0, "return ");
+      value += ';';
+      return value;
+    }
     if (binding && (binding->local || binding->destination)) {
       const auto name = LocalName(function, binding->destination ? binding->destination : site + 1, slot);
       const auto declaration = binding->local || binding->initialize
                                    ? (op.bits == 32 ? "const u32 " : "const u64 ") : "";
-      auto statement = declaration + name + " = " + value + ";";
-      if (binding->write_state)
-        statement += "\n  " + Reg(id, 64) + " = " + name + ";";
-      return statement;
+      value.insert(0, " = ");
+      value.insert(0, name);
+      value.insert(0, declaration);
+      value += ';';
+      if (binding->write_state) {
+        value += "\n  ";
+        value += Reg(id, 64);
+        value += " = ";
+        value += name;
+        value += ';';
+      }
+      return value;
     }
     if (witness) witness->Publish(half, id);
     value.insert(0, Reg(id, 64) + " = ");
@@ -2378,7 +2403,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   } else if (load && access.pair) {
     const bool named_pair = binding && binding->named_pair;
     const bool capture = named_pair && binding->capture_pair;
-    statement = pairs.Read(site, call, !op.GeneralData() || op.dst != kRegisters.zero,
+    statement = pairs.Read(site, std::move(call), !op.GeneralData() || op.dst != kRegisters.zero,
                            !op.GeneralData() || access.second != kRegisters.zero,
                            [&](unsigned half, string value) {
                              const auto reg = half ? access.second : op.dst;
@@ -2406,7 +2431,11 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       adjusted = name;
     }
     if (witness && plan.address_updates.empty()) witness->Writeback(op.left);
-    statement += "\n  " + writeback() + " = " + adjusted + ";";
+    statement += "\n  ";
+    statement += writeback();
+    statement += " = ";
+    statement += adjusted;
+    statement += ';';
   }
   return statement;
 }
