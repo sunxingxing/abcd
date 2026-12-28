@@ -375,6 +375,34 @@ Json DescribeIntegerInterface(const artifact::ScalarInterface& signature,
           {"result_register", signature.result_register},
           {"result_bits", signature.result_bits}};
 }
+// Describe physical entry slots, not the helper's C++ parameter order.
+// The reader owns any earlier publications and faulting memory accesses.
+Json DescribeReader(const artifact::Source& source) {
+  const auto& memory = source.memory_parameters;
+  const auto index_bits = memory.index_width;
+  if (!source.load_result || *source.load_result >= 32 || memory.base >= 32 ||
+      (source.load_bits != 32 && source.load_bits != 64) ||
+      (index_bits && (memory.index >= 32 || (index_bits != 32 && index_bits != 64))) ||
+      (memory.wide_inputs & ~memory.scalar_inputs)) return nullptr;
+  const auto base = std::uint32_t{1} << memory.base;
+  const auto index = index_bits ? std::uint32_t{1} << memory.index : 0u;
+  artifact::ScalarInterface slots;
+  slots.inputs = base | index | memory.scalar_inputs;
+  slots.wide_inputs = base | (index_bits == 64 ? index : 0u) | memory.wide_inputs;
+  slots.result_register = *source.load_result;
+  slots.result_bits = source.load_bits;
+  auto shape = DescribeIntegerInterface(slots);
+  shape["base_register"] = memory.base;
+  shape["requires_register_state"] = true;
+  shape["result_on_normal_return"] = true;
+  if (index_bits) {
+    shape["index_register"] = memory.index;
+    shape["index_bits"] = index_bits;
+    shape["signed_index"] = memory.signed_index;
+  }
+  return shape;
+}
+
 // Join only completed, image-local report rows. This is a cross-reference
 // to the callee's projection, never an executable contract for the caller.
 std::string ReadingArguments(Json& edge, const Json& callee,
@@ -382,9 +410,26 @@ std::string ReadingArguments(Json& edge, const Json& callee,
   if (!callee.contains("source") || edge.at("transfer_resolution") != "exact" ||
       edge.at("implementation") != "local_entry" || edge.contains("link_symbol") ||
       edge.contains("conditional_transfer")) return {};
-  const auto key = callee.contains("stateful_interface") ? "stateful_interface" : "scalar_projection";
+  const auto key = callee.contains("stateful_interface") ? "stateful_interface" :
+                   callee.contains("reader_interface") ? "reader_interface" : "scalar_projection";
   if (!callee.contains(key)) return {};
   edge["entry_interface"] = key;
+  // Join completed address-use evidence by ABI slot, never by argument
+  // position or spelling. Keep direct and forwarded uses distinct. A
+  // missing use says nothing about purity or the absence of aliasing.
+  const auto address_mask = [&](const char* property) {
+    std::uint32_t mask = 0;
+    if (const auto uses = callee.find(property); uses != callee.end()) {
+      for (const auto& use : *uses) {
+        const auto slot = use.at("register").get<unsigned>();
+        if (slot < 32 && (use.at("read").get<bool>() || use.at("write").get<bool>()))
+          mask |= std::uint32_t{1} << slot;
+      }
+    }
+    return mask;
+  };
+  const auto local = address_mask("address_inputs");
+  const auto forwarded = address_mask("forwarded_address_inputs");
   const auto offset = edge.at("byte_offset").get<std::size_t>();
   auto origin = std::ranges::lower_bound(origins, offset, {}, &artifact::ReadingInput::call_offset);
   std::string args = "(";
@@ -393,6 +438,14 @@ std::string ReadingArguments(Json& edge, const Json& callee,
     const auto reg = input.at("register").get<unsigned>();
     const auto width = input.at("bits").get<unsigned>();
     const bool alias = input.value("aliases_state_slot", false);
+    if (!alias && width == 64 && reg < 32) {
+      const auto bit = std::uint32_t{1} << reg;
+      if ((local | forwarded) & bit) {
+        args += "/* guest address */ ";
+        edge["address_operands"].push_back({{"register", reg}, {"local", bool(local & bit)},
+                                            {"forwarded", bool(forwarded & bit)}});
+      }
+    }
     while (origin != origins.end() && origin->call_offset == offset && origin->reg < reg) ++origin;
     if (alias || origin == origins.end() || origin->call_offset != offset || origin->reg != reg) {
       if (alias) args += '&';
@@ -1013,6 +1066,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             const auto& scalar = source->scalar;
             if (scalar.result_bits)
               row["scalar_projection"] = DescribeIntegerInterface(scalar);
+            if (source->load_result && !scalar.result_bits && !source->stateful.result_bits) {
+              auto reader = DescribeReader(*source);
+              if (!reader.is_null()) row["reader_interface"] = std::move(reader);
+            }
             if (source->stateful.result_bits) {
               auto evidence = DescribeIntegerInterface(source->stateful, source->stateful_references);
               evidence["requires_register_state"] = true;

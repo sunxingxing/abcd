@@ -86,6 +86,10 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("repeat_input", "blr x3\nblr x4\nmov w2,w19\nbl sum_leaf\nret") +
       Function("join_input", "cbz w6,1f\nblr x3\nb 2f\n1: blr x4\n2: mov w2,w19\nbl sum_leaf\nret") +
       Function("twice_input", "blr x3\nmov w2,#3\nbl sum_leaf\nmov w2,#5\nbl sum_leaf\nret") +
+      Function("index_caller", "blr x3\nmov w1,#5\nmov x4,#48\nbl index_reader\nret") +
+      Function("index_reader", "ldr w0,[x4,w1,sxtw #2]\nret") +
+      Function("address_caller", "blr x3\nmov w2,#32\nbl address_reader\nret") +
+      Function("address_reader", "ldr w8,[x2]\nldr w9,[x2,#4]\nadd w0,w8,w9\nret") +
       Function("before_leaf", "blr x3\nbl sum_leaf\nret") +
       Function("sum_leaf", "add w0,w0,w2\nret") +
       Function("after_leaf", "blr x3\nbl sum_leaf\nret") +
@@ -104,6 +108,31 @@ void ReadingControl(const Tools& tools, bool big) {
             reading.at("continuation") == "normal_return_only", reading.dump());
     return cli_fixture::Read(fs::path(output) / reading.at("path").get<string>());
   };
+  const auto indexed_text = body("index_caller");
+  const auto& indexed_edge = rows.at("index_caller").at("reading").at("calls").back();
+  const auto& indexed_entry = rows.at("index_reader");
+  Require(indexed_edge.value("entry_interface", "") == "reader_interface" &&
+          indexed_edge.at("address_operands").size() == 1 &&
+          indexed_edge.at("address_operands").front().at("register") == 4 &&
+          indexed_text.find("[index_reader](5u, /* guest address */ 48ull)") != string::npos,
+          indexed_text + indexed_entry.dump());
+  const auto& reader = indexed_entry.at("reader_interface");
+  Require(reader.at("base_register") == 4 && reader.at("index_register") == 1 &&
+          reader.at("index_bits") == 32 && reader.at("signed_index") == true &&
+          reader.at("result_register") == 0 && reader.at("result_bits") == 32 &&
+          reader.at("inputs").size() == 2 && reader.at("inputs").front().at("bits") == 32 &&
+          reader.at("inputs").back().at("bits") == 64, reader.dump());
+  const auto address_caller = body("address_caller");
+  const auto& address_edges = rows.at("address_caller").at("reading").at("calls");
+  Require(!address_edges.front().contains("address_operands") &&
+          address_edges.back().contains("address_operands") &&
+          address_edges.back().at("address_operands").size() == 1 &&
+          address_edges.back().at("address_operands").front().at("register") == 2 &&
+          address_edges.back().at("address_operands").front().at("local") == true &&
+          address_edges.back().at("address_operands").front().at("forwarded") == false &&
+          address_caller.find("[address_reader](/* guest address */ zero_extend64(32u))") != string::npos &&
+          !rows.at("address_caller").at("call_summary").at("calls").back().contains("address_operands"),
+          address_caller + address_edges.dump() + rows.at("address_reader").dump());
   const auto child = body("opaque");
   const auto& leaf = rows.at("sum_leaf");
   Require(leaf.contains("source") && leaf.contains("scalar_projection"), leaf.dump());

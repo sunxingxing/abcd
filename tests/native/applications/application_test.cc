@@ -809,16 +809,19 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
         const auto& call = calls.at(i);
         const auto& view = row.at("reading").at("calls").at(i);
         Require(!call.contains("entry_interface") && !call.contains("input_origins") &&
+                !call.contains("address_operands") &&
                 !call.contains("pre_transfer_values"),
                 "reading evidence leaked into summary");
         const auto* entry = call.contains("function")
             ? &manifest.at("entries").at(call.at("function").get<std::size_t>()) : nullptr;
         const bool projected = entry && entry->contains("source") &&
-            (entry->contains("scalar_projection") || entry->contains("stateful_interface")) &&
+            (entry->contains("scalar_projection") || entry->contains("stateful_interface") ||
+             entry->contains("reader_interface")) &&
             call.at("transfer_resolution") == "exact" && call.at("implementation") == "local_entry" &&
             !call.contains("link_symbol") && !call.contains("conditional_transfer");
         Require(projected == view.contains("entry_interface"), view.dump());
         Require(projected || !view.contains("input_origins"), view.dump());
+        Require(projected || !view.contains("address_operands"), view.dump());
         if (view.contains("pre_transfer_values")) {
           const auto& values = view.at("pre_transfer_values");
           Require(!projected && !values.empty(), view.dump());
@@ -842,7 +845,8 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
         }
         if (projected) {
           const auto id = entry->at("id").get<string>();
-          const auto key = entry->contains("stateful_interface") ? "stateful_interface" : "scalar_projection";
+          const auto key = entry->contains("stateful_interface") ? "stateful_interface" :
+                           entry->contains("reader_interface") ? "reader_interface" : "scalar_projection";
           const auto& text = row.at("reading_text").get_ref<const string&>();
           const auto marker = "site=+" + view.at("byte_offset").dump() + ");";
           const auto end = text.find(marker);
@@ -850,6 +854,21 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
           const auto start = text.rfind('\n', end) + 1;
           const auto line = text.substr(start, end - start);
           const auto& shape = entry->at(key);
+          auto roles = Json::array();
+          for (const auto& input : shape.at("inputs")) {
+            if (input.at("bits") != 64 || input.value("aliases_state_slot", false)) continue;
+            auto used = [&](const char* field) {
+              return entry->contains(field) && std::ranges::any_of(entry->at(field), [&](const auto& use) {
+                return use.at("register") == input.at("register") &&
+                       (use.at("read") == true || use.at("write") == true);
+              });
+            };
+            const bool local = used("address_inputs"), forwarded = used("forwarded_address_inputs");
+            if (local || forwarded)
+              roles.push_back({{"register", input.at("register")}, {"local", local}, {"forwarded", forwarded}});
+          }
+          Require(roles == view.value("address_operands", Json::array()) &&
+                  Count(line, "/* guest address */") == roles.size(), line);
           const auto result = " // on normal return -> reg[" + shape.at("result_register").dump() +
                               "]:" + shape.at("result_bits").dump();
           Require(text.compare(end + marker.size(), result.size(), result) == 0, line);
