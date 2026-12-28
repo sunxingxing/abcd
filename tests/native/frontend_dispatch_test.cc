@@ -601,6 +601,11 @@ void ReadingLocals(const string& cli, const string& compiler) {
       Function("reply_bases", "1: blr x3\nstr x0,[x19]\nstr x1,[x20]\n"
                "str x0,[x19,#8]\nstr x1,[x20,#16]\ncbnz w2,1b\nret") +
       Function("reply_changed", "blr x3\nstr x0,[x19],#8\nstr x1,[x19]\nret") +
+      Function("vector_base", "blr x3\nmovi v19.16b,#0\nstr x0,[x19]\n"
+               "ldr q19,[x19,#16]\nstp q19,q20,[x19,#32]\nstr q19,[x19,#64]\nret") +
+      Function("vector_writeback", "blr x3\nstr q1,[x19],#16\nstr q1,[x19]\nret") +
+      Function("vector_replaced", "blr x3\nstr q19,[x19]\numov x19,v2.d[0]\nstr q19,[x19]\nret") +
+      Function("vector_split", "blr x3\nstr q19,[x19]\nblr x4\nstr q19,[x19]\nret") +
       Function("reply_bypass", "cbz w2,1f\nblr x3\n1: str x0,[x19]\nstr x1,[x19,#8]\nret") +
       Function("reply_split", "blr x3\nstr x0,[x19]\nblr x3\nstr x1,[x19,#8]\nret") +
       Function("reply_guard", "blr x3\ncbz w2,1f\nstr x0,[x19]\nstr x1,[x19,#8]\n1: ret") +
@@ -628,6 +633,8 @@ void ReadingLocals(const string& cli, const string& compiler) {
       Function("permission_loop", "1: blr x3\nfmov s0,s1\ncbnz w0,1b\nret") +
       Function("compare_after", "blr x3\ncmp w1,w2\ncsel w0,w4,w5,lo\nret") +
       Function("compare_memory", "blr x3\ncmp x1,x2\nstp w1,w2,[x6]\nldp w7,w8,[x6]\ncsel x0,x4,x5,lo\nret") +
+      Function("compare_vector", "blr x3\ncmp x1,x2\nldp q1,q2,[x6]\nstr q1,[x6],#16\ncsel x0,x4,x5,lo\nret") +
+      Function("compare_vector_base", "blr x3\ncmp x1,x2\nstr q1,[x1],#16\ncsel x0,x4,x5,lo\nret") +
       Function("compare_alias", "blr x3\ncmp x1,x2\nldp w7,w2,[x6]\ncsel x0,x4,x5,lo\nret") +
       Function("compare_base", "blr x3\ncmp x1,x2\nstr w4,[x1],#4\ncsel x0,x4,x5,lo\nret") +
       Function("compare_saved", "blr x3\nldr w8,[x6]\nsubs w8,w8,w9\nb.hs 1f\nmov x0,x4\n1: ret") +
@@ -684,6 +691,10 @@ int main() {
   };
   const auto after = read_view("compare_after"), before = read_view("compare_before");
   const auto memory = read_view("compare_memory");
+  const auto preserved = read_view("compare_vector");
+  Require(preserved.find("s.x1 < s.x2") != string::npos, preserved);
+  const auto updated = read_view("compare_vector_base");
+  Require(updated.find("!s.c") != string::npos && updated.find("s.x1 < s.x2") == string::npos, updated);
   const auto saved = read_view("compare_saved");
   Require(saved.find("const u32 value2 = ") != string::npos &&
           saved.find("sub_flags(s, value2, u32(s.x9))") != string::npos &&
@@ -875,6 +886,16 @@ int main() {
           bases.find("base_x19_after_call1 + 8ull") != string::npos &&
           bases.find("base_x20_after_call1 + 16ull") != string::npos, bases);
   const auto guarded_base = read_view("reply_guard");
+  const auto vector_base = read_view("vector_base");
+  Require(vector_base.find("const u64 base_x19_after_call1 = s.x19;") != string::npos &&
+          vector_base.find("base_x19_after_call1 + 16ull") != string::npos &&
+          vector_base.find("base_x19_after_call1 + 32ull") != string::npos &&
+          vector_base.find("base_x19_after_call1 + 64ull") != string::npos &&
+          vector_base.find("s.vectors[19], s.vectors[20]") != string::npos, vector_base);
+  for (auto name : {"vector_writeback", "vector_replaced", "vector_split"}) {
+    const auto view = read_view(name);
+    Require(view.find("base_x19_after_call") == string::npos, view);
+  }
   Require(guarded_base.find("base_x19_after_call1 + 8ull") != string::npos, guarded_base);
   for (auto name : {"reply_changed", "reply_bypass", "reply_split", "reply_merge", "reply_replace"}) {
     const auto view = read_view(name);
@@ -923,6 +944,71 @@ int main() {
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "bases.cc", "-o", "bases.o"});
   RunChecked({compiler, "bases.o", "-o", "bases"});
   RunChecked({"./bases"});
+  Write("vector_base.cc", R"(
+#include <array>
+using u64 = unsigned long long;
+using Vector = std::array<u64,2>;
+namespace abcd::native {
+template<unsigned width, unsigned lane> void BroadcastLane(Vector& v, u64 value) {
+  if (width != 128 || value) throw 1;
+  v = {};
+}
+}
+static unsigned step, fault;
+static bool done;
+struct State {
+  u64 x0=0,x3=11,x19=7,x30=9;
+  Vector vectors[32]{};
+  void access(u64 address, unsigned offset, bool stack) {
+    if (stack || x19 != 512 || address != 512+offset) throw 2;
+    if (++step == fault) throw 3;
+  }
+  template<unsigned bits> Vector load_le(u64 address, bool stack, bool) {
+    if (bits != 128 || step != 1 || vectors[19] != Vector{}) throw 4;
+    access(address, 16, stack);
+    return {17,19};
+  }
+  template<unsigned bits, class T> void store_le(u64 address, T data, bool stack, bool) {
+    if constexpr (bits == 64) {
+      if (step || data != 42) throw 5;
+      access(address, 0, stack);
+    } else {
+      if (bits != 128 || step != 3 || data != Vector{17,19}) throw 6;
+      access(address, 64, stack);
+    }
+  }
+  template<unsigned bits> void store_pair_le(u64 address, Vector a, Vector b, bool stack, bool) {
+    if (bits != 128 || step != 2 || a != Vector{17,19} || b != Vector{23,29}) throw 7;
+    access(address, 32, stack);
+  }
+};
+State normal_return_of(u64 target, State s, unsigned site) {
+  if (site || target != 11 || s.x19 != 7) throw 8;
+  s.x0=42; s.x19=512; s.vectors[19]={1,2}; s.vectors[20]={23,29};
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (target != 9 || s.x19 != 512 || step != 4) throw 9;
+  done = true;
+}
+void run(State s) {
+  unsigned site;
+)" + vector_base + R"(
+}
+int main() {
+  for (fault=0; fault<=4; ++fault) {
+    step=0; done=false;
+    try { run({}); } catch (int error) {
+      if (error != 3 || done || !fault || step != fault) return 1;
+      continue;
+    }
+    if (!done || fault) return 2;
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "vector_base.cc", "-o", "vector_base.o"});
+  RunChecked({compiler, "vector_base.o", "-o", "vector_base"});
+  RunChecked({"./vector_base"});
   const auto replies = read_view("two_replies");
   Require(replies.find("const u64 x0_after_call1 = s.x0;") != string::npos &&
           replies.find("const u64 x0_after_call4 = s.x0;") != string::npos &&

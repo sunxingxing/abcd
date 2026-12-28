@@ -606,6 +606,12 @@ struct Operation {
            (memory.bits == 8 || memory.bits == 16 || memory.bits == 32 || memory.bits == 64);
   }
   bool PlainScalarTransfer() const { return !memory.pair && PlainIntegerTransfer(); }
+  // Only the address base can be written in the general register bank.
+  bool PlainVectorTransfer() const {
+    return (data_view == RegisterView::kVectorFull || data_view == RegisterView::kVectorLow) &&
+           PlainDataTransfer() && !memory.register_post_index &&
+           (memory.mode == AddressMode::kOffset || memory.Writeback());
+  }
   // Two field observations, still one pair operation in the effect graph.
   bool PlainFieldPair() const {
     return memory.pair && !memory.stack &&

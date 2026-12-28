@@ -478,6 +478,27 @@ class EffectOperandCursor {
   EffectOperands At(std::size_t site, const Operation& op, const RegisterRoles& roles) {
     if (op.flags) return FlagOperands(op, roles);
     const auto& access = op.memory;
+    // In a reading view the fixed vector bank is disjoint from the
+    // general-register web. A fault still observes every prior write.
+    // Never bind the vector data or the second lane as scalar inputs.
+    if (layout_ && !layout_->reading_calls.empty() &&
+        (op.data_view == RegisterView::kVectorFull || op.data_view == RegisterView::kVectorLow)) {
+      EffectOperands vector;
+      if (op.op == Op::kBroadcast) {
+        vector.preserved = UINT32_MAX;
+        return vector;
+      }
+      if (!op.PlainVectorTransfer()) return {};
+      vector.preserved = UINT32_MAX;
+      if (access.stack) return vector;
+      if (op.left >= roles.size || op.left == roles.zero) return {};
+      if (access.Writeback()) vector.preserved &= ~(1u << op.left);
+      if (!Find(slots_, site) && !layout_->NamedBase(op, Find(uses_, site))) {
+        vector.right = op.left;
+        vector.plain_memory = !access.Writeback();
+      }
+      return vector;
+    }
     if ((op.op != Op::kLoad && op.op != Op::kStore) || !op.GeneralData() ||
         (op.bits != 32 && op.bits != 64) || access.bits > op.bits ||
         (access.bits != 8 && access.bits != 16 && access.bits != 32 && access.bits != 64) ||

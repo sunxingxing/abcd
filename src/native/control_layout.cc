@@ -1520,12 +1520,12 @@ PredicateProof::FlagInputs PredicateProof::Resolve(std::size_t site, bool branch
     if (!graph[i].operation) return {};
     const auto& op = *graph[i].operation;
     if (!op.flags) {
-      // A normal integer memory transfer preserves NZCV. Keep the access
-      // at its original site, including faults. A store only reads its data
-      // registers, whereas a pair load kills both W/X identities. Either
-      // transfer may also write its address register.
-      if (state && op.PlainIntegerTransfer()) {
-        if (op.op == Op::kLoad) {
+      // Preserve the access and faults at their original site. A vector
+      // destination never kills the same-numbered W/X comparison input.
+      // Writeback changes the address register in either bank's transfer.
+      if (state && (op.PlainIntegerTransfer() ||
+                    (!layout.reading_calls.empty() && op.PlainVectorTransfer()))) {
+        if (op.GeneralData() && op.op == Op::kLoad) {
           changed |= physical(op.dst);
           if (op.HasPairedResult()) changed |= physical(op.SecondResult());
         }
