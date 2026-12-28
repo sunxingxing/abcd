@@ -544,8 +544,15 @@ struct SubobjectUse {
   Kind kind;
   bool operator==(const SubobjectUse&) const = default;
 };
+// Owned by one reading recovery. SSA identities are replaced by one-based
+// producer sites before the workspace expires. No contract flows back.
+struct ReadingOrigins {
+  std::vector<artifact::ReadingInput>& output;
+  std::vector<LocalArgument> producers{};
+};
 struct ControlLayout {
   std::span<const artifact::ReadingCall> reading_calls{};
+  ReadingOrigins* reading_origins = nullptr;
   // Optional architectural observation on normal resume. No signature fact.
   unsigned reading_register = 32;
   std::optional<std::uint64_t> open_call_base{};

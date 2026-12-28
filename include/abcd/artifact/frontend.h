@@ -675,6 +675,13 @@ struct SemanticVerification {
   OpenEntryEvidence open_entry{};
   OpenPathEvidence open_paths{};
 };
+// A pre-transfer value observed at its producer, not a signature fact.
+// Expressions refer to state at definition_offset, never a second read.
+struct ReadingInput {
+  std::size_t call_offset, definition_offset;
+  unsigned reg, bits;
+  std::string expression;
+};
 struct RecoveryEvidence {
   CallSummary summary;
   SemanticVerification verification;
@@ -682,6 +689,7 @@ struct RecoveryEvidence {
   // Executable only with a matching external event environment. Never a
   // closed Source or an input to ABI inference.
   std::string open_body;
+  std::vector<ReadingInput> reading_inputs;
   // Use only this emission's own summary. A different image can have
   // exactly the same counts and still have unrelated call targets.
   bool HasOpenRelation() const {

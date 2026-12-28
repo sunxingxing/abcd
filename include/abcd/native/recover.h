@@ -1145,7 +1145,7 @@ class CallIndex {
  public:
   using Solver = Result (*)(const Flow&, const Target&, detail::CallEffects&);
   CallIndex(std::span<const artifact::Function> functions, AddressModel model,
-            Target target, Solver solve, unsigned reading_register = 32);
+            Target target, Solver solve, ScalarConvention reading = {0, 32});
   ~CallIndex();
   CallIndex(CallIndex&&) noexcept;
   CallIndex& operator=(CallIndex&&) noexcept;
@@ -1185,7 +1185,7 @@ class CallIndex {
   AddressModel model_;
   Target target_;
   Solver solve_;
-  unsigned reading_register_;
+  ScalarConvention reading_;
   std::vector<AddressEntry> addresses_;
   // One atomic snapshot. The ABI proof and its optional integer projection
   // must never be observed from different traversals. Large register banks

@@ -2826,6 +2826,55 @@ struct ScalarSyntax {
 // snapshots may use a reaching local or a narrowed entry value.
 // Use the proof for this operand only. Copies, state writes and checks
 // preceding the call are still emitted at their own physical sites.
+// Describe the producer at its own evaluation point. Never emit another
+// load, read a register after the call, or guess which slots are arguments.
+void DescribeReadingInputs(const native::StructuredFunction& function, std::size_t site,
+                           std::size_t offset, native::ReadingOrigins& origins) {
+  const auto& bindings = function.layout.scalars.bindings;
+  const auto& rows = origins.producers;
+  auto it = std::ranges::lower_bound(rows, site, {}, &native::LocalArgument::site);
+  for (; it != rows.end() && it->site == site; ++it) {
+    const auto index = it->definition - 1;
+    const auto& point = function.graph[index];
+    const auto& op = *point.operation;
+    const auto bits = op.op == Op::kCall ? 64u : op.bits;
+    if (bits != 32 && bits != 64) continue;
+    const auto* binding = bindings.empty() ? nullptr : &bindings[index];
+    string expression;
+    if (binding && binding->initialize && binding->destination == it->definition) {
+      expression = LocalRead(function, it->definition, bits);
+    } else if (op.op == Op::kCall) {
+      expression = Reg(it->reg, bits) + " after normal return";
+    } else if (op.RegisterMove(kRegisters.zero)) {
+      expression = binding && binding->right ? LocalRead(function, binding->right, bits)
+                                              : Reg(op.right, bits);
+    } else if (op.op == Op::kConstant && !op.symbolic_pc) {
+      expression = Constant(op.value, bits);
+    } else if (op.op == Op::kLoad && op.PlainScalarTransfer() &&
+               op.memory.mode == native::AddressMode::kOffset && !op.memory.discard_result) {
+      const auto delta = op.AccessDisplacement();
+      if (op.memory.sign) expression = "signed ";
+      if (op.memory.stack) expression += "stack ";
+      expression += "read " + to_string(op.memory.bits) + " at ";
+      if (op.memory.stack) {
+        expression += string("SP") + (delta < 0 ? "" : "+") + to_string(delta);
+      } else {
+        const auto base = binding && binding->right ? LocalRead(function, binding->right, 64)
+                                                     : Reg(op.left, 64);
+        expression += Adjusted(base, delta);
+      }
+    } else if ((native::ScalarBinding::PlainBinary(op, kRegisters) || op.op == Op::kUnsignedField) &&
+               (!index || bindings.empty() || !bindings[index - 1].inline_next)) {
+      // Reuse the scalar renderer without disturbing the main traversal's
+      // flag cursor. No implicit flag inputs or folded temporaries here.
+      native::PredicateCursor local(function, kRegisters);
+      expression = Assignment(op, local, index, 0, nullptr, true);
+      if (!expression.empty() && bits == 32) expression = "u32(" + expression + ")";
+    }
+    origins.output.push_back({offset, point.Word(index) * 4, it->reg, bits, std::move(expression)});
+  }
+}
+
 string LocalCallInput(const native::StructuredFunction& caller, const native::LocalArgument& local,
                       unsigned bits) {
   const auto& plan = caller.layout;
@@ -3850,6 +3899,8 @@ native::Result Render(const native::StructuredFunction& function) {
           continue;
         }
         // The operand is read before BLR replaces LR, including BLR X30.
+        if (plan.reading_origins && call->function)
+          DescribeReadingInputs(function, i, offset, *plan.reading_origins);
         body.append(indent + 2, ' ');
         body += call->tail ? "tail_transfer(" : "s = normal_return_of(";
         if (call->target_register) {

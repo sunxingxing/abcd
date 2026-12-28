@@ -198,9 +198,9 @@ CallIndex::CallIndex(CallIndex&&) noexcept = default;
 CallIndex& CallIndex::operator=(CallIndex&&) noexcept = default;
 
 CallIndex::CallIndex(std::span<const artifact::Function> functions,
-                     AddressModel model, Target target, Solver solve, unsigned reading_register)
+                     AddressModel model, Target target, Solver solve, ScalarConvention reading)
     : functions_(functions), model_(model), target_(target), solve_(solve),
-      reading_register_(reading_register) {
+      reading_(reading) {
   addresses_.reserve(functions.size());
   for (std::size_t i = 0; i < functions.size(); ++i) {
     const auto& address = functions[i].start;
@@ -1008,8 +1008,10 @@ void CallIndex::ReadControl(std::size_t index, const Flow& flow,
   // planner. Each opaque call observes the old state and kills all names.
   // The ABI suggests a register to observe after a normal response.
   // Its contents are unconstrained, including when the callee returns void.
-  layout.reading_register = reading_register_;
-  layout.scalars = PlanScalarJoins(flow, target_.roles, {}, {}, {}, &layout);
+  ReadingOrigins origins{evidence.reading_inputs};
+  layout.reading_origins = &origins;
+  layout.reading_register = reading_.result;
+  layout.scalars = PlanScalarJoins(flow, target_.roles, reading_, {}, {}, &layout);
   if (!layout.scalars.bindings.empty()) {
     PlanLocalDeclarations(layout, flow.graph, target_.roles);
     if (layout.scalars.has_reusable_values)
@@ -1018,6 +1020,8 @@ void CallIndex::ReadControl(std::size_t index, const Flow& flow,
   auto rendered = target_.render({flow.graph, layout, flow.instructions, target_.data_order});
   if (auto* source = std::get_if<Source>(&rendered))
     evidence.reading = std::move(source->text);
+  else
+    evidence.reading_inputs.clear();
 }
 
 Result CallIndex::Recover(std::size_t index, std::vector<artifact::FunctionArgument>* arguments,

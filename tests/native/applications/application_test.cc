@@ -669,7 +669,8 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
       for (std::size_t i = 0; i < calls.size(); ++i) {
         const auto& call = calls.at(i);
         const auto& view = row.at("reading").at("calls").at(i);
-        Require(!call.contains("entry_interface"), "reading evidence leaked into summary");
+        Require(!call.contains("entry_interface") && !call.contains("input_origins"),
+                "reading evidence leaked into summary");
         const auto* entry = call.contains("function")
             ? &manifest.at("entries").at(call.at("function").get<std::size_t>()) : nullptr;
         const bool projected = entry && entry->contains("source") &&
@@ -677,12 +678,29 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
             call.at("transfer_resolution") == "exact" && call.at("implementation") == "local_entry" &&
             !call.contains("link_symbol") && !call.contains("conditional_transfer");
         Require(projected == view.contains("entry_interface"), view.dump());
+        Require(projected || !view.contains("input_origins"), view.dump());
         if (projected) {
           const auto id = entry->at("id").get<string>();
           const auto key = entry->contains("stateful_interface") ? "stateful_interface" : "scalar_projection";
           const auto& text = row.at("reading_text").get_ref<const string&>();
           Require(view.at("function") == call.at("function") && view.at("entry_interface") == key &&
                   Count(text, "// +" + view.at("byte_offset").dump() + " " + id + "(") == 1, view.dump());
+          if (view.contains("input_origins")) {
+            std::set<unsigned> seen;
+            for (const auto& origin : view.at("input_origins")) {
+              const auto reg = origin.at("register").get<unsigned>();
+              const auto& inputs = entry->at(key).at("inputs");
+              const auto input = std::ranges::find_if(inputs, [&](const auto& item) {
+                return item.at("register") == reg && !item.value("aliases_state_slot", false);
+              });
+              Require(input != inputs.end() && seen.insert(reg).second &&
+                      origin.at("definition_offset") < view.at("byte_offset"), origin.dump());
+              const auto bits = origin.at("definition_bits").get<unsigned>();
+              const auto width = input->at("bits").get<unsigned>();
+              Require((bits == 32 || bits == 64) && origin.value("conversion", "") ==
+                      (bits == width ? "" : bits > width ? "low32" : "zero_extend64"), origin.dump());
+            }
+          }
         }
         Require(call.value("candidate_group", "") == view.value("candidate_group", ""), name);
         if (!call.contains("candidate_group")) continue;

@@ -376,7 +376,8 @@ Json DescribeIntegerInterface(const artifact::ScalarInterface& signature,
 }
 // Join only completed, image-local report rows. This is a cross-reference
 // to the callee's projection, never an executable contract for the caller.
-void DescribeReadingEntry(Json& edge, const Json& callee, std::string& notes) {
+void DescribeReadingEntry(Json& edge, const Json& callee, std::string& notes,
+                          std::span<const artifact::ReadingInput> origins) {
   if (!callee.contains("source") || edge.at("transfer_resolution") != "exact" ||
       edge.at("implementation") != "local_entry" || edge.contains("link_symbol") ||
       edge.contains("conditional_transfer")) return;
@@ -399,13 +400,38 @@ void DescribeReadingEntry(Json& edge, const Json& callee, std::string& notes) {
     notes += "]:";
     notes += std::to_string(bits.get<unsigned>());
   };
+  const auto offset = edge.at("byte_offset").get<std::size_t>();
+  auto origin = std::ranges::lower_bound(origins, offset, {}, &artifact::ReadingInput::call_offset);
   bool separated = stateful;
   if (stateful) notes += "state";
   for (const auto& input : shape.at("inputs")) {
     if (separated) notes += ", ";
-    if (input.value("aliases_state_slot", false)) notes += '&';
+    const bool alias = input.value("aliases_state_slot", false);
+    if (alias) notes += '&';
     slot(input.at("register"), input.at("bits"));
     separated = true;
+    if (alias) continue;
+    const auto reg = input.at("register").get<unsigned>();
+    while (origin != origins.end() && origin->call_offset == offset && origin->reg < reg) ++origin;
+    if (origin == origins.end() || origin->call_offset != offset || origin->reg != reg) continue;
+    Json source{{"register", reg}, {"definition_offset", origin->definition_offset},
+                {"definition_bits", origin->bits}};
+    notes += " <- ";
+    const auto width = input.at("bits").get<unsigned>();
+    if (width != origin->bits) {
+      const auto conversion = width < origin->bits ? "low32" : "zero_extend64";
+      source["conversion"] = conversion;
+      notes += conversion;
+      notes += '(';
+    }
+    if (!origin->expression.empty()) {
+      source["expression"] = origin->expression;
+      notes += origin->expression;
+      notes += " ";
+    }
+    notes += "@+" + std::to_string(origin->definition_offset);
+    if (width != origin->bits) notes += ')';
+    edge["input_origins"].push_back(std::move(source));
   }
   notes += ") on normal return -> ";
   slot(shape.at("result_register"), shape.at("result_bits"));
@@ -564,6 +590,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         artifact::ReturnUseIndex return_uses;
         artifact::CallbackProjections callbacks(functions.size());
         std::vector<artifact::FunctionArgument> function_arguments;
+        // Keep only sparse producer rows until the target interfaces settle.
+        std::vector<std::pair<std::size_t, std::vector<artifact::ReadingInput>>> reading_inputs;
         std::map<std::size_t, artifact::CallbackSite> callback_inputs;
         std::vector<std::size_t> checked_entries;
         for (const auto& f : functions) {
@@ -779,6 +807,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             auto failure = std::get<artifact::Failure>(recovered);
             row["refused"] = failure.reason;
             if (!facts.reading.empty()) {
+              if (!facts.reading_inputs.empty())
+                reading_inputs.emplace_back(entries.size(), std::move(facts.reading_inputs));
               const auto path = id + ".reading.txt";
               if (!Write(*output / path,
                          "// Reading only. State s includes registers, flags and memory.\n"
@@ -1014,7 +1044,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         // Human readability and differential execution are separate metrics.
         Json levels = {{"strict", 0}, {"interface", 0}, {"conservative", 0},
                        {"partial", 0}, {"none", 0}};
-        for (auto& entry : entries) {
+        auto pending = reading_inputs.begin();
+        for (std::size_t index = 0; index < entries.size(); ++index) {
+          auto& entry = entries.at(index);
           const auto level = entry.contains("source") ? "strict"
               : entry.contains("checked_return") ? "interface"
               : entry.contains("reading") ? "conservative"
@@ -1035,12 +1067,15 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           verification["recompilation"] = "unassessed";
           levels.at(level) = levels.at(level).get<std::size_t>() + 1;
           if (!entry.contains("reading")) continue;
+          std::span<const artifact::ReadingInput> origins;
+          if (pending != reading_inputs.end() && pending->first == index)
+            origins = (pending++)->second;
           std::string notes;
           for (auto& edge : entry.at("reading").at("calls")) {
             if (!edge.contains("function")) continue;
             const auto& callee = entries.at(edge.at("function").get<std::size_t>());
             if (callee.contains("refused")) edge["target_refusal"] = callee.at("refused");
-            else DescribeReadingEntry(edge, callee, notes);
+            else DescribeReadingEntry(edge, callee, notes, origins);
           }
           if (!notes.empty() &&
               !Write(*output / entry.at("reading").at("path").get<std::string>(), notes, std::ios::app))

@@ -2684,6 +2684,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   auto tail = tails.begin();
   EffectOperandCursor<> cursor(layout);
   auto memory_call = state_calls.begin();
+  auto* origins = layout && mode == JoinMode::kStateRegions ? layout->reading_origins : nullptr;
+  std::pmr::vector<LocalArgument> snapshots(&memory_);
+  std::size_t next_reading = 0;
   Lift([&](Id block, std::size_t i, const Operation& op) {
     if (flow_.graph[i].leader) dirty = available = tracked_;
     if (Branch(op.op)) {
@@ -2727,6 +2730,23 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       effect.Bind(plan[i], [&](unsigned reg) {
         return tracked_.Has(reg) ? read(block, reg) : Id{0};
       });
+      // Snapshot the already tracked ABI slots before the call kills them.
+      // These observations never root values or alter the callee contract.
+      if (origins && (op.op == Op::kCall || op.op == Op::kTailCall)) {
+        const auto offset = flow_.graph[i].Word(i) * 4;
+        const auto calls = layout->reading_calls;
+        while (next_reading < calls.size() && calls[next_reading].offset < offset) ++next_reading;
+        if (next_reading < calls.size() && calls[next_reading].offset == offset &&
+            calls[next_reading].function) {
+          for (auto mask = convention.inputs & static_cast<std::uint32_t>(available.core);
+               mask; mask &= mask - 1) {
+            const unsigned reg = std::countr_zero(mask);
+            // Do not create a Phi solely to describe a possible argument.
+            const auto id = Slot(block, reg);
+            if (id != absent && id > zero) snapshots.emplace_back(static_cast<Id>(i), reg, id);
+          }
+        }
+      }
       // Target acquisition precedes link publication and every post-call
       // observation, even when the same register carries the next result.
       if (op.register_target && layout && !layout->reading_calls.empty() &&
@@ -3263,6 +3283,15 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   for (auto argument : arguments) {
     argument.definition = resolve(argument.definition);
     if (argument.definition) projection.call_arguments.push_back(argument);
+  }
+  if (origins) {
+    for (auto input : snapshots) {
+      const auto& value = info[input.definition];
+      if (value.count || value.first >= plan.size() || value.demand == Demand::kDead ||
+          plan[value.first].destination != input.definition) continue;
+      input.definition = value.first + 1;
+      origins->producers.push_back(input);
+    }
   }
   for (auto& binding : plan) {
     binding.left = resolve(binding.left);
@@ -4043,9 +4072,11 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   EffectOperandCursor<> cursor(layout);
   std::uint32_t written = 0, repeated = 0, consumed = 0;
   if (layout && !layout->open_call_base) {
-    for (const auto& call : layout->reading_calls)
+    for (const auto& call : layout->reading_calls) {
+      if (layout->reading_origins && call.function) consumed |= convention.inputs;
       if (call.target_register && *call.target_register < roles.size && *call.target_register != roles.zero)
         consumed |= std::uint32_t{1} << *call.target_register;
+    }
   }
   std::uint32_t seen_bases = 0, observed_bases = 0;
   std::uint32_t scaled_words = 0, stored_words = 0;
