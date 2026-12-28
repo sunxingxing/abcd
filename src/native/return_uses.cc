@@ -326,28 +326,6 @@ void ReturnUseIndex::Observe(std::size_t caller, const Source& source) {
 }
 
 namespace {
-bool CoalesceDirect(AddressMembers& fields) {
-  // Coalesce equal intervals and validate each independent coordinate
-  // before combining immutable, translated target runs. The synthetic
-  // index is only a stride bound; no caller's physical register escapes.
-  if (fields.size() < 2) return true;
-  std::ranges::sort(fields, {}, &AddressMember::displacement);
-  std::size_t count = 0;
-  std::int64_t end = 0;
-  for (const auto& field : fields) {
-    if (count && fields[count - 1].displacement == field.displacement &&
-        fields[count - 1].bits == field.bits) {
-      fields[count - 1].Include(field);
-      continue;
-    }
-    if (field.displacement < end) return false;
-    end = field.displacement + field.bits / 8;  // MemberRange checked on insertion.
-    fields[count++] = field;
-  }
-  fields.resize(count);
-  return true;
-}
-
 // The synthetic index bounds each translated interval. Caller registers
 // and the direction of each physical computation stay at their use sites.
 std::shared_ptr<const AddressMembers> MergeCoordinate(std::vector<ParameterLayout>& runs,
@@ -366,7 +344,8 @@ void ReturnUseIndex::Group::FinishLayout() {
   if (sealed) return;
   sealed = true;
   auto& fields = summary.members;
-  if (!conflict && (!CoalesceDirect(fields) || !CoalesceDirect(summary.prefix))) conflict = true;
+  if (!conflict && (!native::detail::CoalesceDirect(fields) ||
+                    !native::detail::CoalesceDirect(summary.prefix))) conflict = true;
   if (single_stride && !summary.stride) {
     summary.stride = single_stride;
     forward_words = single_forward_words;

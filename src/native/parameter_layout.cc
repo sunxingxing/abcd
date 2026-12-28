@@ -1235,6 +1235,13 @@ static std::optional<AddressIndex> PhysicalIndex(const Operation& op, const Regi
 // extent or disjointness. Only reuse a name valid at the actual dereference.
 void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLayout& layout) {
   auto& bindings = layout.scalars.bindings;
+  auto& reading = *layout.reading_origins;
+  // The mask is only a nomination until every observed interval agrees.
+  const auto bases = reading.record_bases;
+  reading.record_bases = 0;
+  reading.records.reserve(std::popcount(bases));
+  for (auto mask = bases; mask; mask &= mask - 1)
+    reading.records.push_back({static_cast<unsigned>(std::countr_zero(mask)), {}});
   std::uint32_t seen = 0, repeated = 0, indices = 0;
   auto observe = [&](unsigned reg) {
     const auto bit = std::uint32_t{1} << reg;
@@ -1244,6 +1251,20 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
   };
   for (const auto site : layout.scalars.local_base_sites) {
     auto& access = bindings[site];
+    if (access.entry_field) {
+      const auto& op = *flow.graph[site].operation;
+      const auto bit = std::uint32_t{1} << op.left;
+      if (!(bases & bit)) continue;
+      const bool read = op.op == Op::kLoad;
+      artifact::AddressMember field{op.AccessDisplacement(), op.memory.bits, read, !read};
+      if (!MemberRange(field, 0, {})) {
+        access.entry_field = false;
+        continue;
+      }
+      field.uses.address = access.loaded_address;
+      reading.records[std::popcount(bases & (bit - 1))].members.push_back(field);
+      continue;
+    }
     if (!access.right || access.right > bindings.size()) continue;
     auto& source = bindings[access.right - 1];
     if (!source.loaded_address || !source.initialize || source.reuse_name ||
@@ -1260,7 +1281,15 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     if (access.entry_subscript) indices |= observe(op.right);
     if (access.entry_store_data) observe(op.dst);
   }
-  layout.reading_origins->entry_indices = indices & repeated;
+  reading.entry_indices = indices & repeated;
+  for (auto& record : reading.records) {
+    if (CoalesceDirect(record.members) && record.members.size() >= 2)
+      reading.record_bases |= std::uint32_t{1} << record.reg;
+  }
+  if (reading.record_bases != bases)
+    std::erase_if(reading.records, [&](const auto& record) {
+      return !(reading.record_bases & (std::uint32_t{1} << record.reg));
+    });
 }
 
 static void ProjectJoinedBases(const Flow& flow, const RegisterRoles& roles, ControlLayout& layout,

@@ -16,6 +16,27 @@
 #include "abcd/ir/memory_range.h"
 
 namespace abcd::native::detail {
+// Callers validate individual intervals with MemberRange before insertion.
+// Two uses can share a field only when the complete byte intervals agree.
+inline bool CoalesceDirect(artifact::AddressMembers& fields) {
+  if (fields.size() < 2) return true;
+  std::ranges::sort(fields, {}, &artifact::AddressMember::displacement);
+  std::size_t count = 0;
+  std::int64_t end = 0;
+  for (const auto& field : fields) {
+    if (count && fields[count - 1].displacement == field.displacement &&
+        fields[count - 1].bits == field.bits) {
+      fields[count - 1].Include(field);
+      continue;
+    }
+    if (field.displacement < end) return false;
+    end = field.displacement + field.bits / 8;
+    fields[count++] = field;
+  }
+  fields.resize(count);
+  return true;
+}
+
 inline bool ValidUses(const artifact::AddressMember& member) {
   const auto& uses = member.uses;
   return (member.read || member.write) &&

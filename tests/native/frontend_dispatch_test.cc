@@ -635,6 +635,13 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("reply_target", "blr x3\nblr x0\nret") +
       Function("lost_target", "ldr x8,[sp,#16]\nblr x3\nblr x8\nret") +
       Function("narrow_target", "ldr w8,[sp,#16]\nblr x8\nret") +
+      Function("entry_record", "ldr w0,[x1,#4]\nstr w0,[x1,#8]\nldr w2,[x1,#8]\n"
+               "blr x3\nldr w4,[x1,#4]\nret") +
+      Function("overlap_record", "ldr x0,[x1]\nldr w4,[x1,#4]\nldr w2,[x1,#8]\nblr x3\nret") +
+      Function("single_field", "ldr w0,[x1,#4]\nstr w0,[x1,#4]\nblr x3\nret") +
+      Function("changed_record", "ldr w0,[x1,#4]\ncbz w4,1f\nmov x1,x5\n"
+               "1: str w0,[x1,#8]\nblr x3\nret") +
+      Function("signed_record", "ldrsb x0,[x1,#3]\nldr w2,[x1,#4]\nblr x3\nret") +
       Function("entry_index", "ldr x8,[x6,#8]\nldr w0,[x8,w1,uxtw #2]\n"
                "str w1,[x8,x2,lsl #2]\nmov x1,x0\nblr x3\nret") +
       Function("index_branch", "ldr x8,[x6,#8]\nldr w0,[x8,w1,uxtw #2]\n"
@@ -1272,6 +1279,66 @@ int main() { run({}); return step != 5; }
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "targets.cc", "-o", "targets.o"});
   RunChecked({compiler, "targets.o", "-o", "targets"});
   RunChecked({"./targets"});
+  const auto record = read_view("entry_record");
+  Require(record.find("const EntryRecord1 object1{s.x1};") != string::npos &&
+          record.find("object1.field_4.load_le(s)") != string::npos &&
+          record.find("object1.field_8.store_le(s,") != string::npos &&
+          record.find("object1.field_8.load_le(s)") != string::npos &&
+          record.find("s.load_le<32>(s.x1 + 4ull") != string::npos, record);
+  for (auto name : {"overlap_record", "single_field", "changed_record"}) {
+    const auto view = read_view(name);
+    Require(view.find("EntryRecord") == string::npos, view);
+  }
+  const auto signed_record = read_view("signed_record");
+  Require(signed_record.find("object1.field_3.load_signed_le<64>(s)") != string::npos, signed_record);
+  Write("entry_record.cc", R"(
+#include "abcd/native/guest_field.h"
+using u32 = unsigned;
+using u64 = unsigned long long;
+static unsigned step;
+static bool fault;
+struct State {
+  u64 x0=0,x1=128,x2=0,x3=7,x4=0,x30=9;
+  template<unsigned bits> u64 load_le(u64 address, bool stack, bool tagged) {
+    if (stack || !tagged || bits != 32) throw 1;
+    if (step == 0 && address == 132) { ++step; return 13; }
+    if (step == 2 && address == 136) { ++step; return 17; }
+    if (step == 4 && address == 260) { ++step; return 23; }
+    throw 2;
+  }
+  template<unsigned bits> void store_le(u64 address, u64 data, bool stack, bool tagged) {
+    if (step != 1 || bits != 32 || stack || !tagged || address != 136 || data != 13 || x0 != 13)
+      throw 3;
+    ++step;
+    if (fault) throw 4;
+  }
+};
+State normal_return_of(u64 target, State s, unsigned at) {
+  if (target != 7 || step != 3 || at != 12 || s.x2 != 17) throw 5;
+  ++step;
+  s.x1 = 256;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (target != 9 || step != 5 || s.x4 != 23) throw 6;
+  ++step;
+}
+void run(State s) {
+  unsigned site;
+)" + record + R"(
+}
+int main() {
+  run({});
+  if (step != 6) return 1;
+  step = 0;
+  fault = true;
+  try { run({}); } catch (int error) { return error != 4 || step != 2; }
+  return 2;
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "entry_record.cc", "-o", "entry_record.o"});
+  RunChecked({compiler, "entry_record.o", "-o", "entry_record"});
+  RunChecked({"./entry_record"});
   const auto entry_index = read_view("entry_index");
   Require(entry_index.find("const u64 entry_index1 = s.x1;") != string::npos &&
           entry_index.find("elements1[u32(entry_index1)].load_le(s)") != string::npos &&

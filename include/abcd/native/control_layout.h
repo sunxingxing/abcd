@@ -120,6 +120,7 @@ struct ScalarBinding {
   bool reading_subscript : 1 = false;
   bool entry_subscript : 1 = false;
   bool entry_store_data : 1 = false;
+  bool entry_field : 1 = false;
   // A later scalar operand refers to the immutable result of this pair.
   bool named_pair : 1 = false;
   bool returned_address : 1 = false;
@@ -557,6 +558,12 @@ struct ReadingOrigins {
   std::vector<artifact::ReadingCallPosition>& positions;
   std::vector<LocalArgument> producers{};
   std::uint32_t entry_indices = 0;
+  struct EntryRecord {
+    unsigned reg;
+    artifact::AddressMembers members;
+  };
+  std::vector<EntryRecord> records{};
+  std::uint32_t record_bases = 0;
 };
 struct ControlLayout {
   std::span<const artifact::ReadingCall> reading_calls{};

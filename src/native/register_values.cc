@@ -3042,6 +3042,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     // applies equally to a register-relative field and an SP slot.
     // Use the reaching definition at the base read, never the last store
     // to this displacement. Opaque calls have already killed old values.
+    std::uint32_t seen_fields = 0;
     for (const auto site : projection.local_base_sites) {
       // A joined base can still have a unique index. Validate each
       // operand independently before resolving the base's storage.
@@ -3052,6 +3053,14 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           plan[site].entry_store_data = from_entry(plan[site].left, access.dst);
       }
       const auto id = plan[site].right;
+      if (origins && access.memory.mode == AddressMode::kOffset && access.PlainFieldTransfer() &&
+          !access.memory.discard_result && access.AccessDisplacement() >= 0 &&
+          from_entry(id, access.left)) {
+        const auto bit = std::uint32_t{1} << access.left;
+        origins->record_bases |= seen_fields & bit;
+        seen_fields |= bit;
+        plan[site].entry_field = true;
+      }
       if (observations && id > zero) {
         auto& group = web(id);
         group.repeated_base |= group.base_read;
@@ -3389,7 +3398,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         computation->result_storage_bits = (wide_storage & result) ? 64 : 32;
     }
   }
-  if (!changed) return {};
+  if (!changed && !(origins && origins->record_bases)) return {};
   // Use the sealed SSA predecessor lists before the method workspace
   // expires. The public plan owns only the proven interface and bindings.
   if (transfer && layout)
@@ -4327,6 +4336,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     observations = (observed_bases | forwarded | (scaled_words & stored_words)) &
                    roles.PreservedMask() & ~primary;
     written |= consumed & (primary | observations);
+    if (layout->reading_origins) written |= observed_bases & convention.inputs;
   }
   // Without a result definition, only read-after-write candidates and
   // potentially dead repeated definitions need SSA. Calls keep their barriers.

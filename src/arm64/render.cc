@@ -2119,7 +2119,9 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   if (element_bits && ReloadAt(plan, pointee->definition)) element_bits = 0;
   const bool local_field = pointee && (!pointee->stride || (index_offset && !element_bits));
   const bool scalar_field = named && !slot && (plan.scalar_fields & (1u << input));
-  const bool typed = field || local_field || record || element_bits || array || scalar_field ||
+  const bool entry_field = binding && binding->entry_field &&
+      (plan.reading_origins->record_bases & (1u << op.left));
+  const bool typed = entry_field || field || local_field || record || element_bits || array || scalar_field ||
                      joined || reading_element;
   const bool signed_field = typed && load && access.sign && access.bits < op.bits;
   string call;
@@ -2131,6 +2133,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       } else if (!joined->stride || copied_element) call = JoinedType(*joined) + "{" + base + "}";
       else call = index_offset ? ElementName(*index_offset) : std::move(adjusted);
       if (!joined->LeadingField()) call += ".field_" + to_string(op.AccessDisplacement());
+    } else if (entry_field) {
+      call = "object" + to_string(op.left) + ".field_" + to_string(op.AccessDisplacement());
     } else if (scalar_field) {
       call = "field" + to_string(input);
     } else if (array || element_bits || reading_element) {
@@ -3580,6 +3584,12 @@ native::Result Render(const native::StructuredFunction& function) {
     return Source{std::move(body), count};
   }
   if (plan.reading_origins) {
+    for (const auto& record : plan.reading_origins->records) {
+      const auto id = to_string(record.reg);
+      const auto type = "EntryRecord" + id;
+      emit(DeclareRecord(type, record.members) + "  const " + type + " object" + id +
+           "{" + Reg(record.reg, 64) + "};\n");
+    }
     for (auto mask = plan.reading_origins->entry_indices; mask; mask &= mask - 1) {
       const auto reg = std::countr_zero(mask);
       emit("  const u64 " + EntryIndexName(reg, 64) + " = " + Reg(reg, 64) + ";\n");
