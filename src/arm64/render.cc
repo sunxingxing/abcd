@@ -2933,7 +2933,8 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
     } else if (op.RegisterMove(kRegisters.zero)) {
       expression = binding && binding->right ? LocalRead(function, binding->right, bits)
                                               : Reg(op.right, bits);
-      if (binding && binding->right > bindings.size() && function.layout.scalars.inline_observations) {
+      if (binding && binding->right > bindings.size() &&
+          function.layout.scalars.call_outputs[binding->right - bindings.size() - 1].inline_observation) {
         evaluation = Evaluation::kImmutable;
       } else if (binding && binding->right && binding->right <= bindings.size()) {
         const auto& input = bindings[binding->right - 1];
@@ -3655,7 +3656,10 @@ native::Result Render(const native::StructuredFunction& function) {
       emit("  u64 " + PairName(read.producer) + "[2];\n");
   }
   auto declare = [&](std::uint32_t name) {
-    if (plan.scalars.inline_observations && name > plan.scalars.bindings.size()) return;
+    if (!plan.reading_calls.empty() && name > plan.scalars.bindings.size()) {
+      const auto& output = plan.scalars.call_outputs[name - plan.scalars.bindings.size() - 1];
+      if (output.inline_observation || output.definition != name) return;
+    }
     if (name <= plan.scalars.bindings.size()) {
       const auto& binding = plan.scalars.bindings[name - 1];
       if (binding.selected || binding.declared_in_body || binding.reuse_name) return;
@@ -4095,7 +4099,7 @@ native::Result Render(const native::StructuredFunction& function) {
                 emit(DeclareRecord(type, *fields) + "  const " + type + " " + name +
                      "{" + Reg(output.reg, 64) + "};\n");
               } else {
-                emit_copy(name, Reg(output.reg, output.bits), plan.scalars.inline_observations ? output.bits : 0);
+                emit_copy(name, Reg(output.reg, output.bits), output.inline_observation ? output.bits : 0);
               }
             }
         }

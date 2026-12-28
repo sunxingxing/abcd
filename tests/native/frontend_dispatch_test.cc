@@ -804,7 +804,9 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("result_join", "cbz w1,1f\nblr x3\nb 2f\n1: mov w19,#5\n2: mov w0,w19\nret") +
       Function("wide_join", "cbnz w1,1f\nmov w19,#5\nb 2f\n1: blr x3\n2: mov x0,x19\nret") +
       Function("result_unknown", "cbz w1,1f\nblr x3\n1: mov w0,w19\nret") +
-      Function("result_replies", "cbz w1,1f\nblr x3\nb 2f\n1: blr x4\n2: mov w0,w19\nret") +
+      Function("result_replies", "cbz w1,1f\nblr x3\nb 2f\n1: blr x4\nadd x20,x20,#4\n2: mov w0,w19\nret") +
+      Function("optional_update", "mov x22,#0\nmov x5,#3\n1: cbz x22,2f\ncbz w1,2f\n"
+               "blr x3\n2: add x22,x22,#1\nsub x5,x5,#1\ncbnz x5,1b\nmov x0,x22\nret") +
       Function("update_overwrite", "blr x3\nmov x20,x4\nadd x20,x20,#7\nret") +
       Function("update_bypass", "cbz w0,1f\nblr x3\n1: add x20,x20,#7\nret") +
       Function("update_merge", "cbz w0,1f\nblr x3\nb 2f\n1: blr x4\n2: add x20,x20,#7\nret") +
@@ -1369,33 +1371,56 @@ int main() {
   const auto joined_result = read_view("result_join");
   Require(joined_result.find("u64 joined_x19_") != string::npos &&
           joined_result.find("s.x0 = u32(joined_x19_") != string::npos, joined_result);
-  for (const auto* name : {"result_unknown", "result_replies"}) {
-    const auto view = read_view(name);
-    Require(view.find("joined_x19_") == string::npos, view);
-  }
+  const auto unknown = read_view("result_unknown");
+  Require(unknown.find("joined_x19_") == string::npos, unknown);
+  const auto result_replies = read_view("result_replies");
+  const auto optional_update = read_view("optional_update");
+  // The second write to X19 aliases the first slot. The next output at
+  // the same site has its own immutable identity and lexical lifetime.
+  Require(result_replies.find("u64 joined_x19_") != string::npos &&
+          result_replies.find("const u64 x20_after_call4 = s.x20;") != string::npos, result_replies);
+  Require(optional_update.find("u64 joined_x22_") != string::npos, optional_update);
   const auto wide_join = read_view("wide_join");
   Require(wide_join.find("s.x0 = joined_x19_") != string::npos, wide_join);
   Write("joins.cc", R"(
 using u32 = unsigned;
 using u64 = unsigned long long;
-struct State { u64 x0=0, x1=0, x3=17, x19=9, x30=21; };
-static bool wide, stop;
+struct State { u64 x0=0, x1=0, x3=17, x4=23, x5=0, x19=9, x20=8, x22=91, x30=21; };
+static bool wide, stop, either, loop;
 static unsigned calls, returns;
 constexpr u64 replacement = 0xabcdef0123456789ull;
 State normal_return_of(u64 target, State s, unsigned site) {
-  if (target != 17 || site != (wide ? 12u : 4u) || s.x19 != 9 || ++calls != 1) throw 1;
+  if (++calls != 1) throw 1;
+  if (loop) {
+    if (target != 17 || site != 16 || s.x22 != 1 || s.x5 != 2) throw 6;
+    s.x22 = 70; s.x1 = 0;
+    return s;
+  }
+  const bool second = either && !s.x1;
+  if (target != (second ? 23u : 17u) || site != (wide || second ? 12u : 4u) || s.x19 != 9) throw 1;
   if (stop) throw 2;
-  s.x19 = replacement;
+  s.x19 = second ? 99 : replacement;
+  if (second) s.x20 = 29;
   return s;
 }
 void return_to(u64 target, State s) {
-  const auto expected = s.x1 ? replacement : 5ull;
+  if (loop) {
+    const u64 expected = calls ? 72 : 3;
+    if (target != 21 || ++returns != 1 || s.x0 != expected || s.x22 != expected || s.x5) throw 7;
+    return;
+  }
+  const auto expected = s.x1 ? replacement : either ? 99ull : 5ull;
+  if (s.x20 != (either && !s.x1 ? 33u : 8u)) throw 10;
   if (target != 21 || ++returns != 1 || s.x19 != expected ||
       s.x0 != (wide ? expected : u32(expected))) throw 3;
 }
 void run(State s) {
   unsigned site;
-  if (wide) {
+  if (loop) {
+)" + optional_update + R"(
+  } else if (either) {
+)" + result_replies + R"(
+  } else if (wide) {
 )" + wide_join + R"(
   } else {
 )" + joined_result + R"(
@@ -1414,6 +1439,20 @@ int main() {
     }
     if (stop || calls != s.x1 || returns != 1) return 5;
   }
+  wide = false;
+  for (unsigned mode = 0; mode < 6; ++mode) {
+    either = mode < 4;
+    loop = !either;
+    stop = mode == 2 || mode == 3;
+    State s;
+    s.x1 = mode & 1;
+    calls = returns = 0;
+    try { run(s); } catch (int code) {
+      if (!stop || code != 2 || calls != 1 || returns) return 8;
+      continue;
+    }
+    if (stop || calls != (either || s.x1) || returns != 1) return 9;
+  }
 }
 )");
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "joins.cc", "-o", "joins.o"});
@@ -1426,6 +1465,7 @@ int main() {
   for (auto name : {"update_overwrite", "update_bypass", "update_merge"}) {
     const auto view = read_view(name);
     Require(view.find("x20_after_call") == string::npos, view);
+    Require((view.find("joined_x20_") != string::npos) == (string(name) == "update_merge"), view);
   }
   Write("update.cc", R"(
 using u32 = unsigned;

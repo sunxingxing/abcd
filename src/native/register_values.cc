@@ -2953,7 +2953,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     bool argument_join : 1 = false;
     bool result_input : 1 = false;
     bool joined_reply : 1 = false;
-    bool reply_seen : 1 = false;
+    bool update_input : 1 = false;
     bool other_writer : 1 = false;
     Role role = Role::kUnknown;
   };
@@ -3029,10 +3029,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
                      ? absent : 0;
   for (Id i = 0; i < plan.size(); ++i) {
     if (entry_end == absent && flow_.graph[i].leader) entry_end = i;
-    if (origins && observations && plan[i].right > zero && flow_.graph[i].operation) {
+    if (origins && observations && flow_.graph[i].operation) {
       const auto& op = *flow_.graph[i].operation;
-      if (op.dst == layout->reading_register && op.RegisterMove(roles_.zero))
+      if (plan[i].right > zero && op.dst == layout->reading_register && op.RegisterMove(roles_.zero))
         info[plan[i].right].result_input = true;
+      if (plan[i].left > zero && UpdatesLeftOperand(op)) info[plan[i].left].update_input = true;
     }
     if (plan[i].destination) {
       info[plan[i].destination].first = i;
@@ -3110,18 +3111,18 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       continue;
     }
     const auto row = ir::PhiRow{value.first, value.count}.Inputs(std::span<const Use>(uses_));
-    // A result copied from either a fresh reply or a scalar fallback
-    // can use one mutable slot. Never substitute the reply on the bypass.
-    Id reply = absent;
-    if (value.result_input && value.count > 1 && !value.connected &&
-        value.demand != Demand::kObserved) {
+    // Every actual response is a writer. A loop bypass can carry a
+    // previous iteration through a Phi. Its roots are checked when the
+    // storage web is sealed, including unknowns and late backedges.
+    bool join = (value.result_input || value.update_input) && value.count > 1 &&
+                !value.connected && value.demand != Demand::kObserved;
+    if (join) {
       for (const auto& use : row) {
         const auto& input = info[use.definition];
-        if (input.auxiliary_response && (reply == absent || reply == use.definition)) {
-          reply = use.definition;
-        } else if (input.count || input.first >= plan.size() ||
-                   flow_.graph[input.first].operation->op != Op::kConstant) {
-          reply = absent;
+        if (input.auxiliary_response || (input.count && value.update_input)) continue;
+        if (input.count || input.first >= plan.size() ||
+            flow_.graph[input.first].operation->op != Op::kConstant) {
+          join = false;
           break;
         }
       }
@@ -3146,7 +3147,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           // An auxiliary response already exists in machine state. At a
           // conflicting join keep the consumer in state, without merging
           // unrelated uses of the response into that mutable storage.
-          if (storage != reply && source != absent && info[source].auxiliary_response &&
+          if (join && info[storage].auxiliary_response)
+            info[storage].joined_reply = true;
+          else if (source != absent && info[source].auxiliary_response &&
               unique(components.Origin(id)) != source)
             storage = unknown;
         }
@@ -3155,7 +3158,6 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       mark(use.definition, value.demand, computation ? needed[id] : UINT64_MAX);
     }
     value.connected = value.demand != Demand::kObserved;
-    if (reply != absent) info[reply].joined_reply = true;
   }
   // Only live Phi edges can constrain variable names or pin a group.
   auto definition_bits = [&](std::size_t site) {
@@ -3388,7 +3390,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (observations && binding.destination) {
         auto& group = web(binding.destination);
         group.concrete_writer = true;
-        group.other_writer |= op.op != Op::kConstant;
+        group.other_writer |= op.op != Op::kConstant && !UpdatesLeftOperand(op);
       }
       // A shift published directly to state may have no local destination.
       // Its input definitions are still independently reusable.
@@ -3568,15 +3570,14 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     for (const auto& output : results) {
       auto& group = web(output.definition);
       if (observations) {
-        // A second reply always revokes the nomination. A result join
-        // also needs a real fallback writer, never an unknown entry.
-        if (info[output.definition].joined_reply && group.concrete_writer &&
-            !group.other_writer && !group.reply_seen) {
-          group.storage = Storage::kMirrored;
-          group.reply_seen = true;
+        // Each contributing call must have an explicit assignment. Do
+        // not upgrade an unrelated snapshot to a mutable result slot.
+        if (info[output.definition].joined_reply) {
+          group.storage = group.other_writer ? Storage::kState : Storage::kMirrored;
+          group.concrete_writer = true;
           continue;
         }
-        group.reply_seen = true;
+        group.other_writer = true;
         const bool word = group.scaled_word && group.stored_word && !group.wide_read;
         const bool boundary = group.prior_copy && (group.base_read || group.stored_word);
         const bool useful = boundary || group.repeated_base || group.overwritten_base || word || group.forwarded ||
@@ -3668,10 +3669,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     if (info[result.definition].demand == Demand::kDead) continue;
     auto& group = web(result.definition);
     if (group.storage == Storage::kState) continue;
-    if (group.name <= plan.size()) {
+    if (observations || group.name <= plan.size()) {
       if (plan.size() >= absent - projection.output_names - 1)
         throw std::length_error("register name overflow");
-      group.name = static_cast<Id>(plan.size()) + ++projection.output_names;
+      const auto name = static_cast<Id>(plan.size()) + ++projection.output_names;
+      if (group.name <= plan.size()) group.name = name;
     }
     result.joined_reply = observations && group.storage == Storage::kMirrored;
     result.definition = group.name;
@@ -4722,9 +4724,9 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     const auto primary = std::uint32_t{1} << layout->reading_register;
     const auto boundary = (copied_registers & (seen_bases | stored_words)) | indirect_targets;
     // Each extra observed register costs a definition at every call.
-    // A copy without a literal writer cannot form a fallback join.
+    // A second call can provide the alternate value instead of a literal.
     observations = (observed_bases | forwarded | repeated_reads | response_operands |
-                    (literal_writers & result_copies) |
+                    (flow.calls.size() > 1 ? result_copies : literal_writers & result_copies) |
                     boundary | (scaled_words & stored_words)) &
                    roles.PreservedMask() & ~primary;
     written |= consumed & (primary | observations);

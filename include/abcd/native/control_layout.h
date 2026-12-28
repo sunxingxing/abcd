@@ -205,8 +205,9 @@ struct LocalArgument {
   // Width of a reading snapshot, never a callee signature constraint.
   std::uint8_t bits = 64;
   bool scalar_observation : 1 = false;
-  // A mutable Phi also written by a bypassing scalar definition.
+  // Multiple returning edges or a scalar bypass share mutable storage.
   bool joined_reply : 1 = false;
+  bool inline_observation : 1 = false;
   // A necessary condition for a multi-field view, never a layout proof.
   bool repeated_base : 1 = false;
   std::uint32_t definition;
@@ -240,12 +241,10 @@ struct ScalarPlan {
   // Ordered by physical call site, then by argument register.
   std::vector<LocalArgument> call_arguments;
   std::span<const LocalArgument> ArgumentsAt(std::size_t site) const;
-  // Private reference outputs are mutable 64-bit slots. Distinct live
-  // Phi groups get dense names following the instruction-backed names.
+  // Per-site writes. In reading views the first writer's row identifies
+  // the slot. Subsequent rows can reference that same mutable name.
   std::vector<LocalArgument> call_outputs;
   std::uint32_t output_names = 0;
-  // Only single-writer observations may be declared at a normal edge.
-  bool inline_observations = false;
   std::span<const LocalArgument> OutputsAt(std::size_t site) const;
   std::vector<ScalarBinding> bindings;
   bool Elided(std::size_t site, const Operation& op) const {

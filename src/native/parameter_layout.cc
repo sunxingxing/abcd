@@ -1269,10 +1269,11 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
       // Each inline output is a single normal-edge definition. A later
       // call, even through the same register, gets an independent view.
       const auto output = access.right - bindings.size() - 1;
-      if (!layout.scalars.inline_observations || output >= layout.scalars.call_outputs.size()) continue;
+      if (output >= layout.scalars.call_outputs.size()) continue;
       const auto& observation = layout.scalars.call_outputs[output];
       const auto& op = *flow.graph[site].operation;
-      if (!observation.repeated_base || observation.definition != access.right || observation.bits != 64 ||
+      if (!observation.inline_observation || !observation.repeated_base ||
+          observation.definition != access.right || observation.bits != 64 ||
           op.memory.mode != AddressMode::kOffset || !op.PlainFieldTransfer() ||
           op.memory.discard_result || op.AccessDisplacement() < 0) continue;
       const bool read = op.op == Op::kLoad;
