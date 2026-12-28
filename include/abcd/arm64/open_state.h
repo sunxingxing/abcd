@@ -243,12 +243,9 @@ class OpenMemoryOrder {
       return;
     }
     issued_ = true;
-    const auto effects = native::ProjectEffects(op_);
-    for (unsigned i = 0; i < Count(); ++i) {
-      const auto step = effects.FaultAt(i);
-      if (!step || step->offset != i * (bits / 8) || step->bytes != bits / 8) valid_ = false;
-    }
-    if (effects.FaultAt(Count())) valid_ = false;
+    const auto witness = native::VerifyMemoryRequest(op_, load, Count(), bits / 8);
+    if (witness == native::MemoryWitness::kMismatch) valid_ = false;
+    ordered_ = witness == native::MemoryWitness::kOrdered;
     SkipDiscarded();
   }
   void Publish(unsigned half, unsigned id) {
@@ -267,6 +264,7 @@ class OpenMemoryOrder {
   bool Complete(const native::Operation& op) const {
     return &op == &op_ && valid_ && issued_ && next_ == Count() && updated_ == op_.memory.Writeback();
   }
+  bool Ordered() const { return ordered_ && Complete(op_); }
 
  private:
   unsigned Count() const { return op_.memory.pair ? 2 : 1; }
@@ -279,7 +277,7 @@ class OpenMemoryOrder {
   const native::Operation& op_;
   std::optional<std::uint64_t> pc_;
   unsigned next_ = 0;
-  bool valid_ = true, issued_ = false, updated_ = false;
+  bool valid_ = true, issued_ = false, updated_ = false, ordered_ = false;
 };
 
 // Borrow one immutable graph for the entire emission. The only way to mark
@@ -292,7 +290,7 @@ class OpenStateChecks {
       : bytes_(bytes), graph_(graph), base_(base), order_(graph, ranges),
         steps_(bytes.size() / 4 >= graph.size() ? graph.size() : 0) {}
   std::optional<native::OpenTransfer> Request(std::size_t site, const artifact::ReadingCall& call) {
-    if (!base_ || site >= steps_.size() || steps_[site] != native::OpenStep::kMissing ||
+    if (!base_ || site >= steps_.size() || steps_[site].state != native::OpenStep::kMissing ||
         graph_[site].Word(site) != site) return {};
     auto event = native::BindOpenTransfer(graph_, site, call, *base_, kRegisters);
     if (!event || !VerifyOpenRequest(bytes_, *base_, call.offset, *event)) return {};
@@ -320,7 +318,8 @@ class OpenStateChecks {
     if (memory && (!pc || !memory->At(*pc))) return;
     if (vector_check && (vector_check != pc || !NeedsVectorAccess(op))) return;
     if (memory && NeedsVectorAccess(op) && !vector_check) return;
-    if (MatchesStateStep(Word(site), op, pc)) MarkLocal(site, false, vector_check.has_value());
+    if (MatchesStateStep(Word(site), op, pc))
+      MarkLocal(site, false, vector_check.has_value(), memory && memory->Ordered());
   }
   artifact::OpenEntryEvidence Evidence() const {
     return order_.Valid() ? evidence_ : artifact::OpenEntryEvidence{};
@@ -333,8 +332,8 @@ class OpenStateChecks {
   }
 
  private:
-  void MarkLocal(std::size_t site, bool call, bool checked = false) {
-    steps_[site] = checked ? native::OpenStep::kVectorChecked : native::OpenStep::kMatched;
+  void MarkLocal(std::size_t site, bool call, bool checked = false, bool ordered = false) {
+    steps_[site] = {native::OpenStep::kMatched, checked, ordered};
     if (site != evidence_.words || evidence_.terminal) return;
     if (call) ++evidence_.requests;
     const auto& op = *graph_[site].operation;

@@ -776,7 +776,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 if (paths.vector_access_sites)
                   boundary.at("terminal_fault_relation")["observes"].push_back("vector_denial_before_effects");
               }
-              if (paths.memory_steps) {
+              if (facts.CoversOrderedMemory()) {
                 row["semantic_verification"]["call_boundary"]["local_fault_relation"] = {
                     {"scope", "open_adapter_only"}, {"kind", "conditional_memory_prefix"},
                     {"fault_points", paths.memory_steps},

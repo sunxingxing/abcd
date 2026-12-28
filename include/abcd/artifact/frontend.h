@@ -711,6 +711,10 @@ struct RecoveryEvidence {
            verification.open_control_verified && verification.open_requests_verified &&
            verification.open_completions_verified && verification.open_paths.Covers(summary.calls.size());
   }
+  bool CoversOrderedMemory() const {
+    const auto& paths = verification.open_paths;
+    return HasOpenRelation() && paths.memory_steps && paths.ordered_fault_steps == paths.memory_steps;
+  }
   bool CoversTerminalFaults() const {
     const auto& paths = verification.open_paths;
     return HasOpenRelation() && !paths.unresolved_local_exits &&

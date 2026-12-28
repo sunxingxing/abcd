@@ -8,6 +8,23 @@
 #include "abcd/native/control_layout.h"
 
 namespace abcd::native {
+// The lowering must match the interrupted request even to claim the
+// normal path. A stronger prefix proof also needs the normal phase.
+enum class MemoryWitness { kMismatch, kNormalOnly, kOrdered };
+inline MemoryWitness VerifyMemoryRequest(const Operation& op, bool load, unsigned count,
+                                         unsigned step_bytes) {
+  const auto view = ProjectEffects(op);
+  if (view.abrupt != ir::Completion::kMayFault) return MemoryWitness::kMismatch;
+  const auto interrupted = view.BeforeAbrupt();
+  const auto& memory = interrupted.memory;
+  // A fixed contiguous sequence determines every ordinal and its end.
+  if (memory.Reads() != load || memory.Writes() == load ||
+      !memory.sequence.Bytes() || memory.sequence.count != count ||
+      memory.sequence.step_bytes != step_bytes) return MemoryWitness::kMismatch;
+  const auto faults = ir::ProjectOrderedFaults(ir::Effects{view.Normal(), interrupted, view.abrupt});
+  return faults ? MemoryWitness::kOrdered : MemoryWitness::kNormalOnly;
+}
+
 // The control proof checks the layout against the CFG. This cursor checks
 // the lowering against that same layout, including physically reordered
 // blocks. Scope events have no instruction identity of their own.
@@ -59,9 +76,13 @@ class OpenEmissionOrder {
 // One transient byte per physical point. Consume the local lowering marks
 // in place. An unseen predecessor contributes nothing, a lost relation
 // overrides every matching predecessor, including a late loop backedge.
-enum class OpenStep : std::uint8_t {
-  kMissing, kMatched, kVectorChecked, kReached, kReachedVectorChecked, kLost
+struct OpenStep {
+  enum State : std::uint8_t { kMissing, kMatched, kReached, kLost };
+  State state : 2 = kMissing;
+  std::uint8_t vector_checked : 1 = 0;
+  std::uint8_t ordered_memory : 1 = 0;
 };
+static_assert(sizeof(OpenStep) == 1);
 
 template<class CheckControl>
 artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::span<OpenStep> steps,
@@ -69,17 +90,17 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
   if (graph.empty() || graph.size() != steps.size()) return {};
   artifact::OpenPathEvidence result;
   bool valid = true;
-  using enum OpenStep;
+  using enum OpenStep::State;
   auto merge = [&](std::size_t id, bool lost) {
     if (!valid) return false;
     if (id >= graph.size() || !graph[id].operation || graph[id].Word(id) != id) {
       valid = false;
       return false;
     }
-    auto& state = steps[id];
-    const bool reached = state == kReached || state == kReachedVectorChecked;
-    if (state == kLost || (reached && !lost)) return false;
-    const bool checked = state == kVectorChecked || state == kReachedVectorChecked;
+    auto& step = steps[id];
+    const bool reached = step.state == kReached;
+    if (step.state == kLost || (reached && !lost)) return false;
+    const bool checked = step.vector_checked;
     const auto& op = *graph[id].operation;
     // Account once per physical site. A late predecessor can withdraw
     // every observation at the site, including both halves of a pair.
@@ -97,16 +118,13 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
       else if (op.AccessesMemory()) {
         const auto sequence = op.TransferSequence();
         update(result.memory_steps, sequence.count);
-        // Reached memory operations already have a lowering witness for
-        // identity, ordering and delayed writes. Check both effect phases
-        // before composing their terminal exits with the normal CFG.
-        const auto faults = ir::ProjectOrderedFaults(ProjectEffects(op));
-        if (!op.PlainDataTransfer() || !faults || faults->requests.count != sequence.count ||
-            faults->requests.step_bytes != sequence.step_bytes) {
+        // Reuse the immutable lowering witness on both arrival and
+        // withdrawal. A normal match alone says nothing about faults.
+        if (!step.ordered_memory) {
           update(result.unresolved_local_exits);
         } else {
           update(result.ordered_fault_steps, sequence.count);
-          if (faults->store) update(result.store_prefixes, sequence.count - 1);
+          if (op.WritesMemory()) update(result.store_prefixes, sequence.count - 1);
         }
       } else if (!checked && ProjectEffects(op).abrupt != ir::Completion::kImpossible) {
         update(result.unresolved_local_exits);
@@ -127,10 +145,10 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
           }
           lost = true;
         }
-      } else if (state != kMatched && !checked) lost = true;
+      } else if (step.state != kMatched) lost = true;
       if (!lost) account(true);
     }
-    state = lost ? kLost : checked ? kReachedVectorChecked : kReached;
+    step.state = lost ? kLost : kReached;
     return true;
   };
   std::pmr::vector<std::size_t> pending;
@@ -138,7 +156,7 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
       [&](std::size_t id, auto offer) {
         const auto& point = graph[id];
         ir::VisitNormalEdges(LocalPath(point.operation->op), [&](unsigned, ir::FlowEdgeKind edge) {
-          offer(edge == ir::FlowEdgeKind::kTaken ? point.target : id + 1, steps[id] == kLost);
+          offer(edge == ir::FlowEdgeKind::kTaken ? point.target : id + 1, steps[id].state == kLost);
         });
       });
   return valid ? result : artifact::OpenPathEvidence{};

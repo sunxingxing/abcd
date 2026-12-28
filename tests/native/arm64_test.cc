@@ -1361,18 +1361,26 @@ void TestOpenControlReplay() {
       return std::get<native::Operation>(arm64::Baseline(word, 0));
     };
     const auto pair = decode(0xa8c17bfdu);  // LDP X29,X30,[SP],#16
+    using native::MemoryWitness;
+    CHECK(native::VerifyMemoryRequest(pair, true, 2, 8) == MemoryWitness::kOrdered);
+    CHECK(native::VerifyMemoryRequest(pair, true, 1, 16) == MemoryWitness::kMismatch);
+    CHECK(native::VerifyMemoryRequest(pair, false, 2, 8) == MemoryWitness::kMismatch);
+    auto acquired = pair;
+    acquired.memory.order = native::MemoryOrder::kAcquire;
+    CHECK(native::VerifyMemoryRequest(acquired, true, 2, 8) == MemoryWitness::kNormalOnly);
     OpenMemoryOrder good(pair);
     good.Issue(true, 64, true);
     good.Publish(0, 29);
     CHECK(!good.Complete(pair));
     good.Publish(1, 30);
     CHECK(!good.Complete(pair));
+    CHECK(!good.Ordered());
     good.Writeback(31);
-    CHECK(good.Complete(pair));
+    CHECK(good.Complete(pair) && good.Ordered());
     const auto other = pair;
     CHECK(!good.Complete(other));
     good.Writeback(31);
-    CHECK(!good.Complete(pair));
+    CHECK(!good.Complete(pair) && !good.Ordered());
     for (unsigned mutation = 0; mutation < 6; ++mutation) {
       OpenMemoryOrder bad(pair);
       if (mutation == 0) bad.Publish(0, 29);
@@ -1382,7 +1390,7 @@ void TestOpenControlReplay() {
       if (mutation == 4) bad.Writeback(31);
       bad.Publish(mutation == 5 ? 0 : 1, 30);
       if (mutation != 4) bad.Writeback(31);
-      CHECK(!bad.Complete(pair));
+      CHECK(!bad.Complete(pair) && !bad.Ordered());
     }
     const auto save = decode(0xa9bf7bfdu);
     OpenMemoryOrder swapped(save);
@@ -1498,12 +1506,14 @@ void TestOpenControlReplay() {
     CHECK(!result.HasOpenRelation());
     result.open_body = "adapter";
     CHECK(result.HasOpenRelation() && !proof.closed);
-    CHECK(result.CoversTerminalFaults());
+    CHECK(result.CoversTerminalFaults() && result.CoversOrderedMemory());
     --proof.open_paths.ordered_fault_steps;
-    CHECK(result.HasOpenRelation() && !result.CoversTerminalFaults());
+    CHECK(result.HasOpenRelation() && !result.CoversTerminalFaults() && !result.CoversOrderedMemory());
     proof.open_paths = complete;
     ++proof.open_paths.unresolved_local_exits;
-    CHECK(result.HasOpenRelation() && !result.CoversTerminalFaults());
+    CHECK(result.HasOpenRelation() && !result.CoversTerminalFaults() && result.CoversOrderedMemory());
+    proof.open_paths = solve(loop, SIZE_MAX);
+    CHECK(result.HasOpenRelation() && result.CoversTerminalFaults() && !result.CoversOrderedMemory());
     proof.open_paths = complete;
     summary.open_control = true;
     CHECK(!result.HasOpenRelation());
@@ -1513,7 +1523,7 @@ void TestOpenControlReplay() {
     CHECK(!result.HasOpenRelation());
     proof.open_completions_verified = true;
     proof.open_paths = revoked;
-    CHECK(!result.HasOpenRelation());
+    CHECK(!result.HasOpenRelation() && !result.CoversOrderedMemory());
     const auto dead = solve({0x14000002u, 0xd2800021u, 0xd63f0060u, 0xd65f03c0u}, 1);
     CHECK(dead.reachable == 3 && dead.matched == 3 && dead.requests == 1);
     for (auto word : {0x34000040u, 0x37080040u, 0xb6080040u, 0x54000041u}) {
