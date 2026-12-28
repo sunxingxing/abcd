@@ -209,6 +209,8 @@ struct LocalArgument {
   bool scalar_observation : 1 = false;
   // Multiple returning edges or a scalar bypass share mutable storage.
   bool joined_reply : 1 = false;
+  // A pre-transfer read of a materialized web, not a writer ordinal.
+  bool joined_input : 1 = false;
   bool inline_observation : 1 = false;
   // A necessary condition for a multi-field view, never a layout proof.
   bool repeated_base : 1 = false;

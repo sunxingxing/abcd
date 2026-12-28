@@ -688,12 +688,13 @@ struct SemanticVerification {
   OpenPathEvidence open_paths{};
 };
 // A pre-transfer value observed at its producer, not a signature fact.
-// Expressions refer to state at definition_offset, never a second read.
+// A joined local is read at call_offset and has no single writer.
+// Other expressions refer to state at definition_offset, never a second read.
 struct ReadingInput {
   std::size_t call_offset, definition_offset;
   unsigned reg, bits;
   std::string expression;
-  enum class Evaluation { kAtDefinition, kAfterReturn, kImmutable, kMemoryRead, kRegisterRead };
+  enum class Evaluation { kAtDefinition, kAfterReturn, kImmutable, kMemoryRead, kRegisterRead, kJoined };
   Evaluation evaluation = Evaluation::kAtDefinition;
 };
 // Byte positions after the target and statement in this reading body.

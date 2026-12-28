@@ -467,8 +467,9 @@ std::string ReadingArguments(Json& edge, const Json& callee,
       args += "reg[" + std::to_string(reg) + "]:" + std::to_string(width);
       continue;
     }
-    Json source{{"register", reg}, {"definition_offset", origin->definition_offset},
-                {"definition_bits", origin->bits}};
+    Json source{{"register", reg}, {"definition_bits", origin->bits}};
+    const bool joined = origin->evaluation == artifact::ReadingInput::Evaluation::kJoined;
+    if (!joined) source["definition_offset"] = origin->definition_offset;
     if (width != origin->bits) {
       const auto conversion = width < origin->bits ? "low32" : "zero_extend64";
       source["conversion"] = conversion;
@@ -477,7 +478,8 @@ std::string ReadingArguments(Json& edge, const Json& callee,
     }
     using Evaluation = artifact::ReadingInput::Evaluation;
     const bool immutable = origin->evaluation == Evaluation::kImmutable && !origin->expression.empty();
-    if (!immutable) {
+    if (joined) source["evaluation"] = "joined";
+    else if (!immutable) {
       const bool reply = origin->evaluation == Evaluation::kAfterReturn;
       args += reply ? "after_return(+" : "at(+";
       args += std::to_string(origin->definition_offset);
@@ -488,7 +490,7 @@ std::string ReadingArguments(Json& edge, const Json& callee,
       source["expression"] = origin->expression;
       args += origin->expression;
     }
-    if (!immutable) args += ')';
+    if (!immutable && !joined) args += ')';
     if (width != origin->bits) args += ')';
     edge["input_origins"].push_back(std::move(source));
   }
@@ -505,7 +507,7 @@ std::string ReadingState(Json& edge, std::span<const artifact::ReadingInput> inp
   auto available = [&](const auto& input) {
     return input.call_offset == offset &&
            (input.evaluation == Evaluation::kImmutable || input.evaluation == Evaluation::kMemoryRead ||
-            input.evaluation == Evaluation::kRegisterRead) &&
+            input.evaluation == Evaluation::kRegisterRead || input.evaluation == Evaluation::kJoined) &&
            !input.expression.empty();
   };
   // One observed load can be separated from the transfer by an aliasing
@@ -513,7 +515,7 @@ std::string ReadingState(Json& edge, std::span<const artifact::ReadingInput> inp
   const auto first = std::ranges::find_if(inputs, available);
   if (first == inputs.end()) return {};
   if (std::find_if(first + 1, inputs.end(), available) == inputs.end() &&
-      (first->evaluation != Evaluation::kMemoryRead ||
+      ((first->evaluation != Evaluation::kMemoryRead && first->evaluation != Evaluation::kJoined) ||
        (edge.contains("target_register") && edge.at("target_register") == first->reg)))
     return {};
   std::string text;
@@ -522,15 +524,18 @@ std::string ReadingState(Json& edge, std::span<const artifact::ReadingInput> inp
     if (!text.empty()) text += ", ";
     text += "reg[" + std::to_string(input.reg) + "]:" + std::to_string(input.bits) + "=";
     const auto begin = text.size();
-    const bool at_definition = input.evaluation != Evaluation::kImmutable;
+    const bool joined = input.evaluation == Evaluation::kJoined;
+    const bool at_definition = !joined && input.evaluation != Evaluation::kImmutable;
     if (at_definition)
       text += "at(+" + std::to_string(input.definition_offset) + ", " + input.expression + ")";
     else text += input.expression;
     edge["pre_transfer_values"].push_back({{"register", input.reg},
-        {"definition_bits", input.bits}, {"definition_offset", input.definition_offset},
+        {"definition_bits", input.bits},
         {"expression", text.substr(begin)}});
-    if (at_definition)
-      edge["pre_transfer_values"].back()["evaluation"] = "definition";
+    auto& value = edge["pre_transfer_values"].back();
+    if (joined) value["evaluation"] = "joined";
+    else value["definition_offset"] = input.definition_offset;
+    if (at_definition) value["evaluation"] = "definition";
   }
   return text;
 }

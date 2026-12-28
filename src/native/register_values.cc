@@ -3826,8 +3826,21 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // Only a single concrete writer across all sealed incoming edges
       // identifies an evaluation point. A shared web name is insufficient.
       if (info[input.definition].count) {
-        input.definition = unique(components.Origin(input.definition));
-        if (input.definition == absent || info[input.definition].first >= input.site) continue;
+        const auto writer = unique(components.Origin(input.definition));
+        if (writer == absent) {
+          // Borrow only a fully connected scalar web. Unknowns and pair
+          // lanes pin storage to state. Call replies have separate writers.
+          const auto& group = web(input.definition);
+          if (!info[input.definition].connected || group.storage != Storage::kMirrored ||
+              !group.multiple_definitions || group.response_seen || !group.name ||
+              group.name > plan.size() || plan[group.name - 1].entry_value) continue;
+          input.joined_input = true;
+          input.definition = group.name;
+          origins->producers.push_back(input);
+          continue;
+        }
+        if (info[writer].first >= input.site) continue;
+        input.definition = writer;
       }
       const auto& value = info[input.definition];
       if (value.count || value.first >= plan.size() || value.demand == Demand::kDead ||

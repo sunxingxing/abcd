@@ -79,6 +79,12 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("computed_input", "blr x3\nldr w0,[x4,#8]\nadd w2,w5,#3\nbl sum_leaf\nret") +
       Function("kill_input", "mov w2,#5\nblr x3\nbl sum_leaf\nret") +
       Function("merge_input", "blr x3\ncbz w1,1f\nmov w2,#3\nb 2f\n1: mov w2,#7\n2: bl sum_leaf\nret") +
+      Function("join_local", "blr x3\ncbz w1,1f\nmov w2,#3\nb 2f\n1: mov w2,#7\n2: add w8,w2,#1\nsub w9,w2,#2\nbl wide_leaf\nret") +
+      Function("join_state", "cbz w1,1f\nmov w2,#3\nb 2f\n1: mov x2,#-1\n2: add x8,x2,#1\nsub x9,x2,#2\nblr x3\nret") +
+      Function("join_missing", "cbz w1,1f\nmov w2,#3\n1: add x8,x2,#1\nsub x9,x2,#2\nblr x3\nret") +
+      Function("join_loop", "mov w2,#3\n1: add w2,w2,#1\nsub w1,w1,#1\ncbnz w1,1b\nadd w8,w2,#1\nsub w9,w2,#2\nblr x3\nret") +
+      Function("join_loop_exit", "mov w2,#3\n1: cbz w1,2f\nadd w2,w2,#1\nsub w1,w1,#1\nb 1b\n2: add w8,w2,#1\nsub w9,w2,#2\nblr x3\nret") +
+      Function("join_clobber", "mov w2,#3\ncbz w1,1f\nblr x3\n1: add x8,x2,#1\nsub x9,x2,#2\nblr x4\nret") +
       Function("shared_input", "blr x3\nmov w2,#11\ncbz w1,1f\nmov w8,#2\n1: bl sum_leaf\nret") +
       Function("loop_input", "blr x3\nmov w2,#13\n1: sub w1,w1,#1\ncbnz w1,1b\nbl sum_leaf\nret") +
       Function("killed_arm", "mov w2,#11\ncbz w1,1f\nblr x3\n1: bl sum_leaf\nret") +
@@ -271,6 +277,32 @@ void ReadingControl(const Tools& tools, bool big) {
     const auto literal = string(name) == "shared_input" ? "11u" : "13u";
     Require(text.find(string(", ") + literal + "), s, site=") != string::npos &&
             edge.at("input_origins").back().at("definition_offset") == 4, text);
+  }
+  for (const auto name : {"join_local", "join_state", "join_loop_exit"}) {
+    const auto text = body(name);
+    const auto& edge = rows.at(name).at("reading").at("calls").back();
+    const bool projected = string(name) == "join_local";
+    const auto key = projected ? "input_origins" : "pre_transfer_values";
+    Require(edge.contains(key), text + edge.dump());
+    const auto& value = edge.at(key).back();
+    const auto local = value.at("expression").get<string>();
+    const auto first_write = text.find(local + " = ");
+    const auto choice = text.find(" ? ", first_write);
+    Require(value.at("register") == 2 && value.value("evaluation", "") == "joined" &&
+            !value.contains("definition_offset") &&
+            value.at("definition_bits") == (string(name) == "join_state" ? 64 : 32) &&
+            value.value("conversion", "") == (projected ? "zero_extend64" : "") &&
+            !local.empty() && first_write != string::npos &&
+            (text.find(local + " = ", first_write + 1) < text.rfind("normal_return_of") ||
+             (choice < text.find(';', first_write) && text.find(" : ", choice) < text.find(';', first_write))) &&
+            text.find(local, text.rfind("normal_return_of")) != string::npos,
+            text + edge.dump());
+  }
+  // The loop body that always runs ends with one concrete writer.
+  for (const auto name : {"join_missing", "join_clobber", "join_loop"}) {
+    const auto& edge = rows.at(name).at("reading").at("calls").back();
+    for (const auto& input : edge.value("pre_transfer_values", Json::array()))
+      Require(input.at("register") != 2 || input.value("evaluation", "") != "joined", body(name));
   }
   const auto observed = body("shared_load");
   Require(observed.find("reg[0]:32=at(+0, read_u32(s.sp + 8ull))") != string::npos, observed);

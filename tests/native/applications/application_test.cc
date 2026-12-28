@@ -822,14 +822,25 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
         Require(projected == view.contains("entry_interface"), view.dump());
         Require(projected || !view.contains("input_origins"), view.dump());
         Require(projected || !view.contains("address_operands"), view.dump());
+        auto joined_local = [&](const Json& value) {
+          const auto local = value.at("expression").get<string>();
+          const auto& text = row.at("reading_text").get_ref<const string&>();
+          const auto write = text.find(local + " = ");
+          if (value.contains("definition_offset") || local.empty() || write == string::npos) return false;
+          const auto choice = text.find(" ? ", write);
+          const auto end = text.find(';', write);
+          return text.find(local + " = ", write + 1) != string::npos ||
+                 (choice < end && text.find(" : ", choice) < end);
+        };
         if (view.contains("pre_transfer_values")) {
           const auto& values = view.at("pre_transfer_values");
           Require(!projected && !values.empty(), view.dump());
           if (values.size() == 1) {
             const auto& load = values.front();
-            Require(load.at("evaluation") == "definition" &&
-                    load.at("expression").get<string>().starts_with(
-                        "at(+" + load.at("definition_offset").dump() + ", read_") &&
+            Require((load.at("evaluation") == "joined" ||
+                     (load.at("evaluation") == "definition" &&
+                      load.at("expression").get<string>().starts_with(
+                          "at(+" + load.at("definition_offset").dump() + ", read_"))) &&
                     (!view.contains("target_register") ||
                      view.at("target_register") != load.at("register")), view.dump());
           }
@@ -838,6 +849,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
           for (const auto& value : values) {
             if (!seen.empty()) expected += ", ";
             Require(seen.insert(value.at("register").get<unsigned>()).second, view.dump());
+            if (value.value("evaluation", "") == "joined") Require(joined_local(value), view.dump());
             expected += "reg[" + value.at("register").dump() + "]:" +
                         value.at("definition_bits").dump() + "=" + value.at("expression").get<string>();
           }
@@ -891,11 +903,13 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
               const auto input = std::ranges::find_if(inputs, [&](const auto& item) {
                 return item.at("register") == reg && !item.value("aliases_state_slot", false);
               });
-              Require(input != inputs.end() && seen.insert(reg).second &&
-                      origin.at("definition_offset") < view.at("byte_offset"), origin.dump());
               const auto evaluation = origin.at("evaluation").get<string>();
+              const bool joined = evaluation == "joined";
+              Require(input != inputs.end() && seen.insert(reg).second &&
+                      (joined ? joined_local(origin)
+                              : origin.at("definition_offset") < view.at("byte_offset")), origin.dump());
               const auto anchor = evaluation == "normal_return" ? "after_return(+" : "at(+";
-              Require((evaluation == "immutable" ||
+              Require((joined || evaluation == "immutable" ||
                        ((evaluation == "normal_return" || evaluation == "definition") &&
                         line.find(anchor + origin.at("definition_offset").dump()) != string::npos)) &&
                       line.find(origin.value("expression", "")) != string::npos, line);

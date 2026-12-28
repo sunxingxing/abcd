@@ -991,8 +991,14 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
     reference(binding.right, false, binding.right == previous);
     reference(binding.accumulator);
   };
+  // Joined inputs are reads at the transfer, even if the caller has no
+  // proven interface. Include them in the lexical lifetime of the name.
+  const auto readings = layout.reading_origins
+      ? std::span<const LocalArgument>(layout.reading_origins->producers)
+      : std::span<const LocalArgument>{};
   auto visit = [&](std::size_t first, std::size_t end) {
     const auto& outputs = layout.scalars.call_outputs;
+    auto reading = std::ranges::lower_bound(readings, first, {}, &LocalArgument::site);
     auto output = std::ranges::lower_bound(outputs, first, {}, &LocalArgument::site);
     const auto& arguments = layout.scalars.call_arguments;
     auto argument = std::ranges::lower_bound(arguments, first, {}, &LocalArgument::site);
@@ -1037,6 +1043,10 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
         previous = i + 1;
       while (argument != arguments.end() && argument->site == i)
         reference((argument++)->definition);
+      while (reading != readings.end() && reading->site <= i) {
+        if (reading->site == i && reading->joined_input) reference(reading->definition);
+        ++reading;
+      }
       reference(bindings[i].destination, true, false, static_cast<std::uint32_t>(i + 1));
       while (output != outputs.end() && output->site == i)
         reference((output++)->definition, true);

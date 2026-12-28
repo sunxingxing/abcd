@@ -2960,6 +2960,17 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
   auto it = std::ranges::lower_bound(rows, site, {}, &native::LocalArgument::site);
   for (; it != rows.end() && it->site == site; ++it) {
     const auto index = it->definition - 1;
+    if (it->joined_input) {
+      if (index >= bindings.size()) continue;
+      const auto& local = bindings[index];
+      if (local.destination != it->definition || local.initialize || local.inline_next ||
+          local.dead || local.discard_result || local.reuse_name) continue;
+      const auto width = LocalWidth(function, it->definition);
+      if (width != 32 && width != 64) continue;
+      origins.output.push_back({offset, offset, it->reg, width,
+          LocalRead(function, it->definition, width), artifact::ReadingInput::Evaluation::kJoined});
+      continue;
+    }
     const auto& point = function.graph[index];
     const auto& op = *point.operation;
     const auto bits = op.op == Op::kCall ? 64u : op.bits;
