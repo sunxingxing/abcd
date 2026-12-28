@@ -407,6 +407,11 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
         const auto& relation = boundary.at("adapter_relation");
         const auto memory_steps = paths.at("memory_steps").get<unsigned>();
         const auto& exits = boundary.at("local_exits");
+        const auto& normal_requirements = relation.at("requires");
+        Require(std::ranges::count(normal_requirements, "same_vector_access_check_each_visit_or_always_enabled") ==
+                    (exits.at("vector_access_sites") != 0) &&
+                std::ranges::count(normal_requirements, "no_unresolved_local_exit_taken") ==
+                    (exits.at("unresolved_instructions") != 0), name + ": normal path premises");
         Require(boundary.contains("terminal_fault_relation"), name + ": unverified local exits " + exits.dump());
         Require(exits.at("ordered_fault_steps") == memory_steps &&
                 exits.at("nonempty_store_prefixes").get<unsigned>() <= memory_steps / 2 &&
@@ -457,6 +462,10 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
       if (!system) Require(row.contains("open_adapter"), name + ": no open state adapter");
       const auto& reading = row.at("reading");
       const auto& summary = row.at("call_summary");
+      Require(summary.at("language_throw_possible") == true &&
+              summary.at("machine_fault_possible") == true &&
+              summary.at("read_before_abrupt") == true &&
+              summary.at("write_before_abrupt") == true, name);
       Require(row.at("source_recovery").at("representation") == "opaque_calls" &&
               summary.at("open_control") == false &&
               summary.at("calls").size() == reading.at("calls").size(), name);

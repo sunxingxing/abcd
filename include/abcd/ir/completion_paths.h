@@ -24,4 +24,32 @@ constexpr CompletionPaths PathsFor(Completion completion) {
   }
   return {true, true, true};
 }
+
+// Union of possible accesses over the supplied operations. An interrupted
+// access is a request, not evidence that a write committed. This is not
+// an escape analysis or a proof that any invocation returns.
+struct EffectFootprint {
+  bool reads = false, writes = false;
+  bool language_throw = false, machine_fault = false;
+  bool interrupted_read = false, interrupted_write = false;
+
+  template<class Phase>
+  constexpr void Include(const EffectView<Phase>& effects) {
+    const auto paths = PathsFor(effects.abrupt);
+    language_throw |= paths.language_throw;
+    machine_fault |= paths.machine_fault;
+    if (paths.normal && !(reads && writes)) {
+      const auto memory = effects.Normal().memory;
+      reads |= memory.Reads();
+      writes |= memory.Writes();
+    }
+    if ((paths.language_throw || paths.machine_fault) && !(interrupted_read && interrupted_write)) {
+      const auto memory = effects.BeforeAbrupt().memory;
+      interrupted_read |= memory.Reads();
+      interrupted_write |= memory.Writes();
+      reads |= interrupted_read;
+      writes |= interrupted_write;
+    }
+  }
+};
 }  // namespace abcd::ir

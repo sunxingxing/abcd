@@ -704,6 +704,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             row["call_summary"] = {{"local_read", summary.reads_memory},
                                    {"local_write", summary.writes_memory},
                                    {"abrupt_possible", summary.abrupt_possible},
+                                   {"language_throw_possible", bool(summary.language_throw_possible)},
+                                   {"machine_fault_possible", bool(summary.machine_fault_possible)},
+                                   {"read_before_abrupt", bool(summary.read_before_abrupt)},
+                                   {"write_before_abrupt", bool(summary.write_before_abrupt)},
                                    {"has_return_site", summary.has_return_site},
                                    {"open_control", summary.open_control},
                                    {"calls", std::move(calls)}};
@@ -747,6 +751,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 {"equivalence", "unverified"}};
             if (related) {
               auto& boundary = row["semantic_verification"]["call_boundary"];
+              // Both relations execute the same permission check before
+              // every dynamic vector access, including loop revisits.
+              const auto vector_precondition = [&](Json& relation) {
+                if (paths.vector_access_sites)
+                  relation["requires"].push_back("same_vector_access_check_each_visit_or_always_enabled");
+              };
               boundary["local_exits"] = {{"ordered_fault_steps", paths.ordered_fault_steps},
                                          {"vector_access_sites", paths.vector_access_sites},
                                          {"nonempty_store_prefixes", paths.store_prefixes},
@@ -762,11 +772,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                   "nonmutating_observer", "no_local_handlers"}},
                     {"observes", {"ordered_requests", "shared_state", "return_target", "tail_transfer",
                                   "propagated_completion", "fault_pc_and_ordinal", "completed_store_prefix"}}};
-                if (paths.vector_access_sites) {
-                  auto& relation = boundary.at("terminal_fault_relation");
-                  relation["requires"].push_back("same_vector_access_check_each_visit_or_always_enabled");
-                  relation["observes"].push_back("vector_denial_before_effects");
-                }
+                vector_precondition(boundary.at("terminal_fault_relation"));
+                if (paths.vector_access_sites)
+                  boundary.at("terminal_fault_relation")["observes"].push_back("vector_denial_before_effects");
               }
               if (paths.memory_steps) {
                 row["semantic_verification"]["call_boundary"]["local_fault_relation"] = {
@@ -777,13 +785,17 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     {"observes", {"instruction_pc", "access_ordinal", "completed_store_prefix",
                                   "no_load_commit", "no_base_update"}}};
               }
-              row["semantic_verification"]["call_boundary"]["adapter_relation"] = {
+              auto& normal = boundary["adapter_relation"];
+              normal = {
                   {"scope", "open_adapter_only"}, {"kind", "conditional_trace_equivalence"},
                   {"requires", {"equal_entry_state", "fixed_image", "faithful_local_primitives",
                                 "successful_local_memory", "same_dynamic_replies_and_effects",
                                 "normal_resume_at_link", "no_local_handlers"}},
                   {"observes", {"ordered_requests", "shared_state", "return_target",
                                 "tail_transfer", "propagated_completion"}}};
+              vector_precondition(normal);
+              if (paths.unresolved_local_exits)
+                normal["requires"].push_back("no_unresolved_local_exit_taken");
             }
           }
           if (const auto* source = std::get_if<artifact::Source>(&recovered)) {

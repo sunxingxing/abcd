@@ -40,9 +40,21 @@ void FixedCalls() {
   Check(std::holds_alternative<PendingException>(caught->exception));
   instruction.effects.exceptional = ExceptionalCompletion::kAlwaysThrow;
   Check(!plan.View(instruction).HasLocalContinuation());
+  instruction.effects.normal = LanguageEffect::kHeapRead;
+  instruction.effects.before_throw = LanguageEffect::kModuleWrite;
+  ir::EffectFootprint thrown;
+  thrown.Include(plan.View(instruction).effects);
+  Check(thrown.language_throw && !thrown.machine_fault && !thrown.reads && thrown.writes &&
+        !thrown.interrupted_read && thrown.interrupted_write);
   const auto propagated = ResolveExceptionEdge(instruction, {});
   Check(propagated && !propagated->target);
   instruction.effects.exceptional = ExceptionalCompletion::kImpossible;
+  ir::EffectFootprint normal;
+  normal.Include(plan.View(instruction).effects);
+  Check(!normal.language_throw && !normal.machine_fault && normal.reads && !normal.writes &&
+        !normal.interrupted_read && !normal.interrupted_write);
+  thrown.Include(plan.View(instruction).effects);
+  Check(thrown.reads && thrown.writes && thrown.language_throw && !thrown.interrupted_read);
   Check(!ResolveExceptionEdge(instruction, dispatch));
   Check(plan.View(instruction).HasLocalContinuation());
   Check(!ir::CallContract::FromCompletion(plan.View(instruction).effects.abrupt)

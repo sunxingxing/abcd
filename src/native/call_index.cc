@@ -893,16 +893,13 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
   result.open_control = !fixed || fn.exceptions || fn.fragmented_instructions ||
       flow.has_register_jumps || flow.has_authenticated_calls || flow.supervisor_calls;
   result.calls.reserve(flow.calls.size());
+  ir::EffectFootprint footprint;
   for (std::size_t i = 0; i < flow.graph.size(); ++i) {
     const auto& point = flow.graph[i];
     if (!point.operation) continue;
     const auto& op = *point.operation;
     const auto view = ProjectCall(point, i);
-    const auto effects = view ? view->effects : ProjectEffects(op);
-    const auto memory = effects.normal.Describe().memory;
-    result.reads_memory |= memory.Reads();
-    result.writes_memory |= memory.Writes();
-    result.abrupt_possible |= effects.abrupt != ir::Completion::kImpossible;
+    footprint.Include(view ? view->effects : ProjectEffects(op));
     result.has_return_site |= op.op == Op::kReturn;
     result.open_control |= op.TransformsLink() || (op.op == Op::kReturn && op.left != target_.roles.link);
     if (!view) continue;
@@ -974,6 +971,13 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
     result.calls.push_back(call);
   }
   result.open_control |= result.calls.size() != flow.calls.size();
+  result.reads_memory = footprint.reads;
+  result.writes_memory = footprint.writes;
+  result.language_throw_possible = footprint.language_throw;
+  result.machine_fault_possible = footprint.machine_fault;
+  result.abrupt_possible = footprint.language_throw || footprint.machine_fault;
+  result.read_before_abrupt = footprint.interrupted_read;
+  result.write_before_abrupt = footprint.interrupted_write;
   return result;
 }
 

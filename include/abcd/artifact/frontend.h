@@ -636,6 +636,12 @@ struct CallSummary {
   bool reads_memory = false, writes_memory = false;
   bool abrupt_possible = false, has_return_site = false;
   bool open_control = false;
+  // May facts for decoded sites, including opaque invocations. Neither
+  // an escaping exception nor a successful memory transfer is implied.
+  bool language_throw_possible : 1 = false;
+  bool machine_fault_possible : 1 = false;
+  bool read_before_abrupt : 1 = false;
+  bool write_before_abrupt : 1 = false;
   std::vector<ReadingCall> calls;
 };
 // Normal, sequential execution from a common entry. No ABI guarantees.

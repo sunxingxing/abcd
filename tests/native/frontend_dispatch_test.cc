@@ -3,6 +3,7 @@
 
 #include "cli_fixture.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -701,11 +702,32 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("compare_saved", "blr x3\nldr w8,[x6]\nsubs w8,w8,w9\nb.hs 1f\nmov x0,x4\n1: ret") +
       Function("mask_select", "blr x3\ntst w2,#3\nmov w1,#7\ncsel x0,x4,x5,ne\nret") +
       Function("mask_overwrite", "blr x3\ntst x2,x5\nmov w5,#1\ncsel x0,x4,x5,ne\nret") +
-      Function("compare_before", "cmp w1,w2\nblr x3\ncsel w0,w4,w5,lo\nret"));
+      Function("compare_before", "cmp w1,w2\nblr x3\ncsel w0,w4,w5,lo\nret") +
+      Function("only_read", "ldr x0,[x1]\nret") +
+      Function("only_store", "str x0,[x1]\nret") +
+      Function("pure_move", "mov x0,x1\nret"));
   RunChecked({"aarch64-linux-gnu-ld", "-e", "observer", "locals.o", "-o", "locals"});
   const auto rows = PartialExport(cli, "locals", "locals-out");
+  const auto check_effects = [&](const char* name, bool language, bool fault, bool read, bool write) {
+    const auto& effects = rows.at(name).at("call_summary");
+    Require(effects.at("abrupt_possible") == (language || fault) &&
+            effects.at("language_throw_possible") == language &&
+            effects.at("machine_fault_possible") == fault &&
+            effects.at("read_before_abrupt") == read &&
+            effects.at("write_before_abrupt") == write &&
+            effects.at("local_read") == read && effects.at("local_write") == write, effects.dump());
+  };
+  check_effects("only_read", false, true, true, false);
+  check_effects("only_store", false, true, false, true);
+  check_effects("pure_move", false, false, false, false);
+  check_effects("observer", true, true, true, true);
   const auto& loop = rows.at("permission_loop");
   const auto& proof = loop.at("semantic_verification").at("call_boundary");
+  const auto vector_premise = "same_vector_access_check_each_visit_or_always_enabled";
+  Require(std::ranges::count(proof.at("adapter_relation").at("requires"), vector_premise) == 1 &&
+          std::ranges::count(proof.at("terminal_fault_relation").at("requires"), vector_premise) == 1 &&
+          std::ranges::count(rows.at("observer").at("semantic_verification").at("call_boundary")
+                                 .at("adapter_relation").at("requires"), vector_premise) == 0, proof.dump());
   Require(proof.contains("terminal_fault_relation") &&
           proof.at("local_exits").at("vector_access_sites") == 1, loop.dump());
   const auto adapter = Read(fs::path("locals-out") / loop.at("open_adapter").at("path").get<string>());
