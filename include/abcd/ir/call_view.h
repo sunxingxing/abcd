@@ -94,8 +94,18 @@ struct CallView {
   // Verify by occurrence, never by a set of operand identities.
   template<class Match>
   constexpr bool MatchReads(std::uint32_t count, Match match) const {
-    if (count != inputs.Count()) return false;
-    for (std::uint32_t ordinal = 0; ordinal < count; ++ordinal) {
+    return MatchWithUnitStrideSuffix(count, 0, match);
+  }
+
+  // The provider proves both suffixes have unit stride without wrap
+  // and uniform roles. Check every prefix occurrence and the first
+  // pair in that suffix. Equal starts then imply equal remaining reads.
+  template<class Match>
+  constexpr bool MatchWithUnitStrideSuffix(std::uint32_t count, std::uint32_t suffix,
+                                            Match&& match) const {
+    if (count != inputs.Count() || suffix > count) return false;
+    const auto checks = suffix ? count - suffix + 1 : count;
+    for (std::uint32_t ordinal = 0; ordinal < checks; ++ordinal) {
       const auto operand = inputs.At(ordinal);
       if (!operand || !match(ordinal, *operand)) return false;
     }

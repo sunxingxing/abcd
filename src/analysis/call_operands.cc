@@ -3,6 +3,7 @@
 
 #include "call_operands.h"
 
+#include <algorithm>
 #include <limits>
 
 namespace abcd::analysis {
@@ -52,7 +53,9 @@ std::variant<CallOperands, CallOperandError> CallOperands::Build(
     const SemanticInstruction& instruction) {
   using Error = CallOperandError;
   CallOperands plan;
+  std::uint32_t ranged_arguments = 0;
   const auto set_range = [&](abc::RegisterId first, std::uint16_t count) {
+    ranged_arguments = count;
     plan.arguments_[0] = first;
     plan.range_ = true;
     plan.count_ += count;
@@ -117,19 +120,20 @@ std::variant<CallOperands, CallOperandError> CallOperands::Build(
   const auto call = plan.View(instruction);
   const auto binding = call.Unresolved();
   if (!count && binding.ReadsTarget()) return Error::kCount;
-  const bool valid = call.MatchReads(count, [&](std::uint32_t i, const InputOperand& expected) {
+  // A constructor or receiver may be inside the effect range. Fixed
+  // effect reads may also cover arguments. Only the common suffix has
+  // uniform argument roles and proven non-wrapping unit stride.
+  const auto suffix = std::min(ranged_arguments, count - effect.read_count);
+  const auto matches = [&](std::uint32_t i, const InputOperand& expected) {
     if (!i && binding.ReadsTarget() !=
         (expected.role == OperandRole::kCallee || expected.role == OperandRole::kConstructor))
       return false;
-    ScalarSlot actual;
-    if (i < effect.read_count) actual = effect.reads[i];
-    else {
-      const auto offset = i - effect.read_count;
-      const auto first = effect.range->first.value;
-      actual = abc::RegisterId{static_cast<decltype(first)>(first + offset)};
-    }
-    return SameSlot(actual, expected.value);
-  });
+    if (i < effect.read_count) return SameSlot(effect.reads[i], expected.value);
+    const auto* reg = std::get_if<abc::RegisterId>(&expected.value);
+    return reg && reg->value == effect.range->first.value + (i - effect.read_count);
+  };
+  const bool valid = ranged_arguments ? call.MatchWithUnitStrideSuffix(count, suffix, matches)
+                                      : call.MatchReads(count, matches);
   if (!valid) return Error::kSlot;
   return plan;
 }

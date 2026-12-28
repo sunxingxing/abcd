@@ -79,6 +79,7 @@ void FixedCalls() {
   Check(view.MatchReads(4, [](auto ordinal, const auto& read) { return ordinal == read.read_ordinal; }));
   Check(!view.MatchReads(3, [](auto, const auto&) { return true; }));
   Check(!view.MatchReads(4, [](auto ordinal, const auto&) { return ordinal != 2; }));
+  Check(!view.MatchWithUnitStrideSuffix(4, UINT32_MAX, [](auto, const auto&) { return true; }));
   Check(plan.At(0)->role == OperandRole::kCallee);
   Check(plan.At(1)->role == OperandRole::kReceiver);
   for (std::uint32_t i = 2; i < 4; ++i) {
@@ -94,6 +95,31 @@ void FixedCalls() {
   Check(std::get<CallOperandError>(CallOperands::Build(instruction)) == CallOperandError::kWrite);
 }
 void Ranges() {
+  // Independent scalar oracle. Move the effect split across the receiver
+  // and arguments, including a repeated receiver/argument register.
+  for (std::uint16_t n = 0; n <= 8; ++n) {
+    for (unsigned first : {6u, 7u, 8u}) {
+      SemanticInstruction input{{0}, ReceiverCall{{7}, CallRange{{first}, n}}, {}};
+      auto& effect = input.effects.normal_registers;
+      effect.write = Accumulator{};
+      const unsigned total = n + 2u;
+      const auto expected = [first](unsigned i) { return i == 1 ? 7u : first + i - 2; };
+      for (unsigned split = 1; split <= total && split <= effect.reads.size(); ++split) {
+        effect.read_count = split;
+        effect.reads[0] = Accumulator{};
+        for (unsigned i = 1; i < split; ++i) effect.reads[i] = abc::RegisterId{expected(i)};
+        for (unsigned start = 5; start <= 14; ++start) {
+          effect.range = RegisterRange{{start}, total - split};
+          bool equal = true;
+          for (unsigned i = split; i < total; ++i)
+            equal &= expected(i) == start + (i - split);
+          const auto result = CallOperands::Build(input);
+          if (equal) Check(std::holds_alternative<CallOperands>(result));
+          else Check(std::get<CallOperandError>(result) == CallOperandError::kSlot);
+        }
+      }
+    }
+  }
   for (const std::uint16_t count : {0, 200, 201, 256, 300, 400, 800, 1024, 8192, 65535}) {
     SemanticInstruction instruction{{0}, OrdinaryCall{CallRange{{0}, count}}, {}};
     auto& effects = instruction.effects.normal_registers;
@@ -119,12 +145,35 @@ void Ranges() {
   effect.range = RegisterRange{{1}, kLargestEncodedRange};
   effect.write = Accumulator{};
   const auto wide = std::get<CallOperands>(CallOperands::Build(receiver));
+  unsigned visits = 0;
+  Check(wide.View(receiver).MatchWithUnitStrideSuffix(wide.Count(), kLargestEncodedRange,
+      [&](auto i, const auto&) { return i == visits++; }));
+  Check(visits == 3);
   constexpr std::uint32_t kLastRead = std::uint32_t(kLargestEncodedRange) + 1;
   Check(wide.Count() == kLastRead + 1 &&
         wide.At(kLastRead)->read_ordinal == kLastRead);
   Check(std::get<abc::RegisterId>(wide.At(kLastRead)->value).value ==
         kLargestEncodedRange);
   Check(!wide.At(wide.Count()) && !wide.At(UINT32_MAX));
+  // The effect range can also cover the receiver, or the first argument
+  // can be in the fixed prefix. Both boundaries must agree independently.
+  effect.read_count = 1;
+  effect.range = RegisterRange{{0}, kLastRead};
+  Check(std::holds_alternative<CallOperands>(CallOperands::Build(receiver)));
+  auto& args = std::get<CallRange>(std::get<ReceiverCall>(receiver.operation).arguments);
+  args.first.value = 2;
+  Check(std::get<CallOperandError>(CallOperands::Build(receiver)) == CallOperandError::kSlot);
+  args.first.value = 1;
+  effect.read_count = 3;
+  effect.reads[2] = abc::RegisterId{1};
+  effect.range = RegisterRange{{2}, kLargestEncodedRange - 1};
+  Check(std::holds_alternative<CallOperands>(CallOperands::Build(receiver)));
+  effect.range->first.value = 3;
+  Check(std::get<CallOperandError>(CallOperands::Build(receiver)) == CallOperandError::kSlot);
+  effect.range->first.value = 2;
+  effect.reads[2] = abc::RegisterId{2};
+  Check(std::get<CallOperandError>(CallOperands::Build(receiver)) == CallOperandError::kSlot);
+  effect.read_count = 2;
   // Wide semantic effects must not wrap their total down to a valid call.
   receiver.operation = OrdinaryCall{CallRange{{0}, 0}};
   effect.range = RegisterRange{{0}, UINT32_MAX};
