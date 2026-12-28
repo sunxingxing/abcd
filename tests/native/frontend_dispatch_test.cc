@@ -635,6 +635,13 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("reply_target", "blr x3\nblr x0\nret") +
       Function("lost_target", "ldr x8,[sp,#16]\nblr x3\nblr x8\nret") +
       Function("narrow_target", "ldr w8,[sp,#16]\nblr x8\nret") +
+      Function("copy_record", "mov x8,x1\nldr w0,[x1,#4]\nmov x1,x5\nmov x9,x8\n"
+               "str w0,[x9,#8]\nblr x3\nldr w2,[x9,#8]\nret") +
+      Function("loop_record", "mov x8,x1\nldr w0,[x1,#4]\n1: mov x9,x8\nmov x8,x9\n"
+               "cbnz w4,1b\nstr w0,[x8,#8]\nblr x3\nret") +
+      Function("narrow_record", "ldr w0,[x1,#4]\nmov w8,w1\nstr w0,[x8,#8]\nblr x3\nret") +
+      Function("mixed_record", "ldr w0,[x1,#4]\nmov x8,x1\ncbz w4,1f\nmov x8,x5\n"
+               "1: str w0,[x8,#8]\nblr x3\nret") +
       Function("entry_record", "ldr w0,[x1,#4]\nstr w0,[x1,#8]\nldr w2,[x1,#8]\n"
                "blr x3\nldr w4,[x1,#4]\nret") +
       Function("overlap_record", "ldr x0,[x1]\nldr w4,[x1,#4]\nldr w2,[x1,#8]\nblr x3\nret") +
@@ -1285,7 +1292,13 @@ int main() { run({}); return step != 5; }
           record.find("object1.field_8.store_le(s,") != string::npos &&
           record.find("object1.field_8.load_le(s)") != string::npos &&
           record.find("s.load_le<32>(s.x1 + 4ull") != string::npos, record);
-  for (auto name : {"overlap_record", "single_field", "changed_record"}) {
+  for (auto name : {"copy_record", "loop_record"}) {
+    const auto view = read_view(name);
+    Require(view.find("object1.field_4.load_le(s)") != string::npos &&
+            view.find("object1.field_8.store_le(s,") != string::npos &&
+            view.find("object1.field_8.load_le(s)") == string::npos, view);
+  }
+  for (auto name : {"overlap_record", "single_field", "changed_record", "narrow_record", "mixed_record"}) {
     const auto view = read_view(name);
     Require(view.find("EntryRecord") == string::npos, view);
   }

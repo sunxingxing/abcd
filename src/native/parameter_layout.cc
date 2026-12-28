@@ -1251,14 +1251,14 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
   };
   for (const auto site : layout.scalars.local_base_sites) {
     auto& access = bindings[site];
-    if (access.entry_field) {
+    if (access.entry_object) {
       const auto& op = *flow.graph[site].operation;
-      const auto bit = std::uint32_t{1} << op.left;
+      const auto bit = std::uint32_t{1} << (access.entry_object - 1);
       if (!(bases & bit)) continue;
       const bool read = op.op == Op::kLoad;
       artifact::AddressMember field{op.AccessDisplacement(), op.memory.bits, read, !read};
       if (!MemberRange(field, 0, {})) {
-        access.entry_field = false;
+        access.entry_object = 0;
         continue;
       }
       field.uses.address = access.loaded_address;

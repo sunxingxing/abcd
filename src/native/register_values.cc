@@ -3019,24 +3019,41 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     struct EntryOrigins {
       std::span<const Value> info;
       std::span<const Use> uses;
+      const RegisterProjection& flow;
+      std::span<const ScalarBinding> bindings;
+      unsigned zero_register;
       auto size() const { return info.size(); }
-      ir::PhiRow Row(Id id) const { return {info[id].first, info[id].count}; }
+      ir::PhiRow Row(Id id) const {
+        const auto site = info[id].first;
+        if (info[id].count) return {site, info[id].count};
+        // Virtual single-input rows keep copy/Phi cycles in the same SCC
+        // search. Unknown writes and normal call observations have no row.
+        if (site == absent || uses.size() >= absent - site) return {};
+        const auto& op = *flow.graph[site].operation;
+        if (op.bits != 64 || !op.RegisterMove(zero_register)) return {};
+        return {static_cast<Id>(uses.size() + site), 1};
+      }
       ir::PhiOrigin Input(Id ordinal) const {
+        if (ordinal >= uses.size()) {
+          const auto source = bindings[ordinal - uses.size()].right;
+          if (source > zero) return {absent, source};
+          return {};
+        }
         const auto [source, consumer] = uses[ordinal];
         if (source == unknown && info[consumer].entry_phi && ordinal == info[consumer].first)
           return {consumer};
-        if (source > zero && info[source].count) return {absent, source};
+        if (source > zero) return {absent, source};
         return {};
       }
     };
-    graph::PhiOriginSearch entries(EntryOrigins{info, uses_}, &memory_);
+    graph::PhiOriginSearch entries(EntryOrigins{info, uses_, flow_, plan, roles_.zero}, &memory_);
     for (auto mask = candidates & convention.inputs; mask; mask &= mask - 1) {
       const auto id = entry[std::countr_zero(mask)];
       if (id) info[id].entry_phi = true;
     }
     auto from_entry = [&](Id id, unsigned reg) {
       return reg < entry.size() && entry[reg] && info[entry[reg]].entry_phi &&
-             id > zero && info[id].count && entries({absent, id}) == entry[reg];
+             id > zero && entries({absent, id}) == entry[reg];
     };
     // A dereference identifies the loaded value as an address. This
     // applies equally to a register-relative field and an SP slot.
@@ -3055,11 +3072,19 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const auto id = plan[site].right;
       if (origins && access.memory.mode == AddressMode::kOffset && access.PlainFieldTransfer() &&
           !access.memory.discard_result && access.AccessDisplacement() >= 0 &&
-          from_entry(id, access.left)) {
-        const auto bit = std::uint32_t{1} << access.left;
-        origins->record_bases |= seen_fields & bit;
-        seen_fields |= bit;
-        plan[site].entry_field = true;
+          id > zero) {
+        const auto origin = entries({absent, id});
+        if (origin != absent) {
+          for (auto mask = candidates & convention.inputs; mask; mask &= mask - 1) {
+            const auto reg = std::countr_zero(mask);
+            if (entry[reg] != origin) continue;
+            const auto bit = std::uint32_t{1} << reg;
+            origins->record_bases |= seen_fields & bit;
+            seen_fields |= bit;
+            plan[site].entry_object = reg + 1;
+            break;
+          }
+        }
       }
       if (observations && id > zero) {
         auto& group = web(id);
@@ -4144,6 +4169,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   }
   if (local_inputs) consumed |= convention.inputs;
   std::uint32_t seen_bases = 0, observed_bases = 0, forwarded = 0;
+  std::uint32_t copied_inputs = 0;
   std::uint32_t scaled_words = 0, stored_words = 0;
   artifact::ScalarInterface facts{};
   bool pure = convention.result < roles.size && tails.size() == flow.calls.size();
@@ -4260,6 +4286,9 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       scaled_words |= std::uint32_t{1} << op.left;
     pure &= op.dst == convention.result;
     const auto bit = std::uint32_t{1} << op.dst;
+    if (layout && layout->reading_origins && op.bits == 64 &&
+        op.RegisterMove(roles.zero) && op.right < roles.size)
+      copied_inputs |= std::uint32_t{1} << op.right;
     if (local_inputs && (bit & convention.inputs) && op.RegisterMove(roles.zero) &&
         op.right < roles.size)
       forwarded |= std::uint32_t{1} << op.right;
@@ -4336,7 +4365,11 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     observations = (observed_bases | forwarded | (scaled_words & stored_words)) &
                    roles.PreservedMask() & ~primary;
     written |= consumed & (primary | observations);
-    if (layout->reading_origins) written |= observed_bases & convention.inputs;
+    if (layout->reading_origins) {
+      written |= observed_bases & convention.inputs;
+      if (observed_bases || std::popcount(seen_bases) > 1)
+        written |= copied_inputs & convention.inputs;
+    }
   }
   // Without a result definition, only read-after-write candidates and
   // potentially dead repeated definitions need SSA. Calls keep their barriers.

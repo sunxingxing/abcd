@@ -2119,8 +2119,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   if (element_bits && ReloadAt(plan, pointee->definition)) element_bits = 0;
   const bool local_field = pointee && (!pointee->stride || (index_offset && !element_bits));
   const bool scalar_field = named && !slot && (plan.scalar_fields & (1u << input));
-  const bool entry_field = binding && binding->entry_field &&
-      (plan.reading_origins->record_bases & (1u << op.left));
+  const bool entry_field = binding && binding->entry_object &&
+      (plan.reading_origins->record_bases & (1u << (binding->entry_object - 1)));
   const bool typed = entry_field || field || local_field || record || element_bits || array || scalar_field ||
                      joined || reading_element;
   const bool signed_field = typed && load && access.sign && access.bits < op.bits;
@@ -2134,7 +2134,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       else call = index_offset ? ElementName(*index_offset) : std::move(adjusted);
       if (!joined->LeadingField()) call += ".field_" + to_string(op.AccessDisplacement());
     } else if (entry_field) {
-      call = "object" + to_string(op.left) + ".field_" + to_string(op.AccessDisplacement());
+      call = "object" + to_string(binding->entry_object - 1) + ".field_" + to_string(op.AccessDisplacement());
     } else if (scalar_field) {
       call = "field" + to_string(input);
     } else if (array || element_bits || reading_element) {

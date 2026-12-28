@@ -120,7 +120,8 @@ struct ScalarBinding {
   bool reading_subscript : 1 = false;
   bool entry_subscript : 1 = false;
   bool entry_store_data : 1 = false;
-  bool entry_field : 1 = false;
+  // One plus the proven entry register, independent of the access register.
+  std::uint8_t entry_object : 6 = 0;
   // A later scalar operand refers to the immutable result of this pair.
   bool named_pair : 1 = false;
   bool returned_address : 1 = false;
