@@ -427,6 +427,33 @@ std::string ReadingArguments(Json& edge, const Json& callee,
   return args;
 }
 
+// A caller can establish a group of slot values without a callable
+// interface. Only reuse immutable expressions, never replay a load or
+// attribute a read, return type or preservation guarantee to the target.
+std::string ReadingState(Json& edge, std::span<const artifact::ReadingInput> inputs) {
+  using Evaluation = artifact::ReadingInput::Evaluation;
+  const auto offset = edge.at("byte_offset").get<std::size_t>();
+  auto available = [&](const auto& input) {
+    return input.call_offset == offset && input.evaluation == Evaluation::kImmutable &&
+           !input.expression.empty();
+  };
+  // A single assignment already spells out the transfer in the body.
+  const auto first = std::ranges::find_if(inputs, available);
+  if (first == inputs.end() || std::find_if(first + 1, inputs.end(), available) == inputs.end())
+    return {};
+  std::string text;
+  for (const auto& input : inputs) {
+    if (!available(input)) continue;
+    if (!text.empty()) text += ", ";
+    text += "reg[" + std::to_string(input.reg) + "]:" + std::to_string(input.bits) +
+            "=" + input.expression;
+    edge["pre_transfer_values"].push_back({{"register", input.reg},
+        {"definition_bits", input.bits}, {"definition_offset", input.definition_offset},
+        {"expression", input.expression}});
+  }
+  return text;
+}
+
 // Hold only forward references until the last required entry has arrived.
 // Positions come from the backend, never from parsing the reading text.
 struct ReadingBody {
@@ -469,7 +496,14 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
     const auto inputs = std::span(body.origins).subspan(first_input, site.inputs_end - first_input);
     first_input = site.inputs_end;
     const auto arguments = ReadingArguments(edge, target, inputs);
-    if (arguments.empty()) continue;
+    if (arguments.empty()) {
+      const auto state = ReadingState(edge, inputs);
+      if (state.empty()) continue;
+      if (!cursor) header(true);
+      out << text.substr(cursor, site.end - cursor) << " // pre-transfer state only: " << state;
+      cursor = site.end;
+      continue;
+    }
     if (!cursor) header(true);
     const auto& shape = target.at(edge.at("entry_interface").get_ref<const std::string&>());
     out << text.substr(cursor, site.position - cursor) << arguments

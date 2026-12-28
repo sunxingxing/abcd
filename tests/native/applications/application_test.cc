@@ -735,7 +735,8 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
       for (std::size_t i = 0; i < calls.size(); ++i) {
         const auto& call = calls.at(i);
         const auto& view = row.at("reading").at("calls").at(i);
-        Require(!call.contains("entry_interface") && !call.contains("input_origins"),
+        Require(!call.contains("entry_interface") && !call.contains("input_origins") &&
+                !call.contains("pre_transfer_values"),
                 "reading evidence leaked into summary");
         const auto* entry = call.contains("function")
             ? &manifest.at("entries").at(call.at("function").get<std::size_t>()) : nullptr;
@@ -745,6 +746,19 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
             !call.contains("link_symbol") && !call.contains("conditional_transfer");
         Require(projected == view.contains("entry_interface"), view.dump());
         Require(projected || !view.contains("input_origins"), view.dump());
+        if (view.contains("pre_transfer_values")) {
+          const auto& values = view.at("pre_transfer_values");
+          Require(!projected && values.size() > 1, view.dump());
+          string expected = "site=+" + view.at("byte_offset").dump() + "); // pre-transfer state only: ";
+          std::set<unsigned> seen;
+          for (const auto& value : values) {
+            if (!seen.empty()) expected += ", ";
+            Require(seen.insert(value.at("register").get<unsigned>()).second, view.dump());
+            expected += "reg[" + value.at("register").dump() + "]:" +
+                        value.at("definition_bits").dump() + "=" + value.at("expression").get<string>();
+          }
+          Require(Count(row.at("reading_text").get_ref<const string&>(), expected) == 1, view.dump());
+        }
         if (projected) {
           const auto id = entry->at("id").get<string>();
           const auto key = entry->contains("stateful_interface") ? "stateful_interface" : "scalar_projection";

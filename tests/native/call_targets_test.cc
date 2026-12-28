@@ -51,6 +51,9 @@ void ReadingControl(const Tools& tools, bool big) {
   const auto program =
       Function("opaque", "blr x1\nstr w0,[x2]\nret") +
       Function("caller", "bl opaque\ncbz w0,1f\nstr w0,[x3]\n1: ret") +
+      Function("prepared", "blr x3\nmov x0,x19\nmov w2,#7\nbl opaque\nret") +
+      Function("expired", "mov x0,#9\nmov w2,#7\nblr x3\nbl opaque\nret") +
+      Function("ambiguous", "cbz w1,1f\nmov w2,#7\nb 2f\n1: mov w2,#9\n2: mov x0,#8\nbl opaque\nret") +
       Function("wrapper", "b caller") +
       Function("cycle", "bl cycle\nbl opaque\nret") +
       Function("outside", "bl unnamed\nret") +
@@ -103,6 +106,18 @@ void ReadingControl(const Tools& tools, bool big) {
                       " // on normal return -> reg[0]:32") != string::npos, text);
   }
   const auto forwarded = body("forward_input");
+  const auto prepared = body("prepared");
+  const auto& prepared_row = rows.at("prepared");
+  const auto& entry = prepared_row.at("reading").at("calls").back();
+  Require(prepared.find("[opaque], s, site=+12); // pre-transfer state only: "
+                        "reg[0]:64=x19_after_call1, reg[2]:32=7u") != string::npos, prepared);
+  Require(!entry.contains("input_origins") && !entry.contains("entry_interface") &&
+          entry.at("pre_transfer_values").size() == 2 &&
+          entry.at("pre_transfer_values").front().at("definition_offset") == 4 &&
+          !prepared_row.at("call_summary").at("calls").back().contains("pre_transfer_values"),
+          entry.dump());
+  for (const auto* name : {"expired", "ambiguous"})
+    Require(body(name).find("pre-transfer state") == string::npos, body(name));
   Require(forwarded.find("const u64 x19_after_call1 = s.x19;") != string::npos &&
           forwarded.find("s.x2 = u32(x19_after_call1);") != string::npos &&
           forwarded.find(", u32(x19_after_call1)), s, site=+8);") != string::npos, forwarded);
