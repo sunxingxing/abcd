@@ -446,7 +446,7 @@ void OpenCalls(const string& cli, const string& compiler) {
   // capture and link publication must fail even if event counts match.
   const auto capture = body.find("const u64 target = ");
   const auto link = body.find("s.x30 = ", capture);
-  const auto invoke = body.find("if (!env.call(", link);
+  const auto invoke = body.find("if (!resume_call(env, s,", link);
   Require(capture < link && link < invoke && invoke != string::npos, body);
   auto reordered = body;
   reordered.replace(capture, invoke - capture, body.substr(link, invoke - link) +

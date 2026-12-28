@@ -3594,6 +3594,7 @@ native::Result Render(const native::StructuredFunction& function) {
   // the first signature without allocating a hash table for one callee.
   string declarations;
   bool memory_observer = false;
+  bool resume_guard = false;
   bool vector_guard = false;
   string first_prototype;
   std::unordered_set<string> other_prototypes;
@@ -3972,7 +3973,22 @@ native::Result Render(const native::StructuredFunction& function) {
                 // Only the normal reply can resume. Both primitives forward
                 // abrupt payloads unchanged through the host call stack.
                 if (exit.normal == ir::CallRoute::kResume) {
-                  begin_address_line("    if (!env.call(s, ", event->pc);
+                  if (!resume_guard) {
+                    // The event supplies the actual destination. The callback
+                    // can legally destroy X30 before transferring control.
+                    declarations +=
+                        "  const auto resume_call = [](auto& context, auto& state, u64 pc, u64 target) -> bool {\n"
+                        "    if constexpr (requires { context.call_with_resume(state, pc, target); }) {\n"
+                        "      const auto reply = context.call_with_resume(state, pc, target);\n"
+                        "      if (!reply.resumed) return false;\n"
+                        "      if (reply.destination == pc + 4) return true;\n"
+                        "      context.redirect(state, pc, reply.destination);\n"
+                        "      return false;\n"
+                        "    } else return context.call(state, pc, target);\n"
+                        "  };\n";
+                    resume_guard = true;
+                  }
+                  begin_address_line("    if (!resume_call(env, s, ", event->pc);
                   body += ", target)) return;\n";
                   emit("  }\n");
                 } else {

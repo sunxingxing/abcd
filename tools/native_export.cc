@@ -661,9 +661,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           artifact::RecoveryEvidence facts;
           const auto recovered = backend.Recover(entries.size(), &function_arguments, &facts);
           const auto& summary = facts.summary;
+          bool has_ordinary_call = false;
           if (summary.decoded) {
             Json calls = Json::array();
             for (const auto& call : summary.calls) {
+              has_ordinary_call |= !call.tail;
               Json edge{{"byte_offset", call.offset}, {"tail", call.tail}};
               // Only describe the first transfer here. A local veneer
               // does not establish the identity of its final implementation.
@@ -722,12 +724,18 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             if (!Write(*output / path,
                        "// Body for void adapter(RegisterState& s, Environment& env).\n"
                        "// call resumes only at PC+4 on true. All state is shared by reference.\n"
+                       "// Optional call_with_resume(s, pc, target) returns {bool resumed, u64 destination}.\n"
+                       "// A different destination invokes env.redirect(s, pc, destination) and exits this adapter.\n"
                        "// tail and return_to are terminal. No ABI or normal return assumed.\n"
                        "// env.check_vector_access(const state, pc) returns void or throws before use. Absent means always enabled.\n"
                        "// Optional env.observe_memory_site(pc, count) observes plain accesses without changing state.\n" +
                        facts.open_body)) return fail("write_open_body");
             row["open_adapter"] = {{"path", path}, {"state", "shared_machine_state"},
                                    {"resume", "normal_pc_plus_4"}, {"address_model", "fixed"}};
+            if (has_ordinary_call)
+              row["open_adapter"]["resume_protocol"] = {
+                  {"call", "assumed_link_on_true"}, {"call_with_resume", "check_destination_each_visit"},
+                  {"mismatch", "redirect_and_exit"}};
             const auto& prefix = facts.verification.open_entry;
             const auto& paths = facts.verification.open_paths;
             const bool related = facts.HasOpenRelation();

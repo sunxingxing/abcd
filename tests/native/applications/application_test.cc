@@ -571,9 +571,18 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
       if (tail) check_site(tail - 1, true);
       unsigned trials;
       Require(bool(results >> trials) && trials == calls + (tail != 0), "missing completion trials");
-      unsigned faults, writes, seconds, denials;
+      unsigned faults, writes, seconds, denials, redirects;
       Require(bool(results >> faults >> writes >> seconds >> denials) && writes <= faults && seconds <= faults / 2,
               "invalid memory trace counts");
+      Require(bool(results >> redirects) && redirects == calls, "missing redirect trials");
+      const auto& adapter = record.at("open_adapter");
+      Require(adapter.contains("resume_protocol") == (calls != 0), "unexpected resume protocol");
+      if (calls) {
+        const auto& protocol = adapter.at("resume_protocol");
+        Require(protocol.at("call_with_resume") == "check_destination_each_visit" &&
+                protocol.at("call") == "assumed_link_on_true" &&
+                protocol.at("mismatch") == "redirect_and_exit", symbol + ": wrong resume contract");
+      }
       Require(observed.size() == record.at("call_summary").at("calls").size(),
               symbol + ": missing dynamic call site");
       record["boundary_trace"] = {{"qemu_matched", true}, {"guest_edges_matched", true},
@@ -581,6 +590,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
                                   {"guest_memory_prefixes", faults},
                                   {"guest_vector_states", faults},
                                   {"ordinary_calls", calls},
+                                  {"redirect_trials", redirects},
                                   {"observed_offsets", observed}, {"tail", tail != 0},
                                   {"stop_trials", trials}, {"exception_trials", trials},
                                   {"fault_trials", trials}, {"memory_fault_trials", faults},

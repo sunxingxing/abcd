@@ -146,7 +146,7 @@ struct AccessTrace final : RegisterState::AccessObserver {
     }
   }
 };
-enum class Trial { kNormal, kStop, kThrow, kFault, kMemory };
+enum class Trial { kNormal, kStop, kThrow, kFault, kMemory, kRedirect };
 struct Exception { unsigned event; u64 pc; };
 struct Fault { unsigned event; u64 target; };
 struct Environment {
@@ -197,7 +197,8 @@ struct Environment {
     if (!(edges >> source >> destination) || (pc && *pc != source) || target != destination)
       throw "guest control transfer";
   }
-  bool call(RegisterState& s, u64 pc, u64 target) {
+  struct Reply { bool resumed; u64 destination; };
+  Reply call_with_resume(RegisterState& s, u64 pc, u64 target) {
     Crossing(pc, target);
     if (s.x30 != pc + 4 || s.x30 == finish) throw "invalid resume";
     Match(Read(), Observe(s, target));
@@ -228,9 +229,22 @@ struct Environment {
       throw "callback memory mismatch";
     s.observer = observer;
     ++trace.calls;
-    if (++calls != stop) return true;
+    if (++calls != stop) return {true, pc + 4};
     Interrupt(s, pc, target);
-    return false;
+    if (mode == Trial::kRedirect) {
+      // Link still looks normal. Only the actual reply reveals diversion.
+      s.x30 = pc + 4;
+      interrupted = Observe(s, 0);
+      ended = false;
+      return {true, pc + 8};
+    }
+    return {false, pc + 4};
+  }
+  void redirect(RegisterState& s, u64 pc, u64 destination) {
+    if (mode != Trial::kRedirect || ended || calls != stop || pc != interrupted_pc ||
+        destination != pc + 8) throw "wrong redirect";
+    Match(interrupted, Observe(s, 0));
+    ended = true;
   }
   void tail(RegisterState& s, u64 pc, u64 target) {
     Crossing(pc, target);
@@ -251,7 +265,7 @@ using Adapter = void (*)(RegisterState&, Environment&);
 void Replay(const char* name, const char* path, u64 entry, Adapter adapter) {
   std::FILE* input = std::fopen(path, "rb");
   if (!input) std::abort();
-  unsigned total = 0;
+  unsigned total = 0, ordinary = 0;
   auto storage = std::make_unique<RegisterState>();
   auto& s = *storage;
   std::copy(linked.begin(), linked.end(), s.memory.begin() + image);
@@ -314,7 +328,8 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter) {
       } else {
         if (std::fgetc(input) != EOF || std::ferror(input)) throw "unconsumed events";
         if (!(edges >> std::ws).eof() || edges.bad()) throw "unconsumed guest transfer";
-        total = env.calls + (env.tail_site != 0);
+        ordinary = env.calls;
+        total = ordinary + (env.tail_site != 0);
         std::printf("%s %u %llu %zu", name, env.calls, env.tail_site ? env.tail_site - entry + 1 : 0,
                     env.sites.size());
         for (auto site : env.sites) std::printf(" %llu", site - entry);
@@ -325,11 +340,15 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter) {
     }
   };
   run(0, Trial::kNormal);
-  unsigned completed = 0;
+  unsigned completed = 0, redirects = 0;
   for (unsigned i = 1; i <= total; ++i) {
     run(i, Trial::kStop);
     run(i, Trial::kThrow);
     run(i, Trial::kFault);
+    if (i <= ordinary) {
+      run(i, Trial::kRedirect);
+      ++redirects;
+    }
     ++completed;
   }
   unsigned writes = 0, seconds = 0, faults = 0, denials = 0;
@@ -343,6 +362,6 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter) {
     writes += event.write;
     seconds += event.half;
   }
-  std::printf(" %u %u %u %u %u\n", completed, faults, writes, seconds, denials);
+  std::printf(" %u %u %u %u %u %u\n", completed, faults, writes, seconds, denials, redirects);
   std::fclose(input);
 }
