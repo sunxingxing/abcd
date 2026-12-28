@@ -596,6 +596,7 @@ struct Description {
   ByteOrder order;
   std::uint64_t entry;
   const ModuleInfo* module = nullptr;  // Borrowed for the duration of Visit.
+  std::string_view profile_origin{};
 };
 struct ReturnUseSummary;
 // Site-specific evidence only. A file slot is never a runtime constant.

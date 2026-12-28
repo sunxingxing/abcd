@@ -16,6 +16,9 @@ struct Object {
   // Keep entry discovery windows separate from linkage inspection.
   std::vector<std::size_t> procedure_slots{};
   std::vector<artifact::CodeWindow> linkage_code{};
+  // Linked-image declarations, independent of the host and loader.
+  bool bti_compatible = false;
+  bool return_address_signing = false;
   artifact::Bytes CodeAt(std::uint64_t address) const;
   const artifact::ImportWrite* ProcedureSlot(std::uint64_t address) const;
 };

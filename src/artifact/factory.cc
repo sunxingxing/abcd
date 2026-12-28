@@ -96,7 +96,18 @@ class ElfFactory final : public FrontendFactory {
     auto& object = std::get<elf::Object>(parsed);
     if (object.image.architecture != Architecture::kArm64)
       return Failure{0, "unsupported_machine", Stage::kFormat};
-    if (profile.empty()) profile = "arm64";
+    std::string_view origin = "explicit";
+    if (profile.empty()) {
+      origin = "default";
+      profile = "arm64";
+      if (object.bti_compatible || object.return_address_signing) {
+        origin = "elf_gnu_property";
+        if (object.bti_compatible)
+          profile = object.return_address_signing ? "arm64+bti+pauth" : "arm64+bti";
+        else
+          profile = "arm64+pauth";
+      }
+    }
     auto isa = profile;
     const bool linux_profile = isa.starts_with("linux-arm64");
     if (linux_profile) isa.remove_prefix(6);
@@ -130,7 +141,7 @@ class ElfFactory final : public FrontendFactory {
          object.code_windows.empty() ? "sized_function_symbols"
                                      : "entry_control_flow",
          profile, 64, static_cast<unsigned>(object.kind),
-         object.image.data_order, object.entry, object.module ? &*object.module : nullptr},
+         object.image.data_order, object.entry, object.module ? &*object.module : nullptr, origin},
         target, model, linkage);
     return visitor(backend);
   }

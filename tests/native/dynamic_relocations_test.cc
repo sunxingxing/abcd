@@ -128,6 +128,81 @@ struct SharedObject {
       std::exit(1);                                  \
     }                                                \
   } while (false)
+void CheckProperties(SharedObject image) {
+  image.Initialize();
+  constexpr unsigned table = 1536, header = table + 3 * 56, note = 400;
+  image.bytes.resize(table + 5 * 56);
+  std::copy_n(image.bytes.begin() + 64, 3 * 56, image.bytes.begin() + table);
+  image.Put(32, 8, table);
+  image.Put(56, 2, 4);
+  image.Put(header, 4, 0x6474e553);
+  image.Put(header + 4, 4, 4);
+  image.Put(header + 8, 8, note);
+  image.Put(header + 16, 8, note);
+  image.Put(header + 32, 8, 32);
+  image.Put(header + 40, 8, 32);
+  image.Put(header + 48, 8, 8);
+  image.Put(note, 4, 4);
+  image.Put(note + 4, 4, 16);
+  image.Put(note + 8, 4, 5);
+  std::copy_n("GNU", 4, image.bytes.begin() + note + 12);
+  image.Put(note + 16, 4, 0xc0000000);
+  image.Put(note + 20, 4, 4);
+  image.Put(note + 24, 4, 1);
+  image.Put(image.rela, 8, image.slots);
+  image.Put(image.rela + 8, 8, 1027);
+  constexpr std::uint8_t bti[] = {0x5f, 0x24, 3, 0xd5};
+  std::ranges::copy(bti, image.bytes.begin() + image.code);
+  auto check = [](const SharedObject& sample, std::string_view expected = "arm64",
+                  std::string_view requested = {}) {
+    auto result = SelectFrontend(sample.bytes)->Visit(sample.bytes, [&](const Backend& backend) {
+      const auto description = backend.Describe();
+      CHECK(description.profile == expected);
+      CHECK(description.profile_origin == (!requested.empty() ? "explicit" :
+            expected == "arm64" ? "default" : "elf_gnu_property"));
+      CHECK(backend.Functions().size() == 1);
+      const auto body = backend.Recover(0);
+      if (expected.find("+bti") != expected.npos) {
+        CHECK(std::holds_alternative<Source>(body));
+        CHECK(std::get<Source>(body).text.find("branch_target_identification") != expected.npos);
+      } else {
+        CHECK(std::holds_alternative<Failure>(body));
+        CHECK(std::get<Failure>(body).reason == "requires_bti");
+      }
+      return 0;
+    }, requested);
+    CHECK(result.index() == 0);
+  };
+  check(image, "arm64+bti");
+  check(image, "arm64", "arm64");
+  check(image, "arm64+pauth", "arm64+pauth");
+  for (auto [at, value] : {std::pair{header, 4u}, {header + 16, note + 8},
+                           {header + 48, 4}, {table + 4, 1}, {note + 4, 15},
+                           {note + 8, 4}, {note + 12, 0}, {note + 20, 0xffffffffu},
+                           {note + 20, 8}, {note + 24, 4}}) {
+    auto invalid = image;
+    invalid.Put(at, at == header + 16 || at == header + 48 ? 8 : 4, value);
+    check(invalid);
+  }
+  image.Put(note + 24, 4, 2);
+  check(image, "arm64+pauth");
+  image.Put(note + 24, 4, 7);
+  check(image, "arm64+bti+pauth");
+  image.Put(header + 32, 8, 48);
+  image.Put(header + 40, 8, 48);
+  image.Put(note + 4, 4, 32);
+  image.Put(note + 32, 4, 0xc0000001);
+  image.Put(note + 36, 4, 8);
+  check(image, "arm64+bti+pauth");
+  image.Put(note + 32, 4, 0xc0000000);
+  image.Put(note + 36, 4, 4);
+  check(image);
+  image.Put(note + 32, 4, 0xc0000001);
+  image.Put(56, 2, 5);
+  std::copy_n(image.bytes.begin() + header, 56, image.bytes.begin() + header + 56);
+  check(image);
+}
+
 void CheckAliases(SharedObject image) {
   image.Initialize();
   // Relocate the dynamic symbol table to leave room for another entry.
@@ -441,6 +516,7 @@ int main() {
   for (bool big : {false, true})
     for (bool sections : {false, true})
       for (bool jump : {false, true}) {
+        if (!jump) CheckProperties({big, sections, false});
         if (!jump) CheckPacked({big, sections, false});
         CheckRelativeStreams({big, sections, jump});
         Check({big, sections, jump});

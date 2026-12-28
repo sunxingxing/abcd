@@ -205,11 +205,12 @@ struct Parser {
 
   // Dynamic table addresses are linked VAs. Translate only file-backed
   // ranges fully contained in a single validated load segment.
-  std::optional<U64> FileOffset(U64 va, U64 size) const {
+  std::optional<U64> FileOffset(U64 va, U64 size, U32 required = 0) const {
     auto it = loads.upper_bound(va);
     if (it == loads.begin()) return {};
     const auto& [base, seg] = *--it;
-    if (!Contains(seg.filesz, va - base, size)) return {};
+    if ((seg.flags & required) != required || !Contains(seg.filesz, va - base, size))
+      return {};
     return seg.file + (va - base);
   }
   bool DataTarget(U64 va, U64 width = 8) const {
@@ -814,6 +815,34 @@ struct Parser {
       if ((segment.flags & 3) == 1 && segment.filesz)
         out.linkage_code.push_back({address, r.Range(segment.file, segment.filesz)});
   }
+  // Optional evidence. Validate the entire note before using any property.
+  U32 Arm64Properties(U64 p) const {
+    const auto file = r.Get(p + 8, 8), va = r.Get(p + 16, 8);
+    const auto size = r.Get(p + 32, 8);
+    if (size < 24 || size % 8 || file % 8 || va % 8 || r.Get(p + 48, 8) != 8 ||
+        size != r.Get(p + 40, 8) || FileOffset(va, size, 4) != file)
+      return 0;
+    if (r.Word(file) != 4 || r.Word(file + 4) != size - 16 ||
+        r.Word(file + 8) != 5 || std::memcmp(r.Range(file + 12, 4).data(), "GNU", 4))
+      return 0;
+    U32 features = 0;
+    std::optional<U32> previous;
+    for (U64 at = file + 16, end = file + size; at < end;) {
+      const auto type = r.Word(at);
+      const U64 length = r.Word(at + 4);
+      at += 8;
+      const auto padded = (length + 7) & ~U64{7};
+      if (padded > end - at || (previous && type <= *previous)) return 0;
+      if (type == 0xc0000000) {  // GNU_PROPERTY_AARCH64_FEATURE_1_AND
+        if (length != 4) return 0;
+        features = r.Word(at);
+      }
+      previous = type;
+      at += padded;
+    }
+    return features;
+  }
+
   void Headers() {
     Require(r.Get(20, 4) == 1 && r.Get(52, 2) == 64, "header_version_or_size");
     Require(r.Get(18, 2) == 183, "unsupported_machine");
@@ -837,10 +866,12 @@ struct Parser {
     Require(!np || (ph >= 64 && ph % 8 == 0 && r.Get(54, 2) == 56),
             "program_table");
     r.Table(ph, np, 56);
+    U64 properties = 0;
     for (U64 i = 0; i < np; ++i) {
       auto p = ph + 56 * i;
       const auto type = r.Word(p);
       if (type == 3) interpreter = true;
+      if (type == 0x6474e553) properties = properties ? UINT64_MAX : p;
       if (type == 0x6474e550) frame_header = frame_header ? UINT64_MAX : p;
       if (type == 2) {
         if (dynamic_header) unverified_dynamic = true;
@@ -864,6 +895,11 @@ struct Parser {
       end = va + seg.memsz;
     }
     Require(Relative() || !loads.empty(), "missing_load");
+    if (!Relative() && properties && properties != UINT64_MAX) {
+      const auto flags = Arm64Properties(properties);
+      out.bti_compatible = (flags & 1) != 0;
+      out.return_address_signing = (flags & 2) != 0;
+    }
     sections.resize(ns);
     for (U64 i = 1; i < ns; ++i) {
       auto p = sh + 64 * i;

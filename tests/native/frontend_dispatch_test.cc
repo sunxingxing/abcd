@@ -72,7 +72,8 @@ void Profile(const string& cli) {
   fs::rename("probe.o", "probe.abc");
   const string profile = "arm64+cssc";
   const auto report = Json::parse(RunChecked({cli, "i", "--json", "probe.abc", "--target-profile", profile}));
-  Require(report.at("profile") == profile && report.at("functions") == 1, "probe profile");
+  Require(report.at("profile") == profile && report.at("profile_origin") == "explicit" &&
+              report.at("functions") == 1, "probe profile");
   const auto rows = Export(cli, "probe.abc", "probe-source", 0, profile);
   Require(rows.size() == 1 && rows.at(0).contains("source"), "expected one probe source");
   RunChecked({cli, "i", "--target-profile=arm64", "--target-profile", profile, "probe.abc"}, 2);
