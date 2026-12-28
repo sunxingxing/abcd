@@ -855,6 +855,8 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("callback_guard", "mov x19,x3\nblr x4\ncbz x0,1f\nblr x19\n1: ret") +
       Function("callback_bypass", "cbz x0,1f\nblr x4\n1: blr x19\nret") +
       Function("callback_merge", "cbz w2,1f\nblr x4\nb 2f\n1: blr x5\n2: blr x19\nret") +
+      Function("callback_mixed", "cbz w2,1f\nblr x4\nb 2f\n1: mov x19,x5\n2: blr x19\nret") +
+      Function("callback_replies", "blr x4\n1: ldr x1,[x20]\nldr x2,[x20,#8]\nblr x19\ncbnz w0,1b\nret") +
       Function("callback_loop", "mov x19,x3\nmov x20,x2\n1: mov x1,x20\nblr x19\ncbnz w0,1b\nret") +
       Function("callback_word", "mov w19,w3\n1: blr x19\ncbnz w0,1b\nret") +
       Function("callback_unseeded", "cbz w1,1f\nmov x19,x3\n1: blr x19\ncbnz w0,1b\nret") +
@@ -1827,9 +1829,15 @@ int main() {
           latest.find("x19_after_call1") == string::npos, latest);
   const auto guard = read_view("callback_guard");
   Require(guard.find("normal_return_of(x19_after_call2, s, site=+12)") != string::npos, guard);
-  for (auto name : {"callback_overwrite", "callback_merge", "callback_bypass"}) {
+  const auto merge_target = read_view("callback_merge");
+  const auto reply_loop = read_view("callback_replies");
+  Require(merge_target.find("normal_return_of(joined_x19_") != string::npos, merge_target);
+  Require(reply_loop.find("normal_return_of(joined_x19_") != string::npos &&
+          reply_loop.find("joined_x20_") != string::npos, reply_loop);
+  for (auto name : {"callback_overwrite", "callback_mixed", "callback_bypass"}) {
     const auto view = read_view(name);
-    Require(view.find("x19_after_call") == string::npos, view);
+    Require(view.find("x19_after_call") == string::npos &&
+            view.find("joined_x19_") == string::npos, view);
   }
   const auto data = read_view("response_data");
   Require(data.find("const u64 x20_after_call2 = s.x20;") != string::npos &&
@@ -2122,6 +2130,66 @@ int main() {
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "callback_slots.cc", "-o", "callback_slots.o"});
   RunChecked({compiler, "callback_slots.o", "-o", "callback_slots"});
   RunChecked({"./callback_slots"});
+  // Multiple normal edges supply the same live address. Change both
+  // high halves on re-entry and interrupt each call in turn.
+  Write("callback_edges.cc", R"(
+using u32 = unsigned;
+using u64 = unsigned long long;
+static unsigned step, stop, reads, path;
+struct State {
+  u64 x0{}, x1{}, x2{}, x4{13}, x5{15}, x19{}, x20{}, x30{};
+  template<unsigned bits> u64 load_le(u64 address, bool, bool) {
+    static_assert(bits == 64);
+    if (path || step != reads / 2 + 1 ||
+        address != (u64(step) << 32) + 100 + 8 * (reads % 2)) throw 1;
+    ++reads;
+    return address;
+  }
+};
+State normal_return_of(u64 target, State s, unsigned at) {
+  if (!step) {
+    if (at != (path == 2 ? 12 : path ? 4 : 0) || target != (path == 2 ? 15 : 13)) throw 2;
+  } else {
+    if (step > (path ? 1 : 2) || at != (path ? 16 : 12) ||
+        target != (u64(step) << 32) + path + 7 || s.x19 != target) throw 3;
+    if (!path && (s.x1 != s.x20 || s.x2 != s.x20 + 8 || reads != step * 2)) throw 4;
+  }
+  if (++step == stop) throw 5;
+  s.x19 = (u64(step) << 32) + path + 7;
+  s.x20 = (u64(step) << 32) + 100;
+  s.x0 = step == 2;
+  s.x30 = 17;
+  return s;
+}
+void return_to(u64 target, State) {
+  if (target != 17 || ++step != (path ? 3 : 4)) throw 6;
+}
+void run(State s) {
+  unsigned site;
+  if (path) {
+    s.x2 = path == 1;
+)" + merge_target + R"(
+  } else {
+)" + reply_loop + R"(
+  }
+}
+int main() {
+  for (path = 0; path < 3; ++path) {
+    for (stop = 0; stop < (path ? 3 : 4); ++stop) {
+      step = reads = 0;
+      try {
+        run({});
+        if (stop || step != (path ? 3 : 4)) return 1;
+      } catch (int code) {
+        if (code != 5 || step != stop || reads != (path ? 0 : 2 * (stop - 1))) return 2;
+      }
+    }
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "callback_edges.cc", "-o", "callback_edges.o"});
+  RunChecked({compiler, "callback_edges.o", "-o", "callback_edges"});
+  RunChecked({"./callback_edges"});
   const auto replies = read_view("two_replies");
   Require(replies.find("const u64 x0_after_call1 = s.x0;") != string::npos &&
           replies.find("const u64 x0_after_call4 = s.x0;") != string::npos &&

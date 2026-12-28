@@ -885,7 +885,8 @@ class RegisterValues {
                                        JoinMode mode, std::span<const ScalarCall> ordinary,
                                        std::span<const StateCall> state_calls,
                                        const ControlLayout* layout, MemoryLeaf transfer,
-                                       std::uint32_t observations, std::uint32_t loop_copies, bool observe_words,
+                                       std::uint32_t observations, std::uint32_t loop_copies,
+                                       std::uint32_t address_candidates, bool observe_words,
                                        bool memory_loop_leaf);
 
   RegisterFacts Run() {
@@ -2608,7 +2609,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     JoinMode mode, std::span<const ScalarCall> ordinary,
     std::span<const StateCall> state_calls,
     const ControlLayout* layout, MemoryLeaf transfer, std::uint32_t observations,
-    std::uint32_t loop_copies, bool observe_words, bool memory_loop_leaf) {
+    std::uint32_t loop_copies, std::uint32_t address_candidates, bool observe_words, bool memory_loop_leaf) {
   auto* computation = mode == JoinMode::kComputation ? &projection : nullptr;
   // A bypass edge can carry the original register through a conditional
   // update. Preserve that entry identity separately from unknown state.
@@ -2957,6 +2958,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     bool other_writer : 1 = false;
     bool loop_response : 1 = false;
     bool copy_writer : 1 = false;
+    bool address_response : 1 = false;
+    bool target_read : 1 = false;
+    bool response_seen : 1 = false;
     Role role = Role::kUnknown;
   };
   std::pmr::vector<Value> info(count, &memory_);
@@ -3024,6 +3028,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     info[result.definition].first = result.site;
     info[result.definition].auxiliary_response = observations != 0;
     info[result.definition].loop_response = loop_copies && (loop_copies & (1u << result.reg));
+    info[result.definition].address_response = address_candidates && (address_candidates & (1u << result.reg));
   }
   // An entry-block declaration dominates its consumers in physical
   // layout. A reordered region or loop needs independent storage.
@@ -3071,10 +3076,14 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   struct ComponentOrigins {
     std::span<const Value> values;
     std::span<const Use> uses;
+    bool response_only = false;
     auto size() const { return values.size(); }
     ir::PhiOrigin Origin(Id id) const {
       if (id <= zero || values[id].first == absent) return {};
       if (values[id].count) return {absent, id};
+      // One class marker for normal responses. This proves provenance
+      // only, never equality of targets, addresses or returned states.
+      if (response_only) return values[id].address_response ? ir::PhiOrigin{zero} : ir::PhiOrigin{};
       return {id};
     }
     ir::PhiRow Row(Id id) const { return {values[id].first, values[id].count}; }
@@ -3082,6 +3091,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   };
   const ComponentOrigins components{info, uses_};
   graph::PhiOriginSearch unique(components, &memory_);
+  graph::PhiOriginSearch responses(ComponentOrigins{info, uses_, true}, &memory_);
   if (!projection.pair_reads.empty()) {
     std::size_t valid = 0;
     for (auto read : projection.pair_reads) {
@@ -3154,9 +3164,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
             info[storage].joined_reply = true;
           else if (source != absent && info[source].auxiliary_response &&
                    unique(components.Origin(id)) != source) {
-            // A transparent Phi can carry a reply into a loop header.
-            // Require a real copied seed in this same live web below.
-            if (!info[source].loop_response) storage = unknown;
+            // Keep potential address joins connected until all live
+            // writers and actual consumers of this web are known.
+            if (!info[source].loop_response &&
+                (!info[source].address_response || responses(components.Origin(id)) == absent))
+              storage = unknown;
           }
         }
         webs.Connect(storage, id);
@@ -3355,7 +3367,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (id <= zero) return;
       auto& group = web(id);
       // Count real operand occurrences, never state exposure or Phi edges.
-      // The writer check below excludes joins of distinct normal replies.
+      // Distinct normal replies require a shared mutable address slot.
       if (observations) {
         group.repeated_read |= group.read_once;
         group.read_once = true;
@@ -3474,7 +3486,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         // Nominate the sealed web, including transparent Phi edges.
         // An immutable target requires a single writer. A loop-carried
         // target must be assigned again on each normal return.
-        if (observations) web(binding.left).forwarded = true;
+        if (observations) {
+          auto& target = web(binding.left);
+          target.target_read = target.forwarded = true;
+        }
         const auto& input = info[binding.left];
         if (!input.count && input.first != absent && can_initialize()) {
           const auto& source = *flow_.graph[input.first].operation;
@@ -3579,12 +3594,22 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     for (const auto& output : results) {
       auto& group = web(output.definition);
       if (observations) {
+        // A branch or loop can choose between several normal responses
+        // without a pre-call copy. Every response already writes its
+        // slot. Upgrade the whole web only at the second distinct writer.
+        // Unknown and pair roots remain pinned below.
+        const bool previous = group.response_seen;
+        group.response_seen = true;
+        if (previous && info[output.definition].address_response && !group.concrete_writer &&
+            (group.target_read || group.base_read)) {
+          group.storage = Storage::kMirrored;
+          continue;
+        }
         // Each contributing call must have an explicit assignment. Do
         // not upgrade an unrelated snapshot to a mutable result slot.
         if (info[output.definition].joined_reply ||
             (info[output.definition].loop_response && group.copy_writer)) {
           group.storage = group.other_writer ? Storage::kState : Storage::kMirrored;
-          group.concrete_writer = true;
           continue;
         }
         group.other_writer = true;
@@ -3592,8 +3617,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         const bool boundary = group.prior_copy && (group.base_read || group.stored_word);
         const bool useful = boundary || group.repeated_base || group.overwritten_base || word || group.forwarded ||
                             group.repeated_read || group.paired_response;
-        group.storage = useful && !group.concrete_writer ? Storage::kLocal : Storage::kState;
-        group.concrete_writer = true;
+        group.storage = useful && !group.concrete_writer && !previous ? Storage::kLocal : Storage::kState;
       } else if (group.storage == Storage::kMirrored) group.storage = Storage::kState;
     }
   }
@@ -4779,6 +4803,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                                    convention, plan, mode, replaced ? tails : tails.first(0),
                                    state_calls, layout, transfer, observations,
                                    spans_call ? full_copies & observations : 0u,
+                                   observations & (target_registers | seen_bases),
                                    (observations & (scaled_words | copied_registers) & stored_words) != 0,
                                    flow.calls.empty() && has_backedge && has_guest_memory);
   // With only the primary result mutable, untouched outputs on bypass
