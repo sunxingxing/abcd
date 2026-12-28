@@ -3496,7 +3496,7 @@ native::Result Render(const native::StructuredFunction& function) {
       plan.scalars.result_storage_bits ? "return result;\n" : "return;\n";
   if (!plan.reading_calls.empty()) return_statement = "return_to(s.x30, s);\n";
   if (plan.open_call_base) return_statement = "return env.return_to(s, s.x30);\n";
-  std::size_t emitted_calls = 0;
+  native::CallSiteCursor call_sites(plan.reading_calls);
   OpenStateChecks state_checks(open && plan.open_call_base && plan.scalars.bindings.empty() &&
                          plan.frame.accesses.empty() && plan.address_uses.empty() &&
                          plan.stateful.entry_reads.empty() && plan.local_selections.empty() &&
@@ -3701,8 +3701,9 @@ native::Result Render(const native::StructuredFunction& function) {
   for (std::size_t i = 0;; ++i) {
     while (i == end) {
       if (range == plan.ranges.size()) {
-        if (plan.open_call_base && emitted_calls != plan.reading_calls.size())
-          return Failure{0, "omitted_open_call", artifact::Stage::kRender};
+        if (!call_sites.Complete())
+          return Failure{0, plan.open_call_base ? "omitted_open_call" : "omitted_reading_call",
+                         artifact::Stage::kRender};
         if (argument_arrays.entries) {
           for (const auto& shape : plan.parameter_layouts)
             if (argument_arrays.entries & (1u << shape.base))
@@ -3724,7 +3725,7 @@ native::Result Render(const native::StructuredFunction& function) {
         source.address_arrays = argument_arrays.entries;
         source.uses_local_address_array = argument_arrays.local;
         source.uses_field_base = argument_arrays.field_base;
-        if (open && emitted_calls) {
+        if (open && plan.open_call_base && !plan.reading_calls.empty()) {
           open->requests_verified = true;
           open->completions_verified = !cleanups && !cleanup_body;
           open->entry = state_checks.Evidence();
@@ -3944,15 +3945,13 @@ native::Result Render(const native::StructuredFunction& function) {
     if (o.op == Op::kCall || o.op == Op::kTailCall) {
       if (!plan.reading_calls.empty()) {
         const auto offset = point.Word(i) * 4;
-        const auto call = std::ranges::lower_bound(plan.reading_calls, offset, {},
-                                                   &artifact::ReadingCall::offset);
-        if (call == plan.reading_calls.end() || call->offset != offset)
+        const auto* call = call_sites.Consume(offset);
+        if (!call)
           return Failure{offset, "missing_reading_call", artifact::Stage::kRender};
         if (plan.open_call_base) {
           const auto event = state_checks.Request(i, *call);
           if (!event)
             return Failure{offset, "inconsistent_open_call", artifact::Stage::kRender};
-          ++emitted_calls;
           const auto* reg = std::get_if<unsigned>(&event->target);
           const auto target = reg ? Reg(*reg, 64)
               : Constant(std::get<artifact::VirtualAddress>(event->target).value, 64);
@@ -3989,14 +3988,16 @@ native::Result Render(const native::StructuredFunction& function) {
           continue;
         }
         // The operand is read before BLR replaces LR, including BLR X30.
+        if (call->tail != (o.op == Op::kTailCall) ||
+            call->target_register != native::TransferOperands{o}.TargetRegister() ||
+            (!call->target_register && !call->function && !call->address))
+          return Failure{offset, "inconsistent_reading_call", artifact::Stage::kRender};
         if (plan.reading_origins && call->function)
           DescribeReadingInputs(function, i, offset, *plan.reading_origins);
         body.append(indent + 2, ' ');
         body += call->tail ? "tail_transfer(" : "s = normal_return_of(";
         if (call->target_register) {
           const auto target = plan.scalars.bindings.empty() ? 0 : plan.scalars.bindings[i].left;
-          if (target && (!o.register_target || *call->target_register != o.left))
-            return Failure{offset, "inconsistent_reading_call", artifact::Stage::kRender};
           body += target ? LocalRead(function, target, 64) : Reg(*call->target_register, 64);
         } else if (call->function) {
           body += "function_";
@@ -4015,7 +4016,7 @@ native::Result Render(const native::StructuredFunction& function) {
         if (plan.reading_origins && call->function)
           plan.reading_origins->positions.push_back({
               offset, position, body.size(),
-              static_cast<std::size_t>(call - plan.reading_calls.begin()),
+              static_cast<std::size_t>(call - plan.reading_calls.data()),
               plan.reading_origins->output.size()});
         body += '\n';
         if (!call->tail && !plan.scalars.bindings.empty()) {

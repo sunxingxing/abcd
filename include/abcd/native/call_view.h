@@ -3,6 +3,9 @@
 
 #pragma once
 
+#include <algorithm>
+#include <vector>
+
 #include "abcd/ir/call_view.h"
 #include "abcd/native/operation.h"
 
@@ -53,6 +56,47 @@ inline std::optional<MachineCall> ProjectCall(const Point& point, std::size_t in
                      {op}, effects};
 }
 std::optional<MachineCall> ProjectCall(const Point&&, std::size_t) = delete;
+
+// One emission over a borrowed summary in physical order. A control layout
+// may permute sites, but must never duplicate or drop a static request.
+// Repeated dynamic visits (loops) still have a single physical site.
+class CallSiteCursor {
+ public:
+  explicit CallSiteCursor(std::span<const artifact::ReadingCall> sites) : sites_(sites) {}
+
+  const artifact::ReadingCall* Consume(std::size_t offset) {
+    if (next_ == sites_.size() || offset < sites_[next_].offset) return nullptr;
+    auto index = next_;
+    if (offset != sites_[next_].offset) {
+      if (seen_.empty()) {
+        // The prefix is retired. Validate the remaining search domain
+        // only when layout order first diverges from physical order.
+        const auto rest = sites_.subspan(next_);
+        for (std::size_t i = 1; i < rest.size(); ++i)
+          if (rest[i - 1].offset >= rest[i].offset) return nullptr;
+        seen_.resize(sites_.size());
+      }
+      const auto suffix = sites_.subspan(next_ + 1);
+      const auto found = std::ranges::lower_bound(suffix, offset, {}, &artifact::ReadingCall::offset);
+      if (found == suffix.end() || found->offset != offset) return nullptr;
+      index = next_ + 1 + static_cast<std::size_t>(found - suffix.begin());
+      if (seen_[index]) return nullptr;
+      seen_[index] = true;
+    } else {
+      if (index + 1 < sites_.size() && sites_[index + 1].offset <= offset) return nullptr;
+      ++next_;
+      if (!seen_.empty())
+        while (next_ < sites_.size() && seen_[next_]) ++next_;
+    }
+    return &sites_[index];
+  }
+  bool Complete() const { return next_ == sites_.size(); }
+
+ private:
+  std::span<const artifact::ReadingCall> sites_;
+  std::size_t next_ = 0;
+  std::vector<bool> seen_;
+};
 
 // Short-lived lowering of a physical call in a fixed-address image. A
 // resolved indirect target still reads the register at every occurrence.

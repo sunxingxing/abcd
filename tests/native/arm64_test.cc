@@ -45,6 +45,31 @@ void Check(bool condition, int line) {
 void CallViews() {
   native::Point point;
   point.original_word = 17;
+  {
+    const artifact::ReadingCall calls[]{{4, false, 3}, {16, false, 3}, {28, true, 30},
+                                        {40, false, 30}};
+    std::array<unsigned, 4> order{0, 1, 2, 3};
+    do {
+      native::CallSiteCursor sites(calls);
+      for (auto i : order) {
+        CHECK(!sites.Complete());
+        CHECK(sites.Consume(calls[i].offset) == &calls[i]);
+      }
+      CHECK(sites.Complete());
+      CHECK(!sites.Consume(40));
+    } while (std::next_permutation(order.begin(), order.end()));
+    native::CallSiteCursor partial(calls);
+    CHECK(partial.Consume(28) && !partial.Consume(28));
+    CHECK(partial.Consume(4) && !partial.Consume(4));
+    CHECK(!partial.Consume(20) && !partial.Consume(44));
+    CHECK(partial.Consume(40) && !partial.Complete());
+    const artifact::ReadingCall duplicates[]{{4, false}, {4, true}};
+    native::CallSiteCursor repeated(duplicates);
+    CHECK(!repeated.Consume(4) && !repeated.Complete());
+    const artifact::ReadingCall unsorted[]{{4, false}, {28, true}, {16, false}};
+    native::CallSiteCursor malformed(unsorted);
+    CHECK(!malformed.Consume(28));
+  }
   point.operation = native::Operation{Op::kCall};
   point.operation->register_target = true;
   point.operation->left = 30;
@@ -1659,6 +1684,21 @@ void TestOpenControlReplay() {
     points[0].operation->register_target = true;
     points[1].operation.emplace(Op::kReturn, 64);
     artifact::ReadingCall call{0, false, 30, artifact::VirtualAddress{512}};
+    {
+      auto layout = native::PlanControl(points);
+      std::array<artifact::ReadingCall, 2> summary{call, {4, false, 30}};
+      layout.reading_calls = std::span(summary).first(1);
+      const native::StructuredFunction body{points, layout, points.size(), artifact::ByteOrder::kLittle};
+      CHECK(std::holds_alternative<artifact::Source>(arm64::Render(body)));
+      summary[0].target_register = 29;
+      CHECK(std::get<artifact::Failure>(arm64::Render(body)).reason == "inconsistent_reading_call");
+      summary[0] = call;
+      summary[0].tail = true;
+      CHECK(std::get<artifact::Failure>(arm64::Render(body)).reason == "inconsistent_reading_call");
+      summary[0] = call;
+      layout.reading_calls = summary;
+      CHECK(std::get<artifact::Failure>(arm64::Render(body)).reason == "omitted_reading_call");
+    }
     const auto bind = [&] (std::uint64_t base = 256) {
       return native::BindOpenTransfer(points, 0, call, base, arm64::kRegisters);
     };
