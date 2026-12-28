@@ -1066,6 +1066,16 @@ string Predicate(const Operation& o,
   return value + (zero != negate ? " == 0" : " != 0");
 }
 
+string PairName(std::size_t site) { return "pair_at_" + to_string(site + 1); }
+
+string PairValue(const native::StructuredFunction& function,
+                 const native::ScalarPlan::PairRead& pair, unsigned bits) {
+  auto value = PairName(pair.producer) + "[" + to_string(pair.component) + "]";
+  if (bits == 64 && function.graph[pair.producer].operation->bits == 32)
+    value = "u32(" + value + ")";
+  return "u" + to_string(bits) + "(" + value + ")";
+}
+
 enum class PredicateContext { kDirect, kLeaf };
 string ProvenPredicate(native::PredicateCursor& predicates, std::size_t site,
                        unsigned condition, PredicateContext context) {
@@ -1093,6 +1103,8 @@ string ProvenPredicate(native::PredicateCursor& predicates, std::size_t site,
       const auto binding = bindings.empty() ? native::ScalarBinding{} : bindings[index];
       auto operand = [&](unsigned reg, std::uint32_t name) {
         if (name) return LocalRead(function, name, bits);
+        if (const auto* pair = function.layout.scalars.PairOperand(index, reg))
+          return PairValue(function, *pair, bits);
         if (reg < 32 && (inputs.state_inputs & (std::uint32_t{1} << reg))) return Reg(reg, bits);
         return reg == kRegisters.zero ? Constant(0, bits) : EntryValue(function.layout, reg, bits);
       };
@@ -1376,8 +1388,10 @@ struct PairLoads {
   std::size_t jump_end = 0;
 
   template <class Assign>
-  string Read(std::size_t site, const string& call, bool first, bool second, Assign assign) {
-    const auto name = ++emitted == 1 ? "pair" : "pair" + to_string(emitted);
+  string Read(std::size_t site, const string& call, bool first, bool second, Assign assign,
+              bool named = false) {
+    ++emitted;
+    const auto name = named ? PairName(site) : emitted == 1 ? "pair" : "pair" + to_string(emitted);
     const bool scoped = site < jump_end;
     const auto line = scoped ? "\n    " : "\n  ";
     string statement = scoped ? "{\n    " : "";
@@ -2295,7 +2309,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                            !op.GeneralData() || access.second != kRegisters.zero,
                            [&](unsigned half, string value) {
                              return assign(half ? access.second : op.dst, std::move(value), half);
-                           });
+                           }, binding && binding->named_pair);
   } else if (load && !access.discard_result) {
     statement = assign(op.dst, std::move(call));
   } else {
@@ -2494,6 +2508,8 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
     string value;
     if (stack) {
       value = "s.sp";
+    } else if (const auto* pair = definition ? nullptr : function.layout.scalars.PairOperand(index, id)) {
+      value = PairValue(function, *pair, bits);
     } else if (!definition && function.layout.stateful.Reads(index, id)) {
       const auto width = function.layout.stateful.signature.ParameterBits(id);
       if (narrow_field || (word_index && width == 32 && !function.layout.stateful.Aliases(id)))

@@ -115,6 +115,8 @@ struct ScalarBinding {
   // The actual loaded value supplies a proved pointer operand. This is
   // a naming fact only, never a license to substitute its original base.
   bool loaded_address : 1 = false;
+  // A later scalar operand refers to the immutable result of this pair.
+  bool named_pair : 1 = false;
   bool returned_address : 1 = false;
   // Destination points directly to a defining local, a literal producer
   // or the first copy of a by-value parameter. No intermediate storage.
@@ -197,6 +199,14 @@ struct LocalArgument {
       : site(site), reg(static_cast<std::uint16_t>(reg)), definition(definition) {}
 };
 struct ScalarPlan {
+  // Secondary results share an instruction ordinal. Keep the component
+  // separate from single-result IDs and helper output references.
+  struct PairRead {
+    std::uint32_t site, producer;
+    std::uint8_t reg, component;
+  };
+  std::vector<PairRead> pair_reads;
+  const PairRead* PairOperand(std::size_t site, unsigned reg) const;
   // Only computed nonzero literals need storage. Physical site order is
   // preserved even when the final structured layout visits blocks out of order.
   struct FoldedLiteral {

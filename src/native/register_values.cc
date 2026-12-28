@@ -4470,6 +4470,11 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   const auto entry = EntryReads(graph, roles, layout);
   const auto read_count = entry.ReadCount();
   EffectOperandCursor<true> cursor(layout);
+  auto pair_load = [](const Operation& op, const EffectOperands& effect) {
+    return op.op == Op::kLoad && op.memory.pair && effect.preserved &&
+           op.PlainIntegerTransfer() && !op.memory.sign && op.memory.bits == op.bits &&
+           op.dst != op.memory.second;
+  };
   auto bind_run = [&](bool pure_result, bool state_locals) {
     if (state_locals && first_visible_use < end) {
       if (plan.empty()) plan.resize(graph.size());
@@ -4486,8 +4491,17 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     std::uint64_t value = 0;
     std::array<std::uint32_t, 32> current{};
     EffectOperandCursor<> forward(layout);
+    std::uint32_t pair_mask = 0;
+    auto observe_pair = [&](std::size_t site, unsigned reg) {
+      if (reg >= roles.size || !(pair_mask & (1u << reg))) return;
+      const auto source = current[reg] - 1;
+      plan[source].named_pair = true;
+      result.pair_reads.push_back({static_cast<Id>(site), source, static_cast<std::uint8_t>(reg),
+          static_cast<std::uint8_t>(graph[source].operation->memory.second == reg)});
+    };
     auto consume = [&](unsigned reg) {
       const auto definition = current[reg];
+      if (pair_mask & (1u << reg)) return 0u;
       if (state_locals && definition) {
         auto& producer = plan[definition - 1];
         if (!producer.local) {
@@ -4507,6 +4521,10 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       const auto transfer = LocalInputs(op, roles);
       if (!transfer) {
         const auto effect = forward.At(i, op, roles);
+        if (pair_mask && op.flags) {
+          observe_pair(i, effect.left);
+          observe_pair(i, effect.right);
+        }
         effect.Bind(plan[i], consume);
         if (effect.plain_memory && plan[i].right)
           result.local_base_sites.push_back(static_cast<std::uint32_t>(i));
@@ -4516,7 +4534,18 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
           for (auto killed = ~effect.preserved; killed; killed &= killed - 1)
             current[std::countr_zero(killed)] = 0;
         }
-        if (effect.defines) current[op.dst] = static_cast<std::uint32_t>(i + 1);
+        pair_mask &= effect.preserved;
+        if (effect.defines) {
+          pair_mask &= ~(1u << op.dst);
+          current[op.dst] = static_cast<std::uint32_t>(i + 1);
+        }
+        if (state_locals && pair_load(op, effect)) {
+          for (auto reg : {op.dst, unsigned(op.memory.second)}) {
+            if (reg == roles.zero) continue;
+            current[reg] = static_cast<std::uint32_t>(i + 1);
+            pair_mask |= 1u << reg;
+          }
+        }
         previous = end;
         continue;
       }
@@ -4530,7 +4559,10 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
         plan[i].local = true;
       }
       if (plan[i].local) plan[i].integer_role = IntegerResultRole(op);
+      if (pair_mask)
+        for (unsigned j = 0; j < inputs.count; ++j) observe_pair(i, inputs.inputs[j]);
       BindInputs(plan[i], inputs, consume);
+      pair_mask &= ~(1u << op.dst);
       if (previous != end && plan[previous].inline_next) {
         // A private definition can feed a state write as well as a
         // helper result. Use the physical ID even across elided sites.
@@ -4587,6 +4619,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       } else {
         store_target = 0;
       }
+      if (pair_load(op, effect) && (read & ~effect.preserved)) first_visible_use = i;
       // Reads of the old operands precede the successful definition.
       if (effect.defines) {
         const auto dst = std::uint32_t{1} << op.dst;

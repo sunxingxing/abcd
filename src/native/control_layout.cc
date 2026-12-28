@@ -498,6 +498,14 @@ std::span<const LocalArgument> ScalarPlan::OutputsAt(std::size_t site) const {
   return AtCall(call_outputs, site);
 }
 
+const ScalarPlan::PairRead* ScalarPlan::PairOperand(std::size_t site, unsigned reg) const {
+  if (pair_reads.empty()) return nullptr;
+  auto it = std::ranges::lower_bound(pair_reads, site, {}, &PairRead::site);
+  for (; it != pair_reads.end() && it->site == site; ++it)
+    if (it->reg == reg) return &*it;
+  return nullptr;
+}
+
 namespace {
 // Both result and local selections invert the lexical guard. Check the
 // complete short-circuit tree against physical edges before doing so.
@@ -1556,6 +1564,9 @@ PredicateProof::FlagInputs PredicateProof::Resolve(std::size_t site, bool branch
     auto stable = [&](unsigned reg, std::uint32_t name) {
       if (!name) {
         if (reg == roles.zero) return true;
+        // A linear pair snapshot is immutable even if its architectural
+        // destination has since changed or the function names its return.
+        if (layout.scalars.PairOperand(i, reg)) return true;
         if (layout.stateful.Reads(i, reg)) return !layout.stateful.Aliases(reg);
         const auto bit = physical(reg);
         if (!bit || (bit & changed) || op.dst == reg || layout.stateful.Aliases(reg) ||

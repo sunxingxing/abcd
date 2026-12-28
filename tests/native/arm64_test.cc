@@ -9203,6 +9203,39 @@ void TestPairLoadScopes() {
   CHECK(split.find("s.x1=pair2[1];}block_3:;") != std::string::npos);
 }
 
+void TestPairComponentIdentity() {
+  using namespace artifact;
+  const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
+  auto recover = [&](std::initializer_list<std::uint32_t> words) {
+    const auto bytes = MemoryCode(words);
+    return CompactMemoryText(std::get<Source>(native::Recover<abi::Aapcs64>(bytes, target)).text);
+  };
+  constexpr auto pair = 0xa9402468u;     // LDP X8,X9,[X3]
+  constexpr auto words = 0x29402468u;    // LDP W8,W9,[X3]
+  constexpr auto signed_words = 0x69402468u;  // LDPSW X8,X9,[X3]
+  constexpr auto sum = 0x8b090100u;      // ADD X0,X8,X9
+  constexpr auto update = 0x8b090108u;   // ADD X8,X8,X9
+  constexpr auto clear = 0x52800008u;    // MOV W8,#0
+  constexpr auto ret = 0xd65f03c0u;
+  const auto body = recover({pair, sum, ret});
+  CHECK(body.find("u64(pair_at_1[0])+u64(pair_at_1[1])") != std::string::npos);
+  CHECK(body.find("load_pair_") == body.rfind("load_pair_") && body.find("load_pair_") != std::string::npos);
+  const auto narrow = recover({words, sum, ret});
+  CHECK(narrow.find("u64(u32(pair_at_1[0]))+u64(u32(pair_at_1[1]))") != std::string::npos);
+  // CMP X8,X9 followed by CSEL X0,X8,X9,HI.
+  const auto select = recover({pair, 0xeb09011fu, 0x9a898100u, ret});
+  CHECK(select.find("u64(pair_at_1[0])>u64(pair_at_1[1])") != std::string::npos);
+  CHECK(select.find("?u64(pair_at_1[0]):u64(pair_at_1[1])") != std::string::npos);
+  const auto killed = recover({pair, clear, sum, ret});
+  CHECK(killed.find("u64(pair_at_1[0])") == std::string::npos);
+  CHECK(killed.find("u64(pair_at_1[1])") != std::string::npos);
+  const auto changed = recover({pair, update, sum, ret});
+  CHECK(changed.find("u64(pair_at_1[0])") != std::string::npos);
+  CHECK(changed.find("u64(pair_at_1[0])") == changed.rfind("u64(pair_at_1[0])"));
+  CHECK(recover({signed_words, sum, ret}).find("pair_at_") == std::string::npos);
+  CHECK(recover({0xb4000042u, pair, sum, ret}).find("pair_at_") == std::string::npos);
+}
+
 void TestPairStoreIdentity() {
   using namespace artifact;
   const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
@@ -9249,7 +9282,9 @@ void TestPairStoreIdentity() {
   const auto load = recover({add, sub, 0xa9402468u, sum, ret});
   const auto access = load.find("s.load_pair_le<64>(");
   CHECK(load.find("s.x8=") < access && load.find("s.x9=") < access);
-  CHECK(access != std::string::npos && load.find("s.x8+s.x9", access) != std::string::npos);
+  CHECK(access != std::string::npos &&
+        load.find("s.x8=pair_at_3[0];s.x9=pair_at_3[1];", access) != std::string::npos);
+  CHECK(load.find("u64(pair_at_3[0])+u64(pair_at_3[1])", access) != std::string::npos);
   // A stack reload writes X29 and X30 only. Keep X8 and X9 local
   // across the fault boundary while still publishing both before it.
   const auto unsaved = MemoryCode({add, sub, 0xa9407bfdu, sum, ret});
@@ -12366,6 +12401,7 @@ int main(int argc, char** argv) {
   TestLoopResultPredicate();
   TestObservedScalarUpdates();
   TestPairLoadScopes();
+  TestPairComponentIdentity();
   TestPairStoreIdentity();
   TestStatefulCopyNames();
   TestPrivateStatefulCopies();
