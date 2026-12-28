@@ -12193,6 +12193,40 @@ void TestCallIndex() {
   // ADD X17,X7,#1; ADD W9,W17,#2; ADD X0,X17,X9; RET.
   constexpr std::uint8_t sparse_outputs[] = {
       0xf1, 4, 0, 0x91, 0x29, 0x0a, 0, 0x11, 0x20, 2, 9, 0x8b, 0xc0, 3, 0x5f, 0xd6};
+  // A multi-result signature must not consume independent effect facts.
+  // Withdraw each subset at the leaf, then observe the tail and its caller.
+  static thread_local unsigned withdrawn;
+  constexpr auto observe_multiple = [](const native::Flow& flow, const native::Target& machine,
+                                       native::detail::CallEffects& effects) {
+    incoming = effects.guarantees;
+    auto result = native::detail::Solve<abi::Aapcs64>(flow, machine, effects);
+    if (flow.calls.empty()) {
+      if (withdrawn & 1) effects.guarantees.Revoke(Guarantee::kNoMemoryRead);
+      if (withdrawn & 2) effects.guarantees.Revoke(Guarantee::kNoMemoryWrite);
+      if (withdrawn & 4) effects.guarantees.Revoke(Guarantee::kTerminates);
+    }
+    return result;
+  };
+  for (unsigned mask = 0; mask != 8; ++mask) {
+    const Function chain[] = {
+        {VirtualAddress{0}, Evidence::kDefinedFunction, {}, call, {}},
+        {VirtualAddress{16}, Evidence::kDefinedFunction, {}, tail, {}},
+        {VirtualAddress{32}, Evidence::kDefinedFunction, {}, sparse_outputs, {}}};
+    const native::CallIndex index(chain, native::AddressModel::kFixed, target, observe_multiple);
+    auto check = [&] {
+      withdrawn = mask;
+      const auto caller = std::get<Source>(index.Recover(0));
+      CHECK(incoming.NoAbruptExit());
+      CHECK(incoming.Proves(Guarantee::kNoMemoryRead) == !(mask & 1));
+      CHECK(incoming.Proves(Guarantee::kNoMemoryWrite) == !(mask & 2));
+      CHECK(incoming.Proves(Guarantee::kTerminates) == !(mask & 4));
+      CheckStatefulCallResult(caller, 64, "compute_1(input7, s.x9, s.x17);");
+      return caller.text;
+    };
+    auto reader = std::async(std::launch::async, check);
+    const auto first = check();
+    CHECK(first == reader.get() && first == check());
+  }
   {
     Function chain[] = {
         {VirtualAddress{0}, Evidence::kDefinedFunction, {}, call, {}},

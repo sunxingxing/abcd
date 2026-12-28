@@ -1237,8 +1237,17 @@ class CallIndex {
     std::uint32_t payload = 0;
 
     Published(Summary status = Summary::kUnknown) : state(static_cast<std::uint8_t>(status)) {}
-    // Precise single-result signatures reserve bits 3 and 7. Multiple
-    // results occupy every spare bit, so omit the optional guarantees.
+    // Only computed stores can also set both shape bits. Their odd
+    // status distinguishes them from the even multi-result encoding.
+    // The primary register is never an extra output, so its bit in
+    // the output mask is available without restricting register numbers.
+    static_assert((static_cast<unsigned>(Summary::kSingleStore) & 1u) == 1u);
+    static constexpr std::uint8_t multi_no_read = 2, multi_no_write = 4;
+    bool MultipleResults() const {
+      return (shape & (present | multiple)) == (present | multiple) && !(state & 1u);
+    }
+    std::uint32_t PrimaryBit() const { return std::uint32_t{1} << (shape & 31u); }
+    // Precise single-result signatures reserve bits 3 and 7.
     bool HasBodyBits() const {
       return Status() == Summary::kPrivateNoAbrupt &&
              (shape & (present | multiple)) != (present | multiple);
@@ -1250,7 +1259,13 @@ class CallIndex {
     Published WithGuarantees(ir::CallContract facts) const {
       using G = ir::CallGuarantee;
       auto result = *this;
-      if (Status() == Summary::kPrivate) {
+      if (MultipleResults()) {
+        result.state &= ~(multi_no_read | multi_no_write);
+        result.payload &= ~PrimaryBit();
+        if (facts.Proves(G::kNoMemoryRead)) result.state |= multi_no_read;
+        if (facts.Proves(G::kNoMemoryWrite)) result.state |= multi_no_write;
+        if (facts.Proves(G::kTerminates)) result.payload |= PrimaryBit();
+      } else if (Status() == Summary::kPrivate) {
         result.state &= ~(no_throw | no_fault | no_read | no_write);
         if (facts.Proves(G::kNoThrow)) result.state |= no_throw;
         if (facts.Proves(G::kNoFault)) result.state |= no_fault;
@@ -1278,6 +1293,7 @@ class CallIndex {
       return result;
     }
     Summary Status() const {
+      if (MultipleResults()) return Summary::kPrivateNoAbrupt;
       return static_cast<Summary>(state & ((1u << status_bits) - 1));
     }
     // Project only guarantees of the closed summary. A validated normal
@@ -1289,7 +1305,11 @@ class CallIndex {
         case Summary::kPrivateNoAbrupt:
           facts.Establish(G::kNoThrow);
           facts.Establish(G::kNoFault);
-          if (HasBodyBits()) {
+          if (MultipleResults()) {
+            if (state & multi_no_read) facts.Establish(G::kNoMemoryRead);
+            if (state & multi_no_write) facts.Establish(G::kNoMemoryWrite);
+            if (payload & PrimaryBit()) facts.Establish(G::kTerminates);
+          } else if (HasBodyBits()) {
             if (state & no_read) facts.Establish(G::kNoMemoryRead);
             if (state & non_abrupt_no_write) facts.Establish(G::kNoMemoryWrite);
             if (state & finite) facts.Establish(G::kTerminates);
@@ -1469,6 +1489,7 @@ class CallIndex {
         return result;
       }
       const auto code = outputs ? detail::PackedInputs::Encode(scalar) : scalar.inputs;
+      if (outputs) result.state = 0;  // No optional guarantees before WithGuarantees.
       result.inputs = static_cast<std::uint16_t>(code);
       result.state |= static_cast<std::uint8_t>((code >> 16) << status_bits);
       result.payload = outputs ? outputs : scalar.wide_inputs;
@@ -1542,7 +1563,7 @@ class CallIndex {
         return;
       }
       if (!(shape & present)) return;
-      const auto outputs = (shape & multiple) ? payload : 0u;
+      const auto outputs = MultipleResults() ? payload & ~PrimaryBit() : 0u;
       artifact::ScalarInterface scalar{};
       if (outputs) {
         const auto code = inputs | (static_cast<unsigned>(state >> status_bits) << 16);
