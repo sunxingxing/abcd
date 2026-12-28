@@ -1441,7 +1441,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     }
     // Ordinary calls still need a footprint proof in the caller's ABI
     // state at every reachable visit, before attaching any local syntax.
-    caller.effects.guarantees = {};
+    caller.effects.guarantees.Intersect(proof.abi.Contract());
     proof.Attach(caller.effects, site);
     caller.effects.state_calls.back().parameter_writes = ranges;
     return true;
@@ -1534,7 +1534,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         auto& footprint = frame.effects.parameter_writes;
         const bool bounded = proof.Status() == Summary::kTailWriter &&
             footprint.inputs && footprint.inputs == proof.StatefulWrites();
-        const auto attached = publish(frame.id, proof, writer, UINT32_MAX,
+        const auto attached = publish(frame.id, proof.WithGuarantees(frame.effects.guarantees), writer, UINT32_MAX,
                                       bounded ? std::move(footprint.groups) : std::vector<ParameterWriteRanges>{});
         if (!current) {
           output.emplace(std::move(result));
@@ -1555,7 +1555,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         frame.effects.local_stack_transfers &&
         !frame.effects.table && std::holds_alternative<Source>(result);
     if (current && leaf_writer) {
-      publish(frame.id, {Summary::kLeafWriter});
+      publish(frame.id, Published{Summary::kLeafWriter}.WithGuarantees(frame.effects.guarantees));
       frames.resize(current - 1);
       auto& caller = at(parent);
       return attach_leaf_writer(caller, caller.flow.calls[caller.cursor - 1]);

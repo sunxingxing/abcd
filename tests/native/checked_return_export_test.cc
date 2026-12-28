@@ -386,10 +386,33 @@ Files Export(const string& cli, const string& image, const Examples& examples, b
                 rows.emplace(name, row).second, row.dump());
   }
   manifest.erase("entries");
+  std::set<string> paths{"manifest.json"};
+  // The fixed-image fixtures have unique entries. Dispatch artifacts
+  // belong to the directory manifest, not the CLI summary.
+  std::size_t adapters = 0;
+  bool chainable = true;
+  for (const auto& [name, row] : rows) {
+    if (!row.contains("open_adapter")) continue;
+    ++adapters;
+    chainable &= row.at("semantic_verification").at("call_boundary").at("resume_proof") != "unverified";
+  }
+  if (adapters) {
+    const auto& dispatch = manifest.at("open_dispatch");
+    Require(dispatch.at("entries") == adapters && dispatch.at("path") == "open_dispatch.inc" &&
+            dispatch.at("miss") == "unchanged_state" && dispatch.contains("chain") == chainable,
+            dispatch.dump());
+    paths.insert("open_dispatch.inc");
+    if (chainable) {
+      const auto& chain = dispatch.at("chain");
+      Require(chain.at("path") == "open_chain.inc" && chain.at("termination") == "unproved" &&
+              chain.at("abrupt") == "propagate", chain.dump());
+      paths.insert("open_chain.inc");
+    }
+    manifest.erase("open_dispatch");
+  }
   Require(manifest == report && rows.size() == examples.size() &&
               report.at("functions") == examples.size(), manifest.dump() + " vs " + report.dump());
 
-  std::set<string> paths{"manifest.json"};
   for (const auto& test : examples) {
     const auto& row = rows.at(test.name);
     const auto id = row.at("id").get<string>();

@@ -343,6 +343,14 @@ void CallbackArguments(const Tools& tools, bool big) {
       Function("pass_unknown", "adr x2,first_target\nbl missing\nadr x2,unknown_shape\nbl missing\nret") +
       Function("pass_table", "adrp x8,table\nadd x8,x8,:lo12:table\nldr x2,[x8,x1,lsl #3]\nbl table_only\nret") +
       Function("dispatch", "stp x29,x30,[sp,#-16]!\nmov x9,x2\nblr x9\nldp x29,x30,[sp],#16\nret") +
+      Function("write_only", "str w1,[x0,#4]\nret") +
+      Function("forward_writer", "b write_only") +
+      Function("forward_dispatch", "stp x29,x30,[sp,#-16]!\nblr x2\nldp x29,x30,[sp],#16\nret") +
+      Function("seed_forward", "adr x2,forward_writer\nbl forward_dispatch\nret") +
+      Function("write_dispatch", "stp x29,x30,[sp,#-16]!\nblr x2\nldp x29,x30,[sp],#16\nret") +
+      Function("read_or_write", "stp x29,x30,[sp,#-16]!\nblr x2\nldp x29,x30,[sp],#16\nret") +
+      Function("seed_write", "adr x2,write_only\nbl write_dispatch\nret") +
+      Function("seed_either", "adr x2,write_only\nbl read_or_write\nadr x2,first_target\nbl read_or_write\nret") +
       Function("via_address", "adr x2,first_target\nbl dispatch\nadr x2,second_target\nbl dispatch\nret") +
       Function("via_data", "adrp x8,slot\nldr x2,[x8,:lo12:slot]\nbl dispatch\nret") +
       Function("wrong_input", "adr x1,first_target\nbl dispatch\nret") +
@@ -416,6 +424,22 @@ void CallbackArguments(const Tools& tools, bool big) {
   const auto& first = rows.at("first_target").at("id");
   const auto& second = rows.at("second_target").at("id");
   const auto& guarded = dispatch.at("guarded_dispatch");
+  for (const auto* name : {"write_dispatch", "forward_dispatch", "read_or_write"}) {
+    const auto& row = rows.at(name);
+    Require(row.contains("guarded_dispatch"), row.dump());
+    const auto& guard = row.at("guarded_dispatch");
+    const auto& facts = guard.at("matched_target_guarantees");
+    const bool only_writer = std::string_view(name) != "read_or_write";
+    Require(guard.at("targets").size() == (only_writer ? 1 : 2) &&
+            !guard.at("exhaustive").get<bool>() && guard.at("unknown_target") == "incomplete_before" &&
+            guard.at("check_sp") == true && guard.at("invalid_return") == "incomplete_return" &&
+            guard.at("checked_registers") == Json::array({29, 30}) &&
+            std::count(facts.begin(), facts.end(), "no_memory_read") == int(only_writer) &&
+            std::count(facts.begin(), facts.end(), "no_throw") == 1 &&
+            std::count(facts.begin(), facts.end(), "no_memory_write") == 0 &&
+            std::count(facts.begin(), facts.end(), "no_fault") == 0 &&
+            std::count(facts.begin(), facts.end(), "preserves_caller_frame") == 0, guard.dump());
+  }
   const auto& guarantees = guarded.at("matched_target_guarantees");
   Require(guarded.at("exhaustive") == false && guarded.at("unknown_target") == "incomplete_before" &&
           std::count(guarantees.begin(), guarantees.end(), "return_convention") == 1 &&

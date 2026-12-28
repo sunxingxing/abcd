@@ -1215,8 +1215,7 @@ class CallIndex {
     // This state bit is free only on closed readers and stateful bodies.
     // Scalar summaries use the same bit as part of their input encoding.
     static constexpr std::uint8_t untouched_saved = 1u << status_bits;
-    // kPrivate never carries a packed scalar input code or a store base.
-    // Other statuses own these bits and must not be decoded as exclusions.
+    // Only shapes accepted by HasEffectBits can store these exclusions.
     static constexpr std::uint8_t no_throw = 1u << (status_bits + 1);
     static constexpr std::uint8_t no_fault = 1u << (status_bits + 2);
     bool TracksPreservedWrites() const {
@@ -1256,6 +1255,19 @@ class CallIndex {
     static constexpr std::uint8_t no_write = 0x80;
     static constexpr std::uint8_t non_abrupt_no_write = 0x10;
     static constexpr std::uint8_t finite = 0x20;
+    bool HasEffectBits() const {
+      switch (Status()) {
+        case Summary::kPrivate:
+        case Summary::kLeafWriter:
+        case Summary::kTailWriter:
+          return true;
+        case Summary::kSingleStore:
+          // Computed stores use the entire high state for base and width.
+          return shape == address_shape || shape == offset_store_shape || shape == extended_shape;
+        default:
+          return false;
+      }
+    }
     Published WithGuarantees(ir::CallContract facts) const {
       using G = ir::CallGuarantee;
       auto result = *this;
@@ -1265,7 +1277,7 @@ class CallIndex {
         if (facts.Proves(G::kNoMemoryRead)) result.state |= multi_no_read;
         if (facts.Proves(G::kNoMemoryWrite)) result.state |= multi_no_write;
         if (facts.Proves(G::kTerminates)) result.payload |= PrimaryBit();
-      } else if (Status() == Summary::kPrivate) {
+      } else if (HasEffectBits()) {
         result.state &= ~(no_throw | no_fault | no_read | no_write);
         if (facts.Proves(G::kNoThrow)) result.state |= no_throw;
         if (facts.Proves(G::kNoFault)) result.state |= no_fault;
@@ -1301,6 +1313,12 @@ class CallIndex {
     ir::CallContract Contract() const {
       using G = ir::CallGuarantee;
       ir::CallContract facts;
+      if (HasEffectBits()) {
+        if (state & no_throw) facts.Establish(G::kNoThrow);
+        if (state & no_fault) facts.Establish(G::kNoFault);
+        if (state & no_read) facts.Establish(G::kNoMemoryRead);
+        if (state & no_write) facts.Establish(G::kNoMemoryWrite);
+      }
       switch (Status()) {
         case Summary::kPrivateNoAbrupt:
           facts.Establish(G::kNoThrow);
@@ -1318,10 +1336,6 @@ class CallIndex {
           facts.Establish(G::kReturnConvention);
           break;
         case Summary::kPrivate:
-          if (state & no_throw) facts.Establish(G::kNoThrow);
-          if (state & no_fault) facts.Establish(G::kNoFault);
-          if (state & no_read) facts.Establish(G::kNoMemoryRead);
-          if (state & no_write) facts.Establish(G::kNoMemoryWrite);
           facts.Establish(G::kPreservesCallerFrame);
           [[fallthrough]];
         case Summary::kSingleStore:
