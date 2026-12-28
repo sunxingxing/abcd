@@ -821,7 +821,15 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
         Require(projected || !view.contains("input_origins"), view.dump());
         if (view.contains("pre_transfer_values")) {
           const auto& values = view.at("pre_transfer_values");
-          Require(!projected && values.size() > 1, view.dump());
+          Require(!projected && !values.empty(), view.dump());
+          if (values.size() == 1) {
+            const auto& load = values.front();
+            Require(load.at("evaluation") == "definition" &&
+                    load.at("expression").get<string>().starts_with(
+                        "at(+" + load.at("definition_offset").dump() + ", read_") &&
+                    (!view.contains("target_register") ||
+                     view.at("target_register") != load.at("register")), view.dump());
+          }
           string expected = "site=+" + view.at("byte_offset").dump() + "); // pre-transfer state only: ";
           std::set<unsigned> seen;
           for (const auto& value : values) {

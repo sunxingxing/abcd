@@ -53,6 +53,10 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("caller", "bl opaque\ncbz w0,1f\nstr w0,[x3]\n1: ret") +
       Function("prepared", "blr x3\nmov x0,x19\nmov w2,#7\nbl opaque\nret") +
       Function("dynamic_slots", "mov w0,#5\nmov x2,#7\nblr x4\nblr x5\nret") +
+      Function("one_load", "ldr x0,[sp,#8]\nstr x7,[sp,#8]\nblr x9\nblr x9\nret") +
+      Function("one_target", "ldr x0,[sp,#8]\nblr x0\nret") +
+      Function("one_replaced", "ldr x0,[sp,#8]\nmov w0,#4\nblr x9\nret") +
+      Function("one_join", "cbz x7,1f\nldr x0,[sp,#8]\n1: blr x9\nret") +
       Function("memory_slots", "ldr w0,[sp,#8]\nstr w7,[sp,#8]\nldr w1,[sp,#8]\nblr x9\nblr x9\nret") +
       Function("direct_slots", "ldrsw x0,[x8,#4]\nmov x8,#1\nmov w2,#7\nbl opaque\nret") +
       Function("merged_slots", "cbz w3,1f\nldr w0,[sp,#8]\nb 2f\n1: ldr w0,[sp,#8]\n2: mov w2,#9\nblr x9\nret") +
@@ -128,6 +132,15 @@ void ReadingControl(const Tools& tools, bool big) {
           !rows.at("dynamic_slots").at("call_summary").at("calls").front().contains("pre_transfer_values"),
           dynamic_calls.dump());
   const auto mixed = body("dynamic_mix");
+  const auto one = body("one_load");
+  const auto& events = rows.at("one_load").at("reading").at("calls");
+  Require(one.find("site=+8); // pre-transfer state only: reg[0]:64=at(+0, read_u64(s.sp + 8ull))") !=
+              string::npos && events.front().at("pre_transfer_values").size() == 1 &&
+          !events.front().contains("entry_interface") && !events.front().contains("input_origins") &&
+          !events.back().contains("pre_transfer_values") &&
+          !rows.at("one_load").at("call_summary").at("calls").front().contains("pre_transfer_values"), one);
+  for (auto name : {"one_target", "one_replaced", "one_join"})
+    Require(body(name).find("pre-transfer state") == string::npos, body(name));
   const auto memory = body("memory_slots");
   const auto& loads = rows.at("memory_slots").at("reading").at("calls");
   Require(memory.find("reg[0]:32=at(+0, read_u32(s.sp + 8ull)), "

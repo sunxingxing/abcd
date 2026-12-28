@@ -439,9 +439,13 @@ std::string ReadingState(Json& edge, std::span<const artifact::ReadingInput> inp
            (input.evaluation == Evaluation::kImmutable || input.evaluation == Evaluation::kMemoryRead) &&
            !input.expression.empty();
   };
-  // A single assignment already spells out the transfer in the body.
+  // One observed load can be separated from the transfer by an aliasing
+  // write. Keep its evaluation site. A lone target is already explicit.
   const auto first = std::ranges::find_if(inputs, available);
-  if (first == inputs.end() || std::find_if(first + 1, inputs.end(), available) == inputs.end())
+  if (first == inputs.end()) return {};
+  if (std::find_if(first + 1, inputs.end(), available) == inputs.end() &&
+      (first->evaluation != Evaluation::kMemoryRead ||
+       (edge.contains("target_register") && edge.at("target_register") == first->reg)))
     return {};
   std::string text;
   for (const auto& input : inputs) {

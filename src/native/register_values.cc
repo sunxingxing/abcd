@@ -2798,26 +2798,14 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         while (next_reading < calls.size() && calls[next_reading].offset < offset) ++next_reading;
         if (next_reading < calls.size() && calls[next_reading].offset == offset) {
           auto mask = convention.inputs & static_cast<std::uint32_t>(available.core);
-          // Unresolved calls only consume grouped observations. Delay
-          // allocating a row until a second reaching definition exists.
-          bool grouped = !calls[next_reading].function;
-          if (grouped && std::has_single_bit(mask)) mask = 0;
-          Id pending = absent;
-          unsigned pending_reg = 0;
+          // Even a lone slot can carry a load made before an aliasing
+          // write. Keep its definition until the reading projection can
+          // distinguish that observation from a simple assignment.
           for (; mask; mask &= mask - 1) {
             const unsigned reg = std::countr_zero(mask);
             // Do not create a Phi solely to describe a possible argument.
             const auto id = Slot(block, reg);
             if (id == absent || id <= zero) continue;
-            if (grouped) {
-              if (pending == absent) {
-                pending = id;
-                pending_reg = reg;
-                continue;
-              }
-              snapshots.emplace_back(static_cast<Id>(i), pending_reg, pending);
-              grouped = false;
-            }
             snapshots.emplace_back(static_cast<Id>(i), reg, id);
           }
         }
@@ -4627,6 +4615,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   std::uint32_t seen_bases = 0, observed_bases = 0, forwarded = 0;
   std::uint32_t repeated_reads = 0, response_operands = 0;
   std::uint32_t wide_loads = 0;
+  std::uint32_t slot_loads = 0;
   std::uint32_t literal_writers = 0, result_copies = 0;
   std::uint32_t copied_inputs = 0;
   std::uint32_t copied_registers = 0;
@@ -4671,7 +4660,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     if (!local_inputs && layout && layout->reading_origins &&
         (op.op == Op::kCall || op.op == Op::kTailCall)) {
       const auto prepared = written & convention.inputs;
-      if (std::popcount(prepared) > 1) consumed |= prepared;
+      if ((prepared & slot_loads) || std::popcount(prepared) > 1) consumed |= prepared;
     }
     has_integer_seed |= SeedsIntegerFacts(op);
     RecordIntegerOperands(plan, flow.graph.size(), i, op, roles, UINT64_MAX);
@@ -4759,6 +4748,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       }
       if (effect.defines) {
         const auto bit = std::uint32_t{1} << op.dst;
+        if (layout && layout->reading_origins && op.ScalarOffsetRead()) slot_loads |= bit;
         repeated |= written & bit;
         written |= bit;
       }
