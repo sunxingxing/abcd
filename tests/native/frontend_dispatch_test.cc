@@ -776,6 +776,12 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("reply_slot", "blr x3\nldur x8,[sp,#-8]\nsub x4,x0,x8\nret") +
       Function("slot_kill", "blr x3\nmov x0,x2\nldr w8,[sp,#12]\nadd w4,w8,w0\nret") +
       Function("slot_index", "blr x3\nldr x8,[sp,x1]\nsub x4,x0,x8\nret") +
+      Function("slot_stride", "blr x3\nldr w8,[sp,#12]\nadd x4,x5,x8,lsl #2\n"
+               "str w6,[x7]\nldr w8,[sp,#12]\nsub x4,x4,x8,lsl #3\nret") +
+      Function("slot_product", "blr x3\nldr w8,[sp,#12]\nmul w4,w8,w6\nret") +
+      Function("stride_overwrite", "blr x3\nldr w8,[sp,#12]\nmov x8,x2\nadd x4,x5,x8,lsl #2\nret") +
+      Function("stride_join", "blr x3\nldr w8,[sp,#12]\ncbz w2,1f\nmov x8,x2\n"
+               "1: add x4,x5,x8,lsl #2\nret") +
       Function("reply_target", "blr x3\nblr x0\nret") +
       Function("lost_target", "ldr x8,[sp,#16]\nblr x3\nblr x8\nret") +
       Function("narrow_target", "ldr w8,[sp,#16]\nblr x8\nret") +
@@ -1777,6 +1783,54 @@ int main() {
   Require(reply_slot.find("x0_after_call1 - sp_minus_8_read2") != string::npos, reply_slot);
   Require(read_view("slot_kill").find("_after_call") == string::npos, read_view("slot_kill"));
   Require(read_view("slot_index").find("sp_plus_") == string::npos, read_view("slot_index"));
+  const auto stride = read_view("slot_stride"), slot_product = read_view("slot_product");
+  Require(stride.find("sp_plus_12_read2") != string::npos &&
+          stride.find("sp_plus_12_read5") != string::npos, stride);
+  Require(slot_product.find("sp_plus_12_read2") != string::npos, slot_product);
+  for (const auto* name : {"stride_overwrite", "stride_join"})
+    Require(read_view(name).find("sp_plus_12_read2") == string::npos, read_view(name));
+  Write("stride.cc", R"(
+using u32 = unsigned;
+using u64 = unsigned long long;
+unsigned step, fault;
+struct State {
+  u64 x3=9,x4=0,x5=100,x6=7,x7=268,x8=0,x30=1,sp=128;
+  u32 length=3;
+  template<unsigned bits> u64 load_le(u64 address, bool stack, bool) {
+    if (!stack || address != 268 || bits != 32 || (step != 1 && step != 3)) throw 1;
+    if (step == fault) throw 2;
+    ++step;
+    return length;
+  }
+  template<unsigned bits> void store_le(u64 address, u64 value, bool stack, bool) {
+    if (step != 2 || stack || address != 268 || bits != 32 || x4 != 112 || x8 != 3) throw 3;
+    length=value;
+    ++step;
+  }
+};
+State normal_return_of(u64 target, State s, unsigned pc) {
+  if (step++ || pc || target != 9) throw 4;
+  s.sp=256;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (step++ != 4 || target != 1 || s.x4 != 56 || s.x8 != 7) throw 5;
+}
+void run(State s) {
+  unsigned site;
+)" + stride + R"(
+}
+int main() {
+  for (fault=1;fault<=5;fault+=2) {
+    step=0;
+    try { run({}); if (fault != 5 || step != 5) return 1; }
+    catch (int error) { if (error != 2 || fault != step) return 2; }
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "stride.cc", "-o", "stride.o"});
+  RunChecked({compiler, "stride.o", "-o", "stride"});
+  RunChecked({"./stride"});
   Write("slot_reply.cc", R"(
 using u32 = unsigned;
 using u64 = unsigned long long;

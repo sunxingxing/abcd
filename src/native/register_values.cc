@@ -3359,6 +3359,25 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           i + 1 < plan.size() && !flow_.graph[i + 1].leader && flow_.graph[i + 1].operation &&
           flow_.graph[i + 1].operation->op == Op::kConditional;
       const bool multiply = op.op == Op::kMultiplyAdd || op.op == Op::kMultiplySub;
+      // A scaled operand can be a fresh observation of the same slot on
+      // each use. Preserve its SSA identity, never forward by displacement.
+      if (origins && !op.immediate && !op.flags && op.GeneralData() &&
+          (multiply || ((op.op == Op::kAdd || op.op == Op::kSub) && op.distance))) {
+        const auto stack_input = [&](Id id) {
+          if (id <= zero) return false;
+          const auto& value = info[id];
+          return !value.count && value.first < plan.size() &&
+                 plan[value.first].destination == id &&
+                 flow_.graph[value.first].operation->StackOffsetRead();
+        };
+        if ((stack_input(binding.right) || (multiply && stack_input(binding.left))) &&
+            can_initialize()) {
+          name_input(binding.left);
+          name_input(binding.right);
+          name_input(binding.accumulator);
+          name_input(binding.destination);
+        }
+      }
       const bool scale = op.op == Op::kUnsignedField && op.bits == 64 &&
                          !op.field.source && op.field.destination;
       // Expose the word boundary before a wide scale. Keep arithmetic
