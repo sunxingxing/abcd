@@ -40,6 +40,19 @@ void DescribeIndex(Json& item, const artifact::AddressIndex& index) {
   item["stride_bytes"] = index.Stride();
 }
 
+Json DescribeGuarantees(const artifact::MatchedTargetGuarantees& facts) {
+  Json guarantees = Json::array();
+  if (facts.return_convention) guarantees.push_back("return_convention");
+  if (facts.preserves_caller_frame) guarantees.push_back("preserves_caller_frame");
+  if (facts.no_memory_read) guarantees.push_back("no_memory_read");
+  if (facts.no_memory_write) guarantees.push_back("no_memory_write");
+  if (facts.no_throw) guarantees.push_back("no_throw");
+  if (facts.no_fault) guarantees.push_back("no_fault");
+  if (facts.no_normal_return) guarantees.push_back("no_normal_return");
+  if (facts.terminates) guarantees.push_back("terminates");
+  return guarantees;
+}
+
 Json DescribeMember(const artifact::AddressMember& member) {
   Json item{{"displacement", member.displacement}, {"bits", member.bits},
             {"read", member.read}, {"write", member.write}};
@@ -1362,22 +1375,13 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               return fail("write_guarded_dispatch");
             Json targets = Json::array();
             for (const auto& target : body->targets)
-              targets.push_back({{"function", target.function}, {"address", target.address}});
-            const auto& facts = body->on_match;
-            Json guarantees = Json::array();
-            if (facts.return_convention) guarantees.push_back("return_convention");
-            if (facts.preserves_caller_frame) guarantees.push_back("preserves_caller_frame");
-            if (facts.no_memory_read) guarantees.push_back("no_memory_read");
-            if (facts.no_memory_write) guarantees.push_back("no_memory_write");
-            if (facts.no_throw) guarantees.push_back("no_throw");
-            if (facts.no_fault) guarantees.push_back("no_fault");
-            if (facts.no_normal_return) guarantees.push_back("no_normal_return");
-            if (facts.terminates) guarantees.push_back("terminates");
+              targets.push_back({{"function", target.function}, {"address", target.address},
+                                 {"on_match", DescribeGuarantees(target.on_match)}});
             auto& dispatch = entries.at(receiver)["guarded_dispatch"];
             dispatch = {
                 {"path", path}, {"offset", body->offset}, {"target_register", body->target_register},
                 {"targets", std::move(targets)}, {"exhaustive", body->exhaustive},
-                {"matched_target_guarantees", std::move(guarantees)}};
+                {"matched_target_guarantees", DescribeGuarantees(body->on_match)}};
             if (!body->exhaustive) dispatch["unknown_target"] = "incomplete_before";
             if (body->checked_registers) {
               dispatch["invalid_return"] = "incomplete_return";

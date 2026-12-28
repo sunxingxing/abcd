@@ -433,6 +433,19 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
             verification.at("checked_return") == row.contains("checked_return") &&
             verification.at("guarded_dispatch") == row.contains("guarded_dispatch") &&
             row.at("source_recovery").at("readability") == "unassessed", row.dump());
+    if (row.contains("guarded_dispatch")) {
+      const auto& guard = row.at("guarded_dispatch");
+      const auto& arms = guard.at("targets");
+      Require(!arms.empty(), name);
+      auto common = arms.front().at("on_match").get<std::set<string>>();
+      for (const auto& arm : arms) {
+        const auto local = arm.at("on_match").get<std::set<string>>();
+        Require(local.contains("return_convention") && local.size() == arm.at("on_match").size(), name);
+        std::erase_if(common, [&](const string& fact) { return !local.contains(fact); });
+      }
+      const auto& published = guard.at("matched_target_guarantees");
+      Require(common.size() == published.size() && common == published.get<std::set<string>>(), name);
+    }
     if (row.contains("refused"))
       Require(verification.at("refusal") == row.at("refused"), row.dump());
     if (row.contains("open_adapter")) {

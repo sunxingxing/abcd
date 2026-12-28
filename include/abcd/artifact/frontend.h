@@ -757,11 +757,6 @@ struct RecoveryEvidence {
   }
 };
 
-struct DispatchTarget {
-  std::size_t function;
-  std::uint64_t address;
-};
-
 // Applies to the selected callee only, after the target guard succeeds.
 // False means unknown. This is not a summary of the enclosing function.
 struct MatchedTargetGuarantees {
@@ -775,6 +770,13 @@ struct MatchedTargetGuarantees {
   bool terminates;
 };
 
+struct DispatchTarget {
+  std::size_t function;
+  std::uint64_t address;
+  // Scoped to equality with this address, never to the fallback.
+  MatchedTargetGuarantees on_match{};
+};
+
 struct GuardedDispatch {
   std::string text;
   std::size_t offset;
@@ -783,6 +785,7 @@ struct GuardedDispatch {
   std::uint32_t checked_registers = 0;
   std::vector<std::size_t> checked_dependencies;
   bool exhaustive = false;
+  // Intersection across all accepted arms, excluding unknown targets.
   MatchedTargetGuarantees on_match{};
 };
 

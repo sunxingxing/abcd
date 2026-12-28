@@ -559,6 +559,14 @@ void CallbackArguments(const Tools& tools, bool big) {
     const auto& guard = row.at("guarded_dispatch");
     const auto& facts = guard.at("matched_target_guarantees");
     const bool only_writer = std::string_view(name) != "read_or_write";
+    for (const auto& arm : guard.at("targets")) {
+      const auto& local = arm.at("on_match");
+      const bool reader = arm.at("address") == rows.at("first_target").at("va");
+      Require(std::count(local.begin(), local.end(), "no_memory_read") == int(!reader) &&
+              std::count(local.begin(), local.end(), "no_memory_write") == int(reader) &&
+              std::count(local.begin(), local.end(), "no_fault") == 0 &&
+              (!only_writer || local == facts), arm.dump());
+    }
     Require(guard.at("targets").size() == (only_writer ? 1 : 2) &&
             !guard.at("exhaustive").get<bool>() && guard.at("unknown_target") == "incomplete_before" &&
             guard.at("check_sp") == true && guard.at("invalid_return") == "incomplete_return" &&

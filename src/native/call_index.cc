@@ -827,6 +827,12 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   auto contract = [&](std::size_t id) {
     return summaries_[id].load(std::memory_order_acquire).Contract();
   };
+  auto describe = [](ir::CallContract facts) -> artifact::MatchedTargetGuarantees {
+    return {facts.Proves(Guarantee::kReturnConvention), facts.Proves(Guarantee::kPreservesCallerFrame),
+            facts.Proves(Guarantee::kNoMemoryRead), facts.Proves(Guarantee::kNoMemoryWrite),
+            facts.Proves(Guarantee::kNoThrow), facts.Proves(Guarantee::kNoFault),
+            facts.Proves(Guarantee::kNoNormalReturn), facts.Proves(Guarantee::kTerminates)};
+  };
   ir::CallAlternatives matched(ir::TargetEvidence::kCandidates);
   for (auto id : candidates) {
     const auto* address = unique_entry(id);
@@ -834,7 +840,7 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
     const auto facts = contract(id);
     if (!facts.Proves(Guarantee::kReturnConvention)) continue;
     matched.Include(facts);
-    targets.push_back({id, address->value});
+    targets.push_back({id, address->value, describe(facts)});
   }
   if (targets.empty()) return {};
   std::ranges::sort(targets, {}, &artifact::DispatchTarget::address);
@@ -902,11 +908,7 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   const bool exhaustive = !effects.dispatch_targets.NeedsFallback();
   return artifact::GuardedDispatch{
       std::move(source->text), offset, op.left, std::move(targets), checks, std::move(dependencies),
-      exhaustive, {common.Proves(Guarantee::kReturnConvention),
-                   common.Proves(Guarantee::kPreservesCallerFrame),
-                   common.Proves(Guarantee::kNoMemoryRead), common.Proves(Guarantee::kNoMemoryWrite),
-                   common.Proves(Guarantee::kNoThrow), common.Proves(Guarantee::kNoFault),
-                   common.Proves(Guarantee::kNoNormalReturn), common.Proves(Guarantee::kTerminates)}};
+      exhaustive, describe(common)};
 }
 
 artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& flow,
