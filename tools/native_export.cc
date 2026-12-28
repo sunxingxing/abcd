@@ -374,6 +374,44 @@ Json DescribeIntegerInterface(const artifact::ScalarInterface& signature,
           {"result_register", signature.result_register},
           {"result_bits", signature.result_bits}};
 }
+// Join only completed, image-local report rows. This is a cross-reference
+// to the callee's projection, never an executable contract for the caller.
+void DescribeReadingEntry(Json& edge, const Json& callee, std::string& notes) {
+  if (!callee.contains("source") || edge.at("transfer_resolution") != "exact" ||
+      edge.at("implementation") != "local_entry" || edge.contains("link_symbol") ||
+      edge.contains("conditional_transfer")) return;
+  const bool stateful = callee.contains("stateful_interface");
+  const auto key = stateful ? "stateful_interface" : "scalar_projection";
+  if (!callee.contains(key)) return;
+  const auto& shape = callee.at(key);
+  edge["entry_interface"] = key;
+  if (notes.empty())
+    notes = "\n// Local entry projections only. Register widths describe the recovered helpers.\n"
+            "// State and effects remain explicit. & denotes a register slot, not a pointer.\n";
+  notes += "// +";
+  notes += std::to_string(edge.at("byte_offset").get<std::size_t>());
+  notes += ' ';
+  notes += callee.at("id").get_ref<const std::string&>();
+  notes += '(';
+  auto slot = [&](const Json& number, const Json& bits) {
+    notes += "reg[";
+    notes += std::to_string(number.get<unsigned>());
+    notes += "]:";
+    notes += std::to_string(bits.get<unsigned>());
+  };
+  bool separated = stateful;
+  if (stateful) notes += "state";
+  for (const auto& input : shape.at("inputs")) {
+    if (separated) notes += ", ";
+    if (input.value("aliases_state_slot", false)) notes += '&';
+    slot(input.at("register"), input.at("bits"));
+    separated = true;
+  }
+  notes += ") on normal return -> ";
+  slot(shape.at("result_register"), shape.at("result_bits"));
+  notes += '\n';
+}
+
 Json DescribeModule(const artifact::ModuleInfo& module) {
   Json symbols = Json::array();
   for (const auto& symbol : module.undefined_symbols) {
@@ -997,11 +1035,16 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           verification["recompilation"] = "unassessed";
           levels.at(level) = levels.at(level).get<std::size_t>() + 1;
           if (!entry.contains("reading")) continue;
+          std::string notes;
           for (auto& edge : entry.at("reading").at("calls")) {
             if (!edge.contains("function")) continue;
             const auto& callee = entries.at(edge.at("function").get<std::size_t>());
             if (callee.contains("refused")) edge["target_refusal"] = callee.at("refused");
+            else DescribeReadingEntry(edge, callee, notes);
           }
+          if (!notes.empty() &&
+              !Write(*output / entry.at("reading").at("path").get<std::string>(), notes, std::ios::app))
+            return fail("write_reading_entries");
         }
         report["recovery_levels"] = std::move(levels);
         report["written"] = emitted;

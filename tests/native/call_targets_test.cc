@@ -54,6 +54,10 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("cycle", "bl cycle\nbl opaque\nret") +
       Function("outside", "bl unnamed\nret") +
       Function("jump", "br x1") +
+      Function("before_leaf", "blr x3\nbl sum_leaf\nret") +
+      Function("sum_leaf", "add w0,w0,w2\nret") +
+      Function("after_leaf", "blr x3\nbl sum_leaf\nret") +
+      Function("tail_leaf", "blr x3\nb sum_leaf") +
       Function("ordinary", "mov w0,#7\nret") +
       "unnamed:\n  ret\n";
   Link("reading", program, big);
@@ -69,6 +73,20 @@ void ReadingControl(const Tools& tools, bool big) {
     return cli_fixture::Read(fs::path(output) / reading.at("path").get<string>());
   };
   const auto child = body("opaque");
+  const auto& leaf = rows.at("sum_leaf");
+  Require(leaf.contains("source") && leaf.contains("scalar_projection"), leaf.dump());
+  for (auto name : {"before_leaf", "after_leaf", "tail_leaf"}) {
+    const auto& row = rows.at(name);
+    const auto& edges = row.at("reading").at("calls");
+    Require(edges.size() == 2 && !edges.front().contains("entry_interface") &&
+            edges.back().value("entry_interface", "") == "scalar_projection" &&
+            !row.at("call_summary").at("calls").back().contains("entry_interface"), row.dump());
+    const auto text = body(name);
+    Require(text.find("// +4 " + leaf.at("id").get<string>() +
+                      "(reg[0]:32, reg[2]:32) on normal return -> reg[0]:32") != string::npos, text);
+  }
+  Require(body("before_leaf") == body("after_leaf"), "callee order affected reading");
+  Require(body("caller").find("Local entry projections") == string::npos, "refused target projected");
   Require(child.find("normal_return_of(s.x1") < child.find("s.store_") &&
           child.find("s.store_") < child.find("return_to(s.x30"), child);
   const auto caller = body("caller");

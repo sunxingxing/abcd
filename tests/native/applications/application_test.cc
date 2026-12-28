@@ -669,6 +669,21 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
       for (std::size_t i = 0; i < calls.size(); ++i) {
         const auto& call = calls.at(i);
         const auto& view = row.at("reading").at("calls").at(i);
+        Require(!call.contains("entry_interface"), "reading evidence leaked into summary");
+        const auto* entry = call.contains("function")
+            ? &manifest.at("entries").at(call.at("function").get<std::size_t>()) : nullptr;
+        const bool projected = entry && entry->contains("source") &&
+            (entry->contains("scalar_projection") || entry->contains("stateful_interface")) &&
+            call.at("transfer_resolution") == "exact" && call.at("implementation") == "local_entry" &&
+            !call.contains("link_symbol") && !call.contains("conditional_transfer");
+        Require(projected == view.contains("entry_interface"), view.dump());
+        if (projected) {
+          const auto id = entry->at("id").get<string>();
+          const auto key = entry->contains("stateful_interface") ? "stateful_interface" : "scalar_projection";
+          const auto& text = row.at("reading_text").get_ref<const string&>();
+          Require(view.at("function") == call.at("function") && view.at("entry_interface") == key &&
+                  Count(text, "// +" + view.at("byte_offset").dump() + " " + id + "(") == 1, view.dump());
+        }
         Require(call.value("candidate_group", "") == view.value("candidate_group", ""), name);
         if (!call.contains("candidate_group")) continue;
         ++linked;
