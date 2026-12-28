@@ -1326,6 +1326,34 @@ void TestOpenOperandEvidence() {
   const auto decode = [](std::uint32_t word) {
     return std::get<native::Operation>(arm64::Baseline(word, 0));
   };
+  for (unsigned vector : {0u, 1u}) for (unsigned kind : {0u, 1u, 2u}) {
+    for (int delta : {-1048576, -4, 0, 4, 1048572}) {
+      constexpr std::uint64_t pc = 0x200000;
+      const auto word = 0x18000000u | (kind << 30) | (vector << 26) |
+                        ((std::uint32_t(delta / 4) & 0x7ffffu) << 5) | 31u;
+      auto op = decode(word);
+      CHECK(op.op == native::Op::kRelativeLoad && op.displacement == delta);
+      op.op = native::Op::kLoad;
+      op.value = pc + static_cast<std::uint64_t>(delta);
+      op.displacement = 0;
+      CHECK(!op.PlainDataTransfer() && arm64::OpenMemoryOrder::Supports(op));
+      CHECK(arm64::OpenStateChecks::NeedsVectorAccess(op) == bool(vector));
+      CHECK(MatchesStateStep(word, op, pc));
+      CHECK(!MatchesStateStep(word, op));
+      CHECK(!MatchesStateStep(word, op, pc + 4));
+      CHECK(!MatchesStateStep(word | 0xc0000000u, op, pc));
+      for (unsigned bit : {0u, 5u, 23u, 26u, 30u, 31u})
+        CHECK(!MatchesStateStep(word ^ (1u << bit), op, pc));
+      op.memory.sign = !op.memory.sign;
+      CHECK(!MatchesStateStep(word, op, pc));
+      op.memory.sign = !op.memory.sign;
+      op.symbolic_pc = true;
+      CHECK(!MatchesStateStep(word, op, pc));
+      op.symbolic_pc = false;
+      op.memory.stack = true;
+      CHECK(!MatchesStateStep(word, op, pc));
+    }
+  }
   // Flip a semantic field while retaining the previously selected operation.
   for (auto word : {0x5ac00020u, 0xdac00020u, 0x5ac00420u, 0xdac00420u, 0x5ac00820u,
                     0xdac00820u, 0xdac00c20u, 0x5ac01020u, 0xdac01020u, 0x5ac01420u, 0xdac01420u}) {

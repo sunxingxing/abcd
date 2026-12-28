@@ -387,7 +387,9 @@ void RedirectedCalls(const string& cli, const string& compiler) {
   Assemble("redirect", Function("origin", "mov x5,x30\nblr x3\nmov x0,#99\nret") +
       Function("divert", "mov x19,#23\nstr x19,[x1]\nadr x3,reply\nadr x8,landing\nbr x8") +
       Function("landing", "mov x6,x30\nblr x3\nmov x7,x30\nldr x0,[x2]\nadd x0,x0,x19\n"
-               "bfi x0,x19,#8,#8\nsbfx w0,w0,#0,#13\nsbfiz x0,x0,#2,#13\nmov x30,x5\nret") +
+               "bfi x0,x19,#8,#8\nsbfx w0,w0,#0,#13\nsbfiz x0,x0,#2,#13\n"
+               "ldr x8,.Ldelta\nadd x0,x0,x8\nmov x30,x5\nret") +
+      ".balign 8\n.Ldelta:\n.quad 37\n" +
       Function("reply", "mov x8,x30\nmov x30,#123\nadd x19,x19,#4\nbr x8") +
       Function("unchecked", "blr x3\nextr x0,x0,x1,#9\nret") +
       Function("entry", "sub sp,sp,#48\nmov x1,sp\nmov x2,sp\nadr x3,divert\n"
@@ -416,9 +418,15 @@ void RedirectedCalls(const string& cli, const string& compiler) {
   Write("redirect.cc", "#include <cstdio>\nusing u32 = unsigned;\nusing u64 = unsigned long long;\n" + addresses + R"(
 constexpr u64 complete = entry + 20;
 struct State {
-  u64 x0=0, x1=8, x2=8, x3=divert, x5=0, x6=0, x7=0, x19=0, x30=complete, memory=0;
-  template<unsigned bits> u64 load_le(u64 address, bool, bool) {
-    if (bits != 64 || address != x1) throw 1;
+  u64 x0=0, x1=8, x2=8, x3=divert, x5=0, x6=0, x7=0, x8=0, x19=0, x30=complete, memory=0;
+  bool fail_literal=false;
+  template<unsigned bits> u64 load_le(u64 address, bool stack, bool tagged) {
+    if (bits != 64 || stack) throw 1;
+    if (address == reply-8 && !tagged) {
+      if (fail_literal) throw 12;
+      return 37;
+    }
+    if (address != x1 || !tagged) throw 1;
     return memory;
   }
   bool operator==(const State&) const = default;
@@ -511,9 +519,13 @@ int main() {
     env.next = 0;
     if (!dispatch(s, env, destination)) return 2;
   }
-  if (env.reads != 2 || env.redirects != 1 || env.returns != 1 || s.memory != 23 || s.x0 != u64(-4920) ||
+  if (env.reads != 2 || env.redirects != 1 || env.returns != 1 || s.memory != 23 || s.x0 != u64(-4883) || s.x8 != 37 ||
       s.x6 != origin+8 || s.x7 != 123 || s.x19 != 27 || s.x30 != complete) return 3;
   struct Observer : Environment {
+    unsigned loads=0;
+    void observe_memory_site(u64 pc, unsigned count) {
+      if (count != 1 || pc != landing + (loads++ ? 32 : 12)) throw 13;
+    }
     void redirect(State&, u64 pc, u64 dest) {
       if (++redirects != 1 || pc != origin+4 || dest != landing) throw 10;
     }
@@ -523,7 +535,17 @@ int main() {
   const auto returned = open_chain(chained, observer, origin);
   if (returned.missed || returned.completion != OpenChainEnd::Returned ||
       returned.terminal_target != complete || returned.destination || chained != s || observer.calls != 2 ||
-      observer.redirects != 1 || observer.returns != 1 || observer.reads != 2) return 8;
+      observer.redirects != 1 || observer.returns != 1 || observer.reads != 2 || observer.loads != 2) return 8;
+  Observer faulty;
+  faulty.next = 0;
+  State probe;
+  probe.fail_literal = true;
+  probe.x8 = 91;
+  try { open_chain(probe, faulty, origin); return 11; }
+  catch (int error) {
+    if (error != 12 || probe.x8 != 91 || probe.x0 != u64(-4920) || probe.memory != 23 ||
+        probe.x30 != 123 || faulty.returns || faulty.loads != 2) return 12;
+  }
   struct ZeroReturn : Observer {
     void return_to(State& state, u64 address) {
       if (address || state.x30) throw 11;

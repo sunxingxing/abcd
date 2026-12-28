@@ -111,13 +111,34 @@ inline bool MatchesByteBroadcast(std::uint32_t word, const native::Operation& op
   return true;
 }
 
+inline bool MatchesLiteralLoad(std::uint32_t word, const native::Operation& op, std::uint64_t pc) {
+  const unsigned kind = word >> 30;
+  if ((word & 0x3b000000u) != 0x18000000u || kind == 3 || (pc & 3) ||
+      !op.PlainLiteralLoad() || op.flags || op.symbolic_pc || op.displacement || op.distance ||
+      op.element_bits || op.dst != (word & 31)) return false;
+  // Reconstruct the signed, scaled displacement from the original word.
+  const auto imm = (word >> 5) & 0x7ffffu;
+  const auto delta = (std::int64_t(imm ^ 0x40000u) - 0x40000) * 4;
+  if (op.value != pc + static_cast<std::uint64_t>(delta)) return false;
+  if (word & (1u << 26)) {
+    const auto view = kind == 2 ? native::RegisterView::kVectorFull : native::RegisterView::kVectorLow;
+    return op.data_view == view && op.bits == (32u << kind) &&
+           op.memory.bits == op.bits && !op.memory.sign;
+  }
+  return op.GeneralData() && op.bits == (kind ? 64u : 32u) &&
+         op.memory.bits == (kind == 1 ? 64u : 32u) && op.memory.sign == (kind == 2);
+}
+
 inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
                              std::optional<std::uint64_t> pc = {}) {
   using native::Op;
   if (op.TransformsLink() || op.symbolic_pc || op.left_stack || op.right_stack || op.destination_stack)
     return false;
   if (op.PlainReturn()) return !op.flags && word == 0xd65f03c0u && op.left == kRegisters.link;
-  if (op.AccessesMemory()) return !op.flags && MatchesPlainAccess(word, op);
+  if (op.AccessesMemory()) {
+    if (op.memory.mode == native::AddressMode::kLiteral) return pc && MatchesLiteralLoad(word, op, *pc);
+    return !op.flags && MatchesPlainAccess(word, op);
+  }
   if (op.op == Op::kBitMove) return MatchesBitMove(word, op);
   if (op.op == Op::kBroadcast) return MatchesByteBroadcast(word, op);
   if (op.element_bits) return false;
@@ -224,6 +245,9 @@ inline bool MatchesControlStep(std::uint32_t word, std::size_t site, const nativ
 class OpenMemoryOrder {
  public:
   explicit OpenMemoryOrder(const native::Operation& op) : op_(op) {}
+  static bool Supports(const native::Operation& op) {
+    return op.PlainDataTransfer() || op.PlainLiteralLoad();
+  }
 
   void Site(std::uint64_t pc, unsigned count) {
     if (pc_ || issued_ || next_ || count != Count()) valid_ = false;
@@ -237,7 +261,7 @@ class OpenMemoryOrder {
     else ++next_;
   }
   void Issue(bool load, unsigned bits, bool pair) {
-    if (issued_ || !op_.PlainDataTransfer() || load != op_.ReadsMemory() ||
+    if (issued_ || !Supports(op_) || load != op_.ReadsMemory() ||
         bits != op_.memory.bits || pair != op_.memory.pair || (!load && next_ != Count())) {
       valid_ = false;
       return;
@@ -302,7 +326,7 @@ class OpenStateChecks {
   // operand and instruction identity are checked independently below.
   static bool NeedsVectorAccess(const native::Operation& op) {
     return op.op == native::Op::kBitMove || op.op == native::Op::kBroadcast ||
-           (op.PlainDataTransfer() && !op.GeneralData());
+           (OpenMemoryOrder::Supports(op) && !op.GeneralData());
   }
   void Record(std::size_t site, const OpenMemoryOrder* memory = nullptr,
               std::optional<std::uint64_t> vector_check = {}) {

@@ -4578,7 +4578,7 @@ native::Result Render(const native::StructuredFunction& function) {
                             ? &uses.front()
                             : nullptr;
       OpenMemoryOrder memory(o);
-      if (open && plan.open_call_base && o.PlainDataTransfer()) {
+      if (open && plan.open_call_base && OpenMemoryOrder::Supports(o)) {
         // One observation per dynamic instruction, before either half.
         // The environment may consume it without touching machine state.
         if (!memory_observer) {

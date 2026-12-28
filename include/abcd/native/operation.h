@@ -593,13 +593,22 @@ struct Operation {
            Bulk() || TagStore() || BlockStore() || op == Op::kStoreScalablePredicate;
   }
   bool AccessesMemory() const { return ReadsMemory() || WritesMemory(); }
-  bool PlainDataTransfer() const {
-    return (op == Op::kLoad || op == Op::kStore) &&
-           memory.mode != AddressMode::kLiteral && memory.mode != AddressMode::kRuntimeScaled &&
-           memory.layout == StructureLayout::kNone && memory.order == MemoryOrder::kPlain &&
+  bool PlainTransferAttributes() const {
+    return memory.layout == StructureLayout::kNone && memory.order == MemoryOrder::kPlain &&
            memory.write_check == ir::WriteCheck::kNone &&
            !memory.combined_pair && !memory.exclusive && !memory.Authenticated() &&
            !memory.non_temporal && !memory.unprivileged_request;
+  }
+  bool PlainDataTransfer() const {
+    return (op == Op::kLoad || op == Op::kStore) &&
+           memory.mode != AddressMode::kLiteral && memory.mode != AddressMode::kRuntimeScaled &&
+           PlainTransferAttributes();
+  }
+  // Lifted PC-relative loads have no register base, even after address resolution.
+  bool PlainLiteralLoad() const {
+    return op == Op::kLoad && memory.mode == AddressMode::kLiteral && !memory.stack &&
+           !memory.pair && !memory.register_post_index && !memory.discard_result &&
+           PlainTransferAttributes();
   }
   bool PlainIntegerTransfer() const {
     return GeneralData() && PlainDataTransfer() &&
