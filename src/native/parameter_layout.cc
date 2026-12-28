@@ -1235,6 +1235,13 @@ static std::optional<AddressIndex> PhysicalIndex(const Operation& op, const Regi
 // extent or disjointness. Only reuse a name valid at the actual dereference.
 void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLayout& layout) {
   auto& bindings = layout.scalars.bindings;
+  std::uint32_t seen = 0, repeated = 0, indices = 0;
+  auto observe = [&](unsigned reg) {
+    const auto bit = std::uint32_t{1} << reg;
+    repeated |= seen & bit;
+    seen |= bit;
+    return bit;
+  };
   for (const auto site : layout.scalars.local_base_sites) {
     auto& access = bindings[site];
     if (!access.right || access.right > bindings.size()) continue;
@@ -1250,7 +1257,10 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
         (source.reading_element_bytes && source.reading_element_bytes != bytes)) continue;
     source.reading_element_bytes = bytes;
     access.reading_subscript = true;
+    if (access.entry_subscript) indices |= observe(op.right);
+    if (access.entry_store_data) observe(op.dst);
   }
+  layout.reading_origins->entry_indices = indices & repeated;
 }
 
 static void ProjectJoinedBases(const Flow& flow, const RegisterRoles& roles, ControlLayout& layout,

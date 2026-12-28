@@ -635,6 +635,16 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("reply_target", "blr x3\nblr x0\nret") +
       Function("lost_target", "ldr x8,[sp,#16]\nblr x3\nblr x8\nret") +
       Function("narrow_target", "ldr w8,[sp,#16]\nblr x8\nret") +
+      Function("entry_index", "ldr x8,[x6,#8]\nldr w0,[x8,w1,uxtw #2]\n"
+               "str w1,[x8,x2,lsl #2]\nmov x1,x0\nblr x3\nret") +
+      Function("index_branch", "ldr x8,[x6,#8]\nldr w0,[x8,w1,uxtw #2]\n"
+               "cbz w4,1f\nstr w0,[x8,w1,uxtw #2]\n1: mov x1,x0\nblr x3\nret") +
+      Function("index_join", "ldr x8,[x6,#8]\nldr w0,[x8,w1,uxtw #2]\n"
+               "cbz w4,1f\nmov w1,w5\n1: ldr x9,[x6,#16]\nstr w0,[x9,w1,uxtw #2]\nblr x3\nret") +
+      Function("index_call", "ldr x8,[x6,#8]\nldr w0,[x8,w1,uxtw #2]\n"
+               "blr x3\nldr x9,[x6,#16]\nstr w0,[x9,w1,uxtw #2]\nmov x1,x2\nret") +
+      Function("index_loop", "ldr x8,[x6,#8]\nldr w0,[x8,w1,uxtw #2]\n"
+               "1: ldr x9,[x6,#16]\nstr w0,[x9,w1,uxtw #2]\ncbnz w4,1b\nmov x1,x0\nblr x3\nret") +
       Function("array_reply", "blr x3\nldr x8,[x6,#8]\nldr w0,[x8,w1,uxtw #2]\n"
                "str w0,[x8,x2,lsl #2]\nret") +
       Function("array_signed", "blr x3\nldr x8,[x6,#8]\nldrsw x0,[x8,w1,sxtw #2]\nret") +
@@ -1262,6 +1272,22 @@ int main() { run({}); return step != 5; }
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "targets.cc", "-o", "targets.o"});
   RunChecked({compiler, "targets.o", "-o", "targets"});
   RunChecked({"./targets"});
+  const auto entry_index = read_view("entry_index");
+  Require(entry_index.find("const u64 entry_index1 = s.x1;") != string::npos &&
+          entry_index.find("elements1[u32(entry_index1)].load_le(s)") != string::npos &&
+          entry_index.find("elements1[s.x2].store_le(s, u32(entry_index1))") != string::npos &&
+          entry_index.find("s.x1 = ") < entry_index.find("normal_return_of("), entry_index);
+  const auto branch = read_view("index_branch");
+  Require(branch.find("elements1[u32(entry_index1)].load_le(s)") != string::npos &&
+          branch.find("elements1[u32(entry_index1)].store_le(s,") != string::npos, branch);
+  const auto index_loop = read_view("index_loop");
+  Require(index_loop.find("elements1[u32(entry_index1)]") != string::npos &&
+          index_loop.find("elements3[u32(entry_index1)]") != string::npos, index_loop);
+  for (const auto name : {"index_join", "index_call"}) {
+    const auto view = read_view(name);
+    Require(view.find("entry_index1") == string::npos &&
+            view.find("].store_le(") != string::npos, view);
+  }
   const auto array = read_view("array_reply");
   Require(array.find("GuestArray<32> elements2{x6_plus_8_read2}") != string::npos &&
           array.find("elements2[u32(s.x1)].load_le(s)") != string::npos &&
@@ -1277,6 +1303,7 @@ int main() { run({}); return step != 5; }
 using u32 = unsigned;
 using u64 = unsigned long long;
 static unsigned step;
+static bool entry_case, called;
 struct State {
   u64 x0=0,x1=0,x2=0,x3=7,x6=0,x8=0,x30=9;
   template<unsigned bits> u64 load_le(u64 address, bool stack, bool tagged) {
@@ -1286,12 +1313,16 @@ struct State {
     throw 2;
   }
   template<unsigned bits> void store_le(u64 address, u64 value, bool stack, bool tagged) {
-    if (step != 3 || bits != 32 || address != 252 || value != 11 || x0 != 11 || stack || !tagged)
+    if (step != 3 || bits != 32 || address != 252 || value != (entry_case ? 3u : 11u) || x0 != 11 || stack || !tagged)
       throw 3;
     ++step;
   }
 };
 State normal_return_of(u64 target, State s, unsigned at) {
+  if (entry_case && at == 16 && target == 7 && step == 4 && s.x1 == 11 && s.x0 == 11) {
+    called = true;
+    return s;
+  }
   if (target != 7 || step || at) throw 4;
   ++step;
   s.x1 = (1ull << 36) + 3;
@@ -1307,7 +1338,22 @@ void run(State s) {
   unsigned site;
 )" + array + R"(
 }
-int main() { run({}); return step != 5; }
+void run_entry(State s) {
+  unsigned site;
+)" + entry_index + R"(
+}
+int main() {
+  run({});
+  if (step != 5) return 1;
+  entry_case = true;
+  step = 1;
+  State initial;
+  initial.x1 = (1ull << 36) + 3;
+  initial.x2 = ~0ull;
+  initial.x6 = 128;
+  run_entry(initial);
+  return step != 5 || !called;
+}
 )");
   RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "array_reply.cc", "-o", "array_reply.o"});
   RunChecked({compiler, "array_reply.o", "-o", "array_reply"});

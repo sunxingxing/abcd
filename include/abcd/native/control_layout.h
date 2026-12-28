@@ -118,6 +118,8 @@ struct ScalarBinding {
   // Reading-only array view on a unique load and its proven subscripts.
   std::uint8_t reading_element_bytes : 4 = 0;
   bool reading_subscript : 1 = false;
+  bool entry_subscript : 1 = false;
+  bool entry_store_data : 1 = false;
   // A later scalar operand refers to the immutable result of this pair.
   bool named_pair : 1 = false;
   bool returned_address : 1 = false;
@@ -554,6 +556,7 @@ struct ReadingOrigins {
   std::vector<artifact::ReadingInput>& output;
   std::vector<artifact::ReadingCallPosition>& positions;
   std::vector<LocalArgument> producers{};
+  std::uint32_t entry_indices = 0;
 };
 struct ControlLayout {
   std::span<const artifact::ReadingCall> reading_calls{};

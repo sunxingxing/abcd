@@ -1359,6 +1359,11 @@ string Adjusted(const string& base, std::int64_t delta) {
                   64);
 }
 
+string EntryIndexName(unsigned reg, unsigned bits) {
+  auto name = "entry_index" + to_string(reg);
+  return bits == 32 ? "u32(" + name + ")" : name;
+}
+
 string MemoryIndex(const Operation& op, string raw_index) {
   return Transfer(64, {0, 0, op.right_extension.width}, op.right_extension.sign,
                   raw_index.empty() ? Reg(op.right, 64) : std::move(raw_index));
@@ -2069,9 +2074,13 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                : plan.stateful.Reads(site, op.right) ? EntryValue(plan, op.right, 64) : string{};
     if (reading_element) {
       const auto source = binding->right - 1;
-      auto index = op.right_extension.width == 32 && !op.right_extension.sign
-          ? (binding->accumulator ? LocalRead(function, binding->accumulator, 32) : Reg(op.right, 32))
-          : MemoryIndex(op, std::move(raw));
+      const bool entry = binding->entry_subscript &&
+          (plan.reading_origins->entry_indices & (1u << op.right));
+      const bool narrow = op.right_extension.width == 32 && !op.right_extension.sign;
+      if (entry) raw = EntryIndexName(op.right, narrow ? 32 : 64);
+      else if (narrow) raw = binding->accumulator ? LocalRead(function, binding->accumulator, 32)
+                                                 : Reg(op.right, 32);
+      auto index = narrow ? std::move(raw) : MemoryIndex(op, std::move(raw));
       adjusted = ElementArrayName(function.graph[source].Word(source) * 4) + "[" + index + "]";
     } else if ((joined && joined->stride) || (pointee && pointee->stride && !index_offset)) {
       if (joined) {
@@ -2249,7 +2258,10 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
         ((plan.addresses.Registers() | plan.index_inputs) & (1u << *saved))) {
       auto value = (plan.addresses.Registers() & (1u << *saved)) ? InputAddress(*saved) : InputIndex(*saved);
       call += ", " + (op.bits == 32 ? "u32(" + value + ")" : value);
-    } else if (!parameter && binding && binding->left)
+    } else if (reading_element && binding->entry_store_data &&
+               (plan.reading_origins->entry_indices & (1u << op.dst)))
+      call += ", " + EntryIndexName(op.dst, op.bits);
+    else if (!parameter && binding && binding->left)
       call += ", " + LocalRead(function, binding->left, op.bits);
     else if (!parameter && plan.stateful.Reads(site, op.dst))
       call += ", " + EntryValue(plan, op.dst, op.bits);
@@ -3566,6 +3578,12 @@ native::Result Render(const native::StructuredFunction& function) {
       return Failure{0, "missing_scalar_expression", artifact::Stage::kRender};
     body += "  return " + result + ";\n";
     return Source{std::move(body), count};
+  }
+  if (plan.reading_origins) {
+    for (auto mask = plan.reading_origins->entry_indices; mask; mask &= mask - 1) {
+      const auto reg = std::countr_zero(mask);
+      emit("  const u64 " + EntryIndexName(reg, 64) + " = " + Reg(reg, 64) + ";\n");
+    }
   }
   for (const auto& slot : plan.frame.slots)
     emit("  const auto " + SlotAddress(slot.offset) + " = " +

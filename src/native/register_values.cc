@@ -2609,7 +2609,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   auto read = [&](Id block, unsigned reg) {
     const auto before = count;
     const auto id = ReadValue(block, reg, fresh);
-    if ((computation || state_leaf) && !block && count != before) entry[reg] = id;
+    if (!block && count != before) entry[reg] = id;
     return id;
   };
   std::vector<ScalarBinding> plan(flow_.graph.size());
@@ -3013,11 +3013,44 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   }
   const bool mirror_leaf = state_leaf && (!computation || (inputs & ~convention.inputs));
   if (layout && !layout->reading_calls.empty()) {
+    // The first external operand of a block-zero Phi is the entry
+    // value. Every other unknown (including a call kill) is a veto.
+    // Keep this distinction local to reading, after web construction.
+    struct EntryOrigins {
+      std::span<const Value> info;
+      std::span<const Use> uses;
+      auto size() const { return info.size(); }
+      ir::PhiRow Row(Id id) const { return {info[id].first, info[id].count}; }
+      ir::PhiOrigin Input(Id ordinal) const {
+        const auto [source, consumer] = uses[ordinal];
+        if (source == unknown && info[consumer].entry_phi && ordinal == info[consumer].first)
+          return {consumer};
+        if (source > zero && info[source].count) return {absent, source};
+        return {};
+      }
+    };
+    graph::PhiOriginSearch entries(EntryOrigins{info, uses_}, &memory_);
+    for (auto mask = candidates & convention.inputs; mask; mask &= mask - 1) {
+      const auto id = entry[std::countr_zero(mask)];
+      if (id) info[id].entry_phi = true;
+    }
+    auto from_entry = [&](Id id, unsigned reg) {
+      return reg < entry.size() && entry[reg] && info[entry[reg]].entry_phi &&
+             id > zero && info[id].count && entries({absent, id}) == entry[reg];
+    };
     // A dereference identifies the loaded value as an address. This
     // applies equally to a register-relative field and an SP slot.
     // Use the reaching definition at the base read, never the last store
     // to this displacement. Opaque calls have already killed old values.
     for (const auto site : projection.local_base_sites) {
+      // A joined base can still have a unique index. Validate each
+      // operand independently before resolving the base's storage.
+      const auto& access = *flow_.graph[site].operation;
+      if (origins && access.memory.mode == AddressMode::kRegisterOffset) {
+        plan[site].entry_subscript = from_entry(plan[site].accumulator, access.right);
+        if (access.op == Op::kStore)
+          plan[site].entry_store_data = from_entry(plan[site].left, access.dst);
+      }
       const auto id = plan[site].right;
       if (observations && id > zero) {
         auto& group = web(id);
