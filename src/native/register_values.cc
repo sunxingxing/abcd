@@ -3454,23 +3454,32 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         group.copy_writer |= copy;
         group.other_writer |= !copy && op.op != Op::kConstant && !UpdatesLeftOperand(op);
       }
-      // Keep both memory observations visible when a calculation combines
-      // them. Use the sealed definitions, never equality of addresses or
-      // registers. Each load remains at its own effect point.
+      const auto direct_definition = [&](Id id) -> const ScalarBinding* {
+        const auto& value = info[id];
+        if (value.count || value.first >= plan.size() || plan[value.first].destination != id)
+          return nullptr;
+        return &plan[value.first];
+      };
+      // Combine two loads or a load and the primary normal-edge observation.
+      // Naming both inputs and their result preserves each effect point,
+      // even if the computation overwrites one input before a writeback.
+      bool response_pair = false;
       if (origins && binding.left > zero && binding.right > zero &&
           binding.left != binding.right && !op.immediate && !op.flags &&
           op.GeneralData() && !op.AccessesMemory()) {
-        const auto direct_load = [&](Id id) {
-          const auto& value = info[id];
-          return !value.count && value.first < plan.size() &&
-                 plan[value.first].destination == id &&
-                 flow_.graph[value.first].operation->ScalarOffsetRead();
-        };
-        if (direct_load(binding.left) && direct_load(binding.right) && can_initialize() &&
-            LocalInputs(op, roles_)) {
-          name_input(binding.left);
-          name_input(binding.right);
-          name_input(binding.destination);
+        const auto* left = direct_definition(binding.left);
+        const auto* right = direct_definition(binding.right);
+        if (left && right) {
+          const bool a = flow_.graph[info[binding.left].first].operation->ScalarOffsetRead();
+          const bool b = flow_.graph[info[binding.right].first].operation->ScalarOffsetRead();
+          const bool reply = !layout->open_call_base &&
+              ((a && right->call_result_bits) || (b && left->call_result_bits));
+          if (((a && b) || reply) && can_initialize() && LocalInputs(op, roles_)) {
+            response_pair = reply;
+            name_input(binding.left);
+            name_input(binding.right);
+            name_input(binding.destination);
+          }
         }
       }
       // A shift published directly to state may have no local destination.
@@ -3562,8 +3571,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       }
       // A calculation combining a normal-edge register snapshot and a
       // stack read needs both origins. Keep the read at its effect point.
-      bool response_pair = false;
-      if (layout && !layout->reading_calls.empty() && !layout->open_call_base &&
+      if (!response_pair && layout && !layout->reading_calls.empty() && !layout->open_call_base &&
           binding.left > zero && binding.right > zero && !op.AccessesMemory() &&
           (op.left == layout->reading_register || op.right == layout->reading_register)) {
         const auto& a = info[binding.left];
@@ -3588,10 +3596,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       bool response_store = false;
       if (origins && op.op == Op::kStore && !op.memory.stack && op.PlainScalarTransfer() &&
           binding.left > zero && !layout->open_call_base) {
-        const auto& value = info[binding.left];
-        response_store = !value.count && value.first < plan.size() &&
-                         plan[value.first].destination == binding.left &&
-                         plan[value.first].call_result_bits && can_initialize();
+        const auto* source = direct_definition(binding.left);
+        response_store = source && source->call_result_bits && can_initialize();
       }
       consume(binding.left, target || scaled_input || response_pair || response_store ||
               (compare && op.dst == op.left), multiply, &op);
