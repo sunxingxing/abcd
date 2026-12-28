@@ -399,6 +399,9 @@ void RedirectedCalls(const string& cli, const string& compiler) {
   const auto& dispatch = manifest.at("open_dispatch");
   Require(dispatch.at("entries") == 2 && dispatch.at("miss") == "unchanged_state", dispatch.dump());
   Require(dispatch.at("chain").at("path") == "open_chain.inc" &&
+          dispatch.at("chain").at("completion") == Json::array({"miss", "stopped", "returned", "tail"}) &&
+          dispatch.at("chain").at("terminal_target") == "return_or_tail_only" &&
+          dispatch.at("chain").at("abrupt") == "propagate" &&
           dispatch.at("chain").at("termination") == "unproved", dispatch.dump());
   Require(rows.at("unchecked").contains("open_adapter"), "negative control missing");
   for (const auto* name : {"origin", "landing", "unchecked"}) {
@@ -457,13 +460,14 @@ using RegisterState = State;
 struct Trials {
   unsigned limit, calls=0, redirects=0;
   u64 final=0;
-  bool fail=false;
+  bool fail=false, stop=false;
   struct Reply { bool resumed; u64 destination; };
   Reply call_with_resume(State& s, u64 pc, u64 target) {
     if (pc != origin+4 || s.x30 != pc+4 || target != divert || s.memory != calls) throw 6;
     s.memory = ++calls;
     if (calls != limit) return {true, origin};
     if (fail) throw 7;
+    if (stop) return {false, landing};
     return {true, final};
   }
   void redirect(State& s, u64 pc, u64 dest) {
@@ -483,12 +487,20 @@ int main() {
     Trials trial{100000};
     trial.final = target;
     const auto miss = open_chain(probe, trial, target);
-    if (!miss.missed || miss.destination != target || probe != State{} || trial.calls) return 4;
+    if (!miss.missed || miss.completion != OpenChainEnd::Miss || miss.terminal_target ||
+        miss.destination != target || probe != State{} || trial.calls) return 4;
     const auto result = open_chain(probe, trial, origin);
-    if (!result.missed || result.destination != target || trial.calls != trial.limit ||
+    if (!result.missed || result.completion != OpenChainEnd::Miss || result.terminal_target ||
+        result.destination != target || trial.calls != trial.limit ||
         trial.redirects != trial.calls || probe.memory != trial.calls || probe.x0) return 5;
   }
   State interrupted;
+  Trials stopped{3};
+  stopped.stop = true;
+  State paused;
+  const auto end = open_chain(paused, stopped, origin);
+  if (end.missed || end.completion != OpenChainEnd::Stopped || end.destination ||
+      end.terminal_target || stopped.redirects != 2 || paused.memory != 3) return 9;
   Trials failure{3};
   failure.fail = true;
   try { open_chain(interrupted, failure, origin); return 6; }
@@ -507,8 +519,22 @@ int main() {
   } observer;
   observer.next = 0;
   State chained;
-  if (open_chain(chained, observer, origin).missed || chained != s || observer.calls != 2 ||
+  const auto returned = open_chain(chained, observer, origin);
+  if (returned.missed || returned.completion != OpenChainEnd::Returned ||
+      returned.terminal_target != complete || returned.destination || chained != s || observer.calls != 2 ||
       observer.redirects != 1 || observer.returns != 1 || observer.reads != 2) return 8;
+  struct ZeroReturn : Observer {
+    void return_to(State& state, u64 address) {
+      if (address || state.x30) throw 11;
+      state.x30 = complete;
+    }
+  } zero;
+  zero.next = 0;
+  State original;
+  original.x30 = 0;
+  const auto zero_result = open_chain(original, zero, origin);
+  if (zero_result.missed || zero_result.completion != OpenChainEnd::Returned ||
+      zero_result.terminal_target || original.x30 != complete) return 10;
   const u64 words[]{s.memory, s.x0, s.x6, s.x7, s.x19, s.x30};
   for (auto word : words)
     for (unsigned shift = 0; shift < 64; shift += 8) std::putchar((word >> shift) & 255);

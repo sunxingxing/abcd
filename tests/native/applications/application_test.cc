@@ -416,7 +416,13 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
         adapters += wrapper + "  constexpr u64 address = " + row.at("va").dump() +
                     "ull;\n  if (env.mode == Trial::kRedirect) {\n"
                     "    if (!dispatch(s, env, address)) throw \"missing adapter entry\";\n"
-                    "  } else if (open_chain(s, env, address).missed) throw \"missing chain entry\";\n}\n";
+                    "    return;\n  }\n"
+                    "  const auto result = open_chain(s, env, address);\n"
+                    "  const auto expected = env.tail_target ? OpenChainEnd::Tail :\n"
+                    "      env.mode == Trial::kStop ? OpenChainEnd::Stopped : OpenChainEnd::Returned;\n"
+                    "  const auto target = expected == OpenChainEnd::Stopped ? 0 : env.tail_target.value_or(env.finish);\n"
+                    "  if (result.missed || result.destination || result.completion != expected ||\n"
+                    "      result.terminal_target != target) throw \"wrong chain completion\";\n}\n";
       } else {
         adapters += wrapper + cli_fixture::Read(fs::path(dir) /
             row.at("open_adapter").at("path").get<string>()) + "}\n";

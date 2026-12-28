@@ -160,6 +160,7 @@ struct Environment {
   Snapshot interrupted{};
   std::set<u64> sites;
   u64 finish = 0, tail_site = 0;
+  std::optional<u64> tail_target;
   u64 interrupted_pc = 0, interrupted_target = 0;
   void check_vector_access(const RegisterState& s, u64 pc) {
     if (ended) throw "vector access after terminal event";
@@ -250,6 +251,7 @@ struct Environment {
     Crossing(pc, target);
     if (target == finish || s.x30 != finish) throw "invalid tail";
     tail_site = pc;
+    tail_target = target;
     Match(Read(), Observe(s, target));
     if (calls + 1 == stop) Interrupt(s, pc, target);
     ended = true;
@@ -323,14 +325,14 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter) {
       if (!env.ended) throw "missing completion";
       if (!std::equal(linked.begin(), linked.end(), s.memory.begin() + image)) throw "image write";
       if (stop) {
-        if (env.calls + (env.tail_site != 0) != stop) throw "wrong event";
+        if (env.calls + env.tail_target.has_value() != stop) throw "wrong event";
         Match(env.interrupted, Observe(s, 0));
       } else {
         if (std::fgetc(input) != EOF || std::ferror(input)) throw "unconsumed events";
         if (!(edges >> std::ws).eof() || edges.bad()) throw "unconsumed guest transfer";
         ordinary = env.calls;
-        total = ordinary + (env.tail_site != 0);
-        std::printf("%s %u %llu %zu", name, env.calls, env.tail_site ? env.tail_site - entry + 1 : 0,
+        total = ordinary + env.tail_target.has_value();
+        std::printf("%s %u %llu %zu", name, env.calls, env.tail_target ? env.tail_site - entry + 1 : 0,
                     env.sites.size());
         for (auto site : env.sites) std::printf(" %llu", site - entry);
       }

@@ -588,13 +588,20 @@ class OpenDispatch {
 // environment on every visit and owns only the pending redirect.
 constexpr auto open_chain = R"cpp(// Include at namespace scope with u64 and RegisterState defined, once per image.
 // Host.redirect observes a transfer without scheduling it or changing state.
-// A miss hands the unmatched address back. Otherwise the adapter stopped
-// without a redirect, not necessarily by returning normally.
+// Terminal targets are captured before the host may mutate the machine.
+enum class OpenChainEnd { Miss, Stopped, Returned, Tail };
+struct OpenChainResult {
+  bool missed;
+  u64 destination;
+  OpenChainEnd completion;
+  u64 terminal_target;
+};
 template<class Machine, class Host>
 struct OpenChainRelay {
   Host& host;
   u64 next = 0;
   bool pending = false;
+  OpenChainEnd completion = OpenChainEnd::Stopped;
   auto call_with_resume(Machine& state, u64 pc, u64 target) {
     return host.call_with_resume(state, pc, target);
   }
@@ -603,8 +610,16 @@ struct OpenChainRelay {
     next = address;
     pending = true;
   }
-  void tail(Machine& state, u64 pc, u64 target) { host.tail(state, pc, target); }
-  void return_to(Machine& state, u64 target) { host.return_to(state, target); }
+  void tail(Machine& state, u64 pc, u64 target) {
+    host.tail(state, pc, target);
+    next = target;
+    completion = OpenChainEnd::Tail;
+  }
+  void return_to(Machine& state, u64 target) {
+    host.return_to(state, target);
+    next = target;
+    completion = OpenChainEnd::Returned;
+  }
   void check_vector_access(const Machine& state, u64 pc) {
     if constexpr (requires { host.check_vector_access(state, pc); })
       host.check_vector_access(state, pc);
@@ -614,7 +629,6 @@ struct OpenChainRelay {
       host.observe_memory_site(pc, count);
   }
 };
-struct OpenChainResult { bool missed; u64 destination; };
 template<class Host>
 OpenChainResult open_chain(RegisterState& s, Host& host, u64 entry) {
   OpenChainRelay<RegisterState, Host> env{host};
@@ -623,8 +637,9 @@ OpenChainResult open_chain(RegisterState& s, Host& host, u64 entry) {
   };
   for (;;) {
     env.pending = false;
-    if (!dispatch_one(entry)) return {true, entry};
-    if (!env.pending) return {false, 0};
+    if (!dispatch_one(entry)) return {true, entry, OpenChainEnd::Miss, 0};
+    if (!env.pending)
+      return {false, 0, env.completion, env.completion == OpenChainEnd::Stopped ? 0 : env.next};
     entry = env.next;
   }
 }
@@ -1254,7 +1269,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                               "explicit_destination_on_each_resume", "observer_only_redirect",
                               "per_entry_terminal_fault_premises"}},
                 {"continues", "redirect_to_verified_exact_entry"},
-                {"miss", "handoff_before_unmatched_entry"}, {"termination", "unproved"}};
+                {"miss", "handoff_before_unmatched_entry"}, {"termination", "unproved"},
+                {"completion", {"miss", "stopped", "returned", "tail"}},
+                {"terminal_target", "return_or_tail_only"}, {"abrupt", "propagate"}};
           }
         }
         if (!callback_tables.empty()) manifest["callback_tables"] = std::move(callback_tables);
