@@ -1231,6 +1231,45 @@ static std::optional<AddressIndex> PhysicalIndex(const Operation& op, const Regi
                       op.right_extension.sign, op.subtract_offset ? 0 - step : step};
 }
 
+// Associate matching reads and writes with the same captured address.
+// Never coalesce the memory operations themselves. An intervening store
+// through another base may still change the value or the pointer slot.
+static void PlanLoadedFields(const Flow& flow, ControlLayout& layout) {
+  auto& uses = layout.reading_origins->loaded_fields;
+  if (uses.empty()) return;
+  auto operation = [&](const auto& use) -> const Operation& {
+    return *flow.graph[use.site].operation;
+  };
+  std::ranges::sort(uses, [&](const auto& a, const auto& b) {
+    if (a.definition != b.definition) return a.definition < b.definition;
+    return operation(a).AccessDisplacement() < operation(b).AccessDisplacement();
+  });
+  std::size_t kept = 0;
+  for (std::size_t first = 0; first < uses.size();) {
+    const auto& op = operation(uses[first]);
+    const auto offset = op.AccessDisplacement();
+    auto end = offset + op.memory.bits / 8;
+    bool conflict = false, read = false, write = false;
+    auto next = first;
+    while (next < uses.size() && uses[next].definition == uses[first].definition) {
+      const auto& other = operation(uses[next]);
+      const auto begin = other.AccessDisplacement();
+      if (begin >= end) break;
+      conflict |= begin != offset || other.memory.bits != op.memory.bits;
+      end = std::max(end, begin + other.memory.bits / 8);
+      read |= other.op == Op::kLoad;
+      write |= other.op == Op::kStore;
+      ++next;
+    }
+    if (!conflict && offset >= 0 && read && write) {
+      for (auto i = first; i < next; ++i) layout.scalars.bindings[uses[i].site].loaded_field = true;
+      uses[kept++] = uses[first];
+    }
+    first = next;
+  }
+  uses.resize(kept);
+}
+
 // A read-only presentation of an address, not evidence of an allocation,
 // extent or disjointness. Only reuse a name valid at the actual dereference.
 void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLayout& layout) {
@@ -1292,6 +1331,14 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     if (!source.loaded_address || !source.initialize || source.reuse_name ||
         source.destination != access.right || source.inline_next) continue;
     const auto& op = *flow.graph[site].operation;
+    if (source.repeated_address && op.memory.mode == AddressMode::kOffset &&
+        op.PlainFieldTransfer() && !op.memory.discard_result) {
+      // Include negative offsets when checking overlaps, even though
+      // only nonnegative offsets can be named as members.
+      if (MemoryRange::Project(op.AccessDisplacement(), op.TransferSequence()))
+        reading.loaded_fields.push_back({access.right, site});
+      continue;
+    }
     if (op.memory.mode != AddressMode::kRegisterOffset || !op.PlainFieldTransfer() ||
         op.displacement || op.subtract_offset || op.memory.discard_result) continue;
     const auto index = PhysicalIndex(op, roles);
@@ -1304,6 +1351,7 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     if (access.entry_store_data) observe(op.dst);
   }
   reading.entry_indices = indices & repeated;
+  PlanLoadedFields(flow, layout);
   for (auto& members : reading.response_fields)
     if (!CoalesceDirect(members) || members.size() < 2) members.clear();
   for (auto& record : reading.records) {

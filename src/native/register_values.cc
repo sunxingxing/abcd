@@ -3340,6 +3340,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         continue;
       auto& group = web(id);
       if (group.storage == Storage::kState) group.storage = Storage::kMirrored;
+      plan[source].repeated_address |= plan[source].loaded_address;
       plan[source].loaded_address = true;
     }
   }

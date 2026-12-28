@@ -1669,6 +1669,10 @@ string DeclareArray(unsigned base, std::uint64_t stride, const string& element =
          to_string(base) + "{" + InputAddress(base) + "};\n";
 }
 
+string LoadedFieldName(std::size_t definition, const Operation& op) {
+  return "read" + to_string(definition) + "_field_" + to_string(op.AccessDisplacement());
+}
+
 string FieldType(unsigned bits, bool address) {
   if (address && bits == 64) return "abcd::native::GuestAddressField";
   return "abcd::native::GuestField<" + to_string(bits) + ">";
@@ -2064,7 +2068,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       (plan.reading_origins->record_bases & (1u << (binding->entry_object - 1)));
   const bool response_field = binding && binding->response_field &&
       plan.reading_origins->ResponseFields(binding->right - plan.scalars.bindings.size() - 1);
-  const bool reading_field = entry_field || response_field;
+  const bool loaded_field = binding && binding->loaded_field;
+  const bool reading_field = entry_field || response_field || loaded_field;
   auto origin = reading_field ? string{}
                 : array && (selection || (plan.shared_elements & (1u << input))) ? EntryElement(input, selection)
                 : array ? Subscript(plan, input, term)
@@ -2180,6 +2185,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       } else if (!joined->stride || copied_element) call = JoinedType(*joined) + "{" + base + "}";
       else call = index_offset ? ElementName(*index_offset) : std::move(adjusted);
       if (!joined->LeadingField()) call += ".field_" + to_string(op.AccessDisplacement());
+    } else if (loaded_field) {
+      call = LoadedFieldName(binding->right, op);
     } else if (response_field) {
       call = VariableName(plan, binding->right);
       call += ".field_";
@@ -3520,6 +3527,15 @@ native::Result Render(const native::StructuredFunction& function) {
   ArgumentArrays argument_arrays;
   auto emit_view = [&](std::size_t site, const native::FrameAccess* slot = nullptr) {
     const auto definition = graph[site].Word(site) * 4;
+    if (plan.reading_origins && plan.scalars.bindings[site].repeated_address) {
+      const auto& fields = plan.reading_origins->loaded_fields;
+      auto it = std::ranges::lower_bound(fields, site + 1, {}, &native::ReadingOrigins::LoadedField::definition);
+      for (; it != fields.end() && it->definition == site + 1; ++it) {
+        const auto& op = *graph[it->site].operation;
+        emit("  const " + FieldType(op.memory.bits, false) + " " + LoadedFieldName(site + 1, op) +
+             "{" + Adjusted(LocalName(function, site + 1, slot), op.AccessDisplacement()) + "};\n");
+      }
+    }
     const auto bytes = plan.scalars.bindings[site].reading_element_bytes;
     if (bytes) {
       emit(DeclareFieldArray(bytes, bytes * 8, ElementArrayName(definition),

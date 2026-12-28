@@ -961,6 +961,12 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("reload_base", "ldr x8,[sp,#8]\nldr w0,[x8,#4]\nblr x3\n"
                "ldr x8,[sp,#8]\nstr w0,[x8,#4]\nret") +
       Function("lost_base", "ldr x8,[sp,#8]\nblr x3\nldr w0,[x8,#4]\nret") +
+      Function("reload_update", "ldr x8,[sp,#8]\nldr w0,[x8,#4]\nadd w0,w0,#1\nstr w0,[x8,#4]\n"
+               "blr x3\nldr x8,[sp,#8]\nldr w0,[x8,#4]\nadd w0,w0,#2\nstr w0,[x8,#4]\nret") +
+      Function("reload_overlap", "ldr x8,[sp,#8]\nldr w0,[x8]\nsturh w2,[x8,#-1]\nstr w0,[x8]\nblr x3\nret") +
+      Function("reload_mixed", "ldr x8,[sp,#8]\nldr w0,[x8]\nstr x0,[x8]\nblr x3\nret") +
+      Function("reload_members", "ldr x8,[x6,#8]\nldr w0,[x8,#4]\nldr w1,[x8]\nstr w1,[x8]\n"
+               "str w0,[x8,#4]\nblr x3\nret") +
       Function("narrow_base", "blr x3\nldr w8,[sp,#8]\nldr w0,[x8,#4]\nret") +
       Function("permission_loop", "1: blr x3\nfmov s0,s1\ncbnz w0,1b\nret") +
       Function("compare_after", "blr x3\ncmp w1,w2\ncsel w0,w4,w5,lo\nret") +
@@ -2727,6 +2733,70 @@ int main() {
     Require(view.find("_plus_8_read") == string::npos, view);
   }
   const auto reload = read_view("reload_base");
+  const auto updates = read_view("reload_update");
+  for (const auto* token : {"read1_field_4.load_le(s)", "read1_field_4.store_le(s,",
+                            "read6_field_4.load_le(s)", "read6_field_4.store_le(s,"})
+    Require(updates.find(token) != string::npos, updates);
+  for (const auto* name : {"reload_overlap", "reload_mixed", "reload_base", "lost_base"})
+    Require(read_view(name).find("read1_field_") == string::npos, read_view(name));
+  const auto members = read_view("reload_members");
+  Require(members.find("read1_field_4.store_le") != string::npos &&
+          members.find("read1_field_0.store_le") != string::npos, members);
+  Write("loaded_fields.cc", R"(
+#include "abcd/native/guest_field.h"
+using u32 = unsigned;
+using u64 = unsigned long long;
+static unsigned step, fault;
+static void event(unsigned expected) {
+  if (++step != expected) throw 1;
+  if (fault == step) throw 2;
+}
+struct State {
+  u64 sp=128, x0=0, x3=19, x8=0, x30=23;
+  template<unsigned bits> u64 load_le(u64 at, bool stack, bool tagged) {
+    if (bits == 64 && stack && !tagged && at == 136) {
+      event(step == 0 ? 1 : 5);
+      return step == 1 ? 132 : 768;
+    }
+    if (bits != 32 || stack || !tagged || at != x8 + 4) throw 3;
+    event(at == 136 ? 2 : 6);
+    return step == 2 ? 7 : 11;
+  }
+  template<unsigned bits> void store_le(u64 at, u64 value, bool stack, bool tagged) {
+    if (bits != 32 || stack || !tagged || at != x8 + 4 ||
+        value != x0 || value != (at == 136 ? 8 : 13)) throw 4;
+    event(at == 136 ? 3 : 7);
+  }
+};
+State normal_return_of(u64 target, State s, unsigned site) {
+  if (target != 19 || site != 16 || s.x0 != 8 || s.x8 != 132) throw 5;
+  event(4);
+  s.x8 = 99;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (target != 23 || s.x0 != 13 || s.x8 != 768) throw 6;
+  event(8);
+}
+void run(State s) {
+  unsigned site;
+)" + updates + R"(
+}
+int main() {
+  for (fault = 0; fault <= 7; ++fault) {
+    step = 0;
+    try {
+      run({});
+      if (fault || step != 8) return 1;
+    } catch (int code) {
+      if (code != 2 || step != fault) return 2;
+    }
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "loaded_fields.cc", "-o", "loaded_fields.o"});
+  RunChecked({compiler, "loaded_fields.o", "-o", "loaded_fields"});
+  RunChecked({"./loaded_fields"});
   Require(reload.find("const u64 sp_plus_8_read1 = s.load_le<64>") != string::npos &&
           reload.find("s.load_le<32>(sp_plus_8_read1 + 4ull") != string::npos &&
           reload.find("const u64 sp_plus_8_read4 = s.load_le<64>") != string::npos &&

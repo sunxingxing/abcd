@@ -115,6 +115,8 @@ struct ScalarBinding {
   // The actual loaded value supplies a proved pointer operand. This is
   // a naming fact only, never a license to substitute its original base.
   bool loaded_address : 1 = false;
+  bool repeated_address : 1 = false;
+  bool loaded_field : 1 = false;
   // Reading-only array view on a unique load and its proven subscripts.
   std::uint8_t reading_element_bytes : 4 = 0;
   bool reading_subscript : 1 = false;
@@ -597,6 +599,12 @@ struct ReadingOrigins {
   // Dense secondary SSA names, not architectural register numbers.
   // Materialized only when a normal-edge observation has field accesses.
   std::vector<artifact::AddressMembers> response_fields{};
+  // One representative access per named field, keyed by the physical
+  // pointer definition. Reloads from the same slot never share a key.
+  struct LoadedField {
+    std::uint32_t definition, site;
+  };
+  std::vector<LoadedField> loaded_fields{};
   const artifact::AddressMembers* ResponseFields(std::size_t output) const {
     return output < response_fields.size() && !response_fields[output].empty()
                ? &response_fields[output] : nullptr;
