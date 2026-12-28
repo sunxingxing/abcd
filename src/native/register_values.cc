@@ -452,6 +452,13 @@ bool PairLoad(const Operation& op, const EffectOperands& effect) {
          op.dst != op.memory.second;
 }
 
+// A reading projection has physical calls but no trusted call summaries.
+// The normal-edge register kill in BindJoins ends both lane identities.
+// Keep the independently rendered environment adapter out of this view.
+bool ReadingPairs(const ControlLayout* layout) {
+  return layout && !layout->reading_calls.empty() && !layout->open_call_base;
+}
+
 EffectOperands FlagOperands(const Operation& op, const RegisterRoles& roles) {
   // Partial flag writes, stack operations and non-integer banks have
   // different operand contracts. Do not infer GPR effects from flags alone.
@@ -2697,8 +2704,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   EffectOperandCursor<> cursor(layout);
   auto memory_call = state_calls.begin();
   auto* origins = layout && mode == JoinMode::kStateRegions ? layout->reading_origins : nullptr;
-  const bool track_pairs = mode == JoinMode::kStateRegions && layout && !layout->points.empty() &&
-                           layout->reading_calls.empty() && !transfer && ordinary.empty() &&
+  const bool track_pairs = mode == JoinMode::kStateRegions && layout &&
+                           (ReadingPairs(layout) || (!layout->points.empty() && layout->reading_calls.empty())) &&
+                           !transfer && ordinary.empty() &&
                            state_calls.empty() && tails.empty();
   std::pmr::vector<LocalArgument> pair_definitions(&memory_);
   std::uint32_t pair_mask = 0;
@@ -2995,7 +3003,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   // An entry-block declaration dominates its consumers in physical
   // layout. A reordered region or loop needs independent storage.
   Id entry_end = track_pairs && layout->ranges.empty() && first_[0] == absent &&
-                         layout->points.front().loop == LoopKind::kNone
+                         (layout->points.empty() || layout->points.front().loop == LoopKind::kNone)
                      ? absent : 0;
   for (Id i = 0; i < plan.size(); ++i) {
     if (entry_end == absent && flow_.graph[i].leader) entry_end = i;
@@ -4446,7 +4454,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
         observed_bases |= seen_bases & bit;
         seen_bases |= bit;
       }
-      if (flow.calls.empty() && PairLoad(op, effect)) {
+      if ((flow.calls.empty() || ReadingPairs(layout)) && PairLoad(op, effect)) {
         for (auto reg : {op.dst, unsigned(op.memory.second)})
           if (reg != roles.zero) written |= 1u << reg;
       }

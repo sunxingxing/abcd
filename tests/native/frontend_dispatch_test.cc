@@ -618,6 +618,11 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("callback_slots", "mov x19,x3\nmov w20,w2\nblr x4\nmov w1,w20\nblr x19\nret") +
       Function("callback_overwrite", "mov x19,x3\nblr x4\nmov x19,x2\nblr x19\nret") +
       Function("callback_latest", "blr x4\nblr x5\nblr x19\nret") +
+      Function("pair_before", "ldp w8,w9,[x1]\nadd x0,x8,x9\nblr x3\nret") +
+      Function("pair_after", "blr x3\nldp x8,x9,[x1]\nadd x0,x8,x9\nret") +
+      Function("pair_kill", "ldp x19,x20,[x1]\nblr x3\nadd x0,x19,x20\nret") +
+      Function("pair_join", "ldp x8,x9,[x1]\ncbz x2,1f\nblr x3\n1: add x0,x8,x9\nret") +
+      Function("pair_replace", "blr x3\nldp x8,x9,[x1]\nmov w8,w4\nadd x0,x8,x9\nret") +
       Function("callback_guard", "mov x19,x3\nblr x4\ncbz x0,1f\nblr x19\n1: ret") +
       Function("callback_bypass", "cbz x0,1f\nblr x4\n1: blr x19\nret") +
       Function("callback_merge", "cbz w2,1f\nblr x4\nb 2f\n1: blr x5\n2: blr x19\nret") +
@@ -996,6 +1001,73 @@ int main() {
           slots.find("s.x1 = u32(x20_after_call3);") != string::npos &&
           slots.find("normal_return_of(x19_after_call3, s, site=+16)") != string::npos, slots);
   const auto latest = read_view("callback_latest");
+  const auto before_pair = read_view("pair_before");
+  Require(before_pair.find("u64(u32(pair_at_1[0])) + u64(u32(pair_at_1[1]))") != string::npos,
+          before_pair);
+  const auto after_pair = read_view("pair_after");
+  Require(after_pair.find("u64(pair_at_2[0]) + u64(pair_at_2[1])") != string::npos, after_pair);
+  for (auto name : {"pair_kill", "pair_join"}) {
+    const auto killed = read_view(name);
+    Require(killed.find("pair_at_") == string::npos, killed);
+  }
+  const auto replaced = read_view("pair_replace");
+  Require(replaced.find("u64(pair_at_2[0])") == string::npos &&
+          replaced.find("u64(pair_at_2[1])") != string::npos, replaced);
+  // Exercise the generated reads. A fault before dispatch must not call
+  // out, and a load after dispatch uses the returned base exactly once.
+  Write("pair_calls.cc", R"(
+#include <array>
+using u32 = unsigned;
+using u64 = unsigned long long;
+static unsigned calls, loads;
+static bool fail_load;
+struct State {
+  u64 x0=0, x1=13, x3=7, x8=8, x9=9, x30=17;
+  template<unsigned bits> auto load_pair_le(u64 base, bool, bool) {
+    if (++loads != 1 || base != (bits == 32 ? 13 : 19)) throw 1;
+    if (fail_load) throw 2;
+    return std::array<u64,2>{0xffffffffull, bits == 32 ? 2ull : 0x200000002ull};
+  }
+};
+State normal_return_of(u64 target, State s, unsigned at) {
+  if (++calls != 1 || target != 7) throw 3;
+  if (at == 8) {
+    if (loads != 1 || s.x0 != 0x100000001ull || s.x8 != 0xffffffffull || s.x9 != 2) throw 4;
+    s.x0 = 11;
+  } else if (at || loads) throw 5;
+  s.x1 = 19;
+  return s;
+}
+static u64 result;
+void return_to(u64 target, State s) {
+  if (target != 17 || result) throw 6;
+  result = s.x0;
+}
+void before(State s) {
+  unsigned site;
+)" + before_pair + R"(
+}
+void after(State s) {
+  unsigned site;
+)" + after_pair + R"(
+}
+int main() {
+  for (auto run : {before, after}) for (bool fault : {false, true}) {
+    result = calls = loads = 0;
+    fail_load = fault;
+    try {
+      run({});
+      if (fault || result != (run == before ? 11 : 0x300000001ull)) return 1;
+    } catch (int code) {
+      if (code != 2 || !fault || result) return 2;
+    }
+    if (loads != 1 || calls != unsigned(!fault || run == after)) return 3;
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "pair_calls.cc", "-o", "pair_calls.o"});
+  RunChecked({compiler, "pair_calls.o", "-o", "pair_calls"});
+  RunChecked({"./pair_calls"});
   Require(latest.find("normal_return_of(x19_after_call2, s, site=+8)") != string::npos &&
           latest.find("x19_after_call1") == string::npos, latest);
   const auto guard = read_view("callback_guard");
