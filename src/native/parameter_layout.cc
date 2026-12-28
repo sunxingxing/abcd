@@ -1318,13 +1318,13 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
       continue;
     }
     if (access.right > bindings.size()) {
-      // Each inline output is a single normal-edge definition. A later
-      // call, even through the same register, gets an independent view.
+      // Declaration placement is independent of identity. A loop may
+      // refresh one observation, but a joined output has several writers.
       const auto output = access.right - bindings.size() - 1;
       if (output >= layout.scalars.call_outputs.size()) continue;
       const auto& observation = layout.scalars.call_outputs[output];
       const auto& op = *flow.graph[site].operation;
-      if (!observation.inline_observation || !observation.repeated_base ||
+      if (observation.joined_reply || !observation.repeated_base ||
           observation.definition != access.right || observation.bits != 64 ||
           op.memory.mode != AddressMode::kOffset || !op.PlainFieldTransfer() ||
           op.memory.discard_result) continue;
@@ -1369,8 +1369,12 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
   }
   reading.entry_indices = indices & repeated;
   PlanLoadedFields(flow, layout);
-  for (auto& members : reading.response_fields)
-    if (!CoalesceDirect(members, MemberAnchor::kInterior) || members.size() < 2) members.clear();
+  for (auto& members : reading.response_fields) {
+    // Repeated reads of one location share its address, never its value.
+    // Count uses before coalescing. A solitary access needs no extra name.
+    if (members.size() < 2 || !CoalesceDirect(members, MemberAnchor::kInterior) ||
+        (members.size() == 1 && !members.front().read)) members.clear();
+  }
   for (auto& record : reading.records) {
     if (CoalesceDirect(record.members, MemberAnchor::kInterior) && record.members.size() >= 2)
       reading.record_bases |= std::uint32_t{1} << record.reg;

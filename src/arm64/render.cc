@@ -864,8 +864,10 @@ string VariableName(const native::ControlLayout& plan, std::size_t name, bool re
     result += to_string(output.site + 1);
     // Non-field uses, including casts and predicates that bypass LocalRead,
     // consume the integer address observed on the normal edge.
-    if (read_address && plan.reading_origins && plan.reading_origins->ResponseFields(index))
-      result += ".address";
+    if (read_address && plan.reading_origins) {
+      const auto* fields = plan.reading_origins->ResponseFields(index);
+      if (fields && fields->size() > 1) result += ".address";
+    }
     return result;
   }
   // A selection can reuse one arm's ID for a synthetic join with an entry value.
@@ -2075,8 +2077,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   // scalar accesses receive this proof, so no writeback needs the base.
   const bool entry_field = binding && binding->entry_object &&
       (plan.reading_origins->record_bases & (1u << (binding->entry_object - 1)));
-  const bool response_field = binding && binding->response_field &&
-      plan.reading_origins->ResponseFields(binding->right - plan.scalars.bindings.size() - 1);
+  const auto* response_field = binding && binding->response_field
+      ? plan.reading_origins->ResponseFields(binding->right - plan.scalars.bindings.size() - 1) : nullptr;
   const bool loaded_field = binding && binding->loaded_field;
   const bool reading_field = entry_field || response_field || loaded_field;
   auto origin = reading_field ? string{}
@@ -2198,7 +2200,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       call = LoadedFieldName(binding->right, op);
     } else if (response_field) {
       call = VariableName(plan, binding->right);
-      call += "." + FieldIdentifier(op.AccessDisplacement());
+      call += response_field->size() == 1 ? "_" : ".";
+      call += FieldIdentifier(op.AccessDisplacement());
     } else if (entry_field) {
       call = "object" + to_string(binding->entry_object - 1) + "." + FieldIdentifier(op.AccessDisplacement());
     } else if (scalar_field) {
@@ -3746,10 +3749,33 @@ native::Result Render(const native::StructuredFunction& function) {
     if (read.declare_snapshot && plan.scalars.bindings[read.producer].capture_pair)
       emit("  u64 " + PairName(read.producer) + "[2];\n");
   }
+  // Consecutive observations in one declaration scope can reuse a type.
+  // Their addresses and the operations that refresh them stay independent.
+  const artifact::AddressMembers* last_response = nullptr;
+  std::size_t response_type = 0;
   auto declare = [&](std::uint32_t name) {
     if (!plan.reading_calls.empty() && name > plan.scalars.bindings.size()) {
-      const auto& output = plan.scalars.call_outputs[name - plan.scalars.bindings.size() - 1];
+      const auto index = name - plan.scalars.bindings.size() - 1;
+      const auto& output = plan.scalars.call_outputs[index];
       if (output.inline_observation || output.definition != name) return;
+      if (const auto* fields = plan.reading_origins ? plan.reading_origins->ResponseFields(index) : nullptr) {
+        const auto base = VariableName(plan, name);
+        if (fields->size() > 1) {
+          const bool reuse = last_response && *last_response == *fields;
+          if (!reuse) {
+            last_response = fields;
+            response_type = index + 1;
+          }
+          const auto type = "ResponseRecord" + to_string(response_type);
+          if (!reuse) emit(DeclareRecord(type, *fields));
+          emit("  " + type + " " + base + "{};\n");
+        } else {
+          const auto& field = fields->front();
+          emit("  u64 " + base + ";\n  " + FieldType(field.bits, field.uses.address) +
+               " " + base + "_" + FieldIdentifier(field.displacement) + ";\n");
+        }
+        return;
+      }
     }
     if (name <= plan.scalars.bindings.size()) {
       const auto& binding = plan.scalars.bindings[name - 1];
@@ -3769,6 +3795,7 @@ native::Result Render(const native::StructuredFunction& function) {
   auto declaration = plan.local_declarations.begin();
   std::uint32_t scope = 0;
   auto declare_scope = [&] {
+    last_response = nullptr;
     while (declaration != plan.local_declarations.end() && declaration->scope == scope)
       declare((declaration++)->name);
     ++scope;
@@ -4197,7 +4224,18 @@ native::Result Render(const native::StructuredFunction& function) {
             for (const auto& output : plan.scalars.OutputsAt(i)) {
               const auto index = output.definition - plan.scalars.bindings.size() - 1;
               const auto name = VariableName(plan, output.definition);
-              if (const auto* fields = plan.reading_origins->ResponseFields(index)) {
+              const auto* fields = plan.reading_origins->ResponseFields(index);
+              if (fields && fields->size() == 1) {
+                const auto& field = fields->front();
+                emit_copy(name, Reg(output.reg, output.bits), output.inline_observation ? output.bits : 0);
+                const auto slot = name + "_" + FieldIdentifier(field.displacement);
+                const auto prefix = output.inline_observation
+                    ? "  const " + FieldType(field.bits, field.uses.address) + " " + slot
+                    : "  " + slot + " = ";
+                emit(prefix + "{" + Adjusted(name, field.displacement) + "};\n");
+              } else if (fields && !output.inline_observation) {
+                emit("  " + name + " = {" + Reg(output.reg, 64) + "};\n");
+              } else if (fields) {
                 const auto type = "ResponseRecord" + to_string(index + 1);
                 emit(DeclareRecord(type, *fields) + "  const " + type + " " + name +
                      "{" + Reg(output.reg, 64) + "};\n");

@@ -999,6 +999,9 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("entry_cross_zero", "stur x0,[x1,#-4]\nldr w8,[x1]\nstr x2,[x1,#8]\nblr x3\nret") +
       Function("reply_overlap", "blr x3\nstr x0,[x19]\nldr w1,[x19,#4]\nstr x2,[x19,#8]\nret") +
       Function("reply_same", "blr x3\nstr x0,[x19]\nldr x1,[x19]\nret") +
+      Function("reply_reread", "blr x3\nldur w0,[x19,#-4]\nstr w7,[x8]\nldur w1,[x19,#-4]\nmov x2,x19\nret") +
+      Function("reply_width", "blr x3\nldr w0,[x19]\nldr x1,[x19]\nret") +
+      Function("reply_refresh", "1: blr x3\nldr w0,[x19,#12]\nadd w0,w0,#1\nstr w0,[x19,#12]\ncbnz w2,1b\nret") +
       Function("reply_mixed", "blr x3\nldrsw x0,[x19]\nstr x0,[x19,#8]\nadd x2,x3,w19,sxtw\nret") +
       Function("reply_objects", "blr x3\nstr x0,[x19]\nldr w1,[x19,#8]\nmov x2,x19\n"
                "blr x4\nstr w0,[x19]\nldr x1,[x19,#16]\nret") +
@@ -1799,6 +1802,23 @@ int main() {
     const auto text = read_view(name);
     Require(text.find("ResponseRecord") == string::npos, text);
   }
+  const auto same = read_view("reply_same");
+  const auto refresh = read_view("reply_refresh");
+  const auto field_capture = refresh.find("{base_x19_after_call1 + 12ull}");
+  Require(refresh.find("normal_return_of") < field_capture &&
+          field_capture < refresh.find("base_x19_after_call1_field_12.load_le") &&
+          refresh.find("base_x19_after_call1_field_12.store_le") != string::npos, refresh);
+  Require(same.find("base_x19_after_call1_field_0.store_le") <
+              same.find("base_x19_after_call1_field_0.load_le") &&
+          same.find("base_x19_after_call1_field_0.load_le") != string::npos, same);
+  const auto reread = read_view("reply_reread");
+  const auto first_field_read = reread.find("base_x19_after_call1_field_minus_4.load_le");
+  const auto last_read = reread.rfind("base_x19_after_call1_field_minus_4.load_le");
+  Require(first_field_read < reread.find("s.store_le<32>(s.x8") &&
+          reread.find("s.store_le<32>(s.x8") < last_read &&
+          reread.find("s.x2 = base_x19_after_call1;") != string::npos, reread);
+  for (const auto name : {"reply_width", "reply_overlap", "reply_split"})
+    Require(read_view(name).find("base_x19_after_call1_field_") == string::npos, read_view(name));
   const auto guarded_base = read_view("reply_guard");
   const auto vector_base = read_view("vector_base");
   const auto object = read_view("response_object");
