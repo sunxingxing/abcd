@@ -1620,9 +1620,10 @@ void TestOpenControlReplay() {
       std::vector<std::uint8_t> bytes;
       std::vector<native::Point> points(words.size());
       std::size_t site = 0;
+      const auto decode = *arm64::SelectDecoder("arm64+bti");
       for (auto word : words) {
         auto& point = points[site];
-        point.operation = std::get<native::Operation>(arm64::Baseline(word, site * 4));
+        point.operation = std::get<native::Operation>(decode(word, site * 4));
         if (native::Branch(point.operation->op))
           point.target = site + point.operation->displacement / 4 + wrong_target;
         for (unsigned n = 0; n < 4; ++n) bytes.push_back(std::uint8_t(word >> (8 * n)));
@@ -1648,6 +1649,8 @@ void TestOpenControlReplay() {
           }
           if (op.memory.Writeback()) memory.Writeback(op.left);
           checks.Record(i, &memory);
+        } else if (op.op == Op::kBranchTargetIdentification) {
+          CHECK(checks.Landing(i) == 4 * i);
         } else if (check_vectors && arm64::OpenStateChecks::NeedsVectorAccess(op)) {
           checks.Record(i, nullptr, 4 * i);
         } else checks.Record(i);
@@ -1694,6 +1697,12 @@ void TestOpenControlReplay() {
                                0xb5ffffa2u, 0xd65f03c0u};
     CHECK(solve(guarded_loop, SIZE_MAX, false, true).vector_access_sites == 1);
     CHECK(!solve(guarded_loop, 3, false, true).vector_access_sites);
+    const auto landing_loop = {0xd2800021u, 0xd63f0060u, 0xd503245fu, 0x8b0000c6u,
+                               0xb5ffffa2u, 0xd65f03c0u};
+    CHECK(solve(landing_loop, SIZE_MAX).landing_checks == 1);
+    const auto revoked_landing = solve(landing_loop, 3);
+    CHECK(!revoked_landing.landing_checks && !revoked_landing.requests &&
+          !revoked_landing.returns && revoked_landing.matched == 1);
     artifact::RecoveryEvidence result;
     auto& proof = result.verification;
     auto& summary = result.summary;
@@ -1946,6 +1955,30 @@ void TestOpenControlReplay() {
       }
       return std::move(checks).Finish().Covers(1);
     };
+    for (unsigned option = 0; option < 4; ++option) {
+      auto code = bytes;
+      auto graph = points;
+      graph[0].operation.emplace(native::Op::kBranchTargetIdentification, 64, 31);
+      graph[0].operation->value = option;
+      const auto word = 0xd503241fu | (option << 6);
+      auto bind = [&](unsigned encoding, std::uint64_t base) {
+        for (unsigned j = 0; j < 4; ++j) code[j] = encoding >> (j * 8);
+        arm64::OpenStateChecks checks(code, graph, base);
+        return checks.Landing(0);
+      };
+      CHECK(bind(word, 256) == 256);
+      CHECK(!bind(word, 257));
+      for (unsigned bit = 0; bit < 32; ++bit) CHECK(!bind(word ^ (1u << bit), 256));
+      CHECK(bind(word, 256) == 256);
+      arm64::OpenStateChecks checks(code, graph, 256);
+      CHECK(checks.Landing(0) == 256);
+      CHECK(!checks.Landing(0));
+      CHECK(checks.Request(1, {4, false, 3}).has_value());
+      checks.Record(2);
+      checks.Record(3);
+      const auto paths = std::move(checks).Finish();
+      CHECK(paths.Covers(1) && paths.landing_checks == 1 && !paths.unresolved_local_exits);
+    }
     CHECK(replay({0, 1, 2, 3}));
     CHECK(!replay({0, 0, 1, 2, 3}));
     CHECK(!replay({0, 1, 2, 3, 2}));

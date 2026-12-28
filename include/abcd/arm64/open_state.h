@@ -353,6 +353,21 @@ class OpenStateChecks {
     if (MatchesStateStep(Word(site), op, pc))
       MarkLocal(site, false, vector_check.has_value(), memory && memory->Ordered());
   }
+  // Bind the landing policy to the physical PC. Its outcome depends on
+  // the incoming branch state and the mapping on this particular visit.
+  std::optional<std::uint64_t> Landing(std::size_t site) {
+    if (!base_ || (*base_ & 3) || site >= steps_.size() ||
+        site > (UINT64_MAX - *base_) / 4 || !graph_[site].operation ||
+        graph_[site].Word(site) != site || steps_[site].state != native::OpenStep::kMissing)
+      return {};
+    const auto& op = *graph_[site].operation;
+    if (op.op != native::Op::kBranchTargetIdentification || op.value > 3 ||
+        Word(site) != (0xd503241fu | (op.value << 6)) || !order_.Consume(site))
+      return {};
+    MarkLocal(site, false);
+    steps_[site].landing_checked = true;
+    return *base_ + site * 4;
+  }
   bool Supervisor(std::size_t site) {
     if (!base_ || site >= steps_.size() || steps_[site].state != native::OpenStep::kMissing ||
         !graph_[site].operation || graph_[site].Word(site) != site ||

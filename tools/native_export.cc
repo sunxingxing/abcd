@@ -991,6 +991,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                        "// A different destination invokes env.redirect(s, pc, destination) and exits this adapter.\n"
                        "// tail and return_to are terminal. No ABI or normal return assumed.\n"
                        "// env.check_vector_access(const state, pc) returns void or throws before use. Absent means always enabled.\n"
+                       "// BTI requires s.branch_target_identification_at(pc, option) on every visit or propagates a fault.\n"
                        "// Optional env.observe_memory_site(pc, count) observes plain accesses without changing state.\n" +
                        facts.open_body)) return fail("write_open_body");
             row["open_adapter"] = {{"path", path}, {"state", "shared_machine_state"},
@@ -1034,7 +1035,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               auto& boundary = row["semantic_verification"]["call_boundary"];
               // Both relations execute the same permission check before
               // every dynamic vector access, including loop revisits.
-              const auto vector_precondition = [&](Json& relation) {
+              const auto access_preconditions = [&](Json& relation) {
+                if (paths.landing_checks)
+                  relation["requires"].push_back("same_landing_policy_and_branch_state_each_visit");
                 if (paths.vector_access_sites)
                   relation["requires"].push_back("same_vector_access_check_each_visit_or_always_enabled");
               };
@@ -1042,6 +1045,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                          {"vector_access_sites", paths.vector_access_sites},
                                          {"nonempty_store_prefixes", paths.store_prefixes},
                                          {"unresolved_instructions", paths.unresolved_local_exits}};
+              if (paths.landing_checks)
+                boundary["local_exits"]["landing_checks"] = paths.landing_checks;
               if (open.terminal_faults) {
                 // Conditional on the same dynamic environment and ordered
                 // memory primitives. No successful-access premise here.
@@ -1054,9 +1059,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                   "nonmutating_observer", "no_local_handlers"}},
                     {"observes", {"ordered_requests", "shared_state", "return_target", "tail_transfer",
                                   "propagated_completion", "fault_pc_and_ordinal", "completed_store_prefix"}}};
-                  vector_precondition(relation);
+                  access_preconditions(relation);
                   if (paths.vector_access_sites)
                     relation["observes"].push_back("vector_denial_before_effects");
+                  if (paths.landing_checks)
+                    relation["observes"].push_back("landing_pc_option_and_denial_before_successor");
                   return relation;
                 };
                 boundary["terminal_fault_relation"] =
@@ -1088,7 +1095,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                 "normal_resume_at_link", "no_local_handlers"}},
                   {"observes", {"ordered_requests", "shared_state", "return_target",
                                 "tail_transfer", "propagated_completion"}}};
-              vector_precondition(normal);
+              access_preconditions(normal);
               if (paths.unresolved_local_exits)
                 normal["requires"].push_back("no_unresolved_local_exit_taken");
             }
@@ -1467,6 +1474,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   {"ordered_fault_steps", paths.ordered_fault_steps},
                   {"vector_access_sites", paths.vector_access_sites},
                   {"requires_supervisor", leaf->requires_supervisor}});
+              if (paths.landing_checks) leaf_proofs.back()["landing_checks"] = paths.landing_checks;
               (leaf->requires_supervisor ? services : leaves).push_back(address);
               chain += "          case " + std::to_string(address) + "ull:\n";
               if (leaf->requires_supervisor)

@@ -4075,6 +4075,13 @@ native::Result Render(const native::StructuredFunction& function) {
       enter_scope();
     }
     const auto& o = *point.operation;
+    if (open && plan.open_call_base && o.op == Op::kBranchTargetIdentification) {
+      const auto pc = state_checks.Landing(i);
+      if (!pc) return Failure{i * 4, "unverified_landing", artifact::Stage::kRender};
+      emit("  s.branch_target_identification_at(" + Constant(*pc, 64) + ", " +
+           Constant(o.value, 32) + ");\n");
+      continue;
+    }
     if (supervisor_events &&
         (o.op == Op::kSupervisorCall || o.op == Op::kRegionExit)) {
       if (!state_checks.Supervisor(i))

@@ -67,6 +67,66 @@ Entries PartialExport(const string& cli, const string& image, const string& outp
   return entries;
 }
 
+void LandingPolicy(const string& cli, const string& compiler) {
+  Assemble("landing", Function("probe", "1: .inst 0xd503245f\nblr x3\ncbnz x0,1b\nret"));
+  RunChecked({"aarch64-linux-gnu-ld", "-e", "probe", "landing.o", "-o", "landing"});
+  const auto entries = Export(cli, "landing", "landing-out", 3, "arm64+bti");
+  const auto& row = entries.at(0);
+  const auto& proof = row.at("semantic_verification").at("call_boundary");
+  Require(proof.at("local_exits").at("landing_checks") == 1 &&
+          proof.at("local_exits").at("unresolved_instructions") == 0 &&
+          std::ranges::count(proof.at("terminal_fault_relation").at("requires"),
+                             "same_landing_policy_and_branch_state_each_visit") == 1, proof.dump());
+  const auto body = Read(fs::path("landing-out") / row.at("open_adapter").at("path").get<string>());
+  Write("landing.cc", "using u64 = unsigned long long; using u32 = unsigned;\n"
+        "constexpr u64 base = " + row.at("va").dump() + "ull;\n" + R"(
+struct State {
+  u64 x0=0, x3=17, x30=0;
+  unsigned checks=0, calls=0;
+  bool deny=false;
+  void branch_target_identification_at(u64 pc, unsigned option) {
+    if (pc != base || option != 1 || checks != calls) throw 1;
+    if (++checks == 2 && deny) throw 2;
+  }
+};
+struct Env {
+  bool returned=false;
+  bool call(State& s, u64 pc, u64 target) {
+    if (pc != base+4 || target != 17+s.calls || s.x30 != base+8 ||
+        ++s.calls != s.checks || s.calls > 2) throw 3;
+    ++s.x3;
+    s.x0 = s.calls == 1;
+    s.deny = deny;
+    return true;
+  }
+  bool deny=false;
+  void return_to(State& s, u64 target) {
+    if (target != base+8 || s.calls != 2) throw 4;
+    returned=true;
+  }
+};
+void run(State& s, Env& env) {
+)" + body + R"(
+}
+int main() {
+  for (int deny=0; deny<=1; ++deny) {
+    State s;
+    Env env;
+    env.deny=deny;
+    try {
+      run(s, env);
+      if (deny || !env.returned || s.checks != 2) return 1;
+    } catch (int code) {
+      if (!deny || code != 2 || env.returned || s.calls != 1 || s.x3 != 18) return 2;
+    }
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "landing.cc", "-o", "landing-host.o"});
+  RunChecked({compiler, "landing-host.o", "-o", "landing-host"});
+  RunChecked({"./landing-host"});
+}
+
 void Profile(const string& cli) {
   Assemble("probe", Function("probe", "cnt x0,x1\nret"), false, "armv8-a+cssc");
   fs::rename("probe.o", "probe.abc");
@@ -3895,6 +3955,7 @@ int main(int argc, char** argv) try {
   const auto cli = fs::canonical(argv[1]).string();
   cli_fixture::Workspace workspace;
   Profile(cli);
+  LandingPolicy(cli, argv[2]);
   MappingRequests(cli);
   ForwardedUnmaps(cli, argv[2]);
   TruncatedFormat(cli);

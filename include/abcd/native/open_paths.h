@@ -82,6 +82,7 @@ struct OpenStep {
   std::uint8_t vector_checked : 1 = 0;
   std::uint8_t ordered_memory : 1 = 0;
   std::uint8_t supervisor_checked : 1 = 0;
+  std::uint8_t landing_checked : 1 = 0;
 };
 static_assert(sizeof(OpenStep) == 1);
 
@@ -127,6 +128,8 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
           update(result.ordered_fault_steps, sequence.count);
           if (op.WritesMemory()) update(result.store_prefixes, sequence.count - 1);
         }
+      } else if (step.landing_checked && op.op == Op::kBranchTargetIdentification) {
+        update(result.landing_checks);
       } else if (!checked && !step.supervisor_checked &&
                  ProjectEffects(op).abrupt != ir::Completion::kImpossible) {
         update(result.unresolved_local_exits);
