@@ -2694,13 +2694,12 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   const bool track_pairs = mode == JoinMode::kStateRegions && layout && !layout->points.empty() &&
                            layout->reading_calls.empty() && !transfer && ordinary.empty() &&
                            state_calls.empty() && tails.empty();
-  std::array<Id, 32> pair_sites;
+  std::pmr::vector<LocalArgument> pair_definitions(&memory_);
   std::uint32_t pair_mask = 0;
-  auto pair_read = [&](Id site, unsigned reg) {
-    if (reg >= roles_.size || !(pair_mask & (1u << reg))) return;
-    const auto source = pair_sites[reg];
-    projection.pair_reads.push_back({site, source, static_cast<std::uint8_t>(reg),
-        static_cast<std::uint8_t>(flow_.graph[source].operation->memory.second == reg)});
+  auto pair_read = [&](Id site, unsigned reg, Id source) {
+    if (source <= zero || reg >= roles_.size || !(pair_mask & (1u << reg))) return;
+    // Keep the reaching SSA id until all backedges have been sealed.
+    projection.pair_reads.push_back({site, source, static_cast<std::uint8_t>(reg), 0});
   };
   std::pmr::vector<LocalArgument> snapshots(&memory_);
   std::size_t next_reading = 0;
@@ -2744,24 +2743,13 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       }
       const auto effect = mode == JoinMode::kStateRegions
                               ? cursor.At(i, op, roles_) : EffectOperands{};
-      if (pair_mask) {
-        if (op.flags || effect.plain_memory) {
-          pair_read(i, effect.left);
-          pair_read(i, effect.right);
-        }
-        pair_mask &= effect.preserved;
-        if (effect.defines) pair_mask &= ~(1u << op.dst);
-      }
-      if (track_pairs && PairLoad(op, effect)) {
-        for (auto reg : {op.dst, unsigned(op.memory.second)}) {
-          if (reg == roles_.zero) continue;
-          pair_sites[reg] = static_cast<Id>(i);
-          pair_mask |= 1u << reg;
-        }
-      }
       effect.Bind(plan[i], [&](unsigned reg) {
         return tracked_.Has(reg) ? read(block, reg) : Id{0};
       });
+      if (pair_mask && (op.flags || effect.plain_memory)) {
+        pair_read(i, effect.left, plan[i].left);
+        pair_read(i, effect.right, plan[i].right);
+      }
       // Snapshot the already tracked ABI slots before the call kills them.
       // These observations never root values or alter the callee contract.
       if (origins && (op.op == Op::kCall || op.op == Op::kTailCall)) {
@@ -2843,6 +2831,17 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         define(reg);
       };
       if (effect.defines && tracked_.Has(op.dst)) bind_success(op.dst);
+      if (track_pairs && PairLoad(op, effect)) {
+        // Both components are born only after a successful access. Their
+        // register versions are independent even though the site is shared.
+        for (auto reg : {op.dst, unsigned(op.memory.second)}) {
+          if (reg == roles_.zero || !tracked_.Has(reg)) continue;
+          const auto id = Slot(block, reg) = fresh();
+          pair_definitions.emplace_back(static_cast<Id>(i), reg, id);
+          pair_mask |= 1u << reg;
+          available.Add(reg);
+        }
+      }
       // Result identities are born only on the normal edge.
       if (returning && op.op == Op::kCall && tracked_.Has(convention.result)) {
         plan[i].call_result_bits = returning->load_result ? returning->load_bits : returning->normal.bits;
@@ -2872,11 +2871,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       return;
     }
     auto& binding = plan[i];
-    if (pair_mask) {
-      for (unsigned j = 0; j < inputs->count; ++j) pair_read(i, inputs->inputs[j]);
-      pair_mask &= ~(1u << op.dst);
-    }
-    BindInputs(binding, *inputs, [&](unsigned reg) { return read(block, reg); });
+    BindInputs(binding, *inputs, [&](unsigned reg) {
+      const auto source = read(block, reg);
+      if (pair_mask) pair_read(i, reg, source);
+      return source;
+    });
     if (tracked_.Has(op.dst)) {
       binding.destination = Slot(block, op.dst) = fresh();
       define(op.dst);
@@ -2974,36 +2973,13 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
          UINT64_MAX >> (64 - observation.width));
   for (const auto& argument : arguments) mark(argument.definition, Demand::kLive);
   for (const auto& result : results) info[result.definition].first = result.site;
-  // Validate tentative component uses against the sealed predecessor lists.
-  // Crossing a leader is safe only on its sole physical fallthrough edge.
-  // This rejects bypasses and backedges, including jumps discovered later.
-  Id region_begin = 0;
   // An entry-block declaration dominates its consumers in physical
   // layout. A reordered region or loop needs independent storage.
   Id entry_end = track_pairs && layout->ranges.empty() && first_[0] == absent &&
                          layout->points.front().loop == LoopKind::kNone
                      ? absent : 0;
-  std::size_t next_pair = 0, valid_pairs = 0;
   for (Id i = 0; i < plan.size(); ++i) {
-    if (next_pair < projection.pair_reads.size()) {
-      const auto leader = flow_.graph[i].leader;
-      if (leader) {
-        entry_end = std::min(entry_end, i);
-        const auto edge = first_[leader];
-        if (!i || edge == absent || incoming_[edge].next != absent ||
-            !flow_.graph[i - 1].operation || !ir::HasNext(LocalPath(flow_.graph[i - 1].operation->op)))
-          region_begin = i;
-      }
-      while (next_pair < projection.pair_reads.size() && projection.pair_reads[next_pair].site == i) {
-        auto read = projection.pair_reads[next_pair++];
-        if (read.producer < region_begin) continue;
-        auto& producer = plan[read.producer];
-        producer.capture_pair = read.producer >= entry_end;
-        read.declare_snapshot = producer.capture_pair && !producer.named_pair;
-        producer.named_pair = true;
-        projection.pair_reads[valid_pairs++] = read;
-      }
-    }
+    if (entry_end == absent && flow_.graph[i].leader) entry_end = i;
     if (plan[i].destination) {
       info[plan[i].destination].first = i;
       // A dead result does not suppress a faulting access or a flag
@@ -3014,7 +2990,6 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     } else if (!computation || (flow_.graph[i].operation && Branch(flow_.graph[i].operation->op)))
       operands(i, UINT64_MAX);  // All assignments in a computation are tracked.
   }
-  projection.pair_reads.resize(valid_pairs);
   for (const auto& phi : phis_) {
     if (!phi.row.count) continue;
     info[phi.value].first = phi.row.first;
@@ -3027,6 +3002,45 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     }
   }
   graph::DisjointSets webs(count, &memory_);
+  for (const auto& pair : pair_definitions) {
+    info[pair.definition].first = pair.site;
+    // A component never owns scalar storage. Keep the old state barrier
+    // for mixed joins, independently of individual read-site proofs.
+    webs.Connect(pair.definition, unknown);
+  }
+  if (!projection.pair_reads.empty()) {
+    struct ComponentOrigins {
+      std::span<const Value> values;
+      std::span<const Use> uses;
+      auto size() const { return values.size(); }
+      ir::PhiOrigin Origin(Id id) const {
+        if (id <= zero || values[id].first == absent) return {};
+        if (values[id].count) return {absent, id};
+        return {id};
+      }
+      ir::PhiRow Row(Id id) const { return {values[id].first, values[id].count}; }
+      ir::PhiOrigin Input(Id offset) const { return Origin(uses[offset].definition); }
+    };
+    const ComponentOrigins components{info, uses_};
+    graph::PhiOriginSearch unique(components, &memory_);
+    std::size_t valid = 0;
+    for (auto read : projection.pair_reads) {
+      const auto definition = unique(components.Origin(read.producer));
+      if (definition == absent) continue;
+      const auto site = info[definition].first;
+      const auto& load = *flow_.graph[site].operation;
+      if (load.op != Op::kLoad || !load.memory.pair ||
+          (read.reg != load.dst && read.reg != load.memory.second)) continue;
+      read.producer = site;
+      read.component = load.memory.second == read.reg;
+      auto& producer = plan[site];
+      producer.capture_pair = site >= entry_end;
+      read.declare_snapshot = producer.capture_pair && !producer.named_pair;
+      producer.named_pair = true;
+      projection.pair_reads[valid++] = read;
+    }
+    projection.pair_reads.resize(valid);
+  }
   while (!work.empty()) {
     const auto id = work.back();
     work.pop_back();
@@ -3533,7 +3547,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         computation->result_storage_bits = (wide_storage & result) ? 64 : 32;
     }
   }
-  if (!changed && !valid_pairs && !(origins && origins->record_bases)) return {};
+  if (!changed && projection.pair_reads.empty() && !(origins && origins->record_bases)) return {};
   // Use the sealed SSA predecessor lists before the method workspace
   // expires. The public plan owns only the proven interface and bindings.
   if (transfer && layout)

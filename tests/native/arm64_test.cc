@@ -9309,8 +9309,16 @@ void TestPairComponentIdentity() {
   const auto partial = recover({pair, 0xb4000062u, clear, sum, ret});
   CHECK(partial.find("u64(pair_at_1[0])") == std::string::npos);
   CHECK(partial.find("u64(pair_at_1[1])") != std::string::npos);
-  // A later backedge reaches the sum without reloading the pair.
-  CHECK(recover({pair, sum, clear, 0xb5ffffc2u, ret}).find("pair_at_") == std::string::npos);
+  // One external definition supplies the entire cycle. A W8 write on
+  // the backedge invalidates only lane zero, not the independent X9.
+  const auto loop = recover({pair, sum, 0xb5ffffe2u, ret});
+  CHECK(loop.find("u64(pair_at_1[0])+u64(pair_at_1[1])") != std::string::npos);
+  const auto mixed = recover({pair, sum, clear, 0xb5ffffc2u, ret});
+  CHECK(mixed.find("u64(pair_at_1[0])") == std::string::npos);
+  CHECK(mixed.find("u64(pair_at_1[1])") != std::string::npos);
+  // Two loads from the same address are still distinct events.
+  const auto reload = recover({pair, 0xb4000042u, pair, sum, ret});
+  CHECK(reload.find("pair_at_") == std::string::npos);
 }
 
 void TestPairStoreIdentity() {
