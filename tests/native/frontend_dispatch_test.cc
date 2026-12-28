@@ -394,6 +394,8 @@ void RedirectedCalls(const string& cli, const string& compiler) {
       Function("unchecked", "blr x3\nmrs x0,nzcv\nret") +
       Function("bridge", "b origin") +
       Function("outside", "b unchecked") +
+      Function("handoff", "blr x3\nb increment") +
+      Function("increment", "add x0,x0,#3\nret") +
       Function("entry", "sub sp,sp,#48\nmov x1,sp\nmov x2,sp\nadr x3,divert\n"
                         "bl bridge\nstr x0,[sp,#8]\nstp x6,x7,[sp,#16]\nstp x19,x30,[sp,#32]\n"
                            "mov x0,#1\nmov x1,sp\nmov x2,#48\nmov x8,#64\nsvc #0\n"
@@ -402,7 +404,10 @@ void RedirectedCalls(const string& cli, const string& compiler) {
   const auto rows = PartialExport(cli, "redirect", "redirect-out");
   const auto manifest = Json::parse(Read("redirect-out/manifest.json"));
   const auto& dispatch = manifest.at("open_dispatch");
-  Require(dispatch.at("entries") == 4 && dispatch.at("miss") == "unchanged_state", dispatch.dump());
+  Require(dispatch.at("entries") == 5 && dispatch.at("miss") == "unchanged_state", dispatch.dump());
+  Require(rows.at("increment").contains("source") &&
+          dispatch.at("chain").at("tail_chain").at("verified_leaf_entries") ==
+              Json::array({rows.at("increment").at("va")}), dispatch.dump());
   Require(dispatch.at("chain").at("tail_chain").at("entry") == "open_tail_chain", dispatch.dump());
   Require(dispatch.at("chain").at("path") == "open_chain.inc" &&
           dispatch.at("chain").at("completion") == Json::array({"miss", "stopped", "returned", "tail"}) &&
@@ -416,7 +421,8 @@ void RedirectedCalls(const string& cli, const string& compiler) {
             boundary.dump());
   }
   string addresses;
-  for (const auto* name : {"origin", "divert", "landing", "reply", "entry", "unchecked", "bridge", "outside"})
+  for (const auto* name : {"origin", "divert", "landing", "reply", "entry", "unchecked", "bridge",
+                           "outside", "handoff", "increment"})
     addresses += string("constexpr u64 ") + name + " = " + rows.at(name).at("va").dump() + "ull;\n";
   Write("redirect.cc", "#include <cstdio>\nusing u32 = unsigned;\nusing u64 = unsigned long long;\n" + addresses + R"(
 constexpr u64 complete = entry + 20;
@@ -556,8 +562,8 @@ int main() {
       follow.tails != 1 || follow.calls != 2 || follow.redirects != 1 || forwarded != s) return 16;
   Follow missing;
   State unhandled;
-  const auto handoff = open_tail_chain(unhandled, missing, outside);
-  if (!handoff.missed || handoff.destination != unchecked || missing.tails != 1 ||
+  const auto miss_result = open_tail_chain(unhandled, missing, outside);
+  if (!miss_result.missed || miss_result.destination != unchecked || missing.tails != 1 ||
       missing.calls || unhandled != State{}) return 17;
   struct Legacy : Observer {
     void tail(State& state, u64 pc, u64 target) {
@@ -580,6 +586,27 @@ int main() {
   const auto last = open_tail_chain(looping, cycle, bridge);
   if (!last.missed || last.destination || cycle.tails != cycle.limit ||
       cycle.redirects != cycle.limit || looping.memory != cycle.limit) return 19;
+  struct Leaf : Trials {
+    unsigned tails = 0;
+    Reply call_with_resume(State& state, u64 pc, u64 target) {
+      if (pc != handoff || target != divert || state.x30 != pc + 4) throw 20;
+      state.x30 = 123;
+      state.x0 = 41;
+      return {true, pc + 4};
+    }
+    void observe_tail_transfer(const State& state, u64 pc, u64 target) {
+      if (++tails != 1 || pc != handoff + 4 || target != increment ||
+          state.x30 != 123 || state.x0 != 41) throw 21;
+    }
+    void return_to(State& state, u64 dest) {
+      if (dest != 123 || state.x0 != 44) throw 22;
+    }
+  } leaf{{1}};
+  State leaf_state;
+  if (!open_tail_chain(leaf_state, leaf, increment).missed || leaf_state != State{}) return 20;
+  const auto resumed = open_tail_chain(leaf_state, leaf, handoff);
+  if (resumed.completion != OpenChainEnd::Returned || resumed.terminal_target != 123 ||
+      leaf.tails != 1 || leaf_state.x0 != 44) return 21;
   Observer faulty;
   faulty.next = 0;
   State probe;

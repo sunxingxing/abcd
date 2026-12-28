@@ -12,6 +12,7 @@
 #include <map>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <set>
 #include <span>
 #include <system_error>
 #include <variant>
@@ -626,7 +627,7 @@ class OpenDispatch {
 
 // One dispatcher per fixed image. The relay borrows the same machine and
 // environment on every visit and owns only the pending redirect.
-constexpr auto open_chain = R"cpp(// Include at namespace scope with u64 and RegisterState defined, once per image.
+constexpr auto open_chain_begin = R"cpp(// Include at namespace scope with u64 and RegisterState defined, once per image.
 // Host.redirect observes a transfer without scheduling it or changing state.
 // Terminal targets are captured before the host may mutate the machine.
 enum class OpenChainEnd { Miss, Stopped, Returned, Tail };
@@ -656,6 +657,7 @@ struct OpenChainRelay {
       // The host must not run the target or manufacture a reply here.
       host.observe_tail_transfer(static_cast<const Machine&>(state), pc, target);
       next = target;
+      completion = OpenChainEnd::Tail;
       pending = true;
     } else {
       host.tail(state, pc, target);
@@ -681,6 +683,15 @@ template<bool FollowTails, class Host>
 OpenChainResult run_open_chain(RegisterState& s, Host& host, u64 entry) {
   OpenChainRelay<RegisterState, Host, FollowTails> env{host};
   const auto dispatch_one = [&](u64 destination) -> bool {
+    if constexpr (FollowTails) {
+      if (env.completion == OpenChainEnd::Tail) {
+        env.completion = OpenChainEnd::Stopped;
+        switch (destination) {
+)cpp";
+constexpr auto open_chain_end = R"cpp(          default: break;
+        }
+      }
+    }
 #include "open_dispatch.inc"
   };
   for (;;) {
@@ -791,6 +802,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         std::map<std::size_t, artifact::CallbackSite> callback_inputs;
         std::vector<std::size_t> checked_entries;
         OpenDispatch open_dispatch;
+        std::set<std::size_t> tail_destinations;
         for (const auto& f : functions) {
           const auto id = "function_" + std::to_string(entries.size());
           Json row = {{"id", id}, {"symbol", f.name}, {"size", f.code.size()}};
@@ -891,6 +903,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             const auto& paths = facts.verification.open_paths;
             const bool related = open.normal;
             open_dispatch.Include(open, f, path);
+            if (open.CanChain() && facts.verification.open_paths.tails)
+              for (const auto& call : summary.calls)
+                if (call.tail && !call.target_register && call.function)
+                  tail_destinations.insert(*call.function);
             row["semantic_verification"]["call_boundary"] = {
                 {"normal_paths", {{"reachable_steps", paths.reachable}, {"matched_steps", paths.matched},
                                   {"requests", paths.requests},
@@ -1333,7 +1349,24 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                        {"scope", "fixed_image_exact_entry"}, {"miss", "unchanged_state"},
                                        {"hit", "one_open_adapter"}};
           if (chainable) {
-            if (!Write(*output / "open_chain.inc", open_chain)) return fail("write_open_chain");
+            std::string chain = open_chain_begin;
+            Json leaves = Json::array();
+            for (auto id : tail_destinations) {
+              const auto& row = entries.at(id);
+              if (!row.contains("source") || !row.contains("va") ||
+                  !row.contains("call_summary") || !row.at("call_summary").at("calls").empty() ||
+                  row.at("call_summary").at("open_control") != false) continue;
+              auto leaf = backend.RecoverOpenLeaf(id);
+              if (!leaf) continue;
+              const auto address = row.at("va").get<std::uint64_t>();
+              leaves.push_back(address);
+              chain += "          case " + std::to_string(address) + "ull:\n"
+                       "            [&]() -> void {\n";
+              chain += *leaf;
+              chain += "\n            }();\n            return true;\n";
+            }
+            chain += open_chain_end;
+            if (!Write(*output / "open_chain.inc", chain)) return fail("write_open_chain");
             manifest["open_dispatch"]["chain"] = {
                 {"path", "open_chain.inc"}, {"kind", "conditional_redirect_chain"},
                 {"requires", {"same_fixed_image", "same_dynamic_replies_and_effects",
@@ -1341,6 +1374,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                               "per_entry_terminal_fault_premises"}},
                 {"continues", "redirect_to_verified_exact_entry"},
                 {"tail_chain", {{"entry", "open_tail_chain"},
+                                {"verified_leaf_entries", std::move(leaves)},
                                 {"requires", "observer_only_tail_transfer"},
                                 {"continues", "redirect_or_tail_to_verified_exact_entry"},
                                 {"miss", "after_notification_before_target"},

@@ -3808,7 +3808,7 @@ native::Result Render(const native::StructuredFunction& function) {
         source.address_arrays = argument_arrays.entries;
         source.uses_local_address_array = argument_arrays.local;
         source.uses_field_base = argument_arrays.field_base;
-        if (open && plan.open_call_base && !plan.reading_calls.empty()) {
+        if (open && plan.open_call_base) {
           open->requests_verified = true;
           open->completions_verified = !cleanups && !cleanup_body;
           open->entry = state_checks.Evidence();
@@ -3837,7 +3837,7 @@ native::Result Render(const native::StructuredFunction& function) {
         i = part.first;
         end = part.end;
       } else if (part.kind == native::LayoutRange::Kind::kBeginScope) {
-        if (!plan.reading_calls.empty()) {
+        if (plan.open_call_base || !plan.reading_calls.empty()) {
           if (plan.open_call_base) emit("  {\n");
           else emit("  loop_" + to_string(part.first) + ": {\n");
           enter_scope();
@@ -3850,11 +3850,11 @@ native::Result Render(const native::StructuredFunction& function) {
         enter_scope();
       } else if (part.kind == native::LayoutRange::Kind::kEndScope) {
         indent -= 2;
-        emit(plan.reading_calls.empty() ? "  }();\n" : "  }\n");
+        emit(!plan.open_call_base && plan.reading_calls.empty() ? "  }();\n" : "  }\n");
         if (plan.open_call_base) emit("  resume_" + to_string(part.first) + ": ;\n");
       } else if (part.kind == native::LayoutRange::Kind::kLeave) {
-        if (plan.reading_calls.empty()) emit("  return;\n");
-        else if (plan.open_call_base) emit("  goto resume_" + to_string(part.first) + ";\n");
+        if (plan.open_call_base) emit("  goto resume_" + to_string(part.first) + ";\n");
+        else if (plan.reading_calls.empty()) emit("  return;\n");
         else emit("  break loop_" + to_string(part.first) + ";\n");
       } else if (part.kind == native::LayoutRange::Kind::kLoop) {
         emit("  for (;;) {\n");

@@ -1030,6 +1030,33 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
   return result;
 }
 
+std::optional<std::string> CallIndex::RecoverOpenLeaf(std::size_t index) const {
+  if (model_ != AddressModel::kFixed || index >= functions_.size()) return {};
+  const auto& fn = functions_[index];
+  const auto* base = std::get_if<artifact::VirtualAddress>(&fn.start);
+  if (!base || fn.exceptions || fn.fragmented_instructions || !fn.refusal.empty() ||
+      fn.preemptible || !fn.calls.empty() || fn.code.size() > UINT64_MAX - base->value ||
+      !OwnsEntry(index, {0, base->value})) return {};
+  // The original solver's graph has already retired. Re-lift just the
+  // demanded entry, without replaying ABI inference or solving callees.
+  Flow flow;
+  if (DecodeFlow(fn.code, target_.decode, flow, *base, {}, fn.embedded_data) ||
+      !flow.calls.empty() || flow.supervisor_calls || flow.has_register_jumps ||
+      flow.has_authenticated_calls) return {};
+  auto layout = PlanControl(flow.graph);
+  layout.open_call_base = base->value;
+  if (!VerifyOpenControl(flow.graph, layout)) return {};
+  OpenLowering proof{fn.code};
+  auto result = target_.render({flow.graph, layout, flow.instructions, target_.data_order,
+                                nullptr, nullptr, &proof});
+  auto* source = std::get_if<Source>(&result);
+  const auto& paths = proof.paths;
+  if (!source || source->text.empty() || !proof.completions_verified ||
+      !paths.returns || paths.requests || paths.reachable != paths.matched ||
+      paths.unresolved_local_exits || paths.ordered_fault_steps != paths.memory_steps) return {};
+  return std::move(source->text);
+}
+
 void CallIndex::ReadControl(std::size_t index, const Flow& flow,
                             artifact::RecoveryEvidence& evidence) const {
   const auto& summary = evidence.summary;

@@ -388,6 +388,16 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
         Require(adapter_entries.emplace(entry.at("va").get<std::uint64_t>(), &entry).second,
                 "duplicate adapter entry");
     Require(adapter_entries.size() == dispatch.at("entries"), "incomplete application dispatch");
+    for (const auto& address : chain.at("verified_leaf_entries")) {
+      const auto& entries = manifest.at("entries");
+      const auto it = std::ranges::find_if(entries, [&](const Json& item) {
+        return item.at("va") == address;
+      });
+      Require(it != entries.end() && it->contains("source") &&
+              it->at("call_summary").at("calls").empty() &&
+              adapter_entries.emplace(address.get<std::uint64_t>(), &*it).second,
+              "invalid tail leaf");
+    }
     adapters = "#include \"" + dir + "/" + dispatch.at("chain").at("path").get<string>() + "\"\n"
                "bool dispatch(RegisterState& s, Environment& env, u64 destination) {\n"
                "#include \"" + dir + "/" + dispatch.at("path").get<string>() + "\"\n}\n";

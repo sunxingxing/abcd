@@ -1196,6 +1196,7 @@ class CallIndex {
                  artifact::RecoveryEvidence* evidence = nullptr) const;
   std::optional<artifact::CheckedSource> RecoverChecked(std::size_t index) const;
   std::optional<artifact::EntryRegion> RecoverEntry(std::size_t index) const;
+  std::optional<std::string> RecoverOpenLeaf(std::size_t index) const;
   std::optional<artifact::GuardedDispatch> RecoverDispatch(
       std::size_t index, std::span<const std::size_t> candidates,
       std::span<const std::size_t> checked_entries) const;
