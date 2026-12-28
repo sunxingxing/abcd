@@ -849,6 +849,9 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("callback_guard", "mov x19,x3\nblr x4\ncbz x0,1f\nblr x19\n1: ret") +
       Function("callback_bypass", "cbz x0,1f\nblr x4\n1: blr x19\nret") +
       Function("callback_merge", "cbz w2,1f\nblr x4\nb 2f\n1: blr x5\n2: blr x19\nret") +
+      Function("callback_loop", "mov x19,x3\nmov x20,x2\n1: mov x1,x20\nblr x19\ncbnz w0,1b\nret") +
+      Function("callback_word", "mov w19,w3\n1: blr x19\ncbnz w0,1b\nret") +
+      Function("callback_unseeded", "cbz w1,1f\nmov x19,x3\n1: blr x19\ncbnz w0,1b\nret") +
       Function("response_data", "mov w20,w1\nblr x3\nstr w20,[x0,#12]\nret") +
       Function("response_overwrite", "mov x19,x1\nblr x3\nfmov x19,d0\nstr q1,[x19]\nret") +
       Function("response_second", "mov x19,x1\nblr x3\nblr x4\nstr q1,[x19]\nret") +
@@ -1546,6 +1549,13 @@ int main() {
           object.find("const u64 base_x19_after_call4 = s.x19;") != string::npos &&
           object.find("base_x19_after_call4 + 4ull") != string::npos, object);
   const auto slots = read_view("callback_slots");
+  const auto loop_target = read_view("callback_loop");
+  Require(loop_target.find("normal_return_of(joined_x19_") != string::npos &&
+          loop_target.find("s.x1 = joined_x20_") != string::npos, loop_target);
+  const auto word_target = read_view("callback_word");
+  Require(word_target.find("joined_x19_") == string::npos, word_target);
+  const auto unseeded = read_view("callback_unseeded");
+  Require(unseeded.find("normal_return_of(s.x19,") != string::npos, unseeded);
   Require(slots.find("const u64 x19_after_call3 = s.x19;") != string::npos &&
           slots.find("s.x1 = u32(x20_after_call3);") != string::npos &&
           slots.find("normal_return_of(x19_after_call3, s, site=+16)") != string::npos, slots);
@@ -1965,7 +1975,19 @@ using u32 = unsigned;
 using u64 = unsigned long long;
 struct State { u64 x0{}, x1{}, x2{9}, x3{11}, x4{13}, x19{}, x20{}, x30{}; };
 static unsigned step, stop;
+static bool repeating;
 State normal_return_of(u64 target, State s, unsigned at) {
+  if (repeating) {
+    if (++step > 2 || at != 12 || target != s.x19 || s.x1 != s.x20 ||
+        s.x1 != (step == 1 ? 9ull : 0x200000005ull) ||
+        target != (step == 1 ? 11ull : 0x100000007ull)) throw 50;
+    if (step == stop) throw 30;
+    s.x19 = 0x100000007ull;
+    s.x20 = 0x200000005ull;
+    s.x0 = step == 1;
+    s.x30 = 17;
+    return s;
+  }
   if (++step == 1) {
     if (at != 8 || target != 13 || s.x19 != 11 || s.x20 != 9) throw 10;
     s.x19 = 0x100000007ull;
@@ -1983,10 +2005,16 @@ void return_to(u64 target, State) {
 }
 void run(State s) {
   unsigned site;
+  if (repeating) {
+)" + loop_target + R"(
+  } else {
 )" + slots + R"(
+  }
 }
 int main() {
-  for (stop = 0; stop < 3; ++stop) {
+  for (unsigned mode = 0; mode < 6; ++mode) {
+    repeating = mode >= 3;
+    stop = mode % 3;
     step = 0;
     try {
       run({});

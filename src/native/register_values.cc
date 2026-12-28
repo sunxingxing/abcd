@@ -885,7 +885,7 @@ class RegisterValues {
                                        JoinMode mode, std::span<const ScalarCall> ordinary,
                                        std::span<const StateCall> state_calls,
                                        const ControlLayout* layout, MemoryLeaf transfer,
-                                       std::uint32_t observations, bool observe_words,
+                                       std::uint32_t observations, std::uint32_t loop_copies, bool observe_words,
                                        bool memory_loop_leaf);
 
   RegisterFacts Run() {
@@ -2608,7 +2608,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     JoinMode mode, std::span<const ScalarCall> ordinary,
     std::span<const StateCall> state_calls,
     const ControlLayout* layout, MemoryLeaf transfer, std::uint32_t observations,
-    bool observe_words, bool memory_loop_leaf) {
+    std::uint32_t loop_copies, bool observe_words, bool memory_loop_leaf) {
   auto* computation = mode == JoinMode::kComputation ? &projection : nullptr;
   // A bypass edge can carry the original register through a conditional
   // update. Preserve that entry identity separately from unknown state.
@@ -2955,6 +2955,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     bool joined_reply : 1 = false;
     bool update_input : 1 = false;
     bool other_writer : 1 = false;
+    bool loop_response : 1 = false;
+    bool copy_writer : 1 = false;
     Role role = Role::kUnknown;
   };
   std::pmr::vector<Value> info(count, &memory_);
@@ -3021,6 +3023,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   for (const auto& result : results) {
     info[result.definition].first = result.site;
     info[result.definition].auxiliary_response = observations != 0;
+    info[result.definition].loop_response = loop_copies && (loop_copies & (1u << result.reg));
   }
   // An entry-block declaration dominates its consumers in physical
   // layout. A reordered region or loop needs independent storage.
@@ -3150,8 +3153,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           if (join && info[storage].auxiliary_response)
             info[storage].joined_reply = true;
           else if (source != absent && info[source].auxiliary_response &&
-              unique(components.Origin(id)) != source)
-            storage = unknown;
+                   unique(components.Origin(id)) != source) {
+            // A transparent Phi can carry a reply into a loop header.
+            // Require a real copied seed in this same live web below.
+            if (!info[source].loop_response) storage = unknown;
+          }
         }
         webs.Connect(storage, id);
       }
@@ -3390,7 +3396,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (observations && binding.destination) {
         auto& group = web(binding.destination);
         group.concrete_writer = true;
-        group.other_writer |= op.op != Op::kConstant && !UpdatesLeftOperand(op);
+        const bool copy = loop_copies && op.bits == 64 && op.RegisterMove(roles_.zero) &&
+                          (loop_copies & (1u << op.dst));
+        group.copy_writer |= copy;
+        group.other_writer |= !copy && op.op != Op::kConstant && !UpdatesLeftOperand(op);
       }
       // A shift published directly to state may have no local destination.
       // Its input definitions are still independently reusable.
@@ -3463,8 +3472,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           (op.op == Op::kCall || op.op == Op::kTailCall) && layout &&
           !layout->reading_calls.empty() && !layout->open_call_base) {
         // Nominate the sealed web, including transparent Phi edges.
-        // Publication below requires exactly one response writer and
-        // rejects ordinary definitions, mixed calls and unknown roots.
+        // An immutable target requires a single writer. A loop-carried
+        // target must be assigned again on each normal return.
         if (observations) web(binding.left).forwarded = true;
         const auto& input = info[binding.left];
         if (!input.count && input.first != absent && can_initialize()) {
@@ -3572,7 +3581,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (observations) {
         // Each contributing call must have an explicit assignment. Do
         // not upgrade an unrelated snapshot to a mutable result slot.
-        if (info[output.definition].joined_reply) {
+        if (info[output.definition].joined_reply ||
+            (info[output.definition].loop_response && group.copy_writer)) {
           group.storage = group.other_writer ? Storage::kState : Storage::kMirrored;
           group.concrete_writer = true;
           continue;
@@ -4491,6 +4501,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
         consumed |= std::uint32_t{1} << *call.target_register;
     }
   }
+  const auto target_registers = consumed;
   const auto indirect_targets = flow.calls.size() > 1 ? consumed : 0u;
   if (local_inputs) consumed |= convention.inputs;
   std::uint32_t seen_bases = 0, observed_bases = 0, forwarded = 0;
@@ -4498,6 +4509,9 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   std::uint32_t literal_writers = 0, result_copies = 0;
   std::uint32_t copied_inputs = 0;
   std::uint32_t copied_registers = 0;
+  std::uint32_t full_copies = 0, argument_sources = 0;
+  std::size_t last_normal_end = 0;
+  bool spans_call = false;
   std::uint32_t scaled_words = 0, stored_words = 0;
   artifact::ScalarInterface facts{};
   bool pure = convention.result < roles.size && tails.size() == flow.calls.size();
@@ -4526,7 +4540,11 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                           !flow.graph[point.target].operation ||
                           (point.target && !flow.graph[point.target].leader)))
       return {};
-    has_backedge |= Branch(op.op) && point.target <= i;
+    if (Branch(op.op) && point.target <= i) {
+      has_backedge = true;
+      spans_call |= point.target < last_normal_end;
+    }
+    if (op.op == Op::kCall) last_normal_end = i + 1;
     has_integer_seed |= SeedsIntegerFacts(op);
     RecordIntegerOperands(plan, flow.graph.size(), i, op, roles, UINT64_MAX);
     if (op.op == Op::kTailCall) {
@@ -4649,7 +4667,11 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       if (layout && layout->reading_origins) {
         copied_registers |= bit;
         if (op.dst == layout->reading_register) result_copies |= 1u << op.right;
-        if (op.bits == 64) copied_inputs |= std::uint32_t{1} << op.right;
+        if (op.bits == 64) {
+          copied_inputs |= std::uint32_t{1} << op.right;
+          full_copies |= bit;
+          if (bit & convention.inputs) argument_sources |= 1u << op.right;
+        }
       }
     }
     repeated |= written & bit;
@@ -4723,11 +4745,14 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       layout->reading_register != roles.zero && tails.empty() && state_calls.empty()) {
     const auto primary = std::uint32_t{1} << layout->reading_register;
     const auto boundary = (copied_registers & (seen_bases | stored_words)) | indirect_targets;
+    // An unrelated loop after the last call cannot carry a response.
+    // A W copy also cannot initialize a full-width object or target.
+    const auto carried = spans_call ? full_copies & (target_registers | argument_sources) : 0u;
     // Each extra observed register costs a definition at every call.
     // A second call can provide the alternate value instead of a literal.
     observations = (observed_bases | forwarded | repeated_reads | response_operands |
-                    (flow.calls.size() > 1 ? result_copies : literal_writers & result_copies) |
-                    boundary | (scaled_words & stored_words)) &
+                    (flow.calls.size() > 1 && flow.leaders > 1 ? result_copies : literal_writers & result_copies) |
+                    boundary | carried | (scaled_words & stored_words)) &
                    roles.PreservedMask() & ~primary;
     written |= consumed & (primary | observations);
     if (layout->reading_origins) {
@@ -4753,6 +4778,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                         .BindJoins(candidates, trace_tails || multi ? tails : tails.first(0),
                                    convention, plan, mode, replaced ? tails : tails.first(0),
                                    state_calls, layout, transfer, observations,
+                                   spans_call ? full_copies & observations : 0u,
                                    (observations & (scaled_words | copied_registers) & stored_words) != 0,
                                    flow.calls.empty() && has_backedge && has_guest_memory);
   // With only the primary result mutable, untouched outputs on bypass
