@@ -435,6 +435,8 @@ struct FrameAccess {
   ir::MemoryRange range;
   // The exact entry value stored at this site, never a slot-wide alias.
   std::optional<std::uint8_t> stored_input{};
+  // One-based scalar origin. The actual reload can still fault.
+  std::uint32_t reloaded_local = 0;
 };
 struct FramePlan {
   std::vector<artifact::FrameSlot> slots;

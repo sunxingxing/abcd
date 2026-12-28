@@ -107,7 +107,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                            std::span<const ScalarCall> tails = {},
                            std::span<const StateCall> state_calls = {},
                            const ControlLayout* layout = nullptr);
-StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout,
+StatefulPlan PlanStatefulInterface(const Flow& flow, ControlLayout& layout,
                                    const RegisterRoles& roles, ScalarConvention convention);
 void PublishIntegerUses(const Flow& flow, const ControlLayout& layout,
                         const RegisterRoles& roles, artifact::Source& source);

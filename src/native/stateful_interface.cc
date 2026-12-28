@@ -88,14 +88,35 @@ struct OriginSets {
   }
 };
 
+// A common scalar definition and a set of call sites are independent
+// facts. Joining calls to the same target does not unify their results.
+struct StoredOrigin {
+  CallOrigin call;
+  std::uint32_t local = 0;
+  bool Known() const { return local || call.Known(); }
+  bool operator==(const StoredOrigin&) const = default;
+};
+
+std::uint32_t StoredLocal(std::span<const ScalarBinding> bindings, std::size_t site) {
+  if (site >= bindings.size()) return 0;
+  const auto name = bindings[site].left;
+  if (!name || name > site) return 0;
+  const auto& value = bindings[name - 1];
+  return value.initialize && value.destination == name && !value.entry_value &&
+         !value.selected && !value.inline_next && !value.dead ? name : 0;
+}
+
 struct CallVersions : Versions {
   std::array<CallOrigin, 32> registers{};
   std::uint32_t known = 0;
-  detail::FrameValues<CallOrigin> frame;
+  detail::FrameValues<StoredOrigin> frame;
 
   static JoinResult Join(CallVersions& prior, const CallVersions& next, OriginSets& origins) {
     auto result = JoinVersions(prior, next);
-    result.changed |= prior.frame.Merge(next.frame, [&](auto& a, const auto& b) { origins.Merge(a, b); });
+    result.changed |= prior.frame.Merge(next.frame, [&](StoredOrigin& a, const StoredOrigin& b) {
+      origins.Merge(a.call, b.call);
+      if (a.local != b.local) a.local = 0;
+    });
     for (auto mask = prior.known; mask; mask &= mask - 1) {
       const auto reg = std::countr_zero(mask);
       if (origins.Merge(prior.registers[reg], next.registers[reg])) {
@@ -107,8 +128,8 @@ struct CallVersions : Versions {
   }
 
   void Transfer(std::size_t site, const Operation& op, const RegisterRoles& roles,
-                const FramePlan& plan, StatefulPlan& output, unsigned width, std::uint32_t killed,
-                std::vector<CallOrigin>& reloads, CallOrigin origin, bool preserves_frame) {
+                const ControlLayout& layout, StatefulPlan& output, unsigned width, std::uint32_t killed,
+                std::vector<StoredOrigin>& reloads, CallOrigin origin, bool preserves_frame) {
     // Read the old sources before killing destinations, including an
     // in-place move. Never identify a truncated value with its input.
     auto destination = op.dst;
@@ -117,19 +138,24 @@ struct CallVersions : Versions {
       destination = output.signature.result_register;
       if (width == 64 && op.op == Op::kCall) origin.site = site;
     } else if (op.op == Op::kStore || op.op == Op::kLoad) {
+      const auto& plan = layout.frame;
       const auto* slot = op.memory.Writeback() ? nullptr : plan.At(site);
       if (op.memory.Writeback()) {
         frame.Forget();
       } else if (op.op == Op::kStore) {
-        if (slot)
-          frame.Store(*slot, op.memory.bits == 64 && op.dst < roles.size ? registers[op.dst] : CallOrigin{}, &op);
-        else if (!std::ranges::binary_search(plan.isolated_stores, site))
+        if (slot) {
+          StoredOrigin stored;
+          if (op.memory.bits == 64 && op.dst < roles.size) stored.call = registers[op.dst];
+          if (op.bits == op.memory.bits) stored.local = StoredLocal(layout.scalars.bindings, site);
+          frame.Store(*slot, stored, &op);
+        } else if (!std::ranges::binary_search(plan.isolated_stores, site))
           frame.Forget();
-      } else if (slot && op.memory.bits == 64 && op.bits == 64) {
-        origin = frame.Load(*slot);
+      } else if (slot && op.memory.bits == op.bits && (op.bits == 32 || op.bits == 64)) {
+        const auto stored = frame.Load(*slot);
+        if (op.bits == 64) origin = stored.call;
         // Replace the provisional observation on every block replay.
-        if (origin.Known() && reloads.empty()) reloads.resize(plan.accesses.size());
-        if (!reloads.empty()) reloads[slot - plan.accesses.data()] = origin;
+        if (stored.Known() && reloads.empty()) reloads.resize(plan.accesses.size());
+        if (!reloads.empty()) reloads[slot - plan.accesses.data()] = stored;
       }
     } else if (op.AdjustsStack() || op.WritesMemory() || op.UnknownStorageEffect()) {
       frame.Forget();
@@ -227,8 +253,9 @@ void PlanNamedResult(const Flow& flow, const ControlLayout& layout, StatefulPlan
 }
 }  // namespace
 
-StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout,
+StatefulPlan PlanStatefulInterface(const Flow& flow, ControlLayout& layout,
                                    const RegisterRoles& roles, ScalarConvention convention) {
+  for (auto& access : layout.frame.accesses) access.reloaded_local = 0;
   if (!roles.Valid() || roles.size > 32 || convention.result >= roles.size ||
       convention.result == roles.zero || flow.graph.empty() || flow.has_register_jumps ||
       flow.has_authenticated_calls ||
@@ -256,7 +283,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
   // committing its own result prevents a uniform caller-side commit.
   bool pending_tail = false, committed_exit = false;
   OriginSets origins{flow};
-  std::vector<CallOrigin> reloads;
+  std::vector<StoredOrigin> reloads;
   std::map<std::size_t, CallOrigin> joined_bases;
   bool lost_origin = false;
   std::size_t selector = SIZE_MAX;
@@ -451,7 +478,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
     state.incoming &= ~(writes | clobbers);
     state.written |= writes;
     if constexpr (requires { state.registers; })
-      state.Transfer(site, op, roles, layout.frame, plan, width, writes | clobbers, reloads,
+      state.Transfer(site, op, roles, layout, plan, width, writes | clobbers, reloads,
                      selection, preserves_frame);
     if (writes & result) {
       state.result_bits = width;
@@ -601,7 +628,12 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
   for (std::size_t i = 0; i < reloads.size(); ++i) {
     const auto load = layout.frame.accesses[i].site;
     if (!reloads[i].Known()) continue;
-    for (auto call : origins.Sites(reloads[i])) plan.reload_origins.push_back({load, call});
+    const auto name = reloads[i].local;
+    if (name && name <= load && flow.graph[name - 1].operation &&
+        flow.graph[name - 1].operation->op != Op::kLoad &&
+        flow.graph[name - 1].operation->bits == flow.graph[load].operation->bits)
+      layout.frame.accesses[i].reloaded_local = name;
+    for (auto call : origins.Sites(reloads[i].call)) plan.reload_origins.push_back({load, call});
   }
   return plan;
 }

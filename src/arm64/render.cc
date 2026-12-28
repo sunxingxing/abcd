@@ -949,6 +949,13 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
     if (!plan.frame.accesses.empty() && (binding.local || binding.initialize) &&
         function.graph[name - 1].operation->op == Op::kLoad) {
       if (!access) access = plan.frame.At(name - 1);
+      if (access && access->reloaded_local && access->reloaded_local < name) {
+        const auto source = access->reloaded_local;
+        const auto& original = plan.scalars.bindings[source - 1];
+        if (!original.reuse_name && !original.member_address && !original.element_address &&
+            !original.carried_address && !original.loaded_address && !original.returned_address)
+          return "reloaded_" + VariableName(plan, source) + "_at" + to_string(name);
+      }
       if (access) return StackName(access->range.begin) + "_value" + to_string(name);
     }
   }

@@ -8944,11 +8944,17 @@ void TestPrivateFrameCallResult() {
   layout.frame = native::PlanFrameSlots(flow.graph, arm64::kRegisters,
                                         {{1, {-16, -8}}, {3, {-16, -8}}});
   layout.scalar_calls = {{0, {1, 1, 0, 64}}, {2, {1, 1, 0, 64}}};
+  layout.scalars.bindings.resize(flow.graph.size());
+  auto& result = layout.scalars.bindings.front();
+  result.initialize = true;
+  result.destination = 1;
+  layout.scalars.bindings[1].left = 1;
   auto check = [&](bool retained) {
     const auto plan = native::PlanStatefulInterface(flow, layout, arm64::kRegisters,
                                                      abi::Aapcs64::scalar);
     CHECK(plan.signature.result_bits == 64);
     CHECK(plan.reload_origins.size() == unsigned(retained));
+    CHECK(layout.frame.At(3)->reloaded_local == unsigned(retained && result.initialize));
     CHECK(plan.forwarded_calls.size() == unsigned(retained));
     if (retained) {
       CHECK(plan.reload_origins.front().load == 3 && plan.reload_origins.front().call == 0);
@@ -8957,6 +8963,12 @@ void TestPrivateFrameCallResult() {
   };
   check(false);
   layout.scalar_calls[1].preserves_caller_frame = true;
+  check(true);
+  // A mutable local loses its naming proof without invalidating the
+  // independent origin of the returned address.
+  result.initialize = false;
+  check(true);
+  result.initialize = true;
   check(true);
   layout.scalar_calls[1].preserves_caller_frame = false;
   check(false);
