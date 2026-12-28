@@ -1265,7 +1265,26 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
       reading.records[std::popcount(bases & (bit - 1))].members.push_back(field);
       continue;
     }
-    if (!access.right || access.right > bindings.size()) continue;
+    if (access.right > bindings.size()) {
+      // Each inline output is a single normal-edge definition. A later
+      // call, even through the same register, gets an independent view.
+      const auto output = access.right - bindings.size() - 1;
+      if (!layout.scalars.inline_observations || output >= layout.scalars.call_outputs.size()) continue;
+      const auto& observation = layout.scalars.call_outputs[output];
+      const auto& op = *flow.graph[site].operation;
+      if (observation.definition != access.right || observation.bits != 64 ||
+          op.memory.mode != AddressMode::kOffset || !op.PlainFieldTransfer() ||
+          op.memory.discard_result || op.AccessDisplacement() < 0) continue;
+      const bool read = op.op == Op::kLoad;
+      artifact::AddressMember field{op.AccessDisplacement(), op.memory.bits, read, !read};
+      if (!MemberRange(field, 0, {})) continue;
+      if (reading.response_fields.empty()) reading.response_fields.resize(layout.scalars.call_outputs.size());
+      field.uses.address = access.loaded_address;
+      reading.response_fields[output].push_back(field);
+      access.response_field = true;
+      continue;
+    }
+    if (!access.right) continue;
     auto& source = bindings[access.right - 1];
     if (!source.loaded_address || !source.initialize || source.reuse_name ||
         source.destination != access.right || source.inline_next) continue;
@@ -1282,6 +1301,8 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     if (access.entry_store_data) observe(op.dst);
   }
   reading.entry_indices = indices & repeated;
+  for (auto& members : reading.response_fields)
+    if (!CoalesceDirect(members) || members.size() < 2) members.clear();
   for (auto& record : reading.records) {
     if (CoalesceDirect(record.members) && record.members.size() >= 2)
       reading.record_bases |= std::uint32_t{1} << record.reg;

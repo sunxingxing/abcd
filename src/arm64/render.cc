@@ -878,6 +878,11 @@ string VariableName(const native::ControlLayout& plan, std::size_t name) {
 string LocalName(const native::StructuredFunction& function, std::size_t name,
                  const native::FrameAccess* access = nullptr) {
   const auto& plan = function.layout;
+  // Non-field uses, including casts and predicates that bypass LocalRead,
+  // still consume the integer address observed on the normal edge.
+  if (name > plan.scalars.bindings.size() && plan.reading_origins &&
+      plan.reading_origins->ResponseFields(name - plan.scalars.bindings.size() - 1))
+    return VariableName(plan, name) + ".address";
   if (name && name <= plan.scalars.bindings.size()) {
     if (const auto& copy = plan.scalars.bindings[name - 1]; copy.reuse_name) {
       if (copy.destination) name = copy.destination;
@@ -2138,7 +2143,9 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const bool scalar_field = named && !slot && (plan.scalar_fields & (1u << input));
   const bool entry_field = binding && binding->entry_object &&
       (plan.reading_origins->record_bases & (1u << (binding->entry_object - 1)));
-  const bool typed = entry_field || field || local_field || record || element_bits || array || scalar_field ||
+  const bool response_field = binding && binding->response_field &&
+      plan.reading_origins->ResponseFields(binding->right - plan.scalars.bindings.size() - 1);
+  const bool typed = entry_field || response_field || field || local_field || record || element_bits || array || scalar_field ||
                      joined || reading_element;
   const bool signed_field = typed && load && access.sign && access.bits < op.bits;
   string call;
@@ -2150,6 +2157,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       } else if (!joined->stride || copied_element) call = JoinedType(*joined) + "{" + base + "}";
       else call = index_offset ? ElementName(*index_offset) : std::move(adjusted);
       if (!joined->LeadingField()) call += ".field_" + to_string(op.AccessDisplacement());
+    } else if (response_field) {
+      call = VariableName(plan, binding->right) + ".field_" + to_string(op.AccessDisplacement());
     } else if (entry_field) {
       call = "object" + to_string(binding->entry_object - 1) + ".field_" + to_string(op.AccessDisplacement());
     } else if (scalar_field) {
@@ -4063,9 +4072,17 @@ native::Result Render(const native::StructuredFunction& function) {
             emit_copy(VariableName(plan, observation.destination), Reg(plan.reading_register, 64),
                       observation.initialize ? 64 : 0);
           if (plan.scalars.output_names)
-            for (const auto& output : plan.scalars.OutputsAt(i))
-              emit_copy(VariableName(plan, output.definition), Reg(output.reg, output.bits),
-                        plan.scalars.inline_observations ? output.bits : 0);
+            for (const auto& output : plan.scalars.OutputsAt(i)) {
+              const auto index = output.definition - plan.scalars.bindings.size() - 1;
+              const auto name = VariableName(plan, output.definition);
+              if (const auto* fields = plan.reading_origins->ResponseFields(index)) {
+                const auto type = "ResponseRecord" + to_string(index + 1);
+                emit(DeclareRecord(type, *fields) + "  const " + type + " " + name +
+                     "{" + Reg(output.reg, 64) + "};\n");
+              } else {
+                emit_copy(name, Reg(output.reg, output.bits), plan.scalars.inline_observations ? output.bits : 0);
+              }
+            }
         }
         continue;
       }

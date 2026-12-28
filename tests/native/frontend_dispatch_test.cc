@@ -844,6 +844,11 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("reply_bypass", "cbz w2,1f\nblr x3\n1: str x0,[x19]\nstr x1,[x19,#8]\nret") +
       Function("reply_split", "blr x3\nstr x0,[x19]\nblr x3\nstr x1,[x19,#8]\nret") +
       Function("reply_guard", "blr x3\ncbz w2,1f\nstr x0,[x19]\nstr x1,[x19,#8]\n1: ret") +
+      Function("reply_overlap", "blr x3\nstr x0,[x19]\nldr w1,[x19,#4]\nstr x2,[x19,#8]\nret") +
+      Function("reply_same", "blr x3\nstr x0,[x19]\nldr x1,[x19]\nret") +
+      Function("reply_mixed", "blr x3\nldrsw x0,[x19]\nstr x0,[x19,#8]\nadd x2,x3,w19,sxtw\nret") +
+      Function("reply_objects", "blr x3\nstr x0,[x19]\nldr w1,[x19,#8]\nmov x2,x19\n"
+               "blr x4\nstr w0,[x19]\nldr x1,[x19,#16]\nret") +
       Function("reply_cursor", "blr x3\nstr x0,[x19]\nstr x1,[x19,#8]\n"
                "1: str x2,[x19],#8\nsub x5,x5,#1\ncbnz x5,1b\nret") +
       Function("reply_late_join", "blr x3\ncbz w2,1f\nstr x0,[x19]\n"
@@ -1262,10 +1267,21 @@ int main() {
     Require(view.find("x21_after_call") == string::npos, view);
   }
   const auto bases = read_view("reply_bases");
-  Require(bases.find("const u64 base_x19_after_call1 = s.x19;") != string::npos &&
-          bases.find("const u64 base_x20_after_call1 = s.x20;") != string::npos &&
-          bases.find("base_x19_after_call1 + 8ull") != string::npos &&
-          bases.find("base_x20_after_call1 + 16ull") != string::npos, bases);
+  Require(bases.find("base_x19_after_call1{s.x19};") != string::npos &&
+          bases.find("base_x20_after_call1{s.x20};") != string::npos &&
+          bases.find("base_x19_after_call1.field_8.store_le") != string::npos &&
+          bases.find("base_x20_after_call1.field_16.store_le") != string::npos, bases);
+  const auto objects = read_view("reply_objects");
+  const auto mixed = read_view("reply_mixed");
+  Require(mixed.find("base_x19_after_call1.field_0.load_signed_le<64>") != string::npos &&
+          mixed.find("base_x19_after_call1.address") != string::npos, mixed);
+  Require(objects.find("base_x19_after_call1.field_8.load_le") != string::npos &&
+          objects.find("s.x2 = base_x19_after_call1.address;") != string::npos &&
+          objects.find("base_x19_after_call5.field_16.load_le") != string::npos, objects);
+  for (auto name : {"reply_overlap", "reply_same", "reply_split", "reply_merge", "reply_bypass"}) {
+    const auto text = read_view(name);
+    Require(text.find("ResponseRecord") == string::npos, text);
+  }
   const auto guarded_base = read_view("reply_guard");
   const auto vector_base = read_view("vector_base");
   const auto object = read_view("response_object");
@@ -1470,10 +1486,10 @@ int main() {
     const auto view = read_view(name);
     Require(view.find("base_x19_after_call") == string::npos, view);
   }
-  Require(guarded_base.find("base_x19_after_call1 + 8ull") != string::npos, guarded_base);
+  Require(guarded_base.find("base_x19_after_call1.field_8.store_le") != string::npos, guarded_base);
   for (auto name : {"reply_cursor", "reply_late_join"}) {
     const auto view = read_view(name);
-    Require(view.find("base_x19_after_call1 + 8ull") != string::npos &&
+    Require(view.find("base_x19_after_call1.field_8.store_le") != string::npos &&
             view.find("store_le<64>(s.x19") != string::npos &&
             view.find("base_x19_after_call1 + 16ull") == string::npos, view);
   }
@@ -1482,6 +1498,7 @@ int main() {
     Require(view.find("base_x19_after_call") == string::npos, view);
   }
   Write("bases.cc", R"(
+#include "abcd/native/guest_field.h"
 using u32 = unsigned;
 using u64 = unsigned long long;
 static unsigned calls, stores, fault;
@@ -1521,12 +1538,13 @@ int main() {
   }
 }
 )");
-  RunChecked({"ccache", compiler, "-std=c++20", "-c", "bases.cc", "-o", "bases.o"});
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "bases.cc", "-o", "bases.o"});
   RunChecked({compiler, "bases.o", "-o", "bases"});
   RunChecked({"./bases"});
   // A later writeback cannot revoke the first two observations. Each
   // successful iteration updates the real cursor, never the snapshot.
   Write("reply_cursor.cc", R"(
+#include "abcd/native/guest_field.h"
 using u64 = unsigned long long;
 static unsigned calls, stores, fault;
 static bool done;
@@ -1564,7 +1582,7 @@ int main() {
   }
 }
 )");
-  RunChecked({"ccache", compiler, "-std=c++20", "-c", "reply_cursor.cc", "-o", "reply_cursor.o"});
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "reply_cursor.cc", "-o", "reply_cursor.o"});
   RunChecked({compiler, "reply_cursor.o", "-o", "reply_cursor"});
   RunChecked({"./reply_cursor"});
   Write("vector_base.cc", R"(

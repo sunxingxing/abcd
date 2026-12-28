@@ -120,6 +120,8 @@ struct ScalarBinding {
   bool reading_subscript : 1 = false;
   bool entry_subscript : 1 = false;
   bool entry_store_data : 1 = false;
+  // Candidate only. Conflicting intervals can withdraw the whole view.
+  bool response_field : 1 = false;
   // One plus the proven entry register, independent of the access register.
   std::uint8_t entry_object : 6 = 0;
   // A later scalar operand refers to the immutable result of this pair.
@@ -586,6 +588,13 @@ struct ReadingOrigins {
   };
   std::vector<EntryRecord> records{};
   std::uint32_t record_bases = 0;
+  // Dense secondary SSA names, not architectural register numbers.
+  // Materialized only when a normal-edge observation has field accesses.
+  std::vector<artifact::AddressMembers> response_fields{};
+  const artifact::AddressMembers* ResponseFields(std::size_t output) const {
+    return output < response_fields.size() && !response_fields[output].empty()
+               ? &response_fields[output] : nullptr;
+  }
 };
 struct ControlLayout {
   std::span<const artifact::ReadingCall> reading_calls{};
