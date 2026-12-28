@@ -854,9 +854,10 @@ string SliceName(std::size_t name) {
 
 string VariableName(const native::ControlLayout& plan, std::size_t name, bool read_address = false) {
   if (!plan.reading_calls.empty() && name > plan.scalars.bindings.size()) {
-    // Reading observations are single-definition and densely numbered.
+    // A branch join is not a snapshot of one particular call.
     const auto index = name - plan.scalars.bindings.size() - 1;
     const auto& output = plan.scalars.call_outputs[index];
+    if (output.joined_reply) return "joined_x" + to_string(output.reg) + "_" + to_string(name);
     string result = output.scalar_observation ? "x" : output.bits == 32 ? "word_w" : "base_x";
     result += to_string(output.reg);
     result += "_after_call";

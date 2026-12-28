@@ -1674,7 +1674,7 @@ PredicateProof::FlagInputs PredicateProof::Resolve(std::size_t site, bool branch
         const auto& outputs = layout.scalars.call_outputs;
         if (!state || layout.reading_calls.empty() || ordinal >= outputs.size()) return false;
         const auto& output = outputs[ordinal];
-        if (output.definition != name || output.reg != reg || output.bits < op.bits ||
+        if (output.joined_reply || output.definition != name || output.reg != reg || output.bits < op.bits ||
             output.site >= i || !graph[output.site].operation ||
             graph[output.site].operation->op != Op::kCall) return false;
         if (repeat) needs_body = true;

@@ -205,6 +205,8 @@ struct LocalArgument {
   // Width of a reading snapshot, never a callee signature constraint.
   std::uint8_t bits = 64;
   bool scalar_observation : 1 = false;
+  // A mutable Phi also written by a bypassing scalar definition.
+  bool joined_reply : 1 = false;
   // A necessary condition for a multi-field view, never a layout proof.
   bool repeated_base : 1 = false;
   std::uint32_t definition;
@@ -242,7 +244,7 @@ struct ScalarPlan {
   // Phi groups get dense names following the instruction-backed names.
   std::vector<LocalArgument> call_outputs;
   std::uint32_t output_names = 0;
-  // Reading-only outputs have one normal-edge definition per name.
+  // Only single-writer observations may be declared at a normal edge.
   bool inline_observations = false;
   std::span<const LocalArgument> OutputsAt(std::size_t site) const;
   std::vector<ScalarBinding> bindings;
