@@ -5,9 +5,11 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 
 #include "abcd/ir/call_contract.h"
+#include "abcd/ir/control_flow.h"
 
 namespace abcd::ir {
 // Positions are relative to the owning method and its current graph.
@@ -31,6 +33,17 @@ constexpr CallRoute RouteCall(CallTransfer transfer, CallOutcome outcome) {
   }
   return CallRoute::kStop;
 }
+// A lowering supplies its own routing witnesses. Validate all outcomes,
+// even those not exercised by a particular callback or execution trace.
+struct CallRoutes {
+  CallRoute normal, exception, fault, stopped;
+  constexpr bool Matches(CallTransfer transfer) const {
+    return normal == RouteCall(transfer, CallOutcome::kNormal) &&
+           exception == RouteCall(transfer, CallOutcome::kThrow) &&
+           fault == RouteCall(transfer, CallOutcome::kFault) &&
+           stopped == RouteCall(transfer, CallOutcome::kNoReturn);
+  }
+};
 enum class TargetOwner : std::uint8_t { kUnknown, kInternal, kExternal };
 
 // A resolved first hop is not an exhaustive set of implementations.
@@ -89,9 +102,24 @@ struct CallView {
     return true;
   }
 
+  // Project only this invocation. Never prune a stop using the absence
+  // of a throw/fault edge or infer non-return from a tail transfer.
+  constexpr std::optional<CallRoute> PossibleRoute(CallOutcome outcome) const {
+    const auto paths = PathsFor(effects.abrupt);
+    switch (outcome) {
+      case CallOutcome::kNormal: if (!paths.normal) return {}; break;
+      case CallOutcome::kThrow: if (!paths.language_throw) return {}; break;
+      case CallOutcome::kFault: if (!paths.machine_fault) return {}; break;
+      case CallOutcome::kNoReturn: break;
+      default: return {};
+    }
+    return RouteCall(transfer, outcome);
+  }
   constexpr bool HasLocalContinuation() const {
-    return RouteCall(transfer, CallOutcome::kNormal) == CallRoute::kResume &&
-           !CallContract::FromCompletion(effects.abrupt).Proves(CallGuarantee::kNoNormalReturn);
+    return PossibleRoute(CallOutcome::kNormal) == CallRoute::kResume;
+  }
+  constexpr NormalPath NormalControl() const {
+    return HasLocalContinuation() ? NormalPath::kFallthrough : NormalPath::kTerminal;
   }
   constexpr bool MatchesTransfer(std::size_t origin, TargetSource kind, bool tail) const {
     return site.origin == origin && source == kind && tail == (transfer == CallTransfer::kTail);

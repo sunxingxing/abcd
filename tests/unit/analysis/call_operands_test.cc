@@ -30,6 +30,9 @@ void FixedCalls() {
   Check(view.site.position == 16 && view.MatchesTransfer(8, ir::TargetSource::kIndirect, false));
   Check(!view.MatchesTransfer(16, ir::TargetSource::kIndirect, false));
   Check(view.HasLocalContinuation() && view.effects.abrupt == ir::Completion::kMayThrow);
+  Check(view.NormalControl() == ir::NormalPath::kFallthrough);
+  Check(view.PossibleRoute(ir::CallOutcome::kThrow) == ir::CallRoute::kUnwind);
+  Check(!view.PossibleRoute(ir::CallOutcome::kFault));
   using G = ir::CallGuarantee;
   const auto may = ir::CallContract::FromCompletion(view.effects.abrupt);
   Check(may.Proves(G::kNoFault) && !may.Proves(G::kNoThrow) && !may.Proves(G::kTerminates));
@@ -40,6 +43,8 @@ void FixedCalls() {
   Check(std::holds_alternative<PendingException>(caught->exception));
   instruction.effects.exceptional = ExceptionalCompletion::kAlwaysThrow;
   Check(!plan.View(instruction).HasLocalContinuation());
+  Check(!plan.View(instruction).PossibleRoute(ir::CallOutcome::kNormal));
+  Check(plan.View(instruction).NormalControl() == ir::NormalPath::kTerminal);
   instruction.effects.normal = LanguageEffect::kHeapRead;
   instruction.effects.before_throw = LanguageEffect::kModuleWrite;
   ir::EffectFootprint thrown;

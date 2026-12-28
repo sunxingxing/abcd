@@ -102,7 +102,8 @@ std::optional<OpenTransfer> BindOpenTransfer(std::span<const Point> graph, std::
   const auto binding = ProjectBinding(call);
   if (!view || !binding || !view->MatchesTransfer(call.offset, binding->source, call.tail)) return {};
   const auto& op = view->inputs.operation;
-  if (op.AuthenticatesTarget() || op.relocated_call || op.symbolic_pc) return {};
+  if (view->NormalControl() != LocalPath(op.op) || op.AuthenticatesTarget() ||
+      op.relocated_call || op.symbolic_pc) return {};
   if (!view->MatchReads(call.target_register ? 1u : 0u, [&](auto, TransferOperand input) {
         return input.role == TransferOperand::Role::kTarget && !input.stack &&
                input.reg < roles.size && input.reg != roles.zero && call.target_register == input.reg;
@@ -117,7 +118,7 @@ std::optional<OpenTransfer> BindOpenTransfer(std::span<const Point> graph, std::
   }
   if (!call.tail) {
     // A lexical successor alone cannot prove the architectural resume PC.
-    if (!view->HasLocalContinuation() || event.pc > UINT64_MAX - 4 ||
+    if (event.pc > UINT64_MAX - 4 ||
         site + 1 >= graph.size() || !graph[site + 1].operation ||
         graph[site + 1].Word(site + 1) != graph[site].Word(site) + 1) return {};
     event.resume = event.pc + 4;

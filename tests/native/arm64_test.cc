@@ -105,6 +105,11 @@ void CallViews() {
   point.operation->register_target = false;
   const auto tail = native::ProjectCall(point, 2);
   CHECK(tail && !tail->HasLocalContinuation() && tail->MatchesTransfer(68, ir::TargetSource::kDirect, true));
+  CHECK(tail->NormalControl() == ir::NormalPath::kTerminal);
+  CHECK(tail->PossibleRoute(ir::CallOutcome::kNormal) == ir::CallRoute::kForward);
+  CHECK(tail->PossibleRoute(ir::CallOutcome::kNoReturn) == ir::CallRoute::kStop);
+  CHECK(tail->PossibleRoute(ir::CallOutcome::kFault) == ir::CallRoute::kFault);
+  CHECK(tail->PossibleRoute(ir::CallOutcome::kThrow) == ir::CallRoute::kUnwind);
   CHECK(!tail->inputs.TargetRegister() && !tail->inputs.At(0));
   CHECK(tail->MatchReads(0, [](auto, auto) { return false; }));
   CHECK(!tail->MatchReads(1, [](auto, auto) { return true; }));
@@ -1572,8 +1577,8 @@ void TestOpenControlReplay() {
     static_assert(!arm64::ValidRequestOrder(arm64::tail_request, false));
     using enum ir::CallRoute;
     static_assert(!arm64::invoke_exit.Matches(ir::CallTransfer::kTail));
-    static_assert(!arm64::OpenExit{kResume, kFault, kUnwind, kStop}.Matches(ir::CallTransfer::kOrdinary));
-    static_assert(!arm64::OpenExit{kResume, kUnwind, kFault, kResume}.Matches(ir::CallTransfer::kOrdinary));
+    static_assert(!ir::CallRoutes{kResume, kFault, kUnwind, kStop}.Matches(ir::CallTransfer::kOrdinary));
+    static_assert(!ir::CallRoutes{kResume, kUnwind, kFault, kResume}.Matches(ir::CallTransfer::kOrdinary));
     using arm64::VerifyOpenRequest;
     using artifact::VirtualAddress;
     // Same target and register facts must not hide a different source word.
