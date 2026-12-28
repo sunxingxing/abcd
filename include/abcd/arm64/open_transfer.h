@@ -57,11 +57,64 @@ enum class ResumeStep { kRequest, kStop, kCaptureDestination, kContinueAtLink, k
 inline constexpr ResumeStep resume_steps[] = {
     ResumeStep::kRequest, ResumeStep::kStop, ResumeStep::kCaptureDestination,
     ResumeStep::kContinueAtLink, ResumeStep::kRedirect, ResumeStep::kExit};
+// A returned stop token and a call which never produces a reply both
+// end the local trace, but only the former may inspect the resumed bit.
+enum class ReplyCase { kAtLink, kElsewhere, kStopped, kThrow, kFault, kNoReturn };
+
+// Interpret the actual lowering steps for each distinguishable reply.
+// The only predicate on the destination is equality with the link. An
+// absent route means the plan used an unavailable value, repeated an
+// observation, or failed to supply a terminal action.
+constexpr std::optional<ir::CallRoute> ResumeRoute(std::span<const ResumeStep> steps,
+                                                   ReplyCase reply) {
+  bool requested = false, inspected = false, captured = false, compared = false, redirected = false;
+  while (!steps.empty()) {
+    const auto action = steps.front();
+    steps = steps.subspan(1);
+    switch (action) {
+      case ResumeStep::kRequest:
+        if (requested) return {};
+        requested = true;
+        if (reply == ReplyCase::kThrow) return invoke_exit.exception;
+        if (reply == ReplyCase::kFault) return invoke_exit.fault;
+        if (reply == ReplyCase::kNoReturn) return invoke_exit.stopped;
+        break;
+      case ResumeStep::kStop:
+        if (!requested || inspected) return {};
+        inspected = true;
+        if (reply == ReplyCase::kStopped) return ir::CallRoute::kStop;
+        break;
+      case ResumeStep::kCaptureDestination:
+        if (!inspected || captured) return {};
+        captured = true;
+        break;
+      case ResumeStep::kContinueAtLink:
+        if (!captured || compared) return {};
+        compared = true;
+        if (reply == ReplyCase::kAtLink) return ir::CallRoute::kResume;
+        break;
+      case ResumeStep::kRedirect:
+        if (!compared || redirected) return {};
+        redirected = true;
+        break;
+      case ResumeStep::kExit:
+        if (!redirected || !steps.empty()) return {};
+        return ir::CallRoute::kForward;
+      default: return {};
+    }
+  }
+  return {};
+}
 constexpr bool ValidResumeOrder(std::span<const ResumeStep> steps) {
-  return invoke_exit.Matches(ir::CallTransfer::kOrdinary) && steps.size() == 6 &&
-         steps[0] == ResumeStep::kRequest && steps[1] == ResumeStep::kStop &&
-         steps[2] == ResumeStep::kCaptureDestination && steps[3] == ResumeStep::kContinueAtLink &&
-         steps[4] == ResumeStep::kRedirect && steps[5] == ResumeStep::kExit;
+  using enum ReplyCase;
+  const auto matches = [&](ReplyCase reply, ir::CallOutcome outcome) {
+    return ResumeRoute(steps, reply) == ir::RouteCall(ir::CallTransfer::kOrdinary, outcome);
+  };
+  return matches(kAtLink, ir::CallOutcome::kNormal) &&
+         ResumeRoute(steps, kElsewhere) == ir::CallRoute::kForward &&
+         matches(kStopped, ir::CallOutcome::kNoReturn) &&
+         matches(kThrow, ir::CallOutcome::kThrow) && matches(kFault, ir::CallOutcome::kFault) &&
+         matches(kNoReturn, ir::CallOutcome::kNoReturn);
 }
 static_assert(ValidResumeOrder(resume_steps));
 

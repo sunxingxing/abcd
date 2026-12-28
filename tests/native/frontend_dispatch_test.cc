@@ -621,6 +621,49 @@ int main() {
   const auto end = open_chain(paused, stopped, origin);
   if (end.missed || end.completion != OpenChainEnd::Stopped || end.destination ||
       end.terminal_target || stopped.redirects != 2 || paused.memory != 3) return 9;
+  // The reply belongs to the environment. Copying it or even reading
+  // its destination on a stop would be an extra observable operation.
+  struct Loan : Trials {
+    struct Response {
+      Response() = default;
+      Response(const Response&) = delete;
+      bool resumed = false;
+      struct Address {
+        mutable unsigned reads = 0;
+        operator u64() const {
+          if (++reads != 1) throw 54;
+          return 0;
+        }
+      } destination;
+    } response;
+    const Response& call_with_resume(State& state, u64 pc, u64 target) {
+      if (pc != origin+4 || target != divert || state.x30 != pc+4) throw 55;
+      state.memory = ++calls;
+      return response;
+    }
+    const Response& supervisor_with_resume(State&, u64 pc, unsigned number) {
+      if (pc != terminal_service || number != 65535) throw 56;
+      ++calls;
+      return response;
+    }
+    void observe_tail_transfer(const State&, u64 pc, u64 target) {
+      if (pc != to_terminal || target != terminal_service) throw 57;
+    }
+  } loan{{1}};
+  State borrowed_reply;
+  if (!dispatch(borrowed_reply, loan, origin) || loan.calls != 1 ||
+      loan.response.destination.reads || borrowed_reply.x0) return 58;
+  const auto paused_reply = open_chain(borrowed_reply, loan, origin);
+  if (paused_reply.completion != OpenChainEnd::Stopped || loan.calls != 2 ||
+      loan.response.destination.reads || borrowed_reply.memory != 2) return 59;
+  const auto service_reply = open_tail_chain(borrowed_reply, loan, to_terminal);
+  if (service_reply.completion != OpenChainEnd::Stopped || loan.calls != 3 ||
+      loan.response.destination.reads) return 60;
+  loan.calls = 0;
+  loan.response.resumed = true;
+  const auto diverted = open_chain(borrowed_reply, loan, origin);
+  if (!diverted.missed || diverted.destination || loan.calls != 1 ||
+      loan.redirects != 1 || loan.response.destination.reads != 1) return 61;
   Trials failure{3};
   failure.fail = true;
   try { open_chain(interrupted, failure, origin); return 6; }

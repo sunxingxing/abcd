@@ -201,9 +201,43 @@ struct Environment {
     if (!(edges >> source >> destination) || (pc && *pc != source) || target != destination)
       throw "guest control transfer";
   }
-  struct Reply { bool resumed; u64 destination; };
+  // The same storage is reused by successive, possibly identical calls.
+  // Each reply must be consumed once before another event can replace it.
+  struct Reply {
+    Reply() = default;
+    Reply(const Reply&) = delete;
+    struct Status {
+      bool value = false;
+      mutable bool read = true;
+      explicit operator bool() const {
+        if (read) throw "repeated resume check";
+        read = true;
+        return value;
+      }
+    } resumed;
+    struct Address {
+      const Status& status;
+      u64 value = 0;
+      mutable bool read = false;
+      operator u64() const {
+        if (!status.read || !status.value || read) throw "invalid destination read";
+        read = true;
+        return value;
+      }
+    } destination{resumed};
+    void Check() const {
+      if (!resumed.read || resumed.value != destination.read) throw "incomplete reply";
+    }
+    const Reply& Publish(bool resume, u64 address) {
+      Check();
+      resumed = {resume, false};
+      destination.value = address;
+      destination.read = false;
+      return *this;
+    }
+  } reply;
   unsigned supervisors = 0;
-  Reply supervisor_with_resume(RegisterState& s, u64 pc, unsigned immediate) {
+  const Reply& supervisor_with_resume(RegisterState& s, u64 pc, unsigned immediate) {
     trace.Boundary();
     if (!successor || ended || trace.current >= trace.events.size()) throw "extra supervisor";
     const auto& event = trace.events[trace.current++];
@@ -216,9 +250,9 @@ struct Environment {
       throw "unsupported test service";
     ++supervisors;
     s.x0 = 0;
-    return {true, pc + 4};
+    return reply.Publish(true, pc + 4);
   }
-  Reply call_with_resume(RegisterState& s, u64 pc, u64 target) {
+  const Reply& call_with_resume(RegisterState& s, u64 pc, u64 target) {
     Crossing(pc, target);
     if (s.x30 != pc + 4 || s.x30 == finish) throw "invalid resume";
     Match(Read(), Observe(s, target));
@@ -249,16 +283,16 @@ struct Environment {
       throw "callback memory mismatch";
     s.observer = observer;
     ++trace.calls;
-    if (++calls != stop) return {true, pc + 4};
+    if (++calls != stop) return reply.Publish(true, pc + 4);
     Interrupt(s, pc, target);
     if (mode == Trial::kRedirect) {
       // Link still looks normal. Only the actual reply reveals diversion.
       s.x30 = pc + 4;
       interrupted = Observe(s, 0);
       ended = false;
-      return {true, pc + 8};
+      return reply.Publish(true, pc + 8);
     }
-    return {false, pc + 4};
+    return reply.Publish(false, pc + 4);
   }
   void redirect(RegisterState& s, u64 pc, u64 destination) {
     if (mode != Trial::kRedirect || ended || calls != stop || pc != interrupted_pc ||
@@ -343,12 +377,14 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter,
         if (memory || (!stop && trace.current != trace.events.size())) throw "missing memory event";
         if (mode == Trial::kThrow || mode == Trial::kFault) throw "lost abrupt completion";
       } catch (VectorDenied denial) {
+        env.reply.Check();
         if (!memory || trace.current != stop || env.ended || trace.events.at(stop - 1).bytes ||
             denial.pc != trace.events.at(stop - 1).pc) throw "wrong vector denial";
         Match(trace.before, Observe(s, denial.pc));
         if (!std::equal(linked.begin(), linked.end(), s.memory.begin() + image)) throw "image write";
         return;
       } catch (MemoryFault fault) {
+        env.reply.Check();
         if (!memory || trace.current != stop || env.ended ||
             fault.pc != trace.events.at(stop - 1).pc || fault.half != trace.events.at(stop - 1).half)
           throw "wrong memory interruption";
@@ -362,6 +398,7 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter,
         if (mode != Trial::kFault || e.event != stop || e.target != env.interrupted_target)
           throw "wrong fault";
       }
+      env.reply.Check();
       if (!env.ended) throw "missing completion";
       if (!std::equal(linked.begin(), linked.end(), s.memory.begin() + image)) throw "image write";
       if (stop) {

@@ -735,11 +735,11 @@ struct OpenChainRelay {
   u64 next = 0;
   bool pending = false;
   OpenChainEnd completion = OpenChainEnd::Stopped;
-  auto call_with_resume(Machine& state, const u64 pc, const u64 target) {
+  decltype(auto) call_with_resume(Machine& state, const u64 pc, const u64 target) {
     return host.call_with_resume(state, pc, target);
   }
   bool supervisor(Machine& state, const u64 pc, const unsigned immediate, bool local_successor) {
-    const auto reply = host.supervisor_with_resume(state, pc, immediate);
+    const auto& reply = host.supervisor_with_resume(state, pc, immediate);
     if (!reply.resumed) return false;
     const u64 destination = reply.destination;
     if (local_successor && destination == pc + 4) return true;
@@ -1469,7 +1469,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               (leaf->requires_supervisor ? services : leaves).push_back(address);
               chain += "          case " + std::to_string(address) + "ull:\n";
               if (leaf->requires_supervisor)
-                chain += "            if constexpr (requires { host.supervisor_with_resume(s, u64{}, 0u); }) {\n";
+                chain += "            if constexpr (requires (const u64 pc, const unsigned number) { host.supervisor_with_resume(s, pc, number); }) {\n";
               chain += "            [&]() -> void {\n";
               chain += leaf->body;
               chain += "\n            }();\n            return true;\n";

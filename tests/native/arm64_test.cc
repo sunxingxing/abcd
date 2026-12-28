@@ -1865,6 +1865,27 @@ void TestOpenControlReplay() {
                         R::kContinueAtLink, R::kRedirect, R::kRedirect};
     static_assert(!arm64::ValidResumeOrder(premature) && !arm64::ValidResumeOrder(twice));
     static_assert(!arm64::ValidResumeOrder(std::span(arm64::resume_steps).first(5)));
+    using Reply = arm64::ReplyCase;
+    constexpr R request[]{R::kRequest};
+    static_assert(arm64::ResumeRoute(request, Reply::kThrow) == ir::CallRoute::kUnwind);
+    static_assert(arm64::ResumeRoute(request, Reply::kFault) == ir::CallRoute::kFault);
+    static_assert(arm64::ResumeRoute(request, Reply::kNoReturn) == ir::CallRoute::kStop);
+    static_assert(!arm64::ResumeRoute(request, Reply::kStopped));
+    static_assert(!arm64::ResumeRoute(premature, Reply::kStopped));
+    static_assert(arm64::ResumeRoute(twice, Reply::kAtLink) == ir::CallRoute::kResume);
+    static_assert(!arm64::ResumeRoute(twice, Reply::kElsewhere));
+    auto actions = std::to_array(arm64::resume_steps);
+    for (auto& step : actions) {
+      const auto original = step;
+      for (auto replacement : arm64::resume_steps) {
+        step = replacement;
+        CHECK(arm64::ValidResumeOrder(actions) == (replacement == original));
+      }
+      step = original;
+    }
+    do {
+      CHECK(arm64::ValidResumeOrder(actions) == std::ranges::equal(actions, arm64::resume_steps));
+    } while (std::next_permutation(actions.begin(), actions.end()));
     using enum ir::CallRoute;
     static_assert(!arm64::invoke_exit.Matches(ir::CallTransfer::kTail));
     static_assert(!ir::CallRoutes{kResume, kFault, kUnwind, kStop}.Matches(ir::CallTransfer::kOrdinary));

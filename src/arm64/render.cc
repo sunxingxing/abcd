@@ -4218,7 +4218,7 @@ native::Result Render(const native::StructuredFunction& function) {
                     for (auto action : resume_steps) {
                       switch (action) {
                         case ResumeStep::kRequest:
-                          declarations += "      const auto reply = context.call_with_resume(state, pc, target);\n";
+                          declarations += "      const auto& reply = context.call_with_resume(state, pc, target);\n";
                           break;
                         case ResumeStep::kStop:
                           declarations += "      if (!reply.resumed) return false;\n";
