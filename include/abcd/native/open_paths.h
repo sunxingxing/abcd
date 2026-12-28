@@ -133,6 +133,8 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
           update(result.ordered_fault_steps, sequence.count);
           if (op.WritesMemory()) update(result.store_prefixes, sequence.count - 1);
         }
+      } else if (op.op == Op::kDataMemoryBarrier) {
+        update(result.data_barriers);
       } else if (op.op == Op::kClearExclusive) {
         update(result.monitor_steps);
       } else if (step.trap_checked && SynchronousTrap(op.op)) {

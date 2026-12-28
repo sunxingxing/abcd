@@ -149,6 +149,14 @@ inline bool MatchesExtract(std::uint32_t word, const native::Operation& op) {
 // Reconstruct the encoding from the normalized transfer. The opcode
 // determines sign fill, preservation of the old destination, or zero fill.
 inline bool MatchesFieldTransfer(std::uint32_t word, const native::Operation& op) {
+  if (op.op == native::Op::kConstant) {
+    // SBFM and UBFM from ZR are zero for every legal rotation. BFM
+    // also reads the old destination and cannot use this identity.
+    const auto kind = (word >> 29) & 3;
+    return (kind == 0 || kind == 2) && ((word >> 5) & 31) == kRegisters.zero &&
+           ((word >> 22) & 1) == (word >> 31) && ((word >> 16) & 63) < op.bits &&
+           ((word >> 10) & 63) < op.bits && !op.flags && !op.value && !op.immediate;
+  }
   unsigned opcode;
   switch (op.op) {
     case native::Op::kSignedField: opcode = 0; break;

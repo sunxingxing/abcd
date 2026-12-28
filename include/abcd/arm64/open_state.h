@@ -9,6 +9,7 @@
 #include "abcd/arm64/open_floating.h"
 #include "abcd/arm64/open_integer.h"
 #include "abcd/arm64/open_transfer.h"
+#include "abcd/arm64/open_vector.h"
 #include "abcd/native/open_paths.h"
 
 namespace abcd::arm64 {
@@ -220,10 +221,13 @@ inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
       (op.symbolic_pc && op.value != *image_function)) return false;
   if (op.TransformsLink() || op.left_stack || op.right_stack || op.destination_stack)
     return false;
+  if (op.op == Op::kDataMemoryBarrier)
+    return !op.flags && op.value <= 15 && (op.value & 3) && word == (0xd50330bfu | (op.value << 8));
   if (op.op == Op::kClearExclusive)
     return !op.flags && op.value <= 15 && word == (0xd503305fu | (op.value << 8));
   if (op.PlainReturn()) return !op.flags && word == 0xd65f03c0u && op.left == kRegisters.link;
   if (op.AccessesMemory()) {
+    if (op.memory.layout != native::StructureLayout::kNone) return MatchesStructure(word, op);
     if (op.memory.mode == native::AddressMode::kLiteral) return pc && MatchesLiteralLoad(word, op, *pc);
     if (op.memory.exclusive || op.memory.order != native::MemoryOrder::kPlain)
       return MatchesSynchronizedAccess(word, op);
@@ -231,7 +235,8 @@ inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
   }
   if (op.op == Op::kBitMove) return MatchesBitMove(word, op);
   if (op.op == Op::kBroadcast) return MatchesBroadcast(word, op);
-  if (op.element_bits) return false;
+  if (op.element_bits)
+    return ScalarFloatingStep(op) ? MatchesScalarFloating(word, op) : MatchesPackedInteger(word, op);
   if ((word & 0x7f000000u) == 0x1e000000u) return MatchesScalarFloating(word, op);
   if ((word & 0x1f000000u) == 0x10000000u)
     return pc && !op.flags && op.GeneralData() && MatchesAddress(word, op, *pc);
@@ -355,7 +360,7 @@ class OpenMemoryOrder {
  public:
   explicit OpenMemoryOrder(const native::Operation& op) : op_(op) {}
   static bool Supports(const native::Operation& op) {
-    return op.PlainDataTransfer() || op.PlainLiteralLoad() || SynchronizedScalar(op);
+    return op.PlainDataTransfer() || op.PlainLiteralLoad() || PlainStructure(op) || SynchronizedScalar(op);
   }
 
   void Site(std::uint64_t pc, unsigned count) {
@@ -370,7 +375,8 @@ class OpenMemoryOrder {
     else ++next_;
   }
   void Issue(bool load, unsigned bits, bool pair, ir::TransferProtocol protocol = {}) {
-    if (issued_ || !Supports(op_) || load != op_.ReadsMemory() ||
+    if (issued_ || op_.memory.layout != native::StructureLayout::kNone ||
+        !Supports(op_) || load != op_.ReadsMemory() ||
         protocol.order != op_.memory.order || protocol.exclusive != op_.memory.exclusive ||
         bits != op_.memory.bits || pair != op_.memory.pair || (!load && next_ != Count())) {
       valid_ = false;
@@ -381,6 +387,25 @@ class OpenMemoryOrder {
     if (witness == native::MemoryWitness::kMismatch) valid_ = false;
     ordered_ = witness == native::MemoryWitness::kOrdered;
     SkipDiscarded();
+  }
+  // TransferStructure borrows the raw register bank. On normal completion
+  // it publishes the entire group. On a fault it publishes no loads and
+  // exactly the preceding store prefix, independent of register wrapping.
+  void Structure(bool load, native::StructureLayout layout, unsigned bits, unsigned element,
+                 unsigned registers, unsigned first, unsigned lane) {
+    if (!PlainStructure(op_) || issued_ || next_ || !pc_ || load != op_.ReadsMemory() ||
+        layout != op_.memory.layout || bits != op_.bits || element != op_.memory.bits ||
+        registers != op_.register_count || first != op_.dst ||
+        lane != (load ? op_.destination_lane : op_.source_lane)) {
+      valid_ = false;
+      return;
+    }
+    const auto sequence = native::StructureSequence(layout, bits, element, registers);
+    const auto witness = native::VerifyMemoryRequest(op_, load, sequence.count, sequence.step_bytes);
+    if (witness == native::MemoryWitness::kMismatch) valid_ = false;
+    ordered_ = witness == native::MemoryWitness::kOrdered;
+    issued_ = true;
+    next_ = sequence.count;
   }
   void Publish(unsigned half, unsigned id) {
     if (!issued_ || updated_ || !op_.ReadsMemory() || next_ >= Count() ||
@@ -407,7 +432,10 @@ class OpenMemoryOrder {
   bool Ordered() const { return ordered_ && Complete(op_); }
 
  private:
-  unsigned Count() const { return op_.memory.pair ? 2 : 1; }
+  unsigned Count() const {
+    return op_.memory.layout == native::StructureLayout::kNone
+        ? (op_.memory.pair ? 2 : 1) : op_.TransferSequence().count;
+  }
   unsigned Register(unsigned half) const { return half ? op_.memory.second : op_.dst; }
   void SkipDiscarded() {
     // V31 is writable. Only an integer load into ZR discards a result.
@@ -441,7 +469,8 @@ class OpenStateChecks {
   // The latter additionally needs the floating status and trap contract.
   static bool NeedsVectorAccess(const native::Operation& op) {
     return op.op == native::Op::kBitMove || op.op == native::Op::kBroadcast ||
-           ScalarFloatingStep(op) || (OpenMemoryOrder::Supports(op) && !op.GeneralData());
+           PackedIntegerStep(op) || ScalarFloatingStep(op) ||
+           (!op.GeneralData() && OpenMemoryOrder::Supports(op));
   }
   void Record(std::size_t site, const OpenMemoryOrder* memory = nullptr,
               std::optional<std::uint64_t> vector_check = {}) {
@@ -456,7 +485,8 @@ class OpenStateChecks {
                         ? std::optional{*base_ + 4 * site} : std::nullopt;
     if (memory && (!pc || !memory->At(*pc))) return;
     if (vector_check && (vector_check != pc || !NeedsVectorAccess(op))) return;
-    if (!vector_check && ((memory && NeedsVectorAccess(op)) || ScalarFloatingStep(op))) return;
+    if (!vector_check && ((memory && NeedsVectorAccess(op)) || PackedIntegerStep(op) ||
+                         ScalarFloatingStep(op))) return;
     if (MatchesStateStep(Word(site), op, pc, image_function_)) {
       MarkLocal(site, false, vector_check.has_value(), memory && memory->Ordered());
       steps_[site].floating_checked = vector_check && ScalarFloatingStep(op);

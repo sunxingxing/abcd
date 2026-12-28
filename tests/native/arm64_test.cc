@@ -1524,6 +1524,8 @@ void TestOpenOperandEvidence() {
   }
   for (auto word : {0x1e220121u, 0x9e630142u, 0x1e02e960u, 0x9e58fc83u, 0x1e38001fu,
                     0x1e22c022u, 0x1e624021u, 0x1e612000u, 0x1e202028u,
+                    0x7e61d800u, 0x7e21d900u, 0x5e21a800u, 0x5ea1b800u,
+                    0x1e214231u, 0x1e264001u, 0x1e61c001u, 0x1e20c001u,
                     0x1e642070u, 0x1e641426u, 0x1e650c83u, 0x1e211802u, 0x1e624821u, 0x1e628821u}) {
     auto op = decode(word);
     CHECK(MatchesStateStep(word, op));
@@ -1533,6 +1535,55 @@ void TestOpenOperandEvidence() {
     else if (op.op == Op::kIntegerToFloat || op.op == Op::kFloatToInteger)
       ++op.fractional_bits;
     else op.left_view = native::RegisterView::kVectorHigh;
+    CHECK(!MatchesStateStep(word, op));
+  }
+  for (unsigned option = 0; option < 16; ++option) {
+    if (!(option & 3)) continue;
+    const unsigned word = 0xd50330bfu | (option << 8);
+    auto op = decode(word);
+    CHECK(MatchesStateStep(word, op));
+    for (unsigned bit = 0; bit < 32; ++bit)
+      CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+    op.value &= ~3u;
+    CHECK(!MatchesStateStep(word & ~0x300u, op));
+  }
+  for (auto word : {0x4e0c1d20u, 0x6e180420u, 0x0e143c0cu, 0x4e183c6au,
+                    0x0e403800u, 0x4ee12c01u, 0x2e288d20u, 0x4ee0b800u,
+                    0x0e200800u, 0x0e205800u, 0x4e211c01u, 0x4ea21c40u,
+                    0x2ea0fa10u, 0x0e20a920u, 0x6e641c41u, 0x6e004001u, 0x2e624400u,
+                    0x4e228420u, 0x6e228420u, 0x4e220c20u, 0x4e228c20u}) {
+    auto op = decode(word);
+    CHECK(MatchesStateStep(word, op));
+    for (unsigned bit : {0u, 5u, 21u, 30u, 31u})
+      CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+    op.indexed_right = true;
+    CHECK(!MatchesStateStep(word, op));
+  }
+  for (auto word : {0x0f3f54a5u, 0x0f300400u, 0x2e303800u, 0x5ef1b800u, 0x2e30a800u,
+                    0x0ea098a5u, 0x0e612821u, 0x4eb1b800u, 0x2e27c0d0u}) {
+    auto op = decode(word);
+    CHECK(MatchesStateStep(word, op));
+    for (unsigned bit = 0; bit < 32; ++bit)
+      CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+    op.element_bits *= 2;
+    CHECK(!MatchesStateStep(word, op));
+  }
+  for (auto word : {0x0d40c905u, 0x4d408100u, 0x0d409105u, 0x0d4041c1u,
+                    0x0cdf0024u, 0x0c9f883fu, 0x4c82703fu, 0x4c40a020u}) {
+    auto op = decode(word);
+    CHECK(MatchesStateStep(word, op));
+    for (unsigned bit = 0; bit < 32; ++bit)
+      CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+    for (unsigned mode = 0; mode < 4; ++mode) {
+      arm64::OpenMemoryOrder group(op);
+      group.Site(8, op.TransferSequence().count + (mode == 1));
+      group.Structure(op.ReadsMemory(), op.memory.layout, op.bits, op.memory.bits,
+                      op.register_count, op.dst + (mode == 2),
+                      op.ReadsMemory() ? op.destination_lane : op.source_lane);
+      if (op.memory.Writeback() != (mode == 3)) group.Writeback(op.left);
+      CHECK(group.Ordered() == (mode == 0));
+    }
+    op.memory.order = native::MemoryOrder::kAcquireRcpc;
     CHECK(!MatchesStateStep(word, op));
   }
   native::Operation address{Op::kConstant, 64, 8};
@@ -1791,6 +1842,10 @@ void TestOpenControlReplay() {
                                0xb5ffffa2u, 0xd65f03c0u};
     CHECK(solve(guarded_loop, SIZE_MAX, false, true).vector_access_sites == 1);
     CHECK(!solve(guarded_loop, 3, false, true).vector_access_sites);
+    const auto barrier_loop = {0xd2800021u, 0xd63f0060u, 0xd50339bfu, 0x8b0000c6u,
+                               0xb5ffffa2u, 0xd65f03c0u};
+    CHECK(solve(barrier_loop, SIZE_MAX).data_barriers == 1);
+    CHECK(!solve(barrier_loop, 3).data_barriers);
     const auto float_loop = {0xd2800021u, 0xd63f0060u, 0x1e211802u, 0x8b0000c6u,
                              0xb5ffffa2u, 0xd65f03c0u};
     CHECK(!solve(float_loop, SIZE_MAX).Covers(1));
@@ -8225,6 +8280,13 @@ void TestDiscardedResults() {
       const auto op = std::get<native::Operation>(decode(width | word, 0));
       CHECK(op.flags && op.op != Op::kNop);
     }
+  }
+  for (auto word : {0xd360ffe8u, 0x93403fe1u, 0x53001fe2u}) {
+    const auto zero = std::get<native::Operation>(decode(word, 0));
+    CHECK(zero.op == Op::kConstant && arm64::MatchesStateStep(word, zero));
+    CHECK(!arm64::MatchesStateStep(word ^ 32, zero));
+    CHECK(!arm64::MatchesStateStep(word ^ (1u << 22), zero));
+    CHECK(!arm64::MatchesStateStep(word ^ (1u << 29), zero));
   }
   for (unsigned word : {0xaa1303f3u, 0x91000273u, 0xd1000273u}) {
     const auto op = std::get<native::Operation>(decode(word, 0));

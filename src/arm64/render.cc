@@ -2326,7 +2326,15 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
         "](unsigned offset" +
         (load ? ") { return " : ", auto value) { ") +
         call + "; });";
-    if (access.Writeback()) result += "\n  " + writeback() + " = " + adjusted + ";";
+    if (witness && !typed && !slot && !named && !binding && !pair_field && !pair_base &&
+        !use && !joined && !repeated_store && !plan.stateful.Reads(site, op.left) &&
+        !plan.stateful.Reads(site, op.right))
+      witness->Structure(load, access.layout, op.bits, access.bits, op.register_count,
+                         op.dst, load ? op.destination_lane : op.source_lane);
+    if (access.Writeback()) {
+      result += "\n  " + writeback() + " = " + adjusted + ";";
+      if (witness && plan.address_updates.empty()) witness->Writeback(op.left);
+    }
     return result;
   }
   if (typed) {
@@ -4675,6 +4683,7 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.Barrier() || o.SystemHint() || o.Waits()) {
+      if (open && o.op == Op::kDataMemoryBarrier) state_checks.Record(i);
       emit("  " + SystemStatement(o) + "\n");
       continue;
     }
@@ -4697,7 +4706,7 @@ native::Result Render(const native::StructuredFunction& function) {
       begin_address_line("  vector_access(env, s, ", *vector_check);
       body += ");\n";
     }
-    if (vector_check && ScalarFloatingStep(o)) state_checks.Record(i, nullptr, vector_check);
+    if (vector_check && !o.element_bits && ScalarFloatingStep(o)) state_checks.Record(i, nullptr, vector_check);
     if (o.op == Op::kFloatCompare || o.op == Op::kFloatConditionalCompare) {
       const auto left = ReadBits(o.left_view, o.left, o.bits);
       const auto right = o.immediate ? Constant(0, o.bits)
@@ -4717,7 +4726,7 @@ native::Result Render(const native::StructuredFunction& function) {
         return Failure{point.Word(i) * 4, "unsupported_vector_operation",
                        artifact::Stage::kRender};
       emit("  " + expression + "\n");
-      if (open && o.op == Op::kBroadcast) state_checks.Record(i, nullptr, vector_check);
+      if (vector_check) state_checks.Record(i, nullptr, vector_check);
       continue;
     }
     if (o.op == Op::kFloatMultiplyAdd || o.op == Op::kFloatMultiplySubtract ||

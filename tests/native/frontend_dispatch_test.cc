@@ -67,6 +67,90 @@ Entries PartialExport(const string& cli, const string& image, const string& outp
   return entries;
 }
 
+void StructureEvents(const string& cli, const string& compiler, const string& include) {
+  Assemble("groups", Function("probe", "blr x3\nld2 {v31.2s,v0.2s},[x1],#16\ndmb ishld\n"
+                                      "st2 {v31.2s,v0.2s},[x2],#16\nins v0.s[1],v31.s[0]\n"
+                                      "umov w0,v0.s[1]\ncnt v2.8b,v31.8b\nret"));
+  RunChecked({"aarch64-linux-gnu-ld", "-shared", "groups.o", "-o", "groups.so"});
+  const auto entries = Export(cli, "groups.so", "groups-out", 3);
+  const auto& row = entries.at(0);
+  const auto& boundary = row.at("semantic_verification").at("call_boundary");
+  const auto& exits = boundary.at("local_exits");
+  Require(boundary.contains("terminal_fault_relation") && exits.at("data_barriers") == 1 &&
+          exits.at("ordered_fault_steps") == 8 && exits.at("nonempty_store_prefixes") == 3 &&
+          exits.at("vector_access_sites") == 5, boundary.dump());
+  const auto body = Read(fs::path("groups-out") / row.at("open_adapter").at("path").get<string>());
+  Write("groups.cc", "#include \"abcd/native/vector.h\"\nusing u64=unsigned long long; using u32=unsigned;\n"
+        "constexpr u64 base = 0x300000000ull + " + row.at("va").dump() + "ull;\n" + R"(
+enum class BarrierDomain { InnerShareable };
+enum class BarrierAccess { Reads };
+struct State {
+  u64 x0=77,x1=0,x2=0,x3=99,x30=0;
+  std::array<u64,2> vectors[32]{};
+  unsigned stop=0, done=0, barriers=0;
+  void data_memory_barrier(BarrierDomain, BarrierAccess) {
+    if (done!=4 || x1!=48 || barriers++) throw 1;
+  }
+  template<unsigned bits> u64 load_le(u64 address,bool stack,bool tagged) {
+    static_assert(bits==32);
+    if (address!=32+4*done || done>=4 || stack || !tagged || barriers) throw 2;
+    if (done==stop) throw stop;
+    return ++done;
+  }
+  template<unsigned bits> void store_le(u64 address,u64 value,bool stack,bool tagged) {
+    static_assert(bits==32);
+    if (address!=64+4*(done-4) || done<4 || stack || !tagged || barriers!=1 ||
+        value!=done-3 || x2!=64) throw 3;
+    if (done==stop) throw stop;
+    ++done;
+  }
+};
+struct Env {
+  unsigned visits=0, sites=0;
+  bool returned=false;
+  u64 image_load_bias() { return 0x300000000ull; }
+  bool call(State& s,u64 pc,u64 target) {
+    if (pc!=base || target!=99) throw 4;
+    s.x1=32; s.x2=64; s.vectors[31]={7,8}; s.vectors[0]={9,10};
+    return true;
+  }
+  void check_vector_access(const State&,u64 pc) {
+    constexpr unsigned offsets[]{4,12,16,20,24};
+    if (visits>=5 || pc!=base+offsets[visits++]) throw 5;
+  }
+  void observe_memory_site(u64 pc,unsigned count) {
+    if (sites>=2 || pc!=base+4+8*sites++ || count!=4 || visits!=sites) throw 6;
+  }
+  void return_to(State&,u64 pc) { if (pc!=base+4) throw 7; returned=true; }
+};
+void run(State& s,Env& env) {
+)" + body + R"(
+}
+int main() {
+  for (unsigned stop=0;stop<=8;++stop) {
+    State s;
+    Env env;
+    s.stop=stop;
+    try {
+      run(s,env);
+      if (stop!=8 || !env.returned || env.visits!=5 || s.done!=8 || s.x0!=1 ||
+          s.x2!=80 || s.vectors[2][0]!=0x200000001ull || s.vectors[2][1]) return 1;
+    } catch (unsigned position) {
+      if (position!=stop || stop==8 || s.done!=stop || s.x2!=64 || env.returned || s.x0!=77) return 2;
+      if (stop<4) {
+        if (s.x1!=32 || s.barriers || s.vectors[31][0]!=7 || s.vectors[31][1]!=8 ||
+            s.vectors[0][0]!=9 || s.vectors[0][1]!=10) return 3;
+      } else if (s.x1!=48 || s.vectors[31][0]!=0x300000001ull || s.vectors[31][1] ||
+                 s.vectors[0][0]!=0x400000002ull || s.vectors[0][1]) return 4;
+    }
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "groups.cc", "-o", "groups-host.o"});
+  RunChecked({compiler, "groups-host.o", "-o", "groups-host"});
+  RunChecked({"./groups-host"});
+}
+
 void FloatingEvents(const string& cli, const string& compiler, const string& include) {
   Assemble("float_events", Function("probe", "blr x3\nscvtf s1,w0\nfcvt d2,s1\n"
                                             "fdiv d4,d2,d5\nfcmpe d4,d6\nfcsel d3,d4,d5,eq\n"
@@ -4278,6 +4362,7 @@ int main(int argc, char** argv) try {
   Profile(cli);
   LandingPolicy(cli, argv[2]);
   RebasedEvents(cli, argv[2]);
+  StructureEvents(cli, argv[2], argv[3]);
   FloatingEvents(cli, argv[2], argv[3]);
   MonitorEvents(cli, argv[2], argv[3]);
   MappingRequests(cli);

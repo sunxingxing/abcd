@@ -1044,6 +1044,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               // Match the event environment per occurrence, including
               // monitor interference across a call or loop backedge.
               const auto memory_preconditions = [&](Json& relation) {
+                if (paths.data_barriers)
+                  relation["requires"].push_back("same_data_barrier_domain_access_and_interleaving");
                 if (paths.ordered_accesses)
                   relation["requires"].push_back("same_memory_order_and_external_interleaving");
                 if (paths.monitor_steps)
@@ -1068,6 +1070,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                          {"unresolved_instructions", paths.unresolved_local_exits}};
               if (paths.floating_sites)
                 boundary["local_exits"]["floating_sites"] = paths.floating_sites;
+              if (paths.data_barriers)
+                boundary["local_exits"]["data_barriers"] = paths.data_barriers;
               if (paths.ordered_accesses)
                 boundary["local_exits"]["ordered_accesses"] = paths.ordered_accesses;
               if (paths.monitor_steps)
@@ -1513,6 +1517,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   {"vector_access_sites", paths.vector_access_sites},
                   {"requires_supervisor", leaf->requires_supervisor}});
               if (paths.floating_sites) leaf_proofs.back()["floating_sites"] = paths.floating_sites;
+              if (paths.data_barriers) leaf_proofs.back()["data_barriers"] = paths.data_barriers;
               if (paths.ordered_accesses) leaf_proofs.back()["ordered_accesses"] = paths.ordered_accesses;
               if (paths.monitor_steps) leaf_proofs.back()["monitor_steps"] = paths.monitor_steps;
               if (paths.terminal_traps) leaf_proofs.back()["terminal_traps"] = paths.terminal_traps;
