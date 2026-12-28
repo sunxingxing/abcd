@@ -3594,10 +3594,29 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // even if it has no second reader. Match the stored value, never
       // the address or another register sampled at the same call.
       bool response_store = false;
-      if (origins && op.op == Op::kStore && !op.memory.stack && op.PlainScalarTransfer() &&
+      if (origins && op.op == Op::kStore && op.PlainScalarTransfer() &&
           binding.left > zero && !layout->open_call_base) {
-        const auto* source = direct_definition(binding.left);
-        response_store = source && source->call_result_bits && can_initialize();
+        if (const auto* source = direct_definition(binding.left)) {
+          const auto& producer = *flow_.graph[info[binding.left].first].operation;
+          if (source->call_result_bits) {
+            response_store = !op.memory.stack && can_initialize();
+          } else if (op.memory.stack && producer.ScalarOffsetRead() && !producer.memory.stack) {
+            // A field copied into a stack slot (for example a cursor's
+            // successor) is a new observation, not an alias of the slot.
+            if (can_initialize()) name_input(binding.left);
+          } else if (!producer.flags && producer.GeneralData() && !producer.AccessesMemory()) {
+            // Trace the stored calculation to each actual read, including
+            // a register overwritten by the calculation. No equality of
+            // addresses or continuity of memory across calls is required.
+            for (const Id input : {source->left, source->right, source->accumulator}) {
+              if (input <= zero || !direct_definition(input) ||
+                  !flow_.graph[info[input].first].operation->ScalarOffsetRead() ||
+                  !can_initialize()) continue;
+              name_input(input);
+              name_input(binding.left);
+            }
+          }
+        }
       }
       consume(binding.left, target || scaled_input || response_pair || response_store ||
               (compare && op.dst == op.left), multiply, &op);

@@ -1026,6 +1026,11 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
                "lslv x2,x8,x9\nblr x4\nret") +
       Function("shared_shift", "mov x8,#15\neor x9,x8,x1\nand x10,x9,x2\n"
                "ror x4,x5,x10\nasr x6,x7,x10\nblr x3\nret") +
+      Function("slot_update", "blr x3\nldr w8,[sp,#8]\nstr w5,[sp,#8]\nadd w8,w8,#1\n"
+               "str w8,[sp,#8]\nret") +
+      Function("slot_replace", "blr x3\nldr w8,[sp,#8]\nmov w8,w5\nadd w8,w8,#1\n"
+               "str w8,[sp,#8]\nret") +
+      Function("slot_cursor", "blr x3\nldr x8,[sp]\nldr x8,[x8,#16]\nstr x8,[sp]\nret") +
       Function("slot_reply", "blr x3\nldr w8,[sp,#12]\nadd w4,w8,w0\nstr w4,[sp,#12]\nret") +
       Function("reply_pair", "blr x3\nadd w21,w0,w21\nret") +
       Function("reply_cursor_load", "blr x3\nldr x22,[x22,#24]\nldr x22,[x22,#8]\nret") +
@@ -2545,6 +2550,17 @@ int main() {
   Require(stored_reply.find("+ 4ull, u32(x0_after_call1)") != string::npos, stored_reply);
   for (auto name : {"reply_store_kill", "reply_store_join"})
     Require(read_view(name).find("x0_after_call") == string::npos, read_view(name));
+  const auto increment = read_view("slot_update");
+  const auto capture = increment.find("const u32 sp_plus_8_read2 = ");
+  const auto intervening = increment.find("store_le", capture);
+  const auto sum_site = increment.find("value4 = sp_plus_8_read2 + 1u", intervening);
+  Require(capture < intervening && intervening < sum_site &&
+          increment.find("s.sp + 8ull, value4,", sum_site) != string::npos, increment);
+  Require(read_view("slot_replace").find("sp_plus_8_read2") == string::npos,
+          read_view("slot_replace"));
+  const auto successor = read_view("slot_cursor");
+  Require(successor.find("value3 = s.load_le<64>(sp_plus_0_read2 + 16ull") != string::npos &&
+          successor.find("store_le<64>(s.sp, value3,") != string::npos, successor);
   const auto slot_reply = read_view("slot_reply"), reply_slot = read_view("reply_slot");
   const auto paired = read_view("reply_pair"), reversed = read_view("reply_reverse");
   const auto cursor_load = read_view("reply_cursor_load");
