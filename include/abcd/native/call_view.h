@@ -45,15 +45,13 @@ inline std::optional<MachineCall> ProjectCall(const Point& point, std::size_t in
   if (!point.operation) return {};
   const auto& op = *point.operation;
   if (op.op != Op::kCall && op.op != Op::kTailCall) return {};
-  auto effects = ProjectEffects(op);
   // This projection has no target summary. Even if the instruction
   // itself can only fault (e.g. target authentication), successful
   // dispatch can still enter a callee that unwinds or never returns.
-  effects.abrupt = ir::Completion::kUnknown;
   return MachineCall{{index, point.Word(index) * 4},
                      op.register_target ? ir::TargetSource::kIndirect : ir::TargetSource::kDirect,
                      op.op == Op::kTailCall ? ir::CallTransfer::kTail : ir::CallTransfer::kOrdinary,
-                     {op}, effects};
+                     {op}, {{op, false}, {op, true}, ir::Completion::kUnknown}};
 }
 std::optional<MachineCall> ProjectCall(const Point&&, std::size_t) = delete;
 

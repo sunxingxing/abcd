@@ -60,6 +60,14 @@ void FixedCalls() {
         !normal.interrupted_read && !normal.interrupted_write);
   thrown.Include(plan.View(instruction).effects);
   Check(thrown.reads && thrown.writes && thrown.language_throw && !thrown.interrupted_read);
+  Check(!thrown.Saturated());
+  auto complete = thrown;
+  complete.interrupted_read = true;
+  Check(!complete.Saturated());  // A language throw does not imply a machine fault.
+  complete.machine_fault = true;
+  Check(complete.Saturated());
+  complete.interrupted_write = false;
+  Check(!complete.Saturated());
   Check(!ResolveExceptionEdge(instruction, dispatch));
   Check(plan.View(instruction).HasLocalContinuation());
   Check(!ir::CallContract::FromCompletion(plan.View(instruction).effects.abrupt)

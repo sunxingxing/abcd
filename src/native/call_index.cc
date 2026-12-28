@@ -919,12 +919,22 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
       flow.has_register_jumps || flow.has_authenticated_calls || flow.supervisor_calls;
   result.calls.reserve(flow.calls.size());
   ir::EffectFootprint footprint;
+  // A single opaque invocation can saturate every may-effect, including
+  // interrupted accesses. Seed from the existing decoded site index so
+  // even a late call avoids projecting the whole prefix. The physical
+  // walk still validates control and records every ordered occurrence.
+  if (!flow.calls.empty()) {
+    const auto first = flow.calls.front();
+    if (const auto call = ProjectCall(flow.graph[first], first))
+      footprint.Include(call->effects);
+  }
+  const bool need_effects = !footprint.Saturated();
   for (std::size_t i = 0; i < flow.graph.size(); ++i) {
     const auto& point = flow.graph[i];
     if (!point.operation) continue;
     const auto& op = *point.operation;
     const auto view = ProjectCall(point, i);
-    footprint.Include(view ? view->effects : ProjectEffects(op));
+    if (need_effects) footprint.Include(view ? view->effects : ProjectEffects(op));
     result.has_return_site |= op.op == Op::kReturn;
     result.open_control |= op.TransformsLink() || (op.op == Op::kReturn && op.left != target_.roles.link);
     if (!view) continue;

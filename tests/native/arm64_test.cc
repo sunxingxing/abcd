@@ -151,6 +151,9 @@ void CallViews() {
   CHECK(call->MatchesTransfer(68, ir::TargetSource::kIndirect, false));
   CHECK(!call->MatchesTransfer(68, ir::TargetSource::kDirect, false));
   CHECK(call->effects.Normal().memory.Writes() && call->effects.BeforeAbrupt().memory.Reads());
+  ir::EffectFootprint ordinary;
+  ordinary.Include(call->effects);
+  CHECK(ordinary.Saturated());
   point.operation->op = Op::kTailCall;
   point.operation->register_target = false;
   const auto tail = native::ProjectCall(point, 2);
@@ -164,6 +167,9 @@ void CallViews() {
   CHECK(tail->MatchReads(0, [](auto, auto) { return false; }));
   CHECK(!tail->MatchReads(1, [](auto, auto) { return true; }));
   CHECK(tail->effects.abrupt == ir::Completion::kUnknown);
+  ir::EffectFootprint forwarded;
+  forwarded.Include(tail->effects);
+  CHECK(forwarded.Saturated());
   CHECK(!ir::CallContract::FromCompletion(tail->effects.abrupt)
              .Proves(ir::CallGuarantee::kNoNormalReturn));
   point.operation->register_target = true;
@@ -171,6 +177,10 @@ void CallViews() {
   point.operation->pointer_action = native::PointerAction::kAuthenticateCodeA;
   const auto repeated = native::ProjectCall(point, 2);
   CHECK(repeated && !repeated->HasLocalContinuation());
+  ir::EffectFootprint authentication, invocation;
+  authentication.Include(native::ProjectEffects(*point.operation));
+  invocation.Include(repeated->effects);
+  CHECK(!authentication.Saturated() && invocation.Saturated());
   CHECK(repeated->MatchReads(2, [](auto ordinal, Operand input) {
     return input.reg == 30 && !input.stack &&
            input.role == (ordinal ? Operand::Role::kModifier : Operand::Role::kTarget);

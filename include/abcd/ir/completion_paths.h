@@ -33,6 +33,13 @@ struct EffectFootprint {
   bool language_throw = false, machine_fault = false;
   bool interrupted_read = false, interrupted_write = false;
 
+  // Top of this may-union only. No implication for ordering, concrete
+  // addresses, dispatch targets, or the existence of a normal successor.
+  constexpr bool Saturated() const {
+    return reads && writes && language_throw && machine_fault &&
+           interrupted_read && interrupted_write;
+  }
+
   template<class Phase>
   constexpr void Include(const EffectView<Phase>& effects) {
     const auto paths = PathsFor(effects.abrupt);
