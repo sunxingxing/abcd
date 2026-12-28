@@ -1272,7 +1272,7 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
       if (!layout.scalars.inline_observations || output >= layout.scalars.call_outputs.size()) continue;
       const auto& observation = layout.scalars.call_outputs[output];
       const auto& op = *flow.graph[site].operation;
-      if (observation.definition != access.right || observation.bits != 64 ||
+      if (!observation.repeated_base || observation.definition != access.right || observation.bits != 64 ||
           op.memory.mode != AddressMode::kOffset || !op.PlainFieldTransfer() ||
           op.memory.discard_result || op.AccessDisplacement() < 0) continue;
       const bool read = op.op == Op::kLoad;
@@ -1280,7 +1280,9 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
       if (!MemberRange(field, 0, {})) continue;
       if (reading.response_fields.empty()) reading.response_fields.resize(layout.scalars.call_outputs.size());
       field.uses.address = access.loaded_address;
-      reading.response_fields[output].push_back(field);
+      auto& members = reading.response_fields[output];
+      if (members.empty()) members.reserve(2);
+      members.push_back(field);
       access.response_field = true;
       continue;
     }

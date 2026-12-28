@@ -3610,6 +3610,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       group.name = static_cast<Id>(plan.size()) + ++projection.output_names;
     }
     result.definition = group.name;
+    result.repeated_base = group.repeated_base;
     if (observations && !group.repeated_base && !group.overwritten_base &&
         !(group.prior_copy && group.base_read)) {
       if (!group.forwarded && group.scaled_word && group.stored_word && !group.wide_read)

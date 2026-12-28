@@ -852,12 +852,20 @@ string SliceName(std::size_t name) {
   return "slice" + to_string(name);
 }
 
-string VariableName(const native::ControlLayout& plan, std::size_t name) {
+string VariableName(const native::ControlLayout& plan, std::size_t name, bool read_address = false) {
   if (!plan.reading_calls.empty() && name > plan.scalars.bindings.size()) {
     // Reading observations are single-definition and densely numbered.
-    const auto& output = plan.scalars.call_outputs[name - plan.scalars.bindings.size() - 1];
-    return (output.scalar_observation ? "x" : output.bits == 32 ? "word_w" : "base_x") + to_string(output.reg) +
-           "_after_call" + to_string(output.site + 1);
+    const auto index = name - plan.scalars.bindings.size() - 1;
+    const auto& output = plan.scalars.call_outputs[index];
+    string result = output.scalar_observation ? "x" : output.bits == 32 ? "word_w" : "base_x";
+    result += to_string(output.reg);
+    result += "_after_call";
+    result += to_string(output.site + 1);
+    // Non-field uses, including casts and predicates that bypass LocalRead,
+    // consume the integer address observed on the normal edge.
+    if (read_address && plan.reading_origins && plan.reading_origins->ResponseFields(index))
+      result += ".address";
+    return result;
   }
   // A selection can reuse one arm's ID for a synthetic join with an entry value.
   if (name && name != plan.scalars.selection.phi && name <= plan.scalars.bindings.size()) {
@@ -878,11 +886,6 @@ string VariableName(const native::ControlLayout& plan, std::size_t name) {
 string LocalName(const native::StructuredFunction& function, std::size_t name,
                  const native::FrameAccess* access = nullptr) {
   const auto& plan = function.layout;
-  // Non-field uses, including casts and predicates that bypass LocalRead,
-  // still consume the integer address observed on the normal edge.
-  if (name > plan.scalars.bindings.size() && plan.reading_origins &&
-      plan.reading_origins->ResponseFields(name - plan.scalars.bindings.size() - 1))
-    return VariableName(plan, name) + ".address";
   if (name && name <= plan.scalars.bindings.size()) {
     if (const auto& copy = plan.scalars.bindings[name - 1]; copy.reuse_name) {
       if (copy.destination) name = copy.destination;
@@ -964,7 +967,7 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
       if (access) return StackName(access->range.begin) + "_value" + to_string(name);
     }
   }
-  return VariableName(plan, name);
+  return VariableName(plan, name, true);
 }
 
 unsigned LocalWidth(const native::StructuredFunction& function, std::uint32_t name) {
@@ -1362,13 +1365,13 @@ string Expression(const Operation& o, string left, const string& right,
   }
 }
 
-string Adjusted(const string& base, std::int64_t delta) {
+string Adjusted(string base, std::int64_t delta) {
   if (!delta) return base;
-  return base + (delta < 0 ? " - " : " + ") +
-         Constant(delta < 0
-                      ? std::uint64_t{0} - static_cast<std::uint64_t>(delta)
-                      : static_cast<std::uint64_t>(delta),
-                  64);
+  base += delta < 0 ? " - " : " + ";
+  base += to_string(delta < 0 ? std::uint64_t{0} - static_cast<std::uint64_t>(delta)
+                              : static_cast<std::uint64_t>(delta));
+  base += "ull";
+  return base;
 }
 
 string EntryIndexName(unsigned reg, unsigned bits) {
@@ -2044,7 +2047,15 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const auto selection = array ? plan.RepeatedElement(input, term) : 0;
   const auto* pair_base = !named && !access.stack && (!binding || !binding->right)
                               ? plan.scalars.PairOperand(site, op.left) : nullptr;
-  auto origin = array && (selection || (plan.shared_elements & (1u << input))) ? EntryElement(input, selection)
+  // Reading fields already carry the address. Only fixed, non-indexed
+  // scalar accesses receive this proof, so no writeback needs the base.
+  const bool entry_field = binding && binding->entry_object &&
+      (plan.reading_origins->record_bases & (1u << (binding->entry_object - 1)));
+  const bool response_field = binding && binding->response_field &&
+      plan.reading_origins->ResponseFields(binding->right - plan.scalars.bindings.size() - 1);
+  const bool reading_field = entry_field || response_field;
+  auto origin = reading_field ? string{}
+                : array && (selection || (plan.shared_elements & (1u << input))) ? EntryElement(input, selection)
                 : array ? Subscript(plan, input, term)
                 : named ? AddressExpression(input, term)
                 : access.stack ? string("s.sp")
@@ -2052,7 +2063,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                 : pair_base ? PairValue(function, *pair_base, 64)
                 : plan.stateful.Reads(site, op.left) ? EntryValue(plan, op.left, 64)
                                             : Reg(op.left, 64);
-  const auto base = displacement && !array
+  auto base = displacement && !array
                         ? Adjusted(origin, std::bit_cast<std::int64_t>(displacement))
                         : std::move(origin);
   auto writeback = [&] { return access.stack ? string("s.sp") : Reg(op.left, 64); };
@@ -2068,8 +2079,13 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     return TagStatement(op, order, base, writeback());
   const bool literal = access.mode == native::AddressMode::kLiteral;
   auto adjusted =
-      array ? base
+      reading_field ? string{}
+      : array ? base
       : literal ? ProgramAddress(op, offset)
+      : !named && access.mode == native::AddressMode::kOffset &&
+                access.layout == native::StructureLayout::kNone && plan.joined_fields.empty() &&
+                op.op != Op::kRangePrefetch
+          ? Adjusted(std::move(base), op.displacement)
       : named && displacement && op.displacement
           ? Adjusted(origin,
                      std::bit_cast<std::int64_t>(displacement + op.displacement))
@@ -2141,11 +2157,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   if (element_bits && ReloadAt(plan, pointee->definition)) element_bits = 0;
   const bool local_field = pointee && (!pointee->stride || (index_offset && !element_bits));
   const bool scalar_field = named && !slot && (plan.scalar_fields & (1u << input));
-  const bool entry_field = binding && binding->entry_object &&
-      (plan.reading_origins->record_bases & (1u << (binding->entry_object - 1)));
-  const bool response_field = binding && binding->response_field &&
-      plan.reading_origins->ResponseFields(binding->right - plan.scalars.bindings.size() - 1);
-  const bool typed = entry_field || response_field || field || local_field || record || element_bits || array || scalar_field ||
+  const bool typed = reading_field || field || local_field || record || element_bits || array || scalar_field ||
                      joined || reading_element;
   const bool signed_field = typed && load && access.sign && access.bits < op.bits;
   string call;
@@ -2158,7 +2170,9 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       else call = index_offset ? ElementName(*index_offset) : std::move(adjusted);
       if (!joined->LeadingField()) call += ".field_" + to_string(op.AccessDisplacement());
     } else if (response_field) {
-      call = VariableName(plan, binding->right) + ".field_" + to_string(op.AccessDisplacement());
+      call = VariableName(plan, binding->right);
+      call += ".field_";
+      call += to_string(op.AccessDisplacement());
     } else if (entry_field) {
       call = "object" + to_string(binding->entry_object - 1) + ".field_" + to_string(op.AccessDisplacement());
     } else if (scalar_field) {

@@ -204,7 +204,9 @@ struct LocalArgument {
   std::uint16_t reg;
   // Width of a reading snapshot, never a callee signature constraint.
   std::uint8_t bits = 64;
-  bool scalar_observation = false;
+  bool scalar_observation : 1 = false;
+  // A necessary condition for a multi-field view, never a layout proof.
+  bool repeated_base : 1 = false;
   std::uint32_t definition;
   constexpr LocalArgument(std::uint32_t site, unsigned reg, std::uint32_t definition)
       : site(site), reg(static_cast<std::uint16_t>(reg)), definition(definition) {}
