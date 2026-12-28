@@ -557,12 +557,12 @@ void DescribeHandler(Json& row, const artifact::ExceptionTable& table,
 // recursive chain. The environment owns any subsequent transfer.
 class OpenDispatch {
  public:
-  void Include(const artifact::RecoveryEvidence& facts, const artifact::Function& function,
+  void Include(const artifact::RecoveryEvidence::OpenRelation& relation, const artifact::Function& function,
                const std::string& path) {
-    if (!facts.CanDispatchOpenEntry()) return;
+    if (!relation.dispatch) return;
     const auto* address = std::get_if<artifact::VirtualAddress>(&function.start);
     if (!address) return;
-    chainable_ &= facts.CanChainOpenEntry();
+    chainable_ &= relation.CanChain();
     if (!count_)
       body_ = "// Body for bool dispatch(RegisterState& s, Environment& env, u64 destination).\n"
               "// True means one adapter ran. False leaves state untouched.\n"
@@ -754,11 +754,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           artifact::RecoveryEvidence facts;
           const auto recovered = backend.Recover(entries.size(), &function_arguments, &facts);
           const auto& summary = facts.summary;
-          std::size_t summary_tails = 0;
+          artifact::RecoveryEvidence::OpenRelation open;
           if (summary.decoded) {
             Json calls = Json::array();
-            for (const auto& call : summary.calls) {
-              summary_tails += call.tail;
+            open = facts.VisitCalls([&](const artifact::ReadingCall& call) {
               Json edge{{"byte_offset", call.offset}, {"tail", call.tail}};
               // Only describe the first transfer here. A local veneer
               // does not establish the identity of its final implementation.
@@ -770,7 +769,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               edge["implementation"] = binding.implementation;
               if (binding.conflicting) {
                 calls.push_back(std::move(edge));
-                continue;
+                return;
               }
               if (!call.symbol.empty()) edge["entry_symbol"] = call.symbol;
               if (call.imported) {
@@ -795,7 +794,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               }
               if (call.function) edge["function"] = *call.function;
               calls.push_back(std::move(edge));
-            }
+            });
             row["call_summary"] = {{"local_read", summary.reads_memory},
                                    {"local_write", summary.writes_memory},
                                    {"abrupt_possible", summary.abrupt_possible},
@@ -825,16 +824,15 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                        facts.open_body)) return fail("write_open_body");
             row["open_adapter"] = {{"path", path}, {"state", "shared_machine_state"},
                                    {"resume", "normal_pc_plus_4"}, {"address_model", "fixed"}};
-            const bool has_ordinary_call = summary_tails < summary.calls.size();
+            const bool has_ordinary_call = open.ordinary;
             if (has_ordinary_call)
               row["open_adapter"]["resume_protocol"] = {
                   {"call", "assumed_link_on_true"}, {"call_with_resume", "check_destination_each_visit"},
                   {"mismatch", "redirect_and_exit"}};
             const auto& prefix = facts.verification.open_entry;
             const auto& paths = facts.verification.open_paths;
-            const bool routes_match = paths.tails == summary_tails;
-            const bool related = routes_match && facts.HasOpenRelation();
-            if (routes_match) open_dispatch.Include(facts, f, path);
+            const bool related = open.normal;
+            open_dispatch.Include(open, f, path);
             row["semantic_verification"]["call_boundary"] = {
                 {"normal_paths", {{"reachable_steps", paths.reachable}, {"matched_steps", paths.matched},
                                   {"requests", paths.requests},
@@ -850,7 +848,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 {"control_relation", facts.verification.open_control_verified
                                          ? "verified_normal_edges" : "unverified"},
                 {"environment", "same_dynamic_events_and_completions"},
-                {"resume_proof", routes_match && facts.VerifiedResume() != artifact::OpenResumeProof::kUnverified
+                {"resume_proof", open.resume != artifact::OpenResumeProof::kUnverified
                     ? (has_ordinary_call ? "explicit_destination" : "tail_only") : "unverified"},
                 {"completion_relation", related
                     ? "conditional_shared_state_no_local_handlers" : "unverified"},
@@ -867,7 +865,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                          {"vector_access_sites", paths.vector_access_sites},
                                          {"nonempty_store_prefixes", paths.store_prefixes},
                                          {"unresolved_instructions", paths.unresolved_local_exits}};
-              if (facts.CoversTerminalFaults()) {
+              if (open.terminal_faults) {
                 // Conditional on the same dynamic environment and ordered
                 // memory primitives. No successful-access premise here.
                 const auto trace = [&](const char* kind, const char* resume) {
@@ -886,7 +884,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 };
                 boundary["terminal_fault_relation"] =
                     trace("conditional_trace_with_terminal_faults", "normal_resume_at_link");
-                if (has_ordinary_call && facts.CoversRedirectPrefix()) {
+                if (open.resume == artifact::OpenResumeProof::kExplicitDestination) {
                   // Same local obligations, but an explicit reply determines
                   // whether the trace resumes or ends at the handoff.
                   auto& prefix_relation = boundary["redirect_prefix_relation"];
@@ -896,7 +894,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   prefix_relation["ends_before"] = "execution_at_redirect_destination";
                 }
               }
-              if (facts.CoversOrderedMemory()) {
+              if (open.ordered_memory) {
                 row["semantic_verification"]["call_boundary"]["local_fault_relation"] = {
                     {"scope", "open_adapter_only"}, {"kind", "conditional_memory_prefix"},
                     {"fault_points", paths.memory_steps},

@@ -710,39 +710,49 @@ struct RecoveryEvidence {
   std::string open_body;
   std::vector<ReadingInput> reading_inputs;
   std::vector<ReadingCallPosition> reading_positions;
-  // Use only this emission's own summary. A different image can have
-  // exactly the same counts and still have unrelated call targets.
-  bool HasOpenRelation() const {
-    return !open_body.empty() && summary.decoded && !summary.open_control &&
-           verification.open_control_verified && verification.open_requests_verified &&
-           verification.open_completions_verified && verification.open_paths.Covers(summary.calls.size());
-  }
-  bool CoversOrderedMemory() const {
+  // Ephemeral projection of one immutable emission. Never cache across
+  // re-lifting, a changed binding environment or a replacement adapter.
+  struct OpenRelation {
+    bool ordinary = false;
+    bool normal = false;
+    bool ordered_memory = false;
+    bool terminal_faults = false;
+    bool dispatch = false;
+    OpenResumeProof resume = OpenResumeProof::kUnverified;
+
+    bool CanChain() const { return dispatch && resume != OpenResumeProof::kUnverified; }
+  };
+
+  // Validate the physical call sequence during the consumer's existing
+  // walk. Target and per-site transfer identity are checked at lowering.
+  template<class Visitor>
+  OpenRelation VisitCalls(Visitor&& visit) const {
+    OpenRelation result;
+    if (!summary.decoded) return result;
+    std::size_t tails = 0;
+    const ReadingCall* previous = nullptr;
+    bool ordered = true;
+    for (const auto& call : summary.calls) {
+      if (previous && call.offset <= previous->offset) ordered = false;
+      previous = &call;
+      tails += call.tail;
+      visit(call);
+    }
+    result.ordinary = tails < summary.calls.size();
     const auto& paths = verification.open_paths;
-    return HasOpenRelation() && paths.memory_steps && paths.ordered_fault_steps == paths.memory_steps;
-  }
-  bool CoversTerminalFaults() const {
-    const auto& paths = verification.open_paths;
-    return HasOpenRelation() && !paths.unresolved_local_exits &&
-           paths.ordered_fault_steps == paths.memory_steps;
-  }
-  bool CanDispatchOpenEntry() const {
-    return verification.unique_open_entry && CoversTerminalFaults();
-  }
-  // Conditional on an explicit resume destination for each ordinary
-  // call. The observation stops before executing the redirected entry.
-  OpenResumeProof VerifiedResume() const {
-    const auto& paths = verification.open_paths;
-    const auto expected = paths.requests == paths.tails
-        ? OpenResumeProof::kTailOnly : OpenResumeProof::kExplicitDestination;
-    return verification.open_resume == expected && CoversTerminalFaults()
-        ? expected : OpenResumeProof::kUnverified;
-  }
-  bool CoversRedirectPrefix() const {
-    return VerifiedResume() == OpenResumeProof::kExplicitDestination;
-  }
-  bool CanChainOpenEntry() const {
-    return verification.unique_open_entry && VerifiedResume() != OpenResumeProof::kUnverified;
+    if (!ordered || tails != paths.tails || open_body.empty() || summary.open_control ||
+        !verification.open_control_verified || !verification.open_requests_verified ||
+        !verification.open_completions_verified || !paths.Covers(summary.calls.size())) return result;
+    result.normal = true;
+    const bool ordered_memory = paths.ordered_fault_steps == paths.memory_steps;
+    result.ordered_memory = ordered_memory && paths.memory_steps;
+    if (!ordered_memory || paths.unresolved_local_exits) return result;
+    result.terminal_faults = true;
+    result.dispatch = verification.unique_open_entry;
+    const auto expected = result.ordinary ? OpenResumeProof::kExplicitDestination
+                                          : OpenResumeProof::kTailOnly;
+    if (verification.open_resume == expected) result.resume = expected;
+    return result;
   }
 };
 
