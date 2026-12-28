@@ -2661,7 +2661,11 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
   const auto* computed = !plan.pointee_elements.empty() && binding.left
                              ? ElementAt(plan, function.graph[index].Word(index) * 4) : nullptr;
   bool right_word = false;
-  auto right = o.op == Op::kMergeField ? operand(o.dst, {}, binding.right, o.bits)
+  const bool entry_copy = binding.entry_object && plan.reading_origins &&
+      (plan.reading_origins->record_bases & (1u << (binding.entry_object - 1))) &&
+      o.bits == 64 && o.RegisterMove(kRegisters.zero);
+  auto right = entry_copy ? "object" + to_string(binding.entry_object - 1) + ".address"
+               : o.op == Op::kMergeField ? operand(o.dst, {}, binding.right, o.bits)
                : o.op == Op::kExtractPair && !o.value
                    ? operand(o.right, {}, binding.left, o.bits)
                : o.immediate ? Constant(o.value, o.bits)

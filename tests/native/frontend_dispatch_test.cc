@@ -612,6 +612,11 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("vector_writeback", "blr x3\nstr q1,[x19],#16\nstr q1,[x19]\nret") +
       Function("vector_replaced", "blr x3\nstr q19,[x19]\numov x19,v2.d[0]\nstr q19,[x19]\nret") +
       Function("vector_split", "blr x3\nstr q19,[x19]\nblr x4\nstr q19,[x19]\nret") +
+      Function("response_object", "ldr w8,[x1,#4]\nmov x19,x1\nldr w9,[x1,#8]\nblr x3\n"
+               "fmov d19,xzr\nfmov d19,d19\nstur q19,[x19,#4]\nret") +
+      Function("response_data", "mov w20,w1\nblr x3\nstr w20,[x0,#12]\nret") +
+      Function("response_overwrite", "mov x19,x1\nblr x3\nfmov x19,d0\nstr q1,[x19]\nret") +
+      Function("response_second", "mov x19,x1\nblr x3\nblr x4\nstr q1,[x19]\nret") +
       Function("reply_bypass", "cbz w2,1f\nblr x3\n1: str x0,[x19]\nstr x1,[x19,#8]\nret") +
       Function("reply_split", "blr x3\nstr x0,[x19]\nblr x3\nstr x1,[x19,#8]\nret") +
       Function("reply_guard", "blr x3\ncbz w2,1f\nstr x0,[x19]\nstr x1,[x19,#8]\n1: ret") +
@@ -954,6 +959,17 @@ int main() {
           bases.find("base_x20_after_call1 + 16ull") != string::npos, bases);
   const auto guarded_base = read_view("reply_guard");
   const auto vector_base = read_view("vector_base");
+  const auto object = read_view("response_object");
+  Require(object.find("s.x19 = object1.address;") != string::npos &&
+          object.find("const u64 base_x19_after_call4 = s.x19;") != string::npos &&
+          object.find("base_x19_after_call4 + 4ull") != string::npos, object);
+  const auto data = read_view("response_data");
+  Require(data.find("const u64 x20_after_call2 = s.x20;") != string::npos &&
+          data.find("u32(x20_after_call2)") != string::npos, data);
+  for (auto name : {"response_overwrite", "response_second"}) {
+    const auto view = read_view(name);
+    Require(view.find("base_x19_after_call") == string::npos, view);
+  }
   Require(vector_base.find("const u64 base_x19_after_call1 = s.x19;") != string::npos &&
           vector_base.find("base_x19_after_call1 + 16ull") != string::npos &&
           vector_base.find("base_x19_after_call1 + 32ull") != string::npos &&
@@ -1076,6 +1092,57 @@ int main() {
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "vector_base.cc", "-o", "vector_base.o"});
   RunChecked({compiler, "vector_base.o", "-o", "vector_base"});
   RunChecked({"./vector_base"});
+  Write("response_object.cc", R"(
+#include <array>
+#include "abcd/native/guest_field.h"
+using u32 = unsigned;
+using u64 = unsigned long long;
+using Vector = std::array<u64, 2>;
+static unsigned step;
+static bool fault;
+struct State {
+  u64 x1=128,x3=7,x8=0,x9=0,x19=0,x30=9;
+  Vector vectors[32]{};
+  template<unsigned bits> u64 load_le(u64 address, bool stack, bool tagged) {
+    if (stack || !tagged || bits != 32 || step > 1 || address != 132+4*step) throw 1;
+    return ++step;
+  }
+  template<unsigned bits> void store_le(u64 address, Vector data, bool stack, bool tagged) {
+    if (step != 3 || bits != 128 || stack || !tagged || address != 516 ||
+        x19 != 512 || data != Vector{}) throw 2;
+    ++step;
+    if (fault) throw 3;
+  }
+};
+State normal_return_of(u64 target, State s, unsigned at) {
+  if (step != 2 || target != 7 || at != 12 || s.x19 != 128 || s.x8 != 1 || s.x9 != 2) throw 4;
+  ++step;
+  s.x19 = 512;
+  s.x1 = 256;
+  s.vectors[19] = {1,2};
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (step != 4 || target != 9 || s.x19 != 512 || s.vectors[19] != Vector{}) throw 5;
+  ++step;
+}
+void run(State s) {
+  unsigned site;
+)" + object + R"(
+}
+int main() {
+  run({});
+  if (step != 5) return 1;
+  step = 0;
+  fault = true;
+  try { run({}); } catch (int error) { return error != 3 || step != 4; }
+  return 2;
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "response_object.cc",
+              "-o", "response_object.o"});
+  RunChecked({compiler, "response_object.o", "-o", "response_object"});
+  RunChecked({"./response_object"});
   const auto replies = read_view("two_replies");
   Require(replies.find("const u64 x0_after_call1 = s.x0;") != string::npos &&
           replies.find("const u64 x0_after_call4 = s.x0;") != string::npos &&
