@@ -9048,6 +9048,26 @@ void TestPrivateFrameCallResult() {
   check(true);
   layout.scalar_calls[1].preserves_caller_frame = false;
   check(false);
+  layout.scalar_calls.pop_back();
+  native::StateCall writer[] = {{2, {0, 1, 0}}};
+  writer[0].observed = true;
+  writer[0].normal = {1, 0, 64};
+  layout.state_calls = writer;
+  auto bounded = [&](bool complete, bool overlap) {
+    native::FrameAccess last{2, {-8, -4}};
+    last.complete_call_footprint = complete;
+    const native::FrameAccess first{2, overlap ? ir::MemoryRange{-12, -8}
+                                               : ir::MemoryRange{-24, -20}};
+    layout.frame = native::PlanFrameSlots(flow.graph, arm64::kRegisters,
+        {{1, {-16, -8}}, first, last, {3, {-16, -8}}});
+  };
+  bounded(false, false);
+  check(false);
+  bounded(true, false);
+  check(true);
+  CHECK(!writer[0].preserves_caller_frame);
+  bounded(true, true);
+  CHECK(!layout.frame.At(3));
 }
 
 void TestPrivateFrameIntegerUse() {

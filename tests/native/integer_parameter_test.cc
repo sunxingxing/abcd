@@ -283,6 +283,15 @@ std::vector<Example> Examples() {
     examples.push_back({"changed" + suffix, loop + "mov x2,x4" + end, divisor});
   }
   AddSpills(examples);
+  examples.push_back({"write_pair", "str w1,[x0]\nstr w1,[x0,#8]\nmov x0,x1\nret", {}});
+  for (const bool overlap : {false, true}) {
+    const string offset = overlap ? "8" : "4";
+    examples.push_back({overlap ? "alias_writer" : "disjoint_writer",
+                        "sub sp,sp,#32\nstr x30,[sp,#24]\nstr w1,[sp,#" + offset +
+                        "]\nmov x0,sp\nbl write_pair\nldrsw x0,[sp,#" + offset +
+                        "]\nldr x30,[sp,#24]\nadd sp,sp,#32\nret",
+                        overlap ? std::vector<Use>{} : std::vector<Use>{{1, 32, signed_use}}});
+  }
   return examples;
 }
 

@@ -435,14 +435,17 @@ struct FrameAccess {
   ir::MemoryRange range;
   // The exact entry value stored at this site, never a slot-wide alias.
   std::optional<std::uint8_t> stored_input{};
+  // One witness per direct call, set only after all translated may-write
+  // intervals have been submitted to this same frame plan.
+  bool complete_call_footprint = false;
   // One-based scalar origin. The actual reload can still fault.
   std::uint32_t reloaded_local = 0;
 };
 struct FramePlan {
   std::vector<artifact::FrameSlot> slots;
   std::vector<FrameAccess> accesses;
-  // Exact stores outside every retained interval, even when their own
-  // ranges overlap one another. Only for invalidation, never promotion.
+  // Stores and bounded calls outside every retained interval. Local to
+  // this layout, never a guarantee about the caller's entire frame.
   std::vector<std::size_t> isolated_stores;
   // Only accepted intervals can supply an integer parameter origin.
   bool signed_reload = false;

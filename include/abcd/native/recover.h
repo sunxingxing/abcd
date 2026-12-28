@@ -584,9 +584,18 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         if (!check(std::countr_zero(writer->inputs.writes), {&single, 1}))
           return std::string_view{"unproven_callee"};
       } else {
-        for (const auto& group : writer->parameter_writes)
-          if (!check(group.slot, group.bytes)) return std::string_view{"unproven_callee"};
+        std::uint32_t covered = 0;
+        for (const auto& group : writer->parameter_writes) {
+          if (group.slot >= 32 || !check(group.slot, group.bytes))
+            return std::string_view{"unproven_callee"};
+          covered |= 1u << group.slot;
+        }
+        if (covered != writer->inputs.writes) return std::string_view{"unproven_callee"};
       }
+      // Replays validate the same sealed origins. A rejected visit never
+      // reaches planning. A checked external alias has no such witness.
+      if (first_writer_visit && !external_writer)
+        frame_accesses.back().complete_call_footprint = true;
       writer->frame_store = definite;
       return std::string_view{};
     }

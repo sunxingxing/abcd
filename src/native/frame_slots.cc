@@ -116,6 +116,12 @@ FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& role
   for (auto i = kept; i < accesses.size(); ++i) {
     const auto& use = accesses[i];
     const auto& op = *graph[use.site].operation;
+    // Every component containing a call row was rejected above. One
+    // witness therefore suffices even for noncontiguous writes.
+    if (use.complete_call_footprint && op.op == Op::kCall && op.PlainDirectCall()) {
+      plan.isolated_stores.push_back(use.site);
+      continue;
+    }
     if (op.op != Op::kStore || !op.PlainDataTransfer() || op.memory.Writeback() ||
         use.range.end > 0) continue;
     const auto written = ir::MemoryRange::Project(use.range.begin, op.TransferSequence());

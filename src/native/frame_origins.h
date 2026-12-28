@@ -67,11 +67,15 @@ class FrameValues {
     if (!Empty() && !std::ranges::binary_search(plan.isolated_stores, site)) Forget();
   }
 
-  // Normal continuation only. A closed private callee may still write
+  void AfterCall(bool private_frame, const FramePlan& plan, std::size_t site) {
+    if (!Empty()) AfterCall(private_frame || std::ranges::binary_search(plan.isolated_stores, site));
+  }
+
+  // Normal continuation only. Even a bounded callee may still write
   // below its entry SP. Detach shared storage only on a real withdrawal.
-  void AfterCall(bool preserves_caller_frame) {
+  void AfterCall(bool preserves_tracked_slots) {
     if (!slots_) return;
-    if (!preserves_caller_frame) return Forget();
+    if (!preserves_tracked_slots) return Forget();
     if (!slots_->may_expose) return;
     auto& slots = Edit();
     std::erase_if(slots, [](const auto& item) { return !item.second.caller_owned; });

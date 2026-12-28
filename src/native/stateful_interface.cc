@@ -173,7 +173,7 @@ struct CallVersions : FrameVersions {
     // in-place move. Never identify a truncated value with its input.
     auto destination = op.dst;
     if (op.op == Op::kCall || op.op == Op::kTailCall) {
-      frame.AfterCall(preserves_frame);
+      frame.AfterCall(preserves_frame, layout.frame, site);
       destination = output.signature.result_register;
       if (width == 64 && op.op == Op::kCall) origin.site = site;
     } else if (op.op == Op::kStore || op.op == Op::kLoad) {

@@ -4078,7 +4078,7 @@ struct IntegerOrigins {
       }
     }
     if (op.op == Op::kTailCall) return returned;
-    frame.AfterCall(preserves_frame);
+    frame.AfterCall(preserves_frame, layout.frame, site);
     if (explicit_scalar) {
       for (auto mask = ReplacedRegisters(*scalar); mask; mask &= mask - 1)
         Kill(std::countr_zero(mask));
