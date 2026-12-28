@@ -2939,6 +2939,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     bool scaled_word : 1 = false;
     bool stored_word : 1 = false;
     bool wide_read : 1 = false;
+    bool auxiliary_response : 1 = false;
     Role role = Role::kUnknown;
   };
   std::pmr::vector<Value> info(count, &memory_);
@@ -3002,7 +3003,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     mark(observation.value, mode == JoinMode::kStateRegions ? Demand::kObserved : observation.demand,
          UINT64_MAX >> (64 - observation.width));
   for (const auto& argument : arguments) mark(argument.definition, Demand::kLive);
-  for (const auto& result : results) info[result.definition].first = result.site;
+  for (const auto& result : results) {
+    info[result.definition].first = result.site;
+    info[result.definition].auxiliary_response = observations != 0;
+  }
   // An entry-block declaration dominates its consumers in physical
   // layout. A reordered region or loop needs independent storage.
   Id entry_end = track_pairs && layout->ranges.empty() && first_[0] == absent &&
@@ -3038,21 +3042,23 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     // for mixed joins, independently of individual read-site proofs.
     webs.Connect(pair.definition, unknown);
   }
+  // Pair lanes and normal-return observations share the same sealed
+  // definition identities. Storage grouping cannot change their origins.
+  struct ComponentOrigins {
+    std::span<const Value> values;
+    std::span<const Use> uses;
+    auto size() const { return values.size(); }
+    ir::PhiOrigin Origin(Id id) const {
+      if (id <= zero || values[id].first == absent) return {};
+      if (values[id].count) return {absent, id};
+      return {id};
+    }
+    ir::PhiRow Row(Id id) const { return {values[id].first, values[id].count}; }
+    ir::PhiOrigin Input(Id offset) const { return Origin(uses[offset].definition); }
+  };
+  const ComponentOrigins components{info, uses_};
+  graph::PhiOriginSearch unique(components, &memory_);
   if (!projection.pair_reads.empty()) {
-    struct ComponentOrigins {
-      std::span<const Value> values;
-      std::span<const Use> uses;
-      auto size() const { return values.size(); }
-      ir::PhiOrigin Origin(Id id) const {
-        if (id <= zero || values[id].first == absent) return {};
-        if (values[id].count) return {absent, id};
-        return {id};
-      }
-      ir::PhiRow Row(Id id) const { return {values[id].first, values[id].count}; }
-      ir::PhiOrigin Input(Id offset) const { return Origin(uses[offset].definition); }
-    };
-    const ComponentOrigins components{info, uses_};
-    graph::PhiOriginSearch unique(components, &memory_);
     std::size_t valid = 0;
     for (auto read : projection.pair_reads) {
       const auto definition = unique(components.Origin(read.producer));
@@ -3097,7 +3103,19 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         mark(use.definition, Demand::kObserved);
       }
       if (value.demand == Demand::kObserved) continue;
-      if (!value.connected && !external) webs.Connect(use.definition, id);
+      if (!value.connected && !external) {
+        auto storage = use.definition;
+        if (observations && value.count > 1 && storage > zero) {
+          const auto source = unique(components.Origin(storage));
+          // An auxiliary response already exists in machine state. At a
+          // conflicting join keep the consumer in state, without merging
+          // unrelated uses of the response into that mutable storage.
+          if (source != absent && info[source].auxiliary_response &&
+              unique(components.Origin(id)) != source)
+            storage = unknown;
+        }
+        webs.Connect(storage, id);
+      }
       mark(use.definition, value.demand, computation ? needed[id] : UINT64_MAX);
     }
     value.connected = value.demand != Demand::kObserved;

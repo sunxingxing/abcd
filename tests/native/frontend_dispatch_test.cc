@@ -645,6 +645,10 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("reply_bypass", "cbz w2,1f\nblr x3\n1: str x0,[x19]\nstr x1,[x19,#8]\nret") +
       Function("reply_split", "blr x3\nstr x0,[x19]\nblr x3\nstr x1,[x19,#8]\nret") +
       Function("reply_guard", "blr x3\ncbz w2,1f\nstr x0,[x19]\nstr x1,[x19,#8]\n1: ret") +
+      Function("reply_cursor", "blr x3\nstr x0,[x19]\nstr x1,[x19,#8]\n"
+               "1: str x2,[x19],#8\nsub x5,x5,#1\ncbnz x5,1b\nret") +
+      Function("reply_late_join", "blr x3\ncbz w2,1f\nstr x0,[x19]\n"
+               "1: str x1,[x19,#8]\ncbz x4,2f\nmov w19,w6\n2: str x2,[x19,#16]\nret") +
       Function("reply_merge", "cbz w2,1f\nblr x3\nb 2f\n1: blr x4\n"
                "2: str x0,[x19]\nstr x1,[x19,#8]\nret") +
       Function("reply_replace", "blr x3\ncbz w2,1f\nmov x19,x4\n"
@@ -1208,6 +1212,12 @@ int main() {
     Require(view.find("base_x19_after_call") == string::npos, view);
   }
   Require(guarded_base.find("base_x19_after_call1 + 8ull") != string::npos, guarded_base);
+  for (auto name : {"reply_cursor", "reply_late_join"}) {
+    const auto view = read_view(name);
+    Require(view.find("base_x19_after_call1 + 8ull") != string::npos &&
+            view.find("store_le<64>(s.x19") != string::npos &&
+            view.find("base_x19_after_call1 + 16ull") == string::npos, view);
+  }
   for (auto name : {"reply_changed", "reply_bypass", "reply_split", "reply_merge", "reply_replace"}) {
     const auto view = read_view(name);
     Require(view.find("base_x19_after_call") == string::npos, view);
@@ -1255,6 +1265,49 @@ int main() {
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "bases.cc", "-o", "bases.o"});
   RunChecked({compiler, "bases.o", "-o", "bases"});
   RunChecked({"./bases"});
+  // A later writeback cannot revoke the first two observations. Each
+  // successful iteration updates the real cursor, never the snapshot.
+  Write("reply_cursor.cc", R"(
+using u64 = unsigned long long;
+static unsigned calls, stores, fault;
+static bool done;
+struct State {
+  u64 x0=0,x1=0,x2=0,x3=11,x5=0,x19=7,x30=9;
+  template<unsigned bits> void store_le(u64 address, u64 value, bool stack, bool) {
+    const auto expected = 256 + 8 * (stores < 2 ? stores : stores - 2);
+    if (bits != 64 || stack || calls != 1 || address != expected ||
+        x19 != (stores < 2 ? 256 : expected) || value != (stores < 2 ? 10 + stores : 12))
+      throw 1;
+    if (++stores == fault) throw 2;
+  }
+};
+State normal_return_of(u64 target, State s, unsigned site) {
+  if (site || target != 11 || stores || ++calls != 1) throw 3;
+  s.x19=256; s.x5=3; s.x0=10; s.x1=11; s.x2=12;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (target != 9 || stores != 5 || s.x19 != 280 || s.x5) throw 4;
+  done = true;
+}
+void run(State s) {
+  unsigned site;
+)" + read_view("reply_cursor") + R"(
+}
+int main() {
+  for (fault=0; fault<=5; ++fault) {
+    calls = stores = 0; done = false;
+    try { run({}); } catch (int error) {
+      if (error != 2 || done || !fault || stores != fault) return 1;
+      continue;
+    }
+    if (!done || fault) return 2;
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "reply_cursor.cc", "-o", "reply_cursor.o"});
+  RunChecked({compiler, "reply_cursor.o", "-o", "reply_cursor"});
+  RunChecked({"./reply_cursor"});
   Write("vector_base.cc", R"(
 #include <array>
 using u64 = unsigned long long;
