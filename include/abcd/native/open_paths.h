@@ -84,6 +84,7 @@ struct OpenStep {
   std::uint8_t supervisor_checked : 1 = 0;
   std::uint8_t landing_checked : 1 = 0;
   std::uint8_t trap_checked : 1 = 0;
+  std::uint8_t floating_checked : 1 = 0;
 };
 static_assert(sizeof(OpenStep) == 1);
 
@@ -114,6 +115,7 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
       };
       update(result.matched);
       if (checked) update(result.vector_access_sites);
+      if (step.floating_checked) update(result.floating_sites);
       if (op.op == Op::kCall || op.op == Op::kTailCall) {
         update(result.requests);
         if (op.op == Op::kTailCall) update(result.tails);

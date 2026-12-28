@@ -4683,19 +4683,6 @@ native::Result Render(const native::StructuredFunction& function) {
       emit("  s.clear_exclusive(" + Constant(o.value, 32) + ");\n");
       continue;
     }
-    if (o.op == Op::kFloatCompare || o.op == Op::kFloatConditionalCompare) {
-      const auto left = ReadBits(o.left_view, o.left, o.bits);
-      const auto right = o.immediate ? Constant(0, o.bits)
-                                     : ReadBits(o.left_view, o.right, o.bits);
-      const auto compare = "abcd::arm64::CompareFloat<" + to_string(o.bits) +
-                           ">(s, " + left + ", " + right +
-                           (o.signal_all_nans ? ", true);" : ", false);");
-      emit("  " +
-           (o.op == Op::kFloatCompare ? compare
-                                      : ConditionalCompare(o, Predicate(o), compare)) +
-           "\n");
-      continue;
-    }
     std::optional<std::uint64_t> vector_check;
     if (open && plan.open_call_base && OpenStateChecks::NeedsVectorAccess(o)) {
       if (!vector_guard) {
@@ -4709,6 +4696,20 @@ native::Result Render(const native::StructuredFunction& function) {
       vector_check = *plan.open_call_base + point.Word(i) * 4;
       begin_address_line("  vector_access(env, s, ", *vector_check);
       body += ");\n";
+    }
+    if (vector_check && ScalarFloatingStep(o)) state_checks.Record(i, nullptr, vector_check);
+    if (o.op == Op::kFloatCompare || o.op == Op::kFloatConditionalCompare) {
+      const auto left = ReadBits(o.left_view, o.left, o.bits);
+      const auto right = o.immediate ? Constant(0, o.bits)
+                                     : ReadBits(o.left_view, o.right, o.bits);
+      const auto compare = "abcd::arm64::CompareFloat<" + to_string(o.bits) +
+                           ">(s, " + left + ", " + right +
+                           (o.signal_all_nans ? ", true);" : ", false);");
+      emit("  " +
+           (o.op == Op::kFloatCompare ? compare
+                                      : ConditionalCompare(o, Predicate(o), compare)) +
+           "\n");
+      continue;
     }
     if (o.element_bits) {
       const auto expression = PackedExpression(o);

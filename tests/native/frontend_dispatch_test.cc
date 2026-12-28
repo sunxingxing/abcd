@@ -67,6 +67,84 @@ Entries PartialExport(const string& cli, const string& image, const string& outp
   return entries;
 }
 
+void FloatingEvents(const string& cli, const string& compiler, const string& include) {
+  Assemble("float_events", Function("probe", "blr x3\nscvtf s1,w0\nfcvt d2,s1\n"
+                                            "fdiv d4,d2,d5\nfcmpe d4,d6\nfcsel d3,d4,d5,eq\n"
+                                            "fccmpe d4,d7,#4,ne\nfcvtzs x0,d4\nret"));
+  RunChecked({"aarch64-linux-gnu-ld", "-shared", "float_events.o", "-o", "float_events.so"});
+  const auto entries = Export(cli, "float_events.so", "float-out", 3);
+  const auto& row = entries.at(0);
+  const auto& boundary = row.at("semantic_verification").at("call_boundary");
+  Require(boundary.at("local_exits").at("floating_sites") == 7 &&
+          boundary.at("local_exits").at("vector_access_sites") == 7 &&
+          std::ranges::count(boundary.at("terminal_fault_relation").at("requires"),
+                             "same_terminal_fp_trap_at_vector_access_pc") == 1, boundary.dump());
+  const auto body = Read(fs::path("float-out") / row.at("open_adapter").at("path").get<string>());
+  Write("float_events.cc", "#include \"abcd/arm64/floating.h\"\nusing u64 = unsigned long long; using u32 = unsigned;\n"
+        "constexpr u64 base = 0x200000000ull + " + row.at("va").dump() + "ull;\n" + R"(
+struct State {
+  u64 x0=0, x3=77, x30=0;
+  std::array<u64,2> vectors[8]{};
+  unsigned fpcr=0, fpsr=0;
+  bool n=true, z=false, c=false, v=true;
+  void fp_trap(unsigned bit) { throw bit; }
+};
+void set_nzcv(State& s, u32 f) { s.n=f&8; s.z=f&4; s.c=f&2; s.v=f&1; }
+struct Env {
+  unsigned mode, sites=0;
+  bool returned=false;
+  u64 image_load_bias() { return 0x200000000ull; }
+  bool call(State& s, u64 pc, u64 target) {
+    if (pc!=base || target!=77) throw 1;
+    s.x0=mode==4 ? 16777217 : 5;
+    s.vectors[4]={11,12};
+    s.vectors[5][0]=mode==1 ? 0 : 0x4000000000000000ull;
+    s.vectors[6][0]=mode==2 ? 0x7ff8000000000001ull : 0x4004000000000000ull;
+    // With EQ, the skipped signaling comparison must neither trap nor
+    // publish flags from the NaN. NE compares against zero instead.
+    s.vectors[7][0]=mode==4 ? 0 : 0x7ff8000000000001ull;
+    s.fpcr=mode==1 ? 512 : mode==3 ? 4352 : mode==4 ? 1u<<22 : 256;
+    s.fpsr=0x8000000;
+    return true;
+  }
+  void check_vector_access(const State&, u64 pc) {
+    if (pc!=base+4*++sites) throw 2;
+    if (mode==5 && sites==3) throw 64u;
+  }
+  void return_to(State&, u64 pc) {
+    if (pc!=base+4) throw 3;
+    returned=true;
+  }
+};
+void run(State& s, Env& env) {
+)" + body + R"(
+}
+int main() {
+  for (unsigned mode=0; mode<6; ++mode) {
+    State s;
+    Env env{mode};
+    try {
+      run(s,env);
+      if (!env.returned || env.sites!=7 || s.fpsr!=0x8000010 || s.vectors[4][1]) return 1;
+      if (!mode && (s.x0!=2 || !s.z || s.c || s.n || s.v)) return 2;
+      if (mode==4 && (s.vectors[1][0]!=0x4b800001 || s.x0!=8388609 || s.z || !s.c || s.n || s.v)) return 3;
+      if (mode!=0 && mode!=4) return 4;
+      if (s.vectors[3][0]!=s.vectors[mode ? 5 : 4][0] || s.vectors[3][1]) return 8;
+    } catch (unsigned bit) {
+      constexpr unsigned expected[]{0,2,1,16,0,64}, sites[]{0,3,4,7,0,3};
+      if (!bit || bit!=expected[mode] || env.sites!=sites[mode] || env.returned ||
+          s.x0!=5 || s.fpsr!=0x8000000) return 5;
+      if (mode==3 ? (!s.z || s.c || s.n || s.v) : (s.z || s.c || !s.n || !s.v)) return 6;
+      if (env.sites==3 && (s.vectors[4][0]!=11 || s.vectors[4][1]!=12)) return 7;
+    }
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "float_events.cc", "-o", "float-events.o"});
+  RunChecked({compiler, "float-events.o", "-o", "float-events"});
+  RunChecked({"./float-events"});
+}
+
 void MonitorEvents(const string& cli, const string& compiler, const string& include) {
   Assemble("monitor", Function("probe", "ldar w5,[x1]\nldaxr x0,[x1]\nblr x3\n"
                                        "stlxr w4,x0,[x1]\nclrex\nstlr w4,[x2]\n"
@@ -4200,6 +4278,7 @@ int main(int argc, char** argv) try {
   Profile(cli);
   LandingPolicy(cli, argv[2]);
   RebasedEvents(cli, argv[2]);
+  FloatingEvents(cli, argv[2], argv[3]);
   MonitorEvents(cli, argv[2], argv[3]);
   MappingRequests(cli);
   ForwardedUnmaps(cli, argv[2]);

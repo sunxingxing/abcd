@@ -1057,11 +1057,17 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   relation["requires"].push_back("same_landing_policy_and_branch_state_each_visit");
                 if (paths.vector_access_sites)
                   relation["requires"].push_back("same_vector_access_check_each_visit_or_always_enabled");
+                if (paths.floating_sites) {
+                  relation["requires"].push_back("same_effective_fpcr_fpsr_standard_scalar_mode_each_visit");
+                  relation["requires"].push_back("same_terminal_fp_trap_at_vector_access_pc");
+                }
               };
               boundary["local_exits"] = {{"ordered_fault_steps", paths.ordered_fault_steps},
                                          {"vector_access_sites", paths.vector_access_sites},
                                          {"nonempty_store_prefixes", paths.store_prefixes},
                                          {"unresolved_instructions", paths.unresolved_local_exits}};
+              if (paths.floating_sites)
+                boundary["local_exits"]["floating_sites"] = paths.floating_sites;
               if (paths.ordered_accesses)
                 boundary["local_exits"]["ordered_accesses"] = paths.ordered_accesses;
               if (paths.monitor_steps)
@@ -1085,6 +1091,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   access_preconditions(relation);
                   if (paths.vector_access_sites)
                     relation["observes"].push_back("vector_denial_before_effects");
+                  if (paths.floating_sites)
+                    relation["observes"].push_back("fpsr_and_fp_trap_before_destination_or_flags");
                   if (paths.landing_checks)
                     relation["observes"].push_back("landing_pc_option_and_denial_before_successor");
                   if (paths.monitor_steps)
@@ -1504,6 +1512,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   {"ordered_fault_steps", paths.ordered_fault_steps},
                   {"vector_access_sites", paths.vector_access_sites},
                   {"requires_supervisor", leaf->requires_supervisor}});
+              if (paths.floating_sites) leaf_proofs.back()["floating_sites"] = paths.floating_sites;
               if (paths.ordered_accesses) leaf_proofs.back()["ordered_accesses"] = paths.ordered_accesses;
               if (paths.monitor_steps) leaf_proofs.back()["monitor_steps"] = paths.monitor_steps;
               if (paths.terminal_traps) leaf_proofs.back()["terminal_traps"] = paths.terminal_traps;

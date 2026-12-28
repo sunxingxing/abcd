@@ -1522,6 +1522,19 @@ void TestOpenOperandEvidence() {
     else op.source_lane ^= 1;
     CHECK(!MatchesStateStep(word, op));
   }
+  for (auto word : {0x1e220121u, 0x9e630142u, 0x1e02e960u, 0x9e58fc83u, 0x1e38001fu,
+                    0x1e22c022u, 0x1e624021u, 0x1e612000u, 0x1e202028u,
+                    0x1e642070u, 0x1e641426u, 0x1e650c83u, 0x1e211802u, 0x1e624821u, 0x1e628821u}) {
+    auto op = decode(word);
+    CHECK(MatchesStateStep(word, op));
+    for (unsigned bit = 0; bit < 32; ++bit)
+      CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+    if (op.op == Op::kFloatCompare) op.signal_all_nans = !op.signal_all_nans;
+    else if (op.op == Op::kIntegerToFloat || op.op == Op::kFloatToInteger)
+      ++op.fractional_bits;
+    else op.left_view = native::RegisterView::kVectorHigh;
+    CHECK(!MatchesStateStep(word, op));
+  }
   native::Operation address{Op::kConstant, 64, 8};
   address.value = 0x41f000;
   CHECK(MatchesStateStep(0xf00000e8, address, 0x400ffc));
@@ -1778,6 +1791,14 @@ void TestOpenControlReplay() {
                                0xb5ffffa2u, 0xd65f03c0u};
     CHECK(solve(guarded_loop, SIZE_MAX, false, true).vector_access_sites == 1);
     CHECK(!solve(guarded_loop, 3, false, true).vector_access_sites);
+    const auto float_loop = {0xd2800021u, 0xd63f0060u, 0x1e211802u, 0x8b0000c6u,
+                             0xb5ffffa2u, 0xd65f03c0u};
+    CHECK(!solve(float_loop, SIZE_MAX).Covers(1));
+    const auto float_path = solve(float_loop, SIZE_MAX, false, true);
+    CHECK(float_path.Covers(1) && float_path.floating_sites == 1 &&
+          float_path.vector_access_sites == 1);
+    const auto float_lost = solve(float_loop, 3, false, true);
+    CHECK(!float_lost.floating_sites && !float_lost.vector_access_sites && !float_lost.requests);
     const auto landing_loop = {0xd2800021u, 0xd63f0060u, 0xd503245fu, 0x8b0000c6u,
                                0xb5ffffa2u, 0xd65f03c0u};
     CHECK(solve(landing_loop, SIZE_MAX).landing_checks == 1);

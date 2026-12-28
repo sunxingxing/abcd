@@ -6,6 +6,7 @@
 #include <bit>
 
 #include "abcd/arm64/decode.h"
+#include "abcd/arm64/open_floating.h"
 #include "abcd/arm64/open_integer.h"
 #include "abcd/arm64/open_transfer.h"
 #include "abcd/native/open_paths.h"
@@ -231,6 +232,7 @@ inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
   if (op.op == Op::kBitMove) return MatchesBitMove(word, op);
   if (op.op == Op::kBroadcast) return MatchesBroadcast(word, op);
   if (op.element_bits) return false;
+  if ((word & 0x7f000000u) == 0x1e000000u) return MatchesScalarFloating(word, op);
   if ((word & 0x1f000000u) == 0x10000000u)
     return pc && !op.flags && op.GeneralData() && MatchesAddress(word, op, *pc);
   if (op.bits != ((word >> 31) ? 64u : 32u) || !op.GeneralData()) return false;
@@ -435,12 +437,11 @@ class OpenStateChecks {
     if (order_.Consume(site)) MarkLocal(site, true);
     return event;
   }
-  // Only bit transfers, broadcasts and plain vector memory
-  // operations can reduce their local trap to a permission check. Actual
-  // operand and instruction identity are checked independently below.
+  // Access permission precedes both bit transfers and scalar arithmetic.
+  // The latter additionally needs the floating status and trap contract.
   static bool NeedsVectorAccess(const native::Operation& op) {
     return op.op == native::Op::kBitMove || op.op == native::Op::kBroadcast ||
-           (OpenMemoryOrder::Supports(op) && !op.GeneralData());
+           ScalarFloatingStep(op) || (OpenMemoryOrder::Supports(op) && !op.GeneralData());
   }
   void Record(std::size_t site, const OpenMemoryOrder* memory = nullptr,
               std::optional<std::uint64_t> vector_check = {}) {
@@ -455,9 +456,11 @@ class OpenStateChecks {
                         ? std::optional{*base_ + 4 * site} : std::nullopt;
     if (memory && (!pc || !memory->At(*pc))) return;
     if (vector_check && (vector_check != pc || !NeedsVectorAccess(op))) return;
-    if (memory && NeedsVectorAccess(op) && !vector_check) return;
-    if (MatchesStateStep(Word(site), op, pc, image_function_))
+    if (!vector_check && ((memory && NeedsVectorAccess(op)) || ScalarFloatingStep(op))) return;
+    if (MatchesStateStep(Word(site), op, pc, image_function_)) {
       MarkLocal(site, false, vector_check.has_value(), memory && memory->Ordered());
+      steps_[site].floating_checked = vector_check && ScalarFloatingStep(op);
+    }
   }
   // Bind the landing policy to the physical PC. Its outcome depends on
   // the incoming branch state and the mapping on this particular visit.
