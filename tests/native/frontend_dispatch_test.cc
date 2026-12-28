@@ -673,6 +673,14 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       // A signed field extraction is outside the current state proof.
       // A verified call followed by an unchecked step cannot seal the body.
       Function("unchecked_suffix", "blr x3\nsbfx x0,x0,#3,#9\nret") +
+      Function("vector_run", "blr x3\nstp q0,q1,[x4,#16]\nstp q0,q1,[x4,#48]\n"
+               "stp q0,q1,[x4,#80]\nstp q0,q1,[x4,#112]\nret") +
+      Function("vector_entry", "blr x3\ncbz x0,1f\nstp q0,q1,[x4,#16]\n"
+               "1: stp q0,q1,[x4,#48]\nstp q0,q1,[x4,#80]\nstp q0,q1,[x4,#112]\nret") +
+      Function("vector_change", "blr x3\nstp q0,q1,[x4,#16]\nstp q0,q2,[x4,#48]\n"
+               "stp q0,q1,[x4,#80]\nstp q0,q1,[x4,#112]\nret") +
+      Function("vector_gap", "blr x3\nstp q0,q1,[x4,#16]\nstp q0,q1,[x4,#48]\n"
+               "stp q0,q1,[x4,#96]\nstp q0,q1,[x4,#128]\nret") +
       Function("checked_suffix", "blr x3\nrev x0,x0\nret") +
       Function("word_moves", "mov w1,w0\nmov x2,x0\nblr x3\nmov w0,w0\nret") +
       Function("reply_length", "blr x3\nubfiz x1,x19,#4,#32\nstr w19,[x6]\nret") +
@@ -885,6 +893,54 @@ int main() {
     return Read(fs::path("locals-out") / rows.at(name).at("reading").at("path").get<string>());
   };
   const auto after = read_view("compare_after"), before = read_view("compare_before");
+  const auto run = read_view("vector_run");
+  Require(run.find("byte_offset < 128ull; byte_offset += 32ull") != string::npos, run);
+  for (const auto* name : {"vector_entry", "vector_change", "vector_gap"})
+    Require(read_view(name).find("byte_offset") == string::npos, name);
+  const auto executable = Read(fs::path("locals-out") /
+      rows.at("vector_run").at("open_adapter").at("path").get<string>());
+  Require(executable.find("byte_offset") == string::npos &&
+          rows.at("vector_run").at("semantic_verification").at("call_boundary")
+              .at("normal_paths").at("memory_steps") == 8, executable);
+  Write("vector_run.cc", R"(
+using u64 = unsigned long long;
+using u32 = unsigned;
+unsigned done, stop, returns;
+struct State {
+  u64 x0=0, x3=7, x4=1, x30=9, vectors[2]{31,42};
+  template<unsigned bits> void store_pair_le(u64 address, u64 a, u64 b, bool stack, bool tagged) {
+    static_assert(bits == 128);
+    if (stack || !tagged || address != 144 + done*16 || a != 31 || b != 42) throw 2;
+    for (unsigned i=0;i<2;++i) {
+      if (done == stop) throw 1;
+      ++done;
+    }
+  }
+};
+State normal_return_of(u64 target, State s, unsigned pc) {
+  if (target != 7 || pc) throw 3;
+  s.x4 = 128;
+  return s;
+}
+void return_to(u64 target, State) {
+  if (target != 9 || done != 8) throw 4;
+  ++returns;
+}
+void execute(State s) {
+  unsigned site;
+)" + run + R"(
+}
+int main() {
+  for (stop=0;stop<=8;++stop) {
+    done=returns=0;
+    try { execute({}); if (stop != 8 || returns != 1) return 1; }
+    catch (int error) { if (error != 1 || stop == 8 || done != stop || returns) return 2; }
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "vector_run.cc", "-o", "vector_run.o"});
+  RunChecked({compiler, "vector_run.o", "-o", "vector_run"});
+  RunChecked({"./vector_run"});
   const auto memory = read_view("compare_memory");
   const auto preserved = read_view("compare_vector");
   Require(preserved.find("s.x1 < s.x2") != string::npos, preserved);

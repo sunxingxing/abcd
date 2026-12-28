@@ -2011,7 +2011,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                        std::size_t offset, const native::FrameAccess* slot,
                        const native::StructuredFunction& function,
                        const native::AddressUse* use, std::size_t site, PairLoads& pairs,
-                       OpenMemoryOrder* witness = nullptr) {
+                       OpenMemoryOrder* witness = nullptr, bool repeated_store = false) {
   const auto& plan = function.layout;
   const auto& access = op.memory;
   if (access.Authenticated()) return AuthenticatedLoad(op, order);
@@ -2069,6 +2069,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
           ? Adjusted(origin,
                      std::bit_cast<std::int64_t>(displacement + op.displacement))
           : Adjusted(base, op.displacement);
+  if (repeated_store) adjusted += " + byte_offset";
   const artifact::JoinedPointee* joined = nullptr;
   bool copied_element = false;
   if (!named && !slot && !plan.joined_fields.empty()) {
@@ -4535,6 +4536,19 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.AccessesMemory() || o.Prefetch()) {
+      if (plan.reading_origins && o.op == Op::kStore && !o.GeneralData()) {
+        const auto stop = function.RepeatedStoreEnd(i, end);
+        // A braced loop takes three lines. Keep shorter straight-line runs.
+        if (stop - i > 3) {
+          const auto stride = o.TransferBytes();
+          emit("  for (u64 byte_offset = 0; byte_offset < " + to_string((stop - i) * stride) +
+               "ull; byte_offset += " + to_string(stride) + "ull) {\n");
+          emit("    " + MemoryStatement(o, order, point.Word(i) * 4, nullptr, function, nullptr,
+                                        i, pairs, nullptr, true) + "\n  }\n");
+          i = stop - 1;
+          continue;
+        }
+      }
       const auto* slot = plan.frame.At(i);
       // In a projected method each use needs its own proof. A different
       // use of the same physical register may have a different origin.

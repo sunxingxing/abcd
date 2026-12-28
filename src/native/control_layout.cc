@@ -17,6 +17,49 @@
 #include "scalar_transfer.h"
 
 namespace abcd::native {
+std::size_t StructuredFunction::RepeatedStoreEnd(std::size_t first, std::size_t end) const {
+  const auto next = first + 1;
+  if (open || !layout.reading_origins || layout.open_call_base || cleanups || cleanup_body ||
+      !layout.address_uses.empty() || !layout.frame.accesses.empty() ||
+      !layout.stateful.entry_reads.empty() || !layout.joined_fields.empty() ||
+      !layout.local_dereferences.empty() || layout.store_operand || end > graph.size() ||
+      next >= end || !graph[first].operation) return next;
+  const auto& store = *graph[first].operation;
+  if (store.op != Op::kStore || store.GeneralData() || !store.PlainDataTransfer() ||
+      store.memory.stack || store.memory.mode != AddressMode::kOffset) return next;
+  const auto stride = store.TransferBytes();
+  if (!stride) return next;
+  const auto& bindings = layout.scalars.bindings;
+  auto displacement = store.displacement;
+  for (auto site = first; site < end; ++site) {
+    const auto& point = graph[site];
+    if (!point.operation || point.Word(site) != graph[first].Word(first) + (site - first))
+      return std::max(next, site);
+    if (!layout.points.empty()) {
+      const auto& step = layout.points[site];
+      if (step.transfer != Transfer::kOriginal ||
+          (site != first && (step.closes || step.label || step.loop != LoopKind::kNone)))
+        return std::max(next, site);
+    }
+    const auto& op = *point.operation;
+    if (op.op != Op::kStore || !op.PlainDataTransfer() || op.memory.stack ||
+        op.memory.mode != AddressMode::kOffset || op.left != store.left ||
+        op.data_view != store.data_view || op.bits != store.bits || op.dst != store.dst ||
+        op.memory.bits != store.memory.bits || op.memory.pair != store.memory.pair ||
+        (op.memory.pair && op.memory.second != store.memory.second) ||
+        op.displacement != displacement) return site;
+    if (!bindings.empty()) {
+      const auto& b = bindings[site];
+      if (b.right != bindings[first].right || b.left || b.accumulator || b.entry_object ||
+          b.loaded_address || b.reading_element_bytes) return std::max(next, site);
+    }
+    if (layout.scalars.PairOperand(site, op.left)) return std::max(next, site);
+    if (displacement > INT64_MAX - static_cast<std::int64_t>(stride)) return site + 1;
+    displacement += stride;
+  }
+  return end;
+}
+
 static auto SelectionKey(unsigned base, artifact::AddressIndex index) {
   return std::tuple{base, index.input, index.width, index.sign, index.coefficient};
 }
