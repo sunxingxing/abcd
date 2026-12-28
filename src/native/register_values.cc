@@ -3454,6 +3454,25 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         group.copy_writer |= copy;
         group.other_writer |= !copy && op.op != Op::kConstant && !UpdatesLeftOperand(op);
       }
+      // Keep both memory observations visible when a calculation combines
+      // them. Use the sealed definitions, never equality of addresses or
+      // registers. Each load remains at its own effect point.
+      if (origins && binding.left > zero && binding.right > zero &&
+          binding.left != binding.right && !op.immediate && !op.flags &&
+          op.GeneralData() && !op.AccessesMemory()) {
+        const auto direct_load = [&](Id id) {
+          const auto& value = info[id];
+          return !value.count && value.first < plan.size() &&
+                 plan[value.first].destination == id &&
+                 flow_.graph[value.first].operation->ScalarOffsetRead();
+        };
+        if (direct_load(binding.left) && direct_load(binding.right) && can_initialize() &&
+            LocalInputs(op, roles_)) {
+          name_input(binding.left);
+          name_input(binding.right);
+          name_input(binding.destination);
+        }
+      }
       // A shift published directly to state may have no local destination.
       // Its input definitions are still independently reusable.
       if (origins && !op.immediate && op.GeneralData() &&

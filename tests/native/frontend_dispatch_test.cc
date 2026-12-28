@@ -917,6 +917,10 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("slot_stride", "blr x3\nldr w8,[sp,#12]\nadd x4,x5,x8,lsl #2\n"
                "str w6,[x7]\nldr w8,[sp,#12]\nsub x4,x4,x8,lsl #3\nret") +
       Function("slot_product", "blr x3\nldr w8,[sp,#12]\nmul w4,w8,w6\nret") +
+      Function("combine_reads", "blr x3\nldr w8,[x5,#8]\nstr w7,[x5,#8]\n"
+               "ldr w9,[x5,#8]\nadd w8,w8,w9\nret") +
+      Function("replace_read", "blr x3\nldr w8,[x5,#8]\nmov w8,w7\n"
+               "ldr w9,[x5,#8]\nadd w8,w8,w9\nret") +
       Function("stride_overwrite", "blr x3\nldr w8,[sp,#12]\nmov x8,x2\nadd x4,x5,x8,lsl #2\nret") +
       Function("stride_join", "blr x3\nldr w8,[sp,#12]\ncbz w2,1f\nmov x8,x2\n"
                "1: add x4,x5,x8,lsl #2\nret") +
@@ -2427,6 +2431,14 @@ int main() {
   Require(stride.find("sp_plus_12_read2") != string::npos &&
           stride.find("sp_plus_12_read5") != string::npos, stride);
   Require(slot_product.find("sp_plus_12_read2") != string::npos, slot_product);
+  const auto combined = read_view("combine_reads");
+  const auto first_read = combined.find("const u32 value2 = ");
+  const auto write = combined.find("store_le", first_read);
+  const auto second_read = combined.find("const u32 value4 = ", write);
+  Require(first_read < write && write < second_read &&
+          combined.find("value2 + value4", second_read) != string::npos, combined);
+  const auto replaced_read = read_view("replace_read");
+  Require(replaced_read.find("const u32 value2 = ") == string::npos, replaced_read);
   for (const auto* name : {"stride_overwrite", "stride_join"})
     Require(read_view(name).find("sp_plus_12_read2") == string::npos, read_view(name));
   Write("stride.cc", R"(
