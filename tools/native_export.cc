@@ -984,6 +984,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             row["semantic_verification"]["refusal"] = facts.verification.refusal->reason;
           if (!facts.open_body.empty()) {
             const auto path = id + ".open.inc";
+            const bool rebased = facts.verification.open_image_relative;
+            const auto image_contract = rebased ? "same_image_and_valid_load_bias" : "fixed_image";
             if (!Write(*output / path,
                        "// Body for void adapter(RegisterState& s, Environment& env).\n"
                        "// call resumes only at PC+4 on true. All state is shared by reference.\n"
@@ -991,11 +993,17 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                        "// A different destination invokes env.redirect(s, pc, destination) and exits this adapter.\n"
                        "// tail and return_to are terminal. No ABI or normal return assumed.\n"
                        "// env.check_vector_access(const state, pc) returns void or throws before use. Absent means always enabled.\n"
+                       "// s.synchronous_trap_at(pc, word) must propagate a terminal trap without returning.\n"
                        "// BTI requires s.branch_target_identification_at(pc, option) on every visit or propagates a fault.\n"
                        "// Optional env.observe_memory_site(pc, count) observes plain accesses without changing state.\n" +
                        facts.open_body)) return fail("write_open_body");
             row["open_adapter"] = {{"path", path}, {"state", "shared_machine_state"},
-                                   {"resume", "normal_pc_plus_4"}, {"address_model", "fixed"}};
+                                   {"resume", "normal_pc_plus_4"}, {"address_model", rebased ? "rebased" : "fixed"}};
+            if (rebased) {
+              row["open_adapter"]["binding"] = "env.image_load_bias_once_at_entry";
+              row["open_adapter"]["requires"] = {"matching_loaded_image", "stable_executable_bytes",
+                                                 "valid_aligned_mapping", "nonmutating_bias_query"};
+            }
             const bool has_ordinary_call = open.ordinary;
             if (has_ordinary_call)
               row["open_adapter"]["resume_protocol"] = {
@@ -1036,6 +1044,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               // Both relations execute the same permission check before
               // every dynamic vector access, including loop revisits.
               const auto access_preconditions = [&](Json& relation) {
+                if (paths.terminal_traps)
+                  relation["requires"].push_back("same_terminal_trap_at_runtime_pc");
                 if (paths.landing_checks)
                   relation["requires"].push_back("same_landing_policy_and_branch_state_each_visit");
                 if (paths.vector_access_sites)
@@ -1047,13 +1057,15 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                          {"unresolved_instructions", paths.unresolved_local_exits}};
               if (paths.landing_checks)
                 boundary["local_exits"]["landing_checks"] = paths.landing_checks;
+              if (paths.terminal_traps)
+                boundary["local_exits"]["terminal_traps"] = paths.terminal_traps;
               if (open.terminal_faults) {
                 // Conditional on the same dynamic environment and ordered
                 // memory primitives. No successful-access premise here.
                 const auto trace = [&](const char* kind, const char* resume) {
                   Json relation = {
                     {"scope", "open_adapter_only"}, {"kind", kind},
-                    {"requires", {"equal_entry_state", "fixed_image", "faithful_local_primitives",
+                    {"requires", {"equal_entry_state", image_contract, "faithful_local_primitives",
                                   "same_dynamic_replies_and_effects", resume,
                                   "same_ordered_memory_replies", "synchronous_fault_before_step_commit",
                                   "nonmutating_observer", "no_local_handlers"}},
@@ -1064,6 +1076,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     relation["observes"].push_back("vector_denial_before_effects");
                   if (paths.landing_checks)
                     relation["observes"].push_back("landing_pc_option_and_denial_before_successor");
+                  if (paths.terminal_traps)
+                    relation["observes"].push_back("trap_pc_word_and_shared_state");
                   return relation;
                 };
                 boundary["terminal_fault_relation"] =
@@ -1090,7 +1104,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               auto& normal = boundary["adapter_relation"];
               normal = {
                   {"scope", "open_adapter_only"}, {"kind", "conditional_trace_equivalence"},
-                  {"requires", {"equal_entry_state", "fixed_image", "faithful_local_primitives",
+                  {"requires", {"equal_entry_state", image_contract, "faithful_local_primitives",
                                 "successful_local_memory", "same_dynamic_replies_and_effects",
                                 "normal_resume_at_link", "no_local_handlers"}},
                   {"observes", {"ordered_requests", "shared_state", "return_target",
@@ -1474,6 +1488,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   {"ordered_fault_steps", paths.ordered_fault_steps},
                   {"vector_access_sites", paths.vector_access_sites},
                   {"requires_supervisor", leaf->requires_supervisor}});
+              if (paths.terminal_traps) leaf_proofs.back()["terminal_traps"] = paths.terminal_traps;
               if (paths.landing_checks) leaf_proofs.back()["landing_checks"] = paths.landing_checks;
               (leaf->requires_supervisor ? services : leaves).push_back(address);
               chain += "          case " + std::to_string(address) + "ull:\n";

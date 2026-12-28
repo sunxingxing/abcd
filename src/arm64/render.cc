@@ -1395,9 +1395,16 @@ string IndexedAddress(const Operation& op, string base, string raw_index = {}) {
   return base + (op.subtract_offset ? " - " : " + ") + index;
 }
 
-string ProgramAddress(const Operation& op, std::size_t offset) {
+string OpenAddress(std::uint64_t linked, bool rebased) {
+  auto address = Constant(linked, 64);
+  return rebased ? "(image_bias + " + address + ")" : address;
+}
+
+string ProgramAddress(const Operation& op, std::size_t offset,
+                      std::optional<std::uint64_t> linked_entry = {}) {
   if (!op.symbolic_pc) return Constant(op.value, 64);
-  auto address = "s.function_address(" + to_string(op.value) + ")";
+  auto address = linked_entry ? OpenAddress(*linked_entry, true)
+                              : "s.function_address(" + to_string(op.value) + ")";
   if (offset) address = "(" + address + " + " + Constant(offset, 64) + ")";
   if (op.op == Op::kCall || op.op == Op::kTailCall) return address;
   if (op.distance)
@@ -2157,7 +2164,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       reading_pair ? std::move(field_name) + ".address"
       : reading_field ? string{}
       : array ? base
-      : literal ? ProgramAddress(op, offset)
+      : literal ? ProgramAddress(op, offset, plan.open_image_function ? plan.open_call_base : std::nullopt)
       : !named && access.mode == native::AddressMode::kOffset &&
                 access.layout == native::StructureLayout::kNone && plan.joined_fields.empty() &&
                 op.op != Op::kRangePrefetch
@@ -3567,9 +3574,11 @@ native::Result Render(const native::StructuredFunction& function) {
     const auto end = std::to_chars(digits, digits + sizeof digits, address).ptr;
     body.append(digits, end);
   };
+  const bool rebased = plan.open_image_function.has_value();
   auto begin_address_line = [&](std::string_view prefix, std::uint64_t address) {
     body.append(indent, ' ');
     body += prefix;
+    if (rebased) body += "image_bias + ";
     append_number(address);
     body += "ull";
   };
@@ -3666,7 +3675,8 @@ native::Result Render(const native::StructuredFunction& function) {
                          !plan.scalars.result_storage_bits && !plan.scalars.extra_outputs &&
                          !plan.load_result && !plan.store_operand && plan.state_calls.empty() &&
                          plan.scalar_calls.empty() && plan.loop_publications.empty()
-                             ? open->code : artifact::Bytes{}, graph, plan.open_call_base, plan.ranges);
+                             ? open->code : artifact::Bytes{}, graph, plan.open_call_base, plan.ranges,
+                             plan.open_image_function);
   if (plan.dispatch_return_checks) {
     const auto condition = ReturnCondition(body, plan.dispatch_return_checks);
     return_statement = "return (" + condition + ") ? void() : s.incomplete_return();\n";
@@ -3754,6 +3764,7 @@ native::Result Render(const native::StructuredFunction& function) {
   // needs a declaration in the prologue for sibling branches. Remember
   // the first signature without allocating a hash table for one callee.
   string declarations;
+  if (rebased) declarations = "  const u64 image_bias = env.image_load_bias();\n";
   bool memory_observer = false;
   std::size_t guarded_resumes = 0, forwarded_tails = 0;
   bool vector_guard = false;
@@ -4075,10 +4086,17 @@ native::Result Render(const native::StructuredFunction& function) {
       enter_scope();
     }
     const auto& o = *point.operation;
+    if (open && plan.open_call_base && native::SynchronousTrap(o.op)) {
+      const auto trap = state_checks.Trap(i);
+      if (!trap) return Failure{i * 4, "unverified_trap", artifact::Stage::kRender};
+      emit("  return s.synchronous_trap_at(" + OpenAddress(trap->pc, rebased) +
+           ", " + Constant(trap->word, 32) + ");\n");
+      continue;
+    }
     if (open && plan.open_call_base && o.op == Op::kBranchTargetIdentification) {
       const auto pc = state_checks.Landing(i);
       if (!pc) return Failure{i * 4, "unverified_landing", artifact::Stage::kRender};
-      emit("  s.branch_target_identification_at(" + Constant(*pc, 64) + ", " +
+      emit("  s.branch_target_identification_at(" + OpenAddress(*pc, rebased) + ", " +
            Constant(o.value, 32) + ");\n");
       continue;
     }
@@ -4198,7 +4216,7 @@ native::Result Render(const native::StructuredFunction& function) {
             return Failure{offset, "inconsistent_open_call", artifact::Stage::kRender};
           const auto* reg = std::get_if<unsigned>(&event->target);
           const auto target = reg ? Reg(*reg, 64)
-              : Constant(std::get<artifact::VirtualAddress>(event->target).value, 64);
+              : OpenAddress(std::get<artifact::VirtualAddress>(event->target).value, rebased);
           const std::span<const RequestStep> steps = event->resume
               ? std::span<const RequestStep>(ordinary_request) : std::span<const RequestStep>(tail_request);
           for (const auto step : steps) {
@@ -4864,7 +4882,8 @@ native::Result Render(const native::StructuredFunction& function) {
     if (o.op == Op::kRelativeAddress) {
       if (o.dst != kRegisters.zero)
         emit("  " + Reg(o.dst, 64) + " = " +
-             ProgramAddress(o, point.Word(i) * 4) + ";\n");
+             ProgramAddress(o, point.Word(i) * 4, rebased ? plan.open_call_base : std::nullopt) + ";\n");
+      if (open) state_checks.Record(i);
       continue;
     }
     if (o.op == Op::kTaggedOffset) {

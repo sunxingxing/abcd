@@ -114,12 +114,13 @@ inline bool MatchesByteBroadcast(std::uint32_t word, const native::Operation& op
 inline bool MatchesLiteralLoad(std::uint32_t word, const native::Operation& op, std::uint64_t pc) {
   const unsigned kind = word >> 30;
   if ((word & 0x3b000000u) != 0x18000000u || kind == 3 || (pc & 3) ||
-      !op.PlainLiteralLoad() || op.flags || op.symbolic_pc || op.displacement || op.distance ||
+      !op.PlainLiteralLoad() || op.flags || op.distance ||
       op.element_bits || op.dst != (word & 31)) return false;
   // Reconstruct the signed, scaled displacement from the original word.
   const auto imm = (word >> 5) & 0x7ffffu;
   const auto delta = (std::int64_t(imm ^ 0x40000u) - 0x40000) * 4;
-  if (op.value != pc + static_cast<std::uint64_t>(delta)) return false;
+  if (op.symbolic_pc ? op.displacement != delta
+                     : op.displacement || op.value != pc + static_cast<std::uint64_t>(delta)) return false;
   if (word & (1u << 26)) {
     const auto view = kind == 2 ? native::RegisterView::kVectorFull : native::RegisterView::kVectorLow;
     return op.data_view == view && op.bits == (32u << kind) &&
@@ -130,9 +131,14 @@ inline bool MatchesLiteralLoad(std::uint32_t word, const native::Operation& op, 
 }
 
 inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
-                             std::optional<std::uint64_t> pc = {}) {
+                             std::optional<std::uint64_t> pc = {},
+                             std::optional<std::size_t> image_function = {}) {
   using native::Op;
-  if (op.TransformsLink() || op.symbolic_pc || op.left_stack || op.right_stack || op.destination_stack)
+  const bool pc_operand = (word & 0x1f000000u) == 0x10000000u ||
+                          (op.AccessesMemory() && op.memory.mode == native::AddressMode::kLiteral);
+  if (op.symbolic_pc != (image_function.has_value() && pc_operand) ||
+      (op.symbolic_pc && op.value != *image_function)) return false;
+  if (op.TransformsLink() || op.left_stack || op.right_stack || op.destination_stack)
     return false;
   if (op.PlainReturn()) return !op.flags && word == 0xd65f03c0u && op.left == kRegisters.link;
   if (op.AccessesMemory()) {
@@ -318,13 +324,13 @@ class OpenStateChecks {
  public:
   OpenStateChecks(artifact::Bytes bytes, std::span<const native::Point> graph,
                   std::optional<std::uint64_t> base = {},
-                  std::span<const native::LayoutRange> ranges = {})
-      : bytes_(bytes), graph_(graph), base_(base), order_(graph, ranges),
+                  std::span<const native::LayoutRange> ranges = {},
+                  std::optional<std::size_t> image_function = {})
+      : bytes_(bytes), graph_(graph), base_(base), image_function_(image_function), order_(graph, ranges),
         steps_(bytes.size() / 4 >= graph.size() ? graph.size() : 0) {}
   std::optional<native::OpenTransfer> Request(std::size_t site, const artifact::ReadingCall& call) {
-    if (!base_ || site >= steps_.size() || steps_[site].state != native::OpenStep::kMissing ||
-        graph_[site].Word(site) != site) return {};
-    auto event = native::BindOpenTransfer(graph_, site, call, *base_, kRegisters);
+    if (!UnseenInstruction(site)) return {};
+    auto event = native::BindOpenTransfer(graph_, site, call, *base_, kRegisters, image_function_.has_value());
     if (!event || !VerifyOpenRequest(bytes_, *base_, call.offset, *event)) return {};
     if (order_.Consume(site)) MarkLocal(site, true);
     return event;
@@ -350,16 +356,13 @@ class OpenStateChecks {
     if (memory && (!pc || !memory->At(*pc))) return;
     if (vector_check && (vector_check != pc || !NeedsVectorAccess(op))) return;
     if (memory && NeedsVectorAccess(op) && !vector_check) return;
-    if (MatchesStateStep(Word(site), op, pc))
+    if (MatchesStateStep(Word(site), op, pc, image_function_))
       MarkLocal(site, false, vector_check.has_value(), memory && memory->Ordered());
   }
   // Bind the landing policy to the physical PC. Its outcome depends on
   // the incoming branch state and the mapping on this particular visit.
   std::optional<std::uint64_t> Landing(std::size_t site) {
-    if (!base_ || (*base_ & 3) || site >= steps_.size() ||
-        site > (UINT64_MAX - *base_) / 4 || !graph_[site].operation ||
-        graph_[site].Word(site) != site || steps_[site].state != native::OpenStep::kMissing)
-      return {};
+    if (!UnseenInstruction(site)) return {};
     const auto& op = *graph_[site].operation;
     if (op.op != native::Op::kBranchTargetIdentification || op.value > 3 ||
         Word(site) != (0xd503241fu | (op.value << 6)) || !order_.Consume(site))
@@ -368,10 +371,37 @@ class OpenStateChecks {
     steps_[site].landing_checked = true;
     return *base_ + site * 4;
   }
+  // A fetched instruction, never a debugger-injected operation. The
+  // host receives the exact word, including architecturally ignored bits.
+  struct TrapEvent { std::uint64_t pc; std::uint32_t word; };
+  std::optional<TrapEvent> Trap(std::size_t site) {
+    if (!UnseenInstruction(site)) return {};
+    const auto& op = *graph_[site].operation;
+    const auto word = Word(site);
+    if (!native::SynchronousTrap(op.op) || op.value > 0xffff) return {};
+    switch (op.op) {
+      case native::Op::kUndefinedInstruction:
+        if (word != op.value) return {};
+        break;
+      case native::Op::kSoftwareBreakpoint:
+        if (word != (0xd4200000u | (op.value << 5))) return {};
+        break;
+      case native::Op::kDebugChangeState:
+        if (!op.destination_level || op.destination_level > 3 ||
+            word != (0xd4a00000u | (op.value << 5) | op.destination_level)) return {};
+        break;
+      case native::Op::kDebugRestore:
+        if (word != 0xd6bf03e0u) return {};
+        break;
+      default: return {};
+    }
+    if (!order_.Consume(site)) return {};
+    MarkLocal(site, false);
+    steps_[site].trap_checked = true;
+    return TrapEvent{*base_ + site * 4, word};
+  }
   bool Supervisor(std::size_t site) {
-    if (!base_ || site >= steps_.size() || steps_[site].state != native::OpenStep::kMissing ||
-        !graph_[site].operation || graph_[site].Word(site) != site ||
-        site >= (UINT64_MAX - *base_) / 4) return false;
+    if (!UnseenInstruction(site) || site >= (UINT64_MAX - *base_) / 4) return false;
     const auto& op = *graph_[site].operation;
     const bool last = site + 1 == graph_.size();
     if (op.op != (last ? native::Op::kRegionExit : native::Op::kSupervisorCall) ||
@@ -400,12 +430,18 @@ class OpenStateChecks {
   }
 
  private:
+  bool UnseenInstruction(std::size_t site) const {
+    return base_ && !(*base_ & 3) && site < steps_.size() &&
+           site <= (UINT64_MAX - *base_) / 4 && graph_[site].operation &&
+           graph_[site].Word(site) == site && steps_[site].state == native::OpenStep::kMissing;
+  }
   void MarkLocal(std::size_t site, bool call, bool checked = false, bool ordered = false) {
     steps_[site] = {native::OpenStep::kMatched, checked, ordered};
     if (site != evidence_.words || evidence_.terminal) return;
     if (call) ++evidence_.requests;
     const auto& op = *graph_[site].operation;
-    evidence_.terminal = op.PlainReturn() || op.op == native::Op::kTailCall;
+    evidence_.terminal = op.PlainReturn() || op.op == native::Op::kTailCall ||
+                         native::SynchronousTrap(op.op);
     ++evidence_.words;
   }
   std::uint32_t Word(std::size_t site) const {
@@ -416,6 +452,7 @@ class OpenStateChecks {
   artifact::Bytes bytes_;
   std::span<const native::Point> graph_;
   std::optional<std::uint64_t> base_;
+  std::optional<std::size_t> image_function_;
   native::OpenEmissionOrder order_;
   std::vector<native::OpenStep> steps_;
   artifact::OpenEntryEvidence evidence_;

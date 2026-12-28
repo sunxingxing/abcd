@@ -629,6 +629,9 @@ struct ControlLayout {
   // Optional architectural observation on normal resume. No signature fact.
   unsigned reading_register = 32;
   std::optional<std::uint64_t> open_call_base{};
+  // Present only while emitting a load-relative adapter. The base above
+  // and all physical witnesses remain in the same linked image.
+  std::optional<std::size_t> open_image_function{};
   ir::CallTargets<artifact::DispatchTarget> dispatch_targets{};
   std::uint32_t dispatch_return_checks = 0;
   std::span<const std::size_t> checked_dependencies{};

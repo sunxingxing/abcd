@@ -1726,6 +1726,13 @@ void TestOpenControlReplay() {
     proof.unique_open_entry = true;
     CHECK(relation().dispatch);
     CHECK(relation().CanChain());
+    summary.calls.front().image_relative = true;
+    CHECK(!relation().normal && !relation().CanChain());
+    proof.open_image_relative = true;
+    CHECK(relation().normal && !relation().dispatch && !relation().CanChain());
+    summary.calls.front().image_relative = false;
+    CHECK(!relation().normal);
+    proof.open_image_relative = false;
     // The same request count does not prove the same transfer protocol.
     summary.calls.front().tail = true;
     CHECK(!relation().normal && !relation().dispatch && !relation().CanChain());
@@ -1978,6 +1985,25 @@ void TestOpenControlReplay() {
       checks.Record(3);
       const auto paths = std::move(checks).Finish();
       CHECK(paths.Covers(1) && paths.landing_checks == 1 && !paths.unresolved_local_exits);
+    }
+    for (auto word : {0xffffu, 0xd43fffe0u, 0xd4a00001u, 0xd4a00002u, 0xd4a00003u, 0xd6bf03e0u}) {
+      std::array<native::Point, 1> terminal{};
+      terminal[0].operation = std::get<native::Operation>(arm64::Baseline(word, 0));
+      std::array<std::uint8_t, 4> code{};
+      auto bind = [&](unsigned encoding) {
+        for (unsigned j = 0; j < 4; ++j) code[j] = encoding >> (j * 8);
+        arm64::OpenStateChecks checks(code, terminal, 256);
+        auto event = checks.Trap(0);
+        if (!event) return false;
+        CHECK(event->pc == 256 && event->word == word && !checks.Trap(0));
+        CHECK(checks.Evidence().terminal);
+        auto paths = std::move(checks).Finish();
+        CHECK(paths.terminal_traps == 1 && paths.matched == 1 &&
+              !paths.returns && !paths.unresolved_local_exits);
+        return true;
+      };
+      CHECK(bind(word));
+      for (unsigned bit = 0; bit < 32; ++bit) CHECK(!bind(word ^ (1u << bit)));
     }
     CHECK(replay({0, 1, 2, 3}));
     CHECK(!replay({0, 0, 1, 2, 3}));

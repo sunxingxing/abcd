@@ -96,7 +96,7 @@ class CallSiteCursor {
   std::vector<bool> seen_;
 };
 
-// Short-lived lowering of a physical call in a fixed-address image. A
+// Short-lived lowering in linked coordinates. A
 // resolved indirect target still reads the register at every occurrence.
 struct OpenTransfer {
   std::uint64_t pc;
@@ -105,5 +105,6 @@ struct OpenTransfer {
 };
 std::optional<OpenTransfer> BindOpenTransfer(std::span<const Point> graph, std::size_t site,
                                              const artifact::ReadingCall& call,
-                                             std::uint64_t base, const RegisterRoles& roles);
+                                             std::uint64_t base, const RegisterRoles& roles,
+                                             bool image_relative = false);
 }  // namespace abcd::native

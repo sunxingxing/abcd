@@ -130,8 +130,8 @@ static std::optional<OpenTransfer> MatchTransfer(
 
 std::optional<OpenTransfer> BindOpenTransfer(std::span<const Point> graph, std::size_t site,
                                              const artifact::ReadingCall& call,
-                                             std::uint64_t base, const RegisterRoles& roles) {
-  return MatchTransfer(graph, site, call, base, roles, false);
+                                             std::uint64_t base, const RegisterRoles& roles, bool image_relative) {
+  return MatchTransfer(graph, site, call, base, roles, image_relative);
 }
 
 bool ReadingOrigins::MatchesCall(std::span<const Point> graph, std::size_t site,
@@ -1093,7 +1093,9 @@ void CallIndex::ReadControl(std::size_t index, const Flow& flow,
   layout.reading_calls = summary.calls;
   // Share the structural plan, but expose all machine writes to the
   // environment before introducing reading-only local substitutions.
-  if (model_ == AddressModel::kFixed) {
+  const bool rebased = model_ == AddressModel::kRebased;
+  if (model_ == AddressModel::kFixed || (rebased && !functions_[index].fragmented_instructions)) {
+    if (rebased) layout.open_image_function = index;
     layout.open_call_base = std::get<artifact::VirtualAddress>(functions_[index].start).value;
     OpenLowering open{functions_[index].code};
     auto adapter = target_.render({flow.graph, layout, flow.instructions, target_.data_order,
@@ -1105,6 +1107,7 @@ void CallIndex::ReadControl(std::size_t index, const Flow& flow,
           model_ == AddressModel::kFixed && OwnsEntry(index, {0, *layout.open_call_base});
       evidence.verification.open_control_verified = VerifyOpenControl(flow.graph, layout);
       evidence.verification.open_requests_verified = open.requests_verified;
+      evidence.verification.open_image_relative = rebased;
       if (open.requests_verified && evidence.verification.open_control_verified) {
         evidence.verification.open_entry = open.entry;
         evidence.verification.open_paths = open.paths;
@@ -1115,6 +1118,7 @@ void CallIndex::ReadControl(std::size_t index, const Flow& flow,
       evidence.open_body = std::move(source->text);
     }
     layout.open_call_base.reset();
+    layout.open_image_function.reset();
   }
   // No call signatures or preserved registers are assumed. A nonempty
   // call set and empty summaries select state regions in the shared SSA

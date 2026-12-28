@@ -10,11 +10,15 @@ namespace abcd::arm64 {
 // destination alone does not establish either the page or the slide.
 inline bool MatchesAddress(std::uint32_t word, const native::Operation& op,
                            std::uint64_t pc) {
-  if ((pc & 3) || op.op != native::Op::kConstant || op.bits != 64 || op.dst != (word & 31) ||
-      op.dst == kRegisters.zero || op.distance || op.displacement || op.immediate) return false;
+  if ((pc & 3) || op.bits != 64 || op.dst != (word & 31) ||
+      op.dst == kRegisters.zero || op.immediate) return false;
   const bool page = word >> 31;
   const auto imm = ((word >> 3) & 0x1ffffcu) | ((word >> 29) & 3);
   const auto delta = std::int64_t(imm ^ 0x100000u) - 0x100000;
+  if (op.symbolic_pc)
+    return op.op == native::Op::kRelativeAddress && op.distance == (page ? 12u : 0u) &&
+           op.displacement == delta * (page ? 4096 : 1);
+  if (op.op != native::Op::kConstant || op.distance || op.displacement) return false;
   const auto origin = page ? pc & ~std::uint64_t{4095} : pc;
   return op.value == origin + std::uint64_t(delta * (page ? 4096 : 1));
 }

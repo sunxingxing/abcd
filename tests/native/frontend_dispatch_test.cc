@@ -67,6 +67,116 @@ Entries PartialExport(const string& cli, const string& image, const string& outp
   return entries;
 }
 
+void RebasedEvents(const string& cli, const string& compiler) {
+  Assemble("slide", Function("probe", ".inst 0xd503245f\nadr x4,1f\nadrp x5,1f\n"
+                                      "ldr x6,1f\nbl helper\nblr x30\nret") +
+                       "1: .quad 42\n.hidden helper\n" + Function("helper", "ret") +
+                       Function("trap", "blr x30\nbrk #4660\nblr x30\nret"));
+  RunChecked({"aarch64-linux-gnu-ld", "-shared", "--no-relax", "slide.o", "-o", "slide.so"});
+  const auto entries = Export(cli, "slide.so", "slide-out", 3, "arm64+bti");
+  Entries rows;
+  for (const auto& entry : entries) rows[entry.at("symbol").get<string>()] = entry;
+  const auto& trap = rows.at("trap");
+  const auto& terminal = trap.at("semantic_verification").at("call_boundary");
+  Require(terminal.at("sites") == 1 && terminal.contains("terminal_fault_relation") &&
+          terminal.at("local_exits").at("terminal_traps") == 1 &&
+          terminal.at("normal_paths").at("return_sites") == 0, terminal.dump());
+  const auto stop = Read(fs::path("slide-out") / trap.at("open_adapter").at("path").get<string>());
+  const auto& probe = rows.at("probe");
+  const auto& proof = probe.at("semantic_verification").at("call_boundary");
+  const auto& requirements = proof.at("terminal_fault_relation").at("requires");
+  Require(proof.at("sites") == 2 && proof.at("local_exits").at("landing_checks") == 1 &&
+          std::ranges::count(requirements, "same_image_and_valid_load_bias") == 1 &&
+          std::ranges::count(requirements, "fixed_image") == 0 &&
+          probe.contains("refused") && !probe.contains("source"), proof.dump());
+  const auto body = Read(fs::path("slide-out") / probe.at("open_adapter").at("path").get<string>());
+  Write("slide.cc", "using u64 = unsigned long long; using u32 = unsigned;\n"
+        "constexpr u64 entry = " + probe.at("va").dump() + "ull, helper = " +
+        rows.at("helper").at("va").dump() + "ull, trap_entry = " + trap.at("va").dump() + "ull;\n" + R"(
+struct State {
+  u64 base, x4=0, x5=0, x6=0, x30=0;
+  [[noreturn]] void synchronous_trap_at(u64 pc, unsigned word) {
+    if (pc != base+4 || word != 0xd4224680u || x30 != 0x7890) throw 9;
+    throw 10;
+  }
+  bool fault=false;
+  unsigned checks=0;
+  void branch_target_identification_at(u64 pc, unsigned option) {
+    if (pc != base || option != 1 || ++checks != 1) throw 1;
+  }
+  template<unsigned bits> u64 load_le(u64 address, bool stack, bool) {
+    if (bits != 64 || stack || address != base+28 || x4 != address ||
+        x5 != (address & ~4095ull)) throw 2;
+    if (fault) throw 3;
+    return 42;
+  }
+};
+struct Env {
+  u64 bias;
+  unsigned queries=0, calls=0, memory=0;
+  bool returned=false;
+  u64 image_load_bias() {
+    if (++queries != 1) throw 4;
+    return bias;
+  }
+  void observe_memory_site(u64 pc, unsigned count) {
+    if (pc != bias+entry+12 || count != 1 || ++memory != 1) throw 5;
+  }
+  struct Reply { bool resumed; u64 destination; };
+  Reply call_with_resume(State& s, u64 pc, u64 target) {
+    if (s.base == bias+trap_entry) {
+      if (pc != s.base || s.x30 != pc+4 || target != 0x4560 || ++calls != 1) throw 11;
+      s.x30 = 0x7890;
+      return {true, pc+4};
+    }
+    if (s.x6 != 42 || pc != s.base+16+4*calls || s.x30 != pc+4 ||
+        target != (calls ? 0xabc0ull : bias+helper)) throw 6;
+    ++calls;
+    s.x30 = 0xabc0;
+    return {true, pc+4};
+  }
+  void redirect(State&, u64, u64) { throw 7; }
+  void return_to(State&, u64 target) {
+    if (target != 0xabc0 || calls != 2) throw 8;
+    returned=true;
+  }
+};
+void run(State& s, Env& env) {
+)" + body + R"(
+}
+void stopped(State& s, Env& env) {
+)" + stop + R"(
+}
+int main() {
+  const u64 biases[] = {0, 0x123450000ull, 0x700000000000ull};
+  for (auto bias : biases) {
+    State s{bias+trap_entry};
+    s.x30=0x4560;
+    Env env{bias};
+    try { stopped(s,env); return 4; }
+    catch (int code) {
+      if (code != 10 || env.queries != 1 || env.calls != 1 || env.returned) return 5;
+    }
+  }
+  for (auto bias : biases) for (int fault=0; fault<2; ++fault) {
+    State s{bias+entry};
+    Env env{bias};
+    s.fault=fault;
+    try {
+      run(s,env);
+      if (fault || !env.returned) return 1;
+    } catch (int code) {
+      if (!fault || code != 3 || env.calls || env.returned || s.x6) return 2;
+    }
+    if (env.queries != 1 || env.memory != 1 || s.checks != 1) return 3;
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "slide.cc", "-o", "slide-host.o"});
+  RunChecked({compiler, "slide-host.o", "-o", "slide-host"});
+  RunChecked({"./slide-host"});
+}
+
 void LandingPolicy(const string& cli, const string& compiler) {
   Assemble("landing", Function("probe", "1: .inst 0xd503245f\nblr x3\ncbnz x0,1b\nret"));
   RunChecked({"aarch64-linux-gnu-ld", "-e", "probe", "landing.o", "-o", "landing"});
@@ -483,7 +593,11 @@ void RedirectedCalls(const string& cli, const string& compiler) {
   const auto rows = PartialExport(cli, "redirect", "redirect-out");
   const auto manifest = Json::parse(Read("redirect-out/manifest.json"));
   const auto& dispatch = manifest.at("open_dispatch");
-  Require(dispatch.at("entries") == 12 && dispatch.at("miss") == "unchanged_state", dispatch.dump());
+  const auto& entry_boundary = rows.at("entry").at("semantic_verification").at("call_boundary");
+  Require(dispatch.at("entries") == 13 && dispatch.at("miss") == "unchanged_state" &&
+          entry_boundary.at("local_exits").at("terminal_traps") == 1 &&
+          entry_boundary.at("sites") == 3 && entry_boundary.contains("terminal_fault_relation"),
+          dispatch.dump());
   for (const auto* name : {"local_jump", "unknown_jump"}) {
     const auto& row = rows.at(name);
     Require(!row.contains("open_adapter") && row.at("call_summary").at("open_control") == true,
@@ -539,7 +653,22 @@ constexpr u64 complete = entry + 20;
 struct State {
   u64 x0=0, x1=8, x2=8, x3=divert, x5=0, x6=0, x7=0, x8=0, x19=0, x30=complete, memory=0;
   bool fail_literal=false;
+  u64 sp=80;
+  unsigned writes=0;
+  [[noreturn]] void synchronous_trap_at(u64 pc, unsigned word) {
+    if (pc != entry+60 || word != 0xd4200000 || sp || writes != 5 || x5 != entry+64) throw 60;
+    throw 61;
+  }
+  template<unsigned bits> void store_pair_le(u64 address, u64, u64, bool stack, bool) {
+    if (bits != 64 || !stack || !((writes==1 && address==16) ||
+        (writes==2 && address==32) || (writes==4 && address==48))) throw 62;
+    ++writes;
+  }
   template<unsigned bits> void store_le(u64 address, u64 value, bool stack, bool tagged) {
+    if (stack && bits==64 && ((!writes && address==8) || (writes==3 && address==48))) {
+      ++writes;
+      return;
+    }
     if (bits != 64 || stack || !tagged || address != x1) throw 48;
     memory = value;
   }
@@ -615,6 +744,19 @@ struct Trials {
 int main() {
   State s;
   Environment env;
+  struct EntryHost : Trials {
+    Reply call_with_resume(State& state, u64 pc, u64 target) {
+      constexpr u64 offsets[]{16,44,56};
+      constexpr u64 targets[]{bridge,to_writer,to_register_leaf};
+      if (calls >= 3 || pc != entry+offsets[calls] || target != targets[calls] ||
+          state.x30 != pc+4) throw 63;
+      ++calls;
+      return {true, pc+4};
+    }
+  } entry_host{};
+  State entry_state;
+  try { dispatch(entry_state, entry_host, entry); return 64; }
+  catch (int code) { if (code != 61 || entry_host.calls != 3) return 65; }
   // A const reference parameter must denote the transfer operand, never
   // the live register the host is free to overwrite on entry.
   struct Borrowed : Environment {
@@ -3798,11 +3940,12 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
     auto entries = PartialExport(cli, stem + ".so", output);
     const auto manifest = Json::parse(Read(fs::path(output) / "manifest.json"));
     // A load bias changes absolute addresses, not the identity or order
-    // of the two call sites. Neither reading supplies an executable PC.
+    // of the two call sites. Only the adapter binds a runtime slide.
     for (const auto* name : {"split", "head"}) {
       const auto& row = entries.at(name);
       Require(row.contains("reading") && row.contains("refused") &&
-                  !row.contains("open_adapter") && !row.contains("source"), row.dump());
+                  row.at("open_adapter").at("address_model") == "rebased" &&
+                  !row.contains("source") && !manifest.contains("open_dispatch"), row.dump());
       const auto view = Read(fs::path(output) / row.at("reading").at("path").get<string>());
       if (string(name) == "split") {
         Require(view.find("normal_return_of(s.x2,") != string::npos &&
@@ -3956,6 +4099,7 @@ int main(int argc, char** argv) try {
   cli_fixture::Workspace workspace;
   Profile(cli);
   LandingPolicy(cli, argv[2]);
+  RebasedEvents(cli, argv[2]);
   MappingRequests(cli);
   ForwardedUnmaps(cli, argv[2]);
   TruncatedFormat(cli);

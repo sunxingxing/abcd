@@ -667,6 +667,7 @@ struct OpenPathEvidence {
   // Execution permission must be checked on every dynamic visit.
   std::size_t vector_access_sites = 0;
   std::size_t landing_checks = 0;
+  std::size_t terminal_traps = 0;
   // A loop need not have any local return. Do not infer termination.
   bool Covers(std::size_t sites) const {
     return reachable && matched == reachable && sites && requests == sites &&
@@ -689,6 +690,7 @@ struct SemanticVerification {
   std::optional<Failure> refusal;
   bool open_control_verified = false;
   bool open_requests_verified = false;
+  bool open_image_relative = false;
   bool open_completions_verified = false;
   OpenResumeProof open_resume = OpenResumeProof::kUnverified;
   // Ownership in the complete fixed image, including refused ranges.
@@ -743,7 +745,8 @@ struct RecoveryEvidence {
     const ReadingCall* previous = nullptr;
     bool ordered = true;
     for (const auto& call : summary.calls) {
-      if (previous && call.offset <= previous->offset) ordered = false;
+      if ((previous && call.offset <= previous->offset) ||
+          call.image_relative != verification.open_image_relative) ordered = false;
       previous = &call;
       tails += call.tail;
       visit(call);
@@ -758,7 +761,7 @@ struct RecoveryEvidence {
     result.ordered_memory = ordered_memory && paths.memory_steps;
     if (!ordered_memory || paths.unresolved_local_exits) return result;
     result.terminal_faults = true;
-    result.dispatch = verification.unique_open_entry;
+    result.dispatch = verification.unique_open_entry && !verification.open_image_relative;
     const auto expected = result.ordinary ? OpenResumeProof::kExplicitDestination
                                           : OpenResumeProof::kTailOnly;
     if (verification.open_resume == expected) result.resume = expected;
