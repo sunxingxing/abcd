@@ -8926,6 +8926,48 @@ std::string CompactMemoryText(std::string text) {
   return text;
 }
 
+void TestLeafFrameOrigin() {
+  native::Flow flow;
+  flow.leaders = 1;
+  flow.graph.resize(5);
+  auto& input = flow.graph[0].operation.emplace(Op::kLoad, 32, 8);
+  input.left = 1;
+  input.memory.bits = 32;
+  auto& save = flow.graph[1].operation.emplace(Op::kStore, 32, 8);
+  save.memory.stack = true;
+  save.memory.bits = 32;
+  auto& middle = flow.graph[2].operation.emplace(Op::kLoad, 32, 9);
+  middle.left = 2;
+  middle.memory.bits = 32;
+  auto& reload = flow.graph[3].operation.emplace(Op::kLoad, 32, 10);
+  reload.memory.stack = true;
+  reload.memory.bits = 32;
+  flow.graph[4].operation.emplace(Op::kReturn, 64);
+  native::ControlLayout layout;
+  layout.frame = native::PlanFrameSlots(flow.graph, arm64::kRegisters,
+                                        {{1, {-4, 0}}, {3, {-4, 0}}});
+  layout.scalars.bindings.resize(flow.graph.size());
+  auto& source = layout.scalars.bindings[0];
+  source.local = true;
+  layout.scalars.bindings[1].left = 1;
+  const auto check = [&](bool retained) {
+    const auto plan = native::PlanStatefulInterface(flow, layout, arm64::kRegisters,
+                                                    abi::Aapcs64::scalar);
+    CHECK(!plan.signature.result_bits && plan.reload_origins.empty());
+    CHECK(layout.frame.At(3)->reloaded_local == unsigned(retained));
+  };
+  check(true);
+  middle.op = Op::kStore;  // An unclassified pointer may overlap the frame.
+  check(false);
+  middle.op = Op::kLoad;
+  input.memory.bits = 16;
+  check(false);
+  input.memory.bits = 32;
+  check(true);
+  source.local = false;
+  check(false);
+}
+
 void TestPrivateFrameCallResult() {
   native::Flow flow;
   flow.leaders = 1;
@@ -12617,6 +12659,7 @@ int main(int argc, char** argv) {
   TestFlagEncodings();
   TestRanges();
   TestScalarReaderChains();
+  TestLeafFrameOrigin();
   TestPrivateFrameCallResult();
   TestPrivateFrameIntegerUse();
   TestReorderedComparisonScope();

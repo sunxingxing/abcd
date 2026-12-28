@@ -102,21 +102,62 @@ std::uint32_t StoredLocal(std::span<const ScalarBinding> bindings, std::size_t s
   const auto name = bindings[site].left;
   if (!name || name > site) return 0;
   const auto& value = bindings[name - 1];
-  return value.initialize && value.destination == name && !value.entry_value &&
+  const bool single = value.local || (value.initialize && value.destination == name);
+  return single && !value.entry_value &&
          !value.selected && !value.inline_next && !value.dead ? name : 0;
 }
 
-struct CallVersions : Versions {
-  std::array<CallOrigin, 32> registers{};
-  std::uint32_t known = 0;
+// A void leaf can have useful frame identities without a callable scalar
+// interface. Carry only the frame on those paths, not a call register file.
+struct FrameVersions : Versions {
   detail::FrameValues<StoredOrigin> frame;
 
-  static JoinResult Join(CallVersions& prior, const CallVersions& next, OriginSets& origins) {
+  static JoinResult Join(FrameVersions& prior, const FrameVersions& next, OriginSets& origins) {
     auto result = JoinVersions(prior, next);
     result.changed |= prior.frame.Merge(next.frame, [&](StoredOrigin& a, const StoredOrigin& b) {
       origins.Merge(a.call, b.call);
       if (a.local != b.local) a.local = 0;
     });
+    return result;
+  }
+
+  CallOrigin Memory(std::size_t site, const Operation& op, const ControlLayout& layout,
+                    std::vector<StoredOrigin>& reloads, CallOrigin input = {}) {
+    if (op.op != Op::kStore && op.op != Op::kLoad) {
+      if (op.AdjustsStack() || op.WritesMemory() || op.UnknownStorageEffect()) frame.Forget();
+      return {};
+    }
+    if (op.memory.Writeback()) {
+      frame.Forget();
+      return {};
+    }
+    const auto& plan = layout.frame;
+    const auto* slot = plan.At(site);
+    if (op.op == Op::kStore) {
+      if (slot) {
+        StoredOrigin stored;
+        if (op.memory.bits == 64) stored.call = input;
+        if (op.bits == op.memory.bits) stored.local = StoredLocal(layout.scalars.bindings, site);
+        frame.Store(*slot, stored, &op);
+      } else if (!std::ranges::binary_search(plan.isolated_stores, site)) {
+        frame.Forget();
+      }
+    } else if (slot && op.memory.bits == op.bits && (op.bits == 32 || op.bits == 64)) {
+      const auto stored = frame.Load(*slot);
+      // Replace the provisional observation on every block replay.
+      if (stored.Known() && reloads.empty()) reloads.resize(plan.accesses.size());
+      if (!reloads.empty()) reloads[slot - plan.accesses.data()] = stored;
+      if (op.bits == 64) return stored.call;
+    }
+    return {};
+  }
+};
+
+struct CallVersions : FrameVersions {
+  std::array<CallOrigin, 32> registers{};
+  std::uint32_t known = 0;
+  static JoinResult Join(CallVersions& prior, const CallVersions& next, OriginSets& origins) {
+    auto result = FrameVersions::Join(prior, next, origins);
     for (auto mask = prior.known; mask; mask &= mask - 1) {
       const auto reg = std::countr_zero(mask);
       if (origins.Merge(prior.registers[reg], next.registers[reg])) {
@@ -138,25 +179,7 @@ struct CallVersions : Versions {
       destination = output.signature.result_register;
       if (width == 64 && op.op == Op::kCall) origin.site = site;
     } else if (op.op == Op::kStore || op.op == Op::kLoad) {
-      const auto& plan = layout.frame;
-      const auto* slot = op.memory.Writeback() ? nullptr : plan.At(site);
-      if (op.memory.Writeback()) {
-        frame.Forget();
-      } else if (op.op == Op::kStore) {
-        if (slot) {
-          StoredOrigin stored;
-          if (op.memory.bits == 64 && op.dst < roles.size) stored.call = registers[op.dst];
-          if (op.bits == op.memory.bits) stored.local = StoredLocal(layout.scalars.bindings, site);
-          frame.Store(*slot, stored, &op);
-        } else if (!std::ranges::binary_search(plan.isolated_stores, site))
-          frame.Forget();
-      } else if (slot && op.memory.bits == op.bits && (op.bits == 32 || op.bits == 64)) {
-        const auto stored = frame.Load(*slot);
-        if (op.bits == 64) origin = stored.call;
-        // Replace the provisional observation on every block replay.
-        if (stored.Known() && reloads.empty()) reloads.resize(plan.accesses.size());
-        if (!reloads.empty()) reloads[slot - plan.accesses.data()] = stored;
-      }
+      origin = Memory(site, op, layout, reloads, op.dst < roles.size ? registers[op.dst] : CallOrigin{});
     } else if (op.AdjustsStack() || op.WritesMemory() || op.UnknownStorageEffect()) {
       frame.Forget();
     } else if (op.bits == 64 && op.RegisterMove(roles.zero) && !op.left_extension.width &&
@@ -480,6 +503,8 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, ControlLayout& layout,
     if constexpr (requires { state.registers; })
       state.Transfer(site, op, roles, layout, plan, width, writes | clobbers, reloads,
                      selection, preserves_frame);
+    else if constexpr (requires { state.frame; })
+      state.Memory(site, op, layout, reloads);
     if (writes & result) {
       state.result_bits = width;
       if (joinable) {
@@ -514,9 +539,31 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, ControlLayout& layout,
   auto join_calls = [&](CallVersions& prior, const CallVersions& next) {
     return CallVersions::Join(prior, next, origins);
   };
-  const bool solved = flow.calls.empty() ? solve(Versions{}, JoinVersions)
-                                         : solve(CallVersions{}, join_calls);
+  const auto join_frame = [&](FrameVersions& prior, const FrameVersions& next) {
+    return FrameVersions::Join(prior, next, origins);
+  };
+  const bool track_locals = flow.calls.empty() && !layout.scalars.bindings.empty() &&
+      std::ranges::any_of(layout.frame.accesses, [&](const auto& access) {
+        return flow.graph[access.site].operation->op == Op::kStore &&
+               StoredLocal(layout.scalars.bindings, access.site);
+      });
+  const bool solved = !flow.calls.empty() ? solve(CallVersions{}, join_calls)
+                      : track_locals ? solve(FrameVersions{}, join_frame)
+                                     : solve(Versions{}, JoinVersions);
   if (!solved) return {};
+  // The source of an exact reload is independent of inferring a return
+  // type. A non-frame load can supply a stable scalar snapshot. Never
+  // chase a chain of reloads or re-evaluate the original load.
+  for (std::size_t i = 0; i < reloads.size(); ++i) {
+    auto& access = layout.frame.accesses[i];
+    const auto name = reloads[i].local;
+    if (!name || name > access.site) continue;
+    const auto& source = flow.graph[name - 1].operation;
+    if (source && source->bits == flow.graph[access.site].operation->bits &&
+        (source->op != Op::kLoad || (source->PlainScalarTransfer() &&
+         source->memory.bits == source->bits && !layout.frame.At(name - 1))))
+      access.reloaded_local = name;
+  }
   // A new predecessor can widen the base without changing the selection
   // identity, so the return block need not have been scheduled again.
   auto resolve = [&](const CallOrigin& start, auto& steps, auto project) {
@@ -628,11 +675,6 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, ControlLayout& layout,
   for (std::size_t i = 0; i < reloads.size(); ++i) {
     const auto load = layout.frame.accesses[i].site;
     if (!reloads[i].Known()) continue;
-    const auto name = reloads[i].local;
-    if (name && name <= load && flow.graph[name - 1].operation &&
-        flow.graph[name - 1].operation->op != Op::kLoad &&
-        flow.graph[name - 1].operation->bits == flow.graph[load].operation->bits)
-      layout.frame.accesses[i].reloaded_local = name;
     for (auto call : origins.Sites(reloads[i].call)) plan.reload_origins.push_back({load, call});
   }
   return plan;
