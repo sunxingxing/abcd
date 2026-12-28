@@ -635,6 +635,12 @@ void ReadingLocals(const string& cli, const string& compiler) {
       Function("reply_target", "blr x3\nblr x0\nret") +
       Function("lost_target", "ldr x8,[sp,#16]\nblr x3\nblr x8\nret") +
       Function("narrow_target", "ldr w8,[sp,#16]\nblr x8\nret") +
+      Function("field_base", "ldur x8,[x6,#-8]\nldr w0,[x8,#4]\nblr x3\n"
+               "ldur x8,[x6,#-8]\nstr w0,[x8,#4]\nret") +
+      Function("field_target", "ldr x8,[x8,#16]\nblr x8\nret") +
+      Function("field_kill", "ldr x8,[x6,#8]\nblr x3\nldr w0,[x8,#4]\nret") +
+      Function("field_join", "blr x3\ncbz w0,1f\nldr x8,[x6,#8]\nb 2f\n"
+               "1: ldr x8,[x7,#8]\n2: ldr w0,[x8,#4]\nret") +
       Function("reload_base", "ldr x8,[sp,#8]\nldr w0,[x8,#4]\nblr x3\n"
                "ldr x8,[sp,#8]\nstr w0,[x8,#4]\nret") +
       Function("lost_base", "ldr x8,[sp,#8]\nblr x3\nldr w0,[x8,#4]\nret") +
@@ -1251,6 +1257,15 @@ int main() { run({}); return step != 5; }
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "targets.cc", "-o", "targets.o"});
   RunChecked({compiler, "targets.o", "-o", "targets"});
   RunChecked({"./targets"});
+  const auto field = read_view("field_base");
+  Require(field.find("s.load_le<32>(x6_minus_8_read1 + 4ull") != string::npos &&
+          field.find("s.store_le<32>(x6_minus_8_read4 + 4ull") != string::npos, field);
+  const auto field_target = read_view("field_target");
+  Require(field_target.find("normal_return_of(x8_plus_16_read1,") != string::npos, field_target);
+  for (auto name : {"field_kill", "field_join"}) {
+    const auto view = read_view(name);
+    Require(view.find("_plus_8_read") == string::npos, view);
+  }
   const auto reload = read_view("reload_base");
   Require(reload.find("const u64 sp_plus_8_read1 = s.load_le<64>") != string::npos &&
           reload.find("s.load_le<32>(sp_plus_8_read1 + 4ull") != string::npos &&
@@ -1261,13 +1276,13 @@ using u32 = unsigned;
 using u64 = unsigned long long;
 static unsigned step, mode;
 struct State {
-  u64 x0=0,x3=7,x8=0,x30=9,sp=128;
+  u64 x0=0,x3=7,x6=144,x8=0,x30=9,sp=128;
   template<unsigned bits> u64 load_le(u64 address, bool stack, bool) {
-    if (step == 0 && bits == 64 && stack && address == 136) { ++step; return 256; }
+    if (step == 0 && bits == 64 && stack == (mode < 3) && address == 136) { ++step; return 256; }
     if (step == 1 && bits == 32 && !stack && x8 == 256 && address == 260) { ++step; return 5; }
-    if (step == 3 && bits == 64 && stack && address == (mode ? 520 : 136) && x8 == 99) {
+    if (step == 3 && bits == 64 && stack == (mode < 3) && address == (mode % 3 ? 520 : 136) && x8 == 99) {
       ++step;
-      if (mode == 2) throw 2;
+      if (mode % 3 == 2) throw 2;
       return 768;
     }
     throw 1;
@@ -1280,7 +1295,7 @@ struct State {
 State normal_return_of(u64 target, State s, unsigned at) {
   if (step != 2 || at != 8 || target != 7 || s.x8 != 256 || s.x0 != 5) throw 4;
   ++step;
-  if (mode) s.sp = 512;
+  if (mode % 3) { s.sp = 512; s.x6 = 528; }
   s.x8 = 99;
   s.x0 = 11;
   return s;
@@ -1293,13 +1308,21 @@ void run(State s) {
   unsigned site;
 )" + reload + R"(
 }
+void run_field(State s) {
+  unsigned site;
+)" + field + R"(
+}
 int main() {
-  for (mode = 0; mode != 3; ++mode) {
+  for (mode = 0; mode != 6; ++mode) {
     step = 0;
-    try { run({}); } catch (int error) { return mode != 2 || error != 2 || step != 4; }
-    if (step != 6 || mode == 2) return 6;
+    try { (mode < 3 ? run : run_field)({}); }
+    catch (int error) {
+      if (mode % 3 != 2 || error != 2 || step != 4) return 1;
+      continue;
+    }
+    if (step != 6 || mode % 3 == 2) return 6;
   }
-  return 7;
+  return 0;
 }
 )");
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "reload.cc", "-o", "reload.o"});

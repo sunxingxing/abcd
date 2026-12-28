@@ -3013,7 +3013,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   }
   const bool mirror_leaf = state_leaf && (!computation || (inputs & ~convention.inputs));
   if (layout && !layout->reading_calls.empty()) {
-    // One dereference is enough to identify a stack reload as an address.
+    // A dereference identifies the loaded value as an address. This
+    // applies equally to a register-relative field and an SP slot.
     // Use the reaching definition at the base read, never the last store
     // to this displacement. Opaque calls have already killed old values.
     for (const auto site : projection.local_base_sites) {
@@ -3026,7 +3027,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (id <= zero || info[id].count || info[id].first == absent) continue;
       const auto source = info[id].first;
       const auto& load = *flow_.graph[source].operation;
-      if (!load.StackOffsetRead() || load.memory.bits != 64 ||
+      if (!load.ScalarOffsetRead() || load.memory.bits != 64 ||
           !flow_.graph[site].operation->PlainScalarTransfer())
         continue;
       auto& group = web(id);
@@ -3133,7 +3134,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           const auto& source = *flow_.graph[input.first].operation;
           target = source.op == Op::kLoad && source.PlainScalarTransfer() &&
                    source.memory.bits == 64 && !source.memory.discard_result;
-          if (target && source.StackOffsetRead())
+          if (target && source.ScalarOffsetRead())
             plan[input.first].loaded_address = true;
           target |= plan[input.first].call_result_bits == 64;
         }

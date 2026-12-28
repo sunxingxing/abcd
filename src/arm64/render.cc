@@ -934,10 +934,13 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
         ((binding.loaded_address && (binding.local || binding.initialize)) ||
          (!plan.open_call_base && binding.initialize && !binding.entry_value &&
           function.graph[name - 1].operation->StackOffsetRead()))) {
-      // A read relative to this instruction's SP, not entry-frame storage.
-      const auto delta = function.graph[name - 1].operation->AccessDisplacement();
+      // Identify the original address operand at this read. A later
+      // load through the same register can observe a different object.
+      const auto& load = *function.graph[name - 1].operation;
+      const auto delta = load.AccessDisplacement();
       const auto offset = static_cast<std::uint64_t>(delta);
-      return string(delta < 0 ? "sp_minus_" : "sp_plus_") +
+      const auto base = load.memory.stack ? "sp" : "x" + to_string(load.left);
+      return base + (delta < 0 ? "_minus_" : "_plus_") +
              to_string(delta < 0 ? 0 - offset : offset) + "_read" + to_string(name);
     }
     if (binding.loaded_address) return "loaded_address" + to_string(name);
@@ -2862,8 +2865,7 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
     } else if (op.op == Op::kConstant && !op.symbolic_pc) {
       expression = Constant(op.value, bits);
       evaluation = Evaluation::kImmutable;
-    } else if (op.op == Op::kLoad && op.PlainScalarTransfer() &&
-               op.memory.mode == native::AddressMode::kOffset && !op.memory.discard_result) {
+    } else if (op.ScalarOffsetRead()) {
       const auto delta = op.AccessDisplacement();
       const auto base = op.memory.stack ? string("s.sp")
           : binding && binding->right ? LocalRead(function, binding->right, 64) : Reg(op.left, 64);
