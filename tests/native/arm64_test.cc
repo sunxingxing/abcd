@@ -2362,6 +2362,22 @@ unsigned ExpectedInputBucket(unsigned bits) {
 }
 
 void TestPackedInputs() {
+  using Store = native::detail::StoreInputs;
+  unsigned count = 0;
+  for (unsigned inputs = 0; inputs <= 255; ++inputs) {
+    for (unsigned wide = 0; wide <= 255; ++wide) {
+      if (wide & ~inputs) continue;
+      ++count;
+      const auto code = Store::Encode(inputs, wide);
+      CHECK(code < Store::combinations);
+      for (unsigned flags : {0u, unsigned(Store::no_read), unsigned(Store::no_throw),
+                             unsigned(Store::no_read | Store::no_throw)}) {
+        const auto decoded = Store::Decode(static_cast<std::uint16_t>(code | flags));
+        CHECK(decoded.inputs == inputs && decoded.wide == wide);
+      }
+    }
+  }
+  CHECK(count == Store::combinations);
   using Exact = native::detail::PreciseInputs;
   for (unsigned slot = 0; slot < Exact::slots; ++slot) {
     for (unsigned bits = 1; bits <= 64; ++bits) {

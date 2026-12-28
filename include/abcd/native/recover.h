@@ -1016,6 +1016,34 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   }
   return result;
 }
+// Computed stores need all state bits for their base and width. The two
+// input masks have only three states per slot (absent, narrow, wide).
+// Keep independent proofs here without shrinking the displacement.
+struct StoreInputs {
+  static constexpr unsigned slots = artifact::ScalarInterface::detailed_slots;
+  static constexpr unsigned combinations = 6561;  // 3^8
+  static constexpr std::uint16_t no_read = 1u << 14, no_throw = 1u << 15;
+  static_assert(slots == 8 && combinations <= no_read);
+
+  static constexpr std::uint16_t Encode(unsigned inputs, unsigned wide) {
+    unsigned code = 0;
+    for (unsigned i = slots; i-- > 0;)
+      code = code * 3 + ((inputs >> i) & 1u) + ((wide >> i) & 1u);
+    return static_cast<std::uint16_t>(code);
+  }
+  struct Masks { std::uint8_t inputs, wide; };
+  static constexpr Masks Decode(std::uint16_t packed) {
+    Masks masks{};
+    unsigned code = packed & (no_read - 1);
+    for (unsigned i = 0; code; ++i, code /= 3) {
+      const auto digit = code % 3;
+      if (digit) masks.inputs |= 1u << i;
+      if (digit == 2) masks.wide |= 1u << i;
+    }
+    return masks;
+  }
+};
+
 // A multi-output signature needs the full output bitmap. Store each input
 // as a base-six digit: absent, wide, or one of four narrow precision codes.
 // Eight digits need 21 bits, leaving three bits in the same field for status.
@@ -1255,6 +1283,10 @@ class CallIndex {
     static constexpr std::uint8_t no_write = 0x80;
     static constexpr std::uint8_t non_abrupt_no_write = 0x10;
     static constexpr std::uint8_t finite = 0x20;
+    bool ComputedStore() const {
+      const auto kind = shape & store_shape_mask;
+      return Status() == Summary::kSingleStore && (kind == computed_offset || kind == computed_index);
+    }
     bool HasEffectBits() const {
       switch (Status()) {
         case Summary::kPrivate:
@@ -1283,6 +1315,11 @@ class CallIndex {
         if (facts.Proves(G::kNoFault)) result.state |= no_fault;
         if (facts.Proves(G::kNoMemoryRead)) result.state |= no_read;
         if (facts.Proves(G::kNoMemoryWrite)) result.state |= no_write;
+      } else if (ComputedStore()) {
+        // The store itself may fault and always has a write effect.
+        result.inputs &= ~(detail::StoreInputs::no_read | detail::StoreInputs::no_throw);
+        if (facts.Proves(G::kNoMemoryRead)) result.inputs |= detail::StoreInputs::no_read;
+        if (facts.Proves(G::kNoThrow)) result.inputs |= detail::StoreInputs::no_throw;
       } else if (HasBodyBits()) {
         result.state &= ~(non_abrupt_no_write | finite | no_read);
         if (facts.Proves(G::kNoMemoryRead)) result.state |= no_read;
@@ -1318,6 +1355,9 @@ class CallIndex {
         if (state & no_fault) facts.Establish(G::kNoFault);
         if (state & no_read) facts.Establish(G::kNoMemoryRead);
         if (state & no_write) facts.Establish(G::kNoMemoryWrite);
+      } else if (ComputedStore()) {
+        if (inputs & detail::StoreInputs::no_read) facts.Establish(G::kNoMemoryRead);
+        if (inputs & detail::StoreInputs::no_throw) facts.Establish(G::kNoThrow);
       }
       switch (Status()) {
         case Summary::kPrivateNoAbrupt:
@@ -1392,7 +1432,7 @@ class CallIndex {
           if (source.store_input || output >= 32 || output == params.base) return {Summary::kUnproven};
           result.state |= static_cast<std::uint8_t>((params.base << status_bits) |
                           ((std::countr_zero(source.store_bits) - 3u) << 6));
-          result.inputs = static_cast<std::uint16_t>(params.scalar_inputs | (params.wide_inputs << 8));
+          result.inputs = detail::StoreInputs::Encode(params.scalar_inputs, params.wide_inputs);
           if (addresses.indexed) {
             if (params.index >= 32 || params.index == output || params.index == params.base ||
                 (params.index_width != 32 && params.index_width != 64)) return {Summary::kUnproven};
@@ -1525,14 +1565,14 @@ class CallIndex {
         return;
       }
       const auto store_shape = shape & store_shape_mask;
-      if (Status() == Summary::kSingleStore &&
-          (store_shape == computed_offset || store_shape == computed_index)) {
+      if (ComputedStore()) {
         const auto base = 1u << ((state >> status_bits) & 7u);
         auto& call = effects.state_calls.emplace_back(StateCall{site, {0, base, 0}});
         call.store_output = shape >> 3;
         call.store_bits = 8u << (state >> 6);
-        call.scalar_inputs = static_cast<std::uint8_t>(inputs);
-        call.wide_inputs = static_cast<std::uint8_t>(inputs >> 8);
+        const auto masks = detail::StoreInputs::Decode(inputs);
+        call.scalar_inputs = masks.inputs;
+        call.wide_inputs = masks.wide;
         if (store_shape == computed_offset) {
           call.store_displacement = std::bit_cast<std::int32_t>(payload);
         } else {

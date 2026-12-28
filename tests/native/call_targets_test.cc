@@ -344,6 +344,12 @@ void CallbackArguments(const Tools& tools, bool big) {
       Function("pass_table", "adrp x8,table\nadd x8,x8,:lo12:table\nldr x2,[x8,x1,lsl #3]\nbl table_only\nret") +
       Function("dispatch", "stp x29,x30,[sp,#-16]!\nmov x9,x2\nblr x9\nldp x29,x30,[sp],#16\nret") +
       Function("write_only", "str w1,[x0,#4]\nret") +
+      Function("computed_writer", "add w2,w0,w1\nstr w2,[x3,#-4]\nret") +
+      Function("indexed_writer", "add x4,x0,x1\nstr x4,[x3,w5,sxtw #3]\nret") +
+      Function("computed_dispatch", "stp x29,x30,[sp,#-16]!\nblr x6\nldp x29,x30,[sp],#16\nret") +
+      Function("indexed_dispatch", "stp x29,x30,[sp,#-16]!\nblr x6\nldp x29,x30,[sp],#16\nret") +
+      Function("seed_computed", "adr x6,computed_writer\nbl computed_dispatch\nret") +
+      Function("seed_indexed", "adr x6,indexed_writer\nbl indexed_dispatch\nret") +
       Function("forward_writer", "b write_only") +
       Function("forward_dispatch", "stp x29,x30,[sp,#-16]!\nblr x2\nldp x29,x30,[sp],#16\nret") +
       Function("seed_forward", "adr x2,forward_writer\nbl forward_dispatch\nret") +
@@ -424,7 +430,8 @@ void CallbackArguments(const Tools& tools, bool big) {
   const auto& first = rows.at("first_target").at("id");
   const auto& second = rows.at("second_target").at("id");
   const auto& guarded = dispatch.at("guarded_dispatch");
-  for (const auto* name : {"write_dispatch", "forward_dispatch", "read_or_write"}) {
+  for (const auto* name : {"write_dispatch", "forward_dispatch", "read_or_write",
+                           "computed_dispatch", "indexed_dispatch"}) {
     const auto& row = rows.at(name);
     Require(row.contains("guarded_dispatch"), row.dump());
     const auto& guard = row.at("guarded_dispatch");

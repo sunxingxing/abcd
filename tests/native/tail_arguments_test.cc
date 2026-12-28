@@ -1588,6 +1588,14 @@ void CheckDerivedAddresses(const char* cli) {
       const auto write = text.rfind("s.x8 = ");
       Require(write != string::npos, text);
       const auto value = text.substr(write + 7, text.find(';', write) - write - 7);
+      // CSEL W8,W3,W3 still zero-extends. Both arms read the same
+      // narrow input, which can replace a reload but not the X8 write.
+      if (value == "input3") {
+        Require(std::string_view(cases[i].setup) == "csel w8,w3,w3,eq" &&
+                text.find("const u32 input3)") < write &&
+                text.find("load_le<64>(u64(input3),", write) != string::npos, text);
+        continue;
+      }
       const bool narrow = text.find("const u32 " + value + " = ") != string::npos;
       const auto operand = narrow ? "u64(" + value + ")" : value;
       Require(text.find("load_le<64>(s.x8,", write) != string::npos ||
@@ -1639,14 +1647,14 @@ void CheckMemoryBindings(const char* cli) {
         ? "const u64 value4 = (input2 == 0) ? input0 - 1ull : u32(input0) + 1u;"
         : "const u64 value4 = (input2 != 0) ? input0 - 1ull : u32(input0) + 1u;";
     const auto text = check(index, {selection, "value5 = value4 ^ input1;", "s.x0 = value5;",
-                                    "s.store_le<64>(address3, value5,", "result = value5 + 3ull - input1;"});
+                                    "s.store_le<64>(address3, value5,", "return value5 + 3ull - input1;"});
     Require(text.find("value4 = ") == text.rfind("value4 = ") &&
             text.find("s.x0 = value4;") == string::npos, text);
   }
-  check(3, {"value1 = input0 + 7ull;", "s.x0 = value1;", "s.store_le", "result = value1 - 1ull + input1;"});
+  check(3, {"value1 = input0 + 7ull;", "s.x0 = value1;", "s.store_le", "return value1 - 1ull + input1;"});
   const auto reload = check(4, {"field3.store_le(s, input1);", "value3 = input0 + 1ull;",
                                 "value3 = field3.load_le(s);",
-                                "result = value3 - 1ull + input1;"});
+                                "return value3 - 1ull + input1;"});
   Require(reload.find("s.x0 = value3;") == string::npos, reload);
   check(5, {"u64 countdown1 = 3ull;", "--countdown1;", "while (countdown1 != 0);", "s.store_le"});
   check(6, {"value1 = value1 - 1ull;", "s.x2 = value1;", "s.store_le<64>(address3, value1,",
