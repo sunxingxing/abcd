@@ -50,6 +50,7 @@ void FixedCalls() {
   Check(!ir::CallContract::FromCompletion(ir::Completion::kImpossible)
              .Proves(ir::CallGuarantee::kNoMemoryWrite));
   instruction.effects.exceptional = ExceptionalCompletion::kMayThrow;
+  Check(&view.inputs == &plan);
   Check(view.MatchReads(4, [](auto ordinal, const auto& read) { return ordinal == read.read_ordinal; }));
   Check(!view.MatchReads(3, [](auto, const auto&) { return true; }));
   Check(!view.MatchReads(4, [](auto ordinal, const auto&) { return ordinal != 2; }));

@@ -2730,11 +2730,12 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // Target acquisition precedes link publication and every post-call
       // observation, even when the same register carries the next result.
       if (op.register_target && layout && !layout->reading_calls.empty() &&
-          !layout->open_call_base && mode == JoinMode::kStateRegions &&
-          op.left < roles_.size && op.left != roles_.zero && tracked_.Has(op.left)) {
-        const auto call = ProjectCall(flow_.graph[i], i);
-        if (call && call->source == ir::TargetSource::kIndirect)
-          plan[i].left = read(block, op.left);
+          !layout->open_call_base && mode == JoinMode::kStateRegions) {
+        if (const auto call = ProjectCall(flow_.graph[i], i)) {
+          const auto reg = call->inputs.TargetRegister();
+          if (reg && *reg < roles_.size && *reg != roles_.zero && tracked_.Has(*reg))
+            plan[i].left = read(block, *reg);
+        }
       }
       if ((effect.plain_memory || (observations && op.memory.pair &&
                                    (op.op == Op::kLoad || op.op == Op::kStore))) && plan[i].right)

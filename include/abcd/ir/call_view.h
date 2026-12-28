@@ -70,7 +70,9 @@ struct CallView {
   CallSite site;
   TargetSource source;
   CallTransfer transfer;
-  const Inputs& inputs;
+  // Borrow a persistent operand table by const reference or store a small
+  // non-owning projection by value. Never reference a temporary projection.
+  Inputs inputs;
   EffectView<Phase> effects;
 
   // The instruction alone does not supply a resolver or a binding environment.

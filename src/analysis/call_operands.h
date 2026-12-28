@@ -33,13 +33,13 @@ class CallOperands {
       const SemanticInstruction& instruction);
   [[nodiscard]] std::uint32_t Count() const;
   [[nodiscard]] std::optional<InputOperand> At(std::uint32_t index) const;
-  [[nodiscard]] ir::CallView<CallOperands, LanguagePhase> View(
+  [[nodiscard]] ir::CallView<const CallOperands&, LanguagePhase> View(
       const SemanticInstruction& instruction) const & {
     return {{instruction.pc.value, instruction.origin.value_or(instruction.pc).value},
             form_ == Form::kImplicit ? ir::TargetSource::kImplicit : ir::TargetSource::kIndirect,
             ir::CallTransfer::kOrdinary, *this, ProjectEffects(instruction.effects)};
   }
-  ir::CallView<CallOperands, LanguagePhase> View(const SemanticInstruction&) const && = delete;
+  ir::CallView<const CallOperands&, LanguagePhase> View(const SemanticInstruction&) const && = delete;
  private:
   enum class Form : std::uint8_t {
     kOrdinary, kReceiver, kConstructor, kImplicit, kApply, kSpread, kForward

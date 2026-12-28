@@ -47,9 +47,18 @@ void CallViews() {
   point.original_word = 17;
   point.operation = native::Operation{Op::kCall};
   point.operation->register_target = true;
+  point.operation->left = 30;
   point.target_observed = true;
   const auto call = native::ProjectCall(point, 2);
   CHECK(call && call->site.position == 2 && call->HasLocalContinuation());
+  using Operand = native::TransferOperand;
+  static_assert(sizeof(native::TransferOperands) == sizeof(const native::Operation*));
+  CHECK(&call->inputs.operation == &*point.operation);
+  CHECK(call->MatchReads(1, [](auto ordinal, Operand input) {
+    return ordinal == 0 && input.role == Operand::Role::kTarget && input.reg == 30 && !input.stack;
+  }));
+  CHECK(!call->inputs.At(1) && !call->MatchReads(0, [](auto, auto) { return true; }));
+  CHECK(!call->MatchReads(1, [](auto, Operand input) { return input.reg == 9; }));
   CHECK(call->Unresolved().ReadsTarget() && !call->Unresolved().ExactTransfer());
   artifact::ReadingCall edge{68, false, 9, artifact::VirtualAddress{512}};
   const auto imported = artifact::ImportWrite{4, {2048}, 0, 8, 0};
@@ -96,9 +105,25 @@ void CallViews() {
   point.operation->register_target = false;
   const auto tail = native::ProjectCall(point, 2);
   CHECK(tail && !tail->HasLocalContinuation() && tail->MatchesTransfer(68, ir::TargetSource::kDirect, true));
+  CHECK(!tail->inputs.TargetRegister() && !tail->inputs.At(0));
+  CHECK(tail->MatchReads(0, [](auto, auto) { return false; }));
+  CHECK(!tail->MatchReads(1, [](auto, auto) { return true; }));
   CHECK(tail->effects.abrupt == ir::Completion::kUnknown);
   CHECK(!ir::CallContract::FromCompletion(tail->effects.abrupt)
              .Proves(ir::CallGuarantee::kNoNormalReturn));
+  point.operation->register_target = true;
+  point.operation->right = 30;
+  point.operation->pointer_action = native::PointerAction::kAuthenticateCodeA;
+  const auto repeated = native::ProjectCall(point, 2);
+  CHECK(repeated && !repeated->HasLocalContinuation());
+  CHECK(repeated->MatchReads(2, [](auto ordinal, Operand input) {
+    return input.reg == 30 && !input.stack &&
+           input.role == (ordinal ? Operand::Role::kModifier : Operand::Role::kTarget);
+  }));
+  CHECK(!repeated->MatchReads(1, [](auto, auto) { return true; }));
+  CHECK(!repeated->MatchReads(2, [](auto ordinal, Operand input) {
+    return input.role == (ordinal ? Operand::Role::kTarget : Operand::Role::kModifier);
+  }));
   point.operation->op = Op::kLoad;
   CHECK(!native::ProjectCall(point, 2));
   const ir::TargetOwner owners[]{ir::TargetOwner::kInternal, ir::TargetOwner::kExternal};
@@ -395,6 +420,13 @@ void TestAuthenticatedBranches() {
           const auto invocation = native::ProjectCall(point, 0);
           CHECK(invocation.has_value() == bool(call));
           if (invocation) {
+            CHECK(invocation->MatchReads(2, [&](auto ordinal, native::TransferOperand input) {
+              using Role = native::TransferOperand::Role;
+              if (!ordinal) return input.role == Role::kTarget && input.reg == 31 - reg && !input.stack;
+              return input.role == Role::kModifier && input.reg == (form & 31) &&
+                     input.stack == bool((form & (1u << 24)) && reg == 31);
+            }));
+            CHECK(!invocation->inputs.At(2));
             CHECK(invocation->effects.abrupt == ir::Completion::kUnknown);
             CHECK(ir::CallContract::FromCompletion(invocation->effects.abrupt).Opaque());
             CHECK(invocation->HasLocalContinuation());

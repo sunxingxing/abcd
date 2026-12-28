@@ -101,12 +101,15 @@ std::optional<OpenTransfer> BindOpenTransfer(std::span<const Point> graph, std::
   const auto view = ProjectCall(graph[site], site);
   const auto binding = ProjectBinding(call);
   if (!view || !binding || !view->MatchesTransfer(call.offset, binding->source, call.tail)) return {};
-  const auto& op = view->inputs;
+  const auto& op = view->inputs.operation;
   if (op.AuthenticatesTarget() || op.relocated_call || op.symbolic_pc) return {};
+  if (!view->MatchReads(call.target_register ? 1u : 0u, [&](auto, TransferOperand input) {
+        return input.role == TransferOperand::Role::kTarget && !input.stack &&
+               input.reg < roles.size && input.reg != roles.zero && call.target_register == input.reg;
+      })) return {};
   OpenTransfer event{base + call.offset, {}, {}};
-  if (binding->ReadsTarget()) {
-    if (op.left >= roles.size || op.left == roles.zero || call.target_register != op.left) return {};
-    event.target = op.left;
+  if (call.target_register) {
+    event.target = *call.target_register;
   } else {
     const auto address = detail::RelativeTarget(event.pc, op.displacement);
     if (!address || !call.address || *address != call.address->value) return {};
@@ -821,10 +824,10 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   std::size_t site = SIZE_MAX;
   for (const auto call : flow.calls) {
     const auto view = ProjectCall(flow.graph[call], call);
-    if (!view || !view->HasLocalContinuation() || view->inputs.AuthenticatesTarget()) return {};
-    if (view->source != ir::TargetSource::kIndirect) continue;
-    const auto& instruction = view->inputs;
-    if (site != SIZE_MAX || instruction.left >= 32 || instruction.left == target_.roles.zero)
+    if (!view || !view->HasLocalContinuation() || view->inputs.operation.AuthenticatesTarget()) return {};
+    const auto reg = view->inputs.TargetRegister();
+    if (!reg) continue;
+    if (site != SIZE_MAX || *reg >= 32 || *reg == target_.roles.zero)
       return {};
     site = call;
   }
@@ -904,9 +907,9 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
     result.open_control |= op.TransformsLink() || (op.op == Op::kReturn && op.left != target_.roles.link);
     if (!view) continue;
     artifact::ReadingCall call{view->site.origin, view->transfer == ir::CallTransfer::kTail};
-    if (view->source == ir::TargetSource::kIndirect) {
-      if (op.left >= target_.roles.size || op.left == target_.roles.zero) result.open_control = true;
-      call.target_register = op.left;
+    if (const auto reg = view->inputs.TargetRegister()) {
+      if (*reg >= target_.roles.size || *reg == target_.roles.zero) result.open_control = true;
+      call.target_register = *reg;
     }
     while (fixup != fn.calls.end() && fixup->offset < call.offset) ++fixup;
     if (fixup != fn.calls.end() && fixup->offset == call.offset && !call.target_register &&
