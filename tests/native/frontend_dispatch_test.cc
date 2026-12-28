@@ -998,6 +998,10 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("reply_cross_zero", "blr x3\nstur x0,[x19,#-4]\nldr w1,[x19]\nstr x2,[x19,#8]\nret") +
       Function("entry_cross_zero", "stur x0,[x1,#-4]\nldr w8,[x1]\nstr x2,[x1,#8]\nblr x3\nret") +
       Function("reply_overlap", "blr x3\nstr x0,[x19]\nldr w1,[x19,#4]\nstr x2,[x19,#8]\nret") +
+      Function("reply_input", "blr x3\nldr x0,[x19,#8]\nldr w1,[x19,#4]\nblr x4\nret") +
+      Function("reply_conflict", "blr x3\nldr x0,[x19,#8]\nldr w1,[x19,#12]\nblr x4\nret") +
+      Function("element_input", "ldr x8,[x6,#8]\nldr w0,[x8,w1,uxtw #2]\nmov w1,#3\nblr x3\nret") +
+      Function("element_stride", "ldr x8,[x6,#8]\nldr w0,[x8,w1,uxtw]\nmov w1,#3\nblr x3\nret") +
       Function("reply_same", "blr x3\nstr x0,[x19]\nldr x1,[x19]\nret") +
       Function("reply_reread", "blr x3\nldur w0,[x19,#-4]\nstr w7,[x8]\nldur w1,[x19,#-4]\nmov x2,x19\nret") +
       Function("reply_width", "blr x3\nldr w0,[x19]\nldr x1,[x19]\nret") +
@@ -1793,6 +1797,16 @@ int main() {
           bases.find("base_x20_after_call1{s.x20};") != string::npos &&
           bases.find("base_x19_after_call1.field_8.store_le") != string::npos &&
           bases.find("base_x20_after_call1.field_16.store_le") != string::npos, bases);
+  const auto reply_input = read_view("reply_input");
+  Require(reply_input.find("at(+4, read_u64(base_x19_after_call1.field_8))") != string::npos &&
+          reply_input.find("at(+8, read_u32(base_x19_after_call1.field_4))") != string::npos, reply_input);
+  const auto conflict = read_view("reply_conflict");
+  Require(conflict.find("after_call1.field_") == string::npos &&
+          conflict.find("at(+4, read_u64(") != string::npos, conflict);
+  const auto element_input = read_view("element_input");
+  Require(element_input.find("at(+4, read_u32(elements1[u32(s.x1)]))") != string::npos, element_input);
+  const auto element_stride = read_view("element_stride");
+  Require(element_stride.find("elements1[") == string::npos, element_stride);
   const auto objects = read_view("reply_objects");
   const auto mixed = read_view("reply_mixed");
   Require(mixed.find("base_x19_after_call1.field_0.load_signed_le<64>") != string::npos &&
