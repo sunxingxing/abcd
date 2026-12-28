@@ -2601,6 +2601,11 @@ bool UpdatesLeftOperand(const Operation& op) {
          !op.left_stack && !op.destination_stack && op.GeneralData();
 }
 
+bool AddressSum(const Operation& op) {
+  return op.op == Op::kAdd && op.bits == 64 && !op.immediate && !op.flags &&
+         !op.left_stack && !op.destination_stack && op.GeneralData();
+}
+
 // This projection keeps the identity of each write, even a move or a
 // constant. Only Phi inputs may join definitions of the same location.
 std::vector<ScalarBinding> RegisterValues::BindJoins(
@@ -3295,6 +3300,26 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (id <= zero || info[id].count || info[id].first == absent) continue;
       const auto source = info[id].first;
       const auto& load = *flow_.graph[source].operation;
+      // Follow the actual address use back to its addends. A load and
+      // an independent response can both be single-use. Name their
+      // definitions without assigning either operand a pointer type.
+      if (origins && observations && AddressSum(load) && plan[source].destination == id) {
+        auto expose = [&](Id read, Id response) {
+          if (read <= zero || response <= zero || !info[response].auxiliary_response ||
+              info[read].count || info[read].first >= plan.size()) return;
+          const auto site = info[read].first;
+          const auto& producer = *flow_.graph[site].operation;
+          if (plan[site].destination != read || !producer.ScalarOffsetRead() ||
+              producer.memory.bits != 64) return;
+          web(response).forwarded = true;
+          const auto base = plan[site].right;
+          if (base > zero && info[base].auxiliary_response) web(base).forwarded = true;
+          web(read).storage = Storage::kMirrored;
+          web(id).storage = Storage::kMirrored;
+        };
+        expose(plan[source].left, plan[source].right);
+        expose(plan[source].right, plan[source].left);
+      }
       if (!load.ScalarOffsetRead() || load.memory.bits != 64 ||
           !flow_.graph[site].operation->PlainScalarTransfer())
         continue;
@@ -4530,6 +4555,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   if (local_inputs) consumed |= convention.inputs;
   std::uint32_t seen_bases = 0, observed_bases = 0, forwarded = 0;
   std::uint32_t repeated_reads = 0, response_operands = 0;
+  std::uint32_t wide_loads = 0;
   std::uint32_t literal_writers = 0, result_copies = 0;
   std::uint32_t copied_inputs = 0;
   std::uint32_t copied_registers = 0;
@@ -4646,6 +4672,8 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
         if (op.ScalarOffsetRead() && op.memory.bits == 64 && op.left == op.dst)
           observed_bases |= bit;
         seen_bases |= bit;
+        if (op.ScalarOffsetRead() && op.memory.bits == 64 && op.dst < roles.size)
+          wide_loads |= 1u << op.dst;
       }
       if ((flow.calls.empty() || ReadingPairs(layout)) && PairLoad(op, effect)) {
         for (auto reg : {op.dst, unsigned(op.memory.second)})
@@ -4670,6 +4698,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     repeated_reads |= consumed & operands;
     consumed |= operands;
     if (layout && layout->reading_origins && inputs->count >= 2) {
+      if ((wide_loads & operands) && AddressSum(op)) response_operands |= operands;
       const auto a = inputs->inputs[0], b = inputs->inputs[1];
       if (a == layout->reading_register || b == layout->reading_register)
         response_operands |= (1u << a) | (1u << b);

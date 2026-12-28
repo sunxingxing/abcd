@@ -855,6 +855,10 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("callback_guard", "mov x19,x3\nblr x4\ncbz x0,1f\nblr x19\n1: ret") +
       Function("callback_bypass", "cbz x0,1f\nblr x4\n1: blr x19\nret") +
       Function("callback_merge", "cbz w2,1f\nblr x4\nb 2f\n1: blr x5\n2: blr x19\nret") +
+      Function("offset_reply", "blr x4\nldr x8,[x1,#8]\nadd x9,x8,x24\nldr w0,[x9,#12]\nret") +
+      Function("offset_left", "blr x4\nldr x8,[x1,#8]\nadd x9,x24,x8\nldr w0,[x9,#12]\nret") +
+      Function("offset_value", "blr x4\nldr x8,[x1,#8]\nadd x9,x8,x24\nret") +
+      Function("offset_kill", "blr x4\nldr x8,[x1,#8]\nmov x24,x3\nadd x9,x8,x24\nldr w0,[x9,#12]\nret") +
       Function("callback_mixed", "cbz w2,1f\nblr x4\nb 2f\n1: mov x19,x5\n2: blr x19\nret") +
       Function("callback_replies", "blr x4\n1: ldr x1,[x20]\nldr x2,[x20,#8]\nblr x19\ncbnz w0,1b\nret") +
       Function("callback_loop", "mov x19,x3\nmov x20,x2\n1: mov x1,x20\nblr x19\ncbnz w0,1b\nret") +
@@ -1830,6 +1834,14 @@ int main() {
   const auto guard = read_view("callback_guard");
   Require(guard.find("normal_return_of(x19_after_call2, s, site=+12)") != string::npos, guard);
   const auto merge_target = read_view("callback_merge");
+  for (auto name : {"offset_reply", "offset_left"}) {
+    const auto body = read_view(name);
+    Require(body.find("const u64 x24_after_call1 = s.x24;") != string::npos, body);
+  }
+  for (auto name : {"offset_value", "offset_kill"}) {
+    const auto body = read_view(name);
+    Require(body.find("x24_after_call") == string::npos, body);
+  }
   const auto reply_loop = read_view("callback_replies");
   Require(merge_target.find("normal_return_of(joined_x19_") != string::npos, merge_target);
   Require(reply_loop.find("normal_return_of(joined_x19_") != string::npos &&
@@ -2190,6 +2202,56 @@ int main() {
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "callback_edges.cc", "-o", "callback_edges.o"});
   RunChecked({compiler, "callback_edges.o", "-o", "callback_edges"});
   RunChecked({"./callback_edges"});
+  Write("response_address.cc", R"(
+using u32 = unsigned;
+using u64 = unsigned long long;
+static unsigned step, fail;
+struct State {
+  u64 x0{}, x1{}, x4{17}, x8{}, x9{}, x24{99}, x30{};
+  template<unsigned bits> u64 load_le(u64 address, bool stack, bool) {
+    if (stack || ++step > 3) throw 1;
+    if (step == 2) {
+      if (address != 24 || bits != 64 || x8 || x9) throw 2;
+    } else if (address != 21 || bits != 32 || x8 != 0x100000005ull || x9 != 9) throw 3;
+    if (step == fail) throw 4;
+    return bits == 64 ? 0x100000005ull : 23;
+  }
+};
+State normal_return_of(u64 target, State s, unsigned at) {
+  if (++step != 1 || at || target != 17 || s.x24 != 99) throw 5;
+  if (step == fail) throw 4;
+  s.x1 = 16;
+  s.x24 = 4ull - 0x100000000ull;
+  s.x30 = 19;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (++step != 4 || target != 19 || s.x0 != 23 || s.x9 != 9) throw 6;
+}
+void run(State s, bool reverse) {
+  unsigned site;
+  if (reverse) {
+)" + read_view("offset_left") + R"(
+  } else {
+)" + read_view("offset_reply") + R"(
+  }
+}
+int main() {
+  for (unsigned i = 0; i < 8; ++i) {
+    step = 0;
+    fail = i % 4;
+    try {
+      run({}, i >= 4);
+      if (fail || step != 4) return 1;
+    } catch (int code) {
+      if (code != 4 || step != fail) return 2;
+    }
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "response_address.cc", "-o", "response_address.o"});
+  RunChecked({compiler, "response_address.o", "-o", "response_address"});
+  RunChecked({"./response_address"});
   const auto replies = read_view("two_replies");
   Require(replies.find("const u64 x0_after_call1 = s.x0;") != string::npos &&
           replies.find("const u64 x0_after_call4 = s.x0;") != string::npos &&
