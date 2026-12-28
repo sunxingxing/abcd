@@ -226,6 +226,9 @@ struct ScalarPlan {
   };
   std::vector<PairRead> pair_reads;
   const PairRead* PairOperand(std::size_t site, unsigned reg) const;
+  // Reading annotations may refer to a stable definition without
+  // re-evaluating it. This says nothing about the callee's interface.
+  bool ImmutableReadingOperand(std::uint32_t definition) const;
   // Only computed nonzero literals need storage. Physical site order is
   // preserved even when the final structured layout visits blocks out of order.
   struct FoldedLiteral {

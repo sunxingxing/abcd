@@ -2962,14 +2962,8 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
     } else if (op.RegisterMove(kRegisters.zero)) {
       expression = binding && binding->right ? LocalRead(function, binding->right, bits)
                                               : Reg(op.right, bits);
-      if (binding && binding->right > bindings.size() &&
-          function.layout.scalars.call_outputs[binding->right - bindings.size() - 1].inline_observation) {
+      if (binding && function.layout.scalars.ImmutableReadingOperand(binding->right))
         evaluation = Evaluation::kImmutable;
-      } else if (binding && binding->right && binding->right <= bindings.size()) {
-        const auto& input = bindings[binding->right - 1];
-        if (input.initialize && !input.reuse_name && !input.inline_next)
-          evaluation = Evaluation::kImmutable;
-      }
     } else if (op.op == Op::kConstant && !op.symbolic_pc) {
       expression = Constant(op.value, bits);
       evaluation = Evaluation::kImmutable;
@@ -2985,6 +2979,15 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
       // flag cursor. No implicit flag inputs or folded temporaries here.
       native::PredicateCursor local(function, kRegisters);
       expression = Assignment(op, local, index, 0, nullptr, true);
+      // A pure operation on captured values can describe a prepared
+      // slot even if the physical registers have since changed. Keep
+      // the original producer offset and the actual machine write.
+      const auto& scalars = function.layout.scalars;
+      if (binding && !expression.empty() && op.GeneralData() && !op.symbolic_pc &&
+          native::ScalarBinding::PlainBinary(op, kRegisters) &&
+          scalars.ImmutableReadingOperand(binding->left) &&
+          (op.immediate || scalars.ImmutableReadingOperand(binding->right)))
+        evaluation = Evaluation::kImmutable;
       if (!expression.empty() && bits == 32) expression = "u32(" + expression + ")";
     }
     origins.output.push_back({offset, point.Word(index) * 4, it->reg, bits, std::move(expression), evaluation});

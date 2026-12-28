@@ -541,6 +541,18 @@ std::span<const LocalArgument> ScalarPlan::OutputsAt(std::size_t site) const {
   return AtCall(call_outputs, site);
 }
 
+bool ScalarPlan::ImmutableReadingOperand(std::uint32_t definition) const {
+  if (!definition) return false;
+  if (definition > bindings.size()) {
+    const auto index = definition - bindings.size() - 1;
+    return index < call_outputs.size() && call_outputs[index].inline_observation &&
+           !call_outputs[index].joined_reply;
+  }
+  const auto& producer = bindings[definition - 1];
+  return producer.destination == definition && producer.initialize &&
+         !producer.reuse_name && !producer.inline_next;
+}
+
 const ScalarPlan::PairRead* ScalarPlan::PairOperand(std::size_t site, unsigned reg) const {
   if (pair_reads.empty()) return nullptr;
   auto it = std::ranges::lower_bound(pair_reads, site, {}, &PairRead::site);
