@@ -388,12 +388,25 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
         Require(adapter_entries.emplace(entry.at("va").get<std::uint64_t>(), &entry).second,
                 "duplicate adapter entry");
     Require(adapter_entries.size() == dispatch.at("entries"), "incomplete application dispatch");
+    std::map<std::uint64_t, const Json*> leaf_proofs;
+    for (const auto& proof : chain.at("leaf_proofs")) {
+      Require(proof.at("scope") == "tail_entry_machine_state" &&
+              proof.at("reachable_steps").get<unsigned>() > 0 &&
+              proof.at("reachable_steps") == proof.at("matched_steps") &&
+              proof.at("ordered_fault_steps") == proof.at("memory_steps") &&
+              leaf_proofs.emplace(proof.at("va").get<std::uint64_t>(), &proof).second,
+              "incomplete or duplicate tail proof");
+    }
+    Require(leaf_proofs.size() == chain.at("verified_leaf_entries").size() +
+            chain.at("supervisor_entries").size(), "unclaimed tail proof");
     for (const auto& address : chain.at("verified_leaf_entries")) {
       const auto& entries = manifest.at("entries");
       const auto it = std::ranges::find_if(entries, [&](const Json& item) {
         return item.at("va") == address;
       });
-      Require(it != entries.end() && it->contains("source") &&
+      const auto& proof = *leaf_proofs.at(address.get<std::uint64_t>());
+      Require(it != entries.end() && !proof.at("requires_supervisor").get<bool>() &&
+              proof.at("return_sites").get<unsigned>() > 0 &&
               it->at("call_summary").at("calls").empty() &&
               adapter_entries.emplace(address.get<std::uint64_t>(), &*it).second,
               "invalid tail leaf");
@@ -403,7 +416,8 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
       const auto it = std::ranges::find_if(entries, [&](const Json& item) {
         return item.at("va") == address;
       });
-      Require(it != entries.end() && it->contains("entry_region") &&
+      Require(it != entries.end() &&
+              leaf_proofs.at(address.get<std::uint64_t>())->at("requires_supervisor").get<bool>() &&
               adapter_entries.emplace(address.get<std::uint64_t>(), &*it).second,
               "invalid supervisor leaf");
     }

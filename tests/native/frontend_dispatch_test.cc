@@ -396,6 +396,12 @@ void RedirectedCalls(const string& cli, const string& compiler) {
       Function("outside", "b unchecked") +
       Function("handoff", "blr x3\nb increment") +
       Function("increment", "add x0,x0,#3\nret") +
+      Function("to_writer", "b writer_leaf") +
+      Function("writer_leaf", "mov x19,#45\nldr x0,[x1]\nadd x0,x0,x19\nret") +
+      Function("to_register_leaf", "adr x8,register_leaf\nbr x8") +
+      Function("register_leaf", "mov x30,x5\nret") +
+      Function("to_unmatched", "b unmatched_leaf") +
+      Function("unmatched_leaf", "mov x19,#13\nmrs x0,nzcv\nret") +
       Function("to_service", "b service_body") +
       Function("service_body", "mov x8,#9\nsvc #37\ncbnz x0,1f\nret\n1: svc #21") +
       "nop\n" +  // Preserve the out-of-dispatch sequential handoff.
@@ -404,15 +410,31 @@ void RedirectedCalls(const string& cli, const string& compiler) {
       "nop\n" +  // The sequential address is outside every function.
       Function("to_prefixed", "b prefixed_service") +
       Function("prefixed_service", "mov x8,#19\nsvc #0") +
-      Function("entry", "sub sp,sp,#48\nmov x1,sp\nmov x2,sp\nadr x3,divert\n"
+      Function("local_jump", "adr x8,1f\nbr x8\n1: b origin") +
+      Function("unknown_jump", "cbz x0,1f\nbr x8\n1: b origin") +
+      Function("entry", "sub sp,sp,#80\nmov x1,sp\nmov x2,sp\nadr x3,divert\n"
                         "bl bridge\nstr x0,[sp,#8]\nstp x6,x7,[sp,#16]\nstp x19,x30,[sp,#32]\n"
-                           "mov x0,#1\nmov x1,sp\nmov x2,#48\nmov x8,#64\nsvc #0\n"
+                        "mov x0,#17\nstr x0,[sp,#48]\nadd x1,sp,#48\nbl to_writer\nstp x0,x19,[sp,#48]\n"
+                        "adr x5,1f\nbl to_register_leaf\nbrk #0\n1: stp x8,x30,[sp,#64]\n"
+                           "mov x0,#1\nmov x1,sp\nmov x2,#80\nmov x8,#64\nsvc #0\n"
                            "mov x0,#0\nmov x8,#93\nsvc #0"));
   RunChecked({"aarch64-linux-gnu-ld", "-e", "entry", "redirect.o", "-o", "redirect"});
   const auto rows = PartialExport(cli, "redirect", "redirect-out");
   const auto manifest = Json::parse(Read("redirect-out/manifest.json"));
   const auto& dispatch = manifest.at("open_dispatch");
-  Require(dispatch.at("entries") == 8 && dispatch.at("miss") == "unchanged_state", dispatch.dump());
+  Require(dispatch.at("entries") == 12 && dispatch.at("miss") == "unchanged_state", dispatch.dump());
+  for (const auto* name : {"local_jump", "unknown_jump"}) {
+    const auto& row = rows.at(name);
+    Require(!row.contains("open_adapter") && row.at("call_summary").at("open_control") == true,
+            row.dump());
+  }
+  for (const auto* name : {"divert", "to_register_leaf"}) {
+    const auto& row = rows.at(name);
+    const auto& tail = row.at("call_summary").at("calls").at(0);
+    Require(row.contains("open_adapter") && tail.at("tail") == true &&
+            tail.at("target_source") == "indirect" && tail.at("target_register") == 8 &&
+            tail.at("transfer_resolution") == "exact", row.dump());
+  }
   Require(!rows.at("terminal_service").contains("entry_region") &&
           !rows.at("terminal_service").contains("source") &&
           !rows.at("prefixed_service").contains("source"), dispatch.dump());
@@ -421,8 +443,17 @@ void RedirectedCalls(const string& cli, const string& compiler) {
               Json::array({rows.at("service_body").at("va"), rows.at("terminal_service").at("va"),
                            rows.at("prefixed_service").at("va")}), dispatch.dump());
   Require(rows.at("increment").contains("source") &&
+          rows.at("writer_leaf").at("refused") == "preserved_register_modified" &&
+          rows.at("register_leaf").at("refused") == "link_register_modified" &&
+          !rows.at("writer_leaf").contains("source") && !rows.at("register_leaf").contains("source") &&
           dispatch.at("chain").at("tail_chain").at("verified_leaf_entries") ==
-              Json::array({rows.at("increment").at("va")}), dispatch.dump());
+              Json::array({rows.at("increment").at("va"), rows.at("writer_leaf").at("va"),
+                           rows.at("register_leaf").at("va")}), dispatch.dump());
+  const auto& writer = dispatch.at("chain").at("tail_chain").at("leaf_proofs").at(1);
+  Require(writer.at("va") == rows.at("writer_leaf").at("va") &&
+          writer.at("reachable_steps") == 4 && writer.at("matched_steps") == 4 &&
+          writer.at("ordered_fault_steps") == 1 && writer.at("memory_steps") == 1 &&
+          writer.at("return_sites") == 1 && !writer.at("requires_supervisor").get<bool>(), writer.dump());
   Require(dispatch.at("chain").at("tail_chain").at("entry") == "open_tail_chain", dispatch.dump());
   Require(dispatch.at("chain").at("path") == "open_chain.inc" &&
           dispatch.at("chain").at("completion") == Json::array({"miss", "stopped", "returned", "tail"}) &&
@@ -438,6 +469,8 @@ void RedirectedCalls(const string& cli, const string& compiler) {
   string addresses;
   for (const auto* name : {"origin", "divert", "landing", "reply", "entry", "unchecked", "bridge",
                            "outside", "handoff", "increment", "to_service", "service_body",
+                           "to_writer", "writer_leaf", "to_register_leaf", "register_leaf",
+                           "to_unmatched", "unmatched_leaf",
                            "to_terminal", "terminal_service", "to_prefixed", "prefixed_service"})
     addresses += string("constexpr u64 ") + name + " = " + rows.at(name).at("va").dump() + "ull;\n";
   Write("redirect.cc", "#include <cstdio>\nusing u32 = unsigned;\nusing u64 = unsigned long long;\n" + addresses + R"(
@@ -445,13 +478,17 @@ constexpr u64 complete = entry + 20;
 struct State {
   u64 x0=0, x1=8, x2=8, x3=divert, x5=0, x6=0, x7=0, x8=0, x19=0, x30=complete, memory=0;
   bool fail_literal=false;
+  template<unsigned bits> void store_le(u64 address, u64 value, bool stack, bool tagged) {
+    if (bits != 64 || stack || !tagged || address != x1) throw 48;
+    memory = value;
+  }
   template<unsigned bits> u64 load_le(u64 address, bool stack, bool tagged) {
     if (bits != 64 || stack) throw 1;
     if (address == reply-8 && !tagged) {
       if (fail_literal) throw 12;
       return 37;
     }
-    if (address != x1 || !tagged) throw 1;
+    if (address != x1 || !tagged || !address) throw 1;
     return memory;
   }
   bool operator==(const State&) const = default;
@@ -623,6 +660,44 @@ int main() {
   const auto resumed = open_tail_chain(leaf_state, leaf, handoff);
   if (resumed.completion != OpenChainEnd::Returned || resumed.terminal_target != 123 ||
       leaf.tails != 1 || leaf_state.x0 != 44) return 21;
+  struct Physical : Trials {
+    u64 site=0, target=0, dest=0;
+    u64 link=complete;
+    unsigned tails=0;
+    void observe_tail_transfer(const State& state, u64 pc, u64 address) {
+      if (++tails != 1 || pc != site || address != target || state.x30 != link) throw 41;
+    }
+    void return_to(State&, u64 address) { dest = address; }
+  };
+  State written;
+  for (int fault = 0; fault < 2; ++fault) {
+    Physical host{{1}, to_writer, writer_leaf};
+    State state;
+    state.x30 = host.link = entry + 48;
+    state.memory = 17;
+    if (fault) state.x1 = 0;
+    try {
+      if (!open_tail_chain(state, host, writer_leaf).missed || state.x19) return 42;
+      auto result = open_tail_chain(state, host, to_writer);
+      if (fault || result.completion != OpenChainEnd::Returned || host.dest != host.link ||
+          result.terminal_target != host.link || state.x19 != 45 || state.x0 != 62) return 43;
+      written = state;
+    } catch (int failure) {
+      if (!fault || failure != 1 || host.dest || state.x19 != 45 || state.x0) return 44;
+    }
+    if (host.tails != 1) return 45;
+  }
+  Physical indirect{{1}, to_register_leaf+4, register_leaf};
+  State changed = written;
+  changed.x5 = entry + 64;
+  changed.x30 = indirect.link = entry + 60;
+  const auto transfer = open_tail_chain(changed, indirect, to_register_leaf);
+  if (transfer.completion != OpenChainEnd::Returned || transfer.terminal_target != changed.x5 ||
+      changed.x8 != register_leaf || changed.x30 != changed.x5 || indirect.dest != changed.x5) return 46;
+  Physical invalid{{1}, to_unmatched, unmatched_leaf};
+  State untouched_leaf;
+  const auto rejected = open_tail_chain(untouched_leaf, invalid, to_unmatched);
+  if (!rejected.missed || rejected.destination != unmatched_leaf || untouched_leaf != State{}) return 47;
   struct ServiceEdge : Trials {
     void observe_tail_transfer(const State& state, u64 pc, u64 target) {
       if (pc != to_service || target != service_body || state.x8) throw 23;
@@ -720,7 +795,8 @@ int main() {
   const auto zero_result = open_chain(original, zero, origin);
   if (zero_result.missed || zero_result.completion != OpenChainEnd::Returned ||
       zero_result.terminal_target || original.x30 != complete) return 10;
-  const u64 words[]{forwarded.memory, forwarded.x0, forwarded.x6, forwarded.x7, forwarded.x19, forwarded.x30};
+  const u64 words[]{forwarded.memory, forwarded.x0, forwarded.x6, forwarded.x7, forwarded.x19, forwarded.x30,
+                    written.x0, written.x19, changed.x8, changed.x30};
   for (auto word : words)
     for (unsigned shift = 0; shift < 64; shift += 8) std::putchar((word >> shift) & 255);
 }
@@ -728,7 +804,7 @@ int main() {
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "redirect.cc", "-o", "redirect-host.o"});
   RunChecked({compiler, "redirect-host.o", "-o", "redirect-host"});
   const auto host = RunChecked({"./redirect-host"});
-  Require(host.size() == 48, "incomplete redirect observations");
+  Require(host.size() == 80, "incomplete redirect observations");
   if (cli_fixture::Available("qemu-aarch64"))
     Require(host == RunChecked({"qemu-aarch64", "./redirect"}), "redirect changed state");
 }

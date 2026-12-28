@@ -1005,7 +1005,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             open_dispatch.Include(open, f, path);
             if (open.CanChain() && facts.verification.open_paths.tails)
               for (const auto& call : summary.calls)
-                if (call.tail && !call.target_register && call.function)
+                // A resolved register only nominates an adapter. Every
+                // dynamic transfer still dispatches on the actual address.
+                if (call.tail && call.function)
                   tail_destinations.insert(*call.function);
             row["semantic_verification"]["call_boundary"] = {
                 {"normal_paths", {{"reachable_steps", paths.reachable}, {"matched_steps", paths.matched},
@@ -1446,19 +1448,24 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           if (chainable) {
             std::string chain = open_chain_begin;
             Json leaves = Json::array();
+            Json leaf_proofs = Json::array();
             Json services = Json::array();
             for (auto id : tail_destinations) {
               const auto& row = entries.at(id);
               if (!row.contains("va")) continue;
-              const bool closed = row.contains("source") && row.contains("call_summary") &&
-                  row.at("call_summary").at("calls").empty() &&
-                  row.at("call_summary").at("open_control") == false;
               // A lone service request has no preceding entry region.
               // Existing open adapters already have their own dispatch.
               if (row.contains("open_adapter")) continue;
               auto leaf = backend.RecoverOpenLeaf(id);
-              if (!leaf || (!closed && !leaf->requires_supervisor)) continue;
+              if (!leaf) continue;
               const auto address = row.at("va").get<std::uint64_t>();
+              const auto& paths = leaf->paths;
+              leaf_proofs.push_back({{"va", address}, {"scope", "tail_entry_machine_state"},
+                  {"reachable_steps", paths.reachable}, {"matched_steps", paths.matched},
+                  {"return_sites", paths.returns}, {"memory_steps", paths.memory_steps},
+                  {"ordered_fault_steps", paths.ordered_fault_steps},
+                  {"vector_access_sites", paths.vector_access_sites},
+                  {"requires_supervisor", leaf->requires_supervisor}});
               (leaf->requires_supervisor ? services : leaves).push_back(address);
               chain += "          case " + std::to_string(address) + "ull:\n";
               if (leaf->requires_supervisor)
@@ -1478,6 +1485,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 {"continues", "redirect_to_verified_exact_entry"},
                 {"tail_chain", {{"entry", "open_tail_chain"},
                                 {"verified_leaf_entries", std::move(leaves)},
+                                {"leaf_proofs", std::move(leaf_proofs)},
                                 {"supervisor_entries", std::move(services)},
                                 {"supervisor_protocol", "explicit_resume_or_miss_before_entry"},
                                 {"requires", "observer_only_tail_transfer"},

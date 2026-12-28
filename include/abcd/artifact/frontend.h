@@ -670,6 +670,13 @@ struct OpenPathEvidence {
     return reachable && matched == reachable && sites && requests == sites &&
            tails <= requests && requests <= matched && returns <= matched - requests;
   }
+  // A leaf can expose non-ABI state. Require a witnessed exit and a
+  // complete local relation, without importing any callee guarantees.
+  bool CoversLeaf(bool terminal_supervisor) const {
+    return reachable && matched == reachable && !requests && !tails &&
+           (returns || terminal_supervisor) && returns <= matched &&
+           !unresolved_local_exits && ordered_fault_steps == memory_steps;
+  }
 };
 // One emission's verified continuation protocol. Missing evidence cannot
 // stand in for a body whose every transfer was witnessed as a tail.
@@ -792,6 +799,7 @@ struct GuardedDispatch {
 struct OpenTailLeaf {
   std::string body;
   bool requires_supervisor = false;
+  OpenPathEvidence paths;
 };
 
 class Backend {

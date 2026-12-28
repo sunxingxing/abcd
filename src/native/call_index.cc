@@ -925,7 +925,8 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
   artifact::CallSummary result;
   result.decoded = true;
   result.open_control = !fixed || fn.exceptions || fn.fragmented_instructions ||
-      flow.has_register_jumps || flow.has_authenticated_calls || flow.supervisor_calls;
+      (flow.has_register_jumps && resolution == CallResolution::kProvisional) ||
+      flow.has_authenticated_calls || flow.supervisor_calls;
   result.calls.reserve(flow.calls.size());
   ir::EffectFootprint footprint;
   // A single opaque invocation can saturate every may-effect, including
@@ -945,6 +946,12 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
     const auto view = ProjectCall(point, i);
     if (need_effects) footprint.Include(view ? view->effects : ProjectEffects(op));
     result.has_return_site |= op.op == Op::kReturn;
+    // The decoder's register-jump flag predates target convergence. Only
+    // a settled transfer out of this function can use the tail protocol.
+    // Local computed branches still need their own edge proof.
+    if (op.register_target && op.op != Op::kCall &&
+        (op.op != Op::kTailCall || !point.target_observed || op.AuthenticatesTarget()))
+      result.open_control = true;
     result.open_control |= op.TransformsLink() || (op.op == Op::kReturn && op.left != target_.roles.link);
     if (!view) continue;
     artifact::ReadingCall call{view->site.origin, view->transfer == ir::CallTransfer::kTail};
@@ -1066,10 +1073,8 @@ std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t ind
   auto* source = std::get_if<Source>(&result);
   const auto& paths = proof.paths;
   if (!source || source->text.empty() || !proof.completions_verified ||
-      (!paths.returns && !(supervisor && proof.terminal_supervisor)) ||
-      paths.requests || paths.reachable != paths.matched ||
-      paths.unresolved_local_exits || paths.ordered_fault_steps != paths.memory_steps) return {};
-  return artifact::OpenTailLeaf{std::move(source->text), supervisor};
+      !paths.CoversLeaf(supervisor && proof.terminal_supervisor)) return {};
+  return artifact::OpenTailLeaf{std::move(source->text), supervisor, paths};
 }
 
 void CallIndex::ReadControl(std::size_t index, const Flow& flow,
