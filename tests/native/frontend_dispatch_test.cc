@@ -391,7 +391,7 @@ void RedirectedCalls(const string& cli, const string& compiler) {
                "ldr x8,.Ldelta\nadd x0,x0,x8\nmov x30,x5\nret") +
       ".balign 8\n.Ldelta:\n.quad 37\n" +
       Function("reply", "mov x8,x30\nmov x30,#123\nadd x19,x19,#4\nbr x8") +
-      Function("unchecked", "blr x3\nextr x0,x0,x1,#9\nret") +
+      Function("unchecked", "blr x3\nadc x0,x0,x1\nret") +
       Function("entry", "sub sp,sp,#48\nmov x1,sp\nmov x2,sp\nadr x3,divert\n"
                         "bl origin\nstr x0,[sp,#8]\nstp x6,x7,[sp,#16]\nstp x19,x30,[sp,#32]\n"
                            "mov x0,#1\nmov x1,sp\nmov x2,#48\nmov x8,#64\nsvc #0\n"
@@ -776,9 +776,11 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       "add w9,w0,#3\nadd w10,w9,w1\nadd w9,w10,#5\nmov w10,wzr\n"
       "cbz w2,1f\nadd w9,w9,#7\n1: mov x19,x9\nblr x3\n"
       "add w9,w19,w9\nadd w0,w9,#1\nmov x9,xzr\nret") +
-      // A signed field extraction is outside the current state proof.
+      // Carry-in arithmetic is outside the current state proof.
       // A verified call followed by an unchecked step cannot seal the body.
-      Function("unchecked_suffix", "blr x3\nextr x0,x0,x1,#9\nret") +
+      Function("unchecked_suffix", "blr x3\nadc x0,x0,x1\nret") +
+      Function("reply_extract", "mov x8,x30\nblr x3\nextr w2,w9,w2,#31\nblr x3\n"
+               "extr x2,x2,x9,#63\nror x2,x2,#9\nextr x2,xzr,x2,#0\nmov x30,x8\nret") +
       Function("signed_suffix", "blr x3\nsbfx x0,x0,#3,#9\nret") +
       Function("vector_run", "blr x3\nstp q0,q1,[x4,#16]\nstp q0,q1,[x4,#48]\n"
                "stp q0,q1,[x4,#80]\nstp q0,q1,[x4,#112]\nret") +
@@ -1096,11 +1098,19 @@ int main() {
   Require(flags_boundary.contains("terminal_fault_relation") && flags_boundary.at("sites") == 2 &&
           flags_boundary.at("normal_paths").at("matched_steps") == 7, flags_boundary.dump());
   const auto flags_body = Read(fs::path("locals-out") / flags.at("open_adapter").at("path").get<string>());
+  const auto& extract = rows.at("reply_extract");
+  const auto& extract_proof = extract.at("semantic_verification");
+  const auto& path = extract_proof.at("call_boundary");
+  Require(path.contains("terminal_fault_relation") && path.at("sites") == 2 &&
+          path.at("normal_paths").at("matched_steps") == 9 &&
+          extract_proof.at("strict") == false, extract.dump());
+  const auto extract_body = Read(fs::path("locals-out") / extract.at("open_adapter").at("path").get<string>());
   Require(mask.find("(u32(s.x2) & 3u) != 0") != string::npos &&
           read_view("mask_overwrite").find("!s.z") != string::npos, mask);
   // Execute the actual reading projections against a replacement callback.
   // The load can fault. A carried subtraction must use its old input once.
   Write("conditions.cc", R"(
+#include <bit>
 #include <cstdio>
 using u32 = unsigned;
 using u64 = unsigned long long;
@@ -1136,11 +1146,16 @@ void observe_flags(const State& s) {
 }
 struct Env {
   unsigned calls=0;
+  bool extracting=false;
   bool call(State& s, u64 pc, u64 target) {
     if (target != 7 || s.x30 != pc+4 || ++calls > 2) throw 8;
     if (calls == 2) {
-      const u32 expected = input & ~(other*2u);
-      if (s.x2 != expected || s.n != (expected >> 31) || s.z != !expected || s.c || s.v) throw 9;
+      if (extracting) {
+        if (s.x2 != u32(((u64(other)<<32) | input) >> 31) || !s.c || !s.v || s.z || s.n) throw 13;
+      } else {
+        const u32 expected = input & ~(other*2u);
+        if (s.x2 != expected || s.n != (expected >> 31) || s.z != !expected || s.c || s.v) throw 9;
+      }
       observe_flags(s);
     }
     s.c = s.v = true;
@@ -1155,6 +1170,9 @@ struct Env {
 };
 void flags_after_reply(State& s, Env& env) {
 )" + flags_body + R"(
+}
+void extract_after_reply(State& s, Env& env) {
+)" + extract_body + R"(
 }
 void return_to(u64 target, State s) {
   if (target != 9 || ++returns != 1) throw 4;
@@ -1179,6 +1197,12 @@ int main() {
     if (env.calls != 2 || returns != 1 || state.x2 != bits || state.n || state.c || state.v ||
         state.z != !(bits & (u64(b)<<31))) return 11;
     returns = 0;
+    State extracted;
+    Env extracting{0,true};
+    extract_after_reply(extracted, extracting);
+    if (extracting.calls != 2 || returns != 1 || !extracted.c || !extracted.v ||
+        extracted.n || extracted.z || extracted.x2 != std::rotr((bits << 1) | (u64(b) >> 31), 9)) return 14;
+    returns = 0;
     compare({});
     if (!returns || !loads || result.x0 != (a < b ? 41 : 17) ||
         result.x8 != a - b || result.c != (a >= b) || result.z != (a == b)) return 5;
@@ -1195,7 +1219,7 @@ int main() {
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "conditions.cc", "-o", "conditions.o"});
   RunChecked({compiler, "conditions.o", "-o", "conditions"});
   const auto host_flags = RunChecked({"./conditions"});
-  Require(host_flags.size() == 64 * 32, "missing callback flag observations");
+  Require(host_flags.size() == 64 * 64, "missing callback or extraction observations");
   if (cli_fixture::Available("qemu-aarch64")) {
     // Link the same object used for recovery. Observe NZCV before the
     // second callback overwrites its inputs and at the original return.
@@ -1203,7 +1227,7 @@ int main() {
 .text
 .global flags_entry
 flags_entry:
-  sub sp,sp,#2048
+  sub sp,sp,#4096
   mov x11,sp
   adr x3,callback
   adr x12,words
@@ -1217,13 +1241,17 @@ flags_entry:
   bl reply_flags
   mrs x10,nzcv
   stp x2,x10,[x11],#16
+  mov x7,#0
+  bl reply_extract
+  mrs x10,nzcv
+  stp x2,x10,[x11],#16
   cmp x13,x14
   b.ne 2b
   cmp x12,x14
   b.ne 1b
   mov x0,#1
   mov x1,sp
-  mov x2,#2048
+  mov x2,#4096
   mov x8,#64
   svc #0
   mov x0,#0

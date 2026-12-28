@@ -158,6 +158,7 @@ inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
            op.right_extension.sign == bool(option & 4);
   }
   if (op.right_extension.width) return false;
+  if ((word & 0x7fa00000u) == 0x13800000u) return MatchesExtract(word, op);
   if ((word & 0x7fff0000u) == 0x5ac00000u) return MatchesUnaryStep(word, op);
   if ((word & 0x1f800000u) == 0x12000000u) return MatchesLogicalMask(word, op);
   if ((word & 0x1f800000u) == 0x13000000u) return MatchesFieldTransfer(word, op);

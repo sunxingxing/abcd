@@ -1341,6 +1341,31 @@ void TestOpenOperandEvidence() {
   const auto decode = [](std::uint32_t word) {
     return std::get<native::Operation>(arm64::Baseline(word, 0));
   };
+  const auto lift_extract = *arm64::SelectDecoder("arm64");
+  for (unsigned width : {32u, 64u}) {
+    for (unsigned shift = 0; shift < width; ++shift) {
+      for (unsigned high : {2u, 9u, 31u}) for (unsigned low : {2u, 9u, 31u}) {
+        const auto word = (width == 64 ? 0x93c00002u : 0x13800002u) |
+                          (high << 5) | (low << 16) | (shift << 10);
+        const auto raw = decode(word);
+        auto lifted = std::get<native::Operation>(lift_extract(word, 0));
+        CHECK(MatchesStateStep(word, raw) && MatchesStateStep(word, lifted));
+        for (unsigned bit = 0; bit < 32; ++bit)
+          CHECK(!MatchesStateStep(word ^ (1u << bit), raw));
+        CHECK(!MatchesStateStep(word ^ (1u << 22), lifted));
+        if (width == 32) CHECK(!MatchesStateStep(word | (1u << 15), lifted));
+        lifted.flags = true;
+        CHECK(!MatchesStateStep(word, lifted));
+        auto bad = raw;
+        bad.op = native::Op::kRor;
+        bad.immediate = true;
+        if (high != low || !shift) CHECK(!MatchesStateStep(word, bad));
+        bad = raw;
+        bad.value += width;
+        CHECK(!MatchesStateStep(word, bad));
+      }
+    }
+  }
   for (unsigned vector : {0u, 1u}) for (unsigned kind : {0u, 1u, 2u}) {
     for (int delta : {-1048576, -4, 0, 4, 1048572}) {
       constexpr std::uint64_t pc = 0x200000;

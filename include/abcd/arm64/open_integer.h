@@ -93,6 +93,24 @@ inline bool MatchesRegisterStep(std::uint32_t word, const native::Operation& op)
   }
 }
 
+// EXTR consumes the high and low halves before publishing Rd. Preserve
+// the encoded order even when Rd aliases a source. Only identical halves
+// permit a rotation, and only two zero registers permit the folded zero.
+inline bool MatchesExtract(std::uint32_t word, const native::Operation& op) {
+  using native::Op;
+  const auto shift = (word >> 10) & 63;
+  const auto high = (word >> 5) & 31;
+  const auto low = (word >> 16) & 31;
+  if (op.flags || op.distance || shift >= op.bits ||
+      ((word >> 22) & 1) != (word >> 31)) return false;
+  if (op.op == Op::kConstant)
+    return shift && high == kRegisters.zero && low == kRegisters.zero &&
+           !op.immediate && !op.value;
+  if (op.value != shift || op.left != high || op.right != low) return false;
+  if (op.op == Op::kRor) return op.immediate && shift && high == low;
+  return op.op == Op::kExtractPair && !op.immediate;
+}
+
 // Reconstruct the encoding from the normalized transfer. The opcode
 // determines sign fill, preservation of the old destination, or zero fill.
 inline bool MatchesFieldTransfer(std::uint32_t word, const native::Operation& op) {
