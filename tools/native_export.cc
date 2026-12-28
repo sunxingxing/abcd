@@ -504,7 +504,8 @@ std::string ReadingState(Json& edge, std::span<const artifact::ReadingInput> inp
   const auto offset = edge.at("byte_offset").get<std::size_t>();
   auto available = [&](const auto& input) {
     return input.call_offset == offset &&
-           (input.evaluation == Evaluation::kImmutable || input.evaluation == Evaluation::kMemoryRead) &&
+           (input.evaluation == Evaluation::kImmutable || input.evaluation == Evaluation::kMemoryRead ||
+            input.evaluation == Evaluation::kRegisterRead) &&
            !input.expression.empty();
   };
   // One observed load can be separated from the transfer by an aliasing
@@ -521,13 +522,14 @@ std::string ReadingState(Json& edge, std::span<const artifact::ReadingInput> inp
     if (!text.empty()) text += ", ";
     text += "reg[" + std::to_string(input.reg) + "]:" + std::to_string(input.bits) + "=";
     const auto begin = text.size();
-    if (input.evaluation == Evaluation::kMemoryRead)
+    const bool at_definition = input.evaluation != Evaluation::kImmutable;
+    if (at_definition)
       text += "at(+" + std::to_string(input.definition_offset) + ", " + input.expression + ")";
     else text += input.expression;
     edge["pre_transfer_values"].push_back({{"register", input.reg},
         {"definition_bits", input.bits}, {"definition_offset", input.definition_offset},
         {"expression", text.substr(begin)}});
-    if (input.evaluation == Evaluation::kMemoryRead)
+    if (at_definition)
       edge["pre_transfer_values"].back()["evaluation"] = "definition";
   }
   return text;

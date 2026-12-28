@@ -64,6 +64,8 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("dynamic_merge", "cbz w1,1f\nmov w2,#7\nb 2f\n1: mov w2,#9\n2: mov x0,#8\nblr x3\nret") +
       Function("prepared_offset", "blr x3\nadd x0,x19,#24\nmov x19,#1\nmov w2,#7\nbl opaque\nret") +
       Function("mixed_offset", "blr x3\nadd x0,x19,x5\nmov w2,#7\nbl opaque\nret") +
+      Function("old_register", "mov w0,w8\nsub x1,x9,#16\nmov x8,#9\nmov x9,#4\nblr x10\nret") +
+      Function("joined_register", "cbz w3,1f\nmov w0,w8\nb 2f\n1: mov w0,w9\n2: mov w2,#7\nblr x10\nret") +
       Function("mutable_offset", "cbz w1,1f\nblr x3\nb 2f\n1: blr x4\n2: add x0,x19,#24\nmov w2,#7\nbl opaque\nret") +
       Function("expired", "mov x0,#9\nmov w2,#7\nblr x3\nbl opaque\nret") +
       Function("ambiguous", "cbz w1,1f\nmov w2,#7\nb 2f\n1: mov w2,#9\n2: mov x0,#8\nbl opaque\nret") +
@@ -218,7 +220,11 @@ void ReadingControl(const Tools& tools, bool big) {
           expired.find("[opaque], s, site=+12);\n") != string::npos &&
           expired_calls.front().at("pre_transfer_values").size() == 2 &&
           !expired_calls.back().contains("pre_transfer_values"), expired);
-  for (const auto* name : {"ambiguous", "mixed_offset", "mutable_offset"})
+  const auto old = body("old_register");
+  Require(old.find("reg[0]:32=at(+0, u32(s.x8)), reg[1]:64=at(+4, s.x9 - 16ull)") != string::npos, old);
+  const auto after_join = body("mutable_offset");
+  Require(after_join.find("reg[0]:64=at(+16, s.x19 + 24ull), reg[2]:32=7u") != string::npos, after_join);
+  for (const auto* name : {"ambiguous", "mixed_offset", "joined_register"})
     Require(body(name).find("pre-transfer state") == string::npos, body(name));
   Require(forwarded.find("const u64 x19_after_call1 = s.x19;") != string::npos &&
           forwarded.find("s.x2 = u32(x19_after_call1);") != string::npos &&

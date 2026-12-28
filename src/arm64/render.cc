@@ -2978,7 +2978,8 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
     } else if (op.RegisterMove(kRegisters.zero)) {
       if (binding && function.layout.scalars.ImmutableReadingOperand(binding->right))
         evaluation = Evaluation::kImmutable;
-      else if (state_only) continue;
+      else if (op.right != kRegisters.zero && op.right != op.dst)
+        evaluation = Evaluation::kRegisterRead;
       expression = binding && binding->right ? LocalRead(function, binding->right, bits)
                                               : Reg(op.right, bits);
     } else if (op.op == Op::kConstant && !op.symbolic_pc) {
@@ -3006,13 +3007,20 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
           scalars.ImmutableReadingOperand(binding->left) &&
           (op.immediate || scalars.ImmutableReadingOperand(binding->right)))
         evaluation = Evaluation::kImmutable;
+      else if (op.immediate && !op.symbolic_pc && op.GeneralData() &&
+               (op.op == Op::kAdd || op.op == Op::kSub) &&
+               native::ScalarBinding::PlainBinary(op, kRegisters))
+        evaluation = Evaluation::kRegisterRead;
       else if (state_only) continue;
+      // A mutable web may change by the transfer. Keep its local name
+      // under the original evaluation point, just like a physical read.
       native::PredicateCursor local(function, kRegisters);
       expression = Assignment(op, local, index, 0, nullptr, true);
       if (expression.empty()) evaluation = Evaluation::kAtDefinition;
       if (!expression.empty() && bits == 32) expression = "u32(" + expression + ")";
     }
-    if (state_only && evaluation != Evaluation::kImmutable && evaluation != Evaluation::kMemoryRead) continue;
+    if (state_only && evaluation != Evaluation::kImmutable && evaluation != Evaluation::kMemoryRead &&
+        evaluation != Evaluation::kRegisterRead) continue;
     origins.output.push_back({offset, point.Word(index) * 4, it->reg, bits, std::move(expression), evaluation});
   }
 }

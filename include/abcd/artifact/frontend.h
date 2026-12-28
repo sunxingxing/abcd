@@ -693,7 +693,7 @@ struct ReadingInput {
   std::size_t call_offset, definition_offset;
   unsigned reg, bits;
   std::string expression;
-  enum class Evaluation { kAtDefinition, kAfterReturn, kImmutable, kMemoryRead };
+  enum class Evaluation { kAtDefinition, kAfterReturn, kImmutable, kMemoryRead, kRegisterRead };
   Evaluation evaluation = Evaluation::kAtDefinition;
 };
 // Byte positions after the target and statement in this reading body.
