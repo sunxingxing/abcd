@@ -428,13 +428,14 @@ std::string ReadingArguments(Json& edge, const Json& callee,
 }
 
 // A caller can establish a group of slot values without a callable
-// interface. Only reuse immutable expressions, never replay a load or
-// attribute a read, return type or preservation guarantee to the target.
+// interface. A load denotes the observed result at its original site.
+// Never attribute a read, return type or preservation guarantee to the target.
 std::string ReadingState(Json& edge, std::span<const artifact::ReadingInput> inputs) {
   using Evaluation = artifact::ReadingInput::Evaluation;
   const auto offset = edge.at("byte_offset").get<std::size_t>();
   auto available = [&](const auto& input) {
-    return input.call_offset == offset && input.evaluation == Evaluation::kImmutable &&
+    return input.call_offset == offset &&
+           (input.evaluation == Evaluation::kImmutable || input.evaluation == Evaluation::kMemoryRead) &&
            !input.expression.empty();
   };
   // A single assignment already spells out the transfer in the body.
@@ -445,11 +446,16 @@ std::string ReadingState(Json& edge, std::span<const artifact::ReadingInput> inp
   for (const auto& input : inputs) {
     if (!available(input)) continue;
     if (!text.empty()) text += ", ";
-    text += "reg[" + std::to_string(input.reg) + "]:" + std::to_string(input.bits) +
-            "=" + input.expression;
+    text += "reg[" + std::to_string(input.reg) + "]:" + std::to_string(input.bits) + "=";
+    const auto begin = text.size();
+    if (input.evaluation == Evaluation::kMemoryRead)
+      text += "at(+" + std::to_string(input.definition_offset) + ", " + input.expression + ")";
+    else text += input.expression;
     edge["pre_transfer_values"].push_back({{"register", input.reg},
         {"definition_bits", input.bits}, {"definition_offset", input.definition_offset},
-        {"expression", input.expression}});
+        {"expression", text.substr(begin)}});
+    if (input.evaluation == Evaluation::kMemoryRead)
+      edge["pre_transfer_values"].back()["evaluation"] = "definition";
   }
   return text;
 }

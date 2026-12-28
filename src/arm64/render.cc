@@ -2977,7 +2977,9 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
       expression = Constant(op.value, bits);
       evaluation = Evaluation::kImmutable;
     } else if (op.ScalarOffsetRead()) {
-      if (state_only) continue;
+      // Only the result at this definition survives. Neither the base
+      // register nor the addressed bytes need remain unchanged.
+      evaluation = Evaluation::kMemoryRead;
       const auto delta = op.AccessDisplacement();
       const auto base = op.memory.stack ? string("s.sp")
           : binding && binding->right ? LocalRead(function, binding->right, 64) : Reg(op.left, 64);
@@ -3002,7 +3004,7 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
       if (expression.empty()) evaluation = Evaluation::kAtDefinition;
       if (!expression.empty() && bits == 32) expression = "u32(" + expression + ")";
     }
-    if (state_only && evaluation != Evaluation::kImmutable) continue;
+    if (state_only && evaluation != Evaluation::kImmutable && evaluation != Evaluation::kMemoryRead) continue;
     origins.output.push_back({offset, point.Word(index) * 4, it->reg, bits, std::move(expression), evaluation});
   }
 }
