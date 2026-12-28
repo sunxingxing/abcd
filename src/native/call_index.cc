@@ -126,6 +126,21 @@ std::optional<OpenTransfer> BindOpenTransfer(std::span<const Point> graph, std::
   return event;
 }
 
+bool ReadingOrigins::MatchesCall(std::span<const Point> graph, std::size_t site,
+                                 const artifact::ReadingCall& call, const RegisterRoles& roles) const {
+  // Share the physical transfer contract, not the adapter's proof. A
+  // reading may survive rejection of an unrelated executable step.
+  if (!BindOpenTransfer(graph, site, call, base, roles)) return false;
+  if (!call.function) return true;
+  // A resolved indirect call still reads its register. The local entry
+  // may additionally supply argument annotations, never a replacement PC.
+  if (*call.function >= functions.size() || !call.address) return false;
+  const auto& entry = functions[*call.function];
+  const auto* address = std::get_if<artifact::VirtualAddress>(&entry.start);
+  return address && address->value == call.address->value && !entry.preemptible &&
+         entry.name == call.symbol;
+}
+
 // Preserve the compact atomic for ordinary calls. A tagged slot refers to
 // one immutable, closed ABI proof and its facts, never to a mutable frame.
 // Pages and records are installed once and reclaimed with this call index.
@@ -1026,7 +1041,8 @@ void CallIndex::ReadControl(std::size_t index, const Flow& flow,
   // planner. Each opaque call observes the old state and kills all names.
   // The ABI suggests a register to observe after a normal response.
   // Its contents are unconstrained, including when the callee returns void.
-  ReadingOrigins origins{evidence.reading_inputs, evidence.reading_positions};
+  ReadingOrigins origins{evidence.reading_inputs, evidence.reading_positions,
+                         std::get<artifact::VirtualAddress>(functions_[index].start).value, functions_};
   layout.reading_origins = &origins;
   layout.reading_register = reading_.result;
   layout.scalars = PlanScalarJoins(flow, target_.roles, reading_, {}, {}, &layout);

@@ -4005,11 +4005,9 @@ native::Result Render(const native::StructuredFunction& function) {
           continue;
         }
         // The operand is read before BLR replaces LR, including BLR X30.
-        if (call->tail != (o.op == Op::kTailCall) ||
-            call->target_register != native::TransferOperands{o}.TargetRegister() ||
-            (!call->target_register && !call->function && !call->address))
+        if (!plan.reading_origins || !plan.reading_origins->MatchesCall(graph, i, *call, kRegisters))
           return Failure{offset, "inconsistent_reading_call", artifact::Stage::kRender};
-        if (plan.reading_origins && call->function)
+        if (call->function)
           DescribeReadingInputs(function, i, offset, *plan.reading_origins);
         body.append(indent + 2, ' ');
         body += call->tail ? "tail_transfer(" : "s = normal_return_of(";
@@ -4030,7 +4028,7 @@ native::Result Render(const native::StructuredFunction& function) {
         body += ", s, site=+";
         append_number(offset);
         body += ");";
-        if (plan.reading_origins && call->function)
+        if (call->function)
           plan.reading_origins->positions.push_back({
               offset, position, body.size(),
               static_cast<std::size_t>(call - plan.reading_calls.data()),

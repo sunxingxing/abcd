@@ -574,6 +574,10 @@ struct SubobjectUse {
 struct ReadingOrigins {
   std::vector<artifact::ReadingInput>& output;
   std::vector<artifact::ReadingCallPosition>& positions;
+  std::uint64_t base;
+  std::span<const artifact::Function> functions;
+  bool MatchesCall(std::span<const Point> graph, std::size_t site,
+                   const artifact::ReadingCall& call, const RegisterRoles& roles) const;
   std::vector<LocalArgument> producers{};
   std::uint32_t entry_indices = 0;
   struct EntryRecord {

@@ -1728,7 +1728,48 @@ void TestOpenControlReplay() {
       std::array<artifact::ReadingCall, 2> summary{call, {4, false, 30}};
       layout.reading_calls = std::span(summary).first(1);
       const native::StructuredFunction body{points, layout, points.size(), artifact::ByteOrder::kLittle};
+      CHECK(std::get<artifact::Failure>(arm64::Render(body)).reason == "inconsistent_reading_call");
+      artifact::RecoveryEvidence evidence;
+      artifact::Function entries[]{
+          {artifact::VirtualAddress{512}, artifact::Evidence::kDefinedFunction, "local", {}, {}}};
+      native::ReadingOrigins origins{evidence.reading_inputs, evidence.reading_positions, 256, entries};
+      layout.reading_origins = &origins;
       CHECK(std::holds_alternative<artifact::Source>(arm64::Render(body)));
+      const auto rejected = [&] {
+        CHECK(std::get<artifact::Failure>(arm64::Render(body)).reason == "inconsistent_reading_call");
+      };
+      summary[0].image_relative = true;
+      rejected();
+      summary[0] = call;
+      summary[0].function = 0;
+      summary[0].symbol = "local";
+      CHECK(std::get<artifact::Source>(arm64::Render(body)).text.find("normal_return_of(s.x30,") !=
+            std::string::npos);
+      entries[0].preemptible = true;
+      rejected();
+      entries[0].preemptible = false;
+      summary[0].symbol = "stale";
+      rejected();
+      summary[0].symbol = "local";
+      summary[0].function = 1;
+      rejected();
+      summary[0].function = 0;
+      points[0].operation->register_target = false;
+      points[0].operation->displacement = 256;
+      summary[0].target_register.reset();
+      CHECK(std::holds_alternative<artifact::Source>(arm64::Render(body)));
+      origins.base = 260;
+      rejected();
+      origins.base = 256;
+      entries[0].start = artifact::VirtualAddress{516};
+      rejected();
+      entries[0].start = artifact::VirtualAddress{512};
+      points[1].original_word = 2;
+      rejected();
+      points[1].original_word = 1;
+      points[0].operation->register_target = true;
+      points[0].operation->displacement = 0;
+      summary[0] = call;
       summary[0].target_register = 29;
       CHECK(std::get<artifact::Failure>(arm64::Render(body)).reason == "inconsistent_reading_call");
       summary[0] = call;
