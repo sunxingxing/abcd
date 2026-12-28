@@ -43,6 +43,31 @@ void Check(bool condition, int line) {
 #define CHECK(test) Check((test), __LINE__)
 
 void CallViews() {
+  {
+    // BLR X3; RET. A rejected neighbour has no adapter but still owns
+    // its address range. Test both sorted and reordered function tables.
+    constexpr std::uint8_t code[] = {0x60, 0, 0x3f, 0xd6, 0xc0, 3, 0x5f, 0xd6};
+    const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
+    for (bool reversed : {false, true}) {
+      for (auto start : {0xff8u, 0xffcu, 0x1000u, 0x1004u, 0x1008u}) {
+        artifact::Function functions[]{
+            {artifact::VirtualAddress{0x1000}, artifact::Evidence::kDefinedFunction, "caller", code, {}},
+            {artifact::VirtualAddress{start}, artifact::Evidence::kDefinedFunction, "other", code,
+             "function_range"}};
+        if (reversed) std::swap(functions[0], functions[1]);
+        const native::CallIndex index(functions, native::AddressModel::kFixed, target,
+                                      native::detail::Solve<abi::Aapcs64>);
+        artifact::RecoveryEvidence facts;
+        for (unsigned attempt = 0; attempt < 2; ++attempt) {
+          (void)index.Recover(reversed ? 1 : 0, nullptr, 0, {}, &facts);
+          CHECK(facts.CoversTerminalFaults() && !facts.reading.empty());
+          CHECK(facts.CanDispatchOpenEntry() == (start == 0xff8 || start == 0x1008));
+          (void)index.Recover(reversed ? 0 : 1, nullptr, 0, {}, &facts);
+          CHECK(!facts.CanDispatchOpenEntry());
+        }
+      }
+    }
+  }
   native::Point point;
   point.original_word = 17;
   {
@@ -1507,7 +1532,11 @@ void TestOpenControlReplay() {
     result.open_body = "adapter";
     CHECK(result.HasOpenRelation() && !proof.closed);
     CHECK(result.CoversTerminalFaults() && result.CoversOrderedMemory());
+    CHECK(!result.CanDispatchOpenEntry());
+    proof.unique_open_entry = true;
+    CHECK(result.CanDispatchOpenEntry());
     --proof.open_paths.ordered_fault_steps;
+    CHECK(!result.CanDispatchOpenEntry());
     CHECK(result.HasOpenRelation() && !result.CoversTerminalFaults() && !result.CoversOrderedMemory());
     proof.open_paths = complete;
     ++proof.open_paths.unresolved_local_exits;

@@ -578,6 +578,16 @@ const CallIndex::AddressEntry* CallIndex::FindAddress(Location key) const {
     return nullptr;
   return &*pos;
 }
+bool CallIndex::OwnsEntry(std::size_t index, Location key) const {
+  // Most images enumerate functions in address order. A sparse or
+  // reordered address domain must use the same lookup as direct calls.
+  if (index < addresses_.size() && addresses_[index].index == index) {
+    const auto& entry = addresses_[index];
+    return entry.location == key && !entry.ambiguous;
+  }
+  const auto* entry = FindAddress(key);
+  return entry && entry->index == index;
+}
 std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow,
                                          std::size_t guarded_site) const {
   const auto& fixups = functions_[index].calls;
@@ -597,8 +607,7 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow,
   const auto start = section
                          ? section->offset
                          : std::get<artifact::VirtualAddress>(address).value;
-  auto* caller = FindAddress({domain, start});
-  if (!caller || caller->index != index)
+  if (!OwnsEntry(index, {domain, start}))
     return Failure{flow.graph[flow.calls.front()].Word(flow.calls.front()) * 4,
                    "unverified_call_address", Stage::kControl};
   for (auto i : flow.calls) {
@@ -996,6 +1005,10 @@ void CallIndex::ReadControl(std::size_t index, const Flow& flow,
     auto adapter = target_.render({flow.graph, layout, flow.instructions, target_.data_order,
                                    nullptr, nullptr, &open});
     if (auto* source = std::get_if<Source>(&adapter)) {
+      // An unresolved register target can stop recovery before Resolve
+      // checks the caller. Local path evidence alone cannot bind an entry.
+      evidence.verification.unique_open_entry =
+          model_ == AddressModel::kFixed && OwnsEntry(index, {0, *layout.open_call_base});
       evidence.verification.open_control_verified = VerifyOpenControl(flow.graph, layout);
       evidence.verification.open_requests_verified = open.requests_verified;
       if (open.requests_verified && evidence.verification.open_control_verified) {

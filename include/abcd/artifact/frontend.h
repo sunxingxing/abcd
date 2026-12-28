@@ -678,6 +678,8 @@ struct SemanticVerification {
   bool open_control_verified = false;
   bool open_requests_verified = false;
   bool open_completions_verified = false;
+  // Ownership in the complete fixed image, including refused ranges.
+  bool unique_open_entry = false;
   OpenEntryEvidence open_entry{};
   OpenPathEvidence open_paths{};
 };
@@ -719,6 +721,9 @@ struct RecoveryEvidence {
     const auto& paths = verification.open_paths;
     return HasOpenRelation() && !paths.unresolved_local_exits &&
            paths.ordered_fault_steps == paths.memory_steps;
+  }
+  bool CanDispatchOpenEntry() const {
+    return verification.unique_open_entry && CoversTerminalFaults();
   }
 };
 

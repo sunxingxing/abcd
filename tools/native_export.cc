@@ -557,28 +557,28 @@ void DescribeHandler(Json& row, const artifact::ExceptionTable& table,
 // recursive chain. The environment owns any subsequent transfer.
 class OpenDispatch {
  public:
-  void Include(std::uint64_t address, std::size_t index) {
-    auto [it, inserted] = entries_.try_emplace(address, index);
-    if (!inserted) it->second.reset();
+  void Include(const artifact::RecoveryEvidence& facts, const artifact::Function& function,
+               const std::string& path) {
+    if (!facts.CanDispatchOpenEntry()) return;
+    const auto* address = std::get_if<artifact::VirtualAddress>(&function.start);
+    if (!address) return;
+    if (!count_)
+      body_ = "// Body for bool dispatch(RegisterState& s, Environment& env, u64 destination).\n"
+              "// True means one adapter ran. False leaves state untouched.\n"
+              "switch (destination) {\n";
+    ++count_;
+    // Separate function scopes isolate labels and terminal returns.
+    body_ += "case " + std::to_string(address->value) + "ull:\n"
+             "  [&]() -> void {\n#include \"" + path + "\"\n  }();\n  return true;\n";
   }
-  std::size_t Emit(std::string& body) const {
-    std::size_t count = 0;
-    for (const auto& [address, index] : entries_) {
-      if (!index) continue;
-      if (!count++)
-        body = "// Body for bool dispatch(RegisterState& s, Environment& env, u64 destination).\n"
-               "// True means one adapter ran. False leaves state untouched.\n"
-               "switch (destination) {\n";
-      // Separate function scopes isolate labels and terminal returns.
-      body += "case " + std::to_string(address) + "ull:\n"
-              "  [&]() -> void {\n#include \"function_" + std::to_string(*index) +
-              ".open.inc\"\n  }();\n  return true;\n";
-    }
-    if (count) body += "default: return false;\n}\n";
-    return count;
+  std::size_t Count() const { return count_; }
+  std::string Finish() && {
+    body_ += "default: return false;\n}\n";
+    return std::move(body_);
   }
  private:
-  std::map<std::uint64_t, std::optional<std::size_t>> entries_;
+  std::string body_;
+  std::size_t count_ = 0;
 };
 
 bool Write(const std::filesystem::path& path, const std::string& value,
@@ -765,6 +765,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               row["open_adapter"]["resume_protocol"] = {
                   {"call", "assumed_link_on_true"}, {"call_with_resume", "check_destination_each_visit"},
                   {"mismatch", "redirect_and_exit"}};
+            open_dispatch.Include(facts, f, path);
             const auto& prefix = facts.verification.open_entry;
             const auto& paths = facts.verification.open_paths;
             const bool related = facts.HasOpenRelation();
@@ -799,8 +800,6 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                          {"nonempty_store_prefixes", paths.store_prefixes},
                                          {"unresolved_instructions", paths.unresolved_local_exits}};
               if (facts.CoversTerminalFaults()) {
-                if (const auto* address = std::get_if<artifact::VirtualAddress>(&f.start))
-                  open_dispatch.Include(address->value, entries.size());
                 // Conditional on the same dynamic environment and ordered
                 // memory primitives. No successful-access premise here.
                 boundary["terminal_fault_relation"] = {
@@ -1177,9 +1176,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         report["coverage"] = description.coverage;
         if (file.CheckUnchanged()) return fail("input_changed");
         auto manifest = report;
-        std::string dispatch;
-        if (const auto count = open_dispatch.Emit(dispatch)) {
-          if (!Write(*output / "open_dispatch.inc", dispatch)) return fail("write_open_dispatch");
+        if (const auto count = open_dispatch.Count()) {
+          if (!Write(*output / "open_dispatch.inc", std::move(open_dispatch).Finish()))
+            return fail("write_open_dispatch");
           manifest["open_dispatch"] = {{"path", "open_dispatch.inc"}, {"entries", count},
                                        {"scope", "fixed_image_exact_entry"}, {"miss", "unchanged_state"},
                                        {"hit", "one_open_adapter"}};
