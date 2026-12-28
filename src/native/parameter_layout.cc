@@ -1246,6 +1246,38 @@ static void PlanLoadedFields(const Flow& flow, const RegisterRoles& roles, Contr
   });
   std::size_t kept = 0;
   for (std::size_t first = 0; first < uses.size();) {
+    const auto definition = uses[first].definition;
+    if (definition && !layout.scalars.bindings[definition - 1].initialize) {
+      // A mutable local shares a layout, never a captured address. Check
+      // every interval before publishing any member of this record.
+      auto next = first;
+      bool conflict = false, distinct = false, read = false;
+      while (next < uses.size() && uses[next].definition == definition) {
+        const auto& current = operation(uses[next]);
+        read |= current.op == Op::kLoad;
+        if (next != first) {
+          const auto& previous = operation(uses[next - 1]);
+          const auto offset = previous.AccessDisplacement();
+          if (current.AccessDisplacement() == offset)
+            conflict |= current.memory.bits != previous.memory.bits;
+          else {
+            distinct = true;
+            conflict |= current.AccessDisplacement() < offset + previous.memory.bits / 8;
+          }
+        }
+        ++next;
+      }
+      if (!conflict && distinct && read) {
+        for (auto i = first; i != next; ++i) {
+          layout.scalars.bindings[uses[i].site].loaded_field = true;
+          if (i == first || operation(uses[i]).AccessDisplacement() !=
+                                operation(uses[kept - 1]).AccessDisplacement())
+            uses[kept++] = uses[i];
+        }
+      }
+      first = next;
+      continue;
+    }
     const auto& op = operation(uses[first]);
     const auto offset = op.AccessDisplacement();
     auto end = offset + op.memory.bits / 8;
@@ -1268,7 +1300,6 @@ static void PlanLoadedFields(const Flow& flow, const RegisterRoles& roles, Contr
     }
     // Site order selects useful names, never a reaching-store proof.
     // A lone save/restore of the same ABI register adds no local role.
-    const auto definition = uses[first].definition;
     const bool save_pair = !definition && next - first == 2 && op.memory.bits == 64 &&
         (op.dst == roles.link || (op.dst >= roles.first_preserved && op.dst <= roles.last_preserved)) &&
         op.dst == operation(uses[first + 1]).dst;
@@ -1368,9 +1399,15 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     }
     if (!access.right) continue;
     auto& source = bindings[access.right - 1];
-    if (!source.initialize || source.reuse_name ||
-        source.destination != access.right || source.inline_next) continue;
+    if (source.reuse_name || source.destination != access.right || source.inline_next) continue;
     const auto& op = *flow.graph[site].operation;
+    if (!source.initialize) {
+      if (op.memory.mode == AddressMode::kOffset && op.PlainFieldTransfer() &&
+          !op.memory.discard_result &&
+          MemoryRange::Project(op.AccessDisplacement(), op.TransferSequence()))
+        reading.loaded_fields.push_back({access.right, site});
+      continue;
+    }
     // A captured frame address has the same immutable SSA lifetime as
     // a loaded pointer. It does not follow subsequent SP adjustments.
     const auto& producer = *flow.graph[access.right - 1].operation;

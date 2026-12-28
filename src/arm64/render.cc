@@ -2043,9 +2043,15 @@ string NamedResult(const native::StatefulPlan& plan, const string& value,
 
 // Use the same proven address at the transfer and in a historical call
 // observation. A proposed record can still have failed overlap validation.
-string ReadingField(const native::ControlLayout& plan, const native::ScalarBinding& binding,
+string ReadingField(const native::StructuredFunction& function, const native::ScalarBinding& binding,
                     const Operation& op) {
-  if (binding.loaded_field) return LoadedFieldName(binding.right, op);
+  const auto& plan = function.layout;
+  if (binding.loaded_field) {
+    if (!op.memory.stack && binding.right && !plan.scalars.bindings[binding.right - 1].initialize)
+      return "LocalRecord" + to_string(binding.right) + "{" + LocalRead(function, binding.right, 64) +
+             "}." + FieldIdentifier(op.AccessDisplacement());
+    return LoadedFieldName(binding.right, op);
+  }
   if (binding.response_field) {
     const auto* fields = plan.reading_origins->ResponseFields(
         binding.right - plan.scalars.bindings.size() - 1);
@@ -2120,7 +2126,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                               ? plan.scalars.PairOperand(site, op.left) : nullptr;
   // Reading fields already carry the address. Only fixed, non-indexed
   // scalar accesses receive this proof, so no writeback needs the base.
-  auto field_name = binding && plan.reading_origins ? ReadingField(plan, *binding, op) : string{};
+  auto field_name = binding && plan.reading_origins ? ReadingField(function, *binding, op) : string{};
   const bool reading_field = !field_name.empty();
   auto origin = reading_field ? string{}
                 : array && (selection || (plan.shared_elements & (1u << input))) ? EntryElement(input, selection)
@@ -3034,7 +3040,7 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
       const auto location = [&] {
         if (binding) {
           if (binding->reading_subscript) return ReadingElement(function, index, *binding, op);
-          auto field = ReadingField(function.layout, *binding, op);
+          auto field = ReadingField(function, *binding, op);
           if (!field.empty()) return field;
         }
         auto base = op.memory.stack ? string("s.sp")
@@ -3596,7 +3602,8 @@ native::Result Render(const native::StructuredFunction& function) {
   ArgumentArrays argument_arrays;
   auto emit_view = [&](std::size_t site, const native::FrameAccess* slot = nullptr) {
     const auto definition = graph[site].Word(site) * 4;
-    if (plan.reading_origins && plan.scalars.bindings[site].repeated_address) {
+    if (plan.reading_origins && plan.scalars.bindings[site].initialize &&
+        plan.scalars.bindings[site].repeated_address) {
       const auto& fields = plan.reading_origins->loaded_fields;
       auto it = std::ranges::lower_bound(fields, site + 1, {}, &native::ReadingOrigins::LoadedField::definition);
       for (; it != fields.end() && it->definition == site + 1; ++it) {
@@ -3760,11 +3767,24 @@ native::Result Render(const native::StructuredFunction& function) {
     return Source{std::move(body), count};
   }
   if (plan.reading_origins) {
-    for (const auto& field : plan.reading_origins->loaded_fields) {
-      if (field.definition) break;
-      const auto& op = *graph[field.site].operation;
-      emit("  constexpr abcd::native::GuestStackSlot<" + to_string(op.memory.bits) + "> " +
-           LoadedFieldName(0, op) + "{" + to_string(op.AccessDisplacement()) + "ull};\n");
+    const auto& fields = plan.reading_origins->loaded_fields;
+    for (std::size_t i = 0; i < fields.size();) {
+      const auto definition = fields[i].definition;
+      if (!definition) {
+        const auto& op = *graph[fields[i++].site].operation;
+        emit("  constexpr abcd::native::GuestStackSlot<" + to_string(op.memory.bits) + "> " +
+             LoadedFieldName(0, op) + "{" + to_string(op.AccessDisplacement()) + "ull};\n");
+      } else if (plan.scalars.bindings[definition - 1].initialize) {
+        ++i;
+      } else {
+        string record = "  struct LocalRecord" + to_string(definition) + " {\n    u64 address;\n";
+        do {
+          const auto& op = *graph[fields[i++].site].operation;
+          record += "    ";
+          AppendField(record, op.memory.bits, op.AccessDisplacement(), true);
+        } while (i < fields.size() && fields[i].definition == definition);
+        emit(record + "  };\n");
+      }
     }
     for (const auto& record : plan.reading_origins->records) {
       const auto id = to_string(record.reg);

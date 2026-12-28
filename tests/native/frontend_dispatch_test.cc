@@ -1125,6 +1125,12 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("narrow_target", "ldr w8,[sp,#16]\nblr x8\nret") +
       Function("copy_record", "mov x8,x1\nldr w0,[x1,#4]\nmov x1,x5\nmov x9,x8\n"
                "str w0,[x9,#8]\nblr x3\nldr w2,[x9,#8]\nret") +
+      Function("node_walk", "ldr x8,[x1]\nmov x19,x8\n1: ldr w0,[x19]\n"
+               "ldr x19,[x19,#16]\ncbnz x19,1b\nblr x3\nret") +
+      Function("node_overlap", "ldr x8,[x1]\nmov x19,x8\n1: ldr w0,[x19,#20]\n"
+               "ldr x19,[x19,#16]\ncbnz x19,1b\nblr x3\nret") +
+      Function("node_single", "ldr x8,[x1]\nmov x19,x8\n1: ldr x19,[x19,#16]\n"
+               "cbnz x19,1b\nblr x3\nret") +
       Function("loop_record", "mov x8,x1\nldr w0,[x1,#4]\n1: mov x9,x8\nmov x8,x9\n"
                "cbnz w4,1b\nstr w0,[x8,#8]\nblr x3\nret") +
       Function("narrow_record", "ldr w0,[x1,#4]\nmov w8,w1\nstr w0,[x8,#8]\nblr x3\nret") +
@@ -1844,6 +1850,56 @@ int main() {
           bases.find("base_x20_after_call1{s.x20};") != string::npos &&
           bases.find("base_x19_after_call1.field_8.store_le") != string::npos &&
           bases.find("base_x20_after_call1.field_16.store_le") != string::npos, bases);
+  const auto walk = read_view("node_walk");
+  Require(walk.find("struct LocalRecord") != string::npos &&
+          walk.find("}.field_0.load_le(s)") != string::npos &&
+          walk.find("}.field_16.load_le(s)") != string::npos, walk);
+  Write("node_walk.cc", R"(
+#include "abcd/native/guest_field.h"
+using u32 = unsigned;
+using u64 = unsigned long long;
+static unsigned step;
+static bool fault;
+struct State {
+  u64 x0=0, x1=32, x3=7, x8=0, x19=0, x30=9;
+  template<unsigned bits> u64 load_le(u64 address, bool stack, bool tagged) {
+    constexpr u64 addresses[]{32,128,144,512,528};
+    constexpr u64 data[]{128,41,512,42,0};
+    if (stack || !tagged || step >= 5 || address != addresses[step] ||
+        bits != (step % 2 ? 32 : 64)) throw 1;
+    if (fault && step == 4) throw 2;
+    return data[step++];
+  }
+};
+State normal_return_of(u64 target, State s, unsigned at) {
+  if (step != 5 || target != 7 || at != 20 || s.x0 != 42 || s.x19 != 0) throw 3;
+  ++step;
+  return s;
+}
+void return_to(u64 target, State) {
+  if (step != 6 || target != 9) throw 4;
+  ++step;
+}
+void run(State s) {
+  unsigned site;
+)" + walk + R"(
+}
+int main() {
+  run({});
+  if (step != 7) return 1;
+  step = 0;
+  fault = true;
+  try { run({}); } catch (int code) { return code != 2 || step != 4; }
+  return 2;
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "node_walk.cc", "-o", "node_walk.o"});
+  RunChecked({compiler, "node_walk.o", "-o", "node_walk"});
+  RunChecked({"./node_walk"});
+  for (auto name : {"node_overlap", "node_single"}) {
+    const auto raw = read_view(name);
+    Require(raw.find("struct LocalRecord") == string::npos, raw);
+  }
   const auto entry_elements = read_view("entry_elements");
   Require(entry_elements.find("GuestArray<32> entry0_elements32{object0.address}") != string::npos &&
           entry_elements.find("entry0_elements32[u32(s.x1)].load_le(s)") != string::npos &&
