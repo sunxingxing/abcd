@@ -4405,6 +4405,21 @@ native::Result Render(const native::StructuredFunction& function) {
                      "{" + Reg(output.reg, 64) + "};\n");
               } else {
                 emit_copy(name, Reg(output.reg, output.bits), output.inline_observation ? output.bits : 0);
+                const auto& prior = origins.prior_observations;
+                if (output.inline_observation && index < prior.size() && prior[index].writer) {
+                  const auto site = prior[index].writer - 1;
+                  const auto first = prior[index].first_call - 1;
+                  const auto& writer = *graph[site].operation;
+                  body.pop_back();  // append to the observation, never substitute the old value
+                  body += " // if x" + to_string(output.reg) + " preserved across all calls from +";
+                  append_number(graph[first].Word(first) * 4);
+                  body += ": ";
+                  if (output.bits == 32 || writer.bits == 32) body += "low 32 bits of ";
+                  body += writer.op == Op::kLoad ? "load result" : "x" + to_string(writer.right);
+                  body += " at +";
+                  append_number(graph[site].Word(site) * 4);
+                  body += '\n';
+                }
               }
             }
         }

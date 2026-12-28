@@ -610,6 +610,11 @@ struct ReadingOrigins {
   // Dense secondary SSA names, not architectural register numbers.
   // Materialized only when a normal-edge observation has field accesses.
   std::vector<artifact::AddressMembers> response_fields{};
+  // Reading-only conditional relationships. Neither a use nor a preservation proof.
+  struct PriorObservation {
+    std::uint32_t writer = 0, first_call = 0;  // one-based sites
+  };
+  std::vector<PriorObservation> prior_observations{};
   // One representative access per named field, keyed by the physical
   // pointer definition. Zero denotes an SP-relative addressing recipe,
   // never a captured pointer. Reloads never share a value definition.

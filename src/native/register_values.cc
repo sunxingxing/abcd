@@ -3800,7 +3800,32 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   };
   // Output references require full-width lvalues, even when every scalar
   // definition reaching the same Phi is narrow. Name each live web once.
+  // Match the two append-only streams before discarding dead intermediate
+  // responses. A different SSA input (including a Phi) ends the chain.
+  auto edge = response_inputs.begin();
+  struct History {
+    Id response = 0;
+    ReadingOrigins::PriorObservation prior{};
+  };
+  std::array<History, 32> history{};
   for (auto result : results) {
+    auto& chain = history[result.reg];
+    if (edge != response_inputs.end() && edge->first == result.definition) {
+      const auto prior = (edge++)->second;
+      if (chain.response != prior) {
+        chain.prior = {};
+        const auto& value = info[prior];
+        if (!value.count && value.first < result.site && !value.auxiliary_response &&
+            plan[value.first].destination == prior) {
+          const auto& writer = *flow_.graph[value.first].operation;
+          if (writer.dst == result.reg &&
+              (writer.ScalarOffsetRead() || (writer.RegisterMove(roles_.zero) &&
+               writer.right != roles_.zero && writer.right != result.reg)))
+            chain.prior = {value.first + 1, result.site + 1};
+        }
+      }
+      chain.response = result.definition;
+    } else chain = {};
     if (info[result.definition].demand == Demand::kDead) continue;
     auto& group = web(result.definition);
     if (group.storage == Storage::kState) continue;
@@ -3821,6 +3846,15 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (!group.forwarded && group.scaled_word && group.stored_word && !group.wide_read)
         result.bits = 32;
       else result.scalar_observation = true;
+    }
+    if (origins && chain.prior.writer && !result.joined_reply && result.definition > plan.size()) {
+      const auto index = result.definition - plan.size() - 1;
+      auto& prior = origins->prior_observations;
+      if (prior.size() <= index) prior.resize(index + 1);
+      prior[index] = chain.prior;
+      // Later responses retain independent values. Explain a single
+      // uninterrupted origin only once, even in an unrolled loop.
+      chain.prior = {};
     }
     projection.call_outputs.push_back(result);
     changed = true;

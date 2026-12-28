@@ -1659,6 +1659,9 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("reply_compare", "blr x3\ncmp w21,#8\nb.hs 1f\nmov w0,w21\n1: ret") +
       Function("reply_update", "1: blr x3\nadd w20,w20,#7\nsub x21,x21,x4\ncbnz w0,1b\nret") +
       Function("update_argument", "mov w20,#11\n1: mov w1,w20\nblr x3\nadd w20,w20,#7\ncbnz w0,1b\nret") +
+      Function("saved_chain", "mov w19,w1\nldr x20,[x2]\nblr x3\nblr x4\nadd x0,x0,x19\nadd x0,x0,x20\neor x0,x0,x20\nret") +
+      Function("repeated_chain", "mov x19,x1\nblr x3\nadd x0,x0,x19\nblr x4\nadd x0,x0,x19\nret") +
+      Function("changed_chain", "mov x19,x1\nblr x3\nadd x0,x0,x19\nadd x19,x19,#1\nblr x4\nadd x0,x0,x19\nret") +
       Function("result_join", "cbz w1,1f\nblr x3\nb 2f\n1: mov w19,#5\n2: mov w0,w19\nret") +
       Function("wide_join", "cbnz w1,1f\nmov w19,#5\nb 2f\n1: blr x3\n2: mov x0,x19\nret") +
       Function("result_unknown", "cbz w1,1f\nblr x3\n1: mov w0,w19\nret") +
@@ -2391,6 +2394,15 @@ int main() {
   const auto comparison = read_view("reply_compare");
   const auto update = read_view("reply_update");
   const auto carried = read_view("update_argument");
+  const auto chain = read_view("saved_chain");
+  Require(chain.find("s.x19; // if x19 preserved across all calls from +8: low 32 bits of x1 at +0") != string::npos &&
+          chain.find("s.x20; // if x20 preserved across all calls from +8: load result at +4") != string::npos, chain);
+  const auto repeated_chain = read_view("repeated_chain");
+  Require(repeated_chain.find("x19_after_call2 = s.x19; // if x19 preserved") != string::npos &&
+          repeated_chain.find("x19_after_call4 = s.x19;\n") != string::npos, repeated_chain);
+  const auto changed = read_view("changed_chain");
+  Require(changed.find("s.x19; // if x19 preserved across all calls from +4") != string::npos &&
+          changed.find("x19_after_call5 = s.x19;\n") != string::npos, changed);
   const auto joined_result = read_view("result_join");
   Require(joined_result.find("u64 joined_x19_") != string::npos &&
           joined_result.find("s.x0 = u32(joined_x19_") != string::npos, joined_result);
