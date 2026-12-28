@@ -61,6 +61,10 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("kill_input", "mov w2,#5\nblr x3\nbl sum_leaf\nret") +
       Function("merge_input", "blr x3\ncbz w1,1f\nmov w2,#3\nb 2f\n1: mov w2,#7\n2: bl sum_leaf\nret") +
       Function("forward_input", "blr x3\nmov w2,w19\nbl sum_leaf\nret") +
+      Function("offset_input", "blr x3\nadd w2,w19,#7\nbl sum_leaf\nret") +
+      Function("latest_offset", "blr x3\nblr x4\nsub x2,x20,x21\nbl wide_leaf\nret") +
+      Function("replace_offset", "blr x3\nmov x19,#11\nadd w2,w19,#7\nbl sum_leaf\nret") +
+      Function("merge_offset", "cbz w6,1f\nblr x3\nb 2f\n1: blr x4\n2: add w2,w19,#7\nbl sum_leaf\nret") +
       Function("replace_input", "blr x3\nmov x19,#11\nmov w2,w19\nbl sum_leaf\nret") +
       Function("repeat_input", "blr x3\nblr x4\nmov w2,w19\nbl sum_leaf\nret") +
       Function("join_input", "cbz w6,1f\nblr x3\nb 2f\n1: blr x4\n2: mov w2,w19\nbl sum_leaf\nret") +
@@ -102,9 +106,16 @@ void ReadingControl(const Tools& tools, bool big) {
           forwarded.find("s.x2 = u32(x19_after_call1);") != string::npos &&
           forwarded.find(", u32(x19_after_call1)), s, site=+8);") != string::npos, forwarded);
   const auto repeated = body("repeat_input");
+  const auto offset = body("offset_input");
+  Require(offset.find("const u64 x19_after_call1 = s.x19;") != string::npos &&
+          offset.find("u32(x19_after_call1) + 7u") != string::npos, offset);
+  const auto latest = body("latest_offset");
+  Require(latest.find("x20_after_call2 - x21_after_call2") != string::npos &&
+          latest.find("x20_after_call1") == string::npos &&
+          latest.find("x21_after_call1") == string::npos, latest);
   Require(repeated.find("x19_after_call1") == string::npos &&
           repeated.find(", u32(x19_after_call2)), s, site=+12);") != string::npos, repeated);
-  for (const auto name : {"replace_input", "join_input"}) {
+  for (const auto name : {"replace_input", "join_input", "replace_offset", "merge_offset"}) {
     const auto text = body(name);
     Require(text.find("x19_after_call") == string::npos, text);
   }

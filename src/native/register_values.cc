@@ -3281,6 +3281,13 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     auto name_input = [&](Id id, bool arithmetic_only = false) {
       if (id <= zero) return;
       auto& value = info[id];
+      // A secondary observation belongs to the call's normal edge. Its
+      // producer has no scalar destination for this register. Nominate the
+      // observation itself, never a pre-call definition or a Phi input.
+      if (arithmetic_only && value.auxiliary_response && !value.count) {
+        web(id).forwarded = true;
+        return;
+      }
       if (value.count || value.queued || value.first == absent || value.demand == Demand::kDead ||
           plan[value.first].destination != id) return;
       const auto& source = *flow_.graph[value.first].operation;
@@ -3474,16 +3481,13 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const auto& binding = plan[value.first];
       if (binding.destination == slot.definition && !producer.flags &&
           (binding.left > zero || binding.right > zero || binding.accumulator > zero) &&
-          LocalInputs(producer, roles_) && can_initialize())
+          LocalInputs(producer, roles_) &&
+          (can_initialize() ||
+           // A direct normal-edge observation already supports prologue
+           // storage across labels. Do not require an inline initializer.
+           (producer.RegisterMove(roles_.zero) && binding.right > zero &&
+            info[binding.right].auxiliary_response)))
         name_operands(binding);
-      // A copy may forward a secondary observation of a normal return.
-      // Never substitute a pre-call register or a merged response.
-      if (!observations || !producer.RegisterMove(roles_.zero) || producer.right >= roles_.size ||
-          !(observations & (std::uint32_t{1} << producer.right))) continue;
-      const auto source = binding.right;
-      if (source > zero && !info[source].count && info[source].first < plan.size() &&
-          flow_.graph[info[source].first].operation->op == Op::kCall)
-        web(source).forwarded = true;
     }
     while (!work.empty()) {
       const auto site = info[work.back()].first;
@@ -4541,13 +4545,16 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       pure = false;
       continue;
     }
+    std::uint32_t operands = 0;
     for (unsigned j = 0; j < inputs->count; ++j) {
       const auto reg = inputs->inputs[j];
       if (reg >= roles.size) return {};
       const auto input = std::uint32_t{1} << reg;
-      repeated_reads |= consumed & input;
-      consumed |= input;
+      repeated_reads |= operands & input;
+      operands |= input;
     }
+    repeated_reads |= consumed & operands;
+    consumed |= operands;
     if (layout && layout->reading_origins && inputs->count >= 2) {
       const auto a = inputs->inputs[0], b = inputs->inputs[1];
       if (a == layout->reading_register || b == layout->reading_register)
@@ -4558,13 +4565,17 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       scaled_words |= std::uint32_t{1} << op.left;
     pure &= op.dst == convention.result;
     const auto bit = std::uint32_t{1} << op.dst;
-    if (layout && layout->reading_origins && op.RegisterMove(roles.zero) && op.right < roles.size) {
-      copied_registers |= bit;
-      if (op.bits == 64) copied_inputs |= std::uint32_t{1} << op.right;
+    // Reuse the validated operand mask. Only a reaching SSA definition
+    // can later nominate an observation for a particular call slot.
+    if (local_inputs && !op.flags && (bit & convention.inputs)) forwarded |= operands;
+    if ((indirect_targets || (layout && layout->reading_origins)) &&
+        op.RegisterMove(roles.zero) && op.right < roles.size) {
+      if (indirect_targets && (bit & convention.inputs)) forwarded |= std::uint32_t{1} << op.right;
+      if (layout && layout->reading_origins) {
+        copied_registers |= bit;
+        if (op.bits == 64) copied_inputs |= std::uint32_t{1} << op.right;
+      }
     }
-    if ((local_inputs || indirect_targets) && (bit & convention.inputs) && op.RegisterMove(roles.zero) &&
-        op.right < roles.size)
-      forwarded |= std::uint32_t{1} << op.right;
     repeated |= written & bit;
     written |= bit;
   }
