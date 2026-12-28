@@ -8926,6 +8926,36 @@ std::string CompactMemoryText(std::string text) {
   return text;
 }
 
+void TestReorderedComparisonScope() {
+  using Kind = native::LayoutRange::Kind;
+  std::array<native::Point, 3> graph{};
+  auto& compare = graph[0].operation.emplace(Op::kSub, 32, arm64::kRegisters.zero, 8);
+  compare.flags = compare.immediate = true;
+  compare.value = 13;
+  graph[1].operation.emplace(Op::kConditional, 64).condition = 2;
+  graph[2].operation.emplace(Op::kLoad, 32, 8, 0).memory.bits = 32;
+  native::ControlLayout layout;
+  layout.points.resize(graph.size());
+  layout.scalars.bindings.resize(graph.size());
+  layout.scalars.bindings[0].left = 3;
+  auto& load = layout.scalars.bindings[2];
+  load.destination = 3;
+  auto proven = [&] {
+    native::PlanLocalDeclarations(layout, graph, arm64::kRegisters);
+    const native::StructuredFunction body{graph, layout, graph.size(), artifact::ByteOrder::kLittle};
+    return native::PredicateCursor(body, arm64::kRegisters).Inputs(1).arithmetic_site == 1;
+  };
+  layout.ranges = {{Kind::kBlock, 2, 3}, {Kind::kBlock, 0, 2}};
+  CHECK(proven() && load.initialize);
+  // A local alone cannot prove the use still follows its initializer.
+  load.local = true;
+  std::swap(layout.ranges[0], layout.ranges[1]);
+  CHECK(!proven() && !load.initialize);
+  layout.ranges = {{Kind::kBeginScope}, {Kind::kBlock, 2, 3},
+                   {Kind::kEndScope}, {Kind::kBlock, 0, 2}};
+  CHECK(!proven() && !load.initialize);
+}
+
 void TestLoopComparisonScope() {
   std::array<native::Point, 5> graph{};
   graph[0].operation.emplace(Op::kLoad, 32, 8, 0).memory.bits = 32;
@@ -12494,6 +12524,7 @@ int main(int argc, char** argv) {
   TestFlagEncodings();
   TestRanges();
   TestScalarReaderChains();
+  TestReorderedComparisonScope();
   TestLoopComparisonScope();
   TestLoopPublications();
   TestLoopResultPredicate();

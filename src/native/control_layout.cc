@@ -1592,7 +1592,11 @@ PredicateProof::FlagInputs PredicateProof::Resolve(std::size_t site, bool branch
       if (input.inline_next || input.selected || input.dead || input.direct_return) return false;
       if (input.local || input.initialize) {
         if (repeat) needs_body = true;
-        return (!repeat || allow_body_local) && name <= i && !input.entry_value &&
+        // A rotated block can precede its producer in the binary. PlaceLocals
+        // proves a unique initializer visible at every use in emission order.
+        // A raw local without that witness still requires physical order.
+        const bool placed = input.initialize && input.destination == name && !layout.ranges.empty();
+        return (!repeat || allow_body_local) && (name <= i || placed) && !input.entry_value &&
                (!input.reuse_name || graph[name - 1].operation->op == Op::kConstant) &&
                (!input.destination || input.destination == name);
       }
