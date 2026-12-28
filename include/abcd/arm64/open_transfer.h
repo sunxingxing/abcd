@@ -9,7 +9,8 @@
 namespace abcd::arm64 {
 // These are the only state operations of the external request. The ordinary
 // terminal shares the entire state and continues only on normal completion.
-// A tail consumes the target directly and never returns to this function.
+// Both transfers snapshot the target before sharing the register file.
+// A tail leaves the link untouched and never resumes in this function.
 enum class RequestStep { kCapture, kPublishLink, kInvokeOnState, kTailOnState };
 // The two terminal primitives have no catch or state restoration. An
 // environment stop is a terminal observation, never a synthetic return.
@@ -35,7 +36,7 @@ constexpr bool ValidRequestOrder(std::span<const RequestStep> steps, bool tail) 
         terminal = true;
         break;
       case RequestStep::kTailOnState:
-        if (!tail || captured || linked || !tail_exit.Matches(ir::CallTransfer::kTail)) return false;
+        if (!tail || !captured || linked || !tail_exit.Matches(ir::CallTransfer::kTail)) return false;
         terminal = true;
         break;
       default: return false;
@@ -45,7 +46,7 @@ constexpr bool ValidRequestOrder(std::span<const RequestStep> steps, bool tail) 
 }
 inline constexpr RequestStep ordinary_request[] = {
     RequestStep::kCapture, RequestStep::kPublishLink, RequestStep::kInvokeOnState};
-inline constexpr RequestStep tail_request[] = {RequestStep::kTailOnState};
+inline constexpr RequestStep tail_request[] = {RequestStep::kCapture, RequestStep::kTailOnState};
 static_assert(ValidRequestOrder(ordinary_request, false));
 static_assert(ValidRequestOrder(tail_request, true));
 

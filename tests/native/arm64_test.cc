@@ -1854,6 +1854,10 @@ void TestOpenControlReplay() {
     static_assert(!arm64::ValidRequestOrder(repeated, false));
     static_assert(!arm64::ValidRequestOrder(arm64::ordinary_request, true));
     static_assert(!arm64::ValidRequestOrder(arm64::tail_request, false));
+    constexpr arm64::RequestStep borrowed[]{kTailOnState};
+    constexpr arm64::RequestStep clobbered[]{kCapture, kPublishLink, kTailOnState};
+    static_assert(!arm64::ValidRequestOrder(borrowed, true));
+    static_assert(!arm64::ValidRequestOrder(clobbered, true));
     using R = arm64::ResumeStep;
     constexpr R premature[]{R::kRequest, R::kCaptureDestination, R::kStop,
                             R::kContinueAtLink, R::kRedirect, R::kExit};

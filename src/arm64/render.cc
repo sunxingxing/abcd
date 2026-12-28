@@ -3654,7 +3654,9 @@ native::Result Render(const native::StructuredFunction& function) {
   string return_statement =
       plan.scalars.result_storage_bits ? "return result;\n" : "return;\n";
   if (!plan.reading_calls.empty()) return_statement = "return_to(s.x30, s);\n";
-  if (plan.open_call_base) return_statement = "return env.return_to(s, s.x30);\n";
+  // Even a const-reference observer must receive a value independent of
+  // the register file it can mutate during the same event.
+  if (plan.open_call_base) return_statement = "return env.return_to(s, u64(s.x30));\n";
   native::CallSiteCursor call_sites(plan.reading_calls);
   OpenStateChecks state_checks(open && plan.open_call_base && plan.scalars.bindings.empty() &&
                          plan.frame.accesses.empty() && plan.address_uses.empty() &&
@@ -4211,7 +4213,7 @@ native::Result Render(const native::StructuredFunction& function) {
                     // The event supplies the actual destination. The callback
                     // can legally destroy X30 before transferring control.
                     declarations +=
-                        "  const auto resume_call = [](auto& context, auto& state, u64 pc, u64 target) -> bool {\n"
+                        "  const auto resume_call = [](auto& context, auto& state, const u64 pc, const u64 target) -> bool {\n"
                         "    if constexpr (requires { context.call_with_resume(state, pc, target); }) {\n";
                     for (auto action : resume_steps) {
                       switch (action) {
@@ -4244,10 +4246,8 @@ native::Result Render(const native::StructuredFunction& function) {
                   emit("  }\n");
                 } else {
                   ++forwarded_tails;
-                  begin_address_line("  return env.tail(s, ", event->pc);
-                  body += ", ";
-                  body += target;
-                  body += ");\n";
+                  begin_address_line("    return env.tail(s, ", event->pc);
+                  body += ", target);\n  }\n";
                 }
                 break;
               }

@@ -524,7 +524,8 @@ struct Environment {
   }
   void tail(State&, u64, u64) { throw 14; }
 };
-bool dispatch(State& s, Environment& env, u64 destination) {
+template<class Host>
+bool dispatch(State& s, Host& env, u64 destination) {
 #include "redirect-out/open_dispatch.inc"
 }
 using RegisterState = State;
@@ -553,6 +554,51 @@ struct Trials {
 int main() {
   State s;
   Environment env;
+  // A const reference parameter must denote the transfer operand, never
+  // the live register the host is free to overwrite on entry.
+  struct Borrowed : Environment {
+    u64 observed = 0;
+    bool relay = false;
+    Reply call_with_resume(State&, u64&, u64&) = delete;
+    Reply call_with_resume(State& state, const u64& pc, const u64& target) {
+      return Environment::call_with_resume(state, pc, target);
+    }
+    void redirect(State&, u64&, u64&) = delete;
+    void redirect(State& state, const u64& pc, const u64& target) {
+      Environment::redirect(state, pc, target);
+      if (relay) next = 0;
+    }
+    void tail(State&, u64, u64&) = delete;
+    void tail(State& state, u64, const u64& target) {
+      state.x8 = 0;
+      observed = target;
+    }
+    void return_to(State&, u64&) = delete;
+    void return_to(State& state, const u64& target) {
+      state.x30 = 0;
+      observed = target;
+    }
+  } borrowed;
+  State probe_tail;
+  if (!dispatch(probe_tail, borrowed, to_register_leaf) || probe_tail.x8 ||
+      borrowed.observed != register_leaf) return 49;
+  State probe_return;
+  borrowed.next = 0;
+  if (!dispatch(probe_return, borrowed, origin) || borrowed.next != landing) return 50;
+  borrowed.next = 0;
+  if (!dispatch(probe_return, borrowed, landing) || probe_return.x30 ||
+      borrowed.observed != complete) return 51;
+  Borrowed relay;
+  relay.relay = true;
+  relay.next = 0;
+  State indirect_state;
+  const auto tail_end = open_chain(indirect_state, relay, to_register_leaf);
+  if (tail_end.completion != OpenChainEnd::Tail || tail_end.terminal_target != register_leaf ||
+      relay.observed != register_leaf || indirect_state.x8) return 52;
+  State return_state;
+  const auto return_end = open_chain(return_state, relay, origin);
+  if (return_end.completion != OpenChainEnd::Returned || return_end.terminal_target != complete ||
+      relay.observed != complete || return_state.x30 || relay.calls != 2 || relay.redirects != 1) return 53;
   const u64 misses[]{0, landing+4, unchecked};
   for (auto target : misses)
     if (dispatch(s, env, target) || s != State{} || env.calls || env.next != origin) return 1;

@@ -735,10 +735,10 @@ struct OpenChainRelay {
   u64 next = 0;
   bool pending = false;
   OpenChainEnd completion = OpenChainEnd::Stopped;
-  auto call_with_resume(Machine& state, u64 pc, u64 target) {
+  auto call_with_resume(Machine& state, const u64 pc, const u64 target) {
     return host.call_with_resume(state, pc, target);
   }
-  bool supervisor(Machine& state, u64 pc, unsigned immediate, bool local_successor) {
+  bool supervisor(Machine& state, const u64 pc, const unsigned immediate, bool local_successor) {
     const auto reply = host.supervisor_with_resume(state, pc, immediate);
     if (!reply.resumed) return false;
     const u64 destination = reply.destination;
@@ -746,12 +746,12 @@ struct OpenChainRelay {
     redirect(state, pc, destination);
     return false;
   }
-  void redirect(Machine& state, u64 pc, u64 address) {
+  void redirect(Machine& state, const u64 pc, const u64 address) {
     host.redirect(state, pc, address);
     next = address;
     pending = true;
   }
-  void tail(Machine& state, u64 pc, u64 target) {
+  void tail(Machine& state, const u64 pc, const u64 target) {
     if constexpr (FollowTails) {
       // Observe the outgoing edge exactly once, including on a miss.
       // The host must not run the target or manufacture a reply here.
@@ -765,7 +765,7 @@ struct OpenChainRelay {
       completion = OpenChainEnd::Tail;
     }
   }
-  void return_to(Machine& state, u64 target) {
+  void return_to(Machine& state, const u64 target) {
     host.return_to(state, target);
     next = target;
     completion = OpenChainEnd::Returned;
