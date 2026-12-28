@@ -98,6 +98,9 @@ FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& role
     }
     if (valid && loads && stores) {
       plan.signed_reload |= signed_reload;
+      if (loads > 1)
+        for (auto i = first; i < next; ++i)
+          accesses[i].repeated_load = graph[accesses[i].site].operation->op == Op::kLoad;
       plan.slots.push_back({range.begin, static_cast<unsigned>(bytes) * 8, loads, stores});
       // Partition only the processed prefix. Keep rejected rows in its
       // suffix until we know whether any origin can be tracked.

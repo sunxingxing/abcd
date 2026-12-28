@@ -449,11 +449,14 @@ struct FrameAccess {
   std::optional<std::uint8_t> stored_input{};
   // One witness per direct call, set only after all translated may-write
   // intervals have been submitted to this same frame plan.
-  bool complete_call_footprint = false;
+  bool complete_call_footprint : 1 = false;
   // The ABI located this entire store in the active frame. Valid only
   // until SP changes, independently of the register used for addressing.
-  bool active_frame_store = false;
-  // One-based scalar origin. The actual reload can still fault.
+  bool active_frame_store : 1 = false;
+  // Multiple loads of this exact, non-overlapping frame interval.
+  bool repeated_load : 1 = false;
+  bool prior_read : 1 = false;
+  // One-based store operand or earlier observation. The load can still fault.
   std::uint32_t reloaded_local = 0;
 };
 struct FramePlan {

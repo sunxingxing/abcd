@@ -9696,6 +9696,49 @@ void TestLeafFrameOrigin() {
   check(false);
 }
 
+void TestFrameReadIdentity() {
+  native::Flow flow;
+  flow.leaders = 3;
+  auto& graph = flow.graph;
+  graph.resize(6);
+  for (auto i : {0, 1, 4}) {
+    auto& op = graph[i].operation.emplace(i ? Op::kLoad : Op::kStore, 32, i ? 8 : 0);
+    op.memory.bits = 32;
+    op.memory.stack = true;
+  }
+  graph[2].operation.emplace(Op::kZero, 64, 0, 1);
+  graph[2].target = 4;
+  graph[3].leader = 1;
+  auto& middle = graph[3].operation.emplace(Op::kLoad, 32, 9, 2);
+  middle.memory.bits = 32;
+  graph[4].leader = 2;
+  graph[5].operation.emplace(Op::kReturn, 64);
+  native::ControlLayout layout;
+  layout.scalars.bindings.resize(6);
+  layout.scalars.bindings[1].local = true;
+  layout.frame = native::PlanFrameSlots(graph, arm64::kRegisters,
+                                        {{0, {-4, 0}}, {1, {-4, 0}}, {4, {-4, 0}}});
+  const auto check = [&](bool expected) {
+    native::PlanStatefulInterface(flow, layout, arm64::kRegisters, abi::Aapcs64::scalar);
+    const auto* access = layout.frame.At(4);
+    CHECK(access && access->prior_read == expected);
+    CHECK(access->reloaded_local == (expected ? 2u : 0u));
+  };
+  check(true);
+  middle.op = Op::kStore;  // Only one arm may alias the slot.
+  check(false);
+  middle.memory.stack = true;
+  layout.frame = native::PlanFrameSlots(graph, arm64::kRegisters,
+      {{0, {-4, 0}}, {1, {-4, 0}}, {3, {-4, 0}}, {4, {-4, 0}}});
+  middle.dst = 0;
+  check(false);
+  layout.frame = native::PlanFrameSlots(graph, arm64::kRegisters,
+      {{0, {-4, 0}}, {1, {-4, 0}}, {3, {-8, -4}}, {4, {-4, 0}}});
+  check(true);
+  layout.scalars.bindings[1].local = false;
+  check(false);
+}
+
 void TestPrivateFrameCallResult() {
   native::Flow flow;
   flow.leaders = 1;
@@ -13483,6 +13526,7 @@ int main(int argc, char** argv) {
   TestRanges();
   TestScalarReaderChains();
   TestLeafFrameOrigin();
+  TestFrameReadIdentity();
   TestPrivateFrameCallResult();
   TestPrivateFrameIntegerUse();
   TestReorderedComparisonScope();

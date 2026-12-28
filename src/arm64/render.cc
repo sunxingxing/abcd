@@ -954,20 +954,28 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
       return base + (delta < 0 ? "_minus_" : "_plus_") +
              to_string(delta < 0 ? 0 - offset : offset) + "_read" + to_string(name);
     }
+    const bool frame_load = (binding.local || binding.initialize) && !plan.frame.accesses.empty() &&
+                            function.graph[name - 1].operation->op == Op::kLoad;
+    if (frame_load && (!access || access->site != name - 1)) access = plan.frame.At(name - 1);
+    if (binding.local && plan.stateful.named_result == name - 1 && !binding.loaded_address &&
+        !binding.returned_address) return "result";
+    if (frame_load && access && access->prior_read) {
+      const auto prior = access->reloaded_local;
+      const auto& first = plan.scalars.bindings[prior - 1];
+      const auto origin = first.loaded_address ? "loaded_address" : StackName(access->range.begin) + "_value";
+      return origin + to_string(prior) + "_reread" + to_string(name);
+    }
     if (binding.loaded_address) return "loaded_address" + to_string(name);
     if (binding.returned_address) return "returned_address" + to_string(name);
-    if (binding.local && plan.stateful.named_result == name - 1) return "result";
-    if (!plan.frame.accesses.empty() && (binding.local || binding.initialize) &&
-        function.graph[name - 1].operation->op == Op::kLoad) {
-      if (!access) access = plan.frame.At(name - 1);
-      if (access && access->reloaded_local && access->reloaded_local < name) {
+    if (frame_load && access) {
+      if (access->reloaded_local && access->reloaded_local < name) {
         const auto source = access->reloaded_local;
         const auto& original = plan.scalars.bindings[source - 1];
         if (!original.reuse_name && !original.member_address && !original.element_address &&
             !original.carried_address && !original.loaded_address && !original.returned_address)
           return "reloaded_" + VariableName(plan, source) + "_at" + to_string(name);
       }
-      if (access) return StackName(access->range.begin) + "_value" + to_string(name);
+      return StackName(access->range.begin) + "_value" + to_string(name);
     }
   }
   return VariableName(plan, name, true);

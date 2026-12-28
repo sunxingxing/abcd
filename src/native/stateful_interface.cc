@@ -93,7 +93,9 @@ struct OriginSets {
 struct StoredOrigin {
   CallOrigin call;
   std::uint32_t local = 0;
-  bool Known() const { return local || call.Known(); }
+  // A successful read on this path, independent of any store operand.
+  std::uint32_t observation = 0;
+  bool Known() const { return local || observation || call.Known(); }
   bool operator==(const StoredOrigin&) const = default;
 };
 
@@ -107,6 +109,16 @@ std::uint32_t StoredLocal(std::span<const ScalarBinding> bindings, std::size_t s
          !value.selected && !value.inline_next && !value.dead ? name : 0;
 }
 
+bool ObserveFrameRead(const ControlLayout& layout, const FrameAccess& slot, const Operation& op) {
+  if (!slot.repeated_load || slot.site >= layout.scalars.bindings.size() || slot.site >= UINT32_MAX ||
+      !op.PlainScalarTransfer() || op.memory.bits != op.bits ||
+      (op.bits != 32 && op.bits != 64)) return false;
+  const auto& binding = layout.scalars.bindings[slot.site];
+  return (binding.local || (binding.initialize && binding.destination == slot.site + 1)) &&
+         !binding.selected && !binding.entry_value && !binding.reuse_name && !binding.inline_next &&
+         !binding.discard_result && !binding.dead;
+}
+
 // A void leaf can have useful frame identities without a callable scalar
 // interface. Carry only the frame on those paths, not a call register file.
 struct FrameVersions : Versions {
@@ -117,6 +129,7 @@ struct FrameVersions : Versions {
     result.changed |= prior.frame.Merge(next.frame, [&](StoredOrigin& a, const StoredOrigin& b) {
       origins.Merge(a.call, b.call);
       if (a.local != b.local) a.local = 0;
+      if (a.observation != b.observation) a.observation = 0;
     });
     return result;
   }
@@ -145,6 +158,10 @@ struct FrameVersions : Versions {
       // Replace the provisional observation on every block replay.
       if (stored.Known() && reloads.empty()) reloads.resize(plan.accesses.size());
       if (!reloads.empty()) reloads[slot - plan.accesses.data()] = stored;
+      // Start a read group only when there is no stronger store proof.
+      // A read never grants caller ownership or a callable origin.
+      if (!stored.Known() && ObserveFrameRead(layout, *slot, op))
+        frame.Store(*slot, StoredOrigin{{}, 0, static_cast<std::uint32_t>(site + 1)});
       if (op.bits == 64) return stored.call;
     }
     return {};
@@ -276,7 +293,10 @@ void PlanNamedResult(const Flow& flow, const ControlLayout& layout, StatefulPlan
 
 StatefulPlan PlanStatefulInterface(const Flow& flow, ControlLayout& layout,
                                    const RegisterRoles& roles, ScalarConvention convention) {
-  for (auto& access : layout.frame.accesses) access.reloaded_local = 0;
+  for (auto& access : layout.frame.accesses) {
+    access.reloaded_local = 0;
+    access.prior_read = false;
+  }
   if (!roles.Valid() || roles.size > 32 || convention.result >= roles.size ||
       convention.result == roles.zero || flow.graph.empty() || flow.has_register_jumps ||
       flow.has_authenticated_calls ||
@@ -542,8 +562,9 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, ControlLayout& layout,
   };
   const bool track_locals = flow.calls.empty() && !layout.scalars.bindings.empty() &&
       std::ranges::any_of(layout.frame.accesses, [&](const auto& access) {
-        return flow.graph[access.site].operation->op == Op::kStore &&
-               StoredLocal(layout.scalars.bindings, access.site);
+        const auto& op = *flow.graph[access.site].operation;
+        return op.op == Op::kStore ? StoredLocal(layout.scalars.bindings, access.site) != 0
+                                   : ObserveFrameRead(layout, access, op);
       });
   const bool solved = !flow.calls.empty() ? solve(CallVersions{}, join_calls)
                       : track_locals ? solve(FrameVersions{}, join_frame)
@@ -554,6 +575,11 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, ControlLayout& layout,
   // chase a chain of reloads or re-evaluate the original load.
   for (std::size_t i = 0; i < reloads.size(); ++i) {
     auto& access = layout.frame.accesses[i];
+    if (const auto prior = reloads[i].observation; prior && prior <= access.site) {
+      access.prior_read = true;
+      access.reloaded_local = prior;
+      continue;
+    }
     const auto name = reloads[i].local;
     if (!name || name > access.site) continue;
     const auto& source = flow.graph[name - 1].operation;
