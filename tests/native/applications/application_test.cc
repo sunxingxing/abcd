@@ -864,8 +864,16 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
               });
             };
             const bool local = used("address_inputs"), forwarded = used("forwarded_address_inputs");
-            if (local || forwarded)
-              roles.push_back({{"register", input.at("register")}, {"local", local}, {"forwarded", forwarded}});
+            if (!local && !forwarded) continue;
+            roles.push_back({{"register", input.at("register")}, {"local", local}, {"forwarded", forwarded}});
+            for (const auto* field : {"parameter_layouts", "element_layouts"}) {
+              if (!entry->contains(field)) continue;
+              for (const auto& [index, layout] : entry->at(field).items()) {
+                if (layout.at("base_register") != input.at("register")) continue;
+                Require(!layout.at("members").empty(), layout.dump());
+                roles.back()[field].push_back(std::stoul(index));
+              }
+            }
           }
           Require(roles == view.value("address_operands", Json::array()) &&
                   Count(line, "/* guest address */") == roles.size(), line);

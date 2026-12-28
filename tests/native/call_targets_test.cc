@@ -88,6 +88,10 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("twice_input", "blr x3\nmov w2,#3\nbl sum_leaf\nmov w2,#5\nbl sum_leaf\nret") +
       Function("index_caller", "blr x3\nmov w1,#5\nmov x4,#48\nbl index_reader\nret") +
       Function("index_reader", "ldr w0,[x4,w1,sxtw #2]\nret") +
+      Function("array_caller", "blr x6\nmov w2,#1\nmov x3,#48\nbl array_dispatch\nret") +
+      Function("array_dispatch", "tbz w2,#0,1f\nadd x3,x3,w2,uxtw #3\nb pair_reader\n1: b array_reader") +
+      Function("pair_reader", "ldr w0,[x3]\nldr w8,[x3,#4]\nadd w0,w0,w8\nret") +
+      Function("array_reader", "add x9,x3,w5,uxtw #3\nldr w0,[x9]\nldr w8,[x9,#4]\nadd w0,w0,w8\nret") +
       Function("address_caller", "blr x3\nmov w2,#32\nbl address_reader\nret") +
       Function("address_reader", "ldr w8,[x2]\nldr w9,[x2,#4]\nadd w0,w8,w9\nret") +
       Function("before_leaf", "blr x3\nbl sum_leaf\nret") +
@@ -114,6 +118,7 @@ void ReadingControl(const Tools& tools, bool big) {
   Require(indexed_edge.value("entry_interface", "") == "reader_interface" &&
           indexed_edge.at("address_operands").size() == 1 &&
           indexed_edge.at("address_operands").front().at("register") == 4 &&
+          !indexed_edge.at("address_operands").front().contains("element_layouts") &&
           indexed_text.find("[index_reader](5u, /* guest address */ 48ull)") != string::npos,
           indexed_text + indexed_entry.dump());
   const auto& reader = indexed_entry.at("reader_interface");
@@ -122,12 +127,21 @@ void ReadingControl(const Tools& tools, bool big) {
           reader.at("result_register") == 0 && reader.at("result_bits") == 32 &&
           reader.at("inputs").size() == 2 && reader.at("inputs").front().at("bits") == 32 &&
           reader.at("inputs").back().at("bits") == 64, reader.dump());
+  const auto& array_edge = rows.at("array_caller").at("reading").at("calls").back();
+  const auto& dispatch = rows.at("array_dispatch");
+  Require(array_edge.contains("address_operands") && array_edge.at("address_operands").size() == 1 &&
+          array_edge.at("address_operands").front().at("register") == 3 &&
+          array_edge.at("address_operands").front().value("element_layouts", Json::array()) == Json::array({0}) &&
+          dispatch.at("element_layouts").front().at("stride_bytes") == 8,
+          array_edge.dump() + dispatch.dump());
   const auto address_caller = body("address_caller");
   const auto& address_edges = rows.at("address_caller").at("reading").at("calls");
   Require(!address_edges.front().contains("address_operands") &&
           address_edges.back().contains("address_operands") &&
           address_edges.back().at("address_operands").size() == 1 &&
           address_edges.back().at("address_operands").front().at("register") == 2 &&
+          address_edges.back().at("address_operands").front().value("parameter_layouts", Json::array()) == Json::array({0}) &&
+          rows.at("address_reader").at("parameter_layouts").front().at("members").size() == 2 &&
           address_edges.back().at("address_operands").front().at("local") == true &&
           address_edges.back().at("address_operands").front().at("forwarded") == false &&
           address_caller.find("[address_reader](/* guest address */ zero_extend64(32u))") != string::npos &&

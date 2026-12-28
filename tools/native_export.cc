@@ -405,6 +405,19 @@ Json DescribeReader(const artifact::Source& source) {
 
 // Join only completed, image-local report rows. This is a cross-reference
 // to the callee's projection, never an executable contract for the caller.
+// Indices refer to the exported target row, after empty layouts have been
+// filtered out. Keep offsets, index operands and forwarding in its frame.
+void LinkAddressLayouts(Json& operand, const Json& callee, unsigned reg) {
+  for (const auto* key : {"parameter_layouts", "element_layouts"}) {
+    const auto layouts = callee.find(key);
+    if (layouts == callee.end()) continue;
+    for (std::size_t i = 0; i < layouts->size(); ++i) {
+      if (layouts->at(i).at("base_register") == reg)
+        operand[key].push_back(i);
+    }
+  }
+}
+
 std::string ReadingArguments(Json& edge, const Json& callee,
                              std::span<const artifact::ReadingInput> origins) {
   if (!callee.contains("source") || edge.at("transfer_resolution") != "exact" ||
@@ -442,8 +455,10 @@ std::string ReadingArguments(Json& edge, const Json& callee,
       const auto bit = std::uint32_t{1} << reg;
       if ((local | forwarded) & bit) {
         args += "/* guest address */ ";
-        edge["address_operands"].push_back({{"register", reg}, {"local", bool(local & bit)},
-                                            {"forwarded", bool(forwarded & bit)}});
+        Json operand{{"register", reg}, {"local", bool(local & bit)},
+                     {"forwarded", bool(forwarded & bit)}};
+        LinkAddressLayouts(operand, callee, reg);
+        edge["address_operands"].push_back(std::move(operand));
       }
     }
     while (origin != origins.end() && origin->call_offset == offset && origin->reg < reg) ++origin;
