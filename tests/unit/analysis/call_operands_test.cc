@@ -190,6 +190,11 @@ void Ranges() {
         CallOperandError::kCount);
 }
 void SuperCalls() {
+  SemanticInstruction malformed{{0}, SuperRange{{1}, 0, 7}, {}};
+  std::get<SuperRange>(malformed.operation).callee = static_cast<SuperCalleeSource>(255);
+  malformed.effects.normal_registers.write = Accumulator{};
+  Check(std::get<CallOperandError>(CallOperands::Build(malformed)) == CallOperandError::kSlot);
+  Check(std::get<OperandViewError>(OperandView::Build(malformed)) == OperandViewError::kMismatch);
   SemanticInstruction explicit_super{{0}, SuperRange{{1}, 0, 7}, {}};
   std::get<SuperRange>(explicit_super.operation).callee = SuperCalleeSource::kAccumulator;
   auto& reads = explicit_super.effects.normal_registers;

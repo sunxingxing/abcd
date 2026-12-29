@@ -3,7 +3,7 @@
 
 #include "call_operands.h"
 
-#include <limits>
+#include "register_range.h"
 
 namespace abcd::analysis {
 namespace {
@@ -15,8 +15,7 @@ bool ValidArguments(const std::variant<CallRegisters, CallRange>& arguments) {
   if (const auto* fixed = std::get_if<CallRegisters>(&arguments))
     return fixed->count <= fixed->values.size();
   const auto range = std::get<CallRange>(arguments);
-  return range.count == 0 || range.count - 1U <=
-      std::numeric_limits<decltype(range.first.value)>::max() - range.first.value;
+  return FitsReadRange({range.first, range.count}, 0);
 }
 }  // namespace
 
@@ -87,6 +86,8 @@ std::variant<CallOperands, CallOperandError> CallOperands::Build(
       set_range({call->inputs.first.value + 1}, call->inputs.count - 1);
   } else if (const auto* call = std::get_if<SuperRange>(&instruction.operation)) {
     if (!ValidArguments(CallRange{call->first, call->count})) return Error::kCount;
+    if (call->callee != SuperCalleeSource::kAccumulator &&
+        call->callee != SuperCalleeSource::kInvocationFunction) return Error::kSlot;
     plan.form_ = call->callee == SuperCalleeSource::kAccumulator ? Form::kConstructor : Form::kImplicit;
     if (plan.form_ == Form::kImplicit) plan.count_ = 0;
     set_range(call->first, call->count);
@@ -112,8 +113,7 @@ std::variant<CallOperands, CallOperandError> CallOperands::Build(
   if (effect.read_count > effect.reads.size() ||
       count != std::uint64_t(effect.read_count) +
           (effect.range ? effect.range->count : 0U)) return Error::kCount;
-  if (effect.range && effect.range->count != 0 &&
-      effect.range->count - 1U > UINT32_MAX - effect.range->first.value)
+  if (effect.range && !FitsReadRange(*effect.range, effect.read_count))
     return Error::kCount;
   if (!effect.write || !std::holds_alternative<Accumulator>(*effect.write)) return Error::kWrite;
   const auto call = plan.View(instruction);

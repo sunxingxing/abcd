@@ -9,6 +9,24 @@
 int main() {
   using namespace abcd;
   using namespace abcd::analysis;
+  // Matching operation and effect are insufficient if either the last
+  // register or the number of occurrences wraps around.
+  const auto rest = [](std::uint32_t first, std::uint32_t count) {
+    SemanticInstruction instruction{{0}, ObjectRest{{3}, {first}, count}, {}};
+    auto& reads = instruction.effects.normal_registers;
+    reads.read_count = 1;
+    reads.reads[0] = abc::RegisterId{3};
+    reads.range = RegisterRange{{first}, count};
+    reads.write = Accumulator{};
+    return OperandView::Build(instruction);
+  };
+  for (auto invalid : {rest(0, 0), rest(UINT32_MAX, 2), rest(0, UINT32_MAX)})
+    test::Check(std::get<OperandViewError>(invalid) == OperandViewError::kMismatch);
+  const auto boundary = std::get<OperandView>(rest(UINT32_MAX - 1, 2));
+  test::Check(boundary.Count() == 3 && !boundary.At(3));
+  test::Check(std::get<abc::RegisterId>(boundary.At(2)->value).value == UINT32_MAX);
+  const auto wide = std::get<OperandView>(rest(3, 65536));
+  test::Check(wide.Count() == 65537 && wide.At(65536)->read_ordinal == 65536);
   const auto body = test::Body({
       static_cast<std::uint8_t>(abc::Opcode::kGETUNMAPPEDARGS),
       static_cast<std::uint8_t>(abc::Opcode::kRETURN)});

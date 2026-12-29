@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "operand_view.h"
+#include "register_range.h"
 #include "abcd/analysis/value_import.h"
 
 namespace abcd::analysis {
@@ -26,10 +27,15 @@ OperandView OperandView::ForImport(const SemanticInstruction& instruction) {
 }
 std::optional<OperandViewError> OperandView::Populate(const SemanticInstruction& instruction) {
   using Error = OperandViewError;
-  if(const auto* rest=std::get_if<ObjectRest>(&instruction.operation)) {
-    const auto& r=instruction.effects.normal_registers;
-    if(r.read_count!=1 || !std::holds_alternative<abc::RegisterId>(r.reads[0]) ||
-        std::get<abc::RegisterId>(r.reads[0])!=rest->object || !r.range || r.range->first!=rest->first || r.range->count!=rest->count || !r.write || !std::holds_alternative<Accumulator>(*r.write))return Error::kMismatch;
+  if (const auto* rest = std::get_if<ObjectRest>(&instruction.operation)) {
+    const auto& r = instruction.effects.normal_registers;
+    // Even an empty exclusion list reads the initial Undefined sentinel.
+    if (r.read_count != 1 || !std::holds_alternative<abc::RegisterId>(r.reads[0]) ||
+        std::get<abc::RegisterId>(r.reads[0]) != rest->object || !r.range ||
+        r.range->first != rest->first || r.range->count != rest->count ||
+        !rest->count || !FitsReadRange(*r.range, r.read_count) ||
+        !r.write || !std::holds_alternative<Accumulator>(*r.write))
+      return Error::kMismatch;
     operands_.emplace<ObjectRest>(*rest);
     return {};
   }
@@ -76,7 +82,7 @@ std::uint32_t OperandView::Count() const {
 std::optional<InputOperand> OperandView::At(std::uint32_t index) const {
   if(const auto* rest=std::get_if<ObjectRest>(&operands_)) {
     if(index>rest->count)return {};
-    return InputOperand{index?OperandRole::kArgument:OperandRole::kBase, index?abc::RegisterId{rest->first.value+index-1}:rest->object,ReadPurpose::kOperand,index};
+    return InputOperand{index?OperandRole::kArgument:OperandRole::kBase, index?abc::RegisterId{rest->first.value + (index - 1)}:rest->object,ReadPurpose::kOperand,index};
   }
   if (const auto* window = std::get_if<ArgumentWindow>(&operands_)) {
     const auto slot = window->At(index);

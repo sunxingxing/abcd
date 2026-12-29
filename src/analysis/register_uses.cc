@@ -10,6 +10,7 @@
 
 #include "abcd/analysis/semantic_ir.h"
 #include "register_flow.h"
+#include "register_range.h"
 
 namespace abcd::analysis {
 namespace {
@@ -106,10 +107,7 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
       if (effect.range &&
           (effect.range->first.value > frame_size ||
            effect.range->count > frame_size - effect.range->first.value ||
-           (effect.range->count != 0 &&
-            std::uint64_t(effect.range->first.value) + effect.range->count - 1 >
-                UINT32_MAX) ||
-           effect.range->count > UINT32_MAX - effect.read_count))
+           !FitsReadRange(*effect.range, effect.read_count)))
         return RegisterUseFailure{Error::kInvalidEffects, pc, {}};
     }
     std::size_t covered = 0;
