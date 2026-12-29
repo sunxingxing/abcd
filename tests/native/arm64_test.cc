@@ -9912,7 +9912,7 @@ void TestLeafFrameOrigin() {
     const auto plan = native::PlanStatefulInterface(flow, layout, arm64::kRegisters,
                                                     abi::Aapcs64::scalar);
     CHECK(!plan.signature.result_bits && plan.reload_origins.empty());
-    CHECK(layout.frame.At(3)->reloaded_local == unsigned(retained));
+    CHECK(layout.frame.At(3)->ReloadedLocal() == unsigned(retained));
   };
   check(true);
   middle.op = Op::kStore;  // An unclassified pointer may overlap the frame.
@@ -9964,12 +9964,28 @@ void TestFrameReadIdentity() {
   const auto check = [&](bool expected) {
     native::PlanStatefulInterface(flow, layout, arm64::kRegisters, abi::Aapcs64::scalar);
     const auto* access = layout.frame.At(4);
-    CHECK(access && access->prior_read == expected);
-    CHECK(access->reloaded_local == (expected ? 2u : 0u));
+    CHECK(access && (access->reload == native::FrameAccess::Reload::kPriorRead) == expected);
+    CHECK(access->ReloadedLocal() == (expected ? 2u : 0u));
   };
   check(true);
+  layout.scalars.bindings[4].local = true;
   middle.op = Op::kStore;  // Only one arm may alias the slot.
+  middle.dst = 8;  // Store the first load, not an undefined incoming X9.
   check(false);
+  using Reload = native::FrameAccess::Reload;
+  CHECK(layout.frame.At(4)->reload == Reload::kNone);
+  CHECK(!layout.scalars.bindings[3].frame_write_anchor);
+  // Both paths go through the same possible write. The later read
+  // retains an order witness, never the old scalar or a call origin.
+  graph[2].target = 3;
+  check(false);
+  CHECK(layout.frame.At(4)->reload == Reload::kPossibleWrite);
+  CHECK(layout.frame.At(4)->reload_site == 4);
+  CHECK(layout.scalars.bindings[3].frame_write_anchor);
+  graph[2].target = 4;
+  check(false);
+  CHECK(layout.frame.At(4)->reload == Reload::kNone);
+  CHECK(!layout.scalars.bindings[3].frame_write_anchor);
   middle.memory.stack = true;
   layout.frame = native::PlanFrameSlots(graph, arm64::kRegisters,
       {{0, {-4, 0}}, {1, {-4, 0}}, {3, {-4, 0}}, {4, {-4, 0}}});
@@ -10012,7 +10028,7 @@ void TestPrivateFrameCallResult() {
                                                      abi::Aapcs64::scalar);
     CHECK(plan.signature.result_bits == 64);
     CHECK(plan.reload_origins.size() == unsigned(retained));
-    CHECK(layout.frame.At(3)->reloaded_local == unsigned(retained && result.initialize));
+    CHECK(layout.frame.At(3)->ReloadedLocal() == unsigned(retained && result.initialize));
     CHECK(plan.forwarded_calls.size() == unsigned(retained));
     if (retained) {
       CHECK(plan.reload_origins.front().load == 3 && plan.reload_origins.front().call == 0);

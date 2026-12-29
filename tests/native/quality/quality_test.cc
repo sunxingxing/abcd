@@ -316,6 +316,16 @@ void CheckLocalAddress(const argument_layouts::Edge& edge) {
   auto selected = [&](const string& body) {
     return local_address::InspectText(body, *reload, 8, false, &scalar).consumed;
   };
+  const string frame = declaration + "const abcd::native::GuestFrameSlot<64> stack_24{s.sp - 24ull};\n";
+  const string anchored = "field0.store_le(s, input1); /* store4 */\n";
+  const string fresh = "const u64 stack_24_after_store4_read5 = stack_24.load_le(s);\n";
+  const string consume_fresh = "s.x0 = read_3(s, stack_24_after_store4_read5);";
+  Require(selected(frame + anchored + fresh + consume_fresh) &&
+              !selected(frame + write + fresh + consume_fresh) &&
+              !selected(frame + anchored + fresh + call) &&
+              !selected(frame + "field0.store_le(s, input1); /* store3 */\n" + fresh + consume_fresh) &&
+              !selected(frame + anchored + "const u64 stack_24_after_store4_read5 = address0;\n" + consume_fresh),
+          "post-store argument must read the exact frame cell after the verified write");
   Require(selected(declaration + write + load + call) &&
               !selected(declaration + load + write + call) &&
               !selected(declaration + write + write + load + call) &&
@@ -2491,7 +2501,7 @@ int Main(int argc, char** argv) {
       {"local_pointer_layouts", "Callee slot, anchor, index and all member intervals with their directions."},
       {"published_local_pointer_layouts", "Exact shapes among all local address uses on these reload rows."},
       {"local_callee_uses", "Exact complete use sets on those shapes. Never credited as entry observations."},
-      {"named_local_reloads", "Immutable loaded_addressN defined by the actual stack load after the write."},
+      {"named_local_reloads", "Immutable address defined by the actual stack load after the verified write."},
       {"consumed_local_reloads", "The linked reader consumes the actual reload directly or through its verified record address."},
       {"unproven_entry_merges", "Local-only caller observations retained with no invented entry projection."},
       {"saved_byte_changed", "Host only. A changed saved byte must return false with the actual restored register."},

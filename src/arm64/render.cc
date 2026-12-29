@@ -1000,8 +1000,17 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
     if (frame_load && (!access || access->site != name - 1)) access = plan.frame.At(name - 1);
     if (binding.local && plan.stateful.named_result == name - 1 && !binding.loaded_address &&
         !binding.returned_address) return "result";
-    if (frame_load && access && access->prior_read) {
-      const auto prior = access->reloaded_local;
+    const auto after_store = [](const native::FrameAccess& read) {
+      return StackName(read.range.begin) + "_after_store" + to_string(read.reload_site) +
+             "_read" + to_string(read.site + 1);
+    };
+    if (frame_load && access && access->reload == native::FrameAccess::Reload::kPossibleWrite)
+      return after_store(*access);
+    if (frame_load && access && access->reload == native::FrameAccess::Reload::kPriorRead) {
+      const auto prior = access->reload_site;
+      if (const auto* earlier = plan.frame.At(prior - 1);
+          earlier && earlier->reload == native::FrameAccess::Reload::kPossibleWrite)
+        return after_store(*earlier) + "_reread" + to_string(name);
       const auto& first = plan.scalars.bindings[prior - 1];
       const auto origin = first.loaded_address ? "loaded_address" : StackName(access->range.begin) + "_value";
       return origin + to_string(prior) + "_reread" + to_string(name);
@@ -1009,8 +1018,7 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
     if (binding.loaded_address) return "loaded_address" + to_string(name);
     if (binding.returned_address) return "returned_address" + to_string(name);
     if (frame_load && access) {
-      if (access->reloaded_local && access->reloaded_local < name) {
-        const auto source = access->reloaded_local;
+      if (const auto source = access->ReloadedLocal(); source && source < name) {
         const auto& original = plan.scalars.bindings[source - 1];
         if (!original.reuse_name && !original.member_address && !original.element_address &&
             !original.carried_address && !original.loaded_address && !original.returned_address)
@@ -5012,8 +5020,11 @@ native::Result Render(const native::StructuredFunction& function) {
         body += to_string(steps);
         body += ");\n";
       }
-      emit_statement(MemoryStatement(o, order, point.Word(i) * 4, slot, function, use, i, pairs,
-                                     open ? &memory : nullptr, false, packed));
+      auto statement = MemoryStatement(o, order, point.Word(i) * 4, slot, function, use, i, pairs,
+                                       open ? &memory : nullptr, false, packed);
+      if (o.op == Op::kStore && !plan.scalars.bindings.empty() && plan.scalars.bindings[i].frame_write_anchor)
+        statement += " /* store" + to_string(i + 1) + " */";
+      emit_statement(statement);
       if (open) state_checks.Record(i, &memory, vector_check);
       if (plan.LoadedAddress(i)) emit_view(i, slot);
       continue;

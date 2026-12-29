@@ -25,6 +25,7 @@ struct Reload {
   std::size_t definition, call, target;
   unsigned offset;
   std::int64_t entry_offset;
+  std::optional<std::size_t> prior_store{};
 };
 
 inline std::optional<Reload> Inspect(string_view code, std::size_t store, std::size_t call,
@@ -41,7 +42,7 @@ inline std::optional<Reload> Inspect(string_view code, std::size_t store, std::s
       sp += 8 * (int(((word >> 15) & 127) ^ 64) - 64);
   }
   const auto offset = 8u * ((load >> 10) & 4095);
-  return Reload{call - 4, call, target, offset, sp + int(offset)};
+  return Reload{call - 4, call, target, offset, sp + int(offset), store};
 }
 
 struct Rendering {
@@ -54,7 +55,7 @@ inline Rendering InspectText(string_view text, const Reload& reload, std::option
                              bool record = false, const Access* scalar = nullptr,
                              string_view field_type = {}) {
   const auto id = to_string(reload.definition / 4 + 1);
-  const auto name = "loaded_address" + id;
+  auto name = "loaded_address" + id;
   const auto type = "CallRecord" + id;
   const auto view = "pointee" + id;
   const auto cell = "stack_" + to_string(-reload.entry_offset);
@@ -65,7 +66,9 @@ inline Rendering InspectText(string_view text, const Reload& reload, std::option
   const auto reader = "read_" + to_string(reload.target) + "(s,";
   const auto effect = "effect_" + to_string(reload.target) + "(s,";
   const bool projected = record || !field_type.empty();
-  const auto operand = (projected ? view + ".address" : name) + ");";
+  const auto store_id = to_string(reload.prior_store.value_or(0) / 4 + 1);
+  const auto marker = "/*store" + store_id + "*/";
+  bool linked = false;
   const auto write = "s.store_le<" + to_string(store_bits.value_or(0)) + ">(";
   bool named_slot = false, written = false, typed = false, constructed = false;
   bool selected = false;
@@ -95,8 +98,16 @@ inline Rendering InspectText(string_view text, const Reload& reload, std::option
       if (selected || written || result.declared) return {};
       selected = true;
     }
+    // Match the actual instruction offset independently of the renderer.
+    const bool annotated = statement.ends_with(marker);
+    if (annotated) statement.resize(statement.size() - marker.size());
     const bool raw_store = store_bits && statement.starts_with(write) && statement.ends_with(",false,true);");
     const bool via_field = scalar && statement.starts_with(field_store) && statement.ends_with(");");
+    if (annotated) {
+      if (!reload.prior_store || !frame_cell || (!raw_store && !via_field)) return {};
+      linked = true;
+      name = cell + "_after_store" + store_id + "_read" + id;
+    }
     if (raw_store || via_field) {
       if (written || result.declared || (scalar && (!selected || raw_store))) return {};
       written = true;
@@ -115,11 +126,12 @@ inline Rendering InspectText(string_view text, const Reload& reload, std::option
           statement != "constabcd::native::" + string(field_type) + view + "{" + name + "};") return {};
       constructed = true;
     }
-    if (statement.starts_with("constu64loaded_address")) {
-      if ((store_bits && !written) || result.declared ||
-          (statement != declare + raw + ",true,false);" &&
-           !(named_slot && statement == declare + slot + ",true,false);") &&
-           !(frame_cell && statement == "constu64" + name + "=" + cell + ".load_le(s);"))) return {};
+    if (statement.starts_with("constu64loaded_address") ||
+        (linked && statement.starts_with("constu64" + name + "="))) {
+      const bool direct = !linked && (statement == declare + raw + ",true,false);" ||
+                                      (named_slot && statement == declare + slot + ",true,false);"));
+      const bool through_cell = frame_cell && statement == "constu64" + name + "=" + cell + ".load_le(s);";
+      if ((store_bits && !written) || result.declared || (!direct && !through_cell)) return {};
       result.declared = true;
     } else if ((written || result.declared) && !result.consumed &&
                (statement.find("s.load_le<64>(") != string::npos ||
@@ -127,6 +139,7 @@ inline Rendering InspectText(string_view text, const Reload& reload, std::option
       return {};
     }
     if (statement.find(reader) != string::npos || statement.find(effect) != string::npos) {
+      const auto operand = (projected ? view + ".address" : name) + ");";
       if (!result.declared || result.consumed || projected != constructed ||
           !(statement.ends_with("=" + reader + operand) || statement.ends_with("=" + effect + operand) ||
             statement == effect + operand)) return {};

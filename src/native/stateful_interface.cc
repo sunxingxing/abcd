@@ -99,6 +99,11 @@ struct StoredOrigin {
   bool operator==(const StoredOrigin&) const = default;
 };
 
+struct FrameReload {
+  StoredOrigin origin;
+  std::uint32_t possible_write = 0;
+};
+
 std::uint32_t StoredLocal(std::span<const ScalarBinding> bindings, std::size_t site) {
   if (site >= bindings.size()) return 0;
   const auto name = bindings[site].left;
@@ -123,9 +128,15 @@ bool ObserveFrameRead(const ControlLayout& layout, const FrameAccess& slot, cons
 // interface. Carry only the frame on those paths, not a call register file.
 struct FrameVersions : Versions {
   detail::FrameValues<StoredOrigin> frame;
+  // Must agree on the preceding store, not on whether it hit this slot.
+  std::uint32_t possible_write = 0;
 
   static JoinResult Join(FrameVersions& prior, const FrameVersions& next, OriginSets& origins) {
     auto result = JoinVersions(prior, next);
+    if (prior.possible_write && prior.possible_write != next.possible_write) {
+      prior.possible_write = 0;
+      result.changed = true;
+    }
     result.changed |= prior.frame.Merge(next.frame, [&](StoredOrigin& a, const StoredOrigin& b) {
       origins.Merge(a.call, b.call);
       if (a.local != b.local) a.local = 0;
@@ -135,32 +146,44 @@ struct FrameVersions : Versions {
   }
 
   CallOrigin Memory(std::size_t site, const Operation& op, const ControlLayout& layout,
-                    std::vector<StoredOrigin>& reloads, CallOrigin input = {}) {
+                    std::vector<FrameReload>& reloads, CallOrigin input = {}) {
     if (op.op != Op::kStore && op.op != Op::kLoad) {
-      if (op.AdjustsStack() || op.WritesMemory() || op.UnknownStorageEffect()) frame.Forget();
+      if (op.AdjustsStack() || op.WritesMemory() || op.UnknownStorageEffect()) {
+        frame.Forget();
+        possible_write = 0;
+      }
       return {};
     }
     if (op.memory.Writeback()) {
+      possible_write = 0;
       frame.Forget();
       return {};
     }
     const auto& plan = layout.frame;
     const auto* slot = plan.At(site);
     if (op.op == Op::kStore) {
+      possible_write = 0;
       if (slot) {
         StoredOrigin stored;
         if (op.memory.bits == 64) stored.call = input;
         if (op.bits == op.memory.bits) stored.local = StoredLocal(layout.scalars.bindings, site);
         frame.Store(*slot, stored);
-      } else frame.UntrackedStore(plan, site);
+      } else if (!std::ranges::binary_search(plan.isolated_stores, site)) {
+        frame.Forget();
+        if (site < UINT32_MAX && site < layout.scalars.bindings.size() && op.PlainScalarTransfer())
+          possible_write = static_cast<std::uint32_t>(site + 1);
+      }
     } else if (slot && op.memory.bits == op.bits && (op.bits == 32 || op.bits == 64)) {
       const auto stored = frame.Load(*slot);
+      const bool observe = !stored.Known() && ObserveFrameRead(layout, *slot, op);
+      const auto barrier = observe && slot->stack_view && layout.reading_calls.empty() &&
+                           possible_write <= site ? possible_write : 0u;
       // Replace the provisional observation on every block replay.
-      if (stored.Known() && reloads.empty()) reloads.resize(plan.accesses.size());
-      if (!reloads.empty()) reloads[slot - plan.accesses.data()] = stored;
+      if ((stored.Known() || barrier) && reloads.empty()) reloads.resize(plan.accesses.size());
+      if (!reloads.empty()) reloads[slot - plan.accesses.data()] = {stored, barrier};
       // Start a read group only when there is no stronger store proof.
       // A read never grants caller ownership or a callable origin.
-      if (!stored.Known() && ObserveFrameRead(layout, *slot, op))
+      if (observe)
         frame.Store(*slot, StoredOrigin{{}, 0, static_cast<std::uint32_t>(site + 1)});
       if (op.bits == 64) return stored.call;
     }
@@ -185,11 +208,12 @@ struct CallVersions : FrameVersions {
 
   void Transfer(std::size_t site, const Operation& op, const RegisterRoles& roles,
                 const ControlLayout& layout, StatefulPlan& output, unsigned width, std::uint32_t killed,
-                std::vector<StoredOrigin>& reloads, CallOrigin origin, bool preserves_frame) {
+                std::vector<FrameReload>& reloads, CallOrigin origin, bool preserves_frame) {
     // Read the old sources before killing destinations, including an
     // in-place move. Never identify a truncated value with its input.
     auto destination = op.dst;
     if (op.op == Op::kCall || op.op == Op::kTailCall) {
+      possible_write = 0;
       frame.AfterCall(preserves_frame, layout.frame, site);
       destination = output.signature.result_register;
       if (width == 64 && op.op == Op::kCall) origin.site = site;
@@ -197,6 +221,7 @@ struct CallVersions : FrameVersions {
       origin = Memory(site, op, layout, reloads, op.dst < roles.size ? registers[op.dst] : CallOrigin{});
     } else if (op.AdjustsStack() || op.WritesMemory() || op.UnknownStorageEffect()) {
       frame.Forget();
+      possible_write = 0;
     } else if (op.bits == 64 && op.RegisterMove(roles.zero) && !op.left_extension.width &&
                op.GeneralData() && op.right < roles.size) {
       origin = registers[op.right];
@@ -294,8 +319,11 @@ void PlanNamedResult(const Flow& flow, const ControlLayout& layout, StatefulPlan
 StatefulPlan PlanStatefulInterface(const Flow& flow, ControlLayout& layout,
                                    const RegisterRoles& roles, ScalarConvention convention) {
   for (auto& access : layout.frame.accesses) {
-    access.reloaded_local = 0;
-    access.prior_read = false;
+    if (access.reload == FrameAccess::Reload::kPossibleWrite && access.reload_site &&
+        access.reload_site <= layout.scalars.bindings.size())
+      layout.scalars.bindings[access.reload_site - 1].frame_write_anchor = false;
+    access.reload_site = 0;
+    access.reload = FrameAccess::Reload::kNone;
   }
   if (!roles.Valid() || roles.size > 32 || convention.result >= roles.size ||
       convention.result == roles.zero || flow.graph.empty() || flow.has_register_jumps ||
@@ -324,7 +352,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, ControlLayout& layout,
   // committing its own result prevents a uniform caller-side commit.
   bool pending_tail = false, committed_exit = false;
   OriginSets origins{flow};
-  std::vector<StoredOrigin> reloads;
+  std::vector<FrameReload> reloads;
   std::map<std::size_t, CallOrigin> joined_bases;
   bool lost_origin = false;
   std::size_t selector = SIZE_MAX;
@@ -575,18 +603,26 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, ControlLayout& layout,
   // chase a chain of reloads or re-evaluate the original load.
   for (std::size_t i = 0; i < reloads.size(); ++i) {
     auto& access = layout.frame.accesses[i];
-    if (const auto prior = reloads[i].observation; prior && prior <= access.site) {
-      access.prior_read = true;
-      access.reloaded_local = prior;
+    if (const auto barrier = reloads[i].possible_write) {
+      access.reload = FrameAccess::Reload::kPossibleWrite;
+      access.reload_site = barrier;
+      layout.scalars.bindings[barrier - 1].frame_write_anchor = true;
       continue;
     }
-    const auto name = reloads[i].local;
+    if (const auto prior = reloads[i].origin.observation; prior && prior <= access.site) {
+      access.reload = FrameAccess::Reload::kPriorRead;
+      access.reload_site = prior;
+      continue;
+    }
+    const auto name = reloads[i].origin.local;
     if (!name || name > access.site) continue;
     const auto& source = flow.graph[name - 1].operation;
     if (source && source->bits == flow.graph[access.site].operation->bits &&
         (source->op != Op::kLoad || (source->PlainScalarTransfer() &&
-         source->memory.bits == source->bits && !layout.frame.At(name - 1))))
-      access.reloaded_local = name;
+         source->memory.bits == source->bits && !layout.frame.At(name - 1)))) {
+      access.reload = FrameAccess::Reload::kStoredLocal;
+      access.reload_site = name;
+    }
   }
   // A new predecessor can widen the base without changing the selection
   // identity, so the return block need not have been scheduled again.
@@ -698,8 +734,8 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, ControlLayout& layout,
   // origins here and never export solver-local set IDs.
   for (std::size_t i = 0; i < reloads.size(); ++i) {
     const auto load = layout.frame.accesses[i].site;
-    if (!reloads[i].Known()) continue;
-    for (auto call : origins.Sites(reloads[i].call)) plan.reload_origins.push_back({load, call});
+    if (!reloads[i].origin.Known()) continue;
+    for (auto call : origins.Sites(reloads[i].origin.call)) plan.reload_origins.push_back({load, call});
   }
   return plan;
 }

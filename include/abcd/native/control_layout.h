@@ -117,6 +117,8 @@ struct ScalarBinding {
   bool loaded_address : 1 = false;
   // A single stack observation feeds a guest store, including across labels.
   bool stack_copy : 1 = false;
+  // Presentation anchor only. No proof that the store hit a frame slot.
+  bool frame_write_anchor : 1 = false;
   bool repeated_address : 1 = false;
   bool loaded_field : 1 = false;
   bool reloaded_field : 1 = false;
@@ -462,9 +464,13 @@ struct FrameAccess {
   bool repeated_load : 1 = false;
   // Presentation only. The storage identity survives a may-write, the value does not.
   bool stack_view : 1 = false;
-  bool prior_read : 1 = false;
-  // One-based store operand or earlier observation. The load can still fault.
-  std::uint32_t reloaded_local = 0;
+  enum class Reload : std::uint8_t { kNone, kStoredLocal, kPriorRead, kPossibleWrite };
+  Reload reload : 2 = Reload::kNone;
+  // One-based site. A possible write identifies order only, never data.
+  std::uint32_t reload_site = 0;
+  std::uint32_t ReloadedLocal() const {
+    return reload == Reload::kStoredLocal || reload == Reload::kPriorRead ? reload_site : 0;
+  }
 };
 struct FramePlan {
   std::vector<artifact::FrameSlot> slots;
