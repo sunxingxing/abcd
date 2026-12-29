@@ -1718,12 +1718,7 @@ PredicateProof::FlagInputs PredicateProof::Resolve(std::size_t site, bool branch
       return input.destination == name && !input.reuse_name && visible(name) &&
              !overwritten(i, name);
     };
-    // TST is ANDS with a discarded result. Reconstruct only from
-    // unchanged inputs and let the consumer select a supported flag.
-    const bool test = state && op.op == Op::kAnd && op.dst == roles.zero;
-    if ((op.op == Op::kSub || op.op == Op::kAdd || test) &&
-        !op.left_stack && !op.right_stack && !op.distance &&
-        !op.left_extension.width && !op.right_extension.width &&
+    if (detail::HasPredicateOperands(op, roles.zero, state) &&
         stable(op.left, producer.left) && (op.immediate || stable(op.right, producer.right)))
       result.arithmetic_site = static_cast<std::uint32_t>(i + 1);
     if (!branch || crossed_reader || consumer.condition > 1 ||

@@ -41,6 +41,16 @@ inline FlagSet LogicalFlags(unsigned bits, std::uint64_t required,
   return flags;
 }
 
+// Eligibility only. The reader must still prove the reaching flag writer,
+// operand stability and visibility. TST discards its integer result.
+inline bool HasPredicateOperands(const Operation& op, unsigned zero, bool state) {
+  return op.flags && op.GeneralData() && (op.bits == 32 || op.bits == 64) &&
+         (op.op == Op::kAdd || op.op == Op::kSub ||
+          (state && op.op == Op::kAnd && op.dst == zero)) &&
+         !op.left_stack && !op.right_stack && !op.distance &&
+         !op.left_extension.width && !op.right_extension.width;
+}
+
 inline bool Selects(Op op) {
   return op == Op::kSelect || op == Op::kSelectIncrement ||
          op == Op::kSelectInvert || op == Op::kSelectNegate;

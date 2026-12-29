@@ -1902,6 +1902,12 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("compare_vector_base", "blr x3\ncmp x1,x2\nstr q1,[x1],#16\ncsel x0,x4,x5,lo\nret") +
       Function("compare_alias", "blr x3\ncmp x1,x2\nldp w7,w2,[x6]\ncsel x0,x4,x5,lo\nret") +
       Function("compare_base", "blr x3\ncmp x1,x2\nstr w4,[x1],#4\ncsel x0,x4,x5,lo\nret") +
+      Function("compare_loads", "blr x3\nldr w8,[sp,#4]\nldr w9,[x6,#12]\nsubs w8,w8,w9\n"
+               "b.hs 1f\nmov w10,#-1\nstr w10,[x5,w9,uxtw #2]\n1: ret") +
+      Function("compare_reused", "blr x3\nldr w8,[x6]\nldr w9,[x6]\ncmp w8,w9\n"
+               "ldr w9,[x7]\ncsel w0,w1,w2,lo\nret") +
+      Function("compare_replaced", "blr x3\nldr w8,[x6]\nldr w9,[x7]\ncmp w8,w9\n"
+               "cmp w1,w2\ncsel w0,w3,w4,lo\nret") +
       Function("compare_saved", "blr x3\nldr w8,[x6]\nsubs w8,w8,w9\nb.hs 1f\nmov x0,x4\n1: ret") +
       Function("mask_select", "blr x3\ntst w2,#3\nmov w1,#7\ncsel x0,x4,x5,ne\nret") +
       Function("reply_flags", "mov x8,x30\nblr x3\nbics w2,w2,w9,lsl #1\nblr x3\n"
@@ -2035,6 +2041,62 @@ int main() {
   Require(preserved.find("s.x1 < s.x2") != string::npos, preserved);
   const auto updated = read_view("compare_vector_base");
   Require(updated.find("!s.c") != string::npos && updated.find("s.x1 < s.x2") == string::npos, updated);
+  const auto compared = read_view("compare_loads");
+  Require(compared.find("sub_flags(s, sp_plus_4_read2, value3)") != string::npos &&
+          compared.find("sp_plus_4_read2 < value3") != string::npos &&
+          compared.find("4294967295u, false, true") != string::npos, compared);
+  const auto reused = read_view("compare_reused");
+  Require(reused.find("value2 < value3") != string::npos, reused);
+  Write("compare_reads.cc", R"(
+using u32 = unsigned;
+using u64 = unsigned long long;
+static unsigned step;
+static bool fail;
+struct State {
+  u64 x0=0,x1=23,x2=41,x3=7,x6=0,x7=80,x8=0,x9=0,x30=11;
+  template<unsigned bits> u64 load_le(u64 at, bool stack, bool tagged) {
+    if (bits != 32 || stack || !tagged) throw 1;
+    if (step == 1 && at == 64) { ++step; return 12; }
+    if (step == 2 && at == 64 && x8 == 12) { ++step; return 15; }
+    if (step == 4 && at == 80 && x9 == 15) {
+      if (fail) throw 7;
+      ++step;
+      return 1;
+    }
+    throw 2;
+  }
+};
+State normal_return_of(u64 target, State s, unsigned site) {
+  if (target != 7 || site || step++) throw 3;
+  s.x6 = 64;
+  return s;
+}
+void sub_flags(State&, u32 a, u32 b) {
+  if (step++ != 3 || a != 12 || b != 15) throw 4;
+}
+void return_to(u64 target, State s) {
+  if (target != 11 || step++ != 5 || s.x0 != 23 || s.x9 != 1) throw 5;
+}
+void run(State s) {
+  unsigned site;
+)" + reused + R"(
+}
+int main() {
+  run({});
+  if (step != 6) return 1;
+  step = 0;
+  fail = true;
+  try { run({}); }
+  catch (int error) { return error != 7 || step != 4; }
+  return 2;
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "compare_reads.cc", "-o", "compare_reads.o"});
+  RunChecked({compiler, "compare_reads.o", "-o", "compare_reads"});
+  RunChecked({"./compare_reads"});
+  const auto new_flags = read_view("compare_replaced");
+  Require(new_flags.find("value2 < value3") == string::npos &&
+          new_flags.find("u32(s.x1) < u32(s.x2)") != string::npos, new_flags);
   const auto saved = read_view("compare_saved");
   Require(saved.find("const u32 value2 = ") != string::npos &&
           saved.find("sub_flags(s, value2, u32(s.x9))") != string::npos &&

@@ -3487,6 +3487,17 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           }
         }
       }
+      // The condition and the flag effect can share both snapshots even
+      // when SUBS overwrites only one operand, or CMP has no destination.
+      // Do not guess a consumer here. PredicateProof verifies the actual
+      // reader, intervening writes and visibility after storage placement.
+      if (origins && !layout->open_call_base && detail::HasPredicateOperands(op, roles_.zero, true)) {
+        for (const Id input : {binding.left, binding.right}) {
+          if (input > zero && direct_definition(input) &&
+              flow_.graph[info[input].first].operation->ScalarOffsetRead() && can_initialize())
+            name_input(input);
+        }
+      }
       // A shift published directly to state may have no local destination.
       // Its input definitions are still independently reusable.
       if (origins && !op.immediate && op.GeneralData() &&
@@ -3605,6 +3616,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           const auto& producer = *flow_.graph[info[binding.left].first].operation;
           if (source->call_result_bits) {
             response_store = can_initialize();
+          } else if (producer.op == Op::kConstant && op.memory.Indexed()) {
+            // Keep the fill value next to its subscript. PlanValueReuse
+            // still requires an immutable, non-symbolic literal.
+            if (can_initialize()) name_input(binding.left);
           } else if (producer.ScalarOffsetRead()) {
             // SSA identifies the value, independent of either address
             // class. Even identical offsets can straddle an aliasing write.
