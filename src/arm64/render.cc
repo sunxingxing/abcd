@@ -2153,6 +2153,19 @@ string EntryArrayName(unsigned reg, unsigned bits) {
   return "entry" + to_string(reg) + "_elements" + to_string(bits);
 }
 
+string ReadingArrayName(const native::StructuredFunction& function, std::size_t source) {
+  const auto& point = function.graph[source];
+  auto name = ElementArrayName(point.Word(source) * 4);
+  const auto& binding = function.layout.scalars.bindings[source];
+  if (binding.reloaded_field) {
+    const auto& slot = *function.graph[binding.right - 1].operation;
+    if (slot.memory.stack)
+      name = LoadedFieldName(0, slot) + "_" + FieldIdentifier(point.operation->AccessDisplacement()) +
+             "_" + name;
+  }
+  return name;
+}
+
 string ReadingElement(const native::StructuredFunction& function, std::size_t site,
                       const native::ScalarBinding& binding, const Operation& op) {
   const auto& plan = function.layout;
@@ -2172,8 +2185,15 @@ string ReadingElement(const native::StructuredFunction& function, std::size_t si
   if (!narrow) index = MemoryIndex(op, std::move(index));
   if (binding.entry_object)
     return EntryArrayName(binding.entry_object - 1, op.memory.bits) + "[" + index + "]";
-  const auto source = binding.right - 1;
-  return ElementArrayName(function.graph[source].Word(source) * 4) + "[" + index + "]";
+  if (binding.dynamic_reading_base) {
+    const auto* pair = binding.right ? nullptr : plan.scalars.PairOperand(site, op.left);
+    auto base = binding.right ? LocalRead(function, binding.right, 64)
+              : pair ? PairValue(function, *pair, 64)
+              : plan.stateful.Reads(site, op.left) ? EntryValue(plan, op.left, 64)
+                                                  : Reg(op.left, 64);
+    return FieldArrayType(op.memory.bits / 8, op.memory.bits, false) + "{" + base + "}[" + index + "]";
+  }
+  return ReadingArrayName(function, binding.right - 1) + "[" + index + "]";
 }
 
 string MemoryStatement(const Operation& op, artifact::ByteOrder order,
@@ -3744,7 +3764,7 @@ native::Result Render(const native::StructuredFunction& function) {
     }
     const auto bytes = plan.scalars.bindings[site].reading_element_bytes;
     if (bytes) {
-      emit(DeclareFieldArray(bytes, bytes * 8, ElementArrayName(definition),
+      emit(DeclareFieldArray(bytes, bytes * 8, ReadingArrayName(function, site),
                              LocalName(function, site + 1, slot)));
       return;
     }

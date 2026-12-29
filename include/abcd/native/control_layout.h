@@ -131,6 +131,7 @@ struct ScalarBinding {
   // Reading-only array view on a unique load and its proven subscripts.
   std::uint8_t reading_element_bytes : 4 = 0;
   bool reading_subscript : 1 = false;
+  bool dynamic_reading_base : 1 = false;
   bool entry_subscript : 1 = false;
   bool entry_store_data : 1 = false;
   // Candidate only. Conflicting intervals can withdraw the whole view.

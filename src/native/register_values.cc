@@ -4106,7 +4106,13 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     if (!origins) return {};
     if (origins->loaded_fields.size() < 2) {
       origins->loaded_fields.clear();
-      return {};
+      // A single indexed read can explain a prepared slot even when
+      // every register remains in state and no local needs a declaration.
+      if (std::ranges::none_of(origins->producers, [&](const LocalArgument& input) {
+            if (input.joined_input) return false;
+            const auto& op = *flow_.graph[input.definition - 1].operation;
+            return op.op == Op::kLoad && detail::ReadingElementBytes(op, roles_);
+          })) return {};
     }
   }
   // Use the sealed SSA predecessor lists before the method workspace
@@ -5074,7 +5080,8 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       if (effect.defines) {
         const auto bit = std::uint32_t{1} << op.dst;
         if (layout && layout->reading_origins) {
-          if (op.ScalarOffsetRead()) slot_loads |= bit;
+          if (op.ScalarOffsetRead() || (op.op == Op::kLoad && op.memory.Indexed() &&
+              detail::ReadingElementBytes(op, roles))) slot_loads |= bit;
           // Flag-setting arithmetic travels through the effect view, but
           // reads the same old counter as its non-flag-setting counterpart.
           if (op.flags && UpdatesLeftOperand(op)) updates |= bit & reads;

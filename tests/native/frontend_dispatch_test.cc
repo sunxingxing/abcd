@@ -1767,6 +1767,8 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("reply_overlap", "blr x3\nstr x0,[x19]\nldr w1,[x19,#4]\nstr x2,[x19,#8]\nret") +
       Function("reply_input", "blr x3\nldr x0,[x19,#8]\nldr w1,[x19,#4]\nblr x4\nret") +
       Function("reply_conflict", "blr x3\nldr x0,[x19,#8]\nldr w1,[x19,#12]\nblr x4\nret") +
+      Function("table_input", "mov x8,#4096\nldr x0,[x8,w1,uxtw #3]\nmov x8,#0\nmov w1,#7\nblr x3\nret") +
+      Function("table_stride", "mov x8,#4096\nldr x0,[x8,w1,uxtw]\nmov w1,#7\nblr x3\nret") +
       Function("element_input", "ldr x8,[x6,#8]\nldr w0,[x8,w1,uxtw #2]\nmov w1,#3\nblr x3\nret") +
       Function("element_stride", "ldr x8,[x6,#8]\nldr w0,[x8,w1,uxtw]\nmov w1,#3\nblr x3\nret") +
       Function("reply_same", "blr x3\nstr x0,[x19]\nldr x1,[x19]\nret") +
@@ -3207,6 +3209,11 @@ int main() {
   const auto conflict = read_view("reply_conflict");
   Require(conflict.find("after_call1.field_") == string::npos &&
           conflict.find("at(+4, read_u64(") != string::npos, conflict);
+  const auto table = read_view("table_input");
+  Require(table.find("at(+4, read_u64(abcd::native::GuestArray<64>{s.x8}[u32(s.x1)]))") != string::npos,
+          table);
+  const auto unscaled = read_view("table_stride");
+  Require(unscaled.find("GuestArray<64>") == string::npos, unscaled);
   const auto element_input = read_view("element_input");
   Require(element_input.find("at(+4, read_u32(elements1[u32(s.x1)]))") != string::npos, element_input);
   const auto element_stride = read_view("element_stride");
@@ -3306,6 +3313,7 @@ int main() {
     Require(view.find("joined_x24_") == string::npos, view);
   }
   Write("indexed_callback.cc", R"(
+#include "abcd/native/guest_field.h"
 using u32 = unsigned;
 using u64 = unsigned long long;
 static unsigned reads, calls, returns, mode;
@@ -3345,7 +3353,7 @@ int main() {
   return 7;
 }
 )");
-  RunChecked({"ccache", compiler, "-std=c++20", "-c", "indexed_callback.cc", "-o", "indexed_callback.o"});
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "indexed_callback.cc", "-o", "indexed_callback.o"});
   RunChecked({compiler, "indexed_callback.o", "-o", "indexed_callback"});
   RunChecked({"./indexed_callback"});
   const auto loop_target = read_view("callback_loop");
@@ -3372,7 +3380,9 @@ int main() {
   const auto local_pair = read_view("pair_local");
   const auto outer_jump = read_view("pair_outer_jump");
   const auto pair_index = read_view("pair_index");
-  Require(pair_index.find("u64(pair_at_1[1]) << 3") != string::npos, pair_index);
+  Require(pair_index.find("GuestArray<64>{s.x2}[u64(pair_at_1[1])].load_le(s)") != string::npos &&
+          pair_index.find("at(+4, read_u64(abcd::native::GuestArray<64>{s.x2}[u64(pair_at_1[1])]))") !=
+              string::npos, pair_index);
   const auto load_index = read_view("load_index");
   const auto computed_index = read_view("computed_index");
   Require(computed_index.find("const u32 value1 = ") != string::npos &&
@@ -3383,6 +3393,7 @@ int main() {
   // Run the actual projection with word overflow and a failing indexed
   // read. The callback must see the second definition, never the index.
   Write("computed.cc", R"(
+#include "abcd/native/guest_field.h"
 using u32 = unsigned;
 using u64 = unsigned long long;
 static constexpr unsigned observer = 0;
@@ -3424,7 +3435,7 @@ int main() {
   }
 }
 )");
-  RunChecked({"ccache", compiler, "-std=c++20", "-c", "computed.cc", "-o", "computed.o"});
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "computed.cc", "-o", "computed.o"});
   RunChecked({compiler, "computed.o", "-o", "computed"});
   RunChecked({"./computed"});
   Require(killed_input.find("u32(s.x8) + 1u") != string::npos, killed_input);

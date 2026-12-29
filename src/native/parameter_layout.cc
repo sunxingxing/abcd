@@ -1240,6 +1240,11 @@ static unsigned NaturalElementBytes(const Operation& op, const AddressIndex& ind
   return index.Stride() == bytes ? bytes : 0;
 }
 
+unsigned ReadingElementBytes(const Operation& op, const RegisterRoles& roles) {
+  const auto index = PhysicalIndex(op, roles);
+  return index ? NaturalElementBytes(op, *index) : 0;
+}
+
 // Associate matching reads and writes with the same address recipe.
 // Never coalesce the memory operations themselves. An intervening store
 // through another base may still change the value or the pointer slot.
@@ -1386,10 +1391,7 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     }
     return true;
   };
-  auto element_bytes = [&](const Operation& op) -> unsigned {
-    const auto index = PhysicalIndex(op, roles);
-    return index ? NaturalElementBytes(op, *index) : 0;
-  };
+  auto element_bytes = [&](const Operation& op) { return ReadingElementBytes(op, roles); };
   auto subscript = [&](ScalarBinding& access, const Operation& op) {
     access.reading_subscript = true;
     if (access.entry_subscript) indices |= observe(op.right);
@@ -1469,6 +1471,18 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     const auto bytes = element_bytes(op);
     if (!bytes || (source.reading_element_bytes && source.reading_element_bytes != bytes)) continue;
     source.reading_element_bytes = bytes;
+    subscript(access, op);
+  }
+  // A prepared register may come from a table whose base has no
+  // declaration. Borrow its operands at the load, never at the call.
+  for (const auto& input : reading.producers) {
+    if (input.joined_input) continue;
+    const auto site = input.definition - 1;
+    auto& access = bindings[site];
+    if (access.reading_subscript || access.entry_object) continue;
+    const auto& op = *flow.graph[site].operation;
+    if (op.op != Op::kLoad || !element_bytes(op)) continue;
+    access.dynamic_reading_base = true;
     subscript(access, op);
   }
   reading.entry_indices = indices & repeated;
