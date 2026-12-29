@@ -379,7 +379,9 @@ void DirectCalls() {
   boundary({kNop, kNop}, 0);
   boundary({0xb4000040, word}, 1, "external_target");  // separate taken and resume exits
   boundary({0xb4000040, 0x14000002, 0xffffffff, word}, 0);  // invalid sibling
-  auto prefix = [&](std::initializer_list<unsigned> words, bool handlers = false) {
+  enum class Scope { kNone, kUnwindPrefix, kServiceAdapter };
+  auto prefix = [&](std::initializer_list<unsigned> words, bool handlers = false,
+                    Scope expected = Scope::kNone) {
     const auto bytes = Code(words);
     Function fn{VirtualAddress{0x1000}, Evidence::kDefinedFunction, {}, bytes, {}};
     if (handlers) fn.exceptions = std::make_shared<ExceptionTable>();
@@ -391,7 +393,13 @@ void DirectCalls() {
     CHECK(std::holds_alternative<Failure>(strict) && std::holds_alternative<Failure>(view));
     CHECK(std::get<Failure>(strict).reason == std::get<Failure>(view).reason);
     CHECK(std::get<Failure>(strict).offset == std::get<Failure>(view).offset);
-    CHECK(!facts.verification.closed && facts.open_body.empty());
+    CHECK(!facts.verification.closed && facts.open_body.empty() == (expected == Scope::kNone));
+    const auto relation = facts.VisitCalls([](const auto&) {});
+    CHECK(!relation.dispatch && !relation.CanChain());
+    CHECK(relation.unwind_prefix == (expected == Scope::kUnwindPrefix));
+    CHECK(relation.normal == (expected == Scope::kServiceAdapter));
+    CHECK(relation.modular == (expected == Scope::kServiceAdapter));
+    CHECK(relation.terminal_faults == (expected == Scope::kServiceAdapter));
     return facts;
   };
   // Only a unique linked entry may carry an instance-local proof.
@@ -436,9 +444,10 @@ void DirectCalls() {
   CHECK(tail_only.calls.size() == 1 && !tail_only.boundaries.return_site &&
         !tail_only.boundaries.environment_transfer);
   requests({0xb4000040, service, kRet}, true, true);
-  const auto resumed = prefix({0xaa0003f3, service, 0xaa1303e0, service, word, kRet}, true);
+  const auto resumed = prefix({0xaa0003f3, service, 0xaa1303e0, service, word, kRet}, true, Scope::kUnwindPrefix);
   CHECK(resumed.summary.reading_environment_boundary && resumed.summary.reading_omits_handlers);
-  CHECK(resumed.summary.open_control && !resumed.verification.open_control_verified);
+  CHECK(resumed.summary.open_control && resumed.verification.open_control_verified);
+  CHECK(!resumed.verification.open_completions_verified && resumed.verification.open_paths.supervisor_sites == 2);
   CHECK(resumed.reading_inputs.empty() && resumed.summary.calls.size() == 1);
   const auto request = resumed.reading.find("normal_resume_of(supervisor_call, s, immediate=0, pc=+4)");
   const auto repeat = resumed.reading.find("normal_resume_of(supervisor_call, s, immediate=0, pc=+12)");
@@ -449,9 +458,11 @@ void DirectCalls() {
   // A request is a state boundary regardless of its immediate or the
   // environment responsible for resumption. It is never a BL event.
   const auto check_resume = [&](unsigned instruction, std::string_view event) {
-    const auto facts = prefix({0xaa0003f3, instruction, 0xaa1303e0, word, kRet});
+    const bool supported = instruction == 0xd40004a1;
+    const auto facts = prefix({0xaa0003f3, instruction, 0xaa1303e0, word, kRet}, false,
+                              supported ? Scope::kServiceAdapter : Scope::kNone);
     CHECK(facts.summary.reading_environment_boundary && facts.summary.open_control);
-    CHECK(!facts.verification.open_requests_verified && facts.reading_inputs.empty());
+    CHECK(facts.verification.open_requests_verified == supported && facts.reading_inputs.empty());
     CHECK(facts.summary.calls.size() == 1 && facts.summary.calls.front().offset == 12);
     const auto marker = facts.reading.find(event);
     const auto reload = facts.reading.find("s.x19", marker);
@@ -485,8 +496,9 @@ void DirectCalls() {
     CHECK(facts.open_body.find("const u64 target = 0ull;", first + 1) != std::string::npos);
     CHECK(facts.open_body.find("s.x31") == std::string::npos);
   }
-  const auto zero = prefix({call_zero, kRet}, true);
-  CHECK(zero.summary.open_control && !zero.verification.open_requests_verified);
+  const auto zero = prefix({call_zero, kRet}, true, Scope::kUnwindPrefix);
+  CHECK(zero.summary.open_control && zero.verification.open_requests_verified);
+  CHECK(!zero.verification.open_completions_verified);
   CHECK(zero.summary.calls.size() == 1 && zero.summary.calls[0].target_register == 31);
   CHECK(!zero.summary.calls[0].address && !zero.summary.calls[0].function);
   CHECK(zero.reading.find("normal_return_of(0ull, s, site=+0)") != std::string::npos);

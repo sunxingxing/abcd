@@ -820,6 +820,9 @@ struct SemanticVerification {
   bool open_requests_verified = false;
   bool open_image_relative = false;
   bool open_completions_verified = false;
+  // The normal projection ends before unwinding. Never publish this
+  // evidence as a handler, full completion contract or dispatch entry.
+  bool open_unwind_prefix = false;
   OpenResumeProof open_resume = OpenResumeProof::kUnverified;
   // Ownership in the complete linked image, including refused ranges.
   bool unique_open_entry = false;
@@ -881,7 +884,8 @@ struct RecoveryEvidence {
   std::optional<WindowReading> reading_window;
   bool HasReading() const { return !reading.empty() || reading_window.has_value(); }
   // Executable only with a matching external event environment. Never a
-  // closed Source or an input to ABI inference.
+  // closed Source or an input to ABI inference. VisitCalls distinguishes
+  // an unwind prefix from an adapter with terminal completion evidence.
   std::string open_body;
   std::vector<ReadingInput> reading_inputs;
   std::vector<ReadingCallPosition> reading_positions;
@@ -932,6 +936,7 @@ struct RecoveryEvidence {
     bool normal = false;
     bool ordered_memory = false;
     bool terminal_faults = false;
+    bool unwind_prefix = false;
     bool dispatch = false;
     // Relative to equal entry states, common local primitives and a
     // shared environment. Never an unconditional ABI guarantee.
@@ -973,22 +978,34 @@ struct RecoveryEvidence {
     // the physical summary or participate in ordinary call dispatch.
     const bool services = paths.supervisor_sites != 0;
     const bool fixed = !verification.open_image_relative && !binding;
-    if (services != summary.reading_environment_boundary || services != summary.open_control ||
-        (services && (!summary.reading_control_available || summary.reading_omits_handlers ||
+    const bool prefix = verification.open_unwind_prefix;
+    const bool restricted = services || prefix;
+    // Exactly one scope must be witnessed by the lowering.
+    if (prefix == verification.open_completions_verified) return result;
+    if (prefix != summary.reading_omits_handlers ||
+        services != summary.reading_environment_boundary || restricted != summary.open_control ||
+        (restricted && (!summary.reading_control_available ||
                       summary.incomplete_continuation || reading_window || !reading_stops.empty() ||
                       !reading_jumps.empty() || (!fixed && !bound) ||
                       paths.terminal_supervisor || !paths.interaction_closed))) return result;
     if (!ordered || tails != paths.tails || open_body.empty() ||
         !verification.open_control_verified || !verification.open_requests_verified ||
-        !verification.open_completions_verified || !paths.Covers(summary.calls.size())) return result;
+        !paths.Covers(summary.calls.size())) return result;
+    const auto expected = result.ordinary ? OpenResumeProof::kExplicitDestination
+                                          : OpenResumeProof::kTailOnly;
+    if (prefix) {
+      if (!verification.unique_open_entry || verification.closed || verification.open_resume != expected ||
+          paths.ordered_fault_steps != paths.memory_steps || paths.unresolved_local_exits) return result;
+      result.unwind_prefix = true;
+      if (bound) result.maximum_bias = limit;
+      return result;
+    }
     result.normal = true;
     const bool ordered_memory = paths.ordered_fault_steps == paths.memory_steps;
     result.ordered_memory = ordered_memory && paths.memory_steps;
     if (!ordered_memory || paths.unresolved_local_exits) return result;
     result.terminal_faults = true;
     result.dispatch = !services && verification.unique_open_entry && fixed;
-    const auto expected = result.ordinary ? OpenResumeProof::kExplicitDestination
-                                          : OpenResumeProof::kTailOnly;
     if (verification.open_resume == expected) {
       result.resume = expected;
       if (bound && verification.unique_open_entry && paths.interaction_closed)

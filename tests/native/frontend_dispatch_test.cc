@@ -88,6 +88,71 @@ Entries PartialExport(const string& cli, const string& image, const string& outp
   return entries;
 }
 
+void UnwindPrefixes(const string& cli, const string& compiler) {
+  Assemble("prefix", Function("protected_calls", R"asm(.cfi_startproc
+.cfi_b_key_frame
+.cfi_personality 0x1b,personality
+.cfi_lsda 0x1b,.Ltable
+blr x3
+blr x4
+ret
+.Llanding:
+blr x5
+ret
+.cfi_endproc)asm") + Function("personality", "ret") +
+      ".hidden personality\n.section .gcc_except_table,\"a\",%progbits\n"
+      ".Ltable: .byte 255,255,1,4,0,8,12,0\n");
+  RunChecked({"aarch64-linux-gnu-ld","-e","protected_calls","prefix.o","-o","prefix"});
+  RunChecked({"aarch64-linux-gnu-ld","-shared","prefix.o","-o","prefix.so"});
+  for (bool loaded : {false,true}) {
+    const string output = loaded ? "loaded-prefix" : "fixed-prefix";
+    const auto rows = PartialExport(cli, loaded ? "prefix.so" : "prefix", output);
+    const auto& row = rows.at("protected_calls");
+    const auto& proof = row.at("semantic_verification");
+    Require(!row.contains("open_adapter") && !row.contains("source") && proof.at("strict") == false &&
+            !proof.contains("call_boundary") && proof.contains("unwind_prefix"), row.dump());
+    const auto& prefix = proof.at("unwind_prefix");
+    Require(prefix.at("handlers_verified") == false && prefix.at("global_dispatch") == false &&
+            prefix.at("requests") == 2 && prefix.at("steps") == 3 &&
+            prefix.contains("binding") == loaded && row.at("call_summary").at("open_control") == true &&
+            row.at("reading").contains("exception_boundary"), row.dump());
+    const auto body = Read(fs::path(output) / prefix.at("path").get<string>());
+    Write("prefix-host.cc", "using u64=unsigned long long;\nconstexpr u64 base=" +
+          row.at("va").dump() + (loaded ? "ull+0x500000000ull;\n" : "ull;\n") + R"(
+struct State { u64 x3=17,x4=19,x30=0; };
+struct Env {
+  unsigned stop, visits=0;
+  u64 image_load_bias() { return 0x500000000ull; }
+  struct Reply { bool resumed; u64 destination; };
+  Reply call_with_resume(State& s,u64 pc,u64 target) {
+    if (visits>=2 || pc!=base+4*visits || s.x30!=pc+4 || target!=(visits?23:17)) throw 9;
+    s.x4=23;
+    if (++visits==stop) throw stop;
+    return {true,pc+4};
+  }
+  void redirect(State&,u64,u64) { throw 8; }
+  void return_to(State&,u64 pc) { if (visits++!=2 || pc!=base+8) throw 7; }
+};
+void run(State& s,Env& env) {
+)" + body + R"(
+}
+int main() {
+  for (unsigned stop=1;stop<=3;++stop) {
+    State s;
+    Env env{stop};
+    try { run(s,env); if (stop!=3 || env.visits!=3) return 1; }
+    catch (unsigned thrown) {
+      if (thrown!=stop || env.visits!=stop || s.x4!=23 || s.x30!=base+4*stop) return 2;
+    }
+  }
+}
+)");
+    RunChecked({"ccache",compiler,"-std=c++20","-c","prefix-host.cc","-o","prefix-host.o"});
+    RunChecked({compiler,"prefix-host.o","-o","prefix-host"});
+    RunChecked({"./prefix-host"});
+  }
+}
+
 void MixedServiceEvents(const string& cli, const string& compiler) {
   Assemble("mixed_service", Function("mixed", "svc #37\nblr x3\nsvc #51\nret") +
                             Function("unsupported", "svc #37\nblr x3\nhvc #1\nret"));
@@ -6119,6 +6184,7 @@ int main(int argc, char** argv) try {
   Profile(cli);
   LandingPolicy(cli, argv[2]);
   RebasedEvents(cli, argv[2]);
+  UnwindPrefixes(cli, argv[2]);
   MixedServiceEvents(cli, argv[2]);
   StructureEvents(cli, argv[2], argv[3]);
   AtomicEvents(cli, argv[2]);

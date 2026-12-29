@@ -53,7 +53,7 @@ struct Item {
               artifact::RecoveryEvidence facts;
               auto entry = backend.Recover(i, &args, &facts);
               calls += facts.summary.calls.size();
-              open += !facts.open_body.empty();
+              open += !facts.open_body.empty() && !facts.verification.open_unwind_prefix;
               if (auto* success = std::get_if<artifact::Source>(&entry)) {
                 ++accepted;
                 source += success->text;

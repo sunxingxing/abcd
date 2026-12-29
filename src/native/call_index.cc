@@ -1503,12 +1503,14 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   // Share the structural plan, but expose all machine writes to the
   // environment before introducing reading-only local substitutions.
   const bool rebased = model_ == AddressModel::kRebased;
-  // All service PCs must belong to the same complete function extent
-  // as the physical calls, including under an image load bias.
-  const bool services = summary.reading_environment_boundary &&
-      !functions_[index].exceptions && !evidence.reading_window && evidence.reading_jumps.empty() &&
-      evidence.reading_stops.empty() && !summary.incomplete_continuation && !flow.has_register_jumps;
-  if (!summary.calls.empty() && (!summary.open_control || services) &&
+  // A complete normal projection can witness the prefix before unwind.
+  // Never add speculative landing edges to the entry-state analysis.
+  const bool services = summary.reading_environment_boundary;
+  const bool prefix = summary.reading_omits_handlers;
+  const bool restricted = (services || prefix) && !evidence.reading_window &&
+      evidence.reading_jumps.empty() && evidence.reading_stops.empty() &&
+      !summary.incomplete_continuation && !flow.has_register_jumps;
+  if (!summary.calls.empty() && (!summary.open_control || restricted) &&
       (model_ == AddressModel::kFixed || (rebased && !functions_[index].fragmented_instructions))) {
     if (rebased) layout.open_image_function = index;
     layout.open_call_base = std::get<artifact::VirtualAddress>(functions_[index].start).value;
@@ -1518,7 +1520,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
                                    nullptr, nullptr, &open});
     const bool control_verified = std::holds_alternative<Source>(adapter) && VerifyOpenControl(flow.graph, layout);
     if (auto* source = std::get_if<Source>(&adapter);
-        source && (!services || (control_verified && open.paths.supervisor_sites &&
+        source && (!restricted || (control_verified && services == (open.paths.supervisor_sites != 0) &&
             !open.paths.terminal_supervisor && open.paths.interaction_closed &&
             open.requests_verified && open.completions_verified &&
             open.resume != artifact::OpenResumeProof::kUnverified))) {
@@ -1536,6 +1538,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
         evidence.verification.open_paths = open.paths;
         evidence.verification.open_completions_verified =
             open.completions_verified && !functions_[index].exceptions;
+        evidence.verification.open_unwind_prefix = prefix && open.completions_verified;
         evidence.verification.open_resume = open.resume;
       }
       evidence.open_body = std::move(source->text);

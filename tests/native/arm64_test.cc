@@ -2461,6 +2461,25 @@ void TestOpenControlReplay() {
     proof.unique_open_entry = true;
     CHECK(relation().dispatch);
     CHECK(relation().CanChain() && relation().modular && !proof.closed);
+    summary.open_control = summary.reading_omits_handlers = summary.reading_control_available = true;
+    CHECK(!relation().unwind_prefix && !relation().modular);
+    proof.open_unwind_prefix = true;
+    CHECK(!relation().unwind_prefix);  // Conflicting completion scopes.
+    proof.open_completions_verified = false;
+    CHECK(relation().unwind_prefix && !relation().normal && !relation().terminal_faults &&
+          !relation().modular && !relation().dispatch && !relation().CanChain());
+    proof.unique_open_entry = false;
+    CHECK(!relation().unwind_prefix);
+    proof.unique_open_entry = true;
+    proof.open_paths.ordered_fault_steps = 0;
+    CHECK(!relation().unwind_prefix);
+    proof.open_paths = complete;
+    proof.open_resume = Resume::kUnverified;
+    CHECK(!relation().unwind_prefix);
+    proof.open_resume = Resume::kExplicitDestination;
+    proof.open_unwind_prefix = false;
+    proof.open_completions_verified = true;
+    summary.open_control = summary.reading_omits_handlers = summary.reading_control_available = false;
     summary.open_control = summary.reading_environment_boundary = summary.reading_control_available = true;
     CHECK(!relation().normal);
     ++proof.open_paths.reachable;

@@ -1710,7 +1710,36 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               {"strict", facts.verification.closed}};
           if (facts.verification.refusal)
             row["semantic_verification"]["refusal"] = facts.verification.refusal->reason;
-          if (!facts.open_body.empty()) {
+          if (open.unwind_prefix) {
+            // The normal projection stops before local handler selection.
+            // Do not enroll this artifact in dispatch or modular coverage.
+            const auto path = id + ".unwind-prefix.inc";
+            if (!Write(*output / path,
+                       "// Normal prefix only. Stop on throw or fault before local unwinding.\n"
+                       "// void prefix(RegisterState& s, Environment& env), shared state.\n"
+                       "// Explicit destinations required. Redirect hands off and exits.\n" +
+                       facts.open_body)) return fail("write_unwind_prefix");
+            const auto& paths = facts.verification.open_paths;
+            auto& prefix = row["semantic_verification"]["unwind_prefix"];
+            prefix = {{"path", path}, {"scope", "until_first_abrupt_completion_or_handoff"},
+                      {"requires", {"equal_entry_state", "faithful_local_primitives",
+                                    "same_dynamic_replies_and_effects", "stop_before_local_unwind"}},
+                      {"steps", paths.matched}, {"requests", paths.requests}, {"tails", paths.tails},
+                      {"ordered_memory_steps", paths.ordered_fault_steps},
+                      {"handlers_verified", false}, {"global_dispatch", false},
+                      {"address_model", open.maximum_bias ? "rebased" : "fixed"}};
+            if (open.ordinary) prefix["requires"].push_back("call_with_resume");
+            if (paths.supervisor_sites) {
+              prefix["requires"].push_back("supervisor_with_resume");
+              prefix["supervisor_sites"] = paths.supervisor_sites;
+            }
+            if (open.maximum_bias) {
+              const auto& binding = *facts.verification.open_binding;
+              prefix["binding"] = {{"linked_entry", binding.entry}, {"extent_bytes", binding.bytes},
+                                   {"bias_alignment", binding.stride}, {"maximum_bias", *open.maximum_bias}};
+              prefix["requires"].push_back("same_loaded_instance_and_valid_bias");
+            }
+          } else if (!facts.open_body.empty() && !facts.verification.open_unwind_prefix) {
             const auto path = id + ".open.inc";
             const bool rebased = facts.verification.open_image_relative;
             const auto image_contract = rebased ? "same_image_and_valid_load_bias" : "fixed_image";
