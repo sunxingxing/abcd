@@ -152,8 +152,17 @@ inline bool MatchesBitMove(std::uint32_t word, const native::Operation& op) {
 
 inline bool MatchesBroadcast(std::uint32_t word, const native::Operation& op) {
   using enum native::RegisterView;
-  if (op.flags || op.dst != (word & 31) || op.data_view != kVectorFull ||
-      op.bits != ((word & (1u << 30)) ? 128 : 64)) return false;
+  if (op.flags || op.dst != (word & 31) || op.indexed_right ||
+      op.lane_pattern != native::LanePattern::kIndependent) return false;
+  if ((word & 0xffe0fc00u) == 0x5e000400u) {
+    const unsigned field = (word >> 16) & 31;
+    if (!(field & 15)) return false;
+    const unsigned size = std::countr_zero(field);
+    return !op.immediate && op.data_view == kVectorLow && op.left_view == kVectorFull &&
+           op.bits == (8u << size) && op.element_bits == op.bits &&
+           op.left == ((word >> 5) & 31) && op.source_lane == (field >> (size + 1));
+  }
+  if (op.data_view != kVectorFull || op.bits != ((word & (1u << 30)) ? 128 : 64)) return false;
   if (!op.immediate) {
     // DUP from a general register or a lane of the original source.
     if ((word & 0xbfe0f400u) != 0x0e000400u || op.left != ((word >> 5) & 31)) return false;
@@ -192,6 +201,48 @@ inline bool MatchesBroadcast(std::uint32_t word, const native::Operation& op) {
   return true;
 }
 
+// PRFM/PRFUM issue hints, not loads. Check the effective-address inputs and
+// hint payload without inventing a memory transfer, writeback or fault point.
+inline bool MatchesPrefetch(std::uint32_t word, const native::Operation& op,
+                            std::optional<std::uint64_t> pc) {
+  using enum native::AddressMode;
+  using native::Op;
+  const auto& m = op.memory;
+  const unsigned hint = word & 31;
+  if (!op.Prefetch() || op.bits != 64 || !op.GeneralData() || op.dst != kRegisters.zero ||
+      op.flags || op.element_bits || op.subtract_offset || m.pair || m.unprivileged_request ||
+      m.order != native::MemoryOrder::kPlain || m.layout != native::StructureLayout::kNone)
+    return false;
+  if (m.mode == kLiteral) {
+    if (!pc || (*pc & 3) || op.op != Op::kPrefetch || op.distance || hint >= 24 ||
+        m.prefetch_code != hint || (word >> 24) != 0xd8u) return false;
+    const auto imm = (word >> 5) & 0x7ffffu;
+    const auto delta = (std::int64_t(imm ^ 0x40000u) - 0x40000) * 4;
+    return op.symbolic_pc ? op.displacement == delta
+                          : !op.displacement && op.value == *pc + static_cast<std::uint64_t>(delta);
+  }
+  if (op.symbolic_pc || op.left != ((word >> 5) & 31) ||
+      m.stack != (op.left == kRegisters.zero)) return false;
+  if ((word & 0xffe00c00u) == 0xf8a00800u) {
+    const auto option = (word >> 13) & 7;
+    const bool scaled = word & 0x1000;
+    if (!(option & 2) || op.displacement || op.right != ((word >> 16) & 31)) return false;
+    if (hint >= 24) {
+      // Range metadata is a separate register value, not an address index.
+      const unsigned code = ((word >> 10) & 0x20) | ((word >> 9) & 0x18) | (hint & 7);
+      return op.op == Op::kRangePrefetch && m.mode == kOffset && m.prefetch_code == code;
+    }
+    return op.op == Op::kPrefetch && m.mode == kRegisterOffset && m.prefetch_code == hint &&
+           op.distance == (scaled ? 3 : 0) && op.right_extension.width == ((option & 1) ? 64 : 32) &&
+           op.right_extension.sign == bool(option & 4);
+  }
+  if (m.mode != kOffset || op.op != Op::kPrefetch || m.prefetch_code != hint) return false;
+  if ((word & 0xffc00000u) == 0xf9800000u)
+    return hint <= 24 && op.displacement == std::int64_t((word >> 10) & 4095) * 8;
+  return (word & 0xffe00c00u) == 0xf8800000u && hint < 24 &&
+         op.displacement == std::int64_t(((word >> 12) & 511) ^ 256) - 256;
+}
+
 inline bool MatchesLiteralLoad(std::uint32_t word, const native::Operation& op, std::uint64_t pc) {
   const unsigned kind = word >> 30;
   if ((word & 0x3b000000u) != 0x18000000u || kind == 3 || (pc & 3) ||
@@ -216,11 +267,13 @@ inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
                              std::optional<std::size_t> image_function = {}) {
   using native::Op;
   const bool pc_operand = (word & 0x1f000000u) == 0x10000000u ||
-                          (op.AccessesMemory() && op.memory.mode == native::AddressMode::kLiteral);
+                          ((op.AccessesMemory() || op.Prefetch()) &&
+                           op.memory.mode == native::AddressMode::kLiteral);
   if (op.symbolic_pc != (image_function.has_value() && pc_operand) ||
       (op.symbolic_pc && op.value != *image_function)) return false;
   if (op.TransformsLink() || op.left_stack || op.right_stack || op.destination_stack)
     return false;
+  if (op.Prefetch()) return MatchesPrefetch(word, op, pc);
   if (op.op == Op::kDataMemoryBarrier)
     return !op.flags && op.value <= 15 && (op.value & 3) && word == (0xd50330bfu | (op.value << 8));
   if (op.op == Op::kClearExclusive)
@@ -236,6 +289,7 @@ inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
   if (op.op == Op::kBitMove) return MatchesBitMove(word, op);
   if (op.op == Op::kBroadcast) return MatchesBroadcast(word, op);
   if (PackedFloatingBinary(op)) return MatchesPackedFloatingBinary(word, op);
+  if (FloatingMaskStep(op)) return MatchesFloatingMask(word, op);
   if (PackedPrecisionChange(op)) return MatchesPrecisionChange(word, op);
   if (ConversionLanes(op)) return MatchesConversionLanes(word, op);
   if (op.element_bits) return MatchesPackedInteger(word, op);

@@ -1420,6 +1420,27 @@ void TestSharedReturnPath() {
 
 void TestOpenOperandEvidence() {
   using arm64::MatchesStateStep;
+  const auto half_compare = *arm64::SelectDecoder("arm64+fp16");
+  for (unsigned word : {0x0e422420u, 0x7ec22420u, 0x6ef8c820u, 0x5ef8e820u}) {
+    CHECK(std::holds_alternative<native::Failure>(arm64::Baseline(word, 0)));
+    auto op = std::get<native::Operation>(half_compare(word, 0));
+    CHECK(arm64::FloatingMaskStep(op) && MatchesStateStep(word, op));
+    op.element_bits = 32;
+    CHECK(!MatchesStateStep(word, op));
+  }
+  for (unsigned word : {0x0ea16400u, 0x6e626c20u, 0x6e20a400u, 0x0e62ac20u,
+                        0x4ee2bc20u, 0x4ee23420u, 0x6e223c20u, 0x6e205800u,
+                        0x2e605800u, 0x4e604820u, 0x6ea04820u, 0x5e0c0401u,
+                        0x2ea1e402u, 0x4ee0d821u, 0x4e20e400u, 0x6e62ec20u,
+                        0x5ea0c820u, 0x7ee0d820u, 0x5e62e420u, 0x0ea0e820u}) {
+    auto op = std::get<native::Operation>(arm64::Baseline(word, 0));
+    CHECK(arm64::OpenStateChecks::NeedsVectorAccess(op));
+    CHECK(MatchesStateStep(word, op));
+    for (unsigned bit=0;bit<32;++bit) CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+    op.lane_pattern = op.lane_pattern == native::LanePattern::kPairs
+                        ? native::LanePattern::kIndependent : native::LanePattern::kPairs;
+    CHECK(!MatchesStateStep(word, op));
+  }
   for (unsigned wide : {0u, 1u}) for (unsigned invert : {0u, 1u})
     for (unsigned shift = 0; shift < 4; ++shift) for (unsigned dst : {1u, 31u}) {
       const auto distance = wide ? 63u : 31u;
@@ -2040,6 +2061,14 @@ void TestOpenControlReplay() {
                                0xb5ffffa2u, 0xd65f03c0u};
     CHECK(solve(guarded_loop, SIZE_MAX, false, true).vector_access_sites == 1);
     CHECK(!solve(guarded_loop, 3, false, true).vector_access_sites);
+    const auto hints = {0xd2800021u, 0xf9800c20u, 0x0ea16400u, 0xd63f0060u,
+                        0x8b0000c6u, 0xb5ffff82u, 0xd65f03c0u};
+    const auto active = solve(hints, SIZE_MAX, false, true);
+    CHECK(active.Covers(1) && active.prefetch_sites == 1 && !active.memory_steps &&
+          active.vector_access_sites == 1 && !active.ordered_fault_steps);
+    CHECK(!solve(hints, SIZE_MAX).Covers(1));
+    const auto lost_hints = solve(hints, 4, false, true);
+    CHECK(!lost_hints.prefetch_sites && !lost_hints.vector_access_sites && !lost_hints.requests);
     const auto barrier_loop = {0xd2800021u, 0xd63f0060u, 0xd50339bfu, 0x8b0000c6u,
                                0xb5ffffa2u, 0xd65f03c0u};
     CHECK(solve(barrier_loop, SIZE_MAX).data_barriers == 1);
@@ -7837,6 +7866,16 @@ void TestPrefetch() {
   CHECK(text.find("s.prefetch(4096ull, 1);") != std::string::npos);
   CHECK(text.find("s.prefetch(") == text.rfind("s.prefetch("));
   const auto enabled = *arm64::SelectDecoder("arm64+rprfm+pcdphint");
+  for (unsigned word : {0xd87fffe1u, 0xd8800001u}) {
+    auto hint = std::get<native::Operation>(enabled(word, 0));
+    hint.symbolic_pc = true;
+    hint.value = 7;
+    CHECK(arm64::MatchesStateStep(word, hint, 4096, 7));
+    CHECK(!arm64::MatchesStateStep(word, hint, 4096, 8));
+    CHECK(!arm64::MatchesStateStep(word, hint, 4096));
+    ++hint.displacement;
+    CHECK(!arm64::MatchesStateStep(word, hint, 4096, 7));
+  }
   for (unsigned hint = 0; hint < 32; ++hint) {
     for (auto word : {0xf9800000u, 0xf8800000u, 0xd8000000u}) {
       auto plain = std::get<native::Operation>(arm64::Baseline(word | hint, 0));
@@ -7844,7 +7883,13 @@ void TestPrefetch() {
       CHECK(plain.op == (hint < 24 ? Op::kPrefetch : Op::kNop));
       CHECK(ext.op == (hint < 24 || (word == 0xf9800000u && hint == 24)
                            ? Op::kPrefetch : Op::kNop));
-      if (ext.Prefetch()) CHECK(ext.memory.prefetch_code == hint);
+      if (ext.Prefetch()) {
+        CHECK(ext.memory.prefetch_code == hint);
+        if (word == 0xd8000000u) ext.value = 4096;
+        CHECK(arm64::MatchesStateStep(word | hint, ext, 4096));
+        CHECK(!arm64::MatchesStateStep((word | hint) ^ 1, ext, 4096));
+        CHECK(!arm64::MatchesStateStep((word | hint) ^ 1024, ext, 4096));
+      }
     }
     for (unsigned option = 0; option < 8; ++option)
       for (unsigned scale = 0; scale < 2; ++scale) {
@@ -7858,6 +7903,9 @@ void TestPrefetch() {
         const auto& op = std::get<native::Operation>(decoded);
         CHECK(op.memory.stack && !op.NeedsStackIndex(false));
         CHECK(op.right == 5 && !op.AccessesMemory() && !op.memory.Writeback());
+        CHECK(arm64::MatchesStateStep(word, op));
+        for (unsigned bit=0;bit<32;++bit)
+          CHECK(!arm64::MatchesStateStep(word ^ (1u << bit), op));
         if (hint < 24) {
           CHECK(op.op == Op::kPrefetch && op.memory.prefetch_code == hint);
           CHECK(op.distance == scale * 3 && op.memory.Indexed());

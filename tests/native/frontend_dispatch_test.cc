@@ -70,7 +70,10 @@ Entries PartialExport(const string& cli, const string& image, const string& outp
 void StructureEvents(const string& cli, const string& compiler, const string& include) {
   Assemble("groups", Function("probe", "blr x3\nld2 {v31.2s,v0.2s},[x1],#16\ndmb ishld\n"
                                       "st2 {v31.2s,v0.2s},[x2],#16\nins v0.s[1],v31.s[0]\n"
-                                      "umov w0,v0.s[1]\ncnt v2.8b,v31.8b\nret"));
+                                      "umov w0,v0.s[1]\ncnt v2.8b,v31.8b\n"
+                                      "prfm pldl1keep,[x2,#24]\nprfum pstl1keep,[x1,#-1]\n"
+                                      "smax v3.2s,v31.2s,v0.2s\numaxp v3.2s,v3.2s,v31.2s\n"
+                                      "mvn v4.8b,v3.8b\nmov s5,v4.s[1]\nret"));
   RunChecked({"aarch64-linux-gnu-ld", "-shared", "groups.o", "-o", "groups.so"});
   const auto entries = Export(cli, "groups.so", "groups-out", 3);
   const auto& row = entries.at(0);
@@ -78,7 +81,7 @@ void StructureEvents(const string& cli, const string& compiler, const string& in
   const auto& exits = boundary.at("local_exits");
   Require(boundary.contains("terminal_fault_relation") && exits.at("data_barriers") == 1 &&
           exits.at("ordered_fault_steps") == 8 && exits.at("nonempty_store_prefixes") == 3 &&
-          exits.at("vector_access_sites") == 5, boundary.dump());
+          exits.at("vector_access_sites") == 9 && exits.at("prefetch_sites") == 2, boundary.dump());
   const auto body = Read(fs::path("groups-out") / row.at("open_adapter").at("path").get<string>());
   Write("groups.cc", "#include \"abcd/native/vector.h\"\nusing u64=unsigned long long; using u32=unsigned;\n"
         "constexpr u64 base = 0x300000000ull + " + row.at("va").dump() + "ull;\n" + R"(
@@ -87,7 +90,11 @@ enum class BarrierAccess { Reads };
 struct State {
   u64 x0=77,x1=0,x2=0,x3=99,x30=0;
   std::array<u64,2> vectors[32]{};
-  unsigned stop=0, done=0, barriers=0;
+  unsigned stop=0, done=0, barriers=0, hints=0;
+  void prefetch(u64 at, unsigned hint) {
+    if (done!=8 || hints>1 || at!=(hints?47:104) || hint!=(hints?16:0)) throw 10;
+    ++hints;
+  }
   void data_memory_barrier(BarrierDomain, BarrierAccess) {
     if (done!=4 || x1!=48 || barriers++) throw 1;
   }
@@ -115,8 +122,8 @@ struct Env {
     return true;
   }
   void check_vector_access(const State&,u64 pc) {
-    constexpr unsigned offsets[]{4,12,16,20,24};
-    if (visits>=5 || pc!=base+offsets[visits++]) throw 5;
+    constexpr unsigned offsets[]{4,12,16,20,24,36,40,44,48};
+    if (visits>=9 || pc!=base+offsets[visits++]) throw 5;
   }
   void observe_memory_site(u64 pc,unsigned count) {
     if (sites>=2 || pc!=base+4+8*sites++ || count!=4 || visits!=sites) throw 6;
@@ -133,7 +140,9 @@ int main() {
     s.stop=stop;
     try {
       run(s,env);
-      if (stop!=8 || !env.returned || env.visits!=5 || s.done!=8 || s.x0!=1 ||
+      if (s.hints!=2 || s.vectors[3][0]!=0x300000003ull || s.vectors[3][1] ||
+          s.vectors[4][0]!=~0x300000003ull || s.vectors[5][0]!=0xfffffffcu || s.vectors[5][1]) return 5;
+      if (stop!=8 || !env.returned || env.visits!=9 || s.done!=8 || s.x0!=1 ||
           s.x2!=80 || s.vectors[2][0]!=0x200000001ull || s.vectors[2][1]) return 1;
     } catch (unsigned position) {
       if (position!=stop || stop==8 || s.done!=stop || s.x2!=64 || env.returned || s.x0!=77) return 2;
@@ -210,14 +219,15 @@ void FloatingEvents(const string& cli, const string& compiler, const string& inc
                                             "ucvtf v8.2d,v8.2d\nfmul v8.2d,v8.2d,v8.2d\n"
                                             "fcvtn v8.2s,v8.2d\nfcvtl v8.2d,v8.2s\nscvtf s1,w0\nfcvt d2,s1\n"
                                             "fdiv d4,d2,d5\nfcmpe d4,d6\nfcsel d3,d4,d5,eq\n"
-                                            "fccmpe d4,d7,#4,ne\nfcvtzs x0,d4\nret"));
+                                            "fccmpe d4,d7,#4,ne\nfcvtzs x0,d4\n"
+                                            "fcmgt v9.4s,v0.4s,#0.0\nfcmeq v10.4s,v0.4s,v0.4s\nret"));
   RunChecked({"aarch64-linux-gnu-ld", "-shared", "float_events.o", "-o", "float_events.so"});
   const auto entries = Export(cli, "float_events.so", "float-out", 3);
   const auto& row = entries.at(0);
   const auto& boundary = row.at("semantic_verification").at("call_boundary");
-  Require(boundary.at("local_exits").at("floating_sites") == 12 &&
-          boundary.at("local_exits").at("packed_floating_sites") == 5 &&
-          boundary.at("local_exits").at("vector_access_sites") == 12 &&
+  Require(boundary.at("local_exits").at("floating_sites") == 14 &&
+          boundary.at("local_exits").at("packed_floating_sites") == 7 &&
+          boundary.at("local_exits").at("vector_access_sites") == 14 &&
           std::ranges::count(boundary.at("terminal_fault_relation").at("requires"),
                              "same_low_to_high_fp_lane_traps_before_vector_commit") == 1 &&
           std::ranges::count(boundary.at("terminal_fault_relation").at("requires"),
@@ -227,7 +237,7 @@ void FloatingEvents(const string& cli, const string& compiler, const string& inc
         "constexpr u64 base = 0x200000000ull + " + row.at("va").dump() + "ull;\n" + R"(
 struct State {
   u64 x0=0, x3=77, x30=0;
-  std::array<u64,2> vectors[9]{};
+  std::array<u64,2> vectors[11]{};
   unsigned fpcr=0, fpsr=0;
   bool n=true, z=false, c=false, v=true;
   void fp_trap(unsigned bit) { throw bit; }
@@ -272,7 +282,9 @@ int main() {
       run(s,env);
       if (s.vectors[0][0]!=0x4080000040000000ull || s.vectors[0][1]!=0x4100000040c00000ull) return 9;
       if (s.vectors[8][0]!=0x4022000000000000ull || s.vectors[8][1]!=0x4039000000000000ull) return 11;
-      if (!env.returned || env.sites!=12 || s.fpsr!=0x8000010 || s.vectors[4][1]) return 1;
+      for (unsigned v : {9u,10u})
+        if (s.vectors[v][0]!=~0ull || s.vectors[v][1]!=~0ull) return 12;
+      if (!env.returned || env.sites!=14 || s.fpsr!=0x8000010 || s.vectors[4][1]) return 1;
       if (!mode && (s.x0!=2 || !s.z || s.c || s.n || s.v)) return 2;
       if (mode==4 && (s.vectors[1][0]!=0x4b800001 || s.x0!=8388609 || s.z || !s.c || s.n || s.v)) return 3;
       if (mode!=0 && mode!=4) return 4;

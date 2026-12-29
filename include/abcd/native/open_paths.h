@@ -139,6 +139,8 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
       if (op.op == Op::kCall || op.op == Op::kTailCall) {
         update(result.requests);
         if (op.op == Op::kTailCall) update(result.tails);
+      } else if (op.Prefetch()) {
+        update(result.prefetch_sites);
       } else if (step.boundary == kPointer) {
         update(result.pointer_operations);
       } else if (step.boundary == kLink) {

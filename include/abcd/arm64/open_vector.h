@@ -68,7 +68,7 @@ inline bool PackedIntegerStep(const native::Operation& op) {
   if (!op.element_bits || op.indexed_right) return false;
   using enum native::Op;
   using native::LanePattern;
-  if (op.lane_pattern == LanePattern::kReduction)
+  if (op.lane_pattern == LanePattern::kReduction || op.lane_pattern == LanePattern::kPairs)
     return !op.immediate && (op.op == kAdd || op.op == kMaxSigned || op.op == kMaxUnsigned ||
                              op.op == kMinSigned || op.op == kMinUnsigned);
   if (op.lane_pattern == LanePattern::kWiden)
@@ -80,6 +80,10 @@ inline bool PackedIntegerStep(const native::Operation& op) {
   if (op.immediate) return op.op == kLessSignedMask || op.op == kEqualMask || op.op == kShiftLanes;
   switch (op.op) {
     case kFloatNegate: case kFloatAbs:  // Only the sign bit changes.
+    case kMaxSigned: case kMaxUnsigned: case kMinSigned: case kMinUnsigned:
+    case kGreaterSignedMask: case kGreaterUnsignedMask:
+    case kGreaterEqualSignedMask: case kGreaterEqualUnsignedMask:
+    case kComplement: case kRbit: case kClz: case kCountLeadingSign:
     case kExtractBytes: case kBitSelect: case kShiftLanes:
     case kInsertLane: case kExtractLane:
     case kZip: case kUnzip: case kTranspose:
@@ -155,6 +159,18 @@ inline bool MatchesPackedInteger(std::uint32_t word, const native::Operation& op
            op.input_element_bits == element && op.element_bits == 2 * element &&
            op.right == ((word >> 16) & 31);
   if (op.bits != width) return false;
+  if (op.lane_pattern == native::LanePattern::kPairs) {
+    if (op.right != second || op.input_element_bits || element != op.element_bits ||
+        element >= width) return false;
+    if (op.op == kAdd) return (word & 0xbf20fc00u) == 0x0e20bc00u;
+    if (element == 64) return false;
+    const bool u = word & (1u << 29);
+    switch (word & 0x9f20fc00u) {
+      case 0x0e20a400u: return op.op == (u ? kMaxUnsigned : kMaxSigned);
+      case 0x0e20ac00u: return op.op == (u ? kMinUnsigned : kMinSigned);
+      default: return false;
+    }
+  }
   if (op.lane_pattern == native::LanePattern::kReduction) {
     if ((word & 0xfffffc00u) == 0x5ef1b800u)
       return op.op == kAdd && op.element_bits == 64 && !op.input_element_bits;
@@ -194,6 +210,12 @@ inline bool MatchesPackedInteger(std::uint32_t word, const native::Operation& op
   if (op.op == kLessSignedMask)
     return (word & 0xbf3ffc00u) == 0x0e20a800u && op.immediate &&
            op.element_bits == element && element < width;
+  if (op.op == kComplement || op.op == kRbit)
+    return op.element_bits == 8 &&
+           (word & 0xbffffc00u) == (op.op == kComplement ? 0x2e205800u : 0x2e605800u);
+  if (op.op == kClz || op.op == kCountLeadingSign)
+    return element < 64 && op.element_bits == element &&
+           (word & 0xbf3ffc00u) == (op.op == kClz ? 0x2e204800u : 0x0e204800u);
   if (op.op == kPopcount) return (word & 0xbffffc00u) == 0x0e205800u && op.element_bits == 8;
   if (op.op == kAbs || op.op == kNegate)
     return (word & 0xbf3ffc00u) == (op.op == kAbs ? 0x0e20b800u : 0x2e20b800u) &&
@@ -224,6 +246,10 @@ inline bool MatchesPackedInteger(std::uint32_t word, const native::Operation& op
     case 0x0e205400u:
       return op.op == kShiftLanes && !op.insert_shift && !op.accumulate_shift &&
              op.unsigned_integer == alternate && op.round_shift == bool(word & 0x1000);
+    case 0x0e203400u: return op.op == (alternate ? kGreaterUnsignedMask : kGreaterSignedMask);
+    case 0x0e203c00u: return op.op == (alternate ? kGreaterEqualUnsignedMask : kGreaterEqualSignedMask);
+    case 0x0e206400u: return element < 64 && op.op == (alternate ? kMaxUnsigned : kMaxSigned);
+    case 0x0e206c00u: return element < 64 && op.op == (alternate ? kMinUnsigned : kMinSigned);
     case 0x0e208400u: return op.op == (alternate ? kSub : kAdd);
     case 0x0e208c00u: return op.op == (alternate ? kEqualMask : kTestMask);
     case 0x0e200c00u: return op.op == kSaturatingAdd && op.unsigned_integer == alternate;

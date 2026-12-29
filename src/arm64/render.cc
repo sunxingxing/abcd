@@ -5112,7 +5112,7 @@ native::Result Render(const native::StructuredFunction& function) {
       if (o.op == Op::kStore && !plan.scalars.bindings.empty() && plan.scalars.bindings[i].frame_write_anchor)
         statement += " /* store" + to_string(i + 1) + " */";
       emit_statement(statement);
-      if (open) state_checks.Record(i, &memory, vector_check);
+      if (open) state_checks.Record(i, o.Prefetch() ? nullptr : &memory, vector_check);
       if (plan.LoadedAddress(i)) emit_view(i, slot);
       continue;
     }

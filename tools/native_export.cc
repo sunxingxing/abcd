@@ -1269,6 +1269,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               };
               const auto access_preconditions = [&](Json& relation) {
                 memory_preconditions(relation);
+                if (paths.prefetch_sites)
+                  relation["requires"].push_back("same_nonfaulting_prefetch_hints_without_data_transfer");
                 if (paths.pointer_operations)
                   relation["requires"].push_back("same_pointer_operations_at_pc_including_mode_and_faults");
                 if (paths.link_operations)
@@ -1302,6 +1304,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 boundary["local_exits"]["monitor_steps"] = paths.monitor_steps;
               if (paths.landing_checks)
                 boundary["local_exits"]["landing_checks"] = paths.landing_checks;
+              if (paths.prefetch_sites)
+                boundary["local_exits"]["prefetch_sites"] = paths.prefetch_sites;
               if (paths.pointer_operations)
                 boundary["local_exits"]["pointer_operations"] = paths.pointer_operations;
               if (paths.link_operations)
@@ -1329,6 +1333,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     relation["observes"].push_back("landing_pc_option_and_denial_before_successor");
                   if (paths.monitor_steps)
                     relation["observes"].push_back("monitor_effects_and_conditional_store_status");
+                  if (paths.prefetch_sites)
+                    relation["observes"].push_back("ordered_prefetch_address_hint_and_range_metadata");
                   if (paths.pointer_operations)
                     relation["observes"].push_back("pointer_pc_word_inputs_and_completion_before_commit");
                   if (paths.link_operations)
@@ -1974,6 +1980,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (paths.data_barriers) leaf_proofs.back()["data_barriers"] = paths.data_barriers;
               if (paths.ordered_accesses) leaf_proofs.back()["ordered_accesses"] = paths.ordered_accesses;
               if (paths.monitor_steps) leaf_proofs.back()["monitor_steps"] = paths.monitor_steps;
+              if (paths.prefetch_sites) leaf_proofs.back()["prefetch_sites"] = paths.prefetch_sites;
               if (paths.pointer_operations)
                 leaf_proofs.back()["pointer_operations"] = paths.pointer_operations;
               if (paths.link_operations) leaf_proofs.back()["link_operations"] = paths.link_operations;

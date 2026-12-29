@@ -67,9 +67,59 @@ inline bool MatchesPrecisionChange(std::uint32_t word, const native::Operation& 
          !op.upper_half && op.data_view == (upper ? kVectorHigh : kVectorLow);
 }
 
+inline bool FloatingMaskStep(const native::Operation& op) {
+  using enum native::Op;
+  if (!op.element_bits || op.indexed_right || op.lane_pattern != native::LanePattern::kIndependent)
+    return false;
+  switch (op.op) {
+    case kFloatEqualMask: case kFloatGreaterMask: case kFloatGreaterEqualMask:
+    case kFloatLessMask: case kFloatLessEqualMask:
+    case kFloatMagnitudeGreaterMask: case kFloatMagnitudeGreaterEqualMask: return true;
+    default: return false;
+  }
+}
+
+// Reconstruct the compare form from the lane domain and operands. The
+// immediate form reads +0, never a second vector (even if Rm looks valid).
+inline bool MatchesFloatingMask(std::uint32_t word, const native::Operation& op) {
+  using enum native::Op;
+  if (!FloatingMaskStep(op) || op.flags || op.input_element_bits ||
+      op.left_view != native::RegisterView::kVectorFull ||
+      op.data_view != native::RegisterView::kVectorFull ||
+      op.left >= 32 || op.dst >= 32 || op.left_extension.width || op.right_extension.width)
+    return false;
+  const auto bits = op.element_bits;
+  if (bits != 16 && bits != 32 && bits != 64) return false;
+  const bool scalar = op.bits == bits;
+  if (!scalar && op.bits != 64 && op.bits != 128) return false;
+  unsigned expected = (scalar ? 0x5e000000u : op.bits == 128 ? 0x4e000000u : 0x0e000000u) |
+                      (op.left << 5) | op.dst;
+  if (op.immediate) {
+    expected |= bits == 16 ? 0xf80000u : bits == 64 ? 0xe00000u : 0xa00000u;
+    switch (op.op) {
+      case kFloatEqualMask: return word == (expected | 0xd800u);
+      case kFloatGreaterMask: return word == (expected | 0xc800u);
+      case kFloatGreaterEqualMask: return word == (expected | 0x2000c800u);
+      case kFloatLessEqualMask: return word == (expected | 0x2000d800u);
+      case kFloatLessMask: return word == (expected | 0xe800u);
+      default: return false;
+    }
+  }
+  if (op.right >= 32) return false;
+  expected |= (op.right << 16) | (bits == 16 ? 0x402400u : bits == 64 ? 0x60e400u : 0x20e400u);
+  switch (op.op) {
+    case kFloatEqualMask: return word == expected;
+    case kFloatGreaterMask: return word == (expected | 0x20800000u);
+    case kFloatGreaterEqualMask: return word == (expected | 0x20000000u);
+    case kFloatMagnitudeGreaterMask: return word == (expected | 0x20800800u);
+    case kFloatMagnitudeGreaterEqualMask: return word == (expected | 0x20000800u);
+    default: return false;
+  }
+}
+
 inline bool FloatingStep(const native::Operation& op) {
   return ScalarFloatingStep(op) || PackedFloatingBinary(op) ||
-         ConversionLanes(op) || PackedPrecisionChange(op);
+         ConversionLanes(op) || PackedPrecisionChange(op) || FloatingMaskStep(op);
 }
 
 // SelectedLane snapshots the multiplier before MapLanes visits low to high.
