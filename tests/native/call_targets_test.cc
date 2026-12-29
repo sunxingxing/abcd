@@ -559,6 +559,9 @@ void CallbackArguments(const Tools& tools, bool big) {
       Function("mixed_calls", "stp x29,x30,[sp,#-16]!\nblr x2\nbl broken_direct\n"
                               "ldp x29,x30,[sp],#16\nret") +
       Function("pass_broken", "adr x2,first_target\nbl mixed_calls\nret") +
+      Function("filtered", "stp x29,x30,[sp,#-16]!\nblr x2\nldp x29,x30,[sp],#16\nret") +
+      Function("pass_filtered", "adr x2,write_only\nbl filtered\nadr x2,broken_direct\nbl filtered\n"
+                                "adr x2,first_target\nbl filtered\nadr x2,write_only\nbl filtered\nret") +
       Function("repeat_input", "mov x9,x2\n1: blr x9\ncbnz x0,1b\nblr x3\nret") +
       Function("pass_repeat", "adr x2,first_target\nadr x3,second_target\nbl repeat_input\nret") +
       Function("no_prefix", "1: blr x2\ncbnz x0,1b\nblr x3\nret") +
@@ -616,7 +619,7 @@ void CallbackArguments(const Tools& tools, bool big) {
       Function("other_use", "adrp x7,table\nadd x7,x7,:lo12:table\nldr x9,[x7,x2,lsl #3]\nbr x9") +
       Function("invalid_use", "adrp x7,mixed\nadd x7,x7,:lo12:mixed\nldr x9,[x7,x2,lsl #3]\nbr x9") +
       ".data\n.balign 8\nslot: .quad second_target\n"
-      ".type table,%object\ntable: .quad first_target,second_target,first_target\n.size table,.-table\n"
+      ".type table,%object\ntable: .quad first_target,second_target,first_target,first_target\n.size table,.-table\n"
       ".type outer,%object\nouter: .quad first_target\n.type inner,%object\ninner: .quad second_target\n"
       ".size outer,.-outer\n.size inner,.-inner\n"
       ".type mixed,%object\nmixed: .quad first_target,second_target+1\n.size mixed,.-mixed\n";
@@ -747,11 +750,20 @@ void CallbackArguments(const Tools& tools, bool big) {
           body.find("default: return s.incomplete_before(8)") != string::npos, body);
   // Same complete projection, but BLR overwrites the only copy of the return address.
   Require(!rows.at("table_only").contains("guarded_dispatch"), rows.at("table_only").dump());
+  // The rejected entry lies between a reader and a writer in address
+  // order. Neither the rejected address nor a repeated observation may
+  // give the surviving guards a stronger common contract.
+  const auto& filtered = rows.at("filtered").at("guarded_dispatch");
+  const auto& mixed = rows.at("read_or_write").at("guarded_dispatch");
+  Require(filtered.at("targets") == mixed.at("targets") &&
+          filtered.at("matched_target_guarantees") == mixed.at("matched_target_guarantees") &&
+          filtered.at("unknown_target") == "incomplete_before" && filtered.at("exhaustive") == false &&
+          rows.at("filtered").at("callback_candidates").size() == 4, filtered.dump());
   const auto& broken = rows.at("mixed_calls");
   Require(broken.contains("callback_projection") && !broken.contains("guarded_dispatch") &&
           !rows.at("broken_direct").contains("checked_return"), broken.dump());
   Require(tables.size() == 1 && tables[0].at("stride") == 8 &&
-              tables[0].at("initial_targets") == Json::array({first, second, first}) &&
+              tables[0].at("initial_targets") == Json::array({first, second, first, first}) &&
               uses.size() == 2, output + ": " + tables.dump() + uses.dump());
   for (unsigned i = 0; i < uses.size(); ++i) {
     const auto& use = uses[i];

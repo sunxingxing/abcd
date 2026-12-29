@@ -964,8 +964,7 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
     const auto* address = std::get_if<artifact::VirtualAddress>(&fn.start);
     if (!address || fn.preemptible || !fn.refusal.empty() || fn.fragmented_instructions ||
         fn.exceptions || fn.code.size() > UINT64_MAX - address->value) return nullptr;
-    auto* entry = FindAddress({0, address->value});
-    return entry && entry->index == id ? address : nullptr;
+    return OwnsEntry(id, {0, address->value}) ? address : nullptr;
   };
   const auto* start = unique_entry(index);
   if (!start || !functions_[index].calls.empty()) return {};
@@ -980,20 +979,30 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
             facts.Proves(Guarantee::kNoThrow), facts.Proves(Guarantee::kNoFault),
             facts.Proves(Guarantee::kNoNormalReturn), facts.Proves(Guarantee::kTerminates)};
   };
-  const ir::CallTargets<std::size_t> proposed{candidates, ir::TargetEvidence::kCandidates};
-  const auto matched = proposed.Evaluate([&](std::size_t id) -> std::optional<ir::CallContract> {
-    const auto* address = unique_entry(id);
-    if (!address || id == index) return std::nullopt;
-    // Use one published snapshot for the guard and its contribution.
-    const auto facts = contract(id);
-    if (!facts.Proves(Guarantee::kReturnConvention)) return std::nullopt;
-    targets.push_back({id, address->value, describe(facts)});
-    return facts;
-  });
+  // Slots are ordered observations, but guards match addresses. Resolve
+  // ownership before folding duplicates, never choose between alias owners.
+  for (const auto id : candidates) {
+    if (id == index || (!targets.empty() && targets.back().function == id)) continue;
+    if (const auto* address = unique_entry(id)) targets.push_back({id, address->value});
+  }
   if (targets.empty()) return {};
   std::ranges::sort(targets, {}, &artifact::DispatchTarget::address);
-  auto duplicates = std::ranges::unique(targets, {}, &artifact::DispatchTarget::address);
-  targets.erase(duplicates.begin(), duplicates.end());
+  const auto duplicates = std::ranges::unique(targets, {}, &artifact::DispatchTarget::address);
+  const ir::CallTargets<artifact::DispatchTarget> proposed{
+      {targets.begin(), duplicates.begin()}, ir::TargetEvidence::kCandidates};
+  // Compact only the visited prefix. A guard and its contribution to the
+  // meet use exactly one published snapshot, even for non-adjacent slots.
+  std::size_t accepted = 0;
+  const auto matched = proposed.Evaluate([&](artifact::DispatchTarget target)
+                                            -> std::optional<ir::CallContract> {
+    const auto facts = contract(target.function);
+    if (!facts.Proves(Guarantee::kReturnConvention)) return std::nullopt;
+    target.on_match = describe(facts);
+    targets[accepted++] = target;
+    return facts;
+  });
+  targets.resize(accepted);
+  if (targets.empty()) return {};
 
   const auto& fn = functions_[index];
   Flow flow;
