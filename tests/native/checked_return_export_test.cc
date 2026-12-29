@@ -115,6 +115,19 @@ Examples Mixed() {
        unproven, {}, "two_fields", 12, 9},
       {"register_join", save_link + "add x3,sp,#12\ncbz x2,1f\nadd x3,sp,#12\n"
                                     "1: adr x9,writer\nblr x9\n" + restore_link},
+      {"different_safe", save_link + "add x3,sp,#8\ncbz x2,1f\nadd x3,sp,#12\n1: bl writer\n" + restore_link},
+      {"select_safe", save_link + "add x3,sp,#8\nadd x4,sp,#12\ncsel x3,x3,x4,eq\n"
+                                  "adr x9,writer\nblr x9\n" + restore_link},
+      {"select_alias", save_link + "add x3,sp,#7\nadd x4,sp,#12\ncsel x3,x3,x4,eq\n"
+                                   "adr x9,writer\nblr x9\n" + restore_link, unproven, {}, "writer", 20, 9},
+      {"one_alias", save_link + "add x3,sp,#8\ncbz x2,1f\nadd x3,sp,#7\n"
+                                "1: adr x9,writer\nblr x9\n" + restore_link, unproven, {}, "writer", 20, 9},
+      {"mixed_base", save_link + "cbz x2,1f\nadd x3,sp,#7\n1: bl writer\n" + restore_link,
+       unproven, {}, "writer", 12},
+      {"loop_safe", save_link + "add x3,sp,#8\n1: cbz x2,2f\nadd x3,sp,#12\nmov x2,xzr\nb 1b\n"
+                                "2: bl writer\n" + restore_link},
+      {"loop_alias", save_link + "add x3,sp,#8\n1: cbz x2,2f\nadd x3,sp,#7\nmov x2,xzr\nb 1b\n"
+                                 "2: bl writer\n" + restore_link, unproven, {}, "writer", 24},
       {"register_repeat", save_link + "add x3,sp,#8\nadr x9,writer\nblr x9\n"
                                       "add x3,sp,#12\nadr x9,writer\nblr x9\n" + restore_link},
       {"register_external", save_link + "adr x9,writer\nblr x9\n" + restore_link,

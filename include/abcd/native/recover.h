@@ -77,7 +77,8 @@ struct FlowStorage {
 struct RegisterFacts {
   enum class Purpose {
     kStackIndex, kCallTarget, kFrameBase, kUnwindFrame, kAddressIndex, kLinkSite, kForwardedAddress,
-    kFrameArgument, kStoredInput, kDerivedArgument, kForwardedWord, kAddressUpdate, kEntryTarget,
+    kFrameArgument, kPossibleFrameArgument, kFrameMinimum, kFrameMaximum,
+    kStoredInput, kDerivedArgument, kForwardedWord, kAddressUpdate, kEntryTarget,
     kCodeArgument, kPointerSlot, kPointerIndex, kPointerTable, kCallbackInput, kTargetLoad,
     kTableBase, kTableAnchor, kTableIndexUpper,
     kEnvironmentConstant, kEnvironmentInput, kStopConstant, kForwardedConstant, kFrameCallbackInput,
@@ -106,6 +107,10 @@ struct RegisterFacts {
   // Never borrow the solver arena across recovery or a call-index entry.
   struct FrameSources;
   std::shared_ptr<const FrameSources> frame_sources;
+  bool MayPassFrame(std::size_t site, unsigned slot) const {
+    return At(site, Purpose::kFrameArgument, slot) || At(site, Purpose::kFrameMinimum, slot) ||
+           At(site, Purpose::kPossibleFrameArgument, slot);
+  }
   std::optional<std::uint64_t> At(std::size_t instruction,
                                   Purpose purpose, unsigned argument = 0) const;
 };
@@ -493,7 +498,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       // Conditional external alias checks cannot certify an unbounded
       // write through an argument known to point into the caller frame.
       for (auto mask = possible_frame_inputs; mask; mask &= mask - 1)
-        if (reads.At(i, Purpose::kFrameArgument, std::countr_zero(mask)))
+        if (reads.MayPassFrame(i, std::countr_zero(mask)))
           return std::string_view{"unproven_callee"};
     }
     if (!calls.empty() && (op.PlainDirectCall() || flow.BoundRegisterCall(flow.graph[i]))) {
@@ -509,7 +514,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
           // A stateful writer has no exact footprint. Never turn an
           // established frame argument into an unknown external address.
           for (auto mask = call->inputs.writes; mask; mask &= mask - 1)
-            if (reads.At(i, Purpose::kFrameArgument, std::countr_zero(mask)))
+            if (reads.MayPassFrame(i, std::countr_zero(mask)))
               return std::string_view{"unproven_callee"};
           external_writer = true;
           // The footprint describes possible aliases, not a proven store
@@ -631,20 +636,31 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                               &effects.preserved_writes, effects.return_checks, external_writer);
     };
     if (writer) {
-      // Query the pre-clobber value, not the entry ABI input. A joined
-      // offset is usable only when all incoming definitions agree.
+      // Only exact pre-clobber addresses can establish a definite store.
+      // A may-write must be safe over every possible incoming address.
       if (writer->index_width || effects.cleanup || !writer->inputs.writes)
         return std::string_view{"unproven_callee"};
       const auto failure = apply();
       if (!failure.empty()) return failure;
       const bool definite = writer->parameter_writes.empty();
       auto check = [&](unsigned slot, std::span<const ir::MemoryRange> ranges) {
-        const auto origin = reads.At(i, Purpose::kFrameArgument, slot);
-        if (!origin || ranges.empty()) return false;
+        auto origin = reads.At(i, Purpose::kFrameArgument, slot);
+        auto last = origin;
+        if (!origin && !definite) {
+          origin = reads.At(i, Purpose::kFrameMinimum, slot);
+          last = reads.At(i, Purpose::kFrameMaximum, slot);
+        }
+        if (!origin || !last || ranges.empty()) return false;
         for (const auto relative : ranges) {
-          const auto written = relative.Translated(std::bit_cast<std::int64_t>(*origin));
-          if (!written || !(definite ? Policy::ApplyFrameStore(state, *written)
-                                     : Policy::AllowsFrameWrites(state, *written)))
+          auto written = relative.Translated(std::bit_cast<std::int64_t>(*origin));
+          if (!written) return false;
+          if (*last != *origin) {
+            const auto high = relative.Translated(std::bit_cast<std::int64_t>(*last));
+            if (!high || high->end < written->end) return false;
+            written->end = high->end;
+          }
+          if (!(definite ? Policy::ApplyFrameStore(state, *written)
+                         : Policy::AllowsFrameWrites(state, *written)))
             return false;
           if (first_writer_visit) frame_accesses.push_back({i, *written});
         }

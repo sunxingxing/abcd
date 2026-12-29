@@ -193,6 +193,7 @@ void CheckOrigins(const Target& target) {
       Function("twice", "str p0,[x0]\nstr p1,[x0,#1,mul vl]" + result) +
       Function("indexed", "add x2,x0,x1\nstr p0,[x2]" + result) +
       caller("translated", "add x0,sp,#24", "shifted") +
+      caller("joined", "mov x0,sp\ncbz x1,1f\nadd x0,sp,#24\n1:", "shifted") +
       caller("translated_overlap", "add x0,sp,#25", "shifted") +
       caller("fits_both", "mov x0,sp", "twice") +
       caller("second_overlap", "add x0,sp,#1", "twice") +
@@ -205,7 +206,7 @@ void CheckOrigins(const Target& target) {
   const auto rows = Export(target.tools, "origins", "origins-" + target.order, 3, true);
   std::map<string, bool> expected{{"shifted", true}, {"twice", true}, {"indexed", true},
       {"translated", true}, {"translated_overlap", false}, {"fits_both", true},
-      {"second_overlap", false}, {"unknown_index", false}, {"conflict", false}, {"external", false}};
+      {"joined", true}, {"second_overlap", false}, {"unknown_index", false}, {"conflict", false}, {"external", false}};
   for (const auto& row : rows) {
     const auto name = row.at("symbol").get<string>();
     Require(expected.contains(name), row.dump());

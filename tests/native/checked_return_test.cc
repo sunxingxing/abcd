@@ -171,6 +171,23 @@ begin register_writer
   ret
 finish register_writer
 
+begin joined_writer
+  sub sp,sp,#16
+  str x30,[sp,#8]
+  strb w2,[sp,#7]
+  strb w2,[sp,#6]
+  add x0,sp,#7
+  cbz x3,1f
+  add x0,sp,#6
+1:
+  adr x30,writer
+  blr x30
+  ldrb w0,[sp,#7]
+  ldr x30,[sp,#8]
+  add sp,sp,#16
+  ret
+finish joined_writer
+
 .macro call_save name, child, indirect
 begin \name
   sub sp,sp,#16
@@ -390,9 +407,12 @@ int main() {
       }
     }
   }
-  for (auto run : {run_translated, run_local, run_register}) {
-    for (int fault = -1; fault < 6; ++fault) {
+  for (auto [run, branch] : {std::pair{run_translated, 0}, std::pair{run_local, 0},
+                             std::pair{run_register, 0}, std::pair{run_joined, 0},
+                             std::pair{run_joined, 1}}) {
+    for (int fault = -1; fault < (run == run_joined ? 7 : 6); ++fault) {
       RegisterState initial;
+      initial.x3 = branch;
       initial.fault = fault;
       initial.x2 = 245;
       auto expected = initial, actual = initial;
@@ -400,8 +420,10 @@ int main() {
         s.sp -= 16;
         s.store_le<64>(s.sp + 8, s.x30, true, false);
         s.store_le<8>(s.sp + 7, s.x2, true, false);
-        s.x0 = s.sp + 7;
-        reference_writer(s, run == run_register ? register_return_pc :
+        if (run == run_joined) s.store_le<8>(s.sp + 6, s.x2, true, false);
+        s.x0 = s.sp + (run == run_joined && s.x3 ? 6 : 7);
+        reference_writer(s, run == run_joined ? joined_return_pc :
+                            run == run_register ? register_return_pc :
                             run == run_translated ? translated_return_pc : local_return_pc);
         s.x0 = s.load_le<8>(s.sp + 7, true, false);
         s.x30 = s.load_le<64>(s.sp + 8, true, false);
@@ -698,6 +720,9 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
     const auto unsafe = slots.at("writer_save");
     Require(std::holds_alternative<artifact::Failure>(backend.Recover(unsafe)) &&
             !backend.RecoverChecked(unsafe), "indirect store into live save");
+    const auto joined = slots.at("joined_writer");
+    const auto joined_result = backend.Recover(joined);
+    Require(std::holds_alternative<artifact::Source>(joined_result), "safe joined writer rejected");
     const auto via = slots.at("register_writer");
     const auto via_result = backend.Recover(via);
     Require(std::holds_alternative<artifact::Source>(via_result), "safe indirect frame writer rejected");
@@ -723,6 +748,9 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
       out << std::get<artifact::Source>(backend.Recover(slots.at("shifted"))).text
           << translated_text << "\nconstexpr auto run_translated = function_" << translated
           << ";\nconstexpr u64 translated_return_pc = " << translated_start + 20 << "ull;\n";
+      const auto joined_start = std::get<artifact::VirtualAddress>(backend.Functions()[joined].start).value;
+      out << std::get<artifact::Source>(joined_result).text << "\nconstexpr auto run_joined = function_" << joined
+          << ";\nconstexpr u64 joined_return_pc = " << joined_start + 36 << "ull;\n";
       const auto via_start = std::get<artifact::VirtualAddress>(backend.Functions()[via].start).value;
       out << std::get<artifact::Source>(via_result).text << "\nconstexpr auto run_register = function_" << via
           << ";\nconstexpr u64 register_return_pc = " << via_start + 24 << "ull;\n";

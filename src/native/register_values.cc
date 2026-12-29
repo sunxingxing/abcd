@@ -903,6 +903,60 @@ class RegisterValues {
                                        std::uint32_t join_candidates, bool observe_words,
                                        bool memory_loop_leaf);
 
+  // Walk only ambiguous call operands after convergence. Shared and cyclic
+  // joins contribute no offset of their own. Require a concrete frame leaf.
+  void ProjectFrameJoin(const Read& read, const AddressOrigins& origins,
+                        std::pmr::vector<Id>& work, std::pmr::vector<bool>& seen,
+                        RegisterFacts& result) const {
+    if (values_[read.value].first_use == absent) return;
+    if (seen.empty()) seen.resize(values_.size());
+    const auto add = [&](Id id) {
+      if (!seen[id]) {
+        seen[id] = true;
+        work.push_back(id);
+      }
+    };
+    add(read.value);
+    bool complete = true;
+    std::int64_t low = INT64_MAX, high = INT64_MIN;
+    for (std::size_t i = 0; i < work.size(); ++i) {
+      const auto id = work[i];
+      const auto& node = values_[id];
+      if (node.fact.kind == Kind::kFrame) {
+        const auto offset = std::bit_cast<std::int64_t>(node.fact.bits);
+        low = std::min(low, offset);
+        high = std::max(high, offset);
+      } else if (node.fact.kind != Kind::kUnknown || node.first_use == absent ||
+                 node.vector || node.flag_set) {
+        complete = false;
+      } else if (node.site == SIZE_MAX) {
+        const auto row = origins.Row(id);
+        if (!row.count) complete = false;
+        for (Id n = 0; n < row.count; ++n) add(uses_[row.first + n].definition);
+      } else {
+        const auto& op = *flow_.graph[node.site].operation;
+        if (op.op == Op::kSelect && op.bits == 64 && node.input_count == 2) {
+          add(uses_[node.first_use].definition);
+          add(uses_[node.first_use + 1].definition);
+        } else {
+          complete = false;
+          if (node.address_delta) add(uses_[node.first_use].definition);
+        }
+      }
+    }
+    for (auto id : work) seen[id] = false;
+    work.clear();
+    if (low > high) return;
+    if (!complete) {
+      result.reads.push_back({read.instruction, 0, Purpose::kPossibleFrameArgument, read.argument});
+      return;
+    }
+    result.reads.push_back({read.instruction, static_cast<std::uint64_t>(low),
+                            Purpose::kFrameMinimum, read.argument});
+    result.reads.push_back({read.instruction, static_cast<std::uint64_t>(high),
+                            Purpose::kFrameMaximum, read.argument});
+  }
+
   RegisterFacts Run() {
     if (!SelectRegisters() || tracked_.Empty()) return {};
     Initialize();
@@ -952,6 +1006,8 @@ class RegisterValues {
     std::pmr::vector<Read> requests(&memory_);
     const AddressOrigins origins{values_, uses_};
     graph::PhiOriginSearch unique(origins, &memory_);
+    std::pmr::vector<Id> frame_work(&memory_);
+    std::pmr::vector<bool> frame_seen(&memory_);
     if (flow_.track_inputs && !flow_.track_bases && !flow_.stack_indices &&
         !flow_.unwind_frame && !flow_.link_modifiers && !calls_)
       result.address_uses.reserve(reads_.size());
@@ -1054,6 +1110,10 @@ class RegisterValues {
           read.purpose == Purpose::kEntryTarget) {
         if (read.purpose == Purpose::kForwardedAddress && fact.kind == Kind::kExact) {
           result.reads.push_back({read.instruction, fact.bits, Purpose::kForwardedConstant, read.argument});
+          continue;
+        }
+        if (flow_.track_bases && fact.kind == Kind::kUnknown && read.purpose == Purpose::kForwardedAddress) {
+          ProjectFrameJoin(read, origins, frame_work, frame_seen, result);
           continue;
         }
         if (fact.kind == Kind::kFrame && read.purpose == Purpose::kForwardedAddress) {
@@ -6166,7 +6226,9 @@ std::optional<std::uint64_t> RegisterFacts::At(std::size_t instruction,
   for (auto it = found; it != reads.end() && it->instruction == instruction;
        ++it)
     if (it->purpose == purpose &&
-        ((purpose != Purpose::kFrameArgument && purpose != Purpose::kForwardedAddress &&
+        ((purpose != Purpose::kFrameArgument && purpose != Purpose::kPossibleFrameArgument &&
+          purpose != Purpose::kFrameMinimum && purpose != Purpose::kFrameMaximum &&
+          purpose != Purpose::kForwardedAddress &&
           purpose != Purpose::kDerivedArgument && purpose != Purpose::kForwardedWord &&
           purpose != Purpose::kAddressUpdate && purpose != Purpose::kEnvironmentConstant &&
           purpose != Purpose::kEnvironmentInput && purpose != Purpose::kStopConstant &&
