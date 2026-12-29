@@ -89,9 +89,9 @@ struct RegisterFacts {
     std::uint64_t value;
     Purpose purpose;
     std::uint8_t argument = 0;
-    // Call target already known during straight-line lifting, without
-    // predecessor, spill, or normal-return preservation assumptions.
-    bool local_constant = false;
+    // Direct constants and sealed joins of fresh definitions, independent
+    // of normal-return register preservation on every incoming path.
+    bool independent_target = false;
   };
   std::vector<Read> reads;
   std::vector<AddressUse> address_uses;

@@ -1148,6 +1148,15 @@ void IndirectCalls(const string& cli) {
   // Neither the other arm nor a physically later call can reach this BLR.
   program += Function("separate", "adr x19,.Lcallee\ncbz x0,1f\nblr x3\nret\n1: blr x19\nret");
   program += Function("merged", "adr x19,.Lcallee\ncbz x0,1f\nblr x3\n1: blr x19\nret");
+  // The value at the join is identical in all cases. Only the source of
+  // the incoming copy determines whether normal-return preservation matters.
+  program += Function("refreshed", "blr x3\ncbz x0,1f\nadr x19,.Lcallee\nb 2f\n"
+                      "1: adr x19,.Lcallee\n2: mov x8,x19\nb 3f\n3: blr x8\nret");
+  program += Function("inherited", "adr x19,.Lcallee\nblr x3\ncbz x0,1f\nadr x19,.Lcallee\n"
+                      "1: mov x8,x19\nb 2f\n2: blr x8\nret");
+  program += Function("loop_reload", "1: adr x19,.Lcallee\nb 2f\n2: blr x19\ncbnz x0,1b\nret");
+  program += Function("loop_copy", "adr x19,.Lcallee\n1: mov x8,x19\nb 2f\n"
+                      "2: blr x8\ncbnz x0,1b\nret");
   for (const auto& test : cases) {
     program += Function(test.name, test.compare + " x0,x1\nb.ne 1f\nstp x19,x30,[sp,#-16]!\n"
                         "adr x19,.Lcallee\ncsel x8,x19,x1,cs\nblr x8\nldp " +
@@ -1159,7 +1168,7 @@ void IndirectCalls(const string& cli) {
     for (const string image : {"paths.o", "paths"}) {
       const auto output = (big ? "paths-be-" : "paths-le-") + image;
       const auto entries = PartialExport(cli, image, output);
-      Require(entries.size() == 10 + std::size(cases), output + ": unexpected symbol set");
+      Require(entries.size() == 14 + std::size(cases), output + ": unexpected symbol set");
       Require(entries.at("leaf").contains("source"), output + ": missing leaf source");
       const auto conditional = [&](const Json& edge, unsigned reg) {
         Require(edge.at("target_register") == reg && edge.at("target_source") == "indirect" &&
@@ -1199,6 +1208,10 @@ void IndirectCalls(const string& cli) {
       local(site("reloaded", 0), 19);
       local(site("separate", 1), 19);
       conditional(site("merged", 1), 19);
+      local(site("refreshed", 1), 8);
+      conditional(site("inherited", 1), 8);
+      local(site("loop_reload", 0), 19);
+      conditional(site("loop_copy", 0), 8);
       for (const auto i : {0, 2})
         Require(calls.at(i).at("transfer_resolution") == "unknown" &&
                 !calls.at(i).contains("conditional_transfer"), calls.at(i).dump());

@@ -1433,7 +1433,7 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
         }
       }
       if (!call.address && !call.section_target) result.open_control = true;
-      else if (settled && !settled->local_constant && after_resumption(i)) {
+      else if (settled && !settled->independent_target && after_resumption(i)) {
         // The sealed solve assumes ABI preservation across returning calls.
         // Keep the value for inspection only, never as a resolved entry.
         call.requires_preservation = true;

@@ -279,6 +279,7 @@ struct Definition {
   bool upper : 1 = false;
   bool taken : 1 = false;
   bool reload : 1 = false;
+  bool needs_preservation_check : 1 = false;
   std::uint8_t input_count =
       0;  // Explicit operands only, excluding prior NZCV.
   // A physical site survives projection into the address plan without
@@ -337,7 +338,7 @@ struct Read {
   Id value;
   Purpose purpose;
   std::uint8_t argument = 0;
-  bool local_constant = false;
+  bool independent_candidate = false;
 };
 
 // Borrow one sealed projection. Never mix local instruction numbers or
@@ -990,19 +991,32 @@ class RegisterValues {
           {static_cast<std::uint64_t>(flow_.entry.stack_offset), Kind::kFrame});
     if (flow_.entry.frame_origin && tracked_.Has(roles_.frame))
       entry_frame_ = Define({*flow_.entry.frame_origin, Kind::kFrame});
-    auto local_begin = values_.size();
+    // Outgoing values can retain their SSA identity across a call. Keep
+    // the last boundary per block, without inventing new SSA definitions.
+    std::pmr::vector<std::size_t> resumed(&memory_);
+    std::pmr::vector<Id> pending(&memory_);
     Lift([&](Id block, std::size_t i, const Operation& op) {
-      if (flow_.graph[i].leader) local_begin = values_.size();
-      LiftOperation(block, i, op, local_begin);
-      if (op.op == Op::kCall || op.EnvironmentTransfer()) local_begin = values_.size();
+      LiftOperation(block, i, op, resumed.empty() ? 0 : resumed[block]);
+      if (calls_ && (op.op == Op::kCall || op.EnvironmentTransfer())) {
+        if (resumed.empty()) resumed.resize(flow_.leaders);
+        resumed[block] = values_.size();
+      }
     });
-    Seal([&](Id block, unsigned reg) { return ReadValue(block, reg); });
+    Seal([&](Id block, unsigned reg, Id consumer) {
+      const auto source = ReadValue(block, reg);
+      if (!resumed.empty() && reg < roles_.size && !values_[consumer].needs_preservation_check &&
+          !IndependentInput(source, resumed[block])) {
+        values_[consumer].needs_preservation_check = true;
+        pending.push_back(consumer);
+      }
+      return source;
+    });
     const auto register_count = values_.size();
     const auto register_uses = uses_.size();
     const auto aliases = ResolveAliases();
     SealSpills(aliases);
     std::pmr::vector<std::uint64_t> masks(&memory_);
-    Solve(masks);
+    Solve(masks, std::move(pending));
     RegisterFacts result;
     const auto forward = [&](const Read& read, const Fact& fact) {
       if (fact.kind != Kind::kInput || fact.bits || fact.index || fact.origin >= roles_.size)
@@ -1206,7 +1220,8 @@ class RegisterValues {
           read.purpose == Purpose::kUnwindFrame)
         expected = Kind::kFrame;
       if (fact.kind == expected)
-        result.reads.push_back({read.instruction, fact.bits, read.purpose, 0, read.local_constant});
+        result.reads.push_back({read.instruction, fact.bits, read.purpose, 0,
+                                read.independent_candidate && !values_[read.value].needs_preservation_check});
       else if (project && read.purpose == Purpose::kCallTarget)
         requests.push_back(read);
     }
@@ -1499,7 +1514,7 @@ class RegisterValues {
       throw std::length_error("register value overflow");
     const auto id = static_cast<Id>(values_.size());
     values_.push_back({fact, site == SIZE_MAX ? absent : static_cast<Id>(uses_.size()), flag_set, vector,
-                       false, false, false, false, 0, site});
+                       false, false, false, false, false, 0, site});
     return id;
   }
 
@@ -1850,7 +1865,7 @@ class RegisterValues {
     SealSpills(aliases, &changed);
     if (changed.empty()) return;
     if (!masks.empty()) masks.resize(values_.size());
-    Solve(masks, changed, requests);
+    Solve(masks, std::pmr::vector<Id>(&memory_), changed, requests);
 
     // Compact the ordered nominations, then merge from the end. Inserting
     // each hypothesis separately would repeatedly move later strict reads.
@@ -1960,7 +1975,17 @@ class RegisterValues {
     }
   }
 
-  void LiftOperation(Id block, std::size_t i, const Operation& op, std::size_t local_begin) {
+  // Before solving, admit only direct constants and register joins.
+  // A lazily created entry Phi still predates every boundary in its block.
+  // Keep arithmetic and spill proofs separate even when their bits agree.
+  bool IndependentInput(Id value, std::size_t resumed) const {
+    const auto& node = values_[value];
+    if (node.site != SIZE_MAX) return false;
+    if (node.fact.kind == Kind::kPending) return resumed == 0;
+    return value >= resumed && node.fact.kind == (calls_->fixed ? Kind::kExact : Kind::kRelative);
+  }
+
+  void LiftOperation(Id block, std::size_t i, const Operation& op, std::size_t resumed) {
     if (op.op == Op::kRegionExit && flow_.stop_selector && i + 1 == flow_.graph.size()) {
       const auto reg = *flow_.stop_selector;
       if (reg < roles_.size && tracked_.Has(reg))
@@ -2017,12 +2042,8 @@ class RegisterValues {
     }
     if (calls_ && op.register_target && op.op == Op::kCall &&
         op.left < roles_.size && op.left != roles_.zero) {
-      // A fresh Phi is still pending here. A copy keeps the definition ID,
-      // so copying a preserved value cannot turn it into a local constant.
       const auto value = ReadValue(block, op.left);
-      const bool local = value >= local_begin &&
-          values_[value].fact.kind == (calls_->fixed ? Kind::kExact : Kind::kRelative);
-      reads_.push_back({i, value, Purpose::kCallTarget, 0, local});
+      reads_.push_back({i, value, Purpose::kCallTarget, 0, IndependentInput(value, resumed)});
     }
     const auto path = LocalPath(op.op);
     if (path == ir::NormalPath::kTerminal) return;
@@ -2674,7 +2695,8 @@ class RegisterValues {
         Id source = unknown;
         if (input.edge) {
           const auto& arc = incoming_[*input.edge].edge;
-          source = read(arc.source.value, phi.reg);
+          if constexpr (RecordRows) source = read(arc.source.value, phi.reg);
+          else source = read(arc.source.value, phi.reg, consumer);
           if (phi.reg == flags && !branch_tests_.empty()) {
             if (const auto test = branch_tests_[arc.source.value]; test != SIZE_MAX) {
               // Keep both ordinals even when taken and fallthrough reach
@@ -2713,7 +2735,7 @@ class RegisterValues {
     }
   }
 
-  void Solve(std::pmr::vector<std::uint64_t>& masks,
+  void Solve(std::pmr::vector<std::uint64_t>& masks, std::pmr::vector<Id> pending,
              std::span<const Id> changed = {}, std::span<const Read> requests = {}) {
     if (uses_.empty()) return;
     // Keep the former head-insertion order without following scattered links.
@@ -2722,7 +2744,19 @@ class RegisterValues {
             values_.size(), std::span<const Use>{uses_},
             [](const Use& use) { return use.definition; },
             [](const Use& use) { return use.consumer; }, memory_);
-    std::pmr::vector<Id> pending(&memory_);
+    // Propagate missing proof independently of numeric convergence. One
+    // inherited input invalidates an entire Phi cycle, even if every bit
+    // stays identical. Reuse the same reverse index and work storage.
+    while (!pending.empty()) {
+      const auto source = pending.back();
+      pending.pop_back();
+      for (auto id : users.Users(source)) {
+        auto& node = values_[id];
+        if (node.site != SIZE_MAX || node.needs_preservation_check) continue;
+        node.needs_preservation_check = true;
+        pending.push_back(id);
+      }
+    }
     // Reset the entire downstream closure before replay. In particular, a
     // backedge cannot seed its own Phi with a fact from the previous premise.
     std::pmr::vector<std::uint8_t> dirty(&memory_);
