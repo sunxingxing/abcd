@@ -3385,22 +3385,19 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const auto& source = *flow_.graph[value.first].operation;
       if (arithmetic_only && (source.op == Op::kLoad || source.op == Op::kConstant ||
                               source.RegisterMove(roles_.zero))) return;
-      if (!source.GeneralData() || source.flags || source.symbolic_pc ||
-          (source.op == Op::kLoad ? !source.PlainScalarTransfer() : !LocalInputs(source, roles_)))
+      if (!source.GeneralData() || source.symbolic_pc) return;
+      // Only FlagOperands can have bound a live integer destination for
+      // this flag writer. Name that result at its original instruction,
+      // including intermediate definitions in a shared arithmetic slice.
+      if (source.flags) {
+        if (!origins || layout->open_call_base || !can_initialize()) return;
+      } else if (source.op == Op::kLoad ? !source.PlainScalarTransfer() : !LocalInputs(source, roles_)) {
         return;
+      }
       auto& group = web(id);
       if (group.storage == Storage::kState) group.storage = Storage::kMirrored;
       value.queued = true;
       work.push_back(id);
-    };
-    // A flag writer can also publish an integer definition. FlagOperands
-    // has already separated the two results. Never replay the instruction.
-    auto name_flag_result = [&](Id id, const ScalarBinding& binding) {
-      if (!can_initialize() || info[id].demand == Demand::kDead) return;
-      auto& result = web(id);
-      if (result.storage == Storage::kState) result.storage = Storage::kMirrored;
-      name_input(binding.left);
-      name_input(binding.right);
     };
     auto name_operands = [&](const ScalarBinding& binding) {
       name_input(binding.left, true);
@@ -3625,7 +3622,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
             // class. Even identical offsets can straddle an aliasing write.
             if (can_initialize()) name_input(binding.left);
           } else if (producer.flags) {
-            name_flag_result(binding.left, *source);
+            name_input(binding.left);
           } else if (producer.GeneralData() && !producer.AccessesMemory()) {
             // Trace the stored calculation to each actual read, including
             // a register overwritten by the calculation. No equality of
@@ -3642,8 +3639,6 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
                 // value a name without publishing a new architectural write.
                 auto& result = web(input);
                 if (result.storage == Storage::kState) result.storage = Storage::kMirrored;
-              } else if (operand.flags) {
-                name_flag_result(input, *definition);
               } else {
                 name_input(input);
               }
@@ -3698,7 +3693,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const auto& binding = plan[value.first];
       if (binding.destination != slot.definition) continue;
       if (producer.flags) {
-        name_flag_result(slot.definition, binding);
+        name_input(slot.definition);
         continue;
       }
       if (!LocalInputs(producer, roles_)) continue;
@@ -3729,9 +3724,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     while (!work.empty()) {
       const auto site = info[work.back()].first;
       work.pop_back();
-      const auto kind = flow_.graph[site].operation->op;
+      const auto& producer = *flow_.graph[site].operation;
+      const auto kind = producer.op;
       if (kind == Op::kLoad) continue;
-      if (kind == Op::kAnd || kind == Op::kAndNot || kind == Op::kOr ||
+      if (producer.flags || kind == Op::kAnd || kind == Op::kAndNot || kind == Op::kOr ||
           kind == Op::kOrNot || kind == Op::kXor || kind == Op::kXorNot) {
         name_input(plan[site].left);
         name_input(plan[site].right);

@@ -1781,6 +1781,8 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("cross_zero", "add x6,sp,#32\nstur x4,[x6,#-4]\nldr w5,[x6]\n"
                "ldur x8,[x6,#-4]\nblr x3\nret") +
       Function("interior", "ldr x6,[sp]\nstur w4,[x6,#-8]\nldur w8,[x6,#-8]\nblr x3\nret") +
+      Function("flag_chain", "subs w14,w8,w9\nadcs w15,w14,w10\nadd w0,w15,w14\n"
+               "mov w1,#4\nblr x4\nret") +
       Function("flag_transfer", "subs w0,w8,w9\nadcs w1,w10,w11\nands w2,w12,w13\nblr x4\nret") +
       Function("frame_copy", "blr x3\nldr w8,[sp,#12]\nstr w1,[x2]\nstr w8,[sp,#4]\nldr w8,[sp,#12]\nstr w8,[sp,#8]\nret") +
       Function("slot_copy", "blr x3\nldr w8,[sp,#12]\nstr w1,[x2]\nstr w8,[x4,#4]\nldr w8,[sp,#12]\nstr w8,[x4,#8]\nret") +
@@ -3663,6 +3665,9 @@ int main() {
           captured_frame.find("base1_minus_8", frame_call) == string::npos, captured_frame);
   Require(read_view("cross_zero").find("base1_minus_4") == string::npos, read_view("cross_zero"));
   Require(read_view("interior").find("base1_minus_8.load_le(s)") != string::npos, read_view("interior"));
+  const auto flag_chain = read_view("flag_chain");
+  Require(flag_chain.find("value2 = add_carry_flags(s, value1,") != string::npos &&
+          flag_chain.find("value2 + value1") != string::npos, flag_chain);
   const auto flag_transfer = read_view("flag_transfer");
   Write("flag_transfer.cc", R"(
 using u32 = unsigned;
@@ -3670,7 +3675,8 @@ using u64 = unsigned long long;
 static unsigned step;
 struct State {
   u64 x0=~0ull,x1=~0ull,x2=~0ull,x4=7,x8=0,x9=1,x10=0xffffffffu,x11=0,
-      x12=0x80000000u,x13=~0ull,x30=11;
+      x12=0x80000000u,x13=~0ull,x14=~0ull,x15=~0ull,x30=11;
+  bool chain=false;
   bool n=false,z=false,c=false,v=false;
 };
 void sub_flags(State& s, u32 a, u32 b) {
@@ -3678,7 +3684,8 @@ void sub_flags(State& s, u32 a, u32 b) {
   s.c = a >= b;
 }
 u32 add_carry_flags(State& s, u32 a, u32 b, bool carry) {
-  if (step++ != 1 || carry != (s.x8 != 0) || a != 0xffffffffu || b) throw 2;
+  if (step++ != 1 || carry != (s.x8 != 0)) throw 2;
+  if (s.chain ? (a != u32(s.x8 - 1) || b != 0xffffffffu) : (a != 0xffffffffu || b)) throw 2;
   s.c = s.v = true;
   return a + b + carry;
 }
@@ -3689,7 +3696,12 @@ void logical_flags(State& s, u32 value) {
   s.c = s.v = false;
 }
 State normal_return_of(u64 target, State s, unsigned site) {
-  if (target != 7 || site != 12 || step++ != 3 ||
+  if (s.chain) {
+    const u32 delta = u32(s.x8 - 1);
+    const u32 sum = delta + 0xffffffffu + (s.x8 != 0);
+    if (target != 7 || site != 16 || step++ != 2 || s.x14 != delta || s.x15 != sum ||
+        s.x0 != u32(sum + delta) || s.x1 != 4 || !s.c || !s.v) throw 6;
+  } else if (target != 7 || site != 12 || step++ != 3 ||
       s.x0 != u32(s.x8 - 1) || s.x1 != (s.x8 ? 0u : 0xffffffffu) ||
       s.x2 != (s.x12 & s.x13) ||
       s.n != bool(s.x2) || s.z != !s.x2 || s.c || s.v) throw 4;
@@ -3697,21 +3709,30 @@ State normal_return_of(u64 target, State s, unsigned site) {
   return s;
 }
 void return_to(u64 target, State s) {
-  if (target != 11 || step++ != 4 || s.x0 != 42) throw 5;
+  if (target != 11 || step++ != (s.chain ? 3u : 4u) || s.x0 != 42) throw 5;
 }
 void run(State s) {
   unsigned site;
 )" + flag_transfer + R"(
 }
+void run_chain(State s) {
+  unsigned site;
+)" + flag_chain + R"(
+}
 int main() {
   State s;
-  run(s);
-  if (step != 5) return 1;
-  step = 0;
-  s.x8 = 2;
-  s.x13 = 0;
-  run(s);
-  return step != 5;
+  for (unsigned i = 0; i < 2; ++i) {
+    s.x8 = i * 2;
+    s.x13 = i ? 0 : ~0ull;
+    s.chain = false;
+    step = 0;
+    run(s);
+    if (step != 5) return 1;
+    s.chain = true;
+    step = 0;
+    run_chain(s);
+    if (step != 4) return 2;
+  }
 }
 )");
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "flag_transfer.cc", "-o", "flag_transfer.o"});
