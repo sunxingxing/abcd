@@ -305,10 +305,23 @@ struct CheckedReturns {
                std::span<const StateCall> calls, std::span<const artifact::AddressArgument> arguments);
 };
 
+// Demand and projection must cover exactly the same semantic operands.
+// Their physical register order belongs to the environment convention.
+inline void VisitMappingOperands(auto& request, auto&& visit) {
+  visit(request.address);
+  visit(request.length);
+  if (request.action == artifact::MappingRequest::Action::kMap) {
+    visit(request.protection);
+    visit(request.flags);
+    visit(request.descriptor);
+    visit(request.file_offset);
+  }
+}
+
 struct CallEffects {
   CheckedReturns* checked = nullptr;
   // Borrowed from a closed, immutable call-index record for a direct tail.
-  const artifact::MappingRequest* tail_unmap = nullptr;
+  const artifact::MappingRequest* tail_mapping = nullptr;
   ParameterWrites parameter_writes;
   bool entry_region = false;
   bool other_terminal = false;
@@ -410,10 +423,11 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
           !effects.external_write_sites.empty()
       ? Policy::scalar.inputs & flow.ArgumentDefinitions(0) : 0u;
   copies |= possible_frame_inputs;
-  if (effects.tail_unmap && !flow.BareDirectTail()) {
-    for (const auto* operand : {&effects.tail_unmap->address, &effects.tail_unmap->length})
-      if (operand->entry_register && *operand->entry_register < 32)
-        copies |= 1u << *operand->entry_register;
+  if (effects.tail_mapping && !flow.BareDirectTail()) {
+    VisitMappingOperands(*effects.tail_mapping, [&](const auto& operand) {
+      if (operand.entry_register && *operand.entry_register < 32)
+        copies |= 1u << *operand.entry_register;
+    });
   }
   const auto frame_calls = effects.cleanup || effects.entry_region
                                ? FrameCallProofs{} : FrameCallProofs{effects.scalar_calls, calls};
@@ -981,17 +995,17 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       if (const auto status = target.environment.mapping_result_register)
         ProveMappingReturns(flow, target.roles, *status, source->mapping_requests);
     }
-    if (effects.tail_unmap) {
+    if (effects.tail_mapping) {
       const auto site = flow.calls.front();
-      auto request = *effects.tail_unmap;
+      auto request = *effects.tail_mapping;
       request.offset = flow.graph[site].Word(site) * 4;
       if (!flow.BareDirectTail()) {
-        for (auto* operand : {&request.address, &request.length}) {
-          if (!operand->entry_register) continue;
-          const auto slot = *operand->entry_register;
-          operand->entry_register = reads.At(site, RegisterFacts::Purpose::kForwardedAddress, slot);
-          operand->constant = reads.At(site, RegisterFacts::Purpose::kForwardedConstant, slot);
-        }
+        VisitMappingOperands(request, [&](auto& operand) {
+          if (!operand.entry_register) return;
+          const auto slot = *operand.entry_register;
+          operand.entry_register = reads.At(site, RegisterFacts::Purpose::kForwardedAddress, slot);
+          operand.constant = reads.At(site, RegisterFacts::Purpose::kForwardedConstant, slot);
+        });
       }
       source->mapping_requests.push_back(request);
     }
@@ -1327,7 +1341,7 @@ class CallIndex {
     // is available for a caller with a live continuation.
     kTailWriter,
     // Effect evidence for a restored direct tail only. Never a frame proof.
-    kUnmap,
+    kTailMapping,
     // Strictly recovered leaf. No footprint or ordinary caller-frame proof.
     kLeafWriter,
     kUnproven
@@ -1497,7 +1511,7 @@ class CallIndex {
         case Summary::kTailWriter:
           facts.Establish(G::kReturnConvention);
           break;
-        case Summary::kUnmap:
+        case Summary::kTailMapping:
         case Summary::kUnproven:
         case Summary::kUnknown:
           break;

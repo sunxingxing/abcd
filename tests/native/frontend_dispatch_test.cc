@@ -1037,10 +1037,21 @@ void MappingRequests(const string& cli) {
   }
 }
 
-void ForwardedUnmaps(const string& cli, const string& compiler) {
+void ForwardedMappings(const string& cli, const string& compiler) {
   // Reverse the address order to exercise both first-use and published proofs.
-  const auto leaf = Function("dispose", "mov x8,#215\nsvc #0\ncbz x0,1f\nudf #1\n1: ret");
+  const auto leaf = Function("dispose", "mov x8,#215\nsvc #0\ncbz x0,1f\nudf #1\n1: ret") +
+      Function("map_raw", "mov x8,#222\nsvc #0\nret") +
+      Function("map_adjust", "mov x8,#222\nsvc #0\ncmp x0,#0\ncsel x0,x0,xzr,ge\nret") +
+      Function("map_lost", "mov x8,#222\nsvc #0\nmov x0,x1\nret");
   const auto wrappers =
+      Function("map_outer", "mov x6,x7\nb map_adapter") +
+      Function("map_adapter", "mov x0,#0\nmov x1,x6\nmov x2,#3\nmov x3,#34\n"
+                              "mov x4,#-1\nmov x5,x2\nb map_raw") +
+      Function("map_tail", "mov x5,x6\nmov x4,x3\nmov w2,w1\nb map_adjust") +
+      Function("map_bypass", "cbz x1,1f\nb map_raw\n1: ret") +
+      Function("map_frame", "sub sp,sp,#16\nb map_raw") +
+      Function("map_call", "stp x29,x30,[sp,#-16]!\nbl map_raw\nldp x29,x30,[sp],#16\nret") +
+      Function("map_no_result", "b map_lost") +
       Function("outer", "mov x2,x4\nb adapter") +
       Function("adapter", "mov x0,x2\nmov x1,#4096\nb dispose") +
       Function("identity", "b dispose") +
@@ -1060,6 +1071,29 @@ void ForwardedUnmaps(const string& cli, const string& compiler) {
     Entries entries;
     for (const auto& item : Export(cli, stem, stem + "-out", 3, "linux-arm64"))
       entries.emplace(item.at("symbol").get<string>(), item);
+    for (const auto* name : {"map_outer", "map_adapter", "map_tail"}) {
+      const auto& row = entries.at(name);
+      Require(row.contains("source") && row.at("mapping_requests").size() == 1, row.dump());
+      const auto& map = row.at("mapping_requests").at(0);
+      const bool adjusted = string(name) == "map_tail";
+      Require(map.at("action") == "map" && !map.contains("on_normal_return") &&
+              map.at("forwarded_from").at("function") == entries.at(adjusted ? "map_adjust" : "map_raw").at("id") &&
+              map.at("forwarded_from").at("offset") == 4 &&
+              map.at("result_on_normal_return").at("transform") ==
+                  (adjusted ? "negative_to_zero" : "identity"), map.dump());
+      if (adjusted) {
+        Require(map.at("file_offset").at("entry_register") == 6 &&
+                map.at("descriptor").at("entry_register") == 3 && !map.contains("protection"), map.dump());
+      } else {
+        Require(map.at("length").at("entry_register") == (string(name) == "map_outer" ? 7 : 6) &&
+                map.at("address").at("constant") == 0 && map.at("protection").at("constant") == 3 &&
+                map.at("flags").at("constant") == 34 && map.at("descriptor").at("constant") == UINT64_MAX &&
+                map.at("file_offset").at("constant") == 3, map.dump());
+      }
+    }
+    for (auto name : {"map_call", "map_frame", "map_bypass", "map_no_result"})
+      Require(entries.at(name).contains("refused") && !entries.at(name).contains("mapping_requests"),
+              entries.at(name).dump());
     const auto& target = entries.at("dispose");
     Require(!target.at("mapping_requests").at(0).contains("forwarded_from"), target.dump());
     for (const auto* name : {"outer", "adapter", "identity", "truncate", "different"}) {
@@ -1088,14 +1122,22 @@ void ForwardedUnmaps(const string& cli, const string& compiler) {
       Require(entry.contains("refused") && !entry.contains("mapping_requests"), entry.dump());
     }
     const auto ordinary = PartialExport(cli, stem, stem + "-ordinary");
-    Require(ordinary.at("identity").contains("refused"), "unexpected implicit OS contract");
+    Require(ordinary.at("identity").contains("refused") && ordinary.at("map_outer").contains("refused"),
+            "unexpected implicit OS contract");
     string host = R"cpp(
 using u32 = unsigned;
 using u64 = unsigned long long;
 struct RegisterState {
   u64 x0 = 0, x1 = 0, x2 = 0, x4 = 0x100002000ull, x8 = 0, result = 0;
+  u64 x3 = 0, x5 = 0, x6 = 0, x7 = 8192;
   unsigned calls = 0;
   void supervisor_call(u32 imm) {
+    if (x8 == 222) {
+      if (imm || x0 || x1 != 8192 || x2 != 3 || x3 != 34 || x4 != ~u64{0} || x5 != 3) throw 3u;
+      ++calls;
+      x0 = result;
+      return;
+    }
     if (imm || x8 != 215 || x0 != 0x100002000ull || x1 != 4096) throw 2u;
     ++calls;
     x0 = result;
@@ -1103,10 +1145,18 @@ struct RegisterState {
   [[noreturn]] void undefined_instruction(u32 imm) { throw imm; }
 };
 )cpp";
-    for (const auto* name : {"dispose", "adapter", "outer"})
+    for (const auto* name : {"dispose", "adapter", "outer", "map_raw", "map_adapter", "map_outer"})
       host += Read(fs::path(stem + "-out") / entries.at(name).at("source").get<string>()) + "\n";
     host += "int main() {\n  auto run = " + entries.at("outer").at("id").get<string>() + ";\n";
+    host += "  auto allocate = " + entries.at("map_outer").at("id").get<string>() + ";\n";
     host += R"cpp(
+  RegisterState mapped, failed;
+  mapped.result = 0x100002000ull;
+  failed.result = ~u64{0};
+  allocate(mapped);
+  allocate(failed);
+  if (mapped.calls != 1 || failed.calls != 1 || mapped.x0 != mapped.result || failed.x0 != failed.result)
+    return 4;
   RegisterState ok, error;
   run(ok);
   if (ok.calls != 1 || ok.x0) return 1;
@@ -6378,7 +6428,7 @@ int main(int argc, char** argv) try {
   FloatingEvents(cli, argv[2], argv[3]);
   MonitorEvents(cli, argv[2], argv[3]);
   MappingRequests(cli);
-  ForwardedUnmaps(cli, argv[2]);
+  ForwardedMappings(cli, argv[2]);
   TruncatedFormat(cli);
   IndirectCalls(cli);
   ReadingLocals(cli, argv[2], argv[3]);

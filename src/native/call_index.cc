@@ -275,7 +275,7 @@ struct CallIndex::ProofDirectory {
     std::vector<artifact::ElementLayout> elements;
     std::optional<detail::IntegerCallFacts> integers;
     std::vector<ParameterWriteRanges> parameter_writes;
-    std::unique_ptr<const artifact::MappingRequest> unmap;
+    std::unique_ptr<const artifact::MappingRequest> mapping;
   };
   static constexpr std::size_t page_size = 64;
   struct Page {
@@ -308,15 +308,15 @@ struct CallIndex::ProofDirectory {
     auto& entry = page->entries[id % page_size];
     auto* record = entry.load(std::memory_order_acquire);
     if (!record) {
-      std::unique_ptr<const artifact::MappingRequest> unmap;
-      if (proof.Status() == Summary::kUnmap) {
+      std::unique_ptr<const artifact::MappingRequest> mapping;
+      if (proof.Status() == Summary::kTailMapping) {
         auto request = source.mapping_requests.front();
         if (!request.origin) request.origin = artifact::MappingRequest::Origin{id, request.offset};
-        unmap = std::make_unique<const artifact::MappingRequest>(request);
+        mapping = std::make_unique<const artifact::MappingRequest>(request);
       }
       auto fresh = std::make_unique<const Record>(
           Record{proof, narrow, references, preserved_writes, source.parameter_layouts,
-                 source.element_layouts, integers, std::move(parameter_writes), std::move(unmap)});
+                 source.element_layouts, integers, std::move(parameter_writes), std::move(mapping)});
       if (entry.compare_exchange_strong(record, fresh.get(), std::memory_order_acq_rel))
         record = fresh.release();
     }
@@ -1903,7 +1903,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       integers = detail::CollectIntegerCallFacts(*source);
     if (!result.TracksPreservedWrites()) writes = UINT32_MAX;
     const bool partial = writes && writes != UINT32_MAX;
-    if (source && (result.Status() == Summary::kUnmap || !parameter_writes.empty() ||
+    if (source && (result.Status() == Summary::kTailMapping || !parameter_writes.empty() ||
                    partial || narrow || refs || integers || !source->parameter_layouts.empty() ||
                    !source->element_layouts.empty())) {
       const auto& record = proofs_->Install(id, result, static_cast<std::uint16_t>(narrow),
@@ -1997,17 +1997,17 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     return *failure;
   }
   using Step = graph::ComponentStep<std::size_t>;
-  auto attach_unmap = [&](CallFrame& caller, std::size_t site, const Proof& proof) {
+  auto attach_mapping = [&](CallFrame& caller, std::size_t site, const Proof& proof) {
     const auto& flow = caller.flow;
     const auto& tail = *flow.graph[site].operation;
     // A local return bypasses the transfer. A resuming environment may
     // replace all caller state. Neither can share this tail contract.
     if (flow.boundaries.return_site || flow.boundaries.environment_transfer ||
-        !proof.record || !proof.record->unmap || caller.effects.return_checks ||
+        !proof.record || !proof.record->mapping || caller.effects.return_checks ||
         flow.calls.size() != 1 || tail.op != Op::kTailCall || !tail.PlainDirectCall() ||
         functions_[caller.id].exceptions || flow.has_register_targets)
       return false;
-    caller.effects.tail_unmap = proof.record->unmap.get();
+    caller.effects.tail_mapping = proof.record->mapping.get();
     caller.effects.guarantees = {};
     caller.effects.private_writes = false;
     caller.effects.callee_preserved_writes = UINT32_MAX;
@@ -2069,8 +2069,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       // Never wait for an in-progress dependency in another reader.
       const auto summary = lookup(id);
       const auto status = summary.abi.Status();
-      if (status == Summary::kUnmap) {
-        if (!attach_unmap(frame, site, summary)) return {Step::kReject};
+      if (status == Summary::kTailMapping) {
+        if (!attach_mapping(frame, site, summary)) return {Step::kReject};
         continue;
       }
       const auto contract = summary.abi.Contract();
@@ -2136,12 +2136,20 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     if (const auto* writer = std::get_if<Source>(&result);
         writer && !recursive && !proven && frame.effects.has_return_path && !frame.effects.cleanup) {
       Published proof{Summary::kUnproven};
-      using Request = artifact::MappingRequest;
-      if (!frame.effects.table && (frame.flow.calls.empty() || frame.effects.tail_unmap) &&
-          writer->mapping_requests.size() == 1 &&
-          writer->mapping_requests.front().action == Request::Action::kUnmap &&
-          writer->mapping_requests.front().on_normal_return == Request::ReturnOutcome::kSucceeded)
-        proof = Published{Summary::kUnmap};
+      // Only a direct tail can pass the original environment response
+      // through unchanged. No ordinary-call ABI guarantee follows.
+      const auto forwards_mapping = [&] {
+        using Request = artifact::MappingRequest;
+        if (frame.effects.table || (!frame.flow.calls.empty() && !frame.effects.tail_mapping) ||
+            writer->mapping_requests.size() != 1)
+          return false;
+        const auto& request = writer->mapping_requests.front();
+        if (request.action == Request::Action::kMap)
+          return request.result_on_normal_return.has_value();
+        return request.on_normal_return == Request::ReturnOutcome::kSucceeded;
+      };
+      if (forwards_mapping())
+        proof = Published{Summary::kTailMapping};
       else if (writer->store_bits && (frame.flow.calls.empty() || frame.flow.BareDirectTail()))
         proof = Published::From(Summary::kSingleStore, *writer);
       else if (writer->stateful.result_bits && PlainTailWriter(frame))
@@ -2161,8 +2169,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         if (!frame.flow.calls.empty()) active.erase(frame.id);
         frames.resize(current - 1);
         auto& caller = at(parent);
-        if (proof.Status() == Summary::kUnmap)
-          return attach_unmap(caller, caller.flow.calls[caller.cursor - 1], attached);
+        if (proof.Status() == Summary::kTailMapping)
+          return attach_mapping(caller, caller.flow.calls[caller.cursor - 1], attached);
         return attach_store(caller, caller.flow.calls[caller.cursor - 1], attached);
       }
     }
