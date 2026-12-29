@@ -879,7 +879,12 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
   place_pairs &= !layout.reading_calls.empty() && layout.ranges.empty() &&
                  graph.size() == bindings.size() && graph.size() < UINT32_MAX;
   bool candidates = layout.scalars.output_names != 0 || place_pairs;
-  for (auto& output : layout.scalars.call_outputs) output.inline_observation = false;
+  bool joined = false;
+  if (layout.reading_origins) layout.reading_origins->join_reads.clear();
+  for (auto& output : layout.scalars.call_outputs) {
+    output.inline_observation = output.deferred_reply = false;
+    joined |= output.joined_reply;
+  }
   for (auto& binding : bindings) {
     binding.initialize = binding.selected = false;
     binding.declares_mutable = binding.declared_in_body = false;
@@ -923,6 +928,18 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
   std::pmr::monotonic_buffer_resource memory(buffer, sizeof(buffer));
   std::pmr::vector<Placement> names(bindings.size() + layout.scalars.output_names,
                                     Placement{}, &memory);
+  // A pure reply web has the physical register at each bound use. Sink
+  // its copies only when one straight-line use interval covers all reads.
+  struct ReplyUse {
+    std::uint32_t first = UINT32_MAX;
+    unsigned writers = 0;
+    bool conflict = false;
+  };
+  std::pmr::vector<ReplyUse> replies(&memory);
+  if (joined && layout.reading_origins && layout.ranges.empty() &&
+      graph.size() == bindings.size() && graph.size() < UINT32_MAX)
+    replies.resize(layout.scalars.call_outputs.size());
+  std::uint32_t read_site = UINT32_MAX, block_start = 0;
   std::pmr::vector<Scope> scopes(&memory);
   // Pair results do not own scalar names. Only allocate this scratch
   // when a physical-order reading view has a snapshot to discharge.
@@ -960,6 +977,16 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
   auto reference = [&](std::uint32_t name, bool definition = false, bool adjacent = false,
                        std::uint32_t write = 0) {
     if (!name) return;
+    if (name > bindings.size() && !replies.empty()) {
+      auto& use = replies[name - bindings.size() - 1];
+      if (definition) {
+        use.conflict |= write != 0;  // Includes constant, copy and update bypasses.
+        ++use.writers;
+      } else {
+        use.conflict |= read_site == UINT32_MAX || use.first < block_start;
+        if (use.first == UINT32_MAX) use.first = read_site;
+      }
+    }
     auto& placement = names[name - 1];
     if (placement.scope == UINT32_MAX) {
       placement = {current, write, definition, !definition, false, static_cast<std::uint8_t>(definition)};
@@ -1038,7 +1065,15 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
                               (layout.points.empty() ||
                                layout.points[i - 1].transfer == Transfer::kOriginal);
       if (!contiguous) previous = 0;
+      if (!replies.empty()) {
+        if (graph[i].leader || point.closes || point.label || point.loop != LoopKind::kNone)
+          block_start = static_cast<std::uint32_t>(i);
+        read_site = graph[i].operation && point.transfer == Transfer::kOriginal &&
+                    point.loop == LoopKind::kNone && point.after == PredicateJoin::kLeaf
+                        ? static_cast<std::uint32_t>(i) : UINT32_MAX;
+      }
       operands(bindings[i], previous);
+      read_site = UINT32_MAX;
       if (chain && graph[i].operation && !layout.scalars.Elided(i, *graph[i].operation))
         previous = i + 1;
       while (argument != arguments.end() && argument->site == i)
@@ -1048,8 +1083,10 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
         ++reading;
       }
       reference(bindings[i].destination, true, false, static_cast<std::uint32_t>(i + 1));
-      while (output != outputs.end() && output->site == i)
+      while (output != outputs.end() && output->site == i) {
         reference((output++)->definition, true);
+        block_start = static_cast<std::uint32_t>(i + 1);
+      }
       const auto first_leaf = i;
       // All short-circuit leaves are evaluated in the enclosing scope.
       while (!layout.points.empty() && layout.points[i].after != PredicateJoin::kLeaf) {
@@ -1113,7 +1150,22 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
         bindings[read.producer].capture_pair = false;
     }
   }
-  if (last_label) return;  // Preserve the existing scalar prologue.
+  auto place_replies = [&] {
+    if (replies.empty() || current || !layout.local_selections.empty()) return;
+    auto& reads = layout.reading_origins->join_reads;
+    for (std::size_t index = 0; index < replies.size(); ++index) {
+      const auto& use = replies[index];
+      auto& output = layout.scalars.call_outputs[index];
+      if (!output.joined_reply || use.conflict || use.writers < 2 || use.first == UINT32_MAX ||
+          output.definition != bindings.size() + index + 1) continue;
+      reads.emplace_back(use.first, output.reg, output.definition);
+      output.deferred_reply = true;
+    }
+    std::ranges::sort(reads, {}, [](const LocalArgument& read) {
+      return std::pair{read.site, read.definition};
+    });
+  };
+  if (last_label) return place_replies();  // Preserve the existing scalar prologue.
   std::size_t count = 0;
   bool nested = false;
   for (auto i = names.size(); i-- > 0;) {
@@ -1191,6 +1243,7 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
     }
     layout.local_selections.push_back(*select);
   }
+  place_replies();
   if (!nested) return;
   // Only nested declarations need buckets. Reuse scope as the next link.
   for (auto i = names.size(); i-- > 0;) {

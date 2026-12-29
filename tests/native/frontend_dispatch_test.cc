@@ -2673,6 +2673,10 @@ int main() {
     const bool merged = string(name) == "reply_range_merge";
     Require((view.find("u64 joined_x21_") != string::npos) == merged, view);
     if (merged) {
+      const auto capture = view.find(" = s.x21;");
+      Require(capture != string::npos && capture == view.rfind(" = s.x21;") &&
+              view.rfind("normal_return_of(") < capture &&
+              capture < view.find("s.x1 = u32(joined_x21_"), view);
       Require(view.find("s.x1 = u32(joined_x21_") != string::npos &&
               view.find("s.x8 - joined_x21_") != string::npos, view);
     }

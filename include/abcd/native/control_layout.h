@@ -210,6 +210,8 @@ struct LocalArgument {
   bool scalar_observation : 1 = false;
   // Multiple returning edges or a scalar bypass share mutable storage.
   bool joined_reply : 1 = false;
+  // The representative is sampled once at the common use, not at each call.
+  bool deferred_reply : 1 = false;
   // A pre-transfer read of a materialized web, not a writer ordinal.
   bool joined_input : 1 = false;
   bool inline_observation : 1 = false;
@@ -601,6 +603,8 @@ struct ReadingOrigins {
   bool MatchesCall(std::span<const Point> graph, std::size_t site,
                    const artifact::ReadingCall& call, const RegisterRoles& roles) const;
   std::vector<LocalArgument> producers{};
+  // Physical instruction order, valid only for the current lexical layout.
+  std::vector<LocalArgument> join_reads{};
   std::uint32_t entry_indices = 0;
   // One mask per log2 byte stride. Multiple widths may alias the same base.
   std::array<std::uint32_t, 4> entry_arrays{};

@@ -4017,6 +4017,9 @@ native::Result Render(const native::StructuredFunction& function) {
       emit("  };\n");
     }
   }
+  auto join_reads = plan.reading_origins
+      ? std::span<const native::LocalArgument>(plan.reading_origins->join_reads)
+      : std::span<const native::LocalArgument>{};
   auto local = plan.local_selections.begin();
   auto publication = plan.loop_publications.begin();
   bool consumed_close = false;
@@ -4179,6 +4182,11 @@ native::Result Render(const native::StructuredFunction& function) {
       emit(step.loop == native::LoopKind::kPostTest ? "  do {\n"
                                                     : "  for (;;) {\n");
       enter_scope();
+    }
+    while (!join_reads.empty() && join_reads.front().site == i) {
+      const auto& read = join_reads.front();
+      emit_copy(VariableName(plan, read.definition), Reg(read.reg, 64));
+      join_reads = join_reads.subspan(1);
     }
     const auto& o = *point.operation;
     if (open && plan.open_call_base && native::SynchronousTrap(o.op)) {
@@ -4405,6 +4413,7 @@ native::Result Render(const native::StructuredFunction& function) {
           if (plan.scalars.output_names)
             for (const auto& output : plan.scalars.OutputsAt(i)) {
               const auto index = output.definition - plan.scalars.bindings.size() - 1;
+              if (plan.scalars.call_outputs[index].deferred_reply) continue;
               const auto name = VariableName(plan, output.definition);
               const auto* fields = plan.reading_origins->ResponseFields(index);
               if (fields && fields->size() == 1) {

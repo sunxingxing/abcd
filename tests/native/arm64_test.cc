@@ -8971,6 +8971,50 @@ void TestDecoder() {
       std::holds_alternative<native::Failure>(arm64::Baseline(0xd503201f, 2)));
 }
 
+void TestReplyPlacement() {
+  std::array<native::Point, 6> graph{};
+  graph[0].operation.emplace(Op::kZero, 64, 0, 1);
+  graph[0].target = 3;
+  graph[1].operation.emplace(Op::kCall, 64);
+  graph[2].operation.emplace(Op::kBranch, 64);
+  graph[2].target = 4;
+  graph[3].operation.emplace(Op::kCall, 64);
+  graph[4].operation.emplace(Op::kAdd, 64, 2, 21, 3);
+  graph[5].operation.emplace(Op::kSub, 64, 1, 21, 4);
+  graph[1].leader = 1;
+  graph[3].leader = 2;
+  graph[4].leader = 3;
+  native::ControlLayout layout;
+  artifact::RecoveryEvidence evidence;
+  native::ReadingOrigins origins{evidence.reading_inputs, evidence.reading_positions, 0, {}};
+  std::array<artifact::ReadingCall, 2> calls{};
+  layout.reading_calls = calls;
+  layout.reading_origins = &origins;
+  layout.points.resize(graph.size());
+  auto& plan = layout.scalars;
+  plan.bindings.resize(graph.size());
+  plan.output_names = 2;
+  for (unsigned site : {1, 3}) plan.call_outputs.emplace_back(site, 21, 7).joined_reply = true;
+  plan.bindings[4].left = plan.bindings[5].left = 7;
+  auto check = [&](bool sink) {
+    native::PlanLocalDeclarations(layout, graph, arm64::kRegisters);
+    CHECK(origins.join_reads.size() == (sink ? 1u : 0u));
+    CHECK(plan.call_outputs.front().deferred_reply == sink);
+    if (sink) CHECK(origins.join_reads.front().site == 4 && origins.join_reads.front().reg == 21);
+  };
+  check(true);
+  graph[5].leader = 4;
+  check(false);
+  graph[5].leader = 0;
+  check(true);
+  plan.bindings[2].destination = 7;
+  check(false);
+  plan.bindings[2].destination = 0;
+  check(true);
+  plan.call_outputs.pop_back();
+  check(false);
+}
+
 void TestComparisonInputs() {
   std::array<native::Point, 4> graph{};
   native::ControlLayout layout;
@@ -13752,6 +13796,7 @@ int main(int argc, char** argv) {
   TestDiscardedResults();
   TestDecoder();
   TestZeroTestValue();
+  TestReplyPlacement();
   TestComparisonInputs();
   TestReadingComparison();
   TestSharedComparison();
