@@ -1066,7 +1066,11 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   const auto* start = unique_entry(index);
   if (!start || !functions_[index].calls.empty()) return {};
   using Guarantee = ir::CallGuarantee;
-  auto contract = [&](std::size_t id) {
+  // An empty contract denotes an actual checked dependency. A missing
+  // contract means there is no eligible implementation for this projection.
+  auto contract = [&](std::size_t id) -> std::optional<ir::CallContract> {
+    if (!checked_entries.empty() && std::ranges::binary_search(checked_entries, id))
+      return ir::CallContract{};
     auto snapshot = summaries_[id].load(std::memory_order_acquire);
     // A first query need not follow a source export. Only an empty slot
     // demands the ordinary closed walk. Neither a failed proof nor an SCC
@@ -1075,7 +1079,9 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
       (void)RecoverRoot(id, nullptr);
       snapshot = summaries_[id].load(std::memory_order_acquire);
     }
-    return snapshot.Contract();
+    const auto facts = snapshot.Contract();
+    if (!facts.Proves(Guarantee::kReturnConvention)) return std::nullopt;
+    return facts;
   };
   auto describe = [](ir::CallContract facts) -> artifact::MatchedTargetGuarantees {
     return {facts.Proves(Guarantee::kReturnConvention), facts.Proves(Guarantee::kPreservesCallerFrame),
@@ -1165,15 +1171,10 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
     std::size_t accepted = 0;
     const auto matched = proposed.Evaluate([&](artifact::DispatchTarget target)
                                               -> std::optional<ir::CallContract> {
-      auto facts = contract(target.function);
-      if (!facts.Proves(Guarantee::kReturnConvention)) {
-        if (!std::ranges::binary_search(checked_entries, target.function)) return std::nullopt;
-        target.checked_return = true;
-        // A failed check leaves the transfer. Even the matched address does
-        // not imply an ABI guarantee, frame privacy or a normal return.
-        facts = {};
-      }
-      target.on_match = describe(facts);
+      const auto facts = contract(target.function);
+      if (!facts) return std::nullopt;
+      target.checked_return = !facts->Proves(Guarantee::kReturnConvention);
+      target.on_match = describe(*facts);
       targets[accepted++] = target;
       return facts;
     });
@@ -1214,11 +1215,9 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
     const auto id = flow.graph[call].target;
     if (id == index || !unique_entry(id)) return {};
     const auto facts = contract(id);
-    if (!facts.Proves(Guarantee::kReturnConvention)) {
-      if (!std::ranges::binary_search(checked_entries, id)) return {};
-      dependencies.push_back(id);
-    }
-    if (!facts.Proves(Guarantee::kPreservesCallerFrame))
+    if (!facts) return {};
+    if (!facts->Proves(Guarantee::kReturnConvention)) dependencies.push_back(id);
+    if (!facts->Proves(Guarantee::kPreservesCallerFrame))
       effects.external_write_sites.push_back(call);
   }
   std::ranges::sort(dependencies);
@@ -1988,6 +1987,15 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       const auto site = frame.flow.calls[frame.cursor++];
       const auto id = frame.flow.graph[site].target;
       if (return_checks && id == index) return {Step::kReject};
+      // The export owns these adapters. Their availability does not depend
+      // on a previous failed strict walk or an image-wide cache publication.
+      // Select the checked edge only at this root, never inside a child SCC.
+      if (!current && checked && !checked->available.empty() &&
+          std::ranges::binary_search(checked->available, id)) {
+        if (!attach_leaf_writer(frame, site, true)) return {Step::kReject};
+        checked->dependencies.push_back(id);
+        continue;
+      }
       // Never wait for an in-progress dependency in another reader.
       const auto summary = lookup(id);
       const auto status = summary.abi.Status();
@@ -2010,12 +2018,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         if (!attach_leaf_writer(frame, site)) return {Step::kReject};
         continue;
       }
-      if (status == Summary::kUnproven) {
-        if (current || !checked || !std::ranges::binary_search(checked->available, id) ||
-            !attach_leaf_writer(frame, site, true)) return {Step::kReject};
-        checked->dependencies.push_back(id);
-        continue;
-      }
+      if (status == Summary::kUnproven) return {Step::kReject};
       if (const auto it = active.find(id); it != active.end()) {
         frame.self_edge |= current == it->second;
         return {Step::kActive, it->second};

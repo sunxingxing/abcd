@@ -263,6 +263,29 @@ void CallViews() {
       CHECK(body && body->targets.size() == 1 && body->targets.front().function == 1);
       CHECK(leaf_solves == 2);
     }
+
+    // Both BLR and BL can consume the same export-local checked entry.
+    // STR X30,[SP,#-16]!; STR W1,[X3]; LDR X30,[SP],#16; RET.
+    constexpr std::uint8_t writer[] = {0xfe, 0x0f, 0x1f, 0xf8, 0x61, 0, 0, 0xb9,
+                                       0xfe, 7, 0x41, 0xf8, 0xc0, 3, 0x5f, 0xd6};
+    const artifact::Function guarded_graph[]{
+        graph[0], graph[1],
+        {artifact::VirtualAddress{0x1300}, artifact::Evidence::kDefinedFunction, "writer", writer, {}}};
+    leaf_solves = 0;
+    const native::CallIndex guarded(guarded_graph, native::AddressModel::kFixed, target,
+        [](const native::Flow& flow, const native::Target& policy, native::detail::CallEffects& effects) {
+          if (flow.calls.empty()) ++leaf_solves;
+          return native::detail::Solve<abi::Aapcs64>(flow, policy, effects);
+        });
+    CHECK(guarded.RecoverChecked(2) && leaf_solves == 1);
+    const auto composed = guarded.RecoverDispatch(0, other_leaf, other_leaf);
+    CHECK(composed && composed->targets.size() == 1 && composed->targets.front().checked_return &&
+          !composed->on_match.return_convention && !composed->on_match.preserves_caller_frame &&
+          composed->checked_dependencies == std::vector<std::size_t>{2});
+    CHECK(leaf_solves == 1);
+    CHECK(!guarded.RecoverDispatch(0, other_leaf, {}) && leaf_solves == 2);
+    const auto replay = guarded.RecoverDispatch(0, other_leaf, other_leaf);
+    CHECK(replay && composed && replay->text == composed->text && leaf_solves == 2);
   }
   {
     // BLR X3; RET. A rejected neighbour has no adapter but still owns

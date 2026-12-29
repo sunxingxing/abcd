@@ -65,6 +65,16 @@ begin nested_indirect
   ret
 finish nested_indirect
 
+begin outer_checked
+  sub sp,sp,#16
+  str x30,[sp,#8]
+  bl nested_checked
+  bl nested_checked
+  ldr x30,[sp,#8]
+  add sp,sp,#16
+  ret
+finish outer_checked
+
 begin conditional_write
   save
   cbz x2,1f
@@ -497,6 +507,25 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
     std::map<string, std::size_t> slots;
     for (const auto& fn : backend.Functions())
       slots.emplace(string(fn.name), slots.size());
+    // Produce the child without a strict lookup. Checked recovery must
+    // compose immediately, even when its strict cache slot is still empty.
+    const auto compose = [&](const string& parent, const string& child) {
+      const auto id = slots.at(parent);
+      const std::vector<std::size_t> dependencies{slots.at(child)};
+      const auto result = backend.RecoverChecked(id, dependencies);
+      Require(result && result->dependencies == dependencies, parent + ": lost checked child");
+      return result->body.text;
+    };
+    const auto chain = [&] {
+      Require(backend.RecoverChecked(slots.at("conditional_write")).has_value(), "missing leaf");
+      Bodies result;
+      for (const auto* name : {"nested_checked", "nested_indirect"})
+        result.emplace(name, compose(name, "conditional_write"));
+      result.emplace("outer_checked", compose("outer_checked", "nested_checked"));
+      return result;
+    };
+    Bodies cold;
+    if (!strict_first) cold = chain();
     const auto caller = slots.at("call_writer");
     const auto writer = slots.at("writer");
     const auto local = slots.at("frame_writer");
@@ -600,6 +629,12 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
     for (const auto name : {"vector_save", "known_overlap", "ordered_write", "tail_writer",
                             "recursive_call"})
       Require(!backend.RecoverChecked(slots.at(name)), string(name) + ": unsafe checked recovery");
+
+    const auto outer = slots.at("outer_checked");
+    Require(std::holds_alternative<artifact::Failure>(backend.Recover(outer)) &&
+            !backend.RecoverChecked(outer), "composed adapter escaped into independent recovery");
+    const auto warm = chain();
+    if (!strict_first) Require(cold == warm, "checked bodies depend on strict cache order");
 
     const auto leaf = backend.Recover(writer);
     const auto* source = std::get_if<artifact::Source>(&leaf);
