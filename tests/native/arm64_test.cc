@@ -1702,6 +1702,12 @@ void TestOpenLoopLayouts() {
   CHECK(checked == 10080);
 }
 
+void EmitRegisterCall(const native::OpenTransfer& event, arm64::OpenRequestEmission& out) {
+  out.CaptureRegister(std::get<unsigned>(event.target));
+  out.PublishLink(30, *event.resume, false);
+  out.Transfer(ir::CallTransfer::kOrdinary, event.pc, false);
+}
+
 void TestOpenControlReplay() {
   {
     using arm64::OpenMemoryOrder;
@@ -1871,7 +1877,7 @@ void TestOpenControlReplay() {
         const auto& op = *points[i].operation;
         if (i == missing) continue;
         if (op.op == Op::kCall) {
-          CHECK(checks.Request(i, {4 * i, false, op.left}).has_value());
+          CHECK(checks.Request(i, {4 * i, false, op.left}, EmitRegisterCall));
         } else if (op.AccessesMemory()) {
           arm64::OpenMemoryOrder memory(op);
           memory.Site(4 * i, op.TransferSequence().count);
@@ -1917,6 +1923,20 @@ void TestOpenControlReplay() {
     CHECK(complete.ordered_fault_steps == 2 && !complete.unresolved_local_exits);
     const auto revoked = solve(reload, 3);
     CHECK(!revoked.Covers(1) && !revoked.memory_steps && !revoked.requests && !revoked.returns);
+    CHECK(!revoked.interaction_closed && complete.interaction_closed);
+    // The local graph and instruction count are insufficient. A tail
+    // witness cannot justify a resuming edge at the same position.
+    std::array<native::Point, 2> edges{};
+    edges[0].operation.emplace(Op::kCall, 64);
+    edges[1].operation.emplace(Op::kReturn, 64);
+    using Step = native::OpenStep;
+    for (auto event : {Step::Boundary::kLocal, Step::Boundary::kTail, Step::Boundary::kInvoke}) {
+      std::array<Step, 2> marks{};
+      marks[0].state = Step::kMatched;
+      marks[0].boundary = event;
+      const auto paired = native::VerifyOpenPaths(edges, marks, [](auto, const auto&) { return true; });
+      CHECK(paired.interaction_closed == (event == Step::Boundary::kInvoke));
+    }
     CHECK(!revoked.ordered_fault_steps && !revoked.store_prefixes);
     const auto save_loop = {0xd2800021u, 0xd63f0060u, 0xa9bf7bfdu, 0x8b0000c6u,
                             0xb5ffffa2u, 0xd65f03c0u};
@@ -1982,11 +2002,14 @@ void TestOpenControlReplay() {
     CHECK(!relation().dispatch);
     proof.unique_open_entry = true;
     CHECK(relation().dispatch);
-    CHECK(relation().CanChain());
+    CHECK(relation().CanChain() && relation().modular && !proof.closed);
+    proof.open_paths.interaction_closed = false;
+    CHECK(!relation().modular && relation().CanChain());
+    proof.open_paths = complete;
     summary.calls.front().image_relative = true;
     CHECK(!relation().normal && !relation().CanChain());
     proof.open_image_relative = true;
-    CHECK(relation().normal && !relation().dispatch && !relation().CanChain());
+    CHECK(relation().normal && !relation().dispatch && !relation().CanChain() && !relation().modular);
     summary.calls.front().image_relative = false;
     CHECK(!relation().normal);
     proof.open_image_relative = false;
@@ -2230,7 +2253,7 @@ void TestOpenControlReplay() {
     auto replay = [&](std::initializer_list<std::size_t> sequence) {
       arm64::OpenStateChecks checks(bytes, points, 0);
       for (auto site : sequence) {
-        if (site == 1) CHECK(checks.Request(site, {4, false, 3}).has_value());
+        if (site == 1) CHECK(checks.Request(site, {4, false, 3}, EmitRegisterCall));
         else checks.Record(site);
       }
       return std::move(checks).Finish().Covers(1);
@@ -2253,7 +2276,7 @@ void TestOpenControlReplay() {
       arm64::OpenStateChecks checks(code, graph, 256);
       CHECK(checks.Landing(0) == 256);
       CHECK(!checks.Landing(0));
-      CHECK(checks.Request(1, {4, false, 3}).has_value());
+      CHECK(checks.Request(1, {4, false, 3}, EmitRegisterCall));
       checks.Record(2);
       checks.Record(3);
       const auto paths = std::move(checks).Finish();
@@ -2421,10 +2444,34 @@ void TestOpenControlReplay() {
     auto wrong = raw;
     wrong[0] = 0xa0;  // Original BLR X29 conflicts with both graph and reading.
     arm64::OpenStateChecks conflict(wrong, points, 256);
-    CHECK(!conflict.Request(0, call) && !conflict.Evidence().words);
+    CHECK(!conflict.Request(0, call, EmitRegisterCall) && !conflict.Evidence().words);
     arm64::OpenStateChecks validated(raw, points, 256);
-    CHECK(!validated.Request(0, {0, true, 30}));
-    CHECK(validated.Request(0, call) && !validated.Request(0, call));
+    CHECK(!validated.Request(0, {0, true, 30}, EmitRegisterCall));
+    CHECK(validated.Request(0, call, EmitRegisterCall) && !validated.Request(0, call, EmitRegisterCall));
+    for (unsigned mutation = 0; mutation < 10; ++mutation) {
+      arm64::OpenStateChecks altered(raw, points, 256);
+      CHECK(!altered.Request(0, call, [&](const auto& event, auto& out) {
+        if (mutation == 0) return;
+        if (mutation == 1) out.PublishLink(30, 260, false);
+        if (mutation == 2) out.CaptureAddress(512, false);
+        else out.CaptureRegister(mutation == 3 ? 29 : 30);
+        if (mutation != 1)
+          out.PublishLink(mutation == 4 ? 29 : 30, mutation == 5 ? 264 : 260, false);
+        if (mutation == 6) return;
+        out.Transfer(mutation == 7 ? ir::CallTransfer::kTail : ir::CallTransfer::kOrdinary,
+                     event.pc + (mutation == 8 ? 4 : 0), false);
+        if (mutation == 9) out.Transfer(ir::CallTransfer::kOrdinary, event.pc, false);
+      }));
+      CHECK(!altered.Request(0, call, EmitRegisterCall));
+      CHECK(!altered.Evidence().words && !std::move(altered).Finish().reachable);
+    }
+    const native::OpenTransfer direct{256, artifact::VirtualAddress{512}, {}};
+    for (unsigned mask = 0; mask < 4; ++mask) {
+      arm64::OpenRequestEmission out(direct, true);
+      out.CaptureAddress(512, mask & 1);
+      out.Transfer(ir::CallTransfer::kTail, 256, mask & 2);
+      CHECK(out.Complete() == (mask == 3));
+    }
     validated.Record(1);
     CHECK(validated.Evidence().requests == 1 && std::move(validated).Finish().requests == 1);
     CHECK(!bind(UINT64_MAX - 3));

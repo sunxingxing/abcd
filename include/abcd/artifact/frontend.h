@@ -673,6 +673,9 @@ struct OpenPathEvidence {
   std::size_t ordered_accesses = 0;
   std::size_t data_barriers = 0;
   std::size_t monitor_steps = 0;
+  // Every reachable boundary was paired with an emitted primitive.
+  // This depends on the current lowering, not just the decoded graph.
+  bool interaction_closed = false;
   // A loop need not have any local return. Do not infer termination.
   bool Covers(std::size_t sites) const {
     return reachable && matched == reachable && sites && requests == sites &&
@@ -735,6 +738,9 @@ struct RecoveryEvidence {
     bool ordered_memory = false;
     bool terminal_faults = false;
     bool dispatch = false;
+    // Relative to equal entry states, common local primitives and a
+    // shared environment. Never an unconditional ABI guarantee.
+    bool modular = false;
     OpenResumeProof resume = OpenResumeProof::kUnverified;
 
     bool CanChain() const { return dispatch && resume != OpenResumeProof::kUnverified; }
@@ -769,7 +775,10 @@ struct RecoveryEvidence {
     result.dispatch = verification.unique_open_entry && !verification.open_image_relative;
     const auto expected = result.ordinary ? OpenResumeProof::kExplicitDestination
                                           : OpenResumeProof::kTailOnly;
-    if (verification.open_resume == expected) result.resume = expected;
+    if (verification.open_resume == expected) {
+      result.resume = expected;
+      result.modular = result.dispatch && paths.interaction_closed;
+    }
     return result;
   }
 };

@@ -4297,73 +4297,61 @@ native::Result Render(const native::StructuredFunction& function) {
         if (!call)
           return Failure{offset, "missing_reading_call", artifact::Stage::kRender};
         if (plan.open_call_base) {
-          const auto event = state_checks.Request(i, *call);
-          if (!event)
-            return Failure{offset, "inconsistent_open_call", artifact::Stage::kRender};
-          const auto* reg = std::get_if<unsigned>(&event->target);
-          const auto target = reg ? Reg(*reg, 64)
-              : OpenAddress(std::get<artifact::VirtualAddress>(event->target).value, rebased);
-          const std::span<const RequestStep> steps = event->resume
-              ? std::span<const RequestStep>(ordinary_request) : std::span<const RequestStep>(tail_request);
-          for (const auto step : steps) {
-            switch (step) {
-              case RequestStep::kCapture:
-                emit("  {\n    const u64 target = " + target + ";\n");
-                break;
-              case RequestStep::kPublishLink:
-                begin_address_line("    s.x30 = ", *event->resume);
-                body += ";\n";
-                break;
-              case RequestStep::kInvokeOnState:
-              case RequestStep::kTailOnState: {
-                const auto& exit = step == RequestStep::kInvokeOnState ? invoke_exit : tail_exit;
-                // Only the normal reply can resume. Both primitives forward
-                // abrupt payloads unchanged through the host call stack.
-                if (exit.normal == ir::CallRoute::kResume) {
-                  if (!guarded_resumes++) {
-                    // The event supplies the actual destination. The callback
-                    // can legally destroy X30 before transferring control.
-                    declarations +=
-                        "  const auto resume_call = [](auto& context, auto& state, const u64 pc, const u64 target) -> bool {\n"
-                        "    if constexpr (requires { context.call_with_resume(state, pc, target); }) {\n";
-                    for (auto action : resume_steps) {
-                      switch (action) {
-                        case ResumeStep::kRequest:
-                          declarations += "      const auto& reply = context.call_with_resume(state, pc, target);\n";
-                          break;
-                        case ResumeStep::kStop:
-                          declarations += "      if (!static_cast<bool>(reply.resumed)) return false;\n";
-                          break;
-                        case ResumeStep::kCaptureDestination:
-                          declarations += "      const u64 destination = reply.destination;\n";
-                          break;
-                        case ResumeStep::kContinueAtLink:
-                          declarations += "      if (destination == pc + 4) return true;\n";
-                          break;
-                        case ResumeStep::kRedirect:
-                          declarations += "      context.redirect(state, pc, destination);\n";
-                          break;
-                        case ResumeStep::kExit:
-                          declarations += "      return false;\n";
-                          break;
-                      }
-                    }
-                    declarations +=
-                        "    } else return context.call(state, pc, target);\n"
-                        "  };\n";
-                  }
-                  begin_address_line("    if (!resume_call(env, s, ", event->pc);
-                  body += ", target)) return;\n";
-                  emit("  }\n");
-                } else {
-                  ++forwarded_tails;
-                  begin_address_line("    return env.tail(s, ", event->pc);
-                  body += ", target);\n  }\n";
-                }
-                break;
-              }
+          const bool matched = state_checks.Request(i, *call, [&](const native::OpenTransfer& event,
+                                                                 OpenRequestEmission& witness) {
+            const auto* reg = std::get_if<unsigned>(&event.target);
+            const auto target = reg ? Reg(witness.CaptureRegister(*reg), 64)
+                : OpenAddress(witness.CaptureAddress(std::get<artifact::VirtualAddress>(event.target).value,
+                                                     rebased), rebased);
+            emit("  {\n    const u64 target = " + target + ";\n");
+            if (!event.resume) {
+              ++forwarded_tails;
+              begin_address_line("    return env.tail(s, ",
+                                 witness.Transfer(ir::CallTransfer::kTail, event.pc, rebased));
+              body += ", target);\n  }\n";
+              return;
             }
-          }
+            constexpr unsigned link = kRegisters.link;
+            begin_address_line("    " + Reg(link, 64) + " = ", witness.PublishLink(link, *event.resume, rebased));
+            body += ";\n";
+            if (!guarded_resumes++) {
+              // The event supplies the actual destination. The callback
+              // can legally destroy X30 before transferring control.
+              declarations +=
+                  "  const auto resume_call = [](auto& context, auto& state, const u64 pc, const u64 target) -> bool {\n"
+                  "    if constexpr (requires { context.call_with_resume(state, pc, target); }) {\n";
+              for (auto action : resume_steps) {
+                switch (action) {
+                  case ResumeStep::kRequest:
+                    declarations += "      const auto& reply = context.call_with_resume(state, pc, target);\n";
+                    break;
+                  case ResumeStep::kStop:
+                    declarations += "      if (!static_cast<bool>(reply.resumed)) return false;\n";
+                    break;
+                  case ResumeStep::kCaptureDestination:
+                    declarations += "      const u64 destination = reply.destination;\n";
+                    break;
+                  case ResumeStep::kContinueAtLink:
+                    declarations += "      if (destination == pc + 4) return true;\n";
+                    break;
+                  case ResumeStep::kRedirect:
+                    declarations += "      context.redirect(state, pc, destination);\n";
+                    break;
+                  case ResumeStep::kExit:
+                    declarations += "      return false;\n";
+                    break;
+                }
+              }
+              declarations +=
+                  "    } else return context.call(state, pc, target);\n"
+                  "  };\n";
+            }
+            begin_address_line("    if (!resume_call(env, s, ",
+                               witness.Transfer(ir::CallTransfer::kOrdinary, event.pc, rebased));
+            body += ", target)) return;\n";
+            emit("  }\n");
+          });
+          if (!matched) return Failure{offset, "inconsistent_open_call", artifact::Stage::kRender};
           continue;
         }
         // The operand is read before BLR replaces LR, including BLR X30.

@@ -81,10 +81,20 @@ struct OpenStep {
   State state : 2 = kMissing;
   std::uint8_t vector_checked : 1 = 0;
   std::uint8_t ordered_memory : 1 = 0;
-  std::uint8_t supervisor_checked : 1 = 0;
-  std::uint8_t landing_checked : 1 = 0;
-  std::uint8_t trap_checked : 1 = 0;
+  // Mutually exclusive terminal primitives. A generic state assignment
+  // cannot witness an external event, even at the same physical PC.
+  enum class Boundary : std::uint8_t { kLocal, kInvoke, kTail, kLanding, kTrap, kSupervisor };
+  Boundary boundary : 3 = Boundary::kLocal;
   std::uint8_t floating_checked : 1 = 0;
+
+  bool MatchesBoundary(const Operation& op) const {
+    if (op.op == Op::kCall) return boundary == Boundary::kInvoke;
+    if (op.op == Op::kTailCall) return boundary == Boundary::kTail;
+    if (SynchronousTrap(op.op)) return boundary == Boundary::kTrap;
+    if (op.op == Op::kBranchTargetIdentification) return boundary == Boundary::kLanding;
+    if (op.op == Op::kSupervisorCall || op.op == Op::kRegionExit) return boundary == Boundary::kSupervisor;
+    return boundary == Boundary::kLocal;
+  }
 };
 static_assert(sizeof(OpenStep) == 1);
 
@@ -95,6 +105,8 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
   artifact::OpenPathEvidence result;
   bool valid = true;
   using enum OpenStep::State;
+  using enum OpenStep::Boundary;
+  bool interaction_closed = true;
   auto merge = [&](std::size_t id, bool lost) {
     if (!valid) return false;
     if (id >= graph.size() || !graph[id].operation || graph[id].Word(id) != id) {
@@ -140,11 +152,11 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
         update(result.data_barriers);
       } else if (op.op == Op::kClearExclusive) {
         update(result.monitor_steps);
-      } else if (step.trap_checked && SynchronousTrap(op.op)) {
+      } else if (step.boundary == kTrap) {
         update(result.terminal_traps);
-      } else if (step.landing_checked && op.op == Op::kBranchTargetIdentification) {
+      } else if (step.boundary == kLanding) {
         update(result.landing_checks);
-      } else if (!checked && !step.supervisor_checked &&
+      } else if (!checked && step.boundary != kSupervisor &&
                  ProjectEffects(op).abrupt != ir::Completion::kImpossible) {
         update(result.unresolved_local_exits);
       }
@@ -165,7 +177,16 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
           lost = true;
         }
       } else if (step.state != kMatched) lost = true;
-      if (!lost) account(true);
+      if (!step.MatchesBoundary(op)) lost = true;
+      if (!lost) {
+        // A supervisor request has its own continuation contract. Do not
+        // silently admit it, or an unknown terminal, into a call module.
+        if (step.boundary == kSupervisor ||
+            (LocalPath(op.op) == ir::NormalPath::kTerminal &&
+             !op.PlainReturn() && step.boundary != kTail && step.boundary != kTrap))
+          interaction_closed = false;
+        account(true);
+      }
     }
     step.state = lost ? kLost : kReached;
     return true;
@@ -178,6 +199,10 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
           offer(edge == ir::FlowEdgeKind::kTaken ? point.target : id + 1, steps[id].state == kLost);
         });
       });
+  // A lost predecessor never recovers, including a late loop backedge.
+  // Publish only after all local successors have settled.
+  result.interaction_closed = interaction_closed && result.matched == result.reachable &&
+                              !result.unresolved_local_exits && result.ordered_fault_steps == result.memory_steps;
   return valid ? result : artifact::OpenPathEvidence{};
 }
 }  // namespace abcd::native

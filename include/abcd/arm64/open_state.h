@@ -460,12 +460,26 @@ class OpenStateChecks {
                   std::optional<std::size_t> image_function = {})
       : bytes_(bytes), graph_(graph), base_(base), image_function_(image_function), order_(graph, ranges),
         steps_(bytes.size() / 4 >= graph.size() ? graph.size() : 0) {}
-  std::optional<native::OpenTransfer> Request(std::size_t site, const artifact::ReadingCall& call) {
-    if (!UnseenInstruction(site)) return {};
-    auto event = native::BindOpenTransfer(graph_, site, call, *base_, kRegisters, image_function_.has_value());
-    if (!event || !VerifyOpenRequest(bytes_, *base_, call.offset, *event)) return {};
-    if (order_.Consume(site)) MarkLocal(site, true);
-    return event;
+  template<class Emit>
+  bool Request(std::size_t site, const artifact::ReadingCall& call, Emit&& emit) {
+    if (!UnseenInstruction(site)) return false;
+    const auto event = native::BindOpenTransfer(graph_, site, call, *base_, kRegisters, image_function_.has_value());
+    if (!event || !VerifyOpenRequest(bytes_, *base_, call.offset, *event)) return false;
+    OpenRequestEmission witness(*event, image_function_.has_value());
+    emit(*event, witness);
+    if (!witness.Complete()) {
+      // Once an incorrect request has been emitted, a later retry cannot
+      // erase its observable effects or recover the original prefix.
+      steps_.clear();
+      evidence_ = {};
+      return false;
+    }
+    if (order_.Consume(site)) {
+      MarkLocal(site, true);
+      steps_[site].boundary = event->resume ? native::OpenStep::Boundary::kInvoke
+                                            : native::OpenStep::Boundary::kTail;
+    }
+    return true;
   }
   // Access permission precedes both bit transfers and floating arithmetic.
   // The latter additionally needs the floating status and trap contract.
@@ -503,7 +517,7 @@ class OpenStateChecks {
         Word(site) != (0xd503241fu | (op.value << 6)) || !order_.Consume(site))
       return {};
     MarkLocal(site, false);
-    steps_[site].landing_checked = true;
+    steps_[site].boundary = native::OpenStep::Boundary::kLanding;
     return *base_ + site * 4;
   }
   // A fetched instruction, never a debugger-injected operation. The
@@ -532,7 +546,7 @@ class OpenStateChecks {
     }
     if (!order_.Consume(site)) return {};
     MarkLocal(site, false);
-    steps_[site].trap_checked = true;
+    steps_[site].boundary = native::OpenStep::Boundary::kTrap;
     return TrapEvent{*base_ + site * 4, word};
   }
   bool Supervisor(std::size_t site) {
@@ -544,7 +558,7 @@ class OpenStateChecks {
         (!last && (!graph_[site + 1].operation || graph_[site + 1].Word(site + 1) != site + 1)) ||
         !order_.Consume(site)) return false;
     MarkLocal(site, false);
-    steps_[site].supervisor_checked = true;
+    steps_[site].boundary = native::OpenStep::Boundary::kSupervisor;
     return true;
   }
   artifact::OpenEntryEvidence Evidence() const {
@@ -559,7 +573,7 @@ class OpenStateChecks {
     // Supervisor() only accepts a final SVC as a region exit. Query the
     // settled step after all backedge withdrawals, never the decode flag.
     if (terminal_supervisor && paths.reachable && paths.matched == paths.reachable)
-      *terminal_supervisor = steps_.back().supervisor_checked &&
+      *terminal_supervisor = steps_.back().boundary == native::OpenStep::Boundary::kSupervisor &&
                              steps_.back().state == native::OpenStep::kReached;
     return paths;
   }

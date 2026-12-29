@@ -4461,7 +4461,8 @@ int main() {
   Require(checked.at("call_boundary").contains("adapter_relation") &&
           checked.at("strict") == false, checked.dump());
   const auto& boundary = suffix.at("semantic_verification").at("call_boundary");
-  Require(boundary.at("resume_proof") == "unverified" && !boundary.contains("reply_relation"),
+  Require(boundary.at("resume_proof") == "unverified" && !boundary.contains("reply_relation") &&
+          !boundary.contains("modular_relation"),
           boundary.dump());
   Require(suffix.contains("open_adapter") && suffix.contains("reading") &&
           boundary.at("normal_paths").at("requests") == 1 &&

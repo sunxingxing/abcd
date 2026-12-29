@@ -50,6 +50,50 @@ inline constexpr RequestStep tail_request[] = {RequestStep::kCapture, RequestSte
 static_assert(ValidRequestOrder(ordinary_request, false));
 static_assert(ValidRequestOrder(tail_request, true));
 
+// Consume the operands actually sent to the emitter, not a second walk
+// over the planned steps. The witness borrows one physical request and
+// cannot be carried over to a later occurrence of the same target.
+class OpenRequestEmission {
+ public:
+  OpenRequestEmission(const native::OpenTransfer& event, bool image_relative)
+      : event_(event), image_relative_(image_relative),
+        remaining_(event.resume ? std::span<const RequestStep>(ordinary_request)
+                                : std::span<const RequestStep>(tail_request)) {}
+  OpenRequestEmission(const OpenRequestEmission&) = delete;
+
+  unsigned CaptureRegister(unsigned reg) {
+    const auto* expected = std::get_if<unsigned>(&event_.target);
+    Consume(RequestStep::kCapture, expected && *expected == reg);
+    return reg;
+  }
+  std::uint64_t CaptureAddress(std::uint64_t address, bool rebased) {
+    const auto* expected = std::get_if<artifact::VirtualAddress>(&event_.target);
+    Consume(RequestStep::kCapture, expected && expected->value == address && image_relative_ == rebased);
+    return address;
+  }
+  std::uint64_t PublishLink(unsigned reg, std::uint64_t address, bool rebased) {
+    Consume(RequestStep::kPublishLink, reg == kRegisters.link && event_.resume == address &&
+                                        image_relative_ == rebased);
+    return address;
+  }
+  std::uint64_t Transfer(ir::CallTransfer kind, std::uint64_t pc, bool rebased) {
+    Consume(kind == ir::CallTransfer::kOrdinary ? RequestStep::kInvokeOnState : RequestStep::kTailOnState,
+            (kind == ir::CallTransfer::kOrdinary || kind == ir::CallTransfer::kTail) &&
+                pc == event_.pc && image_relative_ == rebased);
+    return pc;
+  }
+  bool Complete() const { return valid_ && remaining_.empty(); }
+
+ private:
+  void Consume(RequestStep step, bool operands_match) {
+    if (!operands_match || remaining_.empty() || remaining_.front() != step) valid_ = false;
+    else remaining_ = remaining_.subspan(1);
+  }
+  const native::OpenTransfer& event_;
+  bool image_relative_, valid_ = true;
+  std::span<const RequestStep> remaining_;
+};
+
 // Only the destination-aware protocol certifies an exit to a different
 // address. Stopping must not read a destination, and forwarding the state
 // to another entry must never fall through to the local continuation.

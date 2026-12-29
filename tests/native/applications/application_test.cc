@@ -710,6 +710,16 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
       Require(boundary.contains("redirect_prefix_relation") == (calls != 0),
               symbol + ": unexpected redirect proof coverage");
       Require(boundary.contains("reply_relation") == (calls != 0), symbol + ": reply proof scope");
+      const auto& module = boundary.at("modular_relation");
+      Require(module.at("kind") == "conditional_open_trace_equivalence" &&
+              module.at("scope") == "fixed_image_adapter_until_handoff" &&
+              module.at("coverage") == "all_finite_prefixes" &&
+              module.at("coupling") == "fresh_choice_per_equal_request_and_state" &&
+              module.at("steps") == boundary.at("normal_paths").at("reachable_steps") &&
+              module.at("requests") == observed.size() &&
+              module.at("premises_and_observations") ==
+                  (calls ? "redirect_prefix_relation" : "terminal_fault_relation") &&
+              boundary.at("equivalence") == "unverified" && !record.contains("source"), module.dump());
       if (calls) {
         const auto& reply = boundary.at("reply_relation");
         const auto& sites = record.at("call_summary").at("calls");
