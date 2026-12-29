@@ -836,6 +836,12 @@ struct ReadingInput {
   // the entry frame, transfer-time SP or a guarantee of object lifetime.
   std::int32_t stack_displacement = 0;
 };
+// A complete direct SP-derived register assignment in the same straight-line
+// region as its consuming transfer. Half-open offsets include indentation
+// and newline. The input index belongs to this reading projection only.
+struct ReadingStackWrite {
+  std::size_t input, begin, end;
+};
 // Byte positions within this reading body only. The statement starts
 // before indentation, position follows the target, end follows the call.
 struct ReadingCallPosition {
@@ -870,6 +876,7 @@ struct RecoveryEvidence {
   std::string open_body;
   std::vector<ReadingInput> reading_inputs;
   std::vector<ReadingCallPosition> reading_positions;
+  std::vector<ReadingStackWrite> reading_stack_writes;
   // Local normal-path observations, kept out of the callable contract.
   AddressInputs reading_bases{};
   std::vector<ReadingRecord> reading_records{};
@@ -900,6 +907,7 @@ struct RecoveryEvidence {
     // Positions and pre-transfer definitions belong only to this projection.
     std::vector<ReadingInput> origins;
     std::vector<ReadingCallPosition> positions;
+    std::vector<ReadingStackWrite> stack_writes;
     std::string text;
     std::size_t instructions = 0;
   };

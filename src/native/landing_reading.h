@@ -174,6 +174,7 @@ std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> ProjectLanding
   auto* body = std::get_if<artifact::Source>(&rendered);
   if (!body || body->text.empty()) return {};
   result.text = std::move(body->text);
+  result.stack_writes = std::move(origins.stack_writes);
   result.calls = std::move(local.calls);
   return std::make_shared<const artifact::RecoveryEvidence::LandingReading>(std::move(result));
 }

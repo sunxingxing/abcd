@@ -57,6 +57,10 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("expired_base", "mov x0,x5\nblr x4\nbl open_base\nret") +
       Function("offset_base", "add x0,x5,#24\nbl open_base\nret") +
       Function("stack_base", "add x0,sp,#16\nsub sp,sp,#32\nbl open_base\nadd sp,sp,#32\nret") +
+      Function("moved_stack", "add x0,sp,#16\nsub sp,sp,#32\nbl open_base\nadd sp,sp,#32\nadd x0,sp,#8\nbl reversed_fields\nret") +
+      Function("branch_stack", "add x0,sp,#8\ncbz w1,1f\nmov w2,#4\n1: bl open_base\nadd x0,sp,#24\nbl reversed_fields\nret") +
+      Function("dual_stack", "add x2,sp,#24\nadd x0,sp,#8\nbl two_fields\nret") +
+      Function("two_fields", "ldr w8,[x0]\nldr w9,[x0,#4]\nstr w8,[x2]\nstr w9,[x2,#4]\nblr x3\nret") +
       Function("shared_stack", "add x0,sp,#8\nbl open_base\nadd x0,sp,#24\nbl reversed_fields\nret") +
       Function("reversed_fields", "str w7,[x0]\nldr w7,[x0,#4]\nblr x3\nret") +
       Function("different_stack", "add x0,sp,#8\nbl open_base\nadd x0,sp,#8\nbl other_fields\nret") +
@@ -244,9 +248,9 @@ void ReadingControl(const Tools& tools, bool big) {
   const auto& shared_calls = rows.at("shared_stack").at("reading").at("calls");
   Require(shared.find("struct StackRecord1 {") != string::npos &&
           shared.find("struct StackRecord1 {") == shared.rfind("struct StackRecord1 {") &&
-          shared.find("const StackRecord1 stack_at_4_x0{s.x0}; // at(+0, s.sp + 8ull)") <
+          shared.find("const StackRecord1 stack_at_4_x0{s.sp + 8ull};\n  s.x0 = stack_at_4_x0.address;") <
               shared.find("[open_base]") &&
-          shared.find("[open_base]") < shared.find("const StackRecord1 stack_at_12_x0{s.x0}; // at(+8, s.sp + 24ull)") &&
+          shared.find("[open_base]") < shared.find("const StackRecord1 stack_at_12_x0{s.sp + 24ull};\n  s.x0 = stack_at_12_x0.address;") &&
           shared.find("const StackRecord1 stack_at_12_x0") < shared.find("[reversed_fields]") &&
           shared.find("base reg[0]:64=stack_at_4_x0.address") != string::npos &&
           shared.find("base reg[0]:64=stack_at_12_x0.address") != string::npos &&
@@ -254,6 +258,16 @@ void ReadingControl(const Tools& tools, bool big) {
           shared.find("{+24:32W, +28:32R}") != string::npos &&
           shared_calls.at(0).at("pre_transfer_values").front().at("stack_record") == 1 &&
           shared_calls.at(1).at("pre_transfer_values").front().at("stack_record") == 1, shared);
+  Require(shared_calls.at(0).at("pre_transfer_values").front().at("stack_at_definition") == true, shared);
+  const auto moved = body("moved_stack");
+  Require(moved.find("stack_at_8_x0{s.sp + 16ull}") < moved.find("s.x0 = stack_at_8_x0.address;") &&
+          moved.find("s.x0 = stack_at_8_x0.address;") < moved.find("s.sp = s.sp - 32ull;") &&
+          moved.find("s.sp = s.sp - 32ull;") < moved.find("[open_base]"), moved);
+  const auto branch = body("branch_stack");
+  Require(branch.find("s.x0 = stack_at_12_x0.address;") == string::npos, branch);
+  const auto dual = body("dual_stack");
+  Require(dual.find("s.x2 = stack_at_8_x2.address;") < dual.find("s.x0 = stack_at_8_x0.address;") &&
+          dual.find("s.x0 = stack_at_8_x0.address;") < dual.find("[two_fields]"), dual);
   Require(body("different_stack").find("StackRecord") == string::npos, body("different_stack"));
   const auto stack_text = body("stack_base");
   Require(stack_text.find("base reg[0]:64=at(+0, s.sp + 16ull)") != string::npos &&

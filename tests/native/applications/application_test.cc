@@ -1072,8 +1072,18 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
             if (value.contains("stack_view")) {
               const auto local = "stack_at_" + view.at("byte_offset").dump() + "_x" + value.at("register").dump();
               const auto type = "StackRecord" + value.at("stack_record").dump();
-              const auto line = "const " + type + " " + local + "{s.x" + value.at("register").dump() +
-                                "}; // " + value.at("expression").get<string>();
+              auto line = "const " + type + " " + local;
+              const auto reg = value.at("register").dump();
+              if (value.value("stack_at_definition", false)) {
+                const auto expr = value.at("expression").get<string>();
+                line += "{" + expr.substr(expr.find("s.sp"), expr.size() - expr.find("s.sp") - 1) + "};";
+                const auto write = "s.x" + reg + " = " + local + ".address;";
+                Require(Count(reading_text, write) == 1 && reading_text.find(line) < reading_text.find(write) &&
+                        reading_text.find(write) < reading_text.find("site=+" + view.at("byte_offset").dump() + ");"),
+                        view.dump());
+              } else {
+                line += "{s.x" + reg + "}; // " + value.at("expression").get<string>();
+              }
               Require(value.at("stack_view") == local && value.contains("stack_displacement") &&
                       Count(reading_text, "struct " + type + " {") == 1 && Count(reading_text, line) == 1 &&
                       reading_text.find(line) < reading_text.find("site=+" + view.at("byte_offset").dump() + ");"),

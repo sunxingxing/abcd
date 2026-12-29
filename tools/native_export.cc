@@ -798,6 +798,7 @@ class StackViews {
   struct Use {
     const artifact::ReadingInput* input;
     const Type* type;
+    bool written = false;
   };
   std::optional<std::map<const Json*, Type, artifact::record_view::Less<Projection>>> types_;
   std::vector<Use> uses_;
@@ -851,11 +852,42 @@ class StackViews {
     }
   }
 
+  static std::string Name(const artifact::ReadingInput& input) {
+    return "stack_at_" + std::to_string(input.call_offset) + "_x" + std::to_string(input.reg);
+  }
+
+  // Walk writes in emission order, independent of the argument register
+  // order. Only replace whole direct assignments certified by the backend.
+  bool WriteDefinitions(std::ostream& out, std::string_view text, std::size_t& cursor,
+                        const artifact::ReadingCallPosition& site,
+                        std::span<const artifact::ReadingInput> inputs,
+                        std::span<const artifact::ReadingStackWrite> writes) {
+    if (uses_.empty()) return true;
+    for (const auto& write : writes) {
+      if (write.input >= inputs.size()) return false;
+      const auto& input = inputs[write.input];
+      const auto use = std::ranges::lower_bound(uses_, &input, {}, &Use::input);
+      if (use == uses_.end() || use->input != &input || !use->type->id) continue;
+      if (use->written || input.call_offset != site.call_offset || write.begin < cursor ||
+          write.end <= write.begin || write.end > site.statement || site.statement > site.position ||
+          site.indentation > write.end - write.begin) return false;
+      const auto name = Name(input);
+      const std::string indent(site.indentation, ' ');
+      out << text.substr(cursor, write.begin - cursor) << indent << "const StackRecord"
+          << use->type->id << ' ' << name << '{' << input.expression << "};\n"
+          << indent << "s.x" << input.reg << " = " << name << ".address;\n";
+      cursor = write.end;
+      use->written = true;
+    }
+    return true;
+  }
+
   // All inputs belong to one borrowed span in rendering order.
-  unsigned Consume(const artifact::ReadingInput& input) {
+  std::pair<unsigned, bool> Consume(const artifact::ReadingInput& input) {
     while (next_ < uses_.size() && uses_[next_].input < &input) ++next_;
-    if (next_ == uses_.size() || uses_[next_].input != &input) return 0;
-    return uses_[next_++].type->id;
+    if (next_ == uses_.size() || uses_[next_].input != &input) return {};
+    const auto& use = uses_[next_++];
+    return {use.type->id, use.written};
   }
 };
 
@@ -908,11 +940,14 @@ std::string ReadingState(const Json& edge, Json& notes, std::span<const artifact
       value["callee_base"] = true;
       if (input.evaluation == Evaluation::kStackAddress) {
         value["stack_displacement"] = input.stack_displacement;
-        if (const auto type = views.Consume(input)) {
-          const auto name = "stack_at_" + std::to_string(offset) + "_x" + std::to_string(input.reg);
-          declarations.append(indentation, ' ');
-          declarations += "const StackRecord" + std::to_string(type) + " " + name +
-                          "{s.x" + std::to_string(input.reg) + "}; // " + text.substr(begin) + "\n";
+        if (const auto [type, written] = views.Consume(input); type) {
+          const auto name = StackViews::Name(input);
+          if (written) value["stack_at_definition"] = true;
+          else {
+            declarations.append(indentation, ' ');
+            declarations += "const StackRecord" + std::to_string(type) + " " + name +
+                            "{s.x" + std::to_string(input.reg) + "}; // " + text.substr(begin) + "\n";
+          }
           text.resize(begin);
           text += name + ".address";
           value["stack_view"] = name;
@@ -934,6 +969,7 @@ struct ReadingBody {
   std::string text;
   std::vector<artifact::ReadingInput> origins;
   std::vector<artifact::ReadingCallPosition> positions;
+  std::vector<artifact::ReadingStackWrite> stack_writes;
   std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> handlers;
 };
 
@@ -942,7 +978,8 @@ struct ReadingBody {
 bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
                      const Json& transfers, std::string_view text,
                      std::span<const artifact::ReadingInput> origins,
-                     std::span<const artifact::ReadingCallPosition> positions) {
+                     std::span<const artifact::ReadingCallPosition> positions,
+                     std::span<const artifact::ReadingStackWrite> writes) {
   std::size_t cursor = 0, first_input = 0;
   StackViews views;
   views.Plan(entries, transfers, origins, positions);
@@ -972,17 +1009,29 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
     if (site.call_offset != edge.at("byte_offset") || site.position <= cursor ||
         site.end <= site.position || site.end > text.size()) return false;
     const auto inputs = origins.subspan(first_input, site.inputs_end - first_input);
+    std::size_t count = 0;
+    while (count < writes.size() && writes[count].input < site.inputs_end) {
+      if (writes[count].input < first_input) return false;
+      ++count;
+    }
+    const auto definitions = writes.first(count);
+    writes = writes.subspan(count);
     first_input = site.inputs_end;
     const bool local = ExactLocal(edge);
     const EntryAddressUses uses(local ? target : nullptr);
     const auto arguments = local ? ReadingArguments(edge, notes, *target, uses, inputs) : std::string{};
     if (arguments.empty()) {
       const TransferOrigins producers{inputs, site.call_offset};
+      const bool bind = uses.Registers() && !definitions.empty();
+      if (bind) {
+        if (!cursor) header(true);
+        if (!views.WriteDefinitions(out, text, cursor, site, origins, definitions)) return false;
+      }
       std::string declarations;
       const auto state = ReadingState(edge, notes, inputs, uses.Registers(), views,
                                       site.indentation, declarations);
       if (state.empty() && !uses.Registers()) continue;
-      if (!cursor) header(true);
+      if (!cursor && !bind) header(true);
       if (!declarations.empty()) {
         if (site.statement < cursor || site.statement > site.position ||
             site.indentation > site.position - site.statement) return false;
@@ -1032,7 +1081,7 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
         << "]:" << shape.at("result_bits").get<unsigned>();
     cursor = site.end;
   }
-  if (first_input != origins.size()) return false;
+  if (first_input != origins.size() || !writes.empty()) return false;
   if (view.contains("jump_boundaries"))
     out << "// Incomplete. Each unresolved jump stops before the transfer. Its target is not a callee.\n";
   if (calls.empty())
@@ -1092,7 +1141,8 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
           : " stopped before instruction, " + stop.at("reason").get<std::string>()) << "\n";
     }
   }
-  if (!WriteProjection(out, entries, reading, transfers, body.text, body.origins, body.positions)) return false;
+  if (!WriteProjection(out, entries, reading, transfers, body.text, body.origins, body.positions,
+                       body.stack_writes)) return false;
   if (const auto& handlers = body.handlers) {
     out << "\n// Separate candidate exception paths. No verified edge from the body above.\n"
            "// landing is a function-relative byte offset. State s is supplied after unwinding.\n"
@@ -1117,7 +1167,7 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
     WriteCandidateRoutes(out, region.at("calls"), region.at("calls"));
     out << "candidate_handlers(landing, s) {\n";
     if (!WriteProjection(out, entries, region, region.at("calls"), handlers->text,
-                         handlers->origins, handlers->positions)) return false;
+                         handlers->origins, handlers->positions, handlers->stack_writes)) return false;
     out << "}\n";
   }
   out.close();
@@ -2181,7 +2231,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             wait_for_targets(summary.calls);
             if (facts.candidate_handlers) wait_for_targets(facts.candidate_handlers->calls);
             ReadingBody body{index, std::move(facts.reading), std::move(facts.reading_inputs),
-                             std::move(facts.reading_positions), std::move(facts.candidate_handlers)};
+                             std::move(facts.reading_positions), std::move(facts.reading_stack_writes),
+                             std::move(facts.candidate_handlers)};
             if (ready > index) waiting.emplace(ready, std::move(body));
             else if (!WriteReading(*output, entries, body)) return fail("write_reading_body");
           }

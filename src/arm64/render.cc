@@ -2788,7 +2788,7 @@ struct ArgumentArrays {
 string Assignment(const Operation& o, native::PredicateCursor& predicates,
                   std::size_t index, std::uint32_t pending = 0, FoldedExpression* folded = nullptr,
                   bool expression_only = false, ArgumentArrays* argument_arrays = nullptr,
-                  StatementBuffer* buffer = nullptr) {
+                  StatementBuffer* buffer = nullptr, bool* direct_stack = nullptr) {
   const auto& function = predicates.function;
   const auto& bindings = function.layout.scalars.bindings;
   const auto& scalar = function.layout.scalars.BodyInterface();
@@ -3058,6 +3058,11 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
     return Expression(o, o.flags ? string(left) : std::move(left), right, accumulator,
                       predicates, index);
   };
+  bool frame_expression = false;
+  auto frame_address = [&] {
+    frame_expression = true;
+    return Adjusted("s.sp", o.displacement);
+  };
   auto value = child ? SubobjectAddress(plan, child->view)
                : binding.reuse_field_address
                    ? ((plan.scalar_fields & (1u << o.left))
@@ -3073,7 +3078,7 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
                : binding.reduction == Reduction::kAccumulator ? accumulator
                : factor ? std::move(left) + " * " + Constant(factor, o.bits)
                : o.DerivesFrameAddress() && !o.flags && !o.StackRegisterOffset()
-                   ? Adjusted("s.sp", o.displacement)
+                   ? frame_address()
                : expression();
   if (value.empty()) return {};
   if (binding.inline_next || expression_only) return value;
@@ -3156,6 +3161,9 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
       if (narrow_result) value = "u32(" + value + ")";
       result += NamedResult(stateful, value, index);
     } else {
+      if (direct_stack && frame_expression && o.immediate && !o.AdjustsStack() &&
+          !narrow_result && !stateful.Aliases(o.dst) && result.empty())
+        *direct_stack = true;
       assign(stateful.Aliases(o.dst) ? "inout" + to_string(o.dst) : Reg(o.dst, 64), narrow_result);
     }
   }
@@ -4205,6 +4213,12 @@ native::Result Render(const native::StructuredFunction& function) {
   auto join_reads = plan.reading_origins
       ? std::span<const native::LocalArgument>(plan.reading_origins->join_reads)
       : std::span<const native::LocalArgument>{};
+  // Keep only plain writes in the current straight-line segment. Match
+  // them to sealed SSA inputs at the transfer, in original emission order.
+  struct StackCandidate {
+    std::size_t site, begin, end;
+  };
+  std::vector<StackCandidate> stack_candidates;
   auto local = plan.local_selections.begin();
   auto publication = plan.loop_publications.begin();
   bool consumed_close = false;
@@ -4228,6 +4242,11 @@ native::Result Render(const native::StructuredFunction& function) {
         }
         if (!declarations.empty()) {
           body.insert(prologue, declarations);
+          if (plan.reading_origins)
+            for (auto& write : plan.reading_origins->stack_writes) {
+              write.begin += declarations.size();
+              write.end += declarations.size();
+            }
           if (plan.reading_origins)
             for (auto& site : plan.reading_origins->positions) {
               site.statement += declarations.size();
@@ -4266,6 +4285,7 @@ native::Result Render(const native::StructuredFunction& function) {
         source.extra_outputs = plan.scalars.extra_outputs;
         return source;
       }
+      stack_candidates.clear();
       const auto& part = plan.ranges[range++];
       if (part.kind == native::LayoutRange::Kind::kBlock) {
         if (!plan.address_uses.empty() && i != part.first) {
@@ -4314,6 +4334,9 @@ native::Result Render(const native::StructuredFunction& function) {
     }
     const auto& point = graph[i];
     const auto step = layout.empty() ? native::LayoutPoint{} : layout[i];
+    if (!stack_candidates.empty() && (point.leader || step.label || step.closes ||
+        !point.operation || Branch(point.operation->op) || stack_candidates.back().site >= i))
+      stack_candidates.clear();
     for (auto n = step.closes; n > consumed_close; --n) {
       indent -= 2;
       emit("  }\n");
@@ -4576,6 +4599,20 @@ native::Result Render(const native::StructuredFunction& function) {
         const auto first_input = origins.output.size();
         if (!origins.producers.empty())
           DescribeReadingInputs(function, i, offset, origins, !call->function);
+        if (!stack_candidates.empty()) {
+          const auto inputs = std::span<const artifact::ReadingInput>(origins.output).subspan(first_input);
+          for (const auto& write : stack_candidates) {
+            const auto& writer = graph[write.site];
+            const auto reg = writer.operation->dst;
+            const auto it = std::ranges::lower_bound(inputs, reg, {}, &artifact::ReadingInput::reg);
+            if (it == inputs.end() || it->reg != reg ||
+                it->evaluation != artifact::ReadingInput::Evaluation::kStackAddress ||
+                it->definition_offset != writer.Word(write.site) * 4) continue;
+            origins.stack_writes.push_back({first_input + static_cast<std::size_t>(it - inputs.begin()),
+                                            write.begin, write.end});
+          }
+          stack_candidates.clear();
+        }
         const auto statement_start = body.size();
         body.append(indent + 2, ' ');
         body += call->tail ? "tail_transfer(" : "s = normal_return_of(";
@@ -5310,8 +5347,9 @@ native::Result Render(const native::StructuredFunction& function) {
     const bool direct_return =
         (plan.stateful.direct_return && plan.stateful.named_result == i) ||
         (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].direct_return);
+    bool direct_stack = false;
     auto statement = Assignment(o, predicate_cursor, i, pending, &folded, direct_return,
-                                &argument_arrays, &buffer);
+                                &argument_arrays, &buffer, plan.reading_origins ? &direct_stack : nullptr);
     if (!folded.text.empty())
       return Failure{point.Word(i) * 4, "unconsumed_scalar", artifact::Stage::kRender};
     if (pending && (plan.scalars.bindings.empty() || !plan.scalars.bindings[i].destination))
@@ -5328,7 +5366,10 @@ native::Result Render(const native::StructuredFunction& function) {
       folded.definition = i + 1;
       continue;
     }
+    const auto statement_start = body.size();
     emit_statement(statement);
+    if (direct_stack)
+      stack_candidates.push_back({i, statement_start, body.size()});
     if (plan.reading_origins && o.DerivesFrameAddress() && !plan.scalars.bindings.empty() &&
         plan.scalars.bindings[i].repeated_address)
       emit_view(i);

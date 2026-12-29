@@ -620,6 +620,7 @@ struct ReadingOrigins {
   bool MatchesCall(std::span<const Point> graph, std::size_t site,
                    const artifact::ReadingCall& call, const RegisterRoles& roles) const;
   std::vector<LocalArgument> producers{};
+  std::vector<artifact::ReadingStackWrite> stack_writes{};
   // Physical instruction order, valid only for the current lexical layout.
   std::vector<LocalArgument> join_reads{};
   // Low 64-bit vector values observed at ordinary memory transfers.
