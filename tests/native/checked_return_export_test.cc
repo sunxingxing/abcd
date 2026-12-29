@@ -207,7 +207,7 @@ Examples Mixed() {
       {"release_store", save_link + "stlr w1,[x3]\n" + restore_link, link_modified},
       {"pair_store", save_link + "stp w1,w2,[x3]\n" + restore_link, link_modified, {30}},
       {"wide_pair", save_link + "stp x1,x2,[x3,#-8]\n" + restore_link, link_modified, {30}},
-      {"pair_update", save_link + "stp x1,x2,[x3],#16\n" + restore_link, link_modified},
+      {"pair_update", save_link + "stp x1,x2,[x3],#16\n" + restore_link, link_modified, {30}},
       {"pair_guard", save_link + "bl pair_store\n" + restore_link, unproven, {30}, "pair_store", 4},
       {"tail_exit", save_link + "str w1,[x3]\nldr x30,[sp],#16\nb reader", link_modified},
       {"indirect", save_link + "adr x9,reader\nblr x9\nstr w1,[x3]\n" + restore_link,
@@ -339,6 +339,11 @@ void CheckBody(const Example& test, const Json& row, const Rows& rows, const fs:
   const auto instructions = 1 + std::ranges::count(test.body, '\n');
   CheckObservations(test, row);
   auto checked = row.at("checked_return");
+  if (test.name == "pair_update") {
+    const auto& alias = checked.at("observations").at("stack_aliases").at(0);
+    Require(!alias.at("known_footprint").get<bool>() && !alias.contains("writes") &&
+            alias.at("saves").at(0).at("register") == 30, row.dump());
+  }
   checked.erase("observations");
   Json expected{{"path", path}, {"entry", entry}, {"registers", test.registers},
                 {"stack_pointer", true}, {"instructions", instructions}};
@@ -685,6 +690,11 @@ void CheckEnvironment(const string& cli, bool reverse) {
       {"service", "mov x8,#222\nsvc #0\nret"},
       {"twice", save_link + "bl service\nbl service\n" + restore_link},
       {"unused", "svc #7\nret"},
+      {"conditional", "mov x8,#222\nsvc #0\ncbnz x0,1f\nret\n1: mov x8,#87\nsvc #5"},
+      {"resume", save_link + "bl conditional\nadd x0,x0,#9\n" + restore_link},
+      {"only_stop", "mov x8,#42\nsvc #2"},
+      {"advance_post", save_link + "str x0,[x8],#8\n" + restore_link},
+      {"advance_pre", save_link + "str x0,[x8,#8]!\n" + restore_link},
       {"unbalanced", "sub sp,sp,#16\nbl service\nret"},
       {"other_exit", "svc #0\ncbnz x0,1f\nret\n1: udf #1"},
       {"ambiguous_exit", save_link + "bl other_exit\n" + restore_link}};
@@ -708,7 +718,12 @@ void CheckEnvironment(const string& cli, bool reverse) {
             row.at("checked_return").at("checked_dependencies") == Json::array({guard.at("entry")}),
             row.dump());
   }
-  for (auto name : {"unused", "unbalanced", "other_exit", "ambiguous_exit"})
+  const auto& region = rows.at("conditional");
+  Require(region.at("recovery_level") == "partial" && region.at("refused") == "fallthrough_outside" &&
+          region.at("checked_return").at("incomplete_before") == 20 &&
+          rows.at("resume").at("checked_return").at("checked_dependencies") ==
+              Json::array({region.at("checked_return").at("entry")}), region.dump());
+  for (auto name : {"unused", "unbalanced", "other_exit", "ambiguous_exit", "only_stop"})
     Require(!rows.at(name).contains("checked_return"), rows.at(name).dump());
   if (reverse) return;
   std::ofstream out("environment.cc");
@@ -722,8 +737,11 @@ struct RegisterState {
       x24 = 0, x25 = 0, x26 = 0, x27 = 0, x28 = 0, x29 = 0, x30 = 123, saved = 0;
   std::array<u64, 2> vectors[32]{};
   unsigned mode = 0, requests = 0, loads = 0;
+  u64 stored = 0;
   template<int Bits> void store_le(u64 p, u64 v, bool, bool) {
-    if (Bits != 64 || p != 80) throw 1;
+    if (Bits != 64) throw 1;
+    if (p == 88) { stored = v; return; }
+    if (p != 80) throw 1;
     saved = v;
   }
   template<int Bits> u64 load_le(u64 p, bool, bool) {
@@ -734,6 +752,7 @@ struct RegisterState {
   void supervisor_call(u32 immediate) {
     if (immediate || x8 != 222 || sp != 80 || x30 == 123) throw 3;
     x0 = 10 + ++requests;
+    if (mode == 8) x0 = 0;
     vectors[9][1] = 1;
     switch (mode) {
       case 1: ++x30; break;
@@ -748,13 +767,31 @@ struct RegisterState {
 };
 )cpp";
   out << Read(directory / service.at("source").get<string>()) << '\n';
-  for (auto name : {"service", "invoke", "twice"}) {
+  for (auto name : {"service", "invoke", "twice", "conditional", "resume", "advance_post", "advance_pre"}) {
     const auto& item = rows.at(name).at("checked_return");
     out << Read(directory / item.at("path").get<string>()) << "\nconstexpr auto run_" << name
         << " = &" << item.at("entry").get<string>() << ";\n";
   }
   out << R"cpp(
 int main() {
+  for (bool pre : {false, true}) {
+    for (bool alias : {false, true}) {
+      RegisterState state;
+      state.x0 = 876;
+      const u64 address = alias ? 80 : 88;
+      state.x8 = address - (pre ? 8 : 0);
+      if ((pre ? run_advance_pre : run_advance_post)(state) == alias ||
+          state.x8 != address + (pre ? 0 : 8) || state.sp != 96 || state.loads != 1 ||
+          state.x30 != (alias ? 876 : 123) || state.stored != (alias ? 0 : 876)) return 9;
+    }
+  }
+  RegisterState stopped;
+  if (run_resume(stopped) || stopped.requests != 1 || stopped.x0 != 11 ||
+      stopped.x8 != 87 || stopped.loads || stopped.sp != 80) return 7;
+  RegisterState resumed;
+  resumed.mode = 8;
+  if (!run_resume(resumed) || resumed.requests != 1 || resumed.x0 != 9 ||
+      resumed.loads != 1 || resumed.sp != 96 || resumed.x30 != 123) return 8;
   RegisterState initial;
   if (!run_invoke(initial) || initial.requests != 1 || initial.x0 != 18 ||
       initial.sp != 96 || initial.x30 != 123 || !initial.vectors[9][1]) return 1;

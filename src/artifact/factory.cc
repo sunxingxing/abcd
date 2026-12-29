@@ -68,13 +68,32 @@ class NativeBackend final : public Backend {
     result.checked_registers = checks.general;
     result.checked_vector_low64 = checks.vector_low64;
     result.delegates_to_body = true;
-    DefineChecked(result, index);
+    DefineChecked(result, index, {});
+    return result;
+  }
+  std::optional<CheckedSource> RenderRegionReturn(
+      std::size_t index, EntryRegion&& region) const override {
+    if (index >= image_.functions.size() || !target_.roles.Valid()) return {};
+    const auto& fn = image_.functions[index];
+    const auto [begin, end] = region.stop_statement;
+    if (fn.exceptions || fn.fragmented_instructions || fn.preemptible || !fn.refusal.empty() ||
+        region.stops_or_faults_only || region.stops.size() != 1 ||
+        region.stops.front().kind != EntryStop::Kind::kSupervisor ||
+        begin >= end || end > region.text.size()) return {};
+    CheckedSource result{};
+    result.body.instructions = region.instructions;
+    result.body.text = std::move(region.text);
+    result.incomplete_before = region.stops.front().offset;
+    const auto checks = Policy::EnvironmentReturn(target_.roles);
+    result.checked_registers = checks.general;
+    result.checked_vector_low64 = checks.vector_low64;
+    DefineChecked(result, index, region.stop_statement);
     return result;
   }
   std::optional<CheckedSource> RecoverChecked(
       std::size_t index, std::span<const std::size_t> available) const override {
     auto result = Calls().RecoverChecked(index, available);
-    if (result) DefineChecked(*result, index);
+    if (result) DefineChecked(*result, index, {});
     return result;
   }
   std::optional<EntryRegion> RecoverEntry(std::size_t index) const override {

@@ -616,6 +616,7 @@ struct CheckedSource {
   std::vector<std::size_t> dependencies{};
   std::uint32_t checked_vector_low64 = 0;
   bool delegates_to_body = false;
+  std::optional<std::size_t> incomplete_before{};
 };
 // An encoded operand, never evidence that the target is callable or bound.
 struct RelativeDestination {
@@ -677,6 +678,11 @@ struct EntryRegion {
   // Each reachable terminal is a stop or a synchronous fault.
   // Does not imply termination or exclude other dynamic faults.
   bool stops_or_faults_only = false;
+  // Renderer-owned range for one pre-transfer stop in a returnable region.
+  struct StopStatement {
+    std::size_t begin = 0, end = 0;
+  };
+  StopStatement stop_statement{};
 };
 struct Description {
   std::string_view format, machine, coverage, profile;
@@ -1114,6 +1120,8 @@ class Backend {
   // the corresponding already emitted state body in the same image.
   virtual std::optional<CheckedSource> RenderEnvironmentReturn(
       std::size_t, std::size_t) const { return {}; }
+  virtual std::optional<CheckedSource> RenderRegionReturn(
+      std::size_t, EntryRegion&&) const { return {}; }
   virtual std::optional<EntryRegion> RecoverEntry(std::size_t index) const = 0;
   // Independent physical state proof for an exact tail destination. The
   // ordinary ABI projection may omit observable register writes.

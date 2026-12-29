@@ -122,10 +122,17 @@ unsigned Count(std::string_view text, std::string_view token) {
 void ReplayMapping(const Tools& tools, const fs::path& directory, const Json& runtime,
                    Json& functions, bool ledger) {
   const auto& service = runtime.at("allocate_pages");
+  const auto& release = runtime.at("release_pages");
+  const auto& boundary = release.at("checked_return");
+  auto& close = functions.at(ledger ? "close_ledger" : "frontier_close");
+  const auto& finish = close.at("checked_return");
+  Require(release.at("recovery_level") == "partial" && boundary.at("incomplete_before") == 24 &&
+          finish.at("checked_dependencies") == Json::array({boundary.at("entry")}), release.dump());
   const auto& guard = service.at("checked_return");
   auto& caller = functions.at(ledger ? "open_ledger" : "frontier_open");
   const auto& checked = caller.at("checked_return");
-  Require(service.at("recovery_level") == "strict" && guard.at("state_body") == service.at("source") &&
+  Require(service.at("recovery_level") == "strict" && guard.contains("state_body") &&
+          cli_fixture::Read(directory / guard.at("state_body").get<string>()) == service.at("recovered_source").get_ref<const string&>() &&
           caller.at("refused") == "unproven_callee" && caller.at("recovery_level") == "interface" &&
           checked.at("checked_dependencies") == Json::array({guard.at("entry")}), caller.dump());
   std::ofstream out;
@@ -138,6 +145,26 @@ void ReplayMapping(const Tools& tools, const fs::path& directory, const Json& ru
 struct RegisterState : GuestMemory {
   unsigned requests = 0, mode = 0;
   void supervisor_call(u32 imm) {
+    if (mode >= 3) {
+      // Network requests two objects, releasing the first on allocation failure.
+      if (imm) throw 3;
+      if (x8 == 222) {
+        if (++requests > 2 || x0 || x1 != (requests == 1 ? 68 : 1632)) throw 4;
+        x0 = requests == 1 ? 2048 : mode == 4 || mode == 5 ? ~u64{} : 4096;
+      } else {
+        if (x8 != 215 || ++requests > 4) throw 5;
+        const bool roads = requests == 3 && mode != 4 && mode != 5;
+        if (x0 != (roads ? 4096 : 2048) || x1 != (roads ? 1632 : 68)) throw 6;
+        x0 = mode == 5 || (mode == 6 && roads) || (mode == 7 && !roads) ? ~u64{} : 0;
+      }
+      return;
+    }
+    if (x8 == 215) {
+      if (imm || x0 != 2048 || x1 != (ledger ? 24 : 12) * 5 || ++requests != 1) throw 2;
+      x0 = mode == 1 ? ~u64{} : 0;
+      if (mode == 2) ++vectors[9][0];
+      return;
+    }
     if (imm || x8 != 222 || x0 || x1 != (ledger ? 24 : 12) * 5 ||
         x2 != 3 || x3 != 34 || x4 != ~u64{} || x5 || ++requests != 1) throw 1;
     x0 = mode == 1 ? ~u64{} : 2048;
@@ -145,11 +172,15 @@ struct RegisterState : GuestMemory {
   }
 };
 )cpp"
-      << cli_fixture::Read(directory / service.at("source").get<string>()) << '\n'
+      << service.at("recovered_source").get_ref<const string&>() << '\n'
       << cli_fixture::Read(directory / guard.at("path").get<string>()) << '\n'
       << cli_fixture::Read(directory / checked.at("path").get<string>()) << '\n'
       << "constexpr auto initialize = &" << checked.at("entry").get<string>() << ";\n"
+      << cli_fixture::Read(directory / boundary.at("path").get<string>()) << '\n'
+      << cli_fixture::Read(directory / finish.at("path").get<string>()) << '\n'
+      << "constexpr auto finish = &" << finish.at("entry").get<string>() << ";\n"
       << R"cpp(
+int replay_network();
 int main() {
   for (unsigned mode = 0; mode < 3; ++mode) {
     RegisterState s;
@@ -170,14 +201,64 @@ int main() {
       if (s.load_le<64>(512 + i * 8, false, true) !=
           (mode ? 0xa5a5a5a5a5a5a5a5ull : expected(i))) return 4;
   }
+  for (unsigned mode = 0; mode < 3; ++mode) {
+    RegisterState s;
+    s.sp = 8192;
+    s.x0 = 512;
+    s.x1 = 5;
+    s.x30 = 30;
+    if (!initialize(s)) return 5;
+    s.x0 = 512;
+    s.requests = 0;
+    s.mode = mode;
+    if (finish(s) != (mode == 0) || s.requests != 1) return 6;
+    if (!mode && (s.sp != 8192 || s.x30 != 30)) return 7;
+    if (mode == 1 && (s.x8 != 93 || s.x0 != 2)) return 8;
+    if (mode == 2 && s.x0) return 9;
+    if (s.load_le<64>(512 + (ledger ? 248 : 0), false, true) !=
+        (ledger && !mode ? 0 : 2048)) return 10;
+  }
+  return replay_network();
 }
 )cpp";
+  if (!ledger) {
+    for (auto name : {"network_open", "network_close"}) {
+      const auto& adapter = functions.at(name).at("checked_return");
+      out << cli_fixture::Read(directory / adapter.at("path").get<string>())
+          << "\nconstexpr auto " << name << " = &" << adapter.at("entry").get<string>() << ";\n";
+    }
+    out << R"cpp(
+int replay_network() {
+  for (unsigned mode = 3; mode <= 7; ++mode) {
+    RegisterState s;
+    s.x0 = 512;
+    s.x1 = 17;
+    s.sp = 8192;
+    s.x30 = 30;
+    s.mode = mode;
+    if (network_open(s) != (mode != 5)) return 11;
+    if (mode == 4 || mode == 5) {
+      if (s.requests != 3 || (mode == 4 ? s.x0 != 0 : s.x8 != 93 || s.x0 != 2)) return 12;
+      continue;
+    }
+    if (s.x0 != 1 || s.requests != 2 || s.sp != 8192 || s.x30 != 30) return 13;
+    for (unsigned i = 0; i < 17; ++i)
+      if (s.load_le<32>(2048 + i * 4, false, true) != ~0u) return 14;
+    s.x0 = 512;
+    if (network_close(s) != (mode == 3) || s.requests != (mode == 6 ? 3 : 4)) return 15;
+    if (mode == 3 ? s.sp != 8192 || s.x30 != 30 : s.x8 != 93 || s.x0 != 2) return 16;
+  }
+  return 0;
+}
+)cpp";
+  } else out << "int replay_network() { return 0; }\n";
   out.close();
   RunChecked({"ccache", tools.compiler, "-std=c++20", "-I", tools.include.string(),
               "-c", "mapping.cc", "-o", "mapping.o"});
   RunChecked({tools.compiler, "mapping.o", "-o", "mapping"});
   RunChecked({"./mapping"});
   caller["checked_mapping_trials_matched"] = 3;
+  close["checked_release_trials_matched"] = 3;
 }
 
 void ReplayLedger(const Tools& tools, const std::vector<quality::Translation>& code,

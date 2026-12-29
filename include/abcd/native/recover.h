@@ -328,6 +328,7 @@ struct CallEffects {
   // Sorted, owned by SolveEntry. Only the final successful propagation
   // may export these observations. Replays overwrite earlier results.
   std::span<artifact::EntryStop> entry_stops{};
+  artifact::EntryRegion::StopStatement* stop_statement = nullptr;
   std::span<const GuardedCall> dispatch{};
   // Sorted physical call sites with no private-frame guarantee.
   std::vector<std::size_t> external_write_sites;
@@ -556,7 +557,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     const auto index = op.NeedsStackIndex(base.has_value())
                            ? reads.At(i, Purpose::kStackIndex)
                            : std::nullopt;
-    if (effects.checked && (external_writer || (!base && op.PlainFieldStore()))) {
+    if (effects.checked && (external_writer || (!base && op.CheckableFieldStore()))) {
       auto [it, fresh] = effects.checked->sites.try_emplace(i, CheckedReturns::Site{
           {flow.graph[i].Word(i) * 4, external_writer}, state.entry_inputs});
       // Save identities only disappear at merges. Retain the first
@@ -986,7 +987,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   // The ABI role carries no extent, alignment or non-alias guarantee.
   roles.addresses |= runtime_addresses.Registers() & layout.stateful.signature.wide_inputs;
   auto result = target.render({flow.graph, layout, instructions, target.data_order,
-                               effects.cleanup.get()});
+                               effects.cleanup.get(), nullptr, nullptr, effects.stop_statement});
   if (auto* source = std::get_if<Source>(&result)) {
     if (environment && target.environment.publish) {
       target.environment.publish(flow.graph, reads, *source);

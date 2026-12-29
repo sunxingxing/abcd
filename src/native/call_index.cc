@@ -1010,6 +1010,15 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
   detail::CallEffects effects;
   effects.entry_region = true;
   effects.entry_stops = stops;
+  artifact::EntryRegion::StopStatement statement;
+  if (stops.size() == 1 && stops.front().kind == artifact::EntryStop::Kind::kSupervisor &&
+      flow.boundaries.return_site && std::ranges::all_of(flow.graph, [](const auto& point) {
+        if (!point.operation) return true;
+        const auto& op = *point.operation;
+        if (op.op == Op::kRegionExit || op.op == Op::kSupervisorCall) return true;
+        return !op.TransformsLink() && !op.UnknownStorageEffect() &&
+               (LocalPath(op.op) != ir::NormalPath::kTerminal || op.PlainReturn());
+      })) effects.stop_statement = &statement;
   if (target_registers || flow.stop_selector) {
     // Use only the prefix projection, including its own Phi and stack
     // definitions. The ABI walk consumes the same sealed register facts.
@@ -1058,7 +1067,7 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
   if (!source) return {};
   return artifact::EntryRegion{std::move(source->text), flow.instructions - stops.size(),
                                std::move(stops), std::move(source->mapping_requests),
-                               !effects.other_terminal};
+                               !effects.other_terminal, statement};
 }
 
 static bool SupportsCheckedReturn(const Operation& op, bool allow_tail) {
@@ -1067,7 +1076,7 @@ static bool SupportsCheckedReturn(const Operation& op, bool allow_tail) {
   if ((LocalPath(op.op) == ir::NormalPath::kTerminal && !op.PlainReturn() && !checked_tail) ||
       op.TransformsLink() || op.relocated_call || op.UnknownStorageEffect()) return false;
   if (!op.WritesMemory() || op.memory.stack) return true;
-  return op.PlainFieldStore();
+  return op.CheckableFieldStore();
 }
 
 std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(

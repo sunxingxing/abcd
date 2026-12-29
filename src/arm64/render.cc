@@ -3531,8 +3531,11 @@ string ReturnCondition(string* text, native::ReturnChecks registers) {
 }
 }  // namespace
 
-void DefineChecked(artifact::CheckedSource& checked, std::size_t index) {
+void DefineChecked(artifact::CheckedSource& checked, std::size_t index,
+                   artifact::EntryRegion::StopStatement stop) {
   auto& source = checked.body;
+  if (checked.incomplete_before)
+    source.text.replace(stop.begin, stop.end - stop.begin, "  { completed = false; return; }\n");
   auto text = SourcePrelude(source) +
       "// False leaves the actual return state in s. Do not resume the caller.\n"
       "[[nodiscard]] bool checked_function_" + to_string(index) + "(RegisterState& s) {\n";
@@ -3546,7 +3549,7 @@ void DefineChecked(artifact::CheckedSource& checked, std::size_t index) {
   // All original returns leave this local body. There is no public
   // unchecked helper, and memory faults bypass the normal exit test.
   ScalarSyntax syntax{"const auto execute = [](RegisterState& s)", "execute(s)"};
-  if (!checked.dependencies.empty()) {
+  if (!checked.dependencies.empty() || checked.incomplete_before) {
     text += "  bool completed = true;\n";
     syntax.declaration = "const auto execute = [&](RegisterState& s)";
     condition = "completed && (" + condition + ")";
@@ -3700,7 +3703,7 @@ static void AppendReply(string& declarations, bool supervisor) {
 native::Result Render(const native::StructuredFunction& function) {
   using native::Transfer;
   native::PredicateCursor predicate_cursor(function, kRegisters);
-  const auto& [graph, plan, count, order, cleanups, cleanup_body, open] = function;
+  const auto& [graph, plan, count, order, cleanups, cleanup_body, open, stop_statement] = function;
   // Consume the requested protocol before resetting per-emission proofs.
   const bool supervisor_events = open && open->supervisor_events;
   // The input bytes are borrowed. Every proof belongs to this emission,
@@ -4263,6 +4266,10 @@ native::Result Render(const native::StructuredFunction& function) {
         }
         if (!declarations.empty()) {
           body.insert(prologue, declarations);
+          if (stop_statement && stop_statement->end && stop_statement->end != string::npos) {
+            stop_statement->begin += declarations.size();
+            stop_statement->end += declarations.size();
+          }
           if (plan.reading_origins)
             for (auto& write : plan.reading_origins->stack_writes) {
               write.begin += declarations.size();
@@ -4477,7 +4484,13 @@ native::Result Render(const native::StructuredFunction& function) {
       }
       const auto jump = state_view && o.register_target
           ? " // unresolved jump via " + Reg(o.left, 64) : string{};
+      const auto begin = body.size();
       emit("  return s.incomplete_before(" + to_string(point.Word(i) * 4) + ");" + jump + "\n");
+      if (stop_statement) {
+        // Multiple emitted copies need a separate all-sites proof.
+        if (stop_statement->end) stop_statement->end = string::npos;
+        else *stop_statement = {begin, body.size()};
+      }
       continue;
     }
     // Authentication belongs to the original transfer, even if its edge

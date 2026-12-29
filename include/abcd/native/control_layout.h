@@ -881,6 +881,7 @@ struct StructuredFunction {
   const CleanupPlan* cleanups = nullptr;
   const CleanupPath* cleanup_body = nullptr;
   OpenLowering* open = nullptr;
+  artifact::EntryRegion::StopStatement* stop_statement = nullptr;
   // Exclusive end of a contiguous store run in one reading block.
   std::size_t RepeatedStoreEnd(std::size_t first, std::size_t end) const;
 };

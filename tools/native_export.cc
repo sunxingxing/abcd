@@ -1682,6 +1682,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           row["checked_return"] = {{"path", path}, {"entry", "checked_" + id},
                                    {"registers", std::move(registers)}, {"stack_pointer", true},
                                    {"instructions", checked.body.instructions}};
+          if (checked.incomplete_before)
+            row["checked_return"]["incomplete_before"] = *checked.incomplete_before;
           if (checked.delegates_to_body)
             row["checked_return"]["state_body"] = row.at("source");
           for (auto mask = checked.checked_vector_low64; mask; mask &= mask - 1)
@@ -2439,6 +2441,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 if (!window)
                   mappings.Observe(entries.size(), artifact::MappingEffects::Scope::kEntryRegion,
                                    region->mapping_requests);
+                if (!window && region->stop_statement.end && !row.contains("checked_return")) {
+                  if (auto guard = backend.RenderRegionReturn(entries.size(), std::move(*region))) {
+                    if (!write_checked(entries.size(), row, *guard)) return fail("write_checked_return");
+                    checked_entries.push_back(entries.size());
+                  }
+                }
                 ++regions;
               }
             }
@@ -2754,6 +2762,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                entry.at("reading").contains("instruction_boundaries") ||
                entry.at("reading").contains("jump_boundaries"));
           const auto level = entry.contains("source") ? "strict"
+              : entry.contains("checked_return") &&
+                entry.at("checked_return").contains("incomplete_before") ? "partial"
               : entry.contains("checked_return") ? "interface"
               : incomplete ? "partial"
               : entry.contains("reading") ? "conservative"

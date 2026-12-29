@@ -552,7 +552,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   // the save/restore pairing for ABI bookkeeping only. External writes
   // still kill memory facts, and every reload executes at its real site.
   const bool defer = return_checks && state.slots &&
-      (external_writer || (!stack_access && !frame_base && op.PlainFieldStore()));
+      (external_writer || (!stack_access && !frame_base && op.CheckableFieldStore()));
   if (defer) {
     for (const auto& [slot, origin] : state.slots->origins) {
       if (origin.link) return "unsupported_checked_save";
