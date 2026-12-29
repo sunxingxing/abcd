@@ -20,12 +20,11 @@
 
 namespace abcd::artifact {
 void DescribeCandidateRoutes(
-    const CallSummary& summary, const ExceptionLayout& layout,
+    std::span<const ReadingCall> calls, const ExceptionLayout& layout,
     const std::function<void(std::size_t, const ExceptionRoute*)>& visit) {
-  if (!summary.decoded || !summary.reading_omits_handlers) return;
   ir::ExceptionRouteCursor<ExceptionRoute> routes(layout.routes);
-  for (std::size_t i = 0; i < summary.calls.size(); ++i) {
-    const auto& call = summary.calls[i];
+  for (std::size_t i = 0; i < calls.size(); ++i) {
+    const auto& call = calls[i];
     if (!call.tail) visit(i, routes.Find(call.offset));
   }
 }

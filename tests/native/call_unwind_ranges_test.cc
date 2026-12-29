@@ -226,11 +226,11 @@ void ExceptionSpecifications(const Tools& tools, bool big) {
   }
 }
 
-void LandingPaths(const Tools& tools, bool big) {
+void LandingPaths(const Tools& tools, bool big, bool nested) {
   // Two entries share a call and a store. The loop targets the physical
   // second entry, not the selector. The final branch joins normal control.
-  const string path = big ? "landing-be" : "landing-le";
-  const string program = R"asm(.text
+  const string path = string(big ? "landing-be" : "landing-le") + (nested ? "-nested" : "");
+  string program = R"asm(.text
 .global _start
 .type _start,%function
 _start:
@@ -266,6 +266,13 @@ __gxx_personality_v0: ret
 .section .gcc_except_table,"a",%progbits
 .Ltable: .byte 255,255,1,12,4,4,24,0,8,4,32,0,12,4,24,0
 )asm";
+  if (nested) {
+    // +44 -> +52 -> +64 -> +52. The tail at +68 cannot introduce
+    // a handler at +60, even though the metadata covers it.
+    program.insert(program.find(".cfi_endproc"), "bl helper\nblr x8\nret\nbl helper\nb helper\n");
+    program.replace(program.find("1,12,4,4"), 4, "1,32");
+    program += ".byte 44,4,52,0,52,4,64,0,56,4,0,0,64,4,52,0,68,4,60,0\n";
+  }
   Build(path, program, path, big, true, false);
   const auto rows = Export(tools, path, path + "-out", 3);
   const auto root = std::find_if(rows.begin(), rows.end(), [](const Json& row) {
@@ -276,6 +283,29 @@ __gxx_personality_v0: ret
           root->at("recovery_level") == "partial", rows.dump());
   const auto& view = root->at("reading");
   const auto& region = view.at("exception_boundary").at("candidate_handlers");
+  const auto& calls = region.at("calls");
+  if (nested) {
+    Require(view.at("calls").size() == 3 && root->at("call_summary").at("calls").size() == 3 &&
+            region.at("entry_offsets") == Json::array({24, 32, 52, 64}) &&
+            region.at("instructions") == 14 && calls.size() == 5 &&
+            region.at("verified") == false && region.at("executable") == false, root->dump());
+    const auto at = [&](unsigned offset) -> const Json& {
+      const auto it = std::find_if(calls.begin(), calls.end(), [&](const Json& edge) {
+        return edge.at("byte_offset") == offset;
+      });
+      Require(it != calls.end(), calls.dump());
+      return *it;
+    };
+    Require(at(44).at("target_source") == "indirect" && at(44).at("target_evidence") == "unresolved" &&
+            at(44).at("candidate_exception_route").at("landing_offset") == 52 &&
+            at(52).at("transfer_resolution") == "exact" && at(52).at("target_source") == "direct" &&
+            at(52).at("candidate_exception_route").at("landing_offset") == 64 &&
+            at(56).at("candidate_exception_route").at("no_local_landing") == true &&
+            at(64).at("candidate_exception_route").at("landing_offset") == 52 &&
+            at(68).at("tail") == true && !at(68).contains("candidate_exception_route"), calls.dump());
+    return;
+  }
+  Require(calls.at(0).at("candidate_exception_route").at("coverage") == "gap", calls.dump());
   Require(view.at("calls").size() == 3 && root->at("call_summary").at("calls").size() == 3 &&
           region.at("entry_offsets") == Json::array({24, 32}) &&
           region.at("instructions") == 9 && region.at("verified") == false &&
@@ -314,6 +344,8 @@ void SharedLandingTarget(const Tools& tools, bool big) {
   const auto& edge = region.at("calls").at(0);
   Require(view.at("calls").at(0).contains("function") && edge.at("target_register") == 8 &&
           !edge.contains("target_va") && !edge.contains("function") &&
+          edge.at("transfer_resolution") == "unknown" && edge.at("target_source") == "indirect" &&
+          edge.at("candidate_exception_route").at("landing_offset") == 8 &&
           region.at("entry_offsets") == Json::array({8}) && region.at("instructions") == 3 &&
           region.at("shared_code").at(0).at("end") == 20, root->dump());
   const auto text = cli_fixture::Read(std::filesystem::path(path + "-out") /
@@ -325,7 +357,8 @@ void SharedLandingTarget(const Tools& tools, bool big) {
 
 void ExceptionSites(const Tools& tools, bool big) {
   SharedLandingTarget(tools, big);
-  LandingPaths(tools, big);
+  LandingPaths(tools, big, false);
+  LandingPaths(tools, big, true);
   ExceptionSpecifications(tools, big);
   SharedLayout(tools, big);
   const Site cases[]{

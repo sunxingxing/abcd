@@ -18,8 +18,15 @@ BindingDescription DescribeBinding(const ReadingCall& call);
 // Visit only ordinary transfers in a partial reading. Null denotes a gap.
 // Returned routes borrow the image and cannot authorize exception handling.
 void DescribeCandidateRoutes(
-    const CallSummary& summary, const ExceptionLayout& layout,
+    std::span<const ReadingCall> calls, const ExceptionLayout& layout,
     const std::function<void(std::size_t, const ExceptionRoute*)>& visit);
+
+inline void DescribeCandidateRoutes(
+    const CallSummary& summary, const ExceptionLayout& layout,
+    const std::function<void(std::size_t, const ExceptionRoute*)>& visit) {
+  if (summary.decoded && summary.reading_omits_handlers)
+    DescribeCandidateRoutes(summary.calls, layout, visit);
+}
 
 // A file table suggests guard arms, never a resolved target. The prefix
 // identifies the first request only. Later requests must test the register too.

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "abcd/artifact/call_binding.h"
+#include "abcd/ir/exception_routes.h"
 #include "discovery.h"
 
 namespace abcd::native::detail {
@@ -20,10 +21,11 @@ inline bool ReusableLandingOperation(const Point& point) {
          op.memory.mode != AddressMode::kLiteral;
 }
 template <class Describe>
-std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> ReadLandings(
+std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> ProjectLandings(
     const artifact::Function& fn, std::size_t index, AddressModel model,
     std::span<const artifact::Function> functions, const Target& target,
-    const Flow& normal, const artifact::CallSummary& summary, Describe describe) {
+    const Flow& normal, const artifact::CallSummary& summary, Describe& describe,
+    bool* expanded) {
   const auto* address = std::get_if<artifact::VirtualAddress>(&fn.start);
   if (!address || model == AddressModel::kSections || fn.fragmented_instructions ||
       !fn.calls.empty() || !fn.embedded_data.empty() || fn.code.size() % 4 ||
@@ -42,8 +44,11 @@ std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> ReadLandings(
   });
   auto& roots = result.entries;
   if (roots.empty()) return {};
-  std::ranges::sort(roots);
-  roots.erase(std::unique(roots.begin(), roots.end()), roots.end());
+  const auto canonicalize = [&] {
+    std::ranges::sort(roots);
+    roots.erase(std::unique(roots.begin(), roots.end()), roots.end());
+  };
+  canonicalize();
 
   const bool relative = model == AddressModel::kRebased;
   const CodeBase base = relative ? CodeBase{FunctionBase{index}} : CodeBase{*address};
@@ -73,6 +78,27 @@ std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> ReadLandings(
   ReadingLimits limits{result.stops};
   for (auto offset : roots)
     if (ExtendFlow(fn.code, bounded, sparse, base, offset / 4, nullptr, &limits)) return {};
+  // Use the append-only physical call list as the worklist. ExtendFlow
+  // decodes each word once, so cycles in the metadata cannot cause replay.
+  // A previously reached instruction can still be a new independent entry.
+  if (expanded) {
+    ir::ExceptionRouteCursor<artifact::ExceptionRoute> routes(layout.routes);
+    const auto initial = roots.size();
+    for (std::size_t i = 0; i < sparse.calls.size(); ++i) {
+      const auto site = sparse.calls[i];
+      if (sparse.graph[site].operation->op != Op::kCall) continue;
+      const auto* route = routes.Find(site * 4);
+      if (!route || route == last) continue;
+      last = route;
+      const auto offset = route->target;
+      if (!offset || offset % 4 || offset >= fn.code.size() ||
+          std::binary_search(roots.begin(), roots.begin() + initial, offset)) continue;
+      *expanded = true;
+      roots.push_back(static_cast<std::size_t>(offset));
+      if (ExtendFlow(fn.code, bounded, sparse, base, offset / 4, nullptr, &limits)) return {};
+    }
+    if (*expanded) canonicalize();
+  }
   // Taken-only boundaries keep the physical branch and its fallthrough.
   // Use the source itself as a valid remapping slot until compaction ends.
   auto physical_stops = result.stops.size();
@@ -137,5 +163,19 @@ std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> ReadLandings(
   result.text = std::move(body->text);
   result.calls = std::move(local.calls);
   return std::make_shared<const artifact::RecoveryEvidence::LandingReading>(std::move(result));
+}
+
+template <class Describe>
+std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> ReadLandings(
+    const artifact::Function& fn, std::size_t index, AddressModel model,
+    std::span<const artifact::Function> functions, const Target& target,
+    const Flow& normal, const artifact::CallSummary& summary, Describe describe) {
+  bool expanded = false;
+  auto result = ProjectLandings(fn, index, model, functions, target, normal, summary,
+                                describe, &expanded);
+  if (result || !expanded) return result;
+  // An unsupported nested path must not erase the independently readable
+  // initial projection. Discard the failed graph before rebuilding it.
+  return ProjectLandings(fn, index, model, functions, target, normal, summary, describe, nullptr);
 }
 }  // namespace abcd::native::detail

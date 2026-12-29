@@ -1170,47 +1170,49 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           const auto recovered = backend.Recover(entries.size(), &function_arguments, &facts);
           const auto& summary = facts.summary;
           artifact::RecoveryEvidence::OpenRelation open;
+          const auto describe_call = [&](const artifact::ReadingCall& call) {
+            Json edge{{"byte_offset", call.offset}, {"tail", call.tail}};
+            // Only describe the first transfer here. A local veneer
+            // does not establish the identity of its final implementation.
+            const auto binding = artifact::DescribeBinding(call);
+            edge["target_source"] = binding.source;
+            edge["transfer_owner"] = binding.owner;
+            edge["transfer_resolution"] = binding.resolution;
+            edge["target_evidence"] = binding.evidence;
+            edge["implementation"] = binding.implementation;
+            if (binding.conflicting) {
+              return edge;
+            }
+            if (!call.symbol.empty()) edge["entry_symbol"] = call.symbol;
+            if (call.imported) {
+              edge["link_symbol"] = {{"table", "dynamic"}, {"index", call.imported->symbol_index},
+                                     {"slot_va", call.imported->destination.value},
+                                     {"linkage", binding.linkage}, {"evidence", "procedure_linkage_table"}};
+              if (description.module && description.module->signed_procedure_slots)
+                edge["link_symbol"]["signed_slot"] = true;
+            }
+            if (call.relocation && call.relocation->symbol_table)
+              edge["link_symbol"] = {{"table", call.relocation->symbol_table},
+                                     {"index", call.relocation->symbol_index}};
+            if (call.target_register) edge["target_register"] = *call.target_register;
+            auto& transfer = call.requires_preservation ? edge["conditional_transfer"] : edge;
+            if (call.requires_preservation)
+              transfer["requires"] = "preceding_normal_returns_preserve_abi_state";
+            if (call.address) {
+              transfer["target_va"] = call.address->value;
+              transfer["address_domain"] = call.image_relative ? "image" : "fixed";
+            } else if (call.section_target) {
+              transfer["address_domain"] = "section";
+              transfer["target_section"] = call.section_target->section;
+              transfer["target_offset"] = call.section_target->offset;
+            }
+            if (call.function) edge["function"] = *call.function;
+            return edge;
+          };
           if (summary.decoded) {
             Json calls = Json::array();
             open = facts.VisitCalls([&](const artifact::ReadingCall& call) {
-              Json edge{{"byte_offset", call.offset}, {"tail", call.tail}};
-              // Only describe the first transfer here. A local veneer
-              // does not establish the identity of its final implementation.
-              const auto binding = artifact::DescribeBinding(call);
-              edge["target_source"] = binding.source;
-              edge["transfer_owner"] = binding.owner;
-              edge["transfer_resolution"] = binding.resolution;
-              edge["target_evidence"] = binding.evidence;
-              edge["implementation"] = binding.implementation;
-              if (binding.conflicting) {
-                calls.push_back(std::move(edge));
-                return;
-              }
-              if (!call.symbol.empty()) edge["entry_symbol"] = call.symbol;
-              if (call.imported) {
-                edge["link_symbol"] = {{"table", "dynamic"}, {"index", call.imported->symbol_index},
-                                       {"slot_va", call.imported->destination.value},
-                                       {"linkage", binding.linkage}, {"evidence", "procedure_linkage_table"}};
-                if (description.module && description.module->signed_procedure_slots)
-                  edge["link_symbol"]["signed_slot"] = true;
-              }
-              if (call.relocation && call.relocation->symbol_table)
-                edge["link_symbol"] = {{"table", call.relocation->symbol_table},
-                                       {"index", call.relocation->symbol_index}};
-              if (call.target_register) edge["target_register"] = *call.target_register;
-              auto& transfer = call.requires_preservation ? edge["conditional_transfer"] : edge;
-              if (call.requires_preservation)
-                transfer["requires"] = "preceding_normal_returns_preserve_abi_state";
-              if (call.address) {
-                transfer["target_va"] = call.address->value;
-                transfer["address_domain"] = call.image_relative ? "image" : "fixed";
-              } else if (call.section_target) {
-                transfer["address_domain"] = "section";
-                transfer["target_section"] = call.section_target->section;
-                transfer["target_offset"] = call.section_target->offset;
-              }
-              if (call.function) edge["function"] = *call.function;
-              calls.push_back(std::move(edge));
+              calls.push_back(describe_call(call));
             });
             row["call_summary"] = {{"local_read", summary.reads_memory},
                                    {"local_write", summary.writes_memory},
@@ -1557,8 +1559,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                       {"verified", false},
                       {layout.indirect ? "personality_slot_va" : "personality_va",
                        layout.personality_address}};
-                  auto describe = [&](std::size_t index, const artifact::ExceptionRoute* route) {
-                    auto& hint = view.at("calls").at(index)["candidate_exception_route"];
+                  auto describe = [&](Json& edge, const artifact::ExceptionRoute* route) {
+                    auto& hint = edge["candidate_exception_route"];
                     if (!route) {
                       hint = {{"coverage", "gap"}};
                       return;
@@ -1577,7 +1579,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     hint["first_action"] = ActionName(first.kind);
                     if (first.has_specification) hint["exception_specification"] = "unverified";
                   };
-                  artifact::DescribeCandidateRoutes(summary, layout, describe);
+                  artifact::DescribeCandidateRoutes(summary, layout, [&](auto index, const auto* route) {
+                    describe(view.at("calls").at(index), route);
+                  });
                   if (const auto& handlers = facts.candidate_handlers) {
                     auto& region = boundary["candidate_handlers"];
                     region = {{"verified", false}, {"executable", false},
@@ -1591,15 +1595,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                       if (stop.taken_displacement) item["taken_displacement"] = *stop.taken_displacement;
                       region["stops"].push_back(std::move(item));
                     }
-                    for (const auto& call : handlers->calls) {
-                      Json item{{"byte_offset", call.offset}, {"tail", call.tail}};
-                      if (call.target_register) item["target_register"] = *call.target_register;
-                      else if (call.address) {
-                        item["target_va"] = call.address->value;
-                        item["address_domain"] = call.image_relative ? "image" : "fixed";
-                      }
-                      region["calls"].push_back(std::move(item));
-                    }
+                    auto& nested = region.at("calls");
+                    for (const auto& call : handlers->calls) nested.push_back(describe_call(call));
+                    artifact::DescribeCandidateRoutes(handlers->calls, layout, [&](auto index, const auto* route) {
+                      describe(nested.at(index), route);
+                    });
                   }
                 }
               }
