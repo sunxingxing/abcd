@@ -3462,6 +3462,18 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           return nullptr;
         return &plan[value.first];
       };
+      // A scalar copy out of the current frame is a use of the loaded
+      // bytes, not of the slot. Name the exact SSA input even across a
+      // label. Placement handles its scope and state publication. Never
+      // coalesce separate reads by offset or assume a stable SP at calls.
+      if (origins && !layout->open_call_base && op.op == Op::kStore &&
+          op.PlainFieldTransfer() && binding.left > zero && direct_definition(binding.left)) {
+        const auto& load = *flow_.graph[info[binding.left].first].operation;
+        if (load.StackOffsetRead() && load.memory.bits == op.memory.bits) {
+          name_input(binding.left);
+          plan[info[binding.left].first].stack_copy = true;
+        }
+      }
       // Combine two loads or a load and the primary normal-edge observation.
       // Naming both inputs and their result preserves each effect point,
       // even if the computation overwrites one input before a writeback.
@@ -3960,7 +3972,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     if (binding.accumulator) binding.accumulator = resolve(binding.accumulator);
     const auto& destination = web(binding.destination);
     // A mutable join cannot borrow one writer's stack origin.
-    if (binding.loaded_address && destination.multiple_definitions) binding.loaded_address = false;
+    if (destination.multiple_definitions) {
+      binding.loaded_address = false;
+      binding.stack_copy = false;
+    }
     binding.destination = destination.storage == Storage::kState ? 0 : destination.name;
     binding.constant_web = destination.multiple_definitions && destination.same_literal &&
                            binding.destination && binding.destination <= plan.size();

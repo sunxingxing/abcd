@@ -982,7 +982,7 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
     if (binding.element_address) return "element" + to_string(name) + "_address";
     if (!plan.reading_calls.empty() &&
         ((binding.loaded_address && (binding.local || binding.initialize)) ||
-         (!plan.open_call_base && binding.initialize && !binding.entry_value &&
+         (!plan.open_call_base && (binding.initialize || binding.stack_copy) && !binding.entry_value && !binding.selected &&
           function.graph[name - 1].operation->StackOffsetRead()))) {
       // Identify the original address operand at this read. A later
       // load through the same register can observe a different object.
@@ -3961,7 +3961,10 @@ native::Result Render(const native::StructuredFunction& function) {
       if (binding.selected || binding.declared_in_body || binding.reuse_name) return;
     }
     const auto bits = LocalWidth(function, name);
-    string declaration = string(bits == 32 ? "  u32 " : "  u64 ") + VariableName(plan, name);
+    const bool stack_copy = name <= plan.scalars.bindings.size() && name &&
+                            plan.scalars.bindings[name - 1].stack_copy;
+    string declaration = string(bits == 32 ? "  u32 " : "  u64 ") +
+                         (stack_copy ? LocalName(function, name) : VariableName(plan, name));
     if (name <= plan.scalars.bindings.size() && plan.scalars.bindings[name - 1].entry_value) {
       const auto reg = graph[name - 1].operation->dst;
       const auto entry = memory_helper ? MemoryOperand(plan.memory_parameters, reg, 64)

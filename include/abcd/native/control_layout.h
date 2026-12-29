@@ -115,6 +115,8 @@ struct ScalarBinding {
   // The actual loaded value supplies a proved pointer operand. This is
   // a naming fact only, never a license to substitute its original base.
   bool loaded_address : 1 = false;
+  // A single stack observation feeds a guest store, including across labels.
+  bool stack_copy : 1 = false;
   bool repeated_address : 1 = false;
   bool loaded_field : 1 = false;
   bool reloaded_field : 1 = false;

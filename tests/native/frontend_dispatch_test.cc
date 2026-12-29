@@ -1800,6 +1800,9 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("slot_overlap", "str x0,[sp,#8]\nldr x8,[sp,#8]\nstr x1,[x8]\nblr x3\nldr x9,[sp,#8]\nldr w0,[x9,#4]\nret") +
       Function("frame_loop", "1: ldur w8,[x29,#-8]\nldur w9,[x29,#-8]\nblr x3\ncbnz w0,1b\nret") +
       Function("frame_overlap", "1: ldur x8,[x29,#-8]\nldur w9,[x29,#-4]\nldur x10,[x29,#-8]\nblr x3\ncbnz w0,1b\nret") +
+      Function("copy_stack", "blr x3\nldr w8,[sp,#12]\nstr w8,[x1]\nldr w8,[sp,#12]\nstr w8,[x1,#4]\nret") +
+      Function("branch_stack", "blr x3\ncbz w0,1f\nstr w4,[x1]\n1: ldr w8,[sp,#16]\nstr w8,[x1,#4]\nret") +
+      Function("replace_stack", "blr x3\nldr w8,[sp,#12]\nmov w8,w2\nstr w8,[x1]\nret") +
       Function("dynamic_stack", "str w4,[sp,#12]\nblr x3\nldr w8,[sp,#12]\nldr w4,[sp,#12]\nret") +
       Function("slot_once", "str w4,[sp,#12]\nblr x3\nldr w0,[sp,#12]\nblr x6\nret") +
       Function("saved_only", "str x19,[sp,#16]\nblr x3\nldr x19,[sp,#16]\nret") +
@@ -3952,6 +3955,17 @@ int main() { run({}); return returns != 1; }
   RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "frame_loop.cc", "-o", "frame_loop.o"});
   RunChecked({compiler, "frame_loop.o", "-o", "frame_loop"});
   RunChecked({"./frame_loop"});
+  const auto copied = read_view("copy_stack");
+  const auto first_copy = copied.find(", sp_plus_12_read2, false, true)");
+  const auto second_copy = copied.find(", sp_plus_12_read4, false, true)");
+  Require(copied.find("sp_plus_12_read2 = ") < first_copy &&
+          first_copy < copied.find("sp_plus_12_read4 = ") &&
+          copied.find("sp_plus_12_read4 = ") < second_copy && second_copy != string::npos, copied);
+  const auto branch_stack = read_view("branch_stack");
+  Require(branch_stack.find("u32 sp_plus_16_read4") != string::npos &&
+          branch_stack.find(", sp_plus_16_read4, false, true)") != string::npos, branch_stack);
+  const auto replaced_stack = read_view("replace_stack");
+  Require(replaced_stack.find("sp_plus_12_read2") == string::npos, replaced_stack);
   const auto dynamic_stack = read_view("dynamic_stack");
   const auto slot_once = read_view("slot_once");
   Require(slot_once.find("sp_slot_12.store_le(s,") < slot_once.find("sp_slot_12.load_le(s)") &&
