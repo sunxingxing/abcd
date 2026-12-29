@@ -26,7 +26,7 @@ class CallbackForwarding {
   }
 
   template<class Visit>
-  void Trace(std::size_t receiver, unsigned argument, Visit visit) const {
+  void Trace(std::size_t receiver, unsigned argument, Visit visit, bool include_direct = false) const {
     struct Step {
       Slot slot;
       std::size_t next;
@@ -43,7 +43,7 @@ class CallbackForwarding {
         if (const auto* input = std::get_if<ForwardedInput>(&edge->candidate)) {
           const Slot from{edge->caller, input->slot};
           if (seen.insert(from).second) pending.push_back({from, i, edge});
-        } else if (i) {
+        } else if (i || include_direct) {
           chain.clear();
           for (auto step = i; step; step = pending[step].next) chain.push_back(pending[step].edge);
           visit(*edge, chain);

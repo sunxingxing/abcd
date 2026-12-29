@@ -513,6 +513,25 @@ void SealedReads(const Tools& tools, bool big) {
 // selects the loaded address, even when the index hasn't changed.
 void ReplayTable(const Tools& tools, bool big, const string& output,
                  const std::map<string, Json>& rows, const Json& table) {
+  const auto& pair = rows.at("paired_callbacks");
+  Require(pair.contains("guarded_dispatch") && !pair.contains("source"), pair.dump());
+  const auto& missing = rows.at("missing_group");
+  Require(missing.contains("callback_candidates") && !missing.contains("guarded_dispatch"), missing.dump());
+  const auto& relayed = rows.at("paired_forwarded");
+  Require(relayed.contains("guarded_dispatch"), relayed.dump());
+  const auto& second_site = relayed.at("guarded_dispatch").at("additional_sites").at(0);
+  Require(second_site.at("argument") == 3 && second_site.at("target_register") == 19 &&
+          second_site.at("targets").size() == 1 &&
+          second_site.at("targets")[0].at("address") == rows.at("first_target").at("va"), relayed.dump());
+  const auto& primary = pair.at("guarded_dispatch");
+  const auto& extra = primary.at("additional_sites");
+  Require(primary.at("target_register") == 9 && primary.at("offset") == 12 &&
+          primary.at("targets").size() == 1 &&
+          primary.at("targets")[0].at("address") == rows.at("first_target").at("va") &&
+          extra.size() == 1 && extra[0].at("target_register") == 9 && extra[0].at("offset") == 20 &&
+          extra[0].at("unknown_target") == "incomplete_before" && !extra[0].at("exhaustive").get<bool>() &&
+          extra[0].at("targets").size() == 1 &&
+          extra[0].at("targets")[0].at("address") == rows.at("second_target").at("va"), primary.dump());
   const auto& visits = rows.at("two_visits");
   const auto& both = visits.at("guarded_dispatch");
   const auto& writer = rows.at("checked_writer");
@@ -561,6 +580,9 @@ void ReplayTable(const Tools& tools, bool big, const string& output,
           " void incomplete_before(unsigned at) { stop = at; } };\n"
        << cli_fixture::Read(fs::path(output) / adapter.at("path").get<string>()) << '\n'
        << "constexpr u64 writer = " << writer.at("va") << "ull;\n"
+       << "void paired(State& s) {\n"
+       << cli_fixture::Read(fs::path(output) / primary.at("path").get<string>()) << "\n}\n"
+       << "constexpr u64 first_resume = " << pair.at("va") << "ull + 16;\n"
        << "void twice(State& s) {\n"
        << cli_fixture::Read(fs::path(output) / both.at("path").get<string>()) << "\n}\n"
        << "void invoke(State& s) {\n" << code << "\n}\n"
@@ -578,6 +600,23 @@ void ReplayTable(const Tools& tools, bool big, const string& output,
        << R"cpp(
 int main() {
   static State s;
+  // Both sites read X9. Supplying the other site's valid target must
+  // still stop before the mismatched call and preserve its incoming LR.
+  for (unsigned test = 0; test < 3; ++test) {
+    s.sp = 128;
+    s.x19 = 19;
+    s.x30 = 30;
+    s.x0 = 16;
+    s.x2 = test == 1 ? second : first;
+    s.x3 = test == 2 ? first : second;
+    s.write<32, big>(16, 32, false, true);
+    s.write<32, big>(36, 77, false, true);
+    paired(s);
+    if (!test && (s.stop != ~0u || s.x0 != 77 || s.x19 != 19 || s.sp != 128 || s.x30 != 30)) return 41;
+    if (test == 1 && (s.stop != 12 || s.x30 != 30 || s.x0 != 16 || s.sp != 112)) return 42;
+    if (test == 2 && (s.stop != 20 || s.x30 != first_resume || s.x0 != 32 || s.sp != 112)) return 43;
+    s.stop = ~0u;
+  }
   // The first callback replaces the slot used by the second visit. Exercise
   // a different known target, a miss and corruption inside the checked arm.
   for (unsigned test = 0; test < 3; ++test) {
@@ -682,6 +721,16 @@ void CallbackArguments(const Tools& tools, bool big) {
                              "1: ldr x9,[sp]\nblr x9\nsub x19,x19,#1\ncbnz x19,1b\n"
                              "ldp x19,x30,[sp,#16]\nadd sp,sp,#32\nret") +
       Function("seed_visits", "adr x2,checked_writer\nbl two_visits\nadr x2,first_target\nbl two_visits\nret") +
+      Function("paired_callbacks", "stp x19,x30,[sp,#-16]!\nmov x19,x3\nmov x9,x2\nblr x9\n"
+                                   "mov x9,x19\nblr x9\nldp x19,x30,[sp],#16\nret") +
+      Function("seed_pair", "adr x2,first_target\nadr x3,second_target\nbl paired_callbacks\nret") +
+      Function("paired_forwarded", "stp x19,x30,[sp,#-16]!\nmov x19,x3\nblr x2\n"
+                                   "blr x19\nldp x19,x30,[sp],#16\nret") +
+      Function("relay_pair", "mov x3,x4\nadr x2,second_target\nbl paired_forwarded\nret") +
+      Function("seed_relay_pair", "adr x4,first_target\nbl relay_pair\nret") +
+      Function("missing_group", "stp x19,x30,[sp,#-16]!\nmov x19,x3\nblr x2\n"
+                                "blr x19\nldp x19,x30,[sp],#16\nret") +
+      Function("seed_missing_group", "adr x2,first_target\nbl missing_group\nret") +
       Function("broken_direct", "mov x19,x0\nret") +
       Function("mixed_calls", "stp x29,x30,[sp,#-16]!\nblr x2\nbl broken_direct\n"
                               "ldp x29,x30,[sp],#16\nret") +

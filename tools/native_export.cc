@@ -1222,6 +1222,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         std::vector<artifact::FunctionArgument> function_arguments;
         std::multimap<std::size_t, ReadingBody> waiting;
         std::map<std::size_t, artifact::CallbackSite> callback_inputs;
+        std::map<std::size_t, std::vector<artifact::RecoveryEvidence::CallbackInput>> additional_inputs;
         std::vector<std::size_t> checked_entries;
         artifact::CheckedContinuations continuations;
         const auto write_checked = [&](std::size_t index, Json& row, const artifact::CheckedSource& checked) {
@@ -1777,6 +1778,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (auto site = artifact::BindCallbackSite(summary, failure, stops,
                                                          facts.frame_callback_candidate)) {
                 callback_inputs.emplace(entries.size(), *site);
+                if (!facts.additional_callbacks.empty())
+                  additional_inputs.emplace(entries.size(), std::move(facts.additional_callbacks));
                 const bool isolated = site->scope == artifact::CallbackSite::Scope::kIsolatedFrame;
                 if (isolated || site->scope == artifact::CallbackSite::Scope::kPreservedFrame)
                   row["frame_callback_candidate"] = {{"byte_offset", site->request.offset},
@@ -1940,19 +1943,25 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           if (!Write(*output / path, "// Partial body. Unknown targets stop before the call.\n" +
                                          body.text))
             return false;
-          Json targets = Json::array();
-          for (const auto& target : body.targets) {
-            targets.push_back({{"function", target.function}, {"address", target.address},
-                               {"on_match", DescribeGuarantees(target.on_match)}});
-            if (target.checked_return)
-              targets.back()["checked_entry"] = entries.at(target.function).at("checked_return").at("entry");
-          }
+          const auto describe_site = [&](const auto& group) {
+            Json targets = Json::array();
+            for (const auto& target : group.targets) {
+              targets.push_back({{"function", target.function}, {"address", target.address},
+                                 {"on_match", DescribeGuarantees(target.on_match)}});
+              if (target.checked_return)
+                targets.back()["checked_entry"] = entries.at(target.function).at("checked_return").at("entry");
+            }
+            Json site = {{"offset", group.offset}, {"target_register", group.target_register},
+                         {"targets", std::move(targets)}, {"exhaustive", body.exhaustive},
+                         {"matched_target_guarantees", DescribeGuarantees(group.on_match)}};
+            if (!body.exhaustive) site["unknown_target"] = "incomplete_before";
+            return site;
+          };
           auto& dispatch = entries.at(receiver)["guarded_dispatch"];
-          dispatch = {
-              {"path", path}, {"offset", body.offset}, {"target_register", body.target_register},
-              {"targets", std::move(targets)}, {"exhaustive", body.exhaustive},
-              {"matched_target_guarantees", DescribeGuarantees(body.on_match)}};
-          if (!body.exhaustive) dispatch["unknown_target"] = "incomplete_before";
+          dispatch = describe_site(body);
+          dispatch["path"] = path;
+          for (const auto& group : body.additional_sites)
+            dispatch["additional_sites"].push_back(describe_site(group));
           if (body.checked_registers) {
             dispatch["invalid_return"] = "incomplete_return";
             dispatch["check_sp"] = true;
@@ -2092,9 +2101,52 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           const auto& ids = candidates.Functions();
           if (ids.empty()) continue;
           const std::vector<std::size_t> targets(ids.begin(), ids.end());
-          auto body = backend.RecoverDispatch(receiver, targets, checked_entries);
-          if (body && site.request.Accepts(*body) && !write_dispatch(receiver, *body))
-            return fail("write_guarded_dispatch");
+          // Trace each distinct argument once. Sharing the same candidate
+          // pool is permitted only for the same input, never just because
+          // the decoder observed the same physical register twice.
+          std::map<unsigned, std::vector<std::size_t>> pools;
+          std::vector<artifact::DispatchProposal> proposals;
+          const auto extra = additional_inputs.find(receiver);
+          if (extra != additional_inputs.end()) {
+            proposals.reserve(extra->second.size());
+            for (const auto& input : extra->second) {
+              const auto slot = input.origin.entry_register;
+              std::span<const std::size_t> ids_for_site = targets;
+              if (slot != site.argument) {
+                auto [pool, fresh] = pools.try_emplace(slot);
+                if (fresh) {
+                  artifact::CallbackCandidates observed;
+                  forwarding.Trace(receiver, slot, [&](const auto& seed, const auto&) {
+                    if (const auto* table = std::get_if<artifact::VirtualAddress>(&seed.candidate))
+                      observed.IncludeTable(*table, observe_table(*table));
+                    else
+                      observed.Include(std::get<std::size_t>(seed.candidate));
+                  }, true);
+                  const auto& functions = observed.Functions();
+                  pool->second.assign(functions.begin(), functions.end());
+                }
+                ids_for_site = pool->second;
+              }
+              proposals.push_back({input.offset, input.origin.target_register, ids_for_site});
+            }
+          }
+          auto body = backend.RecoverDispatch(receiver, targets, checked_entries, proposals);
+          if (body && site.request.Accepts(*body)) {
+            if (body->additional_sites.size() != proposals.size()) return fail("dispatch_site_count");
+            for (std::size_t i = 0; i < proposals.size(); ++i) {
+              const auto& group = body->additional_sites[i];
+              const auto& input = extra->second[i];
+              if (group.offset != input.offset || group.target_register != input.origin.target_register)
+                return fail("dispatch_site_identity");
+            }
+            if (!write_dispatch(receiver, *body)) return fail("write_guarded_dispatch");
+            for (std::size_t i = 0; i < proposals.size(); ++i) {
+              const auto& input = extra->second[i];
+              auto& emitted_site = row.at("guarded_dispatch").at("additional_sites").at(i);
+              emitted_site["argument"] = input.origin.entry_register;
+              emitted_site["origin_scope"] = "abi_normal_paths";
+            }
+          }
           if (!summary.targets) continue;
           auto& edge = row.at("call_summary").at("calls").at(site.index);
           // The row owns a single candidate group. Both views reference it

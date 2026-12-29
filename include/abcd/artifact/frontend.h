@@ -811,6 +811,12 @@ struct RecoveryEvidence {
   // A separate, hypothetical projection. Neither a proven call origin
   // nor an address. Valid only for the refused transfer in this recovery.
   std::optional<FrameCallbackCandidate> frame_callback_candidate;
+  // Additional SSA observations, never unconditional callee facts.
+  struct CallbackInput {
+    std::size_t offset;
+    IndirectCallOrigin origin;
+  };
+  std::vector<CallbackInput> additional_callbacks{};
   CallSummary summary;
   SemanticVerification verification;
   std::string reading;
@@ -945,6 +951,20 @@ struct DispatchTarget {
   bool checked_return = false;
 };
 
+// Independent observations for another physical request in the same
+// function. A register number alone never identifies a callback.
+struct DispatchProposal {
+  std::size_t offset;
+  unsigned target_register;
+  std::span<const std::size_t> candidates;
+};
+struct DispatchGroup {
+  std::size_t offset;
+  unsigned target_register;
+  std::vector<DispatchTarget> targets;
+  MatchedTargetGuarantees on_match{};
+};
+
 struct GuardedDispatch {
   std::string text;
   std::size_t offset;
@@ -955,6 +975,7 @@ struct GuardedDispatch {
   bool exhaustive = false;
   // Intersection across all accepted arms, excluding unknown targets.
   MatchedTargetGuarantees on_match{};
+  std::vector<DispatchGroup> additional_sites{};
 };
 
 struct OpenTailLeaf {
@@ -989,10 +1010,13 @@ class Backend {
   // Independent physical state proof for an exact tail destination. The
   // ordinary ABI projection may omit observable register writes.
   virtual std::optional<OpenTailLeaf> RecoverOpenLeaf(std::size_t) const { return {}; }
-  // Last argument lists emitted checked entries in ascending directory
-  // order from this same backend. They can only be used behind a guard.
+  // Checked entries are in ascending directory order from this backend.
+  // Additional groups must be ordered by strictly increasing byte offset.
+  // Only one indirect site may remain for the primary candidates. Match its
+  // returned offset and register to the originating request before export.
   virtual std::optional<GuardedDispatch> RecoverDispatch(
-      std::size_t, std::span<const std::size_t>, std::span<const std::size_t> = {}) const { return {}; }
+      std::size_t, std::span<const std::size_t>, std::span<const std::size_t> = {},
+      std::span<const DispatchProposal> = {}) const { return {}; }
 };
 using Visitor = std::function<int(const Backend&)>;
 using VisitResult = std::variant<int, Failure>;

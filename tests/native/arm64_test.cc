@@ -122,7 +122,7 @@ void CallViews() {
     const artifact::DispatchTarget arms[]{{1, 0x2000}};
     native::GuardedCall guard{&points[0], {0, 0}, 30, 0x1004, {arms, ir::TargetEvidence::kCandidates}};
     auto layout = native::PlanControl(points);
-    layout.dispatch = &guard;
+    layout.dispatch = {&guard, 1};
     const auto render = [&](const auto& graph) {
       return arm64::Render({graph, layout, graph.size(), artifact::ByteOrder::kLittle});
     };
@@ -207,11 +207,12 @@ void CallViews() {
     }
 
     // A separate direct continuation (BL 0x1300) needs its own contract.
-    // Reject a second BLR before solving any candidate. Repeated projections
+    // Reject an unbound BLR before solving any candidate. Repeated projections
     // solve the caller again but neither closed leaf.
     constexpr std::uint8_t mixed[] = {0xfd, 0x7b, 0xbf, 0xa9, 0x60, 0, 0x3f, 0xd6,
                                       0xbe, 0, 0, 0x94, 0xfd, 0x7b, 0xc1, 0xa8, 0xc0, 3, 0x5f, 0xd6};
-    constexpr std::uint8_t twice[] = {0x60, 0, 0x3f, 0xd6, 0x60, 0, 0x3f, 0xd6, 0xc0, 3, 0x5f, 0xd6};
+    constexpr std::uint8_t twice[] = {0xfd, 0x7b, 0xbf, 0xa9, 0x60, 0, 0x3f, 0xd6,
+                                      0x60, 0, 0x3f, 0xd6, 0xfd, 0x7b, 0xc1, 0xa8, 0xc0, 3, 0x5f, 0xd6};
     const artifact::Function graph[]{
         {artifact::VirtualAddress{0x1000}, artifact::Evidence::kDefinedFunction, "mixed", mixed, {}},
         functions[1],
@@ -226,6 +227,18 @@ void CallViews() {
         });
     const std::size_t only_leaf[]{1};
     CHECK(!cold.RecoverDispatch(3, only_leaf, {}) && !leaf_solves);
+    const std::size_t other_leaf[]{2};
+    for (const artifact::DispatchProposal invalid : {
+             artifact::DispatchProposal{4, 4, other_leaf}, {12, 3, other_leaf}, {4, 3, {}}})
+      CHECK(!cold.RecoverDispatch(3, only_leaf, {}, {&invalid, 1}) && !leaf_solves);
+    const artifact::DispatchProposal earlier{4, 3, other_leaf};
+    const auto later = cold.RecoverDispatch(3, only_leaf, {}, {&earlier, 1});
+    CHECK(later && later->offset == 8 && later->additional_sites.size() == 1);
+    CHECK(later->additional_sites[0].offset == 4 && later->additional_sites[0].targets.size() == 1 &&
+          later->additional_sites[0].targets[0].function == 2 && later->targets.front().function == 1);
+    const artifact::DispatchProposal after{8, 3, only_leaf};
+    const auto before = cold.RecoverDispatch(3, other_leaf, {}, {&after, 1});
+    CHECK(before && before->offset == 4 && before->text == later->text && leaf_solves == 2);
     for (unsigned repeat = 0; repeat < 2; ++repeat) {
       const auto body = cold.RecoverDispatch(0, only_leaf, {});
       CHECK(body && body->targets.size() == 1 && body->targets.front().function == 1);

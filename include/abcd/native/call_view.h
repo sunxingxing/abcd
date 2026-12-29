@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <type_traits>
 #include <vector>
 
 #include "abcd/ir/call_view.h"
@@ -84,30 +85,35 @@ struct GuardedCall {
 // One emission over a borrowed summary in physical order. A control layout
 // may permute sites, but must never duplicate or drop a static request.
 // Repeated dynamic visits (loops) still have a single physical site.
-class CallSiteCursor {
+template<class Site>
+class PhysicalCallCursor {
+  static std::size_t Offset(const Site& site) {
+    if constexpr (std::is_same_v<Site, GuardedCall>) return site.site.origin;
+    else return site.offset;
+  }
  public:
-  explicit CallSiteCursor(std::span<const artifact::ReadingCall> sites) : sites_(sites) {}
+  explicit PhysicalCallCursor(std::span<const Site> sites) : sites_(sites) {}
 
-  const artifact::ReadingCall* Consume(std::size_t offset) {
-    if (next_ == sites_.size() || offset < sites_[next_].offset) return nullptr;
+  const Site* Consume(std::size_t offset) {
+    if (next_ == sites_.size() || offset < Offset(sites_[next_])) return nullptr;
     auto index = next_;
-    if (offset != sites_[next_].offset) {
+    if (offset != Offset(sites_[next_])) {
       if (seen_.empty()) {
         // The prefix is retired. Validate the remaining search domain
         // only when layout order first diverges from physical order.
         const auto rest = sites_.subspan(next_);
         for (std::size_t i = 1; i < rest.size(); ++i)
-          if (rest[i - 1].offset >= rest[i].offset) return nullptr;
+          if (Offset(rest[i - 1]) >= Offset(rest[i])) return nullptr;
         seen_.resize(sites_.size());
       }
       const auto suffix = sites_.subspan(next_ + 1);
-      const auto found = std::ranges::lower_bound(suffix, offset, {}, &artifact::ReadingCall::offset);
-      if (found == suffix.end() || found->offset != offset) return nullptr;
+      const auto found = std::ranges::lower_bound(suffix, offset, {}, Offset);
+      if (found == suffix.end() || Offset(*found) != offset) return nullptr;
       index = next_ + 1 + static_cast<std::size_t>(found - suffix.begin());
       if (seen_[index]) return nullptr;
       seen_[index] = true;
     } else {
-      if (index + 1 < sites_.size() && sites_[index + 1].offset <= offset) return nullptr;
+      if (index + 1 < sites_.size() && Offset(sites_[index + 1]) <= offset) return nullptr;
       ++next_;
       if (!seen_.empty())
         while (next_ < sites_.size() && seen_[next_]) ++next_;
@@ -115,12 +121,16 @@ class CallSiteCursor {
     return &sites_[index];
   }
   bool Complete() const { return next_ == sites_.size(); }
+  std::size_t PendingOffset() const { return Offset(sites_[next_]); }
 
  private:
-  std::span<const artifact::ReadingCall> sites_;
+  std::span<const Site> sites_;
   std::size_t next_ = 0;
   std::vector<bool> seen_;
 };
+
+using CallSiteCursor = PhysicalCallCursor<artifact::ReadingCall>;
+using DispatchCursor = PhysicalCallCursor<GuardedCall>;
 
 // Short-lived lowering in linked coordinates. A
 // resolved indirect target still reads the register at every occurrence.

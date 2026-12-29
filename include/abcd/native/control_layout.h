@@ -12,10 +12,10 @@
 #include <vector>
 
 #include "abcd/graph/predicate_graph.h"
-#include "abcd/ir/call_view.h"
 #include "abcd/ir/exception_routes.h"
 #include "abcd/ir/integer_use.h"
 #include "abcd/ir/memory_range.h"
+#include "abcd/native/call_view.h"
 #include "abcd/native/operation.h"
 
 namespace abcd::native {
@@ -333,7 +333,6 @@ struct ScalarPlan {
   // This fact belongs to the return interface, not to intermediate registers.
   std::optional<std::uint64_t> constant_result;
 };
-struct GuardedCall;
 struct ControlLayout;
 void PlanValueReuse(ControlLayout& layout, std::span<const Point> graph, const RegisterRoles& roles);
 ScalarPlan PlanScalarLocals(std::span<const Point> graph,
@@ -694,7 +693,7 @@ struct ControlLayout {
   // Present only while emitting a load-relative adapter. The base above
   // and all physical witnesses remain in the same linked image.
   std::optional<std::size_t> open_image_function{};
-  const GuardedCall* dispatch = nullptr;
+  std::span<const GuardedCall> dispatch{};
   std::uint32_t dispatch_return_checks = 0;
   std::span<const std::size_t> checked_dependencies{};
   // Disjoint, in lexical order. Each consumes its predicate exactly once.

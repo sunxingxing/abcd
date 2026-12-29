@@ -305,7 +305,7 @@ struct CallEffects {
   // Sorted, owned by SolveEntry. Only the final successful propagation
   // may export these observations. Replays overwrite earlier results.
   std::span<artifact::EntryStop> entry_stops{};
-  const GuardedCall* dispatch = nullptr;
+  std::span<const GuardedCall> dispatch{};
   // Sorted physical call sites with no private-frame guarantee.
   std::vector<std::size_t> external_write_sites;
   std::span<const std::size_t> checked_dependencies{};
@@ -693,14 +693,14 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     return *failure;
   if (rejected_cleanup) return *rejected_cleanup;
   auto layout = PlanControl(flow.graph);
-  if (effects.dispatch || !effects.checked_dependencies.empty()) {
+  if (!effects.dispatch.empty() || !effects.checked_dependencies.empty()) {
     // An early return inside a local lambda would resume the enclosing body.
     for (const auto& range : layout.ranges)
       if (range.kind == LayoutRange::Kind::kBeginScope)
         return Failure{0, "nested_dispatch_scope", artifact::Stage::kControl};
     layout.dispatch = effects.dispatch;
     layout.checked_dependencies = effects.checked_dependencies;
-    if (effects.dispatch && effects.return_checks)
+    if (!effects.dispatch.empty() && effects.return_checks)
       layout.dispatch_return_checks = *effects.return_checks;
   }
   std::uint32_t three_or_more = 0;
@@ -1263,7 +1263,8 @@ class CallIndex {
   std::optional<artifact::OpenTailLeaf> RecoverOpenLeaf(std::size_t index) const;
   std::optional<artifact::GuardedDispatch> RecoverDispatch(
       std::size_t index, std::span<const std::size_t> candidates,
-      std::span<const std::size_t> checked_entries) const;
+      std::span<const std::size_t> checked_entries,
+      std::span<const artifact::DispatchProposal> additional = {}) const;
   std::optional<artifact::CodeLocation> LocateCode(artifact::VirtualAddress address) const;
   std::vector<std::size_t> InitialFunctionTable(const artifact::DataWindow& object) const;
 
@@ -1722,7 +1723,8 @@ class CallIndex {
                      artifact::RecoveryEvidence* evidence = nullptr) const;
   enum class CallResolution { kProvisional, kPartial, kAddresses, kBound };
   artifact::CallSummary DescribeCalls(std::size_t index, const Flow& flow, CallResolution resolution,
-                                      artifact::RecoveryEvidence* prefix = nullptr) const;
+                                      artifact::RecoveryEvidence* prefix = nullptr,
+                                      std::size_t refused_offset = SIZE_MAX) const;
   std::optional<artifact::EntryRegion> SolveEntry(
       Flow& flow, std::vector<artifact::EntryStop> stops, std::uint32_t target_registers) const;
   artifact::Bytes EntryBytes(std::size_t index) const;
@@ -1731,6 +1733,6 @@ class CallIndex {
   void PlanCleanups(std::size_t index, const Flow& flow,
                     detail::CallEffects& effects) const;
   std::optional<Failure> Resolve(std::size_t index, Flow& flow,
-                                 std::size_t guarded_site = SIZE_MAX) const;
+                                 bool guard_register_calls = false) const;
 };
 }  // namespace abcd::native

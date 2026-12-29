@@ -744,7 +744,7 @@ bool CallIndex::OwnsEntry(std::size_t index, Location key) const {
   return entry && entry->index == index;
 }
 std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow,
-                                         std::size_t guarded_site) const {
+                                         bool guard_register_calls) const {
   const auto& fixups = functions_[index].calls;
   for (const auto& fixup : fixups) {
     const auto site = fixup.offset / 4;
@@ -770,7 +770,7 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow,
     auto& op = *point.operation;
     const auto at = point.Word(i) * 4;
     const auto pc = start + at;  // Entire function checked by the index.
-    if (i == guarded_site) {
+    if (guard_register_calls && op.register_target) {
       // The target stays dynamic. Only the link address is known here.
       op.value = pc + 4;
       continue;
@@ -1037,7 +1037,8 @@ static bool SupportsCheckedReturn(const Operation& op, bool dispatch) {
 
 std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
     std::size_t index, std::span<const std::size_t> candidates,
-    std::span<const std::size_t> checked_entries) const {
+    std::span<const std::size_t> checked_entries,
+    std::span<const artifact::DispatchProposal> additional) const {
   if (!summaries_ || model_ != AddressModel::kFixed || index >= functions_.size()) return {};
   auto unique_entry = [&](std::size_t id) -> const artifact::VirtualAddress* {
     if (id >= functions_.size()) return nullptr;
@@ -1049,7 +1050,6 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   };
   const auto* start = unique_entry(index);
   if (!start || !functions_[index].calls.empty()) return {};
-  std::vector<artifact::DispatchTarget> targets;
   using Guarantee = ir::CallGuarantee;
   auto contract = [&](std::size_t id) {
     auto snapshot = summaries_[id].load(std::memory_order_acquire);
@@ -1068,70 +1068,106 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
             facts.Proves(Guarantee::kNoThrow), facts.Proves(Guarantee::kNoFault),
             facts.Proves(Guarantee::kNoNormalReturn), facts.Proves(Guarantee::kTerminates)};
   };
-  // Slots are ordered observations, but guards match addresses. Resolve
-  // ownership before folding duplicates, never choose between alias owners.
-  for (const auto id : candidates) {
-    if (id == index || (!targets.empty() && targets.back().function == id)) continue;
-    if (const auto* address = unique_entry(id)) targets.push_back({id, address->value});
-  }
-  if (targets.empty()) return {};
   const auto& fn = functions_[index];
   Flow flow;
-  if (DecodeFlow(fn.code, target_.decode, flow, *start, {}, fn.embedded_data) ||
+  if (candidates.empty() || DecodeFlow(fn.code, target_.decode, flow, *start, {}, fn.embedded_data) ||
       flow.has_register_jumps || flow.has_authenticated_calls ||
-      flow.boundaries.environment_transfer) return {};
-  std::size_t site = SIZE_MAX;
+      flow.boundaries.environment_transfer || additional.size() >= flow.calls.size()) return {};
+  // Bind all proposals before demanding any callee proof. The primary
+  // group must identify exactly one remaining request, even if the same
+  // register is read twice. Auxiliary groups are keyed by physical offset.
+  for (std::size_t i = 0; i < additional.size(); ++i)
+    if (additional[i].candidates.empty() || (i && additional[i - 1].offset >= additional[i].offset))
+      return {};
+  std::size_t primary = SIZE_MAX;
+  std::vector<std::size_t> positions(additional.size(), SIZE_MAX);
   for (const auto call : flow.calls) {
     const auto view = ProjectCall(flow.graph[call], call);
     if (!view || !view->HasLocalContinuation() || view->inputs.operation.AuthenticatesTarget()) return {};
     const auto reg = view->inputs.TargetRegister();
     if (!reg) continue;
-    if (site != SIZE_MAX || *reg >= 32 || *reg == target_.roles.zero)
-      return {};
-    site = call;
-  }
-  if (site == SIZE_MAX || Resolve(index, flow, site)) return {};
-  std::ranges::sort(targets, {}, &artifact::DispatchTarget::address);
-  const auto duplicates = std::ranges::unique(targets, {}, &artifact::DispatchTarget::address);
-  const ir::CallTargets<artifact::DispatchTarget> proposed{
-      {targets.begin(), duplicates.begin()}, ir::TargetEvidence::kCandidates};
-  // Compact only the visited prefix. A guard and its contribution to the
-  // meet use exactly one published snapshot, even for non-adjacent slots.
-  std::size_t accepted = 0;
-  const auto matched = proposed.Evaluate([&](artifact::DispatchTarget target)
-                                            -> std::optional<ir::CallContract> {
-    auto facts = contract(target.function);
-    if (!facts.Proves(Guarantee::kReturnConvention)) {
-      if (!std::ranges::binary_search(checked_entries, target.function)) return std::nullopt;
-      target.checked_return = true;
-      // A failed check leaves the transfer. Even the matched address does
-      // not imply an ABI guarantee, frame privacy or a normal return.
-      facts = {};
+    if (*reg >= 32 || *reg == target_.roles.zero) return {};
+    const auto it = std::ranges::lower_bound(additional, view->site.origin, {},
+                                             &artifact::DispatchProposal::offset);
+    if (it != additional.end() && it->offset == view->site.origin) {
+      if (*reg != it->target_register) return {};
+      auto& position = positions[it - additional.begin()];
+      if (position != SIZE_MAX) return {};
+      position = call;
+    } else {
+      if (primary != SIZE_MAX) return {};
+      primary = call;
     }
-    target.on_match = describe(facts);
-    targets[accepted++] = target;
-    return facts;
-  });
-  targets.resize(accepted);
-  if (targets.empty()) return {};
+  }
+  if (primary == SIZE_MAX || std::ranges::find(positions, SIZE_MAX) != positions.end() ||
+      Resolve(index, flow, true)) return {};
 
-  auto& point = flow.graph[site];
-  auto& op = *point.operation;
-  const auto offset = point.Word(site) * 4;
-  // Only matched arms can continue. Never publish this open-world projection
-  // as a summary, or use a candidate's signature to specialize the caller.
   detail::CallEffects effects;
   effects.entry_region = true;
-  const GuardedCall dispatch{&point, {site, offset}, op.left, op.value, {targets, matched.Evidence()}};
-  effects.dispatch = &dispatch;
-  const auto common = matched.OnMatch();
-  if (!common.Proves(Guarantee::kPreservesCallerFrame))
-    effects.external_write_sites.push_back(site);
   std::vector<std::size_t> dependencies;
-  for (const auto& arm : targets)
-    if (arm.checked_return) dependencies.push_back(arm.function);
+  auto bind = [&](std::size_t site, std::span<const std::size_t> ids, auto& group)
+      -> std::optional<GuardedCall> {
+    auto& targets = group.targets;
+    // Slots are ordered observations, but guards match addresses. Resolve
+    // ownership before folding duplicates, never choose between alias owners.
+    for (const auto id : ids) {
+      if (id == index || (!targets.empty() && targets.back().function == id)) continue;
+      if (const auto* address = unique_entry(id)) targets.push_back({id, address->value});
+    }
+    if (targets.empty()) return {};
+    std::ranges::sort(targets, {}, &artifact::DispatchTarget::address);
+    const auto duplicates = std::ranges::unique(targets, {}, &artifact::DispatchTarget::address);
+    const ir::CallTargets<artifact::DispatchTarget> proposed{
+        {targets.begin(), duplicates.begin()}, ir::TargetEvidence::kCandidates};
+    // Compact only the visited prefix. A guard and its contribution to the
+    // meet use exactly one published snapshot, even for non-adjacent slots.
+    std::size_t accepted = 0;
+    const auto matched = proposed.Evaluate([&](artifact::DispatchTarget target)
+                                              -> std::optional<ir::CallContract> {
+      auto facts = contract(target.function);
+      if (!facts.Proves(Guarantee::kReturnConvention)) {
+        if (!std::ranges::binary_search(checked_entries, target.function)) return std::nullopt;
+        target.checked_return = true;
+        // A failed check leaves the transfer. Even the matched address does
+        // not imply an ABI guarantee, frame privacy or a normal return.
+        facts = {};
+      }
+      target.on_match = describe(facts);
+      targets[accepted++] = target;
+      return facts;
+    });
+    targets.resize(accepted);
+    if (targets.empty()) return {};
+    const auto& point = flow.graph[site];
+    const auto& op = *point.operation;
+    group.offset = point.Word(site) * 4;
+    group.target_register = op.left;
+    group.on_match = describe(matched.OnMatch());
+    if (!group.on_match.preserves_caller_frame) effects.external_write_sites.push_back(site);
+    for (const auto& arm : targets)
+      if (arm.checked_return) dependencies.push_back(arm.function);
+    return GuardedCall{&point, {site, group.offset}, op.left, op.value, {targets, matched.Evidence()}};
+  };
+  artifact::GuardedDispatch body{};
+  const auto first = bind(primary, candidates, body);
+  if (!first) return {};
+  // The ordinary one-site path borrows the stack object directly.
+  std::vector<GuardedCall> guards;
+  effects.dispatch = {&*first, 1};
+  if (!additional.empty()) {
+    guards.reserve(additional.size() + 1);
+    body.additional_sites.reserve(additional.size());
+    for (std::size_t i = 0; i < additional.size(); ++i) {
+      if (guards.size() == i && additional[i].offset > body.offset) guards.push_back(*first);
+      auto guard = bind(positions[i], additional[i].candidates, body.additional_sites.emplace_back());
+      if (!guard) return {};
+      guards.push_back(*guard);
+    }
+    if (guards.size() == additional.size()) guards.push_back(*first);
+    effects.dispatch = guards;
+  }
   for (const auto call : flow.calls) {
-    if (call == site) continue;
+    if (flow.graph[call].operation->register_target) continue;
     const auto id = flow.graph[call].target;
     if (id == index || !unique_entry(id)) return {};
     const auto facts = contract(id);
@@ -1160,15 +1196,16 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   auto result = solve_(flow, target_, effects);
   auto* source = std::get_if<Source>(&result);
   if (!source || !effects.has_return_path) return {};
-  const bool exhaustive = !dispatch.targets.NeedsFallback();
-  return artifact::GuardedDispatch{
-      std::move(source->text), offset, op.left, std::move(targets), checks, std::move(dependencies),
-      exhaustive, describe(common)};
+  body.text = std::move(source->text);
+  body.checked_registers = checks;
+  body.checked_dependencies = std::move(dependencies);
+  return body;
 }
 
 artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& flow,
                                                CallResolution resolution,
-                                               artifact::RecoveryEvidence* prefix) const {
+                                               artifact::RecoveryEvidence* prefix,
+                                               std::size_t refused_offset) const {
   const auto& fn = functions_[index];
   const auto* start = std::get_if<artifact::VirtualAddress>(&fn.start);
   const auto* section = std::get_if<artifact::SectionOffset>(&fn.start);
@@ -1259,6 +1296,13 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
         const auto& read = partial.front();
         if (read.instruction == i && read.purpose == RegisterFacts::Purpose::kCallTarget &&
             read.value % 4 == 0) settled = &read;
+        // A refusal at one transfer does not erase the SSA input identity
+        // of another. These facts nominate guards only, never a binding.
+        if (prefix && located && !call.tail && call.offset != refused_offset &&
+            read.instruction == i && read.purpose == RegisterFacts::Purpose::kEntryTarget &&
+            read.value < 32 && *call.target_register < 32)
+          prefix->additional_callbacks.push_back({call.offset,
+              {static_cast<std::uint8_t>(*call.target_register), static_cast<std::uint8_t>(read.value)}});
         partial = partial.subspan(1);
       }
     }
@@ -1648,7 +1692,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         if (failure) {
           if (observing)
             evidence->summary = DescribeCalls(id, frame.flow, sealed ? CallResolution::kPartial
-                                                                     : CallResolution::kProvisional, evidence);
+                                                                     : CallResolution::kProvisional,
+                                               evidence, failure->offset);
           return failure;
         }
       }
