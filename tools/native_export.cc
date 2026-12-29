@@ -1145,6 +1145,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 edge["link_symbol"] = {{"table", "dynamic"}, {"index", call.imported->symbol_index},
                                        {"slot_va", call.imported->destination.value},
                                        {"linkage", binding.linkage}, {"evidence", "procedure_linkage_table"}};
+                if (description.module && description.module->signed_procedure_slots)
+                  edge["link_symbol"]["signed_slot"] = true;
               }
               if (call.relocation && call.relocation->symbol_table)
                 edge["link_symbol"] = {{"table", call.relocation->symbol_table},

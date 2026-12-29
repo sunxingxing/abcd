@@ -175,6 +175,8 @@ struct ModuleInfo {
   std::vector<std::string_view> needed;
   std::vector<UndefinedSymbol> undefined_symbols;
   bool incomplete = false;
+  // Loader declaration only. No evidence of the runtime slot contents.
+  bool signed_procedure_slots = false;
   // Absent when the loader's relocation view could not be verified.
   std::optional<std::vector<ImportWrite>> import_writes;
 };

@@ -132,15 +132,26 @@ class ElfFactory final : public FrontendFactory {
     if (!object.code_windows.empty())
       object.image.functions = native::DiscoverFunctions(
           object.code_windows, object.entry, target, model);
+    // PLT declarations describe linker code only. An explicit profile
+    // remains authoritative for both the body and the stub.
+    const bool signed_slots = object.module && object.module->signed_procedure_slots;
+    std::optional<native::Decoder> stub_decoder;
+    if (!object.procedure_slots.empty() && origin != "explicit" &&
+        (signed_slots || object.bti_plt)) {
+      const bool landing = object.bti_plt || object.bti_compatible;
+      stub_decoder = arm64::SelectDecoder(signed_slots
+          ? (landing ? "arm64+bti+pauth" : "arm64+pauth") : "arm64+bti");
+    }
     struct Linkage {
       const elf::Object& object;
-      const native::Target& target;
+      const native::Decoder& decode;
+      bool signed_slots;
       void operator()(CallSummary& summary) const {
         if (object.procedure_slots.empty()) return;
         for (auto& call : summary.calls) {
           if (!call.address || call.function || call.preemptible || call.requires_preservation) continue;
           const auto at = call.address->value;
-          if (const auto slot = abi::ProcedureLinkageSlot(object.CodeAt(at), at, target.decode))
+          if (const auto slot = abi::ProcedureLinkageSlot(object.CodeAt(at), at, decode, signed_slots))
             call.imported = object.ProcedureSlot(*slot);
         }
       }
@@ -148,7 +159,7 @@ class ElfFactory final : public FrontendFactory {
         return object.InitialCodeSlots(base, stride, upper);
       }
     };
-    const Linkage linkage{object, target};
+    const Linkage linkage{object, stub_decoder ? *stub_decoder : target.decode, signed_slots};
     const NativeBackend<abi::Aapcs64, arm64::DefineFunction, arm64::DefineChecked,
                         arm64::DefineReturnView, Linkage> backend(
         object.image,

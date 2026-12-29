@@ -580,6 +580,39 @@ void DynamicImages(const Tools& tools, bool register_call) {
   reject("wrong-branch", damaged, entry_offset + 12, 0xd61f0200, 4);  // BR X16
   reject("wrong-offset", damaged, entry_offset + 8, 0x91000610, 4);  // ADD X16, X16, #1
   reject("wrong-addend", damaged, relocation + 16, 8, 8);
+
+  if (register_call) return;
+  // The tag describes the jump slot only. It must not enable PAUTH for
+  // unrelated function bodies or prove a concrete external implementation.
+  RunChecked({"aarch64-linux-gnu-ld", "-shared", "-z", "pac-plt", "mixed.o", "-o", "signed"});
+  Image linked{Read("signed"), false};
+  const auto tags = linked.TagValues(true);
+  Require(tags.contains(0x70000003), "missing signed PLT declaration");
+  const auto check_signed = [&](const string& name, const string& profile, bool matched) {
+    const auto rows = Export(tools, "signed", name, 3, profile);
+    unsigned seen = 0;
+    for (const auto& row : rows) {
+      if (row.at("symbol") != "importer") {
+        Require(row.contains("source"), row.dump());
+        continue;
+      }
+      const auto& edge = row.at("call_summary").at("calls").at(0);
+      Require(row.at("refused") == "unresolved_call_target" && !edge.contains("function") &&
+              edge.at("target_source") == "direct" && edge.at("implementation") == "unknown" &&
+              edge.contains("link_symbol") == matched, row.dump());
+      if (matched) {
+        const auto& symbol = edge.at("link_symbol");
+        const auto slot = linked.Offset(linked.Get(tags.at(DT_JMPREL)));
+        Require(symbol.at("slot_va") == linked.Get(slot) && symbol.at("linkage") == "external" &&
+                symbol.at("signed_slot") == true, edge.dump());
+      }
+      ++seen;
+    }
+    Require(seen == 1, name);
+  };
+  check_signed("signed-default", "", true);
+  check_signed("signed-disabled", "arm64", false);
+  check_signed("signed-enabled", "arm64+pauth", true);
 }
 
 }  // namespace

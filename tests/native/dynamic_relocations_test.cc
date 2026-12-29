@@ -411,6 +411,14 @@ void CheckRelativeStreams(SharedObject image) {
   image.Expect(0x411, slots, {}, __LINE__);
   image.Expect((U64{1} << 32) | 0x411, slots, rejected, __LINE__);
   image.Expect(0x411, SharedObject::end - 7, rejected, __LINE__);
+  image.Tag(12, 0x70000003, 0);  // PAC and BTI linkage markings may coexist.
+  image.Expect(1027, slots, {}, __LINE__);
+  image.Tag(11, 0x70000003, 0);
+  image.Expect(1027, slots, rejected, __LINE__);
+  image.Tag(12, 0, 0);
+  image.Tag(11, 0x70000003, 1);
+  image.Expect(1027, slots, rejected, __LINE__);
+  image.Tag(11, 0x70000001, 0);
   image.Tag(12, 0x70000001, 0);
   image.Expect(1027, slots, rejected, __LINE__);
   image.Tag(12, 0, 0);

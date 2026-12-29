@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "abcd/abi/aapcs64.h"
+#include "abcd/abi/sysv_arm64.h"
 #include "abcd/arm64/access_context.h"
 #include "abcd/arm64/decode.h"
 #include "abcd/arm64/memory_controls.h"
@@ -41,6 +42,38 @@ void Check(bool condition, int line) {
   }
 }
 #define CHECK(test) Check((test), __LINE__)
+
+void ProcedureSlots() {
+  // BTI c at the last word of a page. The ADRP uses the next page.
+  const auto decode = *arm64::SelectDecoder("arm64+bti+pauth");
+  const auto slot = [&](std::uint32_t transform, bool declared, bool landing) {
+    std::vector<std::uint8_t> code;
+    const auto emit = [&](std::uint32_t word) {
+      for (unsigned shift = 0; shift < 32; shift += 8)
+        code.push_back(static_cast<std::uint8_t>(word >> shift));
+    };
+    if (landing) emit(0xd503245f);  // BTI c
+    emit(0x90000010);  // ADRP X16, current page
+    emit(0xf9400e11);  // LDR X17, [X16, #24]
+    emit(0x91006210);  // ADD X16, X16, #24
+    if (transform) emit(transform);
+    emit(0xd61f0220);  // BR X17
+    auto truncated = artifact::Bytes(code).first(code.size() - 1);
+    CHECK(!abi::ProcedureLinkageSlot(truncated, 0xffc, decode, declared));
+    CHECK(!abi::ProcedureLinkageSlot(code, UINT64_MAX - 11, decode, declared));
+    return abi::ProcedureLinkageSlot(code, 0xffc, decode, declared);
+  };
+  for (bool landing : {false, true}) {
+    const auto address = landing ? 0x1018u : 24u;
+    CHECK(slot(0, false, landing) == address);
+    CHECK(slot(0xd503219f, true, landing) == address);
+    CHECK(!slot(0, true, landing));
+    CHECK(!slot(0xd503219f, false, landing));
+    CHECK(!slot(0xd50321df, true, landing));  // Different key selection
+    CHECK(!slot(0xd503211f, true, landing));  // Different operation
+    CHECK(!slot(0xd503201f, true, landing));  // Unrelated hint
+  }
+}
 
 void CallViews() {
   {
@@ -13461,6 +13494,7 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--probe-profiles")
     return ProbeProfiles();
   if (argc != 1) return 1;
+  ProcedureSlots();
   CallViews();
   for (unsigned imm = 0; imm <= 0xffff; ++imm) {
     for (const bool breakpoint : {false, true}) {

@@ -309,6 +309,8 @@ struct Parser {
     kRelrSize = 35,
     kRelr = 36,
     kRelrEntry = 37,
+    kBtiPlt = 0x70000001,
+    kPacPlt = 0x70000003,
     kAuthRelrSize = 0x70000011,
     kAuthRelr = 0x70000012,
     kAuthRelrEntry = 0x70000013,
@@ -581,7 +583,8 @@ struct Parser {
           standard_tags = true;
           if (!tags.emplace(tag, value).second) return false;
           break;
-        case 0x70000001:  // DT_AARCH64_BTI_PLT describes stubs, not writes.
+        case kBtiPlt:
+        case kPacPlt:  // PLT properties do not introduce relocation streams.
           if (value || !tags.emplace(tag, value).second) supported = false;
           break;
         case 24:  // DT_BIND_NOW
@@ -792,6 +795,8 @@ struct Parser {
       if (!PackedRela(r.Range(*offset, length)).Decode(accept) || relative_prefix) return false;
     }
     if ((relr || auth_relr) && !CheckRelr(relr, auth_relr, writable)) return false;
+    out.bti_plt = tags.contains(kBtiPlt);
+    out.module->signed_procedure_slots = tags.contains(kPacPlt);
     if (verified_symbols) out.module->import_writes.emplace(std::move(writes));
     return true;
   }

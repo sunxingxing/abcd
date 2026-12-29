@@ -28,6 +28,7 @@ struct Object {
       artifact::VirtualAddress base, unsigned stride, std::uint64_t upper) const;
   // Linked-image declarations, independent of the host and loader.
   bool bti_compatible = false;
+  bool bti_plt = false;  // Linker declaration, scoped to procedure stubs.
   bool return_address_signing = false;
   artifact::Bytes CodeAt(std::uint64_t address) const;
   const artifact::ImportWrite* ProcedureSlot(std::uint64_t address) const;
