@@ -441,6 +441,9 @@ _start:
 mov x19,x0
 svc #0
 mov x0,x19
+hvc #7
+smc #5
+svc #37
 bl helper
 ret
 .cfi_endproc
@@ -456,8 +459,12 @@ ret
           view.at("environment_boundary").at("state") == "unconstrained", item.dump());
   const auto fragment = cli_fixture::Read(std::filesystem::path(service + "-mixed") /
                                            view.at("path").get<string>());
-  Require(fragment.find("next instruction") < fragment.find("normal_resume_of(") &&
-          fragment.find("normal_resume_of(") < fragment.find("normal_return_of(") &&
+  const auto first_request = fragment.find("normal_resume_of(supervisor_call, s, immediate=0, pc=+4)");
+  const auto hypervisor = fragment.find("normal_resume_of(hypervisor_call, s, immediate=7, pc=+12)");
+  const auto monitor = fragment.find("normal_resume_of(monitor_call, s, immediate=5, pc=+16)");
+  const auto last_request = fragment.find("normal_resume_of(supervisor_call, s, immediate=37, pc=+20)");
+  Require(fragment.find("next instruction") < first_request && first_request < hypervisor &&
+          hypervisor < monitor && monitor < last_request && last_request < fragment.find("normal_return_of(") &&
           fragment.find("normal_return_of(") != string::npos, fragment);
 
   const auto name = stem + "-key";

@@ -1023,9 +1023,12 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
   result.open_control = !located || fn.fragmented_instructions ||
       (flow.has_register_jumps && resolution == CallResolution::kProvisional && !bounded) ||
       flow.has_authenticated_calls ||
-      (flow.supervisor_calls && (flow.calls.empty() || flow.started_jump_expansion));
+      (flow.supervisor_calls && flow.calls.empty());
   bool unverified_return_protocol = false;
   bool zero_target = false;
+  // The ABI's supervisor_calls flag only requests service-number analysis
+  // for SVC #0. Every environment transfer can replace the machine state.
+  bool environment_transfer = false;
   result.calls.reserve(flow.calls.size());
   ir::EffectFootprint footprint;
   // A single opaque invocation can saturate every may-effect, including
@@ -1043,6 +1046,7 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
     if (!point.operation) continue;
     const auto& op = *point.operation;
     const auto view = ProjectCall(point, i);
+    environment_transfer |= op.EnvironmentTransfer();
     if (need_effects) footprint.Include(view ? view->effects : ProjectEffects(op));
     result.has_return_site |= op.op == Op::kReturn;
     // The decoder's register-jump flag predates target convergence. Only
@@ -1144,7 +1148,8 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
     }
     result.calls.push_back(call);
   }
-  result.open_control |= result.calls.size() != flow.calls.size();
+  result.open_control |= result.calls.size() != flow.calls.size() ||
+                         (environment_transfer && flow.started_jump_expansion);
   result.reading_control_available = !result.open_control && (!prefix || has_body);
   if (bounded) {
     result.reading_control_available &= has_body && !prefix->reading_jumps.empty();
@@ -1152,9 +1157,9 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
     result.open_control = true;
   }
   result.reading_omits_handlers = fn.exceptions && result.reading_control_available;
-  result.reading_environment_boundary = flow.supervisor_calls && result.reading_control_available;
+  result.reading_environment_boundary = environment_transfer && result.reading_control_available;
   result.open_control |= unverified_return_protocol || bool(fn.exceptions) ||
-                         flow.supervisor_calls || zero_target;
+                         environment_transfer || zero_target;
   result.reads_memory = footprint.reads;
   result.writes_memory = footprint.writes;
   result.language_throw_possible = footprint.language_throw;

@@ -1937,6 +1937,13 @@ void TestOpenControlReplay() {
       const auto paired = native::VerifyOpenPaths(edges, marks, [](auto, const auto&) { return true; });
       CHECK(paired.interaction_closed == (event == Step::Boundary::kInvoke));
     }
+    for (auto op : {Op::kSupervisorCall, Op::kHypervisorCall, Op::kMonitorCall, Op::kDebugHalt}) {
+      const native::Operation request{op, 32};
+      Step witness{};
+      CHECK(!witness.MatchesBoundary(request));
+      witness.boundary = Step::Boundary::kSupervisor;
+      CHECK(witness.MatchesBoundary(request) == (op == Op::kSupervisorCall));
+    }
     CHECK(!revoked.ordered_fault_steps && !revoked.store_prefixes);
     const auto save_loop = {0xd2800021u, 0xd63f0060u, 0xa9bf7bfdu, 0x8b0000c6u,
                             0xb5ffffa2u, 0xd65f03c0u};

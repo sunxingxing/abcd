@@ -405,6 +405,22 @@ void DirectCalls() {
   CHECK(request < use && use < repeat);
   CHECK(repeat < resumed.reading.find("normal_return_of(") &&
         resumed.reading.find("site=+16") != std::string::npos);
+  // A request is a state boundary regardless of its immediate or the
+  // environment responsible for resumption. It is never a BL event.
+  const auto check_resume = [&](unsigned instruction, std::string_view event) {
+    const auto facts = prefix({0xaa0003f3, instruction, 0xaa1303e0, word, kRet});
+    CHECK(facts.summary.reading_environment_boundary && facts.summary.open_control);
+    CHECK(!facts.verification.open_requests_verified && facts.reading_inputs.empty());
+    CHECK(facts.summary.calls.size() == 1 && facts.summary.calls.front().offset == 12);
+    const auto marker = facts.reading.find(event);
+    const auto reload = facts.reading.find("s.x19", marker);
+    const auto next = facts.reading.find("normal_return_of(");
+    CHECK(marker < reload && reload < next && next != std::string::npos);
+  };
+  check_resume(0xd40004a1, "normal_resume_of(supervisor_call, s, immediate=37, pc=+4)");
+  check_resume(0xd4000022, "normal_resume_of(hypervisor_call, s, immediate=1, pc=+4)");
+  check_resume(0xd4000043, "normal_resume_of(monitor_call, s, immediate=2, pc=+4)");
+  check_resume(0xd45fffe0, "normal_resume_of(debug_halt, s, immediate=65535, pc=+4)");
   const auto zero = prefix({call_zero, kRet});
   CHECK(zero.summary.open_control && !zero.verification.open_requests_verified);
   CHECK(zero.summary.calls.size() == 1 && zero.summary.calls[0].target_register == 31);

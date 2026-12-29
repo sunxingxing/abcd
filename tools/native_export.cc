@@ -735,7 +735,7 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
   if (!out) return false;
   out << "// Reading only. State s includes registers, flags and memory.\n";
   if (reading.contains("environment_boundary"))
-    out << "// Partial paths only. After a supervisor request, continue only on resumption\n"
+    out << "// Partial paths only. After an environment request, continue only on resumption\n"
            "// at the next instruction. Registers, flags and memory come from the new state.\n";
   if (reading.contains("exception_boundary"))
     out << "// Partial normal paths only. Stop on a throw or fault.\n"

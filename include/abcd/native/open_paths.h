@@ -93,6 +93,7 @@ struct OpenStep {
     if (SynchronousTrap(op.op)) return boundary == Boundary::kTrap;
     if (op.op == Op::kBranchTargetIdentification) return boundary == Boundary::kLanding;
     if (op.op == Op::kSupervisorCall || op.op == Op::kRegionExit) return boundary == Boundary::kSupervisor;
+    if (op.EnvironmentTransfer()) return false;  // No matching request protocol yet.
     return boundary == Boundary::kLocal;
   }
 };

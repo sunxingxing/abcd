@@ -4793,15 +4793,18 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.EnvironmentTransfer()) {
-      if (state_view && !open && o.op == Op::kSupervisorCall && !o.value) {
-        emit("  s = normal_resume_of(supervisor_call, s, immediate=0, pc=+" +
-             to_string(point.Word(i) * 4) + ");\n");
-        continue;
-      }
+      // The only supported open environment request was consumed above
+      // by the dedicated supervisor protocol. A local helper cannot prove it.
+      if (open)
+        return Failure{point.Word(i) * 4, "unverified_environment_request", artifact::Stage::kRender};
       const auto method = o.op == Op::kSupervisorCall ? "supervisor_call"
                         : o.op == Op::kHypervisorCall ? "hypervisor_call"
                         : o.op == Op::kMonitorCall ? "monitor_call" : "debug_halt";
-      emit(string("  s.") + method + "(" + Constant(o.value, 32) + ");\n");
+      if (plan.reading_origins)
+        emit(string("  s = normal_resume_of(") + method + ", s, immediate=" +
+             to_string(o.value) + ", pc=+" + to_string(point.Word(i) * 4) + ");\n");
+      else
+        emit(string("  s.") + method + "(" + Constant(o.value, 32) + ");\n");
       continue;
     }
     if (o.op == Op::kSetPointerModifierMode) {
