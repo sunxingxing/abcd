@@ -88,6 +88,66 @@ Entries PartialExport(const string& cli, const string& image, const string& outp
   return entries;
 }
 
+void MixedServiceEvents(const string& cli, const string& compiler) {
+  Assemble("mixed_service", Function("mixed", "svc #37\nblr x3\nsvc #51\nret") +
+                            Function("unsupported", "svc #37\nblr x3\nhvc #1\nret"));
+  RunChecked({"aarch64-linux-gnu-ld", "-e", "mixed", "mixed_service.o", "-o", "mixed_service"});
+  const auto rows = PartialExport(cli, "mixed_service", "mixed-out");
+  Require(!rows.at("unsupported").contains("open_adapter"), "unverified hypervisor event");
+  const auto& row = rows.at("mixed");
+  Require(row.contains("open_adapter"), row.dump());
+  const auto& adapter = row.at("open_adapter");
+  const auto& proof = row.at("semantic_verification").at("call_boundary").at("modular_relation");
+  Require(adapter.at("supervisor_protocol").at("sites") == 2 && proof.at("requests") == 1 &&
+          proof.at("supervisor_sites") == 2 && proof.at("global_dispatch") == false, row.dump());
+  const auto body = Read(fs::path("mixed-out") / adapter.at("path").get<string>());
+  Write("mixed-host.cc", "using u64=unsigned long long; using u32=unsigned;\n"
+        "constexpr u64 base=" + row.at("va").dump() + "ull;\n" + R"(
+struct State { u64 x3=1, x30=5; };
+struct Env {
+  struct Reply { bool resumed; u64 destination; };
+  unsigned mode, events=0;
+  Reply supervisor_with_resume(State& s, u64 pc, unsigned immediate) {
+    if (events==0 && pc==base && immediate==37 && s.x30==5) s.x3=55;
+    else if (events!=2 || pc!=base+8 || immediate!=51 || s.x30!=99) throw 1;
+    ++events;
+    if (mode==1 && events==1) return {false,0};
+    if (mode==2 && events==3) throw 2;
+    if ((mode==3 && events==1) || (mode==4 && events==3)) return {true,123};
+    return {true,pc+4};
+  }
+  Reply call_with_resume(State& s, u64 pc, u64 target) {
+    if (events++!=1 || pc!=base+4 || target!=55 || s.x30!=base+8) throw 3;
+    s.x30=99;
+    return {true,pc+4};
+  }
+  void redirect(State&,u64 pc,u64 target) {
+    if (target!=123 || pc!=(mode==3 ? base : base+8)) throw 4;
+    events+=10;
+  }
+  void return_to(State&,u64 target) {
+    if (events++!=3 || target!=99) throw 5;
+  }
+};
+void run(State& s, Env& env) {
+)" + body + R"(
+}
+int main() {
+  constexpr unsigned expected[]={4,1,3,11,13};
+  for (unsigned mode=0;mode<5;++mode) {
+    State s;
+    Env env{mode};
+    try { run(s,env); if (mode==2) return 1; }
+    catch (int code) { if (mode!=2 || code!=2) return 2; }
+    if (env.events!=expected[mode]) return 3;
+  }
+}
+)");
+  RunChecked({"ccache",compiler,"-std=c++20","-c","mixed-host.cc","-o","mixed-host.o"});
+  RunChecked({compiler,"mixed-host.o","-o","mixed-host"});
+  RunChecked({"./mixed-host"});
+}
+
 void StructureEvents(const string& cli, const string& compiler, const string& include) {
   Assemble("groups", Function("probe", "blr x3\nld2 {v31.2s,v0.2s},[x1],#16\ndmb ishld\n"
                                       "st2 {v31.2s,v0.2s},[x2],#16\nins v0.s[1],v31.s[0]\n"
@@ -6040,6 +6100,7 @@ int main(int argc, char** argv) try {
   Profile(cli);
   LandingPolicy(cli, argv[2]);
   RebasedEvents(cli, argv[2]);
+  MixedServiceEvents(cli, argv[2]);
   StructureEvents(cli, argv[2], argv[3]);
   AtomicEvents(cli, argv[2]);
   PackedWordEvents(cli, argv[2]);

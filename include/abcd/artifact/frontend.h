@@ -774,7 +774,8 @@ struct OpenPathEvidence {
   // A loop need not have any local return. Do not infer termination.
   bool Covers(std::size_t sites) const {
     return reachable && matched == reachable && sites && requests == sites &&
-           tails <= requests && requests <= matched && returns <= matched - requests;
+           tails <= requests && requests <= matched && returns <= matched - requests &&
+           supervisor_sites <= matched - requests - returns;
   }
   // A leaf can expose non-ABI state. Require a witnessed exit and a
   // complete local relation, without importing any callee guarantees.
@@ -965,7 +966,15 @@ struct RecoveryEvidence {
     }
     result.ordinary = tails < summary.calls.size();
     const auto& paths = verification.open_paths;
-    if (!ordered || tails != paths.tails || open_body.empty() || summary.open_control ||
+    // A supervisor request has its own reply protocol. It cannot close
+    // the physical summary or participate in ordinary call dispatch.
+    const bool services = paths.supervisor_sites != 0;
+    if (services != summary.reading_environment_boundary || services != summary.open_control ||
+        (services && (!summary.reading_control_available || summary.reading_omits_handlers ||
+                      summary.incomplete_continuation || reading_window || !reading_stops.empty() ||
+                      !reading_jumps.empty() || verification.open_image_relative || binding ||
+                      paths.terminal_supervisor || !paths.interaction_closed))) return result;
+    if (!ordered || tails != paths.tails || open_body.empty() ||
         !verification.open_control_verified || !verification.open_requests_verified ||
         !verification.open_completions_verified || !paths.Covers(summary.calls.size())) return result;
     result.normal = true;
@@ -973,14 +982,15 @@ struct RecoveryEvidence {
     result.ordered_memory = ordered_memory && paths.memory_steps;
     if (!ordered_memory || paths.unresolved_local_exits) return result;
     result.terminal_faults = true;
-    result.dispatch = verification.unique_open_entry && !verification.open_image_relative && !binding;
+    result.dispatch = !services && verification.unique_open_entry && !verification.open_image_relative && !binding;
     const auto expected = result.ordinary ? OpenResumeProof::kExplicitDestination
                                           : OpenResumeProof::kTailOnly;
     if (verification.open_resume == expected) {
       result.resume = expected;
       if (bound && verification.unique_open_entry && paths.interaction_closed)
         result.maximum_bias = limit;
-      result.modular = paths.interaction_closed && (result.dispatch || result.maximum_bias.has_value());
+      result.modular = paths.interaction_closed &&
+          (result.dispatch || result.maximum_bias.has_value() || (services && verification.unique_open_entry));
     }
     return result;
   }

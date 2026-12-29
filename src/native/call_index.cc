@@ -1503,21 +1503,32 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   // Share the structural plan, but expose all machine writes to the
   // environment before introducing reading-only local substitutions.
   const bool rebased = model_ == AddressModel::kRebased;
-  if (!summary.calls.empty() && !summary.open_control &&
+  // Supervisor PCs are absolute. Only admit whole fixed functions and
+  // require a settled witness for every event before publishing the body.
+  const bool services = model_ == AddressModel::kFixed && summary.reading_environment_boundary &&
+      !functions_[index].exceptions && !evidence.reading_window && evidence.reading_jumps.empty() &&
+      evidence.reading_stops.empty() && !summary.incomplete_continuation && !flow.has_register_jumps;
+  if (!summary.calls.empty() && (!summary.open_control || services) &&
       (model_ == AddressModel::kFixed || (rebased && !functions_[index].fragmented_instructions))) {
     if (rebased) layout.open_image_function = index;
     layout.open_call_base = std::get<artifact::VirtualAddress>(functions_[index].start).value;
     OpenLowering open{functions_[index].code};
+    open.supervisor_events = services;
     auto adapter = target_.render({flow.graph, layout, flow.instructions, target_.data_order,
                                    nullptr, nullptr, &open});
-    if (auto* source = std::get_if<Source>(&adapter)) {
+    const bool control_verified = std::holds_alternative<Source>(adapter) && VerifyOpenControl(flow.graph, layout);
+    if (auto* source = std::get_if<Source>(&adapter);
+        source && (!services || (control_verified && open.paths.supervisor_sites &&
+            !open.paths.terminal_supervisor && open.paths.interaction_closed &&
+            open.requests_verified && open.completions_verified &&
+            open.resume != artifact::OpenResumeProof::kUnverified))) {
       // An unresolved register target can stop recovery before Resolve
       // checks the caller. Local path evidence alone cannot bind an entry.
       evidence.verification.unique_open_entry = OwnsEntry(index, {0, *layout.open_call_base});
       if (rebased && open.binding && open.binding->entry == *layout.open_call_base &&
           open.binding->bytes == functions_[index].code.size())
         evidence.verification.open_binding = open.binding;
-      evidence.verification.open_control_verified = VerifyOpenControl(flow.graph, layout);
+      evidence.verification.open_control_verified = control_verified;
       evidence.verification.open_requests_verified = open.requests_verified;
       evidence.verification.open_image_relative = rebased;
       if (open.requests_verified && evidence.verification.open_control_verified) {

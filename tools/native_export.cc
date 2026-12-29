@@ -1739,6 +1739,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   {"mismatch", "redirect_and_exit"}};
             const auto& prefix = facts.verification.open_entry;
             const auto& paths = facts.verification.open_paths;
+            if (paths.supervisor_sites)
+              row["open_adapter"]["supervisor_protocol"] = {
+                  {"method", "supervisor_with_resume"}, {"sites", paths.supervisor_sites},
+                  {"link", "unchanged_by_request"}, {"mismatch", "redirect_and_exit"},
+                  {"global_dispatch", false}};
             const bool related = open.normal;
             open_dispatch.Include(open, f, path, summary.calls.size());
             if (open.CanChain() && facts.verification.open_paths.tails)
@@ -1841,6 +1846,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     {"observes", {"ordered_requests", "shared_state", "return_target", "tail_transfer",
                                   "propagated_completion", "fault_pc_and_ordinal", "completed_store_prefix"}}};
                   access_preconditions(relation);
+                  if (paths.supervisor_sites) {
+                    relation["requires"].push_back("explicit_supervisor_destination_on_each_resume");
+                    relation["requires"].push_back("faithful_supervisor_redirect_handoff");
+                    relation["observes"].push_back("supervisor_pc_immediate_and_shared_state");
+                    relation["observes"].push_back("supervisor_redirect_destination");
+                  }
                   if (paths.vector_access_sites)
                     relation["observes"].push_back("vector_denial_before_effects");
                   if (paths.floating_sites)
@@ -1894,6 +1905,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                       {"steps", paths.matched}, {"requests", paths.requests},
                       {"premises_and_observations", open.ordinary ? "redirect_prefix_relation"
                                                                   : "terminal_fault_relation"}};
+                  if (paths.supervisor_sites) {
+                    boundary["modular_relation"]["supervisor_sites"] = paths.supervisor_sites;
+                    boundary["modular_relation"]["global_dispatch"] = false;
+                  }
                   if (open.maximum_bias) {
                     const auto& binding = *facts.verification.open_binding;
                     boundary["modular_relation"]["binding"] = {
