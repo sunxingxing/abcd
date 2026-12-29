@@ -1170,6 +1170,21 @@ void IndirectCalls(const string& cli) {
   // originate in a register that crossed the earlier call.
   program += Function("old_flags", "mov x19,#0\nblr x3\nmsr nzcv,x19\nb 1f\n"
                       "1: mrs x9,nzcv\nadr x8,.Lcallee\nadd x8,x8,x9\nblr x8\nret");
+  const auto spill = [&](const char* name, const char* body) {
+    program += Function(name, string("sub sp,sp,#32\n") + body +
+                        "\nldr x8,[sp]\nblr x8\nadd sp,sp,#32\nret");
+  };
+  spill("slot_fresh", "blr x3\nadr x19,.Lcallee\nstr x19,[sp]");
+  spill("slot_old", "adr x19,.Lcallee\nblr x3\nstr x19,[sp]");
+  spill("slot_join", "blr x3\ncbz x0,1f\nadr x8,.Lcallee\nstr x8,[sp]\nb 2f\n"
+                     "1: adr x9,.Lcallee\nstr x9,[sp]\n2: nop");
+  spill("slot_mixed", "adr x19,.Lcallee\nblr x3\ncbz x0,1f\nadr x8,.Lcallee\nstr x8,[sp]\nb 2f\n"
+                      "1: str x19,[sp]\n2: nop");
+  spill("slot_replaced", "adr x19,.Lcallee\nblr x3\nstr x19,[sp]\nadr x8,.Lcallee\nstr x8,[sp]");
+  spill("slot_partial", "blr x3\nadr x8,.Lcallee\nstr x8,[sp]\nstr w9,[sp,#4]");
+  spill("slot_call", "adr x8,.Lcallee\nstr x8,[sp]\nblr x3");
+  spill("slot_alias", "add x19,sp,#16\nblr x3\nadr x8,.Lcallee\nstr x8,[sp]\nstr x9,[x19]");
+  spill("slot_disjoint", "adr x19,.Lcallee\nblr x3\nadr x8,.Lcallee\nstr x8,[sp]\nstr x19,[sp,#8]");
   for (const auto& test : cases) {
     program += Function(test.name, test.compare + " x0,x1\nb.ne 1f\nstp x19,x30,[sp,#-16]!\n"
                         "adr x19,.Lcallee\ncsel x8,x19,x1,cs\nblr x8\nldp " +
@@ -1181,7 +1196,7 @@ void IndirectCalls(const string& cli) {
     for (const string image : {"paths.o", "paths"}) {
       const auto output = (big ? "paths-be-" : "paths-le-") + image;
       const auto entries = PartialExport(cli, image, output);
-      Require(entries.size() == 21 + std::size(cases), output + ": unexpected symbol set");
+      Require(entries.size() == 30 + std::size(cases), output + ": unexpected symbol set");
       Require(entries.at("leaf").contains("source"), output + ": missing leaf source");
       const auto conditional = [&](const Json& edge, unsigned reg) {
         Require(edge.at("target_register") == reg && edge.at("target_source") == "indirect" &&
@@ -1225,6 +1240,12 @@ void IndirectCalls(const string& cli) {
       conditional(site("inherited", 1), 8);
       local(site("loop_reload", 0), 19);
       conditional(site("loop_copy", 0), 8);
+      for (auto name : {"slot_fresh", "slot_join", "slot_replaced", "slot_disjoint"})
+        local(site(name, 1), 8);
+      for (auto name : {"slot_old", "slot_mixed", "slot_alias"})
+        conditional(site(name, 1), 8);
+      for (auto name : {"slot_partial", "slot_call"})
+        Require(site(name, 1).at("transfer_resolution") == "unknown", site(name, 1).dump());
       local(site("offset_local", 1), 8);
       conditional(site("offset_old", 1), 8);
       local(site("offset_join", 1), 8);

@@ -281,6 +281,11 @@ struct Definition {
   bool reload : 1 = false;
   bool needs_preservation_check : 1 = false;
   bool scalar_expression : 1 = false;
+  bool CarriesTargetProof() const {
+    // A full direct-SP reload has exactly the stored value and SP as
+    // inputs. Indirect bases need a separate address identity proof.
+    return site == SIZE_MAX || scalar_expression || (reload && input_count == 2);
+  }
   std::uint8_t input_count =
       0;  // Explicit operands only, excluding prior NZCV.
   // A physical site survives projection into the address plan without
@@ -914,7 +919,7 @@ class RegisterValues {
  public:
   RegisterValues(RegisterProjection flow, const RegisterRoles& roles,
                  std::optional<CallDomain> calls)
-      : flow_(flow), roles_(roles), calls_(calls) {}
+      : flow_(flow), roles_(roles), calls_(calls), dependent_stores_(&memory_) {}
 
   std::vector<ScalarBinding> BindJoins(std::span<const LocalRow> locals, std::uint32_t candidates,
                                        std::span<const ScalarCall> tails,
@@ -1015,7 +1020,7 @@ class RegisterValues {
     const auto register_count = values_.size();
     const auto register_uses = uses_.size();
     const auto aliases = ResolveAliases();
-    SealSpills(aliases);
+    SealSpills(aliases, &pending);
     std::pmr::vector<std::uint64_t> masks(&memory_);
     Solve(masks, std::move(pending));
     RegisterFacts result;
@@ -1591,6 +1596,18 @@ class RegisterValues {
     return op.displacement;
   }
 
+  // A register-based store may only be disjoint under the preservation
+  // premise. A later full SP write supersedes it for that interval alone.
+  struct SpillState : detail::FrameDefinitions {
+    using FrameDefinitions::FrameDefinitions;
+    std::size_t last_indirect = SIZE_MAX;
+
+    void Record(ir::MemoryRange range, Id source, std::size_t site, bool direct) {
+      if (!direct || site >= absent) last_indirect = site;
+      Store(range, source, SiteId(site));
+    }
+  };
+
   struct SpillEvent {
     std::size_t site;
     Id block;
@@ -1728,9 +1745,23 @@ class RegisterValues {
     slots.Barrier();
   }
 
+  // Check the occurrence, not just its SSA value. An unchanged register
+  // can be stored both before and after a call with the same definition ID.
+  void CheckSpillInput(const SpillState& slots, Id store, Id consumer,
+                       std::pmr::vector<Id>& pending) {
+    if (!target_spills_ || values_[consumer].needs_preservation_check) return;
+    const bool inherited = store == absent;
+    if ((slots.last_indirect != SIZE_MAX && (inherited || store <= slots.last_indirect)) ||
+        (!inherited && !dependent_stores_.empty() && dependent_stores_[store])) {
+      values_[consumer].needs_preservation_check = true;
+      pending.push_back(consumer);
+    }
+  }
+
   // Reserve a normal-edge value dependency only. Both physical accesses
   // stay in the effect stream, including a load that can fault.
-  bool LiftSpill(Id block, std::size_t site, const Operation& op) {
+  bool LiftSpill(Id block, std::size_t site, const Operation& op, std::size_t resumed,
+                 std::pmr::vector<Id>& pending) {
     const bool barrier = op.op == Op::kCall || op.UnknownStorageEffect() ||
                          op.AdjustsStack() || (op.memory.stack && op.memory.Writeback());
     if (barrier || !SpillOperand(op) ||
@@ -1746,6 +1777,10 @@ class RegisterValues {
     const Id base = op.memory.stack ? zero : ReadValue(block, op.left);
     const Id stack = op.memory.stack ? zero : ReadValue(block, stack_pointer);
     const Id input = store ? ReadValue(block, op.dst) : unknown;
+    if (store && target_spills_ && op.memory.stack && !IndependentInput(input, resumed)) {
+      if (dependent_stores_.empty()) dependent_stores_.resize(flow_.graph.size());
+      dependent_stores_[site] = true;
+    }
     if (cross_spills_) {
       SpillEvent event{site, block, store ? input : Reload(block, site, unknown), base, stack};
       if (store && flow_.track_inputs && input != unknown) {
@@ -1761,7 +1796,7 @@ class RegisterValues {
       return false;
     }
     if (store) {
-      if (flow_.leaders == 1) local_spills_.Store(*range, input, SiteId(site));
+      if (flow_.leaders == 1) local_spills_.Record(*range, input, site, op.memory.stack);
       if (flow_.track_inputs && input != unknown)
         reads_.push_back({site, input, Purpose::kStoredInput});
       return false;
@@ -1774,7 +1809,9 @@ class RegisterValues {
       ObserveReload(site, unknown, origin);
       return false;
     }
-    ObserveReload(site, Reload(block, site, source), origin);
+    const auto value = Reload(block, site, source);
+    CheckSpillInput(local_spills_, origin.definition, value, pending);
+    ObserveReload(site, value, origin);
     return true;
   }
 
@@ -1864,7 +1901,7 @@ class RegisterValues {
     uses_.resize(register_uses);
     calls_->conditional_forwarding = true;
     std::pmr::vector<Id> changed(&memory_);
-    SealSpills(aliases, &changed);
+    SealSpills(aliases, nullptr, &changed);
     if (changed.empty()) return;
     if (!masks.empty()) masks.resize(values_.size());
     Solve(masks, std::pmr::vector<Id>(&memory_), changed, requests);
@@ -1897,9 +1934,10 @@ class RegisterValues {
   // Seal only those entry intervals actually demanded by a reload. A
   // successor sees the predecessor's final state, whereas the reload's own
   // operand is bound before any later write in the same block.
-  void SealSpills(std::span<const Alias> aliases, std::pmr::vector<Id>* changed = nullptr) {
+  void SealSpills(std::span<const Alias> aliases, std::pmr::vector<Id>* pending,
+                  std::pmr::vector<Id>* changed = nullptr) {
     if (spill_events_.empty()) return;
-    std::pmr::map<Id, detail::FrameDefinitions> exits(&memory_);
+    std::pmr::map<Id, SpillState> exits(&memory_);
     using Key = std::tuple<Id, std::int64_t, std::int64_t>;
     std::pmr::map<Key, Id> entries(&memory_);
     struct Demand {
@@ -1911,9 +1949,11 @@ class RegisterValues {
     // Only slot Phi definitions are allocated until sealing completes.
     // Their dense suffix gives each requested row a stable local index.
     const auto first_phi = static_cast<Id>(values_.size());
-    const auto lookup = [&](Id block, ir::MemoryRange range, Origin& origin) -> Id {
+    const auto lookup = [&](Id block, ir::MemoryRange range, Origin& origin, Id consumer) -> Id {
       if (const auto it = exits.find(block); it != exits.end()) {
-        if (auto value = it->second.Lookup(range, &origin.definition)) return *value;
+        const auto value = it->second.Lookup(range, &origin.definition);
+        if (pending) CheckSpillInput(it->second, origin.definition, consumer, *pending);
+        if (value) return *value;
       }
       if (!block || first_[block] == absent) return unknown;
       auto [it, fresh] = entries.try_emplace(Key{block, range.begin, range.end});
@@ -1944,12 +1984,12 @@ class RegisterValues {
           writes().Barrier();
           continue;
         }
-        writes().Store(*range, event.value, SiteId(event.site));
+        writes().Record(*range, event.value, event.site, op.memory.stack);
         if (event.read != SIZE_MAX) reads_[event.read].value = event.value;
       } else if (range) {
         const auto operand = values_[event.value].first_use;
         Origin origin;
-        const auto source = lookup(event.block, *range, origin);
+        const auto source = lookup(event.block, *range, origin, event.value);
         // Recycled slot Phi IDs may stand for entirely different inputs.
         if (!changed) ObserveReload(event.site, event.value, origin);
         else if (source != uses_[operand].definition || source >= first_phi)
@@ -1967,7 +2007,7 @@ class RegisterValues {
         if (uses_.size() >= absent)
           throw std::length_error("register use overflow");
         Origin origin;
-        const auto source = lookup(incoming_[e].edge.source.value, range, origin);
+        const auto source = lookup(incoming_[e].edge.source.value, range, origin, consumer);
         uses_.push_back({source, consumer});
         if (!changed && !frame_reloads_.empty()) frame_inputs_.push_back(origin);
       }
@@ -1982,7 +2022,7 @@ class RegisterValues {
   // Address-domain eligibility is checked on the converged fact at export.
   bool IndependentInput(Id value, std::size_t resumed) const {
     const auto& node = values_[value];
-    if (node.site != SIZE_MAX) return node.scalar_expression && value >= resumed;
+    if (node.site != SIZE_MAX) return node.CarriesTargetProof() && value >= resumed;
     if (node.fact.kind == Kind::kPending) return resumed == 0;
     return value >= resumed && (node.fact.kind == Kind::kExact || node.fact.kind == Kind::kRelative);
   }
@@ -2074,7 +2114,8 @@ class RegisterValues {
           if (op.memory.Indexed())
             reads_.push_back({i, ReadValue(block, op.right), Purpose::kPointerIndex});
         }
-        if ((flow_.TrackExpressions() || target_spills_) && LiftSpill(block, i, op)) return;
+        if ((flow_.TrackExpressions() || target_spills_) &&
+            LiftSpill(block, i, op, resumed, pending)) return;
         if (pointer) {
           Slot(block, op.dst) = Define({0, Kind::kUnknown}, i);
           return;
@@ -2766,8 +2807,7 @@ class RegisterValues {
       pending.pop_back();
       for (auto id : users.Users(source)) {
         auto& node = values_[id];
-        if (node.needs_preservation_check || (node.site != SIZE_MAX && !node.scalar_expression))
-          continue;
+        if (node.needs_preservation_check || !node.CarriesTargetProof()) continue;
         node.needs_preservation_check = true;
         pending.push_back(id);
       }
@@ -2870,7 +2910,8 @@ class RegisterValues {
   bool call_blocked_spills_ = false;
   // Conservative for the entire conditional spill replay, including joins.
   bool ignored_field_store_ = false;
-  detail::FrameDefinitions local_spills_{memory_};
+  SpillState local_spills_{memory_};
+  std::pmr::vector<bool> dependent_stores_;
   std::pmr::vector<SpillEvent> spill_events_{&memory_};
   std::pmr::vector<ReloadSite> frame_reloads_{&memory_};
   std::pmr::vector<ir::PhiRow> frame_joins_{&memory_};
