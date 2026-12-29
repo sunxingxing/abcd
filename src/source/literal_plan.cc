@@ -1432,6 +1432,14 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
         const analysis::UseId rhs{definition.first_use.value + ordinal};
         const auto operand = path.Resolve(graph.uses[rhs.value].operand);
         const auto* value = std::get_if<analysis::ValueId>(&operand);
+        // A Phi after allocation has no producer operation to nest. Keep its
+        // write at the original commit, then independently verify staged
+        // ownership, path ordering and visibility on the rebuilt plan.
+        if (staging && value && std::holds_alternative<analysis::PhiDefinition>(graph.values[value->value].origin) &&
+            !path.Available(*value, graph.ops[object.allocation.value])) {
+          staging->Preserve(object.allocation, graph.ops.size());
+          continue;
+        }
         const auto* result = value ? std::get_if<analysis::OpResult>(&graph.values[value->value].origin) : nullptr;
         if (!result || !(Aggregate(graph.ops[result->op.value].operation) || LiteralExpression(graph, graph.ops[result->op.value], result->op.value, guards, contract,
             ordinal == StoredOrdinal(definition))) ||

@@ -2879,7 +2879,9 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
     return check == Check::kAwaitLayout || check == Check::kDelegateCleanup;
   };
   const bool synchronous = execution == GeneratorExecution::kSynchronous;
-  if (synchronous && (failed->cause != Check::kStateDefinition || !state_copies ||
+  const bool split_protocol = synchronous &&
+      (failed->cause == Check::kYield || failed->cause == Check::kResumeDispatch);
+  if (synchronous && !split_protocol && (failed->cause != Check::kStateDefinition || !state_copies ||
       !std::ranges::any_of(state_copies->removed, [](auto removed) { return removed != 0; }))) return first;
   const bool await_layout = needs_await_branches(failed->cause);
   if (!synchronous && !await_layout && failed->cause != Check::kResumePrefix && failed->cause != Check::kCompletionCatch)
@@ -2890,6 +2892,7 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
     std::vector<abc::CodeOffset> redundant;
     auto compacted = await_layout ? NormalizeAwaitBranches(body, profile, frame.registers)
                                   : [&]() -> std::optional<CoroutineLayout> {
+      if (split_protocol) return NormalizeGeneratorCopies(body, profile, frame.registers);
       if (synchronous) return RewriteStateCopies(body, profile, *state_copies);
       const auto create = std::ranges::find_if(code, [](const auto& site) {
         return Op(site, Opcode::kCREATEASYNCGENERATOROBJ_V8);

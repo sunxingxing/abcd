@@ -1,5 +1,17 @@
 # Literal Initialization
 
+## Late Phi inputs
+
+A property value merged after allocation has no producing operation that can
+be nested at the allocation. For each direct input, resolve its existing SSA
+alias and ask the shared dominance view about availability at allocation.
+If a Phi is unavailable there, request statement placement for the object
+or array. Propagate through enclosing owners with the existing staging pass.
+The fresh plan must still validate ownership, commits, observations and
+exception order. Independent verification rejects an expression plan that
+reads the same Phi too early. Exercise both forwarded and copied inputs,
+including cases where the merge dominates allocation.
+
 ## Nested literal layout and grammar
 
 Rule 144 prints a literal over multiple lines when one of its own values is a

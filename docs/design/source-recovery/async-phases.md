@@ -1,5 +1,23 @@
 # Async Protocol and Exception Phases
 
+## Shared coroutine copy proof
+
+1. Protocol recognition. Synchronous generators can contain register moves
+   between iterator-result construction and suspension, and inside dispatch.
+   Keep the ordinary reader first. After a yield or resume-dispatch refusal,
+   select scalar register moves and reuse the await copy proof. Adjacency or
+   matching register names alone cannot justify removal.
+2. Dependencies. Establish equality on the unchanged register flow, including
+   incoming exception and resume paths. A missing proof leaves the move in
+   place. Use the common coroutine layout to rebase branch targets, handlers
+   and source offsets. Re-run the full generator protocol verifier and map
+   all published sites and failures back to original PCs. No successful
+   normalization or semantic evidence is cached across layouts.
+3. Counterexamples. A second copy with an unchanged source and destination
+   must preserve the clean generator's source. A changed source must not
+   disappear. Test both across the supported ABC profiles. Erased definitions
+   reaching live reads and unproved return cleanups remain independent gates.
+
 This is the first prerequisite slice of T09/T10, brought forward for ISA group
 1. It does not certify async source recovery or complete that group. Reference:
 the revisions pinned in `docs/reference/openharmony-v7.0-release.lock.json`.

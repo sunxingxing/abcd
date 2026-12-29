@@ -92,6 +92,7 @@ struct ResumeEncoding {
   bool cell_from_entry_local = false;
   bool transport_state = false;
   bool nested_state_copy = false;
+  bool split_yield = false;
 };
 enum class YieldFinalizer { kPreserve, kReturn, kThrow, kDifferentCallee, kDifferentInput, kBodyYield, kSharedBodyYield, kInjectedReturn, kInjectedDifferentCallee, kInjectedCellRead, kInjectedUncaught, kInjectedConditional, kInjectedConditionalUncaught, kInjectedSuspend, kInjectedSuspendUncaught };
 enum class YieldOverride { kNone, kReturn, kThrow };
@@ -109,7 +110,7 @@ enum class ChildShape {
   kAsyncGeneratorYieldAwait, kAsyncGeneratorYieldAwaitCatch
 };
 enum class MissingCell { kNone, kRead, kWrite, kHoleWriter, kHoleSetter, kAwaitState,
-                         kYieldState, kYieldDone, kYieldReturn, kYieldEntry, kYieldDoneStoreEntry, kYieldCreateEntry, kYieldCleanup,
+                         kYieldState, kYieldDone, kYieldChangedCopy, kYieldReturn, kYieldEntry, kYieldDoneStoreEntry, kYieldCreateEntry, kYieldCleanup,
                          kYieldCatchResult, kYieldCatchMode, kYieldCatchBoundary, kYieldCatchEntry,
                          kYieldPreludeCall, kYieldPreludeEarlyCall, kYieldPreludeBypassEnvironment,
                          kYieldPreludeState, kYieldPreludeLocal, kYieldPreludeEntry,
@@ -860,8 +861,13 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
           Op(missing == MissingCell::kYieldDone ? abc::Opcode::kLDTRUE : abc::Opcode::kLDFALSE)});
       const auto done_store = code.size();
       code.insert(code.end(), {Op(abc::Opcode::kSTA_V8), done});
+      if (resume_encoding.split_yield)
+        code.insert(code.end(), {Op(abc::Opcode::kMOV_V8_V8), mode, done});
       generator_yield_pc = static_cast<std::uint32_t>(code.size());
       code.insert(code.end(), {Op(abc::Opcode::kCREATEITERRESULTOBJ_V8_V8), value, done});
+      if (resume_encoding.split_yield)
+        code.insert(code.end(), {Op(abc::Opcode::kMOV_V8_V8), mode,
+            missing == MissingCell::kYieldChangedCopy ? value : done});
       if (!first_yield_pc) {
         first_yield_pc = generator_yield_pc;
         // suspend(2), lda(2), resume(1), sta(2), lda(2) precede mode.
@@ -1603,6 +1609,17 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
 }
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc == 1) {
+    for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {
+      const auto split = [&](MissingCell missing) {
+        return Emit(profile, ParentShape::kNormal, ChildShape::kYieldCapture, missing,
+            false, 1, CopyEncoding::kV8, 1, YieldFinalizer::kPreserve, {.split_yield = true});
+      };
+      const auto clean = Emit(profile, ParentShape::kNormal, ChildShape::kYieldCapture);
+      test::Check(!clean.empty() && split(MissingCell::kNone) == clean);
+      test::Check(split(MissingCell::kYieldChangedCopy).empty());
+    }
+  }
   if (argc == 3 && std::string_view(argv[1]) == "--delegate-return-ports") {
     test::PrintDelegateReturnPorts(argv[2]);
     return 0;

@@ -918,13 +918,16 @@ std::optional<CoroutineLayout> DropEmptyTries(const abc::MethodBody& body, abc::
 // Only sites that can disrupt the existing protocol reader are candidates.
 // Their erasure depends solely on the all-path register equality proof, not
 // on adjacency to the await, spill slots, or the enclosing source construct.
-std::optional<CoroutineLayout> RemoveAwaitSpills(const abc::MethodBody& body, abc::ProfileId profile,
-                                           std::uint32_t registers) {
-  const auto selected = SelectAwaitCopies(body, registers);
+std::optional<CoroutineLayout> RemoveProvedCopies(const abc::MethodBody& body, abc::ProfileId profile,
+    std::uint32_t registers, std::span<const std::uint8_t> selected) {
   if (selected.empty()) return std::nullopt;
   const auto removed = ProveRedundantRegisterCopies(body, profile, registers, selected);
   if (std::ranges::none_of(removed, [](auto copy) { return copy != 0; })) return std::nullopt;
   return Rebuild(body, removed, {}, profile, [](abc::BodyInstruction&) { return true; });
+}
+std::optional<CoroutineLayout> RemoveAwaitSpills(const abc::MethodBody& body, abc::ProfileId profile,
+                                           std::uint32_t registers) {
+  return RemoveProvedCopies(body, profile, registers, SelectAwaitCopies(body, registers));
 }
 // Spills between a resolve and its return are dead: nothing after them can
 // throw or read a register, so no handler or later code observes them.
@@ -1180,6 +1183,19 @@ std::optional<CoroutineLayout> NormalizeAwaitBranches(const abc::MethodBody& bod
     }
     return true;
   });
+}
+
+std::optional<CoroutineLayout> NormalizeGeneratorCopies(const abc::MethodBody& body,
+    abc::ProfileId profile, std::uint32_t registers) {
+  // Repeated allocator moves may split every step, including the mode
+  // comparison and its branch. A move is only a candidate, never a proof.
+  std::vector<std::uint8_t> selected;
+  for (std::size_t i = 0; i < body.instructions.size(); ++i) {
+    if (!RegisterMove(body.instructions[i], registers)) continue;
+    if (selected.empty()) selected.resize(body.instructions.size());
+    selected[i] = 1;
+  }
+  return RemoveProvedCopies(body, profile, registers, selected);
 }
 
 std::optional<CoroutineLayout> RewriteStateCopies(const abc::MethodBody& body,

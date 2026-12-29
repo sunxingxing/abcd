@@ -29,6 +29,10 @@ struct CoroutineLayout {
 // handler rebasing. Caller must still verify the full completion protocol.
 std::optional<CoroutineLayout> RewriteStateCopies(const abc::MethodBody&,
     abc::ProfileId, const AsyncStateCopies&);
+// Retry a disrupted synchronous protocol only with copies proved redundant
+// on the original control flow. The caller rechecks the entire handshake.
+std::optional<CoroutineLayout> NormalizeGeneratorCopies(const abc::MethodBody&,
+    abc::ProfileId, std::uint32_t registers);
 // Apply the shared rejection-path and continuation-edge proof. The caller
 // still verifies the resulting full await protocol and publication boundary.
 std::optional<CoroutineLayout> NormalizeAwaitBranches(const abc::MethodBody&,
