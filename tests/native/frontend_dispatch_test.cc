@@ -1662,6 +1662,8 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("length_product", "add w4,w1,w1,lsl #1\nubfiz x1,x4,#4,#32\nblr x3\nret") +
       Function("wide_product", "add x4,x1,x1,lsl #1\nlsl x1,x4,#4\nblr x3\nret") +
       Function("reply_compare", "blr x3\ncmp w21,#8\nb.hs 1f\nmov w0,w21\n1: ret") +
+      Function("guarded_merge", "blr x3\ncbz w0,1f\nblr x4\n1: cbz w1,2f\nadd w20,w20,#7\n2: ret") +
+      Function("guarded_unknown", "cbz w0,1f\nblr x4\n1: cbz w1,2f\nadd w20,w20,#7\n2: ret") +
       Function("guarded_update", "1: blr x3\ncbz w0,2f\nadd w20,w20,#7\nsub x21,x21,x4\ncbnz w1,1b\nret\n2: mov w1,#0\nret") +
       Function("reply_update", "1: blr x3\nadd w20,w20,#7\nsub x21,x21,x4\ncbnz w0,1b\nret") +
       Function("update_argument", "mov w20,#11\n1: mov w1,w20\nblr x3\nadd w20,w20,#7\ncbnz w0,1b\nret") +
@@ -2481,6 +2483,12 @@ int main() {
   RunChecked({compiler, "length.o", "-o", "length"});
   RunChecked({"./length"});
   const auto comparison = read_view("reply_compare");
+  const auto merge_update = read_view("guarded_merge");
+  Require(merge_update.find("u32(joined_x20_") != string::npos &&
+          merge_update.find("x20_after_call") == string::npos, merge_update);
+  const auto bypass_update = read_view("guarded_unknown");
+  Require(bypass_update.find("joined_x20_") == string::npos &&
+          bypass_update.find("x20_after_call") == string::npos, bypass_update);
   const auto guarded = read_view("guarded_update");
   Require(guarded.find("u32(x20_after_call1) + 7u") != string::npos &&
           guarded.find("x21_after_call1 - s.x4") != string::npos, guarded);
@@ -2627,7 +2635,15 @@ using u32 = unsigned;
 using u64 = unsigned long long;
 struct State { u64 x0=0, x1=1, x3=7, x4=8, x20=31, x21=42, x30=9; };
 static unsigned visits, returns, mode;
+static bool merge;
 State normal_return_of(u64 target, State s, unsigned at) {
+  if (merge) {
+    const bool second = ++visits == 2;
+    if (visits > 2 || at != (second ? 8u : 0u) || target != (second ? 8u : 7u)) throw 7;
+    if (second && mode == 4) throw 8;
+    s.x20 = second ? 0x200000004ull : 0x1ffffffffull;
+    return s;
+  }
   if (target != 7 || at != 0 || ++visits > 2) throw 1;
   if (visits == 1) {
     s.x0 = 1; s.x20 = ~0ull; s.x21 = 1; s.x4 = 3;
@@ -2639,6 +2655,11 @@ State normal_return_of(u64 target, State s, unsigned at) {
   return s;
 }
 void return_to(u64 target, State s) {
+  if (merge) {
+    const u64 reply = s.x0 ? 0x200000004ull : 0x1ffffffffull;
+    if (target != 9 || ++returns != 1 || s.x20 != (s.x1 ? u32(reply + 7) : reply)) throw 9;
+    throw 0;
+  }
   if (target != 9 || visits != 2 || ++returns != 1 ||
       s.x20 != (mode ? 9ull : 0xabcd00000002ull) || s.x21 != (mode ? 64u : 81u)) throw 4;
   // return_to ends the current path even when nested in a loop.
@@ -2646,13 +2667,27 @@ void return_to(u64 target, State s) {
 }
 void run(State s) {
   unsigned site;
+  if (merge) {
+)" + merge_update + R"(
+  } else {
 )" + guarded + R"(
+  }
 }
 int main() {
   for (; mode < 3; ++mode) {
     visits = returns = 0;
     try { run({}); return 5; } catch (int e) {
       if (visits != 2 || (mode == 2 ? e != 3 || returns : e != 0 || returns != 1)) return 6;
+    }
+  }
+  merge = true;
+  for (mode = 0; mode < 5; ++mode) {
+    visits = returns = 0;
+    State s;
+    s.x0 = (mode & 1) || mode == 4;
+    s.x1 = mode & 2;
+    try { run(s); return 10; } catch (int e) {
+      if (visits != 1 + s.x0 || (mode == 4 ? e != 8 || returns : e || returns != 1)) return 11;
     }
   }
 }

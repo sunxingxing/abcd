@@ -2965,6 +2965,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     bool result_input : 1 = false;
     bool joined_reply : 1 = false;
     bool update_input : 1 = false;
+    bool joined_update : 1 = false;
     bool other_writer : 1 = false;
     bool loop_response : 1 = false;
     bool copy_writer : 1 = false;
@@ -3564,7 +3565,13 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // edge. Mixed writers and unknown inputs cannot supply this proof.
       if (origins && observations && binding.left > zero && UpdatesLeftOperand(op)) {
         const auto source = unique(components.Origin(binding.left));
-        if (source != absent && info[source].auxiliary_response) {
+        // Distinct calls can meet before a guard or a loop header.
+        // Prove the class of every incoming definition, not equality
+        // of the returned values. Each normal edge writes its own value.
+        const bool joined = source == absent && info[binding.left].count &&
+                            responses(components.Origin(binding.left)) != absent;
+        if (joined || (source != absent && info[source].auxiliary_response)) {
+          web(binding.left).joined_update |= joined;
           web(binding.left).forwarded = true;
           // Join the *updated* value with its initializer, never the reply.
           // The consuming move can precede this update in a loop header.
@@ -3764,7 +3771,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         const bool previous = group.response_seen;
         group.response_seen = true;
         if (previous && info[output.definition].join_candidate && !group.concrete_writer &&
-            (group.target_read || group.base_read || group.repeated_read)) {
+            (group.target_read || group.base_read || group.repeated_read || group.joined_update)) {
           group.storage = Storage::kMirrored;
           continue;
         }
@@ -4770,7 +4777,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   const auto indirect_targets = flow.calls.size() > 1 ? consumed : 0u;
   if (local_inputs) consumed |= convention.inputs;
   std::uint32_t seen_bases = 0, observed_bases = 0, forwarded = 0;
-  std::uint32_t repeated_reads = 0, response_operands = 0;
+  std::uint32_t repeated_reads = 0, response_operands = 0, updates = 0;
   std::uint32_t wide_loads = 0;
   std::uint32_t slot_loads = 0;
   std::uint32_t literal_writers = 0, result_copies = 0;
@@ -4936,7 +4943,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     // Reuse the validated operand mask. Only a reaching SSA definition
     // can later nominate an observation for a particular call slot.
     if (layout && layout->reading_origins && UpdatesLeftOperand(op))
-      response_operands |= bit & operands;
+      updates |= bit & operands;
     if (op.op == Op::kConstant) literal_writers |= bit;
     if (local_inputs && !op.flags && (bit & convention.inputs)) forwarded |= operands;
     if ((indirect_targets || (layout && layout->reading_origins)) &&
@@ -5028,7 +5035,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     const auto carried = spans_call ? full_copies & (target_registers | argument_sources) : 0u;
     // Each extra observed register costs a definition at every call.
     // A second call can provide the alternate value instead of a literal.
-    observations = (observed_bases | forwarded | repeated_reads | response_operands |
+    observations = (observed_bases | forwarded | repeated_reads | response_operands | updates |
                     (flow.calls.size() > 1 && flow.leaders > 1 ? result_copies : literal_writers & result_copies) |
                     boundary | carried | (scaled_words & stored_words)) &
                    roles.PreservedMask() & ~primary;
@@ -5057,7 +5064,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                                    convention, plan, mode, replaced ? tails : tails.first(0),
                                    state_calls, layout, transfer, observations,
                                    spans_call ? full_copies & observations : 0u,
-                                   observations & (target_registers | seen_bases | repeated_reads),
+                                   observations & (target_registers | seen_bases | repeated_reads | updates),
                                    (observations & (scaled_words | copied_registers) & stored_words) != 0,
                                    flow.calls.empty() && has_backedge && has_guest_memory);
   // With only the primary result mutable, untouched outputs on bypass
