@@ -87,6 +87,9 @@ enum class ExceptionDecision { kPropagate, kCleanup, kCatch, kUnknown };
 struct ExceptionSelection {
   ExceptionDecision decision;
   std::uint64_t selector = 0;
+  // Function-relative, only set when the table selects a local action.
+  // This does not establish an unwind frame or authorize execution.
+  std::uint64_t landing_offset = 0;
 };
 // Offsets are relative to the caller's canonical frame address. Register
 // numbers belong to the target ABI, never to the decoder's operand IDs.
@@ -123,11 +126,20 @@ struct ExceptionTable {
   template <class Match>
   ExceptionSelection Select(const ExceptionRoute& route, Match match,
                             bool forced = false) const {
+    if (!verified) return {ExceptionDecision::kUnknown};
+    return SelectVerified(actions, route.target, route.action, match, forced);
+  }
+
+  // Also used by exported, immutable action programs. The caller binds a
+  // verified route at an exact ordinary call site. A gap is not propagation.
+  template <class Match>
+  static ExceptionSelection SelectVerified(std::span<const ExceptionAction> actions,
+                                           std::uint64_t landing, std::size_t head,
+                                           Match&& match, bool forced) {
     using enum ExceptionDecision;
-    if (!verified) return {kUnknown};
-    if (!route.target) return {kPropagate};
-    bool cleanup = !route.action;
-    for (auto id = route.action; id;) {
+    if (!landing) return {head ? kUnknown : kPropagate};
+    bool cleanup = !head;
+    for (auto id = head; id;) {
       if (id > actions.size()) return {kUnknown};
       const auto& item = actions[id - 1];
       if (item.next >= id || item.kind == HandlerKind::kSpecification) return {kUnknown};
@@ -142,9 +154,9 @@ struct ExceptionTable {
         if (!matches) return {kUnknown, item.selector};
         if (!*matches) continue;
       }
-      return {kCatch, item.selector};
+      return {kCatch, item.selector, landing};
     }
-    return {cleanup ? kCleanup : kPropagate};
+    return {cleanup ? kCleanup : kPropagate, 0, cleanup ? landing : 0};
   }
 };
 struct Function {

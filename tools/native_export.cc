@@ -1281,6 +1281,57 @@ std::string_view ActionName(artifact::HandlerKind kind) {
   return "unknown";
 }
 
+// Serialize only the site-to-action bindings. The runtime and the engine
+// share the action interpreter, including its unknown and forced outcomes.
+struct SelectionProgram {
+  std::string normal, landing;
+  std::size_t sites = 0;
+
+  void Include(const artifact::ReadingCall& call, const artifact::ExceptionRoute* route,
+               bool from_landing) {
+    if (!route) return;
+    auto& cases = from_landing ? landing : normal;
+    cases += "    case " + std::to_string(call.offset) + "ull: return ExceptionTable::SelectVerified(actions, " +
+             std::to_string(route->target) + "ull, " + std::to_string(route->action) + ", match, forced);\n";
+    ++sites;
+  }
+
+  std::string Render(std::span<const artifact::ExceptionAction> actions) const {
+    std::string body =
+        "// Include abcd/artifact/image.h before this function.\n"
+        "// Body returning abcd::artifact::ExceptionSelection for a language unwind.\n"
+        "// Inputs: uint64_t call_offset, bool from_landing, bool forced, match(action) -> optional<bool>.\n"
+        "// Addresses are linked image coordinates. The host binds the image and resolves type slots.\n"
+        "// Selection only. Do not enter a handler without a separate frame and execution proof.\n"
+        "  using namespace abcd::artifact;\n";
+    if (actions.empty()) {
+      body += "  constexpr std::span<const ExceptionAction> actions{};\n";
+    } else {
+      body += "  static constexpr ExceptionAction actions[] = {\n";
+      for (const auto& item : actions) {
+        using enum artifact::HandlerKind;
+        const char* kind = nullptr;
+        switch (item.kind) {
+          case kCleanup: kind = "kCleanup"; break;
+          case kCatchAll: kind = "kCatchAll"; break;
+          case kDirect: kind = "kDirect"; break;
+          case kIndirect: kind = "kIndirect"; break;
+          case kSpecification: return {};
+        }
+        body += "    {" + std::to_string(item.selector) + "ull, " + std::to_string(item.next) +
+                ", HandlerKind::" + kind + ", " + std::to_string(item.address) + "ull, " +
+                (item.requires_matching ? "true" : "false") + "},\n";
+      }
+      body += "  };\n";
+    }
+    body += "  if (from_landing) {\n    switch (call_offset) {\n" + landing +
+            "    default: return {ExceptionDecision::kUnknown};\n    }\n  }\n"
+            "  switch (call_offset) {\n" + normal +
+            "    default: return {ExceptionDecision::kUnknown};\n  }\n";
+    return body;
+  }
+};
+
 // Describe the rejected call alone. Never look up RTTI through a target
 // address in the host, or infer a match from an address alone.
 void DescribeHandler(Json& row, const artifact::ExceptionTable& table,
@@ -2141,7 +2192,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     hint["first_action"] = ActionName(first.kind);
                     if (first.has_specification) hint["exception_specification"] = "unverified";
                   };
+                  SelectionProgram selection;
                   layout->Visit(summary.calls, [&](auto index, const auto* route) {
+                    if (!layout->candidate) selection.Include(summary.calls[index], route, false);
                     describe(view.at("calls").at(index), route);
                   });
                   if (const auto& handlers = facts.candidate_handlers) {
@@ -2161,8 +2214,20 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     auto& nested = region.at("calls");
                     for (const auto& call : handlers->calls) nested.push_back(describe_call(call));
                     layout->Visit(handlers->calls, [&](auto index, const auto* route) {
+                      if (!layout->candidate) selection.Include(handlers->calls[index], route, true);
                       describe(nested.at(index), route);
                     });
+                  }
+                  if (selection.sites) {
+                    const auto program = selection.Render(layout->actions);
+                    const auto path = id + ".exception-selection.inc";
+                    if (program.empty() || !Write(*output / path, program)) return fail("write_exception_selection");
+                    boundary["selection"] = {
+                        {"path", path}, {"scope", "language_unwind_table_only"},
+                        {"header", "abcd/artifact/image.h"}, {"sites_by_projection", selection.sites},
+                        {"offset", "function_relative_call_instruction"}, {"type_addresses", "linked_image"},
+                        {"requires", {"same_image", "runtime_type_match", "runtime_slot_resolution"}},
+                        {"unknown_type", "stop_selection"}, {"executes_handler", false}};
                   }
                 }
               }

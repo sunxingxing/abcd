@@ -454,7 +454,8 @@ void ExceptionSites(const Tools& tools, bool big) {
               root->dump());
       const bool separate = site.name != "indirect_bad" && site.name != "indirect_gap" &&
                             site.name != "indirect_zero";
-      Require(boundary.contains("candidate_handlers") == separate, root->dump());
+      Require(boundary.contains("candidate_handlers") == separate && !boundary.contains("selection"),
+              root->dump());
       if (site.name == "indirect_loop" || site.name == "indirect_split") {
         const bool loop = site.name == "indirect_loop";
         const auto& region = boundary.at("candidate_handlers");

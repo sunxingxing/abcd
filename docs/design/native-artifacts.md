@@ -3460,6 +3460,23 @@ ARM64 的 ObserveReply 解释实际发射步骤，向公共 VerifyCallReplies �
 
 对 `unmodeled_exception_handler`，清单中 `landing_offset` 是函数内字节偏移，`exception_actions` 按处理顺序列出选择值与动作。直接类型用 `type_va`，间接指针槽用 `slot_va`。仅普通展开时无需类型判断即可选中的全捕获动作提供 `unconditional_selector`。即使已知选择值，处理器体与异常对象生命周期仍需独立验证。
 
+#### 运行时异常动作选择
+
+1. **接口取舍。** 需要补充类型知识时，导出可回编译的选择函数体，与引擎内的 `ExceptionTable::Select` 共用 `SelectVerified`。仅处理由宿主确认的语言展开事件。机器故障、普通返回和宿主停止不进入选择器。结果包括动作、选择值和函数内着陆偏移。只有清理和捕获结果携带偏移。未知匹配保留待决选择值，不给出可执行目的地。
+2. **绑定和生命周期。** 清单 `reading.exception_boundary.selection` 记录程序文件、头文件和适用范围。函数内的动作表仅序列化一次，按原索引共享后缀。复用已验证表的路由遍历，把普通入口和着陆点投影的调用指令偏移分别绑定到动作链。缺口、尾转移和非调用位置均返回未知。覆盖且无着陆点才可直接传播。宿主按同一装载实例和本次异常解释链接地址，间接槽须按实际运行时绑定解析。不得跨事件缓存匹配结果。映像、投影或异常表变化后重新导出。
+3. **验证边界。** 候选表不生成选择器。直接类型和间接槽分别用自建 ELF 导出并回编译，检查同一调用点在未知、否、是三种答复下的结果，以及强制展开、共享后缀、嵌套调用、未覆盖位置和投影不一致。选择器不能触发处理器，不发布调用摘要或提升严格等级。
+
+宿主在函数外包含 `abcd/artifact/image.h`，按清单路径包含导出的函数体。参数 `call_offset` 是函数内调用指令的字节偏移，不能传入返回地址。匹配器签名为 `std::optional<bool>(const abcd::artifact::ExceptionAction&)`，通过闭包持有当前异常和装载实例。
+
+```cpp
+template<class Match>
+abcd::artifact::ExceptionSelection SelectAction(std::uint64_t call_offset,
+                                                bool from_landing, bool forced,
+                                                Match&& match) {
+#include "function_0.exception-selection.inc"
+}
+```
+
 |调用点证据|分析决策|
 |---|---|
 |无已识别的语言帧|沿用已有闭合调用分析，不推导无抛出|
