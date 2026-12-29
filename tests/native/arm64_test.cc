@@ -2050,6 +2050,40 @@ void TestOpenControlReplay() {
     CHECK(!relation().normal && !relation().CanChain());
     proof.open_image_relative = true;
     CHECK(relation().normal && !relation().dispatch && !relation().CanChain() && !relation().modular);
+    using Binding = artifact::OpenImageBinding;
+    proof.open_binding = Binding{0x1000, 12, 4};
+    const auto instance = relation();
+    CHECK(instance.modular && !instance.dispatch && !instance.CanChain() && !proof.closed);
+    CHECK(instance.maximum_bias == UINT64_MAX - 0x100c);
+    proof.unique_open_entry = false;
+    CHECK(!relation().modular && !relation().maximum_bias);
+    proof.unique_open_entry = true;
+    proof.open_paths.interaction_closed = false;
+    CHECK(!relation().modular);
+    proof.open_paths = complete;
+    proof.open_resume = Resume::kTailOnly;
+    CHECK(!relation().modular);
+    proof.open_resume = Resume::kExplicitDestination;
+    for (const auto& invalid : {Binding{1, 12, 4}, Binding{0, 12, 0}, Binding{0, 12, 3},
+                                Binding{0, 10, 4}, Binding{0, 8, 4}, Binding{UINT64_MAX - 7, 12, 4}}) {
+      proof.open_binding = invalid;
+      CHECK(!relation().modular && !relation().maximum_bias);
+    }
+    proof.open_binding = Binding{0x1000, 12, 4};
+    auto& event = summary.calls.front();
+    event.offset = 2;
+    CHECK(!relation().modular);
+    event.offset = 4;
+    event.address = artifact::VirtualAddress{0x9000};
+    CHECK(relation().maximum_bias == instance.maximum_bias);  // register hint
+    event.target_register.reset();
+    CHECK(relation().maximum_bias == UINT64_MAX - 0x9000);
+    event.address = artifact::VirtualAddress{0x9001};
+    CHECK(!relation().modular);
+    event.address.reset();
+    CHECK(!relation().modular);
+    event.target_register = 3;
+    proof.open_binding.reset();
     summary.calls.front().image_relative = false;
     CHECK(!relation().normal);
     proof.open_image_relative = false;

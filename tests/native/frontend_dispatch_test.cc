@@ -407,6 +407,17 @@ void RebasedEvents(const string& cli, const string& compiler) {
   const auto& probe = rows.at("probe");
   const auto& proof = probe.at("semantic_verification").at("call_boundary");
   const auto& requirements = proof.at("terminal_fault_relation").at("requires");
+  const auto& module = proof.at("modular_relation");
+  const auto& binding = module.at("binding");
+  Require(module.at("scope") == "loaded_instance_adapter_until_handoff" &&
+          binding.at("linked_entry") == probe.at("va") && binding.at("extent_bytes") == 28 &&
+          binding.at("bias_alignment") == 4 && binding.at("global_dispatch") == false &&
+          binding.at("maximum_bias") == UINT64_MAX - rows.at("helper").at("va").get<std::uint64_t>() &&
+          proof.at("equivalence") == "unverified" &&
+          terminal.at("modular_relation").at("binding").at("linked_entry") == trap.at("va"),
+          proof.dump());
+  const auto manifest = Json::parse(Read("slide-out/manifest.json"));
+  Require(!manifest.contains("open_dispatch"), "a loaded instance cannot authorize global dispatch");
   Require(proof.at("sites") == 2 && proof.at("local_exits").at("landing_checks") == 1 &&
           std::ranges::count(requirements, "same_image_and_valid_load_bias") == 1 &&
           std::ranges::count(requirements, "fixed_image") == 0 &&

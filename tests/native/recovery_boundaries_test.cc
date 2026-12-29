@@ -394,6 +394,25 @@ void DirectCalls() {
     CHECK(!facts.verification.closed && facts.open_body.empty());
     return facts;
   };
+  // Only a unique linked entry may carry an instance-local proof.
+  // Exercise the path that rejects BLR before normal address resolution.
+  const auto indirect = Code({0xd63f0060, kRet});
+  for (unsigned other : {0x1000u, 0x1004u, 0x1008u}) {
+    Function entries[] = {
+        {VirtualAddress{0x1000}, Evidence::kDefinedFunction, {}, indirect, {}},
+        {VirtualAddress{other}, Evidence::kDefinedFunction, {}, indirect, {}}};
+    const native::CallIndex image(entries, native::AddressModel::kRebased, target,
+                                  native::detail::Solve<abi::Aapcs64>);
+    for (unsigned selected : {1u, 0u, 1u}) {
+      RecoveryEvidence observed;
+      const auto refused = image.Recover(selected, nullptr, 0, {}, &observed);
+      CHECK(std::holds_alternative<Failure>(refused) && !observed.verification.closed);
+      const auto relation = observed.VisitCalls([](const auto&) {});
+      CHECK(relation.normal && !relation.dispatch && !relation.CanChain());
+      CHECK(relation.modular == (other == 0x1008));
+      CHECK(relation.maximum_bias.has_value() == relation.modular);
+    }
+  }
   constexpr unsigned service = 0xd4000001, call_zero = 0xd63f03e0;
   const auto requests = [&](std::initializer_list<unsigned> words, bool present, bool selector) {
     native::Flow flow;

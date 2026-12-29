@@ -1350,13 +1350,24 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   // duplicating their potentially large per-function lists.
                   boundary["modular_relation"] = {
                       {"kind", "conditional_open_trace_equivalence"},
-                      {"scope", "fixed_image_adapter_until_handoff"},
+                      {"scope", open.maximum_bias ? "loaded_instance_adapter_until_handoff"
+                                                  : "fixed_image_adapter_until_handoff"},
                       {"environment", "shared_history_dependent_transition_relation"},
                       {"coupling", "fresh_choice_per_equal_request_and_state"},
                       {"coverage", "all_finite_prefixes"},
                       {"steps", paths.matched}, {"requests", paths.requests},
                       {"premises_and_observations", open.ordinary ? "redirect_prefix_relation"
                                                                   : "terminal_fault_relation"}};
+                  if (open.maximum_bias) {
+                    const auto& binding = *facts.verification.open_binding;
+                    boundary["modular_relation"]["binding"] = {
+                        {"linked_entry", binding.entry}, {"extent_bytes", binding.bytes},
+                        {"bias_alignment", binding.stride}, {"maximum_bias", *open.maximum_bias},
+                        {"requires", {"open_adapter.binding", "open_adapter.requires",
+                                      "same_loaded_instance_until_handoff",
+                                      "entry_pc_equals_linked_entry_plus_bias"}},
+                        {"global_dispatch", false}};
+                  }
                 }
               }
               if (open.ordered_memory) {

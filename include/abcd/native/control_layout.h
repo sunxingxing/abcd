@@ -867,6 +867,7 @@ struct OpenLowering {
   artifact::OpenPathEvidence paths{};
   bool supervisor_events = false;  // One-shot input, never evidence.
   bool terminal_supervisor = false;  // Settled handoff, not a normal return.
+  std::optional<artifact::OpenImageBinding> binding{};
 };
 struct StructuredFunction {
   std::span<const Point> graph;

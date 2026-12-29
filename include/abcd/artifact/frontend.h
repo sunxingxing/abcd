@@ -742,6 +742,29 @@ struct OpenPathEvidence {
 // One emission's verified continuation protocol. Missing evidence cannot
 // stand in for a body whose every transfer was witnessed as a tail.
 enum class OpenResumeProof : std::uint8_t { kUnverified, kTailOnly, kExplicitDestination };
+// Coordinates for one emission under one stable image load bias. This
+// describes arithmetic premises, not loader identity or dispatch rights.
+struct OpenImageBinding {
+  std::uint64_t entry, bytes;
+  // A fixed instruction stride also constrains the minimum bias alignment.
+  unsigned stride;
+  constexpr bool Valid() const {
+    return stride && !(stride & (stride - 1)) && bytes &&
+           !(entry % stride) && !(bytes % stride) && bytes <= UINT64_MAX - entry;
+  }
+  constexpr bool Include(const ReadingCall& call, std::uint64_t& maximum_bias) const {
+    if (!stride || !call.image_relative || call.relocation || call.section_target ||
+        call.offset >= bytes || call.offset % stride ||
+        (!call.tail && bytes - call.offset <= stride)) return false;
+    // A register is already a runtime address. A linked hint attached
+    // to it never participates in the runtime target computation.
+    if (call.target_register) return true;
+    if (!call.address || call.address->value % stride) return false;
+    const auto limit = UINT64_MAX - call.address->value;
+    if (limit < maximum_bias) maximum_bias = limit;
+    return true;
+  }
+};
 struct SemanticVerification {
   bool local_abi_verified = false;
   bool closed = false;
@@ -751,8 +774,10 @@ struct SemanticVerification {
   bool open_image_relative = false;
   bool open_completions_verified = false;
   OpenResumeProof open_resume = OpenResumeProof::kUnverified;
-  // Ownership in the complete fixed image, including refused ranges.
+  // Ownership in the complete linked image, including refused ranges.
   bool unique_open_entry = false;
+  // Present only for a witnessed entry-time bias capture.
+  std::optional<OpenImageBinding> open_binding{};
   OpenEntryEvidence open_entry{};
   OpenPathEvidence open_paths{};
 };
@@ -817,6 +842,9 @@ struct RecoveryEvidence {
     // Relative to equal entry states, common local primitives and a
     // shared environment. Never an unconditional ABI guarantee.
     bool modular = false;
+    // Set only for the instance-scoped relation. The caller must also
+    // supply matching executable bytes and an unchanged mapping.
+    std::optional<std::uint64_t> maximum_bias{};
     OpenResumeProof resume = OpenResumeProof::kUnverified;
 
     bool CanChain() const { return dispatch && resume != OpenResumeProof::kUnverified; }
@@ -829,11 +857,15 @@ struct RecoveryEvidence {
     OpenRelation result;
     if (!summary.decoded) return result;
     std::size_t tails = 0;
+    const auto& binding = verification.open_binding;
+    bool bound = verification.open_image_relative && binding && binding->Valid();
+    auto limit = bound ? UINT64_MAX - binding->entry - binding->bytes : std::uint64_t{};
     const ReadingCall* previous = nullptr;
     bool ordered = true;
     for (const auto& call : summary.calls) {
       if ((previous && call.offset <= previous->offset) ||
           call.image_relative != verification.open_image_relative) ordered = false;
+      if (bound) bound = binding->Include(call, limit);
       previous = &call;
       tails += call.tail;
       visit(call);
@@ -848,12 +880,14 @@ struct RecoveryEvidence {
     result.ordered_memory = ordered_memory && paths.memory_steps;
     if (!ordered_memory || paths.unresolved_local_exits) return result;
     result.terminal_faults = true;
-    result.dispatch = verification.unique_open_entry && !verification.open_image_relative;
+    result.dispatch = verification.unique_open_entry && !verification.open_image_relative && !binding;
     const auto expected = result.ordinary ? OpenResumeProof::kExplicitDestination
                                           : OpenResumeProof::kTailOnly;
     if (verification.open_resume == expected) {
       result.resume = expected;
-      result.modular = result.dispatch && paths.interaction_closed;
+      if (bound && verification.unique_open_entry && paths.interaction_closed)
+        result.maximum_bias = limit;
+      result.modular = paths.interaction_closed && (result.dispatch || result.maximum_bias.has_value());
     }
     return result;
   }
