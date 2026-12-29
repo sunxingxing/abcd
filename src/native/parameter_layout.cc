@@ -1361,6 +1361,7 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     if (access.entry_subscript) indices |= observe(op.right);
     if (access.entry_store_data) observe(op.dst);
   };
+  std::vector<std::uint32_t> reloads;
   for (const auto site : layout.scalars.local_base_sites) {
     auto& access = bindings[site];
     if (access.entry_object) {
@@ -1425,6 +1426,12 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
       continue;
     }
     if (!source.loaded_address) continue;
+    if (producer.ScalarOffsetRead() && producer.memory.bits == 64 &&
+        op.memory.mode == AddressMode::kOffset && op.PlainFieldTransfer() &&
+        !op.memory.discard_result) {
+      reloads.push_back(site);
+      continue;
+    }
     const auto bytes = element_bytes(op);
     if (!bytes || (source.reading_element_bytes && source.reading_element_bytes != bytes)) continue;
     source.reading_element_bytes = bytes;
@@ -1437,6 +1444,42 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     // Count uses before coalescing. A solitary access needs no extra name.
     if (members.size() < 2 || !CoalesceDirect(members, MemberAnchor::kInterior) ||
         (members.size() == 1 && !members.front().read)) members.clear();
+  }
+  // Group only validated, named slots. A stack recipe samples SP at
+  // each load. A captured field must have the same immutable SSA base.
+  auto load_site = [&](auto site) { return bindings[site].right - 1; };
+  std::erase_if(reloads, [&](auto site) {
+    const auto load = load_site(site);
+    const auto& slot = bindings[load];
+    if (slot.response_field && slot.right > bindings.size()) {
+      const auto output = slot.right - bindings.size() - 1;
+      return !reading.ResponseFields(output) || !layout.scalars.call_outputs[output].inline_observation;
+    }
+    return !slot.loaded_field || (!flow.graph[load].operation->memory.stack &&
+        (!slot.right || !bindings[slot.right - 1].initialize));
+  });
+  auto key = [&](auto site) {
+    const auto load = load_site(site);
+    const auto& op = *flow.graph[load].operation;
+    return std::pair{op.memory.stack ? 0u : bindings[load].right, op.AccessDisplacement()};
+  };
+  std::ranges::sort(reloads, {}, key);
+  for (std::size_t i = 0; i < reloads.size();) {
+    const auto first = i++;
+    while (i < reloads.size() && key(reloads[i]) == key(reloads[first])) ++i;
+    if (i - first < 2) continue;
+    AddressMembers members;
+    bool valid = true;
+    for (auto j = first; j < i; ++j) {
+      const auto site = reloads[j];
+      if (!append_members(members, *flow.graph[site].operation, bindings[site].loaded_address)) {
+        valid = false;
+        break;
+      }
+    }
+    if (!valid || !CoalesceDirect(members, MemberAnchor::kInterior) || members.size() < 2) continue;
+    reading.reload_layouts.push_back({load_site(reloads[first]), std::move(members)});
+    for (auto j = first; j < i; ++j) bindings[reloads[j]].reloaded_field = true;
   }
   for (auto& record : reading.records) {
     if (CoalesceDirect(record.members, MemberAnchor::kInterior) && record.members.size() >= 2)

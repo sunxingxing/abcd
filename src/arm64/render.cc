@@ -1754,6 +1754,15 @@ string FieldIdentifier(std::int64_t offset) {
   return "field_" + to_string(offset);
 }
 
+string ReloadViewName(const native::StructuredFunction& function, std::size_t load) {
+  const auto& bindings = function.layout.scalars.bindings;
+  const auto base = bindings[load].right;
+  const auto& op = *function.graph[load].operation;
+  if (bindings[load].response_field && base > bindings.size())
+    return "View_" + VariableName(function.layout, base) + "_" + FieldIdentifier(op.AccessDisplacement());
+  return "View_" + LoadedFieldName(base, op);
+}
+
 void AppendField(string& body, unsigned bits, std::int64_t offset, bool relative, bool address = false) {
   body += FieldType(bits, address) + " " + FieldIdentifier(offset);
   if (relative) body += "{" + Adjusted("address", offset) + "}";
@@ -2100,6 +2109,11 @@ string NamedResult(const native::StatefulPlan& plan, const string& value,
 string ReadingField(const native::StructuredFunction& function, const native::ScalarBinding& binding,
                     const Operation& op) {
   const auto& plan = function.layout;
+  if (binding.reloaded_field) {
+    const auto load = binding.right - 1;
+    return ReloadViewName(function, load) + "{" + LocalRead(function, binding.right, 64) + "}." +
+           FieldIdentifier(op.AccessDisplacement());
+  }
   if (binding.loaded_field) {
     if (!op.memory.stack && binding.right && !plan.scalars.bindings[binding.right - 1].initialize)
       return "LocalRecord" + to_string(binding.right) + "{" + LocalRead(function, binding.right, 64) +
@@ -3870,6 +3884,9 @@ native::Result Render(const native::StructuredFunction& function) {
         } while (i < fields.size() && fields[i].definition == definition);
         emit(record + "  };\n");
       }
+    }
+    for (const auto& view : plan.reading_origins->reload_layouts) {
+      emit(DeclareRecord(ReloadViewName(function, view.load), view.members));
     }
     for (const auto& record : plan.reading_origins->records) {
       const auto id = to_string(record.reg);

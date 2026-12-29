@@ -117,6 +117,7 @@ struct ScalarBinding {
   bool loaded_address : 1 = false;
   bool repeated_address : 1 = false;
   bool loaded_field : 1 = false;
+  bool reloaded_field : 1 = false;
   // Reading-only array view on a unique load and its proven subscripts.
   std::uint8_t reading_element_bytes : 4 = 0;
   bool reading_subscript : 1 = false;
@@ -626,6 +627,12 @@ struct ReadingOrigins {
     }
   };
   std::vector<LoadedField> loaded_fields{};
+  // A shared relative layout, never a shared value or object identity.
+  struct ReloadLayout {
+    std::uint32_t load;
+    artifact::AddressMembers members;
+  };
+  std::vector<ReloadLayout> reload_layouts{};
   const artifact::AddressMembers* ResponseFields(std::size_t output) const {
     return output < response_fields.size() && !response_fields[output].empty()
                ? &response_fields[output] : nullptr;

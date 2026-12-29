@@ -1781,6 +1781,10 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("cross_zero", "add x6,sp,#32\nstur x4,[x6,#-4]\nldr w5,[x6]\n"
                "ldur x8,[x6,#-4]\nblr x3\nret") +
       Function("interior", "ldr x6,[sp]\nstur w4,[x6,#-8]\nldur w8,[x6,#-8]\nblr x3\nret") +
+      Function("slot_views", "str x0,[sp,#8]\nldr x8,[sp,#8]\nstr w1,[x8]\nblr x3\nldr x9,[sp,#8]\nldr w0,[x9,#4]\nret") +
+      Function("reply_views", "blr x3\nldr x8,[x19,#8]\nstr w1,[x8]\nldr x9,[x19,#8]\nldr w0,[x9,#4]\nret") +
+      Function("disjoint_replies", "blr x3\nldr x8,[x19,#8]\nstr w1,[x8]\nblr x4\nldr x9,[x19,#8]\nldr w0,[x9,#4]\nret") +
+      Function("slot_overlap", "str x0,[sp,#8]\nldr x8,[sp,#8]\nstr x1,[x8]\nblr x3\nldr x9,[sp,#8]\nldr w0,[x9,#4]\nret") +
       Function("dynamic_stack", "str w4,[sp,#12]\nblr x3\nldr w8,[sp,#12]\nldr w4,[sp,#12]\nret") +
       Function("slot_once", "str w4,[sp,#12]\nblr x3\nldr w0,[sp,#12]\nblr x6\nret") +
       Function("saved_only", "str x19,[sp,#16]\nblr x3\nldr x19,[sp,#16]\nret") +
@@ -3528,6 +3532,68 @@ int main() {
           captured_frame.find("base1_minus_8", frame_call) == string::npos, captured_frame);
   Require(read_view("cross_zero").find("base1_minus_4") == string::npos, read_view("cross_zero"));
   Require(read_view("interior").find("base1_minus_8.load_le(s)") != string::npos, read_view("interior"));
+  const auto slot_views = read_view("slot_views");
+  Require(slot_views.find("struct View_sp_slot_8") != string::npos &&
+          slot_views.find("View_sp_slot_8{sp_plus_8_read2}.field_0.store_le(s,") != string::npos &&
+          slot_views.find("View_sp_slot_8{sp_plus_8_read5}.field_4.load_le(s)") != string::npos, slot_views);
+  Write("reload_layout.cc", R"(
+#include "abcd/native/guest_field.h"
+using u64 = unsigned long long;
+using u32 = unsigned;
+static unsigned step;
+static bool fault;
+struct State {
+  u64 sp=128, x0=136, x1=400, x3=7, x8=0, x9=0, x30=17;
+  template<unsigned bits> void store_le(u64 at, u64 value, bool stack, bool tagged) {
+    if (at != 136 || stack == tagged) throw 1;
+    if (step == 0 && stack && bits == 64 && value == 136) { ++step; return; }
+    if (step == 2 && tagged && bits == 32 && value == 400) { ++step; return; }
+    throw 2;
+  }
+  template<unsigned bits> u64 load_le(u64 at, bool stack, bool tagged) {
+    if (stack == tagged) throw 3;
+    if (step == 1 && stack && at == 136 && bits == 64) { ++step; return 136; }
+    if (step == 4 && stack && at == 264 && bits == 64) { ++step; return 500; }
+    if (step == 5 && tagged && at == 504 && bits == 32 && x9 == 500) {
+      ++step;
+      if (fault) throw 7;
+      return 123;
+    }
+    throw 4;
+  }
+};
+State normal_return_of(u64 target, State s, unsigned site) {
+  if (target != 7 || site != 12 || s.x8 != 136 || step++ != 3) throw 5;
+  s.sp = 256;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (target != 17 || step++ != 6 || s.x0 != 123) throw 6;
+}
+void run(State s) {
+  unsigned site;
+)" + slot_views + R"(
+}
+int main() {
+  run({});
+  if (step != 7) return 1;
+  fault = true;
+  step = 0;
+  try { run({}); } catch (int error) { return error != 7 || step != 6; }
+  return 2;
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "reload_layout.cc", "-o", "reload_layout.o"});
+  RunChecked({compiler, "reload_layout.o", "-o", "reload_layout"});
+  RunChecked({"./reload_layout"});
+  const auto reply_views = read_view("reply_views");
+  Require(reply_views.find("struct View_base_x19_after_call1_") != string::npos &&
+          reply_views.find(".field_0.store_le(s,") != string::npos &&
+          reply_views.find(".field_4.load_le(s)") != string::npos, reply_views);
+  const auto disjoint = read_view("disjoint_replies");
+  Require(disjoint.find("struct View_") == string::npos, disjoint);
+  const auto overlap_view = read_view("slot_overlap");
+  Require(overlap_view.find("View_sp_slot_8") == string::npos, overlap_view);
   const auto dynamic_stack = read_view("dynamic_stack");
   const auto slot_once = read_view("slot_once");
   Require(slot_once.find("sp_slot_12.store_le(s,") < slot_once.find("sp_slot_12.load_le(s)") &&
