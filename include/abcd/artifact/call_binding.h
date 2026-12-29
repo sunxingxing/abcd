@@ -47,6 +47,31 @@ inline void DescribeCandidateRoutes(
     DescribeCandidateRoutes(summary.calls, layout, visit);
 }
 
+// Fold only adapters emitted into one immutable fixed-image dispatcher.
+// A miss is a handoff, not another module. A dispatchable entry without
+// an interaction proof invalidates composition even if no trial visits it.
+class RedirectComposition {
+ public:
+  bool Include(const RecoveryEvidence::OpenRelation& relation, std::size_t sites) {
+    if (!relation.dispatch) return false;
+    ++entries_;
+    chainable_ &= relation.CanChain();
+    if (relation.modular && !relation.maximum_bias && sites) {
+      ++modules_;
+      requests_ += sites;
+    }
+    return true;
+  }
+  std::size_t Entries() const { return entries_; }
+  bool Chainable() const { return entries_ && chainable_; }
+  bool CoversRedirects() const { return Chainable() && modules_ == entries_; }
+  std::size_t Requests() const { return requests_; }
+
+ private:
+  std::size_t entries_ = 0, modules_ = 0, requests_ = 0;
+  bool chainable_ = true;
+};
+
 // A file table suggests guard arms, never a resolved target. The prefix
 // identifies the first request only. Later requests must test the register too.
 bool IsOpenTableCall(const CallSummary& summary, const EntryStop& stop);

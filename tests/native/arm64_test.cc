@@ -2397,6 +2397,16 @@ void TestOpenControlReplay() {
     CHECK(relation().CanChain() && relation().modular && !proof.closed);
     proof.open_paths.interaction_closed = false;
     CHECK(!relation().modular && relation().CanChain());
+    const auto unproved = relation();
+    proof.open_paths = complete;
+    for (bool missing_first : {false, true}) {
+      artifact::RedirectComposition composition;
+      CHECK(!composition.CoversRedirects() && !composition.Include({}, 1));
+      CHECK(composition.Include(missing_first ? unproved : relation(), 1));
+      CHECK(composition.CoversRedirects() == !missing_first);
+      CHECK(composition.Include(missing_first ? relation() : unproved, 1));
+      CHECK(composition.Chainable() && !composition.CoversRedirects() && composition.Entries() == 2);
+    }
     proof.open_paths = complete;
     summary.calls.front().image_relative = true;
     CHECK(!relation().normal && !relation().CanChain());

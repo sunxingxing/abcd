@@ -146,7 +146,7 @@ struct AccessTrace final : RegisterState::AccessObserver {
     }
   }
 };
-enum class Trial { kNormal, kStop, kThrow, kFault, kMemory, kRedirect };
+enum class Trial { kNormal, kStop, kThrow, kFault, kMemory, kRedirect, kReenter };
 struct Exception { unsigned event; u64 pc; };
 struct Fault { unsigned event; u64 target; };
 struct Environment {
@@ -192,6 +192,28 @@ struct Environment {
     Snapshot row;
     if (ended || std::fread(&row, sizeof(row), 1, input) != 1) throw "unexpected event";
     return row;
+  }
+  u64 origin = 0;
+  bool redirected = false;
+  void Start(RegisterState& s, u64 entry) {
+    origin = entry;
+    std::rewind(input);
+    edges.clear();
+    edges.seekg(0);
+    calls = trace.calls = trace.current = 0;
+    trace.issued = trace.expected = 0;
+    const auto row = Read();
+    if (row.destination != entry) throw "wrong function";
+    finish = row.registers[30];
+    for (unsigned i = 0; i < 31; ++i) s.*registers[i] = row.registers[i];
+    s.sp = row.sp;
+    s.n = row.flags & (1ull << 31);
+    s.z = row.flags & (1ull << 30);
+    s.c = row.flags & (1ull << 29);
+    s.v = row.flags & (1ull << 28);
+    s.vectors = row.vectors;
+    trace.before.memory = row.memory;
+    std::copy(row.memory.begin(), row.memory.end(), s.memory.begin() + visible);
   }
   void Crossing(std::optional<u64> pc, u64 target) {
     trace.Boundary();
@@ -285,6 +307,16 @@ struct Environment {
     s.observer = observer;
     ++trace.calls;
     if (++calls != stop) return reply.Publish(true, pc + 4);
+    if (mode == Trial::kReenter && !redirected) {
+      // The callback can restore the original entry state. Reuse the same
+      // guest prefix as an independent oracle for the second visit. Only
+      // the environment remembers that the next identical request stops.
+      if (origin == pc + 4) throw "not a redirect";
+      interrupted_pc = pc;
+      Start(s, origin);
+      interrupted = Observe(s, 0);
+      return reply.Publish(true, origin);
+    }
     Interrupt(s, pc, target);
     if (mode == Trial::kRedirect) {
       // Link still looks normal. Only the actual reply reveals diversion.
@@ -296,6 +328,13 @@ struct Environment {
     return reply.Publish(false, pc + 4);
   }
   void redirect(RegisterState& s, u64 pc, u64 destination) {
+    if (mode == Trial::kReenter) {
+      if (ended || redirected || calls || pc != interrupted_pc || destination != origin)
+        throw "wrong reentry";
+      Match(interrupted, Observe(s, 0));
+      redirected = true;
+      return;
+    }
     if (mode != Trial::kRedirect || ended || calls != stop || pc != interrupted_pc ||
         destination != pc + 8) throw "wrong redirect";
     Match(interrupted, Observe(s, 0));
@@ -348,30 +387,13 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter,
   std::ifstream edges(std::string(path) + ".edges");
   AccessTrace trace(path);
   auto run = [&](unsigned stop, Trial mode) {
-    std::rewind(input);
-    edges.clear();
-    edges.seekg(0);
     const bool memory = mode == Trial::kMemory;
     Environment env{input, edges, trace, memory ? 0 : stop, mode};
     env.continuation = continuation;
-    trace.calls = 0;
-    trace.current = 0;
-    trace.issued = trace.expected = 0;
     trace.fail = memory ? stop : 0;
     s.observer = &trace;
     try {
-      const auto row = env.Read();
-      if (row.destination != entry) throw "wrong function";
-      env.finish = row.registers[30];
-      for (unsigned i = 0; i < 31; ++i) s.*registers[i] = row.registers[i];
-      s.sp = row.sp;
-      s.n = row.flags & (1ull << 31);
-      s.z = row.flags & (1ull << 30);
-      s.c = row.flags & (1ull << 29);
-      s.v = row.flags & (1ull << 28);
-      s.vectors = row.vectors;
-      trace.before.memory = row.memory;
-      std::copy(row.memory.begin(), row.memory.end(), s.memory.begin() + visible);
+      env.Start(s, entry);
       try {
         adapter(s, env);
         trace.Boundary();
@@ -401,6 +423,7 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter,
       }
       env.reply.Check();
       if (!env.ended) throw "missing completion";
+      if (mode == Trial::kReenter && !env.redirected) throw "missing reentry";
       if (!std::equal(linked.begin(), linked.end(), s.memory.begin() + image)) throw "image write";
       if (stop) {
         if (env.calls + env.tail_target.has_value() != stop) throw "wrong event";
@@ -440,6 +463,7 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter,
     run(i, Trial::kFault);
     if (i <= ordinary) {
       run(i, Trial::kRedirect);
+      run(i, Trial::kReenter);
       ++redirects;
     }
     ++completed;

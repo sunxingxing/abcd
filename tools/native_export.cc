@@ -944,30 +944,38 @@ void DescribeHandler(Json& row, const artifact::ExceptionTable& table,
 class OpenDispatch {
  public:
   void Include(const artifact::RecoveryEvidence::OpenRelation& relation, const artifact::Function& function,
-               const std::string& path) {
-    if (!relation.dispatch) return;
+               const std::string& path, std::size_t sites) {
+    ++adapters_;
+    sites_ += sites;
+    if (relation.modular) {
+      ++modules_;
+      modular_sites_ += sites;
+    }
     const auto* address = std::get_if<artifact::VirtualAddress>(&function.start);
-    if (!address) return;
-    chainable_ &= relation.CanChain();
-    if (!count_)
+    if (!address || !composition_.Include(relation, sites)) return;
+    if (composition_.Entries() == 1)
       body_ = "// Body for bool dispatch(RegisterState& s, Environment& env, u64 destination).\n"
               "// True means one adapter ran. False leaves state untouched.\n"
               "switch (destination) {\n";
-    ++count_;
     // Separate function scopes isolate labels and terminal returns.
     body_ += "case " + std::to_string(address->value) + "ull:\n"
              "  [&]() -> void {\n#include \"" + path + "\"\n  }();\n  return true;\n";
   }
-  std::size_t Count() const { return count_; }
-  bool Chainable() const { return count_ && chainable_; }
+  const artifact::RedirectComposition& Composition() const { return composition_; }
+  void DescribeCoverage(Json& manifest) const {
+    if (adapters_)
+      manifest["open_verification"] = {{"scope", "emitted_open_adapters"},
+          {"adapters", adapters_}, {"static_sites", sites_},
+          {"conditional_modules", modules_}, {"conditional_sites", modular_sites_}};
+  }
   std::string Finish() && {
     body_ += "default: return false;\n}\n";
     return std::move(body_);
   }
  private:
   std::string body_;
-  std::size_t count_ = 0;
-  bool chainable_ = true;
+  artifact::RedirectComposition composition_;
+  std::size_t adapters_ = 0, sites_ = 0, modules_ = 0, modular_sites_ = 0;
 };
 
 // One dispatcher per fixed image. The relay borrows the same machine and
@@ -1383,7 +1391,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             const auto& prefix = facts.verification.open_entry;
             const auto& paths = facts.verification.open_paths;
             const bool related = open.normal;
-            open_dispatch.Include(open, f, path);
+            open_dispatch.Include(open, f, path, summary.calls.size());
             if (open.CanChain() && facts.verification.open_paths.tails)
               for (const auto& call : summary.calls)
                 // A resolved register only nominates an adapter. Every
@@ -2234,8 +2242,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         if (file.CheckUnchanged()) return fail("input_changed");
         const auto summary_text = json ? Dump(report) : std::string{};
         auto manifest = std::move(report);
-        if (const auto count = open_dispatch.Count()) {
-          const bool chainable = open_dispatch.Chainable();
+        open_dispatch.DescribeCoverage(manifest);
+        const auto composition = open_dispatch.Composition();
+        if (const auto count = composition.Entries()) {
+          const bool chainable = composition.Chainable();
           if (!Write(*output / "open_dispatch.inc", std::move(open_dispatch).Finish()))
             return fail("write_open_dispatch");
           manifest["open_dispatch"] = {{"path", "open_dispatch.inc"}, {"entries", count},
@@ -2304,6 +2314,19 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 {"miss", "handoff_before_unmatched_entry"}, {"termination", "unproved"},
                 {"completion", {"miss", "stopped", "returned", "tail"}},
                 {"terminal_target", "return_or_tail_only"}, {"abrupt", "propagate"}};
+            // Only open_chain re-enters solely through this dispatch set.
+            // open_tail_chain also runs leaf/service adapters with other premises.
+            if (composition.CoversRedirects())
+              manifest["open_dispatch"]["chain"]["modular_relation"] = {
+                  {"scope", "open_chain_only"}, {"kind", "conditional_redirect_composition"},
+                  {"entries", count}, {"static_sites", composition.Requests()},
+                  {"coverage", "all_finite_prefixes"},
+                  {"requires", {"each_entry_modular_relation", "same_fixed_image_and_shared_state",
+                                "same_history_dependent_environment", "nonmutating_redirect_observer",
+                                "explicit_destination_on_each_resume"}},
+                  {"reentry", "exact_destination_after_redirect_only"},
+                  {"ends_at", {"miss_before_entry", "return", "tail_handoff", "host_stop", "abrupt"}},
+                  {"termination", "unproved"}};
           }
         }
         if (!dispatch_tables.empty()) manifest["dispatch_tables"] = std::move(dispatch_tables);

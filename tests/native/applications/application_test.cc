@@ -450,6 +450,20 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
         Require(adapter_entries.emplace(entry.at("va").get<std::uint64_t>(), &entry).second,
                 "duplicate adapter entry");
     Require(adapter_entries.size() == dispatch.at("entries"), "incomplete application dispatch");
+    std::size_t sites = 0;
+    for (const auto& [address, entry] : adapter_entries) {
+      const auto& boundary = entry->at("semantic_verification").at("call_boundary");
+      const auto count = entry->at("call_summary").at("calls").size();
+      Require(boundary.at("modular_relation").at("requests") == count, "missing module");
+      sites += count;
+    }
+    const auto& coverage = manifest.at("open_verification");
+    const auto& composition = dispatch.at("chain").at("modular_relation");
+    Require(coverage.at("adapters") == adapter_entries.size() &&
+            coverage.at("conditional_modules") == adapter_entries.size() &&
+            coverage.at("static_sites") == sites && coverage.at("conditional_sites") == sites &&
+            composition.at("entries") == adapter_entries.size() && composition.at("static_sites") == sites &&
+            composition.at("scope") == "open_chain_only", "inconsistent image coverage");
     std::map<std::uint64_t, const Json*> leaf_proofs;
     for (const auto& proof : chain.at("leaf_proofs")) {
       Require(proof.at("scope") == "tail_entry_machine_state" &&
@@ -494,6 +508,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   const auto bytes = cli_fixture::Read("linked.bin");
   Json levels = {{"strict", 0}, {"interface", 0}, {"conservative", 0}, {"partial", 0}, {"none", 0}};
   unsigned index = 0, recovered = 0;
+  std::size_t modules = 0, module_sites = 0, reentries = 0;
   for (const auto& entry : manifest.at("entries")) {
     const auto name = entry.at("symbol").get<string>();
     const bool system = runtime.erase(name);
@@ -547,7 +562,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
                     "  const auto result = env.continuation ? open_tail_chain(s, env, address)\n"
                     "                                       : open_chain(s, env, address);\n"
                     "  const auto expected = env.tail_target ? OpenChainEnd::Tail :\n"
-                    "      env.mode == Trial::kStop ? OpenChainEnd::Stopped : OpenChainEnd::Returned;\n"
+                    "      (env.mode == Trial::kStop || env.mode == Trial::kReenter) ? OpenChainEnd::Stopped : OpenChainEnd::Returned;\n"
                     "  const auto target = expected == OpenChainEnd::Stopped ? 0 : env.tail_target.value_or(env.finish);\n"
                     "  if (result.missed || result.destination || result.completion != expected ||\n"
                     "      result.terminal_target != target) throw \"wrong chain completion\";\n}\n";
@@ -819,6 +834,9 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
       }
       Require(observed.size() == record.at("call_summary").at("calls").size(),
               symbol + ": missing dynamic call site");
+      ++modules;
+      module_sites += observed.size();
+      reentries += redirects;
       record["boundary_trace"] = {{"qemu_matched", true}, {"guest_edges_matched", true},
                                   {"vector_denials", denials},
                                   {"guest_memory_prefixes", faults},
@@ -1115,6 +1133,9 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
     Require(functions.at("lookup").at("model_batches_matched") == 16, "lost lookup coverage");
   return {{"language", language}, {"optimization", level}, {"original_batches_matched", 16},
           {"business_levels", std::move(levels)},
+          {"business_open_verification", {{"conditional_modules", modules},
+                                          {"conditional_sites", module_sites},
+                                          {"redirect_reentry_trials", reentries}}},
           {"static_tail_sites", tail_sites}, {"exact_direct_tail_adapter_hits", direct_tail_hits},
           {"matched_tail_handoffs", handoffs.size()}, {"tail_handoffs", std::move(handoffs)},
           {"indirect_boundaries", indirect}, {"verified_callback_origins", origins},
