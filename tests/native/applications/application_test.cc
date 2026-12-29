@@ -1040,6 +1040,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
                      view.at("target_register") != load.at("register")), view.dump());
           }
           string expected = "site=+" + view.at("byte_offset").dump() + "); // pre-transfer state only: ";
+          const auto& reading_text = row.at("reading_text").get_ref<const string&>();
           std::set<unsigned> seen;
           for (const auto& value : values) {
             if (!seen.empty()) expected += ", ";
@@ -1067,7 +1068,21 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
             }
             if (base) expected += "base ";
             expected += "reg[" + value.at("register").dump() + "]:" +
-                        value.at("definition_bits").dump() + "=" + value.at("expression").get<string>();
+                        value.at("definition_bits").dump() + "=";
+            if (value.contains("stack_view")) {
+              const auto local = "stack_at_" + view.at("byte_offset").dump() + "_x" + value.at("register").dump();
+              const auto type = "StackRecord" + value.at("stack_record").dump();
+              const auto line = "const " + type + " " + local + "{s.x" + value.at("register").dump() +
+                                "}; // " + value.at("expression").get<string>();
+              Require(value.at("stack_view") == local && value.contains("stack_displacement") &&
+                      Count(reading_text, "struct " + type + " {") == 1 && Count(reading_text, line) == 1 &&
+                      reading_text.find(line) < reading_text.find("site=+" + view.at("byte_offset").dump() + ");"),
+                      view.dump());
+              expected += local + ".address";
+            } else {
+              Require(!value.contains("stack_record"), value.dump());
+              expected += value.at("expression").get<string>();
+            }
           }
           Require(Count(row.at("reading_text").get_ref<const string&>(), expected) == 1, view.dump());
         }

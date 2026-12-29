@@ -836,10 +836,11 @@ struct ReadingInput {
   // the entry frame, transfer-time SP or a guarantee of object lifetime.
   std::int32_t stack_displacement = 0;
 };
-// Byte positions after the target and statement in this reading body.
-// Neither position has meaning in the executable adapter.
+// Byte positions within this reading body only. The statement starts
+// before indentation, position follows the target, end follows the call.
 struct ReadingCallPosition {
   std::size_t call_offset, position, end, call_index, inputs_end;
+  std::size_t statement, indentation;
 };
 struct RecoveryEvidence {
   // A separate, hypothetical projection. Neither a proven call origin

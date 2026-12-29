@@ -2047,6 +2047,7 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("slot_copy", "blr x3\nldr w8,[sp,#12]\nstr w1,[x2]\nstr w8,[x4,#4]\nldr w8,[sp,#12]\nstr w8,[x4,#8]\nret") +
       Function("slot_clobber", "ldr w8,[sp,#12]\nblr x3\nstr w8,[x4,#4]\nret") +
       Function("slot_views", "str x0,[sp,#8]\nldr x8,[sp,#8]\nstr w1,[x8]\nblr x3\nldr x9,[sp,#8]\nldr w0,[x9,#4]\nret") +
+      Function("matching_views", "str x0,[sp,#8]\nstr x1,[sp,#16]\nldr x8,[sp,#8]\nldr w9,[x8]\nldr x8,[sp,#16]\nstr w9,[x8]\nblr x3\nldr x8,[sp,#8]\nldr w9,[x8,#4]\nldr x8,[sp,#16]\nstr w9,[x8,#4]\nret") +
       Function("reply_views", "blr x3\nldr x8,[x19,#8]\nstr w1,[x8]\nldr x9,[x19,#8]\nldr w0,[x9,#4]\nret") +
       Function("disjoint_replies", "blr x3\nldr x8,[x19,#8]\nstr w1,[x8]\nblr x4\nldr x9,[x19,#8]\nldr w0,[x9,#4]\nret") +
       Function("slot_overlap", "str x0,[sp,#8]\nldr x8,[sp,#8]\nstr x1,[x8]\nblr x3\nldr x9,[sp,#8]\nldr w0,[x9,#4]\nret") +
@@ -4616,6 +4617,13 @@ int main() {
   RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "slot_copy.cc", "-o", "slot_copy.o"});
   RunChecked({compiler, "slot_copy.o", "-o", "slot_copy"});
   RunChecked({"./slot_copy"});
+  const auto matching = read_view("matching_views");
+  Require(matching.find("struct View_sp_slot_8 {") != string::npos &&
+          matching.find("using View_sp_slot_16 = View_sp_slot_8;") != string::npos &&
+          matching.find("View_sp_slot_8{sp_plus_8_read3}.field_0.load_le(s)") != string::npos &&
+          matching.find("View_sp_slot_16{sp_plus_16_read5}.field_0.store_le(s,") != string::npos &&
+          matching.find("View_sp_slot_8{sp_plus_8_read8}.field_4.load_le(s)") != string::npos &&
+          matching.find("View_sp_slot_16{sp_plus_16_read10}.field_4.store_le(s,") != string::npos, matching);
   const auto slot_views = read_view("slot_views");
   Require(slot_views.find("struct View_sp_slot_8") != string::npos &&
           slot_views.find("View_sp_slot_8{sp_plus_8_read2}.field_0.store_le(s,") != string::npos &&

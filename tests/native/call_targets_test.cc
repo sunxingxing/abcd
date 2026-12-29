@@ -57,6 +57,10 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("expired_base", "mov x0,x5\nblr x4\nbl open_base\nret") +
       Function("offset_base", "add x0,x5,#24\nbl open_base\nret") +
       Function("stack_base", "add x0,sp,#16\nsub sp,sp,#32\nbl open_base\nadd sp,sp,#32\nret") +
+      Function("shared_stack", "add x0,sp,#8\nbl open_base\nadd x0,sp,#24\nbl reversed_fields\nret") +
+      Function("reversed_fields", "str w7,[x0]\nldr w7,[x0,#4]\nblr x3\nret") +
+      Function("different_stack", "add x0,sp,#8\nbl open_base\nadd x0,sp,#8\nbl other_fields\nret") +
+      Function("other_fields", "ldr w7,[x0]\nstr w7,[x0,#8]\nblr x3\nret") +
       Function("below_stack", "sub x0,sp,#16\nbl open_base\nret") +
       Function("stack_pair", "blr x5\nadd x1,sp,#32\nadd x2,sp,#48\nbl copy_fields\nret") +
       Function("stack_reader", "blr x6\nadd x2,sp,#32\nbl address_reader\nret") +
@@ -236,6 +240,21 @@ void ReadingControl(const Tools& tools, bool big) {
             call.at("pre_transfer_values").front().value("callee_base", false) &&
             body(name).find("base reg[0]:64=at(+0, s.x5") != string::npos, body(name));
   }
+  const auto shared = body("shared_stack");
+  const auto& shared_calls = rows.at("shared_stack").at("reading").at("calls");
+  Require(shared.find("struct StackRecord1 {") != string::npos &&
+          shared.find("struct StackRecord1 {") == shared.rfind("struct StackRecord1 {") &&
+          shared.find("const StackRecord1 stack_at_4_x0{s.x0}; // at(+0, s.sp + 8ull)") <
+              shared.find("[open_base]") &&
+          shared.find("[open_base]") < shared.find("const StackRecord1 stack_at_12_x0{s.x0}; // at(+8, s.sp + 24ull)") &&
+          shared.find("const StackRecord1 stack_at_12_x0") < shared.find("[reversed_fields]") &&
+          shared.find("base reg[0]:64=stack_at_4_x0.address") != string::npos &&
+          shared.find("base reg[0]:64=stack_at_12_x0.address") != string::npos &&
+          shared.find("{+8:32R, +12:32W}") != string::npos &&
+          shared.find("{+24:32W, +28:32R}") != string::npos &&
+          shared_calls.at(0).at("pre_transfer_values").front().at("stack_record") == 1 &&
+          shared_calls.at(1).at("pre_transfer_values").front().at("stack_record") == 1, shared);
+  Require(body("different_stack").find("StackRecord") == string::npos, body("different_stack"));
   const auto stack_text = body("stack_base");
   Require(stack_text.find("base reg[0]:64=at(+0, s.sp + 16ull)") != string::npos &&
           stack_text.find("2 fields at SP(+0) {+16:32R, +20:32W}") != string::npos, stack_text);

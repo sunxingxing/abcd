@@ -23,6 +23,7 @@
 #include "abcd/artifact/call_binding.h"
 #include "abcd/artifact/dispatch_table.h"
 #include "abcd/artifact/frontend.h"
+#include "abcd/artifact/record_view.h"
 #include "abcd/artifact/return_uses.h"
 #include "abcd/artifact/stack_aliases.h"
 
@@ -777,11 +778,93 @@ std::string ReadingArguments(const Json& edge, Json& notes, const Json& callee,
   return args;
 }
 
+bool ExactLocal(const Json& edge) {
+  return edge.contains("function") && edge.at("transfer_resolution") == "exact" &&
+         edge.at("implementation") == "local_entry" && !edge.contains("link_symbol") &&
+         !edge.contains("conditional_transfer");
+}
+
+// One ordinary body or one landing projection. Only types can be shared:
+// the immutable address snapshots are separate even across identical calls.
+class StackViews {
+  struct Projection {
+    artifact::record_view::Field operator()(const Json& member) const {
+      return {member.at("displacement").get<std::int64_t>(), member.at("bits").get<unsigned>(),
+              member.contains("uses") && member.at("uses").value("address", false)};
+    }
+  };
+  // An ID is assigned only on the second observation.
+  struct Type { unsigned id = 0; };
+  struct Use {
+    const artifact::ReadingInput* input;
+    const Type* type;
+  };
+  std::optional<std::map<const Json*, Type, artifact::record_view::Less<Projection>>> types_;
+  std::vector<Use> uses_;
+  std::size_t next_ = 0;
+
+ public:
+  void Plan(const Json& entries, const Json& transfers,
+            std::span<const artifact::ReadingInput> inputs,
+            std::span<const artifact::ReadingCallPosition> positions) {
+    if (inputs.size() < 2) return;
+    std::size_t pos = 0;
+    unsigned id = 0;
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+      const auto& input = inputs[i];
+      if (input.evaluation != artifact::ReadingInput::Evaluation::kStackAddress || input.bits != 64) continue;
+      while (pos < positions.size() && positions[pos].inputs_end <= i) ++pos;
+      if (pos == positions.size()) return;
+      const auto& site = positions[pos];
+      if (site.call_offset != input.call_offset || site.call_index >= transfers.size()) continue;
+      const auto& edge = transfers.at(site.call_index);
+      if (!ExactLocal(edge)) continue;
+      const auto& entry = entries.at(edge.at("function").get<std::size_t>());
+      if (!entry.contains("reading")) continue;
+      const auto& reading = entry.at("reading");
+      if (!reading.contains("entry_bases")) continue;
+      for (const auto& base : reading.at("entry_bases")) {
+        if (base.at("register") != input.reg || !base.contains("members")) continue;
+        const auto& fields = base.at("members");
+        if (!types_) types_.emplace();
+        auto [owner, fresh] = types_->try_emplace(&fields);
+        auto& type = owner->second;
+        if (!fresh && !type.id) type.id = ++id;
+        uses_.push_back({&input, &type});
+        break;
+      }
+    }
+  }
+
+  void Declare(std::ostream& out) const {
+    if (!types_) return;
+    for (const auto& [fields, type] : *types_) {
+      if (!type.id) continue;
+      out << "  struct StackRecord" << type.id << " {\n    u64 address;\n";
+      std::string body;
+      for (const auto& member : *fields) {
+        const auto field = Projection{}(member);
+        body += "    ";
+        artifact::record_view::AppendField(body, field.bits, field.offset, true, field.address);
+      }
+      out << body << "  };\n";
+    }
+  }
+
+  // All inputs belong to one borrowed span in rendering order.
+  unsigned Consume(const artifact::ReadingInput& input) {
+    while (next_ < uses_.size() && uses_[next_].input < &input) ++next_;
+    if (next_ == uses_.size() || uses_[next_].input != &input) return 0;
+    return uses_[next_++].type->id;
+  }
+};
+
 // A caller can establish a group of slot values without a callable
 // interface. A load denotes the observed result at its original site.
 // Never attribute a read, return type or preservation guarantee to the target.
 std::string ReadingState(const Json& edge, Json& notes, std::span<const artifact::ReadingInput> inputs,
-                         std::uint32_t base_mask) {
+                         std::uint32_t base_mask, StackViews& views, std::size_t indentation,
+                         std::string& declarations) {
   using Evaluation = artifact::ReadingInput::Evaluation;
   const auto offset = edge.at("byte_offset").get<std::size_t>();
   auto available = [&](const auto& input) {
@@ -823,8 +906,19 @@ std::string ReadingState(const Json& edge, Json& notes, std::span<const artifact
     auto& value = notes["pre_transfer_values"].back();
     if (base_value(input)) {
       value["callee_base"] = true;
-      if (input.evaluation == Evaluation::kStackAddress)
+      if (input.evaluation == Evaluation::kStackAddress) {
         value["stack_displacement"] = input.stack_displacement;
+        if (const auto type = views.Consume(input)) {
+          const auto name = "stack_at_" + std::to_string(offset) + "_x" + std::to_string(input.reg);
+          declarations.append(indentation, ' ');
+          declarations += "const StackRecord" + std::to_string(type) + " " + name +
+                          "{s.x" + std::to_string(input.reg) + "}; // " + text.substr(begin) + "\n";
+          text.resize(begin);
+          text += name + ".address";
+          value["stack_view"] = name;
+          value["stack_record"] = type;
+        }
+      }
     }
     if (joined) value["evaluation"] = "joined";
     else value["definition_offset"] = input.definition_offset;
@@ -850,6 +944,8 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
                      std::span<const artifact::ReadingInput> origins,
                      std::span<const artifact::ReadingCallPosition> positions) {
   std::size_t cursor = 0, first_input = 0;
+  StackViews views;
+  views.Plan(entries, transfers, origins, positions);
   auto header = [&](bool projected) {
     if (projected)
       out << "// Arguments describe local entry inputs. State s carries all effects.\n"
@@ -860,6 +956,7 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
       out << "// Calls have unknown signatures and effects. Targets are read before setting LR.\n";
     out << "// Only a normal return reaches the next statement. A call may throw or never return.\n"
            "// return_to and tail_transfer end this path without proving an ABI return.\n";
+    views.Declare(out);
   };
   // The source layout may differ from address order. Borrow the original
   // edge and its slice of definitions without sorting either collection.
@@ -876,16 +973,22 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
         site.end <= site.position || site.end > text.size()) return false;
     const auto inputs = origins.subspan(first_input, site.inputs_end - first_input);
     first_input = site.inputs_end;
-    const bool local = target && edge.at("transfer_resolution") == "exact" &&
-        edge.at("implementation") == "local_entry" && !edge.contains("link_symbol") &&
-        !edge.contains("conditional_transfer");
+    const bool local = ExactLocal(edge);
     const EntryAddressUses uses(local ? target : nullptr);
     const auto arguments = local ? ReadingArguments(edge, notes, *target, uses, inputs) : std::string{};
     if (arguments.empty()) {
       const TransferOrigins producers{inputs, site.call_offset};
-      const auto state = ReadingState(edge, notes, inputs, uses.Registers());
+      std::string declarations;
+      const auto state = ReadingState(edge, notes, inputs, uses.Registers(), views,
+                                      site.indentation, declarations);
       if (state.empty() && !uses.Registers()) continue;
       if (!cursor) header(true);
+      if (!declarations.empty()) {
+        if (site.statement < cursor || site.statement > site.position ||
+            site.indentation > site.position - site.statement) return false;
+        out << text.substr(cursor, site.statement - cursor) << declarations;
+        cursor = site.statement;
+      }
       out << text.substr(cursor, site.end - cursor);
       if (!state.empty()) out << " // pre-transfer state only: " << state;
       bool first = true;

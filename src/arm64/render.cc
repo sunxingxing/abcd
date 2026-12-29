@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "abcd/arm64/decode.h"
+#include "abcd/native/record_view.h"
 #include "abcd/arm64/open_transfer.h"
 #include "abcd/arm64/open_state.h"
 #include "abcd/native/call_view.h"
@@ -1425,14 +1426,7 @@ string Expression(const Operation& o, string left, const string& right,
   }
 }
 
-string Adjusted(string base, std::int64_t delta) {
-  if (!delta) return base;
-  base += delta < 0 ? " - " : " + ";
-  base += to_string(delta < 0 ? std::uint64_t{0} - static_cast<std::uint64_t>(delta)
-                              : static_cast<std::uint64_t>(delta));
-  base += "ull";
-  return base;
-}
+using native::Adjusted;
 
 string EntryIndexName(unsigned reg, unsigned bits) {
   auto name = "entry_index" + to_string(reg);
@@ -1743,10 +1737,7 @@ string LoadedFieldName(std::size_t definition, const Operation& op) {
   return "read" + to_string(definition) + "_field_" + to_string(op.AccessDisplacement());
 }
 
-string FieldType(unsigned bits, bool address) {
-  if (address && bits == 64) return "abcd::native::GuestAddressField";
-  return "abcd::native::GuestField<" + to_string(bits) + ">";
-}
+using native::FieldType;
 
 string FieldArrayType(std::uint64_t stride, unsigned bits, bool address) {
   return !address && stride == bits / 8 ? "abcd::native::GuestArray<" + to_string(bits) + ">"
@@ -1759,10 +1750,7 @@ string DeclareFieldArray(std::uint64_t stride, unsigned bits, const string& name
   return "  const " + type + " " + name + "{" + origin + "};\n";
 }
 
-string FieldIdentifier(std::int64_t offset) {
-  if (offset < 0) return "field_minus_" + to_string(0 - static_cast<std::uint64_t>(offset));
-  return "field_" + to_string(offset);
-}
+using native::FieldIdentifier;
 
 string ReloadViewName(const native::StructuredFunction& function, std::size_t load) {
   const auto& bindings = function.layout.scalars.bindings;
@@ -1774,11 +1762,7 @@ string ReloadViewName(const native::StructuredFunction& function, std::size_t lo
   return "View_" + LoadedFieldName(base, op);
 }
 
-void AppendField(string& body, unsigned bits, std::int64_t offset, bool relative, bool address = false) {
-  body += FieldType(bits, address) + " " + FieldIdentifier(offset);
-  if (relative) body += "{" + Adjusted("address", offset) + "}";
-  body += ";\n";
-}
+using native::AppendField;
 
 template<class Field>
 void DeclareField(string& body, string& values, const string& origin,
@@ -4050,6 +4034,14 @@ native::Result Render(const native::StructuredFunction& function) {
     body += "  return " + result + ";\n";
     return Source{std::move(body), count};
   }
+  // Only declarations in the outer scope can serve all nested uses.
+  // Reload aliases keep the original slot names, never the loaded values.
+  native::RecordDeclarations views;
+  auto declare_view = [&](const string& name, const artifact::AddressMembers& fields) {
+    if (const auto* owner = views.Bind(fields, name))
+      emit("  using " + name + " = " + *owner + ";\n");
+    else emit(DeclareRecord(name, fields));
+  };
   if (plan.reading_origins) {
     const auto& fields = plan.reading_origins->loaded_fields;
     for (std::size_t i = 0; i < fields.size();) {
@@ -4073,12 +4065,13 @@ native::Result Render(const native::StructuredFunction& function) {
       }
     }
     for (const auto& view : plan.reading_origins->reload_layouts) {
-      emit(DeclareRecord(ReloadViewName(function, view.load), view.members));
+      declare_view(ReloadViewName(function, view.load), view.members);
     }
     for (const auto& record : plan.reading_origins->records) {
       const auto id = to_string(record.reg);
       const auto type = "EntryRecord" + id;
-      emit(DeclareRecord(type, record.members) + "  const " + type + " object" + id +
+      declare_view(type, record.members);
+      emit("  const " + type + " object" + id +
            "{" + Reg(record.reg, 64) + "};\n");
     }
     const auto& arrays = plan.reading_origins->entry_arrays;
@@ -4127,7 +4120,10 @@ native::Result Render(const native::StructuredFunction& function) {
             response_type = index + 1;
           }
           const auto type = "ResponseRecord" + to_string(response_type);
-          if (!reuse) emit(DeclareRecord(type, *fields));
+          if (!reuse) {
+            if (!indent) declare_view(type, *fields);
+            else emit(DeclareRecord(type, *fields));
+          }
           emit("  " + type + " " + base + "{};\n");
         } else {
           const auto& field = fields->front();
@@ -4234,6 +4230,7 @@ native::Result Render(const native::StructuredFunction& function) {
           body.insert(prologue, declarations);
           if (plan.reading_origins)
             for (auto& site : plan.reading_origins->positions) {
+              site.statement += declarations.size();
               site.position += declarations.size();
               site.end += declarations.size();
             }
@@ -4579,6 +4576,7 @@ native::Result Render(const native::StructuredFunction& function) {
         const auto first_input = origins.output.size();
         if (!origins.producers.empty())
           DescribeReadingInputs(function, i, offset, origins, !call->function);
+        const auto statement_start = body.size();
         body.append(indent + 2, ' ');
         body += call->tail ? "tail_transfer(" : "s = normal_return_of(";
         if (call->target_register) {
@@ -4604,7 +4602,7 @@ native::Result Render(const native::StructuredFunction& function) {
           origins.positions.push_back({
               offset, position, body.size(),
               static_cast<std::size_t>(call - plan.reading_calls.data()),
-              origins.output.size()});
+              origins.output.size(), statement_start, static_cast<std::size_t>(indent + 2)});
         body += '\n';
         if (!call->tail && origins.vector_words) {
           const auto index = static_cast<std::size_t>(call - plan.reading_calls.data());
