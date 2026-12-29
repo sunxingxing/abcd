@@ -93,6 +93,7 @@ struct RegisterState {
     struct Unwind { u64 object,selector; };
     u64 x0=64,x1=0,x2=0,x3=0,x4=0,x19=99,x29=88,x30=55,sp=128,slot=0,fp_slot=0;
     unsigned mode=0,step=0,saves=0;
+    u64 saved=0;
     bool z=false;
     const Unwind* original=nullptr;
     template<unsigned bits> void store_le(u64 address,u64 value,bool stack,bool tag) {
@@ -108,7 +109,12 @@ struct RegisterState {
             fp_slot=value;
         } else {
             assert(step==2 && address==120 && tag==bool(INDEXED || !stack));
-            if (value==99) { assert(SAVES && !saves); ++saves; return; }
+            if (SAVES && !saves) {
+                assert(value==(SAVE_OBJECT ? original->object : 99));
+                saved=value;
+                ++saves;
+                return;
+            }
             assert(value==EXPECTED && saves==SAVES && hints==HINT_COUNT);
             if(mode==4) throw Fault{};
             step=3;
@@ -120,7 +126,7 @@ struct RegisterState {
     };
     template<unsigned bits> Pair load_pair_le(u64 address,bool stack,bool tag) {
         assert(bits==64 && stack && !tag && address==112 && step==2 && saves==1);
-        return {{slot,99}};
+        return {{slot,saved}};
     }
     template<unsigned bits> u64 load_le(u64 address,bool stack,bool tag) {
         if (step==2 && !stack) {
@@ -129,7 +135,7 @@ struct RegisterState {
         }
         if (step==2 && stack) {
             assert(bits==64 && !FP && tag==bool(READ_INDEXED));
-            if (saves) { assert(address==120); return 99; }
+            if (saves) { assert(address==120); return saved; }
             assert(address==112);
             return slot;
         }
@@ -219,6 +225,7 @@ struct Execution {
   bool indexed = false;
   bool read_indexed = false;
   unsigned hints = 0;
+  bool saved_object = false;
 };
 
 struct Input {
@@ -267,6 +274,7 @@ struct Suite {
     source = Replace(source, "LINK", run.link);
     source = Replace(source, "SECOND", to_string(run.second));
     source = Replace(source, "SAVES", to_string(run.saves));
+    source = Replace(source, "SAVE_OBJECT", to_string(run.saved_object));
     source = Replace(source, "FP", to_string(run.frame_pointer));
     source = Replace(source, "HINT_COUNT", to_string(run.hints));
     source = Replace(source, "READ_INDEXED", to_string(run.read_indexed));
@@ -471,6 +479,30 @@ void Suite::Frames() {
 
 void Suite::Slots() {
   const auto pad = [](const string& ops) { return Replace(program, operation, ops); };
+  // The payload is required at each resume, not in X0 at every step.
+  Execute(Export("object_copy", pad("mov x3,x0\nmov x0,x1\nadd x2,x3,x0\nmov x0,x3")),
+          {.link = "40", .expected = normal});
+  Execute(Export("object_join", pad("mov x3,x0\ncbz x1,1f\nmov x0,x1\nmov x0,x3\n1: add x2,x0,x1")),
+          {.link = "44", .expected = normal});
+  Execute(Export("object_spill", pad("str x0,[sp,#8]\nmov x0,x1\nldr x0,[sp,#8]\nadd x2,x0,x1")),
+          {.link = "40", .expected = normal, .saves = 1, .saved_object = true});
+  Execute(Export("object_pair", pad("str x0,[sp,#8]\nmov x0,x1\nldp x3,x0,[sp]\nadd x2,x0,x1")),
+          {.link = "40", .expected = normal, .saves = 1, .saved_object = true});
+  Execute(Export("object_alias", pad("mov x3,x0\nmov x0,x1\nstr x3,[sp,#8]\n"
+                                     "mov x4,#8\nldr x0,[sp,x4]\nadd x2,x0,x1")),
+          {.link = "48", .expected = normal, .saves = 1, .read_indexed = true, .saved_object = true});
+  const Input lost_object[]{
+      {"object_narrow", "mov w3,w0\nmov x0,x3"},
+      {"object_overwritten", "mov x3,x0\nmov w3,w1\nmov x0,x3"},
+      {"object_one_arm", "cbz x1,1f\nmov x0,x1\n1: nop"},
+      {"object_backedge", "mov x3,x0\n1: cbz x1,2f\nmov x3,x1\nb 1b\n2: mov x0,x3"},
+      {"object_overlap", "str x0,[sp,#8]\nstrb w1,[sp,#10]\nldr x0,[sp,#8]"},
+      {"object_spill_join", "str x0,[sp,#8]\ncbz x1,1f\nstr x1,[sp,#8]\n1: ldr x0,[sp,#8]"},
+      {"object_spill_loop", "str x0,[sp,#8]\n1: cbz x1,2f\nstr x1,[sp,#8]\nb 1b\n2: ldr x0,[sp,#8]"},
+      {"object_wrong_word", "str x0,[sp,#8]\nldp x0,x3,[sp]"},
+  };
+  for (const auto& [name, ops] : lost_object)
+    Export(name, pad(ops + "\nadd x2,x0,x1"), cleanup);
   Export("pad_flags", pad("msr nzcv,x1\nmrs x2,nzcv"));
   Export("lost_pad_flags", pad("cbz x0,1f\nmsr nzcv,x1\n1: mrs x2,nzcv"), cleanup);
   Export("unknown_pad_flags", pad("msr nzcv,x9\nmrs x2,nzcv"), cleanup);

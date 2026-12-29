@@ -133,6 +133,9 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
   struct LandingState {
     State frame;
     std::uint32_t defined;
+    // Registers containing the exact phase-two exception object. This is
+    // a must fact, independent of ordinary argument and return provenance.
+    std::uint32_t objects;
     bool flags;
   };
   // Do not propagate volatile register contents or NZCV from the normal
@@ -144,6 +147,9 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
     const auto common = old.defined & next.defined;
     result.changed |= old.defined != common || (old.flags && !next.flags);
     old.defined = common;
+    const auto objects = old.objects & next.objects;
+    result.changed |= old.objects != objects;
+    old.objects = objects;
     old.flags &= next.flags;
     return result;
   };
@@ -158,10 +164,16 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
     auto available = [&](unsigned id) {
       return id < 32 && (current.defined & (std::uint32_t{1} << id));
     };
-    const auto define = [&](unsigned id) {
+    const auto carries_object = [&](unsigned id) {
+      return id < 32 && (current.objects & (std::uint32_t{1} << id));
+    };
+    const auto define = [&](unsigned id, bool object = false) {
       if (id == roles.zero) return true;
-      if (!id || id == roles.frame || id >= 18) return false;
-      current.defined |= std::uint32_t{1} << id;
+      if (id == roles.frame || id >= 18) return false;
+      const auto bit = std::uint32_t{1} << id;
+      current.defined |= bit;
+      if (object) current.objects |= bit;
+      else current.objects &= ~bit;
       return true;
     };
     // Ordered and execution hints preserve the landing frame, register file and NZCV.
@@ -189,6 +201,7 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
         current.flags |= op.flags;
         break;
       case Op::kResume:
+        return carries_object(0) ? std::string_view{} : "cleanup_exception_object";
       case Op::kNop:
       case Op::kBranch:
       case Op::kLandingIs:
@@ -230,8 +243,9 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
         if (operands->flags && !current.flags &&
             !(op.op == Op::kReadFlags && op.dst == roles.zero))
           return "cleanup_flags";
-        // The caller's frame origin stays valid throughout this cleanup.
-        if (!define(op.dst)) return "cleanup_destination";
+        // Read before killing the destination, including self-copies.
+        const bool copy = op.bits == 64 && op.RegisterMove(roles.zero) && carries_object(op.right);
+        if (!define(op.dst, copy)) return "cleanup_destination";
         current.flags |= op.flags;
         break;
       }
@@ -243,13 +257,35 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
             : std::nullopt;
     // Do not rewrite a general-base access to SP. Its tag check and
     // fault behavior belong to the instruction, not the proof.
+    ir::MemoryRange access{};
     auto failure = Transfer(op, roles, current.frame, &local, order, offset,
-                            base, true);
+                            base, true, &access);
     if (!local) return "cleanup_escape";
-    return failure;
+    if (!failure.empty()) return failure;
+    // Transfer has already checked the real address and killed overlapping
+    // slots. X0 is volatile, so origin 0 is unused by normal frame saves.
+    // Only this separate landing state can introduce it. Join and partial
+    // writes revoke spills by the same rules as other saved words.
+    if (op.PlainIntegerTransfer() && !op.memory.discard_result && op.bits == 64 &&
+        op.memory.bits == 64 && access.begin % 8 == 0 && access.end <= 0 &&
+        access.end - access.begin == (op.memory.pair ? 16 : 8)) {
+      const auto word = [&](unsigned id, Offset at) {
+        if (op.op == Op::kLoad) {
+          if (id != roles.zero && current.frame.Matches(at, 0, 0))
+            current.objects |= std::uint32_t{1} << id;
+        } else if (carries_object(id)) {
+          auto& saves = current.frame.Edit();
+          if (saves.origins.emplace(at, State::Saves::Origin{0, 0}).second)
+            ++saves.counts[0];
+        }
+      };
+      word(op.dst, access.begin);
+      if (op.memory.pair) word(op.memory.second, access.begin + 8);
+    }
+    return {};
   };
   return !native::detail::Propagate(
-      path, LandingState{std::move(state), inputs, false}, join, transfer,
+      path, LandingState{std::move(state), inputs, 1u, false}, join, transfer,
       artifact::Stage::kCallingConvention);
 }
 
