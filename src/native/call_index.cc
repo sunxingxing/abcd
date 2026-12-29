@@ -34,6 +34,25 @@ BindingDescription DescribeBinding(const ReadingCall& call) {
           facts->linkage == ir::TargetOwner::kExternal ? "external" : "unknown"};
 }
 
+bool IsOpenTableCall(const CallSummary& summary, const EntryStop& stop) {
+  const auto* reg = std::get_if<RegisterDestination>(&stop.destination);
+  if (!summary.decoded || stop.kind != EntryStop::Kind::kCall || !reg ||
+      reg->authenticated || reg->entry_register || !reg->load || !reg->load->index_width)
+    return false;
+  // RecoverDispatch admits one indirect site. Reject ambiguity before
+  // requesting candidates, including another invocation via the same register.
+  const ReadingCall* site = nullptr;
+  for (const auto& call : summary.calls) {
+    if (!call.target_register && call.offset != stop.offset) continue;
+    if (site || call.offset != stop.offset || call.tail || call.image_relative ||
+        call.target_register != reg->number) return false;
+    site = &call;
+  }
+  if (!site) return false;
+  const auto binding = native::ProjectBinding(*site);
+  return binding && binding->ReadsTarget() && binding->address == ir::AddressProof::kUnknown;
+}
+
 std::optional<CallbackSite> BindCallbackSite(const CallSummary& summary, const Failure& failure,
                                              std::span<const EntryStop> stops) {
   if (!summary.decoded || failure.reason != "unproven_register_target") return {};

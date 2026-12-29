@@ -13,6 +13,10 @@ struct BindingDescription {
 };
 BindingDescription DescribeBinding(const ReadingCall& call);
 
+// A file table suggests guard arms, never a resolved target. The prefix
+// identifies the first request only. Later requests must test the register too.
+bool IsOpenTableCall(const CallSummary& summary, const EntryStop& stop);
+
 // Index into the same immutable summary. A prefix ends at its first transfer
 // and says nothing about subsequent visits to that instruction.
 struct CallbackSite {

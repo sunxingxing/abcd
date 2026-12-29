@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <iostream>
 #include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -495,6 +496,59 @@ void SealedReads(const Tools& tools, bool big) {
   std::cout << "Sealed register SSA: fixed and movable " << cases.size() << '\n';
 }
 
+// Replay the actual emitted body with mutable guest memory. A changed slot
+// selects the loaded address, even when the index hasn't changed.
+void ReplayTable(const Tools& tools, bool big, const string& output,
+                 const std::map<string, Json>& rows, const Json& table) {
+  const auto& guard = rows.at("call_table").at("guarded_dispatch");
+  const auto base = table.at("base_va").get<std::uint64_t>();
+  const auto code = cli_fixture::Read(fs::path(output) / guard.at("path").get<string>());
+  std::ostringstream host;
+  host << "#define ABCD_TEST_MEMORY_BYTES " << base + 24 << "\n"
+       << cli_fixture::Read(tools.include) << '\n'
+       << Source(output, rows.at("first_target")) << '\n'
+       << Source(output, rows.at("second_target")) << '\n'
+       << "struct State : RegisterState { unsigned stop = ~0u;"
+          " void incomplete_before(unsigned at) { stop = at; } };\n"
+       << "void invoke(State& s) {\n" << code << "\n}\n"
+       << "constexpr bool big = " << big << ";\n"
+       << "constexpr u64 table = " << base << ", first = " << rows.at("first_target").at("va")
+       << ", second = " << rows.at("second_target").at("va") << ";\n"
+       << R"cpp(
+int main() {
+  static State s;
+  s.write<32, big>(16, 10, false, true);
+  s.write<32, big>(20, 30, false, true);
+  for (auto target : {first, second, 0ull}) {
+    s.write<64, big>(table, target, false, true);
+    s.x0 = 16;
+    s.x1 = 0;
+    s.accesses = 0;
+    invoke(s);
+    if (s.x9 != target || s.x30 != 30 || s.x29 != 29) return 1;
+    if (target) {
+      if (s.stop != ~0u || s.x0 != (target == first ? 15 : 35) ||
+          s.sp != 128 || s.accesses != 6) return 2;
+    } else if (s.stop != 16 || s.x0 != 16 || s.sp != 112 || s.accesses != 3) return 3;
+  }
+  s.stop = ~0u;
+  s.sp = 128;
+  s.accesses = 0;
+  s.fault = 2; // after the two frame stores, before target acquisition
+  s.x9 = first;
+  try { invoke(s); } catch (int) {
+    return s.stop == ~0u && s.x9 == first && s.sp == 112 && s.x30 == 30 &&
+           s.accesses == 3 && s.x0 == 16 ? 0 : 4;
+  }
+  return 5;
+}
+)cpp";
+  floating_guest::Write("table.cc", host.str());
+  cli_fixture::RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", "table.cc", "-o", "table.o"});
+  cli_fixture::RunChecked({tools.compiler, "table.o", "-o", "table"});
+  cli_fixture::RunChecked({"./table"});
+}
+
 void CallbackArguments(const Tools& tools, bool big) {
   const auto program =
       Function("first_target", "ldr w0,[x0]\nret") + Function("second_target", "ldr w0,[x0,#4]\nret") +
@@ -550,6 +604,13 @@ void CallbackArguments(const Tools& tools, bool big) {
       Function("overlap", "adrp x8,outer\nadd x8,x8,:lo12:outer\nldr x2,[x8,x1,lsl #3]\nbl dispatch\nret") +
       Function("invalid", "adrp x8,mixed\nadd x8,x8,:lo12:mixed\nldr x2,[x8,x1,lsl #3]\nbl dispatch\nret") +
       Function("unsized", "adrp x8,slot\nadd x8,x8,:lo12:slot\nldr x2,[x8,x1,lsl #3]\nbl dispatch\nret") +
+      Function("call_table", "stp x29,x30,[sp,#-16]!\nadrp x8,table\nadd x8,x8,:lo12:table\n"
+                             "ldr x9,[x8,x1,lsl #3]\nblr x9\nadd w0,w0,#5\nldp x29,x30,[sp],#16\nret") +
+      Function("slot_zero", "stp x29,x30,[sp,#-16]!\nadrp x8,table\nadd x8,x8,:lo12:table\n"
+                            "mov x1,#0\nldr x9,[x8,x1,lsl #3]\nblr x9\nldp x29,x30,[sp],#16\nret") +
+      Function("bad_frame", "adrp x8,table\nadd x8,x8,:lo12:table\nldr x9,[x8,x1,lsl #3]\nblr x9\nret") +
+      Function("bad_table", "stp x29,x30,[sp,#-16]!\nadrp x8,mixed\nadd x8,x8,:lo12:mixed\n"
+                            "ldr x9,[x8,x1,lsl #3]\nblr x9\nldp x29,x30,[sp],#16\nret") +
       Function("jump_table", "adrp x8,table\nadd x8,x8,:lo12:table\nand x1,x1,#1\n"
                              "ldr x9,[x8,x1,lsl #3]\nbr x9") +
       Function("other_use", "adrp x7,table\nadd x7,x7,:lo12:table\nldr x9,[x7,x2,lsl #3]\nbr x9") +
@@ -622,6 +683,26 @@ void CallbackArguments(const Tools& tools, bool big) {
           groups.at(group).at("exhaustive") == false &&
           !groups.at(load("invalid_use").at("dispatch_table").get<std::size_t>())
                .contains("initial_callback_table_va"), groups.dump());
+  for (const auto* name : {"call_table", "slot_zero"}) {
+    const auto& receiver = rows.at(name);
+    Require(receiver.contains("guarded_dispatch") && receiver.contains("refused") &&
+            !receiver.contains("source") && !receiver.contains("callback_projection"), receiver.dump());
+    const auto& guard = receiver.at("guarded_dispatch");
+    const auto& arms = guard.at("targets");
+    Require(guard.at("dispatch_table") == group && guard.at("exhaustive") == false &&
+            guard.at("unknown_target") == "incomplete_before" &&
+            arms.size() == (string(name) == "slot_zero" ? 1 : 2) &&
+            arms[0].at("address") == rows.at("first_target").at("va") &&
+            (arms.size() == 1 || arms[1].at("address") == rows.at("second_target").at("va")),
+            guard.dump());
+    const auto code = cli_fixture::Read(fs::path(output) / guard.at("path").get<string>());
+    Require(code.find("switch (s.x9)") != string::npos &&
+            code.find("default: return s.incomplete_before(" + std::to_string(guard.at("offset").get<unsigned>()) +
+                      ")") != string::npos, code);
+  }
+  for (const auto* name : {"bad_frame", "bad_table", "jump_table"})
+    Require(!rows.at(name).contains("guarded_dispatch"), rows.at(name).dump());
+  ReplayTable(tools, big, output, rows, tables.at(0));
   const auto& uses = dispatch.at("callback_table_uses");
   const auto& first = rows.at("first_target").at("id");
   const auto& second = rows.at("second_target").at("id");
@@ -735,8 +816,8 @@ void RegisterJumps(const Tools& tools, bool big) {
 }  // namespace
 
 int main(int argc, char** argv) try {
-  Require(argc == 2, "usage: native_call_targets_test abcd");
-  const Tools tools{fs::absolute(argv[1]).string(), {}, {}, {}};
+  Require(argc == 4, "usage: native_call_targets_test abcd compiler memory_state");
+  const Tools tools{fs::absolute(argv[1]).string(), argv[2], fs::absolute(argv[3]).string(), {}};
   for (const auto* tool : {"ccache", "aarch64-linux-gnu-gcc", "aarch64-linux-gnu-ld", tools.engine.c_str()}) {
     if (!cli_fixture::Available(tool)) {
       std::cerr << "missing " << tool << '\n';

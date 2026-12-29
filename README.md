@@ -46,6 +46,8 @@
 
 ELF 导出要求新目录。`manifest.json` 区分已恢复和拒绝的函数；不保证还原原始类型和源码。未支持的变体调用约定不按普通 AAPCS64 恢复。ABC 专用的 `--shard`、`--entities`、`--workers`、`--performance-summary` 等选项不能用于 ELF。覆盖边界和测试要求见[多制品规格](docs/design/native-artifacts.md)与[统一入口和版本验证](docs/design/unified-frontend-phi.md)。
 
+固定映像中的索引间接调用如果通过了目标和调用帧检查，可以在 `guarded_dispatch.path` 查看带运行时检查的函数体。`guarded_dispatch.dispatch_table` 引用候选来源。执行到调用点时检查实际加载的地址，未命中则停在调用前。该片段保留严格拒绝记录，不能作为完整可调用函数使用。
+
 清单中的 `target_load.dispatch_table` 是当前映像 `dispatch_tables` 的零起始下标。相同下标便于查找共享分发表的调用或跳转。带 `requires_bias_multiple_of` 的组只在装载偏移满足对齐条件时共用链接坐标。若有 `initial_callback_table_va`，可按该地址查询 `callback_tables` 的文件初值，运行时仍可能改写表项。
 
 索引加载还可能给出 `target_load.table_base` 和 `index.upper_inclusive`。例如 `align_down(pc(+28), 4096) + 352` 以函数内偏移 28 字节处指令的运行时地址为准。索引上界 4095 仅表示索引不超过该值，不能据此读取 4096 项或认定实际目标已知。

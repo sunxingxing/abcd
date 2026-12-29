@@ -941,6 +941,13 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         std::vector<std::size_t> checked_entries;
         std::map<artifact::DispatchTableKey, std::size_t> dispatch_ids;
         auto dispatch_tables = Json::array();
+        struct TableCall {
+          std::size_t receiver, offset, group;
+          unsigned target_register;
+          std::uint64_t address;
+          std::optional<std::uint64_t> upper;
+        };
+        std::vector<TableCall> table_calls;
         OpenDispatch open_dispatch;
         std::set<std::size_t> tail_destinations;
         for (const auto& f : functions) {
@@ -1424,6 +1431,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                           }
                           dispatch_tables.push_back(std::move(table));
                         }
+                        if (call && !window && !key->bias_alignment && key->stride == 8 &&
+                            !callback_inputs.contains(entries.size()) &&
+                            artifact::IsOpenTableCall(summary, stop))
+                          table_calls.push_back({entries.size(), stop.offset, group, reg.number,
+                                                 key->address, load.index_upper});
                         origin["dispatch_table"] = group;
                         header += ", dispatch table #" + std::to_string(group);
                       }
@@ -1478,12 +1490,50 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           }
           return targets;
         };
+        const auto write_dispatch = [&](std::size_t receiver, const artifact::GuardedDispatch& body) {
+          const auto path = "function_" + std::to_string(receiver) + ".dispatch.inc";
+          if (!Write(*output / path, "// Partial body. Unknown targets stop before the call.\n" +
+                                         body.text))
+            return false;
+          Json targets = Json::array();
+          for (const auto& target : body.targets)
+            targets.push_back({{"function", target.function}, {"address", target.address},
+                               {"on_match", DescribeGuarantees(target.on_match)}});
+          auto& dispatch = entries.at(receiver)["guarded_dispatch"];
+          dispatch = {
+              {"path", path}, {"offset", body.offset}, {"target_register", body.target_register},
+              {"targets", std::move(targets)}, {"exhaustive", body.exhaustive},
+              {"matched_target_guarantees", DescribeGuarantees(body.on_match)}};
+          if (!body.exhaustive) dispatch["unknown_target"] = "incomplete_before";
+          if (body.checked_registers) {
+            dispatch["invalid_return"] = "incomplete_return";
+            dispatch["check_sp"] = true;
+            for (const auto id : body.checked_dependencies)
+              dispatch["checked_dependencies"].push_back(entries.at(id).at("checked_return").at("entry"));
+            for (auto mask = body.checked_registers; mask; mask &= mask - 1)
+              dispatch["checked_registers"].push_back(std::countr_zero(mask));
+          }
+          return true;
+        };
         // Function IDs are now available. Reuse callback observations,
         // including negative lookups. Never publish them as proven calls.
         for (const auto& [key, group] : dispatch_ids) {
           if (key.bias_alignment || key.stride != 8) continue;
           if (!observe_table({key.address}).empty())
             dispatch_tables[group]["initial_callback_table_va"] = key.address;
+        }
+        for (const auto& site : table_calls) {
+          auto targets = observe_table({site.address});
+          // Restrict file observations to this site's index domain. Do not
+          // enumerate the domain or use its size to read past the object.
+          if (site.upper && *site.upper < targets.size())
+            targets = targets.first(static_cast<std::size_t>(*site.upper) + 1);
+          if (targets.empty()) continue;
+          auto body = backend.RecoverDispatch(site.receiver, targets, checked_entries);
+          if (!body || body->offset != site.offset || body->target_register != site.target_register ||
+              body->exhaustive) continue;
+          if (!write_dispatch(site.receiver, *body)) return fail("write_guarded_dispatch");
+          entries.at(site.receiver)["guarded_dispatch"]["dispatch_table"] = site.group;
         }
         if (callback_inputs.empty()) function_arguments.clear();
         const artifact::CallbackForwarding forwarding(function_arguments);
@@ -1569,30 +1619,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           }
           entries.at(receiver)["callback_projection"] = std::move(item);
           if (site.prefix_only) continue;
-          if (auto body = backend.RecoverDispatch(receiver, callbacks.Targets(receiver), checked_entries)) {
-            const auto path = "function_" + std::to_string(receiver) + ".dispatch.inc";
-            if (!Write(*output / path, "// Partial body. Unknown targets stop before the call.\n" +
-                                           body->text))
-              return fail("write_guarded_dispatch");
-            Json targets = Json::array();
-            for (const auto& target : body->targets)
-              targets.push_back({{"function", target.function}, {"address", target.address},
-                                 {"on_match", DescribeGuarantees(target.on_match)}});
-            auto& dispatch = entries.at(receiver)["guarded_dispatch"];
-            dispatch = {
-                {"path", path}, {"offset", body->offset}, {"target_register", body->target_register},
-                {"targets", std::move(targets)}, {"exhaustive", body->exhaustive},
-                {"matched_target_guarantees", DescribeGuarantees(body->on_match)}};
-            if (!body->exhaustive) dispatch["unknown_target"] = "incomplete_before";
-            if (body->checked_registers) {
-              dispatch["invalid_return"] = "incomplete_return";
-              dispatch["check_sp"] = true;
-              for (const auto id : body->checked_dependencies)
-                dispatch["checked_dependencies"].push_back(entries.at(id).at("checked_return").at("entry"));
-              for (auto mask = body->checked_registers; mask; mask &= mask - 1)
-                dispatch["checked_registers"].push_back(std::countr_zero(mask));
-            }
-          }
+          if (auto body = backend.RecoverDispatch(receiver, callbacks.Targets(receiver), checked_entries))
+            if (!write_dispatch(receiver, *body)) return fail("write_guarded_dispatch");
         }
         for (const auto& summary : std::move(return_uses).Finish()) {
           if (summary.target >= entries.size()) return fail("invalid_return_target");

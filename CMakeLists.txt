@@ -706,7 +706,9 @@ if(ABCD_BUILD_TOOLS)
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER} ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME native_call_frame_test COMMAND native_call_frame_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER} ${CMAKE_CURRENT_SOURCE_DIR}/include)
-    add_test(NAME native_call_targets_test COMMAND native_call_targets_test $<TARGET_FILE:abc_structure>)
+    add_test(NAME native_call_targets_test COMMAND native_call_targets_test
+      $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/memory_state.inc)
     add_test(NAME native_call_traps_test COMMAND native_call_traps_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
     add_test(NAME native_call_relocations_test COMMAND native_call_relocations_test $<TARGET_FILE:abc_structure>)
