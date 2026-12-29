@@ -1667,6 +1667,9 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("guarded_update", "1: blr x3\ncbz w0,2f\nadd w20,w20,#7\nsub x21,x21,x4\ncbnz w1,1b\nret\n2: mov w1,#0\nret") +
       Function("reply_update", "1: blr x3\nadd w20,w20,#7\nsub x21,x21,x4\ncbnz w0,1b\nret") +
       Function("update_argument", "mov w20,#11\n1: mov w1,w20\nblr x3\nadd w20,w20,#7\ncbnz w0,1b\nret") +
+      Function("through_guard", "mov x19,x1\nblr x3\ncbz w0,1f\nblr x4\nstr x2,[x19]\n1: ret") +
+      Function("changed_guard", "mov x19,x1\nblr x3\ncbz w0,1f\nadd x19,x19,#8\n1: blr x4\nstr x2,[x19]\nret") +
+      Function("cleanup_result", "blr x3\ncbz w0,1f\nmov w19,w0\nb 2f\n1: mov w19,#0\n2: blr x4\nmov w0,w19\nret") +
       Function("saved_chain", "mov w19,w1\nldr x20,[x2]\nblr x3\nblr x4\nadd x0,x0,x19\nadd x0,x0,x20\neor x0,x0,x20\nret") +
       Function("repeated_chain", "mov x19,x1\nblr x3\nadd x0,x0,x19\nblr x4\nadd x0,x0,x19\nret") +
       Function("changed_chain", "mov x19,x1\nblr x3\nadd x0,x0,x19\nadd x19,x19,#1\nblr x4\nadd x0,x0,x19\nret") +
@@ -2498,6 +2501,61 @@ int main() {
           guarded.find("x21_after_call1 - s.x4") != string::npos, guarded);
   const auto update = read_view("reply_update");
   const auto carried = read_view("update_argument");
+  const auto through = read_view("through_guard");
+  Require(through.find("base_x19_after_call4 = s.x19;") != string::npos &&
+          through.find("store_le<64>(base_x19_after_call4,") != string::npos, through);
+  const auto guard_conflict = read_view("changed_guard");
+  const auto second_guard_call = guard_conflict.find("site=+16)");
+  Require(second_guard_call != string::npos &&
+          guard_conflict.find("if x19 preserved", second_guard_call) == string::npos &&
+          guard_conflict.find("store_le<64>(s.x19,", second_guard_call) != string::npos, guard_conflict);
+  const auto cleanup_result = read_view("cleanup_result");
+  Require(cleanup_result.find("s.x0 = u32(x19_after_call6);") != string::npos, cleanup_result);
+  Write("cleanup_result.cc", R"(
+using u32 = unsigned;
+using u64 = unsigned long long;
+static unsigned calls, exits, mode;
+struct State { u64 x0{}, x1{32}, x2{47}, x3{7}, x4{8}, x19{}, x30{9};
+  template<unsigned N> void store_le(u64 at, u64 data, bool stack, bool tagged) {
+    if (N != 64 || at != 128 || data != 47 || stack || !tagged || mode != 1) throw 1;
+    ++x2;
+  }
+};
+State normal_return_of(u64 target, State s, unsigned at) {
+  if (++calls == 1) {
+    if (target != 7 || at != (mode < 2 ? 4u : 0u)) throw 2;
+    s.x0 = mode & 1; s.x19 = 96;
+  } else {
+    if (calls != 2 || target != 8 || at != (mode < 2 ? 12u : 20u) ||
+        s.x19 != (mode < 2 ? 96u : mode & 1)) throw 3;
+    if (mode == 4) throw 4;
+    s.x19 = mode < 2 ? 128ull : 0x10000000bull;
+  }
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (target != 9 || ++exits != 1 || (mode < 2 ? s.x2 != 47 + mode : s.x0 != 11)) throw 5;
+}
+void run(State s) {
+  unsigned site;
+  if (mode < 2) {
+)" + through + R"(
+  } else {
+)" + cleanup_result + R"(
+  }
+}
+int main() {
+  for (; mode < 5; ++mode) {
+    calls = exits = 0;
+    try { run({}); } catch (int e) { return mode != 4 || e != 4 || calls != 2 || exits; }
+    if (mode == 4 || exits != 1 || calls != (mode ? 2u : 1u)) return 6;
+  }
+  return 7;
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "cleanup_result.cc", "-o", "cleanup_result.o"});
+  RunChecked({compiler, "cleanup_result.o", "-o", "cleanup_result"});
+  RunChecked({"./cleanup_result"});
   const auto chain = read_view("saved_chain");
   Require(chain.find("s.x19; // if x19 preserved across all calls from +8: low 32 bits of x1 at +0") != string::npos &&
           chain.find("s.x20; // if x20 preserved across all calls from +8: load result at +4") != string::npos, chain);
@@ -3100,7 +3158,9 @@ int main() {
           merged_input.find("const u32 value4 = ") == string::npos, merged_input);
   Require(load_index.find("GuestArray<32> entry0_elements32{s.x0}") != string::npos &&
           load_index.find("entry0_elements32[u64(value1)].store_le(s, u32(s.x2))") != string::npos &&
-          load_index.find("s.x0 = u32(s.x19)") != string::npos, load_index);
+          load_index.find("site=+8)") < load_index.find("const u64 x19_after_call3 = s.x19;") &&
+          load_index.find("const u64 x19_after_call3 = s.x19;") < load_index.find("s.x0 = u32(x19_after_call3);") &&
+          load_index.find("s.x0 = u32(x19_after_call3);") != string::npos, load_index);
   const auto killed_index = read_view("load_index_kill");
   Require(killed_index.find("s.x19 << 2") != string::npos &&
           killed_index.find("entry0_elements32") == string::npos, killed_index);
@@ -3222,10 +3282,14 @@ int main() {
   const auto data = read_view("response_data");
   Require(data.find("const u64 x20_after_call2 = s.x20;") != string::npos &&
           data.find("u32(x20_after_call2)") != string::npos, data);
-  for (auto name : {"response_overwrite", "response_second"}) {
-    const auto view = read_view(name);
-    Require(view.find("base_x19_after_call") == string::npos, view);
-  }
+  const auto overwritten_response = read_view("response_overwrite");
+  Require(overwritten_response.find("base_x19_after_call") == string::npos, overwritten_response);
+  const auto latest_response = read_view("response_second");
+  Require(latest_response.find("base_x19_after_call2") == string::npos &&
+          latest_response.find("site=+8)") < latest_response.find("base_x19_after_call3 = s.x19;") &&
+          latest_response.find("base_x19_after_call3 = s.x19;") <
+              latest_response.find("store_le<128>(base_x19_after_call3,") &&
+          latest_response.find("store_le<128>(base_x19_after_call3,") != string::npos, latest_response);
   Require(vector_base.find("const u64 base_x19_after_call1 = s.x19;") != string::npos &&
           vector_base.find("base_x19_after_call1 + 16ull") != string::npos &&
           vector_base.find("base_x19_after_call1 + 32ull") != string::npos &&

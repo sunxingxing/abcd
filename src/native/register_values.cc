@@ -2792,13 +2792,6 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
             effect.accumulator != effect.left && effect.accumulator != effect.right)
           pair_read(i, effect.accumulator, plan[i].accumulator);
       }
-      // Pair normal-return observations only with already tracked values.
-      if (origins && op.op == Op::kCall) {
-        for (auto mask = observations; mask; mask &= mask - 1) {
-          const auto reg = std::countr_zero(mask);
-          before_call[reg] = Slot(block, reg);
-        }
-      }
       // Target acquisition precedes link publication and every post-call
       // observation, even when the same register carries the next result.
       if (op.register_target && layout && !layout->reading_calls.empty() &&
@@ -2844,6 +2837,14 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         const auto width = (replaced & (std::uint32_t{1} << reg))
                                ? terminal->scalar.DemandWidth(reg) : 64u;
         exposed.push_back({read(block, reg), demand, static_cast<std::uint8_t>(width)});
+      }
+      // Fault-state publication above can materialize a transparent
+      // incoming Phi. Borrow it before the kill, never force a new read.
+      if (origins && op.op == Op::kCall) {
+        for (auto mask = observations; mask; mask &= mask - 1) {
+          const auto reg = std::countr_zero(mask);
+          before_call[reg] = Slot(block, reg);
+        }
       }
       // State observation may have materialized incoming slots. Borrow
       // them before the call kill, without rooting any additional reads.
@@ -2959,6 +2960,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     bool repeated_base : 1 = false;
     bool overwritten_base : 1 = false;
     bool prior_copy : 1 = false;
+    bool copy_lineage : 1 = false;
     bool read_once : 1 = false;
     bool repeated_read : 1 = false;
     bool forwarded : 1 = false;
@@ -3262,11 +3264,27 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       return reg < entry.size() && entry[reg] && info[entry[reg]].entry_phi &&
              id > zero && entries({absent, id}) == entry[reg];
     };
-    for (const auto& [response, prior] : response_inputs) {
+    for (auto& [response, prior] : response_inputs) {
+      // Normalize once for nomination and the conditional provenance
+      // note. Only an earlier, unique writer may extend a chain. Never
+      // borrow lineage from another member of a mutable storage web.
+      if (info[prior].count) {
+        const auto writer = unique(components.Origin(prior));
+        if (writer == absent || info[writer].first >= info[response].first) continue;
+        prior = writer;
+      }
       const auto& value = info[prior];
+      if (value.auxiliary_response) {
+        if (value.copy_lineage) {
+          info[response].copy_lineage = true;
+          web(response).prior_copy = true;
+        }
+        continue;
+      }
       if (value.count || value.first >= plan.size() || value.demand == Demand::kDead) continue;
       const auto& move = *flow_.graph[value.first].operation;
       if (!move.RegisterMove(roles_.zero) || move.dst == move.right) continue;
+      info[response].copy_lineage = true;
       web(response).prior_copy = true;
       auto& binding = plan[value.first];
       if (move.bits == 64 && from_entry(binding.right, move.right))
@@ -3714,6 +3732,12 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           op.dst != op.right && op.dst < roles_.size && (convention.inputs & (1u << op.dst))) {
         auto& source = web(binding.right);
         if (source.prior_copy) source.forwarded = true;
+        // A response moved into the result slot must be distinguished
+        // from values saved before cleanup. The move is not ABI proof.
+        if (origins && op.dst == layout->reading_register) {
+          const auto writer = unique(components.Origin(binding.right));
+          if (writer != absent && info[writer].auxiliary_response) source.forwarded = true;
+        }
         if (origins && info[binding.right].count) {
           source.argument_join = true;
           if (source.updated_reply) source.storage = Storage::kMirrored;
