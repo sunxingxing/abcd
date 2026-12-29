@@ -8,8 +8,10 @@
 #include <bit>
 #include <cstdint>
 #include <initializer_list>
+#include <limits>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 
 #include "abcd/arm64/scalable_vector_length.h"
 #include "abcd/native/predicate_logic.h"
@@ -89,12 +91,36 @@ class ScalablePredicate {
     if (element_bits) {
       const auto group_bits = PredicateElementBits(element_bits);
       const auto count = CountScalableElements(vector_bits, element_bits, pattern, 1);
-      for (unsigned lane = 0; lane < count; ++lane) {
-        const auto bit = lane * group_bits;
-        result.bytes_[bit / 8] |= std::uint8_t{1} << (bit % 8);
-      }
+      result.FillPrefix(group_bits, count);
     }
     return result;
+  }
+  // Bias signed inputs into unsigned order. An inclusive maximum admits
+  // every value, even after the architectural counter wraps.
+  template<class Integer, bool Inclusive>
+  static ScalablePredicate While(unsigned vector_bits, unsigned element_bits,
+                                 std::make_unsigned_t<Integer> first,
+                                 std::make_unsigned_t<Integer> limit) {
+    static_assert(sizeof(Integer) == 4 || sizeof(Integer) == 8);
+    ScalablePredicate result;
+    result.size_ = ScalablePredicateBytes(vector_bits);
+    const auto group_bits = PredicateElementBits(element_bits);
+    const auto lanes = vector_bits / element_bits;
+    if constexpr (std::is_signed_v<Integer>) {
+      constexpr auto sign = std::make_unsigned_t<Integer>{1} << (sizeof(Integer) * 8 - 1);
+      first ^= sign;
+      limit ^= sign;
+    }
+    if (first <= limit) {
+      const auto distance = limit - first;
+      const bool all = Inclusive && limit == std::numeric_limits<decltype(limit)>::max();
+      result.FillPrefix(group_bits, all || distance >= lanes ? lanes
+                                                            : static_cast<unsigned>(distance) + Inclusive);
+    }
+    return result;
+  }
+  bool LastActive(unsigned element_bits) const {
+    return (bytes_[size_ - 1] & (1u << (8 - PredicateElementBits(element_bits)))) != 0;
   }
   // Return an owned result so a store may alias any of the borrowed inputs.
   static ScalablePredicate Logic(unsigned vector_bits, native::PredicateLogic op,
@@ -163,6 +189,12 @@ class ScalablePredicate {
 
  private:
   ScalablePredicate() = default;
+  void FillPrefix(unsigned group_bits, unsigned count) {
+    for (unsigned lane = 0; lane < count; ++lane) {
+      const auto bit = lane * group_bits;
+      bytes_[bit / 8] |= std::uint8_t{1} << (bit % 8);
+    }
+  }
   std::array<std::uint8_t, kMaxScalablePredicateBytes> bytes_{};
   unsigned size_ = 0;
 };

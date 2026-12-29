@@ -4884,6 +4884,21 @@ native::Result Render(const native::StructuredFunction& function) {
       emit("  " + statement + "\n");
       continue;
     }
+    if (o.ScalableWhile()) {
+      const auto input = [&](unsigned reg) {
+        return plan.stateful.Reads(i, reg) ? EntryValue(plan, reg, o.bits) : Reg(reg, o.bits);
+      };
+      const auto width = to_string(o.element_bits);
+      const auto type = string(o.unsigned_integer ? "std::uint" : "std::int") + to_string(o.bits) + "_t";
+      const auto inclusive = o.op == Op::kScalableWhileLessEqual ? "true" : "false";
+      emit("  {\n    const auto predicate = abcd::arm64::ScalablePredicate::While<" +
+           type + ", " + inclusive + ">(s.sve_vector_bits(), " + width + ", " +
+           input(o.left) + ", " + input(o.right) + ");\n"
+           "    s.n = (predicate.Bytes().front() & 1) != 0;\n    s.z = !s.n;\n"
+           "    s.c = !predicate.LastActive(" + width + ");\n    s.v = false;\n"
+           "    s.write_sve_predicate(" + to_string(o.dst) + ", predicate);\n  }\n");
+      continue;
+    }
     if (o.op == Op::kScalablePredicateInit) {
       const auto predicate =
           "abcd::arm64::ScalablePredicate::Initialize(s.sve_vector_bits(), " +

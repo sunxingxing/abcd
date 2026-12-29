@@ -102,48 +102,6 @@ void Proofs(const Target& target) {
   Require(expected.empty(), "missing proof cases: " + rows.dump());
 }
 
-constexpr auto host_state = R"cpp(
-#include <algorithm>
-#include <array>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <span>
-#include "abcd/arm64/scalable_predicate.h"
-
-struct RegisterState {
-  unsigned vl;
-  bool fault = false;
-  unsigned reads = 0;
-  unsigned written = 16;
-  bool n, z, c, v;
-  std::array<std::array<std::uint8_t, 32>, 16> predicates;
-
-  RegisterState(unsigned bits, unsigned flags)
-      : vl(bits), n(flags & 8), z(flags & 4), c(flags & 2), v(flags & 1) {
-    for (auto& p : predicates) p.fill(0xa5);
-  }
-  unsigned Flags() const { return n * 8 + z * 4 + c * 2 + v; }
-  unsigned sve_vector_bits() {
-    if (++reads != 1 || written != 16) std::abort();
-    if (fault) throw 42;
-    return vl;
-  }
-  void write_sve_predicate(unsigned reg, const abcd::arm64::ScalablePredicate& value) {
-    if (reg >= predicates.size() || written != 16 || reads != 1 || fault) std::abort();
-    const auto bytes = value.Bytes();
-    if (bytes.size() != vl / 64) std::abort();
-    written = reg;
-    std::copy(bytes.begin(), bytes.end(), predicates[reg].begin());
-  }
-  void CheckOtherRegisters(unsigned reg) const {
-    for (unsigned i = 0; i < predicates.size(); ++i)
-      if (i != reg && !std::ranges::all_of(predicates[i], [](auto b) { return b == 0xa5; }))
-        std::abort();
-  }
-};
-)cpp";
-
 constexpr auto host_checks = R"cpp(
 int main(int argc, char** argv) {
   if (argc != 2) return 2;
@@ -170,7 +128,7 @@ int main(int argc, char** argv) {
 
 string Host(const Target& target, const Json& rows, const std::vector<Probe>& probes) {
   std::ostringstream code;
-  code << host_state;
+  code << predicate_write_state;
   for (const auto& row : rows) code << target.Source(row) << '\n';
   code << "struct Probe { void (*run)(RegisterState&); unsigned reg; };\nconst Probe probes[] = {\n";
   for (std::size_t i = 0; i < probes.size(); ++i)

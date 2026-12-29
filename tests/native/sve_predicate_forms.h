@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -11,6 +12,36 @@
 namespace sve_predicate_forms {
 using std::string;
 using std::to_string;
+
+struct WhileProbe {
+  string name, instruction;
+  std::uint32_t word;
+  unsigned reg;
+};
+
+inline std::vector<WhileProbe> WhilePredicates() {
+  std::vector<WhileProbe> result;
+  for (unsigned kind = 0; kind < 4; ++kind) {
+    const string mnemonic = std::array{"whilelt", "whilele", "whilelo", "whilels"}[kind];
+    for (unsigned size = 0; size < 4; ++size) {
+      for (unsigned wide : {0u, 1u}) {
+        const string prefix = wide ? "x" : "w";
+        for (unsigned variant = 0; variant < 4; ++variant) {
+          const unsigned dst = variant ? 15 : 0;
+          const unsigned left = variant == 1 ? 31 : 0;
+          const unsigned right = variant == 2 ? 31 : variant == 3 ? 0 : 1;
+          const auto word = 0x25200400u | (size << 22) | (right << 16) | (wide << 12) |
+                            ((kind >> 1) << 11) | (left << 5) | ((kind & 1) << 4) | dst;
+          const auto reg = [&](unsigned r) { return prefix + (r == 31 ? "zr" : to_string(r)); };
+          result.push_back({mnemonic + "_" + to_string(result.size()),
+                            mnemonic + " p" + to_string(dst) + "." + "bhsd"[size] + "," +
+                                reg(left) + "," + reg(right), word, dst});
+        }
+      }
+    }
+  }
+  return result;
+}
 
 // The assembler checks every destination. Execution additionally compares
 // the effects of two ordinary registers and the discard register.

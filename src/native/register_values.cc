@@ -6114,6 +6114,16 @@ RegisterFacts ProveCleanupReads(const CleanupPath& path,
 
 std::optional<ScalarReads> DescribeScalarReads(const Operation& op,
                                                const RegisterRoles& roles) {
+  if (op.ScalableWhile()) {
+    ScalarReads reads{0, false};
+    for (auto reg : {op.left, op.right}) {
+      if (reg == roles.zero) continue;
+      if (reg >= roles.size || reg >= 32) return {};
+      reads.registers |= std::uint32_t{1} << reg;
+    }
+    if (op.bits == 64) reads.wide = reads.registers;
+    return reads;
+  }
   const auto transfer = Describe(op, roles);
   if (!transfer) return {};
   ScalarReads reads{0, ReadsFlags(op.op)};

@@ -117,6 +117,8 @@ string EncodingBytes() {
         emit((high ? "punpkhi " : "punpklo ") + Predicate(pd, 1) + "," + Predicate(pn, 0),
              0x05304000u | (high << 16) | (pn << 5) | pd);
   Require(unique.size() == 44192, "predicate unpack inventory");
+  for (const auto& probe : sve_predicate_forms::WhilePredicates()) emit(probe.instruction, probe.word);
+  Require(unique.size() == 44192 + 128, "scalar WHILE inventory");
   source.close();
   return expected;
 }

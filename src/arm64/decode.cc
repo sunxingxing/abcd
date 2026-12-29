@@ -1150,6 +1150,17 @@ native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
     op.value = clear ? 0 : (w >> 5) & 31;
     return op;
   }
+  // Scalar increasing WHILE predicates. Input width is independent of lane size.
+  if ((w & 0xff20e400u) == 0x25200400u) {
+    if (!features.scalable_vectors) return native::Failure::Disabled(pc, "requires_sve");
+    Operation op{(w & 16) ? Op::kScalableWhileLessEqual : Op::kScalableWhileLess,
+                 (w & (1u << 12)) ? 64u : 32u, w & 15, (w >> 5) & 31, (w >> 16) & 31};
+    op.data_view = native::RegisterView::kScalablePredicate;
+    op.element_bits = 8u << ((w >> 22) & 3);
+    op.unsigned_integer = (w & (1u << 11)) != 0;
+    op.flags = true;
+    return op;
+  }
   // Both forms take Pg and Pn. In CNTP the fixed bit 9 excludes PN forms.
   constexpr unsigned ptest_mask = 0xffffc21f, ptest = 0x2550c000;
   constexpr unsigned cntp_mask = 0xff3fc200, cntp = 0x25208000;

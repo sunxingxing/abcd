@@ -522,7 +522,9 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, ControlLayout& layout,
       uses = inputs->registers;
       wide = inputs->wide;
       if (op.flags) state.local_flags = effect = true;
-      writes = Bit(op.dst);
+      // Predicate destinations can consume GPR inputs without killing the
+      // same-numbered argument or return register.
+      if (op.GeneralData()) writes = Bit(op.dst);
     }
 
     if (uses & state.clobbered) return "unproven_call_output";

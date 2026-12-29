@@ -30,6 +30,7 @@
 #include "abcd/arm64/open_state.h"
 #include "abcd/native/control_layout.h"
 #include "abcd/native/recover.h"
+#include "abcd/native/register_access.h"
 #include "abcd/native/vector.h"
 
 namespace {
@@ -14240,6 +14241,37 @@ int main(int argc, char** argv) {
         }
       }
     }
+  }
+  for (unsigned kind = 0; kind < 4; ++kind) {
+    for (unsigned wide = 0; wide < 2; ++wide) {
+      for (unsigned size = 0; size < 4; ++size) {
+        for (unsigned left : {0u, 30u, 31u}) {
+          const auto word = 0x2520040fu | (size << 22) | (30u << 16) | (wide << 12) |
+                            ((kind >> 1) << 11) | (left << 5) | ((kind & 1) << 4);
+          CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason == "requires_sve");
+          const auto decoded = (*scalable)(word, 0);
+          const auto* op = std::get_if<native::Operation>(&decoded);
+          CHECK(op && op->ScalableWhile() && op->dst == 15 && op->left == left && op->right == 30);
+          CHECK(op->op == ((kind & 1) ? Op::kScalableWhileLessEqual : Op::kScalableWhileLess));
+          CHECK(op->unsigned_integer == (kind >= 2) && op->bits == (wide ? 64u : 32u));
+          CHECK(op->element_bits == (8u << size) && op->flags && !op->GeneralData());
+          CHECK(!op->HasFixedDataResult() && !op->ReadsScalablePredicates());
+          const auto reads = native::DescribeScalarReads(*op, arm64::kRegisters);
+          const auto mask = (1u << 30) | (left == 0 ? 1u : 0u);
+          CHECK(reads && reads->registers == mask && reads->wide == (wide ? mask : 0) && !reads->flags);
+          const auto effects = native::ProjectEffects(*op);
+          CHECK(effects.Observable() && effects.abrupt == ir::Completion::kMayFault);
+          CHECK(effects.Normal().reads_execution_state && !effects.Normal().memory.Accesses());
+          CHECK(effects.BeforeAbrupt().reads_execution_state && !effects.BeforeAbrupt().other);
+          CHECK(effects.Normal().other);
+        }
+      }
+    }
+  }
+  for (unsigned bit : {10u, 13u, 14u, 15u, 21u}) {
+    const auto decoded = (*scalable)(0x25200400u ^ (1u << bit), 0);
+    const auto* op = std::get_if<native::Operation>(&decoded);
+    CHECK(!op || !op->ScalableWhile());
   }
   // The adjacent Z-register forms are not scalar register updates.
   for (auto w : {0x0470c000u, 0x0470c400u}) {

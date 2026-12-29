@@ -645,7 +645,7 @@ if(ABCD_BUILD_TOOLS)
                   sve_length stateful_integer
                   atomic_pair_execution structure_execution stateful_call_export
                   sve_predicate_memory sve_predicate sve_predicate_reads sve_predicate_logic
-                  sve_predicate_permute sve_predicate_reverse sve_predicate_unpack
+                  sve_predicate_permute sve_predicate_reverse sve_predicate_unpack sve_while
                   floating_execution integer_parameter_export)
       add_executable(native_${suite}_test tests/native/${suite}_test.cc)
       target_link_libraries(native_${suite}_test PRIVATE cli_test_fixture abcd_json)
@@ -664,7 +664,7 @@ if(ABCD_BUILD_TOOLS)
     add_test(NAME native_stateful_call_export_test COMMAND native_stateful_call_export_test
       $<TARGET_FILE:abc_structure>)
     target_link_libraries(native_sve_predicate_memory_test PRIVATE OpenSSL::Crypto)
-    foreach(suite sve_predicate sve_predicate_logic sve_predicate_permute sve_predicate_reverse sve_predicate_unpack)
+    foreach(suite sve_predicate sve_predicate_logic sve_predicate_permute sve_predicate_reverse sve_predicate_unpack sve_while)
       target_link_libraries(native_${suite}_test PRIVATE OpenSSL::Crypto)
       add_test(NAME native_${suite}_test COMMAND native_${suite}_test
         $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER} ${CMAKE_CURRENT_SOURCE_DIR}/include)

@@ -79,6 +79,8 @@ enum class Op {
   kScalableElementCount,
   kScalableLengthAdd,
   kScalablePredicateInit,
+  kScalableWhileLess,
+  kScalableWhileLessEqual,
   kScalablePredicateTest,
   kScalablePredicateCount,
   kScalablePredicateLogic,
@@ -431,9 +433,12 @@ struct Operation {
   constexpr bool ScalablePredicateMemory() const {
     return op == Op::kLoadScalablePredicate || op == Op::kStoreScalablePredicate;
   }
+  constexpr bool ScalableWhile() const {
+    return op == Op::kScalableWhileLess || op == Op::kScalableWhileLessEqual;
+  }
   constexpr bool ReadsScalableLength() const {
     return op == Op::kScalableElementCount || op == Op::kScalableLengthAdd ||
-           op == Op::kScalablePredicateInit || ReadsScalablePredicates() ||
+           op == Op::kScalablePredicateInit || ScalableWhile() || ReadsScalablePredicates() ||
            ScalablePredicateMemory();
   }
   constexpr bool Prefetch() const {
