@@ -206,6 +206,24 @@ void CallViews() {
       CHECK(!index.RecoverDispatch(0, std::span(candidates).first(1), {}));
     }
 
+    {
+      constexpr std::uint8_t jump[]{0x60, 0, 0x1f, 0xd6};  // BR X3
+      const artifact::Function jumps[]{
+          {artifact::VirtualAddress{0x1000}, artifact::Evidence::kDefinedFunction, "jump", jump, {}},
+          functions[1], functions[2]};
+      const native::CallIndex index(jumps, native::AddressModel::kFixed, target,
+                                    native::detail::Solve<abi::Aapcs64>);
+      using Boundary = artifact::RecoveryEvidence::JumpBoundary;
+      CHECK(!index.RecoverDispatch(0, candidates, {}));
+      CHECK(!index.RecoverDispatch(0, candidates, {}, {}, Boundary{0, 2}));
+      CHECK(!index.RecoverDispatch(0, candidates, {}, {}, Boundary{4, 3}));
+      CHECK(!index.RecoverDispatch(2, candidates, {}, {}, Boundary{0, 3}));  // BLR
+      const auto guarded = index.RecoverDispatch(0, candidates, {}, {}, Boundary{0, 3});
+      CHECK(guarded && guarded->tail && guarded->targets.size() == 1 &&
+            guarded->targets.front().function == 1 && !guarded->exhaustive);
+      CHECK(!index.RecoverDispatch(0, candidates, {}));
+    }
+
     // A separate direct continuation (BL 0x1300) needs its own contract.
     // Reject an unbound BLR before solving any candidate. Repeated projections
     // solve the caller again but neither closed leaf.

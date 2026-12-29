@@ -1264,7 +1264,8 @@ class CallIndex {
   std::optional<artifact::GuardedDispatch> RecoverDispatch(
       std::size_t index, std::span<const std::size_t> candidates,
       std::span<const std::size_t> checked_entries,
-      std::span<const artifact::DispatchProposal> additional = {}) const;
+      std::span<const artifact::DispatchProposal> additional = {},
+      std::optional<artifact::RecoveryEvidence::JumpBoundary> tail = {}) const;
   std::optional<artifact::CodeLocation> LocateCode(artifact::VirtualAddress address) const;
   std::vector<std::size_t> InitialFunctionTable(const artifact::DataWindow& object) const;
 

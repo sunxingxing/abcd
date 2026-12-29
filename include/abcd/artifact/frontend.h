@@ -977,6 +977,7 @@ struct GuardedDispatch {
   // Intersection across all accepted arms, excluding unknown targets.
   MatchedTargetGuarantees on_match{};
   std::vector<DispatchGroup> additional_sites{};
+  bool tail = false;
 };
 
 struct OpenTailLeaf {
@@ -1017,7 +1018,8 @@ class Backend {
   // returned offset and register to the originating request before export.
   virtual std::optional<GuardedDispatch> RecoverDispatch(
       std::size_t, std::span<const std::size_t>, std::span<const std::size_t> = {},
-      std::span<const DispatchProposal> = {}) const { return {}; }
+      std::span<const DispatchProposal> = {},
+      std::optional<RecoveryEvidence::JumpBoundary> = {}) const { return {}; }
 };
 using Visitor = std::function<int(const Backend&)>;
 using VisitResult = std::variant<int, Failure>;

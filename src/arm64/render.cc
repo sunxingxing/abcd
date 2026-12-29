@@ -4592,9 +4592,6 @@ native::Result Render(const native::StructuredFunction& function) {
         }
         continue;
       }
-      if (!o.symbolic_pc && !o.value)
-        return Failure{point.Word(i) * 4, "unresolved_call",
-                       artifact::Stage::kRender};
       if (!plan.dispatch.empty() && o.register_target) {
         const auto offset = point.Word(i) * 4;
         const auto* pending_dispatch = dispatch_sites.Consume(offset);
@@ -4607,18 +4604,26 @@ native::Result Render(const native::StructuredFunction& function) {
           emit("    case " + Constant(target.address, 64) + ": {\n");
           emit((target.checked_return ? "      bool checked_" : "      void ") +
                name + "(RegisterState&);\n");
-          emit("      s.x30 = " + ProgramAddress(o, offset + 4) + ";\n");
+          if (o.op == Op::kTailCall) {
+            if (!dispatch_condition.empty())
+              emit("      if (!(" + dispatch_condition + ")) return s.incomplete_return();\n");
+          } else {
+            emit("      s.x30 = " + ProgramAddress(o, offset + 4) + ";\n");
+          }
           if (target.checked_return)
             emit("      if (!checked_" + name + "(s)) return s.incomplete_return();\n");
           else
             emit("      " + name + "(s);\n");
-          emit("      break;\n    }\n");
+          emit(o.op == Op::kTailCall ? "      return;\n    }\n" : "      break;\n    }\n");
         }
         if (targets.NeedsFallback())
           emit("    default: return s.incomplete_before(" + to_string(offset) + ");\n");
         emit("  }\n");
         continue;
       }
+      if (!o.symbolic_pc && !o.value)
+        return Failure{point.Word(i) * 4, "unresolved_call",
+                       artifact::Stage::kRender};
       // A tail transfer observes the restored link and stack before the
       // destination executes. A failed check must not run its side effects.
       if (o.op == Op::kTailCall && !dispatch_condition.empty())

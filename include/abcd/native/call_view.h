@@ -70,12 +70,15 @@ struct GuardedCall {
   unsigned reg;
   std::uint64_t link;
   ir::CallTargets<artifact::DispatchTarget> targets;
+  ir::CallTransfer transfer = ir::CallTransfer::kOrdinary;
 
   bool Matches(const Point& point, std::size_t position) const {
     if (&point != owner || position != site.position || targets.entries.empty() ||
         targets.evidence != ir::TargetEvidence::kCandidates) return false;
     const auto view = ProjectCall(point, position);
-    if (!view || !view->MatchesTransfer(site.origin, ir::TargetSource::kIndirect, false) ||
+    const bool tail = transfer == ir::CallTransfer::kTail;
+    if (!view || tail != (link == 0) ||
+        !view->MatchesTransfer(site.origin, ir::TargetSource::kIndirect, tail) ||
         view->inputs.TargetRegister() != reg) return false;
     const auto& op = view->inputs.operation;
     return !op.AuthenticatesTarget() && !op.symbolic_pc && !op.relocated_call && op.value == link;

@@ -771,8 +771,8 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow,
     const auto at = point.Word(i) * 4;
     const auto pc = start + at;  // Entire function checked by the index.
     if (guard_register_calls && op.register_target) {
-      // The target stays dynamic. Only the link address is known here.
-      op.value = pc + 4;
+      // A jump forwards the incoming link. Only an ordinary call writes it.
+      op.value = op.op == Op::kCall ? pc + 4 : 0;
       continue;
     }
     const auto fixup = std::lower_bound(
@@ -1026,8 +1026,9 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
 }
 
 static bool SupportsCheckedReturn(const Operation& op, bool dispatch) {
-  const bool direct_tail = dispatch && op.op == Op::kTailCall && op.PlainDirectCall();
-  if ((LocalPath(op.op) == ir::NormalPath::kTerminal && !op.PlainReturn() && !direct_tail) ||
+  const bool checked_tail = dispatch && op.op == Op::kTailCall &&
+      (op.PlainDirectCall() || (op.register_target && !op.AuthenticatesTarget()));
+  if ((LocalPath(op.op) == ir::NormalPath::kTerminal && !op.PlainReturn() && !checked_tail) ||
       op.TransformsLink() || op.relocated_call || op.UnknownStorageEffect() ||
       (op.register_target && !dispatch)) return false;
   if (!op.WritesMemory() || op.memory.stack) return true;
@@ -1039,7 +1040,8 @@ static bool SupportsCheckedReturn(const Operation& op, bool dispatch) {
 std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
     std::size_t index, std::span<const std::size_t> candidates,
     std::span<const std::size_t> checked_entries,
-    std::span<const artifact::DispatchProposal> additional) const {
+    std::span<const artifact::DispatchProposal> additional,
+    std::optional<artifact::RecoveryEvidence::JumpBoundary> tail) const {
   if (!summaries_ || model_ != AddressModel::kFixed || index >= functions_.size()) return {};
   auto unique_entry = [&](std::size_t id) -> const artifact::VirtualAddress* {
     if (id >= functions_.size()) return nullptr;
@@ -1071,8 +1073,28 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   };
   const auto& fn = functions_[index];
   Flow flow;
-  if (candidates.empty() || DecodeFlow(fn.code, target_.decode, flow, *start, {}, fn.embedded_data) ||
-      flow.has_register_jumps || flow.has_authenticated_calls ||
+  if (candidates.empty()) return {};
+  if (tail) {
+    // Only the matched arm is a call. Decode into the private dispatch
+    // projection, leaving the original jump and closed summary untouched.
+    if (!additional.empty() || tail->offset % 4) return {};
+    bool observed = false;
+    const Decoder guarded = [&](std::uint32_t word, std::size_t offset) -> Decoded {
+      auto decoded = target_.decode(word, offset);
+      auto* op = std::get_if<Operation>(&decoded);
+      if (offset == tail->offset && op && op->op == Op::kBranch && op->register_target &&
+          op->left == tail->target_register && !op->AuthenticatesTarget() && !op->TransformsLink()) {
+        op->op = Op::kTailCall;
+        observed = true;
+      }
+      return decoded;
+    };
+    if (DecodeFlow(fn.code, guarded, flow, *start, {}, fn.embedded_data) ||
+        !observed || !flow.calls.empty()) return {};
+    flow.calls.push_back(tail->offset / 4);
+    flow.has_register_targets = true;
+  } else if (DecodeFlow(fn.code, target_.decode, flow, *start, {}, fn.embedded_data)) return {};
+  if (flow.has_register_jumps || flow.has_authenticated_calls ||
       flow.boundaries.environment_transfer || additional.size() >= flow.calls.size()) return {};
   // Bind all proposals before demanding any callee proof. The primary
   // group must identify exactly one remaining request, even if the same
@@ -1087,7 +1109,7 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
     if (!view || view->inputs.operation.AuthenticatesTarget()) return {};
     // Direct tail calls have an independently resolved destination. They
     // forward completion after the ABI exit check, never resume locally.
-    if (!view->HasLocalContinuation() && !view->inputs.operation.PlainDirectCall()) return {};
+    if (!view->HasLocalContinuation() && !tail && !view->inputs.operation.PlainDirectCall()) return {};
     const auto reg = view->inputs.TargetRegister();
     if (!reg) continue;
     if (*reg >= 32 || *reg == target_.roles.zero) return {};
@@ -1116,7 +1138,10 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
     // ownership before folding duplicates, never choose between alias owners.
     for (const auto id : ids) {
       if (id == index || (!targets.empty() && targets.back().function == id)) continue;
-      if (const auto* address = unique_entry(id)) targets.push_back({id, address->value});
+      const auto* address = unique_entry(id);
+      if (!address || (tail && address->value >= start->value &&
+                       address->value - start->value < fn.code.size())) continue;
+      targets.push_back({id, address->value});
     }
     if (targets.empty()) return {};
     std::ranges::sort(targets, {}, &artifact::DispatchTarget::address);
@@ -1150,9 +1175,11 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
     if (!group.on_match.preserves_caller_frame) effects.external_write_sites.push_back(site);
     for (const auto& arm : targets)
       if (arm.checked_return) dependencies.push_back(arm.function);
-    return GuardedCall{&point, {site, group.offset}, op.left, op.value, {targets, matched.Evidence()}};
+    return GuardedCall{&point, {site, group.offset}, op.left, op.value, {targets, matched.Evidence()},
+                       tail ? ir::CallTransfer::kTail : ir::CallTransfer::kOrdinary};
   };
   artifact::GuardedDispatch body{};
+  body.tail = tail.has_value();
   const auto first = bind(primary, candidates, body);
   if (!first) return {};
   // The ordinary one-site path borrows the stack object directly.

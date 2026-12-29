@@ -74,8 +74,9 @@ class NativeBackend final : public Backend {
   std::optional<GuardedDispatch> RecoverDispatch(
       std::size_t index, std::span<const std::size_t> candidates,
       std::span<const std::size_t> checked_entries,
-      std::span<const DispatchProposal> additional) const override {
-    return Calls().RecoverDispatch(index, candidates, checked_entries, additional);
+      std::span<const DispatchProposal> additional,
+      std::optional<RecoveryEvidence::JumpBoundary> tail) const override {
+    return Calls().RecoverDispatch(index, candidates, checked_entries, additional, tail);
   }
 
  private:

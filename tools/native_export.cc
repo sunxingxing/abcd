@@ -1871,10 +1871,14 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                           }
                           dispatch_tables.push_back(std::move(table));
                         }
-                        if (call && !window && !key->bias_alignment && key->stride == 8 &&
+                        const bool tail = stop.kind == artifact::EntryStop::Kind::kJump &&
+                            !reg.authenticated && reg.frame == artifact::ExitFrame::kRestored &&
+                            !f.exceptions && stops.size() == 1 && failure.offset == stop.offset &&
+                            failure.reason == "unproven_register_target";
+                        if (!window && !key->bias_alignment && key->stride == 8 &&
                             !callback_inputs.contains(entries.size()) &&
-                            artifact::IsOpenTableCall(summary, stop))
-                          table_calls.push_back({entries.size(), group, {stop.offset, reg.number},
+                            (tail || (call && artifact::IsOpenTableCall(summary, stop))))
+                          table_calls.push_back({entries.size(), group, {stop.offset, reg.number, tail},
                                                  key->address, load.index_upper});
                         origin["dispatch_table"] = group;
                         header += ", dispatch table #" + std::to_string(group);
@@ -1960,6 +1964,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           auto& dispatch = entries.at(receiver)["guarded_dispatch"];
           dispatch = describe_site(body);
           dispatch["path"] = path;
+          if (body.tail) dispatch["tail"] = true;
           for (const auto& group : body.additional_sites)
             dispatch["additional_sites"].push_back(describe_site(group));
           if (body.checked_registers) {
@@ -2026,7 +2031,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           if (site.upper && *site.upper < targets.size())
             targets = targets.first(static_cast<std::size_t>(*site.upper) + 1);
           if (targets.empty()) continue;
-          auto body = backend.RecoverDispatch(site.receiver, targets, checked_entries);
+          std::optional<artifact::RecoveryEvidence::JumpBoundary> tail;
+          if (site.request.tail) tail.emplace(site.request.offset, site.request.target_register);
+          auto body = backend.RecoverDispatch(site.receiver, targets, checked_entries, {}, tail);
           if (!body || !site.request.Accepts(*body)) continue;
           if (!write_dispatch(site.receiver, *body)) return fail("write_guarded_dispatch");
           entries.at(site.receiver)["guarded_dispatch"]["dispatch_table"] = site.group;

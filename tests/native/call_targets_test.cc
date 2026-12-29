@@ -614,6 +614,10 @@ void ReplayTable(const Tools& tools, bool big, const string& output,
        << "constexpr u64 first_resume = " << pair.at("va") << "ull + 16;\n"
        << "void twice(State& s) {\n"
        << cli_fixture::Read(fs::path(output) / both.at("path").get<string>()) << "\n}\n"
+       << "constexpr u64 jump_entry = " << rows.at("jump_table").at("va") << "ull;\n"
+       << "void tail_table(State& s) {\n"
+       << cli_fixture::Read(fs::path(output) / rows.at("jump_table").at("guarded_dispatch")
+                            .at("path").get<string>()) << "\n}\n"
        << "void invoke(State& s) {\n" << code << "\n}\n"
        << "void reload(State& s) {\n"
        << cli_fixture::Read(fs::path(output) / guarded.at("path").get<string>()) << "\n}\n"
@@ -629,6 +633,24 @@ void ReplayTable(const Tools& tools, bool big, const string& output,
        << R"cpp(
 int main() {
   static State s;
+  // Replace a single slot between invocations. Internal and unknown
+  // destinations must stop at BR with the original link still visible.
+  for (u64 address : {first, second, jump_entry, jump_entry + 4, u64{7}}) {
+    s.sp = 128;
+    s.x30 = 30;
+    s.x0 = 16;
+    s.x1 = 3;
+    s.write<64, big>(table + 8, address, false, true);
+    s.write<32, big>(16, 10, false, true);
+    s.write<32, big>(20, 30, false, true);
+    tail_table(s);
+    if (s.x30 != 30 || s.sp != 128 || s.x9 != address || s.x1 != 1) return 51;
+    if (address == first || address == second) {
+      if (s.stop != ~0u || s.x0 != (address == first ? 10 : 30)) return 52;
+    } else if (s.stop != 16 || s.x0 != 16) return 53;
+    s.stop = ~0u;
+    s.accesses = 0;
+  }
   // Check the caller's frame before forwarding. A write to the saved
   // link must stop the transfer before the tail reader can change X0.
   for (bool alias : {false, true}) {
@@ -886,6 +908,8 @@ void CallbackArguments(const Tools& tools, bool big) {
       Function("bad_frame", "adrp x8,table\nadd x8,x8,:lo12:table\nldr x9,[x8,x1,lsl #3]\nblr x9\nret") +
       Function("bad_table", "stp x29,x30,[sp,#-16]!\nadrp x8,mixed\nadd x8,x8,:lo12:mixed\n"
                             "ldr x9,[x8,x1,lsl #3]\nblr x9\nldp x29,x30,[sp],#16\nret") +
+      Function("dirty_jump", "sub sp,sp,#16\nadrp x8,table\nadd x8,x8,:lo12:table\n"
+                             "ldr x9,[x8,x1,lsl #3]\nbr x9") +
       Function("jump_table", "adrp x8,table\nadd x8,x8,:lo12:table\nand x1,x1,#1\n"
                              "ldr x9,[x8,x1,lsl #3]\nbr x9") +
       Function("other_use", "adrp x7,table\nadd x7,x7,:lo12:table\nldr x9,[x7,x2,lsl #3]\nbr x9") +
@@ -958,13 +982,14 @@ void CallbackArguments(const Tools& tools, bool big) {
           groups.at(group).at("exhaustive") == false &&
           !groups.at(load("invalid_use").at("dispatch_table").get<std::size_t>())
                .contains("initial_callback_table_va"), groups.dump());
-  for (const auto* name : {"call_table", "slot_zero"}) {
+  for (const auto* name : {"call_table", "slot_zero", "jump_table", "other_use"}) {
     const auto& receiver = rows.at(name);
     Require(receiver.contains("guarded_dispatch") && receiver.contains("refused") &&
             !receiver.contains("source") && !receiver.contains("callback_projection"), receiver.dump());
     const auto& guard = receiver.at("guarded_dispatch");
     const auto& arms = guard.at("targets");
-    Require(guard.at("dispatch_table") == group && guard.at("exhaustive") == false &&
+    const bool is_tail = string(name) == "jump_table" || string(name) == "other_use";
+    Require(guard.value("tail", false) == is_tail && guard.at("dispatch_table") == group && guard.at("exhaustive") == false &&
             guard.at("unknown_target") == "incomplete_before" &&
             arms.size() == (string(name) == "slot_zero" ? 1 : 2) &&
             arms[0].at("address") == rows.at("first_target").at("va") &&
@@ -975,7 +1000,7 @@ void CallbackArguments(const Tools& tools, bool big) {
             code.find("default: return s.incomplete_before(" + std::to_string(guard.at("offset").get<unsigned>()) +
                       ")") != string::npos, code);
   }
-  for (const auto* name : {"bad_frame", "bad_table", "jump_table"})
+  for (const auto* name : {"bad_frame", "bad_table", "dirty_jump", "invalid_use"})
     Require(!rows.at(name).contains("guarded_dispatch"), rows.at(name).dump());
   ReplayTable(tools, big, output, rows, tables.at(0));
   const auto& uses = dispatch.at("callback_table_uses");

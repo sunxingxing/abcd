@@ -57,8 +57,10 @@ struct DispatchSite {
   std::size_t offset;
   unsigned target_register;
 
+  bool tail = false;
+
   bool Accepts(const GuardedDispatch& body) const {
-    return !body.exhaustive && body.offset == offset && body.target_register == target_register;
+    return tail == body.tail && !body.exhaustive && body.offset == offset && body.target_register == target_register;
   }
 };
 
