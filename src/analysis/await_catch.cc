@@ -264,6 +264,14 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
       probes.push_back({target->handler_pc, region.result, Start(region)});
       probes.push_back({target->handler_pc, region.resume_mode, Start(region)});
     }
+    if constexpr (std::is_same_v<Certificate, YieldSite>) {
+      if (original) for (const auto& write : original->resume_writes) {
+        const auto target = target_at(write.creation);
+        if (write.slot.value >= frame_size) return fail(AwaitCatchError::kRegion, write.creation);
+        if (target && target->handler_pc != completion_handler)
+          probes.push_back({target->handler_pc, write.slot, write.creation});
+      }
+    }
     if (probes.empty()) return AwaitCatchProof{};
     std::sort(probes.begin(), probes.end(), [&](const auto& a, const auto& b) {
       return a.handler > b.handler;

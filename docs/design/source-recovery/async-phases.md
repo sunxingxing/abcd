@@ -1,5 +1,26 @@
 # Async Protocol and Exception Phases
 
+## Live writes in a synchronous resume discriminator
+
+1. A mode comparison can share its setup interval with source constants.
+   Removing the entire interval loses live definitions. Keeping every
+   instruction would expose the VM's completion protocol. Start instead from
+   the retained-use walk of the original exception SSA, including Phi inputs.
+2. Before emitting instructions, a demanded local store in the THROW test of
+   a direct yield without RETURN cleanup may retain its adjacent integer load.
+   Check that the store reads exactly that load's commit, both sites belong
+   to the sealed test and the resume frame is live. Keep both original PCs.
+   Exclude SSA dependencies of both mode comparisons, including scratch
+   copies of their constants. The discarded
+   accumulator check still rejects reads of the removed comparison.
+3. On NEXT this pair executes before the continuation. RETURN already left
+   and the native THROW path bypasses the pair. Send each selected slot and
+   yield site to the existing handler-input proof against the original graph.
+   A handler read before overwrite prevents publication. Only the current
+   layout owns these requests. Rewriting a layout reconstructs the proof.
+   Validate normal returns, local catches and a handler observing the slot
+   across ABC profiles. No arbitrary expression, call or cleanup is moved.
+
 ## Shared coroutine copy proof
 
 1. Protocol recognition. Synchronous generators can contain register moves
