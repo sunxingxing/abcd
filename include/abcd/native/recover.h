@@ -80,7 +80,8 @@ struct RegisterFacts {
     kFrameArgument, kStoredInput, kDerivedArgument, kForwardedWord, kAddressUpdate, kEntryTarget,
     kCodeArgument, kPointerSlot, kPointerIndex, kPointerTable, kCallbackInput, kTargetLoad,
     kTableBase, kTableAnchor, kTableIndexUpper,
-    kEnvironmentConstant, kEnvironmentInput, kStopConstant, kForwardedConstant, kFrameCallbackInput
+    kEnvironmentConstant, kEnvironmentInput, kStopConstant, kForwardedConstant, kFrameCallbackInput,
+    kIsolatedFrameCallbackInput
   };
   struct Read {
     std::size_t instruction;

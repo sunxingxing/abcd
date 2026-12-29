@@ -28,6 +28,12 @@ struct IndirectCallOrigin {
   std::uint8_t target_register;
   std::uint8_t entry_register;
 };
+// A hypothesis for one refused request. It cannot authorize a transfer.
+struct FrameCallbackCandidate {
+  std::size_t offset;
+  IndirectCallOrigin origin;
+  bool requires_disjoint_field_stores;
+};
 struct Failure {
   std::size_t offset;
   std::string_view reason;  // Static diagnostic key.
@@ -804,7 +810,7 @@ struct ReadingCallPosition {
 struct RecoveryEvidence {
   // A separate, hypothetical projection. Neither a proven call origin
   // nor an address. Valid only for the refused transfer in this recovery.
-  std::optional<IndirectCallOrigin> frame_callback_candidate;
+  std::optional<FrameCallbackCandidate> frame_callback_candidate;
   CallSummary summary;
   SemanticVerification verification;
   std::string reading;

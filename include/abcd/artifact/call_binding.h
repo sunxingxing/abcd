@@ -13,7 +13,8 @@ namespace abcd::artifact {
 // callers participate. Never publish these adapters as image-wide summaries.
 class CheckedContinuations {
  public:
-  void Observe(std::size_t caller, const CallSummary& summary);
+  // Re-observing a caller replaces or withdraws its pending request.
+  bool Observe(std::size_t caller, const CallSummary& summary);
   bool Finish(const Backend& backend, std::vector<std::size_t>& checked,
               const std::function<bool(std::size_t, const CheckedSource&)>& emit) &&;
 
@@ -78,5 +79,5 @@ struct CallbackSite {
 };
 std::optional<CallbackSite> BindCallbackSite(const CallSummary& summary, const Failure& failure,
                                              std::span<const EntryStop> stops,
-                                             std::optional<IndirectCallOrigin> frame_candidate);
+                                             std::optional<FrameCallbackCandidate> frame_candidate);
 }  // namespace abcd::artifact

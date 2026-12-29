@@ -29,15 +29,25 @@ void DescribeCandidateRoutes(
   }
 }
 
-void CheckedContinuations::Observe(std::size_t caller, const CallSummary& summary) {
-  if (!summary.decoded || summary.calls.empty()) return;
-  for (const auto& call : summary.calls)
-    if (!call.function || *call.function == caller || call.tail || call.target_register ||
-        call.preemptible || call.relocation) return;
+bool CheckedContinuations::Observe(std::size_t caller, const CallSummary& summary) {
+  const auto withdraw = [&] {
+    requests_.erase(caller);
+    return false;
+  };
+  if (!summary.decoded || summary.calls.empty()) return withdraw();
+  for (const auto& call : summary.calls) {
+    if (!call.function || *call.function == caller || call.tail) return withdraw();
+    const auto binding = native::ProjectBinding(call);
+    if (!binding || binding->source != ir::TargetSource::kDirect ||
+        binding->address != ir::AddressProof::kEncoded ||
+        binding->first_hop != ir::TargetOwner::kInternal) return withdraw();
+  }
   auto& ids = requests_[caller].callees;
+  ids.clear();
   for (const auto& call : summary.calls) ids.push_back(*call.function);
   std::ranges::sort(ids);
   ids.erase(std::ranges::unique(ids).begin(), ids.end());
+  return true;
 }
 
 bool CheckedContinuations::Finish(
@@ -115,7 +125,7 @@ bool IsOpenTableCall(const CallSummary& summary, const EntryStop& stop) {
 
 std::optional<CallbackSite> BindCallbackSite(const CallSummary& summary, const Failure& failure,
                                              std::span<const EntryStop> stops,
-                                             std::optional<IndirectCallOrigin> frame_candidate) {
+                                             std::optional<FrameCallbackCandidate> frame_candidate) {
   if (!summary.decoded || failure.reason != "unproven_register_target") return {};
   std::optional<CallbackSite> site;
   for (std::size_t i = 0; i < summary.calls.size(); ++i) {
@@ -140,9 +150,11 @@ std::optional<CallbackSite> BindCallbackSite(const CallSummary& summary, const F
     }
     using Scope = CallbackSite::Scope;
     auto scope = failure.call_origin ? Scope::kNormal : Scope::kPrefix;
-    if (!slot && frame_candidate && !call.tail && frame_candidate->target_register == call.target_register) {
-      slot = frame_candidate->entry_register;
-      scope = summary.calls.size() == 1 ? Scope::kIsolatedFrame : Scope::kPreservedFrame;
+    if (!slot && frame_candidate && !call.tail && frame_candidate->offset == call.offset &&
+        frame_candidate->origin.target_register == call.target_register) {
+      slot = frame_candidate->origin.entry_register;
+      scope = frame_candidate->requires_disjoint_field_stores ?
+          Scope::kIsolatedFrame : Scope::kPreservedFrame;
     }
     if (!slot) return {};
     site = CallbackSite{i, *slot, scope, {call.offset, *call.target_register}};
@@ -382,10 +394,13 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
           failure.call_origin = artifact::IndirectCallOrigin{
               static_cast<std::uint8_t>(op.left), static_cast<std::uint8_t>(*entry)};
         else if (domain.project_frame_candidate) {
-          const auto slot = reads.At(i, RegisterFacts::Purpose::kFrameCallbackInput);
+          auto slot = reads.At(i, RegisterFacts::Purpose::kFrameCallbackInput);
+          const bool isolated = !slot;
+          if (isolated) slot = reads.At(i, RegisterFacts::Purpose::kIsolatedFrameCallbackInput);
           if (slot && *slot < 32 && (guard_inputs & (1u << *slot)))
-            observation->frame_callback_candidate = artifact::IndirectCallOrigin{
-                static_cast<std::uint8_t>(op.left), static_cast<std::uint8_t>(*slot)};
+            observation->frame_callback_candidate = artifact::FrameCallbackCandidate{
+                failure.offset, {static_cast<std::uint8_t>(op.left), static_cast<std::uint8_t>(*slot)},
+                isolated};
         }
       }
       if (collect_partial && flow.calls.size() > 1) flow.sealed_reads.emplace(std::move(reads));

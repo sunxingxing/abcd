@@ -933,7 +933,8 @@ class RegisterValues {
         if (read.purpose == Purpose::kCallTarget) {
           const auto& fact = values_[read.value].fact;
           if (fact.kind == Kind::kInput && !fact.bits && !fact.index && fact.origin < roles_.size)
-            result.reads.push_back({read.instruction, fact.origin, Purpose::kFrameCallbackInput});
+            result.reads.push_back({read.instruction, fact.origin, ignored_field_store_ ?
+                Purpose::kIsolatedFrameCallbackInput : Purpose::kFrameCallbackInput});
         }
       }
       return result;
@@ -1594,6 +1595,7 @@ class RegisterValues {
                  !op.memory.stack && op.PlainFieldTransfer() && !op.memory.Writeback() &&
                  !op.memory.Indexed() && op.left < roles_.size && op.left != roles_.frame &&
                  !frame_candidates_.Has(op.left)) {
+        ignored_field_store_ = true;
         return;
       }
     }
@@ -1773,7 +1775,8 @@ class RegisterValues {
       if (fact.kind == Kind::kInput && !fact.bits && !fact.index && fact.origin < roles_.size) {
         const auto pos = std::ranges::upper_bound(result.reads, site, {},
                                                   &RegisterFacts::Read::instruction);
-        result.reads.insert(pos, {site, fact.origin, Purpose::kFrameCallbackInput});
+        result.reads.insert(pos, {site, fact.origin, ignored_field_store_ ?
+            Purpose::kIsolatedFrameCallbackInput : Purpose::kFrameCallbackInput});
       }
       return;
     }
@@ -2717,6 +2720,8 @@ class RegisterValues {
   bool cross_spills_ = false;
   bool target_spills_ = false;
   bool call_blocked_spills_ = false;
+  // Conservative for the entire conditional spill replay, including joins.
+  bool ignored_field_store_ = false;
   detail::FrameDefinitions local_spills_{memory_};
   std::pmr::vector<SpillEvent> spill_events_{&memory_};
   std::pmr::vector<ReloadSite> frame_reloads_{&memory_};

@@ -191,6 +191,41 @@ void CallViews() {
   body.target_register = 9;
   body.exhaustive = true;
   CHECK(!request.Accepts(body));
+  // A filtered summary may expose only one call. Its cardinality cannot
+  // strengthen or weaken the assumptions of a conditional spill replay.
+  artifact::CallSummary summary;
+  summary.decoded = true;
+  summary.calls.push_back({68, false, 9});
+  artifact::Failure refusal{68, "unproven_register_target", artifact::Stage::kControl};
+  artifact::FrameCallbackCandidate candidate{68, {9, 3}, false};
+  const auto project = [&] { return artifact::BindCallbackSite(summary, refusal, {}, candidate); };
+  using Scope = artifact::CallbackSite::Scope;
+  const auto preserved = project();
+  CHECK(preserved && preserved->scope == Scope::kPreservedFrame && preserved->argument == 3);
+  summary.calls.push_back({72, false, 9});
+  candidate.requires_disjoint_field_stores = true;
+  const auto isolated = project();
+  CHECK(isolated && isolated->scope == Scope::kIsolatedFrame);
+  candidate.offset = 72;
+  CHECK(!project());
+  candidate.offset = 68;
+  candidate.origin.target_register = 10;
+  CHECK(!project());
+
+  artifact::CheckedContinuations continuations;
+  summary.calls = {{68, false, {}, artifact::VirtualAddress{512}, 1}};
+  CHECK(continuations.Observe(0, summary));
+  summary.calls[0].requires_preservation = true;
+  CHECK(!continuations.Observe(0, summary));
+  summary.calls[0].requires_preservation = false;
+  summary.calls[0].address.reset();
+  CHECK(!continuations.Observe(0, summary));
+  summary.calls[0].address = artifact::VirtualAddress{512};
+  summary.calls[0].target_register = 9;
+  CHECK(!continuations.Observe(0, summary));
+  summary.calls[0].target_register.reset();
+  CHECK(continuations.Observe(0, summary));
+
   artifact::ReadingCall edge{68, false, 9, artifact::VirtualAddress{512}};
   const auto imported = artifact::ImportWrite{4, {2048}, 0, 8, 0};
   edge.imported = &imported;
@@ -8595,6 +8630,8 @@ void TestConditionalFrameReplay() {
     CHECK(cold.At(6, Purpose::kFrameCallbackInput) == expected);
     CHECK(replay.At(6, Purpose::kFrameCallbackInput) == expected);
     CHECK(!strict.At(6, Purpose::kFrameCallbackInput));
+    CHECK(!strict.At(6, Purpose::kIsolatedFrameCallbackInput));
+    CHECK(!replay.At(6, Purpose::kIsolatedFrameCallbackInput));
     CHECK(!replay.At(6, Purpose::kCallTarget));
     CHECK(!replay.At(6, Purpose::kEntryTarget));
     CHECK(replay.reads.size() == strict.reads.size() + expected.has_value());
