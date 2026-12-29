@@ -505,8 +505,16 @@ void ReplayTable(const Tools& tools, bool big, const string& output,
           !loop.contains("indirect_call_origin") && !loop.contains("source"), loop.dump());
   const auto& dynamic = loop.at("guarded_dispatch");
   Require(dynamic.at("offset") == 8 && dynamic.at("target_register") == 9 &&
-          dynamic.at("unknown_target") == "incomplete_before" && dynamic.at("targets").size() == 1,
-          dynamic.dump());
+          dynamic.at("unknown_target") == "incomplete_before" && dynamic.at("targets").size() == 2 &&
+          loop.at("callback_projection").at("observed_targets") == 1 &&
+          loop.at("forwarded_callbacks").at("witnesses").at(0).at("candidate") ==
+              rows.at("second_target").at("id"), loop.dump());
+  const auto& forwarded = rows.at("forward_only");
+  const auto& indirect = forwarded.at("guarded_dispatch");
+  Require(!forwarded.contains("callback_projection") && !forwarded.contains("source") &&
+          forwarded.at("forwarded_callbacks").at("witnesses").at(0).at("table_va") == table.at("base_va") &&
+          indirect.at("targets") == dynamic.at("targets") && indirect.at("offset") == 4 &&
+          indirect.at("unknown_target") == "incomplete_before", forwarded.dump());
   const auto& guard = rows.at("call_table").at("guarded_dispatch");
   const auto base = table.at("base_va").get<std::uint64_t>();
   const auto code = cli_fixture::Read(fs::path(output) / guard.at("path").get<string>());
@@ -520,6 +528,8 @@ void ReplayTable(const Tools& tools, bool big, const string& output,
        << "void invoke(State& s) {\n" << code << "\n}\n"
        << "void changing(State& s) {\n"
        << cli_fixture::Read(fs::path(output) / dynamic.at("path").get<string>()) << "\n}\n"
+       << "void forwarded(State& s) {\n"
+       << cli_fixture::Read(fs::path(output) / indirect.at("path").get<string>()) << "\n}\n"
        << "constexpr u64 next_pc = " << loop.at("va") << "ull + 12;\n"
        << "constexpr bool big = " << big << ";\n"
        << "constexpr u64 table = " << base << ", first = " << rows.at("first_target").at("va")
@@ -531,14 +541,27 @@ int main() {
   s.write<32, big>(20, 30, false, true);
   // Only the first request reads the entry argument.
   s.x0 = 16;
-  s.x2 = first;
+  s.x2 = second;
   s.accesses = 0;
   changing(s);
-  if (s.stop != 8 || s.x9 != 10 || s.x0 != 10 || s.x30 != next_pc ||
+  if (s.stop != 8 || s.x9 != 30 || s.x0 != 30 || s.x30 != next_pc ||
       s.sp != 112 || s.accesses != 3) return 6;
   s.stop = ~0u;
   s.sp = 128;
   s.x30 = 30;
+  for (auto target : {first, second, 0ull}) {
+    s.x2 = target;
+    s.x0 = 16;
+    s.accesses = 0;
+    forwarded(s);
+    if (s.x30 != 30 || s.x29 != 29) return 7;
+    if (target) {
+      if (s.stop != ~0u || s.x0 != (target == first ? 10 : 30) ||
+          s.sp != 128 || s.accesses != 5) return 8;
+    } else if (s.stop != 4 || s.x0 != 16 || s.sp != 112 || s.accesses != 2) return 9;
+  }
+  s.stop = ~0u;
+  s.sp = 128;
   for (auto target : {first, second, 0ull}) {
     s.write<64, big>(table, target, false, true);
     s.x0 = 16;
@@ -586,6 +609,11 @@ void CallbackArguments(const Tools& tools, bool big) {
       Function("changing_target", "stp x29,x30,[sp,#-16]!\nmov x9,x2\n1: blr x9\nmov x9,x0\n"
                                   "cbnz x0,1b\nldp x29,x30,[sp],#16\nret") +
       Function("pass_changing", "adr x2,first_target\nbl changing_target\nret") +
+      Function("relay_changing", "mov x2,x3\nbl changing_target\nret") +
+      Function("seed_changing", "adr x3,second_target\nbl relay_changing\nret") +
+      Function("forward_only", "stp x29,x30,[sp,#-16]!\nblr x2\nldp x29,x30,[sp],#16\nret") +
+      Function("relay_table", "mov x2,x3\nbl forward_only\nret") +
+      Function("seed_table", "adrp x8,table\nadd x8,x8,:lo12:table\nldr x3,[x8,x1,lsl #3]\nbl relay_table\nret") +
       Function("pass_repeat", "adr x2,first_target\nadr x3,second_target\nbl repeat_input\nret") +
       Function("no_prefix", "1: blr x2\ncbnz x0,1b\nblr x3\nret") +
       Function("pass_no_prefix", "adr x2,first_target\nbl no_prefix\nret") +

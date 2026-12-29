@@ -2022,6 +2022,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         }
         for (const auto& [receiver, site] : callback_inputs) {
           auto& row = entries.at(receiver);
+          auto candidates = callbacks.Take(receiver);
+          const auto summary = callbacks.For(candidates);
           forwarding.Trace(receiver, site.argument, [&](const auto& seed, const auto& chain) {
             Json path = Json::array();
             for (const auto* hop : chain) {
@@ -2033,10 +2035,14 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             Json witness{{"caller", entries.at(seed.caller).at("id")}, {"byte_offset", seed.offset},
                          {"argument", seed.slot}, {"via", std::move(path)}};
             if (const auto* table = std::get_if<artifact::VirtualAddress>(&seed.candidate)) {
-              if (observe_table(*table).empty()) return;
+              const auto targets = observe_table(*table);
+              if (targets.empty()) return;
+              candidates.IncludeTable(*table, targets);
               witness["table_va"] = table->value;
             } else {
-              witness["candidate"] = entries.at(std::get<std::size_t>(seed.candidate)).at("id");
+              const auto target = std::get<std::size_t>(seed.candidate);
+              candidates.Include(target);
+              witness["candidate"] = entries.at(target).at("id");
               if (seed.file_slot) witness["slot_va"] = *seed.file_slot;
             }
             auto& edge = row.at("call_summary").at("calls").at(site.index);
@@ -2049,7 +2055,14 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             }
             group["witnesses"].push_back(std::move(witness));
           });
-          const auto summary = callbacks.For(receiver);
+          // Forwarding and prefix evidence only nominate addresses. Recover
+          // and check the body independently, even without a direct group.
+          const auto& ids = candidates.Functions();
+          if (ids.empty()) continue;
+          const std::vector<std::size_t> targets(ids.begin(), ids.end());
+          auto body = backend.RecoverDispatch(receiver, targets, checked_entries);
+          if (body && site.request.Accepts(*body) && !write_dispatch(receiver, *body))
+            return fail("write_guarded_dispatch");
           if (!summary.targets) continue;
           auto& edge = row.at("call_summary").at("calls").at(site.index);
           // The row owns a single candidate group. Both views reference it
@@ -2074,11 +2087,6 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             item["register_projection"] = std::move(shape);
           }
           entries.at(receiver)["callback_projection"] = std::move(item);
-          // A prefix suggests addresses only. The backend rechecks the
-          // whole body and emits a register guard at every dynamic visit.
-          auto body = backend.RecoverDispatch(receiver, callbacks.Targets(receiver), checked_entries);
-          if (body && site.request.Accepts(*body) && !write_dispatch(receiver, *body))
-            return fail("write_guarded_dispatch");
         }
         for (const auto& summary : std::move(return_uses).Finish()) {
           if (summary.target >= entries.size()) return fail("invalid_return_target");

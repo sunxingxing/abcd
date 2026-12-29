@@ -6,6 +6,7 @@
 #include <map>
 #include <set>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "abcd/artifact/frontend.h"
@@ -52,6 +53,22 @@ class CallbackForwarding {
   }
 };
 
+// A receiver's observations become guard proposals only after projecting
+// its direct interface. Forwarded inputs can add addresses at that point,
+// but cannot change the interface, even if all their signatures agree.
+class CallbackCandidates {
+  std::set<std::size_t> functions_;
+  std::set<std::uint64_t> tables_;
+
+ public:
+  void Include(std::size_t target) { functions_.insert(target); }
+  void IncludeTable(VirtualAddress address, std::span<const std::size_t> targets) {
+    if (!targets.empty() && tables_.insert(address.value).second)
+      functions_.insert(targets.begin(), targets.end());
+  }
+  const auto& Functions() const { return functions_; }
+};
+
 // A projection of the observed helpers, never a closed dispatch set. Keep
 // storage widths separate from low-bit demand and original source types.
 class CallbackProjections {
@@ -89,30 +106,24 @@ class CallbackProjections {
       return shape;
     }
   };
-  struct Candidates {
-    std::set<std::size_t> functions;
-    std::set<std::uint64_t> tables;
-  };
   std::vector<Shape> shapes_;
-  std::map<std::size_t, Candidates> candidates_;
+  std::map<std::size_t, CallbackCandidates> candidates_;
 
  public:
-  std::vector<std::size_t> Targets(std::size_t receiver) const {
-    const auto it = candidates_.find(receiver);
-    if (it == candidates_.end()) return {};
-    return {it->second.functions.begin(), it->second.functions.end()};
+  CallbackCandidates Take(std::size_t receiver) {
+    auto node = candidates_.extract(receiver);
+    if (!node) return {};
+    return std::move(node.mapped());
   }
 
   explicit CallbackProjections(std::size_t count) : shapes_(count) {}
   void Observe(std::size_t index, const Source& source) { shapes_.at(index) = Shape::From(source); }
   void Include(std::size_t receiver, std::size_t target) {
-    candidates_[receiver].functions.insert(target);
+    candidates_[receiver].Include(target);
   }
   void IncludeTable(std::size_t receiver, VirtualAddress address, std::span<const std::size_t> targets) {
     if (targets.empty()) return;
-    auto& group = candidates_[receiver];
-    if (group.tables.insert(address.value).second)
-      group.functions.insert(targets.begin(), targets.end());
+    candidates_[receiver].IncludeTable(address, targets);
   }
   struct Summary {
     std::size_t targets = 0, projected = 0;
@@ -121,13 +132,12 @@ class CallbackProjections {
     std::uint32_t addresses = 0, reads = 0, writes = 0;
     bool Agrees() const { return targets && targets == projected && !conflict; }
   };
-  Summary For(std::size_t receiver) const {
+  Summary For(const CallbackCandidates& direct) const {
     Summary result;
-    const auto it = candidates_.find(receiver);
-    if (it == candidates_.end()) return result;
-    result.targets = it->second.functions.size();
+    if (direct.Functions().empty()) return result;
+    result.targets = direct.Functions().size();
     result.addresses = result.reads = result.writes = UINT32_MAX;
-    for (const auto id : it->second.functions) {
+    for (const auto id : direct.Functions()) {
       const auto& shape = shapes_.at(id);
       // Address roles can agree even without a result projection. Include
       // every candidate, including unproven targets with empty facts.
