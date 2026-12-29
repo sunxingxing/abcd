@@ -1,5 +1,22 @@
 # Class Source Integration
 
+## Computed keys in partial class drafts
+
+1. Ownership. The creator's ordered key range belongs to definition sites.
+   A surviving body consumes the expression bound to its site. Walking only
+   emitted bodies would shift every later key after a missing member.
+2. Publication. Bind one expression per computed definition before visiting
+   its slots. Refuse duplicate evaluation, truncated ranges and unused keys.
+   With no surviving body, retain the key in a diagnostic line in the
+   incomplete draft. Buffer only that expression and flatten line terminators
+   at equal byte width to keep source positions and comment boundaries intact.
+   This comment cannot establish execution of the conversion or its effects.
+3. Verification. The creator still validates omitted occurrences against the
+   original graph. The class member gap fixture brackets a retained method
+   with two omissions, checks all three keys, and rejects a truncated range.
+   Receiver retries may replace a draft. Only the selected result determines
+   publication status, including any assumptions about host operations.
+
 WriteCreatedClass is the source integration boundary for one ordinary class
 creation occurrence, not a record exporter or reconstruction of later effects.
 The caller supplies an unchanged indexed file, decoded caller site and heritage

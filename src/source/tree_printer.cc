@@ -335,15 +335,15 @@ class TreePrinter {
   TreePrinter(const FunctionTree& tree, std::ostream& output, const GlobalScope* scope,
               const OriginalFlow* original = nullptr, ConcurrentReferenceProof* concurrent = nullptr,
               const ClassNames* prepared = nullptr)
-      : tree_(&tree), original_(original), output_(output), scope_(scope), inherited_concurrent_(concurrent), enclosing_names_(prepared) {}
+      : tree_(&tree), original_(original), output_(&output), scope_(scope), inherited_concurrent_(concurrent), enclosing_names_(prepared) {}
   TreePrinter(const VerifiedFunction& function, std::ostream& output, const GlobalScope* scope,
               std::span<const std::uint16_t> private_fields = {})
-      : function_(&function), tree_(&function.Tree()), output_(output),
+      : function_(&function), tree_(&function.Tree()), output_(&output),
         scope_(scope), private_fields_(private_fields) {}
   TreePrinter(const ConstructedFamily& family, std::ostream& output, const ClassTreeContext* member,
               const GlobalScope* scope, const ClassNames* prepared = nullptr, const ClassKeyWriter* key = nullptr,
               ConcurrentReferenceProof* concurrent = nullptr, const PrivateFieldPrintScope* private_scope = nullptr)
-      : family_(&family), class_root_(member), class_key_(key), output_(output), scope_(scope), private_scope_(private_scope),
+      : family_(&family), class_root_(member), class_key_(key), output_(&output), scope_(scope), private_scope_(private_scope),
         inherited_concurrent_(concurrent), enclosing_names_(prepared) {}
   std::size_t PrintClassKey(ExprId expression, std::size_t offset) {
     const auto& node = Tree().expressions[expression.value].expression;
@@ -369,6 +369,29 @@ class TreePrinter {
     current_ = saved_owner;
     depth_ = saved_depth;
     return result;
+  }
+  std::string ClassKeyComment(ExprId expression, std::size_t offset) {
+    // Only partial drafts need a buffer. Preserve byte positions while
+    // preventing nested syntax from terminating the diagnostic line.
+    std::ostringstream buffer;
+    struct RestoreOutput {
+      std::ostream*& stream;
+      std::ostream* original;
+      ~RestoreOutput() { stream = original; }
+    } restore{output_, output_};
+    output_ = &buffer;
+    const auto bytes = PrintClassKey(expression, offset);
+    auto text = std::move(buffer).str();
+    if (text.size() != bytes) throw Error::kUnsupportedContext;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+      if (text[i] == '\r' || text[i] == '\n') text[i] = ' ';
+      else if (text[i] == '\xe2' && i + 2 < text.size() && text[i + 1] == '\x80' &&
+               (text[i + 2] == '\xa8' || text[i + 2] == '\xa9')) {
+        text[i] = text[i + 1] = text[i + 2] = ' ';
+        i += 2;
+      }
+    }
+    return text;
   }
   PrintedFunction Print() {
     const auto* member = function_->ClassContext();
@@ -1402,8 +1425,8 @@ class TreePrinter {
     TreePrintSiteScope site(TreePrintSite::kTokenOutput);
     if (text.size() > std::numeric_limits<std::size_t>::max() - written_) { throw Error::kOutputLimit; }
     if (enum_capture_) enum_capture_->value->spelling.append(text);
-    output_.write(text.data(), static_cast<std::streamsize>(text.size()));
-    if (!output_) throw Error::kWrite;
+    output_->write(text.data(), static_cast<std::streamsize>(text.size()));
+    if (!*output_) throw Error::kWrite;
     written_ += text.size();
     if(auto* trace=TreePrintTrace::Active())trace->failure.written_bytes=written_;
   }
@@ -1415,7 +1438,7 @@ class TreePrinter {
       Append(quoted.view());
       return;
     }
-    const auto written = WriteStringLiteral(text, output_);
+    const auto written = WriteStringLiteral(text, *output_);
     if (const auto* bytes = std::get_if<std::size_t>(&written)) {
       if (*bytes > std::numeric_limits<std::size_t>::max() - written_) throw Error::kOutputLimit;
       written_ += *bytes;
@@ -2301,7 +2324,7 @@ class TreePrinter {
     if (!ClassStackAvailable()) throw Error::kResourceLimit;
     const ClassCaptureDestination parent{Tree(), expression};
     HostOperationSet class_host_operations;
-    auto emitted = PrintClassPart(definition, output_, scope_, depth_,
+    auto emitted = PrintClassPart(definition, *output_, scope_, depth_,
         form, &parent, &Names(), this, ActiveConcurrentProof(),
         script_body_ ? &class_host_operations : nullptr);
     if (const auto* error = std::get_if<TreePrintFailure>(&emitted)) throw *error;
@@ -6341,7 +6364,7 @@ class TreePrinter {
   }
   const ClassTreeContext* class_root_ = nullptr;
   const ClassKeyWriter* class_key_ = nullptr;
-  std::ostream& output_;
+  std::ostream* output_;
 
   const GlobalScope* scope_;
   std::span<const std::uint16_t> private_fields_;
@@ -6978,6 +7001,8 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
     std::optional<DefinitionOrder> previous_definition;
     std::size_t installation = 0;
     const auto keys = parent ? std::get<ClassExpr>(parent->tree.expressions[parent->expression.value].expression).keys : ArgumentRange{};
+    if (parent && (keys.first > parent->tree.arguments.size() ||
+        keys.count > parent->tree.arguments.size() - keys.first)) throw Failure::kUnsupportedContext;
     std::uint32_t next_key = 0;
     if (tree.installation_order &&
         (!tree.initializer ||
@@ -6992,17 +7017,26 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
           (previous_definition && *previous_definition >= accessor.site.order))
         throw Failure::kUnsupportedContext;
       previous_definition = accessor.site.order;
+      // The creator owns one key per definition, independent of whether its
+      // body survived. Never let an omitted key slide to the next method.
+      const auto* computed = std::get_if<ComputedMemberKey>(&accessor.site.key);
+      std::optional<ExprId> key_expression;
+      if (computed) {
+        if (!creator || !parent || next_key == keys.count) throw Failure::kUnsupportedContext;
+        key_expression = parent->tree.arguments[keys.first + next_key++];
+      }
+      bool emitted_key = false;
       const auto emit_member = [&](const PreparedFamily& family, abc::ClassMethodKind kind) {
         const auto* site = family.DefinedMemberCreation();
         if (!site || family.Identity() != tree.identity || site->function.creator != tree.creation.creator ||
             !site->AtOperation(accessor.site.definition) || site->kind != kind ||
             site->placement != (accessor.site.prototype ? abc::ClassPlacement::kPrototype : abc::ClassPlacement::kStatic))
           throw Failure::kUnsupportedContext;
-        const auto* computed = std::get_if<ComputedMemberKey>(&accessor.site.key);
         if (!computed) { member(family); return; }
-        if (!creator || !parent || next_key == keys.count) throw Failure::kUnsupportedContext;
+        if (emitted_key) throw Failure::kUnsupportedContext;
+        emitted_key = true;
         struct KeyContext { TreePrinter& creator; ExprId expression; std::size_t member_offset; };
-        KeyContext context{*creator, parent->tree.arguments[keys.first + next_key++], result.bytes};
+        KeyContext context{*creator, *key_expression, result.bytes};
         const ClassKeyWriter writer{computed->use, &context,
             [](void* data, std::size_t offset) {
               const auto& key = *static_cast<const KeyContext*>(data);
@@ -7025,6 +7059,13 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
           append("; slot "); number(i);
           omitted_member(*accessor.omissions[i]);
         }
+      }
+      if (key_expression && !emitted_key) {
+        if (!result.incomplete) throw Failure::kUnsupportedContext;
+        for (std::size_t level = 0; level <= indent; ++level) append("  ");
+        append("// UNRECOVERED computed key (not executed): ");
+        append(creator->ClassKeyComment(*key_expression, result.bytes));
+        append("\n");
       }
     }
     if (next_key != keys.count) throw Failure::kUnsupportedContext;

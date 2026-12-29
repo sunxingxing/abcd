@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/class_tree.h"
+#include "abcd/source/tree_printer.h"
 #include "analysis/ssa_fixture.h"
 #include "../../../src/source/tree_constants.h"
 #include "../../../src/source/tree_semantics.h"
@@ -32,7 +33,7 @@ abc::CodeInfo Append(std::vector<std::uint8_t>& bytes, std::span<const std::uint
   return {{offset}, {start}, locals, args, static_cast<std::uint32_t>(code.size()), caught ? 1U : 0U};
 }
 void Run(bool caught, bool malformed = false, std::uint32_t count = 3, std::uint32_t depth = 0, bool defined = false,
-    abc::ProfileId profile = abc::ProfileId::kDynamic1206, std::string_view name = "body") {
+    abc::ProfileId profile = abc::ProfileId::kDynamic1206, std::string_view name = "body", bool computed = false) {
   const bool nested = depth != 0;
   const auto children = std::max(depth, 1U);
   const auto key_slot = 4 + children;
@@ -61,13 +62,26 @@ void Run(bool caught, bool malformed = false, std::uint32_t count = 3, std::uint
   std::vector<std::uint8_t> caller{Op(abc::Opcode::kLDHOLE), Op(abc::Opcode::kSTA_V8), 0,
       Op(abc::Opcode::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8), 0, 0, 0, 1, 0, 0, 0, 0,
       Op(abc::Opcode::kRETURN)};
+  if (computed) {
+    // Key order is independent of which method bodies survive. Use different
+    // literal values so shifting a key onto the retained body is observable.
+    std::vector<std::uint8_t> prefix;
+    const auto convert = static_cast<std::uint16_t>(abc::Opcode::kCALLRUNTIME_TOPROPERTYKEY_PREF_NONE);
+    for (std::uint8_t i = 0; i < 3; ++i)
+      prefix.insert(prefix.end(), {Op(abc::Opcode::kLDAI_IMM32), static_cast<std::uint8_t>(11 + i), 0, 0, 0,
+          static_cast<std::uint8_t>(convert), static_cast<std::uint8_t>(convert >> 8),
+          Op(abc::Opcode::kSTA_V8), static_cast<std::uint8_t>(2 + i)});
+    caller.insert(caller.begin(), prefix.begin(), prefix.end());
+  }
   if (defined) {
     caller.pop_back(); caller.insert(caller.end(), {Op(abc::Opcode::kSTA_V8), 1});
     for (std::uint32_t i = 0; i < count; ++i) {
       caller.insert(caller.end(), {Op(abc::Opcode::kLDA_V8), 1,
           Op(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8), 0,
-          static_cast<std::uint8_t>(i == 1 ? 3 : 2), 0, static_cast<std::uint8_t>(i == 1 ? 0 : 1),
-          Op(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8), 0, static_cast<std::uint8_t>(key_slot), 0, 1});
+          static_cast<std::uint8_t>(i == 1 ? 3 : 2), 0, static_cast<std::uint8_t>(i == 1 ? 0 : 1)});
+      if (computed) caller.insert(caller.end(), {Op(abc::Opcode::kSTOWNBYVALUEWITHNAMESET_IMM8_V8_V8),
+          0, 1, static_cast<std::uint8_t>(2 + i)});
+      else caller.insert(caller.end(), {Op(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8), 0, static_cast<std::uint8_t>(key_slot), 0, 1});
     }
     caller.insert(caller.end(), {Op(abc::Opcode::kLDA_V8), 1, Op(abc::Opcode::kRETURN)});
   }
@@ -80,7 +94,7 @@ void Run(bool caught, bool malformed = false, std::uint32_t count = 3, std::uint
   const std::uint8_t accepted[]{Op(abc::Opcode::kLDAI_IMM32), 42, 0, 0, 0, Op(abc::Opcode::kRETURN)};
   const std::uint8_t enclosing[]{Op(abc::Opcode::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 4, 0, 1,
       Op(abc::Opcode::kRETURN)};
-  std::vector<abc::CodeInfo> code{Append(bytes, caller, defined ? 2 : 1, 3), Append(bytes, ctor, 0, 3),
+  std::vector<abc::CodeInfo> code{Append(bytes, caller, computed ? 5 : defined ? 2 : 1, 3), Append(bytes, ctor, 0, 3),
       nested ? Append(bytes, enclosing, 0, 4) : Append(bytes, rejected, 1, 4, caught),
       Append(bytes, accepted, 0, 3)};
   for (std::uint32_t i = 0; i < children; ++i) {
@@ -175,26 +189,29 @@ void Run(bool caught, bool malformed = false, std::uint32_t count = 3, std::uint
       test::Check(!tree.DraftPrepared()); tree.member_sites[0] = old_site;
       test::Check(tree.DraftPrepared());
     }
-    std::ostringstream output;
-    auto printed = PrintClassTree(tree, output);
-    test::Check(std::holds_alternative<PrintedClassTree>(printed));
-    test::Check(std::get<PrintedClassTree>(printed).incomplete);
-    test::Check(output.str().starts_with("/* INCOMPLETE class:"));
-    test::Check(output.str().find("return 42;") != std::string::npos);
-    const auto gap_label = defined ? "UNRECOVERED class definition" : "UNRECOVERED class member";
-    test::Check(output.str().find(gap_label) < output.str().find("return 42;"));
-    test::Check(output.str().rfind(gap_label) > output.str().find("return 42;"));
-    test::Check(output.str().find("failed method " + std::to_string(failed_method)) != std::string::npos);
-    const auto member_summary = name != "body" ? "\"b*/\\u000a\"; length 1" :
-        defined ? "static \"body\"; length 1" : "\"body\"; length 1";
-    test::Check(output.str().find(member_summary) != std::string::npos);
+    if (!computed) {
+      std::ostringstream output;
+      auto printed = PrintClassTree(tree, output);
+      test::Check(std::holds_alternative<PrintedClassTree>(printed));
+      test::Check(std::get<PrintedClassTree>(printed).incomplete);
+      test::Check(output.str().starts_with("/* INCOMPLETE class:"));
+      test::Check(output.str().find("return 42;") != std::string::npos);
+      const auto gap_label = defined ? "UNRECOVERED class definition" : "UNRECOVERED class member";
+      test::Check(output.str().find(gap_label) < output.str().find("return 42;"));
+      test::Check(output.str().rfind(gap_label) > output.str().find("return 42;"));
+      test::Check(output.str().find("failed method " + std::to_string(failed_method)) != std::string::npos);
+      const auto member_summary = name != "body" ? "\"b*/\\u000a\"; length 1" :
+          defined ? "static \"body\"; length 1" : "\"body\"; length 1";
+      test::Check(output.str().find(member_summary) != std::string::npos);
+    }
     // Final parent semantics must still check every original definition even
     // when its complete member family is absent from the draft.
     auto constants = std::get<TreeConstants>(ResolveTreeConstants(*file, header, index, creator.input.Method(), creator.values.graph));
     auto layout = std::make_shared<ClassTree>(std::move(tree));
     constants.operations[creation.value] = layout;
     FunctionSyntax syntax{}; syntax.identity = identity; syntax.method = creator.input.Method();
-    syntax.owner = {0}; syntax.callable = CallableKind::kFunction; syntax.strictness = Strictness::kStrict;
+    // Keep the creator distinct from the standalone class's constructor owner.
+    syntax.owner = {kCaller}; syntax.callable = CallableKind::kFunction; syntax.strictness = Strictness::kStrict;
     syntax.names = constants.names; syntax.texts = constants.texts;
     const auto& graph = creator.values.graph;
     const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
@@ -203,6 +220,28 @@ void Run(bool caught, bool malformed = false, std::uint32_t count = 3, std::uint
     const auto built = std::get<ConstructedFunction>(BuildFunctionTree(graph, control, evaluation,
         std::move(syntax), constants.View()));
     test::Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph, control, evaluation, built.tree, constants.View())));
+    if (computed) {
+      std::ostringstream output;
+      const auto draft = PrintFunctionTree(built.tree, output);
+      test::Check(std::holds_alternative<PrintedFunction>(draft) && std::get<PrintedFunction>(draft).incomplete);
+      const auto source = output.view();
+      const auto first = source.find("computed key (not executed): [11]");
+      const auto kept = source.find("static [12](");
+      const auto last = source.find("computed key (not executed): [13]");
+      test::Check(first < kept && kept < last && last != source.npos);
+      test::Check(source.find("return 42;") < last && source.size() == std::get<PrintedFunction>(draft).bytes);
+      auto truncated = built.tree;
+      bool removed = false;
+      for (auto& node : truncated.expressions) {
+        if (auto* cls = std::get_if<ClassExpr>(&node.expression)) {
+          test::Check(cls->keys.count == 3);
+          --cls->keys.count;
+          removed = true;
+        }
+      }
+      std::ostringstream denied;
+      test::Check(removed && std::holds_alternative<TreePrintFailure>(PrintFunctionTree(truncated, denied)));
+    }
     auto& gap = defined ? *layout->definitions[0].omissions[0] : layout->omissions[0];
     ++gap.root.value;
     test::Check(!layout->DraftPrepared());
@@ -216,6 +255,7 @@ void Run(bool caught, bool malformed = false, std::uint32_t count = 3, std::uint
 }
 }
 int main() {
+  Run(false, false, 3, 0, true, abc::ProfileId::kDynamic1206, "body", true);
   Run(false, false, 3, 0, false, abc::ProfileId::kDynamic1206, "b*/\n");
   Run(true); Run(false); Run(true, true); Run(true, false, 200); Run(false, false, 201);
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {
