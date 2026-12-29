@@ -6114,6 +6114,16 @@ RegisterFacts ProveCleanupReads(const CleanupPath& path,
 
 std::optional<ScalarReads> DescribeScalarReads(const Operation& op,
                                                const RegisterRoles& roles) {
+  // Counts consume execution state or P registers, never same-numbered
+  // integer arguments. Length updates read the old base before defining Rd.
+  if (op.op == Op::kScalableElementCount || op.op == Op::kScalablePredicateCount)
+    return ScalarReads{};
+  if (op.op == Op::kScalableLengthAdd && !op.left_stack && !op.destination_stack) {
+    if (op.left == roles.zero) return ScalarReads{};
+    if (op.left >= roles.size || op.left >= 32) return {};
+    const auto input = std::uint32_t{1} << op.left;
+    return ScalarReads{input, false, input};
+  }
   if (op.ScalableWhile()) {
     ScalarReads reads{0, false};
     for (auto reg : {op.left, op.right}) {

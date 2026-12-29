@@ -308,7 +308,9 @@ void PlanNamedResult(const Flow& flow, const ControlLayout& layout, StatefulPlan
   // evaluation point even when the adapter owns the final register write.
   plan.direct_return = same_scope && !publish && !plan.Aliases(result) &&
                        detail::ScalarTransfer::Describe(op, roles).has_value();
-  plan.declare_at_definition = same_scope && !plan.direct_return;
+  // A scalable computation has its own scope for the checked VL and
+  // borrowed predicates. Its return storage must outlive that scope.
+  plan.declare_at_definition = same_scope && !plan.direct_return && !op.ReadsScalableLength();
 }
 }  // namespace
 
@@ -522,6 +524,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, ControlLayout& layout,
       uses = inputs->registers;
       wide = inputs->wide;
       if (op.flags) state.local_flags = effect = true;
+      if (op.ReadsScalableLength()) effect = true;
       // Predicate destinations can consume GPR inputs without killing the
       // same-numbered argument or return register.
       if (op.GeneralData()) writes = Bit(op.dst);
@@ -685,7 +688,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, ControlLayout& layout,
           // over the proposed initializer to a label later in the body.
           if (!op || Branch(op->op) || point.label || point.closes ||
               point.loop != LoopKind::kNone || point.transfer != Transfer::kOriginal) break;
-          if (i == first_write) plan.joined_initializer = i;
+          if (i == first_write && !op->ReadsScalableLength()) plan.joined_initializer = i;
         }
       }
     }

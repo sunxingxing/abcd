@@ -4884,16 +4884,22 @@ native::Result Render(const native::StructuredFunction& function) {
       emit("  " + statement + "\n");
       continue;
     }
+    const auto scalable_input = [&](unsigned reg) {
+      return plan.stateful.Reads(i, reg) ? EntryValue(plan, reg, o.bits) : Reg(reg, o.bits);
+    };
+    const auto scalable_write = [&](const string& value) {
+      if (plan.stateful.named_result == i || plan.stateful.Joins(o.dst))
+        return NamedResult(plan.stateful, value, i);
+      const auto destination = plan.stateful.Aliases(o.dst) ? "inout" + to_string(o.dst) : Reg(o.dst, 64);
+      return destination + " = " + value + ";";
+    };
     if (o.ScalableWhile()) {
-      const auto input = [&](unsigned reg) {
-        return plan.stateful.Reads(i, reg) ? EntryValue(plan, reg, o.bits) : Reg(reg, o.bits);
-      };
       const auto width = to_string(o.element_bits);
       const auto type = string(o.unsigned_integer ? "std::uint" : "std::int") + to_string(o.bits) + "_t";
       const auto inclusive = o.op == Op::kScalableWhileLessEqual ? "true" : "false";
       emit("  {\n    const auto predicate = abcd::arm64::ScalablePredicate::While<" +
            type + ", " + inclusive + ">(s.sve_vector_bits(), " + width + ", " +
-           input(o.left) + ", " + input(o.right) + ");\n"
+           scalable_input(o.left) + ", " + scalable_input(o.right) + ");\n"
            "    s.n = (predicate.Bytes().front() & 1) != 0;\n    s.z = !s.n;\n"
            "    s.c = !predicate.LastActive(" + width + ");\n    s.v = false;\n"
            "    s.write_sve_predicate(" + to_string(o.dst) + ", predicate);\n  }\n");
@@ -4964,8 +4970,7 @@ native::Result Render(const native::StructuredFunction& function) {
         if (o.op == Op::kScalablePredicateTest) {
           predicate_flags("predicates.Test()");
         } else {
-          emit("    " + Reg(o.dst, 64) + " = predicates.CountActive(" +
-               to_string(o.element_bits) + ");\n");
+          emit("    " + scalable_write("predicates.CountActive(" + to_string(o.element_bits) + ")") + "\n");
         }
       }
       emit("  }\n");
@@ -4989,12 +4994,12 @@ native::Result Render(const native::StructuredFunction& function) {
         // Even a discarded XZR result must perform the checked state read.
         emit("  (void)" + length + ";\n");
       } else if (o.op == Op::kScalableLengthAdd) {
-        const auto base = o.left_stack ? string("s.sp") : Reg(o.left, 64);
+        const auto base = o.left_stack ? string("s.sp") : scalable_input(o.left);
         // Check the active length before reading the base and committing Rd.
         emit("  {\n    const auto delta = " + length + ";\n    " +
-             Reg(o.dst, 64) + " = " + base + " + delta;\n  }\n");
+             scalable_write(base + " + delta") + "\n  }\n");
       } else {
-        emit("  " + Reg(o.dst, 64) + " = " + length + ";\n");
+        emit("  " + scalable_write(length) + "\n");
       }
       continue;
     }
