@@ -3,6 +3,7 @@
 
 #include "../analysis/value_operation.h"
 #include "call_plan.h"
+#include "../analysis/value_call.h"
 #include "assignment_values.h"
 #include "../analysis/value_edits.h"
 #include "../analysis/value_phi.h"
@@ -564,14 +565,12 @@ bool CanHost(const ValueProgram& graph, const EvaluationPlan& plan, OpId call,
   const auto* id = std::get_if<ValueId>(&receiver);
   return !id || HasRetainedEvaluationValue(graph, plan, *id);
 }
-void CheckExplicitReceiverOperands(const ValueProgram& graph, const ValueOp& op, const ValueInvoke& invoke) {
-  constexpr std::uint32_t kPrefix = 2;  // Callee followed by the explicit receiver.
-  Require(op.use_count >= kPrefix && op.use_count - kPrefix == invoke.arguments &&
-      graph.uses[op.first_use.value].role == OperandRole::kCallee &&
-      graph.uses[op.first_use.value + 1].role == OperandRole::kReceiver, Error::kBinding);
-  for (std::uint32_t i = kPrefix; i < op.use_count; ++i) {
-    Require(graph.uses[op.first_use.value + i].role == OperandRole::kArgument, Error::kBinding);
-  }
+void CheckExplicitReceiverOperands(const ValueProgram& graph, OpId id) {
+  const auto view = ProjectValueCall<ValueInvoke>(graph, id);
+  Require(view && std::get<ValueInvoke>(graph.ops[id.value].operation).receiver == InvokeReceiver::kExplicit &&
+      view->MatchReads(graph.ops[id.value].use_count, [](std::uint32_t, const OperandUse& use) {
+        return use.purpose == ReadPurpose::kOperand;
+      }), Error::kBinding);
 }
 std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const ValueProgram& graph,
     const EvaluationPlan& evaluation, const CallPlan& plan, EvaluationFlow flow,
@@ -693,12 +692,12 @@ std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValuePr
       const bool may_host = CanHost(graph, evaluation, OpId{static_cast<std::uint32_t>(i)}, *invoke, host);
       if (std::holds_alternative<HostedReceiverCall>(binding)) {
         Require(may_host, Error::kBinding);
-        CheckExplicitReceiverOperands(graph, op, *invoke);
+        CheckExplicitReceiverOperands(graph, OpId{static_cast<std::uint32_t>(i)});
         continue;
       }
       if (const auto* joined = std::get_if<JoinedReceiverCall>(&binding)) {
         Require(!spread && invoke->form == CallArgumentForm::kRegisters, Error::kBinding);
-        CheckExplicitReceiverOperands(graph, op, *invoke);
+        CheckExplicitReceiverOperands(graph, OpId{static_cast<std::uint32_t>(i)});
         if (alternatives.empty())
           Require(JoinedReferenceProperty(graph, evaluation, op, joined_inputs) == joined->property,
               Error::kBinding);
@@ -745,7 +744,7 @@ std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValuePr
       }
       // Only plan construction may replace a failed native reference. Its
       // already-verified evaluation and the raw operand order remain the same.
-      CheckExplicitReceiverOperands(graph, op, *invoke);
+      CheckExplicitReceiverOperands(graph, OpId{static_cast<std::uint32_t>(i)});
       alternatives[i] = HostedReceiverCall{};
     }
     return std::uint64_t{};

@@ -1,0 +1,106 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#ifndef ABCD_ANALYSIS_VALUE_CALL_H_
+#define ABCD_ANALYSIS_VALUE_CALL_H_
+
+#include "abcd/analysis/operation_effects.h"
+#include "abcd/analysis/value_ir.h"
+#include "abcd/ir/call_view.h"
+
+#include <array>
+#include <span>
+
+namespace abcd::analysis {
+// Expected occurrences after lifting. Only the role prefix has static
+// storage. Neither a frame argument list nor a spread array is expanded.
+struct ValueCallLayout {
+  std::span<const OperandRole> prefix;
+  std::uint32_t arguments;
+
+  static constexpr std::array callee{OperandRole::kCallee};
+  static constexpr std::array receiver{OperandRole::kCallee, OperandRole::kReceiver};
+  static constexpr std::array constructor{OperandRole::kConstructor};
+  static constexpr std::array aggregate{OperandRole::kConstructor, OperandRole::kInput};
+
+  static constexpr std::optional<ValueCallLayout> For(const ValueInvoke& op) {
+    if (op.form != CallArgumentForm::kRegisters &&
+        (op.form != CallArgumentForm::kApplyArray || op.arguments != 1 ||
+         op.receiver != InvokeReceiver::kExplicit)) return {};
+    switch (op.receiver) {
+      case InvokeReceiver::kUndefined: return ValueCallLayout{callee, op.arguments};
+      case InvokeReceiver::kExplicit: return ValueCallLayout{receiver, op.arguments};
+    }
+    return {};
+  }
+  static constexpr std::optional<ValueCallLayout> For(const ValueConstruct& op) {
+    return ValueCallLayout{constructor, op.arguments};
+  }
+  static constexpr std::optional<ValueCallLayout> For(const ValueConstructApply&) {
+    return ValueCallLayout{aggregate, 0};
+  }
+  static constexpr std::optional<ValueCallLayout> For(const ValueSuperSpread&) {
+    return ValueCallLayout{aggregate, 0};
+  }
+  static constexpr std::optional<ValueCallLayout> For(const ValueSuperCall& op) {
+    if (op.source == SuperArgumentSource::kInvocationFrame) {
+      if (op.arguments || op.cache_slot || op.callee != SuperCalleeSource::kInvocationFunction)
+        return {};
+      return ValueCallLayout{constructor, 0};
+    }
+    if (op.source != SuperArgumentSource::kExplicit) return {};
+    switch (op.callee) {
+      case SuperCalleeSource::kInvocationFunction: return ValueCallLayout{{}, op.arguments};
+      case SuperCalleeSource::kAccumulator: return ValueCallLayout{constructor, op.arguments};
+    }
+    return {};
+  }
+  constexpr ir::TargetSource TargetKind() const {
+    return prefix.empty() ? ir::TargetSource::kImplicit : ir::TargetSource::kIndirect;
+  }
+};
+
+// Borrowed from a single ValueProgram revision. SSA substitution can break
+// register ranges, even for two adjacent occurrences of the same value.
+struct ValueCallInputs {
+  std::span<const OperandUse> uses;
+  OpId owner;
+  ValueCallLayout layout;
+  std::uint32_t Count() const { return static_cast<std::uint32_t>(uses.size()); }
+  static constexpr std::uint32_t UnitStrideSuffix() { return 0; }
+  static bool IsTarget(const OperandUse& use) {
+    return use.role == OperandRole::kCallee || use.role == OperandRole::kConstructor;
+  }
+  ir::TargetSource TargetKind() const {
+    return !uses.empty() && IsTarget(uses.front()) ?
+        ir::TargetSource::kIndirect : ir::TargetSource::kImplicit;
+  }
+  const OperandUse* At(std::uint32_t index) const {
+    if (index >= uses.size()) return {};
+    const auto& use = uses[index];
+    const auto* op = std::get_if<OpId>(&use.owner);
+    if (!op || *op != owner || use.life != ValueLife::kLive) return {};
+    const auto expected = index < layout.prefix.size() ? layout.prefix[index] : OperandRole::kArgument;
+    if (use.role != expected) return {};
+    return &use;
+  }
+};
+
+using ValueCallView = ir::CallView<ValueCallInputs, LanguagePhase>;
+
+// Site coordinates are local operation and origin table IDs, never PCs.
+template<class Operation>
+std::optional<ValueCallView> ProjectValueCall(const ValueProgram& graph, OpId id) {
+  if (id.value >= graph.ops.size()) return {};
+  const auto& op = graph.ops[id.value];
+  const auto* call = std::get_if<Operation>(&op.operation);
+  if (!call || op.life != ValueLife::kLive) return {};
+  const auto layout = ValueCallLayout::For(*call);
+  const auto first = op.first_use.value;
+  if (!layout || first > graph.uses.size() || op.use_count > graph.uses.size() - first ||
+      layout->prefix.size() + std::uint64_t{layout->arguments} != op.use_count) return {};
+  return ValueCallView{{id.value, op.origin.value}, layout->TargetKind(), ir::CallTransfer::kOrdinary,
+                       {std::span(graph.uses).subspan(first, op.use_count), id, *layout}, ProjectEffects(op)};
+}
+}  // namespace abcd::analysis
+#endif

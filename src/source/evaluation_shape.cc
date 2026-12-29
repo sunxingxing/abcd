@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "evaluation_plan.h"
+#include "../analysis/value_call.h"
 
 #include <array>
 #include <type_traits>
@@ -21,14 +22,9 @@ constexpr std::array kThisWrite{Role::kKey,Role::kStoredValue};
 constexpr std::array kBranch{Role::kCondition};
 constexpr std::array kReturn{Role::kReturnValue};
 constexpr std::array kThrow{Role::kThrownValue};
-constexpr std::array kCall{Role::kCallee};
-constexpr std::array kReceiverCall{Role::kCallee, Role::kReceiver};
-constexpr std::array kConstruct{Role::kConstructor};
-constexpr std::array kConstructApply{Role::kConstructor, Role::kInput};
 constexpr std::array kCellStore{Role::kStoredValue};
 constexpr std::array kHeritage{Role::kHeritage};
 constexpr std::array kReceiverGuard{Role::kGuardValue};
-constexpr std::array kSpreadSuper{Role::kConstructor, Role::kInput};
 constexpr std::array kIterResult{Role::kInput, Role::kCondition};
 }  // namespace
 
@@ -218,47 +214,32 @@ std::optional<EvaluationShape> DescribeEvaluation(const analysis::ValueOperation
       }
       return {};
     }
-    else if constexpr (std::is_same_v<T, analysis::ValueInvoke>) {
-      switch (op.receiver) {
-        case analysis::InvokeReceiver::kUndefined: return EvaluationShape{kCall, true, op.arguments};
-        case analysis::InvokeReceiver::kExplicit: return EvaluationShape{kReceiverCall, true, op.arguments};
-      }
-      return {};
-    } else if constexpr (std::is_same_v<T, analysis::ValueSuperCall>) {
-      if (op.callee != analysis::SuperCalleeSource::kInvocationFunction) return {};
-      switch (op.source) {
-        case analysis::SuperArgumentSource::kExplicit: {
-          EvaluationShape shape{kNoOperands, true, op.arguments}; shape.source = SourceEvaluation::kInvocation;
-          shape.receiver = ReceiverValue::kInitialized; return shape;
+    else if constexpr (std::is_same_v<T, analysis::ValueInvoke> ||
+                       std::is_same_v<T, analysis::ValueConstruct> ||
+                       std::is_same_v<T, analysis::ValueConstructApply> ||
+                       std::is_same_v<T, analysis::ValueSuperCall> ||
+                       std::is_same_v<T, analysis::ValueSuperSpread>) {
+      const auto layout = analysis::ValueCallLayout::For(op);
+      if (!layout) return {};
+      EvaluationShape shape{layout->prefix, true, layout->arguments};
+      if constexpr (std::is_same_v<T, analysis::ValueSuperCall> ||
+                    std::is_same_v<T, analysis::ValueSuperSpread>) {
+        if constexpr (std::is_same_v<T, analysis::ValueSuperCall>) {
+          // A valid accumulator target alone cannot authorize native super syntax.
+          if (op.callee != analysis::SuperCalleeSource::kInvocationFunction) return {};
+          if (op.source == analysis::SuperArgumentSource::kInvocationFrame)
+            shape.inputs = InputEvaluation::kInvocationConstructor;
         }
-        case analysis::SuperArgumentSource::kInvocationFrame: {
-          if (op.arguments || op.cache_slot) return {};
-          EvaluationShape shape{kConstruct, true};
-          shape.inputs = InputEvaluation::kInvocationConstructor;
-          shape.invocation_constructor = true;
-          shape.source = SourceEvaluation::kInvocation;
-          shape.receiver = ReceiverValue::kInitialized;
-          return shape;
-        }
+        shape.invocation_constructor = !layout->prefix.empty();
+        shape.source = SourceEvaluation::kInvocation;
+        shape.receiver = ReceiverValue::kInitialized;
       }
-      return {};
-    } else if constexpr (std::is_same_v<T, analysis::ValueSuperSpread>) {
-      // Scheduling preserves the explicit constructor and aggregate array;
-      // it does not authorize native spread syntax or an argument-list rewrite.
-      EvaluationShape shape{kSpreadSuper, true};
-      shape.invocation_constructor = true;
-      shape.source = SourceEvaluation::kInvocation;
-      shape.receiver = ReceiverValue::kInitialized;
       return shape;
     } else if constexpr (std::is_same_v<T, analysis::ValueSuperCheck>) {
       EvaluationShape shape{kReceiverGuard, false};
       shape.inputs = InputEvaluation::kReceiverGuard;
       return shape;
-    } else if constexpr (std::is_same_v<T, analysis::ValueConstructApply>) {
-      return EvaluationShape{kConstructApply, true};
-    } else if constexpr (std::is_same_v<T, analysis::ValueConstruct>)
-      return EvaluationShape{kConstruct, true, op.arguments};
-    else {
+    } else {
       // Accessors require descriptor composition; spreads require a checked
       // private-array/cursor projection. Raw lifting never grants source syntax.
       static_assert(std::is_same_v<T, analysis::ValueEnumeration> || std::is_same_v<T, analysis::ValueArraySpread> || std::is_same_v<T, analysis::ValueDefineAccessor> || std::is_same_v<T, analysis::ValueGuard> || std::is_same_v<T, analysis::ValueHole> ||

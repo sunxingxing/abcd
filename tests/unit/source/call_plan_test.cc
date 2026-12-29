@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/call_plan.h"
+#include "../../../src/analysis/value_call.h"
+#include <limits>
 #include "../../../src/source/record_host.h"
 #include "analysis/guarded_fixture.h"
 
@@ -55,6 +57,60 @@ class Fixture {
   }
   ValueProgram graph;
 };
+
+void ValueCallProjection() {
+  Fixture f;
+  using Role = OperandRole;
+  auto& graph = f.graph;
+  const auto call = f.Add(ValueInvoke{InvokeReceiver::kExplicit, 2}, true,
+      {{Role::kCallee, ValueId{0}}, {Role::kReceiver, ValueId{1}},
+       {Role::kArgument, ValueId{1}}, {Role::kArgument, ValueId{1}}});
+  const auto matches = [&] {
+    const auto view = ProjectValueCall<ValueInvoke>(graph, call);
+    return view && view->MatchReads(4, [&](std::uint32_t n, const OperandUse& use) {
+      return &use == &graph.uses[n];
+    });
+  };
+  Check(matches());
+  Check(!ProjectValueCall<ValueConstruct>(graph, call));
+  std::swap(graph.uses[0].role, graph.uses[1].role);
+  Check(!matches());
+  std::swap(graph.uses[0].role, graph.uses[1].role);
+  graph.uses.back().owner = ValueId{0};
+  Check(!matches());
+  graph.uses.back().owner = call;
+  graph.uses.back().role = Role::kReceiver;
+  Check(!matches());
+  graph.uses.back().role = Role::kArgument;
+  graph.ops.front().first_use.value = 1;
+  Check(!matches());
+  graph.ops.front().first_use.value = 0;
+  auto& invoke = std::get<ValueInvoke>(graph.ops.front().operation);
+  invoke.arguments = std::numeric_limits<std::uint32_t>::max();
+  Check(!matches());
+  invoke.arguments = 2;
+  invoke.form = CallArgumentForm::kApplyArray;
+  Check(!matches());
+
+  const auto parent = f.Add(ValueSuperCall{1, {}}, true, {{Role::kArgument, ValueId{0}}});
+  const auto spread = f.Add(ValueConstructApply{}, true,
+      {{Role::kConstructor, ValueId{0}}, {Role::kInput, ValueId{1}}});
+  const auto read = [](std::uint32_t, const OperandUse&) { return true; };
+  const auto implicit = ProjectValueCall<ValueSuperCall>(graph, parent);
+  Check(implicit && implicit->source == ir::TargetSource::kImplicit &&
+        implicit->site.position == parent.value && implicit->site.origin == parent.value &&
+        implicit->MatchReads(1, read) && implicit->HasLocalContinuation() &&
+        implicit->PossibleRoute(ir::CallOutcome::kThrow) == ir::CallRoute::kUnwind &&
+        !implicit->PossibleRoute(ir::CallOutcome::kFault));
+  const auto construct = ProjectValueCall<ValueConstructApply>(graph, spread);
+  Check(construct && construct->MatchReads(2, read));
+  graph.uses.back().role = Role::kArgument;
+  const auto malformed = ProjectValueCall<ValueConstructApply>(graph, spread);
+  Check(malformed && !malformed->MatchReads(2, read));
+  Check(!DescribeEvaluation(ValueSuperCall{0, {}, SuperArgumentSource::kExplicit,
+                                            SuperCalleeSource::kAccumulator}));
+  Check(!DescribeEvaluation(ValueSuperCall{1, {}, SuperArgumentSource::kInvocationFrame}));
+}
 
 void Member(bool wrong_receiver, bool shared_callee) {
   Fixture fixture;
@@ -267,6 +323,7 @@ void JoinedReference(bool wrong_receiver, unsigned copies) {
 }  // namespace
 
 int main() {
+  ValueCallProjection();
   Member(false, false);
   Member(true, false);
   Member(false, true);
