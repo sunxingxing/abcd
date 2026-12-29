@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "derived_projection.h"
+#include "../analysis/value_call.h"
 #include "unreachable_phase.h"
 
 #include <algorithm>
@@ -510,13 +511,17 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
           op.before_throw == original.effects.before_throw && op.exceptional == original.effects.exceptional &&
           op.exception_cause == original.effects.exception_cause,
           Error::kOrigin);
+      if (frame_call || call || spread_call) {
+        const auto view = spread_call ? ProjectValueCall<ValueSuperSpread>(graph, id)
+                                      : ProjectValueCall<ValueSuperCall>(graph, id);
+        Require(view && op.result, Error::kOrigin);
+        Require(MatchesRetainedReads(*view, i), Error::kOperand);
+      }
       if (frame_call) {
         const auto* current = std::get_if<ValueSuperCall>(&op.operation);
-        Require(result.form != DerivedConstructorForm::kExplicit && current && current->source == SuperArgumentSource::kInvocationFrame &&
-            !current->arguments && !current->cache_slot && op.result && op.use_count == 1, Error::kOrigin);
-        const auto& use = graph.uses[op.first_use.value];
-        Require(use.role == OperandRole::kConstructor && use.purpose == ReadPurpose::kProtocol &&
-            classify(use.operand) == State::kConstructor, Error::kOperand);
+        Require(result.form != DerivedConstructorForm::kExplicit && current &&
+            current->source == SuperArgumentSource::kInvocationFrame, Error::kOrigin);
+        Require(classify(graph.uses[op.first_use.value].operand) == State::kConstructor, Error::kOperand);
       } else if (call) {
         const auto* current = std::get_if<ValueSuperCall>(&op.operation);
         Require(call->callee == SuperCalleeSource::kInvocationFunction &&
@@ -525,23 +530,13 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
                     current->callee == SuperCalleeSource::kInvocationFunction &&
                     current->source == SuperArgumentSource::kExplicit &&
                     current->arguments == call->count &&
-                    current->cache_slot == call->cache_slot && op.result &&
-                    op.use_count == call->count,
+                    current->cache_slot == call->cache_slot,
                 Error::kOrigin);
       } else if (spread_call) {
         const auto* current = std::get_if<ValueSuperSpread>(&op.operation);
         Require(std::binary_search(result.calls.begin(), result.calls.end(), id) &&
-            current && current->cache_slot == spread_call->cache_slot &&
-            op.result && op.use_count == 2 && op.first_use.value <= graph.uses.size() &&
-            graph.uses.size() - op.first_use.value >= 2, Error::kOrigin);
-        const auto& constructor = graph.uses[op.first_use.value];
-        const auto& array = graph.uses[op.first_use.value + 1];
-        Require(constructor.life == ValueLife::kLive && array.life == ValueLife::kLive &&
-            constructor.owner == decltype(constructor.owner){id} &&
-            array.owner == decltype(array.owner){id} &&
-            constructor.role == OperandRole::kConstructor && array.role == OperandRole::kInput &&
-            constructor.purpose == ReadPurpose::kOperand && array.purpose == ReadPurpose::kOperand &&
-            classify(constructor.operand) == State::kConstructor, Error::kOperand);
+            current && current->cache_slot == spread_call->cache_slot, Error::kOrigin);
+        Require(classify(graph.uses[op.first_use.value].operand) == State::kConstructor, Error::kOperand);
         if (range_proof) {
           const auto reads = input.ssa.Reads({static_cast<std::uint32_t>(i)});
           Require(reads.size() == 2 && same_operand(reads[0], op.first_use) &&

@@ -502,6 +502,35 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   }
 
   auto& graph = function.values.graph;
+  {
+    Check(protocol.calls.size() == 1);
+    auto& call = graph.ops[protocol.calls.front().value];
+    Check(call.use_count == 1);
+    auto& argument = graph.uses[call.first_use.value];
+    Check(argument.input && argument.role == OperandRole::kArgument);
+    const auto saved = argument;
+    const auto reject = [&] {
+      Check(VerifyDerivedProjection(function, context, protocol, &captures) == DerivedProjectionError::kOperand);
+      argument = saved;
+    };
+    argument.role = OperandRole::kConstructor;
+    reject();
+    argument.purpose = ReadPurpose::kProtocol;
+    reject();
+    argument.owner = ValueId{0};
+    reject();
+    argument.life = ValueLife::kRemoved;
+    reject();
+    ++argument.input->ordinal;
+    reject();
+    ++argument.input->site.value;
+    reject();
+    argument.input.reset();
+    reject();
+    argument.incoming.emplace();
+    reject();
+    Check(!VerifyDerivedProjection(function, context, protocol, &captures));
+  }
   auto load = std::find_if(graph.ops.begin(), graph.ops.end(), [](const auto& op) { return std::holds_alternative<ValueLexicalLoad>(op.operation); });
   Check(load != graph.ops.end()); auto& address = std::get<ValueLexicalLoad>(load->operation).address;
   ++address.slot.value;

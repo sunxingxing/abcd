@@ -82,7 +82,7 @@ struct ValueCallInputs {
     if (index >= uses.size()) return {};
     const auto& use = uses[index];
     const auto* op = std::get_if<OpId>(&use.owner);
-    if (!op || *op != owner || use.life != ValueLife::kLive) return {};
+    if (!op || *op != owner || use.incoming || use.life != ValueLife::kLive) return {};
     const auto expected = index < layout.prefix.size() ? layout.prefix[index] : OperandRole::kArgument;
     if (use.role != expected || use.purpose != layout.purpose) return {};
     return &use;
@@ -90,6 +90,14 @@ struct ValueCallInputs {
 };
 
 using ValueCallView = ir::CallView<ValueCallInputs, LanguagePhase>;
+
+// A retained call has one input record per original read. Equal SSA
+// values do not authorize exchanging occurrences or borrowing a Phi input.
+inline bool MatchesRetainedReads(const ValueCallView& view, std::size_t site) {
+  return view.MatchReads(view.inputs.Count(), [site](std::uint32_t ordinal, const OperandUse& use) {
+    return use.input && use.input->site.value == site && use.input->ordinal == ordinal;
+  });
+}
 
 // Site coordinates are local operation and origin table IDs, never PCs.
 template<class Operation>

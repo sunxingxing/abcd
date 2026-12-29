@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "implicit_constructor.h"
+#include "../analysis/value_call.h"
 #include <new>
 #include <stdexcept>
 namespace abcd::source {
@@ -81,16 +82,14 @@ std::variant<ImplicitConstructorProof, Error> ProveImplicitConstructor(
         const ValueOp* op = site ? &graph.ops[site->value] : nullptr;
         const auto* forward = std::get_if<SuperForward>(&original.operation);
         if (forward) {
-          Require(!arguments_changed && paths == Forwarding::kBefore && op && op->life == ValueLife::kLive &&
-              op->use_count == 1 && op->result, Error::kOperand);
-          const auto* call = std::get_if<ValueSuperCall>(&op->operation);
-          Require(call && call->source == SuperArgumentSource::kInvocationFrame && !call->arguments && !call->cache_slot);
-          const auto& use = graph.uses[op->first_use.value];
-          Require(use.role == OperandRole::kConstructor && use.purpose == ReadPurpose::kProtocol &&
-              state(use.operand) == DerivedValueState::kConstructor, Error::kOperand);
+          Require(!arguments_changed && paths == Forwarding::kBefore && op && op->result, Error::kOperand);
+          const auto view = ProjectValueCall<ValueSuperCall>(graph, *site);
+          Require(view && view->inputs.layout.purpose == ReadPurpose::kProtocol);
+          Require(MatchesRetainedReads(*view, i) &&
+              state(graph.uses[op->first_use.value].operand) == DerivedValueState::kConstructor, Error::kOperand);
           paths = Forwarding::kAfter;
         } else if (const auto* guard = std::get_if<SuperCheck>(&original.operation)) {
-          Require(op && op->use_count == 1, Error::kOrigin);
+          Require(op && op->use_count == 1 && op->first_use.value < graph.uses.size(), Error::kOrigin);
           const auto actual = state(graph.uses[op->first_use.value].operand);
           Require(guard->kind == SuperCheckKind::kNoop ||
               (guard->kind == SuperCheckKind::kRequireInitialized && actual == DerivedValueState::kSuper) ||
@@ -100,7 +99,8 @@ std::variant<ImplicitConstructorProof, Error> ProveImplicitConstructor(
               original.effects.exceptional == ExceptionalCompletion::kImpossible);
         }
         if (op && op->life == ValueLife::kLive && std::holds_alternative<ValueReturn>(op->operation)) {
-          Require(paths == Forwarding::kAfter && op->use_count == 1 && state(graph.uses[op->first_use.value].operand) == DerivedValueState::kSuper);
+          Require(paths == Forwarding::kAfter && op->use_count == 1 && op->first_use.value < graph.uses.size() &&
+              state(graph.uses[op->first_use.value].operand) == DerivedValueState::kSuper);
           terminal[b] = 1;
         }
         const auto access = abc::GetRegisterAccesses(function.body.instructions[i].decoded, frame.registers);

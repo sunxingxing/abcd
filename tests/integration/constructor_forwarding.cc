@@ -199,8 +199,31 @@ int main(int argc, char** argv) {
   };
   {
     std::vector<std::uint8_t> bytes; forward(bytes); returned(bytes);
-    const auto candidate = build(bytes);
-    Check(std::get<DerivedProjection>(ProjectDerivedConstructor(candidate, context)).form == DerivedConstructorForm::kImplicit);
+    auto candidate = build(bytes);
+    const auto projection = std::get<DerivedProjection>(ProjectDerivedConstructor(candidate, context));
+    Check(projection.form == DerivedConstructorForm::kImplicit);
+    auto& graph = candidate.values.graph;
+    Check(graph.input.sites.front().has_value());
+    auto& op = graph.ops[graph.input.sites.front()->value];
+    auto& use = graph.uses[op.first_use.value];
+    const auto reject = [&] {
+      Check(std::holds_alternative<DerivedProjectionError>(ProveImplicitConstructor(candidate)));
+      Check(std::holds_alternative<DerivedProjectionError>(ProveConstructorForwarding(candidate, context)));
+      Check(VerifyDerivedProjection(candidate, context, projection).has_value());
+    };
+    Check(use.input.has_value());
+    ++use.input->ordinal;
+    reject();
+    --use.input->ordinal;
+    auto& call = std::get<ValueSuperCall>(op.operation);
+    call.callee = SuperCalleeSource::kAccumulator;
+    reject();
+    call.callee = SuperCalleeSource::kInvocationFunction;
+    const auto first = op.first_use;
+    op.first_use.value = UINT32_MAX;
+    reject();
+    op.first_use = first;
+    Check(!VerifyDerivedProjection(candidate, context, projection));
   }
   std::uint64_t previous_work = 0; std::size_t previous_bytes = 0;
   for (const auto count : {0U, 1U, 200U, 201U, 400U, 800U}) {

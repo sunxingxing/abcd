@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "constructor_forwarding.h"
+#include "../analysis/value_call.h"
 #include "derived_value_states.h"
 #include "abcd/analysis/exception_ssa.h"
 
@@ -201,9 +202,10 @@ std::variant<ConstructorForwardingProof, DerivedProjectionError> ProveConstructo
       const auto id = graph.input.sites[i]; Require(id && id->value < graph.ops.size(), Error::kOrigin);
       const auto& op = graph.ops[id->value];
       const auto* call = std::get_if<ValueSuperCall>(&op.operation);
-      Require(op.life == ValueLife::kLive && call && call->source == SuperArgumentSource::kInvocationFrame &&
-          !call->arguments && !call->cache_slot && op.result && op.use_count == 1 &&
-          op.first_use.value < graph.uses.size() && op.origin.value < graph.origins.size(), Error::kOrigin);
+      const auto view = ProjectValueCall<ValueSuperCall>(graph, *id);
+      Require(view && call && call->source == SuperArgumentSource::kInvocationFrame &&
+          op.result && op.origin.value < graph.origins.size(), Error::kOrigin);
+      Require(MatchesRetainedReads(*view, i), Error::kOperand);
       const auto& origin = graph.origins[op.origin.value]; const auto& original = input.instructions[i];
       Require(origin.site.value == i && origin.pc == original.pc && origin.original == original.origin &&
           origin.disposition == OriginDisposition::kRetained && op.normal == original.effects.normal &&
@@ -234,9 +236,7 @@ std::variant<ConstructorForwardingProof, DerivedProjectionError> ProveConstructo
     };
     for (const auto id : proof.calls) {
       const auto& use = graph.uses[graph.ops[id.value].first_use.value];
-      Require(use.life == ValueLife::kLive && use.owner == decltype(use.owner){id} &&
-          use.role == OperandRole::kConstructor && use.purpose == ReadPurpose::kProtocol &&
-          state(use.operand) == DerivedValueState::kConstructor, Error::kOperand);
+      Require(state(use.operand) == DerivedValueState::kConstructor, Error::kOperand);
     }
     const auto original = [&](InstructionId site) {
       Require(site.value < input.instructions.size(), Error::kOrigin);

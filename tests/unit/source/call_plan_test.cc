@@ -112,6 +112,23 @@ void ValueCallProjection() {
   const auto malformed = ProjectValueCall<ValueConstructApply>(graph, spread);
   Check(malformed && !malformed->MatchReads(2, read));
 
+  const auto super_spread = f.Add(ValueSuperSpread{0}, true,
+      {{Role::kConstructor, ValueId{0}}, {Role::kInput, ValueId{0}}});
+  const auto retained = [&] {
+    const auto view = ProjectValueCall<ValueSuperSpread>(graph, super_spread);
+    return view && MatchesRetainedReads(*view, 7);
+  };
+  auto& constructor = graph.uses[graph.ops[super_spread.value].first_use.value];
+  auto& array = graph.uses.back();
+  constructor.input = InputRead{{7}, 0};
+  array.input = InputRead{{7}, 1};
+  Check(retained());
+  std::swap(constructor.input, array.input);
+  Check(!retained());
+  std::swap(constructor.input, array.input);
+  array.purpose = ReadPurpose::kProtocol;
+  Check(!retained());
+
   const auto forward = f.Add(ValueSuperCall{0, {}, SuperArgumentSource::kInvocationFrame}, true,
       {{Role::kConstructor, ValueId{0}}});
   const auto forwards = [&] {
