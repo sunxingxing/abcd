@@ -602,15 +602,40 @@ Json DescribeReader(const artifact::Source& source) {
 // to the callee's projection, never an executable contract for the caller.
 // Indices refer to the exported target row, after empty layouts have been
 // filtered out. Keep offsets, index operands and forwarding in its frame.
-void LinkAddressLayouts(Json& operand, const Json& callee, unsigned reg) {
+void VisitAddressLayouts(const Json& callee, std::uint32_t slots, auto visit) {
+  if (!slots) return;
   for (const auto* key : {"parameter_layouts", "element_layouts"}) {
     const auto layouts = callee.find(key);
     if (layouts == callee.end()) continue;
     for (std::size_t i = 0; i < layouts->size(); ++i) {
-      if (layouts->at(i).at("base_register") == reg)
-        operand[key].push_back(i);
+      const auto& layout = layouts->at(i);
+      const auto reg = layout.at("base_register").get<unsigned>();
+      if (reg < 32 && (slots & (1u << reg))) visit(key, i, reg, layout);
     }
   }
+}
+
+// Offsets below are relative to an unshifted guest base. Do not flatten
+// an indexed or translated layout, or turn observed uses into a prototype.
+void DescribeBaseLayouts(std::ostream& out, Json& notes, const Json& callee, std::uint32_t slots) {
+  VisitAddressLayouts(callee, slots, [&](const char* key, std::size_t index,
+                                         unsigned reg, const Json& layout) {
+    notes["base_layouts"][key].push_back(index);
+    if (callee.contains("record_interface") || layout.contains("stride_bytes") ||
+        layout.value("displacement", std::int64_t{}) != 0) return;
+    out << "; reg[" << reg << "] observed fields {";
+    bool first = true;
+    for (const auto& member : layout.at("members")) {
+      if (!first) out << ", ";
+      first = false;
+      const auto offset = member.at("displacement").get<std::int64_t>();
+      if (offset >= 0) out << '+';
+      out << offset << ':' << member.at("bits").get<unsigned>();
+      if (member.at("read").get<bool>()) out << 'R';
+      if (member.at("write").get<bool>()) out << 'W';
+    }
+    out << '}';
+  });
 }
 
 // Borrow the three independent address roles for this exact destination.
@@ -661,6 +686,7 @@ std::string ReadingArguments(const Json& edge, Json& notes, const Json& callee,
   const auto offset = edge.at("byte_offset").get<std::size_t>();
   auto origin = std::ranges::lower_bound(origins, offset, {}, &artifact::ReadingInput::call_offset);
   std::string args = "(";
+  std::uint32_t address_slots = 0;
   for (const auto& input : callee.at(key).at("inputs")) {
     if (args.size() > 1) args += ", ";
     const auto reg = input.at("register").get<unsigned>();
@@ -673,7 +699,7 @@ std::string ReadingArguments(const Json& edge, Json& notes, const Json& callee,
         Json operand{{"register", reg}, {"local", bool(local & bit)},
                      {"forwarded", bool(forwarded & bit)}};
         if (derived & bit) operand["derived"] = true;
-        LinkAddressLayouts(operand, callee, reg);
+        address_slots |= bit;
         notes["address_operands"].push_back(std::move(operand));
       }
     }
@@ -710,6 +736,13 @@ std::string ReadingArguments(const Json& edge, Json& notes, const Json& callee,
     if (width != origin->bits) args += ')';
     notes["input_origins"].push_back(std::move(source));
   }
+  // Both physical interfaces emit one operand per slot in register order.
+  // Rank selects its compact index without rescanning layouts per operand.
+  VisitAddressLayouts(callee, address_slots, [&](const char* field, std::size_t index,
+                                                unsigned reg, const Json&) {
+    const auto rank = std::popcount(address_slots & ((1u << reg) - 1u));
+    notes.at("address_operands").at(rank)[field].push_back(index);
+  });
   args += ')';
   return args;
 }
@@ -841,6 +874,7 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
               out << " stride " << stride.get<unsigned>() << "B";
         }
       }
+      if (local && uses.Registers()) DescribeBaseLayouts(out, notes, *target, uses.Registers());
       cursor = site.end;
       continue;
     }

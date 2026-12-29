@@ -953,7 +953,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
         Require(!call.contains("callee_base_evidence") && !call.contains("callee_forwarded_evidence") &&
                 !call.contains("callee_derived_evidence") && !call.contains("callee_record_interface") &&
                 !call.contains("entry_interface") && !call.contains("input_origins") &&
-                !call.contains("address_operands") &&
+                !call.contains("address_operands") && !call.contains("base_layouts") &&
                 !call.contains("pre_transfer_values"),
                 "reading evidence leaked into summary");
         const auto* entry = call.contains("function")
@@ -969,6 +969,28 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
             !call.contains("conditional_transfer");
         const bool bases = exact && (entry->contains("address_inputs") ||
             (entry->contains("reading") && entry->at("reading").contains("entry_bases")));
+        // Independently join every layout with the actual observed base
+        // slots. Projections with a signature use address_operands instead.
+        Json expected_layouts;
+        if (exact) {
+          for (const auto* key : {"parameter_layouts", "element_layouts"}) {
+            if (!entry->contains(key)) continue;
+            for (const auto& [index, layout] : entry->at(key).items()) {
+              for (const auto* group : {"address_inputs", "forwarded_address_inputs", "derived_address_inputs"}) {
+                if (!entry->contains(group)) continue;
+                if (std::ranges::any_of(entry->at(group), [&](const Json& input) {
+                      return input.at("register") == layout.at("base_register") &&
+                             (input.at("read") == true || input.at("write") == true);
+                    })) {
+                  expected_layouts[key].push_back(std::stoul(index));
+                  break;
+                }
+              }
+            }
+          }
+        }
+        Require(expected_layouts.is_null() ? !view.contains("base_layouts")
+                                           : view.at("base_layouts") == expected_layouts, view.dump());
         const bool records = bases && entry->contains("record_interface");
         Require(records == view.contains("callee_record_interface"), view.dump());
         if (records) {

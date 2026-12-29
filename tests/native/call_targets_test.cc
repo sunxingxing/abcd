@@ -116,6 +116,9 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("copy_caller", "blr x4\nmov x1,#48\nmov x2,#96\nbl copy_fields\nret") +
       Function("copy_fields", "ldr w8,[x1]\nldr w9,[x1,#8]\nstr w8,[x2]\nstr w9,[x2,#8]\nret") +
       Function("other_width", "ldr w8,[x1]\nldr w9,[x1,#8]\nstr w8,[x2]\nstr x9,[x2,#8]\nret") +
+      Function("indexed_writer_caller", "blr x5\nbl indexed_writer\nret") +
+      Function("indexed_writer", "add x8,x3,x2,lsl #3\nstr w0,[x8]\nstr w1,[x8,#4]\nret") +
+      Function("different_caller", "blr x5\nbl other_offset\nret") +
       Function("other_offset", "ldr w8,[x1]\nldr w9,[x1,#8]\nstr w8,[x2]\nstr w9,[x2,#12]\nret") +
       Function("wide_leaf", "add x0,x0,x2\nret") +
       Function("wide_input", "blr x3\nmov w2,#7\nbl wide_leaf\nret") +
@@ -286,7 +289,24 @@ void ReadingControl(const Tools& tools, bool big) {
           body("writer_caller").find("forwarded reg[3] (write)") != string::npos,
           writer.dump() + rows.at("writer_forward").dump());
   const auto& copy_calls = rows.at("copy_caller").at("reading").at("calls");
-  Require(!copy_calls.front().contains("callee_record_interface") &&
+  const auto& indexed_write = rows.at("indexed_writer_caller").at("reading").at("calls").back();
+  Require(indexed_write.contains("base_layouts") &&
+          indexed_write.at("base_layouts").at("parameter_layouts") == Json::array({0}) &&
+          rows.at("indexed_writer").at("parameter_layouts").at(0).at("index_register") == 2 &&
+          rows.at("indexed_writer").at("parameter_layouts").at(0).at("stride_bytes") == 8 &&
+          body("indexed_writer_caller").find("observed fields") == string::npos,
+          indexed_write.dump() + rows.at("indexed_writer").dump());
+  const auto& different = rows.at("different_caller").at("reading").at("calls");
+  Require(!different.front().contains("base_layouts") &&
+          !different.back().contains("entry_interface") &&
+          !different.back().contains("callee_record_interface") &&
+          different.back().at("base_layouts").at("parameter_layouts") == Json::array({0, 1}) &&
+          body("different_caller").find("reg[1] observed fields {+0:32R, +8:32R}; "
+                                        "reg[2] observed fields {+0:32W, +12:32W}") != string::npos,
+          different.dump());
+  Require(!copy_calls.front().contains("base_layouts") &&
+          copy_calls.back().at("base_layouts").at("parameter_layouts") == Json::array({0, 1}) &&
+          !copy_calls.front().contains("callee_record_interface") &&
           copy_calls.back().at("callee_record_interface") == "record_interface" &&
           !copy_calls.back().contains("entry_interface") &&
           body("copy_caller").find("reg[1] (read) as InputRecord1, reg[2] (write) as InputRecord1") !=
