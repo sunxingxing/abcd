@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <nlohmann/json.hpp>
 #include <set>
 #include <string>
@@ -29,6 +30,7 @@ struct Example {
   std::vector<unsigned> registers{};
   string stop_target{};
   unsigned stop_offset = 0;
+  std::optional<unsigned> target_register{};
 };
 
 using Examples = std::vector<Example>;
@@ -180,7 +182,7 @@ Examples Mixed() {
       {"pair_store", save_link + "stp w1,w2,[x3]\n" + restore_link, link_modified},
       {"tail_exit", save_link + "str w1,[x3]\nldr x30,[sp],#16\nb reader", link_modified},
       {"indirect", save_link + "adr x9,reader\nblr x9\nstr w1,[x3]\n" + restore_link,
-       link_modified, {}, "x9", 8},
+       link_modified, {30}, "reader", 8, 9},
       {"recursive", save_link + "bl recursive\nstr w1,[x3]\n" + restore_link,
        unproven, {}, "recursive", 4},
       {"authenticated", "paciaz\n" + save_link + "str w1,[x3]\nldr x30,[sp],#16\nautiaz\nret",
@@ -345,8 +347,8 @@ void CheckRegion(const Example& test, const Json& row, const Rows& rows,
   const string path = row.at("id").get<string>() + ".entry.inc";
   const auto site = test.stop_offset;
   Json transfer{{"byte_offset", site}, {"kind", "call"}};
-  if (test.stop_target == "x9") {
-    transfer["target_register"] = 9;
+  if (test.target_register) {
+    transfer["target_register"] = *test.target_register;
     transfer["requires_authentication"] = false;
   } else {
     const auto target = rows.at(test.stop_target).at("va").get<std::int64_t>();
@@ -489,8 +491,13 @@ void CheckComposition(const string& cli, const string& image, bool reverse) {
   Examples examples{
       {"outer", save_link + "bl middle\nbl middle\n" + restore_link},
       {"middle", save_link + "bl inner\n" + restore_link},
+      {"strict_child", "add x0,x0,#7\nret"},
+      {"strict_first", save_link + "adr x9,strict_child\nblr x9\nbl middle\n" + restore_link},
+      {"checked_first", save_link + "bl middle\nadr x9,strict_child\nblr x9\n" + restore_link},
       {"via_register", save_link + "adr x9,inner\nblr x9\n" + restore_link},
       {"via_link", save_link + "adr x30,middle\nblr x30\n" + restore_link},
+      {"no_contract", "mov x19,x0\nret"},
+      {"missing_contract", save_link + "bl middle\nadr x9,no_contract\nblr x9\n" + restore_link},
       {"ambiguous", save_link + "adr x9,inner\ncbz x0,1f\nadr x9,middle\n1: blr x9\n" + restore_link},
       {"inner", external},
       {"cycle", save_link + "bl inner\nbl cycle\n" + restore_link},
@@ -498,14 +505,18 @@ void CheckComposition(const string& cli, const string& image, bool reverse) {
   if (reverse) std::ranges::reverse(examples);
   Assemble(image, examples);
   const auto directory = image + "-checked";
-  const auto report = Json::parse(RunChecked({cli, "d", "--json", image, "-o", directory}, 3));
+  const auto report = Json::parse(RunChecked({cli, "d", "--json", image, "-o", directory, "--require-complete"}, 3));
   const auto manifest = Json::parse(Read(fs::path(directory) / "manifest.json"));
   Rows rows;
   for (const auto& row : manifest.at("entries"))
     rows.emplace(row.at("symbol").get<string>(), row);
-  Count(report, "checked_returns", 5);
+  Count(report, "written", 1);
+  Count(report, "checked_returns", 7);
+  Require(rows.at("strict_child").at("recovery_level") == "strict" &&
+          !rows.at("strict_child").contains("checked_return"), report.dump());
   for (const auto& [name, child] : std::map<string, string>{{"outer", "middle"}, {"middle", "inner"},
-          {"via_register", "inner"}, {"via_link", "middle"}}) {
+          {"via_register", "inner"}, {"via_link", "middle"},
+          {"strict_first", "middle"}, {"checked_first", "middle"}}) {
     const auto& row = rows.at(name);
     const auto& checked = row.at("checked_return");
     const auto target = rows.at(child).at("checked_return").at("entry").get<string>();
@@ -517,7 +528,7 @@ void CheckComposition(const string& cli, const string& image, bool reverse) {
     Require(code.find(call) != string::npos && (code.find(call) != code.rfind(call)) == (name == "outer"),
             "wrong dynamic check count: " + code);
   }
-  for (auto name : {"cycle", "opaque", "ambiguous"})
+  for (auto name : {"cycle", "opaque", "ambiguous", "no_contract", "missing_contract"})
     Require(!rows.at(name).contains("checked_return"), rows.at(name).dump());
 }
 

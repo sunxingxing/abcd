@@ -1762,14 +1762,13 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       for (const auto& point : frame.flow.graph) {
         if (!point.operation) continue;
         const auto& op = *point.operation;
-        // A register call may compose only after sealed SSA and exact image
-        // binding, with a checked adapter available for this very entry.
-        // No observed guard or provisional target can authorize this path.
+        // Sealed SSA and exact image binding prove the destination only.
+        // The edge walk independently requires either a checked adapter or
+        // a closed call contract, including for mixed direct/indirect calls.
         if (!SupportsCheckedReturn(op, false) ||
             (op.register_target &&
              (op.op != Op::kCall || !point.target_observed || model_ != AddressModel::kFixed ||
-              frame.flow.has_register_jumps || frame.flow.has_authenticated_calls ||
-              !std::ranges::binary_search(checked->available, point.target))))
+              frame.flow.has_register_jumps || frame.flow.has_authenticated_calls)))
           return Failure{0, "unsupported_checked_control", Stage::kControl};
       }
     }
