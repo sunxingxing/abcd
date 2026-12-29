@@ -113,6 +113,66 @@ void ProcedureSlots() {
 
 void CallViews() {
   {
+    // One physical BLR X30, two independent emissions. Each render
+    // consumes the same immutable proof once, before overwriting the link.
+    std::vector<native::Point> points(2);
+    points[0].operation = std::get<native::Operation>(arm64::Baseline(0xd63f03c0u, 0));
+    points[0].operation->value = 0x1004;
+    points[1].operation = std::get<native::Operation>(arm64::Baseline(0xd65f03c0u, 4));
+    const artifact::DispatchTarget arms[]{{1, 0x2000}};
+    native::GuardedCall guard{&points[0], {0, 0}, 30, 0x1004, {arms, ir::TargetEvidence::kCandidates}};
+    auto layout = native::PlanControl(points);
+    layout.dispatch = &guard;
+    const auto render = [&](const auto& graph) {
+      return arm64::Render({graph, layout, graph.size(), artifact::ByteOrder::kLittle});
+    };
+    const auto rejected = [](const auto& result, std::string_view reason = "mismatched_guarded_call") {
+      const auto* error = std::get_if<artifact::Failure>(&result);
+      CHECK(error && error->stage == artifact::Stage::kRender && error->reason == reason);
+    };
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto result = render(points);
+      const auto* source = std::get_if<artifact::Source>(&result);
+      CHECK(source && source->text.find("switch (s.x30)") < source->text.find("s.x30 = "));
+      CHECK(source->text.find("s.x30 = ") != std::string::npos);
+      CHECK(source->text.find("incomplete_before(0)") != std::string::npos);
+    }
+    const auto foreign = points;
+    rejected(render(foreign));
+    layout.scalars.constant_result = 0;
+    rejected(render(points), "conflicting_dispatch_layout");
+    layout.scalars.constant_result.reset();
+    points[0].operation->symbolic_pc = true;
+    rejected(render(points));
+    points[0].operation->symbolic_pc = false;
+    points[0].operation->relocated_call = true;
+    rejected(render(points));
+    points[0].operation->relocated_call = false;
+    guard.site.position = 1;
+    rejected(render(points));
+    guard.site.position = 0;
+    points[0].original_word = 3;
+    rejected(render(points));
+    points[0].original_word = 0;
+    guard.reg = 2;
+    rejected(render(points));
+    guard.reg = 30;
+    ++guard.link;
+    rejected(render(points));
+    --guard.link;
+    guard.targets.evidence = ir::TargetEvidence::kExhaustive;
+    rejected(render(points));
+    guard.targets.evidence = ir::TargetEvidence::kCandidates;
+    points[0].operation->op = Op::kTailCall;
+    rejected(render(points));
+    points[0].operation->op = Op::kCall;
+    using Kind = native::LayoutRange::Kind;
+    layout.ranges = {{Kind::kBlock, 1, 2}};
+    rejected(render(points), "omitted_guarded_call");
+    layout.ranges = {{Kind::kBlock, 0, 1}, {Kind::kBlock, 0, 2}};
+    rejected(render(points));
+  }
+  {
     // Save LR, BLR X3, restore LR, RET. Querying the guarded projection
     // first must not require a previous source export of its targets.
     constexpr std::uint8_t caller[] = {0xfd, 0x7b, 0xbf, 0xa9, 0x60, 0, 0x3f, 0xd6,

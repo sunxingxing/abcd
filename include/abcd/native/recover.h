@@ -305,7 +305,7 @@ struct CallEffects {
   // Sorted, owned by SolveEntry. Only the final successful propagation
   // may export these observations. Replays overwrite earlier results.
   std::span<artifact::EntryStop> entry_stops{};
-  ir::CallTargets<artifact::DispatchTarget> dispatch_targets{};
+  const GuardedCall* dispatch = nullptr;
   // Sorted physical call sites with no private-frame guarantee.
   std::vector<std::size_t> external_write_sites;
   std::span<const std::size_t> checked_dependencies{};
@@ -693,14 +693,14 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     return *failure;
   if (rejected_cleanup) return *rejected_cleanup;
   auto layout = PlanControl(flow.graph);
-  if (!effects.dispatch_targets.entries.empty() || !effects.checked_dependencies.empty()) {
+  if (effects.dispatch || !effects.checked_dependencies.empty()) {
     // An early return inside a local lambda would resume the enclosing body.
     for (const auto& range : layout.ranges)
       if (range.kind == LayoutRange::Kind::kBeginScope)
         return Failure{0, "nested_dispatch_scope", artifact::Stage::kControl};
-    layout.dispatch_targets = effects.dispatch_targets;
+    layout.dispatch = effects.dispatch;
     layout.checked_dependencies = effects.checked_dependencies;
-    if (!effects.dispatch_targets.entries.empty() && effects.return_checks)
+    if (effects.dispatch && effects.return_checks)
       layout.dispatch_return_checks = *effects.return_checks;
   }
   std::uint32_t three_or_more = 0;

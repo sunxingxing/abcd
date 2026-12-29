@@ -3639,6 +3639,10 @@ native::Result Render(const native::StructuredFunction& function) {
   const bool structured_read = transformed_read && !plan.points.empty();
   const bool linear_read = transformed_read && !structured_read;
   const bool computed_store = plan.store_operand && plan.scalars.computed_store;
+  auto* pending_dispatch = plan.dispatch;
+  if (pending_dispatch && (plan.load_result || plan.store_operand || plan.scalars.constant_result ||
+                           plan.scalars.selection.predicate_count || !plan.reading_calls.empty() || open))
+    return Failure{pending_dispatch->site.origin, "conflicting_dispatch_layout", artifact::Stage::kRender};
   if ((plan.load_result && !transformed_read) || (plan.store_operand && !computed_store)) {
     const auto& op = *graph.front().operation;
     if (op.op == Op::kTailCall) {
@@ -4136,6 +4140,8 @@ native::Result Render(const native::StructuredFunction& function) {
   for (std::size_t i = 0;; ++i) {
     while (i == end) {
       if (range == plan.ranges.size()) {
+        if (pending_dispatch)
+          return Failure{pending_dispatch->site.origin, "omitted_guarded_call", artifact::Stage::kRender};
         if (!call_sites.Complete())
           return Failure{0, plan.open_call_base ? "omitted_open_call" : "omitted_reading_call",
                          artifact::Stage::kRender};
@@ -4588,10 +4594,14 @@ native::Result Render(const native::StructuredFunction& function) {
       if (!o.symbolic_pc && !o.value)
         return Failure{point.Word(i) * 4, "unresolved_call",
                        artifact::Stage::kRender};
-      if (!plan.dispatch_targets.entries.empty() && o.register_target) {
+      if (plan.dispatch && o.register_target) {
         const auto offset = point.Word(i) * 4;
+        if (!pending_dispatch || !pending_dispatch->Matches(point, i))
+          return Failure{offset, "mismatched_guarded_call", artifact::Stage::kRender};
+        const auto& targets = pending_dispatch->targets;
+        pending_dispatch = nullptr;
         emit("  switch (" + Reg(o.left, 64) + ") {\n");
-        for (const auto& target : plan.dispatch_targets.entries) {
+        for (const auto& target : targets.entries) {
           const auto name = "function_" + to_string(target.function);
           emit("    case " + Constant(target.address, 64) + ": {\n");
           emit((target.checked_return ? "      bool checked_" : "      void ") +
@@ -4603,7 +4613,7 @@ native::Result Render(const native::StructuredFunction& function) {
             emit("      " + name + "(s);\n");
           emit("      break;\n    }\n");
         }
-        if (plan.dispatch_targets.NeedsFallback())
+        if (targets.NeedsFallback())
           emit("    default: return s.incomplete_before(" + to_string(offset) + ");\n");
         emit("  }\n");
         continue;
@@ -4710,7 +4720,7 @@ native::Result Render(const native::StructuredFunction& function) {
       if (!plan.checked_dependencies.empty() &&
           std::ranges::binary_search(plan.checked_dependencies, point.target)) {
         begin_call("bool checked_" + name + "(RegisterState&)");
-        const auto stop = plan.dispatch_targets.entries.empty()
+        const auto stop = !plan.dispatch
             ? "return void(completed = false);" : "return s.incomplete_return();";
         emit("  if (!checked_" + name + "(s)) " + stop + "\n");
         continue;

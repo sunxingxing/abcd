@@ -60,6 +60,27 @@ inline std::optional<MachineCall> ProjectCall(const Point& point, std::size_t in
 }
 std::optional<MachineCall> ProjectCall(const Point&&, std::size_t) = delete;
 
+// One closed-over request in the immutable, resolved graph. Borrowed
+// only during synchronous lowering. The same register at another site
+// (or the same offset in another graph) cannot inherit these arms.
+struct GuardedCall {
+  const Point* owner;
+  ir::CallSite site;
+  unsigned reg;
+  std::uint64_t link;
+  ir::CallTargets<artifact::DispatchTarget> targets;
+
+  bool Matches(const Point& point, std::size_t position) const {
+    if (&point != owner || position != site.position || targets.entries.empty() ||
+        targets.evidence != ir::TargetEvidence::kCandidates) return false;
+    const auto view = ProjectCall(point, position);
+    if (!view || !view->MatchesTransfer(site.origin, ir::TargetSource::kIndirect, false) ||
+        view->inputs.TargetRegister() != reg) return false;
+    const auto& op = view->inputs.operation;
+    return !op.AuthenticatesTarget() && !op.symbolic_pc && !op.relocated_call && op.value == link;
+  }
+};
+
 // One emission over a borrowed summary in physical order. A control layout
 // may permute sites, but must never duplicate or drop a static request.
 // Repeated dynamic visits (loops) still have a single physical site.

@@ -333,6 +333,7 @@ struct ScalarPlan {
   // This fact belongs to the return interface, not to intermediate registers.
   std::optional<std::uint64_t> constant_result;
 };
+struct GuardedCall;
 struct ControlLayout;
 void PlanValueReuse(ControlLayout& layout, std::span<const Point> graph, const RegisterRoles& roles);
 ScalarPlan PlanScalarLocals(std::span<const Point> graph,
@@ -693,7 +694,7 @@ struct ControlLayout {
   // Present only while emitting a load-relative adapter. The base above
   // and all physical witnesses remain in the same linked image.
   std::optional<std::size_t> open_image_function{};
-  ir::CallTargets<artifact::DispatchTarget> dispatch_targets{};
+  const GuardedCall* dispatch = nullptr;
   std::uint32_t dispatch_return_checks = 0;
   std::span<const std::size_t> checked_dependencies{};
   // Disjoint, in lexical order. Each consumes its predicate exactly once.

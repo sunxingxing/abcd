@@ -1122,7 +1122,8 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   // as a summary, or use a candidate's signature to specialize the caller.
   detail::CallEffects effects;
   effects.entry_region = true;
-  effects.dispatch_targets = {targets, matched.Evidence()};
+  const GuardedCall dispatch{&point, {site, offset}, op.left, op.value, {targets, matched.Evidence()}};
+  effects.dispatch = &dispatch;
   const auto common = matched.OnMatch();
   if (!common.Proves(Guarantee::kPreservesCallerFrame))
     effects.external_write_sites.push_back(site);
@@ -1159,7 +1160,7 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   auto result = solve_(flow, target_, effects);
   auto* source = std::get_if<Source>(&result);
   if (!source || !effects.has_return_path) return {};
-  const bool exhaustive = !effects.dispatch_targets.NeedsFallback();
+  const bool exhaustive = !dispatch.targets.NeedsFallback();
   return artifact::GuardedDispatch{
       std::move(source->text), offset, op.left, std::move(targets), checks, std::move(dependencies),
       exhaustive, describe(common)};
