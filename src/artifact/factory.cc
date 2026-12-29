@@ -59,8 +59,9 @@ class NativeBackend final : public Backend {
     return DefineReturnView(use.target, reg, use.stride, use.members, use.displacement, use.prefix,
                             use.slice_strides, use.pointees);
   }
-  std::optional<CheckedSource> RecoverChecked(std::size_t index) const override {
-    auto result = Calls().RecoverChecked(index);
+  std::optional<CheckedSource> RecoverChecked(
+      std::size_t index, std::span<const std::size_t> available) const override {
+    auto result = Calls().RecoverChecked(index, available);
     if (result) DefineChecked(*result, index);
     return result;
   }

@@ -183,6 +183,41 @@ void ReplayLedger(const Tools& tools, const std::vector<quality::Translation>& c
   if (post.contains("guarded_dispatch")) post["guarded_trials_matched"] = 5;
 }
 
+void ReplayForwardedCost(const Tools& tools, Json& functions, const fs::path& directory) {
+  auto& receiver = functions.at("relax");
+  const auto& dispatch = receiver.at("guarded_dispatch");
+  const auto& child = functions.at("improve").at("checked_return");
+  const auto& leaf = functions.at("rise").at("checked_return");
+  Require(dispatch.at("checked_dependencies") == Json::array({child.at("entry")}) &&
+          child.at("checked_dependencies") == Json::array({leaf.at("entry")}) &&
+          dispatch.at("targets").size() == 3 && !dispatch.at("exhaustive").get<bool>() &&
+          dispatch.at("unknown_target") == "incomplete_before", dispatch.dump());
+  std::ofstream out;
+  out.exceptions(std::ios::failbit | std::ios::badbit);
+  out.open("cost.cc");
+  out << "#define ABCD_TEST_MEMORY_BYTES 32768\n"
+      << quality::HostRuntime(tools.native / "memory_state.inc");
+  for (auto name : {"precedes", "swap_positions", "travel_time", "economical", "avoid_tolls", "safe_sum"})
+    out << functions.at(name).at("recovered_source").get<string>() << '\n';
+  out << cli_fixture::Read(directory / leaf.at("path").get<string>()) << '\n'
+      << cli_fixture::Read(directory / child.at("path").get<string>()) << '\n'
+      << "constexpr u64 costs[] = {" << functions.at("travel_time").at("va") << ","
+      << functions.at("economical").at("va") << "," << functions.at("avoid_tolls").at("va")
+      << ",0};\nconstexpr unsigned site = " << dispatch.at("offset") << ";\n"
+      << "struct CostState : RegisterState { unsigned stop = ~0u; bool invalid = false;"
+         " void incomplete_before(unsigned at) { stop = at; }"
+         " void incomplete_return() { invalid = true; } };\n"
+      << "void run_cost(CostState& s) {\n"
+      << cli_fixture::Read(directory / dispatch.at("path").get<string>()) << "\n}\n"
+      << cli_fixture::Read(tools.native / "applications/cost_check.inc");
+  out.close();
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-I", tools.include.string(),
+              "-c", "cost.cc", "-o", "cost.o"});
+  RunChecked({tools.compiler, "cost.o", "-o", "cost"});
+  RunChecked({"./cost"});
+  receiver["guarded_trials_matched"] = 5;
+}
+
 void ReplayRoutes(const Tools& tools, Json& functions, const fs::path& directory) {
   auto& paths = functions.at("shortest_paths");
   Require(paths.contains("guarded_dispatch") && paths.contains("refused"), paths.dump());
@@ -842,7 +877,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
               tables.size() == 1 && seed.at("table_va") == tables[0].at("base_va") &&
               tables[0].at("initial_targets") == Json::array({functions.at("travel_time").at("id"),
                   functions.at("economical").at("id"), functions.at("avoid_tolls").at("id")}) &&
-              !receiver.contains("guarded_dispatch") && !receiver.contains("callback_projection"), group.dump());
+              receiver.contains("guarded_dispatch") && !receiver.contains("callback_projection"), group.dump());
       for (const auto* view : {"reading", "call_summary"}) {
         const auto& calls = receiver.at(view).at("calls");
         Require(std::ranges::count_if(calls, [&](const Json& edge) {
@@ -1036,6 +1071,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   // A checked callback does not depend on a separate strict lookup body.
   if (ledger) ReplayLedger(tools, code, functions, dir);
   else if (level != "-O0") ReplayRoutes(tools, functions, dir);
+  else ReplayForwardedCost(tools, functions, dir);
   if (ledger)
     Require(functions.at("post").at("guarded_trials_matched") == 5, "lost action dispatch");
   for (const auto* group : {&app.scalars, &app.actions, &app.readers})

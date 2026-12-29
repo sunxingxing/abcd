@@ -77,13 +77,13 @@ Examples Mixed() {
       {"one_arm_alias", gap + "mov x3,sp\nadd x4,sp,#14\nbl choice_slots\n" + restore_gap,
        unproven, {}, "choice_slots", 16},
       // Neither recovery order may turn a conditional result into a callable summary.
-      {"before", save_link + "bl guarded\n" + restore_link, unproven, {}, "guarded", 4},
+      {"before", save_link + "bl guarded\n" + restore_link, unproven, {30}, "guarded", 4},
       {"guarded", external, link_modified, {30}},
-      {"after", save_link + "bl guarded\n" + restore_link, unproven, {}, "guarded", 4},
+      {"after", save_link + "bl guarded\n" + restore_link, unproven, {30}, "guarded", 4},
       // Even a typed body with a complete field layout cannot discharge a BL.
-      {"before_fields", save_link + "bl guarded_fields\n" + restore_link, unproven, {}, "guarded_fields", 4},
+      {"before_fields", save_link + "bl guarded_fields\n" + restore_link, unproven, {30}, "guarded_fields", 4},
       {"guarded_fields", save_link + "ldr x0,[x3,#8]\nstr w1,[x3,#4]\n" + restore_link, link_modified, {30}},
-      {"after_fields", save_link + "bl guarded_fields\n" + restore_link, unproven, {}, "guarded_fields", 4},
+      {"after_fields", save_link + "bl guarded_fields\n" + restore_link, unproven, {30}, "guarded_fields", 4},
       {"indirect_field", save_link + "ldr x8,[x3]\nstr w1,[x8,#8]\n" + restore_link, link_modified, {30}},
       // Both normal exits must check the values actually loaded on their path.
       {"split", "stp x19,x30,[sp,#-16]!\nmov x19,x3\nstrb w1,[x19]\ncbz x2,1f\n"
@@ -302,6 +302,8 @@ void CheckBody(const Example& test, const Json& row, const Rows& rows, const fs:
   checked.erase("observations");
   Json expected{{"path", path}, {"entry", entry}, {"registers", test.registers},
                 {"stack_pointer", true}, {"instructions", instructions}};
+  if (test.stop_target == "guarded" || test.stop_target == "guarded_fields")
+    expected["checked_dependencies"] = Json::array({rows.at(test.stop_target).at("checked_return").at("entry")});
   if (test.name == "indirect_field") {
     expected["local_dereferences"] = Json::array({
         {{"definition", 4}, {"offset", 8}, {"displacement", 8}, {"bits", 32},
@@ -469,6 +471,38 @@ Files Export(const string& cli, const string& image, const Examples& examples, b
   return files;
 }
 
+void CheckComposition(const string& cli, const string& image, bool reverse) {
+  Examples examples{
+      {"outer", save_link + "bl middle\nbl middle\n" + restore_link},
+      {"middle", save_link + "bl inner\n" + restore_link},
+      {"inner", external},
+      {"cycle", save_link + "bl inner\nbl cycle\n" + restore_link},
+      {"opaque", save_link + "bl inner\nblr x8\n" + restore_link}};
+  if (reverse) std::ranges::reverse(examples);
+  Assemble(image, examples);
+  const auto directory = image + "-checked";
+  const auto report = Json::parse(RunChecked({cli, "d", "--json", image, "-o", directory}, 3));
+  const auto manifest = Json::parse(Read(fs::path(directory) / "manifest.json"));
+  Rows rows;
+  for (const auto& row : manifest.at("entries"))
+    rows.emplace(row.at("symbol").get<string>(), row);
+  Count(report, "checked_returns", 3);
+  for (const auto& [name, child] : std::map<string, string>{{"outer", "middle"}, {"middle", "inner"}}) {
+    const auto& row = rows.at(name);
+    const auto& checked = row.at("checked_return");
+    const auto target = rows.at(child).at("checked_return").at("entry").get<string>();
+    Require(row.at("refused") == unproven && !row.contains("source") &&
+            row.at("recovery_level") == "interface" &&
+            checked.at("checked_dependencies") == Json::array({target}), row.dump());
+    const auto code = Read(fs::path(directory) / checked.at("path").get<string>());
+    const auto call = "if (!" + target + "(s))";
+    Require(code.find(call) != string::npos && (code.find(call) != code.rfind(call)) == (name == "outer"),
+            "wrong dynamic check count: " + code);
+  }
+  for (auto name : {"cycle", "opaque"})
+    Require(!rows.at(name).contains("checked_return"), rows.at(name).dump());
+}
+
 void Check(const string& cli, const string& image, const Examples& examples) {
   Assemble(image, examples);
   const auto first = Export(cli, image, examples, false);
@@ -487,6 +521,8 @@ int main(int argc, char** argv) try {
   }
   const auto cli = fs::absolute(argv[1]).string();
   cli_fixture::Workspace workspace;
+  CheckComposition(cli, "forward", false);
+  CheckComposition(cli, "reverse", true);
   Check(cli, "mixed", Mixed());
   // Conditional bodies alone do not satisfy even the non-strict export.
   Check(cli, "conditional", {{"guarded", external, link_modified, {30}}});

@@ -29,6 +29,55 @@ void DescribeCandidateRoutes(
   }
 }
 
+void CheckedContinuations::Observe(std::size_t caller, const CallSummary& summary) {
+  if (!summary.decoded || summary.calls.empty()) return;
+  for (const auto& call : summary.calls)
+    if (!call.function || *call.function == caller || call.tail || call.target_register ||
+        call.preemptible || call.relocation) return;
+  auto& ids = requests_[caller].callees;
+  for (const auto& call : summary.calls) ids.push_back(*call.function);
+  std::ranges::sort(ids);
+  ids.erase(std::ranges::unique(ids).begin(), ids.end());
+}
+
+bool CheckedContinuations::Finish(
+    const Backend& backend, std::vector<std::size_t>& checked,
+    const std::function<bool(std::size_t, const CheckedSource&)>& emit) && {
+  if (checked.empty() || requests_.empty()) return true;
+  // Wait for each pending child once. Cycles cannot bootstrap their own
+  // guards. Closed callees are validated by the backend, not by this queue.
+  std::vector<std::size_t> ready;
+  for (auto& [id, request] : requests_) {
+    for (auto child : request.callees) {
+      if (auto it = requests_.find(child); it != requests_.end()) {
+        it->second.users.push_back(id);
+        ++request.pending;
+      }
+    }
+    if (!request.pending) ready.push_back(id);
+  }
+  const auto initial = checked.size();
+  while (!ready.empty()) {
+    const auto id = ready.back();
+    ready.pop_back();
+    auto& request = requests_.at(id);
+    std::erase_if(request.callees, [&](auto child) {
+      if (auto it = requests_.find(child); it != requests_.end())
+        return it->second.pending != 0;
+      return !std::binary_search(checked.begin(), checked.begin() + initial, child);
+    });
+    if (request.callees.empty()) continue;
+    auto source = backend.RecoverChecked(id, request.callees);
+    if (!source || source->dependencies.empty()) continue;
+    if (!emit(id, *source)) return false;
+    checked.push_back(id);
+    for (auto user : request.users)
+      if (!--requests_.at(user).pending) ready.push_back(user);
+  }
+  std::ranges::sort(checked);
+  return true;
+}
+
 BindingDescription DescribeBinding(const ReadingCall& call) {
   const auto facts = native::ProjectBinding(call);
   if (!facts) return {"unknown", "unknown", "unknown", "conflict", "unknown", "unknown", true};
@@ -1404,15 +1453,19 @@ Result CallIndex::Recover(std::size_t index, std::vector<artifact::FunctionArgum
   return result;
 }
 
-std::optional<artifact::CheckedSource> CallIndex::RecoverChecked(std::size_t index) const {
+std::optional<artifact::CheckedSource> CallIndex::RecoverChecked(
+    std::size_t index, std::span<const std::size_t> available) const {
   if (index >= functions_.size() || functions_[index].exceptions || target_.roles.link >= 32) return {};
   detail::CheckedReturns checked;
+  checked.available = available;
   auto result = RecoverRoot(index, &checked);
   auto* source = std::get_if<Source>(&result);
   if (!checked.registers || !source || source->scalar.result_bits || source->extra_outputs ||
+      (!checked.dependencies.empty() && source->stateful.result_bits) ||
       source->store_bits || source->load_result) return {};
   checked.registers |= std::uint32_t{1} << target_.roles.link;
-  return artifact::CheckedSource{std::move(*source), checked.registers, std::move(checked.writes)};
+  return artifact::CheckedSource{std::move(*source), checked.registers, std::move(checked.writes),
+                                 std::move(checked.dependencies)};
 }
 
 static std::optional<std::uint64_t> InitialPointer(
@@ -1574,8 +1627,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       return resolution;
     }
     if (frame.effects.return_checks) {
-      // Only the root may have a checked return. Every call it consumes
-      // must already have an unconditional, closed control contract.
+      // Only the root may use checked callees. The normal continuation
+      // of such an edge requires a successful run-time return check.
       for (const auto& point : frame.flow.graph) {
         if (!point.operation) continue;
         if (!SupportsCheckedReturn(*point.operation, false))
@@ -1817,7 +1870,12 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         if (!attach_leaf_writer(frame, site)) return {Step::kReject};
         continue;
       }
-      if (status == Summary::kUnproven) return {Step::kReject};
+      if (status == Summary::kUnproven) {
+        if (current || !checked || !std::ranges::binary_search(checked->available, id) ||
+            !attach_leaf_writer(frame, site)) return {Step::kReject};
+        checked->dependencies.push_back(id);
+        continue;
+      }
       if (const auto it = active.find(id); it != active.end()) {
         frame.self_edge |= current == it->second;
         return {Step::kActive, it->second};
@@ -1835,6 +1893,16 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     parent = frame.parent;
     frame.effects.table = functions_[frame.id].exceptions.get();
     if (frame.effects.table) PlanCleanups(frame.id, frame.flow, frame.effects);
+    if (frame.effects.return_checks && !checked->dependencies.empty()) {
+      auto& ids = checked->dependencies;
+      std::ranges::sort(ids);
+      ids.erase(std::ranges::unique(ids).begin(), ids.end());
+      frame.effects.checked_dependencies = ids;
+      // Keep the raw machine state across calls. A failed guard must
+      // bypass all remaining writes, including result publication.
+      frame.effects.entry_region = true;
+      checked->registers |= std::uint32_t{1} << target_.roles.link;
+    }
     auto result = solve_(frame.flow, target_, frame.effects);
     if (frame.effects.return_checks) {
       if (!closes || current || frame.self_edge || !frames.empty() || !frame.effects.has_return_path)

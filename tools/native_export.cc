@@ -1223,6 +1223,33 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         std::multimap<std::size_t, ReadingBody> waiting;
         std::map<std::size_t, artifact::CallbackSite> callback_inputs;
         std::vector<std::size_t> checked_entries;
+        artifact::CheckedContinuations continuations;
+        const auto write_checked = [&](std::size_t index, Json& row, const artifact::CheckedSource& checked) {
+          const auto id = "function_" + std::to_string(index);
+          const auto path = id + ".checked.inc";
+          if (!Write(*output / path, checked.body.text)) return false;
+          auto registers = Json::array();
+          for (auto mask = checked.checked_registers; mask; mask &= mask - 1)
+            registers.push_back(std::countr_zero(mask));
+          row["checked_return"] = {{"path", path}, {"entry", "checked_" + id},
+                                   {"registers", std::move(registers)}, {"stack_pointer", true},
+                                   {"instructions", checked.body.instructions}};
+          DescribeLocalAddressUses(row["checked_return"], checked.body);
+          // These describe the body under the return guard. Never
+          // publish them as callable facts on the refused function.
+          auto& observations = row["checked_return"]["observations"];
+          observations["diagnostic_only"] = true;
+          DescribeStackAliases(observations, checked);
+          if (checked.body.stateful.result_bits)
+            observations["body_interface"] = DescribeIntegerInterface(
+                checked.body.stateful, checked.body.stateful_references);
+          DescribeMemoryEvidence(observations, checked.body);
+          ++checked_returns;
+          for (auto child : checked.dependencies)
+            row["checked_return"]["checked_dependencies"].push_back(
+                entries.at(child).at("checked_return").at("entry"));
+          return true;
+        };
         struct TableGroup {
           std::size_t id;
           std::optional<std::uint64_t> upper, jump_upper;
@@ -1730,26 +1757,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 failure.reason == "link_register_modified" ||
                 failure.reason == "unproven_callee") {
               if (auto checked = backend.RecoverChecked(entries.size())) {
-                const auto path = id + ".checked.inc";
-                if (!Write(*output / path, checked->body.text)) return fail("write_checked_return");
-                auto registers = Json::array();
-                for (auto mask = checked->checked_registers; mask; mask &= mask - 1)
-                  registers.push_back(std::countr_zero(mask));
-                row["checked_return"] = {{"path", path}, {"entry", "checked_" + id},
-                                         {"registers", std::move(registers)}, {"stack_pointer", true},
-                                         {"instructions", checked->body.instructions}};
-                DescribeLocalAddressUses(row["checked_return"], checked->body);
-                // These describe the body under the return guard. Never
-                // publish them as callable facts on the refused function.
-                auto& observations = row["checked_return"]["observations"];
-                observations["diagnostic_only"] = true;
-                DescribeStackAliases(observations, *checked);
-                if (checked->body.stateful.result_bits)
-                  observations["body_interface"] = DescribeIntegerInterface(
-                      checked->body.stateful, checked->body.stateful_references);
-                DescribeMemoryEvidence(observations, checked->body);
-                ++checked_returns;
+                if (!write_checked(entries.size(), row, *checked)) return fail("write_checked_return");
                 checked_entries.push_back(entries.size());
+              } else if (failure.reason == "unproven_callee") {
+                continuations.Observe(entries.size(), summary);
               }
             }
             // A failure beyond a transfer says nothing about its prefix.
@@ -1902,6 +1913,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           }
         }
         if (!waiting.empty()) return fail("invalid_reading_target");
+        if (!std::move(continuations).Finish(backend, checked_entries,
+                [&](std::size_t index, const artifact::CheckedSource& checked) {
+                  return write_checked(index, entries.at(index), checked);
+                })) return fail("write_checked_return");
         std::map<std::uint64_t, std::vector<std::size_t>> observed_tables;
         auto callback_tables = Json::array();
         const auto observe_table = [&](artifact::VirtualAddress table) -> std::span<const std::size_t> {

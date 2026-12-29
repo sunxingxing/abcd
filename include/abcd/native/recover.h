@@ -288,6 +288,8 @@ struct CheckedReturns {
   std::uint32_t registers = 0;
   std::map<std::size_t, Site> sites;
   std::vector<artifact::CheckedWrite> writes;
+  std::span<const std::size_t> available{};
+  std::vector<std::size_t> dependencies;
   void Project(const Flow& flow, const RegisterFacts& reads, std::uint32_t inputs,
                std::span<const StateCall> calls, std::span<const artifact::AddressArgument> arguments);
 };
@@ -690,14 +692,15 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     return *failure;
   if (rejected_cleanup) return *rejected_cleanup;
   auto layout = PlanControl(flow.graph);
-  if (!effects.dispatch_targets.entries.empty()) {
+  if (!effects.dispatch_targets.entries.empty() || !effects.checked_dependencies.empty()) {
     // An early return inside a local lambda would resume the enclosing body.
     for (const auto& range : layout.ranges)
       if (range.kind == LayoutRange::Kind::kBeginScope)
         return Failure{0, "nested_dispatch_scope", artifact::Stage::kControl};
     layout.dispatch_targets = effects.dispatch_targets;
     layout.checked_dependencies = effects.checked_dependencies;
-    if (effects.return_checks) layout.dispatch_return_checks = *effects.return_checks;
+    if (!effects.dispatch_targets.entries.empty() && effects.return_checks)
+      layout.dispatch_return_checks = *effects.return_checks;
   }
   std::uint32_t three_or_more = 0;
   layout.addresses = {addresses.reads & candidates, addresses.writes & candidates,
@@ -1253,7 +1256,8 @@ class CallIndex {
   Result Recover(std::size_t index, std::vector<artifact::FunctionArgument>* arguments = nullptr,
                  std::uint32_t inputs = 0, std::span<const artifact::DataWindow> windows = {},
                  artifact::RecoveryEvidence* evidence = nullptr) const;
-  std::optional<artifact::CheckedSource> RecoverChecked(std::size_t index) const;
+  std::optional<artifact::CheckedSource> RecoverChecked(
+      std::size_t index, std::span<const std::size_t> available = {}) const;
   std::optional<artifact::EntryRegion> RecoverEntry(std::size_t index) const;
   std::optional<artifact::OpenTailLeaf> RecoverOpenLeaf(std::size_t index) const;
   std::optional<artifact::GuardedDispatch> RecoverDispatch(

@@ -4,10 +4,28 @@
 #pragma once
 
 #include <functional>
+#include <map>
 
 #include "abcd/artifact/frontend.h"
 
 namespace abcd::artifact {
+// Export-local dependency schedule. Only previously rejected ordinary direct
+// callers participate. Never publish these adapters as image-wide summaries.
+class CheckedContinuations {
+ public:
+  void Observe(std::size_t caller, const CallSummary& summary);
+  bool Finish(const Backend& backend, std::vector<std::size_t>& checked,
+              const std::function<bool(std::size_t, const CheckedSource&)>& emit) &&;
+
+ private:
+  struct Request {
+    std::vector<std::size_t> callees;
+    std::vector<std::size_t> users;
+    std::size_t pending = 0;
+  };
+  std::map<std::size_t, Request> requests_;
+};
+
 // Serialization vocabulary only. No callable facts flow back from the report.
 struct BindingDescription {
   std::string_view source, owner, resolution, evidence, implementation, linkage;

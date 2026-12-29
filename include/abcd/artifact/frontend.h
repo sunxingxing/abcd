@@ -569,6 +569,7 @@ struct CheckedSource {
   Source body;
   std::uint32_t checked_registers;
   std::vector<CheckedWrite> checked_writes{};
+  std::vector<std::size_t> dependencies{};
 };
 // An encoded operand, never evidence that the target is callable or bound.
 struct RelativeDestination {
@@ -972,7 +973,10 @@ class Backend {
   // Optional companion for a strict definition. Only pass the finished
   // observation for that target from this backend's current module.
   virtual std::string RenderReturnView(const ReturnUseSummary&) const { return {}; }
-  virtual std::optional<CheckedSource> RecoverChecked(std::size_t) const { return {}; }
+  // Sorted checked callees from this image. A false return stops every
+  // enclosing adapter without restoring or otherwise changing guest state.
+  virtual std::optional<CheckedSource> RecoverChecked(
+      std::size_t, std::span<const std::size_t> = {}) const { return {}; }
   virtual std::optional<EntryRegion> RecoverEntry(std::size_t index) const = 0;
   // Independent physical state proof for an exact tail destination. The
   // ordinary ABI projection may omit observable register writes.

@@ -3499,10 +3499,15 @@ void DefineChecked(artifact::CheckedSource& checked, std::size_t index) {
   auto text = SourcePrelude(source) +
       "// False leaves the actual return state in s. Do not resume the caller.\n"
       "[[nodiscard]] bool checked_function_" + to_string(index) + "(RegisterState& s) {\n";
-  const auto condition = ReturnCondition(text, checked.checked_registers);
+  auto condition = ReturnCondition(text, checked.checked_registers);
   // All original returns leave this local body. There is no public
   // unchecked helper, and memory faults bypass the normal exit test.
   ScalarSyntax syntax{"const auto execute = [](RegisterState& s)", "execute(s)"};
+  if (!checked.dependencies.empty()) {
+    text += "  bool completed = true;\n";
+    syntax.declaration = "const auto execute = [&completed](RegisterState& s)";
+    condition = "completed && (" + condition + ")";
+  }
   string commit;
   if (source.stateful.result_bits) {
     syntax = EffectFunction(index, source.stateful, source.stateful_references,
@@ -4700,7 +4705,9 @@ native::Result Render(const native::StructuredFunction& function) {
       if (!plan.checked_dependencies.empty() &&
           std::ranges::binary_search(plan.checked_dependencies, point.target)) {
         begin_call("bool checked_" + name + "(RegisterState&)");
-        emit("  if (!checked_" + name + "(s)) return s.incomplete_return();\n");
+        const auto stop = plan.dispatch_targets.entries.empty()
+            ? "return void(completed = false);" : "return s.incomplete_return();";
+        emit("  if (!checked_" + name + "(s)) " + stop + "\n");
         continue;
       }
       begin_call("void " + name + "(RegisterState&)");
