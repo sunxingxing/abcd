@@ -1058,6 +1058,51 @@ OpenChainResult open_tail_chain(RegisterState& s, Host& host, u64 entry) {
 }
 )cpp";
 
+// Keep only the two static labels while aggregating the CLI report. The
+// corresponding JSON objects are needed for one function at a time.
+struct RecoveryLabels {
+  const char* level;
+  const char* representation;
+};
+
+// All cross-function consumers have finished. Consume rows in index order
+// and discard each tree before serializing its successor. Dump still owns
+// all escaping, number formatting and invalid UTF-8 replacement.
+bool WriteManifest(const std::filesystem::path& path, Json manifest,
+                   std::span<const RecoveryLabels> labels) {
+  std::ofstream out(path, std::ios::binary);
+  if (!out || manifest.at("entries").size() != labels.size()) return false;
+  out.put('{');
+  for (auto it = manifest.begin(); it != manifest.end(); ++it) {
+    if (it != manifest.begin()) out.put(',');
+    out << Dump(it.key()) << ':';
+    if (it.key() != "entries") {
+      out << Dump(it.value());
+      continue;
+    }
+    out.put('[');
+    std::size_t index = 0;
+    for (auto& entry : it.value()) {
+      if (index) out.put(',');
+      const auto& label = labels[index++];
+      entry["recovery_level"] = label.level;
+      entry["source_recovery"] = {{"representation", label.representation},
+                                  {"readability", "unassessed"}};
+      auto& verification = entry.at("semantic_verification");
+      verification["checked_return"] = entry.contains("checked_return");
+      verification["guarded_dispatch"] = entry.contains("guarded_dispatch");
+      verification["recompilation"] = "unassessed";
+      out << Dump(entry);
+      if (!out) return false;
+      entry = nullptr;
+    }
+    out.put(']');
+  }
+  out << "}\n";
+  out.close();
+  return !out.fail();
+}
+
 bool Write(const std::filesystem::path& path, const std::string& value,
            std::ios::openmode mode = std::ios::trunc) {
   std::ofstream stream(path, std::ios::binary | mode);
@@ -1140,6 +1185,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           return fail("new_output_required");
         std::size_t emitted = 0, regions = 0, checked_returns = 0;
         Json entries = Json::array();
+        entries.get_ref<Json::array_t&>().reserve(functions.size());
         artifact::ReturnUseIndex return_uses;
         artifact::CallbackProjections callbacks(functions.size());
         std::vector<artifact::FunctionArgument> function_arguments;
@@ -2018,7 +2064,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         // Human readability and differential execution are separate metrics.
         Json levels = {{"strict", 0}, {"interface", 0}, {"conservative", 0},
                        {"partial", 0}, {"none", 0}};
-        for (auto& entry : entries) {
+        std::vector<RecoveryLabels> labels;
+        labels.reserve(entries.size());
+        for (const auto& entry : entries) {
           const bool incomplete = entry.contains("reading") &&
               (entry.at("reading").contains("entry_window") ||
                entry.at("reading").contains("environment_boundary") ||
@@ -2031,22 +2079,16 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               : incomplete ? "partial"
               : entry.contains("reading") ? "conservative"
               : entry.contains("entry_region") || entry.contains("guarded_dispatch") ? "partial" : "none";
-          entry["recovery_level"] = level;
           // A checked adapter may coexist with an opaque reading body.
           // Neither the adapter nor a strict proof certifies readability.
-          entry["source_recovery"] = {
-              {"representation", entry.contains("source") ? "translated_body"
+          const auto representation = entry.contains("source") ? "translated_body"
                   : incomplete ? "fragment"
                   : entry.contains("reading") && entry.at("reading").at("calls").empty() ? "machine_state"
                   : entry.contains("reading") ? "opaque_calls"
                   : entry.contains("checked_return") ? "checked_body"
                   : entry.contains("entry_region") || entry.contains("guarded_dispatch")
-                      ? "fragment" : "none"},
-              {"readability", "unassessed"}};
-          auto& verification = entry.at("semantic_verification");
-          verification["checked_return"] = entry.contains("checked_return");
-          verification["guarded_dispatch"] = entry.contains("guarded_dispatch");
-          verification["recompilation"] = "unassessed";
+                      ? "fragment" : "none";
+          labels.push_back({level, representation});
           levels.at(level) = levels.at(level).get<std::size_t>() + 1;
         }
         report["recovery_levels"] = std::move(levels);
@@ -2056,7 +2098,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         report["refused"] = functions.size() - emitted;
         report["coverage"] = description.coverage;
         if (file.CheckUnchanged()) return fail("input_changed");
-        auto manifest = report;
+        const auto summary_text = json ? Dump(report) : std::string{};
+        auto manifest = std::move(report);
         if (const auto count = open_dispatch.Count()) {
           const bool chainable = open_dispatch.Chainable();
           if (!Write(*output / "open_dispatch.inc", std::move(open_dispatch).Finish()))
@@ -2132,10 +2175,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         if (!dispatch_tables.empty()) manifest["dispatch_tables"] = std::move(dispatch_tables);
         if (!callback_tables.empty()) manifest["callback_tables"] = std::move(callback_tables);
         manifest["entries"] = std::move(entries);
-        if (!Write(*output / "manifest.json", Dump(manifest) + "\n"))
+        if (!WriteManifest(*output / "manifest.json", std::move(manifest), labels))
           return fail("write_manifest");
         if (json)
-          std::cout << Dump(report) << '\n';
+          std::cout << summary_text << '\n';
         else {
           std::cout << description.format << " " << description.machine << ": "
                     << emitted << " of " << functions.size()

@@ -47,7 +47,12 @@ Json Export(const string& cli, const string& image, const string& output, int ex
   std::vector<string> args{cli, "d", "--json", image, "-o", output, "--require-complete"};
   if (!profile.empty()) args.insert(args.end(), {"--target-profile", profile});
   const auto report = Json::parse(RunChecked(args, expected));
-  const auto entries = Json::parse(Read(fs::path(output) / "manifest.json")).at("entries");
+  const auto bytes = Read(fs::path(output) / "manifest.json");
+  auto manifest = Json::parse(bytes);
+  Require(bytes == manifest.dump() + "\n", output + ": noncanonical manifest encoding");
+  for (const auto& [key, value] : report.items())
+    Require(manifest.at(key) == value, output + ": report mismatch at " + key);
+  auto entries = std::move(manifest.at("entries"));
   Require(entries.is_array(), output + ": missing entries array");
   std::size_t written = 0;
   for (const auto& row : entries) {
