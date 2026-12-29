@@ -280,6 +280,7 @@ struct Definition {
   bool taken : 1 = false;
   bool reload : 1 = false;
   bool needs_preservation_check : 1 = false;
+  bool scalar_expression : 1 = false;
   std::uint8_t input_count =
       0;  // Explicit operands only, excluding prior NZCV.
   // A physical site survives projection into the address plan without
@@ -996,7 +997,7 @@ class RegisterValues {
     std::pmr::vector<std::size_t> resumed(&memory_);
     std::pmr::vector<Id> pending(&memory_);
     Lift([&](Id block, std::size_t i, const Operation& op) {
-      LiftOperation(block, i, op, resumed.empty() ? 0 : resumed[block]);
+      LiftOperation(block, i, op, resumed.empty() ? 0 : resumed[block], pending);
       if (calls_ && (op.op == Op::kCall || op.EnvironmentTransfer())) {
         if (resumed.empty()) resumed.resize(flow_.leaders);
         resumed[block] = values_.size();
@@ -1513,8 +1514,9 @@ class RegisterValues {
     if (values_.size() >= absent)
       throw std::length_error("register value overflow");
     const auto id = static_cast<Id>(values_.size());
-    values_.push_back({fact, site == SIZE_MAX ? absent : static_cast<Id>(uses_.size()), flag_set, vector,
-                       false, false, false, false, false, 0, site});
+    values_.push_back({.fact = fact,
+                       .first_use = site == SIZE_MAX ? absent : static_cast<Id>(uses_.size()),
+                       .flag_set = flag_set, .vector = vector, .site = site});
     return id;
   }
 
@@ -1975,17 +1977,18 @@ class RegisterValues {
     }
   }
 
-  // Before solving, admit only direct constants and register joins.
-  // A lazily created entry Phi still predates every boundary in its block.
-  // Keep arithmetic and spill proofs separate even when their bits agree.
+  // This tests the use edge only. The sealed closure checks the producer's
+  // operands separately. A lazy entry Phi predates every local boundary.
+  // Address-domain eligibility is checked on the converged fact at export.
   bool IndependentInput(Id value, std::size_t resumed) const {
     const auto& node = values_[value];
-    if (node.site != SIZE_MAX) return false;
+    if (node.site != SIZE_MAX) return node.scalar_expression && value >= resumed;
     if (node.fact.kind == Kind::kPending) return resumed == 0;
-    return value >= resumed && node.fact.kind == (calls_->fixed ? Kind::kExact : Kind::kRelative);
+    return value >= resumed && (node.fact.kind == Kind::kExact || node.fact.kind == Kind::kRelative);
   }
 
-  void LiftOperation(Id block, std::size_t i, const Operation& op, std::size_t resumed) {
+  void LiftOperation(Id block, std::size_t i, const Operation& op, std::size_t resumed,
+                     std::pmr::vector<Id>& pending) {
     if (op.op == Op::kRegionExit && flow_.stop_selector && i + 1 == flow_.graph.size()) {
       const auto reg = *flow_.stop_selector;
       if (reg < roles_.size && tracked_.Has(reg))
@@ -2082,7 +2085,7 @@ class RegisterValues {
           Slot(block, op.dst) = Define({0, Kind::kUnknown}, i);
           return;
         }
-        Write(block, i);
+        Write(block, i, resumed, pending);
         if (flow_.address_arguments && op.memory.mode == AddressMode::kPostIndex &&
             !op.memory.stack && op.left < updates_.size() &&
             (flow_.address_arguments & (1u << op.left)) && i < absent) {
@@ -2227,7 +2230,7 @@ class RegisterValues {
     return result;
   }
 
-  void Write(Id block, std::size_t site) {
+  void Write(Id block, std::size_t site, std::size_t resumed, std::pmr::vector<Id>& pending) {
     const auto& op = *flow_.graph[site].operation;
     const auto forget = [&](unsigned reg) {
       if (tracked_.Has(reg)) Slot(block, reg) = unknown;
@@ -2323,8 +2326,19 @@ class RegisterValues {
         throw std::length_error("register use overflow");
       const auto result = Define({}, site, flag_set);
       values_[result].input_count = static_cast<std::uint8_t>(transfer->count);
-      for (unsigned i = 0; i < transfer->count; ++i)
+      auto& node = values_[result];
+      // The explicit input list is complete only without an implicit
+      // flag read. Never transfer this proof to a reload or vector result.
+      node.scalar_expression = calls_ && !flag_set && prior == absent;
+      for (unsigned i = 0; i < transfer->count; ++i) {
         uses_.push_back({operands[i], result});
+        // A read of NZCV can name a Phi outside the GPR proof domain.
+        const auto reg = transfer->inputs[i];
+        if (node.scalar_expression && reg != roles_.zero &&
+            (reg >= roles_.size || !IndependentInput(operands[i], resumed)))
+          node.needs_preservation_check = true;
+      }
+      if (node.needs_preservation_check) pending.push_back(result);
       if (prior != absent) uses_.push_back({prior, result});
       return result;
     };
@@ -2752,7 +2766,8 @@ class RegisterValues {
       pending.pop_back();
       for (auto id : users.Users(source)) {
         auto& node = values_[id];
-        if (node.site != SIZE_MAX || node.needs_preservation_check) continue;
+        if (node.needs_preservation_check || (node.site != SIZE_MAX && !node.scalar_expression))
+          continue;
         node.needs_preservation_check = true;
         pending.push_back(id);
       }

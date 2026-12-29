@@ -1157,6 +1157,19 @@ void IndirectCalls(const string& cli) {
   program += Function("loop_reload", "1: adr x19,.Lcallee\nb 2f\n2: blr x19\ncbnz x0,1b\nret");
   program += Function("loop_copy", "adr x19,.Lcallee\n1: mov x8,x19\nb 2f\n"
                       "2: blr x8\ncbnz x0,1b\nret");
+  // A new arithmetic result can still depend on an inherited operand.
+  program += Function("offset_local", "blr x3\nadr x8,.Lcallee+8\nsub x8,x8,#8\nblr x8\nret");
+  program += Function("offset_old", "adr x19,.Lcallee+8\nblr x3\nsub x8,x19,#8\nblr x8\nret");
+  program += Function("offset_join", "blr x3\ncbz x0,1f\nadr x19,.Lcallee+8\nb 2f\n"
+                      "1: adr x19,.Lcallee+8\n2: sub x8,x19,#4\nb 3f\n3: sub x8,x8,#4\nblr x8\nret");
+  program += Function("offset_mixed", "adr x19,.Lcallee+8\nblr x3\ncbz x0,1f\n"
+                      "adr x19,.Lcallee+8\n1: sub x8,x19,#8\nb 2f\n2: blr x8\nret");
+  program += Function("sum_local", "blr x3\nadr x8,.Lcallee+8\nmov x19,#8\nsub x8,x8,x19\nblr x8\nret");
+  program += Function("sum_old", "mov x19,#8\nblr x3\nadr x8,.Lcallee+8\nsub x8,x8,x19\nblr x8\nret");
+  // A sealed flags join is not a GPR join. Its exact bits may still
+  // originate in a register that crossed the earlier call.
+  program += Function("old_flags", "mov x19,#0\nblr x3\nmsr nzcv,x19\nb 1f\n"
+                      "1: mrs x9,nzcv\nadr x8,.Lcallee\nadd x8,x8,x9\nblr x8\nret");
   for (const auto& test : cases) {
     program += Function(test.name, test.compare + " x0,x1\nb.ne 1f\nstp x19,x30,[sp,#-16]!\n"
                         "adr x19,.Lcallee\ncsel x8,x19,x1,cs\nblr x8\nldp " +
@@ -1168,7 +1181,7 @@ void IndirectCalls(const string& cli) {
     for (const string image : {"paths.o", "paths"}) {
       const auto output = (big ? "paths-be-" : "paths-le-") + image;
       const auto entries = PartialExport(cli, image, output);
-      Require(entries.size() == 14 + std::size(cases), output + ": unexpected symbol set");
+      Require(entries.size() == 21 + std::size(cases), output + ": unexpected symbol set");
       Require(entries.at("leaf").contains("source"), output + ": missing leaf source");
       const auto conditional = [&](const Json& edge, unsigned reg) {
         Require(edge.at("target_register") == reg && edge.at("target_source") == "indirect" &&
@@ -1212,6 +1225,19 @@ void IndirectCalls(const string& cli) {
       conditional(site("inherited", 1), 8);
       local(site("loop_reload", 0), 19);
       conditional(site("loop_copy", 0), 8);
+      local(site("offset_local", 1), 8);
+      conditional(site("offset_old", 1), 8);
+      local(site("offset_join", 1), 8);
+      conditional(site("offset_mixed", 1), 8);
+      if (image == "paths") {
+        local(site("sum_local", 1), 8);
+        conditional(site("sum_old", 1), 8);
+        conditional(site("old_flags", 1), 8);
+      } else {
+        // Register arithmetic lacks a section-relative relocation proof.
+        for (auto name : {"sum_local", "sum_old", "old_flags"})
+          Require(site(name, 1).at("transfer_resolution") == "unknown", site(name, 1).dump());
+      }
       for (const auto i : {0, 2})
         Require(calls.at(i).at("transfer_resolution") == "unknown" &&
                 !calls.at(i).contains("conditional_transfer"), calls.at(i).dump());
