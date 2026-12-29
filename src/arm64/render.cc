@@ -984,7 +984,7 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
     if (binding.element_address) return "element" + to_string(name) + "_address";
     if (!plan.reading_calls.empty() &&
         ((binding.loaded_address && (binding.local || binding.initialize)) ||
-         (!plan.open_call_base && (binding.initialize || binding.stack_copy) && !binding.entry_value && !binding.selected &&
+         (!plan.open_call_base && binding.OwnsDefinition(name) &&
           function.graph[name - 1].operation->StackOffsetRead()))) {
       // Identify the original address operand at this read. A later
       // load through the same register can observe a different object.
@@ -995,7 +995,7 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
       return base + (delta < 0 ? "_minus_" : "_plus_") +
              to_string(delta < 0 ? 0 - offset : offset) + "_read" + to_string(name);
     }
-    const bool frame_load = (binding.local || binding.initialize) && !plan.frame.accesses.empty() &&
+    const bool frame_load = binding.OwnsDefinition(name) && !plan.frame.accesses.empty() &&
                             function.graph[name - 1].operation->op == Op::kLoad;
     if (frame_load && (!access || access->site != name - 1)) access = plan.frame.At(name - 1);
     if (binding.local && plan.stateful.named_result == name - 1 && !binding.loaded_address &&
@@ -3993,7 +3993,9 @@ native::Result Render(const native::StructuredFunction& function) {
     // Synthetic call outputs instead declare the view, not its .address.
     const auto* storage = name && name <= plan.scalars.bindings.size()
                               ? &plan.scalars.bindings[name - 1] : nullptr;
-    const bool named_load = storage && (storage->stack_copy || storage->loaded_address);
+    const bool named_load = storage && (storage->loaded_address ||
+        (storage->OwnsDefinition(name) && graph[name - 1].operation &&
+         graph[name - 1].operation->op == Op::kLoad));
     string declaration = string(bits == 32 ? "  u32 " : "  u64 ") +
                          (named_load ? LocalName(function, name) : VariableName(plan, name));
     if (storage && storage->entry_value) {

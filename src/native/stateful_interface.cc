@@ -109,9 +109,7 @@ std::uint32_t StoredLocal(std::span<const ScalarBinding> bindings, std::size_t s
   const auto name = bindings[site].left;
   if (!name || name > site) return 0;
   const auto& value = bindings[name - 1];
-  const bool single = value.local || (value.initialize && value.destination == name);
-  return single && !value.entry_value &&
-         !value.selected && !value.inline_next && !value.dead ? name : 0;
+  return value.OwnsDefinition(name) && !value.inline_next ? name : 0;
 }
 
 bool ObserveFrameRead(const ControlLayout& layout, const FrameAccess& slot, const Operation& op) {
@@ -119,9 +117,7 @@ bool ObserveFrameRead(const ControlLayout& layout, const FrameAccess& slot, cons
       !op.PlainScalarTransfer() || op.memory.bits != op.bits ||
       (op.bits != 32 && op.bits != 64)) return false;
   const auto& binding = layout.scalars.bindings[slot.site];
-  return (binding.local || (binding.initialize && binding.destination == slot.site + 1)) &&
-         !binding.selected && !binding.entry_value && !binding.reuse_name && !binding.inline_next &&
-         !binding.discard_result && !binding.dead;
+  return binding.OwnsDefinition(slot.site + 1) && !binding.inline_next;
 }
 
 // A void leaf can have useful frame identities without a callable scalar

@@ -6315,6 +6315,10 @@ void TestJoinedScalarInlining() {
     layout.points[5].label = true;
     native::PlanLocalDeclarations(layout, flow.graph, arm64::kRegisters);
     CHECK(!b[1].inline_next && !b[1].initialize);
+    // Declaration placement cannot change the unique writer of the ADD,
+    // or turn either arm of the Phi into its only writer.
+    CHECK(b[1].OwnsDefinition(2) && !b[1].OwnsDefinition(3));
+    CHECK(!b[2].OwnsDefinition(3) && !b[4].OwnsDefinition(5));
   };
   check(true);
   sub.right = 0;
@@ -9994,7 +9998,19 @@ void TestFrameReadIdentity() {
   layout.frame = native::PlanFrameSlots(graph, arm64::kRegisters,
       {{0, {-4, 0}}, {1, {-4, 0}}, {3, {-8, -4}}, {4, {-4, 0}}});
   check(true);
-  layout.scalars.bindings[1].local = false;
+  auto& read = layout.scalars.bindings[1];
+  read.local = false;
+  check(false);
+  read.destination = 2;
+  read.single_writer = true;
+  check(true);
+  read.entry_value = true;
+  check(false);
+  read.entry_value = false;
+  read.selected = true;
+  check(false);
+  read.selected = false;
+  read.single_writer = false;
   check(false);
 }
 

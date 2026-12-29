@@ -115,8 +115,13 @@ struct ScalarBinding {
   // The actual loaded value supplies a proved pointer operand. This is
   // a naming fact only, never a license to substitute its original base.
   bool loaded_address : 1 = false;
-  // A single stack observation feeds a guest store, including across labels.
-  bool stack_copy : 1 = false;
+  // One physical writer in the sealed web, even if a label forces
+  // declaration in the prologue. Never implies a single dynamic execution.
+  bool single_writer : 1 = false;
+  bool OwnsDefinition(std::size_t name) const {
+    return !entry_value && !selected && !reuse_name && !dead && !discard_result &&
+           (local || ((initialize || single_writer) && destination == name));
+  }
   // Presentation anchor only. No proof that the store hit a frame slot.
   bool frame_write_anchor : 1 = false;
   bool repeated_address : 1 = false;

@@ -3527,7 +3527,6 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         const auto& load = *flow_.graph[info[binding.left].first].operation;
         if (load.StackOffsetRead() && load.memory.bits == op.memory.bits) {
           name_input(binding.left);
-          plan[info[binding.left].first].stack_copy = true;
         }
       }
       // Combine two loads or a load and the primary normal-edge observation.
@@ -4066,11 +4065,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     if (binding.accumulator) binding.accumulator = resolve(binding.accumulator);
     const auto& destination = web(binding.destination);
     // A mutable join cannot borrow one writer's stack origin.
-    if (destination.multiple_definitions) {
-      binding.loaded_address = false;
-      binding.stack_copy = false;
-    }
+    if (destination.multiple_definitions) binding.loaded_address = false;
     binding.destination = destination.storage == Storage::kState ? 0 : destination.name;
+    binding.single_writer = binding.destination && !destination.multiple_definitions &&
+                            !destination.response_seen && !binding.entry_value;
     binding.constant_web = destination.multiple_definitions && destination.same_literal &&
                            binding.destination && binding.destination <= plan.size();
     binding.integer_role = binding.destination ? destination.role : Role::kUnknown;
