@@ -3961,11 +3961,14 @@ native::Result Render(const native::StructuredFunction& function) {
       if (binding.selected || binding.declared_in_body || binding.reuse_name) return;
     }
     const auto bits = LocalWidth(function, name);
-    const bool stack_copy = name <= plan.scalars.bindings.size() && name &&
-                            plan.scalars.bindings[name - 1].stack_copy;
+    // A hoisted load retains the same storage name as its assignment.
+    // Synthetic call outputs instead declare the view, not its .address.
+    const auto* storage = name && name <= plan.scalars.bindings.size()
+                              ? &plan.scalars.bindings[name - 1] : nullptr;
+    const bool named_load = storage && (storage->stack_copy || storage->loaded_address);
     string declaration = string(bits == 32 ? "  u32 " : "  u64 ") +
-                         (stack_copy ? LocalName(function, name) : VariableName(plan, name));
-    if (name <= plan.scalars.bindings.size() && plan.scalars.bindings[name - 1].entry_value) {
+                         (named_load ? LocalName(function, name) : VariableName(plan, name));
+    if (storage && storage->entry_value) {
       const auto reg = graph[name - 1].operation->dst;
       const auto entry = memory_helper ? MemoryOperand(plan.memory_parameters, reg, 64)
                          : stateful.inputs & (1u << reg) ? EntryValue(plan, reg, 64)

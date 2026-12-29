@@ -1667,6 +1667,7 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("guarded_update", "1: blr x3\ncbz w0,2f\nadd w20,w20,#7\nsub x21,x21,x4\ncbnz w1,1b\nret\n2: mov w1,#0\nret") +
       Function("reply_update", "1: blr x3\nadd w20,w20,#7\nsub x21,x21,x4\ncbnz w0,1b\nret") +
       Function("update_argument", "mov w20,#11\n1: mov w1,w20\nblr x3\nadd w20,w20,#7\ncbnz w0,1b\nret") +
+      Function("guarded_pointer", "cbz w1,2f\n1: ldr x9,[x2]\nstr w1,[x9]\nldr w0,[x9,#4]\ncbz w0,3f\n2: blr x3\ncbnz w0,1b\n3: ret") +
       Function("through_guard", "mov x19,x1\nblr x3\ncbz w0,1f\nblr x4\nstr x2,[x19]\n1: ret") +
       Function("changed_guard", "mov x19,x1\nblr x3\ncbz w0,1f\nadd x19,x19,#8\n1: blr x4\nstr x2,[x19]\nret") +
       Function("cleanup_result", "blr x3\ncbz w0,1f\nmov w19,w0\nb 2f\n1: mov w19,#0\n2: blr x4\nmov w0,w19\nret") +
@@ -2501,6 +2502,11 @@ int main() {
           guarded.find("x21_after_call1 - s.x4") != string::npos, guarded);
   const auto update = read_view("reply_update");
   const auto carried = read_view("update_argument");
+  const auto pointer = read_view("guarded_pointer");
+  Require(pointer.find("u64 loaded_address2;") != string::npos &&
+          pointer.find("loaded_address2 = s.load_le<64>") != string::npos &&
+          pointer.find("{loaded_address2}.field_0.store_le(") != string::npos &&
+          pointer.find("{loaded_address2}.field_4.load_le(") != string::npos, pointer);
   const auto through = read_view("through_guard");
   Require(through.find("base_x19_after_call4 = s.x19;") != string::npos &&
           through.find("store_le<64>(base_x19_after_call4,") != string::npos, through);
