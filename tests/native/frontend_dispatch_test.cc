@@ -1669,6 +1669,8 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("update_argument", "mov w20,#11\n1: mov w1,w20\nblr x3\nadd w20,w20,#7\ncbnz w0,1b\nret") +
       Function("feedback", "1: mov w0,w3\nblr x5\nmov w3,w0\nmov w0,#0\nlsr w6,w3,#8\nand w7,w3,#127\ncbnz w6,1b\nret") +
       Function("feedback_skip", "1: mov w0,w3\nblr x5\ncbz w1,2f\nmov w3,w0\n2: lsr w6,w3,#8\nand w7,w3,#127\ncbnz w6,1b\nret") +
+      Function("flag_cycle", "mov w24,#5\n1: blr x5\nsubs w24,w24,#1\nb.ne 1b\nret") +
+      Function("scalar_cycle", "mov w20,w1\nmov w21,w2\nmov w22,#99\n1: cmp x20,x0\nb.eq 2f\nadd x0,x21,x6\nstr x22,[x7]\nblr x5\nb 1b\n2: ret") +
       Function("word_seed", "mov w20,w1\n1: add w0,w20,w2\nblr x3\nsub w4,w0,w20\ncbnz w4,1b\nmov x0,x20\nret") +
       Function("word_seed_target", "mov w20,w1\n1: add w0,w20,w2\nblr x20\nsub w4,w0,w20\ncbnz w4,1b\nret") +
       Function("guarded_pointer", "cbz w1,2f\n1: ldr x9,[x2]\nstr w1,[x9]\nldr w0,[x9,#4]\ncbz w0,3f\n2: blr x3\ncbnz w0,1b\n3: ret") +
@@ -2543,6 +2545,51 @@ int main() { run({}); calls = 0; bypass = true; run({}); return exits != 2; }
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "feedback.cc", "-o", "feedback.o"});
   RunChecked({compiler, "feedback.o", "-o", "feedback"});
   RunChecked({"./feedback"});
+  const auto countdown = read_view("flag_cycle");
+  Require(countdown.find("x24_after_call2 = s.x24;") != string::npos &&
+          countdown.find("sub_flags(s, u32(x24_after_call2), 1u)") != string::npos &&
+          countdown.find("u32(x24_after_call2) - 1u") != string::npos, countdown);
+  const auto cycle = read_view("scalar_cycle");
+  Require(cycle.find("joined_x20_") != string::npos &&
+          cycle.find("joined_x21_") != string::npos &&
+          cycle.find("joined_x22_") != string::npos, cycle);
+  Write("scalar_cycle.cc", R"(
+using u64 = unsigned long long;
+using u32 = unsigned;
+unsigned calls, writes, exits;
+struct State {
+  u64 x0{}, x1{0x100000003ull}, x2{0x200000005ull}, x5{9}, x6{7}, x7{24},
+      x20{}, x21{}, x22{}, x30{17};
+  bool z{};
+  template<unsigned Bits> void store_le(u64 address, u64 data, bool stack, bool tag) {
+    if (Bits != 64 || address != 24 || stack || !tag || calls != writes ||
+        data != (writes ? 0x500000007ull : 99)) throw 1;
+    ++writes;
+  }
+};
+void sub_flags(State& s, u64 a, u64 b) { s.z = a == b; }
+State normal_return_of(u64 target, State s, unsigned at) {
+  if (target != 9 || at != 28 || calls >= 2 || writes != calls + 1 ||
+      s.x0 != (calls ? 0x40000000full : 12) || s.x20 != (calls ? 0x300000003ull : 3)) throw 2;
+  s.x20 = 0x300000003ull;
+  s.x21 = 0x400000008ull;
+  s.x22 = 0x500000007ull;
+  s.x0 = ++calls == 1 ? 3 : s.x20;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (target != 17 || !s.z || calls != 2 || writes != 2 || s.x0 != s.x20) throw 3;
+  ++exits;
+}
+void run(State s) {
+  unsigned site;
+)" + cycle + R"(
+}
+int main() { run({}); return exits != 1; }
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "scalar_cycle.cc", "-o", "scalar_cycle.o"});
+  RunChecked({compiler, "scalar_cycle.o", "-o", "scalar_cycle"});
+  RunChecked({"./scalar_cycle"});
   const auto word_seed = read_view("word_seed");
   Require(word_seed.find("u64 joined_x20_") != string::npos, word_seed);
   const auto seed_target = read_view("word_seed_target");

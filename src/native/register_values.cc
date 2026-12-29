@@ -885,7 +885,7 @@ class RegisterValues {
                                        JoinMode mode, std::span<const ScalarCall> ordinary,
                                        std::span<const StateCall> state_calls,
                                        const ControlLayout* layout, MemoryLeaf transfer,
-                                       std::uint32_t observations, std::uint32_t loop_seeds, std::uint32_t word_seeds,
+                                       std::uint32_t observations, std::uint32_t loop_seeds, std::uint32_t scalar_seeds,
                                        std::uint32_t join_candidates, bool observe_words,
                                        bool memory_loop_leaf);
 
@@ -2622,7 +2622,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     JoinMode mode, std::span<const ScalarCall> ordinary,
     std::span<const StateCall> state_calls,
     const ControlLayout* layout, MemoryLeaf transfer, std::uint32_t observations,
-    std::uint32_t loop_seeds, std::uint32_t word_seeds, std::uint32_t join_candidates,
+    std::uint32_t loop_seeds, std::uint32_t scalar_seeds, std::uint32_t join_candidates,
     bool observe_words, bool memory_loop_leaf) {
   auto* computation = mode == JoinMode::kComputation ? &projection : nullptr;
   // A bypass edge can carry the original register through a conditional
@@ -3501,10 +3501,12 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         auto& group = web(binding.destination);
         group.concrete_writer = true;
         const bool update = UpdatesLeftOperand(op);
-        const bool seed = op.dst < 32 && (loop_seeds & (1u << op.dst)) &&
-            (((op.bits == 64 || (op.bits == 32 && (word_seeds & (1u << op.dst)))) &&
-              op.RegisterMove(roles_.zero)) || OffsetBase(op) ||
-             (update && !op.flags));
+        const auto bit = op.dst < 32 ? 1u << op.dst : 0u;
+        const bool scalar = (scalar_seeds & bit) && (op.bits == 32 || op.bits == 64);
+        const bool seed = (loop_seeds & bit) &&
+            (((op.bits == 64 || scalar) && op.RegisterMove(roles_.zero)) ||
+             (scalar && op.op == Op::kConstant && !op.symbolic_pc) ||
+             OffsetBase(op) || (update && !op.flags));
         group.seed_writer |= seed;
         group.other_writer |= !seed && op.op != Op::kConstant && !update;
       }
@@ -4852,7 +4854,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   std::uint32_t copied_inputs = 0;
   std::uint32_t copied_registers = 0;
   std::uint32_t full_copies = 0, argument_sources = 0;
-  std::uint32_t word_operands = 0, word_seeds = 0;
+  std::uint32_t word_operands = 0, wide_operands = 0, stored_scalars = 0, scalar_seeds = 0;
   std::uint32_t offset_bases = 0, indexed_bases = 0;
   std::size_t last_normal_end = 0;
   bool spans_call = false;
@@ -4962,6 +4964,11 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
           (i + 2 == flow.graph.size() && effect.left < roles.size && transfer.store);
       if (!effect.plain_memory || !on_boundary) transfer = {};
       const auto reads = effect.Mask();
+      if (layout && layout->reading_origins) {
+        if (op.flags && op.bits == 64) wide_operands |= reads;
+        if (op.op == Op::kStore && op.PlainFieldTransfer() && effect.left < roles.size)
+          stored_scalars |= 1u << effect.left;
+      }
       repeated_reads |= consumed & reads;
       consumed |= reads;
       if (op.op == Op::kStore && op.memory.bits == 32 && effect.left < roles.size)
@@ -4983,7 +4990,12 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       }
       if (effect.defines) {
         const auto bit = std::uint32_t{1} << op.dst;
-        if (layout && layout->reading_origins && op.ScalarOffsetRead()) slot_loads |= bit;
+        if (layout && layout->reading_origins) {
+          if (op.ScalarOffsetRead()) slot_loads |= bit;
+          // Flag-setting arithmetic travels through the effect view, but
+          // reads the same old counter as its non-flag-setting counterpart.
+          if (op.flags && UpdatesLeftOperand(op)) updates |= bit & reads;
+        }
         repeated |= written & bit;
         written |= bit;
       }
@@ -5002,6 +5014,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     consumed |= operands;
     if (layout && layout->reading_origins && inputs->count >= 2) {
       if (op.bits == 32) word_operands |= operands;
+      if (op.bits == 64 && (op.op == Op::kAdd || op.op == Op::kSub)) wide_operands |= operands;
       if ((wide_loads & operands) && AddressSum(op)) response_operands |= operands;
       const auto a = inputs->inputs[0], b = inputs->inputs[1];
       if (a == layout->reading_register || b == layout->reading_register)
@@ -5111,12 +5124,14 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     if (spans_call) {
       // A word move defines a zero-extended scalar. Keep the shared slot
       // full-width: the next normal return can replace all of its bits.
-      // Nominate only existing repeated observations, never a new target
-      // or an object base on the strength of a narrow copy.
-      word_seeds = copied_registers & word_operands & repeated_reads & ~(target_registers | seen_bases);
-      loop_seeds = full_copies | word_seeds | (offset_bases & indexed_bases) | (updates & repeated_reads);
+      // A loop limit, offset or stored value may have one static read.
+      // Never treat a scalar initializer as evidence of an object or target.
+      const auto scalar_reads = (word_operands & repeated_reads) | wide_operands;
+      scalar_seeds = ((copied_registers & scalar_reads) | (literal_writers & stored_scalars)) &
+                     ~(target_registers | seen_bases);
+      loop_seeds = full_copies | scalar_seeds | (offset_bases & indexed_bases) | (updates & repeated_reads);
     }
-    const auto carried = loop_seeds & (target_registers | argument_sources | indexed_bases);
+    const auto carried = scalar_seeds | (loop_seeds & (target_registers | argument_sources | indexed_bases));
     // Each extra observed register costs a definition at every call.
     // A second call can provide the alternate value instead of a literal.
     observations = (observed_bases | forwarded | repeated_reads | response_operands | updates |
@@ -5147,7 +5162,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                         .BindJoins(candidates, trace_tails || multi ? tails : tails.first(0),
                                    convention, plan, mode, replaced ? tails : tails.first(0),
                                    state_calls, layout, transfer, observations,
-                                   loop_seeds & observations, word_seeds,
+                                   loop_seeds & observations, scalar_seeds,
                                    observations & (target_registers | seen_bases | repeated_reads | updates),
                                    (observations & (scaled_words | copied_registers) & stored_words) != 0,
                                    flow.calls.empty() && has_backedge && has_guest_memory);
