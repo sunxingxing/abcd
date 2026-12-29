@@ -4274,7 +4274,9 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.op == Op::kRegionExit) {
-      emit("  return s.incomplete_before(" + to_string(point.Word(i) * 4) + ");\n");
+      const auto jump = state_view && o.register_target
+          ? " // unresolved jump via " + Reg(o.left, 64) : string{};
+      emit("  return s.incomplete_before(" + to_string(point.Word(i) * 4) + ");" + jump + "\n");
       continue;
     }
     // Authentication belongs to the original transfer, even if its edge

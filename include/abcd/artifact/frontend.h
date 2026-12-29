@@ -735,6 +735,15 @@ struct RecoveryEvidence {
   std::string open_body;
   std::vector<ReadingInput> reading_inputs;
   std::vector<ReadingCallPosition> reading_positions;
+  // Unexecuted transfers in the reading projection, never call sites.
+  struct JumpBoundary {
+    std::size_t offset;
+    unsigned target_register;
+  };
+  std::vector<JumpBoundary> reading_jumps;
+  // A call-free bounded graph has exactly the ordinary entry projection.
+  // Forward its verified fragment instead of decoding it a second time.
+  std::optional<EntryRegion> prepared_entry;
   // Ephemeral projection of one immutable emission. Never cache across
   // re-lifting, a changed binding environment or a replacement adapter.
   struct OpenRelation {

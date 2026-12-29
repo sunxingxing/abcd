@@ -959,8 +959,13 @@ void RedirectedCalls(const string& cli, const string& compiler) {
     Require(write < transfer && transfer != string::npos && text.find("normal_return_of(") == string::npos,
             text);
   }
-  Require(!rows.at("increment").contains("reading") && !rows.at("unknown_jump").contains("reading"),
-          "closed or unresolved control cannot acquire a leaf fallback");
+  Require(!rows.at("increment").contains("reading") && !rows.at("local_jump").contains("reading"),
+          "closed or expanded control cannot acquire a leaf fallback");
+  const auto& unknown = rows.at("unknown_jump");
+  Require(unknown.at("recovery_level") == "partial" &&
+          unknown.at("source_recovery").at("representation") == "fragment" &&
+          unknown.at("reading").at("jump_boundaries").at(0).at("byte_offset") == 4 &&
+          unknown.at("reading").at("calls").size() == 1, unknown.dump());
   const auto& writer = dispatch.at("chain").at("tail_chain").at("leaf_proofs").at(1);
   Require(writer.at("va") == rows.at("writer_leaf").at("va") &&
           writer.at("reachable_steps") == 4 && writer.at("matched_steps") == 4 &&
@@ -5381,7 +5386,12 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
       Require(!row.contains("source") && !row.contains("open_adapter") &&
               row.at("call_summary").at("open_control") == true, row.dump());
       if (row.at("symbol") == "other_jump") {
-        Require(!row.contains("reading"), row.dump());
+        const auto& fragment = row.at("reading");
+        const auto text = Read(fs::path(directory) / fragment.at("path").get<string>());
+        Require(row.at("recovery_level") == "partial" && fragment.at("calls").size() == 1 &&
+                fragment.at("jump_boundaries").at(0).at("byte_offset") == 8 &&
+                text.find("normal_return_of(") < text.find("s.incomplete_before(8)") &&
+                text.find("unresolved jump via s.x7") != string::npos, text);
         continue;
       }
       Require(row.contains("reading") && row.at("call_summary").at("reading_control_available") == true,

@@ -612,6 +612,8 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
     cursor = site.end;
   }
   if (first_input != body.origins.size()) return false;
+  if (reading.contains("jump_boundaries"))
+    out << "// Incomplete. Each unresolved jump stops before the transfer. Its target is not a callee.\n";
   if (calls.empty())
     out << "// Machine-state view. The return target and preserved registers are not ABI guarantees.\n";
   else if (!cursor) header(false);
@@ -1251,6 +1253,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (summary.calls.empty()) row["reading"]["continuation"] = "machine_return";
               if (summary.incomplete_continuation)
                 row["reading"]["incomplete_before"] = f.code.size();
+              if (!facts.reading_jumps.empty()) {
+                row["reading"]["continuation"] = "bounded_paths";
+                for (const auto& stop : facts.reading_jumps)
+                  row["reading"]["jump_boundaries"].push_back(
+                      {{"byte_offset", stop.offset}, {"target_register", stop.target_register}});
+              }
             }
             if (failure.call_origin) {
               const auto& origin = *failure.call_origin;
@@ -1295,7 +1303,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             // Keep format and range refusals outside the projection.
             if (failure.stage != artifact::Stage::kFormat &&
                 failure.stage != artifact::Stage::kRange) {
-              auto region = backend.RecoverEntry(entries.size());
+              auto region = std::move(facts.prepared_entry);
+              if (!region && (facts.reading_jumps.empty() || !summary.calls.empty()))
+                region = backend.RecoverEntry(entries.size());
               const std::span<const artifact::EntryStop> stops = region ? std::span(region->stops)
                                                                        : std::span<artifact::EntryStop>{};
               if (auto site = artifact::BindCallbackSite(summary, failure, stops))
@@ -1495,7 +1505,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         Json levels = {{"strict", 0}, {"interface", 0}, {"conservative", 0},
                        {"partial", 0}, {"none", 0}};
         for (auto& entry : entries) {
-          const bool incomplete = entry.contains("reading") && entry.at("reading").contains("incomplete_before");
+          const bool incomplete = entry.contains("reading") &&
+              (entry.at("reading").contains("incomplete_before") ||
+               entry.at("reading").contains("jump_boundaries"));
           const auto level = entry.contains("source") ? "strict"
               : entry.contains("checked_return") ? "interface"
               : incomplete ? "partial"

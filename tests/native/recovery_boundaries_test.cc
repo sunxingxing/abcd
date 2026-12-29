@@ -350,6 +350,43 @@ void DirectCalls() {
   boundary({kNop, kNop}, 0);
   boundary({0xb4000040, word}, 0, "external_target");  // branch past end
   boundary({0xb4000040, 0x14000002, 0xffffffff, word}, 0);  // invalid sibling
+  auto prefix = [&](std::initializer_list<unsigned> words) {
+    const auto bytes = Code(words);
+    Function fn{VirtualAddress{0x1000}, Evidence::kDefinedFunction, {}, bytes, {}};
+    const native::CallIndex index(std::span(&fn, 1), native::AddressModel::kFixed, target,
+                                  native::detail::Solve<abi::Aapcs64>);
+    RecoveryEvidence facts;
+    const auto strict = index.Recover(0);
+    const auto view = index.Recover(0, nullptr, 0, {}, &facts);
+    CHECK(std::holds_alternative<Failure>(strict) && std::holds_alternative<Failure>(view));
+    CHECK(std::get<Failure>(strict).reason == std::get<Failure>(view).reason);
+    CHECK(std::get<Failure>(strict).offset == std::get<Failure>(view).offset);
+    CHECK(!facts.verification.closed && facts.open_body.empty());
+    return facts;
+  };
+  constexpr unsigned jump7 = 0xd61f00e0, jump8 = 0xd61f0100;
+  const auto ready = prefix({0xb4000040, jump7, jump8});
+  CHECK(ready.prepared_entry && ready.prepared_entry->stops.size() == 2);
+  CHECK(ready.reading.empty() && ready.reading_jumps.empty());
+  const auto split = prefix({0xb4000040, jump7, 0xaa0103f3, jump8});
+  CHECK(split.summary.open_control && split.summary.calls.empty());
+  CHECK(split.reading_jumps.size() == 2);
+  CHECK(split.reading_jumps[0].offset == 4 && split.reading_jumps[0].target_register == 7);
+  CHECK(split.reading_jumps[1].offset == 12 && split.reading_jumps[1].target_register == 8);
+  CHECK(split.reading.find("s.incomplete_before(4)") != std::string::npos);
+  CHECK(split.reading.find("s.incomplete_before(12)") != std::string::npos);
+  const auto mixed = prefix({0xb4000040, jump7, word});
+  CHECK(mixed.reading_jumps.size() == 1 && mixed.summary.incomplete_continuation);
+  CHECK(mixed.summary.calls.size() == 1 && !mixed.summary.calls.front().tail);
+  CHECK(mixed.reading.find("s.incomplete_before(4)") != std::string::npos);
+  CHECK(mixed.reading.find("s.incomplete_before(12)") != std::string::npos);
+  CHECK(prefix({jump7}).reading.empty());  // A stop alone is not a body.
+  // ADR X8, +8 opens a speculative successor. Neither a failed decode nor
+  // an unknown target there can validate the already expanded graph.
+  for (const auto last : {jump7, 0xffffffffu}) {
+    const auto grown = prefix({0x10000048, jump8, last});
+    CHECK(grown.reading.empty() && grown.reading_jumps.empty());
+  }
   const auto unused = Code({kRet, word});
   Function dead{VirtualAddress{0x1000}, Evidence::kDefinedFunction, {}, unused, {}};
   CHECK(std::holds_alternative<Source>(recover(std::span(&dead, 1))));

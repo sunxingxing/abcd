@@ -50,6 +50,9 @@ struct FlowStorage {
   bool has_register_targets = false;
   bool materializes_address = false;
   bool has_register_jumps = false;
+  // A failed discovery may have added paths or provisionally changed a
+  // branch into a tail. Such a graph cannot be reused as an entry prefix.
+  bool started_jump_expansion = false;
   bool has_authenticated_calls = false;
   bool supervisor_calls = false;
   bool has_exit = false;
@@ -1664,8 +1667,11 @@ class CallIndex {
                      std::uint32_t inputs = 0, std::span<const artifact::DataWindow> windows = {},
                      artifact::RecoveryEvidence* evidence = nullptr) const;
   enum class CallResolution { kProvisional, kPartial, kAddresses, kBound };
-  artifact::CallSummary DescribeCalls(std::size_t index, const Flow& flow, CallResolution resolution) const;
-  void ReadControl(std::size_t index, const Flow& flow, artifact::RecoveryEvidence& evidence) const;
+  artifact::CallSummary DescribeCalls(std::size_t index, const Flow& flow, CallResolution resolution,
+                                      artifact::RecoveryEvidence* prefix = nullptr) const;
+  std::optional<artifact::EntryRegion> SolveEntry(
+      Flow& flow, std::vector<artifact::EntryStop> stops, std::uint32_t target_registers) const;
+  void ReadControl(std::size_t index, Flow& flow, artifact::RecoveryEvidence& evidence) const;
   void PlanCleanups(std::size_t index, const Flow& flow,
                     detail::CallEffects& effects) const;
   std::optional<Failure> Resolve(std::size_t index, Flow& flow,

@@ -385,6 +385,7 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
       if (address % 4) return "misaligned_target";
       auto& resolved = *point.operation;
       if (!point.target_observed && op.op == Op::kBranch) {
+        flow.started_jump_expansion = true;
         if (address >= start && address - start < code.size()) {
           point.target = static_cast<std::size_t>((address - start) / 4);
           decode_error = detail::ExtendFlow(code, target.decode, flow, base,
@@ -775,6 +776,12 @@ std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) 
   if (DecodeFlow(fn.code, bounded, flow, base, {}, fn.embedded_data) ||
       stops.empty() || !has_body || !flow.calls.empty())
     return {};
+  std::ranges::sort(stops, {}, &Stop::offset);
+  return SolveEntry(flow, std::move(stops), target_registers);
+}
+
+std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
+    Flow& flow, std::vector<artifact::EntryStop> stops, std::uint32_t target_registers) const {
   detail::CallEffects effects;
   effects.entry_region = true;
   if (target_registers || flow.stop_selector) {
@@ -800,7 +807,6 @@ std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) 
   auto result = solve_(flow, target_, effects);
   auto* source = std::get_if<Source>(&result);
   if (!source) return {};
-  std::ranges::sort(stops, {}, &Stop::offset);
   return artifact::EntryRegion{std::move(source->text), flow.instructions - stops.size(),
                                std::move(stops), std::move(source->mapping_requests)};
 }
@@ -921,7 +927,8 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
 }
 
 artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& flow,
-                                               CallResolution resolution) const {
+                                               CallResolution resolution,
+                                               artifact::RecoveryEvidence* prefix) const {
   const auto& fn = functions_[index];
   const auto* start = std::get_if<artifact::VirtualAddress>(&fn.start);
   const auto* section = std::get_if<artifact::SectionOffset>(&fn.start);
@@ -933,8 +940,14 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
                        fn.code.size() <= UINT64_MAX - start->value;
   artifact::CallSummary result;
   result.decoded = true;
+  // The dense decoder stops at each BR. Before speculative discovery,
+  // ordinary edges form a closed prefix ending immediately before each BR.
+  const bool bounded = prefix && resolution == CallResolution::kProvisional &&
+      flow.has_register_jumps && !flow.started_jump_expansion && located &&
+      !fn.exceptions && !fn.fragmented_instructions;
+  bool has_body = false;
   result.open_control = !located || fn.exceptions || fn.fragmented_instructions ||
-      (flow.has_register_jumps && resolution == CallResolution::kProvisional) ||
+      (flow.has_register_jumps && resolution == CallResolution::kProvisional && !bounded) ||
       flow.has_authenticated_calls || flow.supervisor_calls;
   bool unverified_return_protocol = false;
   result.calls.reserve(flow.calls.size());
@@ -959,9 +972,15 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
     // The decoder's register-jump flag predates target convergence. Only
     // a settled transfer out of this function can use the tail protocol.
     // Local computed branches still need their own edge proof.
-    if (op.register_target && op.op != Op::kCall &&
-        (op.op != Op::kTailCall || !point.target_observed || op.AuthenticatesTarget()))
+    if (bounded && op.op == Op::kBranch && op.register_target && !point.target_observed &&
+        !op.AuthenticatesTarget() && op.left < 32 && op.left < target_.roles.size &&
+        op.left != target_.roles.zero) {
+      prefix->reading_jumps.push_back({i * 4, op.left});
+    } else if (op.register_target && op.op != Op::kCall &&
+               (op.op != Op::kTailCall || !point.target_observed || op.AuthenticatesTarget())) {
       result.open_control = true;
+    }
+    if (bounded && op.op != Op::kNop && op.op != Op::kBranch) has_body = true;
     if (op.TransformsLink()) {
       unverified_return_protocol = true;
       // The state renderer can express stack-based link effects at
@@ -1047,6 +1066,11 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
   }
   result.open_control |= result.calls.size() != flow.calls.size();
   result.reading_control_available = !result.open_control;
+  if (bounded) {
+    result.reading_control_available &= has_body && !prefix->reading_jumps.empty();
+    if (!result.reading_control_available) prefix->reading_jumps.clear();
+    result.open_control = true;
+  }
   result.open_control |= unverified_return_protocol;
   result.reads_memory = footprint.reads;
   result.writes_memory = footprint.writes;
@@ -1096,13 +1120,39 @@ std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t ind
   return artifact::OpenTailLeaf{std::move(source->text), supervisor, paths};
 }
 
-void CallIndex::ReadControl(std::size_t index, const Flow& flow,
+void CallIndex::ReadControl(std::size_t index, Flow& flow,
                             artifact::RecoveryEvidence& evidence) const {
   const auto& summary = evidence.summary;
   if (!summary.decoded || !summary.reading_control_available) return;
   // A leaf can still describe the return transfer even when its caller
   // cannot assume register preservation. Never manufacture a call event.
-  if (summary.calls.empty() && !summary.has_return_site) return;
+  if (summary.calls.empty() && !summary.has_return_site && evidence.reading_jumps.empty()) return;
+  // The strict failure and physical summary have been finalized. Consume
+  // the rejected root in place; no new reachability or target is inferred.
+  for (const auto& stop : evidence.reading_jumps) {
+    auto& exit = flow.graph[stop.offset / 4].operation.emplace(Op::kRegionExit);
+    exit.register_target = true;
+    exit.left = stop.target_register;
+  }
+  if (summary.calls.empty() && !evidence.reading_jumps.empty()) {
+    // No intervening call or followed register edge: replacing the stops
+    // cannot change the entry domain. Only this projection owns the graph.
+    std::vector<artifact::EntryStop> stops;
+    stops.reserve(evidence.reading_jumps.size());
+    std::uint32_t targets = 0;
+    for (const auto& stop : evidence.reading_jumps) {
+      targets |= std::uint32_t{1} << stop.target_register;
+      stops.push_back({stop.offset, artifact::EntryStop::Kind::kJump,
+                       artifact::RegisterDestination{stop.target_register, false}});
+    }
+    flow.has_register_targets = flow.has_register_jumps = false;
+    flow.has_exit = true;
+    evidence.prepared_entry = SolveEntry(flow, std::move(stops), targets);
+    if (evidence.prepared_entry) {
+      evidence.reading_jumps.clear();
+      return;
+    }
+  }
   auto layout = PlanControl(flow.graph);
   layout.reading_calls = summary.calls;
   // Share the structural plan, but expose all machine writes to the
@@ -1158,6 +1208,7 @@ void CallIndex::ReadControl(std::size_t index, const Flow& flow,
   else {
     evidence.reading_inputs.clear();
     evidence.reading_positions.clear();
+    evidence.reading_jumps.clear();
   }
 }
 
@@ -1294,7 +1345,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
                                     fn.calls, fn.embedded_data)) {
         if (evidence && frame.flow.end_call == Flow::EndCall::kVerifiedBoundary) {
           auto& summary = evidence->summary;
-          summary = DescribeCalls(id, frame.flow, CallResolution::kProvisional);
+          summary = DescribeCalls(id, frame.flow, CallResolution::kProvisional, evidence);
           summary.incomplete_continuation = true;
           summary.open_control = true;
           if (summary.reading_control_available) {
@@ -1322,7 +1373,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         if (failure) {
           if (observing)
             evidence->summary = DescribeCalls(id, frame.flow, sealed ? CallResolution::kPartial
-                                                                     : CallResolution::kProvisional);
+                                                                     : CallResolution::kProvisional, evidence);
           return failure;
         }
       }
@@ -1492,7 +1543,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   };
   if (auto failure = enter(root)) {
     publish(index, {Summary::kUnproven});
-    if (evidence && !evidence->summary.calls.empty()) ReadControl(index, root.flow, *evidence);
+    if (evidence && (!evidence->summary.calls.empty() || !evidence->reading_jumps.empty()))
+      ReadControl(index, root.flow, *evidence);
     return *failure;
   }
   using Step = graph::ComponentStep<std::size_t>;
