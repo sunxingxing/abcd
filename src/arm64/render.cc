@@ -117,6 +117,8 @@ string ScalarRead(const native::ScalarPlan& plan, unsigned id, unsigned bits,
   return value;
 }
 
+string VectorWordName(unsigned reg) { return "packed_v" + to_string(reg); }
+
 string ReadBits(native::RegisterView view, unsigned reg, unsigned bits,
                 const native::ScalarPlan* plan = nullptr, std::uint32_t pending = 0) {
   if (view == native::RegisterView::kVectorFull)
@@ -2172,6 +2174,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const auto& plan = function.layout;
   const auto& access = op.memory;
   if (access.Authenticated()) return AuthenticatedLoad(op, order);
+  const bool vector_word = plan.reading_origins &&
+      (plan.reading_origins->vector_words & native::ReadingOrigins::VectorWord(op));
   const auto input = use ? use->input : op.left;
   const auto* binding = plan.scalars.bindings.empty() ? nullptr : &plan.scalars.bindings[site];
   const bool named = plan.NamedBase(op, use);
@@ -2447,6 +2451,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     const auto saved = slot ? slot->stored_input : std::nullopt;
     if (packed)
       call += ", " + PackedName(packed->left);
+    else if (vector_word)
+      call += ", " + VectorWordName(op.dst);
     else if (!parameter && saved && *saved < 32 &&
         ((plan.addresses.Registers() | plan.index_inputs) & (1u << *saved))) {
       auto value = (plan.addresses.Registers() & (1u << *saved)) ? InputAddress(*saved) : InputIndex(*saved);
@@ -2559,6 +2565,9 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     if (packed) {
       const auto name = PackedName(packed->site + 1);
       statement = "const u64 " + name + " = " + call + ";\n  " + assign(op.dst, name);
+    } else if (vector_word) {
+      const auto name = VectorWordName(op.dst);
+      statement = name + " = " + call + ";\n  " + assign(op.dst, name);
     } else {
       statement = assign(op.dst, std::move(call));
     }
@@ -3911,6 +3920,8 @@ native::Result Render(const native::StructuredFunction& function) {
         emit(DeclareFieldArray(1u << shift, 8u << shift, EntryArrayName(reg, 8u << shift), base));
       }
     }
+    for (auto mask = plan.reading_origins->vector_words; mask; mask &= mask - 1)
+      emit("  u64 " + VectorWordName(std::countr_zero(mask)) + ";\n");
     for (auto mask = plan.reading_origins->entry_indices; mask; mask &= mask - 1) {
       const auto reg = std::countr_zero(mask);
       emit("  const u64 " + EntryIndexName(reg, 64) + " = " + Reg(reg, 64) + ";\n");
@@ -4411,6 +4422,13 @@ native::Result Render(const native::StructuredFunction& function) {
               static_cast<std::size_t>(call - plan.reading_calls.data()),
               origins.output.size()});
         body += '\n';
+        if (!call->tail && origins.vector_words) {
+          const auto index = static_cast<std::size_t>(call - plan.reading_calls.data());
+          for (auto mask = origins.vector_words & origins.vector_refresh[index]; mask; mask &= mask - 1) {
+            const auto reg = std::countr_zero(mask);
+            emit_copy(VectorWordName(reg), ReadBits(native::RegisterView::kVectorLow, reg, 64));
+          }
+        }
         if (!call->tail && !plan.scalars.bindings.empty()) {
           const auto& observation = plan.scalars.bindings[i];
           if (observation.call_result_bits && observation.destination)

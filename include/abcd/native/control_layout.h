@@ -607,6 +607,17 @@ struct ReadingOrigins {
   std::vector<LocalArgument> producers{};
   // Physical instruction order, valid only for the current lexical layout.
   std::vector<LocalArgument> join_reads{};
+  // Low 64-bit vector values observed at ordinary memory transfers.
+  // Only this exact transfer shape can define or consume a named value.
+  static std::uint32_t VectorWord(const Operation& op) {
+    return op.data_view == RegisterView::kVectorLow && op.dst < 32 &&
+           op.bits == 64 && op.memory.bits == 64 && op.PlainVectorTransfer() &&
+           !op.memory.stack && !op.memory.pair && !op.memory.discard_result &&
+           op.memory.layout == StructureLayout::kNone && op.memory.mode == AddressMode::kOffset
+               ? 1u << op.dst : 0u;
+  }
+  std::uint32_t vector_words = 0;
+  std::vector<std::uint32_t> vector_refresh{};  // parallel to reading_calls when needed
   std::uint32_t entry_indices = 0;
   // One mask per log2 byte stride. Multiple widths may alias the same base.
   std::array<std::uint32_t, 4> entry_arrays{};

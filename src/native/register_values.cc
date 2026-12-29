@@ -4823,6 +4823,68 @@ static bool ValidCallShape(const ScalarCall& call, const RegisterRoles& roles,
          (roles.size == 32 || !(outputs >> roles.size));
 }
 
+// A named store needs a reaching load on every path. Calls refresh the
+// observation from the actual normal response, never from ABI assumptions.
+// Meet all candidates together using the sealed block graph.
+static std::uint32_t ReadingVectorWords(const Flow& flow, const ControlLayout& layout,
+                                        std::uint32_t candidates) {
+  struct State {
+    std::uint32_t available = 0;  // defined on every incoming path
+    std::uint32_t pending = 0;    // possibly supplied by a normal return
+    std::uint32_t site = absent;  // unique pending call, or mixed
+    bool operator==(const State&) const = default;
+  };
+  const auto calls = layout.reading_calls;
+  auto& refresh = layout.reading_origins->vector_refresh;
+  refresh.assign(calls.size(), 0);
+  std::uint32_t mixed = 0;
+  auto join = [](State& prior, State incoming) -> JoinResult {
+    const auto old = prior;
+    prior.available &= incoming.available;
+    if (!prior.pending) prior.site = incoming.site;
+    else if (incoming.pending && prior.site != incoming.site) prior.site = absent;
+    prior.pending |= incoming.pending;
+    return {old != prior};
+  };
+  auto visit = [&](std::size_t site, const Operation& op, State& state) -> std::string_view {
+    if (op.op == Op::kCall) {
+      candidates &= state.available;
+      state.pending = state.available;
+      state.site = state.pending ? static_cast<std::uint32_t>(site) : absent;
+    } else if (op.EnvironmentTransfer() || op.SystemAccess()) {
+      state = {};
+    } else if (!op.GeneralData()) {
+      if (const auto word = ReadingOrigins::VectorWord(op)) {
+        if (op.op == Op::kLoad) {
+          state.available |= word;
+          state.pending &= ~word;
+          if (!state.pending) state.site = absent;
+        } else {
+          candidates &= state.available | ~word;
+          if (!(state.pending & candidates & word)) return {};
+          // Only a store makes the most recent response observable. A
+          // branch with several reaching calls retains every refresh.
+          if (state.site == absent) mixed |= word;
+          else {
+            const auto offset = flow.graph[state.site].Word(state.site) * 4;
+            const auto it = std::ranges::lower_bound(calls, offset, {}, &artifact::ReadingCall::offset);
+            if (it == calls.end() || it->offset != offset) candidates &= ~word;
+            else refresh[it - calls.begin()] |= word;
+          }
+        }
+      } else if (op.op != Op::kStore) {
+        // Partial writes, pair loads and other bank operations may
+        // invalidate earlier values. Do not infer disjointness here.
+        state = {};
+      }
+    }
+    return {};
+  };
+  if (detail::Propagate(flow, State{}, join, visit, artifact::Stage::kControl)) return 0;
+  if (mixed) for (auto& mask : refresh) mask |= mixed;
+  return candidates;
+}
+
 ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                            ScalarConvention convention,
                            std::span<const ScalarCall> tails,
@@ -4854,6 +4916,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   std::uint32_t copied_inputs = 0;
   std::uint32_t copied_registers = 0;
   std::uint32_t full_copies = 0, argument_sources = 0;
+  std::uint32_t vector_loads = 0, vector_stores = 0;
   std::uint32_t word_operands = 0, wide_operands = 0, stored_scalars = 0, scalar_seeds = 0;
   std::uint32_t offset_bases = 0, indexed_bases = 0;
   std::size_t last_normal_end = 0;
@@ -4965,6 +5028,11 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       if (!effect.plain_memory || !on_boundary) transfer = {};
       const auto reads = effect.Mask();
       if (layout && layout->reading_origins) {
+        if (!op.GeneralData()) {
+          const auto word = ReadingOrigins::VectorWord(op);
+          if (op.op == Op::kLoad) vector_loads |= word;
+          else vector_stores |= word;
+        }
         if (op.flags && op.bits == 64) wide_operands |= reads;
         if (op.op == Op::kStore && op.PlainFieldTransfer() && effect.left < roles.size)
           stored_scalars |= 1u << effect.left;
@@ -5115,6 +5183,8 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   std::uint32_t observations = 0, loop_seeds = 0;
   if (layout && !layout->reading_calls.empty() && layout->reading_register < roles.size &&
       layout->reading_register != roles.zero && tails.empty() && state_calls.empty()) {
+    if (layout->reading_origins && !layout->open_call_base && (vector_loads & vector_stores))
+      layout->reading_origins->vector_words = ReadingVectorWords(flow, *layout, vector_loads & vector_stores);
     const auto primary = std::uint32_t{1} << layout->reading_register;
     const auto boundary = (copied_registers & (seen_bases | stored_words)) | indirect_targets;
     // An unrelated loop after the last call cannot carry a response.

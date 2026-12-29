@@ -1669,6 +1669,11 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("update_argument", "mov w20,#11\n1: mov w1,w20\nblr x3\nadd w20,w20,#7\ncbnz w0,1b\nret") +
       Function("feedback", "1: mov w0,w3\nblr x5\nmov w3,w0\nmov w0,#0\nlsr w6,w3,#8\nand w7,w3,#127\ncbnz w6,1b\nret") +
       Function("feedback_skip", "1: mov w0,w3\nblr x5\ncbz w1,2f\nmov w3,w0\n2: lsr w6,w3,#8\nand w7,w3,#127\ncbnz w6,1b\nret") +
+      Function("vector_cycle", "ldr d8,[x2]\n1: str d8,[x4]\nblr x5\ncbnz w0,1b\nret") +
+      Function("vector_replace", "ldr d8,[x2]\nblr x5\nblr x6\nstr d8,[x4]\nret") +
+      Function("vector_choice", "ldr d8,[x2]\ncbz x1,1f\nblr x5\nb 2f\n1: blr x6\n2: str d8,[x4]\nret") +
+      Function("vector_skip", "cbz w1,1f\nldr d8,[x2]\n1: str d8,[x4]\nblr x5\nret") +
+      Function("vector_overwrite", "ldr d8,[x2]\nldr s8,[x3]\nstr d8,[x4]\nblr x5\nret") +
       Function("flag_cycle", "mov w24,#5\n1: blr x5\nsubs w24,w24,#1\nb.ne 1b\nret") +
       Function("scalar_cycle", "mov w20,w1\nmov w21,w2\nmov w22,#99\n1: cmp x20,x0\nb.eq 2f\nadd x0,x21,x6\nstr x22,[x7]\nblr x5\nb 1b\n2: ret") +
       Function("word_seed", "mov w20,w1\n1: add w0,w20,w2\nblr x3\nsub w4,w0,w20\ncbnz w4,1b\nmov x0,x20\nret") +
@@ -2545,6 +2550,69 @@ int main() { run({}); calls = 0; bypass = true; run({}); return exits != 2; }
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "feedback.cc", "-o", "feedback.o"});
   RunChecked({compiler, "feedback.o", "-o", "feedback"});
   RunChecked({"./feedback"});
+  const auto vector_replaced = read_view("vector_replace");
+  const auto vector_refresh = "packed_v8 = s.vectors[8][0];";
+  Require(vector_replaced.find(vector_refresh) != string::npos &&
+          vector_replaced.find(vector_refresh) > vector_replaced.rfind("normal_return_of("), vector_replaced);
+  const auto choice = read_view("vector_choice");
+  Require(choice.find(vector_refresh) < choice.rfind("normal_return_of(") &&
+          choice.rfind(vector_refresh) > choice.rfind("normal_return_of("), choice);
+  const auto vector_cycle = read_view("vector_cycle");
+  Require(vector_cycle.find("packed_v8 = s.load_le<64>") != string::npos &&
+          vector_cycle.find("packed_v8 = s.vectors[8][0];") != string::npos, vector_cycle);
+  for (auto name : {"vector_skip", "vector_overwrite"}) {
+    const auto raw = read_view(name);
+    Require(raw.find("packed_v8") == string::npos, raw);
+  }
+  Write("vector_cycle.cc", R"(
+#include <array>
+using u64 = unsigned long long;
+using u32 = unsigned;
+unsigned loads, stores, calls, exits, mode;
+struct State {
+  u64 x0{}, x2{8}, x4{16}, x5{7}, x30{13};
+  std::array<u64,2> vectors[32]{};
+  template<unsigned Bits> u64 load_le(u64 address, bool stack, bool tag) {
+    if (Bits != 64 || address != 8 || stack || !tag || loads++) throw 1;
+    if (mode == 1) throw 11;
+    return 0x123456789ull;
+  }
+  template<unsigned Bits> void store_le(u64 address, u64 data, bool stack, bool tag) {
+    if (Bits != 64 || address != 16 || stack || !tag || calls != stores ||
+        data != (stores ? 0xabcdef123ull : 0x123456789ull)) throw 2;
+    ++stores;
+  }
+};
+State normal_return_of(u64 target, State s, unsigned at) {
+  if (target != 7 || at != 8 || calls >= 2 || stores != calls + 1 ||
+      s.vectors[8][1] != (calls ? 19 : 0)) throw 3;
+  if (mode == 2) throw 12;
+  s.vectors[8] = {0xabcdef123ull, 19};
+  s.x0 = ++calls == 1;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (target != 13 || calls != 2 || s.vectors[8][1] != 19) throw 4;
+  ++exits;
+}
+void run(State s) {
+  unsigned site;
+)" + vector_cycle + R"(
+}
+int main() {
+  for (; mode < 3; ++mode) {
+    loads = stores = calls = exits = 0;
+    State s;
+    s.vectors[8][1] = 37;
+    try { run(s); if (mode) return 1; }
+    catch (int e) { if (!mode || e != 10 + mode) return 2; }
+    if (loads != 1 || exits != !mode || stores != (mode ? mode - 1 : 2)) return 3;
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "vector_cycle.cc", "-o", "vector_cycle.o"});
+  RunChecked({compiler, "vector_cycle.o", "-o", "vector_cycle"});
+  RunChecked({"./vector_cycle"});
   const auto countdown = read_view("flag_cycle");
   Require(countdown.find("x24_after_call2 = s.x24;") != string::npos &&
           countdown.find("sub_flags(s, u32(x24_after_call2), 1u)") != string::npos &&
