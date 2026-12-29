@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <functional>
+
 #include "abcd/artifact/frontend.h"
 
 namespace abcd::artifact {
@@ -12,6 +14,12 @@ struct BindingDescription {
   bool conflicting = false;
 };
 BindingDescription DescribeBinding(const ReadingCall& call);
+
+// Visit only ordinary transfers in a partial reading. Null denotes a gap.
+// Returned routes borrow the image and cannot authorize exception handling.
+void DescribeCandidateRoutes(
+    const CallSummary& summary, const ExceptionLayout& layout,
+    const std::function<void(std::size_t, const ExceptionRoute*)>& visit);
 
 // A file table suggests guard arms, never a resolved target. The prefix
 // identifies the first request only. Later requests must test the register too.

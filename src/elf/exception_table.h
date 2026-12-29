@@ -131,7 +131,7 @@ artifact::ExceptionTable CallSiteTable(artifact::Bytes bytes,
   bytes = bytes.subspan(2);
   unsigned width = 0;
   if (encoding != 255) {
-    if (encoding == 0)
+    if (encoding == 0 || encoding == 0x1c || encoding == 0x9c)
       width = 8;
     else if (encoding == 0x1b || encoding == 0x9b)
       width = 4;

@@ -1191,6 +1191,8 @@ struct Parser {
       bool relative_table;
       std::optional<U64> personality;
       Bytes initial;
+      bool indirect = false;
+      bool key_b = false;
     };
     // Decode only v1 records with one-byte alignment factors and LR 30.
     // AADWARF64 'B' has no payload. It changes the return-address key,
@@ -1243,10 +1245,14 @@ struct Parser {
       // Other fixed-width bases can establish the extent only. Preserve
       // the unresolved language table without treating it as PC-relative.
       FrameFormat format{true, width, lsda == 0x1b || lsda == 0x1c, {}, {}};
-      if (key_b || size != 7 || personality != 0x1b || lsda != 0x1b) return format;
+      if (!format.relative_table || ((personality & 0x7f) != 0x1b &&
+                                     (personality & 0x7f) != 0x1c)) return format;
+      format.indirect = (personality & 0x80) != 0;
+      format.key_b = key_b;
       const auto field = cursor + 1;
-      if (r.Word(field)) format.personality = relative(va + (field - p), field);
-      if (code_align == 4 && data_align == 0x78)
+      const auto bytes = pointer_width(personality);
+      if (r.Get(field, bytes)) format.personality = relative(va + (field - p), field, bytes);
+      if (!key_b && code_align == 4 && data_align == 0x78)
         format.initial = r.Range(cursor + size, end - cursor - size);
       return format;
     };
@@ -1341,45 +1347,82 @@ struct Parser {
           (s.file >= file + size || s.file + s.size <= file))
         language = &s;
     }
+    // An implicit landing base makes offsets relative to each function.
+    // Decode shared syntax once per binding and check the required extent
+    // separately for each owner. Multiple owners never establish a proof.
+    struct SharedLayout {
+      U64 minimum_span = 0;
+      std::shared_ptr<const artifact::ExceptionLayout> layout;
+    };
+    std::map<std::tuple<U64, U64, bool>, SharedLayout> layouts;
     auto cleanup = [&](const FrameRange& range) -> artifact::ExceptionTable {
       if (!language || !range.format->personality || !range.table) return {};
       const auto personality = *range.format->personality;
-      auto section_it = executable.upper_bound(personality);
-      if (section_it == executable.begin()) return {};
-      const auto [address, id] = *std::prev(section_it);
-      auto handler = definitions.find({id, personality - address});
-      if (handler == definitions.end() || handler->second.preemptible ||
-          UsesVariantPcs(id, personality) || handler->second.conflict || !handler->second.size ||
-          handler->second.name != "__gxx_personality_v0" ||
-          Code(personality, handler->second.size).empty())
-        return {};
+      if (range.format->indirect) {
+        // The slot is observable metadata, not a resolved implementation.
+        if (personality % 8 || !FileOffset(personality, 8, 4)) return {};
+      } else {
+        auto section_it = executable.upper_bound(personality);
+        if (section_it == executable.begin()) return {};
+        const auto [address, id] = *std::prev(section_it);
+        auto handler = definitions.find({id, personality - address});
+        if (handler == definitions.end() || handler->second.preemptible ||
+            UsesVariantPcs(id, personality) || handler->second.conflict || !handler->second.size ||
+            handler->second.name != "__gxx_personality_v0" ||
+            Code(personality, handler->second.size).empty())
+          return {};
+      }
       const auto start_address = *range.table;
       auto limit = language->addr + language->size;
       if (start_address < language->addr || start_address >= limit) return {};
       auto boundary = boundaries.find(start_address);
-      if (boundary->second != 1) return {};
+      SharedLayout* shared = nullptr;
+      if (boundary->second != 1) {
+        auto [it, added] = layouts.try_emplace(
+            std::tuple{start_address, personality, range.format->indirect});
+        shared = &it->second;
+        if (!added) {
+          artifact::ExceptionTable result;
+          if (range.span >= shared->minimum_span) result.candidate = shared->layout;
+          return result;
+        }
+      }
       if (++boundary != boundaries.end())
         limit = std::min(limit, boundary->first);
       const auto file_start = language->file + (start_address - language->addr);
       auto read_type = [&](artifact::ExceptionAction& item, U64 offset,
                            unsigned encoding) {
         const auto at = file_start + offset;
-        const auto raw = r.Get(at, encoding ? 4 : 8);
+        const auto width = (encoding & 0x7f) == 0x1b ? 4u : 8u;
+        const auto raw = r.Get(at, width);
         // A null encoded pointer is catch-all even for PC-relative encodings.
         if (!raw) {
           item.kind = artifact::HandlerKind::kCatchAll;
           return true;
         }
-        const auto target = encoding ? relative(start_address + offset, at)
+        const auto target = encoding ? relative(start_address + offset, at, width)
                                      : std::optional<U64>{raw};
         if (!target || !*target) return false;
-        item.kind = encoding == 0x9b ? artifact::HandlerKind::kIndirect
+        item.kind = (encoding & 0x80) ? artifact::HandlerKind::kIndirect
                                      : artifact::HandlerKind::kDirect;
         item.address = *target;
         return true;
       };
       auto table = detail::CallSiteTable(
-          r.Range(file_start, limit - start_address), range.span, read_type);
+          r.Range(file_start, limit - start_address), shared ? INT32_MAX : range.span, read_type);
+      if (table.verified && (shared || range.format->indirect || range.format->key_b)) {
+        artifact::ExceptionTable unresolved;
+        unresolved.candidate = std::make_shared<const artifact::ExceptionLayout>(
+            artifact::ExceptionLayout{personality, range.format->indirect,
+                                      std::move(table.routes), std::move(table.actions)});
+        if (shared) {
+          shared->layout = unresolved.candidate;
+          for (const auto& route : shared->layout->routes)
+            shared->minimum_span = std::max({shared->minimum_span, route.end, route.target + 1});
+          if (range.span < shared->minimum_span) return {};
+        }
+        return unresolved;
+      }
       if (table.verified)
         table.frames = detail::UnwindRows(
             range.format->initial, range.instructions, range.span, r.big);
@@ -1627,7 +1670,7 @@ struct Parser {
       if (!exception_tables.empty()) {
         if (auto table = exception_tables.find(key);
             table != exception_tables.end()) {
-          if (!f.embedded_data.empty()) table->second.verified = false;
+          if (!f.embedded_data.empty()) table->second = {};
           f.exceptions = std::make_shared<const artifact::ExceptionTable>(
               std::move(table->second));
         }

@@ -18,6 +18,17 @@
 #include "scalar_transfer.h"
 
 namespace abcd::artifact {
+void DescribeCandidateRoutes(
+    const CallSummary& summary, const ExceptionLayout& layout,
+    const std::function<void(std::size_t, const ExceptionRoute*)>& visit) {
+  if (!summary.decoded || !summary.reading_omits_handlers) return;
+  ir::ExceptionRouteCursor<ExceptionRoute> routes(layout.routes);
+  for (std::size_t i = 0; i < summary.calls.size(); ++i) {
+    const auto& call = summary.calls[i];
+    if (!call.tail) visit(i, routes.Find(call.offset));
+  }
+}
+
 BindingDescription DescribeBinding(const ReadingCall& call) {
   const auto facts = native::ProjectBinding(call);
   if (!facts) return {"unknown", "unknown", "unknown", "conflict", "unknown", "unknown", true};

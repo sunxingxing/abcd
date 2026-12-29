@@ -97,11 +97,20 @@ struct FrameRow {
   std::int64_t displacement;
   std::vector<FrameSave> saves;
 };
+// Bounded table syntax for readers only. Its handler binding or frame
+// contract is unresolved. Never feed these offsets to executable routing.
+struct ExceptionLayout {
+  std::uint64_t personality_address;
+  bool indirect;
+  std::vector<ExceptionRoute> routes;
+  std::vector<ExceptionAction> actions;
+};
 struct ExceptionTable {
   std::vector<ExceptionRoute> routes;
   bool verified = false;
   std::vector<FrameRow> frames{};
   std::vector<ExceptionAction> actions{};
+  std::shared_ptr<const ExceptionLayout> candidate{};
   bool RequiresMatching(const ExceptionRoute& route) const {
     return route.action && actions[route.action - 1].requires_matching;
   }

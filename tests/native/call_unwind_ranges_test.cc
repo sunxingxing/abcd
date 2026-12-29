@@ -80,8 +80,9 @@ string SiteProgram(const Site& site) {
   const string personality = name == "unknown" ? "other_personality" : "__gxx_personality_v0";
   string program = ".text\n.global _start\n.type _start,%function\n_start:\n.cfi_startproc\n";
   if (name.starts_with("key_b")) program += ".cfi_b_key_frame\n";
-  const string encoding = name == "key_b_wide" ? "0x1c" : "0x1b";
-  program += ".cfi_personality " + encoding + "," + personality +
+  const bool indirect = name.starts_with("indirect_");
+  const string encoding = name.ends_with("_wide") || indirect ? "0x1c" : "0x1b";
+  program += ".cfi_personality " + (indirect ? "0x9c,.Lslot" : encoding + "," + personality) +
              "\n.cfi_lsda " + encoding + ",.Ltable\n";
   const bool pair = name == "frame_pair" || name == "frame_swap";
   if (name == "tail") {
@@ -124,13 +125,48 @@ string SiteProgram(const Site& site) {
   program += personality + ":\n";
   if (name == "variant_alias") program += ".type alias,%function\n.variant_pcs alias\nalias:\n";
   program += "ret\n.size " + personality + ",.-" + personality + "\n";
-  program += ".section .gcc_except_table,\"a\",%progbits\n.Ltable:\n.byte 255,255,1\n.byte ";
+  if (indirect)
+    program += ".data\n.balign 8\n.Lslot:\n.xword __gxx_personality_v0\n";
+  program += ".section .gcc_except_table,\"a\",%progbits\n.Ltable:\n";
+  program += name == "indirect_typed" ? ".byte 255,156,16,1\n.byte " : ".byte 255,255,1\n.byte ";
   program += std::to_string(site.data.size());
   for (auto byte : site.data) program += "," + std::to_string(byte);
+  if (name == "indirect_typed") program += "\n.byte 1,0\n.xword .Lslot - .";
   return program + "\n";
 }
 
+void SharedLayout(const Tools& tools, bool big) {
+  const string path = big ? "shared-be" : "shared-le";
+  string program = ".text\n.global _start\n";
+  // The middle owner ends exactly at the landing offset. It must neither
+  // inherit the first owner's candidate nor invalidate the last owner's.
+  for (string name : {"_start", "short_owner", "other_owner"}) {
+    program += ".type " + name + ",%function\n" + name + ":\n.cfi_startproc\n"
+               ".cfi_personality 0x1b,__gxx_personality_v0\n.cfi_lsda 0x1b,.Ltable\n"
+               "str x30,[sp,#-16]!\nbl helper\nldr x30,[sp],#16\nret\n";
+    if (name != "short_owner") program += "ldr x30,[sp],#16\nret\n";
+    program += ".cfi_endproc\n.size " + name + ",.-" + name + "\n";
+  }
+  program += ".type helper,%function\nhelper: ret\n.size helper,.-helper\n"
+             ".type __gxx_personality_v0,%function\n__gxx_personality_v0: ret\n"
+             ".size __gxx_personality_v0,.-__gxx_personality_v0\n"
+             ".section .gcc_except_table,\"a\",%progbits\n.Ltable: .byte 255,255,1,4,4,4,16,0\n";
+  Build(path, program, path, big, true, false);
+  const auto rows = Export(tools, path, path + "-out", 3);
+  unsigned checked = 0;
+  for (const auto& row : rows) {
+    const auto& name = row.at("symbol");
+    if (name != "_start" && name != "short_owner" && name != "other_owner") continue;
+    const auto& edge = row.at("reading").at("calls").at(0);
+    Require(row.at("refused") == string(invalid) && !row.contains("open_adapter") &&
+            edge.contains("candidate_exception_route") == (name != "short_owner"), row.dump());
+    ++checked;
+  }
+  Require(checked == 3, rows.dump());
+}
+
 void ExceptionSites(const Tools& tools, bool big) {
+  SharedLayout(tools, big);
   const Site cases[]{
       {"protected", {4, 4, 16, 0}, {}},
       {"inside", {0, 8, 16, 0}, {}},
@@ -165,6 +201,11 @@ void ExceptionSites(const Tools& tools, bool big) {
       {"variant_alias", {4, 4, 16, 0}, invalid},
       {"key_b", {4, 4, 16, 0}, invalid},
       {"key_b_wide", {4, 4, 16, 0}, invalid},
+      {"direct_wide", {4, 4, 16, 0}, {}},
+      {"indirect_typed", {4, 4, 16, 1}, invalid},
+      {"indirect_gap", {0, 4, 16, 0}, invalid},
+      {"indirect_zero", {4, 4, 0, 0}, invalid},
+      {"indirect_bad", {4, 4, 16}, invalid},
       {"tail", {4, 4, 16, 0}, {}},
   };
   for (const auto& site : cases) {
@@ -180,6 +221,33 @@ void ExceptionSites(const Tools& tools, bool big) {
             path + ": " + rows.dump());
     if (site.reason.empty()) {
       Require(root->contains("source") && !root->contains("reading"), root->dump());
+    } else if (site.name.starts_with("indirect_") || site.name.starts_with("key_b")) {
+      const auto& view = root->at("reading");
+      const auto& boundary = view.at("exception_boundary");
+      const auto& edge = view.at("calls").at(0);
+      Require(!root->contains("open_adapter") && root->at("recovery_level") == "partial" &&
+              !root->at("call_summary").at("calls").at(0).contains("candidate_exception_route"),
+              root->dump());
+      if (site.name == "indirect_bad") {
+        Require(!boundary.contains("candidate_layout") && !edge.contains("candidate_exception_route"),
+                root->dump());
+      } else {
+        const auto& layout = boundary.at("candidate_layout");
+        const auto& hint = edge.at("candidate_exception_route");
+        Require(layout.at("verified") == false &&
+                layout.contains(site.name.starts_with("key_b") ? "personality_va" : "personality_slot_va"),
+                root->dump());
+        if (site.name == "indirect_gap")
+          Require(hint.at("coverage") == "gap" && !hint.contains("landing_offset"), root->dump());
+        else if (site.name == "indirect_zero")
+          Require(hint.at("no_local_landing") == true && !hint.contains("landing_offset"), root->dump());
+        else {
+          const auto text = cli_fixture::Read(std::filesystem::path(path + "-out") /
+                                              view.at("path").get<string>());
+          Require(hint.at("landing_offset") == 16 &&
+                  text.find("Call +4 has candidate landing +16") != string::npos, root->dump());
+        }
+      }
     } else if (site.name == "load" || site.name == "unknown" || site.name == "frame_missing") {
       // A rejected cleanup, missing frame or unknown personality cannot
       // turn the landing's copy of the epilogue into a second normal exit.

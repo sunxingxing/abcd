@@ -752,6 +752,15 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
   if (reading.contains("exception_boundary"))
     out << "// Partial normal paths only. Stop on a throw or fault.\n"
            "// Handler selection, cleanup and resumption are not shown.\n";
+  if (reading.contains("exception_boundary") &&
+      reading.at("exception_boundary").contains("candidate_layout")) {
+    for (const auto& edge : reading.at("calls")) {
+      const auto route = edge.find("candidate_exception_route");
+      if (route != edge.end() && route->contains("landing_offset"))
+        out << "// Call +" << edge.at("byte_offset") << " has candidate landing +"
+            << route->at("landing_offset") << " (unverified table, function-relative bytes).\n";
+    }
+  }
   if (reading.contains("instruction_boundaries")) {
     for (const auto& stop : reading.at("instruction_boundaries")) {
       out << "// +" << stop.at("byte_offset") << (stop.contains("taken_displacement")
@@ -1512,10 +1521,30 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 row["reading"]["environment_boundary"] = {
                     {"resume", "next_instruction_only"}, {"state", "unconstrained"},
                     {"on_other_completion", "stop"}};
-              if (summary.reading_omits_handlers)
-                row["reading"]["exception_boundary"] = {
-                    {"scope", "normal_paths_only"}, {"on_throw_or_fault", "stop"},
-                    {"handlers", "not_projected"}};
+              if (summary.reading_omits_handlers) {
+                auto& view = row["reading"];
+                auto& boundary = view["exception_boundary"];
+                boundary = {{"scope", "normal_paths_only"}, {"on_throw_or_fault", "stop"},
+                            {"handlers", "not_projected"}};
+                if (f.exceptions && f.exceptions->candidate) {
+                  const auto& layout = *f.exceptions->candidate;
+                  boundary["candidate_layout"] = {
+                      {"verified", false},
+                      {layout.indirect ? "personality_slot_va" : "personality_va",
+                       layout.personality_address}};
+                  auto describe = [&](std::size_t index, const artifact::ExceptionRoute* route) {
+                    auto& hint = view.at("calls").at(index)["candidate_exception_route"];
+                    if (!route) {
+                      hint = {{"coverage", "gap"}};
+                      return;
+                    }
+                    hint = {{"coverage", "covered"}, {"begin", route->begin}, {"end", route->end}};
+                    if (route->target) hint["landing_offset"] = route->target;
+                    else hint["no_local_landing"] = true;
+                  };
+                  artifact::DescribeCandidateRoutes(summary, layout, describe);
+                }
+              }
               if (summary.incomplete_continuation)
                 row["reading"]["incomplete_before"] = f.code.size();
               if (!facts.reading_stops.empty()) {
