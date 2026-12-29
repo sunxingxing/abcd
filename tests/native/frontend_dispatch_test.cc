@@ -1803,6 +1803,10 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("reply_reverse", "blr x3\nsub x4,x19,x0\nret") +
       Function("reply_replaced", "blr x3\nmov x19,x5\nsub x4,x19,x0\nret") +
       Function("reply_pair_bypass", "cbz x5,1f\nblr x3\n1: sub x4,x19,x0\nret") +
+      Function("reply_narrow", "blr x3\nmov w8,w0\nmov x0,#5\nstr w8,[x2,#4]\n"
+               "blr x3\nadd w9,w0,#3\nstr w9,[sp,#8]\nstr x0,[sp,#16]\nret") +
+      Function("reply_narrow_kill", "blr x3\nmov w8,w0\nmov w8,#4\nstr w8,[x2]\nret") +
+      Function("reply_narrow_join", "blr x3\ncbz x1,1f\nmov w8,w0\nb 2f\n1: mov w8,#4\n2: str w8,[x2]\nret") +
       Function("reply_store", "blr x3\nldr x8,[sp,#8]\nstr w0,[x8,#4]\nret") +
       Function("reply_store_kill", "blr x3\nmov w0,w5\nstr w0,[x8,#4]\nret") +
       Function("reply_store_join", "cbz x5,1f\nblr x3\n1: str w0,[x8,#4]\nret") +
@@ -3512,6 +3516,65 @@ int main() {
   Require(shared_shift.find("15ull ^ s.x1") != string::npos &&
           shared_shift.find("value2 & s.x2") != string::npos &&
           shared_shift.find("value3 & 63") != string::npos, shared_shift);
+  const auto narrowed = read_view("reply_narrow");
+  Require(narrowed.find("value2 = u32(x0_after_call1)") != string::npos &&
+          narrowed.find("+ 4ull, value2,") != string::npos &&
+          narrowed.find("u32(x0_after_call5) + 3u") != string::npos &&
+          narrowed.find("+ 16ull, x0_after_call5,") != string::npos, narrowed);
+  for (auto name : {"reply_narrow_kill", "reply_narrow_join"}) {
+    const auto text = read_view(name);
+    Require(text.find("store_le<32>(s.x2, u32(x0_after_call1)") == string::npos &&
+            text.find("store_le<32>(s.x2, value3,") == string::npos, text);
+  }
+  Write("reply_narrow.cc", R"(
+using u32 = unsigned;
+using u64 = unsigned long long;
+static unsigned step;
+static bool stop;
+struct State {
+  u64 x0=0,x2=100,x3=7,x8=~0ull,x9=~0ull,x30=11,sp=128;
+  template<unsigned bits> void store_le(u64 at, u64 value, bool stack, bool tagged) {
+    if (stack == tagged || stack != (step > 1)) throw 1;
+    if (step == 1 && bits == 32 && at == 204 && value == 42 && x0 == 5 && x8 == 42) {}
+    else if (step == 3 && bits == 32 && at == 264 && value == 1 && x9 == 1) {}
+    else if (step == 4 && bits == 64 && at == 272 && value == 0x1fffffffeull) {}
+    else throw 2;
+    ++step;
+  }
+};
+State normal_return_of(u64 target, State s, unsigned site) {
+  if (target != 7) throw 3;
+  if (step == 0 && site == 0) {
+    s.x0 = 0x20000002aull;
+    s.x2 = 200;
+  } else if (step == 2 && site == 16 && s.x0 == 5 && s.x8 == 42) {
+    if (stop) throw 7;
+    s.x0 = 0x1fffffffeull;
+    s.sp = 256;
+  } else throw 4;
+  ++step;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (step++ != 5 || target != 11 || s.x0 != 0x1fffffffeull) throw 5;
+}
+void run(State s) {
+  unsigned site;
+)" + narrowed + R"(
+}
+int main() {
+  run({});
+  if (step != 6) return 1;
+  step = 0;
+  stop = true;
+  try { run({}); }
+  catch (int error) { return error != 7 || step != 2; }
+  return 2;
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "reply_narrow.cc", "-o", "reply_narrow.o"});
+  RunChecked({compiler, "reply_narrow.o", "-o", "reply_narrow"});
+  RunChecked({"./reply_narrow"});
   const auto stored_reply = read_view("reply_store");
   Require(stored_reply.find("+ 4ull, u32(x0_after_call1)") != string::npos, stored_reply);
   for (auto name : {"reply_store_kill", "reply_store_join"})

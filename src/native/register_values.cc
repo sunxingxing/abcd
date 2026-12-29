@@ -3595,16 +3595,16 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
               can_initialize();
         }
       }
-      // A write through a pointer publishes the normal-edge observation
-      // even if it has no second reader. Match the stored value, never
-      // the address or another register sampled at the same call.
+      // A store publishes its reaching value, including an observation
+      // narrowed or transformed before the write. Match the definition,
+      // never the register number or a snapshot from another return.
       bool response_store = false;
       if (origins && op.op == Op::kStore && op.PlainScalarTransfer() &&
           binding.left > zero && !layout->open_call_base) {
         if (const auto* source = direct_definition(binding.left)) {
           const auto& producer = *flow_.graph[info[binding.left].first].operation;
           if (source->call_result_bits) {
-            response_store = !op.memory.stack && can_initialize();
+            response_store = can_initialize();
           } else if (producer.ScalarOffsetRead()) {
             // SSA identifies the value, independent of either address
             // class. Even identical offsets can straddle an aliasing write.
@@ -3620,9 +3620,18 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
               const auto* definition = direct_definition(input);
               if (!definition) continue;
               const auto& operand = *flow_.graph[info[input].first].operation;
-              if (!(operand.ScalarOffsetRead() || operand.flags) || !can_initialize()) continue;
-              if (operand.flags) name_flag_result(input, *definition);
-              else name_input(input);
+              if (!(operand.ScalarOffsetRead() || operand.flags || definition->call_result_bits) ||
+                  !can_initialize()) continue;
+              if (definition->call_result_bits) {
+                // The normal edge already supplied the register. Give its
+                // value a name without publishing a new architectural write.
+                auto& result = web(input);
+                if (result.storage == Storage::kState) result.storage = Storage::kMirrored;
+              } else if (operand.flags) {
+                name_flag_result(input, *definition);
+              } else {
+                name_input(input);
+              }
               name_input(binding.left);
               if (!producer.immediate && source->right > zero && direct_definition(source->right) &&
                   flow_.graph[info[source->right].first].operation->op == Op::kConstant)
