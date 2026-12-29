@@ -32,12 +32,24 @@ inline void DescribeCandidateRoutes(
 // identifies the first request only. Later requests must test the register too.
 bool IsOpenTableCall(const CallSummary& summary, const EntryStop& stop);
 
+// Candidates may come from a prefix. Only a separately recovered body
+// testing this same dynamic request on every visit can use them.
+struct DispatchSite {
+  std::size_t offset;
+  unsigned target_register;
+
+  bool Accepts(const GuardedDispatch& body) const {
+    return !body.exhaustive && body.offset == offset && body.target_register == target_register;
+  }
+};
+
 // Index into the same immutable summary. A prefix ends at its first transfer
 // and says nothing about subsequent visits to that instruction.
 struct CallbackSite {
   std::size_t index;
   unsigned argument;
   bool prefix_only;
+  DispatchSite request;
 };
 std::optional<CallbackSite> BindCallbackSite(const CallSummary& summary, const Failure& failure,
                                              std::span<const EntryStop> stops);

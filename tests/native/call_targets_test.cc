@@ -500,6 +500,13 @@ void SealedReads(const Tools& tools, bool big) {
 // selects the loaded address, even when the index hasn't changed.
 void ReplayTable(const Tools& tools, bool big, const string& output,
                  const std::map<string, Json>& rows, const Json& table) {
+  const auto& loop = rows.at("changing_target");
+  Require(loop.at("callback_projection").at("origin_scope") == "entry_prefix" &&
+          !loop.contains("indirect_call_origin") && !loop.contains("source"), loop.dump());
+  const auto& dynamic = loop.at("guarded_dispatch");
+  Require(dynamic.at("offset") == 8 && dynamic.at("target_register") == 9 &&
+          dynamic.at("unknown_target") == "incomplete_before" && dynamic.at("targets").size() == 1,
+          dynamic.dump());
   const auto& guard = rows.at("call_table").at("guarded_dispatch");
   const auto base = table.at("base_va").get<std::uint64_t>();
   const auto code = cli_fixture::Read(fs::path(output) / guard.at("path").get<string>());
@@ -511,6 +518,9 @@ void ReplayTable(const Tools& tools, bool big, const string& output,
        << "struct State : RegisterState { unsigned stop = ~0u;"
           " void incomplete_before(unsigned at) { stop = at; } };\n"
        << "void invoke(State& s) {\n" << code << "\n}\n"
+       << "void changing(State& s) {\n"
+       << cli_fixture::Read(fs::path(output) / dynamic.at("path").get<string>()) << "\n}\n"
+       << "constexpr u64 next_pc = " << loop.at("va") << "ull + 12;\n"
        << "constexpr bool big = " << big << ";\n"
        << "constexpr u64 table = " << base << ", first = " << rows.at("first_target").at("va")
        << ", second = " << rows.at("second_target").at("va") << ";\n"
@@ -519,6 +529,16 @@ int main() {
   static State s;
   s.write<32, big>(16, 10, false, true);
   s.write<32, big>(20, 30, false, true);
+  // Only the first request reads the entry argument.
+  s.x0 = 16;
+  s.x2 = first;
+  s.accesses = 0;
+  changing(s);
+  if (s.stop != 8 || s.x9 != 10 || s.x0 != 10 || s.x30 != next_pc ||
+      s.sp != 112 || s.accesses != 3) return 6;
+  s.stop = ~0u;
+  s.sp = 128;
+  s.x30 = 30;
   for (auto target : {first, second, 0ull}) {
     s.write<64, big>(table, target, false, true);
     s.x0 = 16;
@@ -563,6 +583,9 @@ void CallbackArguments(const Tools& tools, bool big) {
       Function("pass_filtered", "adr x2,write_only\nbl filtered\nadr x2,broken_direct\nbl filtered\n"
                                 "adr x2,first_target\nbl filtered\nadr x2,write_only\nbl filtered\nret") +
       Function("repeat_input", "mov x9,x2\n1: blr x9\ncbnz x0,1b\nblr x3\nret") +
+      Function("changing_target", "stp x29,x30,[sp,#-16]!\nmov x9,x2\n1: blr x9\nmov x9,x0\n"
+                                  "cbnz x0,1b\nldp x29,x30,[sp],#16\nret") +
+      Function("pass_changing", "adr x2,first_target\nbl changing_target\nret") +
       Function("pass_repeat", "adr x2,first_target\nadr x3,second_target\nbl repeat_input\nret") +
       Function("no_prefix", "1: blr x2\ncbnz x0,1b\nblr x3\nret") +
       Function("pass_no_prefix", "adr x2,first_target\nbl no_prefix\nret") +

@@ -1231,8 +1231,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         std::map<artifact::DispatchTableKey, TableGroup> dispatch_ids;
         auto dispatch_tables = Json::array();
         struct TableCall {
-          std::size_t receiver, offset, group;
-          unsigned target_register;
+          std::size_t receiver, group;
+          artifact::DispatchSite request;
           std::uint64_t address;
           std::optional<std::uint64_t> upper;
         };
@@ -1851,7 +1851,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                         if (call && !window && !key->bias_alignment && key->stride == 8 &&
                             !callback_inputs.contains(entries.size()) &&
                             artifact::IsOpenTableCall(summary, stop))
-                          table_calls.push_back({entries.size(), stop.offset, group, reg.number,
+                          table_calls.push_back({entries.size(), group, {stop.offset, reg.number},
                                                  key->address, load.index_upper});
                         origin["dispatch_table"] = group;
                         header += ", dispatch table #" + std::to_string(group);
@@ -1991,8 +1991,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             targets = targets.first(static_cast<std::size_t>(*site.upper) + 1);
           if (targets.empty()) continue;
           auto body = backend.RecoverDispatch(site.receiver, targets, checked_entries);
-          if (!body || body->offset != site.offset || body->target_register != site.target_register ||
-              body->exhaustive) continue;
+          if (!body || !site.request.Accepts(*body)) continue;
           if (!write_dispatch(site.receiver, *body)) return fail("write_guarded_dispatch");
           entries.at(site.receiver)["guarded_dispatch"]["dispatch_table"] = site.group;
         }
@@ -2075,9 +2074,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             item["register_projection"] = std::move(shape);
           }
           entries.at(receiver)["callback_projection"] = std::move(item);
-          if (site.prefix_only) continue;
-          if (auto body = backend.RecoverDispatch(receiver, callbacks.Targets(receiver), checked_entries))
-            if (!write_dispatch(receiver, *body)) return fail("write_guarded_dispatch");
+          // A prefix suggests addresses only. The backend rechecks the
+          // whole body and emits a register guard at every dynamic visit.
+          auto body = backend.RecoverDispatch(receiver, callbacks.Targets(receiver), checked_entries);
+          if (body && site.request.Accepts(*body) && !write_dispatch(receiver, *body))
+            return fail("write_guarded_dispatch");
         }
         for (const auto& summary : std::move(return_uses).Finish()) {
           if (summary.target >= entries.size()) return fail("invalid_return_target");

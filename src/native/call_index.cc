@@ -89,7 +89,7 @@ std::optional<CallbackSite> BindCallbackSite(const CallSummary& summary, const F
       slot = reg->entry_register;
     }
     if (!slot) return {};
-    site = CallbackSite{i, *slot, !failure.call_origin};
+    site = CallbackSite{i, *slot, !failure.call_origin, {call.offset, *call.target_register}};
   }
   return site;
 }

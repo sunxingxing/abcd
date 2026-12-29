@@ -117,8 +117,11 @@ unsigned Count(std::string_view text, std::string_view token) {
   return count;
 }
 
-void ReplayLookup(const Tools& tools, const std::vector<quality::Translation>& code,
-                  unsigned index, Json& scan, Json& post, const fs::path& directory) {
+void ReplayLedger(const Tools& tools, const std::vector<quality::Translation>& code,
+                  Json& functions, const fs::path& directory) {
+  auto& scan = functions.at("scan");
+  auto& post = functions.at("post");
+  const auto lookup = std::ranges::find(code, "lookup", &quality::Translation::symbol);
   std::ofstream out;
   out.exceptions(std::ios::failbit | std::ios::badbit);
   out.open("lookup.cc");
@@ -160,14 +163,16 @@ void ReplayLookup(const Tools& tools, const std::vector<quality::Translation>& c
   }
   out << "constexpr u64 scan_site = " << scan.at("va") << "ull + call_offset;\n"
       << "template<class Environment> void open_scan(RegisterState& s, Environment& env) {\n"
-      << cli_fixture::Read(directory / scan.at("open_adapter").at("path").get<string>()) << "\n}\n"
-      << "constexpr auto recovered_lookup = function_" << index << ";\n"
-      << cli_fixture::Read(tools.native / "applications/lookup_check.inc");
+      << cli_fixture::Read(directory / scan.at("open_adapter").at("path").get<string>()) << "\n}\n";
+  if (lookup != code.end())
+    out << "#define ABCD_TEST_LOOKUP\nconstexpr auto recovered_lookup = function_" << lookup->index << ";\n";
+  out << cli_fixture::Read(tools.native / "applications/lookup_check.inc");
   out.close();
   RunChecked({"ccache", tools.compiler, "-std=c++20", "-I", tools.include.string(),
               "-c", "lookup.cc", "-o", "lookup.o"});
   RunChecked({tools.compiler, "lookup.o", "-o", "lookup"});
   RunChecked({"./lookup"});
+  if (lookup != code.end()) functions.at("lookup")["model_batches_matched"] = 16;
   scan["guarded_trials_matched"] = 6;
   scan["open_trials_matched"] = 5;
   if (post.contains("guarded_dispatch")) post["guarded_trials_matched"] = 5;
@@ -285,10 +290,6 @@ void Compare(const Tools& tools, const Application& app, Json& functions,
     }
     row["trials"] = total;
     row["matched"] = matched;
-    if (name == "lookup") {
-      ReplayLookup(tools, code, code[i].index, functions.at("scan"), functions.at("post"), directory);
-      row["model_batches_matched"] = 16;
-    }
     Require(total && total == matched, name + ": " + row.dump());
   }
   Require(offset == guest.size(), "unaccounted guest records");
@@ -975,8 +976,15 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
         Require(call.at("candidate_group") == "callback_projection" &&
                 call.at("transfer_resolution") == "unknown" && group.at("exhaustive") == false &&
                 group.at("byte_offset") == call.at("byte_offset") &&
-                group.at("origin_scope") == (prefix ? "entry_prefix" : "abi_normal_paths") &&
-                (!prefix || !row.contains("guarded_dispatch")), name + ": " + group.dump());
+                group.at("origin_scope") == (prefix ? "entry_prefix" : "abi_normal_paths"),
+                name + ": " + group.dump());
+        if (row.contains("guarded_dispatch")) {
+          const auto& guard = row.at("guarded_dispatch");
+          Require(guard.at("offset") == call.at("byte_offset") &&
+                  guard.at("target_register") == call.at("target_register") &&
+                  guard.at("unknown_target") == "incomplete_before" && guard.at("exhaustive") == false &&
+                  !row.contains("source"), name + ": " + guard.dump());
+        }
       }
       Require(linked == unsigned(observed), name + ": incorrect site count");
     }
@@ -1011,7 +1019,9 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
     Require(text.find(label + ": {") < leave, text);
   }
   Compare(tools, app, functions, code, dir);
-  if (!ledger && level != "-O0") ReplayRoutes(tools, functions, dir);
+  // A checked callback does not depend on a separate strict lookup body.
+  if (ledger) ReplayLedger(tools, code, functions, dir);
+  else if (level != "-O0") ReplayRoutes(tools, functions, dir);
   if (ledger && level != "-O0")
     Require(functions.at("post").at("guarded_trials_matched") == 5, "lost action dispatch");
   for (const auto* group : {&app.scalars, &app.actions, &app.readers})

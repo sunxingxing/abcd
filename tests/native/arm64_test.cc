@@ -180,6 +180,17 @@ void CallViews() {
   CHECK(!call->inputs.At(1) && !call->MatchReads(0, [](auto, auto) { return true; }));
   CHECK(!call->MatchReads(1, [](auto, Operand input) { return input.reg == 9; }));
   CHECK(call->Unresolved().ReadsTarget() && !call->Unresolved().ExactTransfer());
+  const artifact::DispatchSite request{68, 9};
+  artifact::GuardedDispatch body{"guard", 68, 9, {{1, 512}}};
+  CHECK(request.Accepts(body));
+  body.offset = 72;
+  CHECK(!request.Accepts(body));
+  body.offset = 68;
+  body.target_register = 10;
+  CHECK(!request.Accepts(body));
+  body.target_register = 9;
+  body.exhaustive = true;
+  CHECK(!request.Accepts(body));
   artifact::ReadingCall edge{68, false, 9, artifact::VirtualAddress{512}};
   const auto imported = artifact::ImportWrite{4, {2048}, 0, 8, 0};
   edge.imported = &imported;

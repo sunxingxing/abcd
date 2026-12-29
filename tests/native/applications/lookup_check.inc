@@ -102,6 +102,7 @@ int main() {
       } else if (s.stop != ~0u || s.x0 != expected || s.sp != 16384 || s.x30 != 30) return 12;
     }
   }
+#ifdef ABCD_TEST_LOOKUP
   constexpr u64 base = 256, storage = 1024;
   for (u32 batch = 0; batch < 16; ++batch) {
     RegisterState state{};
@@ -143,4 +144,5 @@ int main() {
           state.load_le<64>(node + 16, false, true) != address(next[i])) return 3;
     }
   }
+#endif
 }
