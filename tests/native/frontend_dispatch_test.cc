@@ -1662,6 +1662,7 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("length_product", "add w4,w1,w1,lsl #1\nubfiz x1,x4,#4,#32\nblr x3\nret") +
       Function("wide_product", "add x4,x1,x1,lsl #1\nlsl x1,x4,#4\nblr x3\nret") +
       Function("reply_compare", "blr x3\ncmp w21,#8\nb.hs 1f\nmov w0,w21\n1: ret") +
+      Function("guarded_update", "1: blr x3\ncbz w0,2f\nadd w20,w20,#7\nsub x21,x21,x4\ncbnz w1,1b\nret\n2: mov w1,#0\nret") +
       Function("reply_update", "1: blr x3\nadd w20,w20,#7\nsub x21,x21,x4\ncbnz w0,1b\nret") +
       Function("update_argument", "mov w20,#11\n1: mov w1,w20\nblr x3\nadd w20,w20,#7\ncbnz w0,1b\nret") +
       Function("saved_chain", "mov w19,w1\nldr x20,[x2]\nblr x3\nblr x4\nadd x0,x0,x19\nadd x0,x0,x20\neor x0,x0,x20\nret") +
@@ -2480,6 +2481,9 @@ int main() {
   RunChecked({compiler, "length.o", "-o", "length"});
   RunChecked({"./length"});
   const auto comparison = read_view("reply_compare");
+  const auto guarded = read_view("guarded_update");
+  Require(guarded.find("u32(x20_after_call1) + 7u") != string::npos &&
+          guarded.find("x21_after_call1 - s.x4") != string::npos, guarded);
   const auto update = read_view("reply_update");
   const auto carried = read_view("update_argument");
   const auto chain = read_view("saved_chain");
@@ -2618,6 +2622,44 @@ int main() {
     Require(view.find("x20_after_call") == string::npos, view);
     Require((view.find("joined_x20_") != string::npos) == (string(name) == "update_merge"), view);
   }
+  Write("guarded_update.cc", R"(
+using u32 = unsigned;
+using u64 = unsigned long long;
+struct State { u64 x0=0, x1=1, x3=7, x4=8, x20=31, x21=42, x30=9; };
+static unsigned visits, returns, mode;
+State normal_return_of(u64 target, State s, unsigned at) {
+  if (target != 7 || at != 0 || ++visits > 2) throw 1;
+  if (visits == 1) {
+    s.x0 = 1; s.x20 = ~0ull; s.x21 = 1; s.x4 = 3;
+  } else {
+    if (s.x20 != 6 || s.x21 != ~1ull) throw 2;
+    if (mode == 2) throw 3;
+    s.x0 = mode; s.x1 = 0; s.x20 = 0xabcd00000002ull; s.x21 = 81; s.x4 = 17;
+  }
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (target != 9 || visits != 2 || ++returns != 1 ||
+      s.x20 != (mode ? 9ull : 0xabcd00000002ull) || s.x21 != (mode ? 64u : 81u)) throw 4;
+  // return_to ends the current path even when nested in a loop.
+  throw 0;
+}
+void run(State s) {
+  unsigned site;
+)" + guarded + R"(
+}
+int main() {
+  for (; mode < 3; ++mode) {
+    visits = returns = 0;
+    try { run({}); return 5; } catch (int e) {
+      if (visits != 2 || (mode == 2 ? e != 3 || returns : e != 0 || returns != 1)) return 6;
+    }
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "guarded_update.cc", "-o", "guarded_update.o"});
+  RunChecked({compiler, "guarded_update.o", "-o", "guarded_update"});
+  RunChecked({"./guarded_update"});
   Write("update.cc", R"(
 using u32 = unsigned;
 using u64 = unsigned long long;

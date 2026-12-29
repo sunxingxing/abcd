@@ -3558,11 +3558,13 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           scaled_input = source.bits == 32 && (word_load || arithmetic);
         }
       }
-      // A register number is only a candidate. A normal-edge definition
-      // must reach the update directly. Mixed writers stay pinned below.
+      // A transparent Phi can separate a guarded update from its call.
+      // Follow the sealed origin, never the register number. A label may
+      // require prologue storage, but the observation stays on the normal
+      // edge. Mixed writers and unknown inputs cannot supply this proof.
       if (origins && observations && binding.left > zero && UpdatesLeftOperand(op)) {
-        const auto& input = info[binding.left];
-        if (input.auxiliary_response && !input.count && can_initialize()) {
+        const auto source = unique(components.Origin(binding.left));
+        if (source != absent && info[source].auxiliary_response) {
           web(binding.left).forwarded = true;
           // Join the *updated* value with its initializer, never the reply.
           // The consuming move can precede this update in a loop header.
