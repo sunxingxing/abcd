@@ -948,6 +948,8 @@ class RegisterValues {
       }
       return result;
     }
+    const bool project = call_blocked_spills_ && calls_->project_frame_candidate;
+    std::pmr::vector<Read> requests(&memory_);
     const AddressOrigins origins{values_, uses_};
     graph::PhiOriginSearch unique(origins, &memory_);
     if (flow_.track_inputs && !flow_.track_bases && !flow_.stack_indices &&
@@ -1124,13 +1126,15 @@ class RegisterValues {
         expected = Kind::kFrame;
       if (fact.kind == expected)
         result.reads.push_back({read.instruction, fact.bits, read.purpose, 0, read.local_constant});
+      else if (project && read.purpose == Purpose::kCallTarget)
+        requests.push_back(read);
     }
     // Call operands can be the only consumers of two reloads. Their
     // common physical store is independent of entry-expression recovery.
     if (!result.derived_arguments.empty() || (flow_.TrackExpressions() && frame_reloads_.size() > 1))
       PublishFrameSources(result);
-    if (call_blocked_spills_ && calls_->project_frame_candidate)
-      ProjectFrameCandidate(result, aliases, register_count, register_uses, masks);
+    if (!requests.empty())
+      ProjectFrameCandidates(result, aliases, register_count, register_uses, masks, requests);
     return result;
   }
 
@@ -1589,18 +1593,18 @@ class RegisterValues {
         return;
       }
     }
-    // A sole indirect site can recur. Every visit will be guarded against
+    // Multiple calls can read distinct slots. Each visit is guarded against
     // the actual loaded address. Under the explicitly isolated-frame
     // hypothesis only, non-frame field writes cannot kill this private slot.
     // Explicit frame stores, SP changes and unknown effects still kill it.
-    if (target_spills_ && calls_->project_frame_candidate && flow_.calls.size() == 1) {
+    if (target_spills_ && calls_->project_frame_candidate) {
       if (op.op == Op::kCall && op.register_target) {
         if (calls_->conditional_forwarding) {
           slots.PrivateCall();
           return;
         }
         call_blocked_spills_ = true;
-      } else if (calls_->conditional_forwarding && op.op == Op::kStore &&
+      } else if (flow_.calls.size() == 1 && calls_->conditional_forwarding && op.op == Op::kStore &&
                  !op.memory.stack && op.PlainFieldTransfer() && !op.memory.Writeback() &&
                  !op.memory.Indexed() && op.left < roles_.size && op.left != roles_.frame &&
                  !frame_candidates_.Has(op.left)) {
@@ -1752,45 +1756,49 @@ class RegisterValues {
     return aliases;
   }
 
-  // Seal only those entry intervals actually demanded by a reload. A
-  // successor sees the predecessor's final state, whereas the reload's own
-  // operand is bound before any later write in the same block.
-  // Strict observations are already owned by result. Only the slot Phi suffix
-  // depends on the new barrier premise. No register SSA identities change.
-  void ProjectFrameCandidate(RegisterFacts& result, std::span<const Alias> aliases,
-                             std::size_t registers, std::size_t register_uses,
-                             std::pmr::vector<std::uint64_t>& masks) {
-    for (auto site : flow_.calls) {
-      if (!flow_.graph[site].operation->register_target) continue;
-      if (const auto target = result.At(site, Purpose::kCallTarget)) {
-        if (*target % 4) return;
-        continue;
-      }
-      if (result.At(site, Purpose::kEntryTarget)) return;
-      auto read = std::ranges::lower_bound(reads_, site, {}, &Read::instruction);
-      while (read != reads_.end() && read->instruction == site &&
-             read->purpose != Purpose::kCallTarget) ++read;
-      if (read == reads_.end() || read->instruction != site) return;
+  // Strict observations are already owned by result. Rebuild the slot Phi
+  // suffix once for the shared frame premise, keeping register IDs stable.
+  void ProjectFrameCandidates(RegisterFacts& result, std::span<const Alias> aliases,
+                              std::size_t registers, std::size_t register_uses,
+                              std::pmr::vector<std::uint64_t>& masks,
+                              std::span<Read> requests) {
+    values_.resize(registers);
+    uses_.resize(register_uses);
+    calls_->conditional_forwarding = true;
+    std::pmr::vector<Id> changed(&memory_);
+    SealSpills(aliases, &changed);
+    if (changed.empty()) return;
+    if (!masks.empty()) masks.resize(values_.size());
+    Solve(masks, changed, requests);
 
-      values_.resize(registers);
-      uses_.resize(register_uses);
-      calls_->conditional_forwarding = true;
-      std::pmr::vector<Id> changed(&memory_);
-      SealSpills(aliases, &changed);
-      if (changed.empty()) return;
-      if (!masks.empty()) masks.resize(values_.size());
-      Solve(masks, changed, read->value);
-      const auto& fact = values_[read->value].fact;
-      if (fact.kind == Kind::kInput && !fact.bits && !fact.index && fact.origin < roles_.size) {
-        const auto pos = std::ranges::upper_bound(result.reads, site, {},
-                                                  &RegisterFacts::Read::instruction);
-        result.reads.insert(pos, {site, fact.origin, ignored_field_store_ ?
-            Purpose::kIsolatedFrameCallbackInput : Purpose::kFrameCallbackInput});
+    // Compact the ordered nominations, then merge from the end. Inserting
+    // each hypothesis separately would repeatedly move later strict reads.
+    std::size_t accepted = 0;
+    for (const auto& read : requests) {
+      const auto& fact = values_[read.value].fact;
+      if (fact.kind == Kind::kInput && !fact.bits && !fact.index && fact.origin < roles_.size)
+        requests[accepted++] = {read.instruction, fact.origin, ignored_field_store_ ?
+            Purpose::kIsolatedFrameCallbackInput : Purpose::kFrameCallbackInput};
+    }
+    if (!accepted) return;
+    auto& reads = result.reads;
+    auto original = reads.size();
+    reads.resize(original + accepted);
+    while (accepted) {
+      const auto& next = requests[accepted - 1];
+      const auto output = original + accepted - 1;
+      if (original && reads[original - 1].instruction > next.instruction) {
+        reads[output] = reads[--original];
+      } else {
+        reads[output] = {next.instruction, next.value, next.purpose};
+        --accepted;
       }
-      return;
     }
   }
 
+  // Seal only those entry intervals actually demanded by a reload. A
+  // successor sees the predecessor's final state, whereas the reload's own
+  // operand is bound before any later write in the same block.
   void SealSpills(std::span<const Alias> aliases, std::pmr::vector<Id>* changed = nullptr) {
     if (spill_events_.empty()) return;
     std::pmr::map<Id, detail::FrameDefinitions> exits(&memory_);
@@ -2624,7 +2632,7 @@ class RegisterValues {
   }
 
   void Solve(std::pmr::vector<std::uint64_t>& masks,
-             std::span<const Id> changed = {}, Id requested = absent) {
+             std::span<const Id> changed = {}, std::span<const Read> requests = {}) {
     if (uses_.empty()) return;
     // Keep the former head-insertion order without following scattered links.
     const graph::ValueDependents<Id, Id, graph::OccurrenceOrder::kReverse>
@@ -2647,7 +2655,7 @@ class RegisterValues {
       for (auto id : changed) mark(id);
       for (std::size_t i = 0; i < pending.size(); ++i)
         for (auto consumer : users.Users(pending[i])) mark(consumer);
-      if (!dirty[requested]) return;
+      if (std::ranges::none_of(requests, [&](const Read& read) { return dirty[read.value]; })) return;
       for (auto id : pending) {
         values_[id].fact = {};
         if (!masks.empty()) masks[id] = 0;

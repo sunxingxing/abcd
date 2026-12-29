@@ -1026,7 +1026,8 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
 }
 
 static bool SupportsCheckedReturn(const Operation& op, bool dispatch) {
-  if ((LocalPath(op.op) == ir::NormalPath::kTerminal && !op.PlainReturn()) ||
+  const bool direct_tail = dispatch && op.op == Op::kTailCall && op.PlainDirectCall();
+  if ((LocalPath(op.op) == ir::NormalPath::kTerminal && !op.PlainReturn() && !direct_tail) ||
       op.TransformsLink() || op.relocated_call || op.UnknownStorageEffect() ||
       (op.register_target && !dispatch)) return false;
   if (!op.WritesMemory() || op.memory.stack) return true;
@@ -1083,7 +1084,10 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   std::vector<std::size_t> positions(additional.size(), SIZE_MAX);
   for (const auto call : flow.calls) {
     const auto view = ProjectCall(flow.graph[call], call);
-    if (!view || !view->HasLocalContinuation() || view->inputs.operation.AuthenticatesTarget()) return {};
+    if (!view || view->inputs.operation.AuthenticatesTarget()) return {};
+    // Direct tail calls have an independently resolved destination. They
+    // forward completion after the ABI exit check, never resume locally.
+    if (!view->HasLocalContinuation() && !view->inputs.operation.PlainDirectCall()) return {};
     const auto reg = view->inputs.TargetRegister();
     if (!reg) continue;
     if (*reg >= 32 || *reg == target_.roles.zero) return {};
@@ -1205,7 +1209,8 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
 artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& flow,
                                                CallResolution resolution,
                                                artifact::RecoveryEvidence* prefix,
-                                               std::size_t refused_offset) const {
+                                               std::size_t refused_offset,
+                                               std::uint32_t guard_inputs) const {
   const auto& fn = functions_[index];
   const auto* start = std::get_if<artifact::VirtualAddress>(&fn.start);
   const auto* section = std::get_if<artifact::SectionOffset>(&fn.start);
@@ -1299,10 +1304,14 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
         // A refusal at one transfer does not erase the SSA input identity
         // of another. These facts nominate guards only, never a binding.
         if (prefix && located && !call.tail && call.offset != refused_offset &&
-            read.instruction == i && read.purpose == RegisterFacts::Purpose::kEntryTarget &&
-            read.value < 32 && *call.target_register < 32)
-          prefix->additional_callbacks.push_back({call.offset,
-              {static_cast<std::uint8_t>(*call.target_register), static_cast<std::uint8_t>(read.value)}});
+            read.instruction == i && read.value < 32 && *call.target_register < 32) {
+          const bool frame = read.purpose == RegisterFacts::Purpose::kFrameCallbackInput;
+          if (read.purpose == RegisterFacts::Purpose::kEntryTarget ||
+              (frame && (guard_inputs & (1u << read.value))))
+            prefix->additional_callbacks.push_back({call.offset,
+                {static_cast<std::uint8_t>(*call.target_register), static_cast<std::uint8_t>(read.value)},
+                frame});
+        }
         partial = partial.subspan(1);
       }
     }
@@ -1683,17 +1692,17 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
           return Failure{0, "unverified_call_address", Stage::kControl};
         const bool sealed = !frame.flow.has_register_jumps && !frame.flow.has_authenticated_calls;
         const bool observing = evidence && &frame == &root;
+        const auto guard_inputs = !fn.exceptions && !fn.fragmented_instructions ? inputs : 0;
         const auto failure = sealed
             ? ResolveSealedCalls(frame.flow, target_,
                                  {start, std::holds_alternative<artifact::VirtualAddress>(base)},
-                                 observing ? evidence : nullptr,
-                                 !fn.exceptions && !fn.fragmented_instructions ? inputs : 0)
+                                 observing ? evidence : nullptr, guard_inputs)
             : detail::ProveRegisterTargets(frame.flow, start, base, fn.code, target_);
         if (failure) {
           if (observing)
             evidence->summary = DescribeCalls(id, frame.flow, sealed ? CallResolution::kPartial
                                                                      : CallResolution::kProvisional,
-                                               evidence, failure->offset);
+                                               evidence, failure->offset, guard_inputs);
           return failure;
         }
       }

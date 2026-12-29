@@ -8809,6 +8809,76 @@ void TestConditionalFrameReplay() {
   check(3);
   p[3].operation = decode(0xf9000024);  // possible alias through x1
   check({});
+
+  // Two slot reloads after an independently resolved entry input. Query
+  // both with the same changed closure, even when only the latter survives.
+  flow.leaders = 1;
+  flow.calls = {2, 5, 7};
+  p.clear();
+  p.resize(9);
+  p[0].operation = decode(0xf90007e3);  // str x3, [sp, #8]
+  p[1].operation = decode(0xf9000be4);  // str x4, [sp, #16]
+  p[2].operation = decode(0xd63f0040);  // blr x2
+  p[4].operation = decode(0xf94007e9);  // ldr x9, [sp, #8]
+  p[5].operation = decode(0xd63f0120);
+  p[6].operation = decode(0xf9400be9);  // ldr x9, [sp, #16]
+  p[7].operation = decode(0xd63f0120);
+  p[8].operation = decode(0xd65f03c0);
+  const auto compare = [&](unsigned word, std::optional<unsigned> a, std::optional<unsigned> b) {
+    p[3].operation = decode(word);
+    native::CallDomain domain{0, true};
+    const auto strict = native::ProveRegisterReads(flow, arm64::kRegisters, domain);
+    domain.project_frame_candidate = true;
+    const auto replay = native::ProveRegisterReads(flow, arm64::kRegisters, domain);
+    domain.conditional_forwarding = true;
+    const auto cold = native::ProveRegisterReads(flow, arm64::kRegisters, domain);
+    CHECK(replay.At(2, Purpose::kEntryTarget) == 2 && !replay.At(2, Purpose::kFrameCallbackInput));
+    CHECK(replay.reads.size() == strict.reads.size() + a.has_value() + b.has_value());
+    for (const auto& read : strict.reads)
+      CHECK(replay.At(read.instruction, read.purpose, read.argument) == read.value);
+    for (auto site : {5u, 7u}) {
+      CHECK(cold.At(site, Purpose::kFrameCallbackInput) == (site == 5 ? a : b));
+      CHECK(replay.At(site, Purpose::kFrameCallbackInput) == cold.At(site, Purpose::kFrameCallbackInput));
+      CHECK(!replay.At(site, Purpose::kEntryTarget) && !replay.At(site, Purpose::kCallTarget));
+      CHECK(!strict.At(site, Purpose::kFrameCallbackInput));
+    }
+  };
+  compare(0xd503201f, 3, 4);   // nop
+  compare(0xb9000fff, {}, 4);  // overwrite the high half of the first slot
+  compare(0xb90013ff, 3, {});  // overwrite the low half of the second slot
+  compare(0xb9001bff, 3, 4);   // adjacent write at 24
+  compare(0xf9000024, {}, {});  // write through a possible alias
+
+  // Interleave preserved-register reads with conditional slot candidates.
+  // Physical order must survive compaction and the backwards merge.
+  for (auto count : {200u, 201u, 400u, 800u}) {
+    flow.calls.clear();
+    p.clear();
+    p.resize(4 + count * 3);
+    p[0].operation = decode(0xf90007e3);
+    p[1].operation = decode(0xf9000be4);
+    p[2].operation = decode(0xaa0203f3);  // mov x19, x2
+    for (unsigned i = 0; i < count; ++i) {
+      const auto first = 3 + i * 3;
+      p[first].operation = decode(0xd63f0260);  // blr x19
+      p[first + 1].operation = decode(i % 2 ? 0xf9400be9 : 0xf94007e9);
+      p[first + 2].operation = decode(0xd63f0120);
+      flow.calls.push_back(first);
+      flow.calls.push_back(first + 2);
+    }
+    p.back().operation = decode(0xd65f03c0);
+    native::CallDomain domain{0, true};
+    domain.project_frame_candidate = true;
+    const auto batch = native::ProveRegisterReads(flow, arm64::kRegisters, domain);
+    CHECK(batch.reads.size() == count * 2);
+    for (unsigned i = 0; i < count; ++i) {
+      const auto& strict = batch.reads[2 * i];
+      const auto& candidate = batch.reads[2 * i + 1];
+      CHECK(strict.instruction == 3 + i * 3 && strict.purpose == Purpose::kEntryTarget && strict.value == 2);
+      CHECK(candidate.instruction == strict.instruction + 2 && candidate.purpose == Purpose::kFrameCallbackInput &&
+            candidate.value == 3 + i % 2);
+    }
+  }
 }
 
 void TestAbsorbingOperands() {

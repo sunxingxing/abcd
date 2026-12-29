@@ -513,6 +513,27 @@ void SealedReads(const Tools& tools, bool big) {
 // selects the loaded address, even when the index hasn't changed.
 void ReplayTable(const Tools& tools, bool big, const string& output,
                  const std::map<string, Json>& rows, const Json& table) {
+  const auto& overlap = rows.at("overlap_reload");
+  Require(overlap.contains("callback_candidates") && !overlap.contains("guarded_dispatch"), overlap.dump());
+  const auto& dirty = rows.at("tail_dirty");
+  Require(dirty.contains("callback_candidates") && !dirty.contains("guarded_dispatch"), dirty.dump());
+  const auto& tail = rows.at("tail_reader");
+  Require(tail.contains("guarded_dispatch") && tail.at("guarded_dispatch").at("check_sp") &&
+          tail.at("call_summary").at("calls")[1].at("tail") && !tail.contains("source"), tail.dump());
+  const auto& checked_tail = rows.at("tail_checked");
+  Require(checked_tail.contains("guarded_dispatch") && !checked_tail.contains("source") &&
+          checked_tail.at("guarded_dispatch").at("checked_dependencies") ==
+              Json::array({rows.at("checked_writer").at("checked_return").at("entry")}), checked_tail.dump());
+  const auto& reloaded = rows.at("paired_reload");
+  Require(reloaded.contains("guarded_dispatch") && !reloaded.contains("source"), reloaded.dump());
+  const auto& spill = reloaded.at("guarded_dispatch");
+  const auto& reload = spill.at("additional_sites").at(0);
+  Require(spill.at("offset") == 8 && reload.at("offset") == 16 && reload.at("argument") == 3 &&
+          reload.at("origin_scope") == "preserved_caller_frame" && reload.at("requires_frame_preservation") &&
+          reload.at("requires_abi_normal_returns") && reload.at("unknown_target") == "incomplete_before" &&
+          reload.at("targets").size() == 1 &&
+          reload.at("targets")[0].at("address") == rows.at("first_target").at("va") &&
+          reloaded.at("call_summary").at("calls")[1].at("transfer_resolution") == "unknown", reloaded.dump());
   const auto& pair = rows.at("paired_callbacks");
   Require(pair.contains("guarded_dispatch") && !pair.contains("source"), pair.dump());
   const auto& missing = rows.at("missing_group");
@@ -580,6 +601,14 @@ void ReplayTable(const Tools& tools, bool big, const string& output,
           " void incomplete_before(unsigned at) { stop = at; } };\n"
        << cli_fixture::Read(fs::path(output) / adapter.at("path").get<string>()) << '\n'
        << "constexpr u64 writer = " << writer.at("va") << "ull;\n"
+       << "void tail_read(State& s) {\n"
+       << cli_fixture::Read(fs::path(output) / tail.at("guarded_dispatch").at("path").get<string>()) << "\n}\n"
+       << "void tail_check(State& s) {\n"
+       << cli_fixture::Read(fs::path(output) / checked_tail.at("guarded_dispatch").at("path").get<string>()) << "\n}\n"
+       << "void spilled(State& s) {\n"
+       << cli_fixture::Read(fs::path(output) / spill.at("path").get<string>()) << "\n}\n"
+       << "constexpr u64 spill_link = " << reloaded.at("va") << "ull + 12;\n"
+       << "constexpr u64 store_target = " << rows.at("write_only").at("va") << "ull;\n"
        << "void paired(State& s) {\n"
        << cli_fixture::Read(fs::path(output) / primary.at("path").get<string>()) << "\n}\n"
        << "constexpr u64 first_resume = " << pair.at("va") << "ull + 16;\n"
@@ -600,6 +629,50 @@ void ReplayTable(const Tools& tools, bool big, const string& output,
        << R"cpp(
 int main() {
   static State s;
+  // Check the caller's frame before forwarding. A write to the saved
+  // link must stop the transfer before the tail reader can change X0.
+  for (bool alias : {false, true}) {
+    s.sp = 128;
+    s.x30 = 30;
+    s.x0 = alias ? 116 : 16;
+    s.x1 = 7;
+    s.x2 = store_target;
+    s.write<32, big>(s.x0, 81, false, true);
+    try {
+      tail_read(s);
+      if (alias || s.x0 != 81 || s.x30 != 30 || s.sp != 128) return 46;
+    } catch (int error) {
+      if (!alias || error != 2 || s.x0 != 116 || s.sp != 128 ||
+          s.x30 != (big ? (7ull << 32) + 30 : 7)) return 47;
+    }
+    // The tail destination itself may fail its own link check.
+    s.x0 = 16;
+    s.x30 = 30;
+    s.x2 = first;
+    s.write<32, big>(16, alias ? 112 : 32, false, true);
+    try {
+      tail_check(s);
+      if (alias || s.x30 != 30 || s.sp != 128 || s.x0 != 32) return 48;
+    } catch (int error) {
+      if (!alias || error != 2 || s.x30 != 7 || s.sp != 128) return 49;
+    }
+  }
+  // The first indirect callee may overwrite the second target. The
+  // candidate only selects a guard. It must never replace the actual load.
+  for (bool alias : {false, true}) {
+    s.sp = 128;
+    s.x30 = 30;
+    s.x0 = alias ? 112 : 16;
+    s.x1 = 1;
+    s.x2 = store_target;
+    s.x3 = first;
+    s.write<32, big>(16, 81, false, true);
+    spilled(s);
+    if (!alias && (s.stop != ~0u || s.sp != 128 || s.x30 != 30 || s.x0 != 81)) return 44;
+    if (alias && (s.stop != 16 || s.sp != 96 || s.x30 != spill_link ||
+                  s.x9 != (big ? 1ull : first + (1ull << 32)))) return 45;
+    s.stop = ~0u;
+  }
   // Both sites read X9. Supplying the other site's valid target must
   // still stop before the mismatched call and preserve its incoming LR.
   for (unsigned test = 0; test < 3; ++test) {
@@ -721,6 +794,18 @@ void CallbackArguments(const Tools& tools, bool big) {
                              "1: ldr x9,[sp]\nblr x9\nsub x19,x19,#1\ncbnz x19,1b\n"
                              "ldp x19,x30,[sp,#16]\nadd sp,sp,#32\nret") +
       Function("seed_visits", "adr x2,checked_writer\nbl two_visits\nadr x2,first_target\nbl two_visits\nret") +
+      Function("paired_reload", "stp x29,x30,[sp,#-32]!\nstr x3,[sp,#16]\nblr x2\nldr x9,[sp,#16]\n"
+                                "blr x9\nldp x29,x30,[sp],#32\nret") +
+      Function("seed_reload", "adr x2,write_only\nadr x3,first_target\nbl paired_reload\nret") +
+      Function("tail_reader", "stp x29,x30,[sp,#-16]!\nblr x2\nldp x29,x30,[sp],#16\nb first_target") +
+      Function("seed_tail_reader", "adr x2,write_only\nbl tail_reader\nret") +
+      Function("tail_checked", "stp x29,x30,[sp,#-16]!\nblr x2\nldp x29,x30,[sp],#16\nb checked_writer") +
+      Function("seed_tail_checked", "adr x2,first_target\nbl tail_checked\nret") +
+      Function("tail_dirty", "stp x29,x30,[sp,#-16]!\nblr x2\nb first_target") +
+      Function("seed_tail_dirty", "adr x2,first_target\nbl tail_dirty\nret") +
+      Function("overlap_reload", "stp x29,x30,[sp,#-32]!\nstr x3,[sp,#16]\nblr x2\nstr wzr,[sp,#20]\n"
+                                 "ldr x9,[sp,#16]\nblr x9\nldp x29,x30,[sp],#32\nret") +
+      Function("seed_overlap", "adr x2,write_only\nadr x3,first_target\nbl overlap_reload\nret") +
       Function("paired_callbacks", "stp x19,x30,[sp,#-16]!\nmov x19,x3\nmov x9,x2\nblr x9\n"
                                    "mov x9,x19\nblr x9\nldp x19,x30,[sp],#16\nret") +
       Function("seed_pair", "adr x2,first_target\nadr x3,second_target\nbl paired_callbacks\nret") +

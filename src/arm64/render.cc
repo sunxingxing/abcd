@@ -3861,9 +3861,10 @@ native::Result Render(const native::StructuredFunction& function) {
                          plan.scalar_calls.empty() && plan.loop_publications.empty()
                              ? open->code : artifact::Bytes{}, graph, plan.open_call_base, plan.ranges,
                              plan.open_image_function);
+  string dispatch_condition;
   if (plan.dispatch_return_checks) {
-    const auto condition = ReturnCondition(body, plan.dispatch_return_checks);
-    return_statement = "return (" + condition + ") ? void() : s.incomplete_return();\n";
+    dispatch_condition = ReturnCondition(body, plan.dispatch_return_checks);
+    return_statement = "return (" + dispatch_condition + ") ? void() : s.incomplete_return();\n";
   }
   const auto& stateful = plan.stateful.signature;
   if (stateful.result_bits) {
@@ -4618,6 +4619,10 @@ native::Result Render(const native::StructuredFunction& function) {
         emit("  }\n");
         continue;
       }
+      // A tail transfer observes the restored link and stack before the
+      // destination executes. A failed check must not run its side effects.
+      if (o.op == Op::kTailCall && !dispatch_condition.empty())
+        emit("  if (!(" + dispatch_condition + ")) return s.incomplete_return();\n");
       if (o.relocated_call)
         emit(string(o.op == Op::kTailCall ? "  s.require_direct_jump("
                                           : "  s.require_direct_call(") +
@@ -4723,6 +4728,7 @@ native::Result Render(const native::StructuredFunction& function) {
         const auto stop = plan.dispatch.empty()
             ? "return void(completed = false);" : "return s.incomplete_return();";
         emit("  if (!checked_" + name + "(s)) " + stop + "\n");
+        if (o.op == Op::kTailCall) emit("  return;\n");
         continue;
       }
       begin_call("void " + name + "(RegisterState&)");

@@ -815,6 +815,7 @@ struct RecoveryEvidence {
   struct CallbackInput {
     std::size_t offset;
     IndirectCallOrigin origin;
+    bool requires_frame_preservation = false;
   };
   std::vector<CallbackInput> additional_callbacks{};
   CallSummary summary;

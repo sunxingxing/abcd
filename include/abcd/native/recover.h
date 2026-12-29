@@ -136,7 +136,7 @@ struct CallDomain {
   bool collect_arguments = false;
   // Reading-only projection. No address or strict fact may escape this mode.
   bool conditional_forwarding = false;
-  // After publishing strict facts, nominate only the first unresolved call.
+  // After publishing strict facts, project all unresolved calls together.
   bool project_frame_candidate = false;
 };
 // Sorted, borrowed site proofs. No summaries are available during target
@@ -1724,7 +1724,8 @@ class CallIndex {
   enum class CallResolution { kProvisional, kPartial, kAddresses, kBound };
   artifact::CallSummary DescribeCalls(std::size_t index, const Flow& flow, CallResolution resolution,
                                       artifact::RecoveryEvidence* prefix = nullptr,
-                                      std::size_t refused_offset = SIZE_MAX) const;
+                                      std::size_t refused_offset = SIZE_MAX,
+                                      std::uint32_t guard_inputs = 0) const;
   std::optional<artifact::EntryRegion> SolveEntry(
       Flow& flow, std::vector<artifact::EntryStop> stops, std::uint32_t target_registers) const;
   artifact::Bytes EntryBytes(std::size_t index) const;

@@ -2144,7 +2144,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               const auto& input = extra->second[i];
               auto& emitted_site = row.at("guarded_dispatch").at("additional_sites").at(i);
               emitted_site["argument"] = input.origin.entry_register;
-              emitted_site["origin_scope"] = "abi_normal_paths";
+              emitted_site["origin_scope"] = input.requires_frame_preservation
+                  ? "preserved_caller_frame" : "abi_normal_paths";
+              if (input.requires_frame_preservation) {
+                emitted_site["requires_frame_preservation"] = true;
+                emitted_site["requires_abi_normal_returns"] = true;
+              }
             }
           }
           if (!summary.targets) continue;
