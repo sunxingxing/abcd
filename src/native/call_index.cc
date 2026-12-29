@@ -1052,7 +1052,15 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   std::vector<artifact::DispatchTarget> targets;
   using Guarantee = ir::CallGuarantee;
   auto contract = [&](std::size_t id) {
-    return summaries_[id].load(std::memory_order_acquire).Contract();
+    auto snapshot = summaries_[id].load(std::memory_order_acquire);
+    // A first query need not follow a source export. Only an empty slot
+    // demands the ordinary closed walk. Neither a failed proof nor an SCC
+    // reservation is an invitation to speculate about a guarded target.
+    if (snapshot.Status() == Summary::kUnknown && !snapshot.IsComponent()) {
+      (void)RecoverRoot(id, nullptr);
+      snapshot = summaries_[id].load(std::memory_order_acquire);
+    }
+    return snapshot.Contract();
   };
   auto describe = [](ir::CallContract facts) -> artifact::MatchedTargetGuarantees {
     return {facts.Proves(Guarantee::kReturnConvention), facts.Proves(Guarantee::kPreservesCallerFrame),
@@ -1067,6 +1075,22 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
     if (const auto* address = unique_entry(id)) targets.push_back({id, address->value});
   }
   if (targets.empty()) return {};
+  const auto& fn = functions_[index];
+  Flow flow;
+  if (DecodeFlow(fn.code, target_.decode, flow, *start, {}, fn.embedded_data) ||
+      flow.has_register_jumps || flow.has_authenticated_calls ||
+      flow.boundaries.environment_transfer) return {};
+  std::size_t site = SIZE_MAX;
+  for (const auto call : flow.calls) {
+    const auto view = ProjectCall(flow.graph[call], call);
+    if (!view || !view->HasLocalContinuation() || view->inputs.operation.AuthenticatesTarget()) return {};
+    const auto reg = view->inputs.TargetRegister();
+    if (!reg) continue;
+    if (site != SIZE_MAX || *reg >= 32 || *reg == target_.roles.zero)
+      return {};
+    site = call;
+  }
+  if (site == SIZE_MAX || Resolve(index, flow, site)) return {};
   std::ranges::sort(targets, {}, &artifact::DispatchTarget::address);
   const auto duplicates = std::ranges::unique(targets, {}, &artifact::DispatchTarget::address);
   const ir::CallTargets<artifact::DispatchTarget> proposed{
@@ -1091,22 +1115,6 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   targets.resize(accepted);
   if (targets.empty()) return {};
 
-  const auto& fn = functions_[index];
-  Flow flow;
-  if (DecodeFlow(fn.code, target_.decode, flow, *start, {}, fn.embedded_data) ||
-      flow.has_register_jumps || flow.has_authenticated_calls ||
-      flow.boundaries.environment_transfer) return {};
-  std::size_t site = SIZE_MAX;
-  for (const auto call : flow.calls) {
-    const auto view = ProjectCall(flow.graph[call], call);
-    if (!view || !view->HasLocalContinuation() || view->inputs.operation.AuthenticatesTarget()) return {};
-    const auto reg = view->inputs.TargetRegister();
-    if (!reg) continue;
-    if (site != SIZE_MAX || *reg >= 32 || *reg == target_.roles.zero)
-      return {};
-    site = call;
-  }
-  if (site == SIZE_MAX || Resolve(index, flow, site)) return {};
   auto& point = flow.graph[site];
   auto& op = *point.operation;
   const auto offset = point.Word(site) * 4;

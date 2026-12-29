@@ -113,6 +113,66 @@ void ProcedureSlots() {
 
 void CallViews() {
   {
+    // Save LR, BLR X3, restore LR, RET. Querying the guarded projection
+    // first must not require a previous source export of its targets.
+    constexpr std::uint8_t caller[] = {0xfd, 0x7b, 0xbf, 0xa9, 0x60, 0, 0x3f, 0xd6,
+                                       0xfd, 0x7b, 0xc1, 0xa8, 0xc0, 3, 0x5f, 0xd6};
+    constexpr std::uint8_t leaf[] = {0, 4, 0, 0x91, 0xc0, 3, 0x5f, 0xd6};
+    constexpr std::uint8_t unknown[] = {0x60, 0, 0x3f, 0xd6, 0xc0, 3, 0x5f, 0xd6};
+    const artifact::Function functions[]{
+        {artifact::VirtualAddress{0x1000}, artifact::Evidence::kDefinedFunction, "caller", caller, {}},
+        {artifact::VirtualAddress{0x1100}, artifact::Evidence::kDefinedFunction, "leaf", leaf, {}},
+        {artifact::VirtualAddress{0x1200}, artifact::Evidence::kDefinedFunction, "unknown", unknown, {}}};
+    const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
+    const std::size_t candidates[]{2, 1, 0, 2, 1, SIZE_MAX};
+    std::string reference;
+    for (bool warm : {true, false}) {
+      const native::CallIndex index(functions, native::AddressModel::kFixed, target,
+                                    native::detail::Solve<abi::Aapcs64>);
+      if (warm) {
+        (void)index.Recover(1);
+        (void)index.Recover(2);
+      }
+      for (unsigned repeat = 0; repeat < 2; ++repeat) {
+        const auto body = index.RecoverDispatch(0, candidates, {});
+        CHECK(body && body->targets.size() == 1);
+        if (!body || body->targets.size() != 1) continue;
+        CHECK(body->offset == 4 && body->target_register == 3 && !body->exhaustive);
+        CHECK(body->targets.front().function == 1 && body->on_match.return_convention);
+        CHECK(body->checked_dependencies.empty() && !body->targets.front().checked_return);
+        if (reference.empty()) reference = body->text;
+        CHECK(!reference.empty() && body->text == reference);
+      }
+      CHECK(!index.RecoverDispatch(0, std::span(candidates).first(1), {}));
+    }
+
+    // A separate direct continuation (BL 0x1300) needs its own contract.
+    // Reject a second BLR before solving any candidate. Repeated projections
+    // solve the caller again but neither closed leaf.
+    constexpr std::uint8_t mixed[] = {0xfd, 0x7b, 0xbf, 0xa9, 0x60, 0, 0x3f, 0xd6,
+                                      0xbe, 0, 0, 0x94, 0xfd, 0x7b, 0xc1, 0xa8, 0xc0, 3, 0x5f, 0xd6};
+    constexpr std::uint8_t twice[] = {0x60, 0, 0x3f, 0xd6, 0x60, 0, 0x3f, 0xd6, 0xc0, 3, 0x5f, 0xd6};
+    const artifact::Function graph[]{
+        {artifact::VirtualAddress{0x1000}, artifact::Evidence::kDefinedFunction, "mixed", mixed, {}},
+        functions[1],
+        {artifact::VirtualAddress{0x1300}, artifact::Evidence::kDefinedFunction, "direct", leaf, {}},
+        {artifact::VirtualAddress{0x1400}, artifact::Evidence::kDefinedFunction, "twice", twice, {}}};
+    static thread_local unsigned leaf_solves;
+    leaf_solves = 0;
+    const native::CallIndex cold(graph, native::AddressModel::kFixed, target,
+        [](const native::Flow& flow, const native::Target& policy, native::detail::CallEffects& effects) {
+          if (flow.calls.empty()) ++leaf_solves;
+          return native::detail::Solve<abi::Aapcs64>(flow, policy, effects);
+        });
+    const std::size_t only_leaf[]{1};
+    CHECK(!cold.RecoverDispatch(3, only_leaf, {}) && !leaf_solves);
+    for (unsigned repeat = 0; repeat < 2; ++repeat) {
+      const auto body = cold.RecoverDispatch(0, only_leaf, {});
+      CHECK(body && body->targets.size() == 1 && body->targets.front().function == 1);
+      CHECK(leaf_solves == 2);
+    }
+  }
+  {
     // BLR X3; RET. A rejected neighbour has no adapter but still owns
     // its address range. Test both sorted and reordered function tables.
     constexpr std::uint8_t code[] = {0x60, 0, 0x3f, 0xd6, 0xc0, 3, 0x5f, 0xd6};
