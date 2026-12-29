@@ -1056,9 +1056,7 @@ static bool SupportsCheckedReturn(const Operation& op, bool dispatch) {
   if ((LocalPath(op.op) == ir::NormalPath::kTerminal && !op.PlainReturn() && !checked_tail) ||
       op.TransformsLink() || op.relocated_call || op.UnknownStorageEffect()) return false;
   if (!op.WritesMemory() || op.memory.stack) return true;
-  // Dispatch bodies check the actual restored state even after a pair write.
-  // Ordinary checked entries also need a separately modeled write footprint.
-  return !op.memory.Writeback() && (op.PlainFieldTransfer() || (dispatch && op.PlainFieldPair()));
+  return op.PlainFieldStore();
 }
 
 std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(

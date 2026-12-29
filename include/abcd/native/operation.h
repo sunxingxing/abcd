@@ -641,6 +641,11 @@ struct Operation {
   }
   // Guest fields do not own stack alignment or frame lifetime checks.
   bool PlainFieldTransfer() const { return !memory.stack && PlainScalarTransfer(); }
+  // One physical write site may cover two sequential transfers. Its full
+  // byte footprint is relevant to aliasing, not a claim of atomicity.
+  bool PlainFieldStore() const {
+    return op == Op::kStore && !memory.Writeback() && (PlainFieldTransfer() || PlainFieldPair());
+  }
   unsigned bits;
   unsigned dst = 0, left = 0, right = 0, extra = 0;
   bool immediate = false, flags = false;

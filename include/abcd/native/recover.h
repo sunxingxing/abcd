@@ -556,8 +556,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     const auto index = op.NeedsStackIndex(base.has_value())
                            ? reads.At(i, Purpose::kStackIndex)
                            : std::nullopt;
-    if (effects.checked && (external_writer ||
-        (op.op == Op::kStore && !op.memory.stack && !base && op.PlainFieldTransfer()))) {
+    if (effects.checked && (external_writer || (!base && op.PlainFieldStore()))) {
       auto [it, fresh] = effects.checked->sites.try_emplace(i, CheckedReturns::Site{
           {flow.graph[i].Word(i) * 4, external_writer}, state.entry_inputs});
       // Save identities only disappear at merges. Retain the first

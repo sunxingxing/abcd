@@ -203,7 +203,10 @@ Examples Mixed() {
        unproven, {}, "writer", 8},
       {"vector_save", "str d8,[sp,#-16]!\nstr w1,[x3]\nldr d8,[sp],#16\nret", saved_modified},
       {"release_store", save_link + "stlr w1,[x3]\n" + restore_link, link_modified},
-      {"pair_store", save_link + "stp w1,w2,[x3]\n" + restore_link, link_modified},
+      {"pair_store", save_link + "stp w1,w2,[x3]\n" + restore_link, link_modified, {30}},
+      {"wide_pair", save_link + "stp x1,x2,[x3,#-8]\n" + restore_link, link_modified, {30}},
+      {"pair_update", save_link + "stp x1,x2,[x3],#16\n" + restore_link, link_modified},
+      {"pair_guard", save_link + "bl pair_store\n" + restore_link, unproven, {30}, "pair_store", 4},
       {"tail_exit", save_link + "str w1,[x3]\nldr x30,[sp],#16\nb reader", link_modified},
       {"indirect", save_link + "adr x9,reader\nblr x9\nstr w1,[x3]\n" + restore_link,
        link_modified, {30}, "reader", 8, 9},
@@ -241,6 +244,15 @@ using Rows = std::map<string, Json>;
 void CheckObservations(const Example& test, const Json& row) {
   const auto& facts = row.at("checked_return").at("observations");
   Require(facts.is_object() && facts.at("diagnostic_only") == true, row.dump());
+  if (test.name == "pair_store" || test.name == "wide_pair") {
+    const auto& alias = facts.at("stack_aliases").at(0);
+    const auto& range = alias.at("writes").at(0);
+    const int begin = test.name == "wide_pair" ? -8 : 0;
+    Require(alias.at("offset") == 4 && alias.at("known_footprint") == true &&
+            alias.at("writes").size() == 1 && range.at("input") == 3 &&
+            range.at("begin") == begin && range.at("end") == 8 &&
+            range.at("conflicting_input_minus_sp").at(0) == Json::array({-23, -8 - begin}), alias.dump());
+  }
   if (test.name == "guarded" || test.name == "guarded_fields" || test.name == "indirect_field") {
     const auto& alias = facts.at("stack_aliases").at(0);
     Require(alias.at("saves").at(0).at("register") == 30 && !alias.at("through_call").get<bool>(),
@@ -328,7 +340,7 @@ void CheckBody(const Example& test, const Json& row, const Rows& rows, const fs:
   checked.erase("observations");
   Json expected{{"path", path}, {"entry", entry}, {"registers", test.registers},
                 {"stack_pointer", true}, {"instructions", instructions}};
-  if (test.stop_target == "guarded" || test.stop_target == "guarded_fields")
+  if (test.stop_target == "guarded" || test.stop_target == "guarded_fields" || test.stop_target == "pair_store")
     expected["checked_dependencies"] = Json::array({rows.at(test.stop_target).at("checked_return").at("entry")});
   if (test.name == "indirect_field") {
     expected["local_dereferences"] = Json::array({
@@ -391,6 +403,74 @@ void Count(const Json& report, const char* key, std::size_t count) {
   Require(count ? report.at(key) == count : !report.contains(key), report.dump());
 }
 
+void ExecutePairStores(const fs::path& directory, const Rows& rows) {
+  const auto include = fs::canonical(__FILE__).parent_path().parent_path().parent_path() / "include";
+  std::ofstream source("pairs.cc");
+  source << R"cpp(
+#include <cstdint>
+using u32 = std::uint32_t;
+using u64 = std::uint64_t;
+struct Fault {};
+struct RegisterState {
+  static constexpr u64 link = 0x12345678abcdull;
+  u64 sp = 96, x30 = link, x1 = 17, x2 = 23, x3 = 16;
+  unsigned char bytes[128]{};
+  bool fault = false;
+  unsigned loads = 0;
+  template<int Bits> void store_le(u64 p, u64 v, bool, bool) {
+    for (int i = 0; i < Bits / 8; ++i) bytes[p+i] = v >> (8*i);
+  }
+  template<int Bits> u64 load_le(u64 p, bool, bool) {
+    ++loads;
+    u64 v = 0;
+    for (int i = 0; i < Bits / 8; ++i) v |= u64(bytes[p+i]) << (8*i);
+    return v;
+  }
+  template<int Bits> void store_pair_le(u64 p, u64 a, u64 b, bool stack, bool tagged) {
+    store_le<Bits>(p, a, stack, tagged);
+    if (fault) throw Fault{};
+    store_le<Bits>(p + Bits/8, b, stack, tagged);
+  }
+};
+)cpp";
+  for (const auto* name : {"pair_store", "wide_pair", "pair_guard"}) {
+    const auto& checked = rows.at(name).at("checked_return");
+    source << Read(directory / checked.at("path").get<string>()) << '\n'
+           << "constexpr auto " << name << " = &" << checked.at("entry").get<string>() << ";\n";
+  }
+  source << R"cpp(
+int main() {
+  RegisterState clean;
+  if (!pair_guard(clean) || clean.sp != 96 || clean.x30 != clean.link ||
+      clean.bytes[16] != 17 || clean.bytes[20] != 23 || clean.loads != 2) return 1;
+  RegisterState child;
+  child.x3 = 60;
+  if (pair_guard(child) || child.sp != 80 || child.x30 != 23 || child.loads != 1) return 2;
+  RegisterState parent;
+  parent.x3 = 76;
+  if (pair_guard(parent) || parent.sp != 96 || parent.x30 != ((parent.link >> 32) << 32 | 23) ||
+      parent.loads != 2) return 3;
+  RegisterState wide;
+  wide.x3 = 80;
+  if (wide_pair(wide) || wide.sp != 96 || wide.x30 != 23 || wide.bytes[72] != 17) return 4;
+  RegisterState interrupted;
+  interrupted.fault = true;
+  try {
+    (void)pair_guard(interrupted);
+    return 5;
+  } catch (const Fault&) {
+    if (interrupted.loads || interrupted.sp != 64 || interrupted.bytes[16] != 17 ||
+        interrupted.bytes[20] != 0) return 6;
+  }
+}
+)cpp";
+  source.close();
+  Require(source.good(), "writing pair execution fixture");
+  RunChecked({"ccache", "clang++", "-std=c++20", "-I", include.string(), "-c", "pairs.cc", "-o", "pairs.o"});
+  RunChecked({"clang++", "pairs.o", "-o", "pairs"});
+  RunChecked({"./pairs"});
+}
+
 using Files = std::map<string, string>;
 
 Files Export(const string& cli, const string& image, const Examples& examples, bool strict) {
@@ -413,6 +493,7 @@ Files Export(const string& cli, const string& image, const Examples& examples, b
     Require(row.at("id") == "function_" + std::to_string(rows.size()) &&
                 rows.emplace(name, row).second, row.dump());
   }
+  if (!strict && rows.contains("pair_guard")) ExecutePairStores(directory, rows);
   manifest.erase("entries");
   std::set<string> paths{"manifest.json"};
   // The fixed-image fixtures have unique entries. Dispatch artifacts
@@ -566,7 +647,7 @@ void Check(const string& cli, const string& image, const Examples& examples) {
 
 int main(int argc, char** argv) try {
   Require(argc == 2, "usage: checked_return_export_test abc_structure");
-  for (const auto* tool : {"ccache", "clang", "aarch64-linux-gnu-ld"}) {
+  for (const auto* tool : {"ccache", "clang", "clang++", "aarch64-linux-gnu-ld"}) {
     if (!cli_fixture::Available(tool)) {
       std::cerr << "missing " << tool << '\n';
       return 77;
