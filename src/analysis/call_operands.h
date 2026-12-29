@@ -11,7 +11,7 @@
 
 namespace abcd::analysis {
 enum class CallOperandError : std::uint8_t {
-  kUnsupported, kCount, kSlot, kWrite, kResourceLimit, kWorkLimit
+  kUnsupported, kCount, kSlot, kWrite
 };
 // Compact typed occurrence view. No expanded argument array and no borrowed
 // instruction pointer. Equal registers in different roles remain separate

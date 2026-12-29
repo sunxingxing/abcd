@@ -22,11 +22,6 @@ using Error = ValueImportError;
 void Require(bool condition, Error error, std::optional<abc::CodeOffset> pc = {}) {
   if (!condition) throw ValueImportFailure{error, pc};
 }
-bool SameSlot(const ScalarSlot& a, const ScalarSlot& b) {
-  if (a.index() != b.index()) return false;
-  const auto* reg = std::get_if<abc::RegisterId>(&a);
-  return !reg || *reg == std::get<abc::RegisterId>(b);
-}
 EntryDefinition Entry(const ScalarSlot& slot, const abc::FrameLayout& frame,
     FrameLocalInitialization frame_locals) {
   const auto* reg = std::get_if<abc::RegisterId>(&slot);
@@ -389,10 +384,9 @@ detail::NormalValueImport::NormalValueImport(
       if (op.exceptional != ExceptionalCompletion::kImpossible)
         graph.exceptional_exits.push_back({site, op.origin, op.before_throw});
       const auto plan = OperandView::ForImport(instruction);
-      Require(plan.Write().has_value() == op.result.has_value(), Error::kInputMismatch, instruction.pc);
-      if (op.result)
-        Require(SameSlot(*plan.Write(), values[op.result->value].slot), Error::kInputMismatch, instruction.pc);
-      for (std::uint32_t ordinal = 0; ordinal < plan.Count(); ++ordinal) {
+      Require(plan.MatchesResult(op.result, values), Error::kInputMismatch, instruction.pc);
+      const auto count = plan.Count();
+      for (std::uint32_t ordinal = 0; ordinal < count; ++ordinal) {
         const auto described = plan.At(ordinal);
         Require(described.has_value(), Error::kOperandMismatch, instruction.pc);
         const auto& operand = *described;
@@ -404,9 +398,8 @@ detail::NormalValueImport::NormalValueImport(
           const auto& read = reads[read_index++];
           Require(read.instruction.value == i && read.ordinal == *operand.read_ordinal &&
                   read.value.value < values.size(), Error::kInputMismatch, instruction.pc);
-          const auto slot = std::holds_alternative<Accumulator>(operand.value)
-              ? ScalarSlot{Accumulator{}} : ScalarSlot{std::get<abc::RegisterId>(operand.value)};
-          Require(SameSlot(slot, values[read.value.value].slot), Error::kInputMismatch, instruction.pc);
+          Require(MatchesOperandSlot(values[read.value.value].slot, operand.value),
+                  Error::kInputMismatch, instruction.pc);
           input = ValueId{read.value.value};
           occurrence = InputRead{{static_cast<std::uint32_t>(i)}, read.ordinal};
         } else {
@@ -428,7 +421,7 @@ detail::NormalValueImport::NormalValueImport(
       Require(incoming.phi.value < values.size() && incoming.value.value < values.size(), Error::kInvalidPhi);
       const auto* phi = std::get_if<PhiDefinition>(&graph.values[incoming.phi.value].origin);
       Require(phi != nullptr, Error::kInvalidPhi);
-      Require(SameSlot(values[incoming.phi.value].slot,
+      Require(MatchesOperandSlot(values[incoming.phi.value].slot,
                        values[incoming.value.value].slot), Error::kInvalidPhi);
       IncomingKey key = MethodEntryKey{};
       if (const auto* edge = std::get_if<SsaEdge>(&incoming.edge)) {

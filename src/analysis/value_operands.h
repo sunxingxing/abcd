@@ -8,6 +8,19 @@
 #include "abcd/analysis/value_ir.h"
 
 namespace abcd::analysis {
+// A read ordinal identifies an occurrence, not the storage it reads.
+// Match both scalar values and SSA slots without constructing a temporary
+// variant. A literal never matches a register or the accumulator.
+template<class... Alternatives>
+[[nodiscard]] bool MatchesOperandSlot(const ScalarSlot& slot,
+                                      const std::variant<Alternatives...>& operand) {
+  if (const auto* reg = std::get_if<abc::RegisterId>(&slot)) {
+    const auto* actual = std::get_if<abc::RegisterId>(&operand);
+    return actual && *actual == *reg;
+  }
+  return std::holds_alternative<Accumulator>(operand);
+}
+
 struct InputOperand {
   OperandRole role;
   ScalarValue value;

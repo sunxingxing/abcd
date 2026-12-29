@@ -4,11 +4,13 @@
 #ifndef ABCD_ANALYSIS_OPERAND_VIEW_H_
 #define ABCD_ANALYSIS_OPERAND_VIEW_H_
 
+#include <span>
+#include "abcd/analysis/register_ssa.h"
 #include "call_operands.h"
 
 namespace abcd::analysis {
 enum class OperandViewError : std::uint8_t {
-  kUnsupported, kMismatch, kResourceLimit, kWorkLimit
+  kUnsupported, kMismatch
 };
 // One indexed interface for scalar, call and argument-snapshot inputs. This view
 // owns compact descriptions only; expanded use storage belongs to ValueProgram.
@@ -26,6 +28,8 @@ class OperandView {
   [[nodiscard]] std::uint32_t Count() const;
   [[nodiscard]] std::optional<InputOperand> At(std::uint32_t index) const;
   [[nodiscard]] std::optional<ScalarSlot> Write() const;
+  [[nodiscard]] bool MatchesResult(std::optional<ValueId> result,
+                                   std::span<const RegisterValue> values) const;
  private:
   [[nodiscard]] std::optional<OperandViewError> Populate(const SemanticInstruction& instruction);
   std::variant<std::monostate, ValueOperands, CallOperands, ArgumentWindow, ObjectRest> operands_;

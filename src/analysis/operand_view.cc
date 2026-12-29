@@ -19,8 +19,6 @@ OperandView OperandView::ForImport(const SemanticInstruction& instruction) {
     switch (*error) {
       case OperandViewError::kUnsupported: failure = ValueImportError::kUnsupportedOperation; break;
       case OperandViewError::kMismatch: break;
-      case OperandViewError::kResourceLimit: failure = ValueImportError::kResourceLimit; break;
-      case OperandViewError::kWorkLimit: failure = ValueImportError::kWorkLimit; break;
     }
     throw ValueImportFailure{failure, instruction.pc};
   }
@@ -61,8 +59,6 @@ std::optional<OperandViewError> OperandView::Populate(const SemanticInstruction&
       case CallOperandError::kCount:
       case CallOperandError::kSlot:
       case CallOperandError::kWrite: return Error::kMismatch;
-      case CallOperandError::kResourceLimit: return Error::kResourceLimit;
-      case CallOperandError::kWorkLimit: return Error::kWorkLimit;
     }
   }
   auto& scalar = operands_.emplace<ValueOperands>();
@@ -98,6 +94,14 @@ std::optional<InputOperand> OperandView::At(std::uint32_t index) const {
 std::optional<ScalarSlot> OperandView::Write() const {
   if (const auto* scalar = std::get_if<ValueOperands>(&operands_)) return scalar->write;
   return Accumulator{};
+}
+
+bool OperandView::MatchesResult(std::optional<ValueId> result,
+                                std::span<const RegisterValue> values) const {
+  const auto write = Write();
+  if (!result) return !write;
+  return write && result->value < values.size() &&
+         MatchesOperandSlot(*write, values[result->value].slot);
 }
 
 // The generator compares fixed read roles before pairing SSA values. Project

@@ -20,11 +20,6 @@ template <typename T> void ReservePhaseEntries(std::vector<T>& values, std::size
   RequirePhase(count <= std::numeric_limits<std::uint32_t>::max(), PhaseError::kResourceLimit);
   values.reserve(count);
 }
-inline bool SameSlot(const ScalarSlot& a, const ScalarSlot& b) {
-  if (a.index() != b.index()) return false;
-  const auto* reg = std::get_if<abc::RegisterId>(&a);
-  return !reg || *reg == std::get<abc::RegisterId>(b);
-}
 FlowEdgeKind PhaseEdgeKind(ExceptionArcKind kind);
 struct PhaseImportInput {
   explicit PhaseImportInput(const PhasedValueInput& bound)

@@ -11,11 +11,6 @@ namespace {
 // receiver calls; newTarget is implicit and creates no extra read occurrence.
 constexpr std::uint32_t kCalleeOperands = 1;
 constexpr std::uint32_t kReceiverPrefix = kCalleeOperands + 1;
-bool SameSlot(const ScalarSlot& left, const ScalarValue& right) {
-  if (std::holds_alternative<Accumulator>(left)) return std::holds_alternative<Accumulator>(right);
-  const auto* reg = std::get_if<abc::RegisterId>(&right);
-  return reg && *reg == std::get<abc::RegisterId>(left);
-}
 bool ValidArguments(const std::variant<CallRegisters, CallRange>& arguments) {
   if (const auto* fixed = std::get_if<CallRegisters>(&arguments))
     return fixed->count <= fixed->values.size();
@@ -123,7 +118,7 @@ std::variant<CallOperands, CallOperandError> CallOperands::Build(
   if (!effect.write || !std::holds_alternative<Accumulator>(*effect.write)) return Error::kWrite;
   const auto call = plan.View(instruction);
   const auto matches = [&](std::uint32_t i, const InputOperand& expected) {
-    if (i < effect.read_count) return SameSlot(effect.reads[i], expected.value);
+    if (i < effect.read_count) return MatchesOperandSlot(effect.reads[i], expected.value);
     const auto* reg = std::get_if<abc::RegisterId>(&expected.value);
     return reg && reg->value == effect.range->first.value + (i - effect.read_count);
   };

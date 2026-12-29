@@ -22,7 +22,7 @@ void Import(Form form, std::uint8_t arguments) {
   const auto body = test::Body({kLoad, 0, opcode, 0, encoded, first, kReturnUndefined});
   const auto frame = std::get<abc::FrameLayout>(
       abc::BuildFrameLayout(0, static_cast<std::uint32_t>(arguments) + 3, {false, false, false, false}));
-  const auto method = std::get<SemanticMethod>(BuildSemanticMethod(
+  auto method = std::get<SemanticMethod>(BuildSemanticMethod(
       body, abc::ProfileId::kDynamic1206, frame.registers));
   const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, method, frame.registers, frame.locals));
   const auto graph = std::get<ValueProgram>(ImportNormalValues(body, method, proof, frame));
@@ -58,6 +58,27 @@ void Import(Form form, std::uint8_t arguments) {
     if constexpr (std::is_same_v<T, ValueInvoke> || std::is_same_v<T, ValueConstruct>) ++operation.arguments;
   }, invalid.ops[1].operation);
   test::Check(VerifyImportedValues(invalid, method, proof, frame)->kind == ValueImportError::kInputMismatch);
+  auto& instruction = method.instructions[1];
+  auto& effect = instruction.effects.normal_registers;
+  if (form == Form::kOrdinary && !arguments) {
+    std::get<OrdinaryCall>(instruction.operation).callee = abc::RegisterId{0};
+    effect.reads[0] = abc::RegisterId{0};
+  } else if (form == Form::kReceiver) {
+    auto& receiver = std::get<ReceiverCall>(instruction.operation).receiver;
+    ++receiver.value;
+    effect.reads[1] = receiver;
+  } else {
+    // The call shape and all occurrence ordinals still match. A change
+    // to both the typed range and its effects invalidates the old SSA.
+    auto& range = form == Form::kConstruct
+        ? std::get<ConstructorCall>(instruction.operation).inputs
+        : std::get<CallRange>(std::get<OrdinaryCall>(instruction.operation).arguments);
+    test::Check(effect.range && effect.range->first == range.first);
+    ++range.first.value;
+    effect.range->first = range.first;
+  }
+  const auto stale = VerifyImportedValues(graph, method, proof, frame);
+  test::Check(stale && stale->kind == ValueImportError::kInputMismatch && stale->pc == instruction.pc);
 }
 }  // namespace
 int main() {

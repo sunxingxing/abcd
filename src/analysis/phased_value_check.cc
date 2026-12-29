@@ -126,7 +126,7 @@ void CheckDefinitions(const ValueProgram& graph, const PhaseImportInput& input,
         RequirePhase(phase.phase == ExceptionPhase::kCommit && produced && phase.operation == produced->op &&
             produced->commit == WorkBlockId{result->instruction.value}, Error::kInputMismatch);
         const auto& effect = input.flow.instructions[phase.instruction.value].effects.normal_registers;
-        RequirePhase(effect.write && SameSlot(*effect.write, source.slot), Error::kInputMismatch);
+        RequirePhase(effect.write && MatchesOperandSlot(*effect.write, source.slot), Error::kInputMismatch);
       }
     } else if (const auto* phi = std::get_if<PhiValue>(&source.origin)) {
       const auto* joined = std::get_if<PhiDefinition>(&target.origin);
@@ -172,8 +172,7 @@ void CheckOperands(const ValueProgram& graph, const PhaseImportInput& input,
         op.exceptional == instruction.effects.exceptional && op.exception_cause == instruction.effects.exception_cause && op.first_use.value == uses,
         Error::kInputMismatch, instruction.pc);
     const auto operands = OperandView::ForImport(instruction);
-    RequirePhase(operands.Write().has_value() == op.result.has_value(), Error::kInputMismatch);
-    if (op.result) RequirePhase(SameSlot(*operands.Write(), values[op.result->value].slot), Error::kInputMismatch);
+    RequirePhase(operands.MatchesResult(op.result, values), Error::kInputMismatch);
     std::size_t count = 0;
     for (std::uint32_t ordinal = 0; ordinal < operands.Count(); ++ordinal) {
       const auto expected = operands.At(ordinal);
@@ -193,8 +192,8 @@ void CheckOperands(const ValueProgram& graph, const PhaseImportInput& input,
             use.input->ordinal == read.ordinal, Error::kInputMismatch);
         const auto* reg = std::get_if<abc::RegisterId>(&expected->value);
         RequirePhase(reg || std::holds_alternative<Accumulator>(expected->value), Error::kOperandMismatch);
-        const ScalarSlot slot = reg ? ScalarSlot{*reg} : ScalarSlot{Accumulator{}};
-        RequirePhase(SameSlot(slot, values[read.value.value].slot), Error::kInputMismatch);
+        RequirePhase(read.value.value < values.size() &&
+            MatchesOperandSlot(values[read.value.value].slot, expected->value), Error::kInputMismatch);
       } else RequirePhase(!use.input && MatchesValueLiteral(expected->value, use.operand), Error::kOperandMismatch);
       ++count;
     }
@@ -210,7 +209,7 @@ void CheckOperands(const ValueProgram& graph, const PhaseImportInput& input,
     RequirePhase(owner && owner->value == incoming.phi.value && value && value->value == incoming.value.value &&
         use.incoming && !use.input && use.role == OperandRole::kPhiInput &&
         use.purpose == ReadPurpose::kOperand && use.life == graph.values[owner->value].life &&
-        SameSlot(values[incoming.phi.value].slot, values[incoming.value.value].slot), Error::kInvalidPhi);
+        MatchesOperandSlot(values[incoming.phi.value].slot, values[incoming.value.value].slot), Error::kInvalidPhi);
     if (const auto* edge = std::get_if<SsaEdge>(&incoming.edge)) {
       RequirePhase(edge->source.value < graph.blocks.size(), Error::kInvalidPhi);
       const auto& block = graph.blocks[edge->source.value];

@@ -7,12 +7,6 @@
 
 namespace abcd::analysis {
 namespace {
-bool SameSlot(const ScalarSlot& left, const ScalarSlot& right) {
-  if (left.index() != right.index()) return false;
-  const auto* reg = std::get_if<abc::RegisterId>(&left);
-  return !reg || *reg == std::get<abc::RegisterId>(right);
-}
-
 ScalarValue SlotValue(const ScalarSlot& slot) {
   return std::visit([](const auto& value) -> ScalarValue { return value; }, slot);
 }
@@ -202,19 +196,15 @@ std::optional<OperandError> DescribeValueOperands(
     return OperandError::kReadCount;
   std::uint32_t ordinal = 0;
   for (auto& operand : std::span(plan.operands).first(plan.count)) {
-    std::optional<ScalarSlot> slot;
-    if (std::holds_alternative<Accumulator>(operand.value))
-      slot = Accumulator{};
-    else if (const auto* reg = std::get_if<abc::RegisterId>(&operand.value))
-      slot = *reg;
-    if (!slot) continue;
+    if (!std::holds_alternative<Accumulator>(operand.value) &&
+        !std::holds_alternative<abc::RegisterId>(operand.value)) continue;
     if (ordinal >= effect.read_count) return OperandError::kReadCount;
-    if (!SameSlot(*slot, effect.reads[ordinal])) return OperandError::kReadSlot;
+    if (!MatchesOperandSlot(effect.reads[ordinal], operand.value)) return OperandError::kReadSlot;
     operand.read_ordinal = ordinal++;
   }
   if (ordinal != effect.read_count) return OperandError::kReadCount;
   if (plan.write.has_value() != effect.write.has_value() ||
-      (plan.write && !SameSlot(*plan.write, *effect.write)))
+      (plan.write && !MatchesOperandSlot(*plan.write, *effect.write)))
     return OperandError::kWriteSlot;
   return {};
 }

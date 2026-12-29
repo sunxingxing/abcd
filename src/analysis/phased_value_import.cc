@@ -144,6 +144,7 @@ void detail::PhaseImportScope::Assemble(ValueProgram& graph) const {
     op.first_use = {static_cast<std::uint32_t>(graph.uses.size())};
     if (reachable[op.block.value] != PhaseReachability::kReachable) continue;
     const auto operands = OperandView::ForImport(instruction);
+    RequirePhase(operands.MatchesResult(op.result, values), Error::kInputMismatch, instruction.pc);
     const auto count = operands.Count();
     AccountOperands(uses, count);
     for (std::uint32_t ordinal = 0; ordinal < count; ++ordinal) {
@@ -155,8 +156,9 @@ void detail::PhaseImportScope::Assemble(ValueProgram& graph) const {
       if (operand->read_ordinal) {
         RequirePhase(cursor < reads.size(), Error::kInputMismatch);
         const auto& read = reads[cursor++];
-        RequirePhase(read.instruction.value == op.block.value && read.ordinal == *operand->read_ordinal,
-            Error::kInputMismatch);
+        RequirePhase(read.instruction.value == op.block.value && read.ordinal == *operand->read_ordinal &&
+            read.value.value < values.size() && MatchesOperandSlot(values[read.value.value].slot, operand->value),
+            Error::kInputMismatch, instruction.pc);
         value = ValueId{read.value.value};
         occurrence = InputRead{{static_cast<std::uint32_t>(i)}, read.ordinal};
       } else value = PhaseLiteral(operand->value);

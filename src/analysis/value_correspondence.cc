@@ -139,6 +139,7 @@ std::optional<ValueImportFailure> VerifyImportedValues(
   std::size_t use_index = 0;
   std::size_t exit_index = 0;
   const auto reads = method.ssa.AllReads();
+  const auto values = method.ssa.Values();
   bool needs_arguments = false;
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     const auto& op = graph.ops[i];
@@ -188,13 +189,11 @@ std::optional<ValueImportFailure> VerifyImportedValues(
     }
     const auto described = OperandView::Build(input);
     const auto* plan = std::get_if<OperandView>(&described);
-    if (!plan) {
-      const auto error = std::get<OperandViewError>(described);
-      return fail(error == OperandViewError::kResourceLimit ? Error::kResourceLimit :
-          error == OperandViewError::kWorkLimit ? Error::kWorkLimit : Error::kOperandMismatch, input.pc);
-    }
+    if (!plan) return fail(Error::kOperandMismatch, input.pc);
+    if (!plan->MatchesResult(op.result, values)) return fail(Error::kInputMismatch, input.pc);
     std::size_t actual_count = 0;
-    for (std::uint32_t ordinal = 0; ordinal < plan->Count(); ++ordinal) {
+    const auto count = plan->Count();
+    for (std::uint32_t ordinal = 0; ordinal < count; ++ordinal) {
       const auto operand = plan->At(ordinal);
       if (!operand) return fail(Error::kOperandMismatch, input.pc);
       const auto& expected = *operand;
@@ -207,6 +206,9 @@ std::optional<ValueImportFailure> VerifyImportedValues(
       if (expected.read_ordinal) {
         if (read_index >= reads.size() || !use.input) return fail(Error::kOperandMismatch, input.pc);
         const auto& read = reads[read_index++];
+        if (read.value.value >= values.size() ||
+            !MatchesOperandSlot(values[read.value.value].slot, expected.value))
+          return fail(Error::kInputMismatch, input.pc);
         const auto* value = std::get_if<ValueId>(&use.operand);
         if (!value || value->value != read.value.value || read.instruction.value != i ||
             read.ordinal != *expected.read_ordinal || use.input->site.value != i ||
@@ -221,7 +223,10 @@ std::optional<ValueImportFailure> VerifyImportedValues(
       exit_index != graph.exceptional_exits.size() || read_index != reads.size())
     return fail(Error::kInputMismatch);
   for (const auto& incoming : method.ssa.AllInputs()) {
-    if (use_index >= graph.uses.size()) return fail(Error::kInvalidPhi);
+    if (use_index >= graph.uses.size() || incoming.phi.value >= values.size() ||
+        incoming.value.value >= values.size() ||
+        !MatchesOperandSlot(values[incoming.phi.value].slot, values[incoming.value.value].slot))
+      return fail(Error::kInvalidPhi);
     const auto& use = graph.uses[use_index++];
     const auto* owner = std::get_if<ValueId>(&use.owner);
     const auto* value = std::get_if<ValueId>(&use.operand);
