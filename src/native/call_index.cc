@@ -1099,13 +1099,16 @@ std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t ind
 void CallIndex::ReadControl(std::size_t index, const Flow& flow,
                             artifact::RecoveryEvidence& evidence) const {
   const auto& summary = evidence.summary;
-  if (!summary.decoded || !summary.reading_control_available || summary.calls.empty()) return;
+  if (!summary.decoded || !summary.reading_control_available) return;
+  // A leaf can still describe the return transfer even when its caller
+  // cannot assume register preservation. Never manufacture a call event.
+  if (summary.calls.empty() && !summary.has_return_site) return;
   auto layout = PlanControl(flow.graph);
   layout.reading_calls = summary.calls;
   // Share the structural plan, but expose all machine writes to the
   // environment before introducing reading-only local substitutions.
   const bool rebased = model_ == AddressModel::kRebased;
-  if (!summary.open_control &&
+  if (!summary.calls.empty() && !summary.open_control &&
       (model_ == AddressModel::kFixed || (rebased && !functions_[index].fragmented_instructions))) {
     if (rebased) layout.open_image_function = index;
     layout.open_call_base = std::get<artifact::VirtualAddress>(functions_[index].start).value;
@@ -1489,7 +1492,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   };
   if (auto failure = enter(root)) {
     publish(index, {Summary::kUnproven});
-    if (evidence) ReadControl(index, root.flow, *evidence);
+    if (evidence && !evidence->summary.calls.empty()) ReadControl(index, root.flow, *evidence);
     return *failure;
   }
   using Step = graph::ComponentStep<std::size_t>;
@@ -1752,7 +1755,9 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     const bool refused = std::holds_alternative<Failure>(*output);
     if (!functions_[index].fragmented_instructions)
       evidence->summary = DescribeCalls(index, root.flow, refused ? report_scope() : CallResolution::kBound);
-    if (refused) ReadControl(index, root.flow, *evidence);
+    if (refused && (!evidence->summary.calls.empty() ||
+                    std::get<Failure>(*output).stage == Stage::kCallingConvention))
+      ReadControl(index, root.flow, *evidence);
   }
   return std::move(*output);
 }

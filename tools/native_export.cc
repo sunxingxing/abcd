@@ -612,7 +612,9 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
     cursor = site.end;
   }
   if (first_input != body.origins.size()) return false;
-  if (!cursor) header(false);
+  if (calls.empty())
+    out << "// Machine-state view. The return target and preserved registers are not ABI guarantees.\n";
+  else if (!cursor) header(false);
   out << text.substr(cursor);
   out.close();
   return !out.fail();
@@ -1246,6 +1248,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               const auto path = id + ".reading.txt";
               row["reading"] = {{"path", path}, {"calls", row["call_summary"]["calls"]}, {"executable", false},
                                 {"effects", "unknown"}, {"continuation", "normal_return_only"}};
+              if (summary.calls.empty()) row["reading"]["continuation"] = "machine_return";
               if (summary.incomplete_continuation)
                 row["reading"]["incomplete_before"] = f.code.size();
             }
@@ -1504,6 +1507,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           entry["source_recovery"] = {
               {"representation", entry.contains("source") ? "translated_body"
                   : incomplete ? "fragment"
+                  : entry.contains("reading") && entry.at("reading").at("calls").empty() ? "machine_state"
                   : entry.contains("reading") ? "opaque_calls"
                   : entry.contains("checked_return") ? "checked_body"
                   : entry.contains("entry_region") || entry.contains("guarded_dispatch")

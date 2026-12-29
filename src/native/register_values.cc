@@ -4946,14 +4946,17 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   bool spans_call = false;
   std::uint32_t scaled_words = 0, stored_words = 0;
   artifact::ScalarInterface facts{};
-  bool pure = convention.result < roles.size && tails.size() == flow.calls.size();
+  // A reading projection has no proven scalar return or memory interface.
+  // Preserve observable writes even when no invocation appears in the body.
+  const bool state_reading = layout && layout->reading_origins;
+  bool pure = !state_reading && convention.result < roles.size && tails.size() == flow.calls.size();
   bool returns = false;
   bool register_only = pure;
   std::uint32_t tail_outputs = 0, common_outputs = UINT32_MAX;
   auto tail = tails.begin();
   bool replaces_result = false, identity_result = false;
   MemoryLeaf transfer;
-  if (layout && flow.calls.empty() && convention.result < roles.size &&
+  if (layout && !state_reading && flow.calls.empty() && convention.result < roles.size &&
       flow.graph.size() >= 3 && flow.graph.back().operation && flow.graph.back().operation->PlainReturn()) {
     const auto& first = flow.graph.front().operation;
     const auto& last = flow.graph[flow.graph.size() - 2].operation;

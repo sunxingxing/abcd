@@ -3621,7 +3621,8 @@ native::Result Render(const native::StructuredFunction& function) {
   string body;
   // Reading and open views publish state at instruction boundaries.
   // One initial allocation also accommodates the observer declarations.
-  if (!plan.reading_calls.empty()) body.reserve(graph.size() * (open ? 64 : 40));
+  const bool state_view = plan.reading_origins || !plan.reading_calls.empty();
+  if (state_view) body.reserve(graph.size() * (open ? 64 : 40));
   const auto& selection = plan.scalars.selection;
   auto declare_value = [&](std::uint32_t name, std::size_t indent) {
     body.append(indent, ' ');
@@ -3797,7 +3798,7 @@ native::Result Render(const native::StructuredFunction& function) {
   FoldedExpression folded;
   string return_statement =
       plan.scalars.result_storage_bits ? "return result;\n" : "return;\n";
-  if (!plan.reading_calls.empty()) return_statement = "return_to(s.x30, s);\n";
+  if (state_view) return_statement = "return_to(s.x30, s);\n";
   // Even a const-reference observer must receive a value independent of
   // the register file it can mutate during the same event.
   if (plan.open_call_base) return_statement = "return env.return_to(s, u64(s.x30));\n";
@@ -4141,7 +4142,7 @@ native::Result Render(const native::StructuredFunction& function) {
         i = part.first;
         end = part.end;
       } else if (part.kind == native::LayoutRange::Kind::kBeginScope) {
-        if (plan.open_call_base || !plan.reading_calls.empty()) {
+        if (plan.open_call_base || state_view) {
           if (plan.open_call_base) emit("  {\n");
           else emit("  loop_" + to_string(part.first) + ": {\n");
           enter_scope();
@@ -4154,11 +4155,11 @@ native::Result Render(const native::StructuredFunction& function) {
         enter_scope();
       } else if (part.kind == native::LayoutRange::Kind::kEndScope) {
         indent -= 2;
-        emit(!plan.open_call_base && plan.reading_calls.empty() ? "  }();\n" : "  }\n");
+        emit(!plan.open_call_base && !state_view ? "  }();\n" : "  }\n");
         if (plan.open_call_base) emit("  resume_" + to_string(part.first) + ": ;\n");
       } else if (part.kind == native::LayoutRange::Kind::kLeave) {
         if (plan.open_call_base) emit("  goto resume_" + to_string(part.first) + ";\n");
-        else if (plan.reading_calls.empty()) emit("  return;\n");
+        else if (!state_view) emit("  return;\n");
         else emit("  break loop_" + to_string(part.first) + ";\n");
       } else if (part.kind == native::LayoutRange::Kind::kLoop) {
         emit("  for (;;) {\n");
@@ -4828,7 +4829,7 @@ native::Result Render(const native::StructuredFunction& function) {
     if (o.TransformsLink() && o.link_modifier != native::LinkModifier::kZero) {
       // A combined authenticated return transfers to the checked
       // destination itself. Do not follow it with an unchecked LR read.
-      if (o.op == Op::kReturn && !plan.reading_calls.empty() && !open) {
+      if (o.op == Op::kReturn && state_view && !open) {
         emit("  return " + LinkStatement(o) + "\n");
       } else {
         emit("  " + LinkStatement(o) + "\n");

@@ -946,6 +946,21 @@ void RedirectedCalls(const string& cli, const string& compiler) {
           dispatch.at("chain").at("tail_chain").at("verified_leaf_entries") ==
               Json::array({rows.at("increment").at("va"), rows.at("writer_leaf").at("va"),
                            rows.at("register_leaf").at("va")}), dispatch.dump());
+  for (const auto* name : {"writer_leaf", "register_leaf"}) {
+    const auto& row = rows.at(name);
+    const auto& reading = row.at("reading");
+    Require(row.at("source_recovery").at("representation") == "machine_state" &&
+            reading.at("calls").empty() && reading.at("executable") == false &&
+            reading.at("continuation") == "machine_return" && !row.contains("open_adapter"),
+            row.dump());
+    const auto text = Read(fs::path("redirect-out") / reading.at("path").get<string>());
+    const auto write = text.find(string(name) == "writer_leaf" ? "s.x19 =" : "s.x30 =");
+    const auto transfer = text.find("return_to(s.x30, s);");
+    Require(write < transfer && transfer != string::npos && text.find("normal_return_of(") == string::npos,
+            text);
+  }
+  Require(!rows.at("increment").contains("reading") && !rows.at("unknown_jump").contains("reading"),
+          "closed or unresolved control cannot acquire a leaf fallback");
   const auto& writer = dispatch.at("chain").at("tail_chain").at("leaf_proofs").at(1);
   Require(writer.at("va") == rows.at("writer_leaf").at("va") &&
           writer.at("reachable_steps") == 4 && writer.at("matched_steps") == 4 &&
