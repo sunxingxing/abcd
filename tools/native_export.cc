@@ -31,6 +31,31 @@ std::string Dump(const Json& value) {
   return value.dump(-1, ' ', false, Json::error_handler_t::replace);
 }
 
+// Describe the operands at the original load, without rereading memory
+// or implying the observed index domain covers an array of that length.
+void DescribeTable(Json& origin, std::string& header, const artifact::TargetLoad& load) {
+  if (load.table_base) {
+    const auto& base = *load.table_base;
+    header += ", reg" + std::to_string(load.base) + " = ";
+    if (base.pc_offset) {
+      const auto alignment = std::uint64_t{1} << base.alignment_shift;
+      const auto delta = std::bit_cast<std::int64_t>(base.value);
+      origin["table_base"] = {{"pc_offset", *base.pc_offset}, {"alignment", alignment},
+                              {"addend", delta}};
+      const auto pc = "pc(+" + std::to_string(*base.pc_offset) + ")";
+      header += alignment == 1 ? pc : "align_down(" + pc + ", " + std::to_string(alignment) + ")";
+      if (delta) header += (delta > 0 ? " + " : " ") + std::to_string(delta);
+    } else {
+      origin["table_base"] = {{"absolute", base.value}};
+      header += std::to_string(base.value);
+    }
+  }
+  if (load.index_upper) {
+    origin["index"]["upper_inclusive"] = *load.index_upper;
+    header += ", index in [0, " + std::to_string(*load.index_upper) + "]";
+  }
+}
+
 void DescribeIndex(Json& item, const artifact::AddressIndex& index) {
   if (!index.width) return;
   item["index_register"] = index.input;
@@ -1382,6 +1407,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                   ") * " + std::to_string(load.scale);
                       }
                       header += "]";
+                      DescribeTable(origin, header, load);
                       if (!window) header += "\n";
                       item["target_load"] = std::move(origin);
                     }

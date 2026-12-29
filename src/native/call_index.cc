@@ -797,7 +797,8 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
     const auto environment = flow.supervisor_calls ? target_.environment.registers : 0u;
     const auto stop_registers = flow.stop_selector ? 1u << *flow.stop_selector : 0u;
     const auto& facts = flow.sealed_reads.emplace(
-        ProveRegisterReads(flow, target_.roles, {}, target_registers, {}, environment | stop_registers));
+        ProveRegisterReads(flow, target_.roles, {}, target_registers, {}, environment | stop_registers,
+                           target_registers != 0));
     for (auto& stop : stops) {
       if (auto* supervisor = std::get_if<artifact::SupervisorDestination>(&stop.destination)) {
         if (flow.stop_selector)
@@ -819,6 +820,16 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
           load.index_width = op.right_extension.width;
           load.index_signed = op.right_extension.sign;
           load.scale = static_cast<std::uint8_t>(1u << op.distance);
+          using Purpose = RegisterFacts::Purpose;
+          load.index_upper = facts.At(*site, Purpose::kTableIndexUpper);
+          if (const auto base = facts.At(*site, Purpose::kTableBase)) {
+            auto& table = load.table_base.emplace(artifact::TargetLoad::TableBase{*base});
+            if (const auto pc = facts.At(*site, Purpose::kTableAnchor)) {
+              const auto& anchor = flow.graph[*pc];
+              table.pc_offset = anchor.Word(*pc) * 4;
+              table.alignment_shift = anchor.operation->distance;
+            }
+          }
         }
       }
     }

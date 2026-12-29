@@ -65,6 +65,7 @@ struct RegisterFacts {
     kStackIndex, kCallTarget, kFrameBase, kUnwindFrame, kAddressIndex, kLinkSite, kForwardedAddress,
     kFrameArgument, kStoredInput, kDerivedArgument, kForwardedWord, kAddressUpdate, kEntryTarget,
     kCodeArgument, kPointerSlot, kPointerIndex, kPointerTable, kCallbackInput, kTargetLoad,
+    kTableBase, kTableAnchor, kTableIndexUpper,
     kEnvironmentConstant, kEnvironmentInput, kStopConstant, kForwardedConstant
   };
   struct Read {
@@ -131,7 +132,8 @@ RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,
                                  std::optional<CallDomain> calls = {},
                                  std::uint32_t address_arguments = 0,
                                  FrameCallProofs frame_calls = {},
-                                 std::uint32_t environment_registers = 0);
+                                 std::uint32_t environment_registers = 0,
+                                 bool entry_targets = false);
 struct FrameEntry {
   std::int64_t stack_offset = 0;
   std::optional<std::uint64_t> frame_origin;

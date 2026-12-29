@@ -5311,6 +5311,13 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
              Function("loaded", "ldr x9,[x3]\nbr x9") +
              Function("table", "ldr x9,[x3,x2,lsl #3]\nmov x10,x9\nmov x3,x0\nbr x10") +
              Function("indexed", "ldr x9,[x3,w1,sxtw #3]\nblr x9\nret") +
+             Function("masked_dispatch", ".inst 0x90000003\nadd x3,x3,#352\nand x2,x2,#4095\n"
+                                         "ldr x9,[x3,x2,lsl #3]\nbr x9") +
+             Function("merged_dispatch", "mov x3,#256\ncbz x0,1f\nand w2,w1,#7\nb 2f\n"
+                                         "1: and w2,w1,#31\n2: ldr x3,[x3,w2,uxtw #3]\nbr x3") +
+             Function("mixed_dispatch", "cbz x0,1f\n.inst 0x90000003\nb 2f\n1: .inst 0x90000003\n"
+                                        "2: ldr x9,[x3,x2,lsl #3]\nbr x9") +
+             Function("negative_dispatch", "mov w2,#-1\nldr x9,[x3,w2,sxtw #3]\nbr x9") +
              Function("joined", "ldr x9,[x3,#16]\ncbz x0,1f\nmov x10,x9\nb 2f\n1: mov x10,x9\n2: br x10") +
              Function("distinct", "cbz x0,1f\nldr x9,[x3]\nb 2f\n1: ldr x9,[x3]\n2: br x9") +
              Function("truncated", "ldr x9,[x3]\nmov w9,w9\nbr x9") +
@@ -5348,7 +5355,7 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
       }
     }
     Require(!entries.at("tail").contains("reading"), "unknown jump became a call");
-    Require(manifest.at("entry_regions") == 22 && manifest.at("written") == 2,
+    Require(manifest.at("entry_regions") == 26 && manifest.at("written") == 2,
             "partial entry counted as complete " + manifest.dump());
     auto region = [&](const string& name, Json exits, unsigned count) {
       const auto& row = entries.at(name);
@@ -5410,6 +5417,16 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
                 table.at("target_load").at("index") ==
                     Json{{"register", 2}, {"width", 64}, {"signed", false}, {"scale", 8}},
             table.dump());
+    const auto& masked = transfers("masked_dispatch")[0].at("target_load");
+    Require(masked.at("table_base") == Json{{"pc_offset", 0}, {"alignment", 4096}, {"addend", 352}} &&
+            masked.at("index").at("upper_inclusive") == 4095, masked.dump());
+    const auto& merged = transfers("merged_dispatch")[0].at("target_load");
+    Require(merged.at("table_base") == Json{{"absolute", 256}} &&
+            merged.at("index").at("upper_inclusive") == 31, merged.dump());
+    const auto& mixed = transfers("mixed_dispatch")[0].at("target_load");
+    Require(!mixed.contains("table_base") && !mixed.at("index").contains("upper_inclusive"), mixed.dump());
+    const auto& negative = transfers("negative_dispatch")[0].at("target_load");
+    Require(!negative.at("index").contains("upper_inclusive"), negative.dump());
     const auto& signed_index = transfers("indexed")[0].at("target_load").at("index");
     Require(signed_index.at("signed") == true && signed_index.at("width") == 32 &&
                 signed_index.at("register") == 1, signed_index.dump());

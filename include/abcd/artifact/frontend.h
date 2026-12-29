@@ -580,6 +580,17 @@ struct TargetLoad {
   std::uint8_t base;
   std::uint8_t index = 0, index_width = 0, scale = 0;
   bool index_signed = false;
+  // The base register before indexing. An anchored value is relative to
+  // the aligned runtime PC at a particular word, never a fixed address.
+  struct TableBase {
+    std::uint64_t value;  // Absolute, or modular addend for an anchored base.
+    std::optional<std::size_t> pc_offset{};
+    unsigned alignment_shift = 0;
+    bool operator==(const TableBase&) const = default;
+  };
+  std::optional<TableBase> table_base{};
+  // Inclusive bound on the extended index, not an array length.
+  std::optional<std::uint64_t> index_upper{};
   bool operator==(const TargetLoad&) const = default;
 };
 struct RegisterDestination {

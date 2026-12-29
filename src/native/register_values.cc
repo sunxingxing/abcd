@@ -81,6 +81,7 @@ enum class Kind : unsigned char {
   kPending,
   kExact,
   kRelative,
+  kAnchored,  // bits + aligned runtime PC of instruction index, only for entry reads
   kInput,
   kIndex,  // A transformed input usable as an index, never as a base.
   kFrame,
@@ -99,10 +100,12 @@ struct Fact {
     return index && other.index && terms[index - 1] == terms[other.index - 1];
   }
   bool SymbolicAddress() const {
-    return kind == Kind::kRelative || kind == Kind::kFrame || InputExpression();
+    return kind == Kind::kRelative || kind == Kind::kAnchored ||
+           kind == Kind::kFrame || InputExpression();
   }
   bool SamePayload(const Fact& other, std::span<const artifact::AddressIndex> terms) const {
     return kind == other.kind && bits == other.bits &&
+           (kind != Kind::kAnchored || index == other.index) &&
            (!InputExpression() || SameInput(other, terms));
   }
   unsigned Bytes() const { return kind == Kind::kExact ? known : 0; }
@@ -353,6 +356,7 @@ struct RegisterProjection {
   FrameCallProofs frame_calls{};
   std::uint32_t environment_registers = 0;
   std::optional<std::uint8_t> stop_selector{};
+  bool entry_targets = false;
   bool TrackExpressions() const { return track_inputs || address_arguments || environment_registers; }
 };
 
@@ -910,7 +914,8 @@ class RegisterValues {
     });
     Seal([&](Id block, unsigned reg) { return ReadValue(block, reg); });
     SealSpills();
-    Solve();
+    std::pmr::vector<std::uint64_t> masks(&memory_);
+    Solve(masks);
     RegisterFacts result;
     const auto forward = [&](const Read& read, const Fact& fact) {
       if (fact.kind != Kind::kInput || fact.bits || fact.index || fact.origin >= roles_.size)
@@ -949,7 +954,29 @@ class RegisterValues {
           result.reads.push_back({read.instruction, fact.origin, Purpose::kEnvironmentInput, read.argument});
         continue;
       }
-      if (read.purpose == Purpose::kPointerSlot || read.purpose == Purpose::kPointerIndex) continue;
+      if (read.purpose == Purpose::kPointerSlot || read.purpose == Purpose::kPointerIndex) {
+        if (flow_.entry_targets) {
+          if (read.purpose == Purpose::kPointerSlot) {
+            if (fact.kind == Kind::kAnchored || fact.kind == Kind::kExact)
+              result.reads.push_back({read.instruction, fact.bits, Purpose::kTableBase});
+            if (fact.kind == Kind::kAnchored)
+              result.reads.push_back({read.instruction, fact.index, Purpose::kTableAnchor});
+          } else {
+            const auto& op = *flow_.graph[read.instruction].operation;
+            const auto mask = masks.empty() ? 0 : masks[read.value];
+            const auto bits = Contribution{fact, mask}.Integer();
+            const auto width = op.right_extension.width;
+            const auto limit = UINT64_MAX >> (64 - width);
+            const auto upper = (bits.value | ~bits.known) & limit;
+            // Exclude negative sign extensions, vacuous bounds and
+            // scaled indices which might wrap in guest arithmetic.
+            if (upper < limit && upper <= (UINT64_MAX >> op.distance) &&
+                (!op.right_extension.sign || upper <= (limit >> 1)))
+              result.reads.push_back({read.instruction, upper, Purpose::kTableIndexUpper});
+          }
+        }
+        continue;
+      }
       if (read.purpose == Purpose::kCodeArgument) {
         if (forward(read, fact)) continue;
         if (fact.kind == Kind::kExact) {
@@ -1229,7 +1256,6 @@ class RegisterValues {
     for (const auto& point : flow_.graph) {
       if (!point.operation) continue;
       const auto& op = *point.operation;
-      if (op.op == Op::kRegionExit && op.register_target) entry_targets_ = true;
       if (PointerLoad(op)) {
         dependencies[op.dst].Add(op.left);
         if (op.memory.Indexed() && op.right != roles_.zero) dependencies[op.dst].Add(op.right);
@@ -1404,7 +1430,8 @@ class RegisterValues {
   }
 
   bool PointerLoad(const Operation& op) const {
-    return calls_ && calls_->collect_arguments && PlainPointerRead(op);
+    return ((calls_ && calls_->collect_arguments) ||
+            (flow_.entry_targets && op.memory.Indexed())) && PlainPointerRead(op);
   }
 
   bool PlainPointerRead(const Operation& op) const {
@@ -1833,6 +1860,11 @@ class RegisterValues {
         Slot(block, op.dst) =
             Define({pc + static_cast<std::uint64_t>(op.displacement),
                     Kind::kRelative});
+      } else if (flow_.entry_targets && op.op == Op::kRelativeAddress &&
+                 op.symbolic_pc && op.dst < roles_.size && op.dst != roles_.zero &&
+                 tracked_.Has(op.dst) && i < absent) {
+        Slot(block, op.dst) = Define({static_cast<std::uint64_t>(op.displacement),
+                                      Kind::kAnchored, 0xff, 0, static_cast<Id>(i)});
       } else if (!(flow_.TrackExpressions() || target_spills_) || !LiftSpill(block, i, op)) {
         if (PointerLoad(op) && tracked_.Has(op.dst)) {
           reads_.push_back({i, ReadValue(block, op.left), Purpose::kPointerSlot});
@@ -1843,7 +1875,7 @@ class RegisterValues {
         }
         // Retain definition identity without asserting a memory value or
         // adding the base and index to the register demand closure.
-        if (entry_targets_ && PlainPointerRead(op) && tracked_.Has(op.dst)) {
+        if (flow_.entry_targets && PlainPointerRead(op) && tracked_.Has(op.dst)) {
           Slot(block, op.dst) = Define({0, Kind::kUnknown}, i);
           return;
         }
@@ -2502,7 +2534,7 @@ class RegisterValues {
     }
   }
 
-  void Solve() {
+  void Solve(std::pmr::vector<std::uint64_t>& masks) {
     if (uses_.empty()) return;
     // Keep the former head-insertion order without following scattered links.
     const graph::ValueDependents<Id, Id, graph::OccurrenceOrder::kReverse>
@@ -2512,7 +2544,6 @@ class RegisterValues {
             [](const Use& use) { return use.consumer; }, memory_);
     std::pmr::vector<Id> pending(&memory_);
     std::pmr::vector<std::uint8_t> queued(values_.size(), 0, &memory_);
-    std::pmr::vector<std::uint64_t> masks(&memory_);
     auto current = [&](Id id) {
       return Contribution{values_[id].fact, masks.empty() ? 0 : masks[id]};
     };
@@ -2580,7 +2611,6 @@ class RegisterValues {
   std::pmr::vector<artifact::AddressIndex> terms_{&memory_};
   bool cross_spills_ = false;
   bool target_spills_ = false;
-  bool entry_targets_ = false;
   detail::FrameDefinitions local_spills_{memory_};
   std::pmr::vector<SpillEvent> spill_events_{&memory_};
   std::pmr::vector<ReloadSite> frame_reloads_{&memory_};
@@ -5887,7 +5917,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
 RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,
                                  std::optional<CallDomain> calls,
                                  std::uint32_t address_arguments, FrameCallProofs frame_calls,
-                                 std::uint32_t environment_registers) {
+                                 std::uint32_t environment_registers, bool entry_targets) {
   if (roles.Valid() && roles.size <= 32)
     address_arguments &= (UINT32_MAX >> (32 - roles.size)) & ~(std::uint32_t{1} << roles.zero);
   if (!roles.Valid() || roles.size > 32) return {};
@@ -5897,7 +5927,7 @@ RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,
                          flow.TrackInputs(), flow.link_modifiers, address_arguments,
                          calls ? FrameCallProofs{} : frame_calls,
                          environment_registers & (UINT32_MAX >> (32 - roles.size)) &
-                             ~(std::uint32_t{1} << roles.zero), flow.stop_selector},
+                             ~(std::uint32_t{1} << roles.zero), flow.stop_selector, entry_targets},
                         roles, calls)
       .Run();
 }
