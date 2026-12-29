@@ -4332,7 +4332,7 @@ native::Result Render(const native::StructuredFunction& function) {
                           declarations += "      const auto& reply = context.call_with_resume(state, pc, target);\n";
                           break;
                         case ResumeStep::kStop:
-                          declarations += "      if (!reply.resumed) return false;\n";
+                          declarations += "      if (!static_cast<bool>(reply.resumed)) return false;\n";
                           break;
                         case ResumeStep::kCaptureDestination:
                           declarations += "      const u64 destination = reply.destination;\n";

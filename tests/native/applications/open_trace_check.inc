@@ -209,6 +209,7 @@ struct Environment {
     struct Status {
       bool value = false;
       mutable bool read = true;
+      bool operator!() const = delete;
       explicit operator bool() const {
         if (read) throw "repeated resume check";
         read = true;

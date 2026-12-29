@@ -2138,15 +2138,31 @@ void TestOpenControlReplay() {
                         R::kContinueAtLink, R::kRedirect, R::kRedirect};
     static_assert(!arm64::ValidResumeOrder(premature) && !arm64::ValidResumeOrder(twice));
     static_assert(!arm64::ValidResumeOrder(std::span(arm64::resume_steps).first(5)));
-    using Reply = arm64::ReplyCase;
+    using Reply = ir::ReplyCase;
     constexpr R request[]{R::kRequest};
-    static_assert(arm64::ResumeRoute(request, Reply::kThrow) == ir::CallRoute::kUnwind);
-    static_assert(arm64::ResumeRoute(request, Reply::kFault) == ir::CallRoute::kFault);
-    static_assert(arm64::ResumeRoute(request, Reply::kNoReturn) == ir::CallRoute::kStop);
-    static_assert(!arm64::ResumeRoute(request, Reply::kStopped));
-    static_assert(!arm64::ResumeRoute(premature, Reply::kStopped));
-    static_assert(arm64::ResumeRoute(twice, Reply::kAtLink) == ir::CallRoute::kResume);
-    static_assert(!arm64::ResumeRoute(twice, Reply::kElsewhere));
+    static_assert(arm64::ObserveReply(request, Reply::kThrow)->route == ir::CallRoute::kUnwind);
+    static_assert(arm64::ObserveReply(request, Reply::kFault)->route == ir::CallRoute::kFault);
+    static_assert(arm64::ObserveReply(request, Reply::kNoReturn) ==
+                  ir::ReplyTrace{ir::CallRoute::kStop, false, false, false});
+    static_assert(!arm64::ObserveReply(request, Reply::kStopped));
+    static_assert(!arm64::ObserveReply(premature, Reply::kStopped));
+    static_assert(arm64::ObserveReply(twice, Reply::kAtContinuation)->route == ir::CallRoute::kResume);
+    static_assert(!arm64::ObserveReply(twice, Reply::kElsewhere));
+    static_assert(arm64::ObserveReply(arm64::resume_steps, Reply::kStopped) ==
+                  ir::ReplyTrace{ir::CallRoute::kHostStop, true, false, false});
+    static_assert(arm64::ObserveReply(arm64::resume_steps, Reply::kElsewhere) ==
+                  ir::ReplyTrace{ir::CallRoute::kRedirect, true, true, true});
+    for (auto which : {Reply::kAtContinuation, Reply::kElsewhere, Reply::kStopped,
+                       Reply::kThrow, Reply::kFault, Reply::kNoReturn}) {
+      for (auto field : {&ir::ReplyTrace::status_read, &ir::ReplyTrace::destination_read,
+                         &ir::ReplyTrace::redirected}) {
+        CHECK(!ir::VerifyCallReplies([&](Reply kind) {
+          auto trace = *arm64::ObserveReply(arm64::resume_steps, kind);
+          if (kind == which) trace.*field = !(trace.*field);
+          return trace;
+        }));
+      }
+    }
     auto actions = std::to_array(arm64::resume_steps);
     for (auto& step : actions) {
       const auto original = step;

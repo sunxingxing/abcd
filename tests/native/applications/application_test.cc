@@ -709,7 +709,17 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
       const auto& boundary = record.at("semantic_verification").at("call_boundary");
       Require(boundary.contains("redirect_prefix_relation") == (calls != 0),
               symbol + ": unexpected redirect proof coverage");
+      Require(boundary.contains("reply_relation") == (calls != 0), symbol + ": reply proof scope");
       if (calls) {
+        const auto& reply = boundary.at("reply_relation");
+        const auto& sites = record.at("call_summary").at("calls");
+        Require(reply.at("sites") == std::ranges::count_if(sites, [](const Json& site) {
+                  return !site.at("tail").get<bool>();
+                }) && reply.at("scope") == "call_with_resume_only" &&
+                reply.at("normal") == "read_status_and_destination_once" &&
+                reply.at("elsewhere") == "redirect_once_and_exit" &&
+                reply.at("host_stop") == "read_status_only_and_exit" &&
+                reply.at("throw_fault_or_no_return") == "no_reply_read", reply.dump());
         const auto& prefix = boundary.at("redirect_prefix_relation");
         const auto& requirements = prefix.at("requires");
         Require(prefix.at("kind") == "conditional_trace_to_redirect" &&

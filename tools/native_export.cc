@@ -740,7 +740,7 @@ struct OpenChainRelay {
   }
   bool supervisor(Machine& state, const u64 pc, const unsigned immediate, bool local_successor) {
     const auto& reply = host.supervisor_with_resume(state, pc, immediate);
-    if (!reply.resumed) return false;
+    if (!static_cast<bool>(reply.resumed)) return false;
     const u64 destination = reply.destination;
     if (local_successor && destination == pc + 4) return true;
     redirect(state, pc, destination);
@@ -1112,6 +1112,15 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 boundary["terminal_fault_relation"] =
                     trace("conditional_trace_with_terminal_faults", "normal_resume_at_link");
                 if (open.resume == artifact::OpenResumeProof::kExplicitDestination) {
+                  // This is a property of the destination-aware request
+                  // program. It cannot be used as a callee effect summary.
+                  boundary["reply_relation"] = {
+                      {"scope", "call_with_resume_only"},
+                      {"sites", paths.requests - paths.tails},
+                      {"normal", "read_status_and_destination_once"},
+                      {"elsewhere", "redirect_once_and_exit"},
+                      {"host_stop", "read_status_only_and_exit"},
+                      {"throw_fault_or_no_return", "no_reply_read"}};
                   // Same local obligations, but an explicit reply determines
                   // whether the trace resumes or ends at the handoff.
                   auto& prefix_relation = boundary["redirect_prefix_relation"];

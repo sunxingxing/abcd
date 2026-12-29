@@ -1152,7 +1152,12 @@ int main() {
     struct Response {
       Response() = default;
       Response(const Response&) = delete;
-      bool resumed = false;
+      struct Status {
+        bool value = false;
+        explicit operator bool() const { return value; }
+        // Logical negation is not a protocol operation.
+        bool operator!() const { throw 68; }
+      } resumed;
       struct Address {
         mutable unsigned reads = 0;
         operator u64() const {
@@ -1185,7 +1190,7 @@ int main() {
   if (service_reply.completion != OpenChainEnd::Stopped || loan.calls != 3 ||
       loan.response.destination.reads) return 60;
   loan.calls = 0;
-  loan.response.resumed = true;
+  loan.response.resumed.value = true;
   const auto diverted = open_chain(borrowed_reply, loan, origin);
   if (!diverted.missed || diverted.destination || loan.calls != 1 ||
       loan.redirects != 1 || loan.response.destination.reads != 1) return 61;
@@ -4456,7 +4461,8 @@ int main() {
   Require(checked.at("call_boundary").contains("adapter_relation") &&
           checked.at("strict") == false, checked.dump());
   const auto& boundary = suffix.at("semantic_verification").at("call_boundary");
-  Require(boundary.at("resume_proof") == "unverified", boundary.dump());
+  Require(boundary.at("resume_proof") == "unverified" && !boundary.contains("reply_relation"),
+          boundary.dump());
   Require(suffix.contains("open_adapter") && suffix.contains("reading") &&
           boundary.at("normal_paths").at("requests") == 1 &&
           boundary.at("normal_paths").at("matched_steps") == 1 &&

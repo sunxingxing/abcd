@@ -22,7 +22,7 @@ enum class CallTransfer : std::uint8_t { kOrdinary, kTail };
 // One dynamic outcome, independent of the set of possible effects. A
 // propagated event still needs the caller's handler/cleanup projection.
 enum class CallOutcome : std::uint8_t { kNormal, kThrow, kFault, kNoReturn };
-enum class CallRoute : std::uint8_t { kResume, kForward, kUnwind, kFault, kStop };
+enum class CallRoute : std::uint8_t { kResume, kForward, kUnwind, kFault, kStop, kHostStop, kRedirect };
 constexpr CallRoute RouteCall(CallTransfer transfer, CallOutcome outcome) {
   switch (outcome) {
     case CallOutcome::kNormal:
@@ -44,6 +44,33 @@ struct CallRoutes {
            stopped == RouteCall(transfer, CallOutcome::kNoReturn);
   }
 };
+// An open environment can explicitly stop observation or hand control
+// elsewhere. Neither event is a semantic property of the callee. These
+// alternatives never become edges in CallView::PossibleRoute.
+enum class ReplyCase : std::uint8_t { kAtContinuation, kElsewhere, kStopped, kThrow, kFault, kNoReturn };
+struct ReplyTrace {
+  CallRoute route;
+  bool status_read, destination_read, redirected;
+
+  constexpr bool operator==(const ReplyTrace&) const = default;
+};
+
+// Compare the lowering's observable trace to the source protocol for
+// each partition of a fresh dynamic reply. Exiting to the host and
+// diverging both lack a local successor, but have different traces.
+template<class Observe>
+constexpr bool VerifyCallReplies(Observe&& observe) {
+  using enum ReplyCase;
+  const auto abrupt = [&](ReplyCase reply, CallOutcome outcome) {
+    return observe(reply) == ReplyTrace{RouteCall(CallTransfer::kOrdinary, outcome), false, false, false};
+  };
+  return observe(kAtContinuation) == ReplyTrace{CallRoute::kResume, true, true, false} &&
+         observe(kElsewhere) == ReplyTrace{CallRoute::kRedirect, true, true, true} &&
+         observe(kStopped) == ReplyTrace{CallRoute::kHostStop, true, false, false} &&
+         abrupt(kThrow, CallOutcome::kThrow) && abrupt(kFault, CallOutcome::kFault) &&
+         abrupt(kNoReturn, CallOutcome::kNoReturn);
+}
+
 enum class TargetOwner : std::uint8_t { kUnknown, kInternal, kExternal };
 
 // A resolved first hop is not an exhaustive set of implementations.
