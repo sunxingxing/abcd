@@ -4578,37 +4578,37 @@ native::Result Render(const native::StructuredFunction& function) {
               if (plan.scalars.call_outputs[index].deferred_reply) continue;
               const auto name = VariableName(plan, output.definition);
               const auto* fields = plan.reading_origins->ResponseFields(index);
-              if (fields && fields->size() == 1) {
-                const auto& field = fields->front();
-                emit_copy(name, Reg(output.reg, output.bits), output.inline_observation ? output.bits : 0);
-                const auto slot = name + "_" + FieldIdentifier(field.displacement);
-                const auto prefix = output.inline_observation
-                    ? "  const " + FieldType(field.bits, field.uses.address) + " " + slot
-                    : "  " + slot + " = ";
-                emit(prefix + "{" + Adjusted(name, field.displacement) + "};\n");
-              } else if (fields && !output.inline_observation) {
+              if (fields && fields->size() > 1 && !output.inline_observation) {
                 emit("  " + name + " = {" + Reg(output.reg, 64) + "};\n");
-              } else if (fields) {
+              } else if (fields && fields->size() > 1) {
                 const auto type = "ResponseRecord" + to_string(index + 1);
                 emit(DeclareRecord(type, *fields) + "  const " + type + " " + name +
                      "{" + Reg(output.reg, 64) + "};\n");
               } else {
                 emit_copy(name, Reg(output.reg, output.bits), output.inline_observation ? output.bits : 0);
-                const auto& prior = origins.prior_observations;
-                if (output.inline_observation && index < prior.size() && prior[index].writer) {
-                  const auto site = prior[index].writer - 1;
-                  const auto first = prior[index].first_call - 1;
-                  const auto& writer = *graph[site].operation;
-                  body.pop_back();  // append to the observation, never substitute the old value
-                  body += " // if x" + to_string(output.reg) + " preserved across all calls from +";
-                  append_number(graph[first].Word(first) * 4);
-                  body += ": ";
-                  if (output.bits == 32 || writer.bits == 32) body += "low 32 bits of ";
-                  body += writer.op == Op::kLoad ? "load result" : "x" + to_string(writer.right);
-                  body += " at +";
-                  append_number(graph[site].Word(site) * 4);
-                  body += '\n';
-                }
+              }
+              const auto& prior = origins.prior_observations;
+              if (output.inline_observation && index < prior.size() && prior[index].writer) {
+                const auto site = prior[index].writer - 1;
+                const auto first = prior[index].first_call - 1;
+                const auto& writer = *graph[site].operation;
+                body.pop_back();  // append to the observation, never substitute the old value
+                body += " // if x" + to_string(output.reg) + " preserved across all calls from +";
+                append_number(graph[first].Word(first) * 4);
+                body += ": ";
+                if (output.bits == 32 || writer.bits == 32) body += "low 32 bits of ";
+                body += writer.op == Op::kLoad ? "load result" : "x" + to_string(writer.right);
+                body += " at +";
+                append_number(graph[site].Word(site) * 4);
+                body += '\n';
+              }
+              if (fields && fields->size() == 1) {
+                const auto& field = fields->front();
+                const auto slot = name + "_" + FieldIdentifier(field.displacement);
+                const auto prefix = output.inline_observation
+                    ? "  const " + FieldType(field.bits, field.uses.address) + " " + slot
+                    : "  " + slot + " = ";
+                emit(prefix + "{" + Adjusted(name, field.displacement) + "};\n");
               }
             }
         }

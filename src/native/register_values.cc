@@ -2790,6 +2790,13 @@ bool OffsetBase(const Operation& op) {
          op.GeneralData() && op.dst != op.left;
 }
 
+// Two adjacent fields can be proved by one transfer. This only nominates
+// a layout. Keep the single memory event and validate both intervals in
+// PlanReadingElements before exposing any field to the renderer.
+bool PairedFields(const Operation& op) {
+  return op.memory.mode == AddressMode::kOffset && !op.memory.discard_result && op.PlainFieldPair();
+}
+
 bool AddressSum(const Operation& op) {
   return op.op == Op::kAdd && op.bits == 64 && !op.immediate && !op.flags &&
          !op.left_stack && !op.destination_stack && op.GeneralData();
@@ -3525,7 +3532,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
               indexed_entry = true;
               break;
             }
-            origins->record_bases |= seen_fields & bit;
+            origins->record_bases |= access.memory.pair ? bit : (seen_fields & bit);
             seen_fields |= bit;
             break;
           }
@@ -3533,16 +3540,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       }
       if (observations && id > zero) {
         auto& group = web(id);
-        group.repeated_base |= group.base_read;
-        // Both fields of a paired store use this single address observation.
-        // A later call can replace the base even if the first call used
-        // the same register. Keep the transfer itself indivisible.
-        if (origins && access.op == Op::kStore && access.PlainFieldPair() &&
-            access.memory.mode == AddressMode::kOffset) {
-          const auto writer = unique(components.Origin(id));
-          if (writer != absent && info[writer].auxiliary_response)
-            group.forwarded = true;
-        }
+        // The two fields are uses of this SSA base, not a forwarding
+        // relationship. A later response in the same register is distinct.
+        group.repeated_base |= group.base_read || (origins && PairedFields(access));
         // A cursor load consumes the response address before replacing
         // the same register. Keep the new value and the base distinct.
         group.overwritten_base |= info[id].auxiliary_response && access.ScalarOffsetRead() &&
@@ -5264,7 +5264,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       if (layout && !layout->reading_calls.empty() && effect.right < roles.size &&
           (op.op == Op::kLoad || op.op == Op::kStore)) {
         const auto bit = std::uint32_t{1} << effect.right;
-        observed_bases |= seen_bases & bit;
+        observed_bases |= (layout->reading_origins && PairedFields(op)) ? bit : (seen_bases & bit);
         if (op.ScalarOffsetRead() && op.memory.bits == 64 && op.left == op.dst)
           observed_bases |= bit;
         seen_bases |= bit;

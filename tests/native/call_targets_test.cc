@@ -61,6 +61,11 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("stride_base", "ldr w7,[x0,x1,lsl #2]\nstr x6,[x0,x2,lsl #3]\nblr x3\nret") +
       Function("stride_caller", "blr x2\nb stride_base") +
       Function("overlap_base", "ldr x7,[x0]\nstr w7,[x0,#4]\nblr x3\nret") +
+      Function("one_pair", "stp x6,x7,[x1,#-8]\nblr x3\nret") +
+      Function("read_pair", "ldp w6,w7,[x1,#8]\nblr x3\nret") +
+      Function("reply_fields", "mov x19,x1\nblr x3\nstp w6,w7,[x19,#8]\nret") +
+      Function("pair_conflict", "stp x6,x7,[x1]\nldr w4,[x1,#12]\nblr x3\nret") +
+      Function("pair_writeback", "stp x6,x7,[x1],#16\nblr x3\nret") +
       Function("replaced_base", "blr x3\nldr w7,[x0]\nstr w7,[x0,#4]\nret") +
       Function("mixed_base", "cbz x1,1f\nmov x0,x2\n1: ldr w7,[x0]\nstr w7,[x0,#4]\nblr x3\nret") +
       Function("opaque", "blr x1\nstr w0,[x2]\nret") +
@@ -176,6 +181,29 @@ void ReadingControl(const Tools& tools, bool big) {
              {"members", Json::array({
                  {{"displacement", 0}, {"bits", 32}, {"read", true}, {"write", false}},
                  {{"displacement", 4}, {"bits", 32}, {"read", false}, {"write", true}}})}}}), base.dump());
+  for (auto name : {"one_pair", "read_pair", "reply_fields"}) {
+    const auto text = body(name);
+    const bool load = string(name) == "read_pair", reply = string(name) == "reply_fields";
+    const bool wide = !load && !reply;
+    const auto transfer = string(load ? "load_pair_" : "store_pair_") + (big ? "be" : "le") +
+                          (wide ? "<64>(" : "<32>(");
+    Require(text.find(transfer) != string::npos && text.find(transfer) == text.rfind(transfer) &&
+            text.find(wide ? ".field_minus_8.address" : ".field_8.address") != string::npos &&
+            text.find(wide ? "/* field_0 */" : "/* field_12 */") != string::npos, text);
+    const auto& reading = rows.at(name).at("reading");
+    if (reply) {
+      Require(!reading.contains("entry_bases") && text.find("ResponseRecord") != string::npos &&
+              text.find("{s.x19}; // if x19 preserved across all calls from +4: x1 at +0") != string::npos,
+              text);
+      continue;
+    }
+    const auto& members = reading.at("entry_bases").front().at("members");
+    Require(members.size() == 2 && members.front().at("displacement") == (wide ? -8 : 8) &&
+            members.back().at("displacement") == (wide ? 0 : 12) &&
+            members.front().at("read") == load && members.back().at("write") == !load, members.dump());
+  }
+  for (auto name : {"pair_conflict", "pair_writeback"})
+    Require(body(name).find("EntryRecord") == string::npos, body(name));
   const auto& overlap = rows.at("overlap_base").at("reading").at("entry_bases").front();
   Require(!overlap.contains("members") && overlap.at("read") && overlap.at("write"), overlap.dump());
   const auto& strides = rows.at("stride_base").at("reading").at("entry_bases").front();

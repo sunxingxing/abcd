@@ -3480,6 +3480,7 @@ int main() {
   Require(counted.find("x21_after_call2") != string::npos &&
           counted.find("sub_flags(s, s.x10") == string::npos, counted);
   Write("counted.cc", R"(
+#include "abcd/native/guest_field.h"
 using u32 = unsigned;
 using u64 = unsigned long long;
 static unsigned loads, pairs, writes, returns, mode;
@@ -3525,7 +3526,7 @@ int main() {
   }
 }
 )");
-  RunChecked({"ccache", compiler, "-std=c++20", "-c", "counted.cc", "-o", "counted.o"});
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "counted.cc", "-o", "counted.o"});
   RunChecked({compiler, "counted.o", "-o", "counted"});
   RunChecked({"./counted"});
   const auto indexed_callback = read_view("indexed_callback");
@@ -3684,6 +3685,7 @@ int main() {
   // Exercise the generated reads. A fault before dispatch must not call
   // out, and a load after dispatch uses the returned base exactly once.
   Write("pair_calls.cc", R"(
+#include "abcd/native/guest_field.h"
 #include <array>
 using u32 = unsigned;
 using u64 = unsigned long long;
@@ -3759,7 +3761,7 @@ int main() {
   }
 }
 )");
-  RunChecked({"ccache", compiler, "-std=c++20", "-c", "pair_calls.cc", "-o", "pair_calls.o"});
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "pair_calls.cc", "-o", "pair_calls.o"});
   RunChecked({compiler, "pair_calls.o", "-o", "pair_calls"});
   try {
     RunChecked({"./pair_calls"});
