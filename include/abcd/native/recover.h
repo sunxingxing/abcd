@@ -1063,11 +1063,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     source->pointee_layouts = std::move(layout.pointee_layouts);
     source->reloaded_pointee_layouts = std::move(layout.reloaded_pointee_layouts);
     for (const auto& argument : source->address_arguments) {
-      if (argument.displacement || argument.index.width) continue;
-      const auto bit = std::uint32_t{1} << argument.base;
-      if (argument.read) source->forwarded_addresses.reads |= bit;
-      if (argument.write) source->forwarded_addresses.writes |= bit;
-      if (argument.indexed) source->forwarded_addresses.indexed |= bit;
+      if (!argument.Derived()) argument.IncludeBase(source->forwarded_addresses);
     }
     source->strided_fields = layout.strided_fields & layout.element_arrays;
     source->scalar_arrays = layout.element_arrays & ~layout.strided_fields;
@@ -1480,11 +1476,7 @@ class CallIndex {
       const bool local = status == Summary::kPrivate || status == Summary::kPrivateNoAbrupt;
       if (local || status == Summary::kTailWriter) {
         for (const auto& arg : source.address_arguments) {
-          if (arg.base >= 8) continue;
-          const auto bit = 1u << arg.base;
-          if (arg.read) addresses.reads |= bit;
-          if (arg.write) addresses.writes |= bit;
-          if (arg.index.width || arg.indexed) addresses.indexed |= bit;
+          if (arg.base < 8) arg.IncludeBase(addresses);
         }
       }
       if (status == Summary::kSingleStore) {

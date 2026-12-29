@@ -182,6 +182,16 @@ struct AddressArgument {
   std::int64_t displacement;
   AddressIndex index{};
   bool read, write, indexed;
+  bool Derived() const { return displacement != 0 || index.width != 0; }
+  // Only the base carries the address role. The index can be a scalar
+  // even when the callee subsequently performs an indexed access.
+  void IncludeBase(AddressInputs& uses) const {
+    if (base >= 32) return;
+    const auto bit = std::uint32_t{1} << base;
+    if (read) uses.reads |= bit;
+    if (write) uses.writes |= bit;
+    if (indexed || index.width) uses.indexed |= bit;
+  }
   bool operator==(const AddressArgument&) const = default;
 };
 // One verified hop toward a parameter layout. The argument index refers

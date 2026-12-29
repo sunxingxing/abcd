@@ -99,6 +99,15 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("cycle", "bl cycle\nbl opaque\nret") +
       Function("outside", "bl unnamed\nret") +
       Function("jump", "br x1") +
+      Function("derived_caller", "blr x4\nmov x1,#48\nmov x2,#3\nbl derived_reader\nret") +
+      Function("derived_reader", "add x3,x1,x2,lsl #3\nb address_leaf") +
+      Function("address_leaf", "ldr x0,[x3]\nret") +
+      Function("writer_caller", "blr x4\nmov x3,#64\nbl writer_forward\nret") +
+      Function("writer_forward", "b writer_leaf") +
+      Function("writer_leaf", "str x0,[x3]\nret") +
+      Function("offset_reader", "sub x3,x1,#16\nb address_leaf") +
+      Function("unchanged_reader", "mov x3,x1\nb address_leaf") +
+      Function("narrow_reader", "mov w3,w1\nb address_leaf") +
       Function("wide_leaf", "add x0,x0,x2\nret") +
       Function("wide_input", "blr x3\nmov w2,#7\nbl wide_leaf\nret") +
       Function("copy_input", "blr x3\nmov w2,w0\nldr w0,[sp,#8]\nbl sum_leaf\nret") +
@@ -222,6 +231,28 @@ void ReadingControl(const Tools& tools, bool big) {
           address_caller.find("[address_reader](/* guest address */ zero_extend64(32u))") != string::npos &&
           !rows.at("address_caller").at("call_summary").at("calls").back().contains("address_operands"),
           address_caller + address_edges.dump() + rows.at("address_reader").dump());
+  for (auto name : {"derived_reader", "offset_reader"}) {
+    const auto& target = rows.at(name);
+    Require(target.contains("derived_address_inputs") &&
+            target.at("derived_address_inputs") == Json::array({
+                {{"register", 1}, {"read", true}, {"write", false},
+                 {"indexed", string(name) == "derived_reader"}}}) &&
+            !target.contains("address_inputs") && !target.contains("forwarded_address_inputs"), target.dump());
+  }
+  Require(rows.at("unchanged_reader").contains("forwarded_address_inputs") &&
+          !rows.at("unchanged_reader").contains("derived_address_inputs") &&
+          !rows.at("narrow_reader").contains("derived_address_inputs"), "forwarding identity");
+  const auto& derived_call = rows.at("derived_caller").at("reading").at("calls").back();
+  Require(derived_call.contains("address_operands") && derived_call.at("address_operands").size() == 1 &&
+          derived_call.at("address_operands").front().at("register") == 1 &&
+          derived_call.at("address_operands").front().value("derived", false) &&
+          body("derived_caller").find("/* guest address */ 48ull") != string::npos,
+          derived_call.dump() + rows.at("derived_reader").dump());
+  const auto& writer = rows.at("writer_caller").at("reading").at("calls").back();
+  Require(writer.value("callee_forwarded_evidence", "") == "forwarded_address_inputs" &&
+          !writer.contains("callee_derived_evidence") &&
+          body("writer_caller").find("forwarded reg[3] (write)") != string::npos,
+          writer.dump() + rows.at("writer_forward").dump());
   const auto child = body("opaque");
   const auto& leaf = rows.at("sum_leaf");
   Require(leaf.contains("source") && leaf.contains("scalar_projection"), leaf.dump());

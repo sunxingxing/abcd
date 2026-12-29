@@ -950,7 +950,8 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
       for (std::size_t i = 0; i < calls.size(); ++i) {
         const auto& call = calls.at(i);
         const auto& view = row.at("reading").at("calls").at(i);
-        Require(!call.contains("callee_base_evidence") &&
+        Require(!call.contains("callee_base_evidence") && !call.contains("callee_forwarded_evidence") &&
+                !call.contains("callee_derived_evidence") &&
                 !call.contains("entry_interface") && !call.contains("input_origins") &&
                 !call.contains("address_operands") &&
                 !call.contains("pre_transfer_values"),
@@ -963,14 +964,20 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
             call.at("transfer_resolution") == "exact" && call.at("implementation") == "local_entry" &&
             !call.contains("link_symbol") && !call.contains("conditional_transfer");
         Require(projected == view.contains("entry_interface"), view.dump());
-        const bool bases = !projected && entry && call.at("transfer_resolution") == "exact" &&
+        const bool exact = !projected && entry && call.at("transfer_resolution") == "exact" &&
             call.at("implementation") == "local_entry" && !call.contains("link_symbol") &&
-            !call.contains("conditional_transfer") && (entry->contains("address_inputs") ||
+            !call.contains("conditional_transfer");
+        const bool bases = exact && (entry->contains("address_inputs") ||
             (entry->contains("reading") && entry->at("reading").contains("entry_bases")));
-        Require(bases == view.contains("callee_base_evidence"), view.dump());
-        if (bases) {
+        const bool forwarded = exact && entry->contains("forwarded_address_inputs");
+        const bool derived = exact && entry->contains("derived_address_inputs");
+        Require(bases == view.contains("callee_base_evidence") &&
+                forwarded == view.contains("callee_forwarded_evidence") &&
+                derived == view.contains("callee_derived_evidence"), view.dump());
+        if (bases)
           Require(view.at("callee_base_evidence") == (entry->contains("address_inputs")
                   ? "address_inputs" : "reading.entry_bases"), view.dump());
+        if (bases || forwarded || derived) {
           const auto& text = row.at("reading_text").get_ref<const string&>();
           const auto at = text.find("site=+" + view.at("byte_offset").dump() + ");");
           Require(at != string::npos && text.find("observed callee bases:", at) < text.find('\n', at),
@@ -1007,12 +1014,16 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
             Require(seen.insert(value.at("register").get<unsigned>()).second, view.dump());
             if (value.value("evaluation", "") == "joined") Require(joined_local(value), view.dump());
             bool base = false;
-            if (bases && value.at("definition_bits") == 64) {
-              const auto& uses = entry->contains("address_inputs") ? entry->at("address_inputs")
-                  : entry->at("reading").at("entry_bases");
-              base = std::ranges::any_of(uses, [&](const auto& use) {
-                return use.at("register") == value.at("register");
-              });
+            if (exact && value.at("definition_bits") == 64) {
+              auto names = [&](const Json& uses) {
+                return std::ranges::any_of(uses, [&](const auto& use) {
+                  return use.at("register") == value.at("register");
+                });
+              };
+              base = (bases && names(entry->contains("address_inputs") ? entry->at("address_inputs")
+                                      : entry->at("reading").at("entry_bases"))) ||
+                     (forwarded && names(entry->at("forwarded_address_inputs"))) ||
+                     (derived && names(entry->at("derived_address_inputs")));
             }
             Require(value.value("callee_base", false) == base, view.dump());
             if (base) expected += "base ";
@@ -1042,8 +1053,16 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
               });
             };
             const bool local = used("address_inputs"), forwarded = used("forwarded_address_inputs");
-            if (!local && !forwarded) continue;
+            const bool derived = entry->contains("address_arguments") &&
+                std::ranges::any_of(entry->at("address_arguments"), [&](const auto& arg) {
+                  return arg.at("base_register") == input.at("register") &&
+                         (arg.at("displacement") != 0 || arg.contains("index_register")) &&
+                         (arg.at("callee_read") == true || arg.at("callee_write") == true);
+                });
+            Require(derived == used("derived_address_inputs"), entry->dump());
+            if (!local && !forwarded && !derived) continue;
             roles.push_back({{"register", input.at("register")}, {"local", local}, {"forwarded", forwarded}});
+            if (derived) roles.back()["derived"] = true;
             for (const auto* field : {"parameter_layouts", "element_layouts"}) {
               if (!entry->contains(field)) continue;
               for (const auto& [index, layout] : entry->at(field).items()) {

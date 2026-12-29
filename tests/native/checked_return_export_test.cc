@@ -391,12 +391,21 @@ Files Export(const string& cli, const string& image, const Examples& examples, b
   std::set<string> paths{"manifest.json"};
   // The fixed-image fixtures have unique entries. Dispatch artifacts
   // belong to the directory manifest, not the CLI summary.
-  std::size_t adapters = 0;
+  std::size_t adapters = 0, sites = 0, modules = 0, module_sites = 0;
   bool chainable = true;
   for (const auto& [name, row] : rows) {
     if (!row.contains("open_adapter")) continue;
     ++adapters;
-    chainable &= row.at("semantic_verification").at("call_boundary").at("resume_proof") != "unverified";
+    const auto& boundary = row.at("semantic_verification").at("call_boundary");
+    chainable &= boundary.at("resume_proof") != "unverified";
+    const auto calls = row.at("call_summary").at("calls").size();
+    Require(boundary.at("sites") == calls, boundary.dump());
+    sites += calls;
+    if (boundary.contains("modular_relation")) {
+      Require(boundary.at("modular_relation").at("requests") == calls, boundary.dump());
+      ++modules;
+      module_sites += calls;
+    }
   }
   if (adapters) {
     const auto& dispatch = manifest.at("open_dispatch");
@@ -410,6 +419,11 @@ Files Export(const string& cli, const string& image, const Examples& examples, b
               chain.at("abrupt") == "propagate", chain.dump());
       paths.insert("open_chain.inc");
     }
+    const Json coverage{{"scope", "emitted_open_adapters"}, {"adapters", adapters},
+                        {"static_sites", sites}, {"conditional_modules", modules},
+                        {"conditional_sites", module_sites}};
+    Require(manifest.at("open_verification") == coverage, manifest.at("open_verification").dump());
+    manifest.erase("open_verification");
     manifest.erase("open_dispatch");
   }
   Require(manifest == report && rows.size() == examples.size() &&
@@ -441,7 +455,7 @@ Files Export(const string& cli, const string& image, const Examples& examples, b
                 row.contains("stage") && !row.contains("source") && !row.contains("instructions") &&
                 !row.contains("stateful_interface"), row.dump());
     for (const auto* key : {"stateful_calls", "scalar_projection", "address_inputs",
-                            "forwarded_address_inputs", "address_arguments", "address_steps",
+                            "forwarded_address_inputs", "derived_address_inputs", "address_arguments", "address_steps",
                             "argument_layouts", "parameter_layouts", "element_layouts", "address_fields",
                             "field_extensions", "field_updates", "local_address_uses", "local_dereferences",
                             "returned_addresses", "return_address_uses"})

@@ -452,7 +452,9 @@ void DescribeMemoryEvidence(Json& row, const artifact::Source& source) {
   };
   if (!source.address_arguments.empty()) {
     auto arguments = Json::array();
+    artifact::AddressInputs derived;
     for (const auto& argument : source.address_arguments) {
+      if (argument.Derived()) argument.IncludeBase(derived);
       auto item = address(argument);
       item["offset"] = argument.offset;
       item["argument_register"] = argument.argument;
@@ -462,6 +464,7 @@ void DescribeMemoryEvidence(Json& row, const artifact::Source& source) {
       arguments.push_back(std::move(item));
     }
     row["address_arguments"] = std::move(arguments);
+    DescribeAddressInputs(row, "derived_address_inputs", derived);
   }
   for (const auto& step : source.address_steps)
     row["address_steps"].push_back({{"argument_index", step.argument_index}, {"target", step.target}});
@@ -609,28 +612,51 @@ void LinkAddressLayouts(Json& operand, const Json& callee, unsigned reg) {
   }
 }
 
+// Borrow the three independent address roles for this exact destination.
+// Their register masks name entry values, never dereference permissions.
+struct EntryAddressUses {
+  struct Group {
+    const char* path;
+    const char* reference;
+    const char* prefix;
+    const Json* values = nullptr;
+    std::uint32_t mask = 0;
+  };
+  Group local{"address_inputs", "callee_base_evidence", ""};
+  Group forwarded{"forwarded_address_inputs", "callee_forwarded_evidence", "forwarded "};
+  Group derived{"derived_address_inputs", "callee_derived_evidence", "derived "};
+
+  explicit EntryAddressUses(const Json* target) {
+    if (!target) return;
+    for (auto* group : {&local, &forwarded, &derived}) {
+      if (const auto it = target->find(group->path); it != target->end()) {
+        group->values = &*it;
+      } else if (group == &local && target->contains("reading") &&
+                 target->at("reading").contains("entry_bases")) {
+        group->path = "reading.entry_bases";
+        group->values = &target->at("reading").at("entry_bases");
+      } else continue;
+      for (const auto& use : *group->values) {
+        const auto slot = use.at("register").get<unsigned>();
+        if (slot < 32 && (use.at("read").get<bool>() || use.at("write").get<bool>()))
+          group->mask |= std::uint32_t{1} << slot;
+      }
+    }
+  }
+
+  std::uint32_t Registers() const { return local.mask | forwarded.mask | derived.mask; }
+};
+
 std::string ReadingArguments(const Json& edge, Json& notes, const Json& callee,
+                             const EntryAddressUses& uses,
                              std::span<const artifact::ReadingInput> origins) {
   const auto key = callee.contains("stateful_interface") ? "stateful_interface" :
                    callee.contains("reader_interface") ? "reader_interface" : "scalar_projection";
   if (!callee.contains(key)) return {};
   notes["entry_interface"] = key;
-  // Join completed address-use evidence by ABI slot, never by argument
-  // position or spelling. Keep direct and forwarded uses distinct. A
-  // missing use says nothing about purity or the absence of aliasing.
-  const auto address_mask = [&](const char* property) {
-    std::uint32_t mask = 0;
-    if (const auto uses = callee.find(property); uses != callee.end()) {
-      for (const auto& use : *uses) {
-        const auto slot = use.at("register").get<unsigned>();
-        if (slot < 32 && (use.at("read").get<bool>() || use.at("write").get<bool>()))
-          mask |= std::uint32_t{1} << slot;
-      }
-    }
-    return mask;
-  };
-  const auto local = address_mask("address_inputs");
-  const auto forwarded = address_mask("forwarded_address_inputs");
+  const auto local = uses.local.mask;
+  const auto forwarded = uses.forwarded.mask;
+  const auto derived = uses.derived.mask;
   const auto offset = edge.at("byte_offset").get<std::size_t>();
   auto origin = std::ranges::lower_bound(origins, offset, {}, &artifact::ReadingInput::call_offset);
   std::string args = "(";
@@ -641,10 +667,11 @@ std::string ReadingArguments(const Json& edge, Json& notes, const Json& callee,
     const bool alias = input.value("aliases_state_slot", false);
     if (!alias && width == 64 && reg < 32) {
       const auto bit = std::uint32_t{1} << reg;
-      if ((local | forwarded) & bit) {
+      if ((local | forwarded | derived) & bit) {
         args += "/* guest address */ ";
         Json operand{{"register", reg}, {"local", bool(local & bit)},
                      {"forwarded", bool(forwarded & bit)}};
+        if (derived & bit) operand["derived"] = true;
         LinkAddressLayouts(operand, callee, reg);
         notes["address_operands"].push_back(std::move(operand));
       }
@@ -690,7 +717,7 @@ std::string ReadingArguments(const Json& edge, Json& notes, const Json& callee,
 // interface. A load denotes the observed result at its original site.
 // Never attribute a read, return type or preservation guarantee to the target.
 std::string ReadingState(const Json& edge, Json& notes, std::span<const artifact::ReadingInput> inputs,
-                         const Json* bases) {
+                         std::uint32_t base_mask) {
   using Evaluation = artifact::ReadingInput::Evaluation;
   const auto offset = edge.at("byte_offset").get<std::size_t>();
   auto available = [&](const auto& input) {
@@ -701,10 +728,6 @@ std::string ReadingState(const Json& edge, Json& notes, std::span<const artifact
   };
   // Match the sealed producer to a local use, not to a guessed formal.
   // A narrow writer needs an explicit extension proof before linking.
-  std::uint32_t base_mask = 0;
-  if (bases)
-    for (const auto& base : *bases)
-      base_mask |= std::uint32_t{1} << base.at("register").get<unsigned>();
   auto base_value = [&](const auto& input) {
     return input.bits == 64 && input.reg < 32 && (base_mask & (std::uint32_t{1} << input.reg));
   };
@@ -787,31 +810,23 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
     const bool local = target && edge.at("transfer_resolution") == "exact" &&
         edge.at("implementation") == "local_entry" && !edge.contains("link_symbol") &&
         !edge.contains("conditional_transfer");
-    const auto arguments = local ? ReadingArguments(edge, notes, *target, inputs) : std::string{};
+    const EntryAddressUses uses(local ? target : nullptr);
+    const auto arguments = local ? ReadingArguments(edge, notes, *target, uses, inputs) : std::string{};
     if (arguments.empty()) {
-      // A precise local destination can expose address operands even
-      // without a signature. Reference the target's evidence once instead
-      // of copying it to every calling instruction.
-      const Json* bases = nullptr;
-      if (local) {
-        if (target->contains("address_inputs")) bases = &target->at("address_inputs");
-        else if (target->contains("reading") && target->at("reading").contains("entry_bases"))
-          bases = &target->at("reading").at("entry_bases");
-      }
-      const auto state = ReadingState(edge, notes, inputs, bases);
-      if (state.empty() && !bases) continue;
+      const auto state = ReadingState(edge, notes, inputs, uses.Registers());
+      if (state.empty() && !uses.Registers()) continue;
       if (!cursor) header(true);
       out << text.substr(cursor, site.end - cursor);
       if (!state.empty()) out << " // pre-transfer state only: " << state;
-      if (bases) {
-        notes["callee_base_evidence"] = target->contains("address_inputs")
-            ? "address_inputs" : "reading.entry_bases";
-        out << (state.empty() ? " // " : "; ") << "observed callee bases: ";
-        bool first = true;
-        for (const auto& base : *bases) {
-          if (!first) out << ", ";
+      bool first = true;
+      for (const auto* group : {&uses.local, &uses.forwarded, &uses.derived}) {
+        if (!group->mask) continue;
+        notes[group->reference] = group->path;
+        for (const auto& base : *group->values) {
+          if (first) out << (state.empty() ? " // " : "; ") << "observed callee bases: ";
+          else out << ", ";
           first = false;
-          out << "reg[" << base.at("register").get<unsigned>() << "] (";
+          out << group->prefix << "reg[" << base.at("register").get<unsigned>() << "] (";
           if (base.at("indexed").get<bool>()) out << "indexed ";
           out << (base.at("read").get<bool>() ? (base.at("write").get<bool>() ? "read/write" : "read")
                                               : "write") << ")";
