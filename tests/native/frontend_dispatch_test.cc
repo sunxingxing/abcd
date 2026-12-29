@@ -1680,6 +1680,8 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("reply_range_split", "blr x3\nmov w1,w21\nblr x4\nsub x2,x8,x21\nret") +
       Function("reply_range_merge", "cbz w0,1f\nblr x3\nb 2f\n1: blr x4\n"
                "2: mov w1,w21\nsub x2,x8,x21\nret") +
+      Function("reply_join_compare", "cbz w0,1f\nblr x3\nb 2f\n1: blr x4\n"
+               "2: cmp w21,#7\nb.eq 3f\nmov x1,x21\n3: ret") +
       Function("reply_range_bypass", "cbz w0,1f\nblr x3\n1: mov w1,w21\nsub x2,x8,x21\nret") +
       Function("reply_bases", "1: blr x3\nstr x0,[x19]\nstr x1,[x20]\n"
                "str x0,[x19,#8]\nstr x1,[x20,#16]\ncbnz w2,1b\nret") +
@@ -2503,8 +2505,8 @@ int main() {
   Write("joins.cc", R"(
 using u32 = unsigned;
 using u64 = unsigned long long;
-struct State { u64 x0=0, x1=0, x3=17, x4=23, x5=0, x19=9, x20=8, x22=91, x30=21; };
-static bool wide, stop, either, loop;
+struct State { u64 x0=0, x1=0, x3=17, x4=23, x5=0, x19=9, x20=8, x22=91, x30=21, x2=0, x8=0, x21=0; };
+static bool wide, stop, either, loop, scalar_merge;
 static unsigned calls, returns;
 constexpr u64 replacement = 0xabcdef0123456789ull;
 State normal_return_of(u64 target, State s, unsigned site) {
@@ -2512,6 +2514,13 @@ State normal_return_of(u64 target, State s, unsigned site) {
   if (loop) {
     if (target != 17 || site != 16 || s.x22 != 1 || s.x5 != 2) throw 6;
     s.x22 = 70; s.x1 = 0;
+    return s;
+  }
+  if (scalar_merge) {
+    if (target != (s.x0 ? 17u : 23u) || site != (s.x0 ? 4u : 12u)) throw 11;
+    if (stop) throw 2;
+    s.x21 = s.x0 ? replacement : ~replacement;
+    s.x8 = target;
     return s;
   }
   const bool second = either && !s.x1;
@@ -2527,6 +2536,12 @@ void return_to(u64 target, State s) {
     if (target != 21 || ++returns != 1 || s.x0 != expected || s.x22 != expected || s.x5) throw 7;
     return;
   }
+  if (scalar_merge) {
+    const auto reply = s.x0 ? replacement : ~replacement;
+    if (target != 21 || ++returns != 1 || s.x1 != u32(reply) ||
+        s.x2 != (s.x0 ? 17ull : 23ull) - reply || s.x21 != reply) throw 12;
+    return;
+  }
   const auto expected = s.x1 ? replacement : either ? 99ull : 5ull;
   if (s.x20 != (either && !s.x1 ? 33u : 8u)) throw 10;
   if (target != 21 || ++returns != 1 || s.x19 != expected ||
@@ -2534,7 +2549,9 @@ void return_to(u64 target, State s) {
 }
 void run(State s) {
   unsigned site;
-  if (loop) {
+  if (scalar_merge) {
+)" + read_view("reply_range_merge") + R"(
+  } else if (loop) {
 )" + optional_update + R"(
   } else if (either) {
 )" + result_replies + R"(
@@ -2570,6 +2587,19 @@ int main() {
       continue;
     }
     if (stop || calls != (either || s.x1) || returns != 1) return 9;
+  }
+  loop = false;
+  scalar_merge = true;
+  for (unsigned mode = 0; mode < 4; ++mode) {
+    State s;
+    s.x0 = mode & 1;
+    stop = mode >= 2;
+    calls = returns = 0;
+    try { run(s); } catch (int code) {
+      if (!stop || code != 2 || calls != 1 || returns) return 13;
+      continue;
+    }
+    if (stop || calls != 1 || returns != 1) return 14;
   }
 }
 )");
@@ -2640,7 +2670,17 @@ int main() {
   for (auto name : {"reply_range_split", "reply_range_merge", "reply_range_bypass"}) {
     const auto view = read_view(name);
     Require(view.find("x21_after_call") == string::npos, view);
+    const bool merged = string(name) == "reply_range_merge";
+    Require((view.find("u64 joined_x21_") != string::npos) == merged, view);
+    if (merged) {
+      Require(view.find("s.x1 = u32(joined_x21_") != string::npos &&
+              view.find("s.x8 - joined_x21_") != string::npos, view);
+    }
   }
+  const auto joined_compare = read_view("reply_join_compare");
+  Require(joined_compare.find("if (u32(joined_x21_") != string::npos &&
+          joined_compare.find(" 7u)") != string::npos && joined_compare.find("if (s.z)") == string::npos,
+          joined_compare);
   const auto bases = read_view("reply_bases");
   Require(bases.find("base_x19_after_call1{s.x19};") != string::npos &&
           bases.find("base_x20_after_call1{s.x20};") != string::npos &&

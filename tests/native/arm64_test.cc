@@ -8995,6 +8995,26 @@ void TestComparisonInputs() {
     select.op = use;
     CHECK(comparison() == 2);
   }
+  {
+    const std::array<artifact::ReadingCall, 1> calls{};
+    layout.reading_calls = calls;
+    layout.scalars.call_outputs.emplace_back(0, 8, 5).joined_reply = true;
+    bindings[1].left = 5;
+    CHECK(comparison() == 2);
+    bindings[2].destination = 5;
+    CHECK(!comparison());
+    bindings[2].destination = 0;
+    layout.points[3].transfer = native::Transfer::kRepeat;
+    layout.local_declarations.push_back({1, 5});
+    CHECK(!comparison());
+    layout.local_declarations.front() = {0, 5};
+    CHECK(comparison() == 2);
+    layout.local_declarations.clear();
+    layout.points[3].transfer = native::Transfer::kOriginal;
+    layout.scalars.call_outputs.clear();
+    layout.reading_calls = {};
+    bindings[1].left = 1;
+  }
   layout.stateful.references = 2;
   CHECK(!comparison());
   layout.stateful.references = 0;

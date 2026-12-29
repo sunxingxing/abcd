@@ -1609,8 +1609,8 @@ PredicateProof::FlagInputs PredicateProof::Resolve(std::size_t site, bool branch
   // PlanLocalDeclarations. Only a root bucket or a proved enclosing
   // initializer can witness that lifetime at a trailing predicate.
   auto visible = [&](std::uint32_t name) {
-    const auto& slot = bindings[name - 1];
-    return !repeat || slot.declared_in_body || layout.local_declarations.empty() ||
+    return !repeat || (name <= bindings.size() && bindings[name - 1].declared_in_body) ||
+           layout.local_declarations.empty() ||
            std::ranges::binary_search(layout.local_declarations, std::pair{0u, name}, {},
                [](auto declaration) { return std::pair{declaration.scope, declaration.name}; });
   };
@@ -1687,15 +1687,18 @@ PredicateProof::FlagInputs PredicateProof::Resolve(std::size_t site, bool branch
         return true;
       }
       if (name > bindings.size()) {
-        // Reading outputs have one normal-edge writer per SSA name. The
-        // comparison already consumes that snapshot. No call or scope
-        // boundary can intervene on the path walked above.
+        // The comparison already consumes this normal-edge observation.
+        // The walk rejects intervening calls and scope boundaries.
         const auto ordinal = name - bindings.size() - 1;
         const auto& outputs = layout.scalars.call_outputs;
         if (!state || layout.reading_calls.empty() || ordinal >= outputs.size()) return false;
         const auto& output = outputs[ordinal];
-        if (output.joined_reply || output.definition != name || output.reg != reg || output.bits < op.bits ||
-            output.site >= i || !graph[output.site].operation ||
+        if (output.definition != name || output.reg != reg || output.bits < op.bits) return false;
+        // A joined location has no unique writer. Its representative may
+        // even follow the use in layout order. Check storage writes from
+        // the flag producer itself. Loop latches require a visible root.
+        if (output.joined_reply) return visible(name) && !overwritten(i, name);
+        if (output.site >= i || !graph[output.site].operation ||
             graph[output.site].operation->op != Op::kCall) return false;
         if (repeat) needs_body = true;
         return !repeat || allow_body_local;
