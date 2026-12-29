@@ -21,6 +21,7 @@
 #include "abcd/native/address_projection.h"
 #include "abcd/native/call_view.h"
 #include "abcd/native/recover.h"
+#include "../phase_arena.h"
 #include "condition_values.h"
 #include "frame_definitions.h"
 #include "frame_origins.h"
@@ -2546,8 +2547,9 @@ class RegisterValues {
   Id entry_stack_ = unknown, entry_frame_ = unknown;
   unsigned width_ = 0;
   std::array<unsigned char, detail::location_count> columns_;
-  std::array<std::byte, 2048> local_;
-  std::pmr::monotonic_buffer_resource memory_{local_.data(), local_.size()};
+  // Sealed rows and propagation queues die with this projection. Returned
+  // bindings and register facts own their storage independently.
+  PhaseArena memory_;
   std::pmr::vector<Id> outgoing_{&memory_}, first_{&memory_};
   std::pmr::vector<Incoming> incoming_{&memory_};
   std::pmr::vector<std::size_t> branch_tests_{&memory_};
@@ -2940,6 +2942,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   });
   // The local-binding projection emits Phi uses only. Record rows while
   // sealing; the register-fact projection can interleave filter operands.
+  // Each pending reachable join has at least one predecessor (including
+  // the external entry). Sealing may still discover more rows and inputs.
+  uses_.reserve(phis_.size());
   Seal<true>(read);
   // Trace only value dependencies of observable roots. An unobserved cycle
   // cannot constrain local names.

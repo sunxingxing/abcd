@@ -19,19 +19,20 @@ using std::string;
 using View = std::string_view;
 
 const std::map<View, std::set<View>> allowed{
-    {"base", {}}, {"artifact", {"base"}}, {"elf", {"artifact"}},
-    {"ir", {}}, {"graph", {"ir"}}, {"native", {"ir", "artifact", "graph"}},
+    {"scratch", {}}, {"base", {}}, {"artifact", {"base"}}, {"elf", {"artifact"}},
+    {"ir", {}}, {"graph", {"ir"}}, {"native", {"ir", "artifact", "graph", "scratch"}},
     {"arm64", {"native"}}, {"abi", {"native"}},
     {"factory", {"artifact", "arm64", "native", "abi", "elf"}},
-    {"file", {"base"}}, {"abc", {"base", "file"}},
-    {"analysis", {"ir", "graph", "base", "file", "abc"}},
-    {"source", {"ir", "graph", "base", "file", "abc", "analysis"}},
+    {"file", {"base"}}, {"abc", {"base", "file", "scratch"}},
+    {"analysis", {"ir", "graph", "scratch", "base", "file", "abc"}},
+    {"source", {"ir", "graph", "scratch", "base", "file", "abc", "analysis"}},
     {"structure", {"base", "file", "abc", "analysis", "source"}},
     {"corpus", {"base", "file", "abc"}},
     {"tools", {"artifact", "base", "file", "abc", "analysis", "source", "structure", "corpus"}},
 };
 
 View Layer(View path) {
+  if (path == "src/phase_arena.h") return "scratch";
   if (path == "src/artifact/factory.cc") return "factory";
   if (path.starts_with("tests/")) return "tests";
   if (path.starts_with("tools/")) return "tools";

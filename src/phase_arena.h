@@ -4,7 +4,6 @@
 #ifndef ABCD_SRC_PHASE_ARENA_H_
 #define ABCD_SRC_PHASE_ARENA_H_
 
-#include "worker_context.h"
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -16,7 +15,7 @@ namespace abcd {
 // thread. Never put a result, a suspended task or a shared cache here.
 class PhaseArena final : public std::pmr::memory_resource {
  public:
-  PhaseArena() noexcept : buffer_(WorkerContext::Current()), parent_(buffer_.active), mark_(buffer_.used) {
+  PhaseArena() noexcept : buffer_(Current()), parent_(buffer_.active), mark_(buffer_.used) {
     buffer_.active = this;
   }
   ~PhaseArena() override {
@@ -64,7 +63,17 @@ class PhaseArena final : public std::pmr::memory_resource {
   bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override {
     return this == &other;
   }
-  WorkerContext& buffer_;
+  // Shared by all frontends on this thread, independent of their caches.
+  struct Buffer {
+    PhaseArena* active = nullptr;
+    std::size_t used = 0;
+    alignas(std::max_align_t) std::byte data[256 * 1024]{};
+  };
+  static Buffer& Current() noexcept {
+    static thread_local constinit Buffer buffer{};
+    return buffer;
+  }
+  Buffer& buffer_;
   PhaseArena* const parent_;
   const std::size_t mark_;
 };

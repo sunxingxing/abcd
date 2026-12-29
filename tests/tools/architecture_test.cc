@@ -142,12 +142,15 @@ void Dependencies(const Fixture& fixture) {
       {"src/abc/input.cc", "abcd/analysis/value_ir.h"},
       {"src/source/plan.cc", "abcd/corpus/manifest.h"},
       {"src/phase_arena.h", "source/tree_flow.h"},
+      {"src/phase_arena.h", "worker_context.h"},
+      {"src/native/values.cc", "../worker_context.h"},
       {"include/abcd/source/api.h", "../../../src/source/detail.h"},
       {"tools/export.cc", "../tests/support/helper.h"},
       {"src/source/flow.cc", "../../tools/record_pipeline.h"}};
   for (const auto& [path, header] : cases) {
     fixture.Expect(path, std::string("#include \"") + header + "\"", true);
   }
+  fixture.Expect("src/native/values.cc", "#include \"../phase_arena.h\"", false);
   fixture.Expect("src/analysis/x.cc", "# include <abcd/source/api.h>", true);
 }
 

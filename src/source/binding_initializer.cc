@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../phase_arena.h"
+#include "../worker_context.h"
 #include "binding_normalization.h"
 #include "binding_storage.h"
 #include "recovery_changes.h"

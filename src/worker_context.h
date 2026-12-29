@@ -3,10 +3,8 @@
 #ifndef ABCD_SRC_WORKER_CONTEXT_H_
 #define ABCD_SRC_WORKER_CONTEXT_H_
 
-#include <cstddef>
 
 namespace abcd {
-class PhaseArena;
 namespace analysis::detail { class ValueColumns; }
 namespace source {
 struct FlowKindStorage;
@@ -26,13 +24,8 @@ class WorkerContext {
   analysis::detail::ValueColumns& ValueRows() noexcept;
 
  private:
-  friend class PhaseArena;
   WorkerContext() = default;
   source::FlowKindStorage* recovery_ = nullptr;
-  PhaseArena* active = nullptr;
-  std::size_t used = 0;
-  // PhaseArena spills to the paired global allocator when necessary.
-  alignas(std::max_align_t) std::byte data[256 * 1024]{};
 };
 
 inline WorkerContext& WorkerContext::Current() noexcept {
