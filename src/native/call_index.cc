@@ -1011,9 +1011,11 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
   // ordinary edges form a closed prefix ending immediately before each BR.
   const bool bounded = prefix && resolution == CallResolution::kProvisional &&
       flow.has_register_jumps && !flow.started_jump_expansion && located &&
-      !fn.exceptions && !fn.fragmented_instructions;
+      !fn.fragmented_instructions;
   bool has_body = false;
-  result.open_control = !located || fn.exceptions || fn.fragmented_instructions ||
+  // First check the entry-reachable normal projection. Exception routes
+  // belong to the full contract, even when no landing pad is decoded.
+  result.open_control = !located || fn.fragmented_instructions ||
       (flow.has_register_jumps && resolution == CallResolution::kProvisional && !bounded) ||
       flow.has_authenticated_calls || flow.supervisor_calls;
   bool unverified_return_protocol = false;
@@ -1139,7 +1141,8 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
     if (!result.reading_control_available) prefix->reading_jumps.clear();
     result.open_control = true;
   }
-  result.open_control |= unverified_return_protocol;
+  result.reading_omits_handlers = fn.exceptions && result.reading_control_available;
+  result.open_control |= unverified_return_protocol || bool(fn.exceptions);
   result.reads_memory = footprint.reads;
   result.writes_memory = footprint.writes;
   result.language_throw_possible = footprint.language_throw;
@@ -1409,7 +1412,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       frame.flow.has_exit = true;
     } else {
       std::optional<ReadingLimits> limits;
-      if (evidence && &frame == &root && !fn.exceptions && fn.calls.empty() &&
+      if (evidence && &frame == &root && fn.calls.empty() &&
           model_ != AddressModel::kSections)
         limits.emplace(ReadingLimits{evidence->reading_stops});
       if (auto failure = DecodeFlow(fn.code, target_.decode, frame.flow, base,

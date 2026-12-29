@@ -7,6 +7,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <iostream>
+#include <memory>
 #include <span>
 #include <string_view>
 #include <variant>
@@ -378,9 +379,10 @@ void DirectCalls() {
   boundary({kNop, kNop}, 0);
   boundary({0xb4000040, word}, 1, "external_target");  // separate taken and resume exits
   boundary({0xb4000040, 0x14000002, 0xffffffff, word}, 0);  // invalid sibling
-  auto prefix = [&](std::initializer_list<unsigned> words) {
+  auto prefix = [&](std::initializer_list<unsigned> words, bool handlers = false) {
     const auto bytes = Code(words);
     Function fn{VirtualAddress{0x1000}, Evidence::kDefinedFunction, {}, bytes, {}};
+    if (handlers) fn.exceptions = std::make_shared<ExceptionTable>();
     const native::CallIndex index(std::span(&fn, 1), native::AddressModel::kFixed, target,
                                   native::detail::Solve<abi::Aapcs64>);
     RecoveryEvidence facts;
@@ -437,6 +439,23 @@ void DirectCalls() {
   CHECK(mixed.reading.find("s.incomplete_before(4)") != std::string::npos);
   CHECK(mixed.reading.find("s.incomplete_before(12)") != std::string::npos);
   CHECK(prefix({jump7}).reading.empty());  // A stop alone is not a body.
+  // The ordinary path is independently readable. No proof can escape
+  // through a local response or a guessed landing pad.
+  CHECK(!mixed.summary.reading_omits_handlers);
+  const auto protected_mixed = prefix({0xb4000040, jump7, word}, true);
+  CHECK(protected_mixed.summary.reading_omits_handlers && protected_mixed.summary.open_control);
+  CHECK(protected_mixed.reading == mixed.reading && !protected_mixed.reading.empty());
+  CHECK(!protected_mixed.verification.open_control_verified &&
+        !protected_mixed.verification.open_requests_verified &&
+        !protected_mixed.verification.open_completions_verified);
+  const auto protected_jump = prefix({0xd63f0060, jump7}, true);
+  CHECK(protected_jump.summary.reading_omits_handlers && protected_jump.summary.open_control);
+  CHECK(protected_jump.reading_jumps.size() == 1 && protected_jump.summary.calls.size() == 1);
+  CHECK(protected_jump.reading.find("normal_return_of(") <
+        protected_jump.reading.find("s.incomplete_before(4)"));
+  CHECK(protected_jump.reading.find("s.incomplete_before(4)") != std::string::npos);
+  CHECK(prefix({jump7}, true).reading.empty());
+  CHECK(prefix({0x10000048, jump8, jump7}, true).reading.empty());
   // ADR X8, +8 opens a speculative successor. Neither a failed decode nor
   // an unknown target there can validate the already expanded graph.
   for (const auto last : {jump7, 0xffffffffu}) {

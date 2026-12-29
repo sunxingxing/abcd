@@ -734,6 +734,9 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
   std::ofstream out(directory / reading.at("path").get<std::string>(), std::ios::binary);
   if (!out) return false;
   out << "// Reading only. State s includes registers, flags and memory.\n";
+  if (reading.contains("exception_boundary"))
+    out << "// Partial normal paths only. Stop on a throw or fault.\n"
+           "// Handler selection, cleanup and resumption are not shown.\n";
   if (reading.contains("instruction_boundaries")) {
     for (const auto& stop : reading.at("instruction_boundaries")) {
       out << "// +" << stop.at("byte_offset") << (stop.contains("taken_displacement")
@@ -1439,6 +1442,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               row["reading"] = {{"path", path}, {"calls", row["call_summary"]["calls"]}, {"executable", false},
                                 {"effects", "unknown"}, {"continuation", "normal_return_only"}};
               if (summary.calls.empty()) row["reading"]["continuation"] = "machine_return";
+              if (summary.reading_omits_handlers)
+                row["reading"]["exception_boundary"] = {
+                    {"scope", "normal_paths_only"}, {"on_throw_or_fault", "stop"},
+                    {"handlers", "not_projected"}};
               if (summary.incomplete_continuation)
                 row["reading"]["incomplete_before"] = f.code.size();
               if (!facts.reading_stops.empty()) {
@@ -1837,7 +1844,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                        {"partial", 0}, {"none", 0}};
         for (auto& entry : entries) {
           const bool incomplete = entry.contains("reading") &&
-              (entry.at("reading").contains("incomplete_before") ||
+              (entry.at("reading").contains("exception_boundary") ||
+               entry.at("reading").contains("incomplete_before") ||
                entry.at("reading").contains("instruction_boundaries") ||
                entry.at("reading").contains("jump_boundaries"));
           const auto level = entry.contains("source") ? "strict"

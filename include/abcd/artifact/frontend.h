@@ -677,6 +677,9 @@ struct CallSummary {
   bool open_control = false;
   // A normal-flow description does not prove the machine return protocol.
   bool reading_control_available : 1 = false;
+  // Normal edges alone can describe a fragment. Neither handler dispatch
+  // nor resumption after an unwind is part of this reading projection.
+  bool reading_omits_handlers : 1 = false;
   // The last ordinary call can resume beyond the known function range.
   bool incomplete_continuation : 1 = false;
   // May facts for decoded sites, including opaque invocations. Neither

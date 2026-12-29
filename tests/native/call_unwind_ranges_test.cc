@@ -178,6 +178,23 @@ void ExceptionSites(const Tools& tools, bool big) {
     Require(rows.size() == (ExtraHelper(site.name) ? 4u : 3u) && root != rows.end() &&
                 root->value("refused", Json(nullptr)) == expected,
             path + ": " + rows.dump());
+    if (site.reason.empty()) {
+      Require(root->contains("source") && !root->contains("reading"), root->dump());
+    } else if (site.name == "load" || site.name == "unknown" || site.name == "frame_missing") {
+      // A rejected cleanup, missing frame or unknown personality cannot
+      // turn the landing's copy of the epilogue into a second normal exit.
+      const auto& view = root->at("reading");
+      Require(root->at("recovery_level") == "partial" && !root->contains("open_adapter") &&
+              view.at("exception_boundary").at("handlers") == "not_projected" &&
+              view.at("calls").size() == 1 && view.at("calls").at(0).at("byte_offset") == 4,
+              root->dump());
+      const auto text = cli_fixture::Read(std::filesystem::path(path + "-out") /
+                                          view.at("path").get<string>());
+      const auto resume = text.find("normal_return_of(");
+      const auto end = text.find("return_to(");
+      Require(resume < end && end != string::npos && text.find("return_to(", end + 1) == string::npos,
+              text);
+    }
     if (!site.reason.empty())
       Require(root->at("byte_offset") == (JoinedFrame(site.name) ? 16 : 4) && !root->contains("source"),
               path + ": " + root->dump());
@@ -456,6 +473,18 @@ ret
     const auto rows = Inspect(tools, path, "stripped", stripped, 3);
     Require(rows.size() == 1 && rows.at(0).at("evidence") == "frame_range" &&
             rows.at(0).at("size") == 24 && !rows.at(0).contains("source"), rows.dump());
+    const auto& root = rows.at(0);
+    const auto& reading = root.at("reading");
+    Require(root.at("recovery_level") == "partial" && !root.contains("open_adapter") &&
+            !root.contains("checked_return") && root.at("call_summary").at("open_control") &&
+            root.at("source_recovery").at("representation") == "fragment" &&
+            !reading.at("executable") && reading.at("calls").size() == 1 &&
+            reading.at("exception_boundary").at("on_throw_or_fault") == "stop", root.dump());
+    const auto text = cli_fixture::Read(std::filesystem::path(path + "-stripped") /
+                                        reading.at("path").get<string>());
+    Require(text.find("Partial normal paths only") < text.find("normal_return_of(") &&
+            text.find("normal_return_of(") < text.find("return_to(") &&
+            text.find("return_to(") != string::npos, text);
     const auto header = stripped.FrameTable();
     const auto common = stripped.Relative(header + 4, header + 4);
     const auto frame = stripped.Relative(header, header + 16);
