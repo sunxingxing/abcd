@@ -913,11 +913,13 @@ class RegisterValues {
       if (op.op == Op::kCall || op.EnvironmentTransfer()) local_begin = values_.size();
     });
     Seal([&](Id block, unsigned reg) { return ReadValue(block, reg); });
-    SealSpills();
+    const auto register_count = values_.size();
+    const auto register_uses = uses_.size();
+    const auto aliases = ResolveAliases();
+    SealSpills(aliases);
     std::pmr::vector<std::uint64_t> masks(&memory_);
     Solve(masks);
     RegisterFacts result;
-    result.call_blocked_spills = call_blocked_spills_;
     const auto forward = [&](const Read& read, const Fact& fact) {
       if (fact.kind != Kind::kInput || fact.bits || fact.index || fact.origin >= roles_.size)
         return false;
@@ -1117,6 +1119,8 @@ class RegisterValues {
     // common physical store is independent of entry-expression recovery.
     if (!result.derived_arguments.empty() || (flow_.TrackExpressions() && frame_reloads_.size() > 1))
       PublishFrameSources(result);
+    if (call_blocked_spills_ && calls_->project_frame_candidate)
+      ProjectFrameCandidate(result, aliases, register_count, register_uses, masks);
     return result;
   }
 
@@ -1385,7 +1389,8 @@ class RegisterValues {
       tracked_.Include(sources);
     }
     const bool demanded = !stores.Empty() && (tracked_.core & reloads);
-    cross_spills_ = flow_.leaders > 1 && demanded;
+    // Retain the load definition even when the strict barrier kills its source.
+    cross_spills_ = demanded && (flow_.leaders > 1 || (calls_ && calls_->project_frame_candidate));
     // Call resolution precedes publication of callee summaries. Only a
     // tracked reload needs an SP witness; calls still kill all reaching stores.
     target_spills_ = calls_ && demanded;
@@ -1721,9 +1726,43 @@ class RegisterValues {
   // Seal only those entry intervals actually demanded by a reload. A
   // successor sees the predecessor's final state, whereas the reload's own
   // operand is bound before any later write in the same block.
-  void SealSpills() {
+  // Strict observations are already owned by result. Only the slot Phi suffix
+  // depends on the new barrier premise. No register SSA identities change.
+  void ProjectFrameCandidate(RegisterFacts& result, std::span<const Alias> aliases,
+                             std::size_t registers, std::size_t register_uses,
+                             std::pmr::vector<std::uint64_t>& masks) {
+    for (auto site : flow_.calls) {
+      if (!flow_.graph[site].operation->register_target) continue;
+      if (const auto target = result.At(site, Purpose::kCallTarget)) {
+        if (*target % 4) return;
+        continue;
+      }
+      if (result.At(site, Purpose::kEntryTarget)) return;
+      auto read = std::ranges::lower_bound(reads_, site, {}, &Read::instruction);
+      while (read != reads_.end() && read->instruction == site &&
+             read->purpose != Purpose::kCallTarget) ++read;
+      if (read == reads_.end() || read->instruction != site) return;
+
+      values_.resize(registers);
+      uses_.resize(register_uses);
+      calls_->conditional_forwarding = true;
+      std::pmr::vector<Id> changed(&memory_);
+      SealSpills(aliases, &changed);
+      if (changed.empty()) return;
+      if (!masks.empty()) masks.resize(values_.size());
+      Solve(masks, changed, read->value);
+      const auto& fact = values_[read->value].fact;
+      if (fact.kind == Kind::kInput && !fact.bits && !fact.index && fact.origin < roles_.size) {
+        const auto pos = std::ranges::upper_bound(result.reads, site, {},
+                                                  &RegisterFacts::Read::instruction);
+        result.reads.insert(pos, {site, fact.origin, Purpose::kFrameCallbackInput});
+      }
+      return;
+    }
+  }
+
+  void SealSpills(std::span<const Alias> aliases, std::pmr::vector<Id>* changed = nullptr) {
     if (spill_events_.empty()) return;
-    const auto aliases = ResolveAliases();
     std::pmr::map<Id, detail::FrameDefinitions> exits(&memory_);
     using Key = std::tuple<Id, std::int64_t, std::int64_t>;
     std::pmr::map<Key, Id> entries(&memory_);
@@ -1774,8 +1813,12 @@ class RegisterValues {
       } else if (range) {
         const auto operand = values_[event.value].first_use;
         Origin origin;
-        uses_[operand].definition = lookup(event.block, *range, origin);
-        ObserveReload(event.site, event.value, origin);
+        const auto source = lookup(event.block, *range, origin);
+        // Recycled slot Phi IDs may stand for entirely different inputs.
+        if (!changed) ObserveReload(event.site, event.value, origin);
+        else if (source != uses_[operand].definition || source >= first_phi)
+          changed->push_back(event.value);
+        uses_[operand].definition = source;
       }
     }
     // Entry identities are published before following backedges. Join
@@ -1790,9 +1833,10 @@ class RegisterValues {
         Origin origin;
         const auto source = lookup(incoming_[e].edge.source.value, range, origin);
         uses_.push_back({source, consumer});
-        if (!frame_reloads_.empty()) frame_inputs_.push_back(origin);
+        if (!changed && !frame_reloads_.empty()) frame_inputs_.push_back(origin);
       }
-      if (!frame_reloads_.empty())
+      if (changed) changed->push_back(consumer);
+      else if (!frame_reloads_.empty())
         frame_joins_.push_back({static_cast<Id>(first), static_cast<Id>(frame_inputs_.size() - first)});
     }
   }
@@ -2542,7 +2586,8 @@ class RegisterValues {
     }
   }
 
-  void Solve(std::pmr::vector<std::uint64_t>& masks) {
+  void Solve(std::pmr::vector<std::uint64_t>& masks,
+             std::span<const Id> changed = {}, Id requested = absent) {
     if (uses_.empty()) return;
     // Keep the former head-insertion order without following scattered links.
     const graph::ValueDependents<Id, Id, graph::OccurrenceOrder::kReverse>
@@ -2551,13 +2596,39 @@ class RegisterValues {
             [](const Use& use) { return use.definition; },
             [](const Use& use) { return use.consumer; }, memory_);
     std::pmr::vector<Id> pending(&memory_);
+    // Reset the entire downstream closure before replay. In particular, a
+    // backedge cannot seed its own Phi with a fact from the previous premise.
+    std::pmr::vector<std::uint8_t> dirty(&memory_);
+    if (!changed.empty()) {
+      dirty.resize(values_.size());
+      const auto mark = [&](Id id) {
+        if (!dirty[id]) {
+          dirty[id] = 1;
+          pending.push_back(id);
+        }
+      };
+      for (auto id : changed) mark(id);
+      for (std::size_t i = 0; i < pending.size(); ++i)
+        for (auto consumer : users.Users(pending[i])) mark(consumer);
+      if (!dirty[requested]) return;
+      for (auto id : pending) {
+        values_[id].fact = {};
+        if (!masks.empty()) masks[id] = 0;
+      }
+      pending.clear();
+    }
     std::pmr::vector<std::uint8_t> queued(values_.size(), 0, &memory_);
     auto current = [&](Id id) {
       return Contribution{values_[id].fact, masks.empty() ? 0 : masks[id]};
     };
     graph::PropagateDefinitions<graph::PropagationOrder::kDepthFirst>(
         users, pending, queued,
-        [&](Id id) { return values_[id].fact.kind != Kind::kPending; },
+        [&](Id id) {
+          if (values_[id].fact.kind == Kind::kPending) return false;
+          return dirty.empty() || std::ranges::any_of(users.Users(id), [&](Id next) {
+            return dirty[next] != 0;
+          });
+        },
         [&](Id id, Contribution input) {
           auto& node = values_[id];
           const auto old = current(id);
@@ -2581,6 +2652,7 @@ class RegisterValues {
           // definitions, so the consumer ID is the full notification key.
           graph::VisitIdempotentUsers(source, row, [](Id id) { return id; },
                                       [&](Id consumer) {
+            if (!dirty.empty() && !dirty[consumer]) return;
             const auto& node = values_[consumer];
             if (node.fact.kind == Kind::kUnknown && (masks.empty() || !masks[consumer]))
               return;

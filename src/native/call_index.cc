@@ -317,6 +317,7 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
   // possible copies now, before resolving the other callees and their uses.
   const auto copies = (flow.calls.size() > 1) ? flow.ArgumentDefinitions(UINT8_MAX) & UINT8_MAX : 0u;
   const auto environment = flow.boundaries.needs_selector ? target.environment.registers : 0u;
+  domain.project_frame_candidate = observation && guard_inputs && domain.fixed && flow.calls.size() > 1;
   auto reads = ProveRegisterReads(flow, roles, domain, copies, {}, environment);
   for (auto i : flow.calls) {
     auto& point = flow.graph[i];
@@ -330,12 +331,8 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
         if (const auto entry = reads.At(i, RegisterFacts::Purpose::kEntryTarget))
           failure.call_origin = artifact::IndirectCallOrigin{
               static_cast<std::uint8_t>(op.left), static_cast<std::uint8_t>(*entry)};
-        else if (observation && guard_inputs && domain.fixed && reads.call_blocked_spills) {
-          // Different memory premise. Reuse the sealed CFG, never publish
-          // the hypothetical reads as ABI, address or control-flow facts.
-          domain.conditional_forwarding = true;
-          const auto conditional = ProveRegisterReads(flow, roles, domain);
-          const auto slot = conditional.At(i, RegisterFacts::Purpose::kFrameCallbackInput);
+        else if (domain.project_frame_candidate) {
+          const auto slot = reads.At(i, RegisterFacts::Purpose::kFrameCallbackInput);
           if (slot && *slot < 32 && (guard_inputs & (1u << *slot)))
             observation->frame_callback_candidate = artifact::IndirectCallOrigin{
                 static_cast<std::uint8_t>(op.left), static_cast<std::uint8_t>(*slot)};

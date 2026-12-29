@@ -8531,6 +8531,61 @@ void TestTagMask() {
   }
 }
 
+void TestConditionalFrameReplay() {
+  using Purpose = native::RegisterFacts::Purpose;
+  const auto decoder = arm64::SelectDecoder("arm64");
+  CHECK(decoder.has_value());
+  native::Flow flow;
+  flow.calls = {1, 6};
+  auto& p = flow.graph;
+  p.resize(8);
+  const auto decode = [&](unsigned word) {
+    return std::get<native::Operation>((*decoder)(word, 0));
+  };
+  p[0].operation = decode(0xf90007e3);  // str x3, [sp, #8]
+  p[1].operation = decode(0x94000000);
+  p[5].operation = decode(0xf94007e9);  // ldr x9, [sp, #8]
+  p[6].operation = decode(0xd63f0120);  // blr x9
+  p[7].operation = decode(0xd65f03c0);
+  const auto check = [&](std::optional<unsigned> expected) {
+    native::CallDomain domain{0, true};
+    const auto strict = native::ProveRegisterReads(flow, arm64::kRegisters, domain);
+    domain.project_frame_candidate = true;
+    const auto replay = native::ProveRegisterReads(flow, arm64::kRegisters, domain);
+    domain.project_frame_candidate = false;
+    domain.conditional_forwarding = true;
+    const auto cold = native::ProveRegisterReads(flow, arm64::kRegisters, domain);
+    CHECK(cold.At(6, Purpose::kFrameCallbackInput) == expected);
+    CHECK(replay.At(6, Purpose::kFrameCallbackInput) == expected);
+    CHECK(!strict.At(6, Purpose::kFrameCallbackInput));
+    CHECK(!replay.At(6, Purpose::kCallTarget));
+    CHECK(!replay.At(6, Purpose::kEntryTarget));
+    CHECK(replay.reads.size() == strict.reads.size() + expected.has_value());
+    for (const auto& read : strict.reads)
+      CHECK(replay.At(read.instruction, read.purpose, read.argument) == read.value);
+  };
+  flow.leaders = 1;
+  for (auto i : {2, 3, 4}) p[i].operation.emplace(Op::kNop, 64);
+  check(3);
+  p[3].operation = decode(0xb9000fff);  // str wzr, [sp, #12]
+  check({});
+  p[3].operation.emplace(Op::kNop, 64);
+  flow.leaders = 3;
+  p[2].operation.emplace(Op::kZero, 64, 0, 1);
+  p[2].target = 5;
+  p[3].leader = 1;
+  p[5].leader = 2;
+  check(3);
+  p[3].operation = decode(0xf90007e4);  // competing definition
+  check({});
+  p[3].operation.emplace(Op::kNop, 64);
+  p[4].operation.emplace(Op::kZero, 64, 0, 2);
+  p[4].target = 3;
+  check(3);
+  p[3].operation = decode(0xf9000024);  // possible alias through x1
+  check({});
+}
+
 void TestAbsorbingOperands() {
   native::Flow flow;
   flow.leaders = 1;
@@ -14106,6 +14161,7 @@ int main(int argc, char** argv) {
   TestTagSelection();
   TestTaggedOffset();
   TestTagMask();
+  TestConditionalFrameReplay();
   TestAbsorbingOperands();
   TestPartialRegisterProofs();
   TestPointerDifference();

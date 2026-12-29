@@ -105,7 +105,6 @@ struct RegisterFacts {
   // Never borrow the solver arena across recovery or a call-index entry.
   struct FrameSources;
   std::shared_ptr<const FrameSources> frame_sources;
-  bool call_blocked_spills = false;
   std::optional<std::uint64_t> At(std::size_t instruction,
                                   Purpose purpose, unsigned argument = 0) const;
 };
@@ -136,6 +135,8 @@ struct CallDomain {
   bool collect_arguments = false;
   // Reading-only projection. No address or strict fact may escape this mode.
   bool conditional_forwarding = false;
+  // After publishing strict facts, nominate only the first unresolved call.
+  bool project_frame_candidate = false;
 };
 // Sorted, borrowed site proofs. No summaries are available during target
 // discovery or when analyzing a distinct exceptional entry.
