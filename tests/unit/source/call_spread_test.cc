@@ -213,6 +213,9 @@ int main() {
     if(const auto* error=std::get_if<CallPlanFailure>(&calls)) std::cerr<<"call "<<unsigned(error->kind)<<" cause="<<(std::holds_alternative<CallSpreadError>(error->cause)?unsigned(std::get<CallSpreadError>(error->cause)):999)<<"\n";
     Check(std::holds_alternative<CallPlan>(calls));
     auto plan=std::get<CallPlan>(calls);
+    // An independently supplied evaluation must still be checked even
+    // after a successful construction over the same graph and revision.
+    Check(std::get<CallPlanFailure>(VerifyCallPlan(sample.graph, forged, plan)) == CallPlanError::kEvaluation);
     const auto call=sample.graph.ops.size()-2;
     Check(std::get<ValueCall>(plan.operations[call]).array.has_value());
     Check(std::holds_alternative<std::uint64_t>(VerifyCallPlan(sample.graph,evaluation,plan)));

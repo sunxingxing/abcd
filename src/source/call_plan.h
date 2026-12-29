@@ -71,8 +71,18 @@ struct CallPlanFailure {
   CallPlanFailure(CallPlanError value) : kind(value) {}  // NOLINT: implicit error kind.
   bool operator==(CallPlanError value) const { return kind == value; }
 };
-struct CallArgumentUses {
-  std::vector<std::size_t> values;
+// Scoped to one verified, immutable graph/evaluation pair. Count canonical
+// observations only on the first apply. No operation pre-scan or plan cache.
+class CallArgumentUses {
+ public:
+  CallArgumentUses(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation)
+      : graph_(graph), evaluation_(evaluation) {}
+  [[nodiscard]] bool SoleUse(analysis::ValueId value);
+
+ private:
+  const analysis::ValueProgram& graph_;
+  const EvaluationPlan& evaluation_;
+  std::vector<std::uint8_t> counts_;
 };
 // Requires the common private array and evaluation proofs. The pinned dynamic
 // frontend re-creates the private array and emits NEWOBJAPPLY only if the
@@ -80,11 +90,6 @@ struct CallArgumentUses {
 // iterator evaluation, even when its initializer originally had a spread.
 [[nodiscard]] bool CanRecompileConstructSpread(
     const EvaluationPlan&, const analysis::ValueOp&, analysis::OpId array);
-// One canonical census for apply arrays. Checked literal receiver definitions
-// and alias copies are not observations; snapshots/escapes remain observations.
-// Requires fresh evaluation verification, supplied by call/tree verification.
-[[nodiscard]] std::variant<CallArgumentUses, CallPlanError> IndexCallArgumentUses(
-    const analysis::ValueProgram&, const EvaluationPlan&);
 // Normal, verified IR only. Member syntax consumes an inlined property read
 // with exactly the same stable receiver value. No .call lookup or staged IIFE.
 // Value calls must print indirect-call syntax even if their identifier is eval.

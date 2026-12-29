@@ -284,6 +284,28 @@ void HostedReceiver(bool read_property, bool matching_receiver, bool reuse_calle
   Check(std::get<CallPlanFailure>(VerifyCallPlan(fixture.graph, evaluation, forged, nullptr, hosted)) ==
       CallPlanError::kBinding);
 }
+void ArgumentMultiplicity() {
+  // The last observation must never wrap a compact many-use count to one.
+  for (const auto count : {1u, 2u, 256u, 257u}) {
+    Fixture f;
+    const auto array = f.Add(ValueArrayAllocation{}, true, {});
+    const auto carrier = *f.graph.ops[array.value].result;
+    f.graph.ops[array.value].normal = LanguageEffect::kAllocation;
+    f.graph.ops[array.value].before_throw = LanguageEffect::kNone;
+    f.graph.ops[array.value].exceptional = ExceptionalCompletion::kImpossible;
+    for (unsigned i = 0; i < count; ++i)
+      f.Add(ValueInvoke{InvokeReceiver::kUndefined, 1}, true,
+            {{OperandRole::kCallee, ValueId{0}}, {OperandRole::kArgument, carrier}});
+    const auto evaluation = f.Evaluation();
+    CallArgumentUses uses(f.graph, evaluation);
+    Check(!uses.SoleUse(ValueId{UINT32_MAX}));
+    Check(uses.SoleUse(carrier) == (count == 1));
+    Check(!uses.SoleUse(ValueId{1}));
+    Check(uses.SoleUse(ValueId{0}) == (count == 1));
+    Check(uses.SoleUse(carrier) == (count == 1));
+  }
+}
+
 void ValueAndConstruction() {
   Fixture fixture;
   fixture.Add(ValueNamedRead{{0}}, true, {{OperandRole::kBase, ValueId{0}}});
@@ -297,6 +319,22 @@ void ValueAndConstruction() {
   // A property-origin function value must not regain its property receiver.
   Check(std::get<ValueCall>(plan.operations[call.value]).eval == EvalMode::kIndirect);
   Check(std::holds_alternative<ConstructCall>(plan.operations[construct.value]));
+  for (auto site : {call, construct}) {
+    auto& occurrence = fixture.graph.uses[fixture.graph.ops[site.value].first_use.value];
+    const auto saved = occurrence;
+    const auto reject = [&] {
+      Check(std::get<CallPlanFailure>(VerifyCallPlan(fixture.graph, evaluation, plan)) ==
+            CallPlanError::kEvaluation);
+      occurrence = saved;
+    };
+    occurrence.owner = ValueId{0};
+    reject();
+    occurrence.role = OperandRole::kReceiver;
+    reject();
+    occurrence.purpose = ReadPurpose::kProtocol;
+    reject();
+  }
+  Check(std::holds_alternative<std::uint64_t>(VerifyCallPlan(fixture.graph, evaluation, plan)));
   plan.operations[call.value] = ConstructCall{};
   Check(std::get<CallPlanFailure>(VerifyCallPlan(fixture.graph, evaluation, plan)) == CallPlanError::kBinding);
 }
@@ -366,6 +404,7 @@ int main() {
   Member(false, true);
   SavedReference(false);
   SavedReference(true);
+  ArgumentMultiplicity();
   ValueAndConstruction();
   NonProperty();
   JoinedReference(false, 0);

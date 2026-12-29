@@ -139,13 +139,7 @@ class OperandCheck {
       }
     }
     const auto super_rhs = SuperStoreRhsCandidates(tree_);
-    const auto indexed = IndexCallArgumentUses(graph_, evaluation_);
-    if (const auto* error = std::get_if<CallPlanError>(&indexed)) {
-      if (*error == CallPlanError::kResourceLimit) throw Error::kResourceLimit;
-      if (*error == CallPlanError::kWorkLimit) throw Error::kWorkLimit;
-      throw Error::kOperand;
-    }
-    const auto& uses = std::get<CallArgumentUses>(indexed);
+    CallArgumentUses uses(graph_, evaluation_);
     if (evaluation_.literals) RequireMeaning(CheckStagedLiteralNames(*evaluation_.literals, evaluation_.logical_objects, constants_, tree_.names), Error::kConstant);
     if (constants_.number_type_text)
       RequireMeaning(constants_.number_type_text->value < constants_.text_count &&
@@ -1293,8 +1287,7 @@ class OperandCheck {
                 op.use_count == kMemberPrefix + 1 && operation.arguments == 1, Error::kOperand);
             const auto source = ResolveEvaluationOperand(evaluation_, input(2));
             const auto* value = std::get_if<analysis::ValueId>(&source);
-            RequireMeaning(value && value->value < graph_.values.size() && value->value < uses.values.size() &&
-                uses.values[value->value] == 1, Error::kOperand);
+            RequireMeaning(value && uses.SoleUse(*value), Error::kOperand);
             const auto* result = std::get_if<analysis::OpResult>(&graph_.values[value->value].origin);
             RequireMeaning(result && result->op.value < graph_.ops.size() &&
                 analysis::IsValueOperation<analysis::ValueArrayAllocation>(graph_.ops[result->op.value].operation), Error::kOperand);
@@ -1397,8 +1390,7 @@ class OperandCheck {
           }
           const auto source = ResolveEvaluationOperand(evaluation_, input(1));
           const auto* value = std::get_if<analysis::ValueId>(&source);
-          RequireMeaning(value && value->value < graph_.values.size() &&
-              value->value < uses.values.size() && uses.values[value->value] == 1, Error::kOperand);
+          RequireMeaning(value && uses.SoleUse(*value), Error::kOperand);
           const auto* result = std::get_if<analysis::OpResult>(&graph_.values[value->value].origin);
           RequireMeaning(result && result->op.value < graph_.ops.size() &&
               analysis::IsValueOperation<analysis::ValueArrayAllocation>(graph_.ops[result->op.value].operation), Error::kOperand);
