@@ -2196,12 +2196,29 @@ string ReadingElement(const native::StructuredFunction& function, std::size_t si
   return ReadingArrayName(function, binding.right - 1) + "[" + index + "]";
 }
 
+// A completed statement may lend its allocation to the next one in the
+// same render. Only the main emission loop recycles text, after appending
+// it to the body. Folded expressions and recursive renders own their text.
+class StatementBuffer {
+ public:
+  void Take(string& empty) { empty.swap(spare_); }
+  void Recycle(string& emitted) {
+    if (emitted.capacity() <= spare_.capacity()) return;
+    emitted.clear();
+    spare_.swap(emitted);
+  }
+
+ private:
+  string spare_;
+};
+
 string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                        std::size_t offset, const native::FrameAccess* slot,
                        const native::StructuredFunction& function,
                        const native::AddressUse* use, std::size_t site, PairLoads& pairs,
                        OpenMemoryOrder* witness = nullptr, bool repeated_store = false,
-                       const native::PackedWord* packed = nullptr, bool* local_array = nullptr) {
+                       const native::PackedWord* packed = nullptr, bool* local_array = nullptr,
+                       StatementBuffer* buffer = nullptr) {
   const auto& plan = function.layout;
   const auto& access = op.memory;
   if (access.Authenticated()) return AuthenticatedLoad(op, order);
@@ -2379,6 +2396,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   } else {
     // Most machine accesses include a base, width and two policy arguments.
     // Leave space for the destination so publication can reuse this buffer.
+    if (buffer) buffer->Take(call);
     call.reserve(load && access.pair ? 128 : 64);
     call = atomic ? "s.atomic" : load ? "s.load" : "s.store";
   }
@@ -2768,7 +2786,8 @@ struct ArgumentArrays {
 
 string Assignment(const Operation& o, native::PredicateCursor& predicates,
                   std::size_t index, std::uint32_t pending = 0, FoldedExpression* folded = nullptr,
-                  bool expression_only = false, ArgumentArrays* argument_arrays = nullptr) {
+                  bool expression_only = false, ArgumentArrays* argument_arrays = nullptr,
+                  StatementBuffer* buffer = nullptr) {
   const auto& function = predicates.function;
   const auto& bindings = function.layout.scalars.bindings;
   const auto& scalar = function.layout.scalars.BodyInterface();
@@ -3064,17 +3083,31 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
   // Arithmetic flags consume the old inputs, including a loop-carried
   // destination. Logical flags instead use the newly computed narrow value.
   string result;
+  if (buffer) buffer->Take(result);
+  auto assign = [&](std::string_view destination, bool narrow) {
+    result += destination;
+    result += " = ";
+    if (narrow) result += "u32(";
+    result += value;
+    if (narrow) result += ')';
+    result += ';';
+  };
   const bool arithmetic = o.flags &&
       (o.op == Op::kSub || o.op == Op::kAdd || o.op == Op::kStackAddress);
   if (arithmetic) {
     const bool subtract = o.op == Op::kSub || o.subtract_offset;
-    result = string(subtract ? "sub_flags" : "add_flags") + "(s, " + left +
-             ", " + right + ");";
+    result += subtract ? "sub_flags(s, " : "add_flags(s, ";
+    result += left;
+    result += ", ";
+    result += right;
+    result += ");";
   }
   const bool logical = o.flags && !arithmetic && !carry;
   // The flag effect remains live even when every path replaces Rd.
-  if (binding.discard_result && o.flags)
-    return logical ? "logical_flags(s, " + value + ");" : result;
+  if (binding.discard_result && o.flags) {
+    if (logical) return "logical_flags(s, " + value + ");";
+    return result;
+  }
   if (binding.destination || binding.local || binding.initialize) {
     if (!result.empty()) result += "\n  ";
     const auto name = binding.destination ? binding.destination : index + 1;
@@ -3097,9 +3130,8 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
     } else {
       if (binding.declares_mutable)
         result += LocalWidth(function, name) == 32 ? "u32 " : "u64 ";
-      if (narrow_result) value = "u32(" + value + ")";
     }
-    result += LocalName(function, name) + " = " + value + ";";
+    assign(LocalName(function, name), narrow_result && !binding.local && !binding.initialize);
     if (logical) result += "\n  logical_flags(s, " + LocalRead(function, name, o.bits) + ");";
     return result;
   }
@@ -3119,11 +3151,12 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
   if (o.dst != kRegisters.zero) {
     if (!result.empty()) result += "\n  ";
     const auto& stateful = function.layout.stateful;
-    if (narrow_result) value = "u32(" + value + ")";
-    if (stateful.named_result == index || stateful.Joins(o.dst))
-      return result + NamedResult(stateful, value, index);
-    const auto output = stateful.Aliases(o.dst) ? "inout" + to_string(o.dst) : Reg(o.dst, 64);
-    result += output + " = " + value + ";";
+    if (stateful.named_result == index || stateful.Joins(o.dst)) {
+      if (narrow_result) value = "u32(" + value + ")";
+      result += NamedResult(stateful, value, index);
+    } else {
+      assign(stateful.Aliases(o.dst) ? "inout" + to_string(o.dst) : Reg(o.dst, 64), narrow_result);
+    }
   }
   return result;
 }
@@ -3746,13 +3779,15 @@ native::Result Render(const native::StructuredFunction& function) {
       lines.remove_prefix(newline + 1);
     }
   };
-  auto emit_statement = [&](std::string_view statement) {
+  StatementBuffer buffer;
+  auto emit_statement = [&](string& statement) {
     // Preserve the statement's continuation spaces without allocating
     // another string to wrap a pair load or writeback in whitespace.
     body += "  ";
     emit(statement);
     if (statement.empty() || statement.back() == '\n') body.append(indent, ' ');
     body += '\n';
+    buffer.Recycle(statement);
   };
   ArgumentArrays argument_arrays;
   auto emit_view = [&](std::size_t site, const native::FrameAccess* slot = nullptr) {
@@ -5112,7 +5147,7 @@ native::Result Render(const native::StructuredFunction& function) {
         body += ");\n";
       }
       auto statement = MemoryStatement(o, order, point.Word(i) * 4, slot, function, use, i, pairs,
-                                       open ? &memory : nullptr, false, packed, &argument_arrays.local);
+                                       open ? &memory : nullptr, false, packed, &argument_arrays.local, &buffer);
       if (o.op == Op::kStore && !plan.scalars.bindings.empty() && plan.scalars.bindings[i].frame_write_anchor)
         statement += " /* store" + to_string(i + 1) + " */";
       emit_statement(statement);
@@ -5176,7 +5211,8 @@ native::Result Render(const native::StructuredFunction& function) {
     const bool direct_return =
         (plan.stateful.direct_return && plan.stateful.named_result == i) ||
         (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].direct_return);
-    auto statement = Assignment(o, predicate_cursor, i, pending, &folded, direct_return, &argument_arrays);
+    auto statement = Assignment(o, predicate_cursor, i, pending, &folded, direct_return,
+                                &argument_arrays, &buffer);
     if (!folded.text.empty())
       return Failure{point.Word(i) * 4, "unconsumed_scalar", artifact::Stage::kRender};
     if (pending && (plan.scalars.bindings.empty() || !plan.scalars.bindings[i].destination))

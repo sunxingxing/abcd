@@ -43,6 +43,42 @@ void Check(bool condition, int line) {
 }
 #define CHECK(test) Check((test), __LINE__)
 
+void CheckStatementIsolation() {
+  // No control or scalar rewrites. Emitting a statement after any other
+  // one must give the same bytes as emitting it into a fresh function.
+  constexpr unsigned words[]{
+      0xf9400020u,  // LDR X0, [X1]
+      0x71000400u,  // SUBS W0, W0, #1
+      0xab010000u,  // ADDS X0, X0, X1
+      0xf8008402u,  // STR X2, [X0], #8
+      0xd2800021u,  // MOV X1, #1
+      0x6a020023u,  // ANDS W3, W1, W2
+      0xb9000864u   // STR W4, [X3, #8]
+  };
+  for (auto order : {artifact::ByteOrder::kLittle, artifact::ByteOrder::kBig}) {
+    const auto render = [&](std::initializer_list<unsigned> instructions) {
+      std::vector<native::Point> points;
+      const auto append = [&](unsigned word) {
+        const auto offset = points.size() * 4;
+        points.emplace_back().operation = std::get<native::Operation>(arm64::Baseline(word, offset));
+      };
+      for (auto word : instructions) append(word);
+      append(0xd65f03c0u);
+      const auto layout = native::PlanControl(points);
+      auto result = arm64::Render({points, layout, points.size(), order});
+      CHECK(std::holds_alternative<artifact::Source>(result));
+      return std::get<artifact::Source>(std::move(result)).text;
+    };
+    const auto suffix = render({});
+    for (auto a : words) {
+      auto first = render({a});
+      CHECK(first.size() > suffix.size() && first.ends_with(suffix));
+      first.resize(first.size() - suffix.size());
+      for (auto b : words) CHECK(render({a, b}) == first + render({b}));
+    }
+  }
+}
+
 void ProcedureSlots() {
   // BTI c at the last word of a page. The ADRP uses the next page.
   const auto decode = *arm64::SelectDecoder("arm64+bti+pauth");
@@ -13675,6 +13711,7 @@ int main(int argc, char** argv) {
     return ProbeProfiles();
   if (argc != 1) return 1;
   ProcedureSlots();
+  CheckStatementIsolation();
   CallViews();
   for (unsigned imm = 0; imm <= 0xffff; ++imm) {
     for (const bool breakpoint : {false, true}) {
