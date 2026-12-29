@@ -147,6 +147,43 @@ namespace {
 void CollectFieldUses(std::span<const Point> graph, ControlLayout& layout, const RegisterRoles& roles);
 }  // namespace
 
+std::array<std::uint8_t, 32> ControlLayout::SharedRecordOwners() const {
+  std::array<std::uint8_t, 32> owners{};
+  if (address_fields.empty() || address_fields.front().base == address_fields.back().base)
+    return owners;
+
+  // Compare the final field projections, not the inferred pointee types.
+  // Per-use extension, read/write direction and counts stay on each base.
+  std::uint32_t nested = 0;
+  for (const auto& child : subobjects)
+    if (child.rendered && child.base < owners.size()) nested |= 1u << child.base;
+  using Fields = std::span<const artifact::AddressField>;
+  std::array<Fields, 32> representatives;
+  std::size_t count = 0;
+  Fields rest = address_fields;
+  while (!rest.empty()) {
+    const auto base = rest.front().base;
+    const auto end = std::ranges::find_if(rest, [base](const auto& field) { return field.base != base; });
+    const auto group = rest.first(end - rest.begin());
+    rest = rest.subspan(group.size());
+    if (base >= owners.size() || (nested & (1u << base)) || group.front().index.width) continue;
+    auto same = [&](Fields prior) {
+      return std::ranges::equal(prior, group, [](const auto& a, const auto& b) {
+        return a.displacement == b.displacement && a.bits == b.bits && a.uses.address == b.uses.address;
+      });
+    };
+    const auto active = std::span(representatives).first(count);
+    const auto match = std::ranges::find_if(active, same);
+    if (match == active.end()) {
+      representatives[count++] = group;
+    } else {
+      const auto owner = match->front().base;
+      owners[base] = owners[owner] = static_cast<std::uint8_t>(owner + 1);
+    }
+  }
+  return owners;
+}
+
 std::uint32_t PlanAddressFields(std::span<const Point> graph, ControlLayout& layout,
                                 bool derived, std::uint32_t candidates, const RegisterRoles& roles) {
   struct Access {

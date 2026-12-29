@@ -113,6 +113,9 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("offset_reader", "sub x3,x1,#16\nb address_leaf") +
       Function("unchanged_reader", "mov x3,x1\nb address_leaf") +
       Function("narrow_reader", "mov w3,w1\nb address_leaf") +
+      Function("copy_fields", "ldr w8,[x1]\nldr w9,[x1,#8]\nstr w8,[x2]\nstr w9,[x2,#8]\nret") +
+      Function("other_width", "ldr w8,[x1]\nldr w9,[x1,#8]\nstr w8,[x2]\nstr x9,[x2,#8]\nret") +
+      Function("other_offset", "ldr w8,[x1]\nldr w9,[x1,#8]\nstr w8,[x2]\nstr w9,[x2,#12]\nret") +
       Function("wide_leaf", "add x0,x0,x2\nret") +
       Function("wide_input", "blr x3\nmov w2,#7\nbl wide_leaf\nret") +
       Function("copy_input", "blr x3\nmov w2,w0\nldr w0,[sp,#8]\nbl sum_leaf\nret") +
@@ -281,6 +284,21 @@ void ReadingControl(const Tools& tools, bool big) {
           !writer.contains("callee_derived_evidence") &&
           body("writer_caller").find("forwarded reg[3] (write)") != string::npos,
           writer.dump() + rows.at("writer_forward").dump());
+  for (auto name : {"copy_fields", "other_width", "other_offset"}) {
+    const auto& row = rows.at(name);
+    const auto source = cli_fixture::Read(fs::path(output) / row.at("source").get<string>());
+    Require(row.at("parameter_layouts").size() == 2, row.dump());
+    if (string(name) == "copy_fields") {
+      const auto declaration = source.find("struct InputRecord1 {");
+      Require(declaration != string::npos && declaration == source.rfind("struct InputRecord1 {") &&
+              source.find("const InputRecord1 record1{address1};") != string::npos &&
+              source.find("const InputRecord1 record2{address2};") != string::npos &&
+              source.find("record1.field_8.load_") < source.find("record2.field_0.store_") &&
+              source.find("record2.field_8.store_") != string::npos, source);
+    } else {
+      Require(source.find("InputRecord") == string::npos, source);
+    }
+  }
   const auto child = body("opaque");
   const auto& leaf = rows.at("sum_leaf");
   Require(leaf.contains("source") && leaf.contains("scalar_projection"), leaf.dump());

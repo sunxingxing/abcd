@@ -796,6 +796,9 @@ struct ControlLayout {
   bool LoadedAddress(std::size_t site) const {
     return site < scalars.bindings.size() && scalars.bindings[site].loaded_address;
   }
+  // Zero for independent views, otherwise one plus the first matching
+  // entry slot. Only the declaration is shared, never its address or effects.
+  std::array<std::uint8_t, 32> SharedRecordOwners() const;
   const artifact::AddressField* Field(unsigned base, std::int64_t displacement,
                                       artifact::AddressIndex index) const;
   const artifact::AddressField* TransferField(const Operation& op, const AddressUse* use) const;

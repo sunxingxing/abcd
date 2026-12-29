@@ -1889,16 +1889,20 @@ void DeclareAddressViews(string& body, const native::ControlLayout& plan) {
     body += "  const auto " + EntryElement(access.base, ++selection) + " = " +
             Subscript(plan, access.base, access.index) + ";\n";
   }
+  if (plan.address_fields.empty()) return;
+  const auto owners = plan.SharedRecordOwners();
   std::span<const artifact::AddressField> rest = plan.address_fields;
   std::span<const artifact::SubobjectLayout> children = plan.subobjects;
   while (!rest.empty()) {
     const auto& first = rest.front();
     const auto base = first.base;
-    // Indexed records own their base. Each nested view initializes its
-    // children relative to that base, independent of the selected index.
-    const auto type = first.index.width ? "InputElement" + to_string(base) : string{};
-    const auto origin = first.index.width ? string{} : InputAddress(base);
-    body += first.index.width ? "  struct " + type + " {\n    u64 address;\n" : "  const struct {\n";
+    const unsigned owner = base < owners.size() ? owners[base] : 0;
+    const auto type = owner ? "InputRecord" + to_string(owner - 1)
+                    : first.index.width ? "InputElement" + to_string(base) : string{};
+    const bool reuse = owner && owner != base + 1;
+    // Named views derive field addresses from the particular instance.
+    const auto origin = type.empty() ? InputAddress(base) : string{};
+    if (!reuse) body += type.empty() ? "  const struct {\n" : "  struct " + type + " {\n    u64 address;\n";
     string values;
     while (!children.empty() && children.front().base < base) children = children.subspan(1);
     std::size_t count = 0;
@@ -1913,11 +1917,14 @@ void DeclareAddressViews(string& body, const native::ControlLayout& plan) {
       DeclareNested(body, values, plan, origin, group.first(group.size() - rest.size()), views);
     } else {
       do {
-        DeclareField(body, values, origin, rest.front(), 0, 4);
+        if (!reuse) DeclareField(body, values, origin, rest.front(), 0, 4);
         rest = rest.subspan(1);
       } while (!rest.empty() && rest.front().base == base);
     }
-    if (first.index.width) {
+    if (owner) {
+      if (!reuse) body += "  };\n";
+      body += "  const " + type + " record" + to_string(base) + "{" + InputAddress(base) + "};\n";
+    } else if (first.index.width) {
       body += "  };\n";
       body += DeclareArray(base, first.index.Stride(), type);
       body += "  const auto record" + to_string(base) + " = " + Subscript(plan, base, first.index) + ";\n";

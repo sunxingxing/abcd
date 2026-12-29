@@ -773,13 +773,16 @@ GuestRecords ExpectedRecords(const Example& example) {
 struct GuestView {
   std::vector<string> types, origins;
   std::size_t start = 0, end = 0;
-  bool nested = false, indexed = false;
+  bool nested = false, indexed = false, shared = false;
 };
 
-// The type supplies relative field addresses. The following array declaration
-// and subscript must bind that exact type to the expected entry coordinates.
-GuestView ParseInputElement(AddressExpression::Tokens tokens, std::size_t name, const ChildView& child) {
-  const string type = "InputElement" + string(tokens[name].substr(string_view("record").size()));
+// Both arrays and shared flat records have a named type. Check the
+// declaration and each instance's binding independently.
+GuestView ParseNamedView(AddressExpression::Tokens tokens, std::size_t name, const ChildView& child,
+                         bool shared) {
+  if (shared && (name < 2 || tokens[name - 2] != "const")) return {};
+  const string type = shared ? string(tokens[name - 1])
+      : "InputElement" + string(tokens[name].substr(string_view("record").size()));
   const std::array<string_view, 6> opening{"struct", type, "{", "u64", "address", ";"};
   const auto before = tokens.first(name);
   const auto found = std::ranges::search(before, opening);
@@ -794,13 +797,14 @@ GuestView ParseInputElement(AddressExpression::Tokens tokens, std::size_t name, 
   }
   if (depth || at == name || tokens[at] != ";") return {};
   GuestView view;
-  view.indexed = true;
-  view.start = at + 1;
+  view.indexed = !shared;
+  view.shared = shared;
+  view.start = shared ? name - 2 : at + 1;
   view.end = name + 1;
   while (view.end < tokens.size() && tokens[view.end] != ";") ++view.end;
   if (view.end == tokens.size()) return {};
   ++view.end;
-  if (!child.indexed_type.empty() &&
+  if (!shared && !child.indexed_type.empty() &&
       AddressExpression::Join(tokens.subspan(begin, at - begin)) == child.indexed_type) {
     view.nested = true;
     return view;
@@ -1112,7 +1116,7 @@ ChildDeclarations InspectGuestFields(Json& row, const Example& example, string_v
     if (access.signed_result)
       signed_loads.emplace("record" + std::to_string(access.base) + ".field_" +
           std::to_string(access.displacement), "load_signed_le<" + std::to_string(access.signed_result) + ">");
-  std::set<string_view> arguments;
+  std::set<string_view> arguments, instantiated_records;
   std::size_t records = 0, accesses = 0, standalone = 0;
   unsigned depth = 0;
   bool adapter = false;
@@ -1146,8 +1150,15 @@ ChildDeclarations InspectGuestFields(Json& row, const Example& example, string_v
     if (tokens[i + 1] == "{" || selected) {
       ++records;
       if (depth == 1 && !adapter) {
-        auto view = selected ? ParseInputElement(tokens, i, children[name])
-                             : ParseGuestView(tokens, i, children[name]);
+        // ABI slots start at zero, unlike one-based instruction names.
+        const bool shared = i && (tokens[i - 1] == "InputRecord0" ||
+                                  AddressExpression::Numbered(tokens[i - 1], "InputRecord"));
+        auto view = selected || shared ? ParseNamedView(tokens, i, children[name], shared)
+                                       : ParseGuestView(tokens, i, children[name]);
+        // The token scan counted the declaration once. Each additional
+        // instance publishes another set of field coordinates.
+        if (view.shared && !instantiated_records.insert(tokens[i - 1]).second)
+          types += view.types.size();
         if (!views.emplace(name, std::move(view)).second) views[name] = {};
       }
       continue;
@@ -1183,7 +1194,12 @@ ChildDeclarations InspectGuestFields(Json& row, const Example& example, string_v
     const auto stride = members.begin()->second.stride;
     string origin = "address" + slot;
     bool coordinate = true;
-    if (view.indexed) {
+    if (view.shared) {
+      const auto binding = tokens.subspan(view.start, view.end - view.start);
+      coordinate = !stride && binding.size() == 7 && binding[3] == "{" && binding[4] == origin &&
+                   binding[5] == "}" && binding[6] == ";";
+      origin = "address";
+    } else if (view.indexed) {
       origin = "address";
       const auto binding = AddressExpression::Join(tokens.subspan(view.start, view.end - view.start));
       const auto array = "constabcd::native::AddressArray<" + std::to_string(stride) + ",InputElement" +
@@ -2538,6 +2554,21 @@ void CheckGuestFieldScoring() {
   const string first = "const u32 value1 = record0.field_0.load_le(s);";
   const string second = "return value1 + record0.field_8.load_le(s);}";
   const string body = entry + view + first + second;
+  {
+    Example pair{"pair", "fields", "", {Type::kPointer, Type::kPointer}, Type::kU64, 0,
+                 {{0, 32, 0}, {0, 64, 8}, {1, 32, 0}, {1, 64, 8}}};
+    const string shared = header + "u64 f(RegisterState& s, const u64 address0, const u64 address1) {"
+        "struct InputRecord0 { u64 address; abcd::native::GuestField<32> field_0{address};"
+        "abcd::native::GuestField<64> field_8{address + 8ull}; };"
+        "const InputRecord0 record0{address0}; const InputRecord0 record1{";
+    for (bool correct : {true, false}) {
+      Json result;
+      InspectGuestFields(result, pair, shared + (correct ? "address1" : "address0") + "};}", {});
+      const auto& metrics = result.at("metrics");
+      cli_fixture::Require(metrics.at("guest_field_records") == Score{correct ? 2u : 1u, 2}.Report() &&
+          metrics.at("published_guest_fields") == Score{correct ? 4u : 2u, 4}.Report(), result.dump());
+    }
+  }
   auto check = [&](const string& text, const char* key, Score expected, const Source* facts = nullptr) {
     Json row;
     InspectGuestFields(row, example, text, {}, facts);
