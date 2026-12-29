@@ -64,6 +64,8 @@ ELF 导出要求新目录。`manifest.json` 区分已恢复和拒绝的函数；
 
 对于间接调用或跳转，若 `entry_region.transfers[].target_load` 存在，可以用其中的 `byte_offset` 定位目标地址的加载指令。入口片段注释中的寄存器值取自那次加载。即使之后寄存器或内存发生变化，也不应重新读取。该证据不能确定最终调用了哪个函数。
 
+若有 `reading.environment_boundary`，`normal_resume_of(supervisor_call, s, ...)` 只描述系统调用恢复到下一条指令的路径。后续从新状态读取寄存器、标志和内存，不假设调用成功或寄存器保持不变。间接调用目标为零寄存器时，阅读视图显示目标值 `0ull`，不推断该地址可执行或必然发生故障。
+
 部分阅读文件会在已验证路径的边界停止。清单中的 `reading.instruction_boundaries` 列出指令偏移与原因。`s.incomplete_before(offset)` 表示尚未执行该位置的指令，`s.incomplete_taken_edge(offset, displacement)` 表示条件已成立，跳转目标超出已知范围。位移以分支指令为基准，单位为字节。此类输出只计入 `partial`。
 
 已链接 ELF 的部分函数在调用或跳转处缺少完整控制流证据。此时可在清单的 `entry_region` 中查看独立验证的入口片段（`.entry.inc`）、覆盖的指令数和相对入口的停止字节偏移。片段中的 `s.incomplete_before(offset)` 表示执行在该指令之前停止。原函数仍列为 `refused`，只生成片段时退出码为 3。汇总中的 `entry_regions` 是拒绝项的子集，不能与 `written` 合计为恢复成功数。

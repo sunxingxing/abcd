@@ -394,6 +394,23 @@ void DirectCalls() {
     CHECK(!facts.verification.closed && facts.open_body.empty());
     return facts;
   };
+  constexpr unsigned service = 0xd4000001, call_zero = 0xd63f03e0;
+  const auto resumed = prefix({0xaa0003f3, service, 0xaa1303e0, service, word, kRet}, true);
+  CHECK(resumed.summary.reading_environment_boundary && resumed.summary.reading_omits_handlers);
+  CHECK(resumed.summary.open_control && !resumed.verification.open_control_verified);
+  CHECK(resumed.reading_inputs.empty() && resumed.summary.calls.size() == 1);
+  const auto request = resumed.reading.find("normal_resume_of(supervisor_call, s, immediate=0, pc=+4)");
+  const auto repeat = resumed.reading.find("normal_resume_of(supervisor_call, s, immediate=0, pc=+12)");
+  const auto use = resumed.reading.find("s.x19", request);
+  CHECK(request < use && use < repeat);
+  CHECK(repeat < resumed.reading.find("normal_return_of(") &&
+        resumed.reading.find("site=+16") != std::string::npos);
+  const auto zero = prefix({call_zero, kRet});
+  CHECK(zero.summary.open_control && !zero.verification.open_requests_verified);
+  CHECK(zero.summary.calls.size() == 1 && zero.summary.calls[0].target_register == 31);
+  CHECK(!zero.summary.calls[0].address && !zero.summary.calls[0].function);
+  CHECK(zero.reading.find("normal_return_of(0ull, s, site=+0)") != std::string::npos);
+  CHECK(prefix({service, word, 0xffffffff}).reading.empty());
   const auto outside = prefix({0xb4000040, word});
   CHECK(outside.reading_stops.size() == 1 && outside.reading_stops[0].taken_displacement == 8);
   CHECK(outside.reading.find("s.incomplete_taken_edge(0, 8)") != std::string::npos);
@@ -423,6 +440,20 @@ void DirectCalls() {
   const auto invalid = prefix({0xb4000040, count, 0xffffffff});
   CHECK(invalid.reading.empty() && invalid.reading_stops.empty());
   constexpr unsigned jump7 = 0xd61f00e0, jump8 = 0xd61f0100;
+  const auto straight = prefix({0x91000400, 0x91000821});
+  CHECK(straight.summary.incomplete_continuation && straight.summary.calls.empty());
+  CHECK(straight.reading.find("s.incomplete_before(8)") != std::string::npos);
+  const auto stops = prefix({0xb4000040, jump7, 0x91000400});
+  CHECK(!stops.prepared_entry && stops.reading_jumps.size() == 1);
+  CHECK(stops.reading.find("s.incomplete_before(4)") != std::string::npos);
+  CHECK(stops.reading.find("s.incomplete_before(12)") != std::string::npos);
+  for (auto unsupported : {0xd53fffffu, 0xd51fffe1u}) {
+    const auto stopped = prefix({0x91000400, unsupported, word});
+    CHECK(stopped.reading_stops.size() == 1 && stopped.summary.calls.empty());
+    CHECK(stopped.reading.find("s.incomplete_before(4)") != std::string::npos);
+    CHECK(prefix({unsupported, word}).reading.empty());
+    CHECK(prefix({0x91000400, unsupported, word}, true).summary.reading_omits_handlers);
+  }
   const auto ready = prefix({0xb4000040, jump7, jump8});
   CHECK(ready.prepared_entry && ready.prepared_entry->stops.size() == 2);
   CHECK(ready.reading.empty() && ready.reading_jumps.empty());

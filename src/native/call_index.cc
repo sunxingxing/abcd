@@ -114,7 +114,9 @@ std::optional<ir::CallBinding> ProjectBinding(const artifact::ReadingCall& call)
 
 // A relative coordinate is sufficient to compare displacements, never to
 // publish a runtime request. Only BindOpenTransfer exposes an executable PC.
-static std::optional<OpenTransfer> MatchTransfer(
+enum class TransferUse { kReading, kExecution };
+
+static std::optional<OpenTransfer> MatchTransfer(TransferUse use,
     std::span<const Point> graph, std::size_t site, const artifact::ReadingCall& call,
     std::uint64_t base, const RegisterRoles& roles, bool image_relative) {
   if (site >= graph.size() || graph[site].Word(site) > (UINT64_MAX - base) / 4 ||
@@ -126,7 +128,9 @@ static std::optional<OpenTransfer> MatchTransfer(
   if (view->NormalControl() != LocalPath(op.op) || op.AuthenticatesTarget() ||
       op.relocated_call || (op.symbolic_pc && !image_relative)) return {};
   if (!view->MatchReads(call.target_register ? 1u : 0u, [&](auto, TransferOperand input) {
-        return !input.stack && input.reg < roles.size && input.reg != roles.zero &&
+        return !input.stack && input.reg < roles.size &&
+               (input.reg != roles.zero || (use == TransferUse::kReading && !call.tail &&
+                 !call.address && !call.function && !call.imported)) &&
                call.target_register == input.reg;
       })) return {};
   OpenTransfer event{base + call.offset, {}, {}};
@@ -150,14 +154,15 @@ static std::optional<OpenTransfer> MatchTransfer(
 std::optional<OpenTransfer> BindOpenTransfer(std::span<const Point> graph, std::size_t site,
                                              const artifact::ReadingCall& call,
                                              std::uint64_t base, const RegisterRoles& roles, bool image_relative) {
-  return MatchTransfer(graph, site, call, base, roles, image_relative);
+  return MatchTransfer(TransferUse::kExecution, graph, site, call, base, roles, image_relative);
 }
 
 bool ReadingOrigins::MatchesCall(std::span<const Point> graph, std::size_t site,
                                  const artifact::ReadingCall& call, const RegisterRoles& roles) const {
   // Share the physical transfer contract, not the adapter's proof. A
   // reading may survive rejection of an unrelated executable step.
-  if (!MatchTransfer(graph, site, call, base, roles, image_relative)) return false;
+  if (!MatchTransfer(TransferUse::kReading, graph, site, call, base, roles, image_relative))
+    return false;
   if (!call.function) return true;
   // A resolved indirect call still reads its register. The local entry
   // may additionally supply argument annotations, never a replacement PC.
@@ -1017,8 +1022,10 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
   // belong to the full contract, even when no landing pad is decoded.
   result.open_control = !located || fn.fragmented_instructions ||
       (flow.has_register_jumps && resolution == CallResolution::kProvisional && !bounded) ||
-      flow.has_authenticated_calls || flow.supervisor_calls;
+      flow.has_authenticated_calls ||
+      (flow.supervisor_calls && (flow.calls.empty() || flow.started_jump_expansion));
   bool unverified_return_protocol = false;
+  bool zero_target = false;
   result.calls.reserve(flow.calls.size());
   ir::EffectFootprint footprint;
   // A single opaque invocation can saturate every may-effect, including
@@ -1061,7 +1068,11 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
     if (!view) continue;
     artifact::ReadingCall call{view->site.origin, view->transfer == ir::CallTransfer::kTail};
     if (const auto reg = view->inputs.TargetRegister()) {
-      if (*reg >= target_.roles.size || *reg == target_.roles.zero) result.open_control = true;
+      if (*reg >= target_.roles.size || (*reg == target_.roles.zero && call.tail))
+        result.open_control = true;
+      // A zero operand is readable, but never identifies a mapped entry
+      // or proves that the call will fault or return.
+      zero_target |= *reg == target_.roles.zero;
       call.target_register = *reg;
     }
     while (fixup != fn.calls.end() && fixup->offset < call.offset) ++fixup;
@@ -1134,15 +1145,16 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
     result.calls.push_back(call);
   }
   result.open_control |= result.calls.size() != flow.calls.size();
-  result.reading_control_available = !result.open_control &&
-      (!prefix || prefix->reading_stops.empty() || has_body);
+  result.reading_control_available = !result.open_control && (!prefix || has_body);
   if (bounded) {
     result.reading_control_available &= has_body && !prefix->reading_jumps.empty();
     if (!result.reading_control_available) prefix->reading_jumps.clear();
     result.open_control = true;
   }
   result.reading_omits_handlers = fn.exceptions && result.reading_control_available;
-  result.open_control |= unverified_return_protocol || bool(fn.exceptions);
+  result.reading_environment_boundary = flow.supervisor_calls && result.reading_control_available;
+  result.open_control |= unverified_return_protocol || bool(fn.exceptions) ||
+                         flow.supervisor_calls || zero_target;
   result.reads_memory = footprint.reads;
   result.writes_memory = footprint.writes;
   result.language_throw_possible = footprint.language_throw;
@@ -1198,7 +1210,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   // A leaf can still describe the return transfer even when its caller
   // cannot assume register preservation. Never manufacture a call event.
   if (summary.calls.empty() && !summary.has_return_site && evidence.reading_jumps.empty() &&
-      evidence.reading_stops.empty()) return;
+      evidence.reading_stops.empty() && !summary.incomplete_continuation) return;
   // The strict failure and physical summary have been finalized. Consume
   // the rejected root in place; no new reachability or target is inferred.
   for (const auto& stop : evidence.reading_jumps) {
@@ -1206,7 +1218,8 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
     exit.register_target = true;
     exit.left = stop.target_register;
   }
-  if (summary.calls.empty() && !evidence.reading_jumps.empty() && evidence.reading_stops.empty()) {
+  if (summary.calls.empty() && !evidence.reading_jumps.empty() &&
+      evidence.reading_stops.empty() && !summary.incomplete_continuation) {
     // No intervening call or followed register edge: replacing the stops
     // cannot change the entry domain. Only this projection owns the graph.
     std::vector<artifact::EntryStop> stops;
@@ -1267,7 +1280,11 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   origins.image_relative = model_ == AddressModel::kRebased;
   layout.reading_origins = &origins;
   layout.reading_register = reading_.result;
-  layout.scalars = PlanScalarJoins(flow, target_.roles, reading_, {}, {}, &layout);
+  // The ABI solve may preserve stack and nonvolatile register names across
+  // environment transfers. This projection has no such contract. Keep the
+  // physical reads and writes, including flags and frame accesses, in order.
+  if (!summary.reading_environment_boundary)
+    layout.scalars = PlanScalarJoins(flow, target_.roles, reading_, {}, {}, &layout);
   if (!layout.scalars.bindings.empty()) {
     PlanLocalDeclarations(layout, flow.graph, target_.roles);
     if (layout.scalars.has_reusable_values)
@@ -1420,10 +1437,10 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         if (limits && limits->verified) {
           auto& summary = evidence->summary;
           summary = DescribeCalls(id, frame.flow, CallResolution::kProvisional, evidence);
-          summary.incomplete_continuation = limits->resume_outside;
+          summary.incomplete_continuation = limits->resume_outside && summary.reading_control_available;
           summary.open_control = true;
           if (!summary.reading_control_available) limits->stops.clear();
-          if (summary.reading_control_available && limits->resume_outside) {
+          if (summary.incomplete_continuation) {
             // Append only after physical target validation. The implicit
             // normal edge alone can reach this non-instruction boundary.
             frame.flow.graph.emplace_back().operation.emplace(Op::kRegionExit);
@@ -1632,7 +1649,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   if (auto failure = enter(root)) {
     publish(index, {Summary::kUnproven});
     if (evidence && (!evidence->summary.calls.empty() || !evidence->reading_jumps.empty() ||
-                     !evidence->reading_stops.empty()))
+                     !evidence->reading_stops.empty() || evidence->summary.incomplete_continuation))
       ReadControl(index, root.flow, *evidence);
     return *failure;
   }

@@ -432,7 +432,8 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& d
       return Failure{at, "control_enters_data", artifact::Stage::kControl};
     const auto decoded = DecodeWord(code, at, decode);
     if (auto* failure = std::get_if<Failure>(&decoded)) {
-      if (!limits || !failure->feature_disabled || !at || point.fixup != Point::Fixup::kNone)
+      if (!limits || !(failure->feature_disabled || failure->unmodeled_operand) ||
+          !at || point.fixup != Point::Fixup::kNone)
         return *failure;
       limits->Observe(*failure);
       limits->stops.push_back({at, failure->reason});
@@ -569,7 +570,9 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& d
       if (!ir::HasNext(path)) continue;
     }
     if (i + 1 == graph.size()) {
-      if (o.op == Op::kCall && limits) {
+      // Only the implicit edge can reach the end marker. Never extend
+      // discovery into an adjacent function or invent an environment reply.
+      if (limits && !o.EnvironmentTransfer() && !ir::HasTaken(path)) {
         limits->resume_outside = true;
         limits->Observe({at, "fallthrough_outside", artifact::Stage::kControl});
         continue;

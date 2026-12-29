@@ -489,7 +489,11 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, const Features& featur
         return op;
       }
       const auto* reg = DataRegister(selector);
-      if (!reg) return fail("unknown_encoding");
+      if (!reg) {
+        auto refusal = fail("unknown_encoding");
+        refusal.unmodeled_operand = true;
+        return refusal;
+      }
       if (!read && !reg->writable) return fail("readonly_system_register");
       op = read ? Operation{Op::kSystemRead, 64, w & 31}
                 : Operation{Op::kSystemWrite, 64, kRegisters.zero, w & 31};

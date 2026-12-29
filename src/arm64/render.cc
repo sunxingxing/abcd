@@ -4793,6 +4793,11 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.EnvironmentTransfer()) {
+      if (state_view && !open && o.op == Op::kSupervisorCall && !o.value) {
+        emit("  s = normal_resume_of(supervisor_call, s, immediate=0, pc=+" +
+             to_string(point.Word(i) * 4) + ");\n");
+        continue;
+      }
       const auto method = o.op == Op::kSupervisorCall ? "supervisor_call"
                         : o.op == Op::kHypervisorCall ? "hypervisor_call"
                         : o.op == Op::kMonitorCall ? "monitor_call" : "debug_halt";

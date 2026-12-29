@@ -36,6 +36,9 @@ struct Failure {
   // A decoder may identify a feature gate without accepting the encoding.
   // Only a reading projection may stop *before* this word.
   bool feature_disabled = false;
+  // The instruction family is recognized, but an operand is not modeled.
+  // This establishes a stop location, not validity or execution semantics.
+  bool unmodeled_operand = false;
   static Failure Disabled(std::size_t offset, std::string_view reason) {
     return {offset, reason, Stage::kDecode, {}, true};
   }
@@ -680,7 +683,9 @@ struct CallSummary {
   // Normal edges alone can describe a fragment. Neither handler dispatch
   // nor resumption after an unwind is part of this reading projection.
   bool reading_omits_handlers : 1 = false;
-  // The last ordinary call can resume beyond the known function range.
+  // Only sequential resumption with an unconstrained machine state is shown.
+  bool reading_environment_boundary : 1 = false;
+  // The sequential successor lies beyond the known function range.
   bool incomplete_continuation : 1 = false;
   // May facts for decoded sites, including opaque invocations. Neither
   // an escaping exception nor a successful memory transfer is implied.

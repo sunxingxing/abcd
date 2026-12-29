@@ -433,6 +433,33 @@ void IndexedFrames(const Tools& tools, const string& name, const Variants& varia
 }
 
 void KeyFrames(const Tools& tools, const string& stem, bool big) {
+  const auto service = stem + "-resumption";
+  Build(service, R"(.text
+.global _start
+_start:
+.cfi_startproc
+mov x19,x0
+svc #0
+mov x0,x19
+bl helper
+ret
+.cfi_endproc
+helper:
+ret
+)", service, big, true, true);
+  const auto rows = Inspect(tools, service, "mixed", Image{cli_fixture::Read(service), big}, 3);
+  Require(rows.size() == 1, rows.dump());
+  const auto& item = rows.at(0);
+  const auto& view = item.at("reading");
+  Require(item.at("recovery_level") == "partial" && !item.contains("open_adapter") &&
+          !item.contains("source") && !view.at("executable") && view.at("calls").size() == 1 &&
+          view.at("environment_boundary").at("state") == "unconstrained", item.dump());
+  const auto fragment = cli_fixture::Read(std::filesystem::path(service + "-mixed") /
+                                           view.at("path").get<string>());
+  Require(fragment.find("next instruction") < fragment.find("normal_resume_of(") &&
+          fragment.find("normal_resume_of(") < fragment.find("normal_return_of(") &&
+          fragment.find("normal_return_of(") != string::npos, fragment);
+
   const auto name = stem + "-key";
   Build(name, R"(.text
 .global _start

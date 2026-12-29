@@ -734,6 +734,9 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
   std::ofstream out(directory / reading.at("path").get<std::string>(), std::ios::binary);
   if (!out) return false;
   out << "// Reading only. State s includes registers, flags and memory.\n";
+  if (reading.contains("environment_boundary"))
+    out << "// Partial paths only. After a supervisor request, continue only on resumption\n"
+           "// at the next instruction. Registers, flags and memory come from the new state.\n";
   if (reading.contains("exception_boundary"))
     out << "// Partial normal paths only. Stop on a throw or fault.\n"
            "// Handler selection, cleanup and resumption are not shown.\n";
@@ -1441,7 +1444,13 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               const auto path = id + ".reading.txt";
               row["reading"] = {{"path", path}, {"calls", row["call_summary"]["calls"]}, {"executable", false},
                                 {"effects", "unknown"}, {"continuation", "normal_return_only"}};
-              if (summary.calls.empty()) row["reading"]["continuation"] = "machine_return";
+              if (summary.calls.empty())
+                row["reading"]["continuation"] = summary.incomplete_continuation
+                    ? "bounded_paths" : "machine_return";
+              if (summary.reading_environment_boundary)
+                row["reading"]["environment_boundary"] = {
+                    {"resume", "next_instruction_only"}, {"state", "unconstrained"},
+                    {"on_other_completion", "stop"}};
               if (summary.reading_omits_handlers)
                 row["reading"]["exception_boundary"] = {
                     {"scope", "normal_paths_only"}, {"on_throw_or_fault", "stop"},
@@ -1844,7 +1853,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                        {"partial", 0}, {"none", 0}};
         for (auto& entry : entries) {
           const bool incomplete = entry.contains("reading") &&
-              (entry.at("reading").contains("exception_boundary") ||
+              (entry.at("reading").contains("environment_boundary") ||
+               entry.at("reading").contains("exception_boundary") ||
                entry.at("reading").contains("incomplete_before") ||
                entry.at("reading").contains("instruction_boundaries") ||
                entry.at("reading").contains("jump_boundaries"));
