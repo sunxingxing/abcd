@@ -158,6 +158,39 @@ begin frame_writer
   ret
 finish frame_writer
 
+begin register_writer
+  sub sp,sp,#16
+  str x30,[sp,#8]
+  strb w2,[sp,#7]
+  add x0,sp,#7
+  adr x30,writer
+  blr x30
+  ldrb w0,[sp,#7]
+  ldr x30,[sp,#8]
+  add sp,sp,#16
+  ret
+finish register_writer
+
+.macro call_save name, child, indirect
+begin \name
+  sub sp,sp,#16
+  str x30,[sp,#8]
+  add x0,sp,#8
+  .if \indirect
+    adr x9,\child
+    blr x9
+  .else
+    bl \child
+  .endif
+  ldr x30,[sp,#8]
+  add sp,sp,#16
+  ret
+finish \name
+.endm
+call_save direct_save,conditional_write,0
+call_save indirect_save,conditional_write,1
+call_save writer_save,writer,1
+
 begin translated_writer
   sub sp,sp,#16
   str x30,[sp,#8]
@@ -357,25 +390,26 @@ int main() {
       }
     }
   }
-  for (bool translated : {false, true}) {
+  for (auto run : {run_translated, run_local, run_register}) {
     for (int fault = -1; fault < 6; ++fault) {
       RegisterState initial;
       initial.fault = fault;
       initial.x2 = 245;
       auto expected = initial, actual = initial;
-      const auto want = outcome(expected, [translated](RegisterState& s) {
+      const auto want = outcome(expected, [run](RegisterState& s) {
         s.sp -= 16;
         s.store_le<64>(s.sp + 8, s.x30, true, false);
         s.store_le<8>(s.sp + 7, s.x2, true, false);
         s.x0 = s.sp + 7;
-        reference_writer(s, translated ? translated_return_pc : local_return_pc);
+        reference_writer(s, run == run_register ? register_return_pc :
+                            run == run_translated ? translated_return_pc : local_return_pc);
         s.x0 = s.load_le<8>(s.sp + 7, true, false);
         s.x30 = s.load_le<64>(s.sp + 8, true, false);
         s.sp += 16;
         return true;
       });
-      const auto got = outcome(actual, [translated](RegisterState& s) {
-        (translated ? run_translated : run_local)(s);
+      const auto got = outcome(actual, [run](RegisterState& s) {
+        run(s);
         return true;
       });
       if (want != (fault < 0 ? 1 : -1) || want != got || !same(expected, actual)) {
@@ -535,6 +569,10 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
     };
     const auto chain = [&] {
       Require(backend.RecoverChecked(slots.at("conditional_write")).has_value(), "missing leaf");
+      const std::vector<std::size_t> available{slots.at("conditional_write")};
+      for (const auto* name : {"direct_save", "indirect_save"})
+        Require(!backend.RecoverChecked(slots.at(name), available),
+                string(name) + ": frame argument escaped checked caller validation");
       Bodies result;
       for (const auto* name : {"nested_checked", "nested_indirect", "mixed_checked"})
         result.emplace(name, compose(name, "conditional_write"));
@@ -657,6 +695,12 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
     const auto warm = chain();
     if (!strict_first) Require(cold == warm, "checked bodies depend on strict cache order");
 
+    const auto unsafe = slots.at("writer_save");
+    Require(std::holds_alternative<artifact::Failure>(backend.Recover(unsafe)) &&
+            !backend.RecoverChecked(unsafe), "indirect store into live save");
+    const auto via = slots.at("register_writer");
+    const auto via_result = backend.Recover(via);
+    Require(std::holds_alternative<artifact::Source>(via_result), "safe indirect frame writer rejected");
     const auto leaf = backend.Recover(writer);
     const auto* source = std::get_if<artifact::Source>(&leaf);
     Require(source && source->stateful.result_bits == 64, "missing independently proven writer");
@@ -679,6 +723,9 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
       out << std::get<artifact::Source>(backend.Recover(slots.at("shifted"))).text
           << translated_text << "\nconstexpr auto run_translated = function_" << translated
           << ";\nconstexpr u64 translated_return_pc = " << translated_start + 20 << "ull;\n";
+      const auto via_start = std::get<artifact::VirtualAddress>(backend.Functions()[via].start).value;
+      out << std::get<artifact::Source>(via_result).text << "\nconstexpr auto run_register = function_" << via
+          << ";\nconstexpr u64 register_return_pc = " << via_start + 24 << "ull;\n";
       const auto local_start = std::get<artifact::VirtualAddress>(backend.Functions()[local].start).value;
       out << bodies.at("frame_writer") << "\nconstexpr auto run_local = function_" << local
           << ";\nconstexpr u64 local_return_pc = " << local_start + 20 << "ull;\n";

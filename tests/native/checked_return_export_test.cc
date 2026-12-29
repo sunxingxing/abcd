@@ -108,6 +108,17 @@ Examples Mixed() {
       {"local_before", save_link + "add x3,sp,#8\nstr w1,[x3]\nbl writer\n" + restore_link},
       {"writer", "ldr w8,[x3]\nadd w0,w8,#1\nstr w0,[x3]\nret"},
       {"local_after", save_link + "add x3,sp,#12\nstr w1,[x3]\nbl writer\n" + restore_link},
+      // The resolved target still reads X9. Only its frame footprint is
+      // shared with BL, including at joins and across several call sites.
+      {"register_fields", save_link + "add x3,sp,#8\nadr x9,two_fields\nblr x9\n" + restore_link},
+      {"register_outside", save_link + "add x3,sp,#9\nadr x9,two_fields\nblr x9\n" + restore_link,
+       unproven, {}, "two_fields", 12, 9},
+      {"register_join", save_link + "add x3,sp,#12\ncbz x2,1f\nadd x3,sp,#12\n"
+                                    "1: adr x9,writer\nblr x9\n" + restore_link},
+      {"register_repeat", save_link + "add x3,sp,#8\nadr x9,writer\nblr x9\n"
+                                      "add x3,sp,#12\nadr x9,writer\nblr x9\n" + restore_link},
+      {"register_external", save_link + "adr x9,writer\nblr x9\n" + restore_link,
+       unproven, {30}, "writer", 8, 9},
       {"partial_save", save_link + "add x3,sp,#7\nbl writer\n" + restore_link,
        unproven, {}, "writer", 8},
       {"two_fields", "ldr w0,[x3]\nstrb w1,[x3,#1]\nstrh w0,[x3,#6]\nret"},

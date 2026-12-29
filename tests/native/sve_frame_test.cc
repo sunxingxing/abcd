@@ -15,6 +15,7 @@ struct Caller {
   int scale;
   bool safe;
   bool copy = false;
+  bool indirect = false;
 };
 
 // [0,64) is scratch, [64,72) holds the caller's return address.
@@ -24,7 +25,11 @@ constexpr Caller callers[] = {
     {"boundary", "at_base", 32, 0, true}, {"crosses_link", "at_base", 33, 0, false},
     {"via_tail", "relay", 0, 1, true}, {"unsafe_tail", "relay", 1, 1, false},
     {"copy_ok", "copy_leaf", 0, 1, true, true}, {"copy_bad", "copy_leaf", 1, 1, false, true},
-    {"tail_ok", "copy_tail", 0, 1, true, true}, {"tail_bad", "copy_tail", 1, 1, false, true}};
+    {"tail_ok", "copy_tail", 0, 1, true, true}, {"tail_bad", "copy_tail", 1, 1, false, true},
+    {"register_ok", "forward", 0, 1, true, false, true},
+    {"register_bad", "forward", 1, 1, false, false, true},
+    {"register_copy", "copy_tail", 0, 1, true, true, true},
+    {"register_overlap", "copy_tail", 1, 1, false, true, true}};
 
 string Program(bool caller_first) {
   const auto writer = [](const char* name, int scale) {
@@ -37,7 +42,9 @@ string Program(bool caller_first) {
   string wrappers;
   for (auto p : callers)
     wrappers += Function(p.name, "sub sp,sp,#80\nstr x30,[sp,#64]\nadd x0,sp,#" + to_string(p.base) +
-                         "\nbl " + p.callee + "\nldr x30,[sp,#64]\nadd sp,sp,#80\nret");
+                         (p.indirect ? string("\nadr x30,") + p.callee + "\nblr x30"
+                                     : string("\nbl ") + p.callee) +
+                         "\nldr x30,[sp,#64]\nadd sp,sp,#80\nret");
   return caller_first ? wrappers + leaves : leaves + wrappers;
 }
 
@@ -220,7 +227,7 @@ void Check(const Target& target) {
     const auto rows = Export(target.tools, "linked", directory, 3, true);
     target.Compile(Host(target, rows), Guest(), "frame.o");
     target.Execute([&](const string& cpu, unsigned bits, string_view guest, string_view host) {
-      Require(guest.size() == 6 * 65 && guest == host, target.order + " " + cpu + " VL=" + to_string(bits));
+      Require(guest.size() == 8 * 65 && guest == host, target.order + " " + cpu + " VL=" + to_string(bits));
     });
     if (!caller_first) fs::rename(directory, "leaf-first-" + target.order);
   }

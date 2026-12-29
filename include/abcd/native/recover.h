@@ -115,6 +115,15 @@ struct Flow : FlowStorage<std::vector<Point>> {
   // Only for sealed control flow. Resolving symbolic callees preserves
   // register reads and call clobbers. No edge changes are legal afterwards.
   std::optional<RegisterFacts> sealed_reads;
+  // Query only after Resolve has bound the exact SSA target to a local
+  // entry. The architectural target read and link write remain observable.
+  bool BoundRegisterCall(const Point& point) const {
+    if (!point.target_observed || point.target == SIZE_MAX || has_register_jumps ||
+        has_authenticated_calls || !point.operation) return false;
+    const auto& op = *point.operation;
+    return op.op == Op::kCall && op.register_target && !op.symbolic_pc &&
+           !op.relocated_call && !op.AuthenticatesTarget() && !op.TransformsLink();
+  }
   bool BareDirectTail() const {
     return instructions == 1 && !graph.empty() && graph.front().operation &&
            graph.front().operation->op == Op::kTailCall && graph.front().operation->PlainDirectCall();
@@ -487,7 +496,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         if (reads.At(i, Purpose::kFrameArgument, std::countr_zero(mask)))
           return std::string_view{"unproven_callee"};
     }
-    if (!calls.empty() && op.PlainDirectCall()) {
+    if (!calls.empty() && (op.PlainDirectCall() || flow.BoundRegisterCall(flow.graph[i]))) {
       auto call = std::ranges::lower_bound(calls, i, {}, &StateCall::site);
       if (call != calls.end() && call->site == i) {
         call->retained = (call->observed ? call->retained : forwarded | index_arguments) &

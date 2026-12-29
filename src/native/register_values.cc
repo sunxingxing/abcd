@@ -1914,7 +1914,11 @@ class RegisterValues {
              op.memory.mode == AddressMode::kRegisterOffset)
       reads_.push_back({i, op.right < roles_.size ? ReadValue(block, op.right) : unknown,
                         Purpose::kAddressIndex});
-    if (flow_.address_arguments && op.PlainDirectCall()) {
+    // Capture frame arguments before BLR overwrites the link and clobbers
+    // volatile inputs. Never turn diagnostic callback candidates into facts.
+    if (flow_.address_arguments && (op.PlainDirectCall() ||
+        (calls_ && calls_->fixed && !calls_->collect_arguments && !calls_->conditional_forwarding &&
+         flow_.track_bases && op.op == Op::kCall && op.register_target))) {
       for (auto mask = flow_.address_arguments; mask; mask &= mask - 1) {
         const auto reg = static_cast<std::uint8_t>(std::countr_zero(mask));
         const auto value = ReadValue(block, reg);

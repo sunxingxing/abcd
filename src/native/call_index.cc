@@ -382,7 +382,11 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
     return Failure{0, "invalid_register_roles", Stage::kControl};
   // Published call summaries describe the low eight argument slots. Capture
   // possible copies now, before resolving the other callees and their uses.
-  const auto copies = (flow.calls.size() > 1) ? flow.ArgumentDefinitions(UINT8_MAX) & UINT8_MAX : 0u;
+  // A single BLR may pass an address inside this frame. Its target proof
+  // and pre-clobber argument origins must come from the same SSA walk.
+  const auto copies = flow.calls.size() > 1 ? flow.ArgumentDefinitions(UINT8_MAX) & UINT8_MAX
+                      : domain.fixed && flow.derives_stack ? flow.ArgumentDefinitions(0) & UINT8_MAX
+                                                          : 0u;
   const auto environment = flow.boundaries.needs_selector ? target.environment.registers : 0u;
   domain.project_frame_candidate = observation && guard_inputs && domain.fixed &&
                                    (flow.calls.size() > 1 || flow.leaders > 1);
@@ -1767,8 +1771,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         // a closed call contract, including for mixed direct/indirect calls.
         if (!SupportsCheckedReturn(op, false) ||
             (op.register_target &&
-             (op.op != Op::kCall || !point.target_observed || model_ != AddressModel::kFixed ||
-              frame.flow.has_register_jumps || frame.flow.has_authenticated_calls)))
+             (model_ != AddressModel::kFixed || !frame.flow.BoundRegisterCall(point))))
           return Failure{0, "unsupported_checked_control", Stage::kControl};
       }
     }
@@ -1949,7 +1952,9 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     // AAPCS validates a restored frame at the terminal transfer. No live
     // save belongs to this caller afterwards. An enclosing BL still cannot
     // assume the destination is disjoint from its own stack.
-    if (!op.PlainDirectCall()) return false;
+    if (!op.PlainDirectCall() &&
+        (model_ != AddressModel::kFixed || !caller.flow.BoundRegisterCall(caller.flow.graph[site])))
+      return false;
     const bool stateful = proof.abi.Status() == Summary::kTailWriter;
     std::span<const ParameterWriteRanges> ranges;
     if (stateful && proof.record) ranges = proof.record->parameter_writes;
