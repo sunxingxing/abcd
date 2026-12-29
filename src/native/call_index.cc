@@ -40,7 +40,7 @@ bool CheckedContinuations::Observe(std::size_t caller, const CallSummary& summar
     const auto binding = native::ProjectBinding(call);
     if (!binding || binding->source != ir::TargetSource::kDirect ||
         binding->address != ir::AddressProof::kEncoded ||
-        binding->first_hop != ir::TargetOwner::kInternal) return withdraw();
+        !binding->ExactLocalEntry()) return withdraw();
   }
   auto& ids = requests_[caller].callees;
   ids.clear();
@@ -100,7 +100,8 @@ BindingDescription DescribeBinding(const ReadingCall& call) {
           : facts->address == Proof::kDataFlow || facts->address == Proof::kConditionalDataFlow
               ? "register_dataflow"
           : facts->source == ir::TargetSource::kDirect ? "encoded_displacement" : "unresolved",
-          call.preemptible ? "preemptible" : call.function ? "local_entry" : "unknown",
+          facts->implementation == ir::Implementation::kPreemptible ? "preemptible"
+          : facts->implementation == ir::Implementation::kLocalEntry ? "local_entry" : "unknown",
           facts->linkage == ir::TargetOwner::kExternal ? "external" : "unknown"};
 }
 
@@ -188,6 +189,8 @@ std::optional<ir::CallBinding> ProjectBinding(const artifact::ReadingCall& call)
   }
   if (local || call.imported) facts.first_hop = ir::TargetOwner::kInternal;
   if (call.imported) facts.linkage = ir::TargetOwner::kExternal;
+  else if (call.preemptible) facts.implementation = ir::Implementation::kPreemptible;
+  else if (call.function) facts.implementation = ir::Implementation::kLocalEntry;
   return facts;
 }
 
@@ -200,7 +203,8 @@ static std::optional<OpenTransfer> MatchTransfer(
       call.image_relative != image_relative || call.section_target || call.relocation) return {};
   const auto view = ProjectCall(graph[site], site);
   const auto binding = ProjectBinding(call);
-  if (!view || !binding || !view->MatchesTransfer(call.offset, binding->source, call.tail)) return {};
+  if (!view || !binding || !view->MatchesTransfer(call.offset, binding->source, call.tail) ||
+      call.function.has_value() != binding->ExactLocalEntry()) return {};
   const auto& op = view->inputs.operation;
   if (view->NormalControl() != LocalPath(op.op) || op.AuthenticatesTarget() ||
       op.relocated_call || (op.symbolic_pc && !image_relative)) return {};

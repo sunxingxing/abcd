@@ -50,6 +50,8 @@ void Check(const Json& row, const char* refusal, const string& output) {
 
 void ReadingControl(const Tools& tools, bool big) {
   const auto program =
+      Function("register_local", "adr x9,open_base\nadd x0,sp,#16\nblr x9\nret") +
+      Function("register_replaced", "adr x9,open_base\nmov x9,x6\nadd x0,sp,#16\nblr x9\nret") +
       Function("before_base", "mov x0,x5\nbl open_base\nret") +
       Function("open_base", "ldr w7,[x0]\nstr w7,[x0,#4]\nblr x3\nret") +
       Function("after_base", "blr x2\nb open_base") +
@@ -200,6 +202,20 @@ void ReadingControl(const Tools& tools, bool big) {
             reading.at("continuation") == "normal_return_only", reading.dump());
     return cli_fixture::Read(fs::path(output) / reading.at("path").get<string>());
   };
+  // Same encoded transfer, but only the first reaching target is exact.
+  const auto& bound = rows.at("register_local").at("reading").at("calls").front();
+  const auto& replaced = rows.at("register_replaced").at("reading").at("calls").front();
+  const auto bound_text = body("register_local");
+  Require(bound.at("target_source") == "indirect" && bound.at("target_register") == 9 &&
+          bound.at("target_evidence") == "register_dataflow" &&
+          bound.at("implementation") == "local_entry" &&
+          bound.at("callee_base_evidence") == "reading.entry_bases" &&
+          bound_text.find("[open_base]") == string::npos &&
+          bound_text.find("2 fields at SP(+4) {+16:32R, +20:32W}") != string::npos,
+          bound.dump() + bound_text);
+  Require(replaced.at("target_source") == "indirect" && replaced.at("target_register") == 9 &&
+          !replaced.contains("function") && !replaced.contains("callee_base_evidence") &&
+          body("register_replaced").find("observed callee bases") == string::npos, replaced.dump());
   const auto indexed_text = body("index_caller");
   const auto& indexed_edge = rows.at("index_caller").at("reading").at("calls").back();
   const auto& indexed_entry = rows.at("index_reader");

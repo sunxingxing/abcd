@@ -385,6 +385,22 @@ void CallViews() {
   CHECK(binding->first_hop == ir::TargetOwner::kInternal &&
         binding->linkage == ir::TargetOwner::kExternal);
   CHECK(artifact::DescribeBinding(edge).implementation == "unknown");
+  CHECK(!binding->ExactLocalEntry() && binding->implementation == ir::Implementation::kUnknown);
+  auto inconsistent = *binding;
+  inconsistent.implementation = ir::Implementation::kLocalEntry;
+  CHECK(!inconsistent.ExactLocalEntry());  // External linkage remains a veto.
+  auto resolved = edge;
+  resolved.imported = nullptr;
+  CHECK(!native::ProjectBinding(resolved)->ExactLocalEntry());
+  resolved.function = 0;
+  const auto indirect = native::ProjectBinding(resolved);
+  CHECK(indirect && indirect->ReadsTarget() && indirect->ExactLocalEntry());
+  CHECK(indirect->implementation == ir::Implementation::kLocalEntry);
+  resolved.target_register.reset();
+  const auto direct = native::ProjectBinding(resolved);
+  CHECK(direct && !direct->ReadsTarget() && direct->ExactLocalEntry());
+  resolved.function.reset();
+  CHECK(!native::ProjectBinding(resolved)->ExactLocalEntry());
   edge.requires_preservation = true;
   CHECK(!native::ProjectBinding(edge));
   edge.imported = nullptr;
@@ -401,6 +417,9 @@ void CallViews() {
   CHECK(!native::ProjectBinding(edge));
   edge.function.reset();
   CHECK(artifact::DescribeBinding(edge).implementation == "preemptible");
+  const auto interposable = native::ProjectBinding(edge);
+  CHECK(interposable && interposable->ExactTransfer() && !interposable->ExactLocalEntry() &&
+        interposable->implementation == ir::Implementation::kPreemptible);
   edge.preemptible = false;
   const artifact::DirectCallFixup fixup{68, {3, 16}, false};
   edge.relocation = &fixup;
@@ -410,6 +429,10 @@ void CallViews() {
   CHECK(!native::ProjectBinding(edge));
   edge.target_register.reset();
   CHECK(artifact::DescribeBinding(edge).evidence == "relocation");
+  CHECK(!native::ProjectBinding(edge)->ExactLocalEntry());
+  edge.function = 1;
+  CHECK(native::ProjectBinding(edge)->ExactLocalEntry());
+  edge.function.reset();
   edge.section_target->section = 4;
   CHECK(!native::ProjectBinding(edge));
   edge.section_target = fixup.target;

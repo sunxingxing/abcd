@@ -852,6 +852,9 @@ struct ReadingStackWrite {
 struct ReadingCallPosition {
   std::size_t call_offset, position, end, call_index, inputs_end;
   std::size_t statement, indentation;
+  // Verified against this immutable image and the physical request.
+  // No entry means the transfer stays opaque, even if its first hop is known.
+  std::size_t local_entry = SIZE_MAX;
 };
 struct RecoveryEvidence {
   // A separate, hypothetical projection. Neither a proven call origin

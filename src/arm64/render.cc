@@ -4639,7 +4639,8 @@ native::Result Render(const native::StructuredFunction& function) {
           origins.positions.push_back({
               offset, position, body.size(),
               static_cast<std::size_t>(call - plan.reading_calls.data()),
-              origins.output.size(), statement_start, static_cast<std::size_t>(indent + 2)});
+              origins.output.size(), statement_start, static_cast<std::size_t>(indent + 2),
+              call->function.value_or(SIZE_MAX)});
         body += '\n';
         if (!call->tail && origins.vector_words) {
           const auto index = static_cast<std::size_t>(call - plan.reading_calls.data());

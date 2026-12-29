@@ -76,6 +76,10 @@ constexpr bool VerifyCallReplies(Observe&& observe, bool local_successor = true)
 
 enum class TargetOwner : std::uint8_t { kUnknown, kInternal, kExternal };
 
+// Independent of transfer encoding and ownership of the first hop.
+// A local veneer can forward to a symbol whose implementation is unknown.
+enum class Implementation : std::uint8_t { kUnknown, kLocalEntry, kPreemptible };
+
 // A resolved first hop is not an exhaustive set of implementations.
 // These facts carry no effect, termination or calling-convention guarantees.
 enum class AddressProof : std::uint8_t { kUnknown, kEncoded, kRelocation, kDataFlow, kConditionalDataFlow };
@@ -84,10 +88,15 @@ struct CallBinding {
   AddressProof address = AddressProof::kUnknown;
   TargetOwner first_hop = TargetOwner::kUnknown;
   TargetOwner linkage = TargetOwner::kUnknown;
+  Implementation implementation = Implementation::kUnknown;
 
   constexpr bool ExactTransfer() const {
     return address == AddressProof::kEncoded || address == AddressProof::kRelocation ||
            address == AddressProof::kDataFlow;
+  }
+  constexpr bool ExactLocalEntry() const {
+    return ExactTransfer() && first_hop == TargetOwner::kInternal &&
+           linkage != TargetOwner::kExternal && implementation == Implementation::kLocalEntry;
   }
   constexpr bool ReadsTarget() const { return source == TargetSource::kIndirect; }
 };

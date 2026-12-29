@@ -789,12 +789,6 @@ std::string ReadingArguments(const Json& edge, Json& notes, const Json& callee,
   return args;
 }
 
-bool ExactLocal(const Json& edge) {
-  return edge.contains("function") && edge.at("transfer_resolution") == "exact" &&
-         edge.at("implementation") == "local_entry" && !edge.contains("link_symbol") &&
-         !edge.contains("conditional_transfer");
-}
-
 // One ordinary body or one landing projection. Only types can be shared:
 // the immutable address snapshots are separate even across identical calls.
 class StackViews {
@@ -852,7 +846,7 @@ class StackViews {
   }
 
  public:
-  void Plan(const Json& entries, const Json& transfers,
+  void Plan(const Json& entries,
             std::span<const artifact::ReadingInput> inputs,
             std::span<const artifact::ReadingCallPosition> positions) {
     if (inputs.size() < 2) return;
@@ -864,10 +858,8 @@ class StackViews {
       while (pos < positions.size() && positions[pos].inputs_end <= i) ++pos;
       if (pos == positions.size()) return;
       const auto& site = positions[pos];
-      if (site.call_offset != input.call_offset || site.call_index >= transfers.size()) continue;
-      const auto& edge = transfers.at(site.call_index);
-      if (!ExactLocal(edge)) continue;
-      const auto& entry = entries.at(edge.at("function").get<std::size_t>());
+      if (site.call_offset != input.call_offset || site.local_entry >= entries.size()) continue;
+      const auto& entry = entries.at(site.local_entry);
       if (!entry.contains("reading")) continue;
       const auto& reading = entry.at("reading");
       if (!reading.contains("entry_bases")) continue;
@@ -1035,7 +1027,7 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
                      std::span<const artifact::ReadingStackWrite> writes) {
   std::size_t cursor = 0, first_input = 0;
   StackViews views;
-  views.Plan(entries, transfers, origins, positions);
+  views.Plan(entries, origins, positions);
   auto header = [&](bool projected) {
     if (projected)
       out << "// Arguments describe local entry inputs. State s carries all effects.\n"
@@ -1056,8 +1048,12 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
         site.inputs_end > origins.size()) return false;
     const auto& edge = transfers.at(site.call_index);
     auto& notes = calls.at(site.call_index);
-    const auto* target = edge.contains("function")
-        ? &entries.at(edge.at("function").get<std::size_t>()) : nullptr;
+    // The report may confirm the position, never authorize a binding.
+    const bool local = site.local_entry != SIZE_MAX;
+    if (local != edge.contains("function") ||
+        (local && (site.local_entry >= entries.size() || edge.at("function") != site.local_entry)))
+      return false;
+    const auto* target = local ? &entries.at(site.local_entry) : nullptr;
     if (target && target->contains("refused")) notes["target_refusal"] = target->at("refused");
     if (site.call_offset != edge.at("byte_offset") || site.position <= cursor ||
         site.end <= site.position || site.end > text.size()) return false;
@@ -1070,8 +1066,7 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
     const auto definitions = writes.first(count);
     writes = writes.subspan(count);
     first_input = site.inputs_end;
-    const bool local = ExactLocal(edge);
-    const EntryAddressUses uses(local ? target : nullptr);
+    const EntryAddressUses uses(target);
     const auto arguments = local ? ReadingArguments(edge, notes, *target, uses, inputs) : std::string{};
     if (arguments.empty()) {
       const TransferOrigins producers{inputs, site.call_offset};
@@ -2281,12 +2276,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           entries.push_back(std::move(row));
           if (facts.HasReading()) {
             auto ready = index;
-            const auto wait_for_targets = [&](const auto& calls) {
-              for (const auto& call : calls)
-                if (call.function) ready = std::max(ready, *call.function);
+            const auto wait_for_targets = [&](const auto& positions) {
+              for (const auto& site : positions)
+                if (site.local_entry != SIZE_MAX) ready = std::max(ready, site.local_entry);
             };
-            wait_for_targets(summary.calls);
-            if (facts.candidate_handlers) wait_for_targets(facts.candidate_handlers->calls);
+            wait_for_targets(facts.reading_positions);
+            if (facts.candidate_handlers) wait_for_targets(facts.candidate_handlers->positions);
             ReadingBody body{index, std::move(facts.reading), std::move(facts.reading_inputs),
                              std::move(facts.reading_positions), std::move(facts.reading_stack_writes),
                              std::move(facts.candidate_handlers)};

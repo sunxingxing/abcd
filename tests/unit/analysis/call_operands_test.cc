@@ -27,6 +27,8 @@ void FixedCalls() {
   const auto view = plan.View(instruction);
   Check(view.Unresolved().ReadsTarget() && !view.Unresolved().ExactTransfer());
   Check(view.Unresolved().linkage == ir::TargetOwner::kUnknown);
+  Check(view.Unresolved().implementation == ir::Implementation::kUnknown &&
+        !view.Unresolved().ExactLocalEntry());
   Check(view.site.position == 16 && view.MatchesTransfer(8, ir::TargetSource::kIndirect, false));
   Check(!view.MatchesTransfer(16, ir::TargetSource::kIndirect, false));
   Check(view.HasLocalContinuation() && view.effects.abrupt == ir::Completion::kMayThrow);
