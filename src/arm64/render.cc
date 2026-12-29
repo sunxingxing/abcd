@@ -4826,8 +4826,14 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.TransformsLink() && o.link_modifier != native::LinkModifier::kZero) {
-      emit("  " + LinkStatement(o) + "\n");
-      if (o.op == Op::kReturn) emit("  " + return_statement);
+      // A combined authenticated return transfers to the checked
+      // destination itself. Do not follow it with an unchecked LR read.
+      if (o.op == Op::kReturn && !plan.reading_calls.empty() && !open) {
+        emit("  return " + LinkStatement(o) + "\n");
+      } else {
+        emit("  " + LinkStatement(o) + "\n");
+        if (o.op == Op::kReturn) emit("  " + return_statement);
+      }
       continue;
     }
     if (o.op == Op::kReturn) {

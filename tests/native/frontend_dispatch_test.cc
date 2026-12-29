@@ -5345,6 +5345,38 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
                 !jump.contains("target_va") && jump.at("kind") == "jump", "authentication lost");
     rows = Export(cli, stem + ".so", stem + "-disabled", 3);
     Require(!rows.at(0).contains("entry_region"), "disabled feature created an exit");
+    Assemble(stem,
+        Function("link_steps", "paciasp\nstr x30,[sp,#-16]!\nblr x3\nldr x30,[sp],#16\nautiasp\nret") +
+        Function("combined_exit", "pacibsp\nstr x30,[sp,#-16]!\nblr x4\nldr x30,[sp],#16\nretab") +
+        Function("other_jump", "paciasp\nblr x3\nbr x7"), big, "armv8.3-a");
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared",
+                stem + ".o", "-o", stem + ".so"});
+    const auto directory = stem + "-link";
+    const auto linked_rows = Export(cli, stem + ".so", directory, 3, "arm64+pauth");
+    Require(linked_rows.size() == 3, linked_rows.dump());
+    for (const auto& row : linked_rows) {
+      Require(!row.contains("source") && !row.contains("open_adapter") &&
+              row.at("call_summary").at("open_control") == true, row.dump());
+      if (row.at("symbol") == "other_jump") {
+        Require(!row.contains("reading"), row.dump());
+        continue;
+      }
+      Require(row.contains("reading") && row.at("call_summary").at("reading_control_available") == true,
+              row.dump());
+      const auto body = Read(fs::path(directory) / row.at("reading").at("path").get<string>());
+      const auto call = body.find("normal_return_of(");
+      Require(body.find("s.sign_link_") < call && call != string::npos, body);
+      if (row.at("symbol") == "combined_exit") {
+        Require(body.find("return s.return_authenticated_b(s.x30, s.sp);", call) != string::npos &&
+                body.find("return_to(s.x30", call) == string::npos, body);
+      } else {
+        const auto check = body.find("s.authenticate_link_a(s.x30, s.sp)", call);
+        Require(check < body.find("return_to(s.x30, s)", call) &&
+                body.find("return_to(s.x30, s)", call) != string::npos, body);
+      }
+    }
+    for (const auto& row : Export(cli, stem + ".so", stem + "-link-disabled", 3))
+      Require(!row.contains("reading") && row.at("refused") == "requires_pauth", row.dump());
   }
 }
 

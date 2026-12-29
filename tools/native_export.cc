@@ -976,6 +976,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                    {"has_return_site", summary.has_return_site},
                                    {"open_control", summary.open_control},
                                    {"calls", std::move(calls)}};
+            if (summary.open_control && summary.reading_control_available)
+              row["call_summary"]["reading_control_available"] = true;
           }
           row["semantic_verification"] = {
               {"local_abi_verified", facts.verification.local_abi_verified},

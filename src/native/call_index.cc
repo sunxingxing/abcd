@@ -936,6 +936,7 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
   result.open_control = !located || fn.exceptions || fn.fragmented_instructions ||
       (flow.has_register_jumps && resolution == CallResolution::kProvisional) ||
       flow.has_authenticated_calls || flow.supervisor_calls;
+  bool unverified_return_protocol = false;
   result.calls.reserve(flow.calls.size());
   ir::EffectFootprint footprint;
   // A single opaque invocation can saturate every may-effect, including
@@ -961,7 +962,14 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
     if (op.register_target && op.op != Op::kCall &&
         (op.op != Op::kTailCall || !point.target_observed || op.AuthenticatesTarget()))
       result.open_control = true;
-    result.open_control |= op.TransformsLink() || (op.op == Op::kReturn && op.left != target_.roles.link);
+    if (op.TransformsLink()) {
+      unverified_return_protocol = true;
+      // The state renderer can express stack-based link effects at
+      // their original sites. Other modifiers need separate evidence.
+      result.open_control |= op.link_modifier != LinkModifier::kStack ||
+          (op.op != Op::kPointerTransform && op.op != Op::kReturn);
+    }
+    result.open_control |= op.op == Op::kReturn && op.left != target_.roles.link;
     if (!view) continue;
     artifact::ReadingCall call{view->site.origin, view->transfer == ir::CallTransfer::kTail};
     if (const auto reg = view->inputs.TargetRegister()) {
@@ -1038,6 +1046,8 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
     result.calls.push_back(call);
   }
   result.open_control |= result.calls.size() != flow.calls.size();
+  result.reading_control_available = !result.open_control;
+  result.open_control |= unverified_return_protocol;
   result.reads_memory = footprint.reads;
   result.writes_memory = footprint.writes;
   result.language_throw_possible = footprint.language_throw;
@@ -1089,13 +1099,14 @@ std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t ind
 void CallIndex::ReadControl(std::size_t index, const Flow& flow,
                             artifact::RecoveryEvidence& evidence) const {
   const auto& summary = evidence.summary;
-  if (!summary.decoded || summary.open_control || summary.calls.empty()) return;
+  if (!summary.decoded || !summary.reading_control_available || summary.calls.empty()) return;
   auto layout = PlanControl(flow.graph);
   layout.reading_calls = summary.calls;
   // Share the structural plan, but expose all machine writes to the
   // environment before introducing reading-only local substitutions.
   const bool rebased = model_ == AddressModel::kRebased;
-  if (model_ == AddressModel::kFixed || (rebased && !functions_[index].fragmented_instructions)) {
+  if (!summary.open_control &&
+      (model_ == AddressModel::kFixed || (rebased && !functions_[index].fragmented_instructions))) {
     if (rebased) layout.open_image_function = index;
     layout.open_call_base = std::get<artifact::VirtualAddress>(functions_[index].start).value;
     OpenLowering open{functions_[index].code};

@@ -638,6 +638,8 @@ struct CallSummary {
   bool reads_memory = false, writes_memory = false;
   bool abrupt_possible = false, has_return_site = false;
   bool open_control = false;
+  // A normal-flow description does not prove the machine return protocol.
+  bool reading_control_available : 1 = false;
   // May facts for decoded sites, including opaque invocations. Neither
   // an escaping exception nor a successful memory transfer is implied.
   bool language_throw_possible : 1 = false;
