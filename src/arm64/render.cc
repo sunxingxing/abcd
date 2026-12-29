@@ -2536,8 +2536,12 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     call += tagged ? ", true)" : ", false)";
   }
   if (witness && !typed && !slot && !named && !binding && !pair_field &&
-      !plan.stateful.Reads(site, op.left) && !plan.stateful.Reads(site, op.right))
-    witness->Issue(load, access.bits, access.pair, {memory.order, memory.exclusive});
+      !plan.stateful.Reads(site, op.left) && !plan.stateful.Reads(site, op.right)) {
+    if (atomic)
+      witness->IssueAtomic(op.left, access.action, op.right, access.bits, memory.order);
+    else
+      witness->Issue(load, access.bits, access.pair, {memory.order, memory.exclusive});
+  }
   auto assign = [&](unsigned id, string value, unsigned half = 0) {
     if ((op.GeneralData() && id == kRegisters.zero) || (binding && binding->discard_result) ||
         (plan.load_result && plan.scalars.read_transform_bits &&

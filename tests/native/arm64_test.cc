@@ -1838,6 +1838,37 @@ void TestOpenControlReplay() {
         CHECK(!missing.Complete(op));
       }
     }
+    const auto lse = *arm64::SelectDecoder("arm64+lse");
+    for (unsigned action = 0; action <= 8; ++action)
+      for (unsigned size = 0; size < 4; ++size)
+        for (unsigned order = 0; order < 4; ++order)
+          for (unsigned reg : {5u, 31u}) {
+            const auto word = 0x38200000u | (size << 30) | (order << 22) | (reg << 16) |
+                              (action << 12) | (reg << 5) | reg;
+            CHECK(std::holds_alternative<native::Failure>(arm64::Baseline(word, 0)));
+            auto op = std::get<native::Operation>(lse(word, 0));
+            CHECK(arm64::MatchesStateStep(word, op) && OpenMemoryOrder::Supports(op));
+            for (unsigned bit = 0; bit < 32; ++bit)
+              CHECK(arm64::MatchesStateStep(word ^ (1u << bit), op) == (bit == 23 && reg == 31));
+            const auto& m = op.memory;
+            OpenMemoryOrder request(op);
+            request.IssueAtomic(reg, m.action, reg, m.bits, m.order);
+            CHECK(request.Complete(op) == (reg == 31));
+            if (reg != 31) request.Publish(0, reg);
+            CHECK(request.Ordered());
+            request.IssueAtomic(reg, m.action, reg, m.bits, m.order);
+            CHECK(!request.Complete(op));
+            OpenMemoryOrder split(op), wrong_input(op);
+            split.Issue(true, m.bits, false, {m.order, false, true});
+            wrong_input.IssueAtomic(reg, m.action, 0, m.bits, m.order);
+            if (reg != 31) {
+              split.Publish(0, reg);
+              wrong_input.Publish(0, reg);
+            }
+            CHECK(!split.Complete(op) && !wrong_input.Complete(op));
+            op.memory.action = native::AtomicAction::kCompareExchange;
+            CHECK(!arm64::MatchesStateStep(word, op) && !OpenMemoryOrder::Supports(op));
+          }
     const auto conditional = decode(0xc804fc20u);
     for (unsigned id : {0u, 4u, 31u}) {
       OpenMemoryOrder bad(conditional);
@@ -1953,7 +1984,7 @@ void TestOpenControlReplay() {
       std::vector<std::uint8_t> bytes;
       std::vector<native::Point> points(words.size());
       std::size_t site = 0;
-      const auto decode = *arm64::SelectDecoder("arm64+bti+pauth");
+      const auto decode = *arm64::SelectDecoder("arm64+pauth+lse+bti");
       for (auto word : words) {
         auto& point = points[site];
         point.operation = std::get<native::Operation>(decode(word, site * 4));
@@ -1971,11 +2002,15 @@ void TestOpenControlReplay() {
         } else if (op.AccessesMemory()) {
           arm64::OpenMemoryOrder memory(op);
           memory.Site(4 * i, op.TransferSequence().count);
-          if (op.WritesMemory()) {
-            memory.StoreInput(op.dst);
-            if (op.memory.pair) memory.StoreInput(op.memory.second);
+          if (op.op == Op::kAtomic) {
+            memory.IssueAtomic(op.left, op.memory.action, op.right, op.memory.bits, op.memory.order);
+          } else {
+            if (op.WritesMemory()) {
+              memory.StoreInput(op.dst);
+              if (op.memory.pair) memory.StoreInput(op.memory.second);
+            }
+            memory.Issue(op.ReadsMemory(), op.memory.bits, op.memory.pair);
           }
-          memory.Issue(op.ReadsMemory(), op.memory.bits, op.memory.pair);
           if (op.ReadsMemory()) {
             memory.Publish(0, op.dst);
             if (op.memory.pair) memory.Publish(1, op.memory.second);
@@ -2008,6 +2043,15 @@ void TestOpenControlReplay() {
     CHECK(solve(loop, SIZE_MAX).requests == 1);
     const auto lost = solve(loop, 2);
     CHECK(lost.reachable == 5 && lost.matched == 1 && lost.requests == 0);
+    const auto updates = {0xd2800021u, 0xf8e20021u, 0xd63f0060u, 0x91000421u,
+                          0xb5ffffa2u, 0xd65f03c0u};
+    const auto committed = solve(updates, SIZE_MAX);
+    CHECK(committed.Covers(1) && committed.interaction_closed && committed.atomic_updates == 1 &&
+          committed.memory_steps == 1 && committed.ordered_fault_steps == 1 &&
+          committed.ordered_accesses == 1 && !committed.store_prefixes);
+    const auto invalidated = solve(updates, 3);
+    CHECK(!invalidated.atomic_updates && !invalidated.ordered_accesses && !invalidated.memory_steps &&
+          !invalidated.requests && !invalidated.interaction_closed);
     const auto scratch_loop = {0xd2800021u, 0xd503219fu, 0xd63f0220u, 0x91000421u,
                                0xb5ffffa2u, 0xd65f03c0u};
     const auto witnessed = solve(scratch_loop, SIZE_MAX);

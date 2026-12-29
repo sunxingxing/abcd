@@ -306,6 +306,102 @@ int main() {
   RunChecked({"./float-events"});
 }
 
+void AtomicEvents(const string& cli, const string& compiler) {
+  for (bool big : {false, true}) {
+    const string stem = big ? "updates_big" : "updates_little";
+    Assemble(stem, Function("adjust", "ldadd x2,x1,[x1]\nblr x3\nswpal w4,w4,[x5]\n"
+                                      "staddl x6,[sp]\nret"), big, "armv8.1-a+lse");
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared",
+                stem + ".o", "-o", stem + ".so"});
+    const auto row = Export(cli, stem + ".so", stem, 3, "arm64+lse").at(0);
+    const auto& proof = row.at("semantic_verification").at("call_boundary");
+    const auto& exits = proof.at("local_exits");
+    Require(proof.contains("modular_relation") && exits.at("atomic_updates") == 3 &&
+            exits.at("ordered_fault_steps") == 3 && exits.at("ordered_accesses") == 2 &&
+            exits.at("nonempty_store_prefixes") == 0 && !exits.contains("monitor_steps"),
+            proof.dump());
+    const auto body = Read(fs::path(stem) / row.at("open_adapter").at("path").get<string>());
+    const string suffix = big ? "_be" : "_le";
+    Require(body.find("s.atomic" + suffix + "<64>") != string::npos &&
+            body.find("s.atomic_acquire_release" + suffix + "<32>") != string::npos &&
+            body.find("s.atomic_release" + suffix + "<64>") != string::npos, body);
+    if (big) continue;
+    Write("updates.cc", "using u64=unsigned long long; using u32=unsigned;\n"
+          "constexpr u64 base=0x400000000ull+" + row.at("va").dump() + "ull;\n" + R"(
+enum class AtomicAction { Add, Exchange };
+struct State {
+  u64 x1=8,x2=10,x3=64,x4=0,x5=0,x6=7,x30=0,sp=32;
+  u64 cell=15,stack=50;
+  unsigned issued=0, fault=0;
+  void request(unsigned i) {
+    if (++issued!=i) throw 80;
+    if (fault==i) throw i;
+  }
+  template<unsigned bits> u64 atomic_le(u64 at,AtomicAction action,u64 input,bool sp,bool tag) {
+    if (bits!=64 || at!=8 || action!=AtomicAction::Add || input!=10 || sp || !tag) throw 81;
+    request(1);
+    auto prior=cell;
+    cell+=input;
+    return prior;
+  }
+  template<unsigned bits> u64 atomic_acquire_release_le(u64 at,AtomicAction action,u64 input,bool sp,bool tag) {
+    if (bits!=32 || at!=8 || action!=AtomicAction::Exchange || input!=9 || sp || !tag) throw 82;
+    request(2);
+    auto prior=cell;
+    cell=input;
+    return prior;
+  }
+  template<unsigned bits> u64 atomic_release_le(u64 at,AtomicAction action,u64 input,bool sp,bool tag) {
+    if (bits!=64 || at!=32 || action!=AtomicAction::Add || input!=7 || !sp || tag) throw 83;
+    request(3);
+    auto prior=stack;
+    stack+=input;
+    return prior;
+  }
+};
+struct Env {
+  unsigned sites=0;
+  bool returned=false;
+  u64 image_load_bias() { return 0x400000000ull; }
+  void observe_memory_site(u64 pc,unsigned count) {
+    constexpr unsigned offsets[]{0,8,12};
+    if (sites>=3 || count!=1 || pc!=base+offsets[sites++]) throw 84;
+  }
+  bool call(State& s,u64 pc,u64 target) {
+    if (s.x1!=15 || s.cell!=25 || pc!=base+4 || target!=64 || s.issued!=1) throw 85;
+    s.cell=42; s.x4=0x100000009ull; s.x5=8;
+    return true;
+  }
+  void return_to(State& s,u64 pc) {
+    if (pc!=base+8 || s.issued!=3) throw 86;
+    returned=true;
+  }
+};
+void run(State& s,Env& env) {
+)" + body + R"(
+}
+int main() {
+  for (unsigned i=0;i<=3;++i) {
+    State s;
+    Env env;
+    s.fault=i;
+    try {
+      run(s,env);
+      if (i || !env.returned || env.sites!=3 || s.cell!=9 || s.x4!=42 || s.stack!=57) return 1;
+    } catch (unsigned n) {
+      if (n!=i || s.issued!=i || env.sites!=i || env.returned || s.stack!=50 ||
+          s.cell!=(i==1?15:i==2?42:9) || s.x1!=(i==1?8:15) ||
+          s.x4!=(i==1?0:i==2?0x100000009ull:42)) return 2;
+    }
+  }
+}
+)");
+    RunChecked({"ccache", compiler, "-std=c++20", "-c", "updates.cc", "-o", "updates.o"});
+    RunChecked({compiler, "updates.o", "-o", "updates"});
+    RunChecked({"./updates"});
+  }
+}
+
 void MonitorEvents(const string& cli, const string& compiler, const string& include) {
   Assemble("monitor", Function("probe", "ldar w5,[x1]\nldaxr x0,[x1]\nblr x3\n"
                                        "stlxr w4,x0,[x1]\nclrex\nstlr w4,[x2]\n"
@@ -5851,6 +5947,7 @@ int main(int argc, char** argv) try {
   LandingPolicy(cli, argv[2]);
   RebasedEvents(cli, argv[2]);
   StructureEvents(cli, argv[2], argv[3]);
+  AtomicEvents(cli, argv[2]);
   PackedWordEvents(cli, argv[2]);
   FloatingEvents(cli, argv[2], argv[3]);
   MonitorEvents(cli, argv[2], argv[3]);

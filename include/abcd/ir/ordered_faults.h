@@ -26,9 +26,18 @@ struct OrderedFaults {
 struct TransferProtocol {
   Ordering order = Ordering::kPlain;
   bool exclusive = false;
+  // Opt in only for an indivisible, unconditional read-modify-write.
+  // The frontend still proves the action, operands and publication order.
+  bool atomic_update = false;
 
   constexpr bool Matches(const MemoryEffect& m) const {
-    if (m.order != order || m.exclusive != exclusive ||
+    if (m.atomic_update != atomic_update || m.order != order || m.exclusive != exclusive)
+      return false;
+    if (atomic_update)
+      return !exclusive && !m.conditional && m.Reads() && m.reads == m.writes &&
+             m.sequence.count == 1 && (order == Ordering::kPlain || order == Ordering::kAcquire ||
+             order == Ordering::kRelease || order == Ordering::kAcquireRelease);
+    if (m.Reads() == m.Writes() ||
         m.conditional != (exclusive && m.Writes())) return false;
     if (!exclusive && order == Ordering::kPlain) return true;
     if (m.sequence.count != 1) return false;
@@ -44,8 +53,7 @@ constexpr std::optional<OrderedFaults> ProjectOrderedFaults(const EffectView<Pha
   const auto supported = [protocol](const EffectPhase& phase) {
     const auto& m = phase.memory;
     return !phase.calls && !phase.other && !phase.barrier && !phase.prefetch &&
-           !phase.reads_execution_state && m.Reads() != m.Writes() && m.sequence.Bytes() &&
-           protocol.Matches(m) && !m.atomic_update &&
+           !phase.reads_execution_state && m.sequence.Bytes() && protocol.Matches(m) &&
            !m.atomic_transfer && !m.authenticated_address && !m.guarded_stack &&
            !m.highest_address_first && !m.unprivileged_request && m.tags == AllocationTags::kNone &&
            m.write_check == WriteCheck::kNone && m.bulk.action == BulkTransfer::Action::kNone;

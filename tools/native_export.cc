@@ -1264,6 +1264,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   relation["requires"].push_back("same_data_barrier_domain_access_and_interleaving");
                 if (paths.ordered_accesses)
                   relation["requires"].push_back("same_memory_order_and_external_interleaving");
+                if (paths.atomic_updates)
+                  relation["requires"].push_back("same_indivisible_update_order_interleaving_and_fault_before_commit");
                 if (paths.monitor_steps)
                   relation["requires"].push_back("same_monitor_state_interference_and_exclusive_outcomes");
               };
@@ -1300,6 +1302,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 boundary["local_exits"]["data_barriers"] = paths.data_barriers;
               if (paths.ordered_accesses)
                 boundary["local_exits"]["ordered_accesses"] = paths.ordered_accesses;
+              if (paths.atomic_updates)
+                boundary["local_exits"]["atomic_updates"] = paths.atomic_updates;
               if (paths.monitor_steps)
                 boundary["local_exits"]["monitor_steps"] = paths.monitor_steps;
               if (paths.landing_checks)
@@ -1331,6 +1335,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     relation["observes"].push_back("fpsr_and_fp_trap_before_destination_or_flags");
                   if (paths.landing_checks)
                     relation["observes"].push_back("landing_pc_option_and_denial_before_successor");
+                  if (paths.atomic_updates)
+                    relation["observes"].push_back("atomic_address_action_input_and_old_value_before_register_commit");
                   if (paths.monitor_steps)
                     relation["observes"].push_back("monitor_effects_and_conditional_store_status");
                   if (paths.prefetch_sites)
@@ -1979,6 +1985,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 leaf_proofs.back()["packed_floating_sites"] = paths.packed_floating_sites;
               if (paths.data_barriers) leaf_proofs.back()["data_barriers"] = paths.data_barriers;
               if (paths.ordered_accesses) leaf_proofs.back()["ordered_accesses"] = paths.ordered_accesses;
+              if (paths.atomic_updates) leaf_proofs.back()["atomic_updates"] = paths.atomic_updates;
               if (paths.monitor_steps) leaf_proofs.back()["monitor_steps"] = paths.monitor_steps;
               if (paths.prefetch_sites) leaf_proofs.back()["prefetch_sites"] = paths.prefetch_sites;
               if (paths.pointer_operations)

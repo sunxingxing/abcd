@@ -726,6 +726,7 @@ struct OpenPathEvidence {
   std::size_t ordered_accesses = 0;
   std::size_t data_barriers = 0;
   std::size_t monitor_steps = 0;
+  std::size_t atomic_updates = 0;
   // Every reachable boundary was paired with an emitted primitive.
   // This depends on the current lowering, not just the decoded graph.
   bool interaction_closed = false;

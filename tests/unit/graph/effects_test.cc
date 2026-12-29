@@ -397,6 +397,34 @@ bool CheckNative() {
   if (!update.Reads() || !update.Writes() || !update.atomic_update ||
       !update.conditional || op.ConditionalStore())
     return false;
+  const ir::TransferProtocol modify{ir::Ordering::kAcquireRelease, false, true};
+  auto scalar_update = op;
+  scalar_update.memory.pair = false;
+  scalar_update.memory.order = modify.order;
+  if (ir::ProjectOrderedFaults(native::ProjectEffects(scalar_update), modify)) return false;
+  scalar_update.memory.action = native::AtomicAction::kExchange;
+  const auto view = native::ProjectEffects(scalar_update);
+  const auto ordered = ir::ProjectOrderedFaults(view, modify);
+  if (!ordered || ordered->CommittedBytes(0) != 0 || ordered->CommittedBytes(1) ||
+      ir::ProjectOrderedFaults(view) || ir::ProjectOrderedFaults(view, {modify.order, false}) ||
+      ir::ProjectOrderedFaults(view, {modify.order, true, true}) ||
+      ir::ProjectOrderedFaults(view, {ir::Ordering::kRelease, false, true})) return false;
+  for (bool normal : {false, true}) {
+    ir::Effects changed{view.Normal(), view.BeforeAbrupt(), view.abrupt};
+    auto& m = normal ? changed.normal.memory : changed.before_abrupt.memory;
+    const auto original = m;
+    m.reads = ir::Storage::kNone;
+    if (ir::ProjectOrderedFaults(changed, modify)) return false;
+    m = original;
+    m.conditional = true;
+    if (ir::ProjectOrderedFaults(changed, modify)) return false;
+    m = original;
+    m.sequence.count = 2;
+    if (ir::ProjectOrderedFaults(changed, modify)) return false;
+    m = original;
+    m.atomic_update = false;
+    if (ir::ProjectOrderedFaults(changed, modify)) return false;
+  }
   op.memory.action = native::AtomicAction::kAdd;
   if (op.DirectMemory().conditional) return false;
   op.op = Op::kCall;

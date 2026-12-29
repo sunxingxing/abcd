@@ -16,6 +16,38 @@ namespace abcd::arm64 {
 // Check the operands of the direct machine-state lowering against the
 // original word. Unsupported forms end the evidence, never the rendering.
 // Memory callbacks must implement the same ordered accesses.
+// Only single-register integer updates. Compare-exchange consumes a second
+// input and may leave memory unchanged, so it needs a different protocol.
+inline bool ScalarAtomicUpdate(const native::Operation& op) {
+  const auto& m = op.memory;
+  return op.op == native::Op::kAtomic && op.GeneralData() &&
+         m.action <= native::AtomicAction::kExchange && !m.exclusive &&
+         !m.pair && !m.combined_pair && !m.unprivileged_request &&
+         m.mode == native::AddressMode::kOffset && m.layout == native::StructureLayout::kNone &&
+         !m.Authenticated() && m.write_check == ir::WriteCheck::kNone &&
+         !m.non_temporal && !m.register_post_index && !m.discard_result && !m.sign &&
+         !op.displacement && !op.left_extension.width && !op.right_extension.width &&
+         !op.element_bits && !op.flags && !op.distance && !op.immediate &&
+         m.stack == (op.left == kRegisters.zero);
+}
+
+inline bool MatchesAtomicUpdate(std::uint32_t word, const native::Operation& op) {
+  using enum native::AtomicAction;
+  using enum native::MemoryOrder;
+  constexpr native::AtomicAction actions[]{kAdd, kClear, kXor, kSet, kSignedMax, kSignedMin,
+                                           kUnsignedMax, kUnsignedMin, kExchange};
+  const unsigned action = (word >> 12) & 15, size = word >> 30;
+  if ((word & 0x3f200c00u) != 0x38200000u || action >= std::size(actions) ||
+      !ScalarAtomicUpdate(op) || op.memory.action != actions[action] ||
+      op.left != ((word >> 5) & 31) || op.right != ((word >> 16) & 31) || op.dst != (word & 31) ||
+      op.memory.bits != (8u << size) || op.bits != (size == 3 ? 64u : 32u)) return false;
+  // Rt == ZR discards the result and suppresses acquire, but not release.
+  const bool acquire = op.dst != kRegisters.zero && (word & (1u << 23));
+  const bool release = word & (1u << 22);
+  return op.memory.order == (acquire ? (release ? kAcquireRelease : kAcquire)
+                                     : (release ? kRelease : kPlain));
+}
+
 // Scalar LDAR/STLR and LDXR/STXR families. Pair transfers and
 // unprivileged variants require different fault and permission contracts.
 inline bool SynchronizedScalar(const native::Operation& op) {
@@ -280,6 +312,7 @@ inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
     return !op.flags && op.value <= 15 && word == (0xd503305fu | (op.value << 8));
   if (op.PlainReturn()) return !op.flags && word == 0xd65f03c0u && op.left == kRegisters.link;
   if (op.AccessesMemory()) {
+    if (op.op == Op::kAtomic) return MatchesAtomicUpdate(word, op);
     if (op.memory.layout != native::StructureLayout::kNone) return MatchesStructure(word, op);
     if (op.memory.mode == native::AddressMode::kLiteral) return pc && MatchesLiteralLoad(word, op, *pc);
     if (op.memory.exclusive || op.memory.order != native::MemoryOrder::kPlain)
@@ -416,7 +449,8 @@ class OpenMemoryOrder {
  public:
   explicit OpenMemoryOrder(const native::Operation& op) : op_(op) {}
   static bool Supports(const native::Operation& op) {
-    return op.PlainDataTransfer() || op.PlainLiteralLoad() || PlainStructure(op) || SynchronizedScalar(op);
+    return op.PlainDataTransfer() || op.PlainLiteralLoad() || PlainStructure(op) ||
+           SynchronizedScalar(op) || ScalarAtomicUpdate(op);
   }
 
   void Site(std::uint64_t pc, unsigned count) {
@@ -430,8 +464,21 @@ class OpenMemoryOrder {
       valid_ = false;
     else ++next_;
   }
+  void IssueAtomic(unsigned base, native::AtomicAction action, unsigned input,
+                   unsigned bits, native::MemoryOrder order) {
+    if (!ScalarAtomicUpdate(op_) || base != op_.left || input != op_.right ||
+        action != op_.memory.action || bits != op_.memory.bits || issued_ ||
+        native::VerifyMemoryRequest(op_, true, 1, bits / 8, {order, false, true}) !=
+            native::MemoryWitness::kOrdered) {
+      valid_ = false;
+      return;
+    }
+    issued_ = ordered_ = true;
+    SkipDiscarded();
+  }
   void Issue(bool load, unsigned bits, bool pair, ir::TransferProtocol protocol = {}) {
-    if (issued_ || op_.memory.layout != native::StructureLayout::kNone ||
+    if (op_.op == native::Op::kAtomic || protocol.atomic_update ||
+        issued_ || op_.memory.layout != native::StructureLayout::kNone ||
         !Supports(op_) || load != op_.ReadsMemory() ||
         protocol.order != op_.memory.order || protocol.exclusive != op_.memory.exclusive ||
         bits != op_.memory.bits || pair != op_.memory.pair || (!load && next_ != Count())) {

@@ -18,7 +18,8 @@ inline MemoryWitness VerifyMemoryRequest(const Operation& op, bool load, unsigne
   const auto interrupted = view.BeforeAbrupt();
   const auto& memory = interrupted.memory;
   // A fixed contiguous sequence determines every ordinal and its end.
-  if (memory.Reads() != load || memory.Writes() == load ||
+  if (memory.atomic_update != protocol.atomic_update || (protocol.atomic_update && !load) ||
+      memory.Reads() != load || memory.Writes() != (!load || protocol.atomic_update) ||
       !memory.sequence.Bytes() || memory.sequence.count != count ||
       memory.sequence.step_bytes != step_bytes) return MemoryWitness::kMismatch;
   const auto faults = ir::ProjectOrderedFaults(ir::Effects{view.Normal(), interrupted, view.abrupt}, protocol);
@@ -152,6 +153,7 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
         update(result.memory_steps, sequence.count);
         if (op.memory.order != MemoryOrder::kPlain) update(result.ordered_accesses);
         if (op.memory.exclusive) update(result.monitor_steps);
+        if (op.op == Op::kAtomic) update(result.atomic_updates);
         // Reuse the immutable lowering witness on both arrival and
         // withdrawal. A normal match alone says nothing about faults.
         if (!step.ordered_memory) {
