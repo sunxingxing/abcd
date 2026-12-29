@@ -49,6 +49,7 @@ struct Aapcs64 {
                            const artifact::FrameRow& row,
                            std::optional<std::uint64_t> frame_origin);
   static native::JoinResult Join(State& previous, const State& incoming);
+  static artifact::ExitFrame CheckExitFrame(const State& state, bool authenticated = false);
   static std::string_view Transfer(
       const native::Operation& operation, const native::RegisterRoles& roles,
       State& state, bool* private_writes = nullptr,

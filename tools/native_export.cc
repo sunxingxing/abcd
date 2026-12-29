@@ -57,6 +57,24 @@ void DescribeTable(Json& origin, std::string& header, const artifact::TargetLoad
   }
 }
 
+std::string_view DescribeFrame(artifact::ExitFrame frame) {
+  using enum artifact::ExitFrame;
+  switch (frame) {
+    case kRestored: return "restored";
+    case kSignedLink: return "signed_link_exit";
+    case kStackOffset: return "unbalanced_stack";
+    case kDirtyRegister: return "unrestored_register";
+    case kUnchecked: return "unchecked";
+  }
+  return "unchecked";
+}
+
+struct JumpSource {
+  std::size_t function, offset;
+  unsigned reg;
+  std::uint64_t upper;
+};
+
 // One address may occur in multiple slots. Its lowest index suffices
 // for the site's inclusive upper bound. Never read the table a second
 // time or infer a tail call from an exact physical entry.
@@ -67,6 +85,39 @@ class JumpLandings {
     if (!fresh) it->second = std::min(it->second, slot.index);
   }
   bool Empty() const { return first_.empty(); }
+
+  // Source sites are in function and byte-offset order. Share one target
+  // lookup across all sites, with no edge expansion and no guest calls.
+  static std::string Handoff(std::size_t group, std::span<const JumpSource> sites) {
+    const auto name = "jump_table_" + std::to_string(group);
+    std::string text =
+        "\n// Observe the actual stopped state. The frame is restored on the entry prefix.\n"
+        "// No link write, callee invocation, or assumption of a normal return.\n"
+        "template<class ReadRegister>\ninline " + name + "_location " + name +
+        "_handoff(unsigned long long source, unsigned long long at,\n"
+        "    unsigned long long bias, ReadRegister read_register) {\n"
+        "  struct Site { unsigned long long function, offset, reg, upper; };\n"
+        "  static constexpr Site sites[] = {\n";
+    for (const auto& s : sites)
+      text += "    {" + std::to_string(s.function) + ", " + std::to_string(s.offset) + ", " +
+              std::to_string(s.reg) + ", " + std::to_string(s.upper) + "ull},\n";
+    return text +
+        "  };\n"
+        "  unsigned long long lo = 0, hi = sizeof(sites) / sizeof(Site);\n"
+        "  while (lo < hi) {\n"
+        "    auto mid = lo + (hi - lo) / 2;\n"
+        "    const auto& site = sites[mid];\n"
+        "    if (source == site.function && at == site.offset) {\n"
+        "      const auto target = " + name + "(read_register(site.reg), bias, site.upper);\n"
+        "      if (target.known && target.function != source && !target.byte_offset) return target;\n"
+        "      return {};\n"
+        "    }\n"
+        "    if (source < site.function || (source == site.function && at < site.offset)) hi = mid;\n"
+        "    else lo = mid + 1;\n"
+        "  }\n"
+        "  return {};\n"
+        "}\n";
+  }
 
   std::string Render(const artifact::Backend& backend, std::size_t group,
                      std::uint64_t alignment, Json& table) const {
@@ -986,6 +1037,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         struct TableGroup {
           std::size_t id;
           std::optional<std::uint64_t> upper, jump_upper;
+          std::vector<JumpSource> restored;
         };
         std::map<artifact::DispatchTableKey, TableGroup> dispatch_ids;
         auto dispatch_tables = Json::array();
@@ -1445,6 +1497,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     item["target_register"] = reg.number;
                     if (reg.entry_register) item["target_entry_register"] = *reg.entry_register;
                     item["requires_authentication"] = reg.authenticated;
+                    if (!call && !window && reg.frame != artifact::ExitFrame::kUnchecked)
+                      item["exit_frame"] = DescribeFrame(reg.frame);
                     if (window) header += " via register " + std::to_string(reg.number);
                     if (reg.load) {
                       const auto& load = *reg.load;
@@ -1468,13 +1522,16 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                       DescribeTable(origin, header, load);
                       if (const auto key = artifact::DispatchTableKey::From(f.start, load)) {
                         const auto [it, fresh] = dispatch_ids.try_emplace(
-                            *key, TableGroup{dispatch_tables.size(), {}, {}});
-                        auto& [group, upper, jump_upper] = it->second;
+                            *key, TableGroup{dispatch_tables.size(), {}, {}, {}});
+                        auto& [group, upper, jump_upper, restored] = it->second;
                         if (key->bias_alignment && load.index_upper && !window &&
                             *load.index_upper <= (UINT64_MAX - key->address) / key->stride) {
                           upper = std::max(upper, load.index_upper);
-                          if (!call && !reg.authenticated)
+                          if (!call && !reg.authenticated) {
                             jump_upper = std::max(jump_upper, load.index_upper);
+                            if (reg.frame == artifact::ExitFrame::kRestored && !f.exceptions)
+                              restored.push_back({entries.size(), stop.offset, reg.number, *load.index_upper});
+                          }
                         }
                         if (fresh) {
                           Json table{{"stride", key->stride}, {"exhaustive", false}};
@@ -1589,8 +1646,14 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             }
             if (!landings.Empty()) {
               const auto path = "jump_table_" + std::to_string(group) + ".inc";
-              const auto source = landings.Render(backend, group, key.bias_alignment, table);
+              auto source = landings.Render(backend, group, key.bias_alignment, table);
               if (!source.empty()) {
+                if (!demand.restored.empty()) {
+                  source += JumpLandings::Handoff(group, demand.restored);
+                  table["entry_handoff"] = {{"sources", demand.restored.size()},
+                      {"requires", "verified_entry_prefix"}, {"executes_transfer", false},
+                      {"match", "other_physical_entry"}, {"miss", "unknown"}};
+                }
                 if (!Write(*output / path, source)) return fail("write_jump_table");
                 table["jump_lookup"] = {{"path", path}, {"miss", "unknown"},
                                         {"input", "loaded_target"}, {"executes_transfer", false}};

@@ -330,6 +330,14 @@ std::string_view Locate(const native::Operation& op, Offset stack,
   return {};
 }
 }  // namespace
+artifact::ExitFrame Aapcs64::CheckExitFrame(const State& state, bool authenticated) {
+  using enum artifact::ExitFrame;
+  if (!authenticated && state.link_origin) return kSignedLink;
+  if (state.offset) return kStackOffset;
+  if (state.dirty) return kDirtyRegister;
+  return kRestored;
+}
+
 std::string_view Aapcs64::Transfer(const native::Operation& op,
                                    const native::RegisterRoles& roles,
                                    State& state, bool* private_writes,
@@ -371,11 +379,12 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     if (op.op != Op::kReturn) return {};
   }
   if (op.op == Op::kReturn || op.op == Op::kTailCall) {
-    if (!op.TransformsLink() && state.link_origin) return "signed_link_exit";
+    const auto frame = CheckExitFrame(state, op.TransformsLink());
+    if (frame == artifact::ExitFrame::kSignedLink) return "signed_link_exit";
     if (op.op == Op::kReturn && (op.bits != 64 || op.left != roles.link))
       return "nonstandard_return";
-    if (state.offset != 0) return "unbalanced_stack";
-    if (state.dirty) return "unrestored_register";
+    if (frame == artifact::ExitFrame::kStackOffset) return "unbalanced_stack";
+    if (frame == artifact::ExitFrame::kDirtyRegister) return "unrestored_register";
     return {};
   }
   if (op.UnknownStorageEffect()) {

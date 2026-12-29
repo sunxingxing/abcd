@@ -5395,6 +5395,7 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
                                               {"requires_authentication", false}} &&
                 transfers("tail") == Json::array({Json{{"byte_offset", 4}, {"kind", "jump"},
                                                      {"target_register", 5}, {"target_entry_register", 5},
+                                                     {"exit_frame", "restored"},
                                                      {"requires_authentication", false}}}),
             "wrong indirect transfer operands");
     Require(transfers("copy")[0].at("target_entry_register") == 0 &&
@@ -5474,7 +5475,8 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
     const auto& jump = rows.at(0).at("entry_region").at("transfers").at(0);
     Require(jump.at("requires_authentication") && jump.at("target_register") == 7 &&
                 !jump.contains("target_entry_register") &&
-                !jump.contains("target_va") && jump.at("kind") == "jump", "authentication lost");
+                !jump.contains("exit_frame") && !jump.contains("target_va") &&
+                jump.at("kind") == "jump", "authentication lost");
     rows = Export(cli, stem + ".so", stem + "-disabled", 3);
     Require(!rows.at(0).contains("entry_region"), "disabled feature created an exit");
     const auto& disabled = rows.at(0);
@@ -5486,6 +5488,17 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
                 reading.at("continuation") == "bounded_paths", disabled.dump());
     const auto stopped = Read(fs::path(stem + "-disabled") / reading.at("path").get<string>());
     Require(stopped.find("s.incomplete_before(4)") != string::npos, stopped);
+    Assemble(stem, Function("pending_link", "paciasp\nbr x7") +
+                   Function("restored_link", "paciasp\nautiasp\nbr x7"), big, "armv8.3-a");
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared",
+                stem + ".o", "-o", stem + ".so"});
+    const auto frames = Export(cli, stem + ".so", stem + "-frames", 3, "arm64+pauth");
+    Require(frames.size() == 2, frames.dump());
+    for (const auto& row : frames) {
+      const auto& stop = row.at("entry_region").at("transfers").at(0);
+      Require(stop.at("exit_frame") == (row.at("symbol") == "pending_link"
+                  ? "signed_link_exit" : "restored"), row.dump());
+    }
     Assemble(stem,
         Function("link_steps", "paciasp\nstr x30,[sp,#-16]!\nblr x3\nldr x30,[sp],#16\nautiasp\nret") +
         Function("combined_exit", "pacibsp\nstr x30,[sp,#-16]!\nblr x4\nldr x30,[sp],#16\nretab") +

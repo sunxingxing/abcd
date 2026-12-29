@@ -593,9 +593,15 @@ struct TargetLoad {
   std::optional<std::uint64_t> index_upper{};
   bool operator==(const TargetLoad&) const = default;
 };
+// Entry-prefix evidence before a register jump, independent of destination
+// resolution. Not a return guarantee or a classification as a tail call.
+enum class ExitFrame : std::uint8_t {
+  kUnchecked, kRestored, kSignedLink, kStackOffset, kDirtyRegister
+};
 struct RegisterDestination {
   unsigned number;
   bool authenticated;
+  ExitFrame frame = ExitFrame::kUnchecked;
   // Full-width identity at the stop, not an address or a callable proof.
   std::optional<unsigned> entry_register{};
   std::optional<TargetLoad> load{};

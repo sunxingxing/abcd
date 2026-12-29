@@ -282,6 +282,9 @@ struct CallEffects {
   const artifact::MappingRequest* tail_unmap = nullptr;
   ParameterWrites parameter_writes;
   bool entry_region = false;
+  // Sorted, owned by SolveEntry. Only the final successful propagation
+  // may export these observations. Replays overwrite earlier results.
+  std::span<artifact::EntryStop> entry_stops{};
   ir::CallTargets<artifact::DispatchTarget> dispatch_targets{};
   // Sorted physical call sites with no private-frame guarantee.
   std::vector<std::size_t> external_write_sites;
@@ -425,8 +428,21 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   auto transfer = [&](std::size_t i, const Operation& op,
                       typename Policy::State& state) {
     using Purpose = RegisterFacts::Purpose;
-    if (op.op == Op::kRegionExit)
-      return effects.entry_region ? std::string_view{} : std::string_view{"incomplete_control"};
+    if (op.op == Op::kRegionExit) {
+      if (!effects.entry_region) return std::string_view{"incomplete_control"};
+      if (op.register_target && !effects.entry_stops.empty()) {
+        const auto offset = flow.graph[i].Word(i) * 4;
+        const auto it = std::ranges::lower_bound(effects.entry_stops, offset, {},
+                                                 &artifact::EntryStop::offset);
+        if (it != effects.entry_stops.end() && it->offset == offset &&
+            it->kind == artifact::EntryStop::Kind::kJump) {
+          auto* reg = std::get_if<artifact::RegisterDestination>(&it->destination);
+          if (reg && !reg->authenticated && reg->number == op.left)
+            reg->frame = Policy::CheckExitFrame(state);
+        }
+      }
+      return std::string_view{};
+    }
     const bool unknown_storage = op.UnknownStorageEffect();
     environment_access |= unknown_storage;
     combines_lanes |= op.op == Op::kInsertLane && op.element_bits == 32;

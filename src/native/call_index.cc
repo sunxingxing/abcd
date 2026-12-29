@@ -826,6 +826,7 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
     Flow& flow, std::vector<artifact::EntryStop> stops, std::uint32_t target_registers) const {
   detail::CallEffects effects;
   effects.entry_region = true;
+  effects.entry_stops = stops;
   if (target_registers || flow.stop_selector) {
     // Use only the prefix projection, including its own Phi and stack
     // definitions. The ABI walk consumes the same sealed register facts.

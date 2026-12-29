@@ -100,7 +100,16 @@ void IndexedJumps(const Tools& tools, bool big) {
       floating_guest::Function("jump", "adrp x8,slots\nadd x8,x8,:lo12:slots\n"
                                       "and x1,x1,#7\nldr x9,[x8,x1,lsl #3]\nbr x9") +
       floating_guest::Function("narrow", "adrp x8,slots\nadd x8,x8,:lo12:slots\n"
-                                        "and x1,x1,#1\nldr x9,[x8,x1,lsl #3]\nbr x9") + R"(
+                                        "and x1,x1,#1\nldr x9,[x8,x1,lsl #3]\nbr x9") +
+      floating_guest::Function("active_frame", "sub sp,sp,#16\nadrp x8,slots\nadd x8,x8,:lo12:slots\n"
+                                             "and x1,x1,#7\nldr x9,[x8,x1,lsl #3]\nbr x9") +
+      floating_guest::Function("joined_dirty", "stp x19,x30,[sp,#-16]!\ncbz x0,1f\nmov x19,x1\n"
+                                             "1: add sp,sp,#16\nbr x9") +
+      floating_guest::Function("loop_dirty", "stp x19,x30,[sp,#-16]!\n1: cbz x0,2f\n"
+                                           "mov x30,x1\nsub x0,x0,#1\nb 1b\n2: add sp,sp,#16\nbr x9") +
+      floating_guest::Function("restored", "stp x19,x30,[sp,#-16]!\nmov x19,x1\nmov x30,x2\n"
+                                         "ldp x19,x30,[sp],#16\nbr x9") +
+      floating_guest::Function("two_frames", "cbz x0,1f\nsub sp,sp,#16\nbr x9\n1: br x10") + R"(
 .data
 .balign 8
 .rept 4095
@@ -116,7 +125,7 @@ slots:
   const auto rows = Export(tools, name, name + "-out", 3);
   const auto manifest = Json::parse(Read(name + "-out/manifest.json"));
   const auto& tables = manifest.at("dispatch_tables");
-  Require(tables.size() == 1 && rows.size() == 3, tables.dump());
+  Require(tables.size() == 1 && rows.size() == 8, tables.dump());
   const auto& group = tables.at(0);
   // Index zero is bit 63 of the 65th bitmap (after the first direct
   // relocation). Verify the fixture exercises this restart boundary.
@@ -149,11 +158,34 @@ int main() {
       jump_table_0(leaf + bias + 8, bias, 7).known ||
       jump_table_0(leaf + bias + 1, bias + 1, 7).known ||
       jump_table_0(leaf, bias, 7).known) return 2;
+  unsigned reads = 0;
+  auto read = [&](unsigned reg) { ++reads; return reg == 9 ? leaf + bias : 0ull; };
+  auto hit = jump_table_0_handoff(1, 16, bias, read);
+  if (!hit.known || hit.function || hit.byte_offset || reads != 1) return 3;
+  if (jump_table_0_handoff(1, 12, bias, read).known ||
+      jump_table_0_handoff(3, 20, bias, read).known || reads != 1) return 4;
+  if (jump_table_0_handoff(1, 16, bias, [&](unsigned) { return leaf + bias + 4; }).known ||
+      jump_table_0_handoff(2, 16, bias, [&](unsigned) { return leaf + bias + 8; }).known) return 5;
 }
 )");
   RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", name + ".cc", "-o", name + "-host.o"});
   RunChecked({tools.compiler, name + "-host.o", "-o", name + "-host"});
   RunChecked({"./" + name + "-host"});
+  Require(group.at("entry_handoff").at("sources") == 2 &&
+          !group.at("entry_handoff").at("executes_transfer"), group.dump());
+  const auto frame = [&](unsigned i, const char* result, unsigned stop = 0) {
+    const auto& row = rows.at(i);
+    Require(row.contains("entry_region") &&
+            row.at("entry_region").at("transfers").at(stop).at("exit_frame") == result, row.dump());
+  };
+  frame(1, "restored");
+  frame(2, "restored");
+  frame(3, "unbalanced_stack");
+  frame(4, "unrestored_register");
+  frame(5, "unrestored_register");
+  frame(6, "restored");
+  frame(7, "unbalanced_stack");
+  frame(7, "restored", 1);
   for (unsigned i : {1, 2}) {
     const auto& row = rows.at(i);
     const auto& transfer = row.at("entry_region").at("transfers").at(0);
