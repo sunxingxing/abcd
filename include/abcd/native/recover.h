@@ -1199,7 +1199,8 @@ class CallIndex {
  public:
   using Solver = Result (*)(const Flow&, const Target&, detail::CallEffects&);
   CallIndex(std::span<const artifact::Function> functions, AddressModel model,
-            Target target, Solver solve, ScalarConvention reading = {0, 32});
+            Target target, Solver solve, ScalarConvention reading = {0, 32},
+            std::span<const artifact::EntryWindow> entry_windows = {});
   ~CallIndex();
   CallIndex(CallIndex&&) noexcept;
   CallIndex& operator=(CallIndex&&) noexcept;
@@ -1237,6 +1238,7 @@ class CallIndex {
     kUnproven
   };
   std::span<const artifact::Function> functions_;
+  std::span<const artifact::EntryWindow> entry_windows_;
   AddressModel model_;
   Target target_;
   Solver solve_;

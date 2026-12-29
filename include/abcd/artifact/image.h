@@ -168,6 +168,12 @@ struct ModuleInfo {
 enum class Architecture { kArm64 };
 enum class ByteOrder { kLittle, kBig };
 // All names and code views borrow the caller's immutable, pinned input.
+// A validated prefix for an entry whose full extent was rejected. It may
+// not supply instructions to function recovery, binding or call summaries.
+struct EntryWindow {
+  std::size_t function;
+  Bytes bytes;
+};
 struct Image {
   Architecture architecture;
   ByteOrder data_order;
@@ -176,5 +182,7 @@ struct Image {
   // Non-overlapping sized data definitions, never inferred by scanning
   // adjacent pointers. Views borrow the same backing file as data_windows.
   std::vector<DataWindow> data_objects{};
+  // Sparse, ordered by function index. Borrows the same immutable image.
+  std::vector<EntryWindow> entry_windows{};
 };
 }  // namespace abcd::artifact

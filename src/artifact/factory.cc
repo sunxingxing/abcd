@@ -73,7 +73,7 @@ class NativeBackend final : public Backend {
   const native::CallIndex& Calls() const {
     std::call_once(initialize_, [&] {
       calls_.emplace(image_.functions, model_, target_,
-                     native::detail::Solve<Policy>, Policy::scalar);
+                     native::detail::Solve<Policy>, Policy::scalar, image_.entry_windows);
     });
     return *calls_;
   }

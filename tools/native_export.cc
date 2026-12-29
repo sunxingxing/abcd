@@ -1300,9 +1300,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               }
             }
             // A failure beyond a transfer says nothing about its prefix.
-            // Keep format and range refusals outside the projection.
+            // A rejected range may have an independently validated entry
+            // window. Only the backend can authorize that projection.
             if (failure.stage != artifact::Stage::kFormat &&
-                failure.stage != artifact::Stage::kRange) {
+                (failure.stage != artifact::Stage::kRange || !f.refusal.empty())) {
               auto region = std::move(facts.prepared_entry);
               if (!region && (facts.reading_jumps.empty() || !summary.calls.empty()))
                 region = backend.RecoverEntry(entries.size());
@@ -1312,10 +1313,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 callback_inputs.emplace(entries.size(), *site);
               if (region) {
                 const auto path = id + ".entry.inc";
-                if (!Write(*output / path,
-                           "// Incomplete entry region. Stop offsets are relative to the function.\n" +
-                               region->text))
-                  return fail("write_entry_region");
+                std::string header =
+                    "// Incomplete entry region. Stop offsets are relative to the function.\n";
+                const bool window = failure.stage == artifact::Stage::kRange;
+                header.reserve(header.size() + region->text.size());
+                if (window) header += "// Overlapping extents. Transfers below are not executed.\n";
                 auto offsets = Json::array();
                 auto transfers = Json::array();
                 for (const auto& stop : region->stops) {
@@ -1324,25 +1326,38 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     Json item{{"byte_offset", stop.offset}, {"kind", "supervisor_call"},
                               {"immediate", supervisor->immediate}};
                     if (supervisor->service) item["service_number"] = *supervisor->service;
+                    if (window)
+                      header += "// +" + std::to_string(stop.offset) + " supervisor call " +
+                                std::to_string(supervisor->immediate) + "\n";
                     transfers.push_back(std::move(item));
                     continue;
                   }
                   const bool call = stop.kind == artifact::EntryStop::Kind::kCall;
+                  if (window)
+                    header += "// +" + std::to_string(stop.offset) + (call ? " call" : " jump");
                   Json item{{"byte_offset", stop.offset}, {"kind", call ? "call" : "jump"}};
                   if (auto* direct = std::get_if<artifact::RelativeDestination>(&stop.destination)) {
                     item["displacement"] = direct->displacement;
-                    if (direct->address) item["target_va"] = direct->address->value;
+                    if (direct->address) {
+                      item["target_va"] = direct->address->value;
+                      if (window) header += " to linked VA " + std::to_string(direct->address->value);
+                    }
                   } else {
                     const auto reg = std::get<artifact::RegisterDestination>(stop.destination);
                     item["target_register"] = reg.number;
                     if (reg.entry_register) item["target_entry_register"] = *reg.entry_register;
                     item["requires_authentication"] = reg.authenticated;
+                    if (window) header += " via register " + std::to_string(reg.number);
                   }
+                  if (window) header += "\n";
                   transfers.push_back(std::move(item));
                 }
+                header += region->text;
+                if (!Write(*output / path, header)) return fail("write_entry_region");
                 row["entry_region"] = {{"path", path}, {"instructions", region->instructions},
                                        {"stop_offsets", std::move(offsets)},
                                        {"transfers", std::move(transfers)}};
+                if (window) row["entry_region"]["scope"] = "entry_window";
                 DescribeMappings(row["entry_region"], region->mapping_requests);
                 ++regions;
               }

@@ -1425,9 +1425,30 @@ struct Parser {
     if (!has_entry) out.code_windows.clear();
   }
 
+  // Keep the claimed range rejected. Only its independent entry has
+  // evidence, and only up to the next definition in this section.
+  void ObserveEntry(const Symbol& sym, const Section& sec, U64 start, U64 size) {
+    if (!size || size % 4 || sym.evidence != artifact::Evidence::kDefinedFunction ||
+        !OrdinaryCode(sec) || UsesVariantPcs(sym.section, start))
+      return;
+    const auto map = mappings.upper_bound({sym.section, sym.offset});
+    if (map != mappings.begin() && std::prev(map)->first.first == sym.section &&
+        !std::prev(map)->second)
+      return;
+    for (auto it = map; it != mappings.end() && it->first.first == sym.section &&
+         it->first.second < sym.offset + size; ++it)
+      if (!it->second) return;
+    for (auto it = relocations.lower_bound({0, FirstPossibleFixup(start)});
+         it != relocations.end() && !it->first.first && it->first.second < start + size; ++it)
+      if (it->first.second >= start || start - it->first.second < it->second.span) return;
+    const auto bytes = Code(start, size);
+    if (!bytes.empty() && r.Range(sec.file + sym.offset, size).data() == bytes.data())
+      out.image.entry_windows.push_back({out.image.functions.size(), bytes});
+  }
+
   void Functions(bool stable) {
     U32 previous_section = 0;
-    U64 previous_end = 0;
+    U64 previous_end = 0, exception_end = 0;
     for (auto it = definitions.begin(); it != definitions.end(); ++it) {
       auto& [key, sym] = *it;
       const Section* sec = sections.empty() ? nullptr : &sections[sym.section];
@@ -1460,10 +1481,15 @@ struct Parser {
       previous_end =
           std::max(previous_section == sym.section ? previous_end : U64{0},
                    sym.offset + sym.size);
+      if (previous_section != sym.section) exception_end = 0;
+      if (exception_tables.contains(key))
+        exception_end = std::max(exception_end, sym.offset + sym.size);
       previous_section = sym.section;
-      if (overlap ||
-          (next != definitions.end() && next->second.section == sym.section &&
-           next->second.offset < sym.offset + sym.size)) {
+      const bool crosses_next = next != definitions.end() && next->second.section == sym.section &&
+                                next->second.offset < sym.offset + sym.size;
+      if (overlap || crosses_next) {
+        if (stable && !Relative() && sec && exception_end <= sym.offset)
+          ObserveEntry(sym, *sec, start, crosses_next ? next->second.offset - sym.offset : sym.size);
         refuse("overlapping_functions");
         continue;
       }

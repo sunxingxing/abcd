@@ -5240,6 +5240,55 @@ int main() {
   RunChecked({"./execute-service"});
 }
 
+void OverlappingEntryWindows(const string& cli) {
+  for (bool big : {false, true}) {
+    const string stem = big ? "overlap_be" : "overlap_le";
+    // A chain of oversized symbol declarations. Distinct windows contain
+    // a direct transfer, an indirect transfer and unsafe boundary cases.
+    Assemble(stem, Function("first", "add x0,x0,#7\nsub x1,x1,#3\nb .Ldest") +
+                   ".size first,20\n" +
+                   Function("second", "mov x9,x2\nbr x9") + ".size second,12\n" +
+                   Function("falls", "add x4,x4,#1") + ".size falls,12\n" +
+                   Function("cross", "cbz x4,.Ldest\nbr x5") + ".size cross,12\n" +
+                   Function("data", "mov x1,x0\n.word 0xd61f0020") + ".size data,12\n" +
+                   Function("bare", "br x6") + ".size bare,8\n" +
+                   Function("last", "mov x9,x3\nbr x9") +
+                   Function("dest", ".Ldest: ret"), big);
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared",
+                stem + ".o", "-o", stem + ".so"});
+    const auto rows = PartialExport(cli, stem + ".so", stem + "-out");
+    Require(rows.at("dest").contains("source"), "disjoint neighbor lost");
+    for (const auto* name : {"first", "second", "falls", "cross", "data", "bare", "last"}) {
+      const auto& row = rows.at(name);
+      Require(row.at("refused") == "overlapping_functions" && row.at("size") == 0 &&
+              !row.contains("source") && !row.contains("open_adapter") &&
+              !row.contains("call_summary"), row.dump());
+    }
+    for (const auto* name : {"falls", "cross", "data", "bare"})
+      Require(!rows.at(name).contains("entry_region"), rows.at(name).dump());
+    for (const auto* name : {"first", "second", "last"}) {
+      const auto& row = rows.at(name);
+      const auto& part = row.at("entry_region");
+      const auto& stop = part.at("transfers").at(0);
+      Require(row.at("recovery_level") == "partial" && part.at("scope") == "entry_window" &&
+              stop.at("kind") == "jump" && part.at("transfers").size() == 1, row.dump());
+      const auto body = Read(fs::path(stem + "-out") / part.at("path").get<string>());
+      const string boundary = string(name) == "first"
+          ? "// +8 jump to linked VA " + rows.at("dest").at("va").dump()
+          : "// +4 jump via register 9";
+      Require(body.find(boundary + "\n") != string::npos, body);
+      if (string(name) == "first")
+        Require(stop.at("byte_offset") == 8 && stop.at("target_va") == rows.at("dest").at("va"),
+                row.dump());
+      else
+        Require(stop.at("byte_offset") == 4 && stop.at("target_register") == 9 &&
+                stop.at("target_entry_register") == (string(name) == "second" ? 2 : 3), row.dump());
+    }
+    for (const auto& row : Export(cli, stem + ".o", stem + "-rel", 3))
+      Require(!row.contains("entry_region"), "unlinked range projected");
+  }
+}
+
 void IncompleteEntryRegions(const string& cli, const string& compiler) {
   for (bool big : {false, true}) {
     const string stem = big ? "regions_be" : "regions_le";
@@ -5496,6 +5545,7 @@ int main(int argc, char** argv) try {
   ExclusiveSave(cli);
   RecordOptions(cli);
   VariantCallingConvention(cli);
+  OverlappingEntryWindows(cli);
   IncompleteEntryRegions(cli, argv[2]);
   SupervisorRegions(cli, argv[2]);
   DynamicNames(cli);

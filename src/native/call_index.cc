@@ -222,8 +222,9 @@ CallIndex::CallIndex(CallIndex&&) noexcept = default;
 CallIndex& CallIndex::operator=(CallIndex&&) noexcept = default;
 
 CallIndex::CallIndex(std::span<const artifact::Function> functions,
-                     AddressModel model, Target target, Solver solve, ScalarConvention reading)
-    : functions_(functions), model_(model), target_(target), solve_(solve),
+                     AddressModel model, Target target, Solver solve, ScalarConvention reading,
+                     std::span<const artifact::EntryWindow> entry_windows)
+    : functions_(functions), entry_windows_(entry_windows), model_(model), target_(target), solve_(solve),
       reading_(reading) {
   addresses_.reserve(functions.size());
   for (std::size_t i = 0; i < functions.size(); ++i) {
@@ -721,9 +722,15 @@ std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) 
   if (index >= functions_.size() || model_ == AddressModel::kSections) return {};
   const auto& fn = functions_[index];
   const auto* address = std::get_if<artifact::VirtualAddress>(&fn.start);
-  if (!address || !fn.refusal.empty() || fn.fragmented_instructions ||
-      !fn.calls.empty() || fn.code.size() > UINT64_MAX - address->value)
-    return {};
+  if (!address || fn.fragmented_instructions || !fn.calls.empty()) return {};
+  auto code = fn.code;
+  if (!fn.refusal.empty()) {
+    const auto window = std::ranges::lower_bound(entry_windows_, index, {}, &artifact::EntryWindow::function);
+    if (window == entry_windows_.end() || window->function != index ||
+        !code.empty() || fn.exceptions || !fn.embedded_data.empty()) return {};
+    code = window->bytes;
+  }
+  if (code.empty() || code.size() > UINT64_MAX - address->value) return {};
 
   // Rebuild reachability from the entry. No edge, call summary or register
   // observation from the failed full graph is valid in this projection.
@@ -741,7 +748,7 @@ std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) 
     if (!op) return decoded;
     // A resuming supervisor may leave the known extent. Stop *before*
     // the transfer, without manufacturing a no-return edge or a callee.
-    if (op->op == Op::kSupervisorCall && fn.code.size() - offset == 4) {
+    if (op->op == Op::kSupervisorCall && code.size() - offset == 4) {
       stops.push_back({offset, Stop::Kind::kSupervisor, artifact::SupervisorDestination{op->value}});
       if (!op->value && service && *service < 32)
         flow.stop_selector = static_cast<std::uint8_t>(*service);
@@ -749,7 +756,7 @@ std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) 
     }
     if (op->op == Op::kBranch && !op->register_target) {
       const auto destination = detail::RelativeTarget(offset, op->displacement);
-      if (destination && *destination < fn.code.size()) return decoded;
+      if (destination && *destination < code.size()) return decoded;
     } else if (op->op != Op::kCall && op->op != Op::kBranch) {
       has_body |= op->op != Op::kNop;
       return decoded;
@@ -773,7 +780,7 @@ std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) 
     }
     return Operation{Op::kRegionExit};
   };
-  if (DecodeFlow(fn.code, bounded, flow, base, {}, fn.embedded_data) ||
+  if (DecodeFlow(code, bounded, flow, base, {}, fn.embedded_data) ||
       stops.empty() || !has_body || !flow.calls.empty())
     return {};
   std::ranges::sort(stops, {}, &Stop::offset);
