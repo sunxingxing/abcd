@@ -1669,6 +1669,9 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("update_argument", "mov w20,#11\n1: mov w1,w20\nblr x3\nadd w20,w20,#7\ncbnz w0,1b\nret") +
       Function("feedback", "1: mov w0,w3\nblr x5\nmov w3,w0\nmov w0,#0\nlsr w6,w3,#8\nand w7,w3,#127\ncbnz w6,1b\nret") +
       Function("feedback_skip", "1: mov w0,w3\nblr x5\ncbz w1,2f\nmov w3,w0\n2: lsr w6,w3,#8\nand w7,w3,#127\ncbnz w6,1b\nret") +
+      Function("exit_cursor", "1: add x24,x2,#1\nblr x5\ncmp x24,x6\nb.ne 1b\nret") +
+      Function("exit_overwrite", "1: add x24,x2,#1\nblr x5\nmov x24,x7\ncmp x24,x6\nb.ne 1b\nret") +
+      Function("scaled_loop", "ubfiz x24,x2,#2,#32\n1: add x0,x3,x24\nblr x5\ncbnz w0,1b\nret") +
       Function("vector_cycle", "ldr d8,[x2]\n1: str d8,[x4]\nblr x5\ncbnz w0,1b\nret") +
       Function("vector_replace", "ldr d8,[x2]\nblr x5\nblr x6\nstr d8,[x4]\nret") +
       Function("vector_choice", "ldr d8,[x2]\ncbz x1,1f\nblr x5\nb 2f\n1: blr x6\n2: str d8,[x4]\nret") +
@@ -2550,6 +2553,59 @@ int main() { run({}); calls = 0; bypass = true; run({}); return exits != 2; }
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "feedback.cc", "-o", "feedback.o"});
   RunChecked({compiler, "feedback.o", "-o", "feedback"});
   RunChecked({"./feedback"});
+  const auto cursor_loop = read_view("exit_cursor");
+  Require(cursor_loop.find("x24_after_call2 = s.x24;") != string::npos &&
+          cursor_loop.find("sub_flags(s, x24_after_call2, s.x6)") != string::npos, cursor_loop);
+  const auto cursor_overwrite = read_view("exit_overwrite");
+  Require(cursor_overwrite.find("x24_after_call2") == string::npos, cursor_overwrite);
+  const auto scaled_loop = read_view("scaled_loop");
+  Require(scaled_loop.find("joined_x24_") != string::npos, scaled_loop);
+  Write("exit_cursor.cc", R"(
+using u64 = unsigned long long;
+using u32 = unsigned;
+unsigned calls, exits, mode;
+struct State {
+  u64 x0{}, x2{0x100000004ull}, x3{7}, x5{13}, x6{0x100000005ull}, x7{}, x24{}, x30{17};
+  bool z{};
+};
+void sub_flags(State& s, u64 left, u64 right) { s.z = left == right; }
+State normal_return_of(u64 target, State s, unsigned site) {
+  if (target != 13 || calls >= 2 || site != (mode == 2 ? 8 : 4)) throw 1;
+  if (mode == 2) {
+    if (s.x0 != (calls ? 0x20000000aull : 23)) throw 2;
+    s.x24 = 0x200000003ull;
+    s.x0 = !calls;
+  } else {
+    if (s.x24 != s.x2 + 1) throw 3;
+    s.x24 = calls ? s.x6 : 5;
+    s.x7 = s.x24;
+    if (mode == 1) s.x24 = 0;
+  }
+  ++calls;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (target != 17 || calls != 2 || (mode != 2 && (!s.z || s.x24 != s.x6))) throw 4;
+  ++exits;
+}
+void run(State s) {
+  unsigned site;
+  if (!mode) {
+)" + cursor_loop + R"(
+  } else if (mode == 1) {
+)" + cursor_overwrite + R"(
+  } else {
+)" + scaled_loop + R"(
+  }
+}
+int main() {
+  for (; mode < 3; ++mode) { calls = 0; run({}); }
+  return exits != 3;
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "exit_cursor.cc", "-o", "exit_cursor.o"});
+  RunChecked({compiler, "exit_cursor.o", "-o", "exit_cursor"});
+  RunChecked({"./exit_cursor"});
   const auto vector_replaced = read_view("vector_replace");
   const auto vector_refresh = "packed_v8 = s.vectors[8][0];";
   Require(vector_replaced.find(vector_refresh) != string::npos &&

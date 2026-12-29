@@ -3506,6 +3506,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         const bool seed = (loop_seeds & bit) &&
             (((op.bits == 64 || scalar) && op.RegisterMove(roles_.zero)) ||
              (scalar && op.op == Op::kConstant && !op.symbolic_pc) ||
+             (scalar && op.op == Op::kUnsignedField && op.bits == 64 &&
+              !op.field.source && op.field.destination) ||
              OffsetBase(op) || (update && !op.flags));
         group.seed_writer |= seed;
         group.other_writer |= !seed && op.op != Op::kConstant && !update;
@@ -3548,6 +3550,18 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
             name_input(binding.right);
             name_input(binding.destination);
           }
+        }
+      }
+      // A single post-call comparison or address calculation can
+      // determine a loop's next access. Follow transparent joins, but
+      // never attribute a local overwrite or mixed Phi to one response.
+      if (scalar_seeds && op.bits == 64 && !op.immediate &&
+          ((op.flags && op.op == Op::kSub) || AddressSum(op))) {
+        for (const auto input : {binding.left, binding.right}) {
+          if (input <= zero) continue;
+          const auto source = unique(components.Origin(input));
+          if (source != absent && info[source].loop_response)
+            web(input).forwarded = true;
         }
       }
       // The condition and the flag effect can share both snapshots even
@@ -4918,6 +4932,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   std::uint32_t full_copies = 0, argument_sources = 0;
   std::uint32_t vector_loads = 0, vector_stores = 0;
   std::uint32_t word_operands = 0, wide_operands = 0, stored_scalars = 0, scalar_seeds = 0;
+  std::uint32_t compared = 0, scaled_offsets = 0;
   std::uint32_t offset_bases = 0, indexed_bases = 0;
   std::size_t last_normal_end = 0;
   bool spans_call = false;
@@ -5033,7 +5048,10 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
           if (op.op == Op::kLoad) vector_loads |= word;
           else vector_stores |= word;
         }
-        if (op.flags && op.bits == 64) wide_operands |= reads;
+        if (op.flags && op.bits == 64) {
+          wide_operands |= reads;
+          if (op.op == Op::kSub && !op.immediate) compared |= reads;
+        }
         if (op.op == Op::kStore && op.PlainFieldTransfer() && effect.left < roles.size)
           stored_scalars |= 1u << effect.left;
       }
@@ -5098,6 +5116,8 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     if (layout && layout->reading_origins) {
       if (UpdatesLeftOperand(op)) updates |= bit & operands;
       if (OffsetBase(op)) offset_bases |= bit;
+      if (op.op == Op::kUnsignedField && op.bits == 64 && !op.field.source && op.field.destination)
+        scaled_offsets |= bit;
     }
     if (op.op == Op::kConstant) literal_writers |= bit;
     if (local_inputs && !op.flags && (bit & convention.inputs)) forwarded |= operands;
@@ -5196,8 +5216,12 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       // full-width: the next normal return can replace all of its bits.
       // A loop limit, offset or stored value may have one static read.
       // Never treat a scalar initializer as evidence of an object or target.
-      const auto scalar_reads = (word_operands & repeated_reads) | wide_operands;
-      scalar_seeds = ((copied_registers & scalar_reads) | (literal_writers & stored_scalars)) &
+      const auto scalar_reads = (word_operands & repeated_reads) | wide_operands | result_copies;
+      // An exit comparison can be the only read between two calls.
+      // Nomination supplies a normal-edge observation, not a claim that
+      // the pre-call cursor or scaled offset survived.
+      scalar_seeds = ((copied_registers & scalar_reads) | (literal_writers & stored_scalars) |
+                      (scaled_offsets & wide_operands) | (compared & written)) &
                      ~(target_registers | seen_bases);
       loop_seeds = full_copies | scalar_seeds | (offset_bases & indexed_bases) | (updates & repeated_reads);
     }
