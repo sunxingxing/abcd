@@ -367,6 +367,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   auto projected = Json::parse(cli_fixture::Read(fs::path(linux_dir) / "manifest.json"));
   Json mappings = Json::array();
   Json releases = Json::array();
+  Json mapping_sites = Json::array();
   for (auto& entry : projected.at("entries")) {
     if (entry.contains("open_adapter")) {
       const auto path = entry.at("open_adapter").at("path").get<string>();
@@ -375,8 +376,25 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
     }
     if (entry.contains("reading")) {
       const auto path = entry.at("reading").at("path").get<string>();
-      Require(cli_fixture::Read(fs::path(dir) / path) == cli_fixture::Read(fs::path(linux_dir) / path),
-              "environment changed reading body " + path);
+      auto text = cli_fixture::Read(fs::path(linux_dir) / path);
+      for (auto& call : entry.at("reading").at("calls")) {
+        const auto target = call.value("entry_symbol", "");
+        if (target != "allocate_pages" && target != "release_pages") continue;
+        const bool allocate = target == "allocate_pages";
+        const string action = allocate ? "map" : "unmap";
+        const auto& effect = call.at("callee_mapping");
+        Require(effect == Json{{"scope", allocate ? "function" : "entry_region"},
+                               {"requests", Json::array({action})}, {"diagnostic_only", true}}, call.dump());
+        const auto line = "// Call +" + call.at("byte_offset").dump() + " may request " + action +
+                          (allocate ? " in callee.\n" : " in callee entry region.\n");
+        const auto pos = text.find(line);
+        Require(pos != string::npos, text);
+        text.erase(pos, line.size());
+        mapping_sites.push_back({{"caller", entry.at("symbol")}, {"byte_offset", call.at("byte_offset")},
+                                 {"callee", target}, {"effect", effect}});
+        call.erase("callee_mapping");
+      }
+      Require(cli_fixture::Read(fs::path(dir) / path) == text, "environment changed reading body " + path);
     }
     if (entry.contains("guarded_dispatch")) {
       const auto path = entry.at("guarded_dispatch").at("path").get<string>();
@@ -410,6 +428,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
               "environment projection changed " + path);
     }
   }
+  Require(mapping_sites.size() == (app.name == "ledger" ? 2u : 7u), mapping_sites.dump());
   Require(projected.at("entries") == manifest.at("entries"), "environment changed recovery");
   Require(releases.size() == 1 && releases[0].at("action") == "unmap" &&
           releases[0].at("on_normal_return") == "succeeded" &&
@@ -1272,7 +1291,8 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
           {"callback_tables", tables}, {"callback_table_sites", table_sites},
           {"whole_image", report}, {"business_recovered", code.size()},
           {"business_total", functions.size()}, {"functions", functions}, {"runtime", startup},
-          {"linux_mapping_requests", mappings}, {"linux_entry_mapping_requests", releases}};
+          {"linux_mapping_requests", mappings}, {"linux_entry_mapping_requests", releases},
+          {"linux_mapping_sites", std::move(mapping_sites)}};
 }
 }  // namespace
 

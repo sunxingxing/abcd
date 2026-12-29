@@ -70,7 +70,7 @@ Json Export(const string& cli, const string& image, const string& output, int ex
       for (const auto& [key, value] : transfer.items())
         Require(view.at(i).at(key) == value, output + ": changed transfer field " + key);
       for (const char* note : {"target_refusal", "entry_interface", "input_origins",
-                               "address_operands", "pre_transfer_values", "candidate_exception_route"})
+                               "address_operands", "pre_transfer_values", "candidate_exception_route", "callee_mapping"})
         Require(!transfer.contains(note), output + ": reading evidence leaked into summary");
     }
   }
@@ -1051,6 +1051,10 @@ void ForwardedMappings(const string& cli, const string& compiler) {
       Function("map_bypass", "cbz x1,1f\nb map_raw\n1: ret") +
       Function("map_frame", "sub sp,sp,#16\nb map_raw") +
       Function("map_call", "stp x29,x30,[sp,#-16]!\nbl map_raw\nldp x29,x30,[sp],#16\nret") +
+      Function("mapping_sequence", "stp x29,x30,[sp,#-16]!\nbl map_raw\nbl dispose\nbl map_raw\n"
+                                   "ldp x29,x30,[sp],#16\nret") +
+      Function("mapping_unknown", "stp x29,x30,[sp,#-16]!\nblr x6\nbl map_raw\n"
+                                  "ldp x29,x30,[sp],#16\nret") +
       Function("map_no_result", "b map_lost") +
       Function("outer", "mov x2,x4\nb adapter") +
       Function("adapter", "mov x0,x2\nmov x1,#4096\nb dispose") +
@@ -1122,6 +1126,33 @@ void ForwardedMappings(const string& cli, const string& compiler) {
       Require(entry.contains("refused") && !entry.contains("mapping_requests"), entry.dump());
     }
     const auto ordinary = PartialExport(cli, stem, stem + "-ordinary");
+    for (const auto* name : {"mapping_sequence", "mapping_unknown", "ordinary_call", "map_call"}) {
+      const auto& entry = entries.at(name);
+      const auto& base = ordinary.at(name);
+      const auto& calls = entry.at("reading").at("calls");
+      const auto path = entry.at("reading").at("path").get<string>();
+      auto text = Read(fs::path(stem + "-out") / path);
+      Require(!entry.contains("mapping_requests") && entry.at("call_summary") == base.at("call_summary") &&
+              entry.at("refused") == base.at("refused"), entry.dump());
+      std::size_t observed = 0;
+      for (const auto& call : calls) {
+        if (call.contains("target_register")) {
+          Require(!call.contains("callee_mapping"), call.dump());
+          continue;
+        }
+        const auto target = call.at("entry_symbol").get<string>();
+        const string action = target == "map_raw" ? "map" : "unmap";
+        Require(call.at("callee_mapping") == Json{{"scope", "function"}, {"diagnostic_only", true},
+                {"requests", Json::array({action})}}, call.dump());
+        const auto line = "// Call +" + call.at("byte_offset").dump() + " may request " + action + " in callee.\n";
+        const auto where = text.find(line);
+        Require(where != string::npos, text);
+        text.erase(where, line.size());
+        ++observed;
+      }
+      Require(observed == (string(name) == "mapping_sequence" ? 3u : 1u) &&
+              text == Read(fs::path(stem + "-ordinary") / path), text);
+    }
     Require(ordinary.at("identity").contains("refused") && ordinary.at("map_outer").contains("refused"),
             "unexpected implicit OS contract");
     string host = R"cpp(

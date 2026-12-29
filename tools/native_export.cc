@@ -1027,6 +1027,7 @@ struct ReadingBody {
 // A normal reading borrows transfer facts from its summary. The nested
 // exception projection has a distinct incoming state and owns its own facts.
 bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
+                     const artifact::MappingEffects& mappings,
                      const Json& transfers, std::string_view text,
                      std::span<const artifact::ReadingInput> origins,
                      std::span<const artifact::ReadingCallPosition> positions,
@@ -1034,6 +1035,16 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
   std::size_t cursor = 0, first_input = 0;
   StackViews views;
   views.Plan(entries, origins, positions);
+  mappings.Visit(positions, [&](const auto& site, const auto& effects) {
+    const bool prefix = effects.scope == artifact::MappingEffects::Scope::kEntryRegion;
+    auto& note = view.at("calls").at(site.call_index)["callee_mapping"];
+    note = {{"scope", prefix ? "entry_region" : "function"}, {"diagnostic_only", true}};
+    if (effects.map) note["requests"].push_back("map");
+    if (effects.unmap) note["requests"].push_back("unmap");
+    out << "// Call +" << site.call_offset << " may request "
+        << (effects.map ? (effects.unmap ? "map or unmap" : "map") : "unmap")
+        << (prefix ? " in callee entry region.\n" : " in callee.\n");
+  });
   auto header = [&](bool projected) {
     if (projected)
       out << "// Arguments describe local entry inputs. State s carries all effects.\n"
@@ -1171,7 +1182,8 @@ void WriteReadingRoutes(std::ostream& out, const Json& transfers, const Json& ca
   }
 }
 
-bool WriteReading(const std::filesystem::path& directory, Json& entries, const ReadingBody& body) {
+bool WriteReading(const std::filesystem::path& directory, Json& entries, const ReadingBody& body,
+                  const artifact::MappingEffects& mappings) {
   auto& caller = entries.at(body.caller);
   auto& reading = caller.at("reading");
   const auto& transfers = caller.contains("call_summary")
@@ -1210,7 +1222,7 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
           : " stopped before instruction, " + stop.at("reason").get<std::string>()) << "\n";
     }
   }
-  if (!WriteProjection(out, entries, reading, transfers, body.text, body.origins, body.positions,
+  if (!WriteProjection(out, entries, reading, mappings, transfers, body.text, body.origins, body.positions,
                        body.stack_writes)) return false;
   if (const auto& handlers = body.handlers) {
     out << (verified_routes
@@ -1238,7 +1250,7 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
     auto& region = reading.at("exception_boundary").at(name);
     WriteReadingRoutes(out, region.at("calls"), region.at("calls"), verified_routes);
     out << name << "(landing, s) {\n";
-    if (!WriteProjection(out, entries, region, region.at("calls"), handlers->text,
+    if (!WriteProjection(out, entries, region, mappings, region.at("calls"), handlers->text,
                          handlers->origins, handlers->positions, handlers->stack_writes)) return false;
     out << "}\n";
   }
@@ -1659,6 +1671,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         std::map<std::size_t, std::vector<artifact::RecoveryEvidence::CallbackInput>> additional_inputs;
         std::vector<std::size_t> checked_entries;
         artifact::CheckedContinuations continuations;
+        artifact::MappingEffects mappings;
         const auto write_checked = [&](std::size_t index, Json& row, const artifact::CheckedSource& checked) {
           const auto id = "function_" + std::to_string(index);
           const auto path = id + ".checked.inc";
@@ -2116,6 +2129,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             }
             DescribeLocalAddressUses(row, *source);
             DescribeMemoryEvidence(row, *source);
+            mappings.Observe(entries.size(), artifact::MappingEffects::Scope::kFunction,
+                             source->mapping_requests);
             if (source->record_interface) {
               // Bind types to the existing ordered address evidence. The state
               // adapter remains mandatory, with no inferred return convention.
@@ -2418,6 +2433,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                        {"transfers", std::move(transfers)}};
                 if (window) row["entry_region"]["scope"] = "entry_window";
                 DescribeMappings(row["entry_region"], region->mapping_requests);
+                if (!window)
+                  mappings.Observe(entries.size(), artifact::MappingEffects::Scope::kEntryRegion,
+                                   region->mapping_requests);
                 ++regions;
               }
             }
@@ -2436,10 +2454,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                              std::move(facts.reading_positions), std::move(facts.reading_stack_writes),
                              std::move(facts.candidate_handlers)};
             if (ready > index) waiting.emplace(ready, std::move(body));
-            else if (!WriteReading(*output, entries, body)) return fail("write_reading_body");
+            else if (!WriteReading(*output, entries, body, mappings)) return fail("write_reading_body");
           }
           while (!waiting.empty() && waiting.begin()->first == index) {
-            if (!WriteReading(*output, entries, waiting.begin()->second)) return fail("write_reading_body");
+            if (!WriteReading(*output, entries, waiting.begin()->second, mappings)) return fail("write_reading_body");
             waiting.erase(waiting.begin());
           }
         }

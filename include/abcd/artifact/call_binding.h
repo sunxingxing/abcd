@@ -29,6 +29,45 @@ class CheckedContinuations {
   std::map<std::size_t, Request> requests_;
 };
 
+// Image-local, advisory effects of entering a known callee. A physical
+// request is not proof of execution, success or a valid continuation.
+// Operands and return relations stay in their original entry coordinate
+// system. An absent record never proves absence of a memory effect.
+class MappingEffects {
+ public:
+  enum class Scope { kFunction, kEntryRegion };
+  struct Actions {
+    Scope scope;
+    bool map = false;
+    bool unmap = false;
+  };
+
+  void Observe(std::size_t function, Scope scope, std::span<const MappingRequest> requests) {
+    if (requests.empty()) return;
+    Actions actions{scope};
+    for (const auto& request : requests) {
+      if (request.action == MappingRequest::Action::kMap) actions.map = true;
+      if (request.action == MappingRequest::Action::kUnmap) actions.unmap = true;
+    }
+    by_entry_.insert_or_assign(function, actions);
+  }
+
+  // Only the original projection can identify a local implementation.
+  // Candidate tables and first-hop addresses are not sufficient.
+  template<class Visitor>
+  void Visit(std::span<const ReadingCallPosition> positions, Visitor&& visit) const {
+    if (by_entry_.empty()) return;
+    for (const auto& site : positions) {
+      if (site.local_entry == SIZE_MAX) continue;
+      const auto it = by_entry_.find(site.local_entry);
+      if (it != by_entry_.end()) visit(site, it->second);
+    }
+  }
+
+ private:
+  std::map<std::size_t, Actions> by_entry_;
+};
+
 // Serialization vocabulary only. No callable facts flow back from the report.
 struct BindingDescription {
   std::string_view source, owner, resolution, evidence, implementation, linkage;
