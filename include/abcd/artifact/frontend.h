@@ -836,6 +836,9 @@ struct RecoveryEvidence {
   // are relative to the original function. No normal-entry facts survive.
   struct LandingReading {
     std::vector<std::size_t> entries;
+    // Half-open physical byte ranges also reachable from ordinary entry.
+    // Only the instruction locations are shared, never incoming values.
+    std::vector<DataRange> shared_code{};
     std::vector<InstructionBoundary> stops;
     std::vector<ReadingCall> calls;
     std::string text;

@@ -8,7 +8,17 @@
 
 namespace abcd::native::detail {
 // Project only ordinary calls that actually have candidate landing offsets.
-// The physical entry graph is a boundary, not an initial register state.
+// Both views borrow the same code and address domain. Resolution can
+// rewrite transfers, PC operands and synthetic stops. Recover these from
+// their original word rather than propagating entry-dependent facts.
+inline bool ReusableLandingOperation(const Point& point) {
+  if (!point.operation || point.target_observed || point.fixup != Point::Fixup::kNone)
+    return false;
+  const auto& op = *point.operation;
+  return op.op != Op::kRegionExit && op.op != Op::kCall && op.op != Op::kTailCall &&
+         !op.register_target && !op.symbolic_pc && !op.TransformsLink() &&
+         op.memory.mode != AddressMode::kLiteral;
+}
 template <class Describe>
 std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> ReadLandings(
     const artifact::Function& fn, std::size_t index, AddressModel model,
@@ -27,8 +37,7 @@ std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> ReadLandings(
     if (!route || route == last) return;
     last = route;
     const auto offset = route->target;
-    if (offset && !(offset % 4) && offset < fn.code.size() &&
-        !normal.graph[offset / 4].operation)
+    if (offset && !(offset % 4) && offset < fn.code.size())
       result.entries.push_back(static_cast<std::size_t>(offset));
   });
   auto& roots = result.entries;
@@ -43,8 +52,9 @@ std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> ReadLandings(
       result.stops.push_back({offset, reason});
       return Operation{Op::kRegionExit};
     };
-    if (normal.graph[offset / 4].operation) return stop("normal_control");
-    auto decoded = target.decode(word, offset);
+    const auto& original = normal.graph[offset / 4];
+    auto decoded = ReusableLandingOperation(original)
+                       ? Decoded{*original.operation} : target.decode(word, offset);
     const auto* op = std::get_if<Operation>(&decoded);
     if (!op) return stop(std::get<Failure>(decoded).reason);
     if (op->EnvironmentTransfer()) return stop("environment_transfer");
@@ -73,7 +83,17 @@ std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> ReadLandings(
   // to an entry goes straight to its instruction, never through the selector.
   Flow flow;
   flow.graph.resize(roots.size());
-  sparse.graph.Compact(flow, sparse.calls);
+  sparse.graph.Compact(flow, sparse.calls, [&](std::size_t word, const Point& point) {
+    const auto& original = normal.graph[word].operation;
+    if (!original || original->op == Op::kRegionExit ||
+        !point.operation || point.operation->op == Op::kRegionExit) return;
+    const auto offset = word * 4;
+    auto& shared = result.shared_code;
+    if (!shared.empty() && shared.back().end == offset)
+      shared.back().end += 4;
+    else
+      shared.push_back({offset, offset + 4});
+  });
   for (std::size_t i = 0; i < roots.size(); ++i) {
     auto& point = flow.graph[i];
     const bool fallback = i + 1 == roots.size();

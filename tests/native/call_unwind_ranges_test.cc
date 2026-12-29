@@ -275,22 +275,53 @@ __gxx_personality_v0: ret
   const auto& region = view.at("exception_boundary").at("candidate_handlers");
   Require(view.at("calls").size() == 3 && root->at("call_summary").at("calls").size() == 3 &&
           region.at("entry_offsets") == Json::array({24, 32}) &&
-          region.at("instructions") == 7 && region.at("verified") == false &&
+          region.at("instructions") == 9 && region.at("verified") == false &&
           region.at("executable") == false && region.at("calls").size() == 1 &&
           region.at("calls").at(0).at("byte_offset") == 44 &&
           region.at("calls").at(0).at("target_register") == 30 &&
-          region.at("stops").size() == 1 && region.at("stops").at(0).at("byte_offset") == 16 &&
-          region.at("stops").at(0).at("reason") == "normal_control", root->dump());
+          region.at("stops").empty() && region.at("shared_code").size() == 1 &&
+          region.at("shared_code").at(0).at("begin") == 16 &&
+          region.at("shared_code").at(0).at("end") == 24, root->dump());
   const auto text = cli_fixture::Read(std::filesystem::path(path + "-out") /
                                       view.at("path").get<string>());
   const auto section = text.find("candidate_handlers(landing, s)");
   const auto call = text.find("site=+44)");
   Require(section < call && call != string::npos && text.find("site=+44)", call + 1) == string::npos &&
-          text.find("landing ", section) < call && text.find("s.incomplete_before(16)", call) != string::npos,
+          text.find("landing ", section) < call && text.find("s.incomplete_before(16)", section) == string::npos &&
+          text.find("return_to(", section) != string::npos && text.find("[+16, +24)") != string::npos,
+          text);
+}
+
+void SharedLandingTarget(const Tools& tools, bool big) {
+  // Only the ordinary path executes ADR. Starting at the call must still
+  // consult the register in the incoming exception state.
+  const string path = big ? "shared-target-be" : "shared-target-le";
+  auto program = SiteProgram({"indirect_target", {8, 4, 8, 0}, invalid});
+  const string direct = "bl helper\n";
+  program.replace(program.find(direct), direct.size(), "adr x8,helper\nblr x8\n");
+  Build(path, program, path, big, true, false);
+  const auto rows = Export(tools, path, path + "-out", 3);
+  const auto root = std::find_if(rows.begin(), rows.end(), [](const Json& row) {
+    return row.at("symbol") == "_start";
+  });
+  Require(root != rows.end() && root->at("refused") == string(invalid) &&
+          !root->contains("open_adapter") && !root->contains("source"), rows.dump());
+  const auto& view = root->at("reading");
+  const auto& region = view.at("exception_boundary").at("candidate_handlers");
+  const auto& edge = region.at("calls").at(0);
+  Require(view.at("calls").at(0).contains("function") && edge.at("target_register") == 8 &&
+          !edge.contains("target_va") && !edge.contains("function") &&
+          region.at("entry_offsets") == Json::array({8}) && region.at("instructions") == 3 &&
+          region.at("shared_code").at(0).at("end") == 20, root->dump());
+  const auto text = cli_fixture::Read(std::filesystem::path(path + "-out") /
+                                      view.at("path").get<string>());
+  const auto start = text.find("candidate_handlers(landing, s)");
+  Require(start != string::npos && text.find("normal_return_of(s.x8, s, site=+8)", start) != string::npos,
           text);
 }
 
 void ExceptionSites(const Tools& tools, bool big) {
+  SharedLandingTarget(tools, big);
   LandingPaths(tools, big);
   ExceptionSpecifications(tools, big);
   SharedLayout(tools, big);
@@ -360,7 +391,7 @@ void ExceptionSites(const Tools& tools, bool big) {
               !root->at("call_summary").at("calls").at(0).contains("candidate_exception_route"),
               root->dump());
       const bool separate = site.name != "indirect_bad" && site.name != "indirect_gap" &&
-                            site.name != "indirect_zero" && site.name != "indirect_overlap";
+                            site.name != "indirect_zero";
       Require(boundary.contains("candidate_handlers") == separate, root->dump());
       if (site.name == "indirect_last" || site.name == "indirect_jump") {
         const bool last = site.name == "indirect_last";
@@ -388,9 +419,13 @@ void ExceptionSites(const Tools& tools, bool big) {
         Require(layout.at("verified") == false &&
                 layout.contains(site.name.starts_with("key_b") ? "personality_va" : "personality_slot_va"),
                 root->dump());
-        if (site.name == "indirect_overlap")
-          Require(hint.at("landing_offset") == 4, root->dump());
-        else if (site.name == "indirect_gap")
+        if (site.name == "indirect_overlap") {
+          const auto& region = boundary.at("candidate_handlers");
+          Require(hint.at("landing_offset") == 4 && region.at("entry_offsets") == Json::array({4}) &&
+                  region.at("calls").size() == 1 && region.at("calls").at(0).at("byte_offset") == 4 &&
+                  region.at("shared_code").at(0).at("begin") == 4 &&
+                  region.at("shared_code").at(0).at("end") == 16, root->dump());
+        } else if (site.name == "indirect_gap")
           Require(hint.at("coverage") == "gap" && !hint.contains("landing_offset"), root->dump());
         else if (site.name == "indirect_zero")
           Require(hint.at("no_local_landing") == true && !hint.contains("landing_offset"), root->dump());

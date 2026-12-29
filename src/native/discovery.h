@@ -3,6 +3,7 @@
 
 #pragma once
 #include <map>
+#include <utility>
 
 #include "abcd/native/recover.h"
 
@@ -30,6 +31,12 @@ class DiscoveryGraph {
   // Collapse each gap to one empty layout delimiter. No edge can fall
   // through a gap, and all address calculations retain physical word IDs.
   void Compact(Flow& output, std::vector<std::size_t>& calls) {
+    Compact(output, calls, [](std::size_t, const Point&) {});
+  }
+
+  // Observe each physical location exactly once, before remapping edges.
+  template <class Observe>
+  void Compact(Flow& output, std::vector<std::size_t>& calls, Observe observe) {
     std::size_t previous = 0;
     auto& dense = output.graph;
     std::size_t slots = points_.size();
@@ -43,6 +50,7 @@ class DiscoveryGraph {
     for (auto& [word, point] : points_) {
       if (word > previous + 1) dense.emplace_back();
       previous = word;
+      observe(word, std::as_const(point));
       point.original_word = word;
       dense.push_back(std::move(point));
       // The source node is no longer used by propagation. Reuse its

@@ -830,6 +830,12 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
            "// Entry offsets:";
     for (auto entry : handlers->entries) out << " +" << entry;
     out << "\n";
+    if (!handlers->shared_code.empty()) {
+      out << "// Also reachable from ordinary entry, with independent input state:";
+      for (const auto& range : handlers->shared_code)
+        out << " [+" << range.begin << ", +" << range.end << ")";
+      out << "\n";
+    }
     for (const auto& stop : handlers->stops)
       out << "// Stop before +" << stop.offset << " (" << stop.reason << ")\n";
     out << "candidate_handlers(landing, s) {\n" << handlers->text << "}\n";
@@ -1573,6 +1579,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                               {"entry_offsets", handlers->entries},
                               {"instructions", handlers->instructions},
                               {"calls", Json::array()}, {"stops", Json::array()}};
+                    for (const auto& range : handlers->shared_code)
+                      region["shared_code"].push_back({{"begin", range.begin}, {"end", range.end}});
                     for (const auto& stop : handlers->stops)
                       region["stops"].push_back({{"byte_offset", stop.offset}, {"reason", stop.reason}});
                     for (const auto& call : handlers->calls) {
