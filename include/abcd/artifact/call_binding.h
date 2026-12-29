@@ -9,7 +9,7 @@
 #include "abcd/artifact/frontend.h"
 
 namespace abcd::artifact {
-// Export-local dependency schedule. Only previously rejected ordinary direct
+// Export-local dependency schedule. Only previously rejected exact local
 // callers participate. Never publish these adapters as image-wide summaries.
 class CheckedContinuations {
  public:

@@ -489,6 +489,9 @@ void CheckComposition(const string& cli, const string& image, bool reverse) {
   Examples examples{
       {"outer", save_link + "bl middle\nbl middle\n" + restore_link},
       {"middle", save_link + "bl inner\n" + restore_link},
+      {"via_register", save_link + "adr x9,inner\nblr x9\n" + restore_link},
+      {"via_link", save_link + "adr x30,middle\nblr x30\n" + restore_link},
+      {"ambiguous", save_link + "adr x9,inner\ncbz x0,1f\nadr x9,middle\n1: blr x9\n" + restore_link},
       {"inner", external},
       {"cycle", save_link + "bl inner\nbl cycle\n" + restore_link},
       {"opaque", save_link + "bl inner\nblr x8\n" + restore_link}};
@@ -500,8 +503,9 @@ void CheckComposition(const string& cli, const string& image, bool reverse) {
   Rows rows;
   for (const auto& row : manifest.at("entries"))
     rows.emplace(row.at("symbol").get<string>(), row);
-  Count(report, "checked_returns", 3);
-  for (const auto& [name, child] : std::map<string, string>{{"outer", "middle"}, {"middle", "inner"}}) {
+  Count(report, "checked_returns", 5);
+  for (const auto& [name, child] : std::map<string, string>{{"outer", "middle"}, {"middle", "inner"},
+          {"via_register", "inner"}, {"via_link", "middle"}}) {
     const auto& row = rows.at(name);
     const auto& checked = row.at("checked_return");
     const auto target = rows.at(child).at("checked_return").at("entry").get<string>();
@@ -513,7 +517,7 @@ void CheckComposition(const string& cli, const string& image, bool reverse) {
     Require(code.find(call) != string::npos && (code.find(call) != code.rfind(call)) == (name == "outer"),
             "wrong dynamic check count: " + code);
   }
-  for (auto name : {"cycle", "opaque"})
+  for (auto name : {"cycle", "opaque", "ambiguous"})
     Require(!rows.at(name).contains("checked_return"), rows.at(name).dump());
 }
 

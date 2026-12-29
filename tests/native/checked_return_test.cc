@@ -54,6 +54,17 @@ begin nested_checked
   ret
 finish nested_checked
 
+begin nested_indirect
+  sub sp,sp,#16
+  str x30,[sp,#8]
+  adr x30,conditional_write
+  blr x30
+  add x0,x0,#7
+  ldr x30,[sp,#8]
+  add sp,sp,#16
+  ret
+finish nested_indirect
+
 begin conditional_write
   save
   cbz x2,1f
@@ -264,7 +275,7 @@ bool same(const RegisterState& a, const RegisterState& b) {
 }
 
 int main() {
-  for (u64 address : {16ull, 96ull, 104ull, 120ull}) {
+  for (bool indirect : {false, true}) for (u64 address : {16ull, 96ull, 104ull, 120ull}) {
     for (int fault = -1; fault < 7; ++fault) {
       RegisterState initial;
       initial.x0 = address;
@@ -274,18 +285,18 @@ int main() {
       initial.x30 = 0x12345678;
       initial.fault = fault;
       auto expected = initial, actual = initial;
-      const auto want = outcome(expected, [](RegisterState& s) {
+      const auto want = outcome(expected, [indirect](RegisterState& s) {
         const auto saved = s.x30;
         s.sp -= 16;
         s.store_le<64>(s.sp + 8, saved, true, false);
-        s.x30 = nested_link;
+        s.x30 = indirect ? indirect_link : nested_link;
         if (!reference(s, false)) return false;
         s.x0 += 7;
         s.x30 = s.load_le<64>(s.sp + 8, true, false);
         s.sp += 16;
         return s.x30 == saved;
       });
-      if (outcome(actual, run_nested) != want || !same(expected, actual)) return 42;
+      if (outcome(actual, indirect ? run_indirect : run_nested) != want || !same(expected, actual)) return 42;
     }
   }
   for (bool alias : {false, true}) {
@@ -570,18 +581,21 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
     check("reload_argument", "run_reload");
     check("reload_call", "run_reload_call");
     check("reload_after_writer", "run_reload_after_writer");
-    const auto nested = slots.at("nested_checked");
-    const std::vector<std::size_t> children{slots.at("conditional_write")};
-    Require(std::holds_alternative<artifact::Failure>(backend.Recover(nested)) &&
-            !backend.RecoverChecked(nested), "missing adapter must block the continuation");
-    auto adapter = backend.RecoverChecked(nested, children);
-    Require(adapter && adapter->dependencies == children, "missing nested return check");
-    Require(std::holds_alternative<artifact::Failure>(backend.Recover(nested)) &&
-            !backend.RecoverChecked(nested), "guard escaped into strict or independent recovery");
-    if (!strict_first) {
-      const auto pc = std::get<artifact::VirtualAddress>(backend.Functions()[nested].start).value;
-      out << adapter->body.text << "\nconstexpr auto run_nested = checked_function_" << nested
-          << ";\nconstexpr u64 nested_link = " << pc + 12 << "ull;\n";
+    for (bool indirect : {false, true}) {
+      const auto nested = slots.at(indirect ? "nested_indirect" : "nested_checked");
+      const std::vector<std::size_t> children{slots.at("conditional_write")};
+      Require(std::holds_alternative<artifact::Failure>(backend.Recover(nested)) &&
+              !backend.RecoverChecked(nested), "missing adapter must block the continuation");
+      auto adapter = backend.RecoverChecked(nested, children);
+      Require(adapter && adapter->dependencies == children, "missing nested return check");
+      Require(std::holds_alternative<artifact::Failure>(backend.Recover(nested)) &&
+              !backend.RecoverChecked(nested), "guard escaped into strict or independent recovery");
+      if (!strict_first) {
+        const auto pc = std::get<artifact::VirtualAddress>(backend.Functions()[nested].start).value;
+        const auto name = indirect ? "indirect" : "nested";
+        out << adapter->body.text << "\nconstexpr auto run_" << name << " = checked_function_" << nested
+            << ";\nconstexpr u64 " << name << "_link = " << pc + (indirect ? 16 : 12) << "ull;\n";
+      }
     }
     for (const auto name : {"vector_save", "known_overlap", "ordered_write", "tail_writer",
                             "recursive_call"})

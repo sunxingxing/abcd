@@ -38,9 +38,11 @@ bool CheckedContinuations::Observe(std::size_t caller, const CallSummary& summar
   for (const auto& call : summary.calls) {
     if (!call.function || *call.function == caller || call.tail) return withdraw();
     const auto binding = native::ProjectBinding(call);
-    if (!binding || binding->source != ir::TargetSource::kDirect ||
-        binding->address != ir::AddressProof::kEncoded ||
-        !binding->ExactLocalEntry()) return withdraw();
+    if (!binding || !binding->ExactLocalEntry()) return withdraw();
+    // This is a scheduling hint. Recovery re-resolves the physical site.
+    if (binding->address != ir::AddressProof::kEncoded &&
+        !(binding->address == ir::AddressProof::kDataFlow && call.address &&
+          !call.image_relative)) return withdraw();
   }
   auto& ids = requests_[caller].callees;
   ids.clear();
@@ -1040,8 +1042,7 @@ static bool SupportsCheckedReturn(const Operation& op, bool dispatch) {
   const bool checked_tail = dispatch && op.op == Op::kTailCall &&
       (op.PlainDirectCall() || (op.register_target && !op.AuthenticatesTarget()));
   if ((LocalPath(op.op) == ir::NormalPath::kTerminal && !op.PlainReturn() && !checked_tail) ||
-      op.TransformsLink() || op.relocated_call || op.UnknownStorageEffect() ||
-      (op.register_target && !dispatch)) return false;
+      op.TransformsLink() || op.relocated_call || op.UnknownStorageEffect()) return false;
   if (!op.WritesMemory() || op.memory.stack) return true;
   // Dispatch bodies check the actual restored state even after a pair write.
   // Ordinary checked entries also need a separately modeled write footprint.
@@ -1761,7 +1762,15 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       // of such an edge requires a successful run-time return check.
       for (const auto& point : frame.flow.graph) {
         if (!point.operation) continue;
-        if (!SupportsCheckedReturn(*point.operation, false))
+        const auto& op = *point.operation;
+        // A register call may compose only after sealed SSA and exact image
+        // binding, with a checked adapter available for this very entry.
+        // No observed guard or provisional target can authorize this path.
+        if (!SupportsCheckedReturn(op, false) ||
+            (op.register_target &&
+             (op.op != Op::kCall || !point.target_observed || model_ != AddressModel::kFixed ||
+              frame.flow.has_register_jumps || frame.flow.has_authenticated_calls ||
+              !std::ranges::binary_search(checked->available, point.target))))
           return Failure{0, "unsupported_checked_control", Stage::kControl};
       }
     }
@@ -1964,9 +1973,10 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     caller.effects.state_calls.back().parameter_writes = ranges;
     return true;
   };
-  auto attach_leaf_writer = [](CallFrame& caller, std::size_t site) {
+  auto attach_leaf_writer = [](CallFrame& caller, std::size_t site, bool checked_child = false) {
     const auto& op = *caller.flow.graph[site].operation;
-    if (!caller.effects.return_checks || op.op != Op::kCall || !op.PlainDirectCall()) return false;
+    if (!caller.effects.return_checks || op.op != Op::kCall ||
+        (!op.PlainDirectCall() && !(checked_child && op.register_target))) return false;
     caller.effects.external_write_sites.push_back(site);
     caller.effects.private_writes = false;
     caller.effects.guarantees = {};
@@ -2002,7 +2012,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       }
       if (status == Summary::kUnproven) {
         if (current || !checked || !std::ranges::binary_search(checked->available, id) ||
-            !attach_leaf_writer(frame, site)) return {Step::kReject};
+            !attach_leaf_writer(frame, site, true)) return {Step::kReject};
         checked->dependencies.push_back(id);
         continue;
       }
