@@ -3656,8 +3656,19 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (value.count || value.first >= plan.size() || value.demand == Demand::kDead) continue;
       const auto& producer = *flow_.graph[value.first].operation;
       const auto& binding = plan[value.first];
-      if (binding.destination != slot.definition || producer.flags || !LocalInputs(producer, roles_))
+      if (binding.destination != slot.definition) continue;
+      // FlagOperands already separated the integer definition from the
+      // effect on flags. Keep that definition at the instruction, never
+      // replay a flag writer as a pure expression at the transfer.
+      if (producer.flags) {
+        if (!can_initialize()) continue;
+        auto& result = web(slot.definition);
+        if (result.storage == Storage::kState) result.storage = Storage::kMirrored;
+        name_input(binding.left);
+        name_input(binding.right);
         continue;
+      }
+      if (!LocalInputs(producer, roles_)) continue;
       const bool move = producer.RegisterMove(roles_.zero);
       // A direct normal-edge observation already supports prologue
       // storage across labels. Do not require an inline initializer.

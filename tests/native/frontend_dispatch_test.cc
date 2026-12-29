@@ -1781,6 +1781,7 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("cross_zero", "add x6,sp,#32\nstur x4,[x6,#-4]\nldr w5,[x6]\n"
                "ldur x8,[x6,#-4]\nblr x3\nret") +
       Function("interior", "ldr x6,[sp]\nstur w4,[x6,#-8]\nldur w8,[x6,#-8]\nblr x3\nret") +
+      Function("flag_transfer", "subs w0,w8,w9\nadcs w1,w10,w11\nands w2,w12,w13\nblr x4\nret") +
       Function("slot_copy", "blr x3\nldr w8,[sp,#12]\nstr w1,[x2]\nstr w8,[x4,#4]\nldr w8,[sp,#12]\nstr w8,[x4,#8]\nret") +
       Function("slot_clobber", "ldr w8,[sp,#12]\nblr x3\nstr w8,[x4,#4]\nret") +
       Function("slot_views", "str x0,[sp,#8]\nldr x8,[sp,#8]\nstr w1,[x8]\nblr x3\nldr x9,[sp,#8]\nldr w0,[x9,#4]\nret") +
@@ -3536,6 +3537,61 @@ int main() {
           captured_frame.find("base1_minus_8", frame_call) == string::npos, captured_frame);
   Require(read_view("cross_zero").find("base1_minus_4") == string::npos, read_view("cross_zero"));
   Require(read_view("interior").find("base1_minus_8.load_le(s)") != string::npos, read_view("interior"));
+  const auto flag_transfer = read_view("flag_transfer");
+  Write("flag_transfer.cc", R"(
+using u32 = unsigned;
+using u64 = unsigned long long;
+static unsigned step;
+struct State {
+  u64 x0=~0ull,x1=~0ull,x2=~0ull,x4=7,x8=0,x9=1,x10=0xffffffffu,x11=0,
+      x12=0x80000000u,x13=~0ull,x30=11;
+  bool n=false,z=false,c=false,v=false;
+};
+void sub_flags(State& s, u32 a, u32 b) {
+  if (step++ != 0 || a != u32(s.x8) || b != 1) throw 1;
+  s.c = a >= b;
+}
+u32 add_carry_flags(State& s, u32 a, u32 b, bool carry) {
+  if (step++ != 1 || carry != (s.x8 != 0) || a != 0xffffffffu || b) throw 2;
+  s.c = s.v = true;
+  return a + b + carry;
+}
+void logical_flags(State& s, u32 value) {
+  if (step++ != 2 || value != (s.x12 & s.x13)) throw 3;
+  s.n = value >> 31;
+  s.z = !value;
+  s.c = s.v = false;
+}
+State normal_return_of(u64 target, State s, unsigned site) {
+  if (target != 7 || site != 12 || step++ != 3 ||
+      s.x0 != u32(s.x8 - 1) || s.x1 != (s.x8 ? 0u : 0xffffffffu) ||
+      s.x2 != (s.x12 & s.x13) ||
+      s.n != bool(s.x2) || s.z != !s.x2 || s.c || s.v) throw 4;
+  s.x0 = 42;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (target != 11 || step++ != 4 || s.x0 != 42) throw 5;
+}
+void run(State s) {
+  unsigned site;
+)" + flag_transfer + R"(
+}
+int main() {
+  State s;
+  run(s);
+  if (step != 5) return 1;
+  step = 0;
+  s.x8 = 2;
+  s.x13 = 0;
+  run(s);
+  return step != 5;
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "flag_transfer.cc", "-o", "flag_transfer.o"});
+  RunChecked({compiler, "flag_transfer.o", "-o", "flag_transfer"});
+  RunChecked({"./flag_transfer"});
+
   const auto slot_copy = read_view("slot_copy");
   Require(slot_copy.find("sp_plus_12_read2") != string::npos &&
           slot_copy.find("sp_plus_12_read5") != string::npos, slot_copy);

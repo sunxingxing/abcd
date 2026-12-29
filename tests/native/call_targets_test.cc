@@ -64,6 +64,10 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("dynamic_merge", "cbz w1,1f\nmov w2,#7\nb 2f\n1: mov w2,#9\n2: mov x0,#8\nblr x3\nret") +
       Function("loaded_inputs", "ldr w8,[sp,#12]\nmov w9,#7\nmul w0,w8,w9\nstr w2,[sp,#12]\n"
                "ldr x8,[sp,#16]\nadd x1,x8,#4\nmov x8,#9\nblr x3\nblr x4\nret") +
+      Function("flags_input", "ldr w8,[x6]\nldr w9,[x7]\nsubs w2,w8,w9\nmov w0,#3\nblr x4\nret") +
+      Function("flags_carry", "adcs x1,x8,x9\nmov w0,#3\nblr x4\nret") +
+      Function("flags_mask", "ands w1,w8,w9\nmov w0,#3\nblr x4\nret") +
+      Function("flags_replace", "adds w1,w8,w9\nmov w1,#4\ncmp w8,w9\nmov w0,#3\nblr x4\nret") +
       Function("selected_input", "cmp w8,#0\ncsel w0,w9,w10,eq\ncmp w11,#1\nmov w1,#12\nblr x4\nret") +
       Function("carry_input", "cmp w8,#0\nadc w0,w9,w10\ncmp w11,#1\nmov w1,#12\nblr x4\nret") +
       Function("loaded_kill", "ldr w8,[sp,#12]\nmov w9,#7\nmul w0,w8,w9\nmov w0,#4\n"
@@ -237,6 +241,22 @@ void ReadingControl(const Tools& tools, bool big) {
           expired.find("[opaque], s, site=+12);\n") != string::npos &&
           expired_calls.front().at("pre_transfer_values").size() == 2 &&
           !expired_calls.back().contains("pre_transfer_values"), expired);
+  const auto flags_input = body("flags_input");
+  const auto& flags_edge = rows.at("flags_input").at("reading").at("calls").front();
+  Require(flags_input.find("reg[0]:32=3u, reg[2]:32=value3") != string::npos &&
+          flags_edge.at("pre_transfer_values").back().at("definition_offset") == 8 &&
+          !flags_edge.contains("input_origins") && !flags_edge.contains("entry_interface"), flags_input);
+  for (const auto* name : {"flags_carry", "flags_mask"}) {
+    const auto text = body(name);
+    const auto helper = text.find("add_carry_flags(") == string::npos ? "logical_flags(" : "add_carry_flags(";
+    const auto at = text.find(helper);
+    Require(at < text.find("normal_return_of(") && text.find(helper, at + 1) == string::npos &&
+            text.find("=value1", text.find("pre-transfer state only")) != string::npos, text);
+  }
+  const auto replaced_flags = body("flags_replace");
+  Require(replaced_flags.find("reg[0]:32=3u, reg[1]:32=4u") != string::npos &&
+          replaced_flags.find("add_flags(") < replaced_flags.find("sub_flags(") &&
+          replaced_flags.find("sub_flags(") < replaced_flags.find("normal_return_of("), replaced_flags);
   const auto loaded = body("loaded_inputs");
   const auto& loaded_calls = rows.at("loaded_inputs").at("reading").at("calls");
   Require(loaded.find("sp_plus_12_read1") != string::npos &&
