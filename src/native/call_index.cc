@@ -19,13 +19,17 @@
 #include "scalar_transfer.h"
 
 namespace abcd::artifact {
-void DescribeCandidateRoutes(
-    std::span<const ReadingCall> calls, const ExceptionLayout& layout,
-    const std::function<void(std::size_t, const ExceptionRoute*)>& visit) {
-  ir::ExceptionRouteCursor<ExceptionRoute> routes(layout.routes);
+const ExceptionRoute* ReadingRoutes::Find(std::size_t offset) const {
+  return ir::ExceptionRouteAt(routes, offset);
+}
+
+void ReadingRoutes::Visit(
+    std::span<const ReadingCall> calls,
+    const std::function<void(std::size_t, const ExceptionRoute*)>& visit) const {
+  ir::ExceptionRouteCursor<ExceptionRoute> cursor(routes);
   for (std::size_t i = 0; i < calls.size(); ++i) {
     const auto& call = calls[i];
-    if (!call.tail) visit(i, routes.Find(call.offset));
+    if (!call.tail) visit(i, cursor.Find(call.offset));
   }
 }
 
@@ -1571,7 +1575,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
     evidence.reading_strides = origins.entry_arrays;
     const auto& fn = functions_[index];
     if (!evidence.reading.empty() && summary.reading_omits_handlers &&
-        fn.exceptions && fn.exceptions->candidate && !evidence.reading_window) {
+        fn.exceptions && !evidence.reading_window) {
       evidence.candidate_handlers = detail::ReadLandings(
           fn, index, model_, functions_, target_, flow, summary, reading_, [&](const Flow& landing) {
             return DescribeCalls(index, landing, CallResolution::kProvisional);

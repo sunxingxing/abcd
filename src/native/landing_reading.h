@@ -20,7 +20,7 @@ inline void PlanReadingValues(const Flow& flow, const RegisterRoles& roles,
   PlanReadingElements(flow, roles, layout);
 }
 
-// Project only ordinary calls that actually have candidate landing offsets.
+// Project only ordinary calls that have landing offsets in the selected table.
 // Both views borrow the same code and address domain. Resolution can
 // rewrite transfers, PC operands and synthetic stops. Recover these from
 // their original word rather than propagating entry-dependent facts.
@@ -46,9 +46,10 @@ std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> ProjectLanding
       fn.code.size() > UINT64_MAX - address->value) return {};
 
   artifact::RecoveryEvidence::LandingReading result;
-  const auto& layout = *fn.exceptions->candidate;
+  const auto layout = artifact::ReadingRoutes::From(fn.exceptions.get());
+  if (!layout || !summary.decoded || !summary.reading_omits_handlers) return {};
   const artifact::ExceptionRoute* last = nullptr;
-  artifact::DescribeCandidateRoutes(summary, layout, [&](auto, const auto* route) {
+  layout->Visit(summary.calls, [&](auto, const auto* route) {
     if (!route || route == last) return;
     last = route;
     const auto offset = route->target;
@@ -95,7 +96,7 @@ std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> ProjectLanding
   // decodes each word once, so cycles in the metadata cannot cause replay.
   // A previously reached instruction can still be a new independent entry.
   if (expanded) {
-    ir::ExceptionRouteCursor<artifact::ExceptionRoute> routes(layout.routes);
+    ir::ExceptionRouteCursor<artifact::ExceptionRoute> routes(layout->routes);
     const auto initial = roots.size();
     for (std::size_t i = 0; i < sparse.calls.size(); ++i) {
       const auto site = sparse.calls[i];

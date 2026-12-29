@@ -1143,14 +1143,23 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
   return true;
 }
 
-void WriteCandidateRoutes(std::ostream& out, const Json& transfers, const Json& calls) {
+void WriteReadingRoutes(std::ostream& out, const Json& transfers, const Json& calls, bool verified) {
   for (std::size_t i = 0; i < calls.size(); ++i) {
     const auto& notes = calls.at(i);
-    const auto route = notes.find("candidate_exception_route");
-    if (route != notes.end() && route->contains("landing_offset"))
-      out << "// Call +" << transfers.at(i).at("byte_offset") << " has candidate landing +"
-          << route->at("landing_offset") << " (unverified table, function-relative bytes, "
+    const auto route = notes.find(verified ? "table_exception_route" : "candidate_exception_route");
+    if (route == notes.end()) continue;
+    if (verified && !route->contains("landing_offset")) {
+      out << "// Call +" << transfers.at(i).at("byte_offset")
+          << (route->contains("no_local_landing") ? " has no local landing in the table.\n"
+                                                  : " has no covering exception entry.\n");
+    } else if (route->contains("landing_offset"))
+      out << "// Call +" << transfers.at(i).at("byte_offset")
+          << (verified ? " has table landing +" : " has candidate landing +")
+          << route->at("landing_offset")
+          << (verified ? " (verified table, " : " (unverified table, ") << "function-relative bytes, "
           << "first action " << route->at("first_action").get_ref<const std::string&>() << ")"
+          << (route->contains("action_scope") && route->at("action_scope") == "handler_chain"
+                  ? " with handler selection pending" : "")
           << (route->contains("exception_specification")
                   ? " with an unverified exception specification.\n" : ".\n");
   }
@@ -1182,9 +1191,11 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
   if (reading.contains("exception_boundary"))
     out << "// Partial normal paths only. Stop on a throw or fault.\n"
            "// Handler selection, cleanup and resumption are not shown.\n";
-  if (reading.contains("exception_boundary") &&
-      reading.at("exception_boundary").contains("candidate_layout")) {
-    WriteCandidateRoutes(out, transfers, reading.at("calls"));
+  const bool verified_routes = reading.contains("exception_boundary") &&
+      reading.at("exception_boundary").contains("verified_layout");
+  if (verified_routes || (reading.contains("exception_boundary") &&
+                          reading.at("exception_boundary").contains("candidate_layout"))) {
+    WriteReadingRoutes(out, transfers, reading.at("calls"), verified_routes);
   }
   if (reading.contains("instruction_boundaries")) {
     for (const auto& stop : reading.at("instruction_boundaries")) {
@@ -1196,7 +1207,9 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
   if (!WriteProjection(out, entries, reading, transfers, body.text, body.origins, body.positions,
                        body.stack_writes)) return false;
   if (const auto& handlers = body.handlers) {
-    out << "\n// Separate candidate exception paths. No verified edge from the body above.\n"
+    out << (verified_routes
+            ? "\n// Separate landing paths. Table offsets verified, unwind state and handler execution unverified.\n"
+            : "\n// Separate candidate exception paths. No verified edge from the body above.\n") <<
            "// landing is a function-relative byte offset. State s is supplied after unwinding.\n"
            "// Calls continue only on normal return. Stop on any further throw or fault.\n"
            "// Entry offsets:";
@@ -1215,9 +1228,10 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
       else
         out << "// Stop before +" << stop.offset << " (" << stop.reason << ")\n";
     }
-    auto& region = reading.at("exception_boundary").at("candidate_handlers");
-    WriteCandidateRoutes(out, region.at("calls"), region.at("calls"));
-    out << "candidate_handlers(landing, s) {\n";
+    const auto* name = verified_routes ? "landing_paths" : "candidate_handlers";
+    auto& region = reading.at("exception_boundary").at(name);
+    WriteReadingRoutes(out, region.at("calls"), region.at("calls"), verified_routes);
+    out << name << "(landing, s) {\n";
     if (!WriteProjection(out, entries, region, region.at("calls"), handlers->text,
                          handlers->origins, handlers->positions, handlers->stack_writes)) return false;
     out << "}\n";
@@ -1272,8 +1286,10 @@ std::string_view ActionName(artifact::HandlerKind kind) {
 void DescribeHandler(Json& row, const artifact::ExceptionTable& table,
                      std::size_t offset) {
   using enum artifact::HandlerKind;
-  for (const auto& route : table.routes) {
-    if (offset < route.begin || offset >= route.end) continue;
+  const auto layout = artifact::ReadingRoutes::From(&table);
+  if (!layout || layout->candidate) return;
+  if (const auto* found = layout->Find(offset)) {
+    const auto& route = *found;
     Json chain = Json::array();
     for (auto id = route.action; id;) {
       const auto& item = table.actions[id - 1];
@@ -2089,14 +2105,17 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 auto& boundary = view["exception_boundary"];
                 boundary = {{"scope", "normal_paths_only"}, {"on_throw_or_fault", "stop"},
                             {"handlers", "not_projected"}};
-                if (f.exceptions && f.exceptions->candidate) {
-                  const auto& layout = *f.exceptions->candidate;
-                  boundary["candidate_layout"] = {
-                      {"verified", false},
-                      {layout.indirect ? "personality_slot_va" : "personality_va",
-                       layout.personality_address}};
+                if (const auto layout = artifact::ReadingRoutes::From(f.exceptions.get())) {
+                  if (const auto* candidate = layout->candidate) {
+                    boundary["candidate_layout"] = {
+                        {"verified", false},
+                        {candidate->indirect ? "personality_slot_va" : "personality_va",
+                         candidate->personality_address}};
+                  } else {
+                    boundary["verified_layout"] = {{"scope", "table_only"}, {"handlers_verified", false}};
+                  }
                   auto describe = [&](Json& edge, const artifact::ExceptionRoute* route) {
-                    auto& hint = edge["candidate_exception_route"];
+                    auto& hint = edge[layout->candidate ? "candidate_exception_route" : "table_exception_route"];
                     if (!route) {
                       hint = {{"coverage", "gap"}};
                       return;
@@ -2107,19 +2126,27 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                       return;
                     }
                     hint["landing_offset"] = route->target;
+                    if (route->action > layout->actions.size()) {
+                      hint["first_action"] = "unknown";
+                      return;
+                    }
+                    if (!layout->candidate)
+                      hint["action_scope"] = f.exceptions->RequiresMatching(*route)
+                          ? "handler_chain" : "cleanup_only";
                     if (!route->action) {
                       hint["first_action"] = "implicit_cleanup";
                       return;
                     }
-                    const auto& first = layout.actions.at(route->action - 1);
+                    const auto& first = layout->actions[route->action - 1];
                     hint["first_action"] = ActionName(first.kind);
                     if (first.has_specification) hint["exception_specification"] = "unverified";
                   };
-                  artifact::DescribeCandidateRoutes(summary, layout, [&](auto index, const auto* route) {
+                  layout->Visit(summary.calls, [&](auto index, const auto* route) {
                     describe(view.at("calls").at(index), route);
                   });
                   if (const auto& handlers = facts.candidate_handlers) {
-                    auto& region = boundary["candidate_handlers"];
+                    if (!layout->candidate) boundary["handlers"] = "separate_reading";
+                    auto& region = boundary[layout->candidate ? "candidate_handlers" : "landing_paths"];
                     region = {{"verified", false}, {"executable", false},
                               {"entry_offsets", handlers->entries},
                               {"instructions", handlers->instructions},
@@ -2133,7 +2160,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     }
                     auto& nested = region.at("calls");
                     for (const auto& call : handlers->calls) nested.push_back(describe_call(call));
-                    artifact::DescribeCandidateRoutes(handlers->calls, layout, [&](auto index, const auto* route) {
+                    layout->Visit(handlers->calls, [&](auto index, const auto* route) {
                       describe(nested.at(index), route);
                     });
                   }

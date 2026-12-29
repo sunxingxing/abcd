@@ -226,10 +226,11 @@ void ExceptionSpecifications(const Tools& tools, bool big) {
   }
 }
 
-void LandingPaths(const Tools& tools, bool big, bool nested) {
+void LandingPaths(const Tools& tools, bool big, bool nested, bool verified = false) {
   // Two entries share a call and a store. The loop targets the physical
   // second entry, not the selector. The final branch joins normal control.
-  const string path = string(big ? "landing-be" : "landing-le") + (nested ? "-nested" : "");
+  const string path = string(big ? "landing-be" : "landing-le") + (nested ? "-nested" : "") +
+                      (verified ? "-verified" : "");
   string program = R"asm(.text
 .global _start
 .type _start,%function
@@ -277,16 +278,21 @@ __gxx_personality_v0: ret
     program.replace(program.find("1,12,4,4"), 4, "1,32");
     program += ".byte 44,4,52,0,56,4,68,0,60,4,0,0,68,4,52,0,72,4,64,0\n";
   }
+  if (verified) {
+    const string key = ".cfi_b_key_frame\n";
+    program.erase(program.find(key), key.size());
+    program.insert(program.find("helper: ret") + 8, "ldr x0,[x0]\n");
+  }
   Build(path, program, path, big, true, false);
   const auto rows = Export(tools, path, path + "-out", 3);
   const auto root = std::find_if(rows.begin(), rows.end(), [](const Json& row) {
     return row.at("symbol") == "_start";
   });
-  Require(root != rows.end() && root->at("refused") == string(invalid) &&
+  Require(root != rows.end() && root->at("refused") == string(verified ? unverified : invalid) &&
           !root->contains("open_adapter") && !root->contains("source") &&
           root->at("recovery_level") == "partial", rows.dump());
   const auto& view = root->at("reading");
-  const auto& region = view.at("exception_boundary").at("candidate_handlers");
+  const auto& region = view.at("exception_boundary").at(verified ? "landing_paths" : "candidate_handlers");
   const auto& calls = region.at("calls");
   if (nested) {
     Require(view.at("calls").size() == 3 && root->at("call_summary").at("calls").size() == 3 &&
@@ -300,21 +306,25 @@ __gxx_personality_v0: ret
       Require(it != calls.end(), calls.dump());
       return *it;
     };
+    const auto* route_key = verified ? "table_exception_route" : "candidate_exception_route";
     Require(at(44).at("target_source") == "indirect" && at(44).at("target_evidence") == "unresolved" &&
-            at(44).at("candidate_exception_route").at("landing_offset") == 52 &&
+            at(44).at(route_key).at("landing_offset") == 52 &&
             at(56).at("transfer_resolution") == "exact" && at(56).at("target_source") == "direct" &&
-            at(56).at("candidate_exception_route").at("landing_offset") == 68 &&
-            at(60).at("candidate_exception_route").at("no_local_landing") == true &&
-            at(68).at("candidate_exception_route").at("landing_offset") == 52 &&
-            at(72).at("tail") == true && !at(72).contains("candidate_exception_route"), calls.dump());
+            at(56).at(route_key).at("landing_offset") == 68 &&
+            at(60).at(route_key).at("no_local_landing") == true &&
+            at(68).at(route_key).at("landing_offset") == 52 &&
+            at(72).at("tail") == true && !at(72).contains(route_key), calls.dump());
     Require(at(56).contains("input_origins") &&
             at(56).at("input_origins").at(0).at("definition_offset") == 52 &&
             at(68).contains("entry_interface") && !at(68).contains("input_origins") &&
             !at(44).contains("entry_interface"), calls.dump());
     const auto text = cli_fixture::Read(std::filesystem::path(path + "-out") /
                                         view.at("path").get<string>());
-    Require(text.find("Call +56 has candidate landing +68") != string::npos &&
-            text.find("Call +68 has candidate landing +52") != string::npos, text);
+    const string kind = verified ? "table" : "candidate";
+    Require(text.find("Call +56 has " + kind + " landing +68") != string::npos &&
+            text.find("Call +68 has " + kind + " landing +52") != string::npos, text);
+    if (verified)
+      Require(text.find("Call +60 has no local landing in the table") != string::npos, text);
     return;
   }
   Require(calls.at(0).at("candidate_exception_route").at("coverage") == "gap", calls.dump());
@@ -371,6 +381,7 @@ void ExceptionSites(const Tools& tools, bool big) {
   SharedLandingTarget(tools, big);
   LandingPaths(tools, big, false);
   LandingPaths(tools, big, true);
+  LandingPaths(tools, big, true, true);
   ExceptionSpecifications(tools, big);
   SharedLayout(tools, big);
   const Site cases[]{
@@ -530,20 +541,39 @@ void ExceptionSites(const Tools& tools, bool big) {
                   text.find("Call +4 has candidate landing +16") != string::npos, root->dump());
         }
       }
+    } else if (site.name == "gap") {
+      const auto& view = root->at("reading");
+      const auto& route = view.at("calls").at(0).at("table_exception_route");
+      Require(route.at("coverage") == "gap" && !route.contains("no_local_landing") &&
+              !view.at("exception_boundary").contains("landing_paths"), root->dump());
     } else if (site.name == "load" || site.name == "unknown" || site.name == "frame_missing") {
       // A rejected cleanup, missing frame or unknown personality cannot
       // turn the landing's copy of the epilogue into a second normal exit.
       const auto& view = root->at("reading");
       Require(root->at("recovery_level") == "partial" && !root->contains("open_adapter") &&
-              view.at("exception_boundary").at("handlers") == "not_projected" &&
+              !root->at("call_summary").at("calls").at(0).contains("table_exception_route") &&
               view.at("calls").size() == 1 && view.at("calls").at(0).at("byte_offset") == 4,
               root->dump());
       const auto text = cli_fixture::Read(std::filesystem::path(path + "-out") /
                                           view.at("path").get<string>());
       const auto resume = text.find("normal_return_of(");
       const auto end = text.find("return_to(");
-      Require(resume < end && end != string::npos && text.find("return_to(", end + 1) == string::npos,
-              text);
+      const auto& boundary = view.at("exception_boundary");
+      const auto section = text.find("landing_paths(landing, s)");
+      Require(resume < end && end < section && text.find("return_to(", end + 1) >= section, text);
+      if (site.name == "unknown") {
+        Require(section == string::npos && !boundary.contains("verified_layout") &&
+                !view.at("calls").at(0).contains("table_exception_route"), root->dump());
+      } else {
+        const auto& paths = boundary.at("landing_paths");
+        const auto& route = view.at("calls").at(0).at("table_exception_route");
+        Require(boundary.at("verified_layout").at("scope") == "table_only" &&
+                !boundary.contains("candidate_layout") && paths.at("entry_offsets") == Json::array({16}) &&
+                paths.at("executable") == false && paths.at("verified") == false &&
+                route.at("action_scope") == "cleanup_only" && route.at("landing_offset") == 16 &&
+                text.find("Call +4 has table landing +16") != string::npos &&
+                section != string::npos && text.find("return_to(", section) != string::npos, root->dump());
+      }
     }
     if (!site.reason.empty())
       Require(root->at("byte_offset") == (JoinedFrame(site.name) ? 16 : 4) && !root->contains("source"),

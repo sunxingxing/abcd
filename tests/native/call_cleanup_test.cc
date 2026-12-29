@@ -352,6 +352,10 @@ void Suite::Actions(const string& body) {
   const auto mixed = Export("mixed_handler", matched, handler);
   Require(mixed.Root().at("landing_offset") == 16 && mixed.Root().at("unconditional_selector") == 1,
           mixed.rows.dump());
+  const auto& view = mixed.Root().at("reading");
+  const auto& route = view.at("calls").at(0).at("table_exception_route");
+  Require(route.at("first_action") == "cleanup" && route.at("action_scope") == "handler_chain" &&
+          !mixed.Root().contains("open_adapter") && !mixed.Root().contains("source"), mixed.rows.dump());
   const Json cleanup_action{{"kind", "cleanup"}, {"selector", 0}};
   const Json catch_all{{"kind", "catch_all"}, {"selector", 1}};
   Require(mixed.Root().at("exception_actions") == Json::array({cleanup_action, catch_all}), mixed.rows.dump());

@@ -5,6 +5,8 @@
 
 #include <functional>
 #include <map>
+#include <optional>
+#include <span>
 
 #include "abcd/artifact/frontend.h"
 
@@ -34,18 +36,28 @@ struct BindingDescription {
 };
 BindingDescription DescribeBinding(const ReadingCall& call);
 
-// Visit only ordinary transfers in a partial reading. Null denotes a gap.
-// Returned routes borrow the image and cannot authorize exception handling.
-void DescribeCandidateRoutes(
-    std::span<const ReadingCall> calls, const ExceptionLayout& layout,
-    const std::function<void(std::size_t, const ExceptionRoute*)>& visit);
+// Borrow one image's immutable route and action arrays together. A table
+// proves metadata only, not the post-unwind state or executable handler.
+struct ReadingRoutes {
+  std::span<const ExceptionRoute> routes;
+  std::span<const ExceptionAction> actions;
+  const ExceptionLayout* candidate = nullptr;
 
-inline void DescribeCandidateRoutes(
-    const CallSummary& summary, const ExceptionLayout& layout,
-    const std::function<void(std::size_t, const ExceptionRoute*)>& visit) {
-  if (summary.decoded && summary.reading_omits_handlers)
-    DescribeCandidateRoutes(summary.calls, layout, visit);
-}
+  static std::optional<ReadingRoutes> From(const ExceptionTable* table) {
+    if (!table) return {};
+    if (table->verified) return ReadingRoutes{table->routes, table->actions};
+    if (const auto* layout = table->candidate.get())
+      return ReadingRoutes{layout->routes, layout->actions, layout};
+    return {};
+  }
+
+  // Look up one rejected site even when no reading view is available.
+  const ExceptionRoute* Find(std::size_t offset) const;
+
+  // Only ordinary calls have a local return address. Null denotes a gap.
+  void Visit(std::span<const ReadingCall> calls,
+             const std::function<void(std::size_t, const ExceptionRoute*)>& visit) const;
+};
 
 // Fold only adapters emitted into one immutable fixed-image dispatcher.
 // A miss is a handoff, not another module. A dispatchable entry without
