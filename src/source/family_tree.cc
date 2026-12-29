@@ -2719,7 +2719,7 @@ class FamilyTrees {
           continue;
         }
         attempt(DefaultBody::BuildLengthMarker(values.graph, parameters, length,
-            retained ? &*retained : nullptr));
+            retained ? &*retained : nullptr, (i == 0 ? *root : *member.context).ClassContext()));
 
         if (!projected) {
           timing.Finish();

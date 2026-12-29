@@ -48,6 +48,27 @@ overlapping/ranged writes, unknown access failure, zero/many parameters,
 200/201 scaling, rest exclusion, neutral defaults, strict arguments, normalized async,
 constructor retries, nested shadowing, metadata-free names and budget limits.
 
+## Strict class methods and reflected length
+
+1. Representation. Creation metadata specifies observable function length.
+   A surviving test against undefined is evidence about body evaluation,
+   not a necessary condition for shorter reflected length. Keep every
+   formal and use one inert `= void 0` at the declared length. Truncating
+   the list would lose reads of later arguments. Moving an unproved body
+   default would change the order of evaluation.
+2. Ownership. The family passes its resolved class context to the existing
+   normal default projection. Only an ordinary strict method with matching
+   length and frame count, no live rest operation and a shorter declared
+   length can use this additional proof. Class strictness already makes
+   arguments unmapped. The marker has no name reads or side effects.
+   No owner pointer escapes construction. Keep the original revision check,
+   residual graph, cell analysis, signature validation and ABI census.
+3. Counterexamples. A bare arity gap outside this contract is insufficient.
+   A null comparison or an undefined comparison on a different ordinal
+   cannot stand in for the original undefined test. Constructors, accessors,
+   generators and rest owners keep their existing checks. Exercise both the
+   raw parameter plan and class preparation through printed source.
+
 ## Neutral Defaults
 
 The callable owner already represents a non-rest length mismatch with one

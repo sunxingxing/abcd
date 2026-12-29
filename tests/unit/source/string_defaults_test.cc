@@ -67,6 +67,18 @@ ValueProgram Chain(std::uint32_t count) {
   CHECK(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(g)));
   return g;
 }
+void MarkerNeedsEvidence() {
+  auto graph = Chain(2);
+  const auto parameters = std::get<ParameterPlan>(BuildParameterPlan(graph, 2));
+  CHECK(std::holds_alternative<DefaultBody>(DefaultBody::BuildLengthMarker(graph, parameters, 0)));
+  // Testing null on the first formal and undefined on the second does not
+  // certify an arity of zero without an independent class-method owner.
+  graph.uses[1].operand = SpecialValue::kNull;
+  CHECK(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(graph)));
+  CHECK(std::get<DefaultBodyError>(DefaultBody::BuildLengthMarker(graph, parameters, 0)) ==
+        DefaultBodyError::kShape);
+  CHECK(std::holds_alternative<DefaultBody>(DefaultBody::BuildLengthMarker(graph, parameters, 1)));
+}
 void Signature() {
   const auto original=Chain(2);
   const auto parameters=std::get<ParameterPlan>(BuildParameterPlan(original,2));
@@ -134,4 +146,4 @@ void Run(std::uint32_t count) {
   CHECK(std::holds_alternative<DefaultValueProof>(DefaultValueProof::Build(g,parameters,candidates,0)));
 }
 }
-int main(){Signature();for(auto n:{2U,200U,201U,400U,800U})Run(n);}
+int main(){MarkerNeedsEvidence();Signature();for(auto n:{2U,200U,201U,400U,800U})Run(n);}
