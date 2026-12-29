@@ -1286,10 +1286,14 @@ std::string_view ActionName(artifact::HandlerKind kind) {
 struct SelectionProgram {
   std::string normal, landing;
   std::size_t sites = 0;
+  bool image_relative = false;
+  bool conflicting = false;
 
   void Include(const artifact::ReadingCall& call, const artifact::ExceptionRoute* route,
                bool from_landing) {
     if (!route) return;
+    if (sites && image_relative != call.image_relative) conflicting = true;
+    image_relative = call.image_relative;
     auto& cases = from_landing ? landing : normal;
     cases += "    case " + std::to_string(call.offset) + "ull: return ExceptionTable::SelectVerified(actions, " +
              std::to_string(route->target) + "ull, " + std::to_string(route->action) + ", match, forced);\n";
@@ -1301,7 +1305,7 @@ struct SelectionProgram {
         "// Include abcd/artifact/image.h before this function.\n"
         "// Body returning abcd::artifact::ExceptionSelection for a language unwind.\n"
         "// Inputs: uint64_t call_offset, bool from_landing, bool forced, match(action) -> optional<bool>.\n"
-        "// Addresses are linked image coordinates. The host binds the image and resolves type slots.\n"
+        "// Use ExceptionTypeBinding::Resolve with the same load instance and a target slot reader.\n"
         "// Selection only. Do not enter a handler without a separate frame and execution proof.\n"
         "  using namespace abcd::artifact;\n";
     if (actions.empty()) {
@@ -2218,7 +2222,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                       describe(nested.at(index), route);
                     });
                   }
-                  if (selection.sites) {
+                  if (selection.sites && !selection.conflicting) {
                     const auto program = selection.Render(layout->actions);
                     const auto path = id + ".exception-selection.inc";
                     if (program.empty() || !Write(*output / path, program)) return fail("write_exception_selection");
@@ -2226,6 +2230,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                         {"path", path}, {"scope", "language_unwind_table_only"},
                         {"header", "abcd/artifact/image.h"}, {"sites_by_projection", selection.sites},
                         {"offset", "function_relative_call_instruction"}, {"type_addresses", "linked_image"},
+                        {"address_model", selection.image_relative ? "rebased" : "fixed"},
+                        {"type_resolver", "abcd::artifact::ExceptionTypeBinding::Resolve"},
                         {"requires", {"same_image", "runtime_type_match", "runtime_slot_resolution"}},
                         {"unknown_type", "stop_selection"}, {"executes_handler", false}};
                   }

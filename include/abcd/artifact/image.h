@@ -83,6 +83,24 @@ struct ExceptionAction {
   // list offset, never a type index or an executable catch selector.
   bool has_specification = false;
 };
+// One host-confirmed load instance. Only the linked reference is rebased.
+// A slot reader returns an already relocated pointer in target coordinates.
+struct ExceptionTypeBinding {
+  bool image_relative;
+  std::optional<std::uint64_t> load_bias;
+
+  template <class ReadSlot>
+  std::optional<std::uint64_t> Resolve(const ExceptionAction& action, ReadSlot&& read) const {
+    if (!load_bias || (!image_relative && *load_bias) || !action.address ||
+        action.address > UINT64_MAX - *load_bias) return {};
+    const auto address = action.address + *load_bias;
+    if (action.kind == HandlerKind::kDirect) return address;
+    if (action.kind != HandlerKind::kIndirect) return {};
+    const std::optional<std::uint64_t> pointer = read(address);
+    if (!pointer || !*pointer) return {};
+    return pointer;
+  }
+};
 enum class ExceptionDecision { kPropagate, kCleanup, kCatch, kUnknown };
 struct ExceptionSelection {
   ExceptionDecision decision;

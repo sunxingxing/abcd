@@ -285,6 +285,34 @@ int main() {
     table.actions.back().next = 4;
     CHECK(table.Select(route, match).decision == kUnknown);
     CHECK(queries == 5);
+    const auto& direct = table.actions[1];
+    const auto& slot = table.actions.back();
+    unsigned reads = 0;
+    std::optional<std::uint64_t> pointer;
+    auto read = [&](std::uint64_t address) {
+      CHECK(address == 4352);
+      ++reads;
+      return pointer;
+    };
+    ExceptionTypeBinding binding{true, 4096};
+    CHECK(binding.Resolve(direct, read) == 4224);
+    CHECK(!binding.Resolve(table.actions.front(), read));
+    CHECK(!binding.Resolve(slot, read));
+    pointer = 0;
+    CHECK(!binding.Resolve(slot, read));
+    pointer = 64;
+    CHECK(binding.Resolve(slot, read) == 64);
+    pointer = 96;
+    CHECK(binding.Resolve(slot, read) == 96);
+    binding.load_bias = UINT64_MAX - 255;
+    CHECK(!binding.Resolve(slot, read));
+    binding.load_bias.reset();
+    CHECK(!binding.Resolve(slot, read));
+    binding = {false, 4096};
+    CHECK(!binding.Resolve(slot, read));
+    binding.load_bias = 0;
+    CHECK(binding.Resolve(direct, read) == 128);
+    CHECK(reads == 4);
   }
   auto bytes = Object(false);
   CHECK(!SelectFrontend({}));

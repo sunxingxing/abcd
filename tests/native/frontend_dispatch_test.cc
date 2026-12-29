@@ -90,8 +90,8 @@ Entries PartialExport(const string& cli, const string& image, const string& outp
 
 void ExceptionSelection(const string& cli, const string& compiler, const string& include) {
   for (bool slot : {false, true}) {
-    const string stem = slot ? "select_slot" : "select_direct";
-    Assemble(stem, Function("covered", R"asm(.cfi_startproc
+    const string object = slot ? "select_slot" : "select_direct";
+    Assemble(object, Function("covered", R"asm(.cfi_startproc
 .cfi_personality 0x1b,__gxx_personality_v0
 .cfi_lsda 0x1b,.Ltable
 blr x3
@@ -102,7 +102,7 @@ ret
 blr x7
 ret
 .cfi_endproc)asm") + Function("__gxx_personality_v0", "ret") +
-        ".data\n.balign 8\n.Ldescriptor: .xword 0\n.Lslot: .xword .Ldescriptor\n"
+        ".hidden __gxx_personality_v0\n.data\n.balign 8\n.Ldescriptor: .xword 0\n.Lslot: .xword .Ldescriptor\n"
         ".section .gcc_except_table,\"a\",%progbits\n.Ltable: .byte 255," +
         (slot ? "155" : "27") + R"asm(
 .uleb128 .Ltypes-.Lpayload
@@ -110,25 +110,40 @@ ret
 .byte 1,1,2,0
 .word 0
 .word )asm" + (slot ? ".Lslot" : ".Ldescriptor") + " - .\n.Ltypes:\n");
-    RunChecked({"aarch64-linux-gnu-ld","-e","covered",stem+".o","-o",stem});
-    const auto rows = PartialExport(cli, stem, stem+"-out");
-    const auto& row = rows.at("covered");
-    const auto& boundary = row.at("reading").at("exception_boundary");
-    Require(boundary.contains("selection") && !row.contains("source") &&
-            row.at("semantic_verification").at("strict") == false, row.dump());
-    const auto& selection = boundary.at("selection");
-    Require(selection.at("sites_by_projection") == 4 && selection.at("executes_handler") == false,
-            row.dump());
-    const auto program = Read(fs::path(stem+"-out") / selection.at("path").get<string>());
-    Write(stem+".cc", "#include \"abcd/artifact/image.h\"\n#include <cassert>\n"
-          "using namespace abcd::artifact;\nconstexpr HandlerKind expected=HandlerKind::" +
-          string(slot ? "kIndirect" : "kDirect") + R"cpp(;
-unsigned queries=0;
+    RunChecked({"aarch64-linux-gnu-ld","-e","covered",object+".o","-o",object});
+    RunChecked({"aarch64-linux-gnu-ld","-shared",object+".o","-o",object+".so"});
+    for (bool loaded : {false, true}) {
+      const string stem = loaded ? object+".so" : object;
+      const auto rows = PartialExport(cli, stem, stem+"-out");
+      const auto& row = rows.at("covered");
+      const auto& boundary = row.at("reading").at("exception_boundary");
+      Require(boundary.contains("selection") && !row.contains("source") &&
+              row.at("semantic_verification").at("strict") == false, row.dump());
+      const auto& selection = boundary.at("selection");
+      Require(selection.at("address_model") == (loaded ? "rebased" : "fixed") &&
+              selection.contains("type_resolver") && selection.at("sites_by_projection") == 4 && selection.at("executes_handler") == false,
+              row.dump());
+      const auto program = Read(fs::path(stem+"-out") / selection.at("path").get<string>());
+      Write(stem+".cc", "#include \"abcd/artifact/image.h\"\n#include <cassert>\n"
+            "using namespace abcd::artifact;\nconstexpr HandlerKind expected=HandlerKind::" +
+            string(slot ? "kIndirect" : "kDirect") + ";\nconstexpr bool loaded=" +
+            (loaded ? "true" : "false") + R"cpp(;
+unsigned queries=0, reads=0;
 std::optional<bool> answer;
+std::optional<std::uint64_t> pointer=55;
 ExceptionSelection choose(unsigned call_offset,bool from_landing=false,bool forced=false) {
   auto match = [](const ExceptionAction& action) {
     assert(action.kind==expected && action.selector==1 && action.address);
     ++queries;
+    constexpr auto bias = loaded ? 0x100000ull : 0ull;
+    const ExceptionTypeBinding binding{loaded, bias};
+    auto descriptor=binding.Resolve(action, [&](std::uint64_t address) {
+      assert(address==action.address+bias);
+      ++reads;
+      return pointer;
+    });
+    if (!descriptor) return std::optional<bool>{};
+    assert(*descriptor==(expected==HandlerKind::kDirect ? action.address+bias : 55));
     return answer;
   };
 )cpp" + program + R"cpp(
@@ -149,11 +164,18 @@ int main() {
   assert(choose(8).decision==kPropagate && choose(12).decision==kUnknown);
   assert(choose(1).decision==kUnknown && choose(20).decision==kUnknown);
   assert(choose(0,true).decision==kUnknown && queries==4);
+  assert(reads==(expected==HandlerKind::kIndirect ? 4u : 0u));
+  if (expected==HandlerKind::kIndirect) {
+    pointer.reset();
+    answer=false;
+    assert(choose(0).decision==kUnknown && reads==5);
+  }
 }
 )cpp");
-    RunChecked({"ccache",compiler,"-std=c++20","-UNDEBUG","-I",include,"-c",stem+".cc","-o",stem+"-host.o"});
-    RunChecked({compiler,stem+"-host.o","-o",stem+"-host"});
-    RunChecked({"./"+stem+"-host"});
+      RunChecked({"ccache",compiler,"-std=c++20","-UNDEBUG","-I",include,"-c",stem+".cc","-o",stem+"-host.o"});
+      RunChecked({compiler,stem+"-host.o","-o",stem+"-host"});
+      RunChecked({"./"+stem+"-host"});
+    }
   }
 }
 
