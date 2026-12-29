@@ -64,7 +64,7 @@ struct RegisterFacts {
   enum class Purpose {
     kStackIndex, kCallTarget, kFrameBase, kUnwindFrame, kAddressIndex, kLinkSite, kForwardedAddress,
     kFrameArgument, kStoredInput, kDerivedArgument, kForwardedWord, kAddressUpdate, kEntryTarget,
-    kCodeArgument, kPointerSlot, kPointerIndex, kPointerTable, kCallbackInput,
+    kCodeArgument, kPointerSlot, kPointerIndex, kPointerTable, kCallbackInput, kTargetLoad,
     kEnvironmentConstant, kEnvironmentInput, kStopConstant, kForwardedConstant
   };
   struct Read {

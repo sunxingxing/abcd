@@ -5309,6 +5309,13 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
              Function("shifted", "add x9,x3,#4\nbr x9") +
              Function("narrow", "mov w9,w3\nbr x9") +
              Function("loaded", "ldr x9,[x3]\nbr x9") +
+             Function("table", "ldr x9,[x3,x2,lsl #3]\nmov x10,x9\nmov x3,x0\nbr x10") +
+             Function("indexed", "ldr x9,[x3,w1,sxtw #3]\nblr x9\nret") +
+             Function("joined", "ldr x9,[x3,#16]\ncbz x0,1f\nmov x10,x9\nb 2f\n1: mov x10,x9\n2: br x10") +
+             Function("distinct", "cbz x0,1f\nldr x9,[x3]\nb 2f\n1: ldr x9,[x3]\n2: br x9") +
+             Function("truncated", "ldr x9,[x3]\nmov w9,w9\nbr x9") +
+             Function("prior", "ldr x9,[x3]\nstr x0,[x3]\nbr x9") +
+             Function("overwritten", "ldr x9,[x3]\nmov x9,x0\nbr x9") +
              Function("lost", "sub sp,sp,#16\nstr x2,[sp,#8]\nstrb w3,[sp,#9]\nldr x9,[sp,#8]\nbr x9") +
              Function("normal", "add x0,x0,#2\nret") +
              Function("unsafe_prefix", "mov x18,x1\nblr x2\nret") +
@@ -5341,7 +5348,7 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
       }
     }
     Require(!entries.at("tail").contains("reading"), "unknown jump became a call");
-    Require(manifest.at("entry_regions") == 15 && manifest.at("written") == 2,
+    Require(manifest.at("entry_regions") == 22 && manifest.at("written") == 2,
             "partial entry counted as complete " + manifest.dump());
     auto region = [&](const string& name, Json exits, unsigned count) {
       const auto& row = entries.at(name);
@@ -5391,6 +5398,27 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
     for (const auto* name : {"conflict", "shifted", "narrow", "loaded", "lost", "zero_alias"})
       Require(!transfers(name)[0].contains("target_entry_register"),
               string(name) + " spurious callback origin");
+    for (const auto* name : {"loaded", "table", "indexed", "joined", "prior"}) {
+      const auto& stop = transfers(name).at(0);
+      const auto& load = stop.at("target_load");
+      Require(!stop.contains("target_entry_register") && !stop.contains("target_va") &&
+                  load.at("byte_offset") == 0 && load.at("bits") == 64 &&
+                  load.at("base_register") == 3, stop.dump());
+    }
+    const auto& table = transfers("table")[0];
+    Require(table.at("target_register") == 10 &&
+                table.at("target_load").at("index") ==
+                    Json{{"register", 2}, {"width", 64}, {"signed", false}, {"scale", 8}},
+            table.dump());
+    const auto& signed_index = transfers("indexed")[0].at("target_load").at("index");
+    Require(signed_index.at("signed") == true && signed_index.at("width") == 32 &&
+                signed_index.at("register") == 1, signed_index.dump());
+    Require(transfers("joined")[0].at("target_load").at("displacement") == 16,
+            "lost field displacement");
+    for (const auto* name : {"distinct", "truncated", "overwritten", "narrow", "lost"})
+      Require(!transfers(name)[0].contains("target_load"), string(name) + " false load identity");
+    const auto loaded = region("table", {12}, 3);
+    Require(loaded.find("loaded at +0 from [reg3 + u64(reg2) * 8]") != string::npos, loaded);
     const auto& linked = transfers("later_abi").at(0);
     const auto delta = entries.at("helper").at("va").get<std::int64_t>() -
                        entries.at("later_abi").at("va").get<std::int64_t>() - 4;

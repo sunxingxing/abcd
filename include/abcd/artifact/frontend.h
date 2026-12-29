@@ -572,11 +572,22 @@ struct RelativeDestination {
   std::int64_t displacement;
   std::optional<VirtualAddress> address;
 };
+// A reaching definition at a particular guest read. These are physical
+// registers before the load, not function arguments or current values.
+struct TargetLoad {
+  std::size_t offset;
+  std::int64_t displacement;
+  std::uint8_t base;
+  std::uint8_t index = 0, index_width = 0, scale = 0;
+  bool index_signed = false;
+  bool operator==(const TargetLoad&) const = default;
+};
 struct RegisterDestination {
   unsigned number;
   bool authenticated;
   // Full-width identity at the stop, not an address or a callable proof.
   std::optional<unsigned> entry_register{};
+  std::optional<TargetLoad> load{};
 };
 struct SupervisorDestination {
   std::uint64_t immediate;

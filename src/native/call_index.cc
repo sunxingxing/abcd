@@ -807,8 +807,20 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
       }
       auto* reg = std::get_if<artifact::RegisterDestination>(&stop.destination);
       if (!reg || reg->authenticated) continue;
-      if (const auto origin = facts.At(stop.offset / 4, RegisterFacts::Purpose::kEntryTarget))
+      if (const auto origin = facts.At(stop.offset / 4, RegisterFacts::Purpose::kEntryTarget)) {
         reg->entry_register = static_cast<unsigned>(*origin);
+      } else if (const auto site = facts.At(stop.offset / 4, RegisterFacts::Purpose::kTargetLoad)) {
+        const auto& point = flow.graph[*site];
+        const auto& op = *point.operation;
+        auto& load = reg->load.emplace(artifact::TargetLoad{
+            point.Word(*site) * 4, op.AccessDisplacement(), static_cast<std::uint8_t>(op.left)});
+        if (op.memory.Indexed() && op.right != target_.roles.zero) {
+          load.index = static_cast<std::uint8_t>(op.right);
+          load.index_width = op.right_extension.width;
+          load.index_signed = op.right_extension.sign;
+          load.scale = static_cast<std::uint8_t>(1u << op.distance);
+        }
+      }
     }
   }
   auto result = solve_(flow, target_, effects);

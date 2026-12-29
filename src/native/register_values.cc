@@ -987,6 +987,15 @@ class RegisterValues {
         }
         continue;
       }
+      if (read.purpose == Purpose::kEntryTarget && fact.kind == Kind::kUnknown) {
+        const auto definition = unique(origins.Origin(read.value));
+        if (definition != absent) {
+          const auto site = values_[definition].site;
+          if (PlainPointerRead(*flow_.graph[site].operation))
+            result.reads.push_back({read.instruction, site, Purpose::kTargetLoad});
+        }
+        continue;
+      }
       if (read.purpose == Purpose::kCallTarget && fact.kind == Kind::kInput &&
           !fact.bits && !fact.index && fact.origin < roles_.size) {
         // This is the incoming value, not an address in the call domain.
@@ -1220,6 +1229,7 @@ class RegisterValues {
     for (const auto& point : flow_.graph) {
       if (!point.operation) continue;
       const auto& op = *point.operation;
+      if (op.op == Op::kRegionExit && op.register_target) entry_targets_ = true;
       if (PointerLoad(op)) {
         dependencies[op.dst].Add(op.left);
         if (op.memory.Indexed() && op.right != roles_.zero) dependencies[op.dst].Add(op.right);
@@ -1394,7 +1404,11 @@ class RegisterValues {
   }
 
   bool PointerLoad(const Operation& op) const {
-    return calls_ && calls_->collect_arguments && op.op == Op::kLoad &&
+    return calls_ && calls_->collect_arguments && PlainPointerRead(op);
+  }
+
+  bool PlainPointerRead(const Operation& op) const {
+    return op.op == Op::kLoad &&
            op.PlainFieldTransfer() && !op.memory.register_post_index &&
            (op.memory.mode == AddressMode::kOffset ||
             (op.memory.mode == AddressMode::kRegisterOffset && op.distance == 3 &&
@@ -1824,6 +1838,12 @@ class RegisterValues {
           reads_.push_back({i, ReadValue(block, op.left), Purpose::kPointerSlot});
           if (op.memory.Indexed())
             reads_.push_back({i, ReadValue(block, op.right), Purpose::kPointerIndex});
+          Slot(block, op.dst) = Define({0, Kind::kUnknown}, i);
+          return;
+        }
+        // Retain definition identity without asserting a memory value or
+        // adding the base and index to the register demand closure.
+        if (entry_targets_ && PlainPointerRead(op) && tracked_.Has(op.dst)) {
           Slot(block, op.dst) = Define({0, Kind::kUnknown}, i);
           return;
         }
@@ -2560,6 +2580,7 @@ class RegisterValues {
   std::pmr::vector<artifact::AddressIndex> terms_{&memory_};
   bool cross_spills_ = false;
   bool target_spills_ = false;
+  bool entry_targets_ = false;
   detail::FrameDefinitions local_spills_{memory_};
   std::pmr::vector<SpillEvent> spill_events_{&memory_};
   std::pmr::vector<ReloadSite> frame_reloads_{&memory_};

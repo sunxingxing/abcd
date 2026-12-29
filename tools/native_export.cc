@@ -1358,11 +1358,33 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                       if (window) header += " to linked VA " + std::to_string(direct->address->value);
                     }
                   } else {
-                    const auto reg = std::get<artifact::RegisterDestination>(stop.destination);
+                    const auto& reg = std::get<artifact::RegisterDestination>(stop.destination);
                     item["target_register"] = reg.number;
                     if (reg.entry_register) item["target_entry_register"] = *reg.entry_register;
                     item["requires_authentication"] = reg.authenticated;
                     if (window) header += " via register " + std::to_string(reg.number);
+                    if (reg.load) {
+                      const auto& load = *reg.load;
+                      Json origin{{"byte_offset", load.offset}, {"base_register", load.base},
+                                  {"displacement", load.displacement}, {"bits", 64}};
+                      if (!window)
+                        header += "// +" + std::to_string(stop.offset) + (call ? " call" : " jump") +
+                                  " via register " + std::to_string(reg.number);
+                      header += " uses the value loaded at +" + std::to_string(load.offset) +
+                                " from [reg" + std::to_string(load.base);
+                      if (load.displacement)
+                        header += (load.displacement > 0 ? " + " : " ") + std::to_string(load.displacement);
+                      if (load.index_width) {
+                        origin["index"] = {{"register", load.index}, {"width", load.index_width},
+                                           {"signed", load.index_signed}, {"scale", load.scale}};
+                        header += " + " + std::string(load.index_signed ? "i" : "u") +
+                                  std::to_string(load.index_width) + "(reg" + std::to_string(load.index) +
+                                  ") * " + std::to_string(load.scale);
+                      }
+                      header += "]";
+                      if (!window) header += "\n";
+                      item["target_load"] = std::move(origin);
+                    }
                   }
                   if (window) header += "\n";
                   transfers.push_back(std::move(item));
