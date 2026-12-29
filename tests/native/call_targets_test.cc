@@ -79,6 +79,9 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("below_stack", "sub x0,sp,#16\nbl open_base\nret") +
       Function("stack_pair", "blr x5\nadd x1,sp,#32\nadd x2,sp,#48\nbl copy_fields\nret") +
       Function("stack_reader", "blr x6\nadd x2,sp,#32\nbl address_reader\nret") +
+      Function("loaded_target", "ldr x9,[x0,#8]\nblr x9\nret") +
+      Function("loaded_data", "ldr x9,[x0,#8]\nmov x1,x9\nblr x3\nret") +
+      Function("loaded_replaced", "ldr x9,[x0,#8]\nmov x9,x1\nblr x9\nret") +
       Function("single_fixed", "ldr w8,[x0,#12]\nstrh w8,[x1,#2]\nblr x3\nret") +
       Function("stack_fixed", "sub x1,sp,#16\nadd x0,sp,#32\nbl single_fixed\nret") +
       Function("fixed_index", "ldur x8,[x0,#-8]\nstr w8,[x0,x2,lsl #2]\nblr x3\nret") +
@@ -255,6 +258,13 @@ void ReadingControl(const Tools& tools, bool big) {
   }
   for (auto name : {"pair_conflict", "pair_writeback"})
     Require(body(name).find("EntryRecord") == string::npos, body(name));
+  for (auto name : {"loaded_target", "loaded_data", "loaded_replaced"}) {
+    const auto& access = rows.at(name).at("reading").at("entry_bases").front().at("fixed_access");
+    Require(access.at("bits") == 64 && access.at("displacement") == 8 &&
+            access.at("read") && !access.at("write") &&
+            (access.contains("uses") && access.at("uses").value("address", false)) ==
+                (string(name) == "loaded_target"), string(name) + access.dump() + body(name));
+  }
   const auto& fixed = rows.at("single_fixed").at("reading").at("entry_bases");
   Require(fixed.size() == 2 && !fixed.front().contains("members") &&
           fixed.front().at("fixed_access") == Json{{"bits", 32}, {"displacement", 12},

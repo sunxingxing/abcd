@@ -3428,6 +3428,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   }
   const bool mirror_leaf = state_leaf && (!computation || (inputs & ~convention.inputs));
   bool indexed_entry = false;
+  std::uint32_t seen_fields = 0;
+  std::array<Id, 32> fixed_sites;
   if (layout && !layout->reading_calls.empty()) {
     // The first external operand of a block-zero Phi is the entry
     // value. Every other unknown (including a call kill) is a veto.
@@ -3501,8 +3503,6 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     // applies equally to a register-relative field and an SP slot.
     // Use the reaching definition at the base read, never the last store
     // to this displacement. Opaque calls have already killed old values.
-    std::uint32_t seen_fields = 0;
-    std::array<Id, 32> fixed_sites;
     for (const auto site : projection.local_base_sites) {
       // A joined base can still have a unique index. Validate each
       // operand independently before resolving the base's storage.
@@ -3581,21 +3581,6 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (group.storage == Storage::kState) group.storage = Storage::kMirrored;
       plan[source].repeated_address |= plan[source].loaded_address;
       plan[source].loaded_address = true;
-    }
-    // Keep exactly one plain fixed observation independently of indexed
-    // accesses. Never salvage one lane of a pair or a rejected record.
-    if (origins) {
-      auto single = seen_fields & ~origins->record_bases;
-      origins->fixed_accesses.reserve(std::popcount(single));
-      for (; single; single &= single - 1) {
-        const auto reg = static_cast<unsigned>(std::countr_zero(single));
-        const auto site = fixed_sites[reg];
-        const auto& op = *flow_.graph[site].operation;
-        artifact::AddressMember member{op.AccessDisplacement(), op.memory.bits,
-                                       op.ReadsMemory(), op.WritesMemory()};
-        member.uses.address = plan[site].loaded_address;
-        origins->fixed_accesses.push_back({reg, member});
-      }
     }
   }
   if (mirror_leaf || mode == JoinMode::kStateRegions) {
@@ -4238,7 +4223,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     argument.definition = resolve(argument.definition);
     if (argument.definition) projection.call_arguments.push_back(argument);
   }
-  if (origins) {
+  if (origins && !snapshots.empty()) {
+    // Compact into the consumed prefix of the arena storage. Only the
+    // sealed rows outlive this solve, in the same site and operand order.
+    auto next = snapshots.begin();
     for (auto input : snapshots) {
       // Only a single concrete writer across all sealed incoming edges
       // identifies an evaluation point. A shared web name is insufficient.
@@ -4253,7 +4241,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
               group.name > plan.size() || plan[group.name - 1].entry_value) continue;
           input.joined_input = true;
           input.definition = group.name;
-          origins->producers.push_back(input);
+          *next++ = input;
           continue;
         }
         if (info[writer].first >= input.site) continue;
@@ -4263,8 +4251,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (value.count || value.first >= plan.size() || value.demand == Demand::kDead ||
           plan[value.first].destination != input.definition) continue;
       input.definition = value.first + 1;
-      origins->producers.push_back(input);
+      *next++ = input;
     }
+    origins->producers.assign(snapshots.begin(), next);
   }
   for (auto& binding : plan) {
     binding.left = resolve(binding.left);
@@ -4280,6 +4269,22 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
                            binding.destination && binding.destination <= plan.size();
     binding.integer_role = binding.destination ? destination.role : Role::kUnknown;
     changed |= binding.destination != 0;
+  }
+  // Publish only after call-target discovery and mutable-web revocation.
+  // Keep exactly one plain fixed observation independently of indexed
+  // accesses. Never salvage one lane of a pair or a rejected record.
+  if (seen_fields) {
+    auto single = seen_fields & ~origins->record_bases;
+    origins->fixed_accesses.reserve(std::popcount(single));
+    for (; single; single &= single - 1) {
+      const auto reg = static_cast<unsigned>(std::countr_zero(single));
+      const auto site = fixed_sites[reg];
+      const auto& op = *flow_.graph[site].operation;
+      artifact::AddressMember member{op.AccessDisplacement(), op.memory.bits,
+                                     op.ReadsMemory(), op.WritesMemory()};
+      member.uses.address = plan[site].loaded_address;
+      origins->fixed_accesses.push_back({reg, member});
+    }
   }
   if (computation) {
     const auto result = std::uint32_t{1} << convention.result;
