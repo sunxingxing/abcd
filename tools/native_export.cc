@@ -1771,6 +1771,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               edge["link_symbol"] = {{"table", call.relocation->symbol_table},
                                      {"index", call.relocation->symbol_index}};
             if (call.target_register) edge["target_register"] = *call.target_register;
+            if (call.target_input) {
+              auto& origin = edge["target_input"];
+              origin["entry_register"] = *call.target_input;
+              if (call.input_requires_preservation)
+                origin["requires"] = "preceding_normal_returns_preserve_abi_state";
+            }
             auto& transfer = call.requires_preservation ? edge["conditional_transfer"] : edge;
             if (call.requires_preservation)
               transfer["requires"] = "preceding_normal_returns_preserve_abi_state";

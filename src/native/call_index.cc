@@ -453,6 +453,7 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
         }
       }
       if (collect_partial && flow.calls.size() > 1) flow.sealed_reads.emplace(std::move(reads));
+      else if (collect_partial && failure.call_origin) report_only = std::move(reads.reads);
       return failure;
     }
     op.value = *value;
@@ -1434,6 +1435,12 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
         const auto& read = partial.front();
         if (read.instruction == i && read.purpose == RegisterFacts::Purpose::kCallTarget &&
             read.value % 4 == 0) settled = &read;
+        if (read.instruction == i && read.purpose == RegisterFacts::Purpose::kEntryTarget &&
+            read.value < 32 && *call.target_register < 32) {
+          call.target_input = static_cast<std::uint8_t>(read.value);
+          // A loop can revisit even the first transfer after resumption.
+          call.input_requires_preservation = after_resumption(i);
+        }
         // A refusal at one transfer does not erase the SSA input identity
         // of another. These facts nominate guards only, never a binding.
         if (prefix && located && !call.tail && call.offset != refused_offset &&
@@ -1858,7 +1865,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
           if (observing)
             evidence->summary = DescribeCalls(id, frame.flow, sealed ? CallResolution::kPartial
                                                                      : CallResolution::kProvisional,
-                                               evidence, failure->offset, guard_inputs);
+                                               evidence, failure->offset, guard_inputs, report_only);
           return failure;
         }
       }

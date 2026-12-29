@@ -730,6 +730,9 @@ struct ReadingCall {
   // A sealed register value can depend on preceding calls preserving the
   // ABI state. Never bind this observation to a local entry or an import.
   bool requires_preservation = false;
+  // Identity of the incoming value, never an address or a target set.
+  std::optional<std::uint8_t> target_input{};
+  bool input_requires_preservation = false;
 };
 // Local observations of decoded normal control, independent of a callee
 // contract. Unknown calls do not imply that any register or memory survives.

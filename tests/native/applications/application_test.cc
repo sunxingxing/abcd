@@ -976,6 +976,16 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
                     origin.at("requires_abi_normal_returns") == true &&
                     origin.at("target_entry_register") == callbacks.at(name),
                 name + ": wrong full-graph callback origin " + origin.dump());
+        for (const auto* view : {"call_summary", "reading"}) {
+          const auto& sites = entry.at(view).at("calls");
+          const auto site = std::ranges::find_if(sites, [&](const Json& edge) {
+            return edge.at("byte_offset") == entry.at("byte_offset");
+          });
+          Require(site != sites.end() && site->at("target_register") == origin.at("target_register") &&
+                  site->at("target_input").at("entry_register") == callbacks.at(name) &&
+                  site->at("transfer_resolution") == "unknown" && !site->contains("function"),
+                  name + ": lost callback input or invented binding");
+        }
         ++full_origins;
       }
       if (entry.contains("entry_region")) {

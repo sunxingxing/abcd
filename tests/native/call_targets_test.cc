@@ -190,6 +190,8 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("before_leaf", "blr x3\nbl sum_leaf\nret") +
       Function("sum_leaf", "add w0,w0,w2\nret") +
       Function("after_leaf", "blr x3\nbl sum_leaf\nret") +
+      Function("callback_inputs", "mov x19,x0\nblr x3\nblr x19\nblr x0\nret") +
+      Function("callback_loop", "1: blr x19\ncbnz w0,1b\nret") +
       Function("tail_leaf", "blr x3\nb sum_leaf") +
       Function("ordinary", "mov w0,#7\nret") +
       "unnamed:\n  ret\n";
@@ -206,6 +208,16 @@ void ReadingControl(const Tools& tools, bool big) {
     return cli_fixture::Read(fs::path(output) / reading.at("path").get<string>());
   };
   // Same encoded transfer, but only the first reaching target is exact.
+  for (const auto* view : {"reading", "call_summary"}) {
+    const auto& sites = rows.at("callback_inputs").at(view).at("calls");
+    const Json preserved{{"entry_register", 0}, {"requires", "preceding_normal_returns_preserve_abi_state"}};
+    Require(sites.size() == 3 && sites[0].at("target_input") == Json{{"entry_register", 3}} &&
+            sites[1].at("target_input") == preserved && !sites[2].contains("target_input"), sites.dump());
+    for (const auto& site : sites)
+      Require(site.at("transfer_resolution") == "unknown" && !site.contains("function"), site.dump());
+    const auto& loop = rows.at("callback_loop").at(view).at("calls").front();
+    Require(loop.at("target_input").contains("requires"), loop.dump());
+  }
   const auto& bound = rows.at("register_local").at("reading").at("calls").front();
   const auto& replaced = rows.at("register_replaced").at("reading").at("calls").front();
   const auto bound_text = body("register_local");
