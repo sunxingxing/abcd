@@ -68,10 +68,10 @@ class ActionIndex {
       const auto link = limit_ - tail.size();
       const auto delta = TakeSigned(tail);
       const auto end = limit_ - tail.size();
-      if (!filter || *filter < 0 || !delta ||
+      if (!filter || !delta ||
           (next != records_.end() && end > next->first))
         return {};
-      if (*filter) {
+      if (*filter > 0) {
         // Fixed-width type slots grow backwards from the type base.
         // Validate extent only. Runtime type identity is not inferred.
         const auto slot = static_cast<std::uint64_t>(*filter);
@@ -83,7 +83,7 @@ class ActionIndex {
           return {};
       }
       auto record = records_.emplace_hint(
-          next, at, Record{end, static_cast<std::uint64_t>(*filter), 0});
+          next, at, Record{end, *filter, 0});
       path_.push_back(&record->second);
       if (!*delta) break;
       if (*delta < 0) {
@@ -100,17 +100,28 @@ class ActionIndex {
       path_.pop_back();
       const bool matching =
           record.selector || (head && nodes[head - 1].requires_matching);
-      nodes.push_back({record.selector, head, artifact::HandlerKind::kCleanup,
-                       0, matching});
+      const bool specification = record.selector < 0;
+      const auto raw = static_cast<std::uint64_t>(record.selector);
+      nodes.push_back({specification ? 0 - raw : raw, head,
+                       specification ? artifact::HandlerKind::kSpecification
+                                     : artifact::HandlerKind::kCleanup,
+                       0, matching, specification || (head && nodes[head - 1].has_specification)});
       record.head = head = nodes.size();
     }
     return head;
   }
 
+  // Called after resolving all action links. Referenced slots cannot
+  // overlap any instruction in the action stream.
+  bool ContainsSlot(std::uint64_t slot) const {
+    const auto end = records_.empty() ? 0 : records_.rbegin()->second.end;
+    return width_ && slot && slot <= (bytes_.size() - end) / width_;
+  }
+
  private:
   struct Record {
     std::size_t end;
-    std::uint64_t selector;
+    std::int64_t selector;
     std::size_t head;
   };
   artifact::Bytes bytes_;
@@ -120,15 +131,54 @@ class ActionIndex {
   std::vector<Record*> path_;
 };
 
+// Syntax alone does not establish the runtime personality or frame rules.
+struct CallSiteLayout {
+  std::vector<artifact::ExceptionRoute> routes;
+  std::vector<artifact::ExceptionAction> actions;
+  bool has_specification = false;
+};
+
+// Negative filters start one-based lists after the type base. Cache the
+// extent of each decoded operand so shared suffixes cost one lookup and
+// overlapping operands are rejected in either traversal order.
+class SpecificationIndex {
+ public:
+  explicit SpecificationIndex(artifact::Bytes bytes) : bytes_(bytes) {}
+
+  template <class ValidateType>
+  bool Validate(std::uint64_t index, ValidateType validate) {
+    if (!index || index > bytes_.size()) return false;
+    auto at = static_cast<std::size_t>(index - 1);
+    for (;;) {
+      const auto next = ends_.lower_bound(at);
+      if (next != ends_.end() && next->first == at) return true;
+      if (next != ends_.begin() && std::prev(next)->second > at) return false;
+      auto tail = bytes_.subspan(at);
+      const auto slot = TakeUnsigned(tail);
+      const auto end = bytes_.size() - tail.size();
+      if (!slot || (next != ends_.end() && end > next->first)) return false;
+      ends_.emplace_hint(next, at, end);
+      if (!*slot) return true;
+      if (!validate(*slot)) return false;
+      at = end;
+    }
+  }
+
+ private:
+  artifact::Bytes bytes_;
+  std::map<std::size_t, std::size_t> ends_;
+};
+
 // Itanium LSDA with implicit landing base and ULEB128 call sites.
 // Publish only after every referenced action chain is validated.
 template <class ReadType>
-artifact::ExceptionTable CallSiteTable(artifact::Bytes bytes,
-                                       std::uint64_t size, ReadType read_type) {
+std::optional<CallSiteLayout> CallSiteTable(artifact::Bytes bytes,
+                                            std::uint64_t size, ReadType read_type) {
   const auto* start = bytes.data();
   if (bytes.size() < 3 || bytes[0] != 255) return {};
   const auto encoding = bytes[1];
   bytes = bytes.subspan(2);
+  artifact::Bytes specifications;
   unsigned width = 0;
   if (encoding != 255) {
     if (encoding == 0 || encoding == 0x1c || encoding == 0x9c)
@@ -139,6 +189,7 @@ artifact::ExceptionTable CallSiteTable(artifact::Bytes bytes,
       return {};
     const auto type_base = TakeUnsigned(bytes);
     if (!type_base || *type_base > bytes.size()) return {};
+    specifications = bytes.subspan(static_cast<std::size_t>(*type_base));
     bytes = bytes.first(static_cast<std::size_t>(*type_base));
   }
   if (bytes.empty() || bytes.front() != 1) return {};
@@ -149,7 +200,7 @@ artifact::ExceptionTable CallSiteTable(artifact::Bytes bytes,
       static_cast<std::size_t>(bytes.data() - start) + bytes.size();
   ActionIndex actions(bytes.subspan(static_cast<std::size_t>(*length)), width);
   bytes = bytes.first(static_cast<std::size_t>(*length));
-  artifact::ExceptionTable table;
+  CallSiteLayout table;
   std::uint64_t end = 0;
   while (!bytes.empty()) {
     const auto begin = TakeUnsigned(bytes), span = TakeUnsigned(bytes),
@@ -164,12 +215,22 @@ artifact::ExceptionTable CallSiteTable(artifact::Bytes bytes,
     table.routes.push_back({*begin, end, *landing, *head});
   }
   // Decode each shared action once, after validating the entire extent.
+  SpecificationIndex lists(specifications);
   for (auto& item : table.actions) {
     if (!item.selector) continue;
+    if (item.kind == artifact::HandlerKind::kSpecification) {
+      table.has_specification = true;
+      if (!lists.Validate(item.selector, [&](std::uint64_t slot) {
+            if (!actions.ContainsSlot(slot)) return false;
+            artifact::ExceptionAction type{};
+            return read_type(type, type_end - slot * width, encoding) &&
+                   type.kind != artifact::HandlerKind::kCatchAll;
+          })) return {};
+      continue;
+    }
     const auto offset = type_end - item.selector * width;
     if (!read_type(item, offset, encoding)) return {};
   }
-  table.verified = true;
   return table;
 }
 }  // namespace abcd::elf::detail

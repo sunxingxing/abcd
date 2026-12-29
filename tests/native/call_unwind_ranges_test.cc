@@ -128,10 +128,12 @@ string SiteProgram(const Site& site) {
   if (indirect)
     program += ".data\n.balign 8\n.Lslot:\n.xword __gxx_personality_v0\n";
   program += ".section .gcc_except_table,\"a\",%progbits\n.Ltable:\n";
-  program += name == "indirect_typed" ? ".byte 255,156,16,1\n.byte " : ".byte 255,255,1\n.byte ";
+  const bool typed = name == "indirect_typed" || name == "indirect_catch";
+  program += typed ? ".byte 255,156,16,1\n.byte " : ".byte 255,255,1\n.byte ";
   program += std::to_string(site.data.size());
   for (auto byte : site.data) program += "," + std::to_string(byte);
-  if (name == "indirect_typed") program += "\n.byte 1,0\n.xword .Lslot - .";
+  if (typed) program += name == "indirect_typed" ? "\n.byte 1,0\n.xword .Lslot - ."
+                                                : "\n.byte 1,0\n.xword 0";
   return program + "\n";
 }
 
@@ -165,7 +167,61 @@ void SharedLayout(const Tools& tools, bool big) {
   Require(checked == 3, rows.dump());
 }
 
+void ExceptionSpecifications(const Tools& tools, bool big) {
+  // Use a bound, direct personality to ensure the filter alone prevents
+  // publication of a verified route. Two actions can share a list suffix.
+  struct Example {
+    string name, actions, types, lists;
+    bool valid;
+  };
+  const string type = ".word helper - .\n";
+  const Example examples[]{
+      {"empty", "127,0", "", "0", true},
+      {"typed", "127,0", type, "1,0", true},
+      {"suffix", "126,1,127,0", type, "1,1,0", true},
+      {"cleanup_first", "0,1,127,0", type, "1,0", true},
+      {"bad_slot", "127,0", type, "2,0", false},
+      {"null_type", "127,0", ".word 0\n", "1,0", false},
+      {"bad_start", "125,0", type, "1,0", false},
+      {"unterminated", "127,0", type, "1", false},
+      {"split", "127,1,126,0", type, "129,0,0", false},
+      {"reverse_split", "126,1,127,0", type, "129,0,0", false},
+      {"minimum", "128,128,128,128,128,128,128,128,128,127,0", type, "0", false},
+  };
+  for (const auto& example : examples) {
+    const auto path = (big ? "spec-be-" : "spec-le-") + example.name;
+    auto program = SiteProgram({"spec", {}, invalid});
+    program.resize(program.find(".Ltable:\n"));
+    program += ".Ltable:\n.byte 255,27\n.uleb128 .Ltypes-.Lpayload\n"
+               ".Lpayload:\n.byte 1,4,4,4,16,1\n.byte " + example.actions + "\n" +
+               example.types + ".Ltypes:\n.byte " + example.lists + "\n";
+    Build(path, program, path, big, true, false);
+    const auto rows = Export(tools, path, path + "-out", 3);
+    const auto root = std::find_if(rows.begin(), rows.end(), [](const Json& row) {
+      return row.at("symbol") == "_start";
+    });
+    Require(root != rows.end() && root->at("refused") == string(invalid) &&
+            !root->contains("open_adapter") && !root->contains("source"), path + rows.dump());
+    const auto& view = root->at("reading");
+    const auto& edge = view.at("calls").at(0);
+    Require(edge.contains("candidate_exception_route") == example.valid &&
+            view.at("exception_boundary").contains("candidate_layout") == example.valid,
+            path + root->dump());
+    if (example.valid) {
+      const auto& hint = edge.at("candidate_exception_route");
+      const auto text = cli_fixture::Read(std::filesystem::path(path + "-out") /
+                                          view.at("path").get<string>());
+      Require(hint.at("first_action") == (example.name == "cleanup_first"
+                                            ? "cleanup" : "exception_specification") &&
+              hint.at("exception_specification") == "unverified" &&
+              hint.at("landing_offset") == 16 &&
+              text.find("unverified exception specification") != string::npos, path + text);
+    }
+  }
+}
+
 void ExceptionSites(const Tools& tools, bool big) {
+  ExceptionSpecifications(tools, big);
   SharedLayout(tools, big);
   const Site cases[]{
       {"protected", {4, 4, 16, 0}, {}},
@@ -203,6 +259,7 @@ void ExceptionSites(const Tools& tools, bool big) {
       {"key_b_wide", {4, 4, 16, 0}, invalid},
       {"direct_wide", {4, 4, 16, 0}, {}},
       {"indirect_typed", {4, 4, 16, 1}, invalid},
+      {"indirect_catch", {4, 4, 16, 1}, invalid},
       {"indirect_gap", {0, 4, 16, 0}, invalid},
       {"indirect_zero", {4, 4, 0, 0}, invalid},
       {"indirect_bad", {4, 4, 16}, invalid},
@@ -244,7 +301,10 @@ void ExceptionSites(const Tools& tools, bool big) {
         else {
           const auto text = cli_fixture::Read(std::filesystem::path(path + "-out") /
                                               view.at("path").get<string>());
-          Require(hint.at("landing_offset") == 16 &&
+          const string action = site.name == "indirect_typed" ? "type_slot"
+                              : site.name == "indirect_catch" ? "catch_all" : "implicit_cleanup";
+          Require(hint.at("landing_offset") == 16 && hint.at("first_action") == action &&
+                  text.find("first action " + action) != string::npos &&
                   text.find("Call +4 has candidate landing +16") != string::npos, root->dump());
         }
       }

@@ -758,7 +758,10 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
       const auto route = edge.find("candidate_exception_route");
       if (route != edge.end() && route->contains("landing_offset"))
         out << "// Call +" << edge.at("byte_offset") << " has candidate landing +"
-            << route->at("landing_offset") << " (unverified table, function-relative bytes).\n";
+            << route->at("landing_offset") << " (unverified table, function-relative bytes, "
+            << "first action " << route->at("first_action").get_ref<const std::string&>() << ")"
+            << (route->contains("exception_specification")
+                    ? " with an unverified exception specification.\n" : ".\n");
     }
   }
   if (reading.contains("instruction_boundaries")) {
@@ -852,6 +855,18 @@ Json DescribeModule(const artifact::ModuleInfo& module) {
   }
   return result;
 }
+std::string_view ActionName(artifact::HandlerKind kind) {
+  using enum artifact::HandlerKind;
+  switch (kind) {
+    case kCleanup: return "cleanup";
+    case kCatchAll: return "catch_all";
+    case kDirect: return "type";
+    case kIndirect: return "type_slot";
+    case kSpecification: return "exception_specification";
+  }
+  return "unknown";
+}
+
 // Describe the rejected call alone. Never look up RTTI through a target
 // address in the host, or infer a match from an address alone.
 void DescribeHandler(Json& row, const artifact::ExceptionTable& table,
@@ -862,23 +877,10 @@ void DescribeHandler(Json& row, const artifact::ExceptionTable& table,
     Json chain = Json::array();
     for (auto id = route.action; id;) {
       const auto& item = table.actions[id - 1];
-      Json action = {{"selector", item.selector}};
-      switch (item.kind) {
-        case kCleanup:
-          action["kind"] = "cleanup";
-          break;
-        case kCatchAll:
-          action["kind"] = "catch_all";
-          break;
-        case kDirect:
-          action["kind"] = "type";
-          action["type_va"] = item.address;
-          break;
-        case kIndirect:
-          action["kind"] = "type_slot";
-          action["slot_va"] = item.address;
-          break;
-      }
+      if (item.kind == kSpecification) return;  // Reading only.
+      Json action = {{"selector", item.selector}, {"kind", ActionName(item.kind)}};
+      if (item.kind == kDirect) action["type_va"] = item.address;
+      if (item.kind == kIndirect) action["slot_va"] = item.address;
       chain.push_back(std::move(action));
       id = item.next;
     }
@@ -1539,8 +1541,18 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                       return;
                     }
                     hint = {{"coverage", "covered"}, {"begin", route->begin}, {"end", route->end}};
-                    if (route->target) hint["landing_offset"] = route->target;
-                    else hint["no_local_landing"] = true;
+                    if (!route->target) {
+                      hint["no_local_landing"] = true;
+                      return;
+                    }
+                    hint["landing_offset"] = route->target;
+                    if (!route->action) {
+                      hint["first_action"] = "implicit_cleanup";
+                      return;
+                    }
+                    const auto& first = layout.actions.at(route->action - 1);
+                    hint["first_action"] = ActionName(first.kind);
+                    if (first.has_specification) hint["exception_specification"] = "unverified";
                   };
                   artifact::DescribeCandidateRoutes(summary, layout, describe);
                 }

@@ -1408,13 +1408,14 @@ struct Parser {
         item.address = *target;
         return true;
       };
-      auto table = detail::CallSiteTable(
+      auto layout = detail::CallSiteTable(
           r.Range(file_start, limit - start_address), shared ? INT32_MAX : range.span, read_type);
-      if (table.verified && (shared || range.format->indirect || range.format->key_b)) {
+      if (!layout) return {};
+      if (shared || range.format->indirect || range.format->key_b || layout->has_specification) {
         artifact::ExceptionTable unresolved;
         unresolved.candidate = std::make_shared<const artifact::ExceptionLayout>(
             artifact::ExceptionLayout{personality, range.format->indirect,
-                                      std::move(table.routes), std::move(table.actions)});
+                                      std::move(layout->routes), std::move(layout->actions)});
         if (shared) {
           shared->layout = unresolved.candidate;
           for (const auto& route : shared->layout->routes)
@@ -1423,9 +1424,10 @@ struct Parser {
         }
         return unresolved;
       }
-      if (table.verified)
-        table.frames = detail::UnwindRows(
-            range.format->initial, range.instructions, range.span, r.big);
+      artifact::ExceptionTable table{std::move(layout->routes), true, {},
+                                     std::move(layout->actions)};
+      table.frames = detail::UnwindRows(
+          range.format->initial, range.instructions, range.span, r.big);
       return table;
     };
     for (const auto& range : ranges) {

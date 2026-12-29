@@ -72,13 +72,16 @@ struct ExceptionRoute {
   // A mixed catch/cleanup chain must not be lowered as unconditional cleanup.
   std::size_t action = 0;  // One-based head, zero for an implicit cleanup.
 };
-enum class HandlerKind { kCleanup, kCatchAll, kDirect, kIndirect };
+enum class HandlerKind { kCleanup, kCatchAll, kDirect, kIndirect, kSpecification };
 struct ExceptionAction {
   std::uint64_t selector;
   std::size_t next;  // Shared suffix, always smaller than this action's ID.
   HandlerKind kind = HandlerKind::kCleanup;
   std::uint64_t address = 0;  // Type descriptor or address of a pointer slot.
   bool requires_matching = false;
+  // Includes the shared suffix. A specification's selector is its one-based
+  // list offset, never a type index or an executable catch selector.
+  bool has_specification = false;
 };
 enum class ExceptionDecision { kPropagate, kCleanup, kCatch, kUnknown };
 struct ExceptionSelection {
@@ -127,7 +130,7 @@ struct ExceptionTable {
     for (auto id = route.action; id;) {
       if (id > actions.size()) return {kUnknown};
       const auto& item = actions[id - 1];
-      if (item.next >= id) return {kUnknown};
+      if (item.next >= id || item.kind == HandlerKind::kSpecification) return {kUnknown};
       id = item.next;
       if (item.kind == HandlerKind::kCleanup) {
         cleanup = true;
