@@ -467,10 +467,29 @@ void CheckRelativeStreams(SharedObject image) {
   image.Put(relr + 8, 8, 5);  // +32, +48
   image.Put(auth, 8, slots + 24);
   image.Put(auth + 8, 8, 5);  // +24, +40
+  for (unsigned i = 3; i <= 7; ++i) image.Put(slots + i * 8, 8, SharedObject::code);
   image.Expect(1027, slots, {}, __LINE__);
+  const auto check_slots = [&](bool valid) {
+    const auto result = SelectFrontend(image.bytes)->Visit(image.bytes, [&](const Backend& backend) {
+      const auto all = backend.InitialCodeSlots({slots}, 8, 7);
+      if (!valid) return int(!all.empty());
+      // Neither authenticated writes nor unrelocated executable-looking
+      // values belong to the sparse ordinary pointer view.
+      if (all.size() != 2 || all[0].index != 4 || all[1].index != 6 ||
+          all[0].target.value != SharedObject::code || all[1].target.value != SharedObject::code)
+        return 1;
+      return int(backend.InitialCodeSlots({slots + 32}, 8, 0).size() != 1 ||
+                 !backend.InitialCodeSlots({slots + 1}, 8, 7).empty() ||
+                 !backend.InitialCodeSlots({slots}, 4, 7).empty() ||
+                 !backend.InitialCodeSlots({slots}, 8, UINT64_MAX).empty());
+    });
+    if (result.index() != 0 || std::get<int>(result)) std::abort();
+  };
+  check_slots(true);
   image.Expect(1031, slots + 16, rejected, __LINE__);
   image.Put(auth + 8, 8, 3);  // aliases +32
   image.Expect(1027, slots, rejected, __LINE__);
+  check_slots(false);
   image.Put(auth, 8, 3);  // bitmap without base
   image.Expect(1027, slots, rejected, __LINE__);
   image.Put(auth, 8, slots + 26);  // partial overlap

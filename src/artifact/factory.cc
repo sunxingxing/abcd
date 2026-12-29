@@ -42,6 +42,10 @@ class NativeBackend final : public Backend {
     if (it == objects.end() || it->address != base.value) return {};
     return Calls().InitialFunctionTable(*it);
   }
+  std::vector<RelativeCodeSlot> InitialCodeSlots(
+      VirtualAddress base, unsigned stride, std::uint64_t upper) const override {
+    return linkage_.InitialCodeSlots(base, stride, upper);
+  }
   std::string RenderReturnView(const ReturnUseSummary& use) const override {
     if (use.target >= Functions().size() || use.sites.empty() || use.members.empty() ||
         use.layout != (use.stride ? ReturnLayout::kArray : ReturnLayout::kFixed)) return {};
@@ -125,17 +129,25 @@ class ElfFactory final : public FrontendFactory {
     if (!object.code_windows.empty())
       object.image.functions = native::DiscoverFunctions(
           object.code_windows, object.entry, target, model);
-    const auto linkage = [&](CallSummary& summary) {
-      if (object.procedure_slots.empty()) return;
-      for (auto& call : summary.calls) {
-        if (!call.address || call.function || call.preemptible || call.requires_preservation) continue;
-        const auto at = call.address->value;
-        if (const auto slot = abi::ProcedureLinkageSlot(object.CodeAt(at), at, target.decode))
-          call.imported = object.ProcedureSlot(*slot);
+    struct Linkage {
+      const elf::Object& object;
+      const native::Target& target;
+      void operator()(CallSummary& summary) const {
+        if (object.procedure_slots.empty()) return;
+        for (auto& call : summary.calls) {
+          if (!call.address || call.function || call.preemptible || call.requires_preservation) continue;
+          const auto at = call.address->value;
+          if (const auto slot = abi::ProcedureLinkageSlot(object.CodeAt(at), at, target.decode))
+            call.imported = object.ProcedureSlot(*slot);
+        }
+      }
+      auto InitialCodeSlots(VirtualAddress base, unsigned stride, std::uint64_t upper) const {
+        return object.InitialCodeSlots(base, stride, upper);
       }
     };
+    const Linkage linkage{object, target};
     const NativeBackend<abi::Aapcs64, arm64::DefineFunction, arm64::DefineChecked,
-                        arm64::DefineReturnView, decltype(linkage)> backend(
+                        arm64::DefineReturnView, Linkage> backend(
         object.image,
         {Format(), "arm64",
          object.code_windows.empty() ? "sized_function_symbols"

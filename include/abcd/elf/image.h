@@ -16,6 +16,16 @@ struct Object {
   // Keep entry discovery windows separate from linkage inspection.
   std::vector<std::size_t> procedure_slots{};
   std::vector<artifact::CodeWindow> linkage_code{};
+  // Borrow the validated ordinary RELR stream. Checkpoints point to
+  // encoded words, not to individual expanded writes.
+  struct Checkpoint {
+    std::uint64_t base, position;
+  };
+  artifact::Bytes relative_words{};
+  std::vector<Checkpoint> checkpoints{};
+  std::vector<artifact::DataWindow> relative_data{};
+  std::vector<artifact::RelativeCodeSlot> InitialCodeSlots(
+      artifact::VirtualAddress base, unsigned stride, std::uint64_t upper) const;
   // Linked-image declarations, independent of the host and loader.
   bool bti_compatible = false;
   bool return_address_signing = false;

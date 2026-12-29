@@ -15,6 +15,12 @@ using Bytes = std::span<const std::uint8_t>;
 struct VirtualAddress {
   std::uint64_t value;
 };
+// An initial pointer into executable bytes, not necessarily a function
+// entry or even an instruction. Both coordinates use the same image bias.
+struct RelativeCodeSlot {
+  std::uint64_t index;
+  VirtualAddress target;
+};
 // An immutable file-backed execution interval, ordered by virtual address.
 struct CodeWindow {
   std::uint64_t address;

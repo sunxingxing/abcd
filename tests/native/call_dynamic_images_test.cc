@@ -92,6 +92,55 @@ struct Mutation {
   bool check_bare = false;
 };
 
+void IndexedJumps(const Tools& tools, bool big) {
+  const string name = big ? "indexed-be" : "indexed-le";
+  // A query starting inside a bitmap after a checkpoint. The gap, a
+  // misaligned pointer and a data address must remain unknown.
+  Write(name + ".S", floating_guest::Function("leaf", "nop\nret") +
+      floating_guest::Function("jump", "adrp x8,slots\nadd x8,x8,:lo12:slots\n"
+                                      "and x1,x1,#7\nldr x9,[x8,x1,lsl #3]\nbr x9") +
+      floating_guest::Function("narrow", "adrp x8,slots\nadd x8,x8,:lo12:slots\n"
+                                        "and x1,x1,#1\nldr x9,[x8,x1,lsl #3]\nbr x9") + R"(
+.data
+.balign 8
+.rept 4095
+.quad .text
+.endr
+slots:
+.quad .text,0,.text+4,.text+1,slots,0,0,.text,.text
+)");
+  RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
+              "-c", name + ".S", "-o", name + ".o"});
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-z",
+              "pack-relative-relocs", name + ".o", "-o", name});
+  const auto rows = Export(tools, name, name + "-out", 3);
+  const auto manifest = Json::parse(Read(name + "-out/manifest.json"));
+  const auto& tables = manifest.at("dispatch_tables");
+  Require(tables.size() == 1 && rows.size() == 3, tables.dump());
+  const auto& group = tables.at(0);
+  // Index zero is bit 63 of the 65th bitmap (after the first direct
+  // relocation). Verify the fixture exercises this restart boundary.
+  const Image raw{Read(name), big};
+  const auto stream = raw.Offset(raw.Get(raw.TagValues(false).at(36)));
+  Require(raw.Get(stream + 65 * 8) == UINT64_MAX &&
+          raw.Get(stream) + 4095 * 8 == group.at("linked_base_va"),
+          "fixture did not exercise the high bitmap bit");
+  const auto& slots = group.at("initial_code_slots");
+  const auto leaf = rows.at(0).at("va").get<uint64_t>();
+  Require(!group.at("exhaustive") && group.at("index_upper_examined") == 7 &&
+          slots == Json::array({Json{{"index", 0}, {"linked_target_va", leaf}},
+                                Json{{"index", 2}, {"linked_target_va", leaf + 4}},
+                                Json{{"index", 7}, {"linked_target_va", leaf}}}), group.dump());
+  for (unsigned i : {1, 2}) {
+    const auto& row = rows.at(i);
+    const auto& transfer = row.at("entry_region").at("transfers").at(0);
+    const auto& load = transfer.at("target_load");
+    Require(transfer.at("kind") == "jump" && load.at("dispatch_table") == 0 &&
+            load.at("index").at("upper_inclusive") == (i == 1 ? 7 : 1) &&
+            !row.contains("guarded_dispatch") && !row.contains("source"), row.dump());
+  }
+}
+
 void PackedImages(const Tools& tools, bool big) {
   const string name = big ? "packed-be" : "packed-le";
   // Keep one ordinary RELA record alongside 130 consecutive and one sparse relative pointer.
@@ -404,7 +453,10 @@ int main(int argc, char** argv) try {
   }
   for (bool register_call : {false, true}) DynamicImages(tools, register_call);
   cli_fixture::Workspace workspace;
-  for (bool big : {false, true}) PackedImages(tools, big);
+  for (bool big : {false, true}) {
+    PackedImages(tools, big);
+    IndexedJumps(tools, big);
+  }
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

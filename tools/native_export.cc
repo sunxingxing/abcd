@@ -939,7 +939,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         std::multimap<std::size_t, ReadingBody> waiting;
         std::map<std::size_t, artifact::CallbackSite> callback_inputs;
         std::vector<std::size_t> checked_entries;
-        std::map<artifact::DispatchTableKey, std::size_t> dispatch_ids;
+        struct TableGroup {
+          std::size_t id;
+          std::optional<std::uint64_t> upper;
+        };
+        std::map<artifact::DispatchTableKey, TableGroup> dispatch_ids;
         auto dispatch_tables = Json::array();
         struct TableCall {
           std::size_t receiver, offset, group;
@@ -1419,8 +1423,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                       header += "]";
                       DescribeTable(origin, header, load);
                       if (const auto key = artifact::DispatchTableKey::From(f.start, load)) {
-                        const auto [it, fresh] = dispatch_ids.try_emplace(*key, dispatch_tables.size());
-                        const auto group = it->second;
+                        const auto [it, fresh] = dispatch_ids.try_emplace(
+                            *key, TableGroup{dispatch_tables.size(), {}});
+                        auto& [group, upper] = it->second;
+                        if (key->bias_alignment && load.index_upper && !window &&
+                            *load.index_upper <= (UINT64_MAX - key->address) / key->stride)
+                          upper = std::max(upper, load.index_upper);
                         if (fresh) {
                           Json table{{"stride", key->stride}, {"exhaustive", false}};
                           if (key->bias_alignment) {
@@ -1517,8 +1525,20 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         };
         // Function IDs are now available. Reuse callback observations,
         // including negative lookups. Never publish them as proven calls.
-        for (const auto& [key, group] : dispatch_ids) {
-          if (key.bias_alignment || key.stride != 8) continue;
+        for (const auto& [key, demand] : dispatch_ids) {
+          const auto group = demand.id;
+          if (key.bias_alignment) {
+            if (!demand.upper) continue;
+            const auto slots = backend.InitialCodeSlots({key.address}, key.stride, *demand.upper);
+            if (slots.empty()) continue;
+            auto& table = dispatch_tables[group];
+            table["index_upper_examined"] = *demand.upper;
+            auto& observations = table["initial_code_slots"];
+            for (const auto& slot : slots)
+              observations.push_back({{"index", slot.index}, {"linked_target_va", slot.target.value}});
+            continue;
+          }
+          if (key.stride != 8) continue;
           if (!observe_table({key.address}).empty())
             dispatch_tables[group]["initial_callback_table_va"] = key.address;
         }

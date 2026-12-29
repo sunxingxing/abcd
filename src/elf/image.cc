@@ -233,11 +233,16 @@ struct Parser {
     const Section* section;
     U64 position = 0, base = 0, bits = 0;
     std::optional<U64> address{};
+    std::vector<Object::Checkpoint>* checkpoints = nullptr;
     bool Next(const Reader& reader) {
       address.reset();
       if (!section) return true;
       while (!bits) {
         if (position == section->size) return true;
+        // A restart point stores the base before decoding this word.
+        // A direct address can jump forward, so base is a lower bound.
+        if (checkpoints && position % (64 * 8) == 0)
+          checkpoints->push_back({base, position});
         const auto word = reader.Get(section->file + position, 8);
         position += 8;
         if (!(word & 1)) {
@@ -257,8 +262,10 @@ struct Parser {
   };
 
   template <class Writable>
-  bool CheckRelr(const Section* ordinary, const Section* authenticated, Writable writable) const {
+  bool CheckRelr(const Section* ordinary, const Section* authenticated, Writable writable) {
     RelrCursor plain{ordinary}, auth{authenticated};
+    std::vector<Object::Checkpoint> checkpoints;
+    if (ordinary && out.kind == Kind::kShared) plain.checkpoints = &checkpoints;
     if (!plain.Next(r) || !auth.Next(r)) return false;
     auto other = relocations.begin();
     U64 end = 0;
@@ -274,6 +281,10 @@ struct Parser {
       }
       if (other != relocations.end() && other->first.second < end) return false;
       if (!cursor.Next(r)) return false;
+    }
+    if (!checkpoints.empty()) {
+      out.relative_words = r.Range(ordinary->file, ordinary->size);
+      out.checkpoints = std::move(checkpoints);
     }
     return true;
   }
@@ -811,9 +822,16 @@ struct Parser {
     });
     if (out.procedure_slots.empty()) return;
     std::ranges::sort(out.procedure_slots, {}, slot);
-    for (const auto& [address, segment] : loads)
-      if ((segment.flags & 3) == 1 && segment.filesz)
+  }
+  void IndexPointerWindows() {
+    if (out.procedure_slots.empty() && out.relative_words.empty()) return;
+    for (const auto& [address, segment] : loads) {
+      if (!segment.filesz) continue;
+      if ((segment.flags & 3) == 1)
         out.linkage_code.push_back({address, r.Range(segment.file, segment.filesz)});
+      else if (!out.relative_words.empty() && (segment.flags & 7) == 6)
+        out.relative_data.push_back({address, r.Range(segment.file, segment.filesz)});
+    }
   }
   // Optional evidence. Validate the entire note before using any property.
   U32 Arm64Properties(U64 p) const {
@@ -1580,6 +1598,37 @@ struct Parser {
 };
 }  // namespace
 
+std::vector<artifact::RelativeCodeSlot> Object::InitialCodeSlots(
+    artifact::VirtualAddress start, unsigned stride, U64 upper) const {
+  std::vector<artifact::RelativeCodeSlot> slots;
+  if (stride != 8 || start.value % 8 || checkpoints.empty() ||
+      upper > (UINT64_MAX - start.value) / stride) return slots;
+  const auto limit = start.value + upper * stride;
+  const auto after = std::ranges::upper_bound(checkpoints, start.value, {}, &Checkpoint::base);
+  if (after == checkpoints.begin()) return slots;
+  const auto& point = *std::prev(after);
+  const Section stream{.file = 0, .size = relative_words.size()};
+  Parser::RelrCursor cursor{&stream, point.position, point.base};
+  const bool big = image.data_order == artifact::ByteOrder::kBig;
+  const Reader reader{relative_words, big};
+  auto data = relative_data.begin();
+  while (cursor.Next(reader) && cursor.address) {
+    const auto at = *cursor.address;
+    if (at > limit) break;
+    if (at < start.value || at % stride) continue;
+    while (data != relative_data.end() && at >= data->address &&
+           at - data->address >= data->bytes.size()) ++data;
+    if (data == relative_data.end()) break;
+    if (at < data->address || !Contains(data->bytes.size(), at - data->address, 8)) continue;
+    const auto target = Reader{data->bytes, big}.Get(at - data->address, 8);
+    // Record a linked coordinate only. No assumption about runtime
+    // immutability, ABI entry, or ownership of the destination block.
+    if (!(target % 4) && CodeAt(target).size() >= 4)
+      slots.push_back({(at - start.value) / stride, {target}});
+  }
+  return slots;
+}
+
 artifact::Bytes Object::CodeAt(std::uint64_t address) const {
   const auto next = std::ranges::upper_bound(linkage_code, address, {}, &artifact::CodeWindow::address);
   if (next == linkage_code.begin()) return {};
@@ -1660,6 +1709,7 @@ std::variant<Object, Error> Parse(artifact::Bytes bytes) {
     if (stable) {
       parser.EntryWindows();
       parser.IndexProcedureSlots();
+      parser.IndexPointerWindows();
     } else parser.out.procedure_slots.clear();
     return std::move(parser.out);
   } catch (const Error& error) {
