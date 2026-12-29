@@ -874,7 +874,8 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
   auto* source = std::get_if<Source>(&result);
   if (!source) return {};
   return artifact::EntryRegion{std::move(source->text), flow.instructions - stops.size(),
-                               std::move(stops), std::move(source->mapping_requests)};
+                               std::move(stops), std::move(source->mapping_requests),
+                               !effects.other_terminal};
 }
 
 static bool SupportsCheckedReturn(const Operation& op, bool dispatch) {

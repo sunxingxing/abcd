@@ -109,14 +109,18 @@ void IndexedJumps(const Tools& tools, bool big) {
                                            "mov x30,x1\nsub x0,x0,#1\nb 1b\n2: add sp,sp,#16\nbr x9") +
       floating_guest::Function("restored", "stp x19,x30,[sp,#-16]!\nmov x19,x1\nmov x30,x2\n"
                                          "ldp x19,x30,[sp],#16\nbr x9") +
-      floating_guest::Function("two_frames", "cbz x0,1f\nsub sp,sp,#16\nbr x9\n1: br x10") + R"(
+      floating_guest::Function("two_frames", "cbz x0,1f\nsub sp,sp,#16\nbr x9\n1: br x10") +
+      floating_guest::Function("mixed_return", "cbz x0,1f\nadrp x8,slots\nadd x8,x8,:lo12:slots\n"
+                                               "and x1,x1,#7\nldr x9,[x8,x1,lsl #3]\nbr x9\n1: ret") +
+      floating_guest::Function("mixed_fault", "cbz x0,1f\nadrp x8,slots\nadd x8,x8,:lo12:slots\n"
+                                              "and x1,x1,#7\nldr x9,[x8,x1,lsl #3]\nbr x9\n1: brk #5") + R"(
 .data
 .balign 8
 .rept 4095
 .quad .text
 .endr
 slots:
-.quad .text,0,.text+4,.text+1,slots,0,0,.text,.text
+.quad .text,.text+8,.text+4,.text+1,slots,.text+28,0,.text,.text
 )");
   RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
               "-c", name + ".S", "-o", name + ".o"});
@@ -125,7 +129,7 @@ slots:
   const auto rows = Export(tools, name, name + "-out", 3);
   const auto manifest = Json::parse(Read(name + "-out/manifest.json"));
   const auto& tables = manifest.at("dispatch_tables");
-  Require(tables.size() == 1 && rows.size() == 8, tables.dump());
+  Require(tables.size() == 1 && rows.size() == 10, tables.dump());
   const auto& group = tables.at(0);
   // Index zero is bit 63 of the 65th bitmap (after the first direct
   // relocation). Verify the fixture exercises this restart boundary.
@@ -138,16 +142,52 @@ slots:
   const auto leaf = rows.at(0).at("va").get<uint64_t>();
   Require(!group.at("exhaustive") && group.at("index_upper_examined") == 7 &&
           slots == Json::array({Json{{"index", 0}, {"linked_target_va", leaf}},
+                                Json{{"index", 1}, {"linked_target_va", leaf + 8}},
                                 Json{{"index", 2}, {"linked_target_va", leaf + 4}},
+                                Json{{"index", 5}, {"linked_target_va", leaf + 28}},
                                 Json{{"index", 7}, {"linked_target_va", leaf}}}), group.dump());
   const auto& lookup = group.at("jump_lookup");
   const auto& landings = group.at("jump_landings");
   Require(!lookup.at("executes_transfer") && lookup.at("miss") == "unknown" &&
-          landings.size() == 2 && landings[0].at("function") == rows.at(0).at("id") &&
+          landings.size() == 4 && landings[0].at("function") == rows.at(0).at("id") &&
           landings[0].at("byte_offset") == 0 && landings[0].at("first_index") == 0 &&
           landings[1].at("byte_offset") == 4 && landings[1].at("first_index") == 2, group.dump());
   const auto code = Read(std::filesystem::path(name + "-out") / lookup.at("path").get<string>());
-  Write(name + ".cc", code + "\nconstexpr auto leaf = " + std::to_string(leaf) + R"(ull;
+  const auto cases = Read(std::filesystem::path(name + "-out") /
+                          group.at("entry_follow").at("prefix_cases").get<string>());
+  Require(cases.find("function_8.entry.inc") == string::npos &&
+          cases.find("function_3.entry.inc") == string::npos, cases);
+  Require(group.at("entry_follow").at("entry") == "jump_table_0_follow" &&
+          group.at("entry_follow").at("termination") == "unproved", group.dump());
+  Write(name + ".cc", code + "\nconstexpr auto table = " + group.at("linked_base_va").dump() +
+      "ull, leaf = " + std::to_string(leaf) + R"(ull;
+using u64 = unsigned long long;
+constexpr u64 base = 0x78000000ull;
+struct State {
+  u64 x0 = 0, x1 = 5, x8 = 0, x9 = 0, x30 = 99, pc = leaf + base + 8;
+  unsigned loads = 0;
+  u64 function_address(u64 at) { return pc + at; }
+  struct Result { bool stopped; u64 byte_offset; };
+  unsigned fault = 0;
+  Result incomplete_before(u64 at) { return {true, at}; }
+  Result software_breakpoint(unsigned value) { fault = value; return {false, 0}; }
+  template<unsigned Bits> u64 load(u64 address) {
+    static_assert(Bits == 64);
+    if (++loads > 3 || address != base + table + (loads == 1 ? 40 : 8)) throw 1;
+    // The second access to slot 1 sees a changed value.
+    return base + leaf + (loads == 1 ? 28 : loads == 2 ? 8 : 0);
+  }
+  template<unsigned Bits> u64 load_le(u64 a, bool, bool) { return load<Bits>(a); }
+  template<unsigned Bits> u64 load_be(u64 a, bool, bool) { return load<Bits>(a); }
+};
+using Step = jump_table_0_step;
+template<class Enter>
+Step prefix(State& s, u64 id, u64& offset, Enter enter) {
+  switch (id) {
+#include ")" + name + R"(-out/jump_table_0.prefixes.inc"
+    default: return Step::declined;
+  }
+}
 int main() {
   constexpr auto bias = 0x78000000ull;
   auto first = jump_table_0(leaf + bias, bias, 0);
@@ -155,7 +195,7 @@ int main() {
   if (!first.known || first.function || first.byte_offset ||
       !second.known || second.function || second.byte_offset != 4) return 1;
   if (jump_table_0(leaf + bias + 4, bias, 1).known ||
-      jump_table_0(leaf + bias + 8, bias, 7).known ||
+      jump_table_0(leaf + bias + 12, bias, 7).known ||
       jump_table_0(leaf + bias + 1, bias + 1, 7).known ||
       jump_table_0(leaf, bias, 7).known) return 2;
   unsigned reads = 0;
@@ -164,14 +204,63 @@ int main() {
   if (!hit.known || hit.function || hit.byte_offset || reads != 1) return 3;
   if (jump_table_0_handoff(1, 12, bias, read).known ||
       jump_table_0_handoff(3, 20, bias, read).known || reads != 1) return 4;
-  if (jump_table_0_handoff(1, 16, bias, [&](unsigned) { return leaf + bias + 4; }).known ||
-      jump_table_0_handoff(2, 16, bias, [&](unsigned) { return leaf + bias + 8; }).known) return 5;
+  if (jump_table_0_handoff(1, 16, bias, [&](unsigned) { return leaf + bias + 8; }).known ||
+      jump_table_0_handoff(1, 16, bias, [&](unsigned) { return leaf + bias + 4; }).known ||
+      jump_table_0_handoff(2, 16, bias, [&](unsigned) { return leaf + bias + 28; }).known) return 5;
+  State s;
+  jump_table_0_stop current{1, 0};
+  if (prefix(s, 1, current.byte_offset, [] { return true; }) != Step::stopped) return 9;
+  unsigned branches = 0, observations = 0;
+  auto observe = [&](unsigned reg) {
+    if (reg != 9 || ++observations != s.loads) throw 3;
+    return s.x9;
+  };
+  auto advance = [&](auto from, u64 loaded, u64 next, u64& at) {
+    if (from.function != current.function || from.byte_offset != 16 || loaded != s.x9) throw 4;
+    return prefix(s, next, at, [&] {
+      ++branches;
+      s.pc = loaded;
+      return true;
+    });
+  };
+  if (jump_table_0_follow(current, bias, observe, advance) != Step::declined ||
+      current.function != 1 || current.byte_offset != 16 || branches != 2 ||
+      observations != 3 || s.x30 != 99 || s.x1 != 1 || s.x9 != leaf + bias) return 6;
+  auto depart = [](auto, u64, u64, u64&) { return Step::departed; };
+  if (jump_table_0_follow(current, bias, read, depart) != Step::departed) return 7;
+  auto no_offset = [](auto, u64, u64, u64&) { return Step::stopped; };
+  if (jump_table_0_follow(current, bias, read, no_offset) != Step::departed) return 13;
+  // A changing environment can leave the same cycle arbitrarily late.
+  unsigned steps = 0;
+  auto cycle = [&](unsigned reg) {
+    if (reg != 9 || steps > 65536) throw 6;
+    if (steps == 65536) return leaf + base + 4;
+    return leaf + base + (current.function == 1 ? 28 : 8);
+  };
+  auto resume = [&](auto from, u64 loaded, u64 next, u64& at) {
+    if (from.function + next != 3 || loaded != leaf + base + (next == 1 ? 8 : 28)) throw 7;
+    ++steps;
+    at = 16;
+    return Step::stopped;
+  };
+  if (jump_table_0_follow(current, bias, cycle, resume) != Step::stopped ||
+      steps != 65536 || current.function != 1 || current.byte_offset != 16) return 14;
+  current.function = 3;
+  if (jump_table_0_follow(current, bias, read, depart) != Step::stopped || reads != 3) return 8;
+  State trap;
+  u64 offset = 77;
+  if (prefix(trap, 9, offset, [] { return false; }) != Step::declined || trap.fault) return 10;
+  if (prefix(trap, 9, offset, [] { return true; }) != Step::departed ||
+      trap.fault != 5 || trap.loads || offset != 77) return 11;
+  trap.x0 = 1;
+  if (prefix(trap, 9, offset, [] { return true; }) != Step::stopped ||
+      offset != 20 || trap.loads != 1 || trap.x9 != leaf + base + 28) return 12;
 }
 )");
   RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", name + ".cc", "-o", name + "-host.o"});
   RunChecked({tools.compiler, name + "-host.o", "-o", name + "-host"});
   RunChecked({"./" + name + "-host"});
-  Require(group.at("entry_handoff").at("sources") == 2 &&
+  Require(group.at("entry_handoff").at("sources") == 4 &&
           !group.at("entry_handoff").at("executes_transfer"), group.dump());
   const auto frame = [&](unsigned i, const char* result, unsigned stop = 0) {
     const auto& row = rows.at(i);
@@ -186,6 +275,8 @@ int main() {
   frame(6, "restored");
   frame(7, "unbalanced_stack");
   frame(7, "restored", 1);
+  frame(8, "restored");
+  frame(9, "restored");
   for (unsigned i : {1, 2}) {
     const auto& row = rows.at(i);
     const auto& transfer = row.at("entry_region").at("transfers").at(0);

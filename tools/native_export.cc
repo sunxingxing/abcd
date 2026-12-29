@@ -73,6 +73,7 @@ struct JumpSource {
   std::size_t function, offset;
   unsigned reg;
   std::uint64_t upper;
+  bool stops_or_faults_only;
 };
 
 // One address may occur in multiple slots. Its lowest index suffices
@@ -95,7 +96,7 @@ class JumpLandings {
         "// No link write, callee invocation, or assumption of a normal return.\n"
         "template<class ReadRegister>\ninline " + name + "_location " + name +
         "_handoff(unsigned long long source, unsigned long long at,\n"
-        "    unsigned long long bias, ReadRegister read_register) {\n"
+        "    unsigned long long bias, ReadRegister&& read_register) {\n"
         "  struct Site { unsigned long long function, offset, reg, upper; };\n"
         "  static constexpr Site sites[] = {\n";
     for (const auto& s : sites)
@@ -116,6 +117,51 @@ class JumpLandings {
         "    else lo = mid + 1;\n"
         "  }\n"
         "  return {};\n"
+        "}\n" + Follow(name);
+  }
+
+  // Include each body once. Separate lambda scopes isolate function-local
+  // labels. The host commits a branch only after selecting an eligible body.
+  static std::string Prefixes(std::span<const JumpSource> sites) {
+    std::string text;
+    std::optional<std::size_t> previous;
+    for (const auto& site : sites) {
+      if (!site.stops_or_faults_only || previous == site.function) continue;
+      previous = site.function;
+      const auto id = std::to_string(site.function);
+      text += "case " + id + "ull: {\n"
+              "  if (!enter()) return Step::declined;\n"
+              "  const auto result = [&]() {\n"
+              "#include \"function_" + id + ".entry.inc\"\n"
+              "  }();\n"
+              "  if (!result.stopped) return Step::departed;\n"
+              "  offset = result.byte_offset;\n"
+              "  return Step::stopped;\n"
+              "}\n";
+    }
+    return text;
+  }
+
+  // Start at an actual stop, never replay a prefix. The environment owns
+  // both the original branch and execution of the next entry. A non-local
+  // completion cannot be represented as a new stop at the old site.
+  static std::string Follow(const std::string& name) {
+    return "\nstruct " + name + "_stop { unsigned long long function, byte_offset; };\n"
+        "enum class " + name + "_step { declined, stopped, departed };\n"
+        "template<class ReadRegister, class Advance>\n"
+        "inline " + name + "_step " + name + "_follow(" + name + "_stop& current,\n"
+        "    unsigned long long bias, ReadRegister&& read_register, Advance&& advance) {\n"
+        "  for (;;) {\n"
+        "    unsigned long long loaded = 0;\n"
+        "    const auto next = " + name + "_handoff(current.function, current.byte_offset, bias,\n"
+        "        [&](unsigned reg) { return loaded = read_register(reg); });\n"
+        "    if (!next.known) return " + name + "_step::stopped;\n"
+        "    unsigned long long offset = ~0ull;\n"
+        "    const auto outcome = advance(" + name + "_stop{current}, loaded, next.function, offset);\n"
+        "    if (outcome != " + name + "_step::stopped) return outcome;\n"
+        "    if (offset == ~0ull) return " + name + "_step::departed;\n"
+        "    current = {next.function, offset};\n"
+        "  }\n"
         "}\n";
   }
 
@@ -1530,7 +1576,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                           if (!call && !reg.authenticated) {
                             jump_upper = std::max(jump_upper, load.index_upper);
                             if (reg.frame == artifact::ExitFrame::kRestored && !f.exceptions)
-                              restored.push_back({entries.size(), stop.offset, reg.number, *load.index_upper});
+                              restored.push_back({entries.size(), stop.offset, reg.number, *load.index_upper,
+                                                   region->stops_or_faults_only});
                           }
                         }
                         if (fresh) {
@@ -1653,6 +1700,15 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   table["entry_handoff"] = {{"sources", demand.restored.size()},
                       {"requires", "verified_entry_prefix"}, {"executes_transfer", false},
                       {"match", "other_physical_entry"}, {"miss", "unknown"}};
+                  table["entry_follow"] = {{"entry", "jump_table_" + std::to_string(group) + "_follow"},
+                      {"start", "verified_entry_stop"}, {"advance", "host_branch_and_prefix"},
+                      {"scope", "same_image_and_table"}, {"termination", "unproved"}};
+                  const auto prefixes = JumpLandings::Prefixes(demand.restored);
+                  if (!prefixes.empty()) {
+                    const auto include = "jump_table_" + std::to_string(group) + ".prefixes.inc";
+                    if (!Write(*output / include, prefixes)) return fail("write_jump_prefixes");
+                    table["entry_follow"]["prefix_cases"] = include;
+                  }
                 }
                 if (!Write(*output / path, source)) return fail("write_jump_table");
                 table["jump_lookup"] = {{"path", path}, {"miss", "unknown"},

@@ -624,6 +624,9 @@ struct EntryRegion {
   std::size_t instructions;
   std::vector<EntryStop> stops;
   std::vector<MappingRequest> mapping_requests{};
+  // Each reachable terminal is a stop or a synchronous fault.
+  // Does not imply termination or exclude other dynamic faults.
+  bool stops_or_faults_only = false;
 };
 struct Description {
   std::string_view format, machine, coverage, profile;

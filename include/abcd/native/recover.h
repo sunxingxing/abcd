@@ -282,6 +282,7 @@ struct CallEffects {
   const artifact::MappingRequest* tail_unmap = nullptr;
   ParameterWrites parameter_writes;
   bool entry_region = false;
+  bool other_terminal = false;
   // Sorted, owned by SolveEntry. Only the final successful propagation
   // may export these observations. Replays overwrite earlier results.
   std::span<artifact::EntryStop> entry_stops{};
@@ -443,6 +444,9 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       }
       return std::string_view{};
     }
+    if (effects.entry_region && LocalPath(op.op) == ir::NormalPath::kTerminal &&
+        !SynchronousTrap(op.op))
+      effects.other_terminal = true;
     const bool unknown_storage = op.UnknownStorageEffect();
     environment_access |= unknown_storage;
     combines_lanes |= op.op == Op::kInsertLane && op.element_bits == 32;

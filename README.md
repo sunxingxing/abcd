@@ -46,6 +46,8 @@
 
 ELF 导出要求新目录。`manifest.json` 区分已恢复和拒绝的函数；不保证还原原始类型和源码。未支持的变体调用约定不按普通 AAPCS64 恢复。ABC 专用的 `--shard`、`--entities`、`--workers`、`--performance-summary` 等选项不能用于 ELF。覆盖边界和测试要求见[多制品规格](docs/design/native-artifacts.md)与[统一入口和版本验证](docs/design/unified-frontend-phi.md)。
 
+若共享表还提供 `entry_follow`，可用 `jump_table_N_follow(current, bias, read_register, advance)` 从真实停止点连续跟踪。每次跳转由宿主核对并执行。可选的 `prefix_cases` 文件提供目标入口分派，引用现有片段。遇到未匹配、宿主拒绝或控制已离开时结束跟踪。接口约定和用例见[多制品设计](docs/design/native-artifacts.md#跨入口片段的连续跟踪)。
+
 普通间接跳转的 `exit_frame` 描述入口到该出口的栈、保存寄存器和返回地址状态。共享表提供 `entry_handoff` 时，在对应入口片段实际停止后，调用 `jump_table_N_handoff(source, at, bias, read_register)`。依次传入清单 entries 的零基下标、函数内字节偏移、映像装载偏移及读取停止状态寄存器的函数。命中仅表示目标与另一物理函数入口一致。未命中时保留原跳转，不执行目标函数。
 
 对于带有 `jump_lookup` 的共享分发表，可以从 `jump_landings` 查看候选地址所在的函数及字节偏移。配套的 `jump_table_N.inc` 查询函数接收跳转时实际目标寄存器的值、同一映像的装载偏移和当前加载的索引上界。只对有上界且未经指针认证的对应跳转使用。返回 `known=false` 时保留未决跳转。该查询不执行跳转，偏移为零也不能单独证明尾调用。
