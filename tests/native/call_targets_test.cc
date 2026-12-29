@@ -218,6 +218,11 @@ void ReadingControl(const Tools& tools, bool big) {
     const auto& loop = rows.at("callback_loop").at(view).at("calls").front();
     Require(loop.at("target_input").contains("requires"), loop.dump());
   }
+  const auto callbacks = body("callback_inputs");
+  Require(callbacks.find("const u64 callback_from_x3_at_4 = s.x3;") <
+              callbacks.find("normal_return_of(callback_from_x3_at_4,") &&
+          callbacks.find("Target comes from entry x0 if preceding returns preserve ABI state.") != string::npos &&
+          callbacks.find("callback_from_x0") == string::npos, callbacks);
   const auto& bound = rows.at("register_local").at("reading").at("calls").front();
   const auto& replaced = rows.at("register_replaced").at("reading").at("calls").front();
   const auto bound_text = body("register_local");
@@ -492,7 +497,8 @@ void ReadingControl(const Tools& tools, bool big) {
   const auto prepared = body("prepared");
   const auto dynamic = body("dynamic_slots");
   const auto& dynamic_calls = rows.at("dynamic_slots").at("reading").at("calls");
-  Require(dynamic.find("normal_return_of(s.x4, s, site=+8); // pre-transfer state only: "
+  Require(dynamic.find("const u64 callback_from_x4_at_8 = s.x4;") != string::npos &&
+          dynamic.find("normal_return_of(callback_from_x4_at_8, s, site=+8); // pre-transfer state only: "
                        "reg[0]:32=5u, reg[2]:64=7ull") != string::npos, dynamic);
   Require(!dynamic_calls.front().contains("function") &&
           !dynamic_calls.front().contains("entry_interface") &&
@@ -670,7 +676,9 @@ void ReadingControl(const Tools& tools, bool big) {
     Require(text.find(", reg[2]:32), s, site=") != string::npos, text);
   }
   Require(body("caller").find("[opaque], s, site=") != string::npos, "refused target projected");
-  Require(child.find("normal_return_of(s.x1") < child.find("s.store_") &&
+  Require(child.find("const u64 callback_from_x1_at_0 = s.x1;") <
+              child.find("normal_return_of(callback_from_x1_at_0,") &&
+          child.find("normal_return_of(callback_from_x1_at_0,") < child.find("s.store_") &&
           child.find("s.store_") < child.find("return_to(s.x30"), child);
   const auto caller = body("caller");
   Require(caller.find("[opaque]") < caller.find("if (") && caller.find("if (") < caller.find("s.store_") &&

@@ -5721,7 +5721,8 @@ int main() {
           row.at("semantic_verification").at("refusal") == "unproven_register_target",
           row.dump());
   const auto text = Read(fs::path("locals-out") / row.at("reading").at("path").get<string>());
-  Require(text.find("normal_return_of(s.x3") != string::npos &&
+  Require(text.find("const u64 callback_from_x3_at_28 = s.x3;") != string::npos &&
+          text.find("normal_return_of(callback_from_x3_at_28,") != string::npos &&
           text.find("s.x10 = u32(u32(s.x9)") == string::npos, text);
   // Supply arbitrary pre/post states for the two opaque pseudocode operators.
   // Even a callee-saved register has no identity across an unproved call.
@@ -6021,10 +6022,12 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
                   !row.contains("source") && !manifest.contains("open_dispatch"), row.dump());
       const auto view = Read(fs::path(output) / row.at("reading").at("path").get<string>());
       if (string(name) == "split") {
-        Require(view.find("normal_return_of(s.x2,") != string::npos &&
+        Require(view.find("const u64 callback_from_x2_at_8 = s.x2;") != string::npos &&
+                    view.find("normal_return_of(callback_from_x2_at_8,") != string::npos &&
                     view.find("normal_return_of(image_address(") != string::npos, view);
       } else {
-        Require(view.find("normal_return_of(s.x3,") != string::npos, view);
+        Require(view.find("const u64 callback_from_x3_at_0 = s.x3;") != string::npos &&
+                view.find("normal_return_of(callback_from_x3_at_0,") != string::npos, view);
       }
     }
     Require(!entries.at("tail").contains("reading"), "unknown jump became a call");

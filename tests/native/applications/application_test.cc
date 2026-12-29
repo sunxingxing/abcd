@@ -952,6 +952,22 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
                     : edge.contains("target_va") ? "exact" : "unknown"), name);
         const auto site = "site=+" + edge.at("byte_offset").dump() + ");";
         Require(Count(text, site) == 1, name + ": missing or repeated transfer " + site);
+        if (edge.contains("target_input")) {
+          const auto& input = edge.at("target_input");
+          const auto reg = input.at("entry_register").dump();
+          const auto alias = "callback_from_x" + reg + "_at_" + edge.at("byte_offset").dump();
+          if (input.contains("requires")) {
+            const auto note = "// Target comes from entry x" + reg +
+                              " if preceding returns preserve ABI state.";
+            Require(text.find(note) < text.find(site) && text.find(alias + ",") == string::npos,
+                    name + ": conditional target became unconditional");
+          } else {
+            const auto declaration = "const u64 " + alias + " = ";
+            const auto transfer = "(" + alias + ", s, " + site;
+            Require(Count(text, declaration) == 1 && Count(text, transfer) == 1 &&
+                    text.find(declaration) < text.find(transfer), name + ": wrong callback capture");
+          }
+        }
       }
       row["reading_text"] = text;
     }

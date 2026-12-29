@@ -4686,12 +4686,30 @@ native::Result Render(const native::StructuredFunction& function) {
           }
           stack_candidates.clear();
         }
+        std::string indirect;
+        if (call->target_register) {
+          const auto target = plan.scalars.bindings.empty() ? 0 : plan.scalars.bindings[i].left;
+          indirect = target ? LocalRead(function, target, 64) : Reg(*call->target_register, 64);
+          // Capture at the physical request, never at entry. A conditional
+          // identity cannot name the dynamic operand after a prior return.
+          if (call->target_input) {
+            if (call->input_requires_preservation) {
+              body.append(indent + 2, ' ');
+              body += "// Target comes from entry x";
+              append_number(*call->target_input);
+              body += " if preceding returns preserve ABI state.\n";
+            } else {
+              auto name = "callback_from_x" + to_string(*call->target_input) + "_at_" + to_string(offset);
+              emit_copy(name, indirect, 64);
+              indirect = std::move(name);
+            }
+          }
+        }
         const auto statement_start = body.size();
         body.append(indent + 2, ' ');
         body += call->tail ? "tail_transfer(" : "s = normal_return_of(";
         if (call->target_register) {
-          const auto target = plan.scalars.bindings.empty() ? 0 : plan.scalars.bindings[i].left;
-          body += target ? LocalRead(function, target, 64) : Reg(*call->target_register, 64);
+          body += indirect;
         } else if (call->function) {
           body += "function_";
           append_number(*call->function);

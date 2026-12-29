@@ -791,6 +791,8 @@ record0.field_8.store_le(s, value2);
 
 ### 间接调用的入口来源
 
+阅读源码中的 `callback_from_x3_at_32` 表示该站点的动态目标值来自入口 X3，在字节偏移 32 的调用前读取。该名称没有指定实现或函数原型。若来源依赖先前返回的保存约定，源码会在调用前说明条件，调用本身继续读取当前目标。
+
 `call_summary.calls[]` 与 `reading.calls[]` 的 `target_input.entry_register` 标识原始目标值来自哪个入口寄存器。实际执行仍读取 `target_register`。若存在 `target_input.requires`，来源仅在之前正常返回的调用遵守寄存器保存约定时成立。字段缺失表示来源未证明。入口来源本身不能提供函数地址、签名、完整候选集或副作用保证，不能代替动态目标检查。
 
 ### 受检返回与真实重载
