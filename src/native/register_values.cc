@@ -885,7 +885,7 @@ class RegisterValues {
                                        JoinMode mode, std::span<const ScalarCall> ordinary,
                                        std::span<const StateCall> state_calls,
                                        const ControlLayout* layout, MemoryLeaf transfer,
-                                       std::uint32_t observations, std::uint32_t loop_copies,
+                                       std::uint32_t observations, std::uint32_t loop_seeds,
                                        std::uint32_t join_candidates, bool observe_words,
                                        bool memory_loop_leaf);
 
@@ -2601,6 +2601,14 @@ bool UpdatesLeftOperand(const Operation& op) {
          !op.left_stack && !op.destination_stack && op.GeneralData();
 }
 
+// A full-width scalar producer can seed a table cursor. Its value is
+// captured where computed, never recomputed after an opaque call.
+bool OffsetBase(const Operation& op) {
+  return (op.op == Op::kAdd || op.op == Op::kSub) && op.bits == 64 &&
+         op.immediate && !op.flags && !op.left_stack && !op.destination_stack &&
+         op.GeneralData() && op.dst != op.left;
+}
+
 bool AddressSum(const Operation& op) {
   return op.op == Op::kAdd && op.bits == 64 && !op.immediate && !op.flags &&
          !op.left_stack && !op.destination_stack && op.GeneralData();
@@ -2614,7 +2622,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     JoinMode mode, std::span<const ScalarCall> ordinary,
     std::span<const StateCall> state_calls,
     const ControlLayout* layout, MemoryLeaf transfer, std::uint32_t observations,
-    std::uint32_t loop_copies, std::uint32_t join_candidates, bool observe_words, bool memory_loop_leaf) {
+    std::uint32_t loop_seeds, std::uint32_t join_candidates, bool observe_words, bool memory_loop_leaf) {
   auto* computation = mode == JoinMode::kComputation ? &projection : nullptr;
   // A bypass edge can carry the original register through a conditional
   // update. Preserve that entry identity separately from unknown state.
@@ -2968,7 +2976,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     bool joined_update : 1 = false;
     bool other_writer : 1 = false;
     bool loop_response : 1 = false;
-    bool copy_writer : 1 = false;
+    bool seed_writer : 1 = false;
     bool join_candidate : 1 = false;
     bool target_read : 1 = false;
     bool response_seen : 1 = false;
@@ -3038,7 +3046,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   for (const auto& result : results) {
     info[result.definition].first = result.site;
     info[result.definition].auxiliary_response = observations != 0;
-    info[result.definition].loop_response = loop_copies && (loop_copies & (1u << result.reg));
+    info[result.definition].loop_response = loop_seeds && (loop_seeds & (1u << result.reg));
     info[result.definition].join_candidate = join_candidates && (join_candidates & (1u << result.reg));
   }
   // An entry-block declaration dominates its consumers in physical
@@ -3452,10 +3460,12 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (observations && binding.destination) {
         auto& group = web(binding.destination);
         group.concrete_writer = true;
-        const bool copy = loop_copies && op.bits == 64 && op.RegisterMove(roles_.zero) &&
-                          (loop_copies & (1u << op.dst));
-        group.copy_writer |= copy;
-        group.other_writer |= !copy && op.op != Op::kConstant && !UpdatesLeftOperand(op);
+        const bool update = UpdatesLeftOperand(op);
+        const bool seed = op.dst < 32 && (loop_seeds & (1u << op.dst)) &&
+            ((op.bits == 64 && op.RegisterMove(roles_.zero)) || OffsetBase(op) ||
+             (update && !op.flags));
+        group.seed_writer |= seed;
+        group.other_writer |= !seed && op.op != Op::kConstant && !update;
       }
       const auto direct_definition = [&](Id id) -> const ScalarBinding* {
         const auto& value = info[id];
@@ -3778,7 +3788,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         // Each contributing call must have an explicit assignment. Do
         // not upgrade an unrelated snapshot to a mutable result slot.
         if (info[output.definition].joined_reply ||
-            (info[output.definition].loop_response && group.copy_writer)) {
+            (info[output.definition].loop_response && group.seed_writer)) {
           group.storage = group.other_writer ? Storage::kState : Storage::kMirrored;
           continue;
         }
@@ -4784,6 +4794,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   std::uint32_t copied_inputs = 0;
   std::uint32_t copied_registers = 0;
   std::uint32_t full_copies = 0, argument_sources = 0;
+  std::uint32_t offset_bases = 0, indexed_bases = 0;
   std::size_t last_normal_end = 0;
   bool spans_call = false;
   std::uint32_t scaled_words = 0, stored_words = 0;
@@ -4903,6 +4914,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
         if (op.ScalarOffsetRead() && op.memory.bits == 64 && op.left == op.dst)
           observed_bases |= bit;
         seen_bases |= bit;
+        if (op.memory.Indexed() && op.PlainFieldTransfer()) indexed_bases |= bit;
         if (op.ScalarOffsetRead() && op.memory.bits == 64 && op.dst < roles.size)
           wide_loads |= 1u << op.dst;
       }
@@ -4942,8 +4954,10 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     const auto bit = std::uint32_t{1} << op.dst;
     // Reuse the validated operand mask. Only a reaching SSA definition
     // can later nominate an observation for a particular call slot.
-    if (layout && layout->reading_origins && UpdatesLeftOperand(op))
-      updates |= bit & operands;
+    if (layout && layout->reading_origins) {
+      if (UpdatesLeftOperand(op)) updates |= bit & operands;
+      if (OffsetBase(op)) offset_bases |= bit;
+    }
     if (op.op == Op::kConstant) literal_writers |= bit;
     if (local_inputs && !op.flags && (bit & convention.inputs)) forwarded |= operands;
     if ((indirect_targets || (layout && layout->reading_origins)) &&
@@ -5025,14 +5039,18 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   // read. The call's fault edge and other outputs remain observable.
   repeated |= loaded & written;
   written |= loaded & consumed;
-  std::uint32_t observations = 0;
+  std::uint32_t observations = 0, loop_seeds = 0;
   if (layout && !layout->reading_calls.empty() && layout->reading_register < roles.size &&
       layout->reading_register != roles.zero && tails.empty() && state_calls.empty()) {
     const auto primary = std::uint32_t{1} << layout->reading_register;
     const auto boundary = (copied_registers & (seen_bases | stored_words)) | indirect_targets;
     // An unrelated loop after the last call cannot carry a response.
     // A W copy also cannot initialize a full-width object or target.
-    const auto carried = spans_call ? full_copies & (target_registers | argument_sources) : 0u;
+    // A mask only nominates storage. The sealed web must include both
+    // an actual local writer and a normal response for this register.
+    if (spans_call)
+      loop_seeds = full_copies | (offset_bases & indexed_bases) | (updates & repeated_reads);
+    const auto carried = loop_seeds & (target_registers | argument_sources | indexed_bases);
     // Each extra observed register costs a definition at every call.
     // A second call can provide the alternate value instead of a literal.
     observations = (observed_bases | forwarded | repeated_reads | response_operands | updates |
@@ -5063,7 +5081,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                         .BindJoins(candidates, trace_tails || multi ? tails : tails.first(0),
                                    convention, plan, mode, replaced ? tails : tails.first(0),
                                    state_calls, layout, transfer, observations,
-                                   spans_call ? full_copies & observations : 0u,
+                                   loop_seeds & observations,
                                    observations & (target_registers | seen_bases | repeated_reads | updates),
                                    (observations & (scaled_words | copied_registers) & stored_words) != 0,
                                    flow.calls.empty() && has_backedge && has_guest_memory);

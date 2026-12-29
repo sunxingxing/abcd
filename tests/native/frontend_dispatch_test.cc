@@ -1726,6 +1726,9 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("offset_kill", "blr x4\nldr x8,[x1,#8]\nmov x24,x3\nadd x9,x8,x24\nldr w0,[x9,#12]\nret") +
       Function("callback_mixed", "cbz w2,1f\nblr x4\nb 2f\n1: mov x19,x5\n2: blr x19\nret") +
       Function("callback_replies", "blr x4\n1: ldr x1,[x20]\nldr x2,[x20,#8]\nblr x19\ncbnz w0,1b\nret") +
+      Function("indexed_callback", "blr x5\nadd x24,x6,#32\n1: ldr x3,[x24,x7,lsl #3]\nudiv w9,w21,w8\nmsub w2,w9,w8,w21\nblr x3\nadd w21,w21,#97\ncbnz w0,1b\nret") +
+      Function("indexed_bypass", "cbz w0,1f\nadd x24,x6,#32\n1: ldr x3,[x24,x7,lsl #3]\nblr x3\ncbnz w0,1b\nret") +
+      Function("indexed_narrow", "add w24,w6,#32\n1: ldr x3,[x24,x7,lsl #3]\nblr x3\ncbnz w0,1b\nret") +
       Function("callback_loop", "mov x19,x3\nmov x20,x2\n1: mov x1,x20\nblr x19\ncbnz w0,1b\nret") +
       Function("callback_word", "mov w19,w3\n1: blr x19\ncbnz w0,1b\nret") +
       Function("callback_unseeded", "cbz w1,1f\nmov x19,x3\n1: blr x19\ncbnz w0,1b\nret") +
@@ -2909,6 +2912,56 @@ int main() {
           object.find("const u64 base_x19_after_call4 = s.x19;") != string::npos &&
           object.find("base_x19_after_call4 + 4ull") != string::npos, object);
   const auto slots = read_view("callback_slots");
+  const auto indexed_callback = read_view("indexed_callback");
+  Require(indexed_callback.find("joined_x24_") != string::npos &&
+          indexed_callback.find("u32(joined_x21_") != string::npos, indexed_callback);
+  for (auto name : {"indexed_bypass", "indexed_narrow"}) {
+    const auto view = read_view(name);
+    Require(view.find("joined_x24_") == string::npos, view);
+  }
+  Write("indexed_callback.cc", R"(
+using u32 = unsigned;
+using u64 = unsigned long long;
+static unsigned reads, calls, returns, mode;
+struct State {
+  u64 x0{}, x2{}, x3{}, x5{5}, x6{100}, x7{}, x8{}, x9{}, x21{}, x24{}, x30{44};
+  template<unsigned Bits> u64 load_le(u64 at, bool stack, bool tagged) {
+    if (Bits != 64 || stack || !tagged || at != (reads ? 1040u : 216u) || reads >= 2) throw 1;
+    return ++reads + 10;
+  }
+};
+State normal_return_of(u64 target, State s, unsigned site) {
+  if (++calls == 1) {
+    if (target != 5 || site != 0) throw 2;
+    s.x6 = 176; s.x7 = 1; s.x8 = 5; s.x21 = 0x10000000cull;
+  } else {
+    if (site != 20 || target != calls + 9 || calls > 3 ||
+        s.x2 != (calls == 2 ? 2u : mode ? 96u : 5u)) throw 3;
+    if (mode == 2 && calls == 2) throw 4;
+    s.x24 = 1024; s.x7 = 2; s.x8 = mode ? 0 : 7;
+    s.x21 = ~0ull; s.x0 = calls == 2;
+  }
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (target != 44 || s.x21 != 96 || s.x24 != 1024 || ++returns != 1) throw 5;
+}
+void run(State s) {
+  unsigned site;
+)" + indexed_callback + R"(
+}
+int main() {
+  for (; mode < 3; ++mode) {
+    reads = calls = returns = 0;
+    try { run({}); } catch (int e) { return mode != 2 || e != 4 || returns || reads != 1 || calls != 2; }
+    if (mode == 2 || calls != 3 || reads != 2 || returns != 1) return 6;
+  }
+  return 7;
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "indexed_callback.cc", "-o", "indexed_callback.o"});
+  RunChecked({compiler, "indexed_callback.o", "-o", "indexed_callback"});
+  RunChecked({"./indexed_callback"});
   const auto loop_target = read_view("callback_loop");
   Require(loop_target.find("normal_return_of(joined_x19_") != string::npos &&
           loop_target.find("s.x1 = joined_x20_") != string::npos, loop_target);
