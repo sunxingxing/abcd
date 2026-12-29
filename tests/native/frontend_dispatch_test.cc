@@ -1825,6 +1825,8 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("reply_views", "blr x3\nldr x8,[x19,#8]\nstr w1,[x8]\nldr x9,[x19,#8]\nldr w0,[x9,#4]\nret") +
       Function("disjoint_replies", "blr x3\nldr x8,[x19,#8]\nstr w1,[x8]\nblr x4\nldr x9,[x19,#8]\nldr w0,[x9,#4]\nret") +
       Function("slot_overlap", "str x0,[sp,#8]\nldr x8,[sp,#8]\nstr x1,[x8]\nblr x3\nldr x9,[sp,#8]\nldr w0,[x9,#4]\nret") +
+      Function("frame_transition", "add x29,sp,#32\nstur w1,[x29,#-12]\nblr x3\nldur w0,[x29,#-12]\nret") +
+      Function("frame_transition_overlap", "add x29,sp,#32\nstur x1,[x29,#-16]\nblr x3\nldur w0,[x29,#-12]\nret") +
       Function("frame_loop", "1: ldur w8,[x29,#-8]\nldur w9,[x29,#-8]\nblr x3\ncbnz w0,1b\nret") +
       Function("frame_overlap", "1: ldur x8,[x29,#-8]\nldur w9,[x29,#-4]\nldur x10,[x29,#-8]\nblr x3\ncbnz w0,1b\nret") +
       Function("copy_stack", "blr x3\nldr w8,[sp,#12]\nstr w8,[x1]\nldr w8,[sp,#12]\nstr w8,[x1,#4]\nret") +
@@ -4440,6 +4442,11 @@ int main() {
   Require(disjoint.find("struct View_") == string::npos, disjoint);
   const auto overlap_view = read_view("slot_overlap");
   Require(overlap_view.find("View_sp_slot_8") == string::npos, overlap_view);
+  const auto transition = read_view("frame_transition");
+  Require(transition.find(".field_minus_12.store_le(s,") < transition.find("normal_return_of") &&
+          transition.find(".field_minus_12.load_le(s)") != string::npos, transition);
+  const auto mixed_frame = read_view("frame_transition_overlap");
+  Require(mixed_frame.find("struct FrameSlots") == string::npos, mixed_frame);
   const auto frame_loop = read_view("frame_loop");
   Require(frame_loop.find("FrameSlots{s.x29}.field_minus_8.load_le(s)") != string::npos, frame_loop);
   const auto frame_overlap = read_view("frame_overlap");

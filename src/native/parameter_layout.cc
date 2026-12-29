@@ -1251,11 +1251,13 @@ static void PlanLoadedFields(const Flow& flow, const RegisterRoles& roles, Contr
   };
   auto displacement = [&](const auto& use) { return use.Offset(operation(use)); };
   std::ranges::sort(uses, [&](const auto& a, const auto& b) {
-    if (a.definition != b.definition) return a.definition < b.definition;
+    // Plan definition-specific fields before filling gaps with frame recipes.
     if (a.current_frame != b.current_frame) return !a.current_frame;
+    if (a.definition != b.definition) return a.definition < b.definition;
     return displacement(a) < displacement(b);
   });
   std::size_t kept = 0;
+  std::size_t frame_fields = 0;
   for (std::size_t first = 0; first < uses.size();) {
     const auto definition = uses[first].definition;
     if (definition && !layout.scalars.bindings[definition - 1].initialize) {
@@ -1322,12 +1324,33 @@ static void PlanLoadedFields(const Flow& flow, const RegisterRoles& roles, Contr
             (offset >= 0 && (reread || (first_store < last_load && !save_pair))));
     if (!conflict && shared_slot) {
       if (definition) layout.scalars.bindings[definition - 1].repeated_address = true;
-      for (auto i = first; i < next; ++i) layout.scalars.bindings[uses[i].site].loaded_field = true;
-      uses[kept++] = uses[first];
+      bool assigned = false;
+      for (auto i = first; i < next; ++i) {
+        auto& binding = layout.scalars.bindings[uses[i].site];
+        if (uses[first].current_frame && binding.right) {
+          if (binding.loaded_field || (binding.response_field &&
+              layout.reading_origins->ResponseFields(binding.right - layout.scalars.bindings.size() - 1)))
+            continue;
+          binding.relative_frame_field = true;
+        } else {
+          binding.loaded_field = true;
+        }
+        assigned = true;
+      }
+      if (assigned) {
+        frame_fields += uses[first].current_frame;
+        uses[kept++] = uses[first];
+      }
     }
     first = next;
   }
   uses.resize(kept);
+  // Restore the definition order required by the emitter's binary searches.
+  if (frame_fields) {
+    auto end = uses.end() - frame_fields;
+    auto first = std::find_if(uses.begin(), end, [](const auto& use) { return use.definition != 0; });
+    std::rotate(first, end, uses.end());
+  }
 }
 
 // A read-only presentation of an address, not evidence of an allocation,
@@ -1449,13 +1472,13 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     subscript(access, op);
   }
   reading.entry_indices = indices & repeated;
-  PlanLoadedFields(flow, roles, layout);
   for (auto& members : reading.response_fields) {
     // Repeated reads of one location share its address, never its value.
     // Count uses before coalescing. A solitary access needs no extra name.
     if (members.size() < 2 || !CoalesceDirect(members, MemberAnchor::kInterior) ||
         (members.size() == 1 && !members.front().read)) members.clear();
   }
+  PlanLoadedFields(flow, roles, layout);
   // Group only validated, named slots. A stack recipe samples SP at
   // each load. A captured field must have the same immutable SSA base.
   auto load_site = [&](auto site) { return bindings[site].right - 1; };

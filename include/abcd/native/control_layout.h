@@ -126,6 +126,7 @@ struct ScalarBinding {
   bool frame_write_anchor : 1 = false;
   bool repeated_address : 1 = false;
   bool loaded_field : 1 = false;
+  bool relative_frame_field : 1 = false;
   bool reloaded_field : 1 = false;
   // Reading-only array view on a unique load and its proven subscripts.
   std::uint8_t reading_element_bytes : 4 = 0;

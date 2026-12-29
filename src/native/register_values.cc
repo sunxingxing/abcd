@@ -3891,11 +3891,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (op.memory.mode == AddressMode::kOffset && (op.memory.stack || op.left == roles_.frame) &&
           op.PlainScalarTransfer() && !op.memory.discard_result &&
           ir::MemoryRange::Project(op.AccessDisplacement(), op.TransferSequence())) {
-        // Use a live register recipe only when the original transfer
-        // reads architectural state. Never bypass a local or pair read.
-        if (op.memory.stack || (!binding.entry_object &&
-            (!binding.right || web(binding.right).storage == Storage::kState) &&
-            !projection.PairOperand(i, roles_.frame)))
+        // A displacement can recur across distinct frame definitions.
+        // Keep the SSA operand at each site, including normal responses.
+        if (op.memory.stack || (!binding.entry_object && !projection.PairOperand(i, roles_.frame)))
           origins->loaded_fields.push_back({0, static_cast<Id>(i), false, !op.memory.stack});
       }
     }

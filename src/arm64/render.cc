@@ -2125,6 +2125,9 @@ string ReadingField(const native::StructuredFunction& function, const native::Sc
     return ReloadViewName(function, load) + "{" + LocalRead(function, binding.right, 64) + "}." +
            FieldIdentifier(op.AccessDisplacement());
   }
+  if (binding.relative_frame_field)
+    return "FrameSlots{" + LocalRead(function, binding.right, 64) + "}." +
+           FieldIdentifier(op.AccessDisplacement());
   if (binding.loaded_field) {
     if (!op.memory.stack && !binding.right)
       return "FrameSlots{" + Reg(op.left, 64) + "}." + FieldIdentifier(op.AccessDisplacement());
