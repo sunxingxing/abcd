@@ -430,6 +430,9 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                         ? 0u
                         : flow.address_bases & Policy::scalar.inputs;
   artifact::AddressInputs addresses;
+  // A runtime-scaled access can prove the entry base but not a byte
+  // displacement. Keep these roles out of the fixed layout planners.
+  std::uint32_t runtime_bases = 0;
   ParameterSites parameter_sites;
   // One offset across all sites cannot form distinct fields for any base.
   std::optional<std::int64_t> first_offset;
@@ -508,11 +511,15 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     }
     if (candidates && op.AccessesMemory() && op.ReadsAddressBase() && op.left < 32) {
       const auto bit = candidates & (std::uint32_t{1} << op.left);
-      if (!(state.entry_inputs & bit) || op.memory.mode == AddressMode::kRuntimeScaled) {
+      if (!(state.entry_inputs & bit)) {
         candidates &= ~bit;
       } else {
-        parameter_sites.Observe(op.left, i, op);
-        if (!distinct_offsets) observe_offset(op.AccessDisplacement());
+        if (op.memory.mode == AddressMode::kRuntimeScaled) {
+          runtime_bases |= bit;
+        } else {
+          parameter_sites.Observe(op.left, i, op);
+          if (!distinct_offsets) observe_offset(op.AccessDisplacement());
+        }
         if (op.ReadsMemory()) addresses.reads |= bit;
         if (op.WritesMemory()) addresses.writes |= bit;
         if (op.memory.Indexed()) addresses.indexed |= bit;
@@ -704,8 +711,9 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       layout.dispatch_return_checks = *effects.return_checks;
   }
   std::uint32_t three_or_more = 0;
-  layout.addresses = {addresses.reads & candidates, addresses.writes & candidates,
-                      addresses.indexed & candidates};
+  layout.addresses.Include(addresses, candidates & ~runtime_bases);
+  artifact::AddressInputs runtime_addresses;
+  runtime_addresses.Include(addresses, candidates & runtime_bases);
   if (derived) {
     layout.address_uses = reads.address_uses;
     // A conflict is permanent. Keep the individual terms (and their signed
@@ -720,7 +728,19 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       const auto& point = flow.graph[use.site];
       const auto& op = *point.operation;
       if (!bit) continue;
+      // A dynamic access is still a second use of the same base. Count
+      // it before selecting the single-access layout fast path.
       parameter_sites.Observe(use.input, slot, op);
+      if (op.memory.mode == AddressMode::kRuntimeScaled) {
+        // A sealed copy can identify the input independently of the
+        // physical base register. Never drop an additional index term.
+        if (!use.index.width) {
+          if (op.ReadsMemory()) runtime_addresses.reads |= bit;
+          if (op.WritesMemory()) runtime_addresses.writes |= bit;
+        }
+        eligible_arrays &= ~bit;
+        continue;
+      }
       if (!use.CanNameBase(op, Policy::scalar.inputs)) {
         eligible_arrays &= ~bit;
         continue;
@@ -929,6 +949,9 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   if (combines_lanes && flow.leaders == 1 && flow.calls.empty() && !effects.entry_region &&
       !effects.cleanup && !layout.store_operand && !layout.load_result && layout.ranges.empty())
     layout.packed_words = PlanPackedWords(flow.graph);
+  // Only publish after field, array and call-site layout decisions.
+  // The ABI role carries no extent, alignment or non-alias guarantee.
+  roles.addresses |= runtime_addresses.Registers() & layout.stateful.signature.wide_inputs;
   auto result = target.render({flow.graph, layout, instructions, target.data_order,
                                effects.cleanup.get()});
   if (auto* source = std::get_if<Source>(&result)) {
@@ -1034,6 +1057,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                                         normal.references, normal.commit, point.operation->op == Op::kTailCall});
     }
     source->addresses = layout.addresses;
+    source->addresses.Include(runtime_addresses, Policy::scalar.inputs);
     source->memory_parameters = layout.memory_parameters;
     if (layout.load_result || layout.store_operand) {
       const auto& op = *flow.graph[transfer_site].operation;

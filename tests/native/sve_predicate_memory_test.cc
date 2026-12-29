@@ -157,6 +157,60 @@ Json Export(const string& engine, const string& object, const string& directory,
   return rows;
 }
 
+void CheckAddressRoles(const string& engine, bool big, const string& order) {
+  const auto wrapper = [](const string& name, const string& target) {
+    return Function(name, "str x30,[sp,#-16]!\nbl " + target + "\nadd x0,x0,#3\nldr x30,[sp],#16");
+  };
+  const auto reader = Function("reader", "ldr p1,[x0,#-1,mul vl]\nadd x0,x0,#17");
+  const auto caller = wrapper("caller", "reader");
+  const auto rest = Function("writer", "str p0,[x0,#1,mul vl]\nadd x0,x0,#17") +
+                    wrapper("unsafe", "writer") +
+                    Function("copy", "mov x2,x0\nldr p5,[x2,#3,mul vl]\nadd x0,x0,#8") +
+                    Function("mixed", "ldr p0,[x0,#1,mul vl]\nldr w0,[x0,#4]") +
+                    Function("mixed_copy", "mov x2,x0\nldr p0,[x2,#2,mul vl]\nldr w0,[x0,#4]") +
+                    Function("replaced", "mov x0,#0\nldr p3,[x0]\nadd x0,x1,#1") +
+                    Function("both", "ldr p1,[x0,#2,mul vl]\nstr p1,[x0,#-1,mul vl]\nadd x0,x0,#1");
+  for (bool caller_first : {false, true}) {
+    const string directory = "roles-" + order + (caller_first ? "-caller" : "-reader");
+    Assemble("roles", (caller_first ? caller + reader : reader + caller) + rest, big);
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-static", "-e", "caller",
+                "-o", "roles", "roles.o"});
+    const auto rows = Export(engine, "roles", directory, 3, true);
+    std::map<string, unsigned> expected{{"reader", 1}, {"caller", 1}, {"writer", 2}, {"unsafe", 0},
+                                        {"copy", 1}, {"mixed", 1}, {"mixed_copy", 1},
+                                        {"replaced", 0}, {"both", 3}};
+    for (const auto& row : rows) {
+      const auto name = row.at("symbol").get<string>();
+      Require(expected.contains(name), row.dump());
+      const auto mask = expected.at(name);
+      expected.erase(name);
+      if (name == "unsafe") {
+        Require(row.at("refused") == "unproven_callee" && row.at("recovery_level") != "strict", row.dump());
+        continue;
+      }
+      Require(row.at("recovery_level") == "strict" && !row.contains("parameter_layouts") &&
+              !row.contains("element_layouts") && !row.contains("address_fields"), row.dump());
+      const bool forwarded = name == "caller";
+      Require(!row.contains(forwarded ? "address_inputs" : "forwarded_address_inputs"), row.dump());
+      if (!mask) {
+        Require(!row.contains("address_inputs"), row.dump());
+        continue;
+      }
+      const auto& inputs = row.at(forwarded ? "forwarded_address_inputs" : "address_inputs");
+      Require(inputs.size() == 1 && inputs[0].at("register") == 0 &&
+              inputs[0].at("read") == bool(mask & 1) && inputs[0].at("write") == bool(mask & 2) &&
+              inputs[0].at("indexed") == false, row.dump());
+      if (forwarded) {
+        const auto& args = row.at("address_arguments");
+        Require(args.size() == 1 && args[0].at("offset") == 4 && args[0].at("base_register") == 0 &&
+                args[0].at("argument_register") == 0 && args[0].at("displacement") == 0 &&
+                args[0].at("callee_read") == true && args[0].at("callee_write") == false, row.dump());
+      }
+    }
+    Require(expected.empty(), "missing scalable address roles");
+  }
+}
+
 void CheckProofs(const string& engine, bool big, const string& order) {
   const auto code = Function("sp_load", "ldr p15,[sp]") +
                     Function("sp_store", "str p0,[sp,#-1,mul vl]") +
@@ -502,6 +556,7 @@ struct Suite {
       Require(row.at("symbol") == probes[i].name && !row.contains("scalar_projection"), row.dump());
     }
     CheckProofs(engine, big, order);
+    CheckAddressRoles(engine, big, order);
     // Keep the single-word evidence inventory separate from functions
     // that also update the input address after the faulting transfer.
     CompileHost(compiler, include, directory, rows, probes);
