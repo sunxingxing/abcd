@@ -21,7 +21,8 @@ namespace abcd::arm64 {
 inline unsigned ScalablePredicateBytes(
     unsigned vector_bits,
     std::initializer_list<std::span<const std::uint8_t>> inputs = {}) {
-  if (vector_bits < 128 || vector_bits > 2048 || vector_bits % 128)
+  if (vector_bits < kMinScalableVectorBits || vector_bits > kMaxScalableVectorBits ||
+      vector_bits % kMinScalableVectorBits)
     throw std::invalid_argument("invalid SVE vector length");
   const auto bytes = vector_bits / 64;
   for (const auto input : inputs)
@@ -75,8 +76,6 @@ class ScalablePredicatePair {
  private:
   std::span<const std::uint8_t> mask_, operand_;
 };
-
-inline constexpr unsigned kMaxScalablePredicateBytes = 2048 / 64;
 
 // A value in architectural bit order, independent of target memory order.
 // Only the active bytes belong to the predicate register.

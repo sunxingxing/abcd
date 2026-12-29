@@ -7,6 +7,11 @@
 #include <cstdint>
 
 namespace abcd::arm64 {
+inline constexpr unsigned kMinScalableVectorBits = 128;
+inline constexpr unsigned kMaxScalableVectorBits = 2048;
+inline constexpr unsigned kMinScalablePredicateBytes = kMinScalableVectorBits / 64;
+inline constexpr unsigned kMaxScalablePredicateBytes = kMaxScalableVectorBits / 64;
+
 // Arm A64 DecodePredCount. The execution context has checked access and
 // supplied the current vector length. Patterns 14–28 select no elements.
 constexpr std::uint64_t CountScalableElements(unsigned vector_bits,

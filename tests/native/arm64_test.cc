@@ -14444,6 +14444,19 @@ int main(int argc, char** argv) {
           CHECK(op->memory.mode == native::AddressMode::kRuntimeScaled && op->memory.stack == (rn == 31));
           CHECK(!op->memory.Writeback() && !op->AdjustsStack() && !op->flags);
           if (pt == 0) {
+            const auto envelope = op->RuntimeStoreEnvelope();
+            CHECK(bool(envelope) == (!load && rn != 31));
+            if (envelope) {
+              // Enumerate all legal lengths independently of the endpoint calculation.
+              std::int64_t first = INT64_MAX, last = INT64_MIN;
+              for (int bytes = 2; bytes <= 32; bytes += 2) {
+                const std::int64_t start = offset * bytes;
+                CHECK(envelope->Contains({start, start + bytes}));
+                first = std::min(first, start);
+                last = std::max(last, start + bytes);
+              }
+              CHECK(envelope->begin == first && envelope->end == last);
+            }
             const auto effects = native::ProjectEffects(*op);
             for (const auto phase : {effects.Normal(), effects.BeforeAbrupt()}) {
               CHECK(phase.reads_execution_state && phase.memory.Reads() == load && phase.memory.Writes() != load);
@@ -14455,6 +14468,16 @@ int main(int argc, char** argv) {
         }
       }
     }
+  }
+  {
+    native::ScaledByteLimits unknown{};
+    CHECK(!unknown.Envelope(0));
+    native::ScaledByteLimits invalid{4, 2};
+    CHECK(!invalid.Envelope(1));
+    native::ScaledByteLimits valid{2, 32};
+    CHECK(!valid.Envelope(INT64_MIN) && !valid.Envelope(INT64_MAX));
+    CHECK(!valid.Envelope(1)->Translated(INT64_MAX));
+    CHECK(!valid.Envelope(-1)->Translated(INT64_MIN));
   }
   for (auto w : {0x85800010u, 0xe5800010u, 0x85804000u, 0xe5804000u}) {
     const auto decoded = (*scalable)(w, 0);

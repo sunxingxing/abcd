@@ -631,7 +631,12 @@ bool PlainTailWriter(const CallFrame& frame) {
     if (!point.operation) continue;
     const auto& op = *point.operation;
     if (op.AccessesMemory()) {
-      if (!op.PlainScalarTransfer() || op.memory.Writeback()) return false;
+      // A runtime transfer needs a complete may-write proof, including
+      // the parameter origin. Never publish it as a definite store.
+      if (!op.PlainScalarTransfer() &&
+          (!op.RuntimeStoreEnvelope() || !frame.effects.parameter_writes.inputs ||
+           frame.effects.parameter_writes.inputs == UINT32_MAX)) return false;
+      if (op.memory.Writeback()) return false;
       writes |= op.WritesMemory() && !op.memory.stack;
     } else if (op.AdjustsStack()) {
       if (op.op != Op::kAdjustStack || op.StackRegisterOffset()) return false;

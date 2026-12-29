@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "abcd/arm64/decode.h"
+#include "abcd/arm64/scalable_vector_length.h"
 
 #include <array>
 #include <bit>
@@ -1235,6 +1236,8 @@ native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
     op.memory.stack = op.left == kRegisters.zero;
     op.memory.bits = 8;
     op.memory.mode = native::AddressMode::kRuntimeScaled;
+    op.value = std::bit_cast<std::uint64_t>(
+        native::ScaledByteLimits{kMinScalablePredicateBytes, kMaxScalablePredicateBytes});
     op.displacement = SignedField(((w >> 16) & 63) << 3 | ((w >> 10) & 7), 9);
     return op;
   }

@@ -87,7 +87,8 @@ void detail::ParameterWrites::Observe(std::size_t site, const Operation& op,
                                       std::uint32_t available, std::span<const AddressUse> uses) {
   if (inputs == UINT32_MAX) return;
   const auto previous = std::exchange(inputs, UINT32_MAX);
-  if (!op.PlainFieldTransfer() || op.memory.Writeback()) return;
+  const auto dynamic = op.RuntimeStoreEnvelope();
+  if ((!op.PlainFieldTransfer() && !dynamic) || op.memory.Writeback()) return;
   auto base = op.left;
   std::uint64_t displacement = 0;
   if (base >= 32 || !(available & (1u << base)) || op.memory.Indexed()) {
@@ -99,7 +100,9 @@ void detail::ParameterWrites::Observe(std::size_t site, const Operation& op,
     displacement = use->displacement;
   }
   if (base >= 32) return;
-  const auto range = ir::MemoryRange::Project(op.AccessDisplacement(displacement), op.TransferSequence());
+  const auto range = dynamic ? dynamic->Translated(std::bit_cast<std::int64_t>(displacement))
+                             : ir::MemoryRange::Project(op.AccessDisplacement(displacement),
+                                                        op.TransferSequence());
   if (!range) return;
   ir::IncludeRange(Ranges(base), *range);
   inputs = previous | (1u << base);
