@@ -3623,6 +3623,37 @@ void DefineFunction(Source& source, std::size_t index) {
                 Reg(scalar.result_register, 64) + " = " + expression + ";\n}\n";
 }
 
+// The same validated reply program handles both protocols. Only ARM64
+// knows the sequential PC. A service observes no synthetic link write.
+static void AppendReply(string& declarations, bool supervisor) {
+  for (auto action : resume_steps) {
+    switch (action) {
+      case ResumeStep::kRequest:
+        declarations += supervisor
+            ? "      const auto& reply = context.supervisor_with_resume(state, pc, immediate);\n"
+            : "      const auto& reply = context.call_with_resume(state, pc, target);\n";
+        break;
+      case ResumeStep::kStop:
+        declarations += "      if (!static_cast<bool>(reply.resumed)) return false;\n";
+        break;
+      case ResumeStep::kCaptureDestination:
+        declarations += "      const u64 destination = reply.destination;\n";
+        break;
+      case ResumeStep::kContinueAtLink:
+        declarations += supervisor
+            ? "      if (local_successor && destination == pc + 4) return true;\n"
+            : "      if (destination == pc + 4) return true;\n";
+        break;
+      case ResumeStep::kRedirect:
+        declarations += "      context.redirect(state, pc, destination);\n";
+        break;
+      case ResumeStep::kExit:
+        declarations += "      return false;\n";
+        break;
+    }
+  }
+}
+
 native::Result Render(const native::StructuredFunction& function) {
   using native::Transfer;
   native::PredicateCursor predicate_cursor(function, kRegisters);
@@ -3954,6 +3985,7 @@ native::Result Render(const native::StructuredFunction& function) {
     if (open && plan.open_call_base)
       open->binding = artifact::OpenImageBinding{*plan.open_call_base, open->code.size(), 4};
   }
+  bool service_declared = false;
   bool memory_observer = false;
   std::size_t guarded_resumes = 0, forwarded_tails = 0;
   bool vector_guard = false;
@@ -4171,8 +4203,7 @@ native::Result Render(const native::StructuredFunction& function) {
           open->requests_verified = true;
           open->completions_verified = !cleanups && !cleanup_body;
           open->entry = state_checks.Evidence();
-          open->paths = std::move(state_checks).Finish(
-              supervisor_events ? &open->terminal_supervisor : nullptr);
+          open->paths = std::move(state_checks).Finish();
           // The site cursor and Request bind each terminal to its own
           // physical transfer. Cross-check the emitted routes against the
           // settled path proof after all backedge withdrawals.
@@ -4331,12 +4362,18 @@ native::Result Render(const native::StructuredFunction& function) {
     }
     if (supervisor_events &&
         (o.op == Op::kSupervisorCall || o.op == Op::kRegionExit)) {
-      if (!state_checks.Supervisor(i))
-        return Failure{i * 4, "unverified_supervisor_request", artifact::Stage::kRender};
-      const bool terminal = o.op == Op::kRegionExit;
-      const auto pc = *plan.open_call_base + i * 4;
-      emit("  if (!env.supervisor(s, " + Constant(pc, 64) + ", " +
-           Constant(o.value, 32) + (terminal ? ", false)) return;\n" : ", true)) return;\n"));
+      const auto event = state_checks.Supervisor(i);
+      if (!event) return Failure{i * 4, "unverified_supervisor_request", artifact::Stage::kRender};
+      if (!service_declared) {
+        declarations +=
+            "  const auto resume_service = [](auto& context, auto& state, const u64 pc,"
+            " const unsigned immediate, bool local_successor) -> bool {\n";
+        AppendReply(declarations, true);
+        declarations += "  };\n";
+        service_declared = true;
+      }
+      emit("  if (!resume_service(env, s, " + Constant(event->pc, 64) + ", " +
+           Constant(event->immediate, 32) + (event->local_successor ? ", true)) return;\n" : ", false)) return;\n"));
       continue;
     }
     if (o.op == Op::kRegionExit) {
@@ -4470,28 +4507,7 @@ native::Result Render(const native::StructuredFunction& function) {
               declarations +=
                   "  const auto resume_call = [](auto& context, auto& state, const u64 pc, const u64 target) -> bool {\n"
                   "    if constexpr (requires { context.call_with_resume(state, pc, target); }) {\n";
-              for (auto action : resume_steps) {
-                switch (action) {
-                  case ResumeStep::kRequest:
-                    declarations += "      const auto& reply = context.call_with_resume(state, pc, target);\n";
-                    break;
-                  case ResumeStep::kStop:
-                    declarations += "      if (!static_cast<bool>(reply.resumed)) return false;\n";
-                    break;
-                  case ResumeStep::kCaptureDestination:
-                    declarations += "      const u64 destination = reply.destination;\n";
-                    break;
-                  case ResumeStep::kContinueAtLink:
-                    declarations += "      if (destination == pc + 4) return true;\n";
-                    break;
-                  case ResumeStep::kRedirect:
-                    declarations += "      context.redirect(state, pc, destination);\n";
-                    break;
-                  case ResumeStep::kExit:
-                    declarations += "      return false;\n";
-                    break;
-                }
-              }
+              AppendReply(declarations, false);
               declarations +=
                   "    } else return context.call(state, pc, target);\n"
                   "  };\n";

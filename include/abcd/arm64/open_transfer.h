@@ -106,7 +106,7 @@ inline constexpr ResumeStep resume_steps[] = {
 // absent route means the plan used an unavailable value, repeated an
 // observation, or failed to supply a terminal action.
 constexpr std::optional<ir::ReplyTrace> ObserveReply(std::span<const ResumeStep> steps,
-                                                     ir::ReplyCase reply) {
+                                                     ir::ReplyCase reply, bool local_successor = true) {
   using ir::ReplyCase;
   bool requested = false, inspected = false, captured = false, compared = false, redirected = false;
   const auto finish = [&](ir::CallRoute route) {
@@ -135,7 +135,7 @@ constexpr std::optional<ir::ReplyTrace> ObserveReply(std::span<const ResumeStep>
       case ResumeStep::kContinueAtLink:
         if (!captured || compared) return {};
         compared = true;
-        if (reply == ReplyCase::kAtContinuation) return finish(ir::CallRoute::kResume);
+        if (local_successor && reply == ReplyCase::kAtContinuation) return finish(ir::CallRoute::kResume);
         break;
       case ResumeStep::kRedirect:
         if (!compared || redirected) return {};
@@ -150,7 +150,11 @@ constexpr std::optional<ir::ReplyTrace> ObserveReply(std::span<const ResumeStep>
   return {};
 }
 constexpr bool ValidResumeOrder(std::span<const ResumeStep> steps) {
-  return ir::VerifyCallReplies([&](ir::ReplyCase reply) { return ObserveReply(steps, reply); });
+  for (bool local : {true, false})
+    if (!ir::VerifyCallReplies([&](ir::ReplyCase reply) {
+          return ObserveReply(steps, reply, local);
+        }, local)) return false;
+  return true;
 }
 static_assert(ValidResumeOrder(resume_steps));
 

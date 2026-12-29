@@ -2173,18 +2173,31 @@ void TestOpenControlReplay() {
     graph[0].operation->op = Op::kRegionExit;
     CHECK(!proof.Supervisor(0));
     graph[0].operation->op = Op::kSupervisorCall;
-    CHECK(proof.Supervisor(0) && !proof.Supervisor(0));
+    const auto first_service = proof.Supervisor(0);
+    CHECK(first_service && first_service->pc == 0 && first_service->immediate == 1 &&
+          first_service->local_successor && !proof.Supervisor(0));
     CHECK(!proof.Supervisor(1));
     graph[1].operation->op = Op::kRegionExit;
-    CHECK(proof.Supervisor(1));
-    bool terminal = false;
-    const auto paths = std::move(proof).Finish(&terminal);
+    const auto final_service = proof.Supervisor(1);
+    CHECK(final_service && final_service->pc == 4 && final_service->immediate == 65535 &&
+          !final_service->local_successor);
+    const auto paths = std::move(proof).Finish();
     CHECK(paths.matched == 2 && paths.reachable == 2 && !paths.unresolved_local_exits);
-    CHECK(terminal && !paths.returns && !paths.requests);
+    CHECK(paths.terminal_supervisor && !paths.returns && !paths.requests &&
+          paths.supervisor_sites == 2 && paths.CoversLeaf() && !paths.interaction_closed);
+    artifact::RedirectComposition composition;
+    artifact::RecoveryEvidence::OpenRelation adapter;
+    adapter.dispatch = adapter.modular = true;
+    adapter.resume = artifact::OpenResumeProof::kTailOnly;
+    CHECK(composition.Include(adapter, 1));
+    composition.IncludeTailLeaf({"body", true, paths});
+    CHECK(composition.CoversTails() && composition.SupervisorSites() == 2);
+    composition.IncludeTailLeaf({"body", false, paths});
+    CHECK(!composition.CoversTails() && composition.CoversRedirects());
     arm64::OpenStateChecks missing(code, graph, 0);
-    CHECK(missing.Supervisor(1));
-    std::move(missing).Finish(&terminal);
-    CHECK(!terminal);
+    CHECK(missing.Supervisor(1).has_value());
+    const auto partial = std::move(missing).Finish();
+    CHECK(!partial.terminal_supervisor && !partial.CoversLeaf());
     // The taken edge reaches the service before the other predecessor
     // withdraws its proof. An unverified region boundary is not a service.
     std::array<native::Point, 3> fork;
@@ -2197,10 +2210,10 @@ void TestOpenControlReplay() {
       arm64::OpenStateChecks checks(image, fork, 0);
       checks.Record(0);
       if (valid) checks.Record(1);
-      if (checked) CHECK(checks.Supervisor(2));
-      bool witness = true;
-      std::move(checks).Finish(&witness);
-      return witness;
+      if (checked) CHECK(checks.Supervisor(2).has_value());
+      const auto settled = std::move(checks).Finish();
+      CHECK(settled.supervisor_sites == unsigned(valid && checked));
+      return settled.terminal_supervisor && settled.CoversLeaf();
     };
     CHECK(handoff(true, true));
     CHECK(!handoff(false, true));
@@ -2607,6 +2620,11 @@ void TestOpenControlReplay() {
     static_assert(!arm64::ObserveReply(premature, Reply::kStopped));
     static_assert(arm64::ObserveReply(twice, Reply::kAtContinuation)->route == ir::CallRoute::kResume);
     static_assert(!arm64::ObserveReply(twice, Reply::kElsewhere));
+    static_assert(arm64::ObserveReply(arm64::resume_steps, Reply::kAtContinuation, false) ==
+                  ir::ReplyTrace{ir::CallRoute::kRedirect, true, true, true});
+    static_assert(!ir::VerifyCallReplies([](Reply reply) {
+      return arm64::ObserveReply(arm64::resume_steps, reply);
+    }, false));
     static_assert(arm64::ObserveReply(arm64::resume_steps, Reply::kStopped) ==
                   ir::ReplyTrace{ir::CallRoute::kHostStop, true, false, false});
     static_assert(arm64::ObserveReply(arm64::resume_steps, Reply::kElsewhere) ==

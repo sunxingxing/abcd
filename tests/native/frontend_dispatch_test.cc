@@ -1134,7 +1134,13 @@ void RedirectedCalls(const string& cli, const string& compiler) {
           writer.at("reachable_steps") == 4 && writer.at("matched_steps") == 4 &&
           writer.at("ordered_fault_steps") == 1 && writer.at("memory_steps") == 1 &&
           writer.at("return_sites") == 1 && !writer.at("requires_supervisor").get<bool>(), writer.dump());
-  Require(dispatch.at("chain").at("tail_chain").at("entry") == "open_tail_chain", dispatch.dump());
+  const auto& tails = dispatch.at("chain").at("tail_chain");
+  const auto& proof = tails.at("modular_relation");
+  Require(proof.at("scope") == "open_tail_chain_only" && proof.at("entries") == 13 &&
+          proof.at("tail_only_entries") == 6 && proof.at("supervisor_sites") == 4 &&
+          proof.at("termination") == "unproved" &&
+          proof.at("terminal_service_resume") == "redirect_even_if_sequential", proof.dump());
+  Require(tails.at("entry") == "open_tail_chain", dispatch.dump());
   Require(dispatch.at("chain").at("path") == "open_chain.inc" &&
           dispatch.at("chain").at("completion") == Json::array({"miss", "stopped", "returned", "tail"}) &&
           dispatch.at("chain").at("terminal_target") == "return_or_tail_only" &&
@@ -1574,6 +1580,40 @@ int main() {
     if (!mode && result.completion != OpenChainEnd::Stopped) return 40;
     if (mode && (!result.missed || result.destination != (mode == 2 ? terminal_service + 4 : 0)))
       return 41;
+  }
+  // The same service replies differently on a later visit. A redirect
+  // may re-enter the dispatcher but cannot enter a tail-only leaf directly.
+  struct ServiceCycle : Trials {
+    unsigned notifications = 0, services = 0;
+    void observe_tail_transfer(const State& state, u64 pc, u64 target) {
+      if (++notifications <= 2) {
+        if (pc != to_terminal || target != terminal_service ||
+            state.x30 != (notifications == 1 ? complete : 71)) throw 71;
+      } else if (notifications != 3 || pc != to_register_leaf + 4 ||
+                 target != register_leaf || state.x30 != 72) throw 72;
+    }
+    Reply supervisor_with_resume(State& state, u64 pc, unsigned number) {
+      if (++services > 2 || pc != terminal_service || number != 65535) throw 73;
+      state.x30 = 70 + services;
+      state.x5 = 93;
+      return {true, services == 1 ? to_terminal : (limit ? to_register_leaf : register_leaf)};
+    }
+    void redirect(State& state, u64 pc, u64 target) {
+      if (++redirects != services || pc != terminal_service || state.x30 != 70 + services ||
+          target != (services == 1 ? to_terminal : (limit ? to_register_leaf : register_leaf))) throw 74;
+    }
+    void return_to(State& state, u64 target) {
+      if (target != 93 || state.x30 != 93) throw 75;
+    }
+  };
+  for (unsigned follow = 0; follow < 2; ++follow) {
+    ServiceCycle host{{follow}};
+    State state;
+    const auto result = open_tail_chain(state, host, to_terminal);
+    if (host.notifications != 2 + follow || host.services != 2 || host.redirects != 2) return 76;
+    if (follow) {
+      if (result.completion != OpenChainEnd::Returned || result.terminal_target != 93) return 77;
+    } else if (!result.missed || result.destination != register_leaf || state.x30 != 72) return 78;
   }
   Observer faulty;
   faulty.next = 0;

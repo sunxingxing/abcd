@@ -1443,7 +1443,7 @@ std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t ind
   auto* source = std::get_if<Source>(&result);
   const auto& paths = proof.paths;
   if (!source || source->text.empty() || !proof.completions_verified ||
-      !paths.CoversLeaf(supervisor && proof.terminal_supervisor)) return {};
+      !paths.CoversLeaf() || supervisor != (paths.supervisor_sites != 0)) return {};
   return artifact::OpenTailLeaf{std::move(source->text), supervisor, paths};
 }
 

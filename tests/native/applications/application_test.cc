@@ -465,7 +465,11 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
             composition.at("entries") == adapter_entries.size() && composition.at("static_sites") == sites &&
             composition.at("scope") == "open_chain_only", "inconsistent image coverage");
     std::map<std::uint64_t, const Json*> leaf_proofs;
+    std::size_t services = 0;
     for (const auto& proof : chain.at("leaf_proofs")) {
+      const auto requests = proof.value("supervisor_sites", std::size_t{});
+      Require(proof.at("requires_supervisor") == (requests != 0), "service protocol mismatch");
+      services += requests;
       Require(proof.at("scope") == "tail_entry_machine_state" &&
               proof.at("reachable_steps").get<unsigned>() > 0 &&
               proof.at("reachable_steps") == proof.at("matched_steps") &&
@@ -473,6 +477,11 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
               leaf_proofs.emplace(proof.at("va").get<std::uint64_t>(), &proof).second,
               "incomplete or duplicate tail proof");
     }
+    const auto& tail_proof = chain.at("modular_relation");
+    Require(tail_proof.at("scope") == "open_tail_chain_only" &&
+            tail_proof.at("entries") == adapter_entries.size() &&
+            tail_proof.at("tail_only_entries") == leaf_proofs.size() &&
+            tail_proof.at("supervisor_sites") == services, "incomplete tail composition");
     Require(leaf_proofs.size() == chain.at("verified_leaf_entries").size() +
             chain.at("supervisor_entries").size(), "unclaimed tail proof");
     for (const auto& address : chain.at("verified_leaf_entries")) {

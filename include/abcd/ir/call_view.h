@@ -59,12 +59,15 @@ struct ReplyTrace {
 // each partition of a fresh dynamic reply. Exiting to the host and
 // diverging both lack a local successor, but have different traces.
 template<class Observe>
-constexpr bool VerifyCallReplies(Observe&& observe) {
+constexpr bool VerifyCallReplies(Observe&& observe, bool local_successor = true) {
   using enum ReplyCase;
   const auto abrupt = [&](ReplyCase reply, CallOutcome outcome) {
     return observe(reply) == ReplyTrace{RouteCall(CallTransfer::kOrdinary, outcome), false, false, false};
   };
-  return observe(kAtContinuation) == ReplyTrace{CallRoute::kResume, true, true, false} &&
+  // At the end of a bounded projection even a sequential destination
+  // must be handed off. Never invent a local successor outside its domain.
+  const auto sequential = local_successor ? CallRoute::kResume : CallRoute::kRedirect;
+  return observe(kAtContinuation) == ReplyTrace{sequential, true, true, !local_successor} &&
          observe(kElsewhere) == ReplyTrace{CallRoute::kRedirect, true, true, true} &&
          observe(kStopped) == ReplyTrace{CallRoute::kHostStop, true, false, false} &&
          abrupt(kThrow, CallOutcome::kThrow) && abrupt(kFault, CallOutcome::kFault) &&

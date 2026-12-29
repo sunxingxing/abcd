@@ -737,6 +737,11 @@ struct OpenPathEvidence {
   // Every reachable boundary was paired with an emitted primitive.
   // This depends on the current lowering, not just the decoded graph.
   bool interaction_closed = false;
+  // A service may return through an explicit destination, including one
+  // outside this leaf. Its proof never closes an ordinary call module.
+  bool leaf_interactions_closed = false;
+  bool terminal_supervisor = false;
+  std::size_t supervisor_sites = 0;
   // A loop need not have any local return. Do not infer termination.
   bool Covers(std::size_t sites) const {
     return reachable && matched == reachable && sites && requests == sites &&
@@ -744,9 +749,10 @@ struct OpenPathEvidence {
   }
   // A leaf can expose non-ABI state. Require a witnessed exit and a
   // complete local relation, without importing any callee guarantees.
-  bool CoversLeaf(bool terminal_supervisor) const {
-    return reachable && matched == reachable && !requests && !tails &&
-           (returns || terminal_supervisor) && returns <= matched &&
+  bool CoversLeaf() const {
+    return leaf_interactions_closed && reachable && matched == reachable && !requests && !tails &&
+           (returns || terminal_supervisor) && returns <= matched && supervisor_sites <= matched - returns &&
+           (!terminal_supervisor || supervisor_sites) &&
            !unresolved_local_exits && ordered_fault_steps == memory_steps;
   }
 };

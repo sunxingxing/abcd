@@ -999,13 +999,8 @@ struct OpenChainRelay {
   decltype(auto) call_with_resume(Machine& state, const u64 pc, const u64 target) {
     return host.call_with_resume(state, pc, target);
   }
-  bool supervisor(Machine& state, const u64 pc, const unsigned immediate, bool local_successor) {
-    const auto& reply = host.supervisor_with_resume(state, pc, immediate);
-    if (!static_cast<bool>(reply.resumed)) return false;
-    const u64 destination = reply.destination;
-    if (local_successor && destination == pc + 4) return true;
-    redirect(state, pc, destination);
-    return false;
+  decltype(auto) supervisor_with_resume(Machine& state, const u64 pc, const unsigned immediate) {
+    return host.supervisor_with_resume(state, pc, immediate);
   }
   void redirect(Machine& state, const u64 pc, const u64 address) {
     host.redirect(state, pc, address);
@@ -2243,7 +2238,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         const auto summary_text = json ? Dump(report) : std::string{};
         auto manifest = std::move(report);
         open_dispatch.DescribeCoverage(manifest);
-        const auto composition = open_dispatch.Composition();
+        auto composition = open_dispatch.Composition();
         if (const auto count = composition.Entries()) {
           const bool chainable = composition.Chainable();
           if (!Write(*output / "open_dispatch.inc", std::move(open_dispatch).Finish()))
@@ -2266,12 +2261,17 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (!leaf) continue;
               const auto address = row.at("va").get<std::uint64_t>();
               const auto& paths = leaf->paths;
+              composition.IncludeTailLeaf(*leaf);
               leaf_proofs.push_back({{"va", address}, {"scope", "tail_entry_machine_state"},
                   {"reachable_steps", paths.reachable}, {"matched_steps", paths.matched},
                   {"return_sites", paths.returns}, {"memory_steps", paths.memory_steps},
                   {"ordered_fault_steps", paths.ordered_fault_steps},
                   {"vector_access_sites", paths.vector_access_sites},
                   {"requires_supervisor", leaf->requires_supervisor}});
+              if (paths.supervisor_sites) {
+                leaf_proofs.back()["supervisor_sites"] = paths.supervisor_sites;
+                leaf_proofs.back()["terminal_supervisor"] = paths.terminal_supervisor;
+              }
               if (paths.floating_sites) leaf_proofs.back()["floating_sites"] = paths.floating_sites;
               if (paths.packed_floating_sites)
                 leaf_proofs.back()["packed_floating_sites"] = paths.packed_floating_sites;
@@ -2327,6 +2327,24 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   {"reentry", "exact_destination_after_redirect_only"},
                   {"ends_at", {"miss_before_entry", "return", "tail_handoff", "host_stop", "abrupt"}},
                   {"termination", "unproved"}};
+            if (composition.CoversTails()) {
+              auto& tail = manifest["open_dispatch"]["chain"]["tail_chain"];
+              tail["modular_relation"] = {
+                  {"scope", "open_tail_chain_only"}, {"kind", "conditional_tail_composition"},
+                  {"coverage", "all_finite_prefixes"}, {"entries", count},
+                  {"tail_only_entries", tail.at("leaf_proofs").size()},
+                  {"supervisor_sites", composition.SupervisorSites()},
+                  {"requires", {"redirect_composition_premises", "each_leaf_local_primitive_premises",
+                                "matching_supervisor_interface_availability",
+                                "same_fresh_service_reply_and_effects_per_request",
+                                "observer_only_tail_transfer"}},
+                  {"redirect", "exact_dispatch_entry_only"},
+                  {"tail", "exact_dispatch_or_tail_leaf_entry"},
+                  {"terminal_service_resume", "redirect_even_if_sequential"},
+                  {"unsupported_service", "miss_before_leaf"},
+                  {"ends_at", {"miss_before_entry", "return", "host_stop", "abrupt"}},
+                  {"termination", "unproved"}};
+            }
           }
         }
         if (!dispatch_tables.empty()) manifest["dispatch_tables"] = std::move(dispatch_tables);

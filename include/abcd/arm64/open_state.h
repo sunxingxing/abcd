@@ -730,33 +730,27 @@ class OpenStateChecks {
     steps_[site].boundary = native::OpenStep::Boundary::kTrap;
     return TrapEvent{*base_ + site * 4, word};
   }
-  bool Supervisor(std::size_t site) {
-    if (!UnseenInstruction(site) || site >= (UINT64_MAX - *base_) / 4) return false;
+  struct SupervisorEvent { std::uint64_t pc; unsigned immediate; bool local_successor; };
+  std::optional<SupervisorEvent> Supervisor(std::size_t site) {
+    if (!UnseenInstruction(site) || site >= (UINT64_MAX - *base_) / 4) return {};
     const auto& op = *graph_[site].operation;
     const bool last = site + 1 == graph_.size();
     if (op.op != (last ? native::Op::kRegionExit : native::Op::kSupervisorCall) ||
         op.value > 0xffff || Word(site) != (0xd4000001u | (op.value << 5)) ||
         (!last && (!graph_[site + 1].operation || graph_[site + 1].Word(site + 1) != site + 1)) ||
-        !order_.Consume(site)) return false;
+        !order_.Consume(site)) return {};
     MarkLocal(site, false);
     steps_[site].boundary = native::OpenStep::Boundary::kSupervisor;
-    return true;
+    return SupervisorEvent{*base_ + site * 4, static_cast<unsigned>(op.value), !last};
   }
   artifact::OpenEntryEvidence Evidence() const {
     return order_.Valid() ? evidence_ : artifact::OpenEntryEvidence{};
   }
-  artifact::OpenPathEvidence Finish(bool* terminal_supervisor = nullptr) && {
-    if (terminal_supervisor) *terminal_supervisor = false;
+  artifact::OpenPathEvidence Finish() && {
     if (steps_.empty() || !order_.Finish()) return {};
-    auto paths = native::VerifyOpenPaths(graph_, steps_, [&](std::size_t site, const native::Point& point) {
+    return native::VerifyOpenPaths(graph_, steps_, [&](std::size_t site, const native::Point& point) {
       return MatchesControlStep(Word(site), site, point);
     });
-    // Supervisor() only accepts a final SVC as a region exit. Query the
-    // settled step after all backedge withdrawals, never the decode flag.
-    if (terminal_supervisor && paths.reachable && paths.matched == paths.reachable)
-      *terminal_supervisor = steps_.back().boundary == native::OpenStep::Boundary::kSupervisor &&
-                             steps_.back().state == native::OpenStep::kReached;
-    return paths;
   }
 
  private:

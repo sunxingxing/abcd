@@ -139,6 +139,9 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
       if (op.op == Op::kCall || op.op == Op::kTailCall) {
         update(result.requests);
         if (op.op == Op::kTailCall) update(result.tails);
+      } else if (step.boundary == kSupervisor) {
+        update(result.supervisor_sites);
+        if (op.op == Op::kRegionExit) result.terminal_supervisor = add;
       } else if (op.Prefetch()) {
         update(result.prefetch_sites);
       } else if (step.boundary == kPointer) {
@@ -192,12 +195,9 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
       } else if (step.state != kMatched) lost = true;
       if (!step.MatchesBoundary(op)) lost = true;
       if (!lost) {
-        // A supervisor request has its own continuation contract. Do not
-        // silently admit it, or an unknown terminal, into a call module.
-        if (step.boundary == kSupervisor ||
-            (LocalPath(op.op) == ir::NormalPath::kTerminal &&
-             !op.PlainReturn() && step.boundary != kTail && step.boundary != kTrap &&
-             step.boundary != kLink))
+        if (LocalPath(op.op) == ir::NormalPath::kTerminal &&
+            !op.PlainReturn() && step.boundary != kTail && step.boundary != kTrap &&
+            step.boundary != kLink && step.boundary != kSupervisor)
           interaction_closed = false;
         account(true);
       }
@@ -215,8 +215,10 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
       });
   // A lost predecessor never recovers, including a late loop backedge.
   // Publish only after all local successors have settled.
-  result.interaction_closed = interaction_closed && result.matched == result.reachable &&
-                              !result.unresolved_local_exits && result.ordered_fault_steps == result.memory_steps;
+  const bool complete = interaction_closed && result.matched == result.reachable &&
+                        !result.unresolved_local_exits && result.ordered_fault_steps == result.memory_steps;
+  result.leaf_interactions_closed = complete && !result.requests;
+  result.interaction_closed = complete && !result.supervisor_sites;
   return valid ? result : artifact::OpenPathEvidence{};
 }
 }  // namespace abcd::native

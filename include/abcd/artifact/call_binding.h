@@ -62,6 +62,16 @@ class RedirectComposition {
     }
     return true;
   }
+  // Tail-only leaves are never redirect destinations. A missing service
+  // interface causes a miss before execution, not a synthetic reply.
+  void IncludeTailLeaf(const OpenTailLeaf& leaf) {
+    const auto& paths = leaf.paths;
+    leaves_verified_ &= !leaf.body.empty() && paths.CoversLeaf() &&
+                        leaf.requires_supervisor == (paths.supervisor_sites != 0);
+    supervisor_sites_ += paths.supervisor_sites;
+  }
+  bool CoversTails() const { return CoversRedirects() && leaves_verified_; }
+  std::size_t SupervisorSites() const { return supervisor_sites_; }
   std::size_t Entries() const { return entries_; }
   bool Chainable() const { return entries_ && chainable_; }
   bool CoversRedirects() const { return Chainable() && modules_ == entries_; }
@@ -69,7 +79,8 @@ class RedirectComposition {
 
  private:
   std::size_t entries_ = 0, modules_ = 0, requests_ = 0;
-  bool chainable_ = true;
+  bool chainable_ = true, leaves_verified_ = true;
+  std::size_t supervisor_sites_ = 0;
 };
 
 // A file table suggests guard arms, never a resolved target. The prefix
