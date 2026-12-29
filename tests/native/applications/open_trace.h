@@ -43,6 +43,55 @@ inline Entries Symbols(const string& image) {
   return entries;
 }
 
+inline unsigned Instruction(const string& image, Address pc) {
+  Require(pc >= text && !(pc & 3) && pc - text + 4 <= image.size(), "bad instruction address");
+  unsigned word = 0;
+  for (unsigned i = 0; i < 4; ++i)
+    word |= unsigned(static_cast<unsigned char>(image[pc - text + i])) << (8 * i);
+  return word;
+}
+
+// Independent oracle for the linked, code-only function extents of these
+// fixtures. No inline data, jump tables, authenticated branches or veneers.
+// Reject unexpected BR instead of guessing whether it is an indirect tail.
+inline void CheckTransfers(const Entries& symbols, const string& image, const string& name,
+                           const Json& row) {
+  const auto entry = row.at("va").get<Address>();
+  const auto& function = symbols.at(entry);
+  Require(function.name == name && row.at("size") == function.bytes && !(function.bytes & 3),
+          name + ": unexpected symbol extent");
+  const auto& summary = row.at("call_summary").at("calls");
+  const auto* reading = row.contains("reading") ? &row.at("reading").at("calls") : nullptr;
+  std::size_t ordinal = 0;
+  for (Address offset = 0; offset < function.bytes; offset += 4) {
+    const auto pc = entry + offset;
+    const auto word = Instruction(image, pc);
+    const bool indirect = (word & 0xfffffc1fu) == 0xd63f0000u;  // BLR
+    const bool tail = (word >> 26) == 5;  // B
+    Require((word & 0xfffffc1fu) != 0xd61f0000u, name + ": unsupported BR in fixture");
+    if (!indirect && !tail && (word >> 26) != 37) continue;  // BL
+    const auto displacement = static_cast<std::int64_t>((word & 0x03ffffffu) ^ 0x02000000u)
+                            - 0x02000000;
+    const auto target = pc + 4 * displacement;
+    if (tail && target >= entry && target - entry < function.bytes) continue;
+    const auto site = name + " at +" + std::to_string(offset);
+    if (!indirect) Require(symbols.contains(target), site + ": not a fixture entry");
+    auto check = [&](const Json& calls) {
+      Require(ordinal < calls.size(), site + ": missing transfer");
+      const auto& edge = calls.at(ordinal);
+      Require(edge.at("byte_offset") == offset && edge.at("tail") == tail &&
+              edge.at("target_source") == (indirect ? "indirect" : "direct") &&
+              (indirect ? edge.at("target_register") == ((word >> 5) & 31)
+                        : edge.at("target_va") == target), site + ": transfer differs from instruction");
+    };
+    check(summary);
+    if (reading) check(*reading);
+    ++ordinal;
+  }
+  Require(summary.size() == ordinal && (!reading || reading->size() == ordinal),
+          name + ": extra transfer");
+}
+
 // Each probe retains one complete original body at its linked address.
 // Every other entry transfers without linking to a distinct observation
 // point. No call sites, conditional branches or return instructions change.
@@ -330,11 +379,7 @@ inline void Crossings(std::istream& log, std::ostream& edges, Address entry, Add
     Require(parsed.ec == std::errc{} && parsed.ptr == end, "invalid guest PC");
     const bool current = pc >= entry && pc - entry < size;
     if (current) {
-      Require(pc >= text && !(pc & 3) && pc - text + 4 <= image.size(), "bad instruction address");
-      unsigned word = 0;
-      for (unsigned i = 0; i < 4; ++i)
-        word |= unsigned(static_cast<unsigned char>(image[pc - text + i])) << (8 * i);
-      Access(log, accesses, pc, word, calls, true);
+      Access(log, accesses, pc, Instruction(image, pc), calls, true);
     }
     if (current && !inside) {
       Require(pc == resume, "unexpected guest entry or resume");

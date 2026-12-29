@@ -522,6 +522,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
     const auto name = entry.at("symbol").get<string>();
     const bool system = runtime.erase(name);
     Require(system || expected.erase(name), "unexpected symbol " + name);
+    if (!system) open_trace::CheckTransfers(symbols, bytes, name, entry);
     Require(entry.at("id") == "function_" + std::to_string(index), "function index");
     auto& row = (system ? startup : functions)[name];
     row = entry;
