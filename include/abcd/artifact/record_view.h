@@ -30,6 +30,24 @@ struct Less {
   }
 };
 
+// Reading projections can expose a common set of fields even if one
+// consumer also observes interior members. Borrow a real declaration,
+// never synthesize a union or infer the extent of the underlying object.
+// Both projections must have ordered, distinct displacements.
+template<class Project, class Members>
+bool ContainsView(const Members& whole, const Members& view) {
+  if (view.size() < 2 || whole.size() < view.size()) return false;
+  auto next = view.begin();
+  std::int64_t previous{};
+  for (auto it = whole.begin(); it != whole.end(); ++it) {
+    const auto field = Project{}(*it);
+    if (it != whole.begin() && field.offset <= previous) return false;
+    previous = field.offset;
+    if (next != view.end() && field == Project{}(*next)) ++next;
+  }
+  return next == view.end();
+}
+
 inline std::string Adjusted(std::string base, std::int64_t delta) {
   if (!delta) return base;
   base += delta < 0 ? " - " : " + ";

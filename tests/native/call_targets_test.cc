@@ -63,6 +63,15 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("two_fields", "ldr w8,[x0]\nldr w9,[x0,#4]\nstr w8,[x2]\nstr w9,[x2,#4]\nblr x3\nret") +
       Function("shared_stack", "add x0,sp,#8\nbl open_base\nadd x0,sp,#24\nbl reversed_fields\nret") +
       Function("reversed_fields", "str w7,[x0]\nldr w7,[x0,#4]\nblr x3\nret") +
+      Function("dense_fields", "ldr w7,[x0]\nldr w8,[x0,#4]\nstr w8,[x0,#8]\nblr x3\nret") +
+      Function("subset_first", "add x0,sp,#16\nbl other_fields\nadd x0,sp,#32\nbl dense_fields\nret") +
+      Function("subset_last", "add x0,sp,#16\nbl dense_fields\nadd x0,sp,#32\nbl other_fields\nret") +
+      Function("middle_word", "ldr w7,[x0]\nldr w8,[x0,#4]\nstr w8,[x0,#12]\nblr x3\nret") +
+      Function("middle_half", "ldr w7,[x0]\nldrh w8,[x0,#4]\nstr w8,[x0,#12]\nblr x3\nret") +
+      Function("all_words", "ldr w7,[x0]\nldr w8,[x0,#4]\nldr w9,[x0,#8]\nstr w8,[x0,#12]\nblr x3\nret") +
+      Function("late_conflict", "add x0,sp,#16\nbl middle_word\nadd x0,sp,#32\nbl all_words\nadd x0,sp,#48\nbl middle_half\nret") +
+      Function("reuse_exact", "add x0,sp,#16\nbl other_fields\nadd x0,sp,#32\nbl dense_fields\nadd x0,sp,#48\nbl dense_fields\nret") +
+      Function("width_conflict", "add x0,sp,#16\nbl middle_word\nadd x0,sp,#32\nbl middle_half\nret") +
       Function("different_stack", "add x0,sp,#8\nbl open_base\nadd x0,sp,#8\nbl other_fields\nret") +
       Function("other_fields", "ldr w7,[x0]\nstr w7,[x0,#8]\nblr x3\nret") +
       Function("below_stack", "sub x0,sp,#16\nbl open_base\nret") +
@@ -268,6 +277,28 @@ void ReadingControl(const Tools& tools, bool big) {
   const auto dual = body("dual_stack");
   Require(dual.find("s.x2 = stack_at_8_x2.address;") < dual.find("s.x0 = stack_at_8_x0.address;") &&
           dual.find("s.x0 = stack_at_8_x0.address;") < dual.find("[two_fields]"), dual);
+  for (auto name : {"subset_first", "subset_last"}) {
+    const auto text = body(name);
+    const auto& calls = rows.at(name).at("reading").at("calls");
+    Require(text.find("struct StackRecord1 {") != string::npos &&
+            text.find("field_8{address + 8ull}") != string::npos &&
+            text.find("field_4{") == string::npos &&
+            text.find("s.x0 = stack_at_4_x0.address;") < text.find("s.x0 = stack_at_12_x0.address;") &&
+            text.find("s.x0 = stack_at_12_x0.address;") != string::npos &&
+            text.find("3 fields at SP(") != string::npos && text.find("2 fields at SP(") != string::npos, text);
+    for (std::size_t i = 0; i < 2; ++i) {
+      const auto& input = calls.at(i).at("pre_transfer_values").front();
+      const bool larger = i == (string(name) == "subset_first" ? 1u : 0u);
+      Require(input.at("stack_record") == 1 && input.value("stack_common_fields", false) == larger, text);
+    }
+  }
+  Require(body("late_conflict").find("StackRecord") == string::npos, body("late_conflict"));
+  const auto exact = body("reuse_exact");
+  Require(exact.find("field_4{address + 4ull}") != string::npos &&
+          exact.find("stack_at_4_x0") == string::npos &&
+          exact.find("stack_at_12_x0") != string::npos &&
+          exact.find("stack_at_20_x0") != string::npos, exact);
+  Require(body("width_conflict").find("StackRecord") == string::npos, body("width_conflict"));
   Require(body("different_stack").find("StackRecord") == string::npos, body("different_stack"));
   const auto stack_text = body("stack_base");
   Require(stack_text.find("base reg[0]:64=at(+0, s.sp + 16ull)") != string::npos &&

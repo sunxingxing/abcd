@@ -793,8 +793,12 @@ class StackViews {
               member.contains("uses") && member.at("uses").value("address", false)};
     }
   };
-  // An ID is assigned only on the second observation.
-  struct Type { unsigned id = 0; };
+  // A projected use borrows an observed, smaller declaration. The
+  // callee's own observations and effects always remain independent.
+  struct Type {
+    unsigned id = 0;
+    bool projected = false;
+  };
   struct Use {
     const artifact::ReadingInput* input;
     const Type* type;
@@ -803,6 +807,38 @@ class StackViews {
   std::optional<std::map<const Json*, Type, artifact::record_view::Less<Projection>>> types_;
   std::vector<Use> uses_;
   std::size_t next_ = 0;
+
+  void ShareCommonFields(unsigned& id) {
+    if (!types_ || types_->size() < 2) return;
+    using Field = artifact::record_view::Field;
+    struct Group {
+      const Json* members;
+      Type* owner;
+      bool compatible = true;
+    };
+    // Less visits shorter declarations first. Equal boundary fields
+    // partition the search without comparing every pair of callees.
+    std::map<std::pair<Field, Field>, Group> groups;
+    auto boundary = [](const auto& fields) {
+      return std::pair{Projection{}(fields.front()), Projection{}(fields.back())};
+    };
+    for (auto& [fields, type] : *types_) {
+      if (fields->size() < 2) continue;
+      auto [it, fresh] = groups.try_emplace(boundary(*fields), fields, &type);
+      auto& group = it->second;
+      if (!fresh && group.compatible &&
+          !artifact::record_view::ContainsView<Projection>(*fields, *group.members))
+        group.compatible = false;
+    }
+    for (auto& [fields, type] : *types_) {
+      if (type.id || fields->size() < 2) continue;
+      auto& group = groups.at(boundary(*fields));
+      if (!group.compatible || group.owner == &type) continue;
+      if (!group.owner->id) group.owner->id = ++id;
+      type.id = group.owner->id;
+      type.projected = true;
+    }
+  }
 
  public:
   void Plan(const Json& entries, const Json& transfers,
@@ -835,12 +871,13 @@ class StackViews {
         break;
       }
     }
+    ShareCommonFields(id);
   }
 
   void Declare(std::ostream& out) const {
     if (!types_) return;
     for (const auto& [fields, type] : *types_) {
-      if (!type.id) continue;
+      if (!type.id || type.projected) continue;
       out << "  struct StackRecord" << type.id << " {\n    u64 address;\n";
       std::string body;
       for (const auto& member : *fields) {
@@ -883,11 +920,15 @@ class StackViews {
   }
 
   // All inputs belong to one borrowed span in rendering order.
-  std::pair<unsigned, bool> Consume(const artifact::ReadingInput& input) {
+  struct Binding {
+    unsigned id;
+    bool written, projected;
+  };
+  Binding Consume(const artifact::ReadingInput& input) {
     while (next_ < uses_.size() && uses_[next_].input < &input) ++next_;
     if (next_ == uses_.size() || uses_[next_].input != &input) return {};
     const auto& use = uses_[next_++];
-    return {use.type->id, use.written};
+    return {use.type->id, use.written, use.type->projected};
   }
 };
 
@@ -940,7 +981,8 @@ std::string ReadingState(const Json& edge, Json& notes, std::span<const artifact
       value["callee_base"] = true;
       if (input.evaluation == Evaluation::kStackAddress) {
         value["stack_displacement"] = input.stack_displacement;
-        if (const auto [type, written] = views.Consume(input); type) {
+        if (const auto [type, written, projected] = views.Consume(input); type) {
+          if (projected) value["stack_common_fields"] = true;
           const auto name = StackViews::Name(input);
           if (written) value["stack_at_definition"] = true;
           else {
