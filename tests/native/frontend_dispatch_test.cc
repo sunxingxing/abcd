@@ -1781,6 +1781,8 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("cross_zero", "add x6,sp,#32\nstur x4,[x6,#-4]\nldr w5,[x6]\n"
                "ldur x8,[x6,#-4]\nblr x3\nret") +
       Function("interior", "ldr x6,[sp]\nstur w4,[x6,#-8]\nldur w8,[x6,#-8]\nblr x3\nret") +
+      Function("slot_copy", "blr x3\nldr w8,[sp,#12]\nstr w1,[x2]\nstr w8,[x4,#4]\nldr w8,[sp,#12]\nstr w8,[x4,#8]\nret") +
+      Function("slot_clobber", "ldr w8,[sp,#12]\nblr x3\nstr w8,[x4,#4]\nret") +
       Function("slot_views", "str x0,[sp,#8]\nldr x8,[sp,#8]\nstr w1,[x8]\nblr x3\nldr x9,[sp,#8]\nldr w0,[x9,#4]\nret") +
       Function("reply_views", "blr x3\nldr x8,[x19,#8]\nstr w1,[x8]\nldr x9,[x19,#8]\nldr w0,[x9,#4]\nret") +
       Function("disjoint_replies", "blr x3\nldr x8,[x19,#8]\nstr w1,[x8]\nblr x4\nldr x9,[x19,#8]\nldr w0,[x9,#4]\nret") +
@@ -3532,6 +3534,58 @@ int main() {
           captured_frame.find("base1_minus_8", frame_call) == string::npos, captured_frame);
   Require(read_view("cross_zero").find("base1_minus_4") == string::npos, read_view("cross_zero"));
   Require(read_view("interior").find("base1_minus_8.load_le(s)") != string::npos, read_view("interior"));
+  const auto slot_copy = read_view("slot_copy");
+  Require(slot_copy.find("sp_plus_12_read2") != string::npos &&
+          slot_copy.find("sp_plus_12_read5") != string::npos, slot_copy);
+  const auto clobber = read_view("slot_clobber");
+  Require(clobber.find("sp_plus_12_read1", clobber.find("normal_return_of(")) == string::npos &&
+          clobber.find("s.store_le<32>(s.x4 + 4ull, u32(s.x8)") != string::npos, clobber);
+  Write("slot_copy.cc", R"(
+using u32 = unsigned;
+using u64 = unsigned long long;
+static unsigned step;
+static bool fault;
+struct State {
+  u64 sp=0,x1=99,x2=140,x3=7,x4=256,x8=0,x30=11;
+  u32 slot=41;
+  template<unsigned bits> u64 load_le(u64 at, bool stack, bool tagged) {
+    if (bits != 32 || !stack || tagged || at != 140 || (step != 1 && step != 4)) throw 1;
+    if (++step == 5 && fault) throw 7;
+    return slot;
+  }
+  template<unsigned bits> void store_le(u64 at, u64 value, bool stack, bool tagged) {
+    if (bits != 32 || stack || !tagged) throw 2;
+    if (step == 2 && at == 140 && value == 99 && x8 == 41) slot = value;
+    else if (step == 3 && at == 260 && value == 41 && slot == 99) {}
+    else if (step == 5 && at == 264 && value == 99 && x8 == 99) {}
+    else throw 3;
+    ++step;
+  }
+};
+State normal_return_of(u64 target, State s, unsigned site) {
+  if (target != 7 || site || step++) throw 4;
+  s.sp = 128;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (target != 11 || step++ != 6 || s.x8 != 99) throw 5;
+}
+void run(State s) {
+  unsigned site;
+)" + slot_copy + R"(
+}
+int main() {
+  run({});
+  if (step != 7) return 1;
+  step = 0;
+  fault = true;
+  try { run({}); } catch (int error) { return error != 7 || step != 5; }
+  return 2;
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "slot_copy.cc", "-o", "slot_copy.o"});
+  RunChecked({compiler, "slot_copy.o", "-o", "slot_copy"});
+  RunChecked({"./slot_copy"});
   const auto slot_views = read_view("slot_views");
   Require(slot_views.find("struct View_sp_slot_8") != string::npos &&
           slot_views.find("View_sp_slot_8{sp_plus_8_read2}.field_0.store_le(s,") != string::npos &&

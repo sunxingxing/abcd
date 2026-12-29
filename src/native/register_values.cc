@@ -3596,9 +3596,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           const auto& producer = *flow_.graph[info[binding.left].first].operation;
           if (source->call_result_bits) {
             response_store = !op.memory.stack && can_initialize();
-          } else if (op.memory.stack && producer.ScalarOffsetRead() && !producer.memory.stack) {
-            // A field copied into a stack slot (for example a cursor's
-            // successor) is a new observation, not an alias of the slot.
+          } else if (producer.ScalarOffsetRead() && producer.memory.stack != op.memory.stack) {
+            // Preserve the observed value in either direction between
+            // a stack slot and a pointer. Never re-read it at the store:
+            // a write through another base may already alias the slot.
             if (can_initialize()) name_input(binding.left);
           } else if (!producer.flags && producer.GeneralData() && !producer.AccessesMemory()) {
             // Trace the stored calculation to each actual read, including
