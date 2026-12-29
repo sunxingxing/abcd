@@ -7,7 +7,9 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
+#include <string_view>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -48,14 +50,81 @@ struct Result {
   bool operator==(const Result&) const = default;
 };
 
+// The engine driver frames each image by byte length, then terminates
+// each function body (including an absent reading) with a NUL.
+std::string_view Take(std::string_view& bytes, char separator) {
+  const auto end = bytes.find(separator);
+  Require(end != std::string_view::npos, "truncated recovery result");
+  const auto field = bytes.substr(0, end);
+  bytes.remove_prefix(end + 1);
+  return field;
+}
+
+std::string_view Image(std::string_view& bytes) {
+  const auto length = Take(bytes, '\n');
+  size_t size = 0;
+  const auto last = length.data() + length.size();
+  const auto parsed = std::from_chars(length.data(), last, size);
+  Require(parsed.ec == std::errc{} && parsed.ptr == last && size <= bytes.size(),
+          "invalid recovery frame length");
+  const auto frame = bytes.substr(0, size);
+  bytes.remove_prefix(size);
+  return frame;
+}
+
+void CompareBodies(const Result& baseline, const Result& candidate,
+                   const std::vector<fs::path>& paths) {
+  std::string_view before = baseline.source, after = candidate.source;
+  std::string_view diagnostics = baseline.diagnostics;
+  size_t strict = 0, refused = 0, strict_changes = 0, reading_changes = 0, gained = 0, lost = 0;
+  for (const auto& path : paths) {
+    Require(Take(diagnostics, '\n') == path.string(), "unexpected image order");
+    const auto left = Image(before), right = Image(after);
+    auto old_body = left, new_body = right;
+    string changed;
+    for (size_t i = 0; !old_body.empty() || !new_body.empty(); ++i) {
+      const auto old_text = Take(old_body, '\0'), new_text = Take(new_body, '\0');
+      const bool accepted = Take(diagnostics, '\n') == "ok";
+      if (accepted) ++strict;
+      else ++refused;
+      if (old_text == new_text) continue;
+      if (accepted) ++strict_changes;
+      else ++reading_changes;
+      gained += old_text.empty();
+      lost += new_text.empty();
+      changed += (accepted ? " S" : " R") + std::to_string(i);
+    }
+    if (!changed.empty())
+      std::cout << path.filename().string() << " bytes=" << left.size() << "->" << right.size()
+                << " changed_indices=" << changed << '\n';
+  }
+  Require(before.empty() && after.empty() && diagnostics.empty() &&
+          strict == baseline.counts[0] && refused == baseline.counts[1], "image census mismatch");
+  std::cout << "elf strict_changed=" << strict_changes << " reading_changed=" << reading_changes
+            << " gained=" << gained << " lost=" << lost << '\n';
+  Require(!lost, "previously recovered ELF body missing");
+}
+
 struct Samples {
-  std::array<double, 6> wall{}, cpu{};
-  void Report(const string& name) {
-    std::ranges::sort(wall);
-    std::ranges::sort(cpu);
-    std::cout << name << " wall_ms=" << (wall[2] + wall[3]) / 2
-              << " cpu_ms=" << (cpu[2] + cpu[3]) / 2
-              << " range_ms=" << wall.front() << ".." << wall.back() << '\n';
+  static constexpr int rounds = 6;
+  using Series = std::array<double, rounds>;
+  Series wall{}, cpu{};
+
+  static double Median(Series values) {
+    std::ranges::sort(values);
+    return (values[(rounds - 1) / 2] + values[rounds / 2]) / 2;
+  }
+  // Preserve the run order. Sorting the two series in place loses the pairing.
+  static double PairedChange(const Series& before, const Series& after) {
+    Series changes{};
+    for (int i = 0; i < rounds; ++i)
+      changes[i] = 100 * (after[i] / before[i] - 1);
+    return Median(changes);
+  }
+  void Report(const string& name) const {
+    const auto [low, high] = std::ranges::minmax(wall);
+    std::cout << name << " wall_ms=" << Median(wall) << " cpu_ms=" << Median(cpu)
+              << " range_ms=" << low << ".." << high << '\n';
   }
 };
 
@@ -102,8 +171,10 @@ void Compare(const std::array<string, 2>& versions, string name, std::vector<fs:
           references[0].diagnostics == references[1].diagnostics, name + " outcome changed");
   if (name == "abc")
     Require(references[0].source == references[1].source, "ABC source changed");
+  else
+    CompareBodies(references[0], references[1], paths);
   // ELF readability changes are reviewed independently against the business corpus.
-  for (int round = 0; round < 6; ++round)
+  for (int round = 0; round < Samples::rounds; ++round)
     for (unsigned position : {0u, 1u}) {
       const unsigned version = position ^ (round & 1);
       Require(run(version, round) == references[version], name + " worker output mismatch");
@@ -112,6 +183,9 @@ void Compare(const std::array<string, 2>& versions, string name, std::vector<fs:
     std::cout << "source_sha256=" << Digest(references[version].source) << " ";
     samples[version].Report(name + std::to_string(version));
   }
+  std::cout << name << " paired_wall_pct=" << Samples::PairedChange(samples[0].wall, samples[1].wall)
+            << " paired_cpu_pct=" << Samples::PairedChange(samples[0].cpu, samples[1].cpu)
+            << " source_equal=" << (references[0].source == references[1].source) << '\n';
 }
 }  // namespace
 
