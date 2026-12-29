@@ -20,6 +20,7 @@
 
 #include "abcd/artifact/callback_projection.h"
 #include "abcd/artifact/call_binding.h"
+#include "abcd/artifact/dispatch_table.h"
 #include "abcd/artifact/frontend.h"
 #include "abcd/artifact/return_uses.h"
 #include "abcd/artifact/stack_aliases.h"
@@ -938,6 +939,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         std::multimap<std::size_t, ReadingBody> waiting;
         std::map<std::size_t, artifact::CallbackSite> callback_inputs;
         std::vector<std::size_t> checked_entries;
+        std::map<artifact::DispatchTableKey, std::size_t> dispatch_ids;
+        auto dispatch_tables = Json::array();
         OpenDispatch open_dispatch;
         std::set<std::size_t> tail_destinations;
         for (const auto& f : functions) {
@@ -1408,6 +1411,22 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                       }
                       header += "]";
                       DescribeTable(origin, header, load);
+                      if (const auto key = artifact::DispatchTableKey::From(f.start, load)) {
+                        const auto [it, fresh] = dispatch_ids.try_emplace(*key, dispatch_tables.size());
+                        const auto group = it->second;
+                        if (fresh) {
+                          Json table{{"stride", key->stride}, {"exhaustive", false}};
+                          if (key->bias_alignment) {
+                            table["linked_base_va"] = key->address;
+                            table["requires_bias_multiple_of"] = key->bias_alignment;
+                          } else {
+                            table["absolute_base"] = key->address;
+                          }
+                          dispatch_tables.push_back(std::move(table));
+                        }
+                        origin["dispatch_table"] = group;
+                        header += ", dispatch table #" + std::to_string(group);
+                      }
                       if (!window) header += "\n";
                       item["target_load"] = std::move(origin);
                     }
@@ -1459,6 +1478,13 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           }
           return targets;
         };
+        // Function IDs are now available. Reuse callback observations,
+        // including negative lookups. Never publish them as proven calls.
+        for (const auto& [key, group] : dispatch_ids) {
+          if (key.bias_alignment || key.stride != 8) continue;
+          if (!observe_table({key.address}).empty())
+            dispatch_tables[group]["initial_callback_table_va"] = key.address;
+        }
         if (callback_inputs.empty()) function_arguments.clear();
         const artifact::CallbackForwarding forwarding(function_arguments);
         for (const auto& argument : function_arguments) {
@@ -1685,6 +1711,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 {"terminal_target", "return_or_tail_only"}, {"abrupt", "propagate"}};
           }
         }
+        if (!dispatch_tables.empty()) manifest["dispatch_tables"] = std::move(dispatch_tables);
         if (!callback_tables.empty()) manifest["callback_tables"] = std::move(callback_tables);
         manifest["entries"] = std::move(entries);
         if (!Write(*output / "manifest.json", Dump(manifest) + "\n"))

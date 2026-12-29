@@ -5423,8 +5423,18 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
     const auto& merged = transfers("merged_dispatch")[0].at("target_load");
     Require(merged.at("table_base") == Json{{"absolute", 256}} &&
             merged.at("index").at("upper_inclusive") == 31, merged.dump());
+    const auto& groups = manifest.at("dispatch_tables");
+    const auto& relative = groups.at(masked.at("dispatch_table").get<std::size_t>());
+    const auto& absolute = groups.at(merged.at("dispatch_table").get<std::size_t>());
+    Require(relative.at("linked_base_va") ==
+                (entries.at("masked_dispatch").at("va").get<std::uint64_t>() & ~4095ULL) + 352 &&
+            relative.at("requires_bias_multiple_of") == 4096 && relative.at("stride") == 8 &&
+            !relative.contains("initial_callback_table_va") && !relative.at("exhaustive") &&
+            absolute.at("absolute_base") == 256 && !absolute.contains("linked_base_va"),
+            groups.dump());
     const auto& mixed = transfers("mixed_dispatch")[0].at("target_load");
-    Require(!mixed.contains("table_base") && !mixed.at("index").contains("upper_inclusive"), mixed.dump());
+    Require(!mixed.contains("table_base") && !mixed.contains("dispatch_table") &&
+            !mixed.at("index").contains("upper_inclusive"), mixed.dump());
     const auto& negative = transfers("negative_dispatch")[0].at("target_load");
     Require(!negative.at("index").contains("upper_inclusive"), negative.dump());
     const auto& signed_index = transfers("indexed")[0].at("target_load").at("index");

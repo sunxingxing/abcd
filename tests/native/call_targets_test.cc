@@ -550,6 +550,10 @@ void CallbackArguments(const Tools& tools, bool big) {
       Function("overlap", "adrp x8,outer\nadd x8,x8,:lo12:outer\nldr x2,[x8,x1,lsl #3]\nbl dispatch\nret") +
       Function("invalid", "adrp x8,mixed\nadd x8,x8,:lo12:mixed\nldr x2,[x8,x1,lsl #3]\nbl dispatch\nret") +
       Function("unsized", "adrp x8,slot\nadd x8,x8,:lo12:slot\nldr x2,[x8,x1,lsl #3]\nbl dispatch\nret") +
+      Function("jump_table", "adrp x8,table\nadd x8,x8,:lo12:table\nand x1,x1,#1\n"
+                             "ldr x9,[x8,x1,lsl #3]\nbr x9") +
+      Function("other_use", "adrp x7,table\nadd x7,x7,:lo12:table\nldr x9,[x7,x2,lsl #3]\nbr x9") +
+      Function("invalid_use", "adrp x7,mixed\nadd x7,x7,:lo12:mixed\nldr x9,[x7,x2,lsl #3]\nbr x9") +
       ".data\n.balign 8\nslot: .quad second_target\n"
       ".type table,%object\ntable: .quad first_target,second_target,first_target\n.size table,.-table\n"
       ".type outer,%object\nouter: .quad first_target\n.type inner,%object\ninner: .quad second_target\n"
@@ -605,6 +609,19 @@ void CallbackArguments(const Tools& tools, bool big) {
   const auto& sites = dispatch.at("callback_candidates");
   const auto manifest = Json::parse(cli_fixture::Read(fs::path(output) / "manifest.json"));
   const auto& tables = manifest.at("callback_tables");
+  const auto& groups = manifest.at("dispatch_tables");
+  const auto load = [&](const char* name) -> const Json& {
+    return rows.at(name).at("entry_region").at("transfers").at(0).at("target_load");
+  };
+  const auto& jump = load("jump_table");
+  const auto group = jump.at("dispatch_table").get<std::size_t>();
+  Require(load("other_use").at("dispatch_table") == group &&
+          jump.at("index").at("upper_inclusive") == 1 &&
+          !load("other_use").at("index").contains("upper_inclusive") &&
+          groups.at(group).at("initial_callback_table_va") == tables[0].at("base_va") &&
+          groups.at(group).at("exhaustive") == false &&
+          !groups.at(load("invalid_use").at("dispatch_table").get<std::size_t>())
+               .contains("initial_callback_table_va"), groups.dump());
   const auto& uses = dispatch.at("callback_table_uses");
   const auto& first = rows.at("first_target").at("id");
   const auto& second = rows.at("second_target").at("id");
