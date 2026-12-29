@@ -3,6 +3,7 @@
 
 #include "call_operands.h"
 
+#include "invocation_form.h"
 #include "register_range.h"
 
 namespace abcd::analysis {
@@ -71,6 +72,9 @@ std::variant<CallOperands, CallOperandError> CallOperands::Build(
   plan.count_ = kCalleeOperands;
   if (const auto* call = std::get_if<OrdinaryCall>(&instruction.operation)) {
     if (!ValidArguments(call->arguments)) return Error::kCount;
+    if (!ValidOrdinaryForm(call->range_semantics) ||
+        (call->range_semantics == RangeCallSemantics::kIsaLayout &&
+         !std::holds_alternative<CallRange>(call->arguments))) return Error::kSlot;
     set_arguments(*call);
   } else if (const auto* call = std::get_if<ReceiverCall>(&instruction.operation)) {
     if (!ValidArguments(call->arguments)) return Error::kCount;
@@ -78,6 +82,7 @@ std::variant<CallOperands, CallOperandError> CallOperands::Build(
     plan.receiver_ = call->receiver;
     plan.count_ = kReceiverPrefix;
     set_arguments(*call);
+    if (!ValidReceiverForm(call->form, plan.count_ - kReceiverPrefix)) return Error::kSlot;
   } else if (const auto* call = std::get_if<ConstructorCall>(&instruction.operation)) {
     if (!call->inputs.count || !ValidArguments(call->inputs)) return Error::kCount;
     plan.form_ = Form::kConstructor;

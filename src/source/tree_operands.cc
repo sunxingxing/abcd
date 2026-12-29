@@ -3,6 +3,7 @@
 
 #include "../phase_arena.h"
 #include "../analysis/value_operation.h"
+#include "../analysis/value_call.h"
 #include "lexical_super.h"
 #include "call_plan.h"
 #include "../analysis/value_edits.h"
@@ -1277,14 +1278,16 @@ class OperandCheck {
           RequireMeaning(name && *name==store.name && store.operation==operation.operation && store.value, Error::kConstant);
           InputAt(0,*store.value);
         } else if constexpr (std::is_same_v<T, analysis::ValueInvoke>) {
+          const auto layout = analysis::ValueCallLayout::For(operation);
+          RequireMeaning(layout && op.use_count >= layout->prefix.size() &&
+              op.use_count - layout->prefix.size() == layout->arguments, Error::kOperand);
           RequireMeaning(operation.range_semantics == analysis::RangeCallSemantics::kCommon ||
               WideRangeCalls(tree_.identity.contract), Error::kUnsupportedOperation);
           original_.operations[i].intrinsic_expression=expression;
-          constexpr std::uint32_t kValuePrefix = 1;
-          constexpr std::uint32_t kMemberPrefix = 2;
+          const auto prefix = static_cast<std::uint32_t>(layout->prefix.size());
           const auto verify_carrier = [&] {
-            RequireMeaning(CallSpread(tree_.identity.contract) == CallSpreadSemantics::kPrivateArgumentsV1 &&
-                op.use_count == kMemberPrefix + 1 && operation.arguments == 1, Error::kOperand);
+            RequireMeaning(CallSpread(tree_.identity.contract) == CallSpreadSemantics::kPrivateArgumentsV1,
+                           Error::kOperand);
             const auto source = ResolveEvaluationOperand(evaluation_, input(2));
             const auto* value = std::get_if<analysis::ValueId>(&source);
             RequireMeaning(value && uses.SoleUse(*value), Error::kOperand);
@@ -1300,12 +1303,11 @@ class OperandCheck {
                 constants_.host_operations.Contains(HostOperation::kCallReceiver)) &&
                 operation.receiver == analysis::InvokeReceiver::kExplicit &&
                 ((operation.form == analysis::CallArgumentForm::kApplyArray) ==
-                 (host->surface == ReceiverCallSurface::kHostApply)) &&
-                op.use_count >= kMemberPrefix && operation.arguments == op.use_count - kMemberPrefix, Error::kOperand);
+                 (host->surface == ReceiverCallSurface::kHostApply)), Error::kOperand);
             if (host->surface == ReceiverCallSurface::kHostApply) verify_carrier();
             InputAt(0, host->callee);
             InputAt(1, host->receiver);
-            Arguments(op, host->arguments, kMemberPrefix, operation.arguments);
+            Arguments(op, host->arguments, prefix, operation.arguments);
             return;
           }
           const auto& call = Node<CallExpr>(expression);
@@ -1324,11 +1326,11 @@ class OperandCheck {
             RequireMeaning(call.reference == CallReference::kMember || call.reference == CallReference::kGuardedMember, Error::kOperand);
             if (call.reference == CallReference::kGuardedMember) GuardedReceiver(op, input(0), input(1));
             else Receiver(op, call, input(0), input(1));
-            Arguments(op, call.arguments, kMemberPrefix, operation.arguments);
+            Arguments(op, call.arguments, prefix, operation.arguments);
           } else {
             RequireMeaning(operation.receiver == analysis::InvokeReceiver::kUndefined &&
                 call.reference == CallReference::kValue, Error::kOperand);
-            Arguments(op, call.arguments, kValuePrefix, operation.arguments);
+            Arguments(op, call.arguments, prefix, operation.arguments);
           }
         } else if constexpr (std::is_same_v<T, analysis::ValueSuperCall>) {
           RequireMeaning(operation.callee == analysis::SuperCalleeSource::kInvocationFunction,

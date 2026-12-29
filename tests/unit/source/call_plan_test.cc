@@ -93,6 +93,12 @@ void ValueCallProjection() {
   invoke.arguments = std::numeric_limits<std::uint32_t>::max();
   Check(!matches());
   invoke.arguments = 2;
+  invoke.range_semantics = RangeCallSemantics::kIsaLayout;
+  Check(!matches());
+  invoke.range_semantics = static_cast<RangeCallSemantics>(255);
+  Check(!matches());
+  invoke.range_semantics = RangeCallSemantics::kCommon;
+  Check(matches());
   invoke.form = CallArgumentForm::kApplyArray;
   Check(!matches());
 

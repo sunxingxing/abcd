@@ -12,6 +12,37 @@ namespace {
 using namespace abcd;
 using namespace abcd::analysis;
 void Check(bool condition) { if (!condition) std::abort(); }
+void InvocationForms() {
+  // Match the physical read list exactly, including repeated registers.
+  // Only the invocation form can distinguish an array from a list here.
+  for (unsigned n : {0u, 1u, 2u}) {
+    CallRegisters args{{abc::RegisterId{7}, abc::RegisterId{7}}, static_cast<std::uint8_t>(n)};
+    SemanticInstruction instruction{{0}, ReceiverCall{{7}, args, CallArgumentForm::kApplyArray}, {}};
+    auto& effects = instruction.effects.normal_registers;
+    effects.read_count = static_cast<std::uint8_t>(2 + n);
+    effects.reads = {Accumulator{}, abc::RegisterId{7}, abc::RegisterId{7}, abc::RegisterId{7}};
+    effects.write = Accumulator{};
+    Check(std::holds_alternative<CallOperands>(CallOperands::Build(instruction)) == (n == 1));
+    auto& form = std::get<ReceiverCall>(instruction.operation).form;
+    form = static_cast<CallArgumentForm>(255);
+    Check(std::get<OperandViewError>(OperandView::Build(instruction)) == OperandViewError::kMismatch);
+    form = CallArgumentForm::kRegisters;
+    Check(std::holds_alternative<CallOperands>(CallOperands::Build(instruction)));
+  }
+  SemanticInstruction ordinary{{0}, OrdinaryCall{CallRegisters{}}, {}};
+  auto& reads = ordinary.effects.normal_registers;
+  reads.read_count = 1;
+  reads.reads[0] = Accumulator{};
+  reads.write = Accumulator{};
+  auto& call = std::get<OrdinaryCall>(ordinary.operation);
+  call.range_semantics = RangeCallSemantics::kIsaLayout;
+  Check(std::get<CallOperandError>(CallOperands::Build(ordinary)) == CallOperandError::kSlot);
+  call.arguments = CallRange{{0}, 0};
+  Check(std::holds_alternative<CallOperands>(CallOperands::Build(ordinary)));
+  call.range_semantics = static_cast<RangeCallSemantics>(255);
+  Check(std::get<CallOperandError>(CallOperands::Build(ordinary)) == CallOperandError::kSlot);
+}
+
 void FixedCalls() {
   CallRegisters arguments{{abc::RegisterId{7}, abc::RegisterId{7}}, 2};
   SemanticInstruction instruction{{0}, ReceiverCall{{7}, arguments}, {}};
@@ -298,4 +329,4 @@ void Construction() {
   Check(std::get<CallOperandError>(CallOperands::Build(instruction)) == CallOperandError::kCount);
 }
 }  // namespace
-int main() { FixedCalls(); Ranges(); Construction(); SuperCalls(); FixedConstruction(); }
+int main() { InvocationForms(); FixedCalls(); Ranges(); Construction(); SuperCalls(); FixedConstruction(); }

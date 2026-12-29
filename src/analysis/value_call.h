@@ -7,6 +7,7 @@
 #include "abcd/analysis/operation_effects.h"
 #include "abcd/analysis/value_ir.h"
 #include "abcd/ir/call_view.h"
+#include "invocation_form.h"
 
 #include <array>
 #include <span>
@@ -27,12 +28,13 @@ struct ValueCallLayout {
   static constexpr std::array aggregate{OperandRole::kConstructor, OperandRole::kInput};
 
   static constexpr std::optional<ValueCallLayout> For(const ValueInvoke& op) {
-    if (op.form != CallArgumentForm::kRegisters &&
-        (op.form != CallArgumentForm::kApplyArray || op.arguments != 1 ||
-         op.receiver != InvokeReceiver::kExplicit)) return {};
     switch (op.receiver) {
-      case InvokeReceiver::kUndefined: return ValueCallLayout{callee, op.arguments};
-      case InvokeReceiver::kExplicit: return ValueCallLayout{receiver, op.arguments};
+      case InvokeReceiver::kUndefined:
+        if (!ValidOrdinaryForm(op.range_semantics, op.form)) return {};
+        return ValueCallLayout{callee, op.arguments};
+      case InvokeReceiver::kExplicit:
+        if (!ValidReceiverForm(op.form, op.arguments, op.range_semantics)) return {};
+        return ValueCallLayout{receiver, op.arguments};
     }
     return {};
   }
