@@ -73,6 +73,29 @@ struct CallTargets {
   constexpr const Target* Unique() const {
     return !NeedsFallback() && entries.size() == 1 ? entries.data() : nullptr;
   }
+
+  // Project every entry once, even after the intersection becomes empty:
+  // the caller may also be emitting the selected guards. An opaque contract
+  // participates in the meet. nullopt excludes an arm from the guard and
+  // necessarily reopens the fallback, even for an exhaustive input set.
+  template<class Project>
+  constexpr CallAlternatives Evaluate(Project&& project) const {
+    if (evidence == TargetEvidence::kUnresolved) return {{}, evidence};
+    auto scope = evidence;
+    CallContract common;
+    bool selected = false;
+    for (const auto& entry : entries) {
+      const std::optional<CallContract> facts = project(entry);
+      if (!facts) {
+        scope = TargetEvidence::kCandidates;
+        continue;
+      }
+      if (selected) common.Intersect(*facts);
+      else common = *facts;
+      selected = true;
+    }
+    return {common, scope};
+  }
 };
 
 // Non-owning projection of a known invocation. The operand provider keeps

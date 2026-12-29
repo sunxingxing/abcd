@@ -213,32 +213,52 @@ void CallViews() {
   const auto trap = ir::CallContract::FromCompletion(ir::Completion::kAlwaysFault);
   CHECK(trap.Proves(G::kNoNormalReturn) && trap.Proves(G::kNoThrow));
   CHECK(!trap.NoAbruptExit() && !trap.Proves(G::kNoMemoryWrite));
-  ir::CallAlternatives combined(ir::TargetEvidence::kExhaustive);
-  CHECK(combined.Unconditional().Opaque());
-  combined.Include(trap);
-  combined.Include(ir::CallContract::FromCompletion(ir::Completion::kAlwaysThrow));
-  const auto both = combined.Unconditional();
+  using Evidence = ir::TargetEvidence;
+  const auto identity = [](ir::CallContract facts) { return facts; };
+  ir::CallContract contracts[]{trap, ir::CallContract::FromCompletion(ir::Completion::kAlwaysThrow), {}};
+  ir::CallTargets<ir::CallContract> targets{{}, Evidence::kExhaustive};
+  CHECK(targets.Evaluate(identity).Unconditional().Opaque());
+  targets.entries = std::span(contracts).first(2);
+  const auto both = targets.Evaluate(identity).Unconditional();
   CHECK(both.Proves(G::kNoNormalReturn) && !both.Proves(G::kNoFault) &&
         !both.Proves(G::kNoThrow));
-  combined.Include(ir::CallContract::FromCompletion(ir::Completion::kUnknown));
-  CHECK(combined.Unconditional().Opaque());
+  targets.entries = contracts;
+  CHECK(targets.Evaluate(identity).Unconditional().Opaque());
   ir::CallContract reader;
   reader.Establish(G::kNoMemoryWrite);
   reader.Establish(G::kNoThrow);
   CHECK(!reader.NoAbruptExit() && !reader.Proves(G::kNoMemoryRead));
-  ir::CallAlternatives unresolved(ir::TargetEvidence::kUnresolved);
-  unresolved.Include(reader);
-  CHECK(unresolved.OnMatch().Opaque() && unresolved.Unconditional().Opaque());
-  ir::CallAlternatives group(ir::TargetEvidence::kCandidates);
-  group.Include(reader);
+  contracts[0] = reader;
+  targets.entries = std::span(contracts).first(1);
+  CHECK(targets.Evaluate(identity).Unconditional().Proves(G::kNoMemoryWrite));
+  targets.evidence = Evidence::kUnresolved;
+  unsigned visits = 0;
+  const auto unresolved = targets.Evaluate([&](auto facts) { ++visits; return facts; });
+  CHECK(!visits && unresolved.OnMatch().Opaque() && unresolved.Unconditional().Opaque());
+  targets.evidence = Evidence::kCandidates;
+  const auto group = targets.Evaluate(identity);
   CHECK(group.Unconditional().Opaque() && group.OnMatch().Proves(G::kNoMemoryWrite));
-  ir::CallContract writer;
-  writer.Establish(G::kNoThrow);
-  group.Include(writer);
-  CHECK(!group.OnMatch().Proves(G::kNoMemoryWrite) && group.OnMatch().Proves(G::kNoThrow));
-  group.Include({});
-  CHECK(group.OnMatch().Opaque() && group.Unconditional().Opaque());
-  CHECK(!group.OnMatch().Proves(G::kNoNormalReturn));
+
+  // Re-evaluate the same entries after both membership and proof changes.
+  targets.evidence = Evidence::kExhaustive;
+  contracts[1] = reader;
+  targets.entries = std::span(contracts).first(2);
+  CHECK(targets.Evaluate(identity).Unconditional().Proves(G::kNoMemoryWrite));
+  contracts[1].Revoke(G::kNoMemoryWrite);
+  const auto mixed = targets.Evaluate(identity);
+  CHECK(!mixed.Unconditional().Proves(G::kNoMemoryWrite) && mixed.Unconditional().Proves(G::kNoThrow));
+  const auto guarded = targets.Evaluate([](auto facts) -> std::optional<ir::CallContract> {
+    if (!facts.Proves(G::kNoMemoryWrite)) return std::nullopt;
+    return facts;
+  });
+  CHECK(guarded.Evidence() == Evidence::kCandidates && guarded.OnMatch().Proves(G::kNoMemoryWrite));
+  CHECK(guarded.Unconditional().Opaque());
+  targets.entries = contracts;
+  contracts[0] = {};
+  const auto opaque = targets.Evaluate([&](auto facts) { ++visits; return facts; });
+  CHECK(visits == 3 && opaque.OnMatch().Opaque() && opaque.Unconditional().Opaque());
+  const auto rejected = targets.Evaluate([](auto) { return std::nullopt; });
+  CHECK(rejected.Evidence() == Evidence::kCandidates && rejected.OnMatch().Opaque());
 }
 
 // Export representative words only after their effect assertions ran. The

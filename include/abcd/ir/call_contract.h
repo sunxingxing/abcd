@@ -59,18 +59,11 @@ class CallContract {
   std::uint16_t guarantees_ = 0;
 };
 
-// Recompute from the current target evidence, never from a prior join.
-// A guarded arm can use its own intersection. The caller cannot rely on
-// it outside the guard unless the target set was proved exhaustive.
+// A result is scoped to one evaluation of a target set. Only that walk
+// can publish its intersection, never a caller-supplied subset of proofs.
 class CallAlternatives {
  public:
-  explicit constexpr CallAlternatives(TargetEvidence evidence) : evidence_(evidence) {}
   constexpr TargetEvidence Evidence() const { return evidence_; }
-  constexpr void Include(CallContract target) {
-    if (observed_) common_.Intersect(target);
-    else common_ = target;
-    observed_ = true;
-  }
   constexpr CallContract OnMatch() const {
     return evidence_ == TargetEvidence::kUnresolved ? CallContract{} : common_;
   }
@@ -78,8 +71,10 @@ class CallAlternatives {
     return evidence_ == TargetEvidence::kExhaustive ? common_ : CallContract{};
   }
  private:
+  template<class Target> friend struct CallTargets;
+  constexpr CallAlternatives(CallContract common, TargetEvidence evidence)
+      : common_(common), evidence_(evidence) {}
   CallContract common_;
   TargetEvidence evidence_;
-  bool observed_ = false;
 };
 }  // namespace abcd::ir

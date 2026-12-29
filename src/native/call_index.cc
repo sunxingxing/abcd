@@ -841,15 +841,16 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
             facts.Proves(Guarantee::kNoThrow), facts.Proves(Guarantee::kNoFault),
             facts.Proves(Guarantee::kNoNormalReturn), facts.Proves(Guarantee::kTerminates)};
   };
-  ir::CallAlternatives matched(ir::TargetEvidence::kCandidates);
-  for (auto id : candidates) {
+  const ir::CallTargets<std::size_t> proposed{candidates, ir::TargetEvidence::kCandidates};
+  const auto matched = proposed.Evaluate([&](std::size_t id) -> std::optional<ir::CallContract> {
     const auto* address = unique_entry(id);
-    if (!address || id == index) continue;
+    if (!address || id == index) return std::nullopt;
+    // Use one published snapshot for the guard and its contribution.
     const auto facts = contract(id);
-    if (!facts.Proves(Guarantee::kReturnConvention)) continue;
-    matched.Include(facts);
+    if (!facts.Proves(Guarantee::kReturnConvention)) return std::nullopt;
     targets.push_back({id, address->value, describe(facts)});
-  }
+    return facts;
+  });
   if (targets.empty()) return {};
   std::ranges::sort(targets, {}, &artifact::DispatchTarget::address);
   auto duplicates = std::ranges::unique(targets, {}, &artifact::DispatchTarget::address);
