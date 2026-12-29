@@ -5288,17 +5288,20 @@ void OverlappingEntryWindows(const string& cli) {
       Require(!row.contains("entry_region"), "unlinked range projected");
 
     const auto frame = stem + "_frames";
-    Assemble(frame, Function("wrapper", "b .Laccept") + ".size wrapper,28\n"
+    Assemble(frame, Function("wrapper", "b .Laccept") + ".size wrapper,52\n"
                     ".cfi_startproc\nadd x0,x0,#7\nadrp x1,.Lpage\nret\n.cfi_endproc\n"
                     ".cfi_startproc\nb .Laccept\n.cfi_endproc\n"
-                    ".cfi_startproc\nmov x1,x0\nnop\n.cfi_endproc\n" +
+                    ".cfi_startproc\nmov x1,x0\nnop\n.cfi_endproc\n"
+                    ".cfi_startproc\nsvc #0\nret\n.cfi_endproc\n"
+                    ".cfi_startproc\nsvc #37\nret\n.cfi_endproc\n"
+                    ".cfi_startproc\nhvc #1\nret\n.cfi_endproc\n" +
                     Function("accept", ".Laccept: ret") +
                     ".section .rodata\n.balign 4096\n.Lpage: .quad 0\n", big);
     RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared",
                 frame + ".o", "-o", frame + ".so"});
     const auto windows = Export(cli, frame + ".so", frame + "-out", 3);
-    Require(windows.size() == 5 && windows.back().contains("source"), windows.dump());
-    for (unsigned i = 0; i < 4; ++i) {
+    Require(windows.size() == 8 && windows.back().contains("source"), windows.dump());
+    for (unsigned i = 0; i + 1 < windows.size(); ++i) {
       const auto& row = windows.at(i);
       Require(row.at("refused") == "overlapping_functions" && !row.contains("source") &&
               !row.contains("call_summary") && !row.contains("open_adapter") &&
@@ -5312,6 +5315,18 @@ void OverlappingEntryWindows(const string& cli) {
       const auto body = Read(fs::path(frame + "-out") / reading.at("path").get<string>());
       Require(row.at("recovery_level") == "partial" && reading.at("calls").empty() &&
               !reading.at("executable").get<bool>(), row.dump());
+      if (i >= 4) {
+        const auto& boundary = reading.at("environment_boundary");
+        Require(boundary.at("state") == "unconstrained" &&
+                boundary.at("resume") == "next_instruction_only" &&
+                boundary.at("on_other_completion") == "stop", row.dump());
+        const auto request = body.find(i == 6 ? "normal_resume_of(hypervisor_call" :
+                                               "normal_resume_of(supervisor_call");
+        const auto resume = body.find("return_to(");
+        Require(request < resume && resume != string::npos, body);
+        continue;
+      }
+      Require(!reading.contains("environment_boundary"), row.dump());
       if (i == 1)
         Require(window.at("bytes") == 12 && body.find("return_to(") != string::npos &&
                 body.find("s.function_address(1)") != string::npos &&

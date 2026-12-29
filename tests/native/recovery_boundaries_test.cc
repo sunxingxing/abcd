@@ -395,6 +395,28 @@ void DirectCalls() {
     return facts;
   };
   constexpr unsigned service = 0xd4000001, call_zero = 0xd63f03e0;
+  const auto requests = [&](std::initializer_list<unsigned> words, bool present, bool selector) {
+    native::Flow flow;
+    const auto bytes = Code(words);
+    CHECK(!native::DecodeFlow(bytes, target.decode, flow));
+    CHECK(flow.boundaries.return_site);
+    CHECK(flow.boundaries.environment_transfer == present);
+    CHECK(flow.boundaries.needs_selector == selector);
+    CHECK(flow.calls.empty());
+  };
+  for (unsigned instruction : {0xd40004a1u, 0xd4000022u, 0xd4000043u, 0xd45fffe0u}) {
+    requests({instruction, kRet}, true, false);
+    requests({service, instruction, kRet}, true, true);
+    requests({instruction, service, kRet}, true, true);
+    requests({0x14000002, instruction, kRet}, false, false);
+  }
+  requests({0x14000002, service, kRet}, false, false);
+  native::Flow tail_only;
+  const auto tail_words = Code({0x14000004, service, kRet});
+  CHECK(!native::DecodeFlow(tail_words, target.decode, tail_only, VirtualAddress{0x1000}));
+  CHECK(tail_only.calls.size() == 1 && !tail_only.boundaries.return_site &&
+        !tail_only.boundaries.environment_transfer);
+  requests({0xb4000040, service, kRet}, true, true);
   const auto resumed = prefix({0xaa0003f3, service, 0xaa1303e0, service, word, kRet}, true);
   CHECK(resumed.summary.reading_environment_boundary && resumed.summary.reading_omits_handlers);
   CHECK(resumed.summary.open_control && !resumed.verification.open_control_verified);

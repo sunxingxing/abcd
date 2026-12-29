@@ -298,7 +298,7 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
   // Published call summaries describe the low eight argument slots. Capture
   // possible copies now, before resolving the other callees and their uses.
   const auto copies = (flow.calls.size() > 1) ? flow.ArgumentDefinitions(UINT8_MAX) & UINT8_MAX : 0u;
-  const auto environment = flow.supervisor_calls ? target.environment.registers : 0u;
+  const auto environment = flow.boundaries.needs_selector ? target.environment.registers : 0u;
   auto reads = ProveRegisterReads(flow, roles, domain, copies, {}, environment);
   for (auto i : flow.calls) {
     auto& point = flow.graph[i];
@@ -803,7 +803,7 @@ void CallIndex::ReadWindow(std::size_t index, artifact::RecoveryEvidence& eviden
   const CodeBase base = relative ? CodeBase{FunctionBase{index}} : CodeBase{address};
   Flow flow;
   if (DecodeFlow(code, target_.decode, flow, base) || !flow.calls.empty() ||
-      flow.has_register_targets || flow.supervisor_calls) return;
+      flow.has_register_targets) return;
   bool body = false, returns = false;
   for (const auto& point : flow.graph) {
     if (!point.operation) continue;
@@ -813,7 +813,7 @@ void CallIndex::ReadWindow(std::size_t index, artifact::RecoveryEvidence& eviden
     else if (instruction.op != Op::kNop && !Branch(instruction.op)) body = true;
   }
   if (!returns || !body) return;
-  evidence.reading_window = Window{code.size(), relative};
+  evidence.reading_window = Window{code.size(), relative, {}, flow.boundaries.environment_transfer};
   ReadControl(index, flow, evidence);
   if (evidence.reading.empty()) evidence.reading_window.reset();
 }
@@ -887,7 +887,7 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
   if (target_registers || flow.stop_selector) {
     // Use only the prefix projection, including its own Phi and stack
     // definitions. The ABI walk consumes the same sealed register facts.
-    const auto environment = flow.supervisor_calls ? target_.environment.registers : 0u;
+    const auto environment = flow.boundaries.needs_selector ? target_.environment.registers : 0u;
     const auto stop_registers = flow.stop_selector ? 1u << *flow.stop_selector : 0u;
     const auto& facts = flow.sealed_reads.emplace(
         ProveRegisterReads(flow, target_.roles, {}, target_registers, {}, environment | stop_registers,
@@ -990,7 +990,7 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   Flow flow;
   if (DecodeFlow(fn.code, target_.decode, flow, *start, {}, fn.embedded_data) ||
       flow.has_register_jumps || flow.has_authenticated_calls ||
-      flow.supervisor_calls) return {};
+      flow.boundaries.environment_transfer) return {};
   std::size_t site = SIZE_MAX;
   for (const auto call : flow.calls) {
     const auto view = ProjectCall(flow.graph[call], call);
@@ -1074,13 +1074,11 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
   // belong to the full contract, even when no landing pad is decoded.
   result.open_control = !located || fn.fragmented_instructions ||
       (flow.has_register_jumps && resolution == CallResolution::kProvisional && !bounded) ||
-      flow.has_authenticated_calls ||
-      (flow.supervisor_calls && flow.calls.empty());
+      flow.has_authenticated_calls;
   bool unverified_return_protocol = false;
   bool zero_target = false;
-  // The ABI's supervisor_calls flag only requests service-number analysis
-  // for SVC #0. Every environment transfer can replace the machine state.
-  bool environment_transfer = false;
+  const bool environment_transfer = flow.boundaries.environment_transfer;
+  result.has_return_site = flow.boundaries.return_site;
   result.calls.reserve(flow.calls.size());
   ir::EffectFootprint footprint;
   // A single opaque invocation can saturate every may-effect, including
@@ -1098,9 +1096,7 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
     if (!point.operation) continue;
     const auto& op = *point.operation;
     const auto view = ProjectCall(point, i);
-    environment_transfer |= op.EnvironmentTransfer();
     if (need_effects) footprint.Include(view ? view->effects : ProjectEffects(op));
-    result.has_return_site |= op.op == Op::kReturn;
     // The decoder's register-jump flag predates target convergence. Only
     // a settled transfer out of this function can use the tail protocol.
     // Local computed branches still need their own edge proof.
@@ -1486,7 +1482,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       frame.flow.split_address_bases = sparse.split_address_bases;
       frame.flow.address_writebacks = sparse.address_writebacks;
       frame.flow.word_definitions = sparse.word_definitions;
-      frame.flow.supervisor_calls = sparse.supervisor_calls;
+      frame.flow.boundaries = sparse.boundaries;
       frame.flow.has_exit = true;
     } else {
       std::optional<ReadingLimits> limits;
@@ -1718,17 +1714,13 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   auto attach_unmap = [&](CallFrame& caller, std::size_t site, const Proof& proof) {
     const auto& flow = caller.flow;
     const auto& tail = *flow.graph[site].operation;
-    if (!proof.record || !proof.record->unmap || caller.effects.return_checks ||
+    // A local return bypasses the transfer. A resuming environment may
+    // replace all caller state. Neither can share this tail contract.
+    if (flow.boundaries.return_site || flow.boundaries.environment_transfer ||
+        !proof.record || !proof.record->unmap || caller.effects.return_checks ||
         flow.calls.size() != 1 || tail.op != Op::kTailCall || !tail.PlainDirectCall() ||
         functions_[caller.id].exceptions || flow.has_register_targets)
       return false;
-    // Every ordinary return must pass through this transfer. A bypass or
-    // another environment effect cannot share the unconditional contract.
-    for (const auto& point : flow.graph) {
-      if (!point.operation) continue;
-      const auto& op = *point.operation;
-      if (op.op == Op::kReturn || op.EnvironmentTransfer()) return false;
-    }
     caller.effects.tail_unmap = proof.record->unmap.get();
     caller.effects.guarantees = {};
     caller.effects.private_writes = false;
@@ -1867,7 +1859,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       }
     }
     const bool leaf_writer = !proven && !recursive && frame.flow.calls.empty() &&
-        frame.effects.has_return_path && !frame.flow.supervisor_calls &&
+        frame.effects.has_return_path && !frame.flow.boundaries.environment_transfer &&
         frame.effects.local_stack_transfers &&
         !frame.effects.table && std::holds_alternative<Source>(result);
     if (current && leaf_writer) {

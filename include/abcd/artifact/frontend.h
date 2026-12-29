@@ -780,6 +780,7 @@ struct RecoveryEvidence {
     std::size_t bytes;
     bool image_relative;
     std::optional<VirtualAddress> jump{};
+    bool environment_boundary = false;
   };
   std::optional<WindowReading> reading_window;
   bool HasReading() const { return !reading.empty() || reading_window.has_value(); }

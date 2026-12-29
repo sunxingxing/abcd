@@ -17,6 +17,20 @@
 #include "abcd/ir/call_contract.h"
 #include "abcd/native/control_layout.h"
 namespace abcd::native {
+// Physical sites, monotone during reachable discovery. A return instruction
+// does not prove ABI completion. Every environment transfer is a state
+// boundary, but only one form needs service-register facts.
+struct FlowBoundaries {
+  bool return_site = false;
+  bool environment_transfer = false;
+  bool needs_selector = false;
+  void Observe(const Operation& op) {
+    return_site |= op.op == Op::kReturn;
+    if (!op.EnvironmentTransfer()) return;
+    environment_transfer = true;
+    needs_selector |= op.op == Op::kSupervisorCall && !op.value;
+  }
+};
 // Decode reachable words once. Only joins and block entries need snapshots.
 template <class Graph>
 struct FlowStorage {
@@ -54,7 +68,7 @@ struct FlowStorage {
   // branch into a tail. Such a graph cannot be reused as an entry prefix.
   bool started_jump_expansion = false;
   bool has_authenticated_calls = false;
-  bool supervisor_calls = false;
+  FlowBoundaries boundaries;
   bool has_exit = false;
   std::size_t leaders = 1;
   std::size_t instructions = 0;
@@ -388,7 +402,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   }
   const auto frame_calls = effects.cleanup || effects.entry_region
                                ? FrameCallProofs{} : FrameCallProofs{effects.scalar_calls, calls};
-  const auto environment = flow.supervisor_calls && !effects.cleanup
+  const auto environment = flow.boundaries.needs_selector && !effects.cleanup
                                ? target.environment.registers : 0u;
   const auto local = (flow.NeedsRegisterFacts() || copies || environment) && !flow.sealed_reads
                          ? ProveRegisterReads(flow, target.roles, {}, copies, frame_calls, environment)

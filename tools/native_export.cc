@@ -1472,7 +1472,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   extent["address_domain"] = window->image_relative ? "image" : "fixed";
                 }
               }
-              if (summary.reading_environment_boundary)
+              if (summary.reading_environment_boundary ||
+                  (facts.reading_window && facts.reading_window->environment_boundary))
                 row["reading"]["environment_boundary"] = {
                     {"resume", "next_instruction_only"}, {"state", "unconstrained"},
                     {"on_other_completion", "stop"}};
