@@ -40,20 +40,32 @@ struct EffectFootprint {
            interrupted_read && interrupted_write;
   }
 
+  // A footprint needs no transfer protocol, storage class or byte sequence.
+  // Query the two supplied phases independently, including for mixed views.
+  template<class Phase>
+  static constexpr auto Directions(const Phase& phase) {
+    if constexpr (requires { phase.MemoryDirections(); }) {
+      return phase.MemoryDirections();
+    } else {
+      const auto memory = phase.Describe().memory;
+      return AccessDirections{memory.Reads(), memory.Writes()};
+    }
+  }
+
   template<class Phase>
   constexpr void Include(const EffectView<Phase>& effects) {
     const auto paths = PathsFor(effects.abrupt);
     language_throw |= paths.language_throw;
     machine_fault |= paths.machine_fault;
     if (paths.normal && !(reads && writes)) {
-      const auto memory = effects.Normal().memory;
-      reads |= memory.Reads();
-      writes |= memory.Writes();
+      const auto access = Directions(effects.normal);
+      reads |= access.reads;
+      writes |= access.writes;
     }
     if ((paths.language_throw || paths.machine_fault) && !(interrupted_read && interrupted_write)) {
-      const auto memory = effects.BeforeAbrupt().memory;
-      interrupted_read |= memory.Reads();
-      interrupted_write |= memory.Writes();
+      const auto access = Directions(effects.before_abrupt);
+      interrupted_read |= access.reads;
+      interrupted_write |= access.writes;
       reads |= interrupted_read;
       writes |= interrupted_write;
     }

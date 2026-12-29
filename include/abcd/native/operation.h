@@ -416,40 +416,40 @@ constexpr bool SynchronousTrap(Op op) {
 
 struct Operation {
   Op op;
-  bool PermutesScalablePredicates() const {
+  constexpr bool PermutesScalablePredicates() const {
     return data_view == RegisterView::kScalablePredicate &&
            (op == Op::kZip || op == Op::kUnzip || op == Op::kTranspose ||
             op == Op::kScalablePredicateReverse);
   }
   // Reverse and unpack use Pn. Binary permutations use Pn and Pm. Other readers use Pg and Pn,
   // and logic adds Pm as extra. Neither fixed-width bank owns them.
-  bool ReadsScalablePredicates() const {
+  constexpr bool ReadsScalablePredicates() const {
     return op == Op::kScalablePredicateTest || op == Op::kScalablePredicateCount ||
            op == Op::kScalablePredicateLogic || op == Op::kScalablePredicateUnpack ||
            PermutesScalablePredicates();
   }
-  bool ScalablePredicateMemory() const {
+  constexpr bool ScalablePredicateMemory() const {
     return op == Op::kLoadScalablePredicate || op == Op::kStoreScalablePredicate;
   }
-  bool ReadsScalableLength() const {
+  constexpr bool ReadsScalableLength() const {
     return op == Op::kScalableElementCount || op == Op::kScalableLengthAdd ||
            op == Op::kScalablePredicateInit || ReadsScalablePredicates() ||
            ScalablePredicateMemory();
   }
-  bool Prefetch() const {
+  constexpr bool Prefetch() const {
     return op == Op::kPrefetch || op == Op::kRangePrefetch;
   }
-  bool ExecutionHint() const {
+  constexpr bool ExecutionHint() const {
     return op == Op::kYieldHint || op == Op::kSendEvent ||
            op == Op::kSendLocalEvent;
   }
   // An environment handler may resume at the following instruction.
   // It is not a direct call and does not establish a new link register.
-  bool EnvironmentTransfer() const {
+  constexpr bool EnvironmentTransfer() const {
     return op == Op::kSupervisorCall || op == Op::kHypervisorCall ||
            op == Op::kMonitorCall || op == Op::kDebugHalt;
   }
-  bool SystemAccess() const {
+  constexpr bool SystemAccess() const {
     return op == Op::kSystemRead || op == Op::kSystemWrite ||
            op == Op::kSystemReadPair || op == Op::kSystemWritePair ||
            op == Op::kSystemInstruction || op == Op::kSystemInstructionPair ||
@@ -462,16 +462,16 @@ struct Operation {
            op == Op::kSystemInstructionPair || op == Op::kSystemInstructionResult ||
            op == Op::kSystemWritePair;
   }
-  bool Waits() const {
+  constexpr bool Waits() const {
     return op == Op::kWaitEvent || op == Op::kWaitInterrupt ||
            op == Op::kWaitEventTimed || op == Op::kWaitInterruptTimed;
   }
-  bool SystemHint() const {
+  constexpr bool SystemHint() const {
     return op == Op::kBranchTargetIdentification || op == Op::kClearBranchHistory ||
            op == Op::kSharedUpdateHint || op == Op::kStorePriorityHint ||
            op == Op::kStoreSharedHint;
   }
-  bool OrderedHint() const {
+  constexpr bool OrderedHint() const {
     return op == Op::kConsumptionOfSpeculativeDataBarrier ||
            op == Op::kDataGatheringHint;
   }
@@ -492,8 +492,8 @@ struct Operation {
   }
   // Direct operands only. A call may touch memory but has no transfer
   // width, base or stack slot of its own.
-  bool TagLoad() const { return op == Op::kLoadTag || op == Op::kLoadTagBlock; }
-  bool TagStore() const {
+  constexpr bool TagLoad() const { return op == Op::kLoadTag || op == Op::kLoadTagBlock; }
+  constexpr bool TagStore() const {
     return op == Op::kStoreTag || op == Op::kStoreTagBlock ||
            op == Op::kStoreZeroTag || op == Op::kStoreZeroTagBlock ||
            op == Op::kStoreTaggedPair;
@@ -539,17 +539,17 @@ struct Operation {
   }
   // dst is the destination pointer, left the count and right the source
   // pointer or fill data. Only a copy advances the third operand.
-  bool Bulk() const { return op == Op::kBulkTransfer; }
+  constexpr bool Bulk() const { return op == Op::kBulkTransfer; }
   template <class Visit>
   void ProgressRegisters(Visit visit) const {
     visit(dst);
     visit(left);
     if (bulk.Copies()) visit(right);
   }
-  bool BlockStoreStatus() const {
+  constexpr bool BlockStoreStatus() const {
     return op == Op::kAtomicBlockStoreStatus || op == Op::kAtomicBlockStoreAccessData;
   }
-  bool BlockStore() const { return op == Op::kAtomicBlockStore || BlockStoreStatus(); }
+  constexpr bool BlockStore() const { return op == Op::kAtomicBlockStore || BlockStoreStatus(); }
   bool AtomicBlock() const { return op == Op::kAtomicBlockLoad || BlockStore(); }
   // A block load publishes all destinations together. A store only defines
   // its optional status. Both address discovery and SSA must kill the same facts.
@@ -561,7 +561,7 @@ struct Operation {
       visit(memory.status);
     }
   }
-  bool ReadsMemory() const {
+  constexpr bool ReadsMemory() const {
     if (Bulk()) return bulk.Copies();
     return op == Op::kLoad || op == Op::kAtomic || op == Op::kRelativeLoad ||
            TagLoad() || op == Op::kAtomicBlockLoad || op == Op::kLoadScalablePredicate;
@@ -588,11 +588,11 @@ struct Operation {
   bool ConditionalStore() const {
     return (op == Op::kStore && memory.exclusive) || BlockStoreStatus();
   }
-  bool WritesMemory() const {
+  constexpr bool WritesMemory() const {
     return op == Op::kStore || op == Op::kGuardedStore || op == Op::kAtomic ||
            Bulk() || TagStore() || BlockStore() || op == Op::kStoreScalablePredicate;
   }
-  bool AccessesMemory() const { return ReadsMemory() || WritesMemory(); }
+  constexpr bool AccessesMemory() const { return ReadsMemory() || WritesMemory(); }
   bool PlainTransferAttributes() const {
     return memory.layout == StructureLayout::kNone && memory.order == MemoryOrder::kPlain &&
            memory.write_check == ir::WriteCheck::kNone &&
@@ -942,12 +942,36 @@ constexpr bool IntegerOpcode(Op op) {
 struct OpcodeTraits {
   ir::NormalPath path;
   bool integer;
+  ir::Completion completion;
+  bool fixed_completion;
 };
+
+// Classify the opcode once. All bulk variants write, but the direction
+// of reads and the concrete memory protocol remain instruction facts.
+constexpr OpcodeTraits ClassifyOpcode(Op code) {
+  using C = ir::Completion;
+  const auto path = ClassifyPath(code);
+  if (IntegerOpcode(code)) return {path, true, C::kUnknown, false};
+  const Operation op{code};
+  if (op.SystemAccess() || op.EnvironmentTransfer() || code == Op::kExceptionReturn ||
+      op.ReadsScalableLength() || op.Waits() || code == Op::kErrorSyncBarrier ||
+      code == Op::kProfileSyncBarrier || code == Op::kTraceSyncBarrier ||
+      code == Op::kBranchTargetIdentification || op.AccessesMemory())
+    return {path, false, C::kMayFault, true};
+  if (op.SystemHint() || code == Op::kSetPointerModifierMode ||
+      code == Op::kFeatureCheck || code == Op::kGuardedStackBarrier)
+    return {path, false, C::kImpossible, true};
+  if (SynchronousTrap(code)) return {path, false, C::kAlwaysFault, true};
+  const bool simple = code == Op::kPointerTransform || code == Op::kNop ||
+                      code == Op::kReturn || ir::HasTaken(path) ||
+                      op.OrderedHint() || op.ExecutionHint() || op.Prefetch();
+  return {path, false, simple ? C::kImpossible : C::kUnknown, false};
+}
 inline constexpr auto opcode_traits = [] {
   std::array<OpcodeTraits, static_cast<unsigned>(Op::kFloatNegatedMultiplySubtract) + 1> table{};
   for (unsigned i = 0; i < table.size(); ++i) {
     const auto op = static_cast<Op>(i);
-    table[i] = {ClassifyPath(op), IntegerOpcode(op)};
+    table[i] = ClassifyOpcode(op);
   }
   return table;
 }();
@@ -955,7 +979,7 @@ inline constexpr auto opcode_traits = [] {
 constexpr OpcodeTraits Traits(Op op) {
   const auto index = static_cast<unsigned>(op);
   if (index < opcode_traits.size()) return opcode_traits[index];
-  return {ClassifyPath(op), IntegerOpcode(op)};
+  return ClassifyOpcode(op);
 }
 }  // namespace detail
 
@@ -973,65 +997,74 @@ struct NativePhase {
   // Tail calls and resume are terminal transfers with non-local effects.
   bool LocalControl() const { return op.op == Op::kReturn || Branch(op.op); }
   ir::Completion Completion() const {
-    if (detail::Traits(op.op).integer) {
-      if (op.TransformsLink() || op.AuthenticatesTarget()) return ir::Completion::kMayFault;
+    const auto traits = detail::Traits(op.op);
+    if (traits.fixed_completion) return traits.completion;
+    if (op.TransformsLink() || op.AuthenticatesTarget()) return ir::Completion::kMayFault;
+    if (traits.integer)
       return op.GeneralData() && op.left_view == RegisterView::kGeneral &&
                      !op.element_bits && !op.input_element_bits
                  ? ir::Completion::kImpossible : ir::Completion::kUnknown;
-    }
-    if (op.SystemAccess() || op.EnvironmentTransfer() || op.op == Op::kExceptionReturn ||
-        op.ReadsScalableLength() ||
-        op.Waits() || op.op == Op::kErrorSyncBarrier ||
-        op.op == Op::kProfileSyncBarrier || op.op == Op::kTraceSyncBarrier ||
-        op.op == Op::kBranchTargetIdentification)
-      return ir::Completion::kMayFault;
-    if (op.SystemHint() || op.op == Op::kSetPointerModifierMode ||
-        op.op == Op::kFeatureCheck || op.op == Op::kGuardedStackBarrier)
-      return ir::Completion::kImpossible;
-    if (SynchronousTrap(op.op)) return ir::Completion::kAlwaysFault;
-    // Key access can trap independently of whether authentication succeeds.
-    if (op.AccessesMemory() || op.TransformsLink() || op.UsesPointerKey() ||
-        op.AuthenticatesTarget())
-      return ir::Completion::kMayFault;
-    if (op.op == Op::kPointerTransform) return ir::Completion::kImpossible;
-    if (op.op == Op::kNop || LocalControl() || op.OrderedHint() ||
-        op.ExecutionHint() || op.Prefetch())
-      return ir::Completion::kImpossible;
-    return ir::Completion::kUnknown;
+    if (op.PermutesScalablePredicates() || op.UsesPointerKey()) return ir::Completion::kMayFault;
+    return traits.completion;
   }
   bool IntegerEffect() const {
     return !abrupt && (op.AdjustsStack() || op.op == Op::kRandomTag ||
                        op.op == Op::kTaggedOffset || op.flags || op.op == Op::kReadFlags);
   }
-  ir::EffectPhase Describe() const {
+  ir::AccessDirections MemoryDirections() const {
+    if (detail::Traits(op.op).integer) return {};
+    if (op.UnknownStorageEffect() || Calls()) return {true, true};
+    return {op.ReadsMemory(), op.WritesMemory()};
+  }
+  ir::EffectPhase Describe() const { return DescribeInto(nullptr); }
+  // Only a single operation can share a request across phases. An arbitrary
+  // EffectView can have different operations and must project both.
+  static ir::Effects ProjectBoth(const Operation& operation) {
+    const NativePhase normal{operation, false};
+    ir::Effects effects;
+    effects.abrupt = normal.Completion();
+    effects.normal = normal.DescribeInto(&effects.before_abrupt);
+    return effects;
+  }
+  bool Observable() const {
+    if (detail::Traits(op.op).integer) return IntegerEffect();
+    return ReadsExecutionState() || op.UnknownStorageEffect() || Calls() || op.AccessesMemory() ||
+           (!abrupt && (OtherNormalEffect() || op.Prefetch() || IsBarrier()));
+  }
+
+ private:
+  bool ReadsExecutionState() const { return op.ReadsScalableLength() || op.op == Op::kSystemRead; }
+  bool IsBarrier() const { return op.Barrier() || op.op == Op::kClearExclusive; }
+  bool OtherNormalEffect() const {
+    return IntegerEffect() || LocalControl() || op.ExecutionHint() || op.SystemAccess() ||
+           op.Waits() || op.SystemHint() || op.op == Op::kFeatureCheck ||
+           op.op == Op::kSetPointerModifierMode || op.op == Op::kExceptionReturn ||
+           op.op == Op::kRegionExit || op.op == Op::kPointerTransform;
+  }
+  ir::EffectPhase DescribeInto(ir::EffectPhase* interrupted) const {
     ir::EffectPhase phase{};
     if (detail::Traits(op.op).integer) {
+      if (interrupted) *interrupted = phase;
       phase.other = IntegerEffect();
       return phase;
     }
-    phase.reads_execution_state = op.ReadsScalableLength() || op.op == Op::kSystemRead;
-    if (op.UnknownStorageEffect()) {
-      // External writes can be visible even if the operation faults.
-      phase.other = true;
+    phase.reads_execution_state = ReadsExecutionState();
+    if (op.UnknownStorageEffect() || Calls()) {
+      phase.calls = Calls();
+      phase.other = !phase.calls;
       phase.memory.reads = phase.memory.writes = ir::Storage::kAny;
-    } else if (Calls()) {
-      phase.calls = true;
-      phase.memory.reads = phase.memory.writes = ir::Storage::kAny;
-    } else {
-      phase.other = op.Bulk() || IntegerEffect() ||
-                    (!abrupt && (LocalControl() || op.ExecutionHint() ||
-                                 op.SystemAccess() || op.Waits() || op.SystemHint() ||
-                                 op.op == Op::kFeatureCheck || op.op == Op::kSetPointerModifierMode ||
-                                 op.op == Op::kExceptionReturn || op.op == Op::kRegionExit ||
-                                 op.op == Op::kPointerTransform));
-      phase.prefetch = !abrupt && op.Prefetch();
-      phase.memory = op.DirectMemory();
-      phase.barrier = !abrupt && (op.Barrier() || op.op == Op::kClearExclusive);
+      if (interrupted) *interrupted = phase;
+      return phase;
+    }
+    phase.other = op.Bulk();
+    phase.memory = op.DirectMemory();
+    if (interrupted) *interrupted = phase;
+    if (!abrupt) {
+      phase.other |= OtherNormalEffect();
+      phase.prefetch = op.Prefetch();
+      phase.barrier = IsBarrier();
     }
     return phase;
-  }
-  bool Observable() const {
-    return detail::Traits(op.op).integer ? IntegerEffect() : Describe().Observable();
   }
 };
 

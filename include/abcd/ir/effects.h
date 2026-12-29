@@ -59,6 +59,11 @@ enum class WriteCheck : std::uint8_t { kNone, kRestricted, kSoftRestricted };
 // A tag-only footprint names the granules, not their payload bytes.
 enum class AllocationTags : std::uint8_t { kNone, kOnly, kWithData };
 
+// May-access only. Neither direction implies an executed request or commit.
+struct AccessDirections {
+  bool reads, writes;
+};
+
 struct MemoryEffect {
   Storage reads = Storage::kNone;
   Storage writes = Storage::kNone;

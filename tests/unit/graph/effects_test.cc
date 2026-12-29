@@ -135,13 +135,74 @@ bool CheckStructures() {
   return true;
 }
 
+// Compare the cheap summary against the separately materialized phases.
+// A normal read and an interrupted write may refer to different requests.
+bool CheckFootprint(const ir::EffectView<native::NativePhase>& view) {
+  ir::EffectFootprint actual, detailed;
+  actual.Include(view);
+  detailed.Include(ir::Effects{view.Normal(), view.BeforeAbrupt(), view.abrupt});
+  return actual.reads == detailed.reads && actual.writes == detailed.writes &&
+         actual.language_throw == detailed.language_throw && actual.machine_fault == detailed.machine_fault &&
+         actual.interrupted_read == detailed.interrupted_read &&
+         actual.interrupted_write == detailed.interrupted_write;
+}
+
 bool CheckCompletion() {
   using native::Op;
+  const native::Operation load{Op::kLoad}, store{Op::kStore};
+  for (auto completion : {ir::Completion::kImpossible, ir::Completion::kMayThrow,
+                          ir::Completion::kAlwaysThrow, ir::Completion::kMayFault,
+                          ir::Completion::kAlwaysFault, ir::Completion::kUnknown}) {
+    if (!CheckFootprint({{load, false}, {store, true}, completion}) ||
+        !CheckFootprint({{store, false}, {load, true}, completion})) return false;
+  }
+  // Same opcode, different register bank, key use or link modifier.
+  // None of these changes may reuse the previous completion.
+  using C = ir::Completion;
+  native::Operation dynamic{Op::kZip};
+  const auto completes = [&](C expected) {
+    return native::ProjectEffects(dynamic).abrupt == expected &&
+           native::NativePhase::ProjectBoth(dynamic).abrupt == expected;
+  };
+  if (!completes(C::kUnknown)) return false;
+  dynamic.data_view = native::RegisterView::kScalablePredicate;
+  if (!completes(C::kMayFault)) return false;
+  dynamic = native::Operation{Op::kPointerTransform};
+  dynamic.pointer_action = native::PointerAction::kStripCode;
+  if (!completes(C::kImpossible)) return false;
+  dynamic.pointer_action = native::PointerAction::kSignCodeA;
+  if (!completes(C::kMayFault)) return false;
+  dynamic = native::Operation{Op::kReturn};
+  if (!completes(C::kImpossible)) return false;
+  dynamic.register_target = true;
+  dynamic.pointer_action = native::PointerAction::kAuthenticateCodeA;
+  if (!completes(C::kMayFault)) return false;
+  dynamic = native::Operation{Op::kAdd};
+  if (!completes(C::kImpossible)) return false;
+  dynamic.link_modifier = native::LinkModifier::kStack;
+  if (!completes(C::kMayFault)) return false;
+  dynamic.link_modifier = native::LinkModifier::kNone;
+  dynamic.element_bits = 8;
+  if (!completes(C::kUnknown)) return false;
   // The native call-summary fast path relies on this implication. A
   // new non-faulting memory operation must update the proof walk too.
   for (int code = 0; code <= static_cast<int>(Op::kFloatNegatedMultiplySubtract); ++code) {
     const native::Operation candidate{static_cast<Op>(code)};
     const auto view = native::ProjectEffects(candidate);
+    if (!CheckFootprint(view)) return false;
+    const auto both = native::NativePhase::ProjectBoth(candidate);
+    if (both.abrupt != view.abrupt) return false;
+    for (bool early : {false, true}) {
+      const auto expected = early ? view.BeforeAbrupt() : view.Normal();
+      const auto& actual = early ? both.before_abrupt : both.normal;
+      const auto& phase = early ? view.before_abrupt : view.normal;
+      if (phase.Observable() != expected.Observable() ||
+          actual.memory.reads != expected.memory.reads ||
+          actual.memory.writes != expected.memory.writes || actual.other != expected.other ||
+          actual.barrier != expected.barrier || actual.calls != expected.calls ||
+          actual.prefetch != expected.prefetch ||
+          actual.reads_execution_state != expected.reads_execution_state) return false;
+    }
     if (view.abrupt == ir::Completion::kImpossible &&
         (view.Normal().memory.Accesses() || view.BeforeAbrupt().memory.Accesses()))
       return false;
@@ -315,6 +376,13 @@ bool CheckNative() {
   op.memory.order = native::MemoryOrder::kRelease;
   op.memory.exclusive = true;
   const auto effects = native::ProjectEffects(op);
+  const auto snapshot = native::NativePhase::ProjectBoth(op);
+  if (!CheckFootprint(effects)) return false;
+  for (const auto& phase : {snapshot.normal, snapshot.before_abrupt}) {
+    const auto& m = phase.memory;
+    if (m.Reads() || m.writes != ir::Storage::kStack || !m.exclusive || !m.conditional ||
+        m.order != ir::Ordering::kRelease || m.sequence.Bytes() != 16) return false;
+  }
   const auto& store = effects.Normal().memory;
   if (store.Reads() || store.writes != ir::Storage::kStack ||
       !store.exclusive || !store.conditional || store.sequence.Bytes() != 16 ||
@@ -327,6 +395,9 @@ bool CheckNative() {
     return false;
   op.memory.exclusive = false;
   const auto pair = native::ProjectEffects(op);
+  // The borrowed view follows the operation, the paired projection is a snapshot.
+  if (effects.Normal().memory.exclusive || !snapshot.normal.memory.exclusive ||
+      !snapshot.before_abrupt.memory.exclusive) return false;
   for (unsigned i = 0; i < 2; ++i) {
     const auto step = pair.FaultAt(i);
     if (!step || step->offset != i * 8 || step->bytes != 8) return false;
@@ -404,6 +475,8 @@ bool CheckNative() {
   if (ir::ProjectOrderedFaults(native::ProjectEffects(scalar_update), modify)) return false;
   scalar_update.memory.action = native::AtomicAction::kExchange;
   const auto view = native::ProjectEffects(scalar_update);
+  if (!CheckFootprint(view) ||
+      !ir::ProjectOrderedFaults(native::NativePhase::ProjectBoth(scalar_update), modify)) return false;
   const auto ordered = ir::ProjectOrderedFaults(view, modify);
   if (!ordered || ordered->CommittedBytes(0) != 0 || ordered->CommittedBytes(1) ||
       ir::ProjectOrderedFaults(view) || ir::ProjectOrderedFaults(view, {modify.order, false}) ||

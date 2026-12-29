@@ -13,16 +13,15 @@ namespace abcd::native {
 enum class MemoryWitness { kMismatch, kNormalOnly, kOrdered };
 inline MemoryWitness VerifyMemoryRequest(const Operation& op, bool load, unsigned count,
                                          unsigned step_bytes, ir::TransferProtocol protocol = {}) {
-  const auto view = ProjectEffects(op);
-  if (view.abrupt != ir::Completion::kMayFault) return MemoryWitness::kMismatch;
-  const auto interrupted = view.BeforeAbrupt();
-  const auto& memory = interrupted.memory;
+  const auto effects = NativePhase::ProjectBoth(op);
+  if (effects.abrupt != ir::Completion::kMayFault) return MemoryWitness::kMismatch;
+  const auto& memory = effects.before_abrupt.memory;
   // A fixed contiguous sequence determines every ordinal and its end.
   if (memory.atomic_update != protocol.atomic_update || (protocol.atomic_update && !load) ||
       memory.Reads() != load || memory.Writes() != (!load || protocol.atomic_update) ||
       !memory.sequence.Bytes() || memory.sequence.count != count ||
       memory.sequence.step_bytes != step_bytes) return MemoryWitness::kMismatch;
-  const auto faults = ir::ProjectOrderedFaults(ir::Effects{view.Normal(), interrupted, view.abrupt}, protocol);
+  const auto faults = ir::ProjectOrderedFaults(effects, protocol);
   return faults ? MemoryWitness::kOrdered : MemoryWitness::kNormalOnly;
 }
 
