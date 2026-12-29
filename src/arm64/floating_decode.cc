@@ -33,7 +33,7 @@ native::Decoded DecodeTransform(TransformId id, unsigned w, std::size_t pc,
                                 const Features& features) {
   const auto index = static_cast<std::uint8_t>(id);
   const auto& descriptor = kTransforms[index];
-  if (!(features.*descriptor.enabled)) return native::Failure{pc, descriptor.missing};
+  if (!(features.*descriptor.enabled)) return native::Failure::Disabled(pc, descriptor.missing);
   using I = TransformInputs;
   const auto inputs = descriptor.inputs;
   const unsigned d = w & 31, n = (w >> 5) & 31, m = (w >> 16) & 31;
@@ -129,7 +129,7 @@ native::Decoded DecodeFloatingGroup(std::uint32_t w, std::size_t pc,
   auto fail = [pc](std::string_view why) { return native::Failure{pc, why}; };
   if (form == FloatingForm::kEor3 || form == FloatingForm::kBcax ||
       form == FloatingForm::kRax1 || form == FloatingForm::kXar) {
-    if (!features.sha3) return fail("requires_sha3");
+    if (!features.sha3) return native::Failure::Disabled(pc, "requires_sha3");
     Operation op{Op::kNop, 128, w & 31, (w >> 5) & 31, (w >> 16) & 31};
     op.left_view = op.data_view = RegisterView::kVectorFull;
     if (form == FloatingForm::kEor3 || form == FloatingForm::kBcax) {
@@ -154,7 +154,7 @@ native::Decoded DecodeFloatingGroup(std::uint32_t w, std::size_t pc,
   const unsigned type = (w >> 22) & 3;
   const unsigned scalar_bits = type == 3 ? 16 : type == 1 ? 64 : 32;
   if (type != 2 && form == FloatingForm::kFused) {
-    if (type == 3 && !features.fp16) return fail("requires_fp16");
+    if (type == 3 && !features.fp16) return native::Failure::Disabled(pc, "requires_fp16");
     constexpr Op fused[] = {Op::kFloatMultiplyAdd, Op::kFloatMultiplySubtract,
                             Op::kFloatNegatedMultiplyAdd,
                             Op::kFloatNegatedMultiplySubtract};
@@ -166,7 +166,7 @@ native::Decoded DecodeFloatingGroup(std::uint32_t w, std::size_t pc,
   // FCVT with a half operand predates the optional FP16 arithmetic feature.
   if (type != 2 && form == FloatingForm::kConvert) {
     if ((w & 0xfffffc00) == 0x1e634000) {
-      if (!features.bf16) return fail("requires_bf16");
+      if (!features.bf16) return native::Failure::Disabled(pc, "requires_bf16");
       op.op = Op::kBFloatConvert;
       op.source_bits = 32;
       op.bits = 16;
@@ -182,7 +182,7 @@ native::Decoded DecodeFloatingGroup(std::uint32_t w, std::size_t pc,
     return op;
   }
   if (type < 2 && form == FloatingForm::kRoundLimited) {
-    if (!features.frintts) return fail("requires_frintts");
+    if (!features.frintts) return native::Failure::Disabled(pc, "requires_frintts");
     SetLimitedRounding(op, w & (1u << 16), w & (1u << 15));
     op.bits = scalar_bits;
     op.left_view = op.data_view = RegisterView::kVectorLow;
@@ -191,7 +191,7 @@ native::Decoded DecodeFloatingGroup(std::uint32_t w, std::size_t pc,
   if (type != 2 && form == FloatingForm::kRound) {
     const unsigned mode = (w >> 15) & 7;
     if (!SetIntegralRounding(op, mode)) return fail("unknown_encoding");
-    if (type == 3 && !features.fp16) return fail("requires_fp16");
+    if (type == 3 && !features.fp16) return native::Failure::Disabled(pc, "requires_fp16");
     op.bits = scalar_bits;
     op.left_view = op.data_view = RegisterView::kVectorLow;
     return op;
@@ -211,7 +211,7 @@ native::Decoded DecodeFloatingGroup(std::uint32_t w, std::size_t pc,
       form == FloatingForm::kBinary && opcode < std::size(binary_ops);
   if (type != 2 && (compare || conditional || select || absolute || negate ||
                     square_root || binary)) {
-    if (type == 3 && !features.fp16) return fail("requires_fp16");
+    if (type == 3 && !features.fp16) return native::Failure::Disabled(pc, "requires_fp16");
     op.bits = scalar_bits;
     op.left_view = RegisterView::kVectorLow;
     const bool guarded = (conditional || select) && !AlwaysHolds(opcode);
@@ -252,7 +252,7 @@ native::Decoded DecodeFloatingGroup(std::uint32_t w, std::size_t pc,
     if (!fixed && (kind == 10 || kind == 18 || kind == 20 || kind == 22 ||
                    kind == 26 || kind == 28)) {
       if (bits == scalar_bits) return fail("unknown_encoding");
-      if (!features.fprcvt) return fail("requires_fprcvt");
+      if (!features.fprcvt) return native::Failure::Disabled(pc, "requires_fprcvt");
       using native::Rounding;
       const auto rounding = kind == 10   ? Rounding::kNearestEven
                             : kind == 18 ? Rounding::kPositive
@@ -274,7 +274,7 @@ native::Decoded DecodeFloatingGroup(std::uint32_t w, std::size_t pc,
     if (from_integer || to_integer) {
       const unsigned fractional = fixed ? 64 - ((w >> 10) & 63) : 0;
       if (fractional > bits) return fail("reserved_fixed_scale");
-      if (type == 3 && !features.fp16) return fail("requires_fp16");
+      if (type == 3 && !features.fp16) return native::Failure::Disabled(pc, "requires_fp16");
       op.bits = from_integer ? scalar_bits : bits;
       SetIntegerConversion(op, from_integer, m & 1,
                            from_integer ? bits : scalar_bits, fractional,
@@ -291,7 +291,7 @@ native::Decoded DecodeFloatingGroup(std::uint32_t w, std::size_t pc,
   // FJCVTZS has one legal width pair, Wd and Dn. Reject neighboring
   // encodings independently of whether the extension is enabled.
   if ((w & 0xfffffc00u) == 0x1e7e0000u) {
-    if (!features.javascript_conversion) return fail("requires_jscvt");
+    if (!features.javascript_conversion) return native::Failure::Disabled(pc, "requires_jscvt");
     op.op = Op::kFloatToInt32Modulo;
     op.source_bits = 64;
     op.left_view = RegisterView::kVectorLow;
@@ -307,7 +307,7 @@ native::Decoded DecodeFloatingGroup(std::uint32_t w, std::size_t pc,
         transfer == 0x9eae0000) {
       op.op = Op::kBitMove;
       if (half_transfer) {
-        if (!features.fp16) return fail("requires_fp16");
+        if (!features.fp16) return native::Failure::Disabled(pc, "requires_fp16");
         op.bits = 16;
       }
       const auto view = transfer == 0x9eae0000 ? RegisterView::kVectorHigh
@@ -318,7 +318,7 @@ native::Decoded DecodeFloatingGroup(std::uint32_t w, std::size_t pc,
   }
   if (type != 2 &&
       (form == FloatingForm::kMove || form == FloatingForm::kImmediate)) {
-    if (type == 3 && !features.fp16) return fail("requires_fp16");
+    if (type == 3 && !features.fp16) return native::Failure::Disabled(pc, "requires_fp16");
     op.op = Op::kBitMove;
     op.bits = scalar_bits;
     op.data_view = RegisterView::kVectorLow;

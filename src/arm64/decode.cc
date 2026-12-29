@@ -75,10 +75,10 @@ native::Decoded LinkOperation(std::size_t pc, const Features& features, bool key
   using enum native::PointerAction;
   using enum native::LinkModifier;
   if (modifier == kStack || modifier == kZero) {
-    if (!features.pointer_authentication) return native::Failure{pc, "requires_pauth"};
+    if (!features.pointer_authentication) return native::Failure::Disabled(pc, "requires_pauth");
     if (modifier == kStack && features.pointer_authentication_lr) modifier = kDynamic;
   } else if (!features.pointer_authentication_lr) {
-    return native::Failure{pc, "requires_pauth_lr"};
+    return native::Failure::Disabled(pc, "requires_pauth_lr");
   }
   Operation op{returns ? Op::kReturn : Op::kPointerTransform, 64,
                returns ? 31u : 30u, 30, 31, 31};
@@ -127,7 +127,7 @@ native::Decoded DecodePointerTransform(unsigned word, std::size_t pc,
   } else if (n == zero && d == 30 && (code == 34 || code == 35 ||
                                      code == 46 || code == 47)) {
     if (!features.pointer_authentication_lr)
-      return native::Failure{pc, "requires_pauth_lr"};
+      return native::Failure::Disabled(pc, "requires_pauth_lr");
     op.dst = op.left = 17;
     op.right = 16;
     op.extra = 15;
@@ -136,7 +136,7 @@ native::Decoded DecodePointerTransform(unsigned word, std::size_t pc,
   } else {
     return native::Failure{pc, "unknown_encoding"};
   }
-  if (!features.pointer_authentication) return native::Failure{pc, "requires_pauth"};
+  if (!features.pointer_authentication) return native::Failure::Disabled(pc, "requires_pauth");
   return op;
 }
 
@@ -153,7 +153,7 @@ native::Decoded DecodeRegisterData(unsigned word, Operation op, std::size_t pc,
   if (op.op == Op::kNop)
     return native::Failure{pc, unary ? "reserved_reverse" : "unknown_encoding"};
   if (form.feature == Requirement::kMemoryTagging) {
-    if (!features.memory_tagging) return native::Failure{pc, "requires_mte"};
+    if (!features.memory_tagging) return native::Failure::Disabled(pc, "requires_mte");
     if (op.op == Op::kRandomTag) {
       op.left_stack = op.left == kRegisters.zero;
       op.destination_stack = op.dst == kRegisters.zero;
@@ -167,13 +167,13 @@ native::Decoded DecodeRegisterData(unsigned word, Operation op, std::size_t pc,
     const auto width = 8u << ((word >> 10) & 3);
     if ((width == 64) != (op.bits == 64))
       return native::Failure{pc, "reserved_crc_width"};
-    if (!features.crc) return native::Failure{pc, "requires_crc"};
+    if (!features.crc) return native::Failure::Disabled(pc, "requires_crc");
     // Only the data input can be X-sized. Accumulator and result are W.
     op.source_bits = static_cast<std::uint8_t>(width);
     op.bits = 32;
   }
   if (form.feature == Requirement::kCssc && !features.cssc)
-    return native::Failure{pc, "requires_cssc"};
+    return native::Failure::Disabled(pc, "requires_cssc");
   return op;
 }
 
@@ -321,30 +321,30 @@ native::Decoded DecodeProcessorState(unsigned w, std::size_t pc, const Features&
   const auto fail = [pc](std::string_view reason) { return native::Failure{pc, reason}; };
   switch (field) {
     case 3:
-      if (!features.uao) return fail("requires_uao");
+      if (!features.uao) return native::Failure::Disabled(pc, "requires_uao");
       break;
     case 4:
-      if (!features.pan) return fail("requires_pan");
+      if (!features.pan) return native::Failure::Disabled(pc, "requires_pan");
       break;
     case 5:
       // Selecting another SP bank invalidates the current ABI frame.
       return fail("unproven_stack_selection");
     case 8:
       if (operand > 3) return fail("reserved_processor_state");
-      if (operand < 2 && !features.nmi) return fail("requires_nmi");
-      if (operand >= 2 && !features.ebep) return fail("requires_ebep");
+      if (operand < 2 && !features.nmi) return native::Failure::Disabled(pc, "requires_nmi");
+      if (operand >= 2 && !features.ebep) return native::Failure::Disabled(pc, "requires_ebep");
       break;
     case 25:
-      if (!features.ssbs) return fail("requires_ssbs");
+      if (!features.ssbs) return native::Failure::Disabled(pc, "requires_ssbs");
       break;
     case 26:
-      if (!features.dit) return fail("requires_dit");
+      if (!features.dit) return native::Failure::Disabled(pc, "requires_dit");
       break;
     case 27:
       return fail(operand >= 2 && operand <= 7 ? "unsupported_streaming_state"
                                                : "reserved_processor_state");
     case 28:
-      if (!features.memory_tagging) return fail("requires_mte");
+      if (!features.memory_tagging) return native::Failure::Disabled(pc, "requires_mte");
       break;
     case 30:
     case 31:
@@ -390,8 +390,8 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, const Features& featur
       const bool registers = form == ControlForm::kSystemReadPair ||
                              form == ControlForm::kSystemWritePair;
       const bool pair = form == ControlForm::kSystemInstructionPair;
-      if (registers && !features.sysreg128) return fail("requires_sysreg128");
-      if (pair && !features.sysinstr128) return fail("requires_sysinstr128");
+      if (registers && !features.sysreg128) return native::Failure::Disabled(pc, "requires_sysreg128");
+      if (pair && !features.sysinstr128) return native::Failure::Disabled(pc, "requires_sysinstr128");
       if ((rt & 1) && (registers || (pair && rt != kRegisters.zero)))
         return fail("reserved_system_pair");
       if (form == ControlForm::kSystemReadPair)
@@ -409,7 +409,7 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, const Features& featur
       return op;
     }
     case ControlForm::kFeatureCheck:
-      if (!features.feature_check) return fail("requires_chk");
+      if (!features.feature_check) return native::Failure::Disabled(pc, "requires_chk");
       // The pinned revision defines only selector bit zero (FEAT_GCS).
       if (!features.guarded_control_stack) return Operation{Op::kNop, 64, kRegisters.zero};
       return Operation{Op::kFeatureCheck, 64, 16, 16};
@@ -429,46 +429,46 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, const Features& featur
     case ControlForm::kWaitInterrupt:
       return Operation{Op::kWaitInterrupt, 64, kRegisters.zero};
     case ControlForm::kWaitEventTimed:
-      if (!features.wfxt) return fail("requires_wfxt");
+      if (!features.wfxt) return native::Failure::Disabled(pc, "requires_wfxt");
       return Operation{Op::kWaitEventTimed, 64, kRegisters.zero, w & 31};
     case ControlForm::kWaitInterruptTimed:
-      if (!features.wfxt) return fail("requires_wfxt");
+      if (!features.wfxt) return native::Failure::Disabled(pc, "requires_wfxt");
       return Operation{Op::kWaitInterruptTimed, 64, kRegisters.zero, w & 31};
     case ControlForm::kBranchTargetIdentification:
-      if (!features.bti) return fail("requires_bti");
+      if (!features.bti) return native::Failure::Disabled(pc, "requires_bti");
       op = Operation{Op::kBranchTargetIdentification, 64, kRegisters.zero};
       op.value = (w >> 6) & 3;
       return op;
     case ControlForm::kClearBranchHistory:
-      if (!features.clrbhb) return fail("requires_clrbhb");
+      if (!features.clrbhb) return native::Failure::Disabled(pc, "requires_clrbhb");
       return Operation{Op::kClearBranchHistory, 64, kRegisters.zero};
     case ControlForm::kSharedUpdateHint:
-      if (!features.cmh) return fail("requires_cmh");
+      if (!features.cmh) return native::Failure::Disabled(pc, "requires_cmh");
       op = Operation{Op::kSharedUpdateHint, 64, kRegisters.zero};
       op.value = (w >> 5) & 1;
       return op;
     case ControlForm::kStorePriorityHint:
-      if (!features.cmh) return fail("requires_cmh");
+      if (!features.cmh) return native::Failure::Disabled(pc, "requires_cmh");
       return Operation{Op::kStorePriorityHint, 64, kRegisters.zero};
     case ControlForm::kStoreSharedHint:
-      if (!features.prefetch_intent_read) return fail("requires_pcdphint");
+      if (!features.prefetch_intent_read) return native::Failure::Disabled(pc, "requires_pcdphint");
       op = Operation{Op::kStoreSharedHint, 64, kRegisters.zero};
       op.value = (w >> 5) & 1;
       return op;
     case ControlForm::kErrorSyncBarrier:
-      if (!features.ras) return fail("requires_ras");
+      if (!features.ras) return native::Failure::Disabled(pc, "requires_ras");
       return Operation{Op::kErrorSyncBarrier, 64, kRegisters.zero};
     case ControlForm::kGuardedStackBarrier:
-      if (!features.guarded_control_stack) return fail("requires_gcs");
+      if (!features.guarded_control_stack) return native::Failure::Disabled(pc, "requires_gcs");
       return Operation{Op::kGuardedStackBarrier, 64, kRegisters.zero};
     case ControlForm::kProfileSyncBarrier:
-      if (!features.spe) return fail("requires_spe");
+      if (!features.spe) return native::Failure::Disabled(pc, "requires_spe");
       return Operation{Op::kProfileSyncBarrier, 64, kRegisters.zero};
     case ControlForm::kTraceSyncBarrier:
-      if (!features.trf) return fail("requires_trf");
+      if (!features.trf) return native::Failure::Disabled(pc, "requires_trf");
       return Operation{Op::kTraceSyncBarrier, 64, kRegisters.zero};
     case ControlForm::kDataSyncBarrierNonXS:
-      if (!features.xs) return fail("requires_xs");
+      if (!features.xs) return native::Failure::Disabled(pc, "requires_xs");
       op = Operation{Op::kDataSyncBarrierNonXS, 64, kRegisters.zero};
       op.value = (w >> 10) & 3;
       return op;
@@ -502,10 +502,10 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, const Features& featur
       op.dst = kRegisters.zero;
       op.flags = true;
       if (form == ControlForm::kInvertCarry) {
-        if (!features.flagm && !features.flagm2) return fail("requires_flagm");
+        if (!features.flagm && !features.flagm2) return native::Failure::Disabled(pc, "requires_flagm");
         op.op = Op::kInvertCarry;
       } else {
-        if (!features.flagm2) return fail("requires_flagm2");
+        if (!features.flagm2) return native::Failure::Disabled(pc, "requires_flagm2");
         op.op = form == ControlForm::kFromExternalFlags ? Op::kFromExternalFlags
                                                         : Op::kToExternalFlags;
       }
@@ -514,7 +514,7 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, const Features& featur
       const unsigned option = (w >> 8) & 15;
       const unsigned kind = (w >> 5) & 3;
       if (kind == 3 && option == 0 && !features.speculation_barrier)
-        return fail("requires_sb");
+        return native::Failure::Disabled(pc, "requires_sb");
       if ((kind == 3 && option != 0) || (kind == 2 && option != 15) ||
           (kind < 2 && !(option & 3) &&
            !(kind == 0 && (option == 0 || option == 4))))
@@ -535,7 +535,7 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, const Features& featur
       const bool explicit_modifier = w & (1u << 24);
       if (!explicit_modifier && op.dst != kRegisters.zero)
         return fail("reserved_pointer_modifier");
-      if (!features.pointer_authentication) return fail("requires_pauth");
+      if (!features.pointer_authentication) return native::Failure::Disabled(pc, "requires_pauth");
       op.pointer_action = w & 1024 ? native::PointerAction::kAuthenticateCodeB
                                    : native::PointerAction::kAuthenticateCodeA;
       op.right = op.dst;
@@ -552,11 +552,11 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, const Features& featur
       return LinkOperation(pc, features, w & 64, !(w & 128), false,
                            w & 32 ? native::LinkModifier::kStack : native::LinkModifier::kZero);
     case ControlForm::kPointerModeHint:
-      if (!features.pointer_authentication_lr) return fail("requires_pauth_lr");
+      if (!features.pointer_authentication_lr) return native::Failure::Disabled(pc, "requires_pauth_lr");
       return Operation{Op::kSetPointerModifierMode, 64, kRegisters.zero};
     case ControlForm::kStripLinkHint:
     case ControlForm::kScratchPointerHint: {
-      if (!features.pointer_authentication) return fail("requires_pauth");
+      if (!features.pointer_authentication) return native::Failure::Disabled(pc, "requires_pauth");
       using enum native::PointerAction;
       if (form == ControlForm::kStripLinkHint) {
         Operation strip{Op::kPointerTransform, 64, 30, 30, kRegisters.zero, kRegisters.zero};
@@ -573,7 +573,7 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, const Features& featur
       return transform;
     }
     case ControlForm::kAuthenticatedExceptionReturn:
-      if (!features.pointer_authentication) return fail("requires_pauth");
+      if (!features.pointer_authentication) return native::Failure::Disabled(pc, "requires_pauth");
       // ELR and saved PSTATE are implicit system state, not the ABI link.
       op = Operation{Op::kExceptionReturn, 64, kRegisters.zero};
       op.right_stack = true;
@@ -601,7 +601,7 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, const Features& featur
       return op;
     }
     case ControlForm::kConsistentBranch:
-      if (!features.hbc) return fail("requires_hbc");
+      if (!features.hbc) return native::Failure::Disabled(pc, "requires_hbc");
       [[fallthrough]];
     case ControlForm::kConditionalBranch: {
       // AL and NV both always pass. Do not invent a fallthrough edge.
@@ -624,7 +624,7 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, const Features& featur
           return fail("unknown_encoding");
         if (narrow) op.bits = narrow == 2 ? 8 : 16;
       }
-      if (!features.compare_branch) return fail("requires_cmpbr");
+      if (!features.compare_branch) return native::Failure::Disabled(pc, "requires_cmpbr");
       op.op = Op::kCompareBranch;
       op.left = w & 31;
       op.displacement = Relative((w >> 5) & 511, 9);
@@ -779,7 +779,7 @@ native::Decoded DecodeInteger(unsigned w, std::size_t pc, const Features& featur
     case IntegerForm::kEvaluateFlags: {
       op.dst = kRegisters.zero;
       op.flags = true;
-      if (!features.flagm && !features.flagm2) return fail("requires_flagm");
+      if (!features.flagm && !features.flagm2) return native::Failure::Disabled(pc, "requires_flagm");
       if (encoding == IntegerForm::kRotateFlags) {
         op.op = Op::kRotateFlags;
         op.distance = (w >> 15) & 63;
@@ -825,7 +825,7 @@ native::Decoded DecodeInteger(unsigned w, std::size_t pc, const Features& featur
       return op;
     }
     case IntegerForm::kMinMax: {
-      if (!features.cssc) return fail("requires_cssc");
+      if (!features.cssc) return native::Failure::Disabled(pc, "requires_cssc");
       constexpr Op choices[]{Op::kMaxSigned, Op::kMaxUnsigned, Op::kMinSigned,
                              Op::kMinUnsigned};
       const auto choice = (w >> 18) & 3;
@@ -839,7 +839,7 @@ native::Decoded DecodeInteger(unsigned w, std::size_t pc, const Features& featur
       return op;
     }
     case IntegerForm::kTaggedOffset: {
-      if (!features.memory_tagging) return fail("requires_mte");
+      if (!features.memory_tagging) return native::Failure::Disabled(pc, "requires_mte");
       Operation offset{Op::kTaggedOffset, 64, d, n};
       offset.left_stack = n == kRegisters.zero;
       offset.destination_stack = d == kRegisters.zero;
@@ -892,7 +892,7 @@ native::Decoded DecodeInteger(unsigned w, std::size_t pc, const Features& featur
       return op;
     }
     case IntegerForm::kCheckedPointerOffset:
-      if (!features.checked_pointer_arithmetic) return fail("requires_cpa");
+      if (!features.checked_pointer_arithmetic) return native::Failure::Disabled(pc, "requires_cpa");
       op.op = Op::kCheckedPointerOffset;
       op.subtract_offset = w & (1u << 30);
       op.distance = (w >> 10) & 7;
@@ -920,7 +920,7 @@ native::Decoded DecodeInteger(unsigned w, std::size_t pc, const Features& featur
       if (form == Product::kReserved || (bits == 32 && form != Product::kLow))
         return fail("unknown_encoding");
       if (form == Product::kCheckedPointer) {
-        if (!features.checked_pointer_arithmetic) return fail("requires_cpa");
+        if (!features.checked_pointer_arithmetic) return native::Failure::Disabled(pc, "requires_cpa");
         op.op = Op::kCheckedPointerProduct;
         op.subtract_offset = subtract;
         return op;
@@ -975,7 +975,7 @@ native::Decoded DecodeInteger(unsigned w, std::size_t pc, const Features& featur
         return DecodeRegisterData(w, op, pc, features);
       [[fallthrough]];
     case IntegerForm::kPointerDifference:
-      if (!features.memory_tagging) return fail("requires_mte");
+      if (!features.memory_tagging) return native::Failure::Disabled(pc, "requires_mte");
       op.op = Op::kSub;
       op.flags = opc & 1;
       op.left_stack = n == kRegisters.zero;
@@ -1095,7 +1095,7 @@ native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
   // or scalable stack-address updates (Arm A64 XML 2026-03).
   if (const bool bytes = (w & 0xfffff800) == 0x04bf5000;
       bytes || (w & 0xff30fc00) == 0x0420e000) {
-    if (!features.scalable_vectors) return fail("requires_sve");
+    if (!features.scalable_vectors) return native::Failure::Disabled(pc, "requires_sve");
     Operation op{Op::kScalableElementCount, 64, w & 31};
     op.element_bits = bytes ? 8 : 8u << ((w >> 22) & 3);
     op.value = bytes ? 31 : (w >> 5) & 31;
@@ -1107,7 +1107,7 @@ native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
   constexpr unsigned add_vector = 0x04205000, add_predicate = 0x04605000;
   if (const auto form = w & length_add_mask;
       form == add_vector || form == add_predicate) {
-    if (!features.scalable_vectors) return fail("requires_sve");
+    if (!features.scalable_vectors) return native::Failure::Disabled(pc, "requires_sve");
     Operation op{Op::kScalableLengthAdd, 64, w & 31, (w >> 16) & 31};
     op.left_stack = op.left == kRegisters.zero;
     op.destination_stack = op.dst == kRegisters.zero;
@@ -1121,7 +1121,7 @@ native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
   constexpr unsigned count_update_mask = 0xff30fc00;
   constexpr unsigned increment = 0x0430e000, decrement = 0x0430e400;
   if (const auto form = w & count_update_mask; form == increment || form == decrement) {
-    if (!features.scalable_vectors) return fail("requires_sve");
+    if (!features.scalable_vectors) return native::Failure::Disabled(pc, "requires_sve");
     const auto reg = w & 31;
     Operation op{Op::kScalableLengthAdd, 64, reg, reg};
     op.element_bits = 8u << ((w >> 22) & 3);
@@ -1137,7 +1137,7 @@ native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
   constexpr unsigned pfalse_mask = 0xfffffff0, pfalse = 0x2518e400;
   if (const bool clear = (w & pfalse_mask) == pfalse;
       clear || (w & ptrue_mask) == ptrue) {
-    if (!features.scalable_vectors) return fail("requires_sve");
+    if (!features.scalable_vectors) return native::Failure::Disabled(pc, "requires_sve");
     Operation op{Op::kScalablePredicateInit, 0, w & 15};
     op.data_view = native::RegisterView::kScalablePredicate;
     op.flags = !clear && (w & set_flags);
@@ -1151,7 +1151,7 @@ native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
   constexpr unsigned cntp_mask = 0xff3fc200, cntp = 0x25208000;
   if (const bool test = (w & ptest_mask) == ptest;
       test || (w & cntp_mask) == cntp) {
-    if (!features.scalable_vectors) return fail("requires_sve");
+    if (!features.scalable_vectors) return native::Failure::Disabled(pc, "requires_sve");
     Operation op{test ? Op::kScalablePredicateTest : Op::kScalablePredicateCount,
                  test ? 0u : 64u, w & 31, (w >> 10) & 15, (w >> 5) & 15};
     op.left_view = native::RegisterView::kScalablePredicate;
@@ -1168,7 +1168,7 @@ native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
     const auto action = actions[((w >> 21) & 4) | ((w >> 8) & 2) | ((w >> 4) & 1)];
     const bool set_nzcv = (w & (1u << 22)) != 0;
     if (set_nzcv && action == Logic::kSelect) return fail("unknown_encoding");
-    if (!features.scalable_vectors) return fail("requires_sve");
+    if (!features.scalable_vectors) return native::Failure::Disabled(pc, "requires_sve");
     Operation op{Op::kScalablePredicateLogic, 0, w & 15, (w >> 10) & 15,
                  (w >> 5) & 15, (w >> 16) & 15};
     op.left_view = op.data_view = native::RegisterView::kScalablePredicate;
@@ -1180,7 +1180,7 @@ native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
   // PUNPKLO/HI widen B predicate bits to H groups. Bit 16 selects
   // the source half, not a second register or a fixed vector width.
   if ((w & 0xfffefe10u) == 0x05304000u) {
-    if (!features.scalable_vectors) return fail("requires_sve");
+    if (!features.scalable_vectors) return native::Failure::Disabled(pc, "requires_sve");
     Operation op{Op::kScalablePredicateUnpack, 0, w & 15, (w >> 5) & 15};
     op.data_view = op.left_view = native::RegisterView::kScalablePredicate;
     op.element_bits = 16;
@@ -1189,7 +1189,7 @@ native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
   }
   // REV Pd.T, Pn.T reverses whole predicate groups across the active VL.
   if ((w & 0xff3ffe10u) == 0x05344000u) {
-    if (!features.scalable_vectors) return fail("requires_sve");
+    if (!features.scalable_vectors) return native::Failure::Disabled(pc, "requires_sve");
     Operation op{Op::kScalablePredicateReverse, 0, w & 15, (w >> 5) & 15};
     op.data_view = op.left_view = native::RegisterView::kScalablePredicate;
     op.element_bits = 8u << ((w >> 22) & 3);
@@ -1201,7 +1201,7 @@ native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
   constexpr unsigned zip = 0x05204000, unzip = 0x05204800, transpose = 0x05205000;
   if (const auto form = w & predicate_permute_mask;
       form == zip || form == unzip || form == transpose) {
-    if (!features.scalable_vectors) return fail("requires_sve");
+    if (!features.scalable_vectors) return native::Failure::Disabled(pc, "requires_sve");
     Operation op{form == zip ? Op::kZip : form == unzip ? Op::kUnzip : Op::kTranspose,
                  0, w & 15, (w >> 5) & 15, (w >> 16) & 15};
     op.data_view = op.left_view = native::RegisterView::kScalablePredicate;
@@ -1213,7 +1213,7 @@ native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
   constexpr unsigned predicate_memory_mask = 0xffc0e010;
   constexpr unsigned load_predicate = 0x85800000, store_predicate = 0xe5800000;
   if (const auto form = w & predicate_memory_mask; form == load_predicate || form == store_predicate) {
-    if (!features.scalable_vectors) return fail("requires_sve");
+    if (!features.scalable_vectors) return native::Failure::Disabled(pc, "requires_sve");
     Operation op{form == load_predicate ? Op::kLoadScalablePredicate : Op::kStoreScalablePredicate,
                  0, w & 15, (w >> 5) & 31};
     op.data_view = native::RegisterView::kScalablePredicate;

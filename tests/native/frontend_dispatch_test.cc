@@ -5422,6 +5422,15 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
                 !jump.contains("target_va") && jump.at("kind") == "jump", "authentication lost");
     rows = Export(cli, stem + ".so", stem + "-disabled", 3);
     Require(!rows.at(0).contains("entry_region"), "disabled feature created an exit");
+    const auto& disabled = rows.at(0);
+    const auto& reading = disabled.at("reading");
+    const auto& stops = reading.at("instruction_boundaries");
+    Require(disabled.at("recovery_level") == "partial" && !disabled.contains("open_adapter") &&
+                stops.size() == 1 && stops.at(0).at("byte_offset") == 4 &&
+                stops.at(0).at("reason") == disabled.at("refused") && reading.at("calls").empty() &&
+                reading.at("continuation") == "bounded_paths", disabled.dump());
+    const auto stopped = Read(fs::path(stem + "-disabled") / reading.at("path").get<string>());
+    Require(stopped.find("s.incomplete_before(4)") != string::npos, stopped);
     Assemble(stem,
         Function("link_steps", "paciasp\nstr x30,[sp,#-16]!\nblr x3\nldr x30,[sp],#16\nautiasp\nret") +
         Function("combined_exit", "pacibsp\nstr x30,[sp,#-16]!\nblr x4\nldr x30,[sp],#16\nretab") +

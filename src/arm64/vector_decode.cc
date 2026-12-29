@@ -157,7 +157,7 @@ using VectorTable =
 native::Decoded WidenFloatProduct(Operation op, bool subtract, bool upper,
                                   std::size_t pc, const Features& features) {
   if (!features.widening_float_multiply)
-    return native::Failure{pc, "requires_fp16fml"};
+    return native::Failure::Disabled(pc, "requires_fp16fml");
   op.op = subtract ? Op::kFloatMultiplySubtract : Op::kFloatMultiplyAdd;
   op.extra = op.dst;
   op.element_bits = 32;
@@ -169,7 +169,7 @@ native::Decoded WidenFloatProduct(Operation op, bool subtract, bool upper,
 
 native::Decoded BFloatProduct(unsigned word, std::size_t pc, const Features& features,
                               bool indexed) {
-  if (!features.bf16) return native::Failure{pc, "requires_bf16"};
+  if (!features.bf16) return native::Failure::Disabled(pc, "requires_bf16");
   Operation op{Op::kBFloatMultiplyAdd, 128, word & 31, (word >> 5) & 31,
                (word >> 16) & (indexed ? 15u : 31u)};
   op.left_view = op.data_view = RegisterView::kVectorFull;
@@ -211,13 +211,13 @@ native::Decoded PackedOperation(unsigned word, std::size_t pc, bool half,
     if (op.element_bits == 64 && width == 64) return unknown;
     if (scalar) op.bits = op.element_bits;
     if (!scalar && alternate && code == 31 && subtract) {
-      if (!features.fp8) return native::Failure{pc, "requires_fp8"};
+      if (!features.fp8) return native::Failure::Disabled(pc, "requires_fp8");
       op.op = Op::kFloatScale;
       return op;
     }
     if (!scalar && code == 27 && subtract) {
       // The half form belongs to FAMINMAX itself, independently of FP16.
-      if (!features.faminmax) return native::Failure{pc, "requires_faminmax"};
+      if (!features.faminmax) return native::Failure::Disabled(pc, "requires_faminmax");
       op.op = alternate ? Op::kFloatAbsoluteMin : Op::kFloatAbsoluteMax;
       return op;
     }
@@ -272,7 +272,7 @@ native::Decoded PackedOperation(unsigned word, std::size_t pc, bool half,
           return unknown;
       }
     }
-    if (half && !features.fp16) return native::Failure{pc, "requires_fp16"};
+    if (half && !features.fp16) return native::Failure::Disabled(pc, "requires_fp16");
     return op;
   }
   if (scalar) {
@@ -518,9 +518,9 @@ native::Decoded ByteProduct(unsigned word, std::size_t pc, const Features& featu
                   (size != 2 && !(mixed && size == 0))))
     return native::Failure{pc, "unknown_encoding"};
   if (matrix || mixed) {
-    if (!features.integer_matrix) return native::Failure{pc, "requires_i8mm"};
+    if (!features.integer_matrix) return native::Failure::Disabled(pc, "requires_i8mm");
   } else if (!features.dot_product) {
-    return native::Failure{pc, "requires_dotprod"};
+    return native::Failure::Disabled(pc, "requires_dotprod");
   }
   auto op = GroupProduct(word, matrix ? Op::kMatrixProduct : Op::kDotProduct,
                          8, indexed);
@@ -534,7 +534,7 @@ native::Decoded RoundedProduct(Operation op, bool subtract, std::size_t pc,
   if (op.element_bits != 16 && op.element_bits != 32)
     return native::Failure{pc, "unknown_encoding"};
   if (!features.rounding_double_multiply)
-    return native::Failure{pc, "requires_rdm"};
+    return native::Failure::Disabled(pc, "requires_rdm");
   op.op = subtract ? Op::kRoundedDoubleMultiplySubHigh
                    : Op::kRoundedDoubleMultiplyAddHigh;
   op.extra = op.dst;
@@ -564,8 +564,8 @@ native::Decoded ComplexOperation(unsigned word, std::size_t pc,
   } else {
     op.quarter_turns = add ? 1 + 2 * ((word >> 12) & 1) : (word >> 11) & 3;
   }
-  if (!features.complex_arithmetic) return native::Failure{pc, "requires_fcma"};
-  if (size == 1 && !features.fp16) return native::Failure{pc, "requires_fp16"};
+  if (!features.complex_arithmetic) return native::Failure::Disabled(pc, "requires_fcma");
+  if (size == 1 && !features.fp16) return native::Failure::Disabled(pc, "requires_fp16");
   return op;
 }
 
@@ -579,18 +579,18 @@ native::Decoded Float8Product(unsigned word, std::size_t pc, const Features& fea
   op.input_element_bits = 8;
   op.indexed_right = indexed;
   if (form == VectorForm::kFloat8Matrix) {
-    if (size == 0 && !features.f8f16mm) return native::Failure{pc, "requires_f8f16mm"};
-    if (size == 2 && !features.f8f32mm) return native::Failure{pc, "requires_f8f32mm"};
+    if (size == 0 && !features.f8f16mm) return native::Failure::Disabled(pc, "requires_f8f16mm");
+    if (size == 2 && !features.f8f32mm) return native::Failure::Disabled(pc, "requires_f8f32mm");
     op.op = Op::kFloat8MatrixProduct;
     op.element_bits = size == 0 ? 16 : 32;
   } else if (form == VectorForm::kFloat8Dot) {
-    if (size == 1 && !features.fp8dot2) return native::Failure{pc, "requires_fp8dot2"};
-    if (size == 0 && !features.fp8dot4) return native::Failure{pc, "requires_fp8dot4"};
+    if (size == 1 && !features.fp8dot2) return native::Failure::Disabled(pc, "requires_fp8dot2");
+    if (size == 0 && !features.fp8dot4) return native::Failure::Disabled(pc, "requires_fp8dot4");
     op.op = Op::kFloat8DotProduct;
     op.bits = 64u << q;
     op.element_bits = size == 1 ? 16 : 32;
   } else {
-    if (!features.fp8fma) return native::Failure{pc, "requires_fp8fma"};
+    if (!features.fp8fma) return native::Failure::Disabled(pc, "requires_fp8fma");
     op.element_bits = size == 3 ? 16 : 32;
     op.product_byte = size == 3 ? q : 2 * q + size;
   }
@@ -616,11 +616,11 @@ native::Decoded IndexedProduct(unsigned word, std::size_t pc,
   if ((word & 0xbfc0f400) == 0x0fc00000 || (word & 0xbf80f400) == 0x2f008000)
     return Float8Product(word, pc, features, VectorForm::kFloat8Multiply, true);
   if ((word & 0xbfc0f400) == 0x0f409000) {
-    if (!features.f16f32dot) return native::Failure{pc, "requires_f16f32dot"};
+    if (!features.f16f32dot) return native::Failure::Disabled(pc, "requires_f16f32dot");
     return GroupProduct(word, Op::kHalfDotProduct, 16, true);
   }
   if ((word & 0xbfc0f400) == 0x0f40f000) {
-    if (!features.bf16) return native::Failure{pc, "requires_bf16"};
+    if (!features.bf16) return native::Failure::Disabled(pc, "requires_bf16");
     return GroupProduct(word, Op::kBFloatDotProduct, 16, true);
   }
   if ((word & 0xbfc0f400) == 0x0fc0f000)
@@ -635,7 +635,7 @@ native::Decoded IndexedProduct(unsigned word, std::size_t pc,
         (size == 3 && (!q || (word & (1u << 21)))))
       return unknown;
     if (size == 0 && !features.fp16)
-      return native::Failure{pc, "requires_fp16"};
+      return native::Failure::Disabled(pc, "requires_fp16");
   } else if (size != 1 && size != 2) {
     return unknown;
   }
@@ -757,7 +757,7 @@ native::Decoded CrossLane(unsigned word, std::size_t pc, VectorForm form,
   if (form == VectorForm::kMixedWidth && ((word >> 12) & 15) == 14) {
     if (scalar || u || (size != 0 && size != 3)) return unknown;
     if (size == 3 && !features.polynomial_multiply_64)
-      return native::Failure{pc, "requires_pmull"};
+      return native::Failure::Disabled(pc, "requires_pmull");
     op.op = Op::kPolynomialMultiply;
     SetWidening(op, false, q, true);
     return op;
@@ -865,7 +865,7 @@ static native::Decoded ModifiedImmediate(Operation op, unsigned word,
   if (half && (mode != 15 || invert)) return unknown;
   if (mode == 15) {
     if (invert && op.bits == 64) return unknown;
-    if (half && !features.fp16) return native::Failure{pc, "requires_fp16"};
+    if (half && !features.fp16) return native::Failure::Disabled(pc, "requires_fp16");
     op.element_bits = half ? 16 : invert ? 64 : 32;
     op.value = ExpandFloatImmediate(imm, op.element_bits);
   } else if (mode == 14) {
@@ -900,7 +900,7 @@ native::Decoded DecodeStructure(std::uint32_t w, std::size_t pc,
   // LDAP1/STL1 use the otherwise reserved o2 bit of the D lane form.
   const bool ordered = (w & 0xbfbffc00u) == 0x0d018400u;
   if (!post && index && !ordered) return unknown;
-  if (ordered && !features.rcpc3) return native::Failure{pc, "requires_rcpc3"};
+  if (ordered && !features.rcpc3) return native::Failure::Disabled(pc, "requires_rcpc3");
   Operation op{load ? Op::kLoad : Op::kStore, q ? 128u : 64u, w & 31,
                (w >> 5) & 31};
   auto& access = op.memory;
@@ -985,7 +985,7 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
       form == VectorForm::kFloat8Multiply)
     return Float8Product(w, pc, features, form, false);
   if (form == VectorForm::kFloat8Widen) {
-    if (!features.fp8) return native::Failure{pc, "requires_fp8"};
+    if (!features.fp8) return native::Failure::Disabled(pc, "requires_fp8");
     op.op = w & (1u << 23) ? Op::kFloat8ToBFloat : Op::kFloat8ToHalf;
     op.bits = 128;
     op.element_bits = 16;
@@ -995,7 +995,7 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
     return op;
   }
   if (form == VectorForm::kFloat8Narrow) {
-    if (!features.fp8) return native::Failure{pc, "requires_fp8"};
+    if (!features.fp8) return native::Failure::Disabled(pc, "requires_fp8");
     op.op = Op::kFloatToFloat8;
     op.right = (w >> 16) & 31;
     op.element_bits = 8;
@@ -1012,7 +1012,7 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
     const bool half = w & (1u << 19);
     op.element_bits = half ? 16 : (w & (1u << 22)) ? 64 : 32;
     if (op.element_bits == 64 && width == 64) return unknown;
-    if (half && !features.fp16) return native::Failure{pc, "requires_fp16"};
+    if (half && !features.fp16) return native::Failure::Disabled(pc, "requires_fp16");
     if (scalar) op.bits = op.element_bits;
     op.immediate = true;
     const auto code = (w >> 12) & 15;
@@ -1026,7 +1026,7 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
   }
   if (form == VectorForm::kFloatConvert) {
     if ((w & 0xbffffc00) == 0x0ea16800) {
-      if (!features.bf16) return native::Failure{pc, "requires_bf16"};
+      if (!features.bf16) return native::Failure::Disabled(pc, "requires_bf16");
       op.op = Op::kBFloatConvert;
       op.bits = 64;
       op.element_bits = 16;
@@ -1097,7 +1097,7 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
     } else {
       const bool high = w & (1u << 12);
       if (form == VectorForm::kFloatLimitedRound) {
-        if (!features.frintts) return native::Failure{pc, "requires_frintts"};
+        if (!features.frintts) return native::Failure::Disabled(pc, "requires_frintts");
         SetLimitedRounding(op, high, u);
       } else {
         const unsigned mode =
@@ -1105,7 +1105,7 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
         if (!SetIntegralRounding(op, mode)) return unknown;
       }
     }
-    if (half && !features.fp16) return native::Failure{pc, "requires_fp16"};
+    if (half && !features.fp16) return native::Failure::Disabled(pc, "requires_fp16");
     return op;
   }
   if (form == VectorForm::kFullWidthShift) {
@@ -1117,17 +1117,17 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
   if (form == VectorForm::kHalfMatrix) {
     const bool half = w & (1u << 23);
     if (half ? !features.f16mm : !features.f16f32mm)
-      return native::Failure{pc, half ? "requires_f16mm" : "requires_f16f32mm"};
+      return native::Failure::Disabled(pc, half ? "requires_f16mm" : "requires_f16f32mm");
     auto matrix = GroupProduct(w, Op::kHalfMatrixProduct, 16, false);
     matrix.element_bits = half ? 16 : 32;
     return matrix;
   }
   if (form == VectorForm::kHalfDot) {
-    if (!features.f16f32dot) return native::Failure{pc, "requires_f16f32dot"};
+    if (!features.f16f32dot) return native::Failure::Disabled(pc, "requires_f16f32dot");
     return GroupProduct(w, Op::kHalfDotProduct, 16, false);
   }
   if (form == VectorForm::kBFloatDot || form == VectorForm::kBFloatMatrix) {
-    if (!features.bf16) return native::Failure{pc, "requires_bf16"};
+    if (!features.bf16) return native::Failure::Disabled(pc, "requires_bf16");
     return GroupProduct(w, form == VectorForm::kBFloatMatrix
                                ? Op::kBFloatMatrixProduct : Op::kBFloatDotProduct,
                         16, false);
@@ -1152,7 +1152,7 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
     if ((!odd && code == 14) || (odd && code == 15)) {
       if (element < 16) return unknown;
       if (element == 16 && !features.fp16)
-        return native::Failure{pc, "requires_fp16"};
+        return native::Failure::Disabled(pc, "requires_fp16");
       op.element_bits = element;
       SetIntegerConversion(op, code == 14, u, element, 2 * element - imm,
                            native::Rounding::kZero);
@@ -1193,7 +1193,7 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
     return op;
   }
   if (form == VectorForm::kPackedLookup) {
-    if (!features.lut) return native::Failure{pc, "requires_lut"};
+    if (!features.lut) return native::Failure::Disabled(pc, "requires_lut");
     const auto encoding = (w >> 22) & 3;
     const bool four = encoding == 1;
     const bool half = four ? (w & (1u << 12)) != 0 : encoding == 3;
@@ -1263,7 +1263,7 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
       form == VectorForm::kFloatMinMax || form == VectorForm::kFloatPairAdd) {
     const bool minimum = w & (1u << 23), wide = w & (1u << 22);
     if ((wide && !(scalar && u)) || (!scalar && u && !q)) return unknown;
-    if (!u && !features.fp16) return native::Failure{pc, "requires_fp16"};
+    if (!u && !features.fp16) return native::Failure::Disabled(pc, "requires_fp16");
     op.element_bits = !u ? 16 : wide ? 64 : 32;
     if (scalar) op.bits = 2 * op.element_bits;
     op.lane_pattern = native::LanePattern::kTreeReduction;

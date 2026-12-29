@@ -122,7 +122,7 @@ native::Decoded DecodeMemory(
   // same element width and displacement scale as opc=10.
   const bool unprivileged_pair = pair && (word >> 30) == 3;
   if (unprivileged_pair && !features.lsui)
-    return native::Failure{pc, "requires_lsui"};
+    return native::Failure::Disabled(pc, "requires_lsui");
   const auto size = unprivileged_pair ? 2u : word >> 30;
   const bool scaled =
       order == native::MemoryOrder::kPlain && !pair && (word & (1u << 24));
@@ -138,7 +138,7 @@ native::Decoded DecodeMemory(
     const bool load = (word >> 22) & 1;
     access.unprivileged_request = unprivileged_pair;
     if (!vector && size == 1 && !load && mode) {
-      if (!features.memory_tagging) return native::Failure{pc, "requires_mte"};
+      if (!features.memory_tagging) return native::Failure::Disabled(pc, "requires_mte");
       op.op = Op::kStoreTaggedPair;
       op.bits = access.bits = 64;
       access.second = (word >> 10) & 31;
@@ -243,7 +243,7 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
   Operation op{Op::kNop, bits, d, n, m, a};
   switch (form) {
     case MemoryForm::kGuardedStore:
-      if (!features.guarded_control_stack) return fail("requires_gcs");
+      if (!features.guarded_control_stack) return native::Failure::Disabled(pc, "requires_gcs");
       op.op = Op::kGuardedStore;
       op.memory.stack = n == kRegisters.zero;
       op.memory.unprivileged_request = w & (1u << 12);
@@ -253,13 +253,13 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
       if ((d & 1) || d >= 24) return fail("reserved_block_register");
       const unsigned kind = (w >> 12) & 7;
       if (kind == 2) {
-        if (!features.ls64_accdata) return fail("requires_ls64_accdata");
+        if (!features.ls64_accdata) return native::Failure::Disabled(pc, "requires_ls64_accdata");
         op.op = Op::kAtomicBlockStoreAccessData;
       } else if (kind == 3) {
-        if (!features.ls64_v) return fail("requires_ls64_v");
+        if (!features.ls64_v) return native::Failure::Disabled(pc, "requires_ls64_v");
         op.op = Op::kAtomicBlockStoreStatus;
       } else {
-        if (!features.ls64) return fail("requires_ls64");
+        if (!features.ls64) return native::Failure::Disabled(pc, "requires_ls64");
         op.op = kind == 5 ? Op::kAtomicBlockLoad : Op::kAtomicBlockStore;
       }
       op.memory.stack = n == kRegisters.zero;
@@ -276,12 +276,12 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
       access.stack = n == kRegisters.zero;
       if (!mode && kind != 1) {
         if (units) return fail("reserved_tag_offset");
-        if (!features.memory_tagging2) return fail("requires_mte2");
+        if (!features.memory_tagging2) return native::Failure::Disabled(pc, "requires_mte2");
         op.op = kind == 3 ? Op::kLoadTagBlock
                 : kind == 2 ? Op::kStoreTagBlock : Op::kStoreZeroTagBlock;
         return op;
       }
-      if (!features.memory_tagging) return fail("requires_mte");
+      if (!features.memory_tagging) return native::Failure::Disabled(pc, "requires_mte");
       op.op = !mode ? Op::kLoadTag : (kind & 1) ? Op::kStoreZeroTag : Op::kStoreTag;
       access.bits = 128;
       access.two_granules = kind >= 2;
@@ -292,7 +292,7 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
       return op;
     }
     case MemoryForm::kAuthenticatedLoad: {
-      if (!features.pointer_authentication) return fail("requires_pauth");
+      if (!features.pointer_authentication) return native::Failure::Disabled(pc, "requires_pauth");
       const bool update = w & (1u << 11);
       if (update && n == d && n != kRegisters.zero)
         return fail("overlapping_writeback");
@@ -314,9 +314,9 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
       const bool alternate = w & (1u << 26);
       const auto stage = fill ? (w >> 14) & 3 : family;
       if (stage == 3) return fail("reserved_bulk_stage");
-      if (!features.mops) return fail("requires_mops");
+      if (!features.mops) return native::Failure::Disabled(pc, "requires_mops");
       if (fill && alternate && !features.memory_tagging)
-        return fail("requires_mte");
+        return native::Failure::Disabled(pc, "requires_mte");
       if (d == n || d == m || n == m) return fail("overlapping_bulk_registers");
       if (d == kRegisters.zero || n == kRegisters.zero ||
           (!fill && m == kRegisters.zero))
@@ -371,7 +371,7 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
     case MemoryForm::kExclusive: {
       op.memory.unprivileged_request = (w & (1u << 24)) != 0;
       if (op.memory.unprivileged_request && !features.lsui)
-        return fail("requires_lsui");
+        return native::Failure::Disabled(pc, "requires_lsui");
       const bool exclusive_pair = form == MemoryForm::kExclusivePair;
       const bool load = w & (1u << 22);
       if (load && m != kRegisters.zero)
@@ -395,7 +395,7 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
       return op;
     }
     case MemoryForm::kFloatingAtomic: {
-      if (!features.lsfe) return fail("requires_lsfe");
+      if (!features.lsfe) return native::Failure::Disabled(pc, "requires_lsfe");
       using enum native::AtomicAction;
       constexpr native::AtomicAction floating[]{
           kFloatAdd, kFloatMax, kFloatMin, kFloatMaxNumber, kFloatMinNumber};
@@ -435,20 +435,20 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
                                  form == MemoryForm::kCheckedUpdatePair;
       const auto action = (w >> 12) & 15;
       if (form == MemoryForm::kAtomicPair && !features.lse128)
-        return fail("requires_lse128");
+        return native::Failure::Disabled(pc, "requires_lse128");
       const bool unprivileged = form == MemoryForm::kUnprivilegedAtomic ||
                                 (!checked && compare_exchange && (w & (1u << 24)));
       op.memory.unprivileged_request = unprivileged;
       if (checked) {
-        if (!features.translation_hardening) return fail("requires_the");
-        if (checked_pair && !features.descriptor128) return fail("requires_d128");
+        if (!features.translation_hardening) return native::Failure::Disabled(pc, "requires_the");
+        if (checked_pair && !features.descriptor128) return native::Failure::Disabled(pc, "requires_d128");
         op.memory.write_check = (w & (1u << 30)) ? ir::WriteCheck::kSoftRestricted
                                                  : ir::WriteCheck::kRestricted;
         op.flags = true;
       } else if (unprivileged) {
-        if (!features.lsui) return fail("requires_lsui");
+        if (!features.lsui) return native::Failure::Disabled(pc, "requires_lsui");
       } else if (!features.lse && !features.lse128) {
-        return fail("requires_lse");
+        return native::Failure::Disabled(pc, "requires_lse");
       }
       using native::AtomicAction;
       constexpr AtomicAction actions[] = {
@@ -503,9 +503,9 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
       const bool acquire_rcpc = form == MemoryForm::kAcquireRcpc;
       const bool load = acquire_rcpc || (w & (1u << 22));
       const bool limited = !acquire_rcpc && !(w & 0x8000);
-      if (limited && !features.lor) return fail("requires_lor");
+      if (limited && !features.lor) return native::Failure::Disabled(pc, "requires_lor");
       if (acquire_rcpc && !features.rcpc && !features.rcpc2 && !features.rcpc3)
-        return fail("requires_rcpc");
+        return native::Failure::Disabled(pc, "requires_rcpc");
       op.op = load ? Op::kLoad : Op::kStore;
       op.bits = (w >> 30) == 3 ? 64 : 32;
       op.memory.bits = static_cast<std::uint8_t>(8u << (w >> 30));
@@ -523,8 +523,8 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
     case MemoryForm::kOrderedPair:
     case MemoryForm::kOrderedWriteback: {
       const bool lscp = form == MemoryForm::kLscpPair;
-      if (lscp && !features.lscp) return fail("requires_lscp");
-      if (!lscp && !features.rcpc3) return fail("requires_rcpc3");
+      if (lscp && !features.lscp) return native::Failure::Disabled(pc, "requires_lscp");
+      if (!lscp && !features.rcpc3) return native::Failure::Disabled(pc, "requires_rcpc3");
       const bool pair = form != MemoryForm::kOrderedWriteback;
       const bool writeback = !lscp && (!pair || !(w & (1u << 12)));
       const bool load = w & (1u << 22);
@@ -554,13 +554,13 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
       return op;
     }
     case MemoryForm::kVectorOrdered: {
-      if (!features.rcpc3) return fail("requires_rcpc3");
+      if (!features.rcpc3) return native::Failure::Disabled(pc, "requires_rcpc3");
       const auto order = (w & (1u << 22)) ? MemoryOrder::kAcquireRcpc
                                           : MemoryOrder::kRelease;
       return DecodeMemory(op, w, pc, false, order);
     }
     case MemoryForm::kUnscaledOrdered: {
-      if (!features.rcpc2 && !features.rcpc3) return fail("requires_rcpc2");
+      if (!features.rcpc2 && !features.rcpc3) return native::Failure::Disabled(pc, "requires_rcpc2");
       const auto order = ((w >> 22) & 3) == 0 ? MemoryOrder::kRelease
                                               : MemoryOrder::kAcquireRcpc;
       return DecodeMemory(op, w, pc, false, order);

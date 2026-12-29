@@ -56,10 +56,6 @@ struct FlowStorage {
   bool has_authenticated_calls = false;
   bool supervisor_calls = false;
   bool has_exit = false;
-  // Opt in only for root reading projections. A pending boundary is
-  // publishable only after all other reachable paths have been checked.
-  enum class EndCall : unsigned char { kReject, kObserve, kPending, kVerifiedBoundary };
-  EndCall end_call = EndCall::kReject;
   std::size_t leaders = 1;
   std::size_t instructions = 0;
 };
@@ -147,10 +143,22 @@ struct FunctionBase {
 };
 using CodeBase =
     std::variant<std::monostate, artifact::VirtualAddress, FunctionBase>;
+// Only the rejected root may consume this projection. The first refusal
+// is immutable even if another path invalidates the whole projection.
+struct ReadingLimits {
+  std::vector<artifact::RecoveryEvidence::InstructionBoundary>& stops;
+  bool resume_outside = false;
+  bool verified = false;
+  std::optional<Failure> first{};
+  void Observe(Failure refusal) {
+    if (!first) first = refusal;
+  }
+};
 std::optional<Failure> DecodeFlow(
     artifact::Bytes code, const Decoder& decode, Flow& flow, CodeBase base = {},
     std::span<const artifact::DirectCallFixup> fixups = {},
-    std::span<const artifact::DataRange> embedded_data = {});
+    std::span<const artifact::DataRange> embedded_data = {},
+    ReadingLimits* limits = nullptr);
 
 namespace detail {
 void ProveUnmapReturns(const Flow& flow, const RegisterRoles& roles, unsigned status_register,
@@ -175,7 +183,7 @@ template <bool StopAtCall = false, class Graph>
 std::optional<Failure> ExtendFlow(artifact::Bytes code, const Decoder& decode,
                                   FlowStorage<Graph>& flow,
                                   const CodeBase& base, std::size_t first,
-                                  std::vector<std::size_t>* splits);
+                                  std::vector<std::size_t>* splits, ReadingLimits* limits = nullptr);
 
 // One block worklist for all forward proofs. A state's join must only
 // withdraw facts and a failed transfer must remain invalid after withdrawal.

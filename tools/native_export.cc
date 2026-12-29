@@ -567,6 +567,13 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
   std::ofstream out(directory / reading.at("path").get<std::string>(), std::ios::binary);
   if (!out) return false;
   out << "// Reading only. State s includes registers, flags and memory.\n";
+  if (reading.contains("instruction_boundaries")) {
+    for (const auto& stop : reading.at("instruction_boundaries")) {
+      out << "// +" << stop.at("byte_offset") << (stop.contains("taken_displacement")
+          ? " taken edge leaves the known range, displacement " + stop.at("taken_displacement").dump()
+          : " stopped before instruction, " + stop.at("reason").get<std::string>()) << "\n";
+    }
+  }
   std::size_t cursor = 0, first_input = 0;
   const std::string_view text = body.text;
   auto header = [&](bool projected) {
@@ -1253,6 +1260,14 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (summary.calls.empty()) row["reading"]["continuation"] = "machine_return";
               if (summary.incomplete_continuation)
                 row["reading"]["incomplete_before"] = f.code.size();
+              if (!facts.reading_stops.empty()) {
+                row["reading"]["continuation"] = "bounded_paths";
+                for (const auto& stop : facts.reading_stops) {
+                  Json boundary{{"byte_offset", stop.offset}, {"reason", stop.reason}};
+                  if (stop.taken_displacement) boundary["taken_displacement"] = *stop.taken_displacement;
+                  row["reading"]["instruction_boundaries"].push_back(std::move(boundary));
+                }
+              }
               if (!facts.reading_jumps.empty()) {
                 row["reading"]["continuation"] = "bounded_paths";
                 for (const auto& stop : facts.reading_jumps)
@@ -1522,6 +1537,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         for (auto& entry : entries) {
           const bool incomplete = entry.contains("reading") &&
               (entry.at("reading").contains("incomplete_before") ||
+               entry.at("reading").contains("instruction_boundaries") ||
                entry.at("reading").contains("jump_boundaries"));
           const auto level = entry.contains("source") ? "strict"
               : entry.contains("checked_return") ? "interface"

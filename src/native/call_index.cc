@@ -987,7 +987,7 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
                (op.op != Op::kTailCall || !point.target_observed || op.AuthenticatesTarget())) {
       result.open_control = true;
     }
-    if (bounded && op.op != Op::kNop && op.op != Op::kBranch) has_body = true;
+    if (op.op != Op::kNop && op.op != Op::kBranch && op.op != Op::kRegionExit) has_body = true;
     if (op.TransformsLink()) {
       unverified_return_protocol = true;
       // The state renderer can express stack-based link effects at
@@ -1072,7 +1072,8 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
     result.calls.push_back(call);
   }
   result.open_control |= result.calls.size() != flow.calls.size();
-  result.reading_control_available = !result.open_control;
+  result.reading_control_available = !result.open_control &&
+      (!prefix || prefix->reading_stops.empty() || has_body);
   if (bounded) {
     result.reading_control_available &= has_body && !prefix->reading_jumps.empty();
     if (!result.reading_control_available) prefix->reading_jumps.clear();
@@ -1133,7 +1134,8 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   if (!summary.decoded || !summary.reading_control_available) return;
   // A leaf can still describe the return transfer even when its caller
   // cannot assume register preservation. Never manufacture a call event.
-  if (summary.calls.empty() && !summary.has_return_site && evidence.reading_jumps.empty()) return;
+  if (summary.calls.empty() && !summary.has_return_site && evidence.reading_jumps.empty() &&
+      evidence.reading_stops.empty()) return;
   // The strict failure and physical summary have been finalized. Consume
   // the rejected root in place; no new reachability or target is inferred.
   for (const auto& stop : evidence.reading_jumps) {
@@ -1141,7 +1143,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
     exit.register_target = true;
     exit.left = stop.target_register;
   }
-  if (summary.calls.empty() && !evidence.reading_jumps.empty()) {
+  if (summary.calls.empty() && !evidence.reading_jumps.empty() && evidence.reading_stops.empty()) {
     // No intervening call or followed register edge: replacing the stops
     // cannot change the entry domain. Only this projection owns the graph.
     std::vector<artifact::EntryStop> stops;
@@ -1216,6 +1218,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
     evidence.reading_inputs.clear();
     evidence.reading_positions.clear();
     evidence.reading_jumps.clear();
+    evidence.reading_stops.clear();
   }
 }
 
@@ -1345,20 +1348,35 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       frame.flow.supervisor_calls = sparse.supervisor_calls;
       frame.flow.has_exit = true;
     } else {
+      std::optional<ReadingLimits> limits;
       if (evidence && &frame == &root && !fn.exceptions && fn.calls.empty() &&
           model_ != AddressModel::kSections)
-        frame.flow.end_call = Flow::EndCall::kObserve;
+        limits.emplace(ReadingLimits{evidence->reading_stops});
       if (auto failure = DecodeFlow(fn.code, target_.decode, frame.flow, base,
-                                    fn.calls, fn.embedded_data)) {
-        if (evidence && frame.flow.end_call == Flow::EndCall::kVerifiedBoundary) {
+                                    fn.calls, fn.embedded_data, limits ? &*limits : nullptr)) {
+        if (limits && limits->verified) {
           auto& summary = evidence->summary;
           summary = DescribeCalls(id, frame.flow, CallResolution::kProvisional, evidence);
-          summary.incomplete_continuation = true;
+          summary.incomplete_continuation = limits->resume_outside;
           summary.open_control = true;
-          if (summary.reading_control_available) {
+          if (!summary.reading_control_available) limits->stops.clear();
+          if (summary.reading_control_available && limits->resume_outside) {
             // Append only after physical target validation. The implicit
             // normal edge alone can reach this non-instruction boundary.
             frame.flow.graph.emplace_back().operation.emplace(Op::kRegionExit);
+          }
+          // An external conditional edge is neither a call nor a normal
+          // resume, even when both would reach the same physical address.
+          auto& graph = frame.flow.graph;
+          for (const auto& stop : limits->stops) {
+            if (!stop.taken_displacement) continue;
+            graph[stop.offset / 4].target = graph.size();
+            auto& boundary = graph.emplace_back();
+            boundary.leader = frame.flow.leaders++;
+            auto& exit = boundary.operation.emplace(Op::kRegionExit);
+            exit.immediate = true;
+            exit.value = stop.offset;
+            exit.displacement = *stop.taken_displacement;
           }
         }
         return failure;
@@ -1550,7 +1568,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   };
   if (auto failure = enter(root)) {
     publish(index, {Summary::kUnproven});
-    if (evidence && (!evidence->summary.calls.empty() || !evidence->reading_jumps.empty()))
+    if (evidence && (!evidence->summary.calls.empty() || !evidence->reading_jumps.empty() ||
+                     !evidence->reading_stops.empty()))
       ReadControl(index, root.flow, *evidence);
     return *failure;
   }

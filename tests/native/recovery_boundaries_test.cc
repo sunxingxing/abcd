@@ -348,7 +348,7 @@ void DirectCalls() {
   boundary({0xd63f0060, word}, 2);                // BLR then BL
   boundary({0xb4000040, kNop, 0xd63f0080}, 1);   // two inputs to BLR
   boundary({kNop, kNop}, 0);
-  boundary({0xb4000040, word}, 0, "external_target");  // branch past end
+  boundary({0xb4000040, word}, 1, "external_target");  // separate taken and resume exits
   boundary({0xb4000040, 0x14000002, 0xffffffff, word}, 0);  // invalid sibling
   auto prefix = [&](std::initializer_list<unsigned> words) {
     const auto bytes = Code(words);
@@ -364,6 +364,34 @@ void DirectCalls() {
     CHECK(!facts.verification.closed && facts.open_body.empty());
     return facts;
   };
+  const auto outside = prefix({0xb4000040, word});
+  CHECK(outside.reading_stops.size() == 1 && outside.reading_stops[0].taken_displacement == 8);
+  CHECK(outside.reading.find("s.incomplete_taken_edge(0, 8)") != std::string::npos);
+  CHECK(outside.reading.find("s.incomplete_before(8)") != std::string::npos);
+  const auto backward = prefix({0xb4ffffe0, 0x91000400, kRet});
+  CHECK(backward.summary.calls.empty() && backward.summary.open_control);
+  CHECK(backward.reading.find("s.incomplete_taken_edge(0, -4)") != std::string::npos);
+  CHECK(prefix({0xb4000040, 0xffffffff}).reading.empty());
+  constexpr unsigned count = 0x0420e3e0;  // CNTB X0, ALL, unavailable in baseline
+  // Either discovery order must retain the original strict failure. A
+  // disabled instruction is not a NOP and cannot reach the word after it.
+  for (const auto& facts : {prefix({0xb4000040, count, word}),
+                            prefix({0xb4000040, 0x14000002, count, word})}) {
+    CHECK(facts.summary.open_control && facts.summary.incomplete_continuation);
+    CHECK(facts.reading_stops.size() == 1 && facts.reading_stops[0].reason == "requires_sve");
+    CHECK(facts.summary.calls.size() == 1 && !facts.summary.calls.front().tail);
+    CHECK(facts.reading.find("s.incomplete_before(" + std::to_string(facts.reading_stops[0].offset) +
+                             ")") != std::string::npos);
+    const auto end = facts.summary.calls.front().offset + 4;
+    CHECK(facts.reading.find("s.incomplete_before(" + std::to_string(end) + ")") != std::string::npos);
+  }
+  const auto leaf = prefix({0x91000400, count, word});
+  CHECK(!leaf.summary.incomplete_continuation && leaf.summary.calls.empty());
+  CHECK(leaf.reading.find("s.incomplete_before(4)") != std::string::npos);
+  CHECK(prefix({count, word}).reading.empty());
+  CHECK(prefix({kNop, count}).reading.empty());
+  const auto invalid = prefix({0xb4000040, count, 0xffffffff});
+  CHECK(invalid.reading.empty() && invalid.reading_stops.empty());
   constexpr unsigned jump7 = 0xd61f00e0, jump8 = 0xd61f0100;
   const auto ready = prefix({0xb4000040, jump7, jump8});
   CHECK(ready.prepared_entry && ready.prepared_entry->stops.size() == 2);

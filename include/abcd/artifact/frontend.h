@@ -33,6 +33,12 @@ struct Failure {
   std::string_view reason;  // Static diagnostic key.
   Stage stage = Stage::kDecode;
   std::optional<IndirectCallOrigin> call_origin{};
+  // A decoder may identify a feature gate without accepting the encoding.
+  // Only a reading projection may stop *before* this word.
+  bool feature_disabled = false;
+  static Failure Disabled(std::size_t offset, std::string_view reason) {
+    return {offset, reason, Stage::kDecode, {}, true};
+  }
 };
 // A proven register-to-result computation, not a source-language prototype.
 // Sparse input numbers are ABI slots. Unobserved arguments remain unknown.
@@ -741,6 +747,14 @@ struct RecoveryEvidence {
     unsigned target_register;
   };
   std::vector<JumpBoundary> reading_jumps;
+  struct InstructionBoundary {
+    std::size_t offset;
+    std::string_view reason;
+    // When present only the taken edge stops, after testing the condition.
+    // Otherwise stop before executing the instruction at offset.
+    std::optional<std::int64_t> taken_displacement{};
+  };
+  std::vector<InstructionBoundary> reading_stops;
   // A call-free bounded graph has exactly the ordinary entry projection.
   // Forward its verified fragment instead of decoding it a second time.
   std::optional<EntryRegion> prepared_entry;

@@ -358,7 +358,12 @@ std::vector<artifact::Function> DiscoverFunctions(
 std::optional<Failure> DecodeFlow(
     artifact::Bytes code, const Decoder& decode, Flow& flow, CodeBase base,
     std::span<const artifact::DirectCallFixup> fixups,
-    std::span<const artifact::DataRange> embedded_data) {
+    std::span<const artifact::DataRange> embedded_data, ReadingLimits* limits) {
+  if (limits) {
+    limits->stops.clear();
+    limits->first.reset();
+    limits->resume_outside = limits->verified = false;
+  }
   if (code.empty() || code.size() % 4)
     return Failure{0, "instruction_extent", artifact::Stage::kControl};
   auto& graph = flow.graph;
@@ -390,15 +395,12 @@ std::optional<Failure> DecodeFlow(
     graph[fixup.offset / 4].fixup =
         fixup.tail ? Point::Fixup::kTail : Point::Fixup::kCall;
   }
-  const auto failure = detail::ExtendFlow(code, decode, flow, base, 0, nullptr);
-  if (flow.end_call == Flow::EndCall::kPending) {
-    // A later error vetoes the reading projection without changing the
-    // strict diagnostic that stopped discovery in the original graph.
-    if (!failure) flow.end_call = Flow::EndCall::kVerifiedBoundary;
-    return Failure{code.size() - 4, "fallthrough_outside", artifact::Stage::kControl};
+  const auto failure = detail::ExtendFlow(code, decode, flow, base, 0, nullptr, limits);
+  if (limits && limits->first) {
+    limits->verified = !failure;
+    if (failure) limits->stops.clear();
+    return limits->first;
   }
-  // Subsequent register-target discovery uses the strict graph only.
-  flow.end_call = Flow::EndCall::kReject;
   if (failure) return failure;
   if (!flow.has_exit && !flow.has_register_jumps)
     return Failure{0, "no_proven_return", artifact::Stage::kControl};
@@ -410,7 +412,7 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& d
                                           FlowStorage<Graph>& flow,
                                           const CodeBase& base,
                                           std::size_t first,
-                                          std::vector<std::size_t>* splits) {
+                                          std::vector<std::size_t>* splits, ReadingLimits* limits) {
   auto& graph = flow.graph;
   auto mark = [&](std::size_t i) {
     if (!i || graph[i].leader) return;
@@ -429,7 +431,14 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& d
     if (point.overlaps_data)
       return Failure{at, "control_enters_data", artifact::Stage::kControl};
     const auto decoded = DecodeWord(code, at, decode);
-    if (auto* failure = std::get_if<Failure>(&decoded)) return *failure;
+    if (auto* failure = std::get_if<Failure>(&decoded)) {
+      if (!limits || !failure->feature_disabled || !at || point.fixup != Point::Fixup::kNone)
+        return *failure;
+      limits->Observe(*failure);
+      limits->stops.push_back({at, failure->reason});
+      point.operation.emplace(Op::kRegionExit);
+      continue;
+    }
     auto& o = point.operation.emplace(std::get<Operation>(decoded));
     if ((point.fixup == Point::Fixup::kTail &&
          (o.op != Op::kBranch || o.register_target)) ||
@@ -538,24 +547,31 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& d
           delta < 0 ? 0 - std::uint64_t(delta) : std::uint64_t(delta);
       if (point.fixup == Point::Fixup::kTail ||
           (delta < 0 ? magnitude > i : magnitude >= graph.size() - i)) {
-        if (o.op != Op::kBranch || std::holds_alternative<std::monostate>(base))
-          return Failure{at, "external_target", artifact::Stage::kControl};
-        o.op = Op::kTailCall;
-        flow.calls.push_back(i);
-        flow.has_exit = true;
-        continue;
+        const Failure outside{at, "external_target", artifact::Stage::kControl};
+        if (std::holds_alternative<std::monostate>(base)) return outside;
+        if (o.op == Op::kBranch) {
+          o.op = Op::kTailCall;
+          flow.calls.push_back(i);
+          flow.has_exit = true;
+          continue;
+        }
+        if (!limits || !ir::HasNext(path)) return outside;
+        // Keep the predicate and discover its fallthrough. No address can
+        // reference a synthetic stop until physical discovery has closed.
+        limits->Observe(outside);
+        limits->stops.push_back({at, outside.reason, o.displacement});
+      } else {
+        point.target = delta < 0 ? i - static_cast<std::size_t>(-delta)
+                                 : i + static_cast<std::size_t>(delta);
+        mark(point.target);
+        work.push_back(point.target);
       }
-      point.target = delta < 0 ? i - static_cast<std::size_t>(-delta)
-                               : i + static_cast<std::size_t>(delta);
-
-      mark(point.target);
-      work.push_back(point.target);
       if (!ir::HasNext(path)) continue;
     }
     if (i + 1 == graph.size()) {
-      using EndCall = typename FlowStorage<Graph>::EndCall;
-      if (o.op == Op::kCall && flow.end_call == EndCall::kObserve) {
-        flow.end_call = EndCall::kPending;
+      if (o.op == Op::kCall && limits) {
+        limits->resume_outside = true;
+        limits->Observe({at, "fallthrough_outside", artifact::Stage::kControl});
         continue;
       }
       return Failure{at, "fallthrough_outside", artifact::Stage::kControl};
@@ -567,11 +583,11 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& d
 }
 template std::optional<Failure> detail::ExtendFlow(
     artifact::Bytes, const Decoder&, FlowStorage<std::vector<Point>>&, const CodeBase&,
-    std::size_t, std::vector<std::size_t>*);
+    std::size_t, std::vector<std::size_t>*, ReadingLimits*);
 template std::optional<Failure> detail::ExtendFlow(
     artifact::Bytes, const Decoder&, FlowStorage<detail::DiscoveryGraph>&,
-    const CodeBase&, std::size_t, std::vector<std::size_t>*);
+    const CodeBase&, std::size_t, std::vector<std::size_t>*, ReadingLimits*);
 template std::optional<Failure> detail::ExtendFlow<true>(
     artifact::Bytes, const Decoder&, FlowStorage<detail::DiscoveryGraph>&,
-    const CodeBase&, std::size_t, std::vector<std::size_t>*);
+    const CodeBase&, std::size_t, std::vector<std::size_t>*, ReadingLimits*);
 }  // namespace abcd::native
