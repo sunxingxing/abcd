@@ -418,7 +418,10 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
           releases[0].at("offset") == 4, releases.dump());
   Require(mappings.size() == 1 && mappings[0].at("action") == "map" &&
           mappings[0].at("length").at("entry_register") == 0 &&
-          mappings[0].at("flags").at("constant") == 34, mappings.dump());
+          mappings[0].at("flags").at("constant") == 34 &&
+          mappings[0].at("result_on_normal_return").at("register") == 0 &&
+          mappings[0].at("result_on_normal_return").at("transform") == "negative_to_zero" &&
+          !mappings[0].contains("on_normal_return"), mappings.dump());
   auto expected = app.functions;
   // Source-side oracle only. The exported transfer can precede the
   // callback, so measure indirect boundaries separately from refusals.

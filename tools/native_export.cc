@@ -382,6 +382,11 @@ void DescribeMappings(Json& row, std::span<const artifact::MappingRequest> reque
     if (request.origin)
       item["forwarded_from"] = {{"function", "function_" + std::to_string(request.origin->function)},
                                 {"offset", request.origin->offset}};
+    if (const auto& result = request.result_on_normal_return) {
+      using Transform = artifact::MappingRequest::ReturnedValue::Transform;
+      item["result_on_normal_return"] = {{"register", result->reg}, {"bits", 64},
+          {"transform", result->transform == Transform::kIdentity ? "identity" : "negative_to_zero"}};
+    }
     using Outcome = artifact::MappingRequest::ReturnOutcome;
     if (request.on_normal_return != Outcome::kUnknown)
       item["on_normal_return"] = request.on_normal_return == Outcome::kSucceeded ? "succeeded" : "failed";

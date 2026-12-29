@@ -479,6 +479,14 @@ struct MappingRequest {
   // supervisor instruction belongs to this original leaf, even across chains.
   struct Origin { std::size_t function, offset; };
   std::optional<Origin> origin{};
+  // Full-width relation to this dynamic mapping response, conditional on
+  // normal return. No claim of allocation success, ownership or freshness.
+  struct ReturnedValue {
+    enum class Transform { kIdentity, kNegativeToZero };
+    unsigned reg;
+    Transform transform;
+  };
+  std::optional<ReturnedValue> result_on_normal_return{};
 };
 // A typed computation still observes the full machine state. Slots share
 // only their field declaration. Neither a closed prototype nor a return ABI.

@@ -973,6 +973,16 @@ void MappingRequests(const string& cli) {
   Assemble("mapping",
       Function("reserve", "mov x1,x0\nmov x0,#0\nmov x2,#3\nmov x3,#34\nmov x4,#-1\n"
                           "mov x5,#0\nmov x8,#222\nsvc #0\nsvc #0\nret") +
+      Function("raw_map", "mov x8,#222\nsvc #0\nret") +
+      Function("normalized", "mov x8,#222\nsvc #0\ncmp x0,#0\ncsel x0,x0,xzr,ge\nret") +
+      Function("reverse_map", "mov x8,#222\nsvc #0\nmov x9,x0\ncmp x9,#0\ncsel x0,xzr,x9,mi\nret") +
+      Function("split_map", "mov x8,#222\nsvc #0\ntbz x0,#63,1f\nmov x0,#0\n1: ret") +
+      Function("two_returns", "mov x8,#222\nsvc #0\ncmp x0,#0\nb.lt 1f\nret\n1: mov x0,#0\nret") +
+      Function("stale_flags", "mov x8,#222\nsvc #0\ncmp x0,#0\ncmp x1,#0\ncsel x0,x0,xzr,ge\nret") +
+      Function("wrong_sign", "mov x8,#222\nsvc #0\ncmp x0,#0\ncsel x0,x0,xzr,lt\nret") +
+      Function("narrow_map", "mov x8,#222\nsvc #0\ncmp w0,#0\ncsel x0,x0,xzr,ge\nret") +
+      Function("map_bypass", "cbz x1,1f\nmov x8,#222\nsvc #0\n1: ret") +
+      Function("map_loop", "mov x8,#222\nsvc #0\n1: cbz x1,2f\nmov x0,#7\nb 1b\n2: ret") +
       Function("discard", "cbz x2,1f\nmov w8,#215\nb 2f\n1: mov x8,#215\n2: svc #0\nret") +
       Function("copy_status", "mov x8,#215\nsvc #0\nmov x9,x0\nmov x0,#7\ncbz x9,1f\nudf #1\n1: ret") +
       Function("negative", "mov x8,#215\nsvc #0\ncbz x0,1f\nret\n1: udf #1") +
@@ -999,6 +1009,15 @@ void MappingRequests(const string& cli) {
           maps[0].at("flags").at("constant") == 34 && maps[0].at("protection").at("constant") == 3 &&
           maps[0].at("descriptor").at("constant") == UINT64_MAX &&
           maps[0].at("file_offset").at("constant") == 0, maps.dump());
+  for (auto name : {"raw_map", "normalized", "reverse_map", "split_map", "two_returns"}) {
+    const auto& request = entries.at(name).at("mapping_requests").at(0);
+    const auto& result = request.at("result_on_normal_return");
+    Require(result.at("register") == 0 && result.at("bits") == 64 &&
+            result.at("transform") == (string(name) == "raw_map" ? "identity" : "negative_to_zero") &&
+            !request.contains("on_normal_return"), request.dump());
+  }
+  for (auto name : {"stale_flags", "wrong_sign", "narrow_map", "map_bypass", "map_loop", "reserve"})
+    Require(!entries.at(name).at("mapping_requests").at(0).contains("result_on_normal_return"), name);
   const auto& releases = entries.at("discard").at("mapping_requests");
   Require(releases.size() == 1 && releases[0].at("action") == "unmap" &&
           releases[0].at("address").at("entry_register") == 0 &&

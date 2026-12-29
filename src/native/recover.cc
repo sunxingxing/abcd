@@ -11,12 +11,12 @@
 #include "discovery.h"
 
 namespace abcd::native {
-void detail::ProveUnmapReturns(const Flow& flow, const RegisterRoles& roles, unsigned status_register,
+void detail::ProveMappingReturns(const Flow& flow, const RegisterRoles& roles, unsigned status_register,
                                std::span<artifact::MappingRequest> requests) {
   using Request = artifact::MappingRequest;
   using Outcome = Request::ReturnOutcome;
   if (status_register >= roles.size || status_register >= 32 || status_register == roles.zero ||
-      std::ranges::find(requests, Request::Action::kUnmap, &Request::action) == requests.end())
+      requests.empty())
     return;
 
   // Track the latest request only. Re-execution creates a fresh status,
@@ -26,7 +26,62 @@ void detail::ProveUnmapReturns(const Flow& flow, const RegisterRoles& roles, uns
     std::uint32_t copies = 0;
     Outcome outcome = Outcome::kUnknown;
     bool Holds(unsigned reg) const { return reg < 32 && (copies & (1u << reg)); }
+    // A normalized value equals the raw response on nonnegative paths
+    // and zero on negative paths. These masks are must facts at joins.
+    enum class Sign { kUnknown, kNegative, kNonnegative };
+    std::uint32_t zeros = 0, normalized = 0;
+    bool compared = false;
+    Sign sign = Sign::kUnknown;
+    bool Mapping() const { return request && request->action == Request::Action::kMap; }
     bool operator==(const State&) const = default;
+
+    Sign WhenTrue(unsigned condition) const {
+      if (!compared || condition >= conditions.size()) return Sign::kUnknown;
+      // CMP raw,#0 has C=1,V=0. Require agreement for both zero and
+      // positive responses, including conditions expressed through N/V.
+      const auto mask = conditions[condition];
+      const bool negative = mask & Tuple(10);
+      if (negative == bool(mask & Tuple(2)) || negative == bool(mask & Tuple(6)))
+        return Sign::kUnknown;
+      return negative ? Sign::kNegative : Sign::kNonnegative;
+    }
+
+    void Restrict(Sign domain) {
+      sign = domain;
+      if (sign == Sign::kNegative) normalized |= zeros;
+      if (sign == Sign::kNonnegative) normalized |= copies;
+    }
+
+    void MapStep(const Operation& op, unsigned zero) {
+      if (op.op == Op::kSub && op.GeneralData() && op.flags && op.dst == zero &&
+          op.bits == 64 && op.immediate && !op.value) {
+        compared = Holds(op.left);
+        return;
+      }
+      if (!op.GeneralData() || op.dst >= 32 || op.flags ||
+          (op.op != Op::kConstant && !op.RegisterMove(zero) && op.op != Op::kSelect)) {
+        *this = {};
+        return;
+      }
+      if (op.dst == zero) return;
+      const auto is_zero = [&](unsigned reg) {
+        return reg == zero || (reg < 32 && (zeros & (1u << reg)));
+      };
+      const auto bit = 1u << op.dst;
+      const bool copy = op.bits == 64 && op.RegisterMove(zero) && op.right < 32;
+      const bool raw = copy && Holds(op.right);
+      const bool clear = (copy && is_zero(op.right)) || (op.op == Op::kConstant && !op.value);
+      bool adjusted = copy && (normalized & (1u << op.right));
+      if (op.op == Op::kSelect && op.bits == 64) {
+        const auto test = WhenTrue(op.condition);
+        adjusted = (test == Sign::kNonnegative && Holds(op.left) && is_zero(op.right)) ||
+                   (test == Sign::kNegative && Holds(op.right) && is_zero(op.left));
+      }
+      copies = (copies & ~bit) | (raw ? bit : 0);
+      zeros = (zeros & ~bit) | (clear ? bit : 0);
+      normalized = (normalized & ~bit) | (adjusted ? bit : 0);
+      Restrict(sign);
+    }
   };
   const auto join = [](State& current, const State& incoming) {
     const auto old = current;
@@ -34,6 +89,10 @@ void detail::ProveUnmapReturns(const Flow& flow, const RegisterRoles& roles, uns
       current = {};
     } else {
       current.copies &= incoming.copies;
+      current.zeros &= incoming.zeros;
+      current.normalized &= incoming.normalized;
+      current.compared &= incoming.compared;
+      if (current.sign != incoming.sign) current.sign = State::Sign::kUnknown;
       if (current.outcome != incoming.outcome) current.outcome = Outcome::kUnknown;
     }
     return JoinResult{current != old, {}};
@@ -50,8 +109,10 @@ void detail::ProveUnmapReturns(const Flow& flow, const RegisterRoles& roles, uns
       if (op.op != Op::kSupervisorCall) return {};
       const auto offset = flow.graph[site].Word(site) * 4;
       const auto it = std::ranges::lower_bound(requests, offset, {}, &Request::offset);
-      if (it != requests.end() && it->offset == offset && it->action == Request::Action::kUnmap)
+      if (it != requests.end() && it->offset == offset)
         state = {&*it, 1u << status_register};
+    } else if (state.Mapping()) {
+      if (!Branch(op.op) && !op.PreservesRegisterFile()) state.MapStep(op, roles.zero);
     } else if (state.copies && !Branch(op.op) && !op.PreservesRegisterFile()) {
       // Only exact full-width copies can carry a pending test. Losing a
       // register after the test does not undo the historical syscall result.
@@ -68,13 +129,34 @@ void detail::ProveUnmapReturns(const Flow& flow, const RegisterRoles& roles, uns
     return {};
   };
   const auto edge = [](const Operation& op, ir::FlowEdgeKind kind, State& state) {
+    if (state.Mapping()) {
+      using Sign = State::Sign;
+      auto test = Sign::kUnknown;
+      if (op.op == Op::kConditional) test = state.WhenTrue(op.condition);
+      if ((op.op == Op::kBitSet || op.op == Op::kBitClear) && op.value == 63 && state.Holds(op.left))
+        test = op.op == Op::kBitSet ? Sign::kNegative : Sign::kNonnegative;
+      if (test != Sign::kUnknown) {
+        const bool negative = (test == Sign::kNegative) == (kind == ir::FlowEdgeKind::kTaken);
+        state.Restrict(negative ? Sign::kNegative : Sign::kNonnegative);
+      }
+      return;
+    }
     if ((op.op != Op::kZero && op.op != Op::kNonzero) || op.bits != 64 || !state.Holds(op.left))
       return;
     const bool zero = (op.op == Op::kZero) == (kind == ir::FlowEdgeKind::kTaken);
     state.outcome = zero ? Outcome::kSucceeded : Outcome::kFailed;
   };
   if (Propagate(flow, State{}, join, transfer, artifact::Stage::kControl, nullptr, edge)) return;
-  if (returned && returned->request) returned->request->on_normal_return = returned->outcome;
+  if (!returned || !returned->request) return;
+  if (!returned->Mapping()) {
+    returned->request->on_normal_return = returned->outcome;
+    return;
+  }
+  using Value = Request::ReturnedValue;
+  if (returned->Holds(status_register))
+    returned->request->result_on_normal_return = Value{status_register, Value::Transform::kIdentity};
+  else if (returned->normalized & (1u << status_register))
+    returned->request->result_on_normal_return = Value{status_register, Value::Transform::kNegativeToZero};
 }
 
 std::vector<ir::MemoryRange>& detail::ParameterWrites::Ranges(unsigned slot) {

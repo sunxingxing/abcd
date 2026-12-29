@@ -190,7 +190,7 @@ std::optional<Failure> DecodeFlow(
     ReadingLimits* limits = nullptr);
 
 namespace detail {
-void ProveUnmapReturns(const Flow& flow, const RegisterRoles& roles, unsigned status_register,
+void ProveMappingReturns(const Flow& flow, const RegisterRoles& roles, unsigned status_register,
                        std::span<artifact::MappingRequest> requests);
 template <class Projection>
 void ObserveAddress(Projection& flow, const Operation& op) {
@@ -978,8 +978,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   if (auto* source = std::get_if<Source>(&result)) {
     if (environment && target.environment.publish) {
       target.environment.publish(flow.graph, reads, *source);
-      if (const auto status = target.environment.unmap_status_register)
-        ProveUnmapReturns(flow, target.roles, *status, source->mapping_requests);
+      if (const auto status = target.environment.mapping_result_register)
+        ProveMappingReturns(flow, target.roles, *status, source->mapping_requests);
     }
     if (effects.tail_unmap) {
       const auto site = flow.calls.front();
