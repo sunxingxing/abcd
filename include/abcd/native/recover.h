@@ -741,8 +741,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         return Failure{0, "nested_dispatch_scope", artifact::Stage::kControl};
     layout.dispatch = effects.dispatch;
     layout.checked_dependencies = effects.checked_dependencies;
-    if (!effects.dispatch.empty() && effects.return_checks)
-      layout.dispatch_return_checks = *effects.return_checks;
+    if (effects.return_checks) layout.transfer_checks = *effects.return_checks;
   }
   std::uint32_t three_or_more = 0;
   layout.addresses.Include(addresses, candidates & ~runtime_bases);

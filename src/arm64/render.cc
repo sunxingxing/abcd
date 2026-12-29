@@ -3512,14 +3512,14 @@ string SourcePrelude(const Source& source) {
     prelude += "#include \"abcd/native/guest_subobject.h\"\n";
   return prelude;
 }
-string ReturnCondition(string& text, std::uint32_t registers) {
-  text += "  const u64 entry_sp = s.sp;\n";
+string ReturnCondition(string* text, std::uint32_t registers) {
+  if (text) *text += "  const u64 entry_sp = s.sp;\n";
   string condition = "s.sp == entry_sp";
   for (auto mask = registers; mask; mask &= mask - 1) {
     const unsigned id = std::countr_zero(mask);
     const auto saved = "entry_x" + to_string(id);
     const auto reg = Reg(id, 64);
-    text += "  const u64 " + saved + " = " + reg + ";\n";
+    if (text) *text += "  const u64 " + saved + " = " + reg + ";\n";
     condition += " && " + reg + " == " + saved;
   }
   return condition;
@@ -3531,13 +3531,13 @@ void DefineChecked(artifact::CheckedSource& checked, std::size_t index) {
   auto text = SourcePrelude(source) +
       "// False leaves the actual return state in s. Do not resume the caller.\n"
       "[[nodiscard]] bool checked_function_" + to_string(index) + "(RegisterState& s) {\n";
-  auto condition = ReturnCondition(text, checked.checked_registers);
+  auto condition = ReturnCondition(&text, checked.checked_registers);
   // All original returns leave this local body. There is no public
   // unchecked helper, and memory faults bypass the normal exit test.
   ScalarSyntax syntax{"const auto execute = [](RegisterState& s)", "execute(s)"};
   if (!checked.dependencies.empty()) {
     text += "  bool completed = true;\n";
-    syntax.declaration = "const auto execute = [&completed](RegisterState& s)";
+    syntax.declaration = "const auto execute = [&](RegisterState& s)";
     condition = "completed && (" + condition + ")";
   }
   string commit;
@@ -3913,7 +3913,7 @@ native::Result Render(const native::StructuredFunction& function) {
   OpenStateChecks state_checks(open && plan.open_call_base && plan.scalars.bindings.empty() &&
                          plan.frame.accesses.empty() && plan.address_uses.empty() &&
                          plan.stateful.entry_reads.empty() && plan.local_selections.empty() &&
-                         !plan.dispatch_return_checks && !cleanups && !cleanup_body &&
+                         !plan.transfer_checks && !cleanups && !cleanup_body &&
                          !plan.stateful.signature.result_bits && !plan.scalars.interface_facts.result_bits &&
                          !plan.scalars.result_storage_bits && !plan.scalars.extra_outputs &&
                          !plan.load_result && !plan.store_operand && plan.state_calls.empty() &&
@@ -3921,8 +3921,8 @@ native::Result Render(const native::StructuredFunction& function) {
                              ? open->code : artifact::Bytes{}, graph, plan.open_call_base, plan.ranges,
                              plan.open_image_function);
   string dispatch_condition;
-  if (plan.dispatch_return_checks) {
-    dispatch_condition = ReturnCondition(body, plan.dispatch_return_checks);
+  if (plan.transfer_checks && !plan.dispatch.empty()) {
+    dispatch_condition = ReturnCondition(&body, plan.transfer_checks);
     return_statement = "return (" + dispatch_condition + ") ? void() : s.incomplete_return();\n";
   }
   const auto& stateful = plan.stateful.signature;
@@ -4001,7 +4001,7 @@ native::Result Render(const native::StructuredFunction& function) {
   const bool lift_records = plain_entry && !state_view && !open && !cleanups && !cleanup_body &&
       !memory_helper && !stateful.result_bits && !scalar.result_bits && !plan.scalars.extra_outputs &&
       !plan.address_fields.empty() && !plan.index_inputs && !plan.scalar_fields && !plan.element_arrays &&
-      !plan.dispatch_return_checks && !plan.open_call_base;
+      !plan.transfer_checks && !plan.open_call_base;
   DeclareAddressViews(body, plan, lift_records ? &records : nullptr);
   if (!records.inputs.empty()) {
     // A local, noncapturing computation has no access to adapter locals.
@@ -4843,6 +4843,11 @@ native::Result Render(const native::StructuredFunction& function) {
       const auto name = "function_" + to_string(point.target);
       if (!plan.checked_dependencies.empty() &&
           std::ranges::binary_search(plan.checked_dependencies, point.target)) {
+        // The wrapper already owns the entry snapshot. Check it before
+        // the tail, not only after a possibly effectful child returns.
+        if (o.op == Op::kTailCall && plan.dispatch.empty())
+          emit("  if (!(" + ReturnCondition(nullptr, plan.transfer_checks) +
+               ")) return void(completed = false);\n");
         begin_call("bool checked_" + name + "(RegisterState&)");
         const auto stop = plan.dispatch.empty()
             ? "return void(completed = false);" : "return s.incomplete_return();";

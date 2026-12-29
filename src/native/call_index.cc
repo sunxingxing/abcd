@@ -41,7 +41,7 @@ bool CheckedContinuations::Observe(std::size_t caller, const CallSummary& summar
   };
   if (!summary.decoded || summary.calls.empty()) return withdraw();
   for (const auto& call : summary.calls) {
-    if (!call.function || *call.function == caller || call.tail) return withdraw();
+    if (!call.function || *call.function == caller) return withdraw();
     const auto binding = native::ProjectBinding(call);
     if (!binding || !binding->ExactLocalEntry()) return withdraw();
     // This is a scheduling hint. Recovery re-resolves the physical site.
@@ -1050,8 +1050,8 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
                                !effects.other_terminal};
 }
 
-static bool SupportsCheckedReturn(const Operation& op, bool dispatch) {
-  const bool checked_tail = dispatch && op.op == Op::kTailCall &&
+static bool SupportsCheckedReturn(const Operation& op, bool allow_tail) {
+  const bool checked_tail = allow_tail && op.op == Op::kTailCall &&
       (op.PlainDirectCall() || (op.register_target && !op.AuthenticatesTarget()));
   if ((LocalPath(op.op) == ir::NormalPath::kTerminal && !op.PlainReturn() && !checked_tail) ||
       op.TransformsLink() || op.relocated_call || op.UnknownStorageEffect()) return false;
@@ -1833,9 +1833,14 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         // Sealed SSA and exact image binding prove the destination only.
         // The edge walk independently requires either a checked adapter or
         // a closed call contract, including for mixed direct/indirect calls.
-        if (!SupportsCheckedReturn(op, false) ||
-            (op.register_target &&
-             (model_ != AddressModel::kFixed || !frame.flow.BoundRegisterCall(point))))
+        if (!SupportsCheckedReturn(op, !checked->available.empty()))
+          return Failure{0, "unsupported_checked_control", Stage::kControl};
+        // A register jump becomes a tail only after target propagation
+        // validates all incoming paths and Resolve binds the image entry.
+        const bool resolved_tail = op.op == Op::kTailCall && point.target_observed &&
+            point.target != SIZE_MAX && !op.symbolic_pc && !frame.flow.has_authenticated_calls;
+        if (op.register_target && (model_ != AddressModel::kFixed ||
+            (!resolved_tail && !frame.flow.BoundRegisterCall(point))))
           return Failure{0, "unsupported_checked_control", Stage::kControl};
       }
     }
@@ -2042,7 +2047,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   };
   auto attach_leaf_writer = [](CallFrame& caller, std::size_t site, bool checked_child = false) {
     const auto& op = *caller.flow.graph[site].operation;
-    if (!caller.effects.return_checks || op.op != Op::kCall ||
+    if (!caller.effects.return_checks ||
+        (op.op != Op::kCall && !(checked_child && op.op == Op::kTailCall)) ||
         (!op.PlainDirectCall() && !(checked_child && op.register_target))) return false;
     caller.effects.external_write_sites.push_back(site);
     caller.effects.private_writes = false;
@@ -2064,6 +2070,11 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         checked->dependencies.push_back(id);
         continue;
       }
+      // A checked tail has no local continuation. Only an actual child
+      // adapter can return its guard result to this wrapper. A provisional
+      // summary or another site's checked target cannot authorize the tail.
+      if (!current && checked && frame.flow.graph[site].operation->op == Op::kTailCall)
+        return {Step::kReject};
       // Never wait for an in-progress dependency in another reader.
       const auto summary = lookup(id);
       const auto status = summary.abi.Status();

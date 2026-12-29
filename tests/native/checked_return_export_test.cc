@@ -592,6 +592,62 @@ Files Export(const string& cli, const string& image, const Examples& examples, b
   return files;
 }
 
+void ExecuteTails(const fs::path& directory, const Rows& rows) {
+  std::ofstream source("tails.cc");
+  source << R"cpp(
+#include <cstdint>
+#include <initializer_list>
+using u32 = std::uint32_t;
+using u64 = std::uint64_t;
+struct RegisterState {
+  u64 sp = 96, x0 = 1, x1 = 17, x3 = 16, x9 = 0, x30 = 1234;
+  u64 saved[2]{};
+  unsigned writes = 0;
+  template<int Bits> void store_le(u64 address, u64 value, bool stack, bool) {
+    if (stack) {
+      if (Bits != 64 || (address != 80 && address != 64)) throw 1;
+      saved[(address - 64) / 16] = value;
+    } else {
+      if (Bits != 32 || address != x3 || value != x1) throw 2;
+      ++writes;
+      if (address == 80 || address == 64) saved[(address - 64) / 16] = value;
+    }
+  }
+  template<int Bits> u64 load_le(u64 address, bool stack, bool) {
+    if (!stack || Bits != 64 || (address != 80 && address != 64)) throw 3;
+    return saved[(address - 64) / 16];
+  }
+};
+)cpp";
+  for (auto name : {"inner", "tail_direct", "tail_register", "tail_chain", "tail_loop", "tail_restore", "tail_twice"}) {
+    const auto& checked = rows.at(name).at("checked_return");
+    source << Read(directory / checked.at("path").get<string>()) << '\n'
+           << "constexpr auto " << name << " = &" << checked.at("entry").get<string>() << ";\n";
+  }
+  source << R"cpp(
+int main() {
+  for (auto run : {tail_direct, tail_register, tail_chain, tail_loop, tail_restore, tail_twice}) {
+    RegisterState clean;
+    if (!run(clean) || clean.sp != 96 || clean.x30 != 1234 ||
+        clean.writes != (run == tail_restore || run == tail_twice ? 2u : 1u)) return 1;
+    RegisterState damaged;
+    damaged.x3 = 80;
+    // A damaged parent must stop before the child's second visible store.
+    if (run(damaged) || damaged.sp != 96 || damaged.x30 != 17 || damaged.writes != 1) return 2;
+  }
+  RegisterState child;
+  child.x3 = 64;
+  if (tail_twice(child) || child.sp != 80 || child.x30 != 17 || child.writes != 1) return 3;
+}
+)cpp";
+  source.close();
+  Require(source.good(), "writing checked tail fixture");
+  const auto include = fs::canonical(__FILE__).parent_path().parent_path().parent_path() / "include";
+  RunChecked({"ccache", "clang++", "-std=c++20", "-I", include.string(), "-c", "tails.cc", "-o", "tails.o"});
+  RunChecked({"clang++", "tails.o", "-o", "tails"});
+  RunChecked({"./tails"});
+}
+
 void CheckComposition(const string& cli, const string& image, bool reverse) {
   Examples examples{
       {"outer", save_link + "bl middle\nbl middle\n" + restore_link},
@@ -605,6 +661,16 @@ void CheckComposition(const string& cli, const string& image, bool reverse) {
       {"missing_contract", save_link + "bl middle\nadr x9,no_contract\nblr x9\n" + restore_link},
       {"ambiguous", save_link + "adr x9,inner\ncbz x0,1f\nadr x9,middle\n1: blr x9\n" + restore_link},
       {"inner", external},
+      {"tail_direct", "b inner"},
+      {"tail_twice", save_link + "bl inner\nldr x30,[sp],#16\nb inner"},
+      {"tail_restore", save_link + "str w1,[x3]\nldr x30,[sp],#16\nb inner"},
+      {"tail_register", "adr x9,inner\nbr x9"},
+      {"tail_chain", "b tail_direct"},
+      {"tail_bad_frame", "sub sp,sp,#16\nb inner"},
+      {"tail_unknown", save_link + "bl inner\nldr x30,[sp],#16\nbr x9"},
+      {"tail_loop", "cbz x0,1f\nb inner\n1: b tail_loop"},
+      {"tail_cycle", "cbz x0,1f\nb inner\n1: b cycle_peer"},
+      {"cycle_peer", "b tail_cycle"},
       {"cycle", save_link + "bl inner\nbl cycle\n" + restore_link},
       {"opaque", save_link + "bl inner\nblr x8\n" + restore_link}};
   if (reverse) std::ranges::reverse(examples);
@@ -616,11 +682,13 @@ void CheckComposition(const string& cli, const string& image, bool reverse) {
   for (const auto& row : manifest.at("entries"))
     rows.emplace(row.at("symbol").get<string>(), row);
   Count(report, "written", 1);
-  Count(report, "checked_returns", 7);
+  Count(report, "checked_returns", 13);
   Require(rows.at("strict_child").at("recovery_level") == "strict" &&
           !rows.at("strict_child").contains("checked_return"), report.dump());
   for (const auto& [name, child] : std::map<string, string>{{"outer", "middle"}, {"middle", "inner"},
           {"via_register", "inner"}, {"via_link", "middle"},
+          {"tail_direct", "inner"}, {"tail_register", "inner"}, {"tail_chain", "tail_direct"}, {"tail_loop", "inner"},
+          {"tail_restore", "inner"}, {"tail_twice", "inner"},
           {"strict_first", "middle"}, {"checked_first", "middle"}}) {
     const auto& row = rows.at(name);
     const auto& checked = row.at("checked_return");
@@ -630,10 +698,12 @@ void CheckComposition(const string& cli, const string& image, bool reverse) {
             checked.at("checked_dependencies") == Json::array({target}), row.dump());
     const auto code = Read(fs::path(directory) / checked.at("path").get<string>());
     const auto call = "if (!" + target + "(s))";
-    Require(code.find(call) != string::npos && (code.find(call) != code.rfind(call)) == (name == "outer"),
+    Require(code.find(call) != string::npos && (code.find(call) != code.rfind(call)) == (name == "outer" || name == "tail_twice"),
             "wrong dynamic check count: " + code);
   }
-  for (auto name : {"cycle", "opaque", "ambiguous", "no_contract", "missing_contract"})
+  if (!reverse) ExecuteTails(directory, rows);
+  for (auto name : {"cycle", "opaque", "ambiguous", "no_contract", "missing_contract",
+                    "tail_bad_frame", "tail_unknown", "tail_cycle", "cycle_peer"})
     Require(!rows.at(name).contains("checked_return"), rows.at(name).dump());
 }
 

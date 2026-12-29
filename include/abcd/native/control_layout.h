@@ -695,7 +695,8 @@ struct ControlLayout {
   // and all physical witnesses remain in the same linked image.
   std::optional<std::size_t> open_image_function{};
   std::span<const GuardedCall> dispatch{};
-  std::uint32_t dispatch_return_checks = 0;
+  // Guard restored state before a tail transfers control to another body.
+  std::uint32_t transfer_checks = 0;
   std::span<const std::size_t> checked_dependencies{};
   // Disjoint, in lexical order. Each consumes its predicate exactly once.
   std::vector<LocalSelection> local_selections;
