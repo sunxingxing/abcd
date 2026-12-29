@@ -27,6 +27,8 @@ struct Aapcs64::State::Saves {
   struct Origin {
     unsigned id;
     std::uint64_t link;
+    bool VectorLow() const { return id >= 32; }
+    unsigned Register() const { return VectorLow() ? 8 + (id - 32) : id; }
   };
   std::map<Offset, Origin> origins;
   std::array<std::size_t, 40> counts{};
@@ -35,7 +37,7 @@ struct Aapcs64::State::Saves {
 void Aapcs64::DescribeSaves(const State& state, artifact::CheckedWrite& write) {
   if (!state.slots) return;
   for (const auto& [slot, origin] : state.slots->origins)
-    write.saves.push_back({origin.id, slot, slot + 8});
+    write.saves.push_back({origin.Register(), slot, slot + 8, origin.VectorLow()});
 }
 
 Aapcs64::State::Saves& Aapcs64::State::Edit() {
@@ -384,7 +386,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
                                    ir::MemoryRange* frame_access,
                                    std::optional<std::uint64_t> link_site,
                                    std::uint32_t* preserved_writes,
-                                   std::uint32_t* return_checks, bool external_writer) {
+                                   native::ReturnChecks* return_checks, bool external_writer) {
   if (roles.size > 32) return "invalid_register_roles";
   if (op.TransformsLink()) {
     using enum native::PointerAction;
@@ -553,8 +555,9 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
       (external_writer || (!stack_access && !frame_base && op.PlainFieldStore()));
   if (defer) {
     for (const auto& [slot, origin] : state.slots->origins) {
-      if (origin.id >= 32 || origin.link) return "unsupported_checked_save";
-      *return_checks |= std::uint32_t{1} << origin.id;
+      if (origin.link) return "unsupported_checked_save";
+      auto& bank = origin.VectorLow() ? return_checks->vector_low64 : return_checks->general;
+      bank |= std::uint32_t{1} << origin.Register();
     }
   }
   if (native::ProjectEffects(op).normal.Calls()) {

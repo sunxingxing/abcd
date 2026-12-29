@@ -707,7 +707,13 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
             << ";\nconstexpr u64 " << name << "_link = " << pc + (name == "indirect" ? 16 : 12) << "ull;\n";
       }
     }
-    for (const auto name : {"vector_save", "known_overlap", "ordered_write", "tail_writer",
+    const auto vector_id = slots.at("vector_save");
+    const auto vector = backend.RecoverChecked(vector_id);
+    Require(vector && vector->checked_registers == (1u << 30) &&
+            vector->checked_vector_low64 == (1u << 8) &&
+            std::holds_alternative<artifact::Failure>(backend.Recover(vector_id)),
+            "conditional low-lane preservation must not become a strict proof");
+    for (const auto name : {"known_overlap", "ordered_write", "tail_writer",
                             "recursive_call"})
       Require(!backend.RecoverChecked(slots.at(name)), string(name) + ": unsafe checked recovery");
 

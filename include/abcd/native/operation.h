@@ -322,6 +322,13 @@ enum class LanePattern : std::uint8_t {
   kWidenPairs,
   kNarrowHigh
 };
+// Masks use architectural register numbers in independent banks. Only
+// the ABI policy translates its private save-slot IDs into these numbers.
+struct ReturnChecks {
+  std::uint32_t general = 0;
+  std::uint32_t vector_low64 = 0;
+  explicit operator bool() const { return general || vector_low64; }
+};
 enum class RegisterView : std::uint8_t {
   kGeneral,
   kVectorLow,
@@ -644,7 +651,8 @@ struct Operation {
   // One physical write site may cover two sequential transfers. Its full
   // byte footprint is relevant to aliasing, not a claim of atomicity.
   bool PlainFieldStore() const {
-    return op == Op::kStore && !memory.Writeback() && (PlainFieldTransfer() || PlainFieldPair());
+    return op == Op::kStore && !memory.Writeback() &&
+           (PlainFieldTransfer() || PlainFieldPair() || (!memory.stack && PlainVectorTransfer()));
   }
   unsigned bits;
   unsigned dst = 0, left = 0, right = 0, extra = 0;

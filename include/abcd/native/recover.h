@@ -296,7 +296,7 @@ struct CheckedReturns {
     artifact::CheckedWrite evidence;
     std::uint32_t available;
   };
-  std::uint32_t registers = 0;
+  ReturnChecks registers{};
   std::map<std::size_t, Site> sites;
   std::vector<artifact::CheckedWrite> writes;
   std::span<const std::size_t> available{};
@@ -348,7 +348,7 @@ struct CallEffects {
   std::uint32_t preserved_writes = UINT32_MAX;
   // Owned by a separate root solve. This set only grows across visits.
   // Its members are obligations at actual return, never SSA facts.
-  std::uint32_t* return_checks = nullptr;
+  ReturnChecks* return_checks = nullptr;
   const artifact::ExceptionTable* table = nullptr;
   std::unique_ptr<CleanupPlan> cleanup;
   // Only protected calls need an entry. Revisited blocks can revoke it.

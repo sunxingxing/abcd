@@ -1233,7 +1233,7 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   std::ranges::sort(dependencies);
   dependencies.erase(std::ranges::unique(dependencies).begin(), dependencies.end());
   effects.checked_dependencies = dependencies;
-  std::uint32_t checks = 0;
+  ReturnChecks checks;
   if (!effects.external_write_sites.empty()) {
     // The callee itself returns normally, but may overwrite any live save
     // in this frame. Keep real loads and validate the enclosing return.
@@ -1242,14 +1242,15 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
       if (!node.operation) continue;
       if (!SupportsCheckedReturn(*node.operation, true)) return {};
     }
-    checks = std::uint32_t{1} << target_.roles.link;
+    checks.general = std::uint32_t{1} << target_.roles.link;
     effects.return_checks = &checks;
   }
   auto result = solve_(flow, target_, effects);
   auto* source = std::get_if<Source>(&result);
   if (!source || !effects.has_return_path) return {};
   body.text = std::move(source->text);
-  body.checked_registers = checks;
+  body.checked_registers = checks.general;
+  body.checked_vector_low64 = checks.vector_low64;
   body.checked_dependencies = std::move(dependencies);
   return body;
 }
@@ -1656,9 +1657,9 @@ std::optional<artifact::CheckedSource> CallIndex::RecoverChecked(
   if (!checked.registers || !source || source->scalar.result_bits || source->extra_outputs ||
       (!checked.dependencies.empty() && source->stateful.result_bits) ||
       source->store_bits || source->load_result) return {};
-  checked.registers |= std::uint32_t{1} << target_.roles.link;
-  return artifact::CheckedSource{std::move(*source), checked.registers, std::move(checked.writes),
-                                 std::move(checked.dependencies)};
+  checked.registers.general |= std::uint32_t{1} << target_.roles.link;
+  return artifact::CheckedSource{std::move(*source), checked.registers.general, std::move(checked.writes),
+                                 std::move(checked.dependencies), checked.registers.vector_low64};
 }
 
 static std::optional<std::uint64_t> InitialPointer(
@@ -2123,7 +2124,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       // Keep the raw machine state across calls. A failed guard must
       // bypass all remaining writes, including result publication.
       frame.effects.entry_region = true;
-      checked->registers |= std::uint32_t{1} << target_.roles.link;
+      checked->registers.general |= std::uint32_t{1} << target_.roles.link;
     }
     auto result = solve_(frame.flow, target_, frame.effects);
     if (frame.effects.return_checks) {

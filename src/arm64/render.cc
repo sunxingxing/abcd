@@ -3512,15 +3512,20 @@ string SourcePrelude(const Source& source) {
     prelude += "#include \"abcd/native/guest_subobject.h\"\n";
   return prelude;
 }
-string ReturnCondition(string* text, std::uint32_t registers) {
+string ReturnCondition(string* text, native::ReturnChecks registers) {
   if (text) *text += "  const u64 entry_sp = s.sp;\n";
   string condition = "s.sp == entry_sp";
-  for (auto mask = registers; mask; mask &= mask - 1) {
-    const unsigned id = std::countr_zero(mask);
-    const auto saved = "entry_x" + to_string(id);
-    const auto reg = Reg(id, 64);
+  const auto capture = [&](const string& saved, const string& reg) {
     if (text) *text += "  const u64 " + saved + " = " + reg + ";\n";
     condition += " && " + reg + " == " + saved;
+  };
+  for (auto mask = registers.general; mask; mask &= mask - 1) {
+    const unsigned id = std::countr_zero(mask);
+    capture("entry_x" + to_string(id), Reg(id, 64));
+  }
+  for (auto mask = registers.vector_low64; mask; mask &= mask - 1) {
+    const auto id = to_string(std::countr_zero(mask));
+    capture("entry_d" + id, "s.vectors[" + id + "][0]");
   }
   return condition;
 }
@@ -3531,7 +3536,7 @@ void DefineChecked(artifact::CheckedSource& checked, std::size_t index) {
   auto text = SourcePrelude(source) +
       "// False leaves the actual return state in s. Do not resume the caller.\n"
       "[[nodiscard]] bool checked_function_" + to_string(index) + "(RegisterState& s) {\n";
-  auto condition = ReturnCondition(&text, checked.checked_registers);
+  auto condition = ReturnCondition(&text, {checked.checked_registers, checked.checked_vector_low64});
   // All original returns leave this local body. There is no public
   // unchecked helper, and memory faults bypass the normal exit test.
   ScalarSyntax syntax{"const auto execute = [](RegisterState& s)", "execute(s)"};

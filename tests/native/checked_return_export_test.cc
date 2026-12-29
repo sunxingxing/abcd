@@ -201,7 +201,9 @@ Examples Mixed() {
                        "ldp x19,x30,[sp],#16\nret", saved_modified},
       {"write_to_save", save_link + "mov x3,sp\nbl writer\n" + restore_link,
        unproven, {}, "writer", 8},
-      {"vector_save", "str d8,[sp,#-16]!\nstr w1,[x3]\nldr d8,[sp],#16\nret", saved_modified},
+      {"vector_save", "str d8,[sp,#-16]!\nstr w1,[x3]\nldr d8,[sp],#16\nret", saved_modified, {30}},
+      {"vector_writer", "str d15,[sp,#-16]!\nstr d0,[x3]\nldr d15,[sp],#16\nret", saved_modified, {30}},
+      {"vector_partial", "str d8,[sp,#-16]!\nstr w1,[x3]\nldr s8,[sp],#16\nret", saved_modified},
       {"release_store", save_link + "stlr w1,[x3]\n" + restore_link, link_modified},
       {"pair_store", save_link + "stp w1,w2,[x3]\n" + restore_link, link_modified, {30}},
       {"wide_pair", save_link + "stp x1,x2,[x3,#-8]\n" + restore_link, link_modified, {30}},
@@ -342,6 +344,15 @@ void CheckBody(const Example& test, const Json& row, const Rows& rows, const fs:
                 {"stack_pointer", true}, {"instructions", instructions}};
   if (test.stop_target == "guarded" || test.stop_target == "guarded_fields" || test.stop_target == "pair_store")
     expected["checked_dependencies"] = Json::array({rows.at(test.stop_target).at("checked_return").at("entry")});
+  if (test.name == "vector_save" || test.name == "vector_writer") {
+    const unsigned lane = test.name == "vector_save" ? 8 : 15;
+    expected["vector_low64"] = Json::array({lane});
+    const auto& alias = row.at("checked_return").at("observations").at("stack_aliases").at(0);
+    const auto& save = alias.at("saves").at(0);
+    Require(save.at("vector_low64") == lane && !save.contains("register") &&
+                save.at("begin") == -16 && save.at("end") == -8 &&
+                alias.at("writes").at(0).at("end") == (lane == 8 ? 4 : 8), alias.dump());
+  }
   if (test.name == "indirect_field") {
     expected["local_dereferences"] = Json::array({
         {{"definition", 4}, {"offset", 8}, {"displacement", 8}, {"bits", 32},
@@ -407,6 +418,7 @@ void ExecutePairStores(const fs::path& directory, const Rows& rows) {
   const auto include = fs::canonical(__FILE__).parent_path().parent_path().parent_path() / "include";
   std::ofstream source("pairs.cc");
   source << R"cpp(
+#include <array>
 #include <cstdint>
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
@@ -414,6 +426,7 @@ struct Fault {};
 struct RegisterState {
   static constexpr u64 link = 0x12345678abcdull;
   u64 sp = 96, x30 = link, x1 = 17, x2 = 23, x3 = 16;
+  std::array<u64, 2> vectors[32]{};
   unsigned char bytes[128]{};
   bool fault = false;
   unsigned loads = 0;
@@ -433,13 +446,22 @@ struct RegisterState {
   }
 };
 )cpp";
-  for (const auto* name : {"pair_store", "wide_pair", "pair_guard"}) {
+  for (const auto* name : {"pair_store", "wide_pair", "pair_guard", "vector_save", "vector_writer"}) {
     const auto& checked = rows.at(name).at("checked_return");
     source << Read(directory / checked.at("path").get<string>()) << '\n'
            << "constexpr auto " << name << " = &" << checked.at("entry").get<string>() << ";\n";
   }
   source << R"cpp(
 int main() {
+  for (auto run : {vector_save, vector_writer}) {
+    const unsigned id = run == vector_save ? 8 : 15;
+    RegisterState s;
+    s.vectors[id] = {1234, 5678};
+    s.vectors[0][0] = 19;
+    if (!run(s) || s.vectors[id][0] != 1234 || s.vectors[id][1] != 0 || s.sp != 96) return 7;
+    s.x3 = 80;
+    if (run(s) || s.vectors[id][0] != (id == 8 ? 17 : 19) || s.sp != 96) return 8;
+  }
   RegisterState clean;
   if (!pair_guard(clean) || clean.sp != 96 || clean.x30 != clean.link ||
       clean.bytes[16] != 17 || clean.bytes[20] != 23 || clean.loads != 2) return 1;
@@ -595,12 +617,14 @@ Files Export(const string& cli, const string& image, const Examples& examples, b
 void ExecuteTails(const fs::path& directory, const Rows& rows) {
   std::ofstream source("tails.cc");
   source << R"cpp(
+#include <array>
 #include <cstdint>
 #include <initializer_list>
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
 struct RegisterState {
   u64 sp = 96, x0 = 1, x1 = 17, x3 = 16, x9 = 0, x30 = 1234;
+  std::array<u64, 2> vectors[32]{};
   u64 saved[2]{};
   unsigned writes = 0;
   template<int Bits> void store_le(u64 address, u64 value, bool stack, bool) {
@@ -619,7 +643,8 @@ struct RegisterState {
   }
 };
 )cpp";
-  for (auto name : {"inner", "tail_direct", "tail_register", "tail_chain", "tail_loop", "tail_restore", "tail_twice"}) {
+  for (auto name : {"inner", "tail_direct", "tail_register", "tail_chain", "tail_loop", "tail_restore", "tail_twice",
+                    "tail_vector"}) {
     const auto& checked = rows.at(name).at("checked_return");
     source << Read(directory / checked.at("path").get<string>()) << '\n'
            << "constexpr auto " << name << " = &" << checked.at("entry").get<string>() << ";\n";
@@ -638,6 +663,12 @@ int main() {
   RegisterState child;
   child.x3 = 64;
   if (tail_twice(child) || child.sp != 80 || child.x30 != 17 || child.writes != 1) return 3;
+  RegisterState vector;
+  vector.vectors[9] = {123, 456};
+  if (!tail_vector(vector) || vector.writes != 2 || vector.vectors[9][1] != 0) return 4;
+  vector.x3 = 80;
+  if (tail_vector(vector) || vector.writes != 3 || vector.vectors[9][0] != 17 ||
+      vector.sp != 96 || vector.x30 != 1234) return 5;
 }
 )cpp";
   source.close();
@@ -662,6 +693,7 @@ void CheckComposition(const string& cli, const string& image, bool reverse) {
       {"ambiguous", save_link + "adr x9,inner\ncbz x0,1f\nadr x9,middle\n1: blr x9\n" + restore_link},
       {"inner", external},
       {"tail_direct", "b inner"},
+      {"tail_vector", "str d9,[sp,#-16]!\nstr w1,[x3]\nldr d9,[sp],#16\nb inner"},
       {"tail_twice", save_link + "bl inner\nldr x30,[sp],#16\nb inner"},
       {"tail_restore", save_link + "str w1,[x3]\nldr x30,[sp],#16\nb inner"},
       {"tail_register", "adr x9,inner\nbr x9"},
@@ -682,13 +714,13 @@ void CheckComposition(const string& cli, const string& image, bool reverse) {
   for (const auto& row : manifest.at("entries"))
     rows.emplace(row.at("symbol").get<string>(), row);
   Count(report, "written", 1);
-  Count(report, "checked_returns", 13);
+  Count(report, "checked_returns", 14);
   Require(rows.at("strict_child").at("recovery_level") == "strict" &&
           !rows.at("strict_child").contains("checked_return"), report.dump());
   for (const auto& [name, child] : std::map<string, string>{{"outer", "middle"}, {"middle", "inner"},
           {"via_register", "inner"}, {"via_link", "middle"},
           {"tail_direct", "inner"}, {"tail_register", "inner"}, {"tail_chain", "tail_direct"}, {"tail_loop", "inner"},
-          {"tail_restore", "inner"}, {"tail_twice", "inner"},
+          {"tail_restore", "inner"}, {"tail_twice", "inner"}, {"tail_vector", "inner"},
           {"strict_first", "middle"}, {"checked_first", "middle"}}) {
     const auto& row = rows.at(name);
     const auto& checked = row.at("checked_return");

@@ -594,6 +594,7 @@ struct CheckedWrite {
   struct Save {
     unsigned reg;
     std::int64_t begin, end;
+    bool vector_low64 = false;
   };
   struct Write {
     unsigned input;
@@ -613,6 +614,7 @@ struct CheckedSource {
   std::uint32_t checked_registers;
   std::vector<CheckedWrite> checked_writes{};
   std::vector<std::size_t> dependencies{};
+  std::uint32_t checked_vector_low64 = 0;
 };
 // An encoded operand, never evidence that the target is callable or bound.
 struct RelativeDestination {
@@ -1073,6 +1075,7 @@ struct GuardedDispatch {
   MatchedTargetGuarantees on_match{};
   std::vector<DispatchGroup> additional_sites{};
   bool tail = false;
+  std::uint32_t checked_vector_low64 = 0;
 };
 
 struct OpenTailLeaf {

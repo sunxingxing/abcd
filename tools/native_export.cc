@@ -411,7 +411,8 @@ void DescribeStackAliases(Json& observations, const artifact::CheckedSource& che
     Json item{{"offset", site.offset}, {"through_call", site.through_call},
               {"known_footprint", !site.writes.empty()}};
     for (const auto& save : site.saves) {
-      item["saves"].push_back({{"register", save.reg}, {"begin", save.begin}, {"end", save.end}});
+      item["saves"].push_back({{save.vector_low64 ? "vector_low64" : "register", save.reg},
+                               {"begin", save.begin}, {"end", save.end}});
     }
     for (const auto& write : site.writes) {
       Json bytes{{"input", write.input}, {"begin", write.begin}, {"end", write.end}};
@@ -1668,6 +1669,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           row["checked_return"] = {{"path", path}, {"entry", "checked_" + id},
                                    {"registers", std::move(registers)}, {"stack_pointer", true},
                                    {"instructions", checked.body.instructions}};
+          for (auto mask = checked.checked_vector_low64; mask; mask &= mask - 1)
+            row["checked_return"]["vector_low64"].push_back(std::countr_zero(mask));
           DescribeLocalAddressUses(row["checked_return"], checked.body);
           // These describe the body under the return guard. Never
           // publish them as callable facts on the refused function.
@@ -2493,6 +2496,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               dispatch["checked_dependencies"].push_back(entries.at(id).at("checked_return").at("entry"));
             for (auto mask = body.checked_registers; mask; mask &= mask - 1)
               dispatch["checked_registers"].push_back(std::countr_zero(mask));
+            for (auto mask = body.checked_vector_low64; mask; mask &= mask - 1)
+              dispatch["checked_vector_low64"].push_back(std::countr_zero(mask));
           }
           return true;
         };

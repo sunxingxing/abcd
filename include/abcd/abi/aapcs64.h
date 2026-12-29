@@ -60,6 +60,6 @@ struct Aapcs64 {
       ir::MemoryRange* frame_access = nullptr,
       std::optional<std::uint64_t> link_site = std::nullopt,
       std::uint32_t* preserved_writes = nullptr,
-      std::uint32_t* return_checks = nullptr, bool external_writer = false);
+      native::ReturnChecks* return_checks = nullptr, bool external_writer = false);
 };
 }  // namespace abcd::abi
