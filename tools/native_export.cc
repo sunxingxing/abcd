@@ -598,7 +598,7 @@ void LinkAddressLayouts(Json& operand, const Json& callee, unsigned reg) {
   }
 }
 
-std::string ReadingArguments(Json& edge, const Json& callee,
+std::string ReadingArguments(const Json& edge, Json& notes, const Json& callee,
                              std::span<const artifact::ReadingInput> origins) {
   if (!callee.contains("source") || edge.at("transfer_resolution") != "exact" ||
       edge.at("implementation") != "local_entry" || edge.contains("link_symbol") ||
@@ -606,7 +606,7 @@ std::string ReadingArguments(Json& edge, const Json& callee,
   const auto key = callee.contains("stateful_interface") ? "stateful_interface" :
                    callee.contains("reader_interface") ? "reader_interface" : "scalar_projection";
   if (!callee.contains(key)) return {};
-  edge["entry_interface"] = key;
+  notes["entry_interface"] = key;
   // Join completed address-use evidence by ABI slot, never by argument
   // position or spelling. Keep direct and forwarded uses distinct. A
   // missing use says nothing about purity or the absence of aliasing.
@@ -638,7 +638,7 @@ std::string ReadingArguments(Json& edge, const Json& callee,
         Json operand{{"register", reg}, {"local", bool(local & bit)},
                      {"forwarded", bool(forwarded & bit)}};
         LinkAddressLayouts(operand, callee, reg);
-        edge["address_operands"].push_back(std::move(operand));
+        notes["address_operands"].push_back(std::move(operand));
       }
     }
     while (origin != origins.end() && origin->call_offset == offset && origin->reg < reg) ++origin;
@@ -672,7 +672,7 @@ std::string ReadingArguments(Json& edge, const Json& callee,
     }
     if (!immutable && !joined) args += ')';
     if (width != origin->bits) args += ')';
-    edge["input_origins"].push_back(std::move(source));
+    notes["input_origins"].push_back(std::move(source));
   }
   args += ')';
   return args;
@@ -681,7 +681,7 @@ std::string ReadingArguments(Json& edge, const Json& callee,
 // A caller can establish a group of slot values without a callable
 // interface. A load denotes the observed result at its original site.
 // Never attribute a read, return type or preservation guarantee to the target.
-std::string ReadingState(Json& edge, std::span<const artifact::ReadingInput> inputs) {
+std::string ReadingState(const Json& edge, Json& notes, std::span<const artifact::ReadingInput> inputs) {
   using Evaluation = artifact::ReadingInput::Evaluation;
   const auto offset = edge.at("byte_offset").get<std::size_t>();
   auto available = [&](const auto& input) {
@@ -709,10 +709,10 @@ std::string ReadingState(Json& edge, std::span<const artifact::ReadingInput> inp
     if (at_definition)
       text += "at(+" + std::to_string(input.definition_offset) + ", " + input.expression + ")";
     else text += input.expression;
-    edge["pre_transfer_values"].push_back({{"register", input.reg},
+    notes["pre_transfer_values"].push_back({{"register", input.reg},
         {"definition_bits", input.bits},
         {"expression", text.substr(begin)}});
-    auto& value = edge["pre_transfer_values"].back();
+    auto& value = notes["pre_transfer_values"].back();
     if (joined) value["evaluation"] = "joined";
     else value["definition_offset"] = input.definition_offset;
     if (at_definition) value["evaluation"] = "definition";
@@ -730,7 +730,10 @@ struct ReadingBody {
   std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> handlers;
 };
 
-bool WriteProjection(std::ostream& out, const Json& entries, Json& view, std::string_view text,
+// A normal reading borrows transfer facts from its summary. The nested
+// exception projection has a distinct incoming state and owns its own facts.
+bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
+                     const Json& transfers, std::string_view text,
                      std::span<const artifact::ReadingInput> origins,
                      std::span<const artifact::ReadingCallPosition> positions) {
   std::size_t cursor = 0, first_input = 0;
@@ -751,17 +754,18 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view, std::st
   for (const auto& site : positions) {
     if (site.call_index >= calls.size() || site.inputs_end < first_input ||
         site.inputs_end > origins.size()) return false;
-    auto& edge = calls.at(site.call_index);
+    const auto& edge = transfers.at(site.call_index);
+    auto& notes = calls.at(site.call_index);
     const auto* target = edge.contains("function")
         ? &entries.at(edge.at("function").get<std::size_t>()) : nullptr;
-    if (target && target->contains("refused")) edge["target_refusal"] = target->at("refused");
+    if (target && target->contains("refused")) notes["target_refusal"] = target->at("refused");
     if (site.call_offset != edge.at("byte_offset") || site.position <= cursor ||
         site.end <= site.position || site.end > text.size()) return false;
     const auto inputs = origins.subspan(first_input, site.inputs_end - first_input);
     first_input = site.inputs_end;
-    const auto arguments = target ? ReadingArguments(edge, *target, inputs) : std::string{};
+    const auto arguments = target ? ReadingArguments(edge, notes, *target, inputs) : std::string{};
     if (arguments.empty()) {
-      const auto state = ReadingState(edge, inputs);
+      const auto state = ReadingState(edge, notes, inputs);
       if (state.empty()) continue;
       if (!cursor) header(true);
       out << text.substr(cursor, site.end - cursor) << " // pre-transfer state only: " << state;
@@ -769,7 +773,7 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view, std::st
       continue;
     }
     if (!cursor) header(true);
-    const auto& shape = target->at(edge.at("entry_interface").get_ref<const std::string&>());
+    const auto& shape = target->at(notes.at("entry_interface").get_ref<const std::string&>());
     out << text.substr(cursor, site.position - cursor) << arguments
         << text.substr(site.position, site.end - site.position)
         << " // on normal return -> reg[" << shape.at("result_register").get<unsigned>()
@@ -786,11 +790,12 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view, std::st
   return true;
 }
 
-void WriteCandidateRoutes(std::ostream& out, const Json& calls) {
-  for (const auto& edge : calls) {
-    const auto route = edge.find("candidate_exception_route");
-    if (route != edge.end() && route->contains("landing_offset"))
-      out << "// Call +" << edge.at("byte_offset") << " has candidate landing +"
+void WriteCandidateRoutes(std::ostream& out, const Json& transfers, const Json& calls) {
+  for (std::size_t i = 0; i < calls.size(); ++i) {
+    const auto& notes = calls.at(i);
+    const auto route = notes.find("candidate_exception_route");
+    if (route != notes.end() && route->contains("landing_offset"))
+      out << "// Call +" << transfers.at(i).at("byte_offset") << " has candidate landing +"
           << route->at("landing_offset") << " (unverified table, function-relative bytes, "
           << "first action " << route->at("first_action").get_ref<const std::string&>() << ")"
           << (route->contains("exception_specification")
@@ -799,7 +804,10 @@ void WriteCandidateRoutes(std::ostream& out, const Json& calls) {
 }
 
 bool WriteReading(const std::filesystem::path& directory, Json& entries, const ReadingBody& body) {
-  auto& reading = entries.at(body.caller).at("reading");
+  auto& caller = entries.at(body.caller);
+  auto& reading = caller.at("reading");
+  const auto& transfers = caller.contains("call_summary")
+      ? caller.at("call_summary").at("calls") : reading.at("calls");
   std::ofstream out(directory / reading.at("path").get<std::string>(), std::ios::binary);
   if (!out) return false;
   out << "// Reading only. State s includes registers, flags and memory.\n";
@@ -823,7 +831,7 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
            "// Handler selection, cleanup and resumption are not shown.\n";
   if (reading.contains("exception_boundary") &&
       reading.at("exception_boundary").contains("candidate_layout")) {
-    WriteCandidateRoutes(out, reading.at("calls"));
+    WriteCandidateRoutes(out, transfers, reading.at("calls"));
   }
   if (reading.contains("instruction_boundaries")) {
     for (const auto& stop : reading.at("instruction_boundaries")) {
@@ -832,7 +840,7 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
           : " stopped before instruction, " + stop.at("reason").get<std::string>()) << "\n";
     }
   }
-  if (!WriteProjection(out, entries, reading, body.text, body.origins, body.positions)) return false;
+  if (!WriteProjection(out, entries, reading, transfers, body.text, body.origins, body.positions)) return false;
   if (const auto& handlers = body.handlers) {
     out << "\n// Separate candidate exception paths. No verified edge from the body above.\n"
            "// landing is a function-relative byte offset. State s is supplied after unwinding.\n"
@@ -854,9 +862,10 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
         out << "// Stop before +" << stop.offset << " (" << stop.reason << ")\n";
     }
     auto& region = reading.at("exception_boundary").at("candidate_handlers");
-    WriteCandidateRoutes(out, region.at("calls"));
+    WriteCandidateRoutes(out, region.at("calls"), region.at("calls"));
     out << "candidate_handlers(landing, s) {\n";
-    if (!WriteProjection(out, entries, region, handlers->text, handlers->origins, handlers->positions)) return false;
+    if (!WriteProjection(out, entries, region, region.at("calls"), handlers->text,
+                         handlers->origins, handlers->positions)) return false;
     out << "}\n";
   }
   out.close();
@@ -1065,6 +1074,27 @@ struct RecoveryLabels {
   const char* representation;
 };
 
+// The public schema repeats the transfer fields. Materialize that second
+// copy only for the row being written, after callback groups have settled.
+// Never allow a reading annotation to replace an analysis fact.
+bool MaterializeReadingCalls(Json& entry) {
+  if (!entry.contains("reading") || !entry.contains("call_summary")) return true;
+  auto& calls = entry.at("reading").at("calls");
+  const auto& transfers = entry.at("call_summary").at("calls");
+  if (calls.size() != transfers.size()) return false;
+  for (std::size_t i = 0; i < calls.size(); ++i) {
+    auto& notes = calls.at(i);
+    const auto& transfer = transfers.at(i);
+    if (notes.is_null()) {
+      notes = transfer;
+      continue;
+    }
+    for (const auto& [key, value] : transfer.items())
+      if (!notes.emplace(key, value).second) return false;
+  }
+  return true;
+}
+
 // All cross-function consumers have finished. Consume rows in index order
 // and discard each tree before serializing its successor. Dump still owns
 // all escaping, number formatting and invalid UTF-8 replacement.
@@ -1092,6 +1122,7 @@ bool WriteManifest(const std::filesystem::path& path, Json manifest,
       verification["checked_return"] = entry.contains("checked_return");
       verification["guarded_dispatch"] = entry.contains("guarded_dispatch");
       verification["recompilation"] = "unassessed";
+      if (!MaterializeReadingCalls(entry)) return false;
       out << Dump(entry);
       if (!out) return false;
       entry = nullptr;
@@ -1587,9 +1618,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             row["refused"] = failure.reason;
             if (facts.HasReading()) {
               const auto path = id + ".reading.txt";
-              row["reading"] = {{"path", path}, {"calls", summary.decoded
-                                    ? row.at("call_summary").at("calls") : Json::array()}, {"executable", false},
+              row["reading"] = {{"path", path}, {"executable", false},
                                 {"effects", "unknown"}, {"continuation", "normal_return_only"}};
+              // Only annotations allocate objects. Preserve the original
+              // occurrence index even for multiple calls to one target.
+              row["reading"]["calls"] = Json(summary.decoded ? summary.calls.size() : 0, nullptr);
               if (summary.calls.empty())
                 row["reading"]["continuation"] = summary.incomplete_continuation
                     ? "bounded_paths" : "machine_return";
@@ -2014,8 +2047,6 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                        {"origin_scope", site.prefix_only ? "entry_prefix" : "abi_normal_paths"},
                        {"requires_abi_normal_returns", true}, {"diagnostic_only", true}, {"exhaustive", false}};
               edge["forwarded_group"] = "forwarded_callbacks";
-              if (row.contains("reading"))
-                row.at("reading").at("calls").at(site.index)["forwarded_group"] = "forwarded_callbacks";
             }
             group["witnesses"].push_back(std::move(witness));
           });
@@ -2025,8 +2056,6 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           // The row owns a single candidate group. Both views reference it
           // without copying the table or changing first-hop resolution.
           edge["candidate_group"] = "callback_projection";
-          if (row.contains("reading"))
-            row.at("reading").at("calls").at(site.index)["candidate_group"] = "callback_projection";
           Json item{{"argument", site.argument}, {"observed_targets", summary.targets},
                     {"byte_offset", edge.at("byte_offset")}, {"exhaustive", false},
                     {"origin_scope", site.prefix_only ? "entry_prefix" : "abi_normal_paths"},

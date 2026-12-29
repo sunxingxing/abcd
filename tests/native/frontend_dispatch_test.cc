@@ -57,6 +57,22 @@ Json Export(const string& cli, const string& image, const string& output, int ex
   std::size_t written = 0;
   for (const auto& row : entries) {
     if (row.contains("source")) ++written;
+    if (!row.contains("reading")) continue;
+    const auto& view = row.at("reading").at("calls");
+    if (!row.contains("call_summary")) {
+      Require(view.is_array() && view.empty(), output + ": unexpected projected call");
+      continue;
+    }
+    const auto& summary = row.at("call_summary").at("calls");
+    Require(view.is_array() && view.size() == summary.size(), output + ": missing occurrence");
+    for (std::size_t i = 0; i < summary.size(); ++i) {
+      const auto& transfer = summary.at(i);
+      for (const auto& [key, value] : transfer.items())
+        Require(view.at(i).at(key) == value, output + ": changed transfer field " + key);
+      for (const char* note : {"target_refusal", "entry_interface", "input_origins",
+                               "address_operands", "pre_transfer_values", "candidate_exception_route"})
+        Require(!transfer.contains(note), output + ": reading evidence leaked into summary");
+    }
   }
   Require(report.at("written") == written, output + ": inconsistent source count");
   return entries;
