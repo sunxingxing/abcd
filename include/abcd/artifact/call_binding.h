@@ -66,11 +66,12 @@ struct DispatchSite {
 struct CallbackSite {
   std::size_t index;
   unsigned argument;
-  enum class Scope { kNormal, kPrefix, kPreservedFrame };
+  enum class Scope { kNormal, kPrefix, kPreservedFrame, kIsolatedFrame };
   Scope scope;
   std::string_view OriginScope() const {
     if (scope == Scope::kPrefix) return "entry_prefix";
     if (scope == Scope::kPreservedFrame) return "preserved_caller_frame";
+    if (scope == Scope::kIsolatedFrame) return "isolated_caller_frame";
     return "abi_normal_paths";
   }
   DispatchSite request;

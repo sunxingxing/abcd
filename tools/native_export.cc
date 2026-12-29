@@ -1777,11 +1777,13 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (auto site = artifact::BindCallbackSite(summary, failure, stops,
                                                          facts.frame_callback_candidate)) {
                 callback_inputs.emplace(entries.size(), *site);
-                if (site->scope == artifact::CallbackSite::Scope::kPreservedFrame)
+                const bool isolated = site->scope == artifact::CallbackSite::Scope::kIsolatedFrame;
+                if (isolated || site->scope == artifact::CallbackSite::Scope::kPreservedFrame)
                   row["frame_callback_candidate"] = {{"byte_offset", site->request.offset},
                       {"target_register", site->request.target_register}, {"argument", site->argument},
                       {"requires_frame_preservation", true}, {"requires_abi_normal_returns", true},
                       {"diagnostic_only", true}};
+                if (isolated) row["frame_callback_candidate"]["requires_disjoint_field_stores"] = true;
               }
               if (region) {
                 const auto path = id + ".entry.inc";
@@ -1939,9 +1941,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                          body.text))
             return false;
           Json targets = Json::array();
-          for (const auto& target : body.targets)
+          for (const auto& target : body.targets) {
             targets.push_back({{"function", target.function}, {"address", target.address},
                                {"on_match", DescribeGuarantees(target.on_match)}});
+            if (target.checked_return)
+              targets.back()["checked_entry"] = entries.at(target.function).at("checked_return").at("entry");
+          }
           auto& dispatch = entries.at(receiver)["guarded_dispatch"];
           dispatch = {
               {"path", path}, {"offset", body.offset}, {"target_register", body.target_register},
@@ -2027,7 +2032,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                         {"byte_offset", argument.offset}, {"argument", argument.slot},
                         {"requires_abi_normal_returns", true},
                         {"basis", argument.file_slot ? "file_initial_value" : "register_value"}};
-          if (input->second.scope == artifact::CallbackSite::Scope::kPreservedFrame)
+          if (input->second.scope == artifact::CallbackSite::Scope::kIsolatedFrame)
+            evidence["requires_disjoint_field_stores"] = true;
+          if (input->second.scope == artifact::CallbackSite::Scope::kPreservedFrame ||
+              input->second.scope == artifact::CallbackSite::Scope::kIsolatedFrame)
             evidence["requires_frame_preservation"] = true;
           if (const auto* table = std::get_if<artifact::VirtualAddress>(&argument.candidate)) {
             const auto targets = observe_table(*table);

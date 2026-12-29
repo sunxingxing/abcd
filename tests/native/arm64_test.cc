@@ -8531,6 +8531,43 @@ void TestTagMask() {
   }
 }
 
+void TestPointerSlotWithReusedBase() {
+  using Purpose = native::RegisterFacts::Purpose;
+  const auto decoder = arm64::SelectDecoder("arm64");
+  CHECK(decoder.has_value());
+  native::Flow flow;
+  flow.leaders = 2;
+  flow.calls = {3};
+  flow.derives_stack = true;
+  flow.address_bases = 1u << 6;
+  auto& p = flow.graph;
+  p.resize(6);
+  const auto decode = [&](unsigned word) {
+    return std::get<native::Operation>((*decoder)(word, 0));
+  };
+  p[0].operation = decode(0xf90003e3);  // str x3, [sp]
+  p[1].operation.emplace(Op::kConstant, 64, 6).value = 0x12000;
+  p[2].leader = 1;
+  p[2].operation = decode(0xf9400cc6);  // ldr x6, [x6, #24]
+  p[3].operation = decode(0x94000000);
+  p[4].operation = decode(0x910023e6);  // add x6, sp, #8
+  p[5].operation = decode(0xd65f03c0);
+  const auto observe = [&] {
+    const auto facts = native::ProveRegisterReads(
+        flow, arm64::kRegisters, native::CallDomain{0, true, true}, 1u << 6);
+    CHECK(!facts.At(3, Purpose::kCodeArgument, 6));
+    return facts.At(3, Purpose::kPointerSlot, 6);
+  };
+  CHECK(observe() == 0x12018);
+  p[4].operation.emplace(Op::kNop, 64);
+  CHECK(observe() == 0x12018);
+  p[4].operation = decode(0x910023e6);
+  p[1].operation = decode(0x910003e6);  // actual frame base
+  CHECK(!observe());
+  p[1].operation.emplace(Op::kNop, 64);  // unknown incoming address
+  CHECK(!observe());
+}
+
 void TestConditionalFrameReplay() {
   using Purpose = native::RegisterFacts::Purpose;
   const auto decoder = arm64::SelectDecoder("arm64");
@@ -14161,6 +14198,7 @@ int main(int argc, char** argv) {
   TestTagSelection();
   TestTaggedOffset();
   TestTagMask();
+  TestPointerSlotWithReusedBase();
   TestConditionalFrameReplay();
   TestAbsorbingOperands();
   TestPartialRegisterProofs();

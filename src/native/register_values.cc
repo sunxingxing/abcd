@@ -1579,6 +1579,24 @@ class RegisterValues {
         return;
       }
     }
+    // A sole indirect site can recur. Every visit will be guarded against
+    // the actual loaded address. Under the explicitly isolated-frame
+    // hypothesis only, non-frame field writes cannot kill this private slot.
+    // Explicit frame stores, SP changes and unknown effects still kill it.
+    if (target_spills_ && calls_->project_frame_candidate && flow_.calls.size() == 1) {
+      if (op.op == Op::kCall && op.register_target) {
+        if (calls_->conditional_forwarding) {
+          slots.PrivateCall();
+          return;
+        }
+        call_blocked_spills_ = true;
+      } else if (calls_->conditional_forwarding && op.op == Op::kStore &&
+                 !op.memory.stack && op.PlainFieldTransfer() && !op.memory.Writeback() &&
+                 !op.memory.Indexed() && op.left < roles_.size && op.left != roles_.frame &&
+                 !frame_candidates_.Has(op.left)) {
+        return;
+      }
+    }
     if (op.op == Op::kCall && op.PlainDirectCall()) {
       if (calls_ && calls_->conditional_forwarding) {
         slots.PrivateCall();
@@ -1917,11 +1935,18 @@ class RegisterValues {
                  tracked_.Has(op.dst) && i < absent) {
         Slot(block, op.dst) = Define({static_cast<std::uint64_t>(op.displacement),
                                       Kind::kAnchored, 0xff, 0, static_cast<Id>(i)});
-      } else if (!(flow_.TrackExpressions() || target_spills_) || !LiftSpill(block, i, op)) {
-        if (PointerLoad(op) && tracked_.Has(op.dst)) {
+      } else {
+        // A base register can denote a frame address at another site. Record
+        // the pre-load operands independently of speculative slot lifting,
+        // especially when the destination overwrites the base itself.
+        const bool pointer = PointerLoad(op) && tracked_.Has(op.dst);
+        if (pointer) {
           reads_.push_back({i, ReadValue(block, op.left), Purpose::kPointerSlot});
           if (op.memory.Indexed())
             reads_.push_back({i, ReadValue(block, op.right), Purpose::kPointerIndex});
+        }
+        if ((flow_.TrackExpressions() || target_spills_) && LiftSpill(block, i, op)) return;
+        if (pointer) {
           Slot(block, op.dst) = Define({0, Kind::kUnknown}, i);
           return;
         }

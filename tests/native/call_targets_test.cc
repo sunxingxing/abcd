@@ -513,6 +513,18 @@ void SealedReads(const Tools& tools, bool big) {
 // selects the loaded address, even when the index hasn't changed.
 void ReplayTable(const Tools& tools, bool big, const string& output,
                  const std::map<string, Json>& rows, const Json& table) {
+  const auto& visits = rows.at("two_visits");
+  const auto& both = visits.at("guarded_dispatch");
+  const auto& writer = rows.at("checked_writer");
+  const auto& adapter = writer.at("checked_return");
+  const auto& arms = both.at("targets");
+  Require(arms.size() == 2 && arms[0].at("address") == rows.at("first_target").at("va") &&
+          !arms[0].at("on_match").empty() && !arms[0].contains("checked_entry") &&
+          arms[1].at("address") == writer.at("va") && arms[1].at("on_match").empty() &&
+          arms[1].at("checked_entry") == adapter.at("entry") &&
+          both.at("checked_dependencies") == Json::array({adapter.at("entry")}) &&
+          both.at("matched_target_guarantees").empty() && both.at("unknown_target") == "incomplete_before" &&
+          !visits.contains("indirect_call_origin") && !visits.contains("source"), visits.dump());
   const auto& stack = rows.at("stack_callback");
   Require(stack.at("callback_projection").at("origin_scope") == "preserved_caller_frame" &&
           stack.at("callback_candidates")[0].at("requires_frame_preservation") &&
@@ -547,6 +559,10 @@ void ReplayTable(const Tools& tools, bool big, const string& output,
        << Source(output, rows.at("write_only")) << '\n'
        << "struct State : RegisterState { unsigned stop = ~0u; void incomplete_return() { throw 2; }"
           " void incomplete_before(unsigned at) { stop = at; } };\n"
+       << cli_fixture::Read(fs::path(output) / adapter.at("path").get<string>()) << '\n'
+       << "constexpr u64 writer = " << writer.at("va") << "ull;\n"
+       << "void twice(State& s) {\n"
+       << cli_fixture::Read(fs::path(output) / both.at("path").get<string>()) << "\n}\n"
        << "void invoke(State& s) {\n" << code << "\n}\n"
        << "void reload(State& s) {\n"
        << cli_fixture::Read(fs::path(output) / guarded.at("path").get<string>()) << "\n}\n"
@@ -562,6 +578,28 @@ void ReplayTable(const Tools& tools, bool big, const string& output,
        << R"cpp(
 int main() {
   static State s;
+  // The first callback replaces the slot used by the second visit. Exercise
+  // a different known target, a miss and corruption inside the checked arm.
+  for (unsigned test = 0; test < 3; ++test) {
+    s.sp = 128;
+    s.x30 = 30;
+    s.x0 = test == 2 ? 80 : 96;
+    s.x1 = test == 0 ? first : 7;
+    s.x2 = writer;
+    try {
+      twice(s);
+      if (test == 2) return 31;
+    } catch (int error) {
+      if (error != 2 || test != 2 || s.sp != 96 || s.x30 != 7 || s.x19 != 2) return 32;
+    }
+    if (!test && (s.stop != ~0u || s.sp != 128 || s.x30 != 30 || s.x9 != first ||
+                  s.x0 != (big ? 0ull : first))) return 33;
+    if (test == 1 && (s.stop != 20 || s.x9 != 7 || s.x19 != 1 || s.sp != 96)) return 34;
+    s.stop = ~0u;
+  }
+  s.sp = 128;
+  s.x30 = 30;
+  s.accesses = 0;
   s.write<32, big>(16, 10, false, true);
   s.write<32, big>(20, 30, false, true);
   // The writer can replace half of the saved callback. The guard must
@@ -639,6 +677,11 @@ void CallbackArguments(const Tools& tools, bool big) {
       Function("wide_target", "ldr x0,[x0]\nret") + Function("unknown_shape", "ret") +
       Function("conflicting", "blr x2\nret") + Function("missing", "blr x2\nret") +
       Function("table_only", "blr x2\nret") +
+      Function("checked_writer", "str x30,[sp,#-16]!\nstr x1,[x0]\nldr x30,[sp],#16\nret") +
+      Function("two_visits", "sub sp,sp,#32\nstp x19,x30,[sp,#16]\nstr x2,[sp]\nmov x19,#2\n"
+                             "1: ldr x9,[sp]\nblr x9\nsub x19,x19,#1\ncbnz x19,1b\n"
+                             "ldp x19,x30,[sp,#16]\nadd sp,sp,#32\nret") +
+      Function("seed_visits", "adr x2,checked_writer\nbl two_visits\nadr x2,first_target\nbl two_visits\nret") +
       Function("broken_direct", "mov x19,x0\nret") +
       Function("mixed_calls", "stp x29,x30,[sp,#-16]!\nblr x2\nbl broken_direct\n"
                               "ldp x29,x30,[sp],#16\nret") +

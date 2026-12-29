@@ -4594,9 +4594,14 @@ native::Result Render(const native::StructuredFunction& function) {
         for (const auto& target : plan.dispatch_targets.entries) {
           const auto name = "function_" + to_string(target.function);
           emit("    case " + Constant(target.address, 64) + ": {\n");
-          emit("      void " + name + "(RegisterState&);\n");
+          emit((target.checked_return ? "      bool checked_" : "      void ") +
+               name + "(RegisterState&);\n");
           emit("      s.x30 = " + ProgramAddress(o, offset + 4) + ";\n");
-          emit("      " + name + "(s);\n      break;\n    }\n");
+          if (target.checked_return)
+            emit("      if (!checked_" + name + "(s)) return s.incomplete_return();\n");
+          else
+            emit("      " + name + "(s);\n");
+          emit("      break;\n    }\n");
         }
         if (plan.dispatch_targets.NeedsFallback())
           emit("    default: return s.incomplete_before(" + to_string(offset) + ");\n");

@@ -935,6 +935,8 @@ struct DispatchTarget {
   std::uint64_t address;
   // Scoped to equality with this address, never to the fallback.
   MatchedTargetGuarantees on_match{};
+  // Equality alone cannot discharge a checked callee's return obligation.
+  bool checked_return = false;
 };
 
 struct GuardedDispatch {

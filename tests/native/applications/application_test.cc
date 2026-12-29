@@ -194,6 +194,19 @@ void ReplayForwardedCost(const Tools& tools, Json& functions, const fs::path& di
           dispatch.at("unknown_target") == "incomplete_before", dispatch.dump());
   std::ofstream out;
   out.exceptions(std::ios::failbit | std::ios::badbit);
+  auto& summary = functions.at("summarize");
+  const auto& loop = summary.at("guarded_dispatch");
+  const auto& visitor = functions.at("record_distance");
+  const auto& checked = visitor.at("checked_return");
+  const auto& arm = loop.at("targets").at(0);
+  Require(loop.at("targets").size() == 1 && arm.at("address") == visitor.at("va") &&
+          arm.at("checked_entry") == checked.at("entry") &&
+          loop.at("checked_dependencies") == Json::array({checked.at("entry")}) &&
+          loop.at("matched_target_guarantees").empty() && loop.at("check_sp") &&
+          loop.at("invalid_return") == "incomplete_return" &&
+          summary.at("frame_callback_candidate").at("requires_disjoint_field_stores") &&
+          summary.at("callback_candidates").at(0).at("requires_disjoint_field_stores") &&
+          !summary.contains("indirect_call_origin"), loop.dump());
   out.open("cost.cc");
   out << "#define ABCD_TEST_MEMORY_BYTES 32768\n"
       << quality::HostRuntime(tools.native / "memory_state.inc");
@@ -209,6 +222,13 @@ void ReplayForwardedCost(const Tools& tools, Json& functions, const fs::path& di
          " void incomplete_return() { invalid = true; } };\n"
       << "void run_cost(CostState& s) {\n"
       << cli_fixture::Read(directory / dispatch.at("path").get<string>()) << "\n}\n"
+      << functions.at("distance_hash").at("recovered_source").get<string>() << '\n'
+      << functions.at("preferred").at("recovered_source").get<string>() << '\n'
+      << cli_fixture::Read(directory / checked.at("path").get<string>()) << '\n'
+      << "constexpr u64 visitor = " << visitor.at("va") << "ull;\n"
+      << "constexpr unsigned visit_site = " << loop.at("offset") << ";\n"
+      << "void run_summary(CostState& s) {\n"
+      << cli_fixture::Read(directory / loop.at("path").get<string>()) << "\n}\n"
       << cli_fixture::Read(tools.native / "applications/cost_check.inc");
   out.close();
   RunChecked({"ccache", tools.compiler, "-std=c++20", "-I", tools.include.string(),
@@ -216,6 +236,7 @@ void ReplayForwardedCost(const Tools& tools, Json& functions, const fs::path& di
   RunChecked({tools.compiler, "cost.o", "-o", "cost"});
   RunChecked({"./cost"});
   receiver["guarded_trials_matched"] = 5;
+  summary["guarded_trials_matched"] = 5;
 }
 
 void ReplayRoutes(const Tools& tools, Json& functions, const fs::path& directory) {
@@ -495,7 +516,13 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
       auto common = arms.front().at("on_match").get<std::set<string>>();
       for (const auto& arm : arms) {
         const auto local = arm.at("on_match").get<std::set<string>>();
-        Require(local.contains("return_convention") && local.size() == arm.at("on_match").size(), name);
+        if (arm.contains("checked_entry")) {
+          Require(local.empty() && arm.at("on_match").empty() &&
+                  std::ranges::find(guard.at("checked_dependencies"), arm.at("checked_entry")) !=
+                      guard.at("checked_dependencies").end(), arm.dump());
+        } else {
+          Require(local.contains("return_convention") && local.size() == arm.at("on_match").size(), name);
+        }
         std::erase_if(common, [&](const string& fact) { return !local.contains(fact); });
       }
       const auto& published = guard.at("matched_target_guarantees");
@@ -1024,7 +1051,9 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
         Require(call.at("candidate_group") == "callback_projection" &&
                 call.at("transfer_resolution") == "unknown" && group.at("exhaustive") == false &&
                 group.at("byte_offset") == call.at("byte_offset") &&
-                group.at("origin_scope") == (conditional ? "preserved_caller_frame" :
+                group.at("origin_scope") == (conditional &&
+                    row.at("frame_callback_candidate").value("requires_disjoint_field_stores", false)
+                                             ? "isolated_caller_frame" : conditional ? "preserved_caller_frame" :
                                              prefix ? "entry_prefix" : "abi_normal_paths"),
                 name + ": " + group.dump());
         if (row.contains("guarded_dispatch")) {
@@ -1044,8 +1073,10 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
     const auto count = name == "scan" ? 2 : name == "summarize" ? 1 : 3;
     Require(projection.at("argument") == callbacks.at(name) && projection.at("diagnostic_only") == true &&
             projection.at("observed_targets") == count && row.at("refused") == "unproven_register_target" &&
-            projection.at("common_address_uses") == Json::array({
-                {{"register", 0}, {"all_read", true}, {"all_write", !returns_word}}}), projection.dump());
+            (name == "summarize" && level == "-O0" ?
+                !projection.contains("common_address_uses") && projection.at("projected_targets") == 0 :
+                projection.at("common_address_uses") == Json::array({
+                    {{"register", 0}, {"all_read", true}, {"all_write", !returns_word}}})), projection.dump());
     if (!returns_word) {
       Require(projection.at("status") == "incomplete" && !projection.contains("register_projection"),
               projection.dump());

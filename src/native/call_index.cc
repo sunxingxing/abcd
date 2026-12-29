@@ -142,7 +142,7 @@ std::optional<CallbackSite> BindCallbackSite(const CallSummary& summary, const F
     auto scope = failure.call_origin ? Scope::kNormal : Scope::kPrefix;
     if (!slot && frame_candidate && !call.tail && frame_candidate->target_register == call.target_register) {
       slot = frame_candidate->entry_register;
-      scope = Scope::kPreservedFrame;
+      scope = summary.calls.size() == 1 ? Scope::kIsolatedFrame : Scope::kPreservedFrame;
     }
     if (!slot) return {};
     site = CallbackSite{i, *slot, scope, {call.offset, *call.target_register}};
@@ -366,7 +366,8 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
   // possible copies now, before resolving the other callees and their uses.
   const auto copies = (flow.calls.size() > 1) ? flow.ArgumentDefinitions(UINT8_MAX) & UINT8_MAX : 0u;
   const auto environment = flow.boundaries.needs_selector ? target.environment.registers : 0u;
-  domain.project_frame_candidate = observation && guard_inputs && domain.fixed && flow.calls.size() > 1;
+  domain.project_frame_candidate = observation && guard_inputs && domain.fixed &&
+                                   (flow.calls.size() > 1 || flow.leaders > 1);
   auto reads = ProveRegisterReads(flow, roles, domain, copies, {}, environment);
   for (auto i : flow.calls) {
     auto& point = flow.graph[i];
@@ -1060,8 +1061,14 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   std::size_t accepted = 0;
   const auto matched = proposed.Evaluate([&](artifact::DispatchTarget target)
                                             -> std::optional<ir::CallContract> {
-    const auto facts = contract(target.function);
-    if (!facts.Proves(Guarantee::kReturnConvention)) return std::nullopt;
+    auto facts = contract(target.function);
+    if (!facts.Proves(Guarantee::kReturnConvention)) {
+      if (!std::ranges::binary_search(checked_entries, target.function)) return std::nullopt;
+      target.checked_return = true;
+      // A failed check leaves the transfer. Even the matched address does
+      // not imply an ABI guarantee, frame privacy or a normal return.
+      facts = {};
+    }
     target.on_match = describe(facts);
     targets[accepted++] = target;
     return facts;
@@ -1097,6 +1104,8 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   if (!common.Proves(Guarantee::kPreservesCallerFrame))
     effects.external_write_sites.push_back(site);
   std::vector<std::size_t> dependencies;
+  for (const auto& arm : targets)
+    if (arm.checked_return) dependencies.push_back(arm.function);
   for (const auto call : flow.calls) {
     if (call == site) continue;
     const auto id = flow.graph[call].target;

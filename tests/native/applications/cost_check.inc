@@ -35,5 +35,34 @@ int main() {
           s.load_le<32>(1024, false, true) != expected[trial]) return 3;
     }
   }
+  // Normal visits, unknown address, field alias with the target slot,
+  // visitor save corruption and an empty iteration space.
+  for (unsigned trial = 0; trial < 5; ++trial) {
+    CostState s;
+    s.sp = 16384;
+    s.x30 = 30;
+    s.x0 = 256;
+    // Place the target in the upper half of the result. The result pointer
+    // itself lives at frame +16 and must stay intact during initialization.
+    s.x1 = trial == 2 ? s.sp - 48 : trial == 3 ? s.sp - 48 - 16 : 512;
+    s.x2 = trial == 1 ? visitor ^ (1ull << 48) : visitor;
+    s.store_le<64>(272, 1024, false, true);
+    s.store_le<32>(284, trial == 4 ? 0 : 3, false, true);
+    s.store_le<32>(1024, 11, false, true);
+    s.store_le<32>(1028, ~0u, false, true);
+    s.store_le<32>(1032, 17, false, true);
+    run_summary(s);
+    if (trial == 1 || trial == 2) {
+      if (s.stop != visit_site || s.invalid || s.x30 != 30 ||
+          s.x8 != (trial == 2 ? 0 : visitor ^ (1ull << 48))) return 4;
+    } else if (trial == 3) {
+      if (!s.invalid || s.stop != ~0u || s.sp != 16384 - 48) return 5;
+    } else if (s.stop != ~0u || s.invalid || s.sp != 16384 || s.x30 != 30 ||
+               s.load_le<32>(512, false, true) != (trial ? 0u : 2u) ||
+               s.load_le<32>(516, false, true) != (trial ? 0u : 17u) ||
+               s.load_le<32>(520, false, true) != (trial ? 0u : 28u) ||
+               s.load_le<32>(524, false, true) != (trial ? 0u : (11u * 257) ^ (2u * 65537) ^ (17u * 257)))
+      return 6;
+  }
   return 0;
 }
