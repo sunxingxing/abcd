@@ -53,6 +53,10 @@ struct FlowStorage {
   bool has_authenticated_calls = false;
   bool supervisor_calls = false;
   bool has_exit = false;
+  // Opt in only for root reading projections. A pending boundary is
+  // publishable only after all other reachable paths have been checked.
+  enum class EndCall : unsigned char { kReject, kObserve, kPending, kVerifiedBoundary };
+  EndCall end_call = EndCall::kReject;
   std::size_t leaders = 1;
   std::size_t instructions = 0;
 };

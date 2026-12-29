@@ -390,8 +390,16 @@ std::optional<Failure> DecodeFlow(
     graph[fixup.offset / 4].fixup =
         fixup.tail ? Point::Fixup::kTail : Point::Fixup::kCall;
   }
-  if (auto failure = detail::ExtendFlow(code, decode, flow, base, 0, nullptr))
-    return failure;
+  const auto failure = detail::ExtendFlow(code, decode, flow, base, 0, nullptr);
+  if (flow.end_call == Flow::EndCall::kPending) {
+    // A later error vetoes the reading projection without changing the
+    // strict diagnostic that stopped discovery in the original graph.
+    if (!failure) flow.end_call = Flow::EndCall::kVerifiedBoundary;
+    return Failure{code.size() - 4, "fallthrough_outside", artifact::Stage::kControl};
+  }
+  // Subsequent register-target discovery uses the strict graph only.
+  flow.end_call = Flow::EndCall::kReject;
+  if (failure) return failure;
   if (!flow.has_exit && !flow.has_register_jumps)
     return Failure{0, "no_proven_return", artifact::Stage::kControl};
   return {};
@@ -544,8 +552,14 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& d
       work.push_back(point.target);
       if (!ir::HasNext(path)) continue;
     }
-    if (i + 1 == graph.size())
+    if (i + 1 == graph.size()) {
+      using EndCall = typename FlowStorage<Graph>::EndCall;
+      if (o.op == Op::kCall && flow.end_call == EndCall::kObserve) {
+        flow.end_call = EndCall::kPending;
+        continue;
+      }
       return Failure{at, "fallthrough_outside", artifact::Stage::kControl};
+    }
     if (ir::HasTaken(path)) mark(i + 1);
     work.push_back(i + 1);
   }

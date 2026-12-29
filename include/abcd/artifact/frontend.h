@@ -640,6 +640,8 @@ struct CallSummary {
   bool open_control = false;
   // A normal-flow description does not prove the machine return protocol.
   bool reading_control_available : 1 = false;
+  // The last ordinary call can resume beyond the known function range.
+  bool incomplete_continuation : 1 = false;
   // May facts for decoded sites, including opaque invocations. Neither
   // an escaping exception nor a successful memory transfer is implied.
   bool language_throw_possible : 1 = false;

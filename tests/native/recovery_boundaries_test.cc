@@ -317,6 +317,43 @@ void DirectCalls() {
   CHECK(std::holds_alternative<Source>(recover(functions)));
   Record(word, "unresolved_call_target");
 
+  // A final call still has a normal successor, outside this range.
+  // Cold and warm strict requests must report the same first error.
+  auto boundary = [&](std::initializer_list<unsigned> words, std::size_t sites,
+                      std::string_view reason = "fallthrough_outside") {
+    const auto bytes = Code(words);
+    Function fn{VirtualAddress{0x1000}, Evidence::kDefinedFunction, {}, bytes, {}};
+    const native::CallIndex index(std::span(&fn, 1), native::AddressModel::kFixed, target,
+                                  native::detail::Solve<abi::Aapcs64>);
+    const auto strict = index.Recover(0);
+    CHECK(std::holds_alternative<Failure>(strict) && std::get<Failure>(strict).reason == reason);
+    RecoveryEvidence evidence;
+    const auto observed = index.Recover(0, nullptr, 0, {}, &evidence);
+    CHECK(std::holds_alternative<Failure>(observed) && std::get<Failure>(observed).reason == reason);
+    CHECK(std::get<Failure>(observed).offset == std::get<Failure>(strict).offset);
+    CHECK(!evidence.verification.closed && evidence.open_body.empty());
+    if (!sites) {
+      CHECK(evidence.reading.empty() && !evidence.summary.incomplete_continuation);
+      return;
+    }
+    CHECK(evidence.summary.open_control && evidence.summary.incomplete_continuation);
+    CHECK(evidence.summary.calls.size() == sites && !evidence.summary.calls.back().tail);
+    CHECK(evidence.summary.calls.back().offset == bytes.size() - 4);
+    const auto stop = "s.incomplete_before(" + std::to_string(bytes.size()) + ")";
+    CHECK(evidence.reading.find("normal_return_of(") < evidence.reading.find(stop));
+    CHECK(evidence.reading.find(stop) != std::string::npos);
+    CHECK(evidence.reading.find("tail_transfer(") == std::string::npos);
+  };
+  boundary({word}, 1);
+  boundary({0xd63f0060, word}, 2);                // BLR then BL
+  boundary({0xb4000040, kNop, 0xd63f0080}, 1);   // two inputs to BLR
+  boundary({kNop, kNop}, 0);
+  boundary({0xb4000040, word}, 0, "external_target");  // branch past end
+  boundary({0xb4000040, 0x14000002, 0xffffffff, word}, 0);  // invalid sibling
+  const auto unused = Code({kRet, word});
+  Function dead{VirtualAddress{0x1000}, Evidence::kDefinedFunction, {}, unused, {}};
+  CHECK(std::holds_alternative<Source>(recover(std::span(&dead, 1))));
+
   // Keep an out-of-domain displacement without wrapping the linked address.
   for (bool negative : {false, true}) {
     const auto jump = Code({0x91000400, negative ? 0x17fffffcu : 0x14000004u});

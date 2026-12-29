@@ -976,6 +976,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                    {"has_return_site", summary.has_return_site},
                                    {"open_control", summary.open_control},
                                    {"calls", std::move(calls)}};
+            if (summary.incomplete_continuation)
+              row["call_summary"]["incomplete_continuation"] = true;
             if (summary.open_control && summary.reading_control_available)
               row["call_summary"]["reading_control_available"] = true;
           }
@@ -1244,6 +1246,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               const auto path = id + ".reading.txt";
               row["reading"] = {{"path", path}, {"calls", row["call_summary"]["calls"]}, {"executable", false},
                                 {"effects", "unknown"}, {"continuation", "normal_return_only"}};
+              if (summary.incomplete_continuation)
+                row["reading"]["incomplete_before"] = f.code.size();
             }
             if (failure.call_origin) {
               const auto& origin = *failure.call_origin;
@@ -1488,8 +1492,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         Json levels = {{"strict", 0}, {"interface", 0}, {"conservative", 0},
                        {"partial", 0}, {"none", 0}};
         for (auto& entry : entries) {
+          const bool incomplete = entry.contains("reading") && entry.at("reading").contains("incomplete_before");
           const auto level = entry.contains("source") ? "strict"
               : entry.contains("checked_return") ? "interface"
+              : incomplete ? "partial"
               : entry.contains("reading") ? "conservative"
               : entry.contains("entry_region") || entry.contains("guarded_dispatch") ? "partial" : "none";
           entry["recovery_level"] = level;
@@ -1497,6 +1503,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           // Neither the adapter nor a strict proof certifies readability.
           entry["source_recovery"] = {
               {"representation", entry.contains("source") ? "translated_body"
+                  : incomplete ? "fragment"
                   : entry.contains("reading") ? "opaque_calls"
                   : entry.contains("checked_return") ? "checked_body"
                   : entry.contains("entry_region") || entry.contains("guarded_dispatch")

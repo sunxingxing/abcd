@@ -1284,9 +1284,24 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       frame.flow.supervisor_calls = sparse.supervisor_calls;
       frame.flow.has_exit = true;
     } else {
+      if (evidence && &frame == &root && !fn.exceptions && fn.calls.empty() &&
+          model_ != AddressModel::kSections)
+        frame.flow.end_call = Flow::EndCall::kObserve;
       if (auto failure = DecodeFlow(fn.code, target_.decode, frame.flow, base,
-                                    fn.calls, fn.embedded_data))
+                                    fn.calls, fn.embedded_data)) {
+        if (evidence && frame.flow.end_call == Flow::EndCall::kVerifiedBoundary) {
+          auto& summary = evidence->summary;
+          summary = DescribeCalls(id, frame.flow, CallResolution::kProvisional);
+          summary.incomplete_continuation = true;
+          summary.open_control = true;
+          if (summary.reading_control_available) {
+            // Append only after physical target validation. The implicit
+            // normal edge alone can reach this non-instruction boundary.
+            frame.flow.graph.emplace_back().operation.emplace(Op::kRegionExit);
+          }
+        }
         return failure;
+      }
       if (frame.flow.has_register_targets) {
         const auto* section = std::get_if<artifact::SectionOffset>(&fn.start);
         const auto start =

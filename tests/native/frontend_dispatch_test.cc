@@ -5293,6 +5293,14 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
     if (!big) ExecuteRegion(compiler, split);
     region("tail", {4}, 1);
     region("end_call", {4}, 1);
+    const auto& end_call = entries.at("end_call");
+    Require(end_call.at("refused") == "fallthrough_outside" &&
+            end_call.at("recovery_level") == "partial" && !end_call.contains("open_adapter") &&
+            end_call.at("reading").at("incomplete_before") == 8 &&
+            end_call.at("reading").at("calls").at(0).at("tail") == false, end_call.dump());
+    const auto prefix = Read(fs::path(output) / end_call.at("reading").at("path").get<string>());
+    Require(prefix.find("normal_return_of(") < prefix.find("s.incomplete_before(8)") &&
+            prefix.find("s.incomplete_before(8)") != string::npos, prefix);
     region("later_decode", {4}, 1);
     region("later_abi", {4}, 1);
     auto transfers = [&](const string& name) -> const Json& {
