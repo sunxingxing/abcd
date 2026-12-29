@@ -8,6 +8,18 @@
 #include "discovery.h"
 
 namespace abcd::native::detail {
+// Reading views own independent SSA facts, even for identical physical PCs.
+// Empty call contracts force opaque state transitions at every invocation.
+inline void PlanReadingValues(const Flow& flow, const RegisterRoles& roles,
+                              ScalarConvention convention, ControlLayout& layout) {
+  layout.reading_register = convention.result;
+  layout.scalars = PlanScalarJoins(flow, roles, convention, {}, {}, &layout);
+  if (layout.scalars.bindings.empty()) return;
+  PlanLocalDeclarations(layout, flow.graph, roles);
+  if (layout.scalars.has_reusable_values) PlanValueReuse(layout, flow.graph, roles);
+  PlanReadingElements(flow, roles, layout);
+}
+
 // Project only ordinary calls that actually have candidate landing offsets.
 // Both views borrow the same code and address domain. Resolution can
 // rewrite transfers, PC operands and synthetic stops. Recover these from
@@ -24,7 +36,8 @@ template <class Describe>
 std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> ProjectLandings(
     const artifact::Function& fn, std::size_t index, AddressModel model,
     std::span<const artifact::Function> functions, const Target& target,
-    const Flow& normal, const artifact::CallSummary& summary, Describe& describe,
+    const Flow& normal, const artifact::CallSummary& summary, ScalarConvention convention,
+    Describe& describe,
     bool* expanded) {
   const auto* address = std::get_if<artifact::VirtualAddress>(&fn.start);
   if (!address || model == AddressModel::kSections || fn.fragmented_instructions ||
@@ -113,6 +126,7 @@ std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> ProjectLanding
   // to an entry goes straight to its instruction, never through the selector.
   Flow flow;
   flow.graph.resize(roots.size());
+  flow.leaders = sparse.leaders + roots.size() - 1;
   sparse.graph.Compact(flow, sparse.calls, [&](std::size_t word, const Point& point) {
     const auto& original = normal.graph[word].operation;
     if (!original || original->op == Op::kRegionExit ||
@@ -138,11 +152,11 @@ std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> ProjectLanding
     // The final physical instruction falls through here, including on a
     // non-taken branch. No explicit jump may target this sentinel.
     auto& boundary = flow.graph.emplace_back();
+    boundary.leader = flow.leaders++;
     boundary.original_word = fn.code.size() / 4;
     boundary.operation.emplace(Op::kRegionExit);
     result.stops.push_back({fn.code.size(), "end_of_range"});
   }
-  flow.leaders = sparse.leaders + roots.size();
   for (const auto& stop : result.stops)
     if (stop.taken_displacement)
       AppendTakenBoundary(flow, sparse.graph[stop.offset / 4].target, stop);
@@ -153,10 +167,9 @@ std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> ProjectLanding
   if (!local.reading_control_available) return {};
   auto plan = PlanControl(flow.graph);
   plan.reading_calls = local.calls;
-  std::vector<artifact::ReadingInput> inputs;
-  std::vector<artifact::ReadingCallPosition> positions;
-  ReadingOrigins origins{inputs, positions, address->value, functions, relative};
+  ReadingOrigins origins{result.origins, result.positions, address->value, functions, relative};
   plan.reading_origins = &origins;
+  if (!local.calls.empty()) PlanReadingValues(flow, target.roles, convention, plan);
   auto rendered = target.render({flow.graph, plan, flow.instructions, target.data_order});
   auto* body = std::get_if<artifact::Source>(&rendered);
   if (!body || body->text.empty()) return {};
@@ -169,13 +182,15 @@ template <class Describe>
 std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> ReadLandings(
     const artifact::Function& fn, std::size_t index, AddressModel model,
     std::span<const artifact::Function> functions, const Target& target,
-    const Flow& normal, const artifact::CallSummary& summary, Describe describe) {
+    const Flow& normal, const artifact::CallSummary& summary, ScalarConvention convention,
+    Describe describe) {
   bool expanded = false;
   auto result = ProjectLandings(fn, index, model, functions, target, normal, summary,
-                                describe, &expanded);
+                                convention, describe, &expanded);
   if (result || !expanded) return result;
   // An unsupported nested path must not erase the independently readable
   // initial projection. Discard the failed graph before rebuilding it.
-  return ProjectLandings(fn, index, model, functions, target, normal, summary, describe, nullptr);
+  return ProjectLandings(fn, index, model, functions, target, normal, summary,
+                         convention, describe, nullptr);
 }
 }  // namespace abcd::native::detail

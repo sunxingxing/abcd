@@ -841,6 +841,9 @@ struct RecoveryEvidence {
     std::vector<DataRange> shared_code{};
     std::vector<InstructionBoundary> stops;
     std::vector<ReadingCall> calls;
+    // Positions and pre-transfer definitions belong only to this projection.
+    std::vector<ReadingInput> origins;
+    std::vector<ReadingCallPosition> positions;
     std::string text;
     std::size_t instructions = 0;
   };

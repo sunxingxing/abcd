@@ -1348,13 +1348,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   // environment transfers. This projection has no such contract. Keep the
   // physical reads and writes, including flags and frame accesses, in order.
   if (!summary.reading_environment_boundary && !evidence.reading_window)
-    layout.scalars = PlanScalarJoins(flow, target_.roles, reading_, {}, {}, &layout);
-  if (!layout.scalars.bindings.empty()) {
-    PlanLocalDeclarations(layout, flow.graph, target_.roles);
-    if (layout.scalars.has_reusable_values)
-      PlanValueReuse(layout, flow.graph, target_.roles);
-    detail::PlanReadingElements(flow, target_.roles, layout);
-  }
+    detail::PlanReadingValues(flow, target_.roles, reading_, layout);
   auto rendered = target_.render({flow.graph, layout, flow.instructions, target_.data_order});
   if (auto* source = std::get_if<Source>(&rendered)) {
     evidence.reading = std::move(source->text);
@@ -1362,7 +1356,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
     if (!evidence.reading.empty() && summary.reading_omits_handlers &&
         fn.exceptions && fn.exceptions->candidate && !evidence.reading_window) {
       evidence.candidate_handlers = detail::ReadLandings(
-          fn, index, model_, functions_, target_, flow, summary, [&](const Flow& landing) {
+          fn, index, model_, functions_, target_, flow, summary, reading_, [&](const Flow& landing) {
             return DescribeCalls(index, landing, CallResolution::kProvisional);
           });
     }

@@ -267,11 +267,15 @@ __gxx_personality_v0: ret
 .Ltable: .byte 255,255,1,12,4,4,24,0,8,4,32,0,12,4,24,0
 )asm";
   if (nested) {
-    // +44 -> +52 -> +64 -> +52. The tail at +68 cannot introduce
-    // a handler at +60, even though the metadata covers it.
-    program.insert(program.find(".cfi_endproc"), "bl helper\nblr x8\nret\nbl helper\nb helper\n");
+    // +44 -> +52 -> +68 -> +52. Only +56 observes the constant at
+    // +52. The separate entry at +68 cannot inherit it. Only handlers
+    // refer to the last function, so the exporter has to defer the body.
+    program.insert(program.find(".cfi_endproc"),
+                   "mov x0,#9\nbl increment\nblr x8\nret\nbl increment\nb helper\n");
+    program.insert(program.find(".section .gcc_except_table"),
+                   ".type increment,%function\nincrement: add x0,x0,#1\nret\n.size increment,.-increment\n");
     program.replace(program.find("1,12,4,4"), 4, "1,32");
-    program += ".byte 44,4,52,0,52,4,64,0,56,4,0,0,64,4,52,0,68,4,60,0\n";
+    program += ".byte 44,4,52,0,56,4,68,0,60,4,0,0,68,4,52,0,72,4,64,0\n";
   }
   Build(path, program, path, big, true, false);
   const auto rows = Export(tools, path, path + "-out", 3);
@@ -286,8 +290,8 @@ __gxx_personality_v0: ret
   const auto& calls = region.at("calls");
   if (nested) {
     Require(view.at("calls").size() == 3 && root->at("call_summary").at("calls").size() == 3 &&
-            region.at("entry_offsets") == Json::array({24, 32, 52, 64}) &&
-            region.at("instructions") == 14 && calls.size() == 5 &&
+            region.at("entry_offsets") == Json::array({24, 32, 52, 68}) &&
+            region.at("instructions") == 15 && calls.size() == 5 &&
             region.at("verified") == false && region.at("executable") == false, root->dump());
     const auto at = [&](unsigned offset) -> const Json& {
       const auto it = std::find_if(calls.begin(), calls.end(), [&](const Json& edge) {
@@ -298,11 +302,19 @@ __gxx_personality_v0: ret
     };
     Require(at(44).at("target_source") == "indirect" && at(44).at("target_evidence") == "unresolved" &&
             at(44).at("candidate_exception_route").at("landing_offset") == 52 &&
-            at(52).at("transfer_resolution") == "exact" && at(52).at("target_source") == "direct" &&
-            at(52).at("candidate_exception_route").at("landing_offset") == 64 &&
-            at(56).at("candidate_exception_route").at("no_local_landing") == true &&
-            at(64).at("candidate_exception_route").at("landing_offset") == 52 &&
-            at(68).at("tail") == true && !at(68).contains("candidate_exception_route"), calls.dump());
+            at(56).at("transfer_resolution") == "exact" && at(56).at("target_source") == "direct" &&
+            at(56).at("candidate_exception_route").at("landing_offset") == 68 &&
+            at(60).at("candidate_exception_route").at("no_local_landing") == true &&
+            at(68).at("candidate_exception_route").at("landing_offset") == 52 &&
+            at(72).at("tail") == true && !at(72).contains("candidate_exception_route"), calls.dump());
+    Require(at(56).contains("input_origins") &&
+            at(56).at("input_origins").at(0).at("definition_offset") == 52 &&
+            at(68).contains("entry_interface") && !at(68).contains("input_origins") &&
+            !at(44).contains("entry_interface"), calls.dump());
+    const auto text = cli_fixture::Read(std::filesystem::path(path + "-out") /
+                                        view.at("path").get<string>());
+    Require(text.find("Call +56 has candidate landing +68") != string::npos &&
+            text.find("Call +68 has candidate landing +52") != string::npos, text);
     return;
   }
   Require(calls.at(0).at("candidate_exception_route").at("coverage") == "gap", calls.dump());

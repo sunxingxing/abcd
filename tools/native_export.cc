@@ -730,6 +730,74 @@ struct ReadingBody {
   std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> handlers;
 };
 
+bool WriteProjection(std::ostream& out, const Json& entries, Json& view, std::string_view text,
+                     std::span<const artifact::ReadingInput> origins,
+                     std::span<const artifact::ReadingCallPosition> positions) {
+  std::size_t cursor = 0, first_input = 0;
+  auto header = [&](bool projected) {
+    if (projected)
+      out << "// Arguments describe local entry inputs. State s carries all effects.\n"
+             "// at and after_return denote earlier values at byte offsets. Never repeat a read.\n"
+             "// & denotes a register slot. Calls without a projection have unknown signatures.\n"
+             "// Targets are read before setting LR.\n";
+    else
+      out << "// Calls have unknown signatures and effects. Targets are read before setting LR.\n";
+    out << "// Only a normal return reaches the next statement. A call may throw or never return.\n"
+           "// return_to and tail_transfer end this path without proving an ABI return.\n";
+  };
+  // The source layout may differ from address order. Borrow the original
+  // edge and its slice of definitions without sorting either collection.
+  auto& calls = view.at("calls");
+  for (const auto& site : positions) {
+    if (site.call_index >= calls.size() || site.inputs_end < first_input ||
+        site.inputs_end > origins.size()) return false;
+    auto& edge = calls.at(site.call_index);
+    const auto* target = edge.contains("function")
+        ? &entries.at(edge.at("function").get<std::size_t>()) : nullptr;
+    if (target && target->contains("refused")) edge["target_refusal"] = target->at("refused");
+    if (site.call_offset != edge.at("byte_offset") || site.position <= cursor ||
+        site.end <= site.position || site.end > text.size()) return false;
+    const auto inputs = origins.subspan(first_input, site.inputs_end - first_input);
+    first_input = site.inputs_end;
+    const auto arguments = target ? ReadingArguments(edge, *target, inputs) : std::string{};
+    if (arguments.empty()) {
+      const auto state = ReadingState(edge, inputs);
+      if (state.empty()) continue;
+      if (!cursor) header(true);
+      out << text.substr(cursor, site.end - cursor) << " // pre-transfer state only: " << state;
+      cursor = site.end;
+      continue;
+    }
+    if (!cursor) header(true);
+    const auto& shape = target->at(edge.at("entry_interface").get_ref<const std::string&>());
+    out << text.substr(cursor, site.position - cursor) << arguments
+        << text.substr(site.position, site.end - site.position)
+        << " // on normal return -> reg[" << shape.at("result_register").get<unsigned>()
+        << "]:" << shape.at("result_bits").get<unsigned>();
+    cursor = site.end;
+  }
+  if (first_input != origins.size()) return false;
+  if (view.contains("jump_boundaries"))
+    out << "// Incomplete. Each unresolved jump stops before the transfer. Its target is not a callee.\n";
+  if (calls.empty())
+    out << "// Machine-state view. The return target and preserved registers are not ABI guarantees.\n";
+  else if (!cursor) header(false);
+  out << text.substr(cursor);
+  return true;
+}
+
+void WriteCandidateRoutes(std::ostream& out, const Json& calls) {
+  for (const auto& edge : calls) {
+    const auto route = edge.find("candidate_exception_route");
+    if (route != edge.end() && route->contains("landing_offset"))
+      out << "// Call +" << edge.at("byte_offset") << " has candidate landing +"
+          << route->at("landing_offset") << " (unverified table, function-relative bytes, "
+          << "first action " << route->at("first_action").get_ref<const std::string&>() << ")"
+          << (route->contains("exception_specification")
+                  ? " with an unverified exception specification.\n" : ".\n");
+  }
+}
+
 bool WriteReading(const std::filesystem::path& directory, Json& entries, const ReadingBody& body) {
   auto& reading = entries.at(body.caller).at("reading");
   std::ofstream out(directory / reading.at("path").get<std::string>(), std::ios::binary);
@@ -755,15 +823,7 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
            "// Handler selection, cleanup and resumption are not shown.\n";
   if (reading.contains("exception_boundary") &&
       reading.at("exception_boundary").contains("candidate_layout")) {
-    for (const auto& edge : reading.at("calls")) {
-      const auto route = edge.find("candidate_exception_route");
-      if (route != edge.end() && route->contains("landing_offset"))
-        out << "// Call +" << edge.at("byte_offset") << " has candidate landing +"
-            << route->at("landing_offset") << " (unverified table, function-relative bytes, "
-            << "first action " << route->at("first_action").get_ref<const std::string&>() << ")"
-            << (route->contains("exception_specification")
-                    ? " with an unverified exception specification.\n" : ".\n");
-    }
+    WriteCandidateRoutes(out, reading.at("calls"));
   }
   if (reading.contains("instruction_boundaries")) {
     for (const auto& stop : reading.at("instruction_boundaries")) {
@@ -772,57 +832,7 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
           : " stopped before instruction, " + stop.at("reason").get<std::string>()) << "\n";
     }
   }
-  std::size_t cursor = 0, first_input = 0;
-  const std::string_view text = body.text;
-  auto header = [&](bool projected) {
-    if (projected)
-      out << "// Arguments describe local entry inputs. State s carries all effects.\n"
-             "// at and after_return denote earlier values at byte offsets. Never repeat a read.\n"
-             "// & denotes a register slot. Calls without a projection have unknown signatures.\n"
-             "// Targets are read before setting LR.\n";
-    else
-      out << "// Calls have unknown signatures and effects. Targets are read before setting LR.\n";
-    out << "// Only a normal return reaches the next statement. A call may throw or never return.\n"
-           "// return_to and tail_transfer end this path without proving an ABI return.\n";
-  };
-  // The source layout may differ from address order. Borrow the original
-  // edge and its slice of definitions without sorting either collection.
-  auto& calls = reading.at("calls");
-  for (const auto& site : body.positions) {
-    if (site.call_index >= calls.size() || site.inputs_end < first_input ||
-        site.inputs_end > body.origins.size()) return false;
-    auto& edge = calls.at(site.call_index);
-    const auto* target = edge.contains("function")
-        ? &entries.at(edge.at("function").get<std::size_t>()) : nullptr;
-    if (target && target->contains("refused")) edge["target_refusal"] = target->at("refused");
-    if (site.call_offset != edge.at("byte_offset") || site.position <= cursor ||
-        site.end <= site.position || site.end > text.size()) return false;
-    const auto inputs = std::span(body.origins).subspan(first_input, site.inputs_end - first_input);
-    first_input = site.inputs_end;
-    const auto arguments = target ? ReadingArguments(edge, *target, inputs) : std::string{};
-    if (arguments.empty()) {
-      const auto state = ReadingState(edge, inputs);
-      if (state.empty()) continue;
-      if (!cursor) header(true);
-      out << text.substr(cursor, site.end - cursor) << " // pre-transfer state only: " << state;
-      cursor = site.end;
-      continue;
-    }
-    if (!cursor) header(true);
-    const auto& shape = target->at(edge.at("entry_interface").get_ref<const std::string&>());
-    out << text.substr(cursor, site.position - cursor) << arguments
-        << text.substr(site.position, site.end - site.position)
-        << " // on normal return -> reg[" << shape.at("result_register").get<unsigned>()
-        << "]:" << shape.at("result_bits").get<unsigned>();
-    cursor = site.end;
-  }
-  if (first_input != body.origins.size()) return false;
-  if (reading.contains("jump_boundaries"))
-    out << "// Incomplete. Each unresolved jump stops before the transfer. Its target is not a callee.\n";
-  if (calls.empty())
-    out << "// Machine-state view. The return target and preserved registers are not ABI guarantees.\n";
-  else if (!cursor) header(false);
-  out << text.substr(cursor);
+  if (!WriteProjection(out, entries, reading, body.text, body.origins, body.positions)) return false;
   if (const auto& handlers = body.handlers) {
     out << "\n// Separate candidate exception paths. No verified edge from the body above.\n"
            "// landing is a function-relative byte offset. State s is supplied after unwinding.\n"
@@ -843,7 +853,11 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
       else
         out << "// Stop before +" << stop.offset << " (" << stop.reason << ")\n";
     }
-    out << "candidate_handlers(landing, s) {\n" << handlers->text << "}\n";
+    auto& region = reading.at("exception_boundary").at("candidate_handlers");
+    WriteCandidateRoutes(out, region.at("calls"));
+    out << "candidate_handlers(landing, s) {\n";
+    if (!WriteProjection(out, entries, region, handlers->text, handlers->origins, handlers->positions)) return false;
+    out << "}\n";
   }
   out.close();
   return !out.fail();
@@ -1785,8 +1799,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           entries.push_back(std::move(row));
           if (facts.HasReading()) {
             auto ready = index;
-            for (const auto& call : summary.calls)
-              if (call.function) ready = std::max(ready, *call.function);
+            const auto wait_for_targets = [&](const auto& calls) {
+              for (const auto& call : calls)
+                if (call.function) ready = std::max(ready, *call.function);
+            };
+            wait_for_targets(summary.calls);
+            if (facts.candidate_handlers) wait_for_targets(facts.candidate_handlers->calls);
             ReadingBody body{index, std::move(facts.reading), std::move(facts.reading_inputs),
                              std::move(facts.reading_positions), std::move(facts.candidate_handlers)};
             if (ready > index) waiting.emplace(ready, std::move(body));

@@ -58,6 +58,9 @@ class DiscoveryGraph {
       previous = word;
     }
     // A multi-entry projection may already own a virtual dispatch prefix.
+    // A selector prefix owns blocks [0, prefix). In a projection whose
+    // physical roots are nonzero, discovery reserves zero but never uses it.
+    const auto leader_bias = dense.empty() ? 0 : dense.size() - 1;
     dense.reserve(dense.size() + slots);
     previous = 0;
     for (auto& [word, point] : points_) {
@@ -65,6 +68,7 @@ class DiscoveryGraph {
       previous = word;
       observe(word, std::as_const(point));
       point.original_word = word;
+      if (point.leader) point.leader += leader_bias;
       dense.push_back(std::move(point));
       // The source node is no longer used by propagation. Reuse its
       // target field for the old-to-new index without another map.
