@@ -15,6 +15,13 @@ using Bytes = std::span<const std::uint8_t>;
 struct VirtualAddress {
   std::uint64_t value;
 };
+// Physical containment only. Even offset zero does not establish a
+// callable interface, the selected symbol binding, or a tail transfer.
+struct CodeLocation {
+  std::size_t function;
+  std::uint64_t offset;
+};
+
 // An initial pointer into executable bytes, not necessarily a function
 // entry or even an instruction. Both coordinates use the same image bias.
 struct RelativeCodeSlot {

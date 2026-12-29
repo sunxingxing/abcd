@@ -42,6 +42,9 @@ class NativeBackend final : public Backend {
     if (it == objects.end() || it->address != base.value) return {};
     return Calls().InitialFunctionTable(*it);
   }
+  std::optional<CodeLocation> LocateCode(VirtualAddress address) const override {
+    return Calls().LocateCode(address);
+  }
   std::vector<RelativeCodeSlot> InitialCodeSlots(
       VirtualAddress base, unsigned stride, std::uint64_t upper) const override {
     return linkage_.InitialCodeSlots(base, stride, upper);

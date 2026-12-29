@@ -46,6 +46,8 @@
 
 ELF 导出要求新目录。`manifest.json` 区分已恢复和拒绝的函数；不保证还原原始类型和源码。未支持的变体调用约定不按普通 AAPCS64 恢复。ABC 专用的 `--shard`、`--entities`、`--workers`、`--performance-summary` 等选项不能用于 ELF。覆盖边界和测试要求见[多制品规格](docs/design/native-artifacts.md)与[统一入口和版本验证](docs/design/unified-frontend-phi.md)。
 
+对于带有 `jump_lookup` 的共享分发表，可以从 `jump_landings` 查看候选地址所在的函数及字节偏移。配套的 `jump_table_N.inc` 查询函数接收跳转时实际目标寄存器的值、同一映像的装载偏移和当前加载的索引上界。只对有上界且未经指针认证的对应跳转使用。返回 `known=false` 时保留未决跳转。该查询不执行跳转，偏移为零也不能单独证明尾调用。
+
 共享映像的 `dispatch_tables[].initial_code_slots` 列出具有普通相对重定位证据的索引及初始目标链接地址。查询一个跳转点时还需按该处的 `index.upper_inclusive` 筛选。缺失槽位仍为未知。地址落在可执行段内不能单独证明其为指令边界、函数入口或运行时目标。
 
 固定映像中的索引间接调用如果通过了目标和调用帧检查，可以在 `guarded_dispatch.path` 查看带运行时检查的函数体。`guarded_dispatch.dispatch_table` 引用候选来源。执行到调用点时检查实际加载的地址，未命中则停在调用前。该片段保留严格拒绝记录，不能作为完整可调用函数使用。

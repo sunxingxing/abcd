@@ -57,6 +57,50 @@ void DescribeTable(Json& origin, std::string& header, const artifact::TargetLoad
   }
 }
 
+// One address may occur in multiple slots. Its lowest index suffices
+// for the site's inclusive upper bound. Never read the table a second
+// time or infer a tail call from an exact physical entry.
+class JumpLandings {
+ public:
+  void Include(const artifact::RelativeCodeSlot& slot) {
+    auto [it, fresh] = first_.try_emplace(slot.target.value, slot.index);
+    if (!fresh) it->second = std::min(it->second, slot.index);
+  }
+  bool Empty() const { return first_.empty(); }
+
+  std::string Render(const artifact::Backend& backend, std::size_t group,
+                     std::uint64_t alignment, Json& table) const {
+    const auto name = "jump_table_" + std::to_string(group);
+    std::string cases;
+    auto owners = Json::array();
+    for (const auto& [address, first] : first_) {
+      const auto location = backend.LocateCode({address});
+      if (!location) continue;
+      const auto function = std::to_string(location->function);
+      const auto offset = std::to_string(location->offset);
+      owners.push_back({{"linked_target_va", address}, {"first_index", first},
+                        {"function", "function_" + function}, {"byte_offset", location->offset}});
+      cases += "    case " + std::to_string(address) + "ull: // function_" + function +
+               (location->offset ? " + " + offset : "") + "\n";
+      if (first) cases += "      if (upper < " + std::to_string(first) + "ull) return {};\n";
+      cases += "      return {true, " + function + ", " + offset + "ull};\n";
+    }
+    if (owners.empty()) return {};
+    table["jump_landings"] = std::move(owners);
+    return "// Physical location only. Use the target register at the jump, the image load bias\n"
+           "// and this site's upper_inclusive. On a miss keep the original unresolved jump.\n"
+           "struct " + name + "_location { bool known; unsigned long long function, byte_offset; };\n"
+           "inline " + name + "_location " + name + "(unsigned long long loaded_target,\n"
+           "    unsigned long long bias, unsigned long long upper) {\n"
+           "  if (bias % " + std::to_string(alignment) + "ull || loaded_target < bias) return {};\n"
+           "  switch (loaded_target - bias) {\n" + cases +
+           "    default: return {};\n  }\n}\n";
+  }
+
+ private:
+  std::map<std::uint64_t, std::uint64_t> first_;
+};
+
 void DescribeIndex(Json& item, const artifact::AddressIndex& index) {
   if (!index.width) return;
   item["index_register"] = index.input;
@@ -941,7 +985,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         std::vector<std::size_t> checked_entries;
         struct TableGroup {
           std::size_t id;
-          std::optional<std::uint64_t> upper;
+          std::optional<std::uint64_t> upper, jump_upper;
         };
         std::map<artifact::DispatchTableKey, TableGroup> dispatch_ids;
         auto dispatch_tables = Json::array();
@@ -1424,11 +1468,14 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                       DescribeTable(origin, header, load);
                       if (const auto key = artifact::DispatchTableKey::From(f.start, load)) {
                         const auto [it, fresh] = dispatch_ids.try_emplace(
-                            *key, TableGroup{dispatch_tables.size(), {}});
-                        auto& [group, upper] = it->second;
+                            *key, TableGroup{dispatch_tables.size(), {}, {}});
+                        auto& [group, upper, jump_upper] = it->second;
                         if (key->bias_alignment && load.index_upper && !window &&
-                            *load.index_upper <= (UINT64_MAX - key->address) / key->stride)
+                            *load.index_upper <= (UINT64_MAX - key->address) / key->stride) {
                           upper = std::max(upper, load.index_upper);
+                          if (!call && !reg.authenticated)
+                            jump_upper = std::max(jump_upper, load.index_upper);
+                        }
                         if (fresh) {
                           Json table{{"stride", key->stride}, {"exhaustive", false}};
                           if (key->bias_alignment) {
@@ -1534,8 +1581,21 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             auto& table = dispatch_tables[group];
             table["index_upper_examined"] = *demand.upper;
             auto& observations = table["initial_code_slots"];
-            for (const auto& slot : slots)
+            JumpLandings landings;
+            for (const auto& slot : slots) {
               observations.push_back({{"index", slot.index}, {"linked_target_va", slot.target.value}});
+              if (demand.jump_upper && slot.index <= *demand.jump_upper)
+                landings.Include(slot);
+            }
+            if (!landings.Empty()) {
+              const auto path = "jump_table_" + std::to_string(group) + ".inc";
+              const auto source = landings.Render(backend, group, key.bias_alignment, table);
+              if (!source.empty()) {
+                if (!Write(*output / path, source)) return fail("write_jump_table");
+                table["jump_lookup"] = {{"path", path}, {"miss", "unknown"},
+                                        {"input", "loaded_target"}, {"executes_transfer", false}};
+              }
+            }
             continue;
           }
           if (key.stride != 8) continue;

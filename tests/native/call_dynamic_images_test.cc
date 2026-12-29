@@ -131,6 +131,29 @@ slots:
           slots == Json::array({Json{{"index", 0}, {"linked_target_va", leaf}},
                                 Json{{"index", 2}, {"linked_target_va", leaf + 4}},
                                 Json{{"index", 7}, {"linked_target_va", leaf}}}), group.dump());
+  const auto& lookup = group.at("jump_lookup");
+  const auto& landings = group.at("jump_landings");
+  Require(!lookup.at("executes_transfer") && lookup.at("miss") == "unknown" &&
+          landings.size() == 2 && landings[0].at("function") == rows.at(0).at("id") &&
+          landings[0].at("byte_offset") == 0 && landings[0].at("first_index") == 0 &&
+          landings[1].at("byte_offset") == 4 && landings[1].at("first_index") == 2, group.dump());
+  const auto code = Read(std::filesystem::path(name + "-out") / lookup.at("path").get<string>());
+  Write(name + ".cc", code + "\nconstexpr auto leaf = " + std::to_string(leaf) + R"(ull;
+int main() {
+  constexpr auto bias = 0x78000000ull;
+  auto first = jump_table_0(leaf + bias, bias, 0);
+  auto second = jump_table_0(leaf + bias + 4, bias, 7);
+  if (!first.known || first.function || first.byte_offset ||
+      !second.known || second.function || second.byte_offset != 4) return 1;
+  if (jump_table_0(leaf + bias + 4, bias, 1).known ||
+      jump_table_0(leaf + bias + 8, bias, 7).known ||
+      jump_table_0(leaf + bias + 1, bias + 1, 7).known ||
+      jump_table_0(leaf, bias, 7).known) return 2;
+}
+)");
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", name + ".cc", "-o", name + "-host.o"});
+  RunChecked({tools.compiler, name + "-host.o", "-o", name + "-host"});
+  RunChecked({"./" + name + "-host"});
   for (unsigned i : {1, 2}) {
     const auto& row = rows.at(i);
     const auto& transfer = row.at("entry_region").at("transfers").at(0);

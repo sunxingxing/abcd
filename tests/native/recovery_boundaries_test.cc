@@ -300,6 +300,34 @@ void MaskedCallTargets() {
   }
 }
 
+void PhysicalLocations() {
+  using namespace artifact;
+  const unsigned word = kRet;
+  const auto body = Code({kNop, kNop, kRet});
+  auto fn = [&](std::uint64_t address) {
+    return Function{VirtualAddress{address}, Evidence::kDefinedFunction, {}, body, {}};
+  };
+  Function entries[] = {fn(0x2000), fn(0x1000), fn(0x2010), fn(0x1004), fn(0x3000),
+                        fn(0x4000), fn(0x5000), fn(0x6000), fn(0x6000), fn(0x7000)};
+  entries[0].preemptible = true;  // Still has a physical location.
+  entries[2].embedded_data.push_back({5, 7});
+  entries[4].fragmented_instructions = 2;
+  entries[5].refusal = "load_mismatch";
+  entries[6].code = entries[6].code.first(6);
+  entries[9].start = SectionOffset{1, 0x7000};
+  const native::CallIndex index(entries, native::AddressModel::kRebased, target,
+                                native::detail::Solve<abi::Aapcs64>);
+  const auto entry = index.LocateCode({0x2000});
+  const auto inside = index.LocateCode({0x2008});
+  CHECK(entry && entry->function == 0 && entry->offset == 0);
+  CHECK(inside && inside->function == 0 && inside->offset == 8);
+  const auto after = index.LocateCode({0x2018});
+  CHECK(after && after->function == 2);
+  for (const auto address : {0u, 0x1000u, 0x1008u, 0x2002u, 0x200cu, 0x2014u,
+                             0x3004u, 0x4000u, 0x5004u, 0x6000u, 0x7000u})
+    CHECK(!index.LocateCode({address}));
+}
+
 void DirectCalls() {
   using namespace artifact;
   const unsigned word = 0x94000003;
@@ -463,5 +491,6 @@ int main() {
   RelativeOperands();
   LocalBranches();
   MaskedCallTargets();
+  PhysicalLocations();
   DirectCalls();
 }

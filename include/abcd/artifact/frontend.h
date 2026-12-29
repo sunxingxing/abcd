@@ -882,6 +882,7 @@ class Backend {
   virtual Result Recover(std::size_t index, std::vector<FunctionArgument>* arguments = nullptr,
                          RecoveryEvidence* evidence = nullptr) const = 0;
   virtual std::vector<std::size_t> InitialFunctionTable(VirtualAddress) const { return {}; }
+  virtual std::optional<CodeLocation> LocateCode(VirtualAddress) const { return {}; }
   // Sparse, non-exhaustive file observations up to an inclusive index.
   virtual std::vector<RelativeCodeSlot> InitialCodeSlots(
       VirtualAddress, unsigned /*stride*/, std::uint64_t /*upper*/) const { return {}; }

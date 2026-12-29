@@ -622,6 +622,22 @@ const CallIndex::AddressEntry* CallIndex::FindAddress(Location key) const {
     return nullptr;
   return &*pos;
 }
+std::optional<artifact::CodeLocation> CallIndex::LocateCode(artifact::VirtualAddress address) const {
+  if (model_ == AddressModel::kSections || address.value % 4) return {};
+  const auto next = std::ranges::upper_bound(addresses_, Location{0, address.value},
+                                             {}, &AddressEntry::location);
+  if (next == addresses_.begin()) return {};
+  const auto& entry = *std::prev(next);
+  if (entry.ambiguous || entry.location.first) return {};
+  const auto& fn = functions_[entry.index];
+  const auto offset = address.value - entry.location.second;
+  if (!fn.refusal.empty() || fn.fragmented_instructions || offset % 4 ||
+      offset >= fn.code.size() || fn.code.size() - offset < 4) return {};
+  for (const auto& range : fn.embedded_data)
+    if (offset < range.end && range.begin < offset + 4) return {};
+  return artifact::CodeLocation{entry.index, offset};
+}
+
 bool CallIndex::OwnsEntry(std::size_t index, Location key) const {
   // Most images enumerate functions in address order. A sparse or
   // reordered address domain must use the same lookup as direct calls.
