@@ -142,8 +142,17 @@ string WriteVector(native::RegisterView view, unsigned reg,
     return name + "[1] = " + value + ";";
   return name + " = {" + value + ", 0ull};";
 }
+void AppendNumber(string& text, std::uint64_t value) {
+  char digits[20];  // decimal UINT64_MAX
+  const auto end = std::to_chars(digits, digits + sizeof digits, value).ptr;
+  text.append(digits, end);
+}
+
 string Constant(std::uint64_t value, unsigned bits) {
-  return to_string(value) + (bits == 32 ? "u" : "ull");
+  string result;
+  AppendNumber(result, value);
+  result += bits == 32 ? "u" : "ull";
+  return result;
 }
 
 string FloatingUnary(const Operation& op, unsigned bits, const string& input) {
@@ -925,7 +934,9 @@ string VariableName(const native::ControlLayout& plan, std::size_t name, bool re
       }
     }
   }
-  return "value" + to_string(name);
+  string result = "value";
+  AppendNumber(result, name);
+  return result;
 }
 
 string LocalName(const native::StructuredFunction& function, std::size_t name,
@@ -2472,7 +2483,9 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     if (signed_field) call += "<" + to_string(op.bits) + ">";
     call += "(s";
   } else {
-    call += "<" + to_string(access.bits) + ">(";
+    call += '<';
+    AppendNumber(call, access.bits);
+    call += ">(";
     if (slot) call += SlotAddress(slot->range.begin);
     else if (pair_field && access.mode == native::AddressMode::kPostIndex)
       call += FieldName(plan, *pair_field) + ".address";
@@ -2508,33 +2521,34 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   } else if (!load) {
     const bool parameter = plan.store_operand && !plan.scalars.computed_store;
     const auto saved = slot ? slot->stored_input : std::nullopt;
+    call += ", ";
     if (packed)
-      call += ", " + PackedName(packed->left);
+      call += PackedName(packed->left);
     else if (vector_word)
-      call += ", " + VectorWordName(op.dst);
+      call += VectorWordName(op.dst);
     else if (!parameter && saved && *saved < 32 &&
         ((plan.addresses.Registers() | plan.index_inputs) & (1u << *saved))) {
       auto value = (plan.addresses.Registers() & (1u << *saved)) ? InputAddress(*saved) : InputIndex(*saved);
-      call += ", " + (op.bits == 32 ? "u32(" + value + ")" : value);
+      call += (op.bits == 32 ? "u32(" + value + ")" : value);
     } else if (reading_element && binding->entry_store_data &&
                (plan.reading_origins->entry_indices & (1u << op.dst)))
-      call += ", " + EntryIndexName(op.dst, op.bits);
+      call += EntryIndexName(op.dst, op.bits);
     else if (!parameter && binding && binding->left)
-      call += ", " + LocalRead(function, binding->left, op.bits);
+      call += LocalRead(function, binding->left, op.bits);
     else if (const auto* pair = !parameter && op.GeneralData()
                                     ? plan.scalars.PairOperand(site, op.dst) : nullptr)
-      call += ", " + PairValue(function, *pair, op.bits);
+      call += PairValue(function, *pair, op.bits);
     else if (!parameter && plan.stateful.Reads(site, op.dst))
-      call += ", " + EntryValue(plan, op.dst, op.bits);
+      call += EntryValue(plan, op.dst, op.bits);
     else if (!parameter || op.dst == kRegisters.zero) {
       if (witness) witness->StoreInput(op.dst);
-      call += ", " + ReadBits(op.data_view, op.dst, op.bits);
+      call += ReadBits(op.data_view, op.dst, op.bits);
     } else if (op.dst == input)
-      call += ", " + InputAddress(input);
+      call += InputAddress(input);
     else if (indexed && op.dst == term.input)
-      call += ", " + InputIndex(term.input);
+      call += InputIndex(term.input);
     else
-      call += ", input" + to_string(op.dst);
+      call += "input" + to_string(op.dst);
     if (access.pair) {
       call += ", ";
       if (reading_pair) call += "/* " + FieldIdentifier(op.AccessDisplacement(access.bits / 8)) + " */ ";
@@ -3799,11 +3813,7 @@ native::Result Render(const native::StructuredFunction& function) {
     return Source{std::move(body), count, 0, plan.scalars.interface_facts};
   }
   std::size_t indent = 0;
-  auto append_number = [&](std::uint64_t address) {
-    char digits[20];  // decimal UINT64_MAX
-    const auto end = std::to_chars(digits, digits + sizeof digits, address).ptr;
-    body.append(digits, end);
-  };
+  auto append_number = [&](std::uint64_t value) { AppendNumber(body, value); };
   const bool rebased = plan.open_image_function.has_value();
   auto begin_address_line = [&](std::string_view prefix, std::uint64_t address) {
     body.append(indent, ' ');
@@ -5301,7 +5311,7 @@ native::Result Render(const native::StructuredFunction& function) {
         memory.Site(pc, steps);
         begin_address_line("  memory_site(env, ", pc);
         body += ", ";
-        body += to_string(steps);
+        append_number(steps);
         body += ");\n";
       }
       auto statement = MemoryStatement(o, order, point.Word(i) * 4, slot, function, use, i, pairs,

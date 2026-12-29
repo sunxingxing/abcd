@@ -616,9 +616,30 @@ std::optional<LocalTransfer> LocalInputs(const Operation& op,
 // a row. A local constant has zero inputs and must not become a barrier.
 // The state-read flag is consumed by the planner, never by SSA binding.
 struct LocalRow {
-  std::array<std::uint8_t, ScalarTransfer::max_inputs> inputs{};
-  std::uint8_t count = UINT8_MAX;
-  explicit operator bool() const { return count != UINT8_MAX; }
+  // The two projections are exclusive. Keep the normal-edge kill mask
+  // beside the physical operands, without a second per-site table.
+  static constexpr unsigned effect = 7;
+  static_assert(ScalarTransfer::max_inputs == 3);
+  std::array<std::uint8_t, ScalarTransfer::max_inputs> inputs{32, 32, 32};
+  std::uint8_t count : 3 = effect;
+  bool plain_memory : 1 = false;
+  bool defines : 1 = false;
+  bool observes_state : 1 = true;
+  std::uint32_t preserved = 0;
+  explicit operator bool() const { return count != effect; }
+
+  void SetEffect(const EffectOperands& operands) {
+    inputs = {static_cast<std::uint8_t>(operands.left),
+              static_cast<std::uint8_t>(operands.right),
+              static_cast<std::uint8_t>(operands.accumulator)};
+    preserved = operands.preserved;
+    plain_memory = operands.plain_memory;
+    defines = operands.defines;
+    observes_state = operands.observes_state;
+  }
+  EffectOperands Effect() const {
+    return {inputs[0], inputs[1], inputs[2], preserved, plain_memory, defines, observes_state};
+  }
 };
 
 // Both binding paths have already validated LocalInputs. Use the transfer's
@@ -2975,7 +2996,6 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     }
   };
   auto tail = tails.begin();
-  EffectOperandCursor<> cursor(layout);
   auto memory_call = state_calls.begin();
   auto* origins = layout && mode == JoinMode::kStateRegions ? layout->reading_origins : nullptr;
   const bool track_pairs = mode == JoinMode::kStateRegions && layout &&
@@ -3034,7 +3054,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         dirty.core &= available.core;
       }
       const auto effect = mode == JoinMode::kStateRegions
-                              ? cursor.At(i, op, roles_) : EffectOperands{};
+                              ? inputs.Effect() : EffectOperands{};
       effect.Bind(plan[i], [&](unsigned reg) {
         return tracked_.Has(reg) ? read(block, reg) : Id{0};
       });
@@ -5325,6 +5345,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     register_only &= inputs && !inputs->reads_state;
     if (!inputs) {
       const auto effect = cursor.At(i, op, roles);
+      locals[i].SetEffect(effect);
       has_guest_memory |= effect.plain_memory && !op.memory.stack;
       const bool on_boundary = (effect.defines && i < transfer.ReadCount()) ||
           (i + 2 == flow.graph.size() && effect.left < roles.size && transfer.store);
