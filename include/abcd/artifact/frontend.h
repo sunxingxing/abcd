@@ -801,6 +801,9 @@ struct ReadingCallPosition {
   std::size_t call_offset, position, end, call_index, inputs_end;
 };
 struct RecoveryEvidence {
+  // A separate, hypothetical projection. Neither a proven call origin
+  // nor an address. Valid only for the refused transfer in this recovery.
+  std::optional<IndirectCallOrigin> frame_callback_candidate;
   CallSummary summary;
   SemanticVerification verification;
   std::string reading;

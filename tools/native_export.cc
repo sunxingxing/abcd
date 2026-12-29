@@ -1763,8 +1763,15 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 region = backend.RecoverEntry(entries.size());
               const std::span<const artifact::EntryStop> stops = region ? std::span(region->stops)
                                                                        : std::span<artifact::EntryStop>{};
-              if (auto site = artifact::BindCallbackSite(summary, failure, stops))
+              if (auto site = artifact::BindCallbackSite(summary, failure, stops,
+                                                         facts.frame_callback_candidate)) {
                 callback_inputs.emplace(entries.size(), *site);
+                if (site->scope == artifact::CallbackSite::Scope::kPreservedFrame)
+                  row["frame_callback_candidate"] = {{"byte_offset", site->request.offset},
+                      {"target_register", site->request.target_register}, {"argument", site->argument},
+                      {"requires_frame_preservation", true}, {"requires_abi_normal_returns", true},
+                      {"diagnostic_only", true}};
+              }
               if (region) {
                 const auto path = id + ".entry.inc";
                 std::string header =
@@ -2005,6 +2012,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                         {"byte_offset", argument.offset}, {"argument", argument.slot},
                         {"requires_abi_normal_returns", true},
                         {"basis", argument.file_slot ? "file_initial_value" : "register_value"}};
+          if (input->second.scope == artifact::CallbackSite::Scope::kPreservedFrame)
+            evidence["requires_frame_preservation"] = true;
           if (const auto* table = std::get_if<artifact::VirtualAddress>(&argument.candidate)) {
             const auto targets = observe_table(*table);
             if (targets.empty()) continue;
@@ -2049,7 +2058,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             auto& group = row["forwarded_callbacks"];
             if (group.is_null()) {
               group = {{"byte_offset", edge.at("byte_offset")}, {"argument", site.argument},
-                       {"origin_scope", site.prefix_only ? "entry_prefix" : "abi_normal_paths"},
+                       {"origin_scope", site.OriginScope()},
                        {"requires_abi_normal_returns", true}, {"diagnostic_only", true}, {"exhaustive", false}};
               edge["forwarded_group"] = "forwarded_callbacks";
             }
@@ -2070,7 +2079,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           edge["candidate_group"] = "callback_projection";
           Json item{{"argument", site.argument}, {"observed_targets", summary.targets},
                     {"byte_offset", edge.at("byte_offset")}, {"exhaustive", false},
-                    {"origin_scope", site.prefix_only ? "entry_prefix" : "abi_normal_paths"},
+                    {"origin_scope", site.OriginScope()},
                     {"projected_targets", summary.projected}, {"diagnostic_only", true},
                     {"status", summary.conflict ? "conflict" : summary.Agrees() ? "consistent" : "incomplete"}};
           for (auto mask = summary.addresses; mask; mask &= mask - 1) {

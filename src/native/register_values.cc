@@ -917,6 +917,7 @@ class RegisterValues {
     std::pmr::vector<std::uint64_t> masks(&memory_);
     Solve(masks);
     RegisterFacts result;
+    result.call_blocked_spills = call_blocked_spills_;
     const auto forward = [&](const Read& read, const Fact& fact) {
       if (fact.kind != Kind::kInput || fact.bits || fact.index || fact.origin >= roles_.size)
         return false;
@@ -925,8 +926,14 @@ class RegisterValues {
     };
     if (calls_ && calls_->conditional_forwarding) {
       // Keep this projection isolated even from other diagnostic address facts.
-      for (const auto& read : reads_)
+      for (const auto& read : reads_) {
         if (read.purpose == Purpose::kCodeArgument) forward(read, values_[read.value].fact);
+        if (read.purpose == Purpose::kCallTarget) {
+          const auto& fact = values_[read.value].fact;
+          if (fact.kind == Kind::kInput && !fact.bits && !fact.index && fact.origin < roles_.size)
+            result.reads.push_back({read.instruction, fact.origin, Purpose::kFrameCallbackInput});
+        }
+      }
       return result;
     }
     const AddressOrigins origins{values_, uses_};
@@ -1580,6 +1587,7 @@ class RegisterValues {
         slots.PrivateCall();
         return;
       }
+      if (target_spills_) call_blocked_spills_ = true;
     }
     slots.Barrier();
   }
@@ -2611,6 +2619,7 @@ class RegisterValues {
   std::pmr::vector<artifact::AddressIndex> terms_{&memory_};
   bool cross_spills_ = false;
   bool target_spills_ = false;
+  bool call_blocked_spills_ = false;
   detail::FrameDefinitions local_spills_{memory_};
   std::pmr::vector<SpillEvent> spill_events_{&memory_};
   std::pmr::vector<ReloadSite> frame_reloads_{&memory_};

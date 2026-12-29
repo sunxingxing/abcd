@@ -404,6 +404,9 @@ void SealedReads(const Tools& tools, bool big) {
       {"callback_lost", "mov x19,x0\n1: blr x19\nmov x19,x3\ncbnz x0,1b", unknown_target},
       {"callback_narrow", "mov w19,w2\nbl .Lleaf\nblr x19", unknown_target},
       {"callback_spill", "str x3,[sp,#8]\nbl .Lleaf\nldr x9,[sp,#8]\nblr x9", unknown_target},
+      {"callback_partial_spill", "str x3,[sp,#8]\nbl .Lleaf\nstr w0,[sp,#12]\nldr x9,[sp,#8]\nblr x9", unknown_target},
+      {"callback_alias_spill", "str x3,[sp,#8]\nbl .Lleaf\nstr x0,[x1]\nldr x9,[sp,#8]\nblr x9", unknown_target},
+      {"callback_below_sp", "stur x3,[sp,#-8]\nbl .Lleaf\nldur x9,[sp,#-8]\nblr x9", unknown_target},
       {"spill", "adr x8,.Lleaf\nstr x8,[sp,#8]\nmov x8,#0\nldr x9,[sp,#8]\nblr x9"},
       {"spill_alias", "adr x8,.Lleaf\nstr x8,[sp,#8]\nadd x9,sp,#8\nldr x9,[x9]\nblr x9"},
       {"spill_join", "cbz x0,1f\nadr x8,.Lleaf\nstr x8,[sp,#8]\nb 2f\n"
@@ -485,8 +488,18 @@ void SealedReads(const Tools& tools, bool big) {
     };
     check_origin("callback_saved", 2);
     check_origin("callback_loop", 0);
-    for (const auto* name : {"callback_volatile", "callback_lost", "callback_narrow", "callback_spill"})
-      Require(!rows.at(name).contains("indirect_call_origin"), output + ": unsafe origin " + name);
+    for (const auto* name : {"callback_volatile", "callback_lost", "callback_narrow", "callback_spill",
+                             "callback_partial_spill", "callback_alias_spill", "callback_below_sp"}) {
+      const auto& row = rows.at(name);
+      Require(!row.contains("indirect_call_origin") && !row.contains("source"), row.dump());
+      Require(row.contains("frame_callback_candidate") == (fixed && string(name) == "callback_spill"),
+              row.dump());
+    }
+    if (fixed) {
+      const auto& hint = rows.at("callback_spill").at("frame_callback_candidate");
+      Require(hint.at("argument") == 3 && hint.at("target_register") == 9 &&
+              hint.at("requires_frame_preservation") && hint.at("diagnostic_only"), hint.dump());
+    }
     for (const auto* target : {"leaf", "other"}) Check(rows.at(target), nullptr, output);
     const auto source = Source(output, rows.at("disjoint_masks"));
     const auto call = [&](const string& target) { return rows.at(target).at("id").get<string>() + "(s);"; };
@@ -500,6 +513,14 @@ void SealedReads(const Tools& tools, bool big) {
 // selects the loaded address, even when the index hasn't changed.
 void ReplayTable(const Tools& tools, bool big, const string& output,
                  const std::map<string, Json>& rows, const Json& table) {
+  const auto& stack = rows.at("stack_callback");
+  Require(stack.at("callback_projection").at("origin_scope") == "preserved_caller_frame" &&
+          stack.at("callback_candidates")[0].at("requires_frame_preservation") &&
+          !stack.contains("source") && !stack.contains("indirect_call_origin") &&
+          stack.at("call_summary").at("calls")[1].at("transfer_resolution") == "unknown", stack.dump());
+  const auto& guarded = stack.at("guarded_dispatch");
+  Require(guarded.at("offset") == 16 && guarded.at("unknown_target") == "incomplete_before",
+          guarded.dump());
   const auto& loop = rows.at("changing_target");
   Require(loop.at("callback_projection").at("origin_scope") == "entry_prefix" &&
           !loop.contains("indirect_call_origin") && !loop.contains("source"), loop.dump());
@@ -523,9 +544,13 @@ void ReplayTable(const Tools& tools, bool big, const string& output,
        << cli_fixture::Read(tools.include) << '\n'
        << Source(output, rows.at("first_target")) << '\n'
        << Source(output, rows.at("second_target")) << '\n'
-       << "struct State : RegisterState { unsigned stop = ~0u;"
+       << Source(output, rows.at("write_only")) << '\n'
+       << "struct State : RegisterState { unsigned stop = ~0u; void incomplete_return() { throw 2; }"
           " void incomplete_before(unsigned at) { stop = at; } };\n"
        << "void invoke(State& s) {\n" << code << "\n}\n"
+       << "void reload(State& s) {\n"
+       << cli_fixture::Read(fs::path(output) / guarded.at("path").get<string>()) << "\n}\n"
+       << "constexpr u64 after_write = " << stack.at("va") << "ull + 12;\n"
        << "void changing(State& s) {\n"
        << cli_fixture::Read(fs::path(output) / dynamic.at("path").get<string>()) << "\n}\n"
        << "void forwarded(State& s) {\n"
@@ -539,6 +564,22 @@ int main() {
   static State s;
   s.write<32, big>(16, 10, false, true);
   s.write<32, big>(20, 30, false, true);
+  // The writer can replace half of the saved callback. The guard must
+  // read the changed address, even when its low word still matches.
+  s.x0 = 112;
+  s.x1 = 1;
+  s.x2 = first;
+  reload(s);
+  if (s.stop != 16 || s.sp != 96 || s.x30 != after_write ||
+      s.x9 != (big ? 1ull : first + (1ull << 32))) return 10;
+  s.sp = 128;
+  s.x30 = 30;
+  s.stop = ~0u;
+  s.x0 = 16;
+  s.x1 = 30;
+  s.x2 = first;
+  reload(s);
+  if (s.stop != ~0u || s.sp != 128 || s.x30 != 30 || s.x0 != 10) return 11;
   // Only the first request reads the entry argument.
   s.x0 = 16;
   s.x2 = second;
@@ -631,6 +672,9 @@ void CallbackArguments(const Tools& tools, bool big) {
       Function("pass_table", "adrp x8,table\nadd x8,x8,:lo12:table\nldr x2,[x8,x1,lsl #3]\nbl table_only\nret") +
       Function("dispatch", "stp x29,x30,[sp,#-16]!\nmov x9,x2\nblr x9\nldp x29,x30,[sp],#16\nret") +
       Function("write_only", "str w1,[x0,#4]\nret") +
+      Function("stack_callback", "stp x29,x30,[sp,#-32]!\nstr x2,[sp,#16]\nbl write_only\n"
+                                 "ldr x9,[sp,#16]\nblr x9\nldp x29,x30,[sp],#32\nret") +
+      Function("pass_stack", "adr x2,first_target\nbl stack_callback\nret") +
       Function("computed_writer", "add w2,w0,w1\nstr w2,[x3,#-4]\nret") +
       Function("indexed_writer", "add x4,x0,x1\nstr x4,[x3,w5,sxtw #3]\nret") +
       Function("computed_dispatch", "stp x29,x30,[sp,#-16]!\nblr x6\nldp x29,x30,[sp],#16\nret") +

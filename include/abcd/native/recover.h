@@ -80,7 +80,7 @@ struct RegisterFacts {
     kFrameArgument, kStoredInput, kDerivedArgument, kForwardedWord, kAddressUpdate, kEntryTarget,
     kCodeArgument, kPointerSlot, kPointerIndex, kPointerTable, kCallbackInput, kTargetLoad,
     kTableBase, kTableAnchor, kTableIndexUpper,
-    kEnvironmentConstant, kEnvironmentInput, kStopConstant, kForwardedConstant
+    kEnvironmentConstant, kEnvironmentInput, kStopConstant, kForwardedConstant, kFrameCallbackInput
   };
   struct Read {
     std::size_t instruction;
@@ -105,6 +105,7 @@ struct RegisterFacts {
   // Never borrow the solver arena across recovery or a call-index entry.
   struct FrameSources;
   std::shared_ptr<const FrameSources> frame_sources;
+  bool call_blocked_spills = false;
   std::optional<std::uint64_t> At(std::size_t instruction,
                                   Purpose purpose, unsigned argument = 0) const;
 };

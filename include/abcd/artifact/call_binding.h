@@ -48,9 +48,16 @@ struct DispatchSite {
 struct CallbackSite {
   std::size_t index;
   unsigned argument;
-  bool prefix_only;
+  enum class Scope { kNormal, kPrefix, kPreservedFrame };
+  Scope scope;
+  std::string_view OriginScope() const {
+    if (scope == Scope::kPrefix) return "entry_prefix";
+    if (scope == Scope::kPreservedFrame) return "preserved_caller_frame";
+    return "abi_normal_paths";
+  }
   DispatchSite request;
 };
 std::optional<CallbackSite> BindCallbackSite(const CallSummary& summary, const Failure& failure,
-                                             std::span<const EntryStop> stops);
+                                             std::span<const EntryStop> stops,
+                                             std::optional<IndirectCallOrigin> frame_candidate);
 }  // namespace abcd::artifact

@@ -65,7 +65,8 @@ bool IsOpenTableCall(const CallSummary& summary, const EntryStop& stop) {
 }
 
 std::optional<CallbackSite> BindCallbackSite(const CallSummary& summary, const Failure& failure,
-                                             std::span<const EntryStop> stops) {
+                                             std::span<const EntryStop> stops,
+                                             std::optional<IndirectCallOrigin> frame_candidate) {
   if (!summary.decoded || failure.reason != "unproven_register_target") return {};
   std::optional<CallbackSite> site;
   for (std::size_t i = 0; i < summary.calls.size(); ++i) {
@@ -88,8 +89,14 @@ std::optional<CallbackSite> BindCallbackSite(const CallSummary& summary, const F
       if (slot && slot != reg->entry_register) return {};
       slot = reg->entry_register;
     }
+    using Scope = CallbackSite::Scope;
+    auto scope = failure.call_origin ? Scope::kNormal : Scope::kPrefix;
+    if (!slot && frame_candidate && !call.tail && frame_candidate->target_register == call.target_register) {
+      slot = frame_candidate->entry_register;
+      scope = Scope::kPreservedFrame;
+    }
     if (!slot) return {};
-    site = CallbackSite{i, *slot, !failure.call_origin, {call.offset, *call.target_register}};
+    site = CallbackSite{i, *slot, scope, {call.offset, *call.target_register}};
   }
   return site;
 }
@@ -300,7 +307,9 @@ namespace {
 // the same SSA definitions and solved facts as the ABI stack projection.
 std::optional<Failure> ResolveSealedCalls(Flow& flow,
                                           const Target& target,
-                                          CallDomain domain, bool collect_partial) {
+                                          CallDomain domain, artifact::RecoveryEvidence* observation,
+                                          std::uint32_t guard_inputs) {
+  const bool collect_partial = observation != nullptr;
   const auto& roles = target.roles;
   if (!roles.Valid() || roles.size > 32)
     return Failure{0, "invalid_register_roles", Stage::kControl};
@@ -321,6 +330,16 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
         if (const auto entry = reads.At(i, RegisterFacts::Purpose::kEntryTarget))
           failure.call_origin = artifact::IndirectCallOrigin{
               static_cast<std::uint8_t>(op.left), static_cast<std::uint8_t>(*entry)};
+        else if (observation && guard_inputs && domain.fixed && reads.call_blocked_spills) {
+          // Different memory premise. Reuse the sealed CFG, never publish
+          // the hypothetical reads as ABI, address or control-flow facts.
+          domain.conditional_forwarding = true;
+          const auto conditional = ProveRegisterReads(flow, roles, domain);
+          const auto slot = conditional.At(i, RegisterFacts::Purpose::kFrameCallbackInput);
+          if (slot && *slot < 32 && (guard_inputs & (1u << *slot)))
+            observation->frame_callback_candidate = artifact::IndirectCallOrigin{
+                static_cast<std::uint8_t>(op.left), static_cast<std::uint8_t>(*slot)};
+        }
       }
       if (collect_partial && flow.calls.size() > 1) flow.sealed_reads.emplace(std::move(reads));
       return failure;
@@ -1539,7 +1558,9 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         const bool observing = evidence && &frame == &root;
         const auto failure = sealed
             ? ResolveSealedCalls(frame.flow, target_,
-                                 {start, std::holds_alternative<artifact::VirtualAddress>(base)}, observing)
+                                 {start, std::holds_alternative<artifact::VirtualAddress>(base)},
+                                 observing ? evidence : nullptr,
+                                 !fn.exceptions && !fn.fragmented_instructions ? inputs : 0)
             : detail::ProveRegisterTargets(frame.flow, start, base, fn.code, target_);
         if (failure) {
           if (observing)

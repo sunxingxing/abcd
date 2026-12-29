@@ -150,6 +150,11 @@ void ReplayLedger(const Tools& tools, const std::vector<quality::Translation>& c
     const auto& actions = post.at("guarded_dispatch");
     Require(actions.at("targets").size() == 3 && actions.at("invalid_return") == "incomplete_return",
             actions.dump());
+    if (lookup == code.end()) {
+      const auto& checked = functions.at("lookup").at("checked_return");
+      Require(actions.at("checked_dependencies") == Json::array({checked.at("entry")}), actions.dump());
+      out << cli_fixture::Read(directory / checked.at("path").get<string>()) << '\n';
+    }
     out << "#define ABCD_TEST_POST\nvoid recovered_post(DispatchState& s) {\n"
         << cli_fixture::Read(directory / actions.at("path").get<string>()) << "\n}\n"
         << "constexpr unsigned post_offset = " << actions.at("offset") << ";\n"
@@ -972,11 +977,20 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
         if (!call.contains("candidate_group")) continue;
         ++linked;
         const auto& group = row.at("callback_projection");
+        const bool conditional = row.contains("frame_callback_candidate");
         const bool prefix = !row.contains("indirect_call_origin");
+        if (conditional) {
+          const auto& hint = row.at("frame_callback_candidate");
+          Require(prefix && hint.at("requires_frame_preservation") && hint.at("diagnostic_only") &&
+                  hint.at("argument") == callbacks.at(name) &&
+                  hint.at("target_register") == call.at("target_register") &&
+                  hint.at("byte_offset") == call.at("byte_offset"), hint.dump());
+        }
         Require(call.at("candidate_group") == "callback_projection" &&
                 call.at("transfer_resolution") == "unknown" && group.at("exhaustive") == false &&
                 group.at("byte_offset") == call.at("byte_offset") &&
-                group.at("origin_scope") == (prefix ? "entry_prefix" : "abi_normal_paths"),
+                group.at("origin_scope") == (conditional ? "preserved_caller_frame" :
+                                             prefix ? "entry_prefix" : "abi_normal_paths"),
                 name + ": " + group.dump());
         if (row.contains("guarded_dispatch")) {
           const auto& guard = row.at("guarded_dispatch");
@@ -1022,7 +1036,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
   // A checked callback does not depend on a separate strict lookup body.
   if (ledger) ReplayLedger(tools, code, functions, dir);
   else if (level != "-O0") ReplayRoutes(tools, functions, dir);
-  if (ledger && level != "-O0")
+  if (ledger)
     Require(functions.at("post").at("guarded_trials_matched") == 5, "lost action dispatch");
   for (const auto* group : {&app.scalars, &app.actions, &app.readers})
     for (const auto& name : *group)
