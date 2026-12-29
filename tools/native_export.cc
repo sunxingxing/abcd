@@ -2426,7 +2426,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                         }
                         const bool tail = stop.kind == artifact::EntryStop::Kind::kJump &&
                             !reg.authenticated && reg.frame == artifact::ExitFrame::kRestored &&
-                            !f.exceptions && stops.size() == 1 && failure.offset == stop.offset &&
+                            // Other stops can be independent direct calls. The
+                            // backend must bind every reachable transfer before export.
+                            !f.exceptions && failure.offset == stop.offset &&
                             failure.reason == "unproven_register_target";
                         if (!window && !key->bias_alignment && key->stride == 8 &&
                             !callback_inputs.contains(entries.size()) &&

@@ -924,6 +924,9 @@ void ReplayTable(const Tools& tools, bool big, const string& output,
        << "void twice(State& s) {\n"
        << cli_fixture::Read(fs::path(output) / both.at("path").get<string>()) << "\n}\n"
        << "constexpr u64 jump_entry = " << rows.at("jump_table").at("va") << "ull;\n"
+       << "void split_table(State& s) {\n"
+       << cli_fixture::Read(fs::path(output) / rows.at("split_jump").at("guarded_dispatch")
+                            .at("path").get<string>()) << "\n}\n"
        << "void tail_table(State& s) {\n"
        << cli_fixture::Read(fs::path(output) / rows.at("jump_table").at("guarded_dispatch")
                             .at("path").get<string>()) << "\n}\n"
@@ -957,6 +960,22 @@ int main() {
     if (address == first || address == second) {
       if (s.stop != ~0u || s.x0 != (address == first ? 10 : 30)) return 52;
     } else if (s.stop != 16 || s.x0 != 16) return 53;
+    s.stop = ~0u;
+    s.accesses = 0;
+    s.x0 = 16;
+    s.x2 = 1;
+    split_table(s);
+    if (s.x30 != 30 || s.sp != 128 || s.x9 != address) return 54;
+    if (address == first || address == second) {
+      if (s.stop != ~0u || s.x0 != (address == first ? 10 : 30)) return 55;
+    } else if (s.stop != 16 || s.x0 != 16) return 56;
+    s.stop = ~0u;
+    s.accesses = 0;
+    s.x0 = 16;
+    s.x2 = 0;
+    s.x9 = 7;
+    split_table(s);
+    if (s.stop != ~0u || s.x0 != 10 || s.x30 != 30 || s.sp != 128 || s.x9 != 7) return 57;
     s.stop = ~0u;
     s.accesses = 0;
   }
@@ -1221,6 +1240,8 @@ void CallbackArguments(const Tools& tools, bool big) {
                              "ldr x9,[x8,x1,lsl #3]\nbr x9") +
       Function("jump_table", "adrp x8,table\nadd x8,x8,:lo12:table\nand x1,x1,#1\n"
                              "ldr x9,[x8,x1,lsl #3]\nbr x9") +
+      Function("split_jump", "cbz x2,1f\nadrp x8,table\nadd x8,x8,:lo12:table\n"
+                             "ldr x9,[x8,x1,lsl #3]\nbr x9\n1: b first_target") +
       Function("other_use", "adrp x7,table\nadd x7,x7,:lo12:table\nldr x9,[x7,x2,lsl #3]\nbr x9") +
       Function("invalid_use", "adrp x7,mixed\nadd x7,x7,:lo12:mixed\nldr x9,[x7,x2,lsl #3]\nbr x9") +
       ".data\n.balign 8\nslot: .quad second_target\n"
@@ -1291,13 +1312,13 @@ void CallbackArguments(const Tools& tools, bool big) {
           groups.at(group).at("exhaustive") == false &&
           !groups.at(load("invalid_use").at("dispatch_table").get<std::size_t>())
                .contains("initial_callback_table_va"), groups.dump());
-  for (const auto* name : {"call_table", "slot_zero", "jump_table", "other_use"}) {
+  for (const auto* name : {"call_table", "slot_zero", "jump_table", "split_jump", "other_use"}) {
     const auto& receiver = rows.at(name);
     Require(receiver.contains("guarded_dispatch") && receiver.contains("refused") &&
             !receiver.contains("source") && !receiver.contains("callback_projection"), receiver.dump());
     const auto& guard = receiver.at("guarded_dispatch");
     const auto& arms = guard.at("targets");
-    const bool is_tail = string(name) == "jump_table" || string(name) == "other_use";
+    const bool is_tail = string(name) == "jump_table" || string(name) == "split_jump" || string(name) == "other_use";
     Require(guard.value("tail", false) == is_tail && guard.at("dispatch_table") == group && guard.at("exhaustive") == false &&
             guard.at("unknown_target") == "incomplete_before" &&
             arms.size() == (string(name) == "slot_zero" ? 1 : 2) &&

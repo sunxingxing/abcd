@@ -1148,7 +1148,7 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   if (tail) {
     // Only the matched arm is a call. Decode into the private dispatch
     // projection, leaving the original jump and closed summary untouched.
-    if (!additional.empty() || tail->offset % 4) return {};
+    if (tail->offset % 4) return {};
     bool observed = false;
     const Decoder guarded = [&](std::uint32_t word, std::size_t offset) -> Decoded {
       auto decoded = target_.decode(word, offset);
@@ -1161,7 +1161,7 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
       return decoded;
     };
     if (DecodeFlow(fn.code, guarded, flow, *start, {}, fn.embedded_data) ||
-        !observed || !flow.calls.empty()) return {};
+        !observed) return {};
     flow.calls.push_back(tail->offset / 4);
     flow.has_register_targets = true;
   } else if (DecodeFlow(fn.code, target_.decode, flow, *start, {}, fn.embedded_data)) return {};
@@ -1180,19 +1180,22 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
     if (!view || view->inputs.operation.AuthenticatesTarget()) return {};
     // Direct tail calls have an independently resolved destination. They
     // forward completion after the ABI exit check, never resume locally.
-    if (!view->HasLocalContinuation() && !tail && !view->inputs.operation.PlainDirectCall()) return {};
+    if (!view->HasLocalContinuation() && !view->inputs.operation.PlainDirectCall() &&
+        (!tail || view->site.origin != tail->offset)) return {};
     const auto reg = view->inputs.TargetRegister();
     if (!reg) continue;
     if (*reg >= 32 || *reg == target_.roles.zero) return {};
     const auto it = std::ranges::lower_bound(additional, view->site.origin, {},
                                              &artifact::DispatchProposal::offset);
     if (it != additional.end() && it->offset == view->site.origin) {
-      if (*reg != it->target_register) return {};
+      // Auxiliary groups describe ordinary returns only. A proposal must
+      // never steal the designated tail and shift its targets to a BLR.
+      if (!view->HasLocalContinuation() || *reg != it->target_register) return {};
       auto& position = positions[it - additional.begin()];
       if (position != SIZE_MAX) return {};
       position = call;
     } else {
-      if (primary != SIZE_MAX) return {};
+      if (primary != SIZE_MAX || (tail && view->site.origin != tail->offset)) return {};
       primary = call;
     }
   }
@@ -1204,13 +1207,17 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   std::vector<std::size_t> dependencies;
   auto bind = [&](std::size_t site, std::span<const std::size_t> ids, auto& group)
       -> std::optional<GuardedCall> {
+    const auto& point = flow.graph[site];
+    const auto view = ProjectCall(point, site);
+    if (!view) return {};
+    const bool forwards = view->transfer == ir::CallTransfer::kTail;
     auto& targets = group.targets;
     // Slots are ordered observations, but guards match addresses. Resolve
     // ownership before folding duplicates, never choose between alias owners.
     for (const auto id : ids) {
       if (id == index || (!targets.empty() && targets.back().function == id)) continue;
       const auto* address = unique_entry(id);
-      if (!address || (tail && address->value >= start->value &&
+      if (!address || (forwards && address->value >= start->value &&
                        address->value - start->value < fn.code.size())) continue;
       targets.push_back({id, address->value});
     }
@@ -1233,16 +1240,14 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
     });
     targets.resize(accepted);
     if (targets.empty()) return {};
-    const auto& point = flow.graph[site];
-    const auto& op = *point.operation;
-    group.offset = point.Word(site) * 4;
+    const auto& op = view->inputs.operation;
+    group.offset = view->site.origin;
     group.target_register = op.left;
     group.on_match = describe(matched.OnMatch());
     if (!group.on_match.preserves_caller_frame) effects.external_write_sites.push_back({site});
     for (const auto& arm : targets)
       if (arm.checked_return) dependencies.push_back(arm.function);
-    return GuardedCall{&point, {site, group.offset}, op.left, op.value, {targets, matched.Evidence()},
-                       tail ? ir::CallTransfer::kTail : ir::CallTransfer::kOrdinary};
+    return GuardedCall{&point, view->site, op.left, op.value, {targets, matched.Evidence()}, view->transfer};
   };
   artifact::GuardedDispatch body{};
   body.tail = tail.has_value();

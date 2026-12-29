@@ -225,6 +225,40 @@ void CallViews() {
       CHECK(!index.RecoverDispatch(0, candidates, {}));
     }
 
+    {
+      // Save LR, call, restore LR, BR X3. Same target register at two
+      // different evaluation points does not imply the same dispatch.
+      constexpr std::uint8_t indirect[]{0xfd, 0x7b, 0xbf, 0xa9, 0x60, 0, 0x3f, 0xd6,
+                                        0xfd, 0x7b, 0xc1, 0xa8, 0x60, 0, 0x1f, 0xd6};
+      constexpr std::uint8_t direct[]{0xfd, 0x7b, 0xbf, 0xa9, 0x3f, 0, 0, 0x94,
+                                      0xfd, 0x7b, 0xc1, 0xa8, 0x60, 0, 0x1f, 0xd6};
+      constexpr std::uint8_t lost_link[]{0x60, 0, 0x3f, 0xd6, 0x60, 0, 0x1f, 0xd6};
+      const artifact::Function mixed_calls[]{
+          {artifact::VirtualAddress{0x1000}, artifact::Evidence::kDefinedFunction, "direct", direct, {}},
+          functions[1],
+          {artifact::VirtualAddress{0x1200}, artifact::Evidence::kDefinedFunction, "other", leaf, {}},
+          {artifact::VirtualAddress{0x1300}, artifact::Evidence::kDefinedFunction, "both", indirect, {}},
+          {artifact::VirtualAddress{0x1400}, artifact::Evidence::kDefinedFunction, "lost", lost_link, {}}};
+      const native::CallIndex index(mixed_calls, native::AddressModel::kFixed, target,
+                                    native::detail::Solve<abi::Aapcs64>);
+      const std::size_t first[]{1}, last[]{2};
+      using Boundary = artifact::RecoveryEvidence::JumpBoundary;
+      const Boundary tail{12, 3};
+      const artifact::DispatchProposal prior{4, 3, first}, swapped{12, 3, first}, entry{0, 3, first};
+      CHECK(!index.RecoverDispatch(3, last, {}, {}, tail));
+      CHECK(!index.RecoverDispatch(3, last, {}, {&swapped, 1}, tail));
+      CHECK(!index.RecoverDispatch(4, last, {}, {&entry, 1}, Boundary{4, 3}));
+      const auto single = index.RecoverDispatch(0, last, {}, {}, tail);
+      CHECK(single && single->tail && single->offset == 12 && single->targets.size() == 1 &&
+            single->targets[0].function == 2 && single->additional_sites.empty());
+      const auto both = index.RecoverDispatch(3, last, {}, {&prior, 1}, tail);
+      CHECK(both && both->tail && both->offset == 12 && both->targets.size() == 1 &&
+            both->targets[0].function == 2 && both->additional_sites.size() == 1 &&
+            both->additional_sites[0].offset == 4 && both->additional_sites[0].targets.size() == 1 &&
+            both->additional_sites[0].targets[0].function == 1 && both->stops.size() == 2);
+      CHECK(!index.RecoverDispatch(3, last, {}, {&prior, 1}));
+    }
+
     // A separate direct continuation (BL 0x1300) needs its own contract.
     // Reject an unbound BLR before solving any candidate. Repeated projections
     // solve the caller again but neither closed leaf.
