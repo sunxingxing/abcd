@@ -113,6 +113,7 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("offset_reader", "sub x3,x1,#16\nb address_leaf") +
       Function("unchanged_reader", "mov x3,x1\nb address_leaf") +
       Function("narrow_reader", "mov w3,w1\nb address_leaf") +
+      Function("copy_caller", "blr x4\nmov x1,#48\nmov x2,#96\nbl copy_fields\nret") +
       Function("copy_fields", "ldr w8,[x1]\nldr w9,[x1,#8]\nstr w8,[x2]\nstr w9,[x2,#8]\nret") +
       Function("other_width", "ldr w8,[x1]\nldr w9,[x1,#8]\nstr w8,[x2]\nstr x9,[x2,#8]\nret") +
       Function("other_offset", "ldr w8,[x1]\nldr w9,[x1,#8]\nstr w8,[x2]\nstr w9,[x2,#12]\nret") +
@@ -284,6 +285,12 @@ void ReadingControl(const Tools& tools, bool big) {
           !writer.contains("callee_derived_evidence") &&
           body("writer_caller").find("forwarded reg[3] (write)") != string::npos,
           writer.dump() + rows.at("writer_forward").dump());
+  const auto& copy_calls = rows.at("copy_caller").at("reading").at("calls");
+  Require(!copy_calls.front().contains("callee_record_interface") &&
+          copy_calls.back().at("callee_record_interface") == "record_interface" &&
+          !copy_calls.back().contains("entry_interface") &&
+          body("copy_caller").find("reg[1] (read) as InputRecord1, reg[2] (write) as InputRecord1") !=
+              string::npos, copy_calls.dump());
   for (auto name : {"copy_fields", "other_width", "other_offset"}) {
     const auto& row = rows.at(name);
     const auto source = cli_fixture::Read(fs::path(output) / row.at("source").get<string>());
@@ -291,12 +298,15 @@ void ReadingControl(const Tools& tools, bool big) {
     if (string(name) == "copy_fields") {
       const auto declaration = source.find("struct InputRecord1 {");
       Require(declaration != string::npos && declaration == source.rfind("struct InputRecord1 {") &&
-              source.find("const InputRecord1 record1{address1};") != string::npos &&
-              source.find("const InputRecord1 record2{address2};") != string::npos &&
+              row.at("record_interface").at("requires_register_state") == true &&
+              row.at("address_inputs").at(0).at("record_type_slot") == 1 &&
+              row.at("address_inputs").at(1).at("record_type_slot") == 1 &&
+              source.find("[](RegisterState& s, const InputRecord1 record1, const InputRecord1 record2)") != string::npos &&
+              source.find("apply_records(s, InputRecord1{address1}, InputRecord1{address2});") != string::npos &&
               source.find("record1.field_8.load_") < source.find("record2.field_0.store_") &&
               source.find("record2.field_8.store_") != string::npos, source);
     } else {
-      Require(source.find("InputRecord") == string::npos, source);
+      Require(!row.contains("record_interface") && source.find("InputRecord") == string::npos, source);
     }
   }
   const auto child = body("opaque");

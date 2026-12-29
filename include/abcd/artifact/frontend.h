@@ -475,6 +475,12 @@ struct MappingRequest {
   struct Origin { std::size_t function, offset; };
   std::optional<Origin> origin{};
 };
+// A typed computation still observes the full machine state. Slots share
+// only their field declaration. Neither a closed prototype nor a return ABI.
+struct RecordInterface {
+  struct Input { unsigned slot, type_slot; };
+  std::vector<Input> inputs;
+};
 struct Source {
   std::string text;
   std::size_t instructions;
@@ -565,6 +571,7 @@ struct Source {
   std::vector<ReloadedPointeeLayout> reloaded_pointee_layouts{};
   std::vector<CallPointeeLayout> call_pointee_layouts{};
   std::vector<MappingRequest> mapping_requests{};
+  std::shared_ptr<const RecordInterface> record_interface{};
 };
 using Result = std::variant<Source, Failure>;
 

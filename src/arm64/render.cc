@@ -1854,7 +1854,8 @@ void DeclareNested(string& body, string& values, const native::ControlLayout& pl
 
 // Only pure guest address arithmetic can move into the prologue. Keep all
 // loads, stores, privilege checks and writebacks at their original sites.
-void DeclareAddressViews(string& body, const native::ControlLayout& plan) {
+void DeclareAddressViews(string& body, const native::ControlLayout& plan,
+                         artifact::RecordInterface* parameters = nullptr) {
   if (plan.scalar_fields) {
     for (const auto& shape : plan.parameter_layouts) {
       if (!(plan.scalar_fields & (1u << shape.base))) continue;
@@ -1891,6 +1892,14 @@ void DeclareAddressViews(string& body, const native::ControlLayout& plan) {
   }
   if (plan.address_fields.empty()) return;
   const auto owners = plan.SharedRecordOwners();
+  // Only lift a complete group of fixed parameter views. Other projections
+  // keep their original independently verified entry and address bindings.
+  if (parameters) {
+    std::uint32_t shared = 0;
+    for (unsigned slot = 0; slot < owners.size(); ++slot)
+      if (owners[slot]) shared |= 1u << slot;
+    if (!shared || shared != plan.addresses.Registers()) parameters = nullptr;
+  }
   std::span<const artifact::AddressField> rest = plan.address_fields;
   std::span<const artifact::SubobjectLayout> children = plan.subobjects;
   while (!rest.empty()) {
@@ -1923,7 +1932,8 @@ void DeclareAddressViews(string& body, const native::ControlLayout& plan) {
     }
     if (owner) {
       if (!reuse) body += "  };\n";
-      body += "  const " + type + " record" + to_string(base) + "{" + InputAddress(base) + "};\n";
+      if (parameters) parameters->inputs.push_back({base, owner - 1});
+      else body += "  const " + type + " record" + to_string(base) + "{" + InputAddress(base) + "};\n";
     } else if (first.index.width) {
       body += "  };\n";
       body += DeclareArray(base, first.index.Stride(), type);
@@ -3964,6 +3974,7 @@ native::Result Render(const native::StructuredFunction& function) {
     }
   };
   // Typed memory helpers already receive these snapshots as parameters.
+  const bool plain_entry = body.empty();
   const bool memory_helper = computed_store || transformed_read;
   if (stateful.result_bits) {
     for (auto mask = plan.stateful.roles.addresses & plan.stateful.roles.indices &
@@ -3981,7 +3992,24 @@ native::Result Render(const native::StructuredFunction& function) {
       emit("  const u64 " + InputIndex(reg) + " = " + Reg(reg, 64) + ";\n");
     }
   }
-  DeclareAddressViews(body, plan);
+  artifact::RecordInterface records;
+  const bool lift_records = plain_entry && !state_view && !open && !cleanups && !cleanup_body &&
+      !memory_helper && !stateful.result_bits && !scalar.result_bits && !plan.scalars.extra_outputs &&
+      !plan.address_fields.empty() && !plan.index_inputs && !plan.scalar_fields && !plan.element_arrays &&
+      !plan.dispatch_return_checks && !plan.open_call_base;
+  DeclareAddressViews(body, plan, lift_records ? &records : nullptr);
+  if (!records.inputs.empty()) {
+    // A local, noncapturing computation has no access to adapter locals.
+    // Rebind raw address uses to the same immutable parameter snapshots.
+    body += "  const auto apply_records = [](RegisterState& s";
+    for (const auto& input : records.inputs)
+      body += ", const InputRecord" + to_string(input.type_slot) + " record" + to_string(input.slot);
+    body += ") {\n";
+    indent += 2;
+    for (const auto& input : records.inputs)
+      body += "    [[maybe_unused]] const u64 " + InputAddress(input.slot) + " = record" +
+              to_string(input.slot) + ".address;\n";
+  }
   for (const auto& layout : plan.joined_pointees)
     if (!layout.members.empty() && !layout.LeadingField()) body += DeclareRecord(JoinedType(layout), layout.members);
   for (const auto& layout : plan.reloaded_pointee_layouts)
@@ -4207,8 +4235,16 @@ native::Result Render(const native::StructuredFunction& function) {
               site.end += declarations.size();
             }
         }
+        if (!records.inputs.empty()) {
+          body += "  };\n  apply_records(s";
+          for (const auto& input : records.inputs)
+            body += ", InputRecord" + to_string(input.type_slot) + "{" + InputAddress(input.slot) + "}";
+          body += ");\n";
+        }
         Source source{std::move(body), count, cleanups ? cleanups->edges.size() : 0,
                       plan.scalars.interface_facts};
+        if (!records.inputs.empty())
+          source.record_interface = std::make_shared<const artifact::RecordInterface>(std::move(records));
         source.address_arrays = argument_arrays.entries;
         source.uses_local_address_array = argument_arrays.local;
         source.uses_field_base = argument_arrays.field_base;

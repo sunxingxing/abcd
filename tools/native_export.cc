@@ -14,6 +14,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <stdexcept>
 #include <system_error>
 #include <variant>
 #include <vector>
@@ -830,6 +831,10 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
           if (base.at("indexed").get<bool>()) out << "indexed ";
           out << (base.at("read").get<bool>() ? (base.at("write").get<bool>() ? "read/write" : "read")
                                               : "write") << ")";
+          if (group == &uses.local && base.contains("record_type_slot")) {
+            notes["callee_record_interface"] = "record_interface";
+            out << " as InputRecord" << base.at("record_type_slot").get<unsigned>();
+          }
           if (base.contains("members")) out << " " << base.at("members").size() << " fields";
           if (base.contains("strides_bytes"))
             for (const auto& stride : base.at("strides_bytes"))
@@ -1706,6 +1711,19 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             }
             DescribeLocalAddressUses(row, *source);
             DescribeMemoryEvidence(row, *source);
+            if (source->record_interface) {
+              // Bind types to the existing ordered address evidence. The state
+              // adapter remains mandatory, with no inferred return convention.
+              auto& bases = row.at("address_inputs");
+              const auto& inputs = source->record_interface->inputs;
+              if (bases.size() != inputs.size()) throw std::logic_error("record input count");
+              for (std::size_t i = 0; i < inputs.size(); ++i) {
+                if (bases.at(i).at("register") != inputs[i].slot)
+                  throw std::logic_error("record input order");
+                bases.at(i)["record_type_slot"] = inputs[i].type_slot;
+              }
+              row["record_interface"] = {{"requires_register_state", true}, {"inputs", "address_inputs"}};
+            }
             if (source->cleanup_calls) {
               row["cleanup_calls"] = source->cleanup_calls;
               row["unwind_contract"] = "phase2_resume_v1";

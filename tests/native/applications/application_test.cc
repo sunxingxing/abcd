@@ -951,7 +951,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
         const auto& call = calls.at(i);
         const auto& view = row.at("reading").at("calls").at(i);
         Require(!call.contains("callee_base_evidence") && !call.contains("callee_forwarded_evidence") &&
-                !call.contains("callee_derived_evidence") &&
+                !call.contains("callee_derived_evidence") && !call.contains("callee_record_interface") &&
                 !call.contains("entry_interface") && !call.contains("input_origins") &&
                 !call.contains("address_operands") &&
                 !call.contains("pre_transfer_values"),
@@ -969,6 +969,16 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
             !call.contains("conditional_transfer");
         const bool bases = exact && (entry->contains("address_inputs") ||
             (entry->contains("reading") && entry->at("reading").contains("entry_bases")));
+        const bool records = bases && entry->contains("record_interface");
+        Require(records == view.contains("callee_record_interface"), view.dump());
+        if (records) {
+          const auto& contract = entry->at(view.at("callee_record_interface").get<string>());
+          Require(contract.at("requires_register_state") == true &&
+                  contract.at("inputs") == "address_inputs" && !contract.contains("result_register"),
+                  contract.dump());
+          for (const auto& base : entry->at("address_inputs"))
+            Require(base.at("record_type_slot") <= base.at("register"), base.dump());
+        }
         const bool forwarded = exact && entry->contains("forwarded_address_inputs");
         const bool derived = exact && entry->contains("derived_address_inputs");
         Require(bases == view.contains("callee_base_evidence") &&
