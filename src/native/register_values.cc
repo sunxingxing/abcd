@@ -3311,6 +3311,15 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (observations && id > zero) {
         auto& group = web(id);
         group.repeated_base |= group.base_read;
+        // Both fields of a paired store use this single address observation.
+        // A later call can replace the base even if the first call used
+        // the same register. Keep the transfer itself indivisible.
+        if (origins && access.op == Op::kStore && access.PlainFieldPair() &&
+            access.memory.mode == AddressMode::kOffset) {
+          const auto writer = unique(components.Origin(id));
+          if (writer != absent && info[writer].auxiliary_response)
+            group.forwarded = true;
+        }
         // A cursor load consumes the response address before replacing
         // the same register. Keep the new value and the base distinct.
         group.overwritten_base |= info[id].auxiliary_response && access.ScalarOffsetRead() &&
@@ -3568,6 +3577,17 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
                                   !source.RegisterMove(roles_.zero);
           scaled_input = source.bits == 32 && (word_load || arithmetic);
         }
+      }
+      // A loop counter can have just one syntactic use. Its prior value
+      // drives the flags, while the updated value feeds the next iteration.
+      // Only a live, sealed Phi sharing storage with the write proves the
+      // recurrence. Unknown roots are pinned to machine state below.
+      if (origins && op.flags && op.immediate && UpdatesLeftOperand(op) &&
+          binding.left > zero && binding.destination > zero &&
+          info[binding.left].count && info[binding.left].connected &&
+          webs.Root(binding.left) == webs.Root(binding.destination)) {
+        auto& counter = web(binding.left);
+        if (counter.storage == Storage::kState) counter.storage = Storage::kMirrored;
       }
       // A transparent Phi can separate a guarded update from its call.
       // Follow the sealed origin, never the register number. A label may

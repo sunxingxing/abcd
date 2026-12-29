@@ -1726,6 +1726,7 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("offset_kill", "blr x4\nldr x8,[x1,#8]\nmov x24,x3\nadd x9,x8,x24\nldr w0,[x9,#12]\nret") +
       Function("callback_mixed", "cbz w2,1f\nblr x4\nb 2f\n1: mov x19,x5\n2: blr x19\nret") +
       Function("callback_replies", "blr x4\n1: ldr x1,[x20]\nldr x2,[x20,#8]\nblr x19\ncbnz w0,1b\nret") +
+      Function("counted_store", "ldr x7,[x21,#16]\nblr x3\nstp x4,x5,[x21]\nmov x10,x0\ncbz x10,2f\n1: subs x10,x10,#1\nstr w4,[x6],#4\nb.ne 1b\n2: ret") +
       Function("indexed_callback", "blr x5\nadd x24,x6,#32\n1: ldr x3,[x24,x7,lsl #3]\nudiv w9,w21,w8\nmsub w2,w9,w8,w21\nblr x3\nadd w21,w21,#97\ncbnz w0,1b\nret") +
       Function("indexed_bypass", "cbz w0,1f\nadd x24,x6,#32\n1: ldr x3,[x24,x7,lsl #3]\nblr x3\ncbnz w0,1b\nret") +
       Function("indexed_narrow", "add w24,w6,#32\n1: ldr x3,[x24,x7,lsl #3]\nblr x3\ncbnz w0,1b\nret") +
@@ -2912,6 +2913,58 @@ int main() {
           object.find("const u64 base_x19_after_call4 = s.x19;") != string::npos &&
           object.find("base_x19_after_call4 + 4ull") != string::npos, object);
   const auto slots = read_view("callback_slots");
+  const auto counted = read_view("counted_store");
+  Require(counted.find("x21_after_call2") != string::npos &&
+          counted.find("sub_flags(s, s.x10") == string::npos, counted);
+  Write("counted.cc", R"(
+using u32 = unsigned;
+using u64 = unsigned long long;
+static unsigned loads, pairs, writes, returns, mode;
+struct State {
+  u64 x0{}, x3{7}, x4{}, x5{}, x6{}, x7{}, x10{}, x21{32}, x30{8};
+  bool zero{};
+  template<unsigned Bits> u64 load_le(u64 at, bool stack, bool tagged) {
+    if (Bits != 64 || stack || !tagged || at != 48 || ++loads != 1) throw 1;
+    return 13;
+  }
+  template<unsigned Bits> void store_pair_le(u64 at, u64 a, u64 b, bool stack, bool tagged) {
+    if (Bits != 64 || stack || !tagged || at != 256 || a != 27 || b != 33 || ++pairs != 1) throw 2;
+    if (mode == 2) throw 3;
+  }
+  template<unsigned Bits> void store_le(u64 at, u64 word, bool stack, bool tagged) {
+    if (Bits != 32 || stack || !tagged || at != 64 + writes * 4 || word != 27 ||
+        x10 != 2 - writes || ++writes > 3) throw 4;
+    if (mode == 3 && writes == 2) throw 5;
+  }
+};
+void sub_flags(State& s, u64 a, u64 b) { s.zero = a == b; }
+State normal_return_of(u64 target, State s, unsigned site) {
+  if (target != 7 || site != 4 || s.x7 != 13 || s.x21 != 32) throw 6;
+  s.x0 = mode ? 3 : 0; s.x21 = 256; s.x4 = 27; s.x5 = 33; s.x6 = 64;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (target != 8 || s.x10 || s.x6 != 64 + writes * 4 || ++returns != 1) throw 7;
+}
+void run(State s) {
+  unsigned site;
+)" + counted + R"(
+}
+int main() {
+  for (; mode < 4; ++mode) {
+    loads = pairs = writes = returns = 0;
+    try { run({}); } catch (int e) {
+      if (returns || loads != 1 || pairs != 1) return 8;
+      if ((mode == 2 && e == 3 && !writes) || (mode == 3 && e == 5 && writes == 2)) continue;
+      return 9;
+    }
+    if (mode > 1 || returns != 1 || loads != 1 || pairs != 1 || writes != mode * 3) return 10;
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "counted.cc", "-o", "counted.o"});
+  RunChecked({compiler, "counted.o", "-o", "counted"});
+  RunChecked({"./counted"});
   const auto indexed_callback = read_view("indexed_callback");
   Require(indexed_callback.find("joined_x24_") != string::npos &&
           indexed_callback.find("u32(joined_x21_") != string::npos, indexed_callback);
