@@ -720,6 +720,7 @@ struct OpenPathEvidence {
   std::size_t packed_floating_sites = 0;
   std::size_t landing_checks = 0;
   std::size_t link_operations = 0;
+  std::size_t pointer_operations = 0;
   std::size_t terminal_traps = 0;
   std::size_t ordered_accesses = 0;
   std::size_t data_barriers = 0;

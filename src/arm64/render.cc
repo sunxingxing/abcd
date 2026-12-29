@@ -5043,6 +5043,22 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.op == Op::kPointerTransform) {
+      if (open && plan.open_call_base) {
+        if (const auto event = state_checks.Pointer(i)) {
+          const auto target = o.dst == kRegisters.zero ? string{} : Reg(o.dst, 64) + " = ";
+          const auto modifier = o.right_stack ? "s.sp" : Reg(o.right, 64);
+          const auto extra = Reg(o.extra, 64);
+          if (o.conditional_second_modifier) emit("  { const bool use_second = bool(s.pacm);\n");
+          const auto active = o.conditional_second_modifier ? "use_second" :
+                              o.extra == kRegisters.zero ? "false" : "true";
+          const auto second = o.conditional_second_modifier ? "(use_second ? " + extra + " : 0ull)" : extra;
+          emit("  " + target + "s.pointer_operation_at(" + OpenAddress(event->pc, rebased) +
+               ", " + Constant(event->word, 32) + ", u64(" + Reg(o.left, 64) + "), u64(" +
+               modifier + "), " + active + ", u64(" + second + "));\n");
+          if (o.conditional_second_modifier) emit("  }\n");
+          continue;
+        }
+      }
       emit("  " + PointerStatement(o) + "\n");
       continue;
     }

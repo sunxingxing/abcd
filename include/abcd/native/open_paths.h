@@ -83,7 +83,7 @@ struct OpenStep {
   std::uint8_t ordered_memory : 1 = 0;
   // Mutually exclusive terminal primitives. A generic state assignment
   // cannot witness an external event, even at the same physical PC.
-  enum class Boundary : std::uint8_t { kLocal, kInvoke, kTail, kLanding, kTrap, kSupervisor, kLink };
+  enum class Boundary : std::uint8_t { kLocal, kInvoke, kTail, kLanding, kTrap, kSupervisor, kLink, kPointer };
   Boundary boundary : 3 = Boundary::kLocal;
   std::uint8_t floating_checked : 1 = 0;
 
@@ -91,6 +91,7 @@ struct OpenStep {
     if (op.TransformsLink())
       return boundary == Boundary::kLink && op.link_modifier == LinkModifier::kStack &&
              (op.op == Op::kPointerTransform || op.op == Op::kReturn);
+    if (op.op == Op::kPointerTransform) return boundary == Boundary::kPointer;
     if (op.op == Op::kCall) return boundary == Boundary::kInvoke;
     if (op.op == Op::kTailCall) return boundary == Boundary::kTail;
     if (SynchronousTrap(op.op)) return boundary == Boundary::kTrap;
@@ -138,6 +139,8 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
       if (op.op == Op::kCall || op.op == Op::kTailCall) {
         update(result.requests);
         if (op.op == Op::kTailCall) update(result.tails);
+      } else if (step.boundary == kPointer) {
+        update(result.pointer_operations);
       } else if (step.boundary == kLink) {
         update(result.link_operations);
         if (op.op == Op::kReturn) update(result.returns);

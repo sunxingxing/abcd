@@ -508,6 +508,61 @@ class OpenStateChecks {
       steps_[site].floating_checked = vector_check && FloatingStep(op);
     }
   }
+  // A pointer transform is a local machine event, never a call. Match the
+  // operand roles independently of the decoder before recording its effect.
+  static bool MatchesPointer(std::uint32_t word, const native::Operation& op) {
+    using enum native::PointerAction;
+    constexpr auto zero = kRegisters.zero;
+    if (op.op != native::Op::kPointerTransform || op.TransformsLink() ||
+        op.bits != 64 || op.flags || op.register_target || op.left_stack ||
+        op.destination_stack || op.left > zero || op.right > zero || op.dst > zero)
+      return false;
+    const auto action = op.pointer_action;
+    const bool scratch = op.dst == 17 && op.left == 17 && op.right == 16 && !op.right_stack;
+    if (scratch && (word & 0xffffff3fu) == 0xd503211fu) {
+      constexpr native::PointerAction actions[]{
+          kSignCodeA, kSignCodeB, kAuthenticateCodeA, kAuthenticateCodeB};
+      return action == actions[(word >> 6) & 3] &&
+             op.extra == (op.conditional_second_modifier ? 15 : zero);
+    }
+    if (op.conditional_second_modifier) return false;
+    if (op.extra != zero) {
+      if (!scratch || op.extra != 15) return false;
+      switch (action) {
+        case kSignCodeA: return word == 0xdac18bfeu;
+        case kSignCodeB: return word == 0xdac18ffeu;
+        case kAuthenticateCodeA: return word == 0xdac1bbfeu;
+        case kAuthenticateCodeB: return word == 0xdac1bffeu;
+        default: return false;
+      }
+    }
+    if (action == kGenericCode)
+      return op.right_stack == (op.right == zero) &&
+             word == (0x9ac03000u | (op.right << 16) | (op.left << 5) | op.dst);
+    if (op.left != op.dst || (op.right_stack && op.right != zero)) return false;
+    if (action == kStripCode || action == kStripData) {
+      if (op.right_stack || op.right != zero) return false;
+      if (word == 0xd50320ffu) return action == kStripCode && op.dst == 30;
+      return word == ((action == kStripCode ? 0xdac143e0u : 0xdac147e0u) | op.dst);
+    }
+    constexpr native::PointerAction actions[]{
+        kSignCodeA, kSignCodeB, kSignDataA, kSignDataB,
+        kAuthenticateCodeA, kAuthenticateCodeB, kAuthenticateDataA, kAuthenticateDataB};
+    const auto code = (word >> 10) & 7u;
+    const auto no_modifier = op.right == zero && !op.right_stack;
+    return action == actions[code] &&
+           word == (0xdac10000u | (no_modifier ? 0x2000u : 0u) |
+                    (code << 10) | (op.right << 5) | op.dst);
+  }
+  struct PointerEvent { std::uint64_t pc; std::uint32_t word; };
+  std::optional<PointerEvent> Pointer(std::size_t site) {
+    if (!UnseenInstruction(site)) return {};
+    const auto word = Word(site);
+    if (!MatchesPointer(word, *graph_[site].operation) || !order_.Consume(site)) return {};
+    MarkLocal(site, false);
+    steps_[site].boundary = native::OpenStep::Boundary::kPointer;
+    return PointerEvent{*base_ + site * 4, word};
+  }
   // Stack link operations are opaque machine primitives. Match their
   // original encoding before exposing a request. A combined return never
   // commits a new link register and never resumes at the next word.

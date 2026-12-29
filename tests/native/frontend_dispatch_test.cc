@@ -5563,12 +5563,13 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
     Assemble(stem,
         Function("link_steps", "paciasp\nstr x30,[sp,#-16]!\nblr x3\nldr x30,[sp],#16\nautiasp\nret") +
         Function("combined_exit", "pacibsp\nstr x30,[sp,#-16]!\nblr x4\nldr x30,[sp],#16\nretab") +
+        Function("scratch_steps", "autia1716\nblr x17\nautib1716\n.inst 0xdac123ff\nxpaclri\nret") +
         Function("other_jump", "paciasp\nblr x3\nbr x7"), big, "armv8.3-a");
     RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared",
                 stem + ".o", "-o", stem + ".so"});
     const auto directory = stem + "-link";
     const auto linked_rows = Export(cli, stem + ".so", directory, 3, "arm64+pauth");
-    Require(linked_rows.size() == 3, linked_rows.dump());
+    Require(linked_rows.size() == 4, linked_rows.dump());
     for (const auto& row : linked_rows) {
       Require(!row.contains("source") && row.at("semantic_verification").at("strict") == false,
               row.dump());
@@ -5586,6 +5587,12 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
       Require(row.contains("reading") && row.contains("open_adapter") &&
               row.at("call_summary").at("open_control") == false, row.dump());
       const auto& proof = row.at("semantic_verification").at("call_boundary");
+      if (row.at("symbol") == "scratch_steps") {
+        Require(proof.at("local_exits").at("pointer_operations") == 4 &&
+                proof.at("normal_paths").at("return_sites") == 1 && proof.contains("modular_relation"),
+                proof.dump());
+        continue;
+      }
       Require(proof.at("local_exits").at("link_operations") == 2 &&
               proof.at("normal_paths").at("return_sites") == 1 && proof.contains("modular_relation"),
               proof.dump());
@@ -5607,7 +5614,17 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
       auto adapter = [&](const string& name) {
         return Read(fs::path(directory) / views.at(name).at("open_adapter").at("path").get<string>());
       };
+      const auto extended_dir = stem + "-extended";
+      string extended;
+      for (const auto& row : Export(cli, stem + ".so", extended_dir, 3, "arm64+pauth-lr")) {
+        if (row.at("symbol") != "scratch_steps") continue;
+        Require(row.at("semantic_verification").at("call_boundary").contains("modular_relation"),
+                row.dump());
+        extended = Read(fs::path(extended_dir) / row.at("open_adapter").at("path").get<string>());
+      }
+      Require(!extended.empty(), "missing conditional pointer adapter");
       Write("links.cc", "using u64 = unsigned long long; using u32 = unsigned;\n"
+            "constexpr u64 scratch = " + views.at("scratch_steps").at("va").dump() + "ull;\n"
             "constexpr u64 separate = " + views.at("link_steps").at("va").dump() +
             "ull, combined = " + views.at("combined_exit").at("va").dump() + "ull;\n" + R"(
 struct State {
@@ -5666,7 +5683,68 @@ void run(State& s,Env& env) {
 void terminal(State& s,Env& env) {
 )" + adapter("combined_exit") + R"(
 }
+struct Scratch {
+  u64 x15=15, x16=16, x17=17, x30=30;
+  struct Mode {
+    bool enabled=false;
+    unsigned reads=0;
+    explicit operator bool() { ++reads; return enabled; }
+  } pacm;
+  bool dynamic=false;
+  unsigned step=0, fault=0;
+  u64 pointer_operation_at(u64 pc,u32 word,u64 value,u64 modifier,bool active,u64 second) {
+    constexpr u32 words[]{0xd503219f,0,0xd50321df,0xdac123ff,0xd50320ff};
+    constexpr u64 inputs[]{17,0,77,0,99}, modifiers[]{16,0,66,0,0};
+    if (step>=5 || pc!=scratch+0x100000000ull+step*4 || word!=words[step] ||
+        value!=inputs[step] || modifier!=modifiers[step]) throw 40;
+    const bool expected=dynamic && step<3 && pacm.enabled;
+    if (active!=expected || second!=(expected?(step?55:15):0)) throw 44;
+    if (++step==fault) throw step;
+    return 100+step;
+  }
+};
+struct ScratchEnv {
+  u64 image_load_bias() { return 0x100000000ull; }
+  Env::Reply call_with_resume(Scratch& s,u64 pc,u64 target) {
+    if (s.step!=1 || pc!=scratch+image_load_bias()+4 || target!=101 || s.x30!=pc+4) throw 41;
+    ++s.step;
+    s.pacm.enabled=!s.pacm.enabled;
+    s.x15=55; s.x16=66; s.x17=77; s.x30=99;
+    return {true,pc+4};
+  }
+  void redirect(Scratch&,u64,u64) { throw 42; }
+  void return_to(Scratch& s,u64 target) {
+    if (s.step!=5 || s.x17!=103 || target!=105 || s.x30!=105) throw 43;
+    ++s.step;
+  }
+};
+void transform(Scratch& s,ScratchEnv& env) {
+)" + adapter("scratch_steps") + R"(
+}
+void conditional(Scratch& s,ScratchEnv& env) {
+)" + extended + R"(
+}
 int main() {
+  ScratchEnv machine;
+  for (unsigned enabled=0;enabled<2;++enabled) {
+    Scratch s;
+    s.dynamic=true;
+    s.pacm.enabled=enabled;
+    conditional(s,machine);
+    if (s.step!=6 || s.pacm.reads!=2) return 5;
+  }
+  for (unsigned stop=0;stop<=4;++stop) {
+    if (stop==2) continue;
+    Scratch s;
+    s.fault=stop;
+    try {
+      transform(s,machine);
+      if (stop || s.step!=6) return 3;
+    } catch (unsigned n) {
+      if (n!=stop || s.step!=stop || s.x17!=(stop==1?17:stop==3?77:103) ||
+          s.x30!=(stop==1?30:99)) return 4;
+    }
+  }
   Env env;
   for (unsigned form=0;form<2;++form) for (unsigned stop=0;stop<=5;++stop) {
     State s{env.image_load_bias()+(form?combined:separate)};

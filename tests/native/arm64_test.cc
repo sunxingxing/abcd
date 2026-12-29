@@ -833,6 +833,23 @@ void TestPointerRegisters() {
   const auto base = *arm64::SelectDecoder("arm64+pauth");
   const auto extended = *arm64::SelectDecoder("arm64+pauth-lr");
   CHECK(!arm64::SelectDecoder("arm64+pauth+pauth-lr"));
+  auto witness = [](unsigned word, native::Operation op) {
+    CHECK(arm64::OpenStateChecks::MatchesPointer(word, op));
+    for (unsigned bit = 0; bit < 32; ++bit)
+      CHECK(!arm64::OpenStateChecks::MatchesPointer(word ^ (1u << bit), op));
+    op.right_stack = !op.right_stack;
+    CHECK(!arm64::OpenStateChecks::MatchesPointer(word, op));
+    op.right_stack = !op.right_stack;
+    op.conditional_second_modifier = !op.conditional_second_modifier;
+    CHECK(!arm64::OpenStateChecks::MatchesPointer(word, op));
+    op.conditional_second_modifier = !op.conditional_second_modifier;
+    op.left ^= 1;
+    CHECK(!arm64::OpenStateChecks::MatchesPointer(word, op));
+  };
+  for (unsigned word : {0xd503211fu, 0xd503215fu, 0xd503219fu, 0xd50321dfu, 0xd50320ffu}) {
+    witness(word, std::get<native::Operation>(base(word, 0)));
+    witness(word, std::get<native::Operation>(extended(word, 0)));
+  }
   const auto check = [&](unsigned word, bool keyed, bool link = false) {
     const auto gate = link ? "requires_pauth_lr" : "requires_pauth";
     CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason == gate);
@@ -840,6 +857,7 @@ void TestPointerRegisters() {
     auto op = std::get<native::Operation>(extended(word, 0));
     CHECK(op.op == Op::kPointerTransform && op.bits == 64 && !op.flags);
     CHECK(!op.AccessesMemory() && op.UsesPointerKey() == keyed);
+    witness(word, op);
     const auto effects = native::ProjectEffects(op);
     CHECK(effects.Observable() && effects.Normal().other);
     CHECK(effects.abrupt == (keyed ? ir::Completion::kMayFault
@@ -1914,7 +1932,7 @@ void TestOpenControlReplay() {
       std::vector<std::uint8_t> bytes;
       std::vector<native::Point> points(words.size());
       std::size_t site = 0;
-      const auto decode = *arm64::SelectDecoder("arm64+bti");
+      const auto decode = *arm64::SelectDecoder("arm64+bti+pauth");
       for (auto word : words) {
         auto& point = points[site];
         point.operation = std::get<native::Operation>(decode(word, site * 4));
@@ -1945,6 +1963,9 @@ void TestOpenControlReplay() {
           checks.Record(i, &memory);
         } else if (op.op == Op::kBranchTargetIdentification) {
           CHECK(checks.Landing(i) == 4 * i);
+        } else if (op.op == Op::kPointerTransform) {
+          auto event = checks.Pointer(i);
+          CHECK(event && event->pc == 4 * i && !checks.Pointer(i));
         } else if (check_vectors && arm64::OpenStateChecks::NeedsVectorAccess(op)) {
           checks.Record(i, nullptr, 4 * i);
         } else checks.Record(i);
@@ -1966,6 +1987,13 @@ void TestOpenControlReplay() {
     CHECK(solve(loop, SIZE_MAX).requests == 1);
     const auto lost = solve(loop, 2);
     CHECK(lost.reachable == 5 && lost.matched == 1 && lost.requests == 0);
+    const auto scratch_loop = {0xd2800021u, 0xd503219fu, 0xd63f0220u, 0x91000421u,
+                               0xb5ffffa2u, 0xd65f03c0u};
+    const auto witnessed = solve(scratch_loop, SIZE_MAX);
+    CHECK(witnessed.Covers(1) && witnessed.pointer_operations == 1 && witnessed.interaction_closed);
+    const auto withdrawn = solve(scratch_loop, 3);
+    CHECK(withdrawn.matched == 1 && !withdrawn.requests && !withdrawn.pointer_operations &&
+          !withdrawn.interaction_closed);
     // Losing the backedge also revokes the pair load and the exit.
     const auto reload = {0xd2800021u, 0xd63f0060u, 0xa8c17bfdu, 0x8b0000c6u,
                          0xb5ffffa2u, 0xd65f03c0u};
