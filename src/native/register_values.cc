@@ -2084,12 +2084,9 @@ class RegisterValues {
       if (point.leader) block = static_cast<Id>(point.leader);
       const auto& op = *point.operation;
       visit(block, i, op);
-      const auto path = LocalPath(op.op);
-      ir::VisitNormalEdges(path, [&](Id ordinal, ir::FlowEdgeKind kind) {
-        if (kind == ir::FlowEdgeKind::kTaken)
-          Edge(block, ordinal, point.target);
-        else if (i + 1 < points.size() && points[i + 1].leader)
-          Edge(block, ordinal, i + 1);
+      point.VisitNormalSuccessors(i, [&](Id ordinal, ir::FlowEdgeKind kind, std::size_t next) {
+        if (kind == ir::FlowEdgeKind::kTaken || (next < points.size() && points[next].leader))
+          Edge(block, ordinal, next);
       });
     }
   }

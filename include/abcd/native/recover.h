@@ -1763,7 +1763,8 @@ class CallIndex {
   artifact::CallSummary DescribeCalls(std::size_t index, const Flow& flow, CallResolution resolution,
                                       artifact::RecoveryEvidence* prefix = nullptr,
                                       std::size_t refused_offset = SIZE_MAX,
-                                      std::uint32_t guard_inputs = 0) const;
+                                      std::uint32_t guard_inputs = 0,
+                                      std::span<const RegisterFacts::Read> report_only = {}) const;
   std::optional<artifact::EntryRegion> SolveEntry(
       Flow& flow, std::vector<artifact::EntryStop> stops, std::uint32_t target_registers) const;
   artifact::Bytes EntryBytes(std::size_t index) const;

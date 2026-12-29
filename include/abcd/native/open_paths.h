@@ -209,8 +209,8 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
   graph::PropagateValues(pending, merge, [](auto, auto offer) { offer(0, false); },
       [&](std::size_t id, auto offer) {
         const auto& point = graph[id];
-        ir::VisitNormalEdges(LocalPath(point.operation->op), [&](unsigned, ir::FlowEdgeKind edge) {
-          offer(edge == ir::FlowEdgeKind::kTaken ? point.target : id + 1, steps[id].state == kLost);
+        point.VisitNormalSuccessors(id, [&](unsigned, ir::FlowEdgeKind, std::size_t next) {
+          offer(next, steps[id].state == kLost);
         });
       });
   // A lost predecessor never recovers, including a late loop backedge.

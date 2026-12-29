@@ -1135,6 +1135,15 @@ struct Point {
     return op.op == Op::kCall && op.register_target && !op.symbolic_pc &&
            !op.relocated_call && !op.AuthenticatesTarget() && !op.TransformsLink();
   }
+  // Use dense projection indices. Keep edge occurrences distinct even
+  // when both arms meet immediately. Consumers validate their own domain.
+  template<class Visit>
+  void VisitNormalSuccessors(std::size_t site, Visit&& visit) const {
+    if (!operation) return;
+    ir::VisitNormalEdges(LocalPath(operation->op), [&](unsigned ordinal, ir::FlowEdgeKind kind) {
+      visit(ordinal, kind, kind == ir::FlowEdgeKind::kTaken ? target : site + 1);
+    });
+  }
   bool overlaps_data = false;
   std::size_t leader = 0;
   // Physical word index for compacted runs. Dense graphs use their index.

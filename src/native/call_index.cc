@@ -12,6 +12,7 @@
 #include "abcd/ir/exception_routes.h"
 #include "abcd/native/call_view.h"
 #include "abcd/native/recover.h"
+#include "../phase_arena.h"
 #include "cleanup_regions.h"
 #include "discovery.h"
 #include "integer_call.h"
@@ -379,7 +380,8 @@ namespace {
 std::optional<Failure> ResolveSealedCalls(Flow& flow,
                                           const Target& target,
                                           CallDomain domain, artifact::RecoveryEvidence* observation,
-                                          std::uint32_t guard_inputs) {
+                                          std::uint32_t guard_inputs,
+                                          std::vector<RegisterFacts::Read>& report_only) {
   const bool collect_partial = observation != nullptr;
   const auto& roles = target.roles;
   if (!roles.Valid() || roles.size > 32)
@@ -426,6 +428,8 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
   }
   if (flow.NeedsRegisterFacts() || copies || environment || (collect_partial && flow.calls.size() > 1))
     flow.sealed_reads.emplace(std::move(reads));
+  else if (collect_partial)
+    report_only = std::move(reads.reads);
   return {};
 }
 
@@ -1252,18 +1256,58 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   return body;
 }
 
+// A static site can be revisited after its own normal return. Conversely,
+// an invocation in a sibling arm need not precede this transfer. Project
+// only the normal continuation closure, never handler or transfer targets.
+static std::vector<bool> AfterResumption(const Flow& flow) {
+  std::vector<bool> reached(flow.graph.size());
+  PhaseArena scratch;
+  std::pmr::vector<std::size_t> work(&scratch);
+  const auto mark = [&](std::size_t site) {
+    if (site >= reached.size() || reached[site] || !flow.graph[site].operation) return;
+    reached[site] = true;
+    work.push_back(site);
+  };
+  for (const auto site : flow.calls) {
+    const auto view = ProjectCall(flow.graph[site], site);
+    if (view && view->HasLocalContinuation()) mark(site + 1);
+  }
+  if (flow.boundaries.environment_transfer) {
+    for (std::size_t i = 0; i < flow.graph.size(); ++i) {
+      const auto& op = flow.graph[i].operation;
+      if (op && op->EnvironmentTransfer() && ir::HasNext(LocalPath(op->op))) mark(i + 1);
+    }
+  }
+  while (!work.empty()) {
+    const auto site = work.back();
+    work.pop_back();
+    const auto& point = flow.graph[site];
+    point.VisitNormalSuccessors(site, [&](unsigned, ir::FlowEdgeKind, std::size_t next) {
+      mark(next);
+    });
+  }
+  return reached;
+}
+
 artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& flow,
                                                CallResolution resolution,
                                                artifact::RecoveryEvidence* prefix,
                                                std::size_t refused_offset,
-                                               std::uint32_t guard_inputs) const {
+                                               std::uint32_t guard_inputs,
+                                               std::span<const RegisterFacts::Read> report_only) const {
   const auto& fn = functions_[index];
   const auto* start = std::get_if<artifact::VirtualAddress>(&fn.start);
   const auto* section = std::get_if<artifact::SectionOffset>(&fn.start);
   auto fixup = fn.calls.begin();
   std::span<const RegisterFacts::Read> partial;
-  if (resolution == CallResolution::kPartial && flow.sealed_reads)
-    partial = flow.sealed_reads->reads;
+  std::vector<bool> resumed;
+  const auto after_resumption = [&](std::size_t site) -> bool {
+    if (resumed.empty()) resumed = AfterResumption(flow);
+    return resumed[site];
+  };
+  if (resolution == CallResolution::kPartial)
+    partial = flow.sealed_reads ? std::span<const RegisterFacts::Read>(flow.sealed_reads->reads)
+                                : report_only;
   const bool located = model_ != AddressModel::kSections && start && fn.calls.empty() &&
                        fn.code.size() <= UINT64_MAX - start->value;
   artifact::CallSummary result;
@@ -1389,7 +1433,7 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
         }
       }
       if (!call.address && !call.section_target) result.open_control = true;
-      else if (settled && !settled->local_constant) {
+      else if (settled && !settled->local_constant && after_resumption(i)) {
         // The sealed solve assumes ABI preservation across returning calls.
         // Keep the value for inspection only, never as a resolved entry.
         call.requires_preservation = true;
@@ -1659,9 +1703,13 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   CallFrame root{index};
   // An address discovered through a preserved register may outlive the
   // callee proof. Select its reporting scope only after the component closes.
-  auto report_scope = [&] {
-    return root.flow.sealed_reads && root.flow.calls.size() > 1
-               ? CallResolution::kPartial : CallResolution::kAddresses;
+  // A target-only projection cannot answer later ABI queries. When it
+  // was not reusable for analysis, expose its reads only after rejection.
+  std::vector<RegisterFacts::Read> report_only;
+  const auto rejected_summary = [&] {
+    const auto scope = root.flow.sealed_reads || !report_only.empty()
+        ? CallResolution::kPartial : CallResolution::kAddresses;
+    return DescribeCalls(index, root.flow, scope, nullptr, SIZE_MAX, 0, report_only);
   };
   auto* return_checks = checked ? &checked->registers : nullptr;
   root.effects.checked = checked;
@@ -1761,7 +1809,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         const auto failure = sealed
             ? ResolveSealedCalls(frame.flow, target_,
                                  {start, std::holds_alternative<artifact::VirtualAddress>(base)},
-                                 observing ? evidence : nullptr, guard_inputs)
+                                 observing ? evidence : nullptr, guard_inputs, report_only)
             : detail::ProveRegisterTargets(frame.flow, start, base, fn.code, target_);
         if (failure) {
           if (observing)
@@ -1775,7 +1823,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     const auto resolution = Resolve(id, frame.flow);
     if (resolution) {
       if (evidence && &frame == &root && !fn.fragmented_instructions)
-        evidence->summary = DescribeCalls(id, frame.flow, report_scope());
+        evidence->summary = rejected_summary();
       return resolution;
     }
     if (frame.effects.return_checks) {
@@ -2225,7 +2273,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     evidence->verification.local_abi_verified = root.effects.local_abi_verified;
     const bool refused = std::holds_alternative<Failure>(*output);
     if (!functions_[index].fragmented_instructions)
-      evidence->summary = DescribeCalls(index, root.flow, refused ? report_scope() : CallResolution::kBound);
+      evidence->summary = refused ? rejected_summary()
+                                  : DescribeCalls(index, root.flow, CallResolution::kBound);
     if (refused && (!evidence->summary.calls.empty() ||
                     std::get<Failure>(*output).stage == Stage::kCallingConvention))
       ReadControl(index, root.flow, *evidence);
