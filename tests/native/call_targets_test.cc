@@ -64,6 +64,8 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("dynamic_merge", "cbz w1,1f\nmov w2,#7\nb 2f\n1: mov w2,#9\n2: mov x0,#8\nblr x3\nret") +
       Function("loaded_inputs", "ldr w8,[sp,#12]\nmov w9,#7\nmul w0,w8,w9\nstr w2,[sp,#12]\n"
                "ldr x8,[sp,#16]\nadd x1,x8,#4\nmov x8,#9\nblr x3\nblr x4\nret") +
+      Function("slot_publish", "blr x4\nldr w8,[sp,#12]\nstr w1,[x2]\nstr w8,[sp,#8]\n"
+               "ldr w8,[sp,#12]\nsubs w8,w8,#1\nmov w9,#2\nudiv w8,w8,w9\nstr w8,[sp,#4]\nret") +
       Function("flags_input", "ldr w8,[x6]\nldr w9,[x7]\nsubs w2,w8,w9\nmov w0,#3\nblr x4\nret") +
       Function("flags_carry", "adcs x1,x8,x9\nmov w0,#3\nblr x4\nret") +
       Function("flags_mask", "ands w1,w8,w9\nmov w0,#3\nblr x4\nret") +
@@ -241,6 +243,14 @@ void ReadingControl(const Tools& tools, bool big) {
           expired.find("[opaque], s, site=+12);\n") != string::npos &&
           expired_calls.front().at("pre_transfer_values").size() == 2 &&
           !expired_calls.back().contains("pre_transfer_values"), expired);
+  const auto published = body("slot_publish");
+  Require(published.find("sp_plus_12_read2") != string::npos &&
+          published.find("sp_plus_12_read5") != string::npos &&
+          published.find("s.sp + 8ull, sp_plus_12_read2, true, false") <
+              published.find("sp_plus_12_read5") &&
+          published.find("value6 = sp_plus_12_read5 - 1u") != string::npos &&
+          published.find("value6 / 2u") != string::npos &&
+          published.find("s.sp + 4ull, unsigned_quotient8, true, false") != string::npos, published);
   const auto flags_input = body("flags_input");
   const auto& flags_edge = rows.at("flags_input").at("reading").at("calls").front();
   Require(flags_input.find("reg[0]:32=3u, reg[2]:32=value3") != string::npos &&

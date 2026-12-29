@@ -1782,6 +1782,7 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
                "ldur x8,[x6,#-4]\nblr x3\nret") +
       Function("interior", "ldr x6,[sp]\nstur w4,[x6,#-8]\nldur w8,[x6,#-8]\nblr x3\nret") +
       Function("flag_transfer", "subs w0,w8,w9\nadcs w1,w10,w11\nands w2,w12,w13\nblr x4\nret") +
+      Function("frame_copy", "blr x3\nldr w8,[sp,#12]\nstr w1,[x2]\nstr w8,[sp,#4]\nldr w8,[sp,#12]\nstr w8,[sp,#8]\nret") +
       Function("slot_copy", "blr x3\nldr w8,[sp,#12]\nstr w1,[x2]\nstr w8,[x4,#4]\nldr w8,[sp,#12]\nstr w8,[x4,#8]\nret") +
       Function("slot_clobber", "ldr w8,[sp,#12]\nblr x3\nstr w8,[x4,#4]\nret") +
       Function("slot_views", "str x0,[sp,#8]\nldr x8,[sp,#8]\nstr w1,[x8]\nblr x3\nldr x9,[sp,#8]\nldr w0,[x9,#4]\nret") +
@@ -3592,6 +3593,9 @@ int main() {
   RunChecked({compiler, "flag_transfer.o", "-o", "flag_transfer"});
   RunChecked({"./flag_transfer"});
 
+  const auto frame_copy = read_view("frame_copy");
+  Require(frame_copy.find("sp_plus_12_read2") != string::npos &&
+          frame_copy.find("sp_plus_12_read5") != string::npos, frame_copy);
   const auto slot_copy = read_view("slot_copy");
   Require(slot_copy.find("sp_plus_12_read2") != string::npos &&
           slot_copy.find("sp_plus_12_read5") != string::npos, slot_copy);
@@ -3606,16 +3610,17 @@ static bool fault;
 struct State {
   u64 sp=0,x1=99,x2=140,x3=7,x4=256,x8=0,x30=11;
   u32 slot=41;
+  bool frame=false;
   template<unsigned bits> u64 load_le(u64 at, bool stack, bool tagged) {
     if (bits != 32 || !stack || tagged || at != 140 || (step != 1 && step != 4)) throw 1;
     if (++step == 5 && fault) throw 7;
     return slot;
   }
   template<unsigned bits> void store_le(u64 at, u64 value, bool stack, bool tagged) {
-    if (bits != 32 || stack || !tagged) throw 2;
+    if (bits != 32 || stack == tagged || stack != (frame && step != 2)) throw 2;
     if (step == 2 && at == 140 && value == 99 && x8 == 41) slot = value;
-    else if (step == 3 && at == 260 && value == 41 && slot == 99) {}
-    else if (step == 5 && at == 264 && value == 99 && x8 == 99) {}
+    else if (step == 3 && at == (frame ? 132 : 260) && value == 41 && slot == 99) {}
+    else if (step == 5 && at == (frame ? 136 : 264) && value == 99 && x8 == 99) {}
     else throw 3;
     ++step;
   }
@@ -3632,13 +3637,24 @@ void run(State s) {
   unsigned site;
 )" + slot_copy + R"(
 }
+void run_frame(State s) {
+  unsigned site;
+)" + frame_copy + R"(
+}
 int main() {
-  run({});
-  if (step != 7) return 1;
-  step = 0;
-  fault = true;
-  try { run({}); } catch (int error) { return error != 7 || step != 5; }
-  return 2;
+  for (int variant = 0; variant != 2; ++variant) {
+    State s;
+    s.frame = variant != 0;
+    auto copy = s.frame ? run_frame : run;
+    step = 0;
+    fault = false;
+    copy(s);
+    if (step != 7) return 1;
+    step = 0;
+    fault = true;
+    try { copy(s); return 2; }
+    catch (int error) { if (error != 7 || step != 5) return 3; }
+  }
 }
 )");
   RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "slot_copy.cc", "-o", "slot_copy.o"});

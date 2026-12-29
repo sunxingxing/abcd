@@ -3393,6 +3393,15 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       value.queued = true;
       work.push_back(id);
     };
+    // A flag writer can also publish an integer definition. FlagOperands
+    // has already separated the two results. Never replay the instruction.
+    auto name_flag_result = [&](Id id, const ScalarBinding& binding) {
+      if (!can_initialize() || info[id].demand == Demand::kDead) return;
+      auto& result = web(id);
+      if (result.storage == Storage::kState) result.storage = Storage::kMirrored;
+      name_input(binding.left);
+      name_input(binding.right);
+    };
     auto name_operands = [&](const ScalarBinding& binding) {
       name_input(binding.left, true);
       name_input(binding.right, true);
@@ -3596,21 +3605,28 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           const auto& producer = *flow_.graph[info[binding.left].first].operation;
           if (source->call_result_bits) {
             response_store = !op.memory.stack && can_initialize();
-          } else if (producer.ScalarOffsetRead() && producer.memory.stack != op.memory.stack) {
-            // Preserve the observed value in either direction between
-            // a stack slot and a pointer. Never re-read it at the store:
-            // a write through another base may already alias the slot.
+          } else if (producer.ScalarOffsetRead()) {
+            // SSA identifies the value, independent of either address
+            // class. Even identical offsets can straddle an aliasing write.
             if (can_initialize()) name_input(binding.left);
-          } else if (!producer.flags && producer.GeneralData() && !producer.AccessesMemory()) {
+          } else if (producer.flags) {
+            name_flag_result(binding.left, *source);
+          } else if (producer.GeneralData() && !producer.AccessesMemory()) {
             // Trace the stored calculation to each actual read, including
             // a register overwritten by the calculation. No equality of
             // addresses or continuity of memory across calls is required.
             for (const Id input : {source->left, source->right, source->accumulator}) {
-              if (input <= zero || !direct_definition(input) ||
-                  !flow_.graph[info[input].first].operation->ScalarOffsetRead() ||
-                  !can_initialize()) continue;
-              name_input(input);
+              if (input <= zero) continue;
+              const auto* definition = direct_definition(input);
+              if (!definition) continue;
+              const auto& operand = *flow_.graph[info[input].first].operation;
+              if (!(operand.ScalarOffsetRead() || operand.flags) || !can_initialize()) continue;
+              if (operand.flags) name_flag_result(input, *definition);
+              else name_input(input);
               name_input(binding.left);
+              if (!producer.immediate && source->right > zero && direct_definition(source->right) &&
+                  flow_.graph[info[source->right].first].operation->op == Op::kConstant)
+                name_input(source->right);
             }
           }
         }
@@ -3657,15 +3673,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const auto& producer = *flow_.graph[value.first].operation;
       const auto& binding = plan[value.first];
       if (binding.destination != slot.definition) continue;
-      // FlagOperands already separated the integer definition from the
-      // effect on flags. Keep that definition at the instruction, never
-      // replay a flag writer as a pure expression at the transfer.
       if (producer.flags) {
-        if (!can_initialize()) continue;
-        auto& result = web(slot.definition);
-        if (result.storage == Storage::kState) result.storage = Storage::kMirrored;
-        name_input(binding.left);
-        name_input(binding.right);
+        name_flag_result(slot.definition, binding);
         continue;
       }
       if (!LocalInputs(producer, roles_)) continue;
