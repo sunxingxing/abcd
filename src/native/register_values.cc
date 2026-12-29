@@ -3552,11 +3552,12 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           }
         }
       }
-      // A single post-call comparison or address calculation can
-      // determine a loop's next access. Follow transparent joins, but
-      // never attribute a local overwrite or mixed Phi to one response.
-      if (scalar_seeds && op.bits == 64 && !op.immediate &&
-          ((op.flags && op.op == Op::kSub) || AddressSum(op))) {
+      // Unrolling can leave just one arithmetic use between normal
+      // returns. Keep the response full-width even for a word consumer.
+      // A mixed Phi or a local overwrite is not a unique response.
+      if (scalar_seeds && !op.immediate &&
+          ((op.bits == 64 && ((op.flags && op.op == Op::kSub) || AddressSum(op))) ||
+           (op.bits == 32 && op.GeneralData() && (op.op == Op::kAdd || op.op == Op::kSub)))) {
         for (const auto input : {binding.left, binding.right}) {
           if (input <= zero) continue;
           const auto source = unique(components.Origin(input));

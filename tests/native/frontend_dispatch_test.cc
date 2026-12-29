@@ -1671,6 +1671,8 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("feedback_skip", "1: mov w0,w3\nblr x5\ncbz w1,2f\nmov w3,w0\n2: lsr w6,w3,#8\nand w7,w3,#127\ncbnz w6,1b\nret") +
       Function("exit_cursor", "1: add x24,x2,#1\nblr x5\ncmp x24,x6\nb.ne 1b\nret") +
       Function("exit_overwrite", "1: add x24,x2,#1\nblr x5\nmov x24,x7\ncmp x24,x6\nb.ne 1b\nret") +
+      Function("word_chain", "mov w20,w2\n1: blr x5\nadd w0,w3,w20\nblr x5\nsub w0,w20,w3\ncbnz w0,1b\nret") +
+      Function("word_replace", "mov w20,w2\n1: blr x5\nmov w20,w7\nadd w0,w3,w20\nblr x5\nsub w0,w20,w3\ncbnz w0,1b\nret") +
       Function("scaled_loop", "ubfiz x24,x2,#2,#32\n1: add x0,x3,x24\nblr x5\ncbnz w0,1b\nret") +
       Function("vector_cycle", "ldr d8,[x2]\n1: str d8,[x4]\nblr x5\ncbnz w0,1b\nret") +
       Function("vector_replace", "ldr d8,[x2]\nblr x5\nblr x6\nstr d8,[x4]\nret") +
@@ -2560,16 +2562,34 @@ int main() { run({}); calls = 0; bypass = true; run({}); return exits != 2; }
   Require(cursor_overwrite.find("x24_after_call2") == string::npos, cursor_overwrite);
   const auto scaled_loop = read_view("scaled_loop");
   Require(scaled_loop.find("joined_x24_") != string::npos, scaled_loop);
+  const auto word_chain = read_view("word_chain");
+  Require(word_chain.find("x20_after_call2 = s.x20;") != string::npos &&
+          word_chain.find("u32(x20_after_call2)") != string::npos, word_chain);
+  const auto word_replace = read_view("word_replace");
+  Require(word_replace.find("x20_after_call2") == string::npos, word_replace);
   Write("exit_cursor.cc", R"(
 using u64 = unsigned long long;
 using u32 = unsigned;
 unsigned calls, exits, mode;
 struct State {
-  u64 x0{}, x2{0x100000004ull}, x3{7}, x5{13}, x6{0x100000005ull}, x7{}, x24{}, x30{17};
+  u64 x0{}, x2{0x100000004ull}, x3{7}, x5{13}, x6{0x100000005ull}, x7{}, x20{}, x24{}, x30{17};
   bool z{};
 };
 void sub_flags(State& s, u64 left, u64 right) { s.z = left == right; }
 State normal_return_of(u64 target, State s, unsigned site) {
+  if (mode >= 3) {
+    if (target != 13 || calls >= 4 || site != (calls % 2 ? (mode == 3 ? 12 : 16) : 4)) throw 5;
+    if (calls % 2 == 0) {
+      if (s.x20 != (calls ? 0x300000008ull : 4)) throw 6;
+      s.x20 = 0x200000009ull + calls;
+      s.x7 = 0x100000005ull;
+    } else {
+      if (s.x0 != (mode == 3 ? 15 + calls : 12)) throw 7;
+      s.x20 = calls == 1 ? 0x300000008ull : 0x300000007ull;
+    }
+    ++calls;
+    return s;
+  }
   if (target != 13 || calls >= 2 || site != (mode == 2 ? 8 : 4)) throw 1;
   if (mode == 2) {
     if (s.x0 != (calls ? 0x20000000aull : 23)) throw 2;
@@ -2585,7 +2605,8 @@ State normal_return_of(u64 target, State s, unsigned site) {
   return s;
 }
 void return_to(u64 target, State s) {
-  if (target != 17 || calls != 2 || (mode != 2 && (!s.z || s.x24 != s.x6))) throw 4;
+  if (target != 17 || calls != (mode >= 3 ? 4 : 2) || (mode < 2 && (!s.z || s.x24 != s.x6))) throw 4;
+  if (mode >= 3 && (s.x0 || s.x20 != 0x300000007ull)) throw 8;
   ++exits;
 }
 void run(State s) {
@@ -2594,13 +2615,17 @@ void run(State s) {
 )" + cursor_loop + R"(
   } else if (mode == 1) {
 )" + cursor_overwrite + R"(
-  } else {
+  } else if (mode == 2) {
 )" + scaled_loop + R"(
+  } else if (mode == 3) {
+)" + word_chain + R"(
+  } else {
+)" + word_replace + R"(
   }
 }
 int main() {
-  for (; mode < 3; ++mode) { calls = 0; run({}); }
-  return exits != 3;
+  for (; mode < 5; ++mode) { calls = 0; run({}); }
+  return exits != 5;
 }
 )");
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "exit_cursor.cc", "-o", "exit_cursor.o"});
