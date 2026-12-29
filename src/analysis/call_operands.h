@@ -33,10 +33,17 @@ class CallOperands {
       const SemanticInstruction& instruction);
   [[nodiscard]] std::uint32_t Count() const;
   [[nodiscard]] std::optional<InputOperand> At(std::uint32_t index) const;
+  [[nodiscard]] ir::TargetSource TargetKind() const {
+    return form_ == Form::kImplicit ? ir::TargetSource::kImplicit : ir::TargetSource::kIndirect;
+  }
+  static bool IsTarget(const InputOperand& operand) {
+    return operand.role == OperandRole::kCallee || operand.role == OperandRole::kConstructor;
+  }
+  [[nodiscard]] std::uint32_t UnitStrideSuffix() const;
   [[nodiscard]] ir::CallView<const CallOperands&, LanguagePhase> View(
       const SemanticInstruction& instruction) const & {
     return {{instruction.pc.value, instruction.origin.value_or(instruction.pc).value},
-            form_ == Form::kImplicit ? ir::TargetSource::kImplicit : ir::TargetSource::kIndirect,
+            TargetKind(),
             ir::CallTransfer::kOrdinary, *this, ProjectEffects(instruction.effects)};
   }
   ir::CallView<const CallOperands&, LanguagePhase> View(const SemanticInstruction&) const && = delete;
@@ -45,6 +52,7 @@ class CallOperands {
     kOrdinary, kReceiver, kConstructor, kImplicit, kApply, kSpread, kForward
   };
   CallOperands() = default;
+  std::uint32_t ArgumentStart() const;
   ScalarSlot target_ = Accumulator{};
   abc::RegisterId receiver_{};
   // A range stores only its first register. Fixed reads retain repetitions.

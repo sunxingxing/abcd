@@ -79,6 +79,11 @@ void FixedCalls() {
   Check(view.MatchReads(4, [](auto ordinal, const auto& read) { return ordinal == read.read_ordinal; }));
   Check(!view.MatchReads(3, [](auto, const auto&) { return true; }));
   Check(!view.MatchReads(4, [](auto ordinal, const auto&) { return ordinal != 2; }));
+  // A range on the observer side cannot hide a fixed repeated argument.
+  Check(!view.MatchWithUnitStrideSuffix(4, 3, [](auto i, const auto&) { return i != 3; }));
+  auto stale = view;
+  stale.source = ir::TargetSource::kImplicit;
+  Check(!stale.MatchReads(4, [](auto, const auto&) { return true; }));
   Check(!view.MatchWithUnitStrideSuffix(4, UINT32_MAX, [](auto, const auto&) { return true; }));
   Check(plan.At(0)->role == OperandRole::kCallee);
   Check(plan.At(1)->role == OperandRole::kReceiver);
@@ -149,6 +154,10 @@ void Ranges() {
   Check(wide.View(receiver).MatchWithUnitStrideSuffix(wide.Count(), kLargestEncodedRange,
       [&](auto i, const auto&) { return i == visits++; }));
   Check(visits == 3);
+  // Even if the observer includes the receiver in its contiguous range,
+  // the provider still has to validate the first argument separately.
+  Check(!wide.View(receiver).MatchWithUnitStrideSuffix(wide.Count(), wide.Count() - 1,
+      [](auto ordinal, const auto&) { return ordinal != 2; }));
   constexpr std::uint32_t kLastRead = std::uint32_t(kLargestEncodedRange) + 1;
   Check(wide.Count() == kLastRead + 1 &&
         wide.At(kLastRead)->read_ordinal == kLastRead);

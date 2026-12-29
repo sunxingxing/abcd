@@ -186,6 +186,11 @@ void CallViews() {
     return input.reg == 30 && !input.stack &&
            input.role == (ordinal ? Operand::Role::kModifier : Operand::Role::kTarget);
   }));
+  // The target and modifier are separate reads of the same register.
+  CHECK(!repeated->MatchWithUnitStrideSuffix(2, 2, [](auto i, Operand) { return !i; }));
+  auto stale_source = *repeated;
+  stale_source.source = ir::TargetSource::kDirect;
+  CHECK(!stale_source.MatchReads(2, [](auto, Operand) { return true; }));
   CHECK(!repeated->MatchReads(1, [](auto, auto) { return true; }));
   CHECK(!repeated->MatchReads(2, [](auto ordinal, Operand input) {
     return input.role == (ordinal ? Operand::Role::kTarget : Operand::Role::kModifier);

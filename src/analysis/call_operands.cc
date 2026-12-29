@@ -3,7 +3,6 @@
 
 #include "call_operands.h"
 
-#include <algorithm>
 #include <limits>
 
 namespace abcd::analysis {
@@ -28,6 +27,15 @@ bool ValidArguments(const std::variant<CallRegisters, CallRange>& arguments) {
 
 std::uint32_t CallOperands::Count() const { return count_; }
 
+std::uint32_t CallOperands::ArgumentStart() const {
+  return form_ == Form::kImplicit ? 0U :
+         form_ == Form::kReceiver ? kReceiverPrefix : kCalleeOperands;
+}
+
+std::uint32_t CallOperands::UnitStrideSuffix() const {
+  return range_ ? count_ - ArgumentStart() : 0;
+}
+
 std::optional<InputOperand> CallOperands::At(std::uint32_t index) const {
   if (index >= count_) return {};
   if (!index && form_ != Form::kImplicit) {
@@ -41,9 +49,7 @@ std::optional<InputOperand> CallOperands::At(std::uint32_t index) const {
     return InputOperand{OperandRole::kReceiver, receiver_, ReadPurpose::kOperand, index};
   if (form_ == Form::kApply)
     return InputOperand{OperandRole::kInput, Accumulator{}, ReadPurpose::kOperand, index};
-  const auto prefix = form_ == Form::kImplicit ? 0U :
-                      form_ == Form::kReceiver ? kReceiverPrefix : kCalleeOperands;
-  const auto offset = index - prefix;
+  const auto offset = index - ArgumentStart();
   const auto slot = range_ ? abc::RegisterId{arguments_[0].value + offset} : arguments_[offset];
   const auto role = form_ == Form::kSpread ? OperandRole::kInput : OperandRole::kArgument;
   return InputOperand{role, slot, ReadPurpose::kOperand, index};
@@ -53,9 +59,7 @@ std::variant<CallOperands, CallOperandError> CallOperands::Build(
     const SemanticInstruction& instruction) {
   using Error = CallOperandError;
   CallOperands plan;
-  std::uint32_t ranged_arguments = 0;
   const auto set_range = [&](abc::RegisterId first, std::uint16_t count) {
-    ranged_arguments = count;
     plan.arguments_[0] = first;
     plan.range_ = true;
     plan.count_ += count;
@@ -118,23 +122,13 @@ std::variant<CallOperands, CallOperandError> CallOperands::Build(
     return Error::kCount;
   if (!effect.write || !std::holds_alternative<Accumulator>(*effect.write)) return Error::kWrite;
   const auto call = plan.View(instruction);
-  const auto binding = call.Unresolved();
-  if (!count && binding.ReadsTarget()) return Error::kCount;
-  // A constructor or receiver may be inside the effect range. Fixed
-  // effect reads may also cover arguments. Only the common suffix has
-  // uniform argument roles and proven non-wrapping unit stride.
-  const auto suffix = std::min(ranged_arguments, count - effect.read_count);
   const auto matches = [&](std::uint32_t i, const InputOperand& expected) {
-    if (!i && binding.ReadsTarget() !=
-        (expected.role == OperandRole::kCallee || expected.role == OperandRole::kConstructor))
-      return false;
     if (i < effect.read_count) return SameSlot(effect.reads[i], expected.value);
     const auto* reg = std::get_if<abc::RegisterId>(&expected.value);
     return reg && reg->value == effect.range->first.value + (i - effect.read_count);
   };
-  const bool valid = ranged_arguments ? call.MatchWithUnitStrideSuffix(count, suffix, matches)
-                                      : call.MatchReads(count, matches);
-  if (!valid) return Error::kSlot;
+  if (!call.MatchWithUnitStrideSuffix(count, count - effect.read_count, matches))
+    return Error::kSlot;
   return plan;
 }
 

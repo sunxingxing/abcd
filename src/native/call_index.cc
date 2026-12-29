@@ -107,8 +107,8 @@ static std::optional<OpenTransfer> MatchTransfer(
   if (view->NormalControl() != LocalPath(op.op) || op.AuthenticatesTarget() ||
       op.relocated_call || (op.symbolic_pc && !image_relative)) return {};
   if (!view->MatchReads(call.target_register ? 1u : 0u, [&](auto, TransferOperand input) {
-        return input.role == TransferOperand::Role::kTarget && !input.stack &&
-               input.reg < roles.size && input.reg != roles.zero && call.target_register == input.reg;
+        return !input.stack && input.reg < roles.size && input.reg != roles.zero &&
+               call.target_register == input.reg;
       })) return {};
   OpenTransfer event{base + call.offset, {}, {}};
   if (call.target_register) {

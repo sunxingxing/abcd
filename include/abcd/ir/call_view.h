@@ -97,17 +97,24 @@ struct CallView {
     return MatchWithUnitStrideSuffix(count, 0, match);
   }
 
-  // The provider proves both suffixes have unit stride without wrap
-  // and uniform roles. Check every prefix occurrence and the first
-  // pair in that suffix. Equal starts then imply equal remaining reads.
+  // The observer proves its own non-wrapping range. The input provider
+  // independently limits the shortcut to a uniform argument suffix.
+  // Compare each prefix occurrence and the first pair in the overlap.
   template<class Match>
-  constexpr bool MatchWithUnitStrideSuffix(std::uint32_t count, std::uint32_t suffix,
+  constexpr bool MatchWithUnitStrideSuffix(std::uint32_t count, std::uint32_t observed_suffix,
                                             Match&& match) const {
-    if (count != inputs.Count() || suffix > count) return false;
+    if (count != inputs.Count() || observed_suffix > count || source != inputs.TargetKind())
+      return false;
+    const auto indirect = source == TargetSource::kIndirect;
+    if (indirect && !count) return false;
+    const auto available = observed_suffix ? inputs.UnitStrideSuffix() : 0u;
+    if (available > count - unsigned(indirect)) return false;
+    const auto suffix = observed_suffix < available ? observed_suffix : available;
     const auto checks = suffix ? count - suffix + 1 : count;
     for (std::uint32_t ordinal = 0; ordinal < checks; ++ordinal) {
       const auto operand = inputs.At(ordinal);
-      if (!operand || !match(ordinal, *operand)) return false;
+      if (!operand || inputs.IsTarget(*operand) != (indirect && ordinal == 0) ||
+          !match(ordinal, *operand)) return false;
     }
     return true;
   }

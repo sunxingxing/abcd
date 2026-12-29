@@ -20,6 +20,11 @@ struct TransferOperand {
 };
 struct TransferOperands {
   const Operation& operation;
+  ir::TargetSource TargetKind() const {
+    return operation.register_target ? ir::TargetSource::kIndirect : ir::TargetSource::kDirect;
+  }
+  static bool IsTarget(TransferOperand operand) { return operand.role == TransferOperand::Role::kTarget; }
+  static constexpr std::uint32_t UnitStrideSuffix() { return 0; }
   std::optional<unsigned> TargetRegister() const {
     if (!operation.register_target) return {};
     return operation.left;
@@ -49,7 +54,7 @@ inline std::optional<MachineCall> ProjectCall(const Point& point, std::size_t in
   // itself can only fault (e.g. target authentication), successful
   // dispatch can still enter a callee that unwinds or never returns.
   return MachineCall{{index, point.Word(index) * 4},
-                     op.register_target ? ir::TargetSource::kIndirect : ir::TargetSource::kDirect,
+                     TransferOperands{op}.TargetKind(),
                      op.op == Op::kTailCall ? ir::CallTransfer::kTail : ir::CallTransfer::kOrdinary,
                      {op}, {{op, false}, {op, true}, ir::Completion::kUnknown}};
 }
