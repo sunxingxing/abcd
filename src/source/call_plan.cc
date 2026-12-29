@@ -568,8 +568,9 @@ bool CanHost(const ValueProgram& graph, const EvaluationPlan& plan, OpId call,
 void CheckExplicitReceiverOperands(const ValueProgram& graph, OpId id) {
   const auto view = ProjectValueCall<ValueInvoke>(graph, id);
   Require(view && std::get<ValueInvoke>(graph.ops[id.value].operation).receiver == InvokeReceiver::kExplicit &&
-      view->MatchReads(graph.ops[id.value].use_count, [](std::uint32_t, const OperandUse& use) {
-        return use.purpose == ReadPurpose::kOperand;
+      view->MatchReads(graph.ops[id.value].use_count, [](std::uint32_t, const OperandUse&) {
+        // The projection checks each live occurrence, including its read purpose.
+        return true;
       }), Error::kBinding);
 }
 std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const ValueProgram& graph,

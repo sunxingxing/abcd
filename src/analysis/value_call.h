@@ -17,6 +17,9 @@ namespace abcd::analysis {
 struct ValueCallLayout {
   std::span<const OperandRole> prefix;
   std::uint32_t arguments;
+  // Forwarding has a single protocol input and no explicit arguments.
+  // Other constructor reads have the same role but carry ordinary values.
+  ReadPurpose purpose = ReadPurpose::kOperand;
 
   static constexpr std::array callee{OperandRole::kCallee};
   static constexpr std::array receiver{OperandRole::kCallee, OperandRole::kReceiver};
@@ -46,7 +49,7 @@ struct ValueCallLayout {
     if (op.source == SuperArgumentSource::kInvocationFrame) {
       if (op.arguments || op.cache_slot || op.callee != SuperCalleeSource::kInvocationFunction)
         return {};
-      return ValueCallLayout{constructor, 0};
+      return ValueCallLayout{constructor, 0, ReadPurpose::kProtocol};
     }
     if (op.source != SuperArgumentSource::kExplicit) return {};
     switch (op.callee) {
@@ -81,7 +84,7 @@ struct ValueCallInputs {
     const auto* op = std::get_if<OpId>(&use.owner);
     if (!op || *op != owner || use.life != ValueLife::kLive) return {};
     const auto expected = index < layout.prefix.size() ? layout.prefix[index] : OperandRole::kArgument;
-    if (use.role != expected) return {};
+    if (use.role != expected || use.purpose != layout.purpose) return {};
     return &use;
   }
 };

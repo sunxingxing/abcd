@@ -227,7 +227,7 @@ std::optional<EvaluationShape> DescribeEvaluation(const analysis::ValueOperation
         if constexpr (std::is_same_v<T, analysis::ValueSuperCall>) {
           // A valid accumulator target alone cannot authorize native super syntax.
           if (op.callee != analysis::SuperCalleeSource::kInvocationFunction) return {};
-          if (op.source == analysis::SuperArgumentSource::kInvocationFrame)
+          if (layout->purpose == analysis::ReadPurpose::kProtocol)
             shape.inputs = InputEvaluation::kInvocationConstructor;
         }
         shape.invocation_constructor = !layout->prefix.empty();

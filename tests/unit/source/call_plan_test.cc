@@ -72,6 +72,10 @@ void ValueCallProjection() {
     });
   };
   Check(matches());
+  // Equal values in separate occurrences still have independent purposes.
+  graph.uses.back().purpose = ReadPurpose::kProtocol;
+  Check(!matches());
+  graph.uses.back().purpose = ReadPurpose::kOperand;
   Check(!ProjectValueCall<ValueConstruct>(graph, call));
   std::swap(graph.uses[0].role, graph.uses[1].role);
   Check(!matches());
@@ -107,6 +111,22 @@ void ValueCallProjection() {
   graph.uses.back().role = Role::kArgument;
   const auto malformed = ProjectValueCall<ValueConstructApply>(graph, spread);
   Check(malformed && !malformed->MatchReads(2, read));
+
+  const auto forward = f.Add(ValueSuperCall{0, {}, SuperArgumentSource::kInvocationFrame}, true,
+      {{Role::kConstructor, ValueId{0}}});
+  const auto forwards = [&] {
+    const auto view = ProjectValueCall<ValueSuperCall>(graph, forward);
+    return view && view->MatchReads(1, read);
+  };
+  Check(!forwards());
+  graph.uses.back().purpose = ReadPurpose::kProtocol;
+  Check(forwards());
+  auto& parent_call = std::get<ValueSuperCall>(graph.ops[forward.value].operation);
+  parent_call.source = SuperArgumentSource::kExplicit;
+  parent_call.callee = SuperCalleeSource::kAccumulator;
+  Check(!forwards());
+  graph.uses.back().purpose = ReadPurpose::kOperand;
+  Check(forwards());
   Check(!DescribeEvaluation(ValueSuperCall{0, {}, SuperArgumentSource::kExplicit,
                                             SuperCalleeSource::kAccumulator}));
   Check(!DescribeEvaluation(ValueSuperCall{1, {}, SuperArgumentSource::kInvocationFrame}));
