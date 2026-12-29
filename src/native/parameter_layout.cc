@@ -1231,6 +1231,15 @@ static std::optional<AddressIndex> PhysicalIndex(const Operation& op, const Regi
                       op.right_extension.sign, op.subtract_offset ? 0 - step : step};
 }
 
+// A natural physical stride justifies one subscript at the use site.
+// It says nothing about the lifetime or element type of other accesses.
+static unsigned NaturalElementBytes(const Operation& op, const AddressIndex& index) {
+  if (op.memory.mode != AddressMode::kRegisterOffset || !op.PlainFieldTransfer() ||
+      op.displacement || op.subtract_offset || op.memory.discard_result || !index.width) return 0;
+  const auto bytes = op.memory.bits / 8;
+  return index.Stride() == bytes ? bytes : 0;
+}
+
 // Associate matching reads and writes with the same address recipe.
 // Never coalesce the memory operations themselves. An intervening store
 // through another base may still change the value or the pointer slot.
@@ -1355,11 +1364,8 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     return true;
   };
   auto element_bytes = [&](const Operation& op) -> unsigned {
-    if (op.memory.mode != AddressMode::kRegisterOffset || !op.PlainFieldTransfer() ||
-        op.displacement || op.subtract_offset || op.memory.discard_result) return 0;
     const auto index = PhysicalIndex(op, roles);
-    const auto bytes = op.memory.bits / 8;
-    return index && index->width && index->Stride() == bytes ? bytes : 0;
+    return index ? NaturalElementBytes(op, *index) : 0;
   };
   auto subscript = [&](ScalarBinding& access, const Operation& op) {
     access.reading_subscript = true;
@@ -1697,6 +1703,9 @@ void ProjectLocalAddressUses(
     const auto physical = PhysicalIndex(op, roles);
     if (!physical) continue;
     auto index = *physical;
+    // A mutable base or Phi may not resolve to one persistent object.
+    // Keep the per-use recipe even when origin resolution fails below.
+    bindings[site].local_subscript = NaturalElementBytes(op, index) != 0;
     auto root = definitions.Root(bindings[site].right, op.left);
     if (!root) continue;
     std::optional<std::size_t> index_offset;

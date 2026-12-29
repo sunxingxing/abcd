@@ -2178,7 +2178,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                        const native::StructuredFunction& function,
                        const native::AddressUse* use, std::size_t site, PairLoads& pairs,
                        OpenMemoryOrder* witness = nullptr, bool repeated_store = false,
-                       const native::PackedWord* packed = nullptr) {
+                       const native::PackedWord* packed = nullptr, bool* local_array = nullptr) {
   const auto& plan = function.layout;
   const auto& access = op.memory;
   if (access.Authenticated()) return AuthenticatedLoad(op, order);
@@ -2269,7 +2269,11 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   } else if (explicit_index) {
     const auto* pair_index = plan.reading_origins && (!binding || !binding->accumulator)
                                  ? plan.scalars.PairOperand(site, op.right) : nullptr;
-    auto raw = binding && binding->accumulator ? LocalRead(function, binding->accumulator, 64)
+    const bool local = local_array && binding && binding->local_subscript && !named && !slot &&
+                       !joined && !pointee && !record && !plan.reading_origins && !witness;
+    const bool narrow = local && op.right_extension.width == 32 && !op.right_extension.sign &&
+                        binding->accumulator;
+    auto raw = binding && binding->accumulator ? LocalRead(function, binding->accumulator, narrow ? 32 : 64)
                : pair_index ? PairValue(function, *pair_index, 64)
                : plan.stateful.Reads(site, op.right) ? EntryValue(plan, op.right, 64) : string{};
     if ((joined && joined->stride) || (pointee && pointee->stride && !index_offset)) {
@@ -2280,6 +2284,11 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       }
       adjusted += op.subtract_offset ? "[0ull - " : "[";
       adjusted += MemoryIndex(op, std::move(raw)) + "]";
+    } else if (local) {
+      // Sample both operands here, never hoist a changing base out of a loop.
+      *local_array = true;
+      if (!narrow) raw = MemoryIndex(op, std::move(raw));
+      adjusted = ArrayType(access.bits / 8) + "{" + adjusted + "}[" + raw + "]";
     } else {
       adjusted = IndexedAddress(op, std::move(adjusted), std::move(raw));
     }
@@ -5021,7 +5030,7 @@ native::Result Render(const native::StructuredFunction& function) {
         body += ");\n";
       }
       auto statement = MemoryStatement(o, order, point.Word(i) * 4, slot, function, use, i, pairs,
-                                       open ? &memory : nullptr, false, packed);
+                                       open ? &memory : nullptr, false, packed, &argument_arrays.local);
       if (o.op == Op::kStore && !plan.scalars.bindings.empty() && plan.scalars.bindings[i].frame_write_anchor)
         statement += " /* store" + to_string(i + 1) + " */";
       emit_statement(statement);

@@ -56,6 +56,23 @@ constexpr Example examples[] = {
   add sp,sp,#16
   ret
 )", false},
+    // Each iteration must sample the new base. W4 selects the preceding
+    // word via SXTW and W5 selects a following word via UXTW.
+    {"moving_base", R"(
+  add x3,x0,#8
+  mov w4,#-1
+  and w5,w1,#1
+  mov w6,#3
+1:
+  ldr w7,[x3,w4,sxtw #2]
+  add w7,w7,w1
+  str w7,[x3,w5,uxtw #2]
+  add x3,x3,#12
+  subs w6,w6,#1
+  b.ne 1b
+  mov w0,w7
+  ret
+)", true},
     {"update", R"(
   ldr x8,[x0]
   add x9,x8,x1
@@ -1395,6 +1412,12 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
     }
   }
   if (symbol.starts_with("load_")) CheckLoadWrites(symbol, source);
+  if (symbol == "moving_base") {
+    const auto read = source.text.find("s.load_le<32>(abcd::native::AddressArray<4>{");
+    const auto write = source.text.find("s.store_le<32>(abcd::native::AddressArray<4>{");
+    Require(source.uses_local_address_array && read < write && write != string::npos,
+            "lost changing base or signed subscript\n" + source.text);
+  }
   if (symbol == "update") {
     // One physical interval is a parameter observation, not a record view.
     const artifact::AddressMembers members{{0, 64, true, true, {.update = true}}};

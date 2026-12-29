@@ -11145,6 +11145,22 @@ void TestLoadedScalarArrays() {
   constexpr auto wide = 0xf94000a0u;     // LDR X0,[X5]
   constexpr auto word = 0xb94000a0u;     // LDR W0,[X5]
   constexpr auto ret = 0xd65f03c0u;
+  // A computed base need not identify a persistent pointee. Its current
+  // value still admits a natural subscript without publishing a layout.
+  constexpr auto advance = 0x8b020063u;  // ADD X3,X3,X2
+  const auto local = recover({pointer, advance, 0xb8645860u, ret});  // UXTW #2
+  CHECK(local.uses_local_address_array && local.pointee_layouts.empty() && !local.address_arrays);
+  CHECK(CompactMemoryText(local.text).find("AddressArray<4>{value2}[(u64(input4)&4294967295ull)]") !=
+        std::string::npos);
+  const auto negative = recover({pointer, advance, 0xb864d860u, ret});  // SXTW #2
+  CHECK(CompactMemoryText(negative.text).find("AddressArray<4>{value2}[u64(int(u64(input4)))]") !=
+        std::string::npos);
+  const auto store = recover({pointer, advance, 0xb8245861u, ret});
+  CHECK(CompactMemoryText(store.text).find("s.store_le<32>(abcd::native::AddressArray<4>{value2}[") !=
+        std::string::npos);
+  const auto unscaled = recover({pointer, advance, 0xb8644860u, ret});  // UXTW, byte offset
+  CHECK(!unscaled.uses_local_address_array && unscaled.text.find("AddressArray<") == std::string::npos);
+
   const auto direct = recover({pointer, indexed, ret});
   CHECK(direct.pointee_layouts.size() == 1 && direct.pointee_layouts.front().stride == 4);
   const auto body = CompactMemoryText(direct.text);

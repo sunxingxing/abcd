@@ -156,6 +156,8 @@ struct ScalarBinding {
   IntegerRole integer_role : 3 = IntegerRole::kUnknown;
   // This site alone decrements the same-width mutable loop counter.
   bool decrement : 1 = false;
+  // Per-access guest address arithmetic. Not an object or alias proof.
+  bool local_subscript : 1 = false;
   // One-based index in the finalized element layouts (at most eight
   // entry slots). A positive remaining offset identifies the enclosing
   // record. Only zero denotes the actual array base.
