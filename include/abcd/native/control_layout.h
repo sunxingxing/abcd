@@ -635,12 +635,8 @@ struct ReadingOrigins {
   std::vector<std::uint32_t> vector_refresh{};  // parallel to reading_calls when needed
   std::uint32_t entry_indices = 0;
   // One mask per log2 byte stride. Multiple widths may alias the same base.
-  std::array<std::uint32_t, 4> entry_arrays{};
-  struct EntryRecord {
-    unsigned reg;
-    artifact::AddressMembers members;
-  };
-  std::vector<EntryRecord> records{};
+  artifact::ReadingStrides entry_arrays{};
+  std::vector<artifact::ReadingRecord> records{};
   std::uint32_t record_bases = 0;
   // Entry-relative memory uses survive layout conflicts. These describe
   // observed operands only, never a complete set of function parameters.

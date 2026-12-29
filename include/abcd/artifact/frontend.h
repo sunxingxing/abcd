@@ -240,6 +240,13 @@ struct AddressMember {
   bool operator==(const AddressMember&) const = default;
 };
 using AddressMembers = std::vector<AddressMember>;
+
+// Observation views only. Adjacent offsets need not share an allocation.
+struct ReadingRecord {
+  unsigned reg;
+  AddressMembers members;
+};
+using ReadingStrides = std::array<std::uint32_t, 4>;  // register masks by log2 byte stride
 struct ParameterLayout {
   unsigned base;
   std::int64_t displacement;
@@ -843,6 +850,8 @@ struct RecoveryEvidence {
   std::vector<ReadingCallPosition> reading_positions;
   // Local normal-path observations, kept out of the callable contract.
   AddressInputs reading_bases{};
+  std::vector<ReadingRecord> reading_records{};
+  ReadingStrides reading_strides{};
   // Unexecuted transfers in the reading projection, never call sites.
   struct JumpBoundary {
     std::size_t offset;

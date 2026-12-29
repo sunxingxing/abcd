@@ -53,6 +53,9 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("before_base", "mov x0,x5\nbl open_base\nret") +
       Function("open_base", "ldr w7,[x0]\nstr w7,[x0,#4]\nblr x3\nret") +
       Function("after_base", "blr x2\nb open_base") +
+      Function("stride_base", "ldr w7,[x0,x1,lsl #2]\nstr x6,[x0,x2,lsl #3]\nblr x3\nret") +
+      Function("stride_caller", "blr x2\nb stride_base") +
+      Function("overlap_base", "ldr x7,[x0]\nstr w7,[x0,#4]\nblr x3\nret") +
       Function("replaced_base", "blr x3\nldr w7,[x0]\nstr w7,[x0,#4]\nret") +
       Function("mixed_base", "cbz x1,1f\nmov x0,x2\n1: ldr w7,[x0]\nstr w7,[x0,#4]\nblr x3\nret") +
       Function("opaque", "blr x1\nstr w0,[x2]\nret") +
@@ -155,14 +158,22 @@ void ReadingControl(const Tools& tools, bool big) {
   const auto& base = rows.at("open_base");
   Require(base.contains("refused") && !base.contains("source") &&
           base.at("reading").at("entry_bases") == Json::array({
-            {{"register", 0}, {"read", true}, {"write", true}, {"indexed", false}}}), base.dump());
+            {{"register", 0}, {"read", true}, {"write", true}, {"indexed", false},
+             {"members", Json::array({
+                 {{"displacement", 0}, {"bits", 32}, {"read", true}, {"write", false}},
+                 {{"displacement", 4}, {"bits", 32}, {"read", false}, {"write", true}}})}}}), base.dump());
+  const auto& overlap = rows.at("overlap_base").at("reading").at("entry_bases").front();
+  Require(!overlap.contains("members") && overlap.at("read") && overlap.at("write"), overlap.dump());
+  const auto& strides = rows.at("stride_base").at("reading").at("entry_bases").front();
+  Require(strides.at("strides_bytes") == Json::array({4, 8}) && !strides.contains("members") &&
+          body("stride_caller").find("stride 4B stride 8B") != string::npos, strides.dump());
   for (auto name : {"before_base", "after_base"}) {
     const auto& caller = rows.at(name);
     const auto& edge = caller.at("reading").at("calls").back();
     Require(edge.at("callee_base_evidence") == "reading.entry_bases" &&
             !edge.contains("entry_interface") &&
             !caller.at("call_summary").at("calls").back().contains("callee_base_evidence") &&
-            body(name).find("observed callee bases: reg[0] (read/write)") != string::npos, caller.dump());
+            body(name).find("observed callee bases: reg[0] (read/write) 2 fields") != string::npos, caller.dump());
   }
   for (auto name : {"replaced_base", "mixed_base"}) {
     const auto& row = rows.at(name);
