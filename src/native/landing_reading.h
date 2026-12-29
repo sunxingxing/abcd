@@ -65,8 +65,6 @@ std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> ReadLandings(
     if (Branch(op->op)) {
       const auto to = RelativeTarget(offset, op->displacement);
       if (to && !*to) return stop("branch_to_function_entry");
-      if (op->op != Op::kBranch && (!to || *to >= fn.code.size()))
-        return stop("conditional_outside");
     }
     if (offset + 4 == fn.code.size() && Branch(op->op) && ir::HasNext(LocalPath(op->op)))
       return stop("missing_conditional_fallthrough");
@@ -77,7 +75,15 @@ std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> ReadLandings(
   ReadingLimits limits{result.stops};
   for (auto offset : roots)
     if (ExtendFlow(fn.code, bounded, sparse, base, offset / 4, nullptr, &limits)) return {};
-  if (sparse.instructions <= result.stops.size()) return {};
+  // Taken-only boundaries keep the physical branch and its fallthrough.
+  // Use the source itself as a valid remapping slot until compaction ends.
+  auto physical_stops = result.stops.size();
+  for (const auto& stop : result.stops) {
+    if (!stop.taken_displacement) continue;
+    --physical_stops;
+    sparse.graph[stop.offset / 4].target = stop.offset / 4;
+  }
+  if (sparse.instructions <= physical_stops) return {};
 
   // Insert the entry selector once, outside the machine graph. A back edge
   // to an entry goes straight to its instruction, never through the selector.
@@ -103,7 +109,7 @@ std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> ReadLandings(
     point.target = sparse.graph[offset / 4].target;
     point.leader = i;
   }
-  result.instructions = sparse.instructions - result.stops.size();
+  result.instructions = sparse.instructions - physical_stops;
   if (limits.resume_outside) {
     // The physical successor of the last call may be outside the range.
     // Only a normal reply reaches this sentinel. It is never a branch target.
@@ -112,6 +118,10 @@ std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> ReadLandings(
     boundary.operation.emplace(Op::kRegionExit);
     result.stops.push_back({fn.code.size(), "end_of_range"});
   }
+  flow.leaders = sparse.leaders + roots.size();
+  for (const auto& stop : result.stops)
+    if (stop.taken_displacement)
+      AppendTakenBoundary(flow, sparse.graph[stop.offset / 4].target, stop);
   flow.instructions = sparse.instructions;
   flow.boundaries = sparse.boundaries;
   flow.has_exit = sparse.has_exit;

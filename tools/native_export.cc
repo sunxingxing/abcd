@@ -836,8 +836,13 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
         out << " [+" << range.begin << ", +" << range.end << ")";
       out << "\n";
     }
-    for (const auto& stop : handlers->stops)
-      out << "// Stop before +" << stop.offset << " (" << stop.reason << ")\n";
+    for (const auto& stop : handlers->stops) {
+      if (stop.taken_displacement)
+        out << "// Stop on taken edge at +" << stop.offset << " (displacement "
+            << *stop.taken_displacement << ")\n";
+      else
+        out << "// Stop before +" << stop.offset << " (" << stop.reason << ")\n";
+    }
     out << "candidate_handlers(landing, s) {\n" << handlers->text << "}\n";
   }
   out.close();
@@ -1581,8 +1586,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                               {"calls", Json::array()}, {"stops", Json::array()}};
                     for (const auto& range : handlers->shared_code)
                       region["shared_code"].push_back({{"begin", range.begin}, {"end", range.end}});
-                    for (const auto& stop : handlers->stops)
-                      region["stops"].push_back({{"byte_offset", stop.offset}, {"reason", stop.reason}});
+                    for (const auto& stop : handlers->stops) {
+                      Json item{{"byte_offset", stop.offset}, {"reason", stop.reason}};
+                      if (stop.taken_displacement) item["taken_displacement"] = *stop.taken_displacement;
+                      region["stops"].push_back(std::move(item));
+                    }
                     for (const auto& call : handlers->calls) {
                       Json item{{"byte_offset", call.offset}, {"tail", call.tail}};
                       if (call.target_register) item["target_register"] = *call.target_register;

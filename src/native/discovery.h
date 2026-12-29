@@ -16,6 +16,19 @@ inline std::optional<std::uint64_t> RelativeTarget(std::uint64_t pc,
   return delta < 0 ? pc - magnitude : pc + magnitude;
 }
 
+// Install a taken-only boundary after physical discovery and any implicit
+// fallthrough sentinel. The source index can be compacted, the PC cannot.
+inline void AppendTakenBoundary(Flow& flow, std::size_t source,
+    const artifact::RecoveryEvidence::InstructionBoundary& stop) {
+  flow.graph[source].target = flow.graph.size();
+  auto& boundary = flow.graph.emplace_back();
+  boundary.leader = flow.leaders++;
+  auto& exit = boundary.operation.emplace(Op::kRegionExit);
+  exit.immediate = true;
+  exit.value = stop.offset;
+  exit.displacement = *stop.taken_displacement;
+}
+
 // The execution window bounds addresses, not allocation. Map nodes keep
 // references to the current instruction stable across late edge expansion.
 class DiscoveryGraph {

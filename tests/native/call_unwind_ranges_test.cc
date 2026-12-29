@@ -103,6 +103,7 @@ string SiteProgram(const Site& site) {
   const string restore = pair ? "ldp x29,x30,[sp],#16\nret\n" : "ldr x30,[sp],#16\nret\n";
   program += restore + ".Lcleanup:\n";
   if (name == "indirect_last") program += "bl helper\n";
+  else if (name == "indirect_edges") program += "cbz x0,.+12\ncbnz x1,.-24\nbl helper\n";
   else if (name == "indirect_jump") program += "add x0,x0,#1\nbr x2\n";
   else program += restore;
   program += ".cfi_endproc\n.size _start,.-_start\n.type helper,%function\nhelper:\n";
@@ -365,6 +366,7 @@ void ExceptionSites(const Tools& tools, bool big) {
       {"indirect_overlap", {4, 4, 4, 0}, invalid},
       {"indirect_last", {4, 4, 16, 0}, invalid},
       {"indirect_jump", {4, 4, 16, 0}, invalid},
+      {"indirect_edges", {4, 4, 16, 0}, invalid},
       {"indirect_gap", {0, 4, 16, 0}, invalid},
       {"indirect_zero", {4, 4, 0, 0}, invalid},
       {"indirect_bad", {4, 4, 16}, invalid},
@@ -393,6 +395,23 @@ void ExceptionSites(const Tools& tools, bool big) {
       const bool separate = site.name != "indirect_bad" && site.name != "indirect_gap" &&
                             site.name != "indirect_zero";
       Require(boundary.contains("candidate_handlers") == separate, root->dump());
+      if (site.name == "indirect_edges") {
+        const auto& region = boundary.at("candidate_handlers");
+        const auto& stops = region.at("stops");
+        Require(region.at("instructions") == 3 && stops.size() == 3 &&
+                stops.at(0).at("byte_offset") == 16 && stops.at(0).at("taken_displacement") == 12 &&
+                stops.at(1).at("byte_offset") == 20 && stops.at(1).at("taken_displacement") == -24 &&
+                stops.at(2).at("byte_offset") == 28 && !stops.at(2).contains("taken_displacement") &&
+                region.at("calls").size() == 1 && region.at("calls").at(0).at("byte_offset") == 24,
+                root->dump());
+        const auto text = cli_fixture::Read(std::filesystem::path(path + "-out") /
+                                            view.at("path").get<string>());
+        const auto section = text.find("candidate_handlers(landing, s)");
+        Require(text.find("s.incomplete_taken_edge(16, 12)", section) != string::npos &&
+                text.find("s.incomplete_taken_edge(20, -24)", section) != string::npos &&
+                text.find("site=+24)", section) < text.find("s.incomplete_before(28)", section) &&
+                text.find("s.incomplete_before(28)", section) != string::npos, text);
+      }
       if (site.name == "indirect_last" || site.name == "indirect_jump") {
         const bool last = site.name == "indirect_last";
         const auto& region = boundary.at("candidate_handlers");

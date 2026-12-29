@@ -1523,17 +1523,9 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
           }
           // An external conditional edge is neither a call nor a normal
           // resume, even when both would reach the same physical address.
-          auto& graph = frame.flow.graph;
-          for (const auto& stop : limits->stops) {
-            if (!stop.taken_displacement) continue;
-            graph[stop.offset / 4].target = graph.size();
-            auto& boundary = graph.emplace_back();
-            boundary.leader = frame.flow.leaders++;
-            auto& exit = boundary.operation.emplace(Op::kRegionExit);
-            exit.immediate = true;
-            exit.value = stop.offset;
-            exit.displacement = *stop.taken_displacement;
-          }
+          for (const auto& stop : limits->stops)
+            if (stop.taken_displacement)
+              detail::AppendTakenBoundary(frame.flow, stop.offset / 4, stop);
         }
         return failure;
       }
