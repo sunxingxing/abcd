@@ -123,11 +123,7 @@ struct Flow : FlowStorage<std::vector<Point>> {
   // Query only after Resolve has bound the exact SSA target to a local
   // entry. The architectural target read and link write remain observable.
   bool BoundRegisterCall(const Point& point) const {
-    if (!point.target_observed || point.target == SIZE_MAX || has_register_jumps ||
-        has_authenticated_calls || !point.operation) return false;
-    const auto& op = *point.operation;
-    return op.op == Op::kCall && op.register_target && !op.symbolic_pc &&
-           !op.relocated_call && !op.AuthenticatesTarget() && !op.TransformsLink();
+    return !has_register_jumps && !has_authenticated_calls && point.HasBoundRegisterEntry();
   }
   bool BareDirectTail() const {
     return instructions == 1 && !graph.empty() && graph.front().operation &&

@@ -1127,6 +1127,14 @@ struct Point {
   Fixup fixup = Fixup::kNone;
   // During discovery operation.value holds the first observed register target.
   bool target_observed = false;
+  // Local shape on a sealed projection only. Binding alone supplies no
+  // effect guarantee, and observation before entry resolution is insufficient.
+  bool HasBoundRegisterEntry() const {
+    if (!target_observed || target == SIZE_MAX || !operation) return false;
+    const auto& op = *operation;
+    return op.op == Op::kCall && op.register_target && !op.symbolic_pc &&
+           !op.relocated_call && !op.AuthenticatesTarget() && !op.TransformsLink();
+  }
   bool overlaps_data = false;
   std::size_t leader = 0;
   // Physical word index for compacted runs. Dense graphs use their index.

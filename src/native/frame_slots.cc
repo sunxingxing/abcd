@@ -126,7 +126,8 @@ FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& role
     const auto& op = *graph[use.site].operation;
     // Every component containing a call row was rejected above. One
     // witness therefore suffices even for noncontiguous writes.
-    if (use.complete_call_footprint && op.op == Op::kCall && op.PlainDirectCall()) {
+    if (use.complete_call_footprint && op.op == Op::kCall &&
+        (op.PlainDirectCall() || graph[use.site].HasBoundRegisterEntry())) {
       plan.isolated_stores.push_back(use.site);
       continue;
     }

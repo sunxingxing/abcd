@@ -463,7 +463,7 @@ struct FrameAccess {
   ir::MemoryRange range;
   // The exact entry value stored at this site, never a slot-wide alias.
   std::optional<std::uint8_t> stored_input{};
-  // One witness per direct call, set only after all translated may-write
+  // One witness per sealed call, set only after all translated may-write
   // intervals have been submitted to this same frame plan.
   bool complete_call_footprint : 1 = false;
   // The ABI located this entire store in the active frame. Valid only

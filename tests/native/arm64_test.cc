@@ -10850,6 +10850,39 @@ void TestPrivateFrameIntegerUse() {
   plan_frame();
   calls[0].site = 0;
   CHECK(!known());
+
+  // Frame isolation is a local proof, independent of whole-frame preservation.
+  calls[0].site = 1;
+  calls[0].preserves_caller_frame = false;
+  auto bounded = [&](bool complete, bool overlap = false) {
+    native::FrameAccess spill{0, {-16, -12}};
+    spill.active_frame_store = store.displacement >= 0;
+    native::FrameAccess last{1, {-4, 0}};
+    last.complete_call_footprint = complete;
+    const auto start = overlap ? -13 : -12;
+    layout.frame = native::PlanFrameSlots(flow.graph, arm64::kRegisters,
+        {spill, {1, {start, -8}}, last, {2, {-16, -12}}});
+    return known();
+  };
+  CHECK(bounded(true));
+  call.register_target = true;
+  CHECK(!bounded(true));
+  auto& point = flow.graph[1];
+  point.target_observed = true;
+  point.target = SIZE_MAX;
+  CHECK(!bounded(true));
+  point.target = 7;
+  CHECK(bounded(true));
+  CHECK(!bounded(false));
+  CHECK(!bounded(true, true));
+  call.symbolic_pc = true;
+  CHECK(!bounded(true));
+  call.symbolic_pc = false;
+  call.relocated_call = true;
+  CHECK(!bounded(true));
+  call.relocated_call = false;
+  store.displacement = load.displacement = -4;
+  CHECK(!bounded(true));
 }
 
 void TestReorderedComparisonScope() {
