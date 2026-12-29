@@ -57,7 +57,9 @@ inline Rendering InspectText(string_view text, const Reload& reload, std::option
   const auto name = "loaded_address" + id;
   const auto type = "CallRecord" + id;
   const auto view = "pointee" + id;
-  const auto slot = "stack_" + to_string(-reload.entry_offset) + "_address";
+  const auto cell = "stack_" + to_string(-reload.entry_offset);
+  const auto slot = cell + "_address";
+  bool frame_cell = false;
   const auto raw = reload.offset ? "s.sp+" + to_string(reload.offset) + "ull" : string("s.sp");
   const auto declare = "constu64" + name + "=s.load_le<64>(";
   const auto reader = "read_" + to_string(reload.target) + "(s,";
@@ -86,6 +88,9 @@ inline Rendering InspectText(string_view text, const Reload& reload, std::option
       if (c != ' ' && c != '\t' && c != '\r') statement += c;
     if (statement == "constauto" + slot + "=s.sp-" + to_string(-reload.entry_offset) + "ull;")
       named_slot = true;
+    if (statement == "constabcd::native::GuestFrameSlot<64>" + cell +
+                     "{s.sp-" + to_string(-reload.entry_offset) + "ull};")
+      frame_cell = true;
     if (scalar && statement == declaration) {
       if (selected || written || result.declared) return {};
       selected = true;
@@ -113,9 +118,12 @@ inline Rendering InspectText(string_view text, const Reload& reload, std::option
     if (statement.starts_with("constu64loaded_address")) {
       if ((store_bits && !written) || result.declared ||
           (statement != declare + raw + ",true,false);" &&
-           !(named_slot && statement == declare + slot + ",true,false);"))) return {};
+           !(named_slot && statement == declare + slot + ",true,false);") &&
+           !(frame_cell && statement == "constu64" + name + "=" + cell + ".load_le(s);"))) return {};
       result.declared = true;
-    } else if ((written || result.declared) && !result.consumed && statement.find("s.load_le<64>(") != string::npos) {
+    } else if ((written || result.declared) && !result.consumed &&
+               (statement.find("s.load_le<64>(") != string::npos ||
+                (statement.find("stack_") != string::npos && statement.find(".load_le(s)") != string::npos))) {
       return {};
     }
     if (statement.find(reader) != string::npos || statement.find(effect) != string::npos) {

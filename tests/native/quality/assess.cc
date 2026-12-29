@@ -1264,7 +1264,10 @@ ChildDeclarations InspectGuestFields(Json& row, const Example& example, string_v
     --types;
     if (expected.empty()) --includes;
   }
-  if (!arguments.empty() && expected.empty() && !types && !records && !accesses &&
+  const bool frame_header = facts && std::ranges::any_of(facts->frame_slots, [](const auto& slot) {
+    return slot.stack_view;
+  }) && std::ranges::find(tokens, "GuestFrameSlot") != tokens.end();
+  if ((frame_header || !arguments.empty()) && expected.empty() && !types && !records && !accesses &&
       includes == 1 && prefix.starts_with(header) && array_includes == std::size_t(array_first))
     includes = 0;
   if (!expected.empty() || includes || types || records || accesses)
@@ -2133,7 +2136,7 @@ Json Lexical(string_view text, bool helper, std::vector<string_view>* read_calls
         ++(adapter ? wrapper : body).views;
       // A child declaration replaces an existing scalar local, even
       // though the guest address is initialized with braces.
-      if (depth && older == ">" && numbered(previous, "child"))
+      if (depth && older == ">" && (numbered(previous, "child") || numbered(previous, "stack_")))
         ++(adapter ? wrapper : body).declarations;
       // Named and anonymous record fields are never scalar locals. A
       // declaration of an instance has its type and variable before '{'.
@@ -2344,6 +2347,16 @@ void CheckAddressStepScoring() {
       "const u64 element8_address = abcd::native::AddressArray<16>{stack_24_value6}[u64(stack_28_value7)];"
       "const u64 member_8_address9 = element8_address + 8ull; return read_7(s, member_8_address9);}";
   check("element_arguments", {1, 1});
+  const auto consume = source.text.substr(reloads.size());
+  const auto cells = entry +
+      "const abcd::native::GuestFrameSlot<64> stack_24{s.sp-24ull};"
+      "const abcd::native::GuestFrameSlot<32> stack_28{s.sp-28ull};"
+      "stack_24.store_le(s,address0);stack_28.store_le(s,u32(index1));"
+      "const u64 stack_24_value6=stack_24.load_le(s);";
+  source.text = cells + "const u32 stack_28_value7=u32(stack_28.load_le(s));" + consume;
+  check("element_arguments", {1, 1});
+  source.text = cells + "const u32 stack_28_value7=u32(stack_24.load_le(s));" + consume;
+  check("element_arguments", {0, 1});
   source.text = reloads + element + member + invoke;
   check("element_arguments", {0, 1});
   source.text = entry + "const abcd::native::AddressArray<16> array0{address0};"

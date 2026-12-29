@@ -154,7 +154,10 @@ inline bool Rendered(const artifact::ReloadedPointeeLayout& layout,
   }
   for (const auto& [pc, token] : events) {
     if (observed.origins.contains(pc)) {
-      const auto load = text.find("loaded_address" + std::to_string(pc / 4 + 1) + "=s.load_le<64>(");
+      const auto definition = "loaded_address" + std::to_string(pc / 4 + 1) + "=";
+      const auto view = "stack_" + std::to_string(0ull - static_cast<std::uint64_t>(layout.displacement));
+      auto load = text.find(definition + view + ".load_le(s)");
+      if (load == text.npos) load = text.find(definition + "s.load_le<64>(");
       if (load == text.npos) return false;
       text.remove_prefix(load);
     }

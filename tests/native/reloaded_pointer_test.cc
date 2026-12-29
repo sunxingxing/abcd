@@ -15,6 +15,7 @@
 
 #include "abcd/abi/aapcs64.h"
 #include "abcd/arm64/decode.h"
+#include "abcd/native/guest_field.h"
 #include "abcd/native/recover.h"
 
 namespace {
@@ -27,6 +28,38 @@ using std::string;
 
 void Check(bool ok, std::source_location where = std::source_location::current()) {
   if (!ok) throw std::runtime_error("reloaded pointer check at line " + std::to_string(where.line()));
+}
+
+struct FrameState {
+  std::uint64_t sp = 64, bits = 0;
+  unsigned reads = 0;
+  template <unsigned Width>
+  void store_be(std::uint64_t address, std::uint64_t value, bool stack, bool tagged) {
+    Check(Width == 16 && address == 48 && stack && !tagged);
+    bits = value;
+  }
+  template <unsigned Width>
+  std::uint64_t load_be(std::uint64_t address, bool stack, bool tagged) {
+    Check(Width == 16 && address == 48 && stack && !tagged);
+    if (++reads == 3) throw std::out_of_range("guest fault");
+    return bits;
+  }
+};
+
+void CheckFrameCell() {
+  FrameState state;
+  const native::GuestFrameSlot<16> slot{state.sp - 16};
+  state.sp -= 32;
+  slot.store_be(state, 0x8001u);
+  Check(slot.load_signed_be<32>(state) == 0xffff8001u);
+  state.bits = 17;  // An intervening write through an alias.
+  Check(slot.load_be(state) == 17);
+  try {
+    (void)slot.load_be(state);
+    Check(false);
+  } catch (const std::out_of_range&) {
+    Check(state.reads == 3);
+  }
 }
 
 constexpr unsigned allocate = 0xd10043ff, release = 0x910043ff, ret = 0xd65f03c0;
@@ -81,7 +114,8 @@ void Layout(const Source& source, std::size_t index, std::size_t store, std::int
   Check(declared != string::npos && declared == text.rfind(declaration), where);
   for (auto definition : definitions) {
     const auto id = std::to_string(definition / 4 + 1);
-    const auto load = "constu64loaded_address" + id + "=s.load_le<64>(";
+    const auto load = "constu64loaded_address" + id + "=stack_" +
+                      std::to_string(-displacement) + ".load_le(s)";
     const auto instance = "const" + type + "pointee" + id + "{loaded_address" + id + "};";
     const auto loaded = text.find(load);
     const auto bound = text.find(instance);
@@ -128,10 +162,10 @@ void CheckPhysicalReads() {
   const auto& entry = source.parameter_layouts.front();
   Check(entry.base == 0 && entry.members && *entry.members == AddressMembers{total});
   const auto& text = source.text;
-  const auto saved = text.find("s.store_le<64>(stack_16_address,");
-  const auto loaded = text.find("loaded_address4=s.load_le<64>(stack_16_address,true,false)");
+  const auto saved = text.find("stack_16.store_le(s,");
+  const auto loaded = text.find("loaded_address4=stack_16.load_le(s)");
   const auto first = text.find("pointee4.field_0.load_le(s)");
-  const auto second = text.find("loaded_address6=s.load_le<64>(stack_16_address,true,false)");
+  const auto second = text.find("loaded_address6=stack_16.load_le(s)");
   const auto last = text.find("pointee6.field_8.load_le(s)");
   Check(saved < loaded && loaded < first && first < second && second < last && last != string::npos);
 
@@ -299,6 +333,7 @@ void CheckMemberBoundaries() {
 }  // namespace
 
 int main() try {
+  CheckFrameCell();
   CheckPhysicalReads();
   CheckSharedElements();
   CheckStoreIdentity();

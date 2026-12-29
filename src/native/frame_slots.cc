@@ -75,7 +75,7 @@ FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& role
     const auto range = accesses[first].range;
     const auto next = OverlapEnd<FrameAccess>(accesses, first);
     std::size_t loads = 0, stores = 0;
-    bool signed_reload = false;
+    bool signed_reload = false, stack_view = true;
     const auto bytes = static_cast<std::uint64_t>(range.end) - static_cast<std::uint64_t>(range.begin);
     bool valid = range.begin < range.end && range.end <= 0 &&
                  (bytes == 1 || bytes == 2 || bytes == 4 || bytes == 8);
@@ -83,6 +83,8 @@ FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& role
       const auto& use = accesses[i];
       const auto& op = *graph[use.site].operation;
       const auto& access = op.memory;
+      stack_view &= access.stack && !access.Writeback() && !access.Indexed() &&
+                    op.PlainScalarTransfer();
       if (use.range.begin != range.begin || use.range.end != range.end ||
           access.bits != bytes * 8 || access.Authenticated() || access.discard_result ||
           !candidate(op) || access.exclusive ||
@@ -98,10 +100,13 @@ FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& role
     }
     if (valid && loads && stores) {
       plan.signed_reload |= signed_reload;
-      if (loads > 1)
-        for (auto i = first; i < next; ++i)
-          accesses[i].repeated_load = graph[accesses[i].site].operation->op == Op::kLoad;
-      plan.slots.push_back({range.begin, static_cast<unsigned>(bytes) * 8, loads, stores});
+      // Share only the location and access policy, never the observed bits.
+      stack_view &= loads > 1;
+      for (auto i = first; i < next; ++i) {
+        accesses[i].repeated_load = loads > 1 && graph[accesses[i].site].operation->op == Op::kLoad;
+        accesses[i].stack_view = stack_view;
+      }
+      plan.slots.push_back({range.begin, static_cast<unsigned>(bytes) * 8, loads, stores, stack_view});
       // Partition only the processed prefix. Keep rejected rows in its
       // suffix until we know whether any origin can be tracked.
       if (kept != first)

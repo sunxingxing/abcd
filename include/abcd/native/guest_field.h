@@ -12,19 +12,22 @@ namespace abcd::native {
 // A field in guest memory, independent of the host object's byte layout.
 // A regular field captures its address. A stack view holds only the
 // displacement and samples the current SP at every access.
-template <unsigned Bits, bool StackRelative = false>
+// Captured frame cells use the stack access policy at an absolute guest
+// address. Changing SP never rebases a captured cell.
+template <unsigned Bits, bool StackRelative = false, bool StackAccess = StackRelative>
 struct GuestField {
   static_assert(Bits == 8 || Bits == 16 || Bits == 32 || Bits == 64);
+  static_assert(!StackRelative || StackAccess);
   static constexpr unsigned byte_width = Bits / 8;
   std::uint64_t address;
 
   template <class State>
   decltype(auto) load_le(State& state) const {
-    return state.template load_le<Bits>(Location(state), StackRelative, !StackRelative);
+    return state.template load_le<Bits>(Location(state), StackAccess, !StackAccess);
   }
   template <class State>
   decltype(auto) load_be(State& state) const {
-    return state.template load_be<Bits>(Location(state), StackRelative, !StackRelative);
+    return state.template load_be<Bits>(Location(state), StackAccess, !StackAccess);
   }
   template <unsigned ResultBits, class State>
   auto load_signed_le(State& state) const {
@@ -36,11 +39,11 @@ struct GuestField {
   }
   template <class State, class Value>
   void store_le(State& state, Value value) const {
-    state.template store_le<Bits>(Location(state), value, StackRelative, !StackRelative);
+    state.template store_le<Bits>(Location(state), value, StackAccess, !StackAccess);
   }
   template <class State, class Value>
   void store_be(State& state, Value value) const {
-    state.template store_be<Bits>(Location(state), value, StackRelative, !StackRelative);
+    state.template store_be<Bits>(Location(state), value, StackAccess, !StackAccess);
   }
 
  private:
@@ -62,6 +65,9 @@ struct GuestField {
 
 template <unsigned Bits>
 using GuestStackSlot = GuestField<Bits, true>;
+
+template <unsigned Bits>
+using GuestFrameSlot = GuestField<Bits, false, true>;
 
 // A word observed as a guest address. The caller still receives raw bits.
 using GuestAddressField = GuestField<64>;

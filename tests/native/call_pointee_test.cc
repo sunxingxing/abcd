@@ -406,9 +406,9 @@ void CheckReloads() {
     Argument(s, 0, 20, 28, word_reader, 3, code);
     Check(s.call_pointee_layouts.size() == 1);
     Shared(s, 0, {12, 20}, {0}, {code, total}, 8);
-    const auto first = s.text.find("loaded_address4=s.load_le<64>(stack_16_address,true,false)");
+    const auto first = s.text.find("loaded_address4=stack_16.load_le(s)");
     const auto read = s.text.find("pointee4.field_8.load_le(s)");
-    const auto second = s.text.find("loaded_address6=s.load_le<64>(stack_16_address,true,false)");
+    const auto second = s.text.find("loaded_address6=stack_16.load_le(s)");
     const auto call = s.text.find("read_1(s,pointee6.address)");
     Check(first < read && read < second && second < call && call != string::npos);
   });

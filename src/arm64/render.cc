@@ -2297,12 +2297,15 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   if (element_bits && ReloadAt(plan, pointee->definition)) element_bits = 0;
   const bool local_field = pointee && (!pointee->stride || (index_offset && !element_bits));
   const bool scalar_field = named && !slot && (plan.scalar_fields & (1u << input));
-  const bool typed = reading_field || field || local_field || record || element_bits || array || scalar_field ||
+  const bool frame_view = slot && slot->stack_view;
+  const bool typed = frame_view || reading_field || field || local_field || record || element_bits || array || scalar_field ||
                      joined || reading_element;
   const bool signed_field = typed && load && access.sign && access.bits < op.bits;
   string call;
   if (typed) {
-    if (joined) {
+    if (frame_view) {
+      call = StackName(slot->range.begin);
+    } else if (joined) {
       if (copied_element && joined->LeadingField()) {
         const auto& member = joined->members.front();
         call = FieldType(member.bits, member.uses.address) + "{" + base + "}";
@@ -3381,6 +3384,7 @@ string SourcePrelude(const Source& source) {
       std::ranges::any_of(source.pointee_layouts, [](const auto& layout) { return layout.stride; }))
     prelude += "#include \"abcd/native/address_array.h\"\n";
   if (source.scalar_arrays || source.strided_fields || source.scalar_fields || !source.address_fields.empty() ||
+      std::ranges::any_of(source.frame_slots, &artifact::FrameSlot::stack_view) ||
       !source.reloaded_pointee_layouts.empty() ||
       std::ranges::any_of(source.joined_pointees, [](const auto& view) { return !view.members.empty(); }) ||
       !source.call_pointee_layouts.empty() ||
@@ -3912,9 +3916,14 @@ native::Result Render(const native::StructuredFunction& function) {
       emit("  const u64 " + EntryIndexName(reg, 64) + " = " + Reg(reg, 64) + ";\n");
     }
   }
-  for (const auto& slot : plan.frame.slots)
-    emit("  const auto " + SlotAddress(slot.offset) + " = " +
-         Adjusted("s.sp", slot.offset) + ";\n");
+  for (const auto& slot : plan.frame.slots) {
+    const auto address = Adjusted("s.sp", slot.offset);
+    if (slot.stack_view)
+      emit("  const abcd::native::GuestFrameSlot<" + to_string(slot.bits) + "> " +
+           StackName(slot.offset) + "{" + address + "};\n");
+    else
+      emit("  const auto " + SlotAddress(slot.offset) + " = " + address + ";\n");
+  }
   for (const auto& read : plan.scalars.pair_reads) {
     if (read.declare_snapshot && plan.scalars.bindings[read.producer].capture_pair)
       emit("  u64 " + PairName(read.producer) + "[2];\n");

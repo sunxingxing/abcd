@@ -68,6 +68,7 @@ struct FrameSlot {
   std::int64_t offset;
   unsigned bits;
   std::size_t loads, stores;
+  bool stack_view = false;
 };
 // A use as an address at every observed memory-base read of the ABI slot.
 // This does not prove an object type, disjointness or a host pointer.

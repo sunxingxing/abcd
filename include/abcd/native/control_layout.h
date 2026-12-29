@@ -456,6 +456,8 @@ struct FrameAccess {
   bool active_frame_store : 1 = false;
   // Multiple loads of this exact, non-overlapping frame interval.
   bool repeated_load : 1 = false;
+  // Presentation only. The storage identity survives a may-write, the value does not.
+  bool stack_view : 1 = false;
   bool prior_read : 1 = false;
   // One-based store operand or earlier observation. The load can still fault.
   std::uint32_t reloaded_local = 0;

@@ -129,7 +129,7 @@ struct AddressExpression {
       return !child_path.empty() && rhs == child_path && base == entry_base && !reloaded_index &&
              (!expected.stride || entry_element_valid);
     };
-    std::map<string, string> saved;
+    std::map<string, string> saved, frame_widths;
     unsigned depth = 0, scopes = 0;
     std::size_t begin = 0;
     for (std::size_t i = 0; i < tokens.size(); ++i) {
@@ -175,6 +175,28 @@ struct AddressExpression {
       }
       if (outer_statements && scopes == 1 && !statement.empty()) outer_statements->push_back(statement);
       const auto text = Join(statement);
+      if (text.starts_with("constabcd::native::GuestFrameSlot<")) {
+        for (auto word : statement) {
+          if (!Numbered(word, "stack_")) continue;
+          const string name(word);
+          for (const string width : {"32", "64"})
+            if (text == "constabcd::native::GuestFrameSlot<" + width + ">" + name +
+                        "{s.sp-" + name.substr(6) + "ull}") frame_widths[name] = width;
+        }
+      }
+      if (statement.size() > 3 && statement[2] == "store_le" &&
+          frame_widths.contains(string(statement[0]))) {
+        const string name(statement[0]);
+        const auto key = name + "_address";
+        saved.erase(key);
+        for (const auto* value : {&base, &index}) {
+          if (frame_widths.at(name) != (value == &base ? "64" : "32")) continue;
+          const auto prefix = name + ".store_le(s,";
+          if (text == prefix + *value + ")" ||
+              (value == &index && text == prefix + "u32(" + *value + "))"))
+            saved[key] = local ? (value == &base ? entry_base : entry_index) : *value;
+        }
+      }
       if (text == "const" + type + array + "{" + base + "}") array_base = base;
       if (local) {
         if (text.find(array + "{") != string::npos) ++array_declarations;
@@ -250,14 +272,23 @@ struct AddressExpression {
         const bool wide = statement[1] == "u64";
         if (name.starts_with("stack_")) {
           const auto split = name.find("_value");
-          if (split == string::npos || !Numbered(Token(name).substr(split), "_value")) continue;
+          if (split == string::npos) continue;
+          const auto reread = name.find("_reread", split);
+          if (!Numbered(Token(name).substr(split, reread - split), "_value")) continue;
+          if (reread != string::npos &&
+              (!Numbered(Token(name).substr(reread), "_reread") ||
+               name.substr(0, reread) != (wide ? base : index))) continue;
           const auto address = name.substr(0, split) + "_address";
           const auto prior = saved.find(address);
           const string load = "s.load_le<" + string(wide ? "64" : "32") + ">(" + address;
           // Access through a frame register keeps the tagged general-base
           // flags. Both forms still require the exact named slot and width.
           auto loads = [&](const string& value) {
-            return value == load + ",true,false)" || value == load + ",false,true)";
+            const auto cell = name.substr(0, split);
+            const auto width = frame_widths.find(cell);
+            return value == load + ",true,false)" || value == load + ",false,true)" ||
+                   (width != frame_widths.end() && width->second == (wide ? "64" : "32") &&
+                    value == cell + ".load_le(s)");
           };
           if ((local || joined_arm) && prior != saved.end() && prior->second.empty()) continue;
           if (prior != saved.end() && wide && prior->second == (local ? entry_base : base) && loads(rhs))

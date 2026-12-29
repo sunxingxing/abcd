@@ -388,17 +388,20 @@ void CheckRendering(const string& name, const artifact::Source& source, const Sl
              read + field + ".address)"});
     Require(text.find("array0[index1]") == text.rfind("array0[index1]"), name + ": repeated index");
   } else if (name == "member_loop" || name == "member_chain") {
-    const string store = big ? "s.store_be<64>(stack_8_address," : "s.store_le<64>(stack_8_address,";
-    const string load = big ? "s.load_be<64>(stack_8_address," : "s.load_le<64>(stack_8_address,";
     const auto count = name == "member_loop" ? 1u : 2u;
+    const string store = count == 2 ? (big ? "stack_8.store_be(s," : "stack_8.store_le(s,")
+                                    : (big ? "s.store_be<64>(stack_8_address," : "s.store_le<64>(stack_8_address,");
+    const string load = count == 2 ? (big ? "stack_8.load_be(s)" : "stack_8.load_le(s)")
+                                   : (big ? "s.load_be<64>(stack_8_address," : "s.load_le<64>(stack_8_address,");
+    const string end = count == 2 ? ");" : ",";
     Require(source.frame_slots.size() == 1 && source.frame_slots.front().loads == count &&
                 source.frame_slots.front().stores == count, name + ": incorrect load or store count");
-    ordered({"constu64member_8_address2=", "+8ull;", store + "member_8_address2,",
+    ordered({"constu64member_8_address2=", "+8ull;", store + "member_8_address2" + end,
              "constu64member_8_address6=" + load, "s.x3=member_8_address6;",
              "s.x30=", read + "member_8_address6)"});
     if (count == 2)
-      ordered({store + "member_8_address2,", "constu64member_8_address4=" + load,
-               store + "member_8_address4,", "constu64member_8_address6=" + load});
+      ordered({store + "member_8_address2" + end, "constu64member_8_address4=" + load,
+               store + "member_8_address4" + end, "constu64member_8_address6=" + load});
   } else if (name == "replaced_member" || name == "copied_member" || name == "spilled_element") {
     const string store = big ? "s.store_be<64>(stack_8_address," : "s.store_le<64>(stack_8_address,";
     const string load = big ? "s.load_be<64>(stack_8_address," : "s.load_le<64>(stack_8_address,";

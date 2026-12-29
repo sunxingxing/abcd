@@ -1032,7 +1032,7 @@ void CheckForwardedInstances(const artifact::Source& source, bool reload) {
                                (reload ? "{stack_8_value3};" : "{address0};"));
   const auto publish_outer = text.find("s.x1=" + outer + ".address;");
   const auto second = text.find("constabcd::native::GuestSubobject<8,16>" + inner +
-                                (reload ? "{stack_8_value5};" : "{address0};"));
+                                (reload ? "{stack_8_value3_reread5};" : "{address0};"));
   const auto publish_inner = text.find("s.x0=" + inner + ".address;");
   const auto call = text.find("effect_" + std::to_string(target) + "(s," + inner +
                               ".address," + outer + ".address)");
@@ -1040,8 +1040,8 @@ void CheckForwardedInstances(const artifact::Source& source, bool reload) {
               publish_inner < call && call != string::npos && text.find("record0") == string::npos &&
               text.find("member_") == string::npos, "wrong child instance use\n" + source.text);
   if (reload) {
-    const auto load = text.find("stack_8_value3=s.load_le<64>(");
-    const auto next = text.find("stack_8_value5=s.load_le<64>(");
+    const auto load = text.find("stack_8_value3=stack_8.load_le(s);");
+    const auto next = text.find("stack_8_value3_reread5=stack_8.load_le(s);");
     Require(load < first && publish_outer < next && next < second,
             "child address moved across a stack read\n" + source.text);
   }
@@ -1353,7 +1353,7 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
   if (forwarding || symbol == "field_reload" || symbol == "field_other") {
     const auto fields = source.text.find("#include \"abcd/native/guest_field.h\"");
     Require(instance != string::npos && instance == source.text.rfind(instance_header) &&
-                (forwarding ? fields == string::npos : fields < instance) &&
+                (symbol == "forward_nested" ? fields == string::npos : fields < instance) &&
                 instance < source.text.find("abcd::native::GuestSubobject<"),
             symbol + ": wrong guest subobject header order");
     if (forwarding) return CheckForwardedInstances(source, symbol == "reload_nested");
