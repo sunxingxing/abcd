@@ -3532,7 +3532,8 @@ string ReturnCondition(string* text, native::ReturnChecks registers) {
 }  // namespace
 
 void DefineChecked(artifact::CheckedSource& checked, std::size_t index,
-                   artifact::EntryRegion::StopStatement stop) {
+                   artifact::EntryRegion::StopStatement stop,
+                   std::span<const artifact::DispatchStop> failures) {
   auto& source = checked.body;
   if (checked.incomplete_before)
     source.text.replace(stop.begin, stop.end - stop.begin, "  { completed = false; return; }\n");
@@ -3549,7 +3550,7 @@ void DefineChecked(artifact::CheckedSource& checked, std::size_t index,
   // All original returns leave this local body. There is no public
   // unchecked helper, and memory faults bypass the normal exit test.
   ScalarSyntax syntax{"const auto execute = [](RegisterState& s)", "execute(s)"};
-  if (!checked.dependencies.empty() || checked.incomplete_before) {
+  if (!checked.dependencies.empty() || checked.incomplete_before || checked.guarded_dispatch) {
     text += "  bool completed = true;\n";
     syntax.declaration = "const auto execute = [&](RegisterState& s)";
     condition = "completed && (" + condition + ")";
@@ -3564,10 +3565,29 @@ void DefineChecked(artifact::CheckedSource& checked, std::size_t index,
   for (std::string_view lines = source.text; !lines.empty();) {
     const auto end = lines.find('\n');
     text += "  ";
-    text.append(lines.substr(0, end));
+    auto line = lines.substr(0, end);
+    if (!failures.empty()) {
+      const auto offset = source.text.size() - lines.size();
+      if (failures.front().begin < offset + line.size()) {
+        const auto [begin, finish] = failures.front();
+        if (begin < offset || finish > offset + line.size()) {
+          source.text.clear();
+          return;
+        }
+        text.append(line.substr(0, begin - offset));
+        text += "void(completed = false)";
+        line.remove_prefix(finish - offset);
+        failures = failures.subspan(1);
+      }
+    }
+    text.append(line);
     text += '\n';
     if (end == std::string_view::npos) break;
     lines.remove_prefix(end + 1);
+  }
+  if (!failures.empty()) {
+    source.text.clear();
+    return;
   }
   source.text = text + "  };\n  " + commit + syntax.expression + ";\n  return " + condition + ";\n}\n";
 }
@@ -3703,7 +3723,7 @@ static void AppendReply(string& declarations, bool supervisor) {
 native::Result Render(const native::StructuredFunction& function) {
   using native::Transfer;
   native::PredicateCursor predicate_cursor(function, kRegisters);
-  const auto& [graph, plan, count, order, cleanups, cleanup_body, open, stop_statement] = function;
+  const auto& [graph, plan, count, order, cleanups, cleanup_body, open, stop_statement, dispatch_stops] = function;
   // Consume the requested protocol before resetting per-emission proofs.
   const bool supervisor_events = open && open->supervisor_events;
   // The input bytes are borrowed. Every proof belongs to this emission,
@@ -3934,11 +3954,25 @@ native::Result Render(const native::StructuredFunction& function) {
                          plan.scalar_calls.empty() && plan.loop_publications.empty()
                              ? open->code : artifact::Bytes{}, graph, plan.open_call_base, plan.ranges,
                              plan.open_image_function);
+  // Record failure expressions as they are emitted. The checked projection
+  // changes only their completion protocol, never the target or the guard.
+  const auto emit_failure = [&](const string& prefix, std::string_view failure) {
+    string line = prefix;
+    line.append(failure);
+    line += ";\n";
+    emit(line);
+    const auto end = body.size() - 2;
+    if (dispatch_stops) dispatch_stops->push_back({end - failure.size(), end});
+  };
+  constexpr std::string_view invalid_return = "s.incomplete_return()";
   string dispatch_condition;
   if (plan.transfer_checks && !plan.dispatch.empty()) {
     dispatch_condition = ReturnCondition(&body, plan.transfer_checks);
-    return_statement = "return (" + dispatch_condition + ") ? void() : s.incomplete_return();\n";
   }
+  const auto emit_return = [&](const string& prefix) {
+    if (dispatch_condition.empty()) emit(prefix + return_statement);
+    else emit_failure(prefix + "return (" + dispatch_condition + ") ? void() : ", invalid_return);
+  };
   const auto& stateful = plan.stateful.signature;
   if (stateful.result_bits) {
     if (plan.stateful.named_result || plan.stateful.joined_result) {
@@ -4266,6 +4300,11 @@ native::Result Render(const native::StructuredFunction& function) {
         }
         if (!declarations.empty()) {
           body.insert(prologue, declarations);
+          if (dispatch_stops)
+            for (auto& stop : *dispatch_stops) {
+              stop.begin += declarations.size();
+              stop.end += declarations.size();
+            }
           if (stop_statement && stop_statement->end && stop_statement->end != string::npos) {
             stop_statement->begin += declarations.size();
             stop_statement->end += declarations.size();
@@ -4552,12 +4591,12 @@ native::Result Render(const native::StructuredFunction& function) {
         enter_scope();
       } else if (step.transfer == Transfer::kReturn) {
         if (!plan.scalars.extra_outputs) {
-          emit(line + return_statement);
+          emit_return(line);
         } else {
           emit(line + "{\n");
           indent += 2;
           publish(0);
-          emit("  " + return_statement);
+          emit_return("  ");
           indent -= 2;
           emit("  }\n");
         }
@@ -4744,18 +4783,18 @@ native::Result Render(const native::StructuredFunction& function) {
                name + "(RegisterState&);\n");
           if (o.op == Op::kTailCall) {
             if (!dispatch_condition.empty())
-              emit("      if (!(" + dispatch_condition + ")) return s.incomplete_return();\n");
+              emit_failure("      if (!(" + dispatch_condition + ")) return ", invalid_return);
           } else {
             emit("      s.x30 = " + ProgramAddress(o, offset + 4) + ";\n");
           }
           if (target.checked_return)
-            emit("      if (!checked_" + name + "(s)) return s.incomplete_return();\n");
+            emit_failure("      if (!checked_" + name + "(s)) return ", invalid_return);
           else
             emit("      " + name + "(s);\n");
           emit(o.op == Op::kTailCall ? "      return;\n    }\n" : "      break;\n    }\n");
         }
         if (targets.NeedsFallback())
-          emit("    default: return s.incomplete_before(" + to_string(offset) + ");\n");
+          emit_failure("    default: return ", "s.incomplete_before(" + to_string(offset) + ")");
         emit("  }\n");
         continue;
       }
@@ -4765,7 +4804,7 @@ native::Result Render(const native::StructuredFunction& function) {
       // A tail transfer observes the restored link and stack before the
       // destination executes. A failed check must not run its side effects.
       if (o.op == Op::kTailCall && !dispatch_condition.empty())
-        emit("  if (!(" + dispatch_condition + ")) return s.incomplete_return();\n");
+        emit_failure("  if (!(" + dispatch_condition + ")) return ", invalid_return);
       if (o.relocated_call)
         emit(string(o.op == Op::kTailCall ? "  s.require_direct_jump("
                                           : "  s.require_direct_call(") +
@@ -4827,7 +4866,7 @@ native::Result Render(const native::StructuredFunction& function) {
           const auto prefix = forward ? "return " :
                               normal.commit ? Reg(normal.result_register, 64) + " = " : "";
           emit("  " + prefix + syntax.expression + ";\n");
-          if (!forward && o.op == Op::kTailCall) emit("  " + return_statement);
+          if (!forward && o.op == Op::kTailCall) emit_return("  ");
           continue;
         }
         if (access != plan.state_calls.end() && access->site == i &&
@@ -4841,7 +4880,7 @@ native::Result Render(const native::StructuredFunction& function) {
           const auto commit = forward ? "return " :
                               access->load_result ? Reg(*access->load_result, 64) + " = " : "";
           emit("  " + commit + syntax.expression + ";\n");
-          if (!forward && o.op == Op::kTailCall) emit("  " + return_statement);
+          if (!forward && o.op == Op::kTailCall) emit_return("  ");
           continue;
         }
       }
@@ -4873,9 +4912,8 @@ native::Result Render(const native::StructuredFunction& function) {
           emit("  if (!(" + ReturnCondition(nullptr, plan.transfer_checks) +
                ")) return void(completed = false);\n");
         begin_call("bool checked_" + name + "(RegisterState&)");
-        const auto stop = plan.dispatch.empty()
-            ? "return void(completed = false);" : "return s.incomplete_return();";
-        emit("  if (!checked_" + name + "(s)) " + stop + "\n");
+        emit_failure("  if (!checked_" + name + "(s)) return ",
+                     plan.dispatch.empty() ? "void(completed = false)" : invalid_return);
         if (o.op == Op::kTailCall) emit("  return;\n");
         continue;
       }
@@ -5099,7 +5137,7 @@ native::Result Render(const native::StructuredFunction& function) {
         emit("  return " + LinkStatement(o) + "\n");
       } else {
         emit("  " + LinkStatement(o) + "\n");
-        if (o.op == Op::kReturn) emit("  " + return_statement);
+        if (o.op == Op::kReturn) emit_return("  ");
       }
       continue;
     }
@@ -5110,7 +5148,7 @@ native::Result Render(const native::StructuredFunction& function) {
       else
         emit(publications);
       if (!plan.scalars.interface_facts.result_bits || plan.scalars.result_storage_bits)
-        emit("  " + return_statement);
+        emit_return("  ");
       continue;
     }
     if (o.ExecutionHint()) {

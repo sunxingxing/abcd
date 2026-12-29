@@ -2,6 +2,31 @@
 // SPDX-License-Identifier: Apache-2.0
 
 int main() {
+  // An indirect call nested in a direct callee. No edge means no target
+  // check. An unknown target on a taken edge must stop both continuations.
+  for (unsigned trial = 0; trial < 3; ++trial) {
+    RegisterState s;
+    s.sp = 16384;
+    s.x0 = 256;
+    s.x1 = 512;
+    s.x2 = 0;
+    s.x3 = trial ? 0 : costs[0];
+    s.store_le<64>(256, 768, false, true);
+    s.store_le<64>(264, 1024, false, true);
+    s.store_le<64>(512, 2048, false, true);
+    s.store_le<64>(520, 3072, false, true);
+    s.store_le<64>(528, 4096, false, true);
+    s.store_le<32>(540, 2, false, true);
+    s.store_le<32>(768, trial == 2 ? ~0u : 0u, false, true);
+    s.store_le<32>(772, ~0u, false, true);
+    s.store_le<32>(1024, 1, false, true);
+    s.store_le<32>(1028, 7, false, true);
+    s.store_le<32>(1036, ~0u, false, true);
+    if (run_paths(s) != (trial != 1)) return 11;
+    if (trial == 1 ? s.sp >= 16384 - 64 || s.x0 != 1024 : s.sp != 16384 || s.x30 != 30) return 12;
+    if (s.load_le<32>(4096, false, true) != 0 ||
+        s.load_le<32>(4100, false, true) != (trial ? ~0u : 7u)) return 13;
+  }
   for (unsigned trial = 0; trial < 5; ++trial) {
     CostState s;
     s.sp = 16384;

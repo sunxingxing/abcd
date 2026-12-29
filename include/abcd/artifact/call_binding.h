@@ -21,10 +21,16 @@ class CheckedContinuations {
     if (verification.closed && verification.environment_return_candidate)
       environment_.emplace(id, source.instructions);
   }
-  bool Finish(const Backend& backend, std::vector<std::size_t>& checked,
-              const std::function<bool(std::size_t, const CheckedSource&)>& emit) &&;
+  using Emit = std::function<bool(std::size_t, const CheckedSource&)>;
+  // Freeze exact dependencies before dispatch discovers its checked arms.
+  void AwaitDispatch(std::size_t id) { requests_[id].pending = 1; }
+  bool Prepare(const Backend&, std::vector<std::size_t>& checked, const Emit&);
+  bool Finish(const Backend&, std::vector<std::size_t>& checked, const Emit&,
+              std::span<const std::size_t> published) &&;
 
  private:
+  bool Drain(const Backend&, std::vector<std::size_t>&, const Emit&,
+             std::vector<std::size_t>&, std::size_t initial);
   struct Request {
     std::vector<std::size_t> callees;
     std::vector<std::size_t> users;

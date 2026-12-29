@@ -1682,6 +1682,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           row["checked_return"] = {{"path", path}, {"entry", "checked_" + id},
                                    {"registers", std::move(registers)}, {"stack_pointer", true},
                                    {"instructions", checked.body.instructions}};
+          if (checked.guarded_dispatch)
+            row["checked_return"]["requires_target_match"] = true;
           if (checked.incomplete_before)
             row["checked_return"]["incomplete_before"] = *checked.incomplete_before;
           if (checked.delegates_to_body)
@@ -2293,6 +2295,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               DescribeHandler(row, *f.exceptions, failure.offset);
             row["byte_offset"] = failure.offset;
             row["stage"] = static_cast<unsigned>(failure.stage);
+            if (failure.reason == "unproven_register_target")
+              continuations.AwaitDispatch(entries.size());
             // Keep the strict refusal and its accounting. An independently
             // checked return is never a strict dependency of another body.
             if (failure.reason == "preserved_register_modified" ||
@@ -2473,10 +2477,13 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           }
         }
         if (!waiting.empty()) return fail("invalid_reading_target");
-        if (!std::move(continuations).Finish(backend, checked_entries,
-                [&](std::size_t index, const artifact::CheckedSource& checked) {
-                  return write_checked(index, entries.at(index), checked);
-                })) return fail("write_checked_return");
+        const artifact::CheckedContinuations::Emit emit_checked =
+            [&](std::size_t index, const artifact::CheckedSource& checked) {
+              return write_checked(index, entries.at(index), checked);
+            };
+        if (!continuations.Prepare(backend, checked_entries, emit_checked))
+          return fail("write_checked_return");
+        std::vector<std::size_t> published_dispatch;
         std::map<std::uint64_t, std::vector<std::size_t>> observed_tables;
         auto callback_tables = Json::array();
         const auto observe_table = [&](artifact::VirtualAddress table) -> std::span<const std::size_t> {
@@ -2493,7 +2500,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           }
           return targets;
         };
-        const auto write_dispatch = [&](std::size_t receiver, const artifact::GuardedDispatch& body) {
+        const auto write_dispatch = [&](std::size_t receiver, artifact::GuardedDispatch& body) {
           const auto path = "function_" + std::to_string(receiver) + ".dispatch.inc";
           if (!Write(*output / path, "// Partial body. Unknown targets stop before the call.\n" +
                                          body.text))
@@ -2527,6 +2534,15 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               dispatch["checked_registers"].push_back(std::countr_zero(mask));
             for (auto mask = body.checked_vector_low64; mask; mask &= mask - 1)
               dispatch["checked_vector_low64"].push_back(std::countr_zero(mask));
+          }
+          // Dispatch always binds against the frozen first-stage adapter set.
+          // A newly guarded receiver cannot justify itself or a peer.
+          auto& row = entries.at(receiver);
+          if (row.value("refused", "") == "unproven_register_target" && !row.contains("checked_return")) {
+            if (auto checked = backend.RenderDispatchReturn(receiver, std::move(body))) {
+              if (!emit_checked(receiver, *checked)) return false;
+              published_dispatch.push_back(receiver);
+            }
           }
           return true;
         };
@@ -2737,6 +2753,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           }
           entries.at(receiver)["callback_projection"] = std::move(item);
         }
+        if (!std::move(continuations).Finish(backend, checked_entries, emit_checked, published_dispatch))
+          return fail("write_checked_return");
         for (const auto& summary : std::move(return_uses).Finish()) {
           if (summary.target >= entries.size()) return fail("invalid_return_target");
           auto& entry = entries[summary.target];

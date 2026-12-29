@@ -68,7 +68,7 @@ class NativeBackend final : public Backend {
     result.checked_registers = checks.general;
     result.checked_vector_low64 = checks.vector_low64;
     result.delegates_to_body = true;
-    DefineChecked(result, index, {});
+    DefineChecked(result, index, {}, {});
     return result;
   }
   std::optional<CheckedSource> RenderRegionReturn(
@@ -87,13 +87,33 @@ class NativeBackend final : public Backend {
     const auto checks = Policy::EnvironmentReturn(target_.roles);
     result.checked_registers = checks.general;
     result.checked_vector_low64 = checks.vector_low64;
-    DefineChecked(result, index, region.stop_statement);
+    DefineChecked(result, index, region.stop_statement, {});
+    return result;
+  }
+  std::optional<CheckedSource> RenderDispatchReturn(
+      std::size_t index, GuardedDispatch&& dispatch) const override {
+    if (index >= image_.functions.size() || !target_.roles.Valid() || target_.roles.link >= 32 ||
+        dispatch.stops.empty() || dispatch.targets.empty()) return {};
+    std::size_t previous = 0;
+    for (const auto& [begin, end] : dispatch.stops) {
+      if (begin < previous || begin >= end || end > dispatch.text.size()) return {};
+      previous = end;
+    }
+    CheckedSource result{};
+    result.guarded_dispatch = true;
+    result.body.text = std::move(dispatch.text);
+    result.body.instructions = dispatch.instructions;
+    result.dependencies = std::move(dispatch.checked_dependencies);
+    result.checked_registers = dispatch.checked_registers | (1u << target_.roles.link);
+    result.checked_vector_low64 = dispatch.checked_vector_low64;
+    DefineChecked(result, index, {}, dispatch.stops);
+    if (result.body.text.empty()) return {};
     return result;
   }
   std::optional<CheckedSource> RecoverChecked(
       std::size_t index, std::span<const std::size_t> available) const override {
     auto result = Calls().RecoverChecked(index, available);
-    if (result) DefineChecked(*result, index, {});
+    if (result) DefineChecked(*result, index, {}, {});
     return result;
   }
   std::optional<EntryRegion> RecoverEntry(std::size_t index) const override {

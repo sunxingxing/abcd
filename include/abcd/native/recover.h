@@ -330,6 +330,7 @@ struct CallEffects {
   std::span<artifact::EntryStop> entry_stops{};
   artifact::EntryRegion::StopStatement* stop_statement = nullptr;
   std::span<const GuardedCall> dispatch{};
+  std::vector<artifact::DispatchStop>* dispatch_stops = nullptr;
   // Sorted physical call sites with no private-frame guarantee.
   std::vector<std::size_t> external_write_sites;
   std::span<const std::size_t> checked_dependencies{};
@@ -987,7 +988,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   // The ABI role carries no extent, alignment or non-alias guarantee.
   roles.addresses |= runtime_addresses.Registers() & layout.stateful.signature.wide_inputs;
   auto result = target.render({flow.graph, layout, instructions, target.data_order,
-                               effects.cleanup.get(), nullptr, nullptr, effects.stop_statement});
+                               effects.cleanup.get(), nullptr, nullptr, effects.stop_statement,
+                               effects.dispatch_stops});
   if (auto* source = std::get_if<Source>(&result)) {
     if (environment && target.environment.publish) {
       target.environment.publish(flow.graph, reads, *source);

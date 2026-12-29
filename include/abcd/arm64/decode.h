@@ -16,7 +16,8 @@ std::string DefineReturnView(std::size_t index, unsigned result_register,
                              std::span<const std::uint64_t> slice_strides = {},
                              std::span<const artifact::ReturnPointee> pointees = {});
 void DefineChecked(artifact::CheckedSource& source, std::size_t index,
-                   artifact::EntryRegion::StopStatement stop = {});
+                   artifact::EntryRegion::StopStatement stop = {},
+                   std::span<const artifact::DispatchStop> failures = {});
 struct Features {
   bool cssc = false;
   bool flagm = false;

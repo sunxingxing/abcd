@@ -57,10 +57,8 @@ bool CheckedContinuations::Observe(std::size_t caller, const CallSummary& summar
   return true;
 }
 
-bool CheckedContinuations::Finish(
-    const Backend& backend, std::vector<std::size_t>& checked,
-    const std::function<bool(std::size_t, const CheckedSource&)>& emit) && {
-  if ((checked.empty() && environment_.empty()) || requests_.empty()) return true;
+bool CheckedContinuations::Prepare(
+    const Backend& backend, std::vector<std::size_t>& checked, const Emit& emit) {
   // Wait for each pending child once. Cycles cannot bootstrap their own
   // guards. Closed callees are validated by the backend, not by this queue.
   std::vector<std::size_t> ready;
@@ -73,7 +71,31 @@ bool CheckedContinuations::Finish(
     }
     if (!request.pending) ready.push_back(id);
   }
+  if (checked.empty() && environment_.empty()) return true;
+  return Drain(backend, checked, emit, ready, checked.size());
+}
+
+bool CheckedContinuations::Finish(
+    const Backend& backend, std::vector<std::size_t>& checked, const Emit& emit,
+    std::span<const std::size_t> published) && {
   const auto initial = checked.size();
+  std::vector<std::size_t> ready;
+  for (auto id : published) {
+    auto it = requests_.find(id);
+    if (it == requests_.end() || !it->second.callees.empty() || !it->second.pending) continue;
+    it->second.pending = 0;
+    checked.push_back(id);
+    for (auto user : it->second.users)
+      if (!--requests_.at(user).pending) ready.push_back(user);
+  }
+  // Published dispatch IDs already resolve through requests_. Only the
+  // frozen prefix is consulted by binary search while we drain their users.
+  return Drain(backend, checked, emit, ready, initial);
+}
+
+bool CheckedContinuations::Drain(
+    const Backend& backend, std::vector<std::size_t>& checked, const Emit& emit,
+    std::vector<std::size_t>& ready, std::size_t initial) {
   while (!ready.empty()) {
     const auto id = ready.back();
     ready.pop_back();
@@ -102,7 +124,7 @@ bool CheckedContinuations::Finish(
     for (auto user : request.users)
       if (!--requests_.at(user).pending) ready.push_back(user);
   }
-  std::ranges::sort(checked);
+  if (checked.size() != initial) std::ranges::sort(checked);
   return true;
 }
 
@@ -1223,6 +1245,7 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   };
   artifact::GuardedDispatch body{};
   body.tail = tail.has_value();
+  effects.dispatch_stops = &body.stops;
   const auto first = bind(primary, candidates, body);
   if (!first) return {};
   // The ordinary one-site path borrows the stack object directly.
@@ -1269,6 +1292,7 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   auto* source = std::get_if<Source>(&result);
   if (!source || !effects.has_return_path) return {};
   body.text = std::move(source->text);
+  body.instructions = source->instructions;
   body.checked_registers = checks.general;
   body.checked_vector_low64 = checks.vector_low64;
   body.checked_dependencies = std::move(dependencies);

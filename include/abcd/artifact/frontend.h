@@ -606,6 +606,10 @@ struct CheckedWrite {
   std::vector<Write> writes{};
 };
 
+struct DispatchStop {
+  std::size_t begin, end;  // Half-open failure expression in the original fragment.
+};
+
 // A separate machine-state entry point. Its boolean result says whether
 // the final state satisfies the return contract. On false the caller must
 // consume the actual state, never resume the ordinary continuation.
@@ -617,6 +621,7 @@ struct CheckedSource {
   std::uint32_t checked_vector_low64 = 0;
   bool delegates_to_body = false;
   std::optional<std::size_t> incomplete_before{};
+  bool guarded_dispatch = false;
 };
 // An encoded operand, never evidence that the target is callable or bound.
 struct RelativeDestination {
@@ -1086,6 +1091,8 @@ struct GuardedDispatch {
   std::vector<DispatchGroup> additional_sites{};
   bool tail = false;
   std::uint32_t checked_vector_low64 = 0;
+  std::size_t instructions = 0;
+  std::vector<DispatchStop> stops{};
 };
 
 struct OpenTailLeaf {
@@ -1122,6 +1129,8 @@ class Backend {
       std::size_t, std::size_t) const { return {}; }
   virtual std::optional<CheckedSource> RenderRegionReturn(
       std::size_t, EntryRegion&&) const { return {}; }
+  virtual std::optional<CheckedSource> RenderDispatchReturn(
+      std::size_t, GuardedDispatch&&) const { return {}; }
   virtual std::optional<EntryRegion> RecoverEntry(std::size_t index) const = 0;
   // Independent physical state proof for an exact tail destination. The
   // ordinary ABI projection may omit observable register writes.

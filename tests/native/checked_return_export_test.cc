@@ -684,6 +684,80 @@ int main() {
   RunChecked({"./tails"});
 }
 
+void CheckDispatchContinuation(const string& cli, bool reverse) {
+  Examples examples{
+      {"leaf", "add x0,x0,#1\nret"},
+      {"choose", save_link + "blr x1\nadd x0,x0,#2\n" + restore_link},
+      {"seed", save_link + "adr x1,leaf\nbl choose\n" + restore_link},
+      {"relay", save_link + "bl choose\nadd x0,x0,#4\n" + restore_link},
+      {"outer", save_link + "bl relay\nadd x0,x0,#8\n" + restore_link},
+      {"unknown", save_link + "blr x2\n" + restore_link},
+      {"blocked", save_link + "bl unknown\n" + restore_link}};
+  if (reverse) std::ranges::reverse(examples);
+  const string image = reverse ? "dispatch_reverse" : "dispatch_forward";
+  Assemble(image, examples);
+  const auto directory = fs::path(image + "-out");
+  RunChecked({cli, "d", "--json", image, "-o", directory.string(), "--require-complete"}, 3);
+  const auto manifest = Json::parse(Read(directory / "manifest.json"));
+  Rows rows;
+  for (const auto& row : manifest.at("entries")) rows.emplace(row.at("symbol").get<string>(), row);
+  const auto& choose = rows.at("choose");
+  Require(choose.contains("checked_return") && choose.contains("guarded_dispatch") &&
+          choose.at("checked_return").at("requires_target_match") &&
+          choose.at("refused") == "unproven_register_target", choose.dump());
+  for (auto name : {"unknown", "blocked"})
+    Require(!rows.at(name).contains("checked_return"), rows.at(name).dump());
+  for (auto name : {"relay", "outer"}) {
+    const auto& row = rows.at(name);
+    const auto& child = rows.at(row.at("symbol") == "outer" ? "relay" : "choose");
+    Require(row.at("refused") == unproven && row.contains("checked_return") &&
+            row.at("checked_return").at("checked_dependencies") ==
+                Json::array({child.at("checked_return").at("entry")}), row.dump());
+  }
+  if (reverse) return;
+  std::ofstream out("dispatch.cc");
+  out << R"cpp(
+#include <cstdint>
+using u64 = std::uint64_t;
+using u32 = std::uint32_t;
+struct RegisterState {
+  u64 sp = 64, x0 = 0, x1 = 0, x30 = 123, memory[4]{};
+  unsigned loads = 0;
+  template<int Bits> void store_le(u64 p, u64 v, bool, bool) {
+    if (Bits != 64 || p >= 64 || p % 16) throw 1;
+    memory[p/16] = v;
+  }
+  template<int Bits> u64 load_le(u64 p, bool, bool) {
+    if (Bits != 64 || p >= 64 || p % 16) throw 2;
+    ++loads;
+    return memory[p/16];
+  }
+};
+)cpp";
+  out << Read(directory / rows.at("leaf").at("source").get<string>()) << '\n';
+  for (auto name : {"choose", "relay", "outer"})
+    out << Read(directory / rows.at(name).at("checked_return").at("path").get<string>()) << '\n';
+  out << "constexpr auto run = &" << rows.at("outer").at("checked_return").at("entry").get<string>()
+      << ";\nconstexpr u64 target = " << rows.at("leaf").at("va") << "ull;\n"
+      << R"cpp(
+int main() {
+  RegisterState accepted;
+  accepted.x1 = target;
+  if (!run(accepted) || accepted.x0 != 15 || accepted.sp != 64 ||
+      accepted.x30 != 123 || accepted.loads != 3) return 1;
+  RegisterState rejected;
+  rejected.x1 = target + 4;
+  if (run(rejected) || rejected.x0 || rejected.sp != 16 ||
+      rejected.x30 != rejected.memory[1] || rejected.loads) return 2;
+}
+)cpp";
+  out.close();
+  Require(out.good(), "writing nested dispatch fixture");
+  RunChecked({"ccache", "clang++", "-std=c++20", "-c", "dispatch.cc", "-o", "dispatch.o"});
+  RunChecked({"clang++", "dispatch.o", "-o", "dispatch"});
+  RunChecked({"./dispatch"});
+}
+
 void CheckEnvironment(const string& cli, bool reverse) {
   Examples examples{
       {"invoke", save_link + "bl service\nadd x0,x0,#7\n" + restore_link},
@@ -899,6 +973,8 @@ int main(int argc, char** argv) try {
   }
   const auto cli = fs::absolute(argv[1]).string();
   cli_fixture::Workspace workspace;
+  CheckDispatchContinuation(cli, false);
+  CheckDispatchContinuation(cli, true);
   CheckEnvironment(cli, false);
   CheckEnvironment(cli, true);
   CheckComposition(cli, "forward", false);

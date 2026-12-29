@@ -261,6 +261,30 @@ int replay_network() {
   close["checked_release_trials_matched"] = 3;
 }
 
+// Run both completion protocols on identical state, including the unknown
+// target and corrupted-save cases. The ordinary fragment is still checked
+// against the independent application model by the surrounding fixture.
+string DispatchReplay(const fs::path& directory, const Json& row, string name,
+                      string type = "DispatchState") {
+  const auto& guard = row.at("checked_return");
+  Require(guard.at("requires_target_match") && row.at("recovery_level") == "interface" &&
+          !row.at("semantic_verification").at("strict").get<bool>(), row.dump());
+  auto text = cli_fixture::Read(directory / guard.at("path").get<string>());
+  text += "\nvoid " + name + "(" + type + "& s) {\n  RegisterState copy = s;\n";
+  text += "  const auto fragment = [](" + type + "& s) {\n";
+  text += cli_fixture::Read(directory / row.at("guarded_dispatch").at("path").get<string>());
+  text += "\n  };\n  fragment(s);\n  if (" + guard.at("entry").get<string>() +
+          "(copy) != (s.stop == ~0u && !s.invalid) ||\n";
+  for (unsigned i = 0; i < 31; ++i) {
+    const auto reg = "x" + std::to_string(i);
+    text += "      s." + reg + " != copy." + reg + " ||\n";
+  }
+  return text +
+      "      s.sp != copy.sp || s.n != copy.n || s.z != copy.z || s.c != copy.c || s.v != copy.v ||\n"
+      "      s.memory != copy.memory || s.vectors != copy.vectors || s.accesses != copy.accesses)\n"
+      "    throw \"dispatch completion mismatch: " + name + "\";\n}\n";
+}
+
 void ReplayLedger(const Tools& tools, const std::vector<quality::Translation>& code,
                   Json& functions, const fs::path& directory) {
   auto& scan = functions.at("scan");
@@ -280,8 +304,7 @@ void ReplayLedger(const Tools& tools, const std::vector<quality::Translation>& c
   out << "struct DispatchState : RegisterState { unsigned stop = ~0u;"
          " bool invalid = false; void incomplete_return() { invalid = true; }"
          " void incomplete_before(unsigned at) { stop = at; } };\n"
-      << "void recovered_scan(DispatchState& s) {\n"
-      << cli_fixture::Read(directory / dispatch.at("path").get<string>()) << "\n}\n"
+      << DispatchReplay(directory, scan, "recovered_scan")
       << "constexpr unsigned call_offset = " << dispatch.at("offset") << ";\n";
   for (const auto& target : dispatch.at("targets")) {
     const auto id = target.at("function").get<unsigned>();
@@ -299,8 +322,7 @@ void ReplayLedger(const Tools& tools, const std::vector<quality::Translation>& c
       Require(actions.at("checked_dependencies") == Json::array({checked.at("entry")}), actions.dump());
       out << cli_fixture::Read(directory / checked.at("path").get<string>()) << '\n';
     }
-    out << "#define ABCD_TEST_POST\nvoid recovered_post(DispatchState& s) {\n"
-        << cli_fixture::Read(directory / actions.at("path").get<string>()) << "\n}\n"
+    out << "#define ABCD_TEST_POST\n" << DispatchReplay(directory, post, "recovered_post")
         << "constexpr unsigned post_offset = " << actions.at("offset") << ";\n"
         << "constexpr u64 post_va = " << post.at("va") << "ull;\n";
     for (const auto& action : actions.at("targets")) {
@@ -351,6 +373,10 @@ void ReplayForwardedCost(const Tools& tools, Json& functions, const fs::path& di
           summary.at("frame_callback_candidate").at("requires_disjoint_field_stores") &&
           summary.at("callback_candidates").at(0).at("requires_disjoint_field_stores") &&
           !summary.contains("indirect_call_origin"), loop.dump());
+  const auto& paths = functions.at("shortest_paths").at("checked_return");
+  Require(paths.at("checked_dependencies") == Json::array({
+              child.at("entry"), functions.at("take_nearest").at("checked_return").at("entry"),
+              receiver.at("checked_return").at("entry")}), paths.dump());
   out.open("cost.cc");
   out << "#define ABCD_TEST_MEMORY_BYTES 32768\n"
       << quality::HostRuntime(tools.native / "memory_state.inc");
@@ -364,21 +390,25 @@ void ReplayForwardedCost(const Tools& tools, Json& functions, const fs::path& di
       << "struct CostState : RegisterState { unsigned stop = ~0u; bool invalid = false;"
          " void incomplete_before(unsigned at) { stop = at; }"
          " void incomplete_return() { invalid = true; } };\n"
-      << "void run_cost(CostState& s) {\n"
-      << cli_fixture::Read(directory / dispatch.at("path").get<string>()) << "\n}\n"
+      << DispatchReplay(directory, receiver, "run_cost", "CostState")
+      << functions.at("frontier_reset").at("recovered_source").get<string>() << '\n';
+  for (auto name : {"sink", "take_nearest", "shortest_paths"})
+    out << cli_fixture::Read(directory / functions.at(name).at("checked_return").at("path").get<string>())
+        << '\n';
+  out << "constexpr auto run_paths = &" << paths.at("entry").get<string>() << ";\n"
       << functions.at("distance_hash").at("recovered_source").get<string>() << '\n'
       << functions.at("preferred").at("recovered_source").get<string>() << '\n'
       << cli_fixture::Read(directory / checked.at("path").get<string>()) << '\n'
       << "constexpr u64 visitor = " << visitor.at("va") << "ull;\n"
       << "constexpr unsigned visit_site = " << loop.at("offset") << ";\n"
-      << "void run_summary(CostState& s) {\n"
-      << cli_fixture::Read(directory / loop.at("path").get<string>()) << "\n}\n"
+      << DispatchReplay(directory, summary, "run_summary", "CostState")
       << cli_fixture::Read(tools.native / "applications/cost_check.inc");
   out.close();
   RunChecked({"ccache", tools.compiler, "-std=c++20", "-I", tools.include.string(),
               "-c", "cost.cc", "-o", "cost.o"});
   RunChecked({tools.compiler, "cost.o", "-o", "cost"});
   RunChecked({"./cost"});
+  functions.at("shortest_paths")["checked_dispatch_trials_matched"] = 3;
   receiver["guarded_trials_matched"] = 5;
   summary["guarded_trials_matched"] = 5;
 }
@@ -407,8 +437,7 @@ void ReplayRoutes(const Tools& tools, Json& functions, const fs::path& directory
       << "struct DispatchState : RegisterState { unsigned stop = ~0u; bool invalid = false;"
          " void incomplete_before(unsigned at) { stop = at; }"
          " void incomplete_return() { invalid = true; } };\n"
-      << "void recovered_summary(DispatchState& s) {\n"
-      << cli_fixture::Read(directory / dispatch.at("path").get<string>()) << "\n}\n"
+      << DispatchReplay(directory, row, "recovered_summary")
       << "constexpr u64 summary_site = " << row.at("va") << "ull + call_offset;\n"
       << "template<class Environment> void open_summary(RegisterState& s, Environment& env) {\n"
       << cli_fixture::Read(directory / row.at("open_adapter").at("path").get<string>()) << "\n}\n";
@@ -429,8 +458,7 @@ void ReplayRoutes(const Tools& tools, Json& functions, const fs::path& directory
   Require(costs.value("checked_dependencies", Json::array()) == dependencies, costs.dump());
   out << "constexpr unsigned path_trials = " << (dependencies.empty() ? 4 : 5) << ";\n";
   out << "constexpr unsigned cost_offset = " << costs.at("offset") << ";\n"
-      << "void recovered_paths(DispatchState& s) {\n"
-      << cli_fixture::Read(directory / costs.at("path").get<string>()) << "\n}\n"
+      << DispatchReplay(directory, paths, "recovered_paths")
       << cli_fixture::Read(tools.native / "applications/summary_check.inc");
   out.close();
   RunChecked({"ccache", tools.compiler, "-std=c++20", "-I", tools.include.string(),
