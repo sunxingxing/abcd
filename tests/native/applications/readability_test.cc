@@ -39,7 +39,9 @@ void Test() {
         result.at("partial") == 1 && result.at("unassessed") == 2 && result.at("matched_reviews") == 2);
   Check(second.at("f").at("readability_review").at("grade") == "unassessed");
   Check(second.at("g").at("strict") == true && second.at("g").at("readability_review").at("grade") == "partial");
-  for (const auto& broken : {row + row, row.substr(0, 12), "f\treading_text\t" + digest + "\tok\tgrade"}) {
+  for (const auto& broken : {row + row, row.substr(0, 12), "f\treading_text\t" + digest + "\tok\tgrade",
+                             "f\treading_text\t" + digest + "\tcomplete\t。",
+                             "f\treading_text\t" + digest + "\tpartial\t ...　， "}) {
     std::istringstream bad(broken);
     bool rejected = false;
     try { readability::Assess(report, bad); }

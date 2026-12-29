@@ -1243,6 +1243,7 @@ static void PlanLoadedFields(const Flow& flow, const RegisterRoles& roles, Contr
   auto displacement = [&](const auto& use) { return use.Offset(operation(use)); };
   std::ranges::sort(uses, [&](const auto& a, const auto& b) {
     if (a.definition != b.definition) return a.definition < b.definition;
+    if (a.current_frame != b.current_frame) return !a.current_frame;
     return displacement(a) < displacement(b);
   });
   std::size_t kept = 0;
@@ -1287,7 +1288,8 @@ static void PlanLoadedFields(const Flow& flow, const RegisterRoles& roles, Contr
     auto first_store = UINT32_MAX;
     std::uint32_t last_load = 0;
     auto next = first;
-    while (next < uses.size() && uses[next].definition == uses[first].definition) {
+    while (next < uses.size() && uses[next].definition == uses[first].definition &&
+           uses[next].current_frame == uses[first].current_frame) {
       const auto& other = operation(uses[next]);
       const auto begin = other.AccessDisplacement();
       if (begin >= end) break;
@@ -1305,8 +1307,11 @@ static void PlanLoadedFields(const Flow& flow, const RegisterRoles& roles, Contr
     const bool save_pair = !definition && next - first == 2 && op.memory.bits == 64 &&
         (op.dst == roles.link || (op.dst >= roles.first_preserved && op.dst <= roles.last_preserved)) &&
         op.dst == operation(uses[first + 1]).dst;
-    if (!conflict && read && write && (definition ||
-        (offset >= 0 && (reread || (first_store < last_load && !save_pair))))) {
+    const bool shared_slot = uses[first].current_frame
+        ? reread || (first_store < last_load && !save_pair)
+        : read && write && (definition ||
+            (offset >= 0 && (reread || (first_store < last_load && !save_pair))));
+    if (!conflict && shared_slot) {
       if (definition) layout.scalars.bindings[definition - 1].repeated_address = true;
       for (auto i = first; i < next; ++i) layout.scalars.bindings[uses[i].site].loaded_field = true;
       uses[kept++] = uses[first];
@@ -1455,13 +1460,13 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
       const auto output = slot.right - bindings.size() - 1;
       return !reading.ResponseFields(output) || !layout.scalars.call_outputs[output].inline_observation;
     }
-    return !slot.loaded_field || (!flow.graph[load].operation->memory.stack &&
-        (!slot.right || !bindings[slot.right - 1].initialize));
+    return !slot.loaded_field || (slot.right && !bindings[slot.right - 1].initialize);
   });
   auto key = [&](auto site) {
     const auto load = load_site(site);
     const auto& op = *flow.graph[load].operation;
-    return std::pair{op.memory.stack ? 0u : bindings[load].right, op.AccessDisplacement()};
+    // Retain the established declaration order (SP before named bases).
+    return std::pair{std::pair{!op.memory.stack, bindings[load].right}, op.AccessDisplacement()};
   };
   std::ranges::sort(reloads, {}, key);
   for (std::size_t i = 0; i < reloads.size();) {

@@ -617,11 +617,14 @@ struct ReadingOrigins {
   };
   std::vector<PriorObservation> prior_observations{};
   // One representative access per named field, keyed by the physical
-  // pointer definition. Zero denotes an SP-relative addressing recipe,
+  // pointer definition. Zero denotes a register-relative addressing recipe,
   // never a captured pointer. Reloads never share a value definition.
   struct LoadedField {
     std::uint32_t definition, site;
     bool second = false;
+    // Definition zero samples a live base. Keep SP and the frame
+    // register in separate coordinate systems even at equal offsets.
+    bool current_frame = false;
     std::int64_t Offset(const Operation& op) const {
       return op.AccessDisplacement(second ? op.memory.bits / 8 : 0);
     }

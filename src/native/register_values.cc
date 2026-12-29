@@ -3727,10 +3727,16 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     // independent of whether the register result itself needs a local.
     if (origins && !layout->open_call_base && flow_.graph[i].operation) {
       const auto& op = *flow_.graph[i].operation;
-      if (op.memory.stack && op.memory.mode == AddressMode::kOffset &&
+      if (op.memory.mode == AddressMode::kOffset && (op.memory.stack || op.left == roles_.frame) &&
           op.PlainScalarTransfer() && !op.memory.discard_result &&
-          ir::MemoryRange::Project(op.AccessDisplacement(), op.TransferSequence()))
-        origins->loaded_fields.push_back({0, static_cast<Id>(i)});
+          ir::MemoryRange::Project(op.AccessDisplacement(), op.TransferSequence())) {
+        // Use a live register recipe only when the original transfer
+        // reads architectural state. Never bypass a local or pair read.
+        if (op.memory.stack || (!binding.entry_object &&
+            (!binding.right || web(binding.right).storage == Storage::kState) &&
+            !projection.PairOperand(i, roles_.frame)))
+          origins->loaded_fields.push_back({0, static_cast<Id>(i), false, !op.memory.stack});
+      }
     }
     if (!binding.destination) continue;
     if (info[binding.destination].demand == Demand::kDead) {

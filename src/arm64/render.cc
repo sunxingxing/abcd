@@ -1758,6 +1758,7 @@ string ReloadViewName(const native::StructuredFunction& function, std::size_t lo
   const auto& bindings = function.layout.scalars.bindings;
   const auto base = bindings[load].right;
   const auto& op = *function.graph[load].operation;
+  if (!base && !op.memory.stack) return "View_frame_" + FieldIdentifier(op.AccessDisplacement());
   if (bindings[load].response_field && base > bindings.size())
     return "View_" + VariableName(function.layout, base) + "_" + FieldIdentifier(op.AccessDisplacement());
   return "View_" + LoadedFieldName(base, op);
@@ -2115,7 +2116,9 @@ string ReadingField(const native::StructuredFunction& function, const native::Sc
            FieldIdentifier(op.AccessDisplacement());
   }
   if (binding.loaded_field) {
-    if (!op.memory.stack && binding.right && !plan.scalars.bindings[binding.right - 1].initialize)
+    if (!op.memory.stack && !binding.right)
+      return "FrameSlots{" + Reg(op.left, 64) + "}." + FieldIdentifier(op.AccessDisplacement());
+    if (!op.memory.stack && !plan.scalars.bindings[binding.right - 1].initialize)
       return "LocalRecord" + to_string(binding.right) + "{" + LocalRead(function, binding.right, 64) +
              "}." + FieldIdentifier(op.AccessDisplacement());
     return LoadedFieldName(binding.right, op);
@@ -3868,14 +3871,15 @@ native::Result Render(const native::StructuredFunction& function) {
     const auto& fields = plan.reading_origins->loaded_fields;
     for (std::size_t i = 0; i < fields.size();) {
       const auto definition = fields[i].definition;
-      if (!definition) {
+      if (!definition && !fields[i].current_frame) {
         const auto& op = *graph[fields[i++].site].operation;
         emit("  constexpr abcd::native::GuestStackSlot<" + to_string(op.memory.bits) + "> " +
              LoadedFieldName(0, op) + "{" + to_string(op.AccessDisplacement()) + "ull};\n");
-      } else if (plan.scalars.bindings[definition - 1].initialize) {
+      } else if (definition && plan.scalars.bindings[definition - 1].initialize) {
         ++i;
       } else {
-        string record = "  struct LocalRecord" + to_string(definition) + " {\n    u64 address;\n";
+        const auto type = definition ? "LocalRecord" + to_string(definition) : "FrameSlots";
+        string record = "  struct " + type + " {\n    u64 address;\n";
         do {
           const auto& member = fields[i++];
           const auto& op = *graph[member.site].operation;

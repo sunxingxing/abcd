@@ -8,6 +8,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <tuple>
 
 #include <nlohmann/json.hpp>
@@ -36,6 +37,28 @@ string Digest(const string& text) {
   return result;
 }
 
+// A truncated note can leave only sentence separators in an otherwise
+// valid review. Skip whole UTF-8 sequences, never individual high bytes.
+bool HasExplanation(std::string_view note) {
+  while (!note.empty()) {
+    const auto c = static_cast<unsigned char>(note.front());
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) return true;
+    if (c < 128) {
+      note.remove_prefix(1);
+      continue;
+    }
+    // CJK punctuation and full-width separators used by the review corpus.
+    const auto before = note.size();
+    for (std::string_view mark : {"。", "，", "、", "；", "：", "…", "　"}) {
+      if (!note.starts_with(mark)) continue;
+      note.remove_prefix(mark.size());
+      break;
+    }
+    if (note.size() == before) return true;
+  }
+  return false;
+}
+
 std::map<Key, Review> Load(std::istream& input) {
   std::map<Key, Review> result;
   for (string line; std::getline(input, line);) {
@@ -54,7 +77,7 @@ std::map<Key, Review> Load(std::istream& input) {
     if ((kind != "reading_text" && kind != "recovered_source") ||
         hash.size() != 64 || hash.find_first_not_of("0123456789abcdef") != string::npos ||
         (grade != "complete" && grade != "partial" && grade != "none") ||
-        reason.find_first_not_of(" ") == string::npos || reason.find('\t') != string::npos ||
+        !HasExplanation(reason) || reason.find('\t') != string::npos ||
         !result.emplace(Key{name, kind, hash}, Review{grade, reason}).second)
       throw std::runtime_error("invalid or duplicate readability row for " + name);
   }
