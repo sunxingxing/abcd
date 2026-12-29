@@ -1503,9 +1503,9 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   // Share the structural plan, but expose all machine writes to the
   // environment before introducing reading-only local substitutions.
   const bool rebased = model_ == AddressModel::kRebased;
-  // Supervisor PCs are absolute. Only admit whole fixed functions and
-  // require a settled witness for every event before publishing the body.
-  const bool services = model_ == AddressModel::kFixed && summary.reading_environment_boundary &&
+  // All service PCs must belong to the same complete function extent
+  // as the physical calls, including under an image load bias.
+  const bool services = summary.reading_environment_boundary &&
       !functions_[index].exceptions && !evidence.reading_window && evidence.reading_jumps.empty() &&
       evidence.reading_stops.empty() && !summary.incomplete_continuation && !flow.has_register_jumps;
   if (!summary.calls.empty() && (!summary.open_control || services) &&

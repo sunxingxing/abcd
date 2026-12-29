@@ -4444,7 +4444,7 @@ native::Result Render(const native::StructuredFunction& function) {
         declarations += "  };\n";
         service_declared = true;
       }
-      emit("  if (!resume_service(env, s, " + Constant(event->pc, 64) + ", " +
+      emit("  if (!resume_service(env, s, " + OpenAddress(event->pc, rebased) + ", " +
            Constant(event->immediate, 32) + (event->local_successor ? ", true)) return;\n" : ", false)) return;\n"));
       continue;
     }

@@ -92,21 +92,35 @@ void MixedServiceEvents(const string& cli, const string& compiler) {
   Assemble("mixed_service", Function("mixed", "svc #37\nblr x3\nsvc #51\nret") +
                             Function("unsupported", "svc #37\nblr x3\nhvc #1\nret"));
   RunChecked({"aarch64-linux-gnu-ld", "-e", "mixed", "mixed_service.o", "-o", "mixed_service"});
-  const auto rows = PartialExport(cli, "mixed_service", "mixed-out");
-  Require(!rows.at("unsupported").contains("open_adapter"), "unverified hypervisor event");
-  const auto& row = rows.at("mixed");
-  Require(row.contains("open_adapter"), row.dump());
-  const auto& adapter = row.at("open_adapter");
-  const auto& proof = row.at("semantic_verification").at("call_boundary").at("modular_relation");
-  Require(adapter.at("supervisor_protocol").at("sites") == 2 && proof.at("requests") == 1 &&
-          proof.at("supervisor_sites") == 2 && proof.at("global_dispatch") == false, row.dump());
-  const auto body = Read(fs::path("mixed-out") / adapter.at("path").get<string>());
-  Write("mixed-host.cc", "using u64=unsigned long long; using u32=unsigned;\n"
-        "constexpr u64 base=" + row.at("va").dump() + "ull;\n" + R"(
+  RunChecked({"aarch64-linux-gnu-ld", "-shared", "mixed_service.o", "-o", "mixed_service.so"});
+  for (const bool rebased : {false, true}) {
+    const string output = rebased ? "mixed-loaded" : "mixed-out";
+    const auto rows = PartialExport(cli, rebased ? "mixed_service.so" : "mixed_service", output);
+    Require(!rows.at("unsupported").contains("open_adapter"), "unverified hypervisor event");
+    const auto& row = rows.at("mixed");
+    Require(row.contains("open_adapter"), row.dump());
+    const auto& adapter = row.at("open_adapter");
+    const auto& proof = row.at("semantic_verification").at("call_boundary").at("modular_relation");
+    Require(adapter.at("supervisor_protocol").at("sites") == 2 && proof.at("requests") == 1 &&
+            proof.at("supervisor_sites") == 2 && proof.at("global_dispatch") == false, row.dump());
+    Require(proof.contains("binding") == rebased, proof.dump());
+    if (rebased) {
+      const auto& binding = proof.at("binding");
+      Require(binding.at("extent_bytes") == 16 && binding.at("linked_entry") == row.at("va") &&
+              binding.at("maximum_bias") == UINT64_MAX - row.at("va").get<std::uint64_t>() - 16,
+              binding.dump());
+    }
+    const auto body = Read(fs::path(output) / adapter.at("path").get<string>());
+    Write("mixed-host.cc", "using u64=unsigned long long; using u32=unsigned;\n"
+          "constexpr u64 linked=" + row.at("va").dump() + "ull;\n"
+          "constexpr bool rebased=" + (rebased ? "true" : "false") + ";\n" + R"(
 struct State { u64 x3=1, x30=5; };
 struct Env {
   struct Reply { bool resumed; u64 destination; };
-  unsigned mode, events=0;
+  unsigned mode;
+  u64 bias, base;
+  unsigned events=0, queries=0;
+  u64 image_load_bias() { ++queries; return bias; }
   Reply supervisor_with_resume(State& s, u64 pc, unsigned immediate) {
     if (events==0 && pc==base && immediate==37 && s.x30==5) s.x3=55;
     else if (events!=2 || pc!=base+8 || immediate!=51 || s.x30!=99) throw 1;
@@ -134,18 +148,23 @@ void run(State& s, Env& env) {
 }
 int main() {
   constexpr unsigned expected[]={4,1,3,11,13};
-  for (unsigned mode=0;mode<5;++mode) {
-    State s;
-    Env env{mode};
-    try { run(s,env); if (mode==2) return 1; }
-    catch (int code) { if (mode!=2 || code!=2) return 2; }
-    if (env.events!=expected[mode]) return 3;
+  constexpr u64 offsets[]={0,0x300000000ull,(~0ull-linked-16)&~3ull};
+  for (u64 bias : offsets) {
+    if (!rebased && bias) continue;
+    for (unsigned mode=0;mode<5;++mode) {
+      State s;
+      Env env{mode,bias,linked+bias};
+      try { run(s,env); if (mode==2) return 1; }
+      catch (int code) { if (mode!=2 || code!=2) return 2; }
+      if (env.events!=expected[mode] || env.queries!=unsigned(rebased)) return 3;
+    }
   }
 }
 )");
-  RunChecked({"ccache",compiler,"-std=c++20","-c","mixed-host.cc","-o","mixed-host.o"});
-  RunChecked({compiler,"mixed-host.o","-o","mixed-host"});
-  RunChecked({"./mixed-host"});
+    RunChecked({"ccache",compiler,"-std=c++20","-c","mixed-host.cc","-o","mixed-host.o"});
+    RunChecked({compiler,"mixed-host.o","-o","mixed-host"});
+    RunChecked({"./mixed-host"});
+  }
 }
 
 void StructureEvents(const string& cli, const string& compiler, const string& include) {

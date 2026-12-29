@@ -2492,10 +2492,25 @@ void TestOpenControlReplay() {
     proof.open_image_relative = true;
     CHECK(relation().normal && !relation().dispatch && !relation().CanChain() && !relation().modular);
     using Binding = artifact::OpenImageBinding;
-    proof.open_binding = Binding{0x1000, 12, 4};
+    proof.open_binding = Binding{0x1000, complete.reachable * 4, 4};
     const auto instance = relation();
     CHECK(instance.modular && !instance.dispatch && !instance.CanChain() && !proof.closed);
-    CHECK(instance.maximum_bias == UINT64_MAX - 0x100c);
+    CHECK(instance.maximum_bias == UINT64_MAX - 0x1000 - complete.reachable * 4);
+    summary.open_control = summary.reading_environment_boundary = summary.reading_control_available = true;
+    ++proof.open_paths.reachable;
+    ++proof.open_paths.matched;
+    proof.open_paths.supervisor_sites = 1;
+    const auto extent = proof.open_paths.reachable * 4;
+    proof.open_binding = Binding{0x1000, extent, 4};
+    CHECK(relation().modular && !relation().dispatch && !relation().CanChain());
+    CHECK(relation().maximum_bias == UINT64_MAX - 0x1000 - extent);
+    proof.open_binding->bytes -= 4;
+    CHECK(!relation().normal && !relation().modular);
+    proof.open_binding.reset();
+    CHECK(!relation().normal && !relation().modular);
+    summary.open_control = summary.reading_environment_boundary = summary.reading_control_available = false;
+    proof.open_paths = complete;
+    proof.open_binding = Binding{0x1000, complete.reachable * 4, 4};
     proof.unique_open_entry = false;
     CHECK(!relation().modular && !relation().maximum_bias);
     proof.unique_open_entry = true;
@@ -2506,11 +2521,11 @@ void TestOpenControlReplay() {
     CHECK(!relation().modular);
     proof.open_resume = Resume::kExplicitDestination;
     for (const auto& invalid : {Binding{1, 12, 4}, Binding{0, 12, 0}, Binding{0, 12, 3},
-                                Binding{0, 10, 4}, Binding{0, 8, 4}, Binding{UINT64_MAX - 7, 12, 4}}) {
+                                Binding{0, 10, 4}, Binding{0, 8, 4}, Binding{0, 12, 4}, Binding{UINT64_MAX - 7, 12, 4}}) {
       proof.open_binding = invalid;
       CHECK(!relation().modular && !relation().maximum_bias);
     }
-    proof.open_binding = Binding{0x1000, 12, 4};
+    proof.open_binding = Binding{0x1000, complete.reachable * 4, 4};
     auto& event = summary.calls.front();
     event.offset = 2;
     CHECK(!relation().modular);

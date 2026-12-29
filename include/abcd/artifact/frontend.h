@@ -952,7 +952,10 @@ struct RecoveryEvidence {
     if (!summary.decoded) return result;
     std::size_t tails = 0;
     const auto& binding = verification.open_binding;
-    bool bound = verification.open_image_relative && binding && binding->Valid();
+    // Every reachable physical point needs a distinct instruction slot.
+    // This also bounds service PCs, which aren't stored in the call list.
+    bool bound = verification.open_image_relative && binding && binding->Valid() &&
+                 verification.open_paths.reachable <= binding->bytes / binding->stride;
     auto limit = bound ? UINT64_MAX - binding->entry - binding->bytes : std::uint64_t{};
     const ReadingCall* previous = nullptr;
     bool ordered = true;
@@ -969,10 +972,11 @@ struct RecoveryEvidence {
     // A supervisor request has its own reply protocol. It cannot close
     // the physical summary or participate in ordinary call dispatch.
     const bool services = paths.supervisor_sites != 0;
+    const bool fixed = !verification.open_image_relative && !binding;
     if (services != summary.reading_environment_boundary || services != summary.open_control ||
         (services && (!summary.reading_control_available || summary.reading_omits_handlers ||
                       summary.incomplete_continuation || reading_window || !reading_stops.empty() ||
-                      !reading_jumps.empty() || verification.open_image_relative || binding ||
+                      !reading_jumps.empty() || (!fixed && !bound) ||
                       paths.terminal_supervisor || !paths.interaction_closed))) return result;
     if (!ordered || tails != paths.tails || open_body.empty() ||
         !verification.open_control_verified || !verification.open_requests_verified ||
@@ -982,7 +986,7 @@ struct RecoveryEvidence {
     result.ordered_memory = ordered_memory && paths.memory_steps;
     if (!ordered_memory || paths.unresolved_local_exits) return result;
     result.terminal_faults = true;
-    result.dispatch = !services && verification.unique_open_entry && !verification.open_image_relative && !binding;
+    result.dispatch = !services && verification.unique_open_entry && fixed;
     const auto expected = result.ordinary ? OpenResumeProof::kExplicitDestination
                                           : OpenResumeProof::kTailOnly;
     if (verification.open_resume == expected) {
@@ -990,7 +994,7 @@ struct RecoveryEvidence {
       if (bound && verification.unique_open_entry && paths.interaction_closed)
         result.maximum_bias = limit;
       result.modular = paths.interaction_closed &&
-          (result.dispatch || result.maximum_bias.has_value() || (services && verification.unique_open_entry));
+          (result.maximum_bias.has_value() || (fixed && verification.unique_open_entry));
     }
     return result;
   }
