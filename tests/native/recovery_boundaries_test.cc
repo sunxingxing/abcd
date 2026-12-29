@@ -462,7 +462,30 @@ void DirectCalls() {
   check_resume(0xd4000022, "normal_resume_of(hypervisor_call, s, immediate=1, pc=+4)");
   check_resume(0xd4000043, "normal_resume_of(monitor_call, s, immediate=2, pc=+4)");
   check_resume(0xd45fffe0, "normal_resume_of(debug_halt, s, immediate=65535, pc=+4)");
-  const auto zero = prefix({call_zero, kRet});
+  // XZR supplies a request value, not the address of a known function.
+  // Relocating the caller must not relocate this value or erase the call.
+  for (auto model : {native::AddressModel::kFixed, native::AddressModel::kRebased}) {
+    const auto bytes = Code({call_zero, call_zero, kRet});
+    Function fn{VirtualAddress{0x1000}, Evidence::kDefinedFunction, {}, bytes, {}};
+    const native::CallIndex index(std::span(&fn, 1), model, target,
+                                  native::detail::Solve<abi::Aapcs64>);
+    RecoveryEvidence facts;
+    const auto view = index.Recover(0, nullptr, 0, {}, &facts);
+    const auto strict = index.Recover(0);
+    CHECK(std::holds_alternative<Failure>(view) && std::holds_alternative<Failure>(strict));
+    CHECK(std::get<Failure>(view).reason == std::get<Failure>(strict).reason);
+    CHECK(!facts.verification.closed && !facts.summary.open_control);
+    CHECK(facts.summary.calls.size() == 2 && facts.verification.open_requests_verified);
+    for (const auto& call : facts.summary.calls)
+      CHECK(call.target_register == 31 && !call.address && !call.function && !call.tail);
+    const auto relation = facts.VisitCalls([](const auto&) {});
+    CHECK(relation.modular && facts.verification.open_paths.Covers(2));
+    const auto first = facts.open_body.find("const u64 target = 0ull;");
+    CHECK(first != std::string::npos);
+    CHECK(facts.open_body.find("const u64 target = 0ull;", first + 1) != std::string::npos);
+    CHECK(facts.open_body.find("s.x31") == std::string::npos);
+  }
+  const auto zero = prefix({call_zero, kRet}, true);
   CHECK(zero.summary.open_control && !zero.verification.open_requests_verified);
   CHECK(zero.summary.calls.size() == 1 && zero.summary.calls[0].target_register == 31);
   CHECK(!zero.summary.calls[0].address && !zero.summary.calls[0].function);

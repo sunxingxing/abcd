@@ -165,7 +165,9 @@ inline bool VerifyOpenRequest(artifact::Bytes code, std::uint64_t base, std::siz
                        code.size() - offset < 8)) return false;
   std::uint32_t word;
   if (const auto* reg = std::get_if<unsigned>(&event.target)) {
-    if (*reg >= kRegisters.zero) return false;
+    // BLR XZR reads the architectural zero, never SP or an image-relative
+    // address. A register branch still requires separate tail evidence.
+    if (*reg >= kRegisters.size || (*reg == kRegisters.zero && !event.resume)) return false;
     word = (event.resume ? 0xd63f0000u : 0xd61f0000u) | (*reg << 5);
   } else {
     const auto target = std::get<artifact::VirtualAddress>(event.target).value;

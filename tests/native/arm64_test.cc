@@ -2407,6 +2407,14 @@ void TestOpenControlReplay() {
     CHECK(VerifyOpenRequest(code, 256, 4, event));
     event.target = 29u;
     CHECK(!VerifyOpenRequest(code, 256, 4, event));
+    auto zero = code;
+    zero[4] = 0xe0;
+    CHECK(VerifyOpenRequest(zero, 256, 4, {260, 31u, 264}));
+    CHECK(!VerifyOpenRequest(zero, 256, 4, {260, 32u, 264}));
+    CHECK(!VerifyOpenRequest(zero, 256, 4, {260, VirtualAddress{0}, 264}));
+    CHECK(!VerifyOpenRequest(zero, 256, 4, {260, 30u, 264}));
+    zero[6] = 0x1f;
+    CHECK(!VerifyOpenRequest(zero, 256, 4, {260, 31u, {}}));
     event.target = VirtualAddress{256};
     CHECK(!VerifyOpenRequest(code, 256, 4, event));
     event = {260, 30u, 268};

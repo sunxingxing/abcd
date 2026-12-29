@@ -522,11 +522,17 @@ void RebasedEvents(const string& cli, const string& compiler) {
   Assemble("slide", Function("probe", ".inst 0xd503245f\nadr x4,1f\nadrp x5,1f\n"
                                       "ldr x6,1f\nbl helper\nblr x30\nret") +
                        "1: .quad 42\n.hidden helper\n" + Function("helper", "ret") +
-                       Function("trap", "blr x30\nbrk #4660\nblr x30\nret"));
+                       Function("trap", "blr x30\nbrk #4660\nblr x30\nret") +
+                       Function("zero_target", "blr xzr\nblr xzr\nret"));
   RunChecked({"aarch64-linux-gnu-ld", "-shared", "--no-relax", "slide.o", "-o", "slide.so"});
   const auto entries = Export(cli, "slide.so", "slide-out", 3, "arm64+bti");
   Entries rows;
   for (const auto& entry : entries) rows[entry.at("symbol").get<string>()] = entry;
+  const auto& zero = rows.at("zero_target");
+  const auto& zero_proof = zero.at("semantic_verification").at("call_boundary");
+  Require(zero.contains("refused") && !zero.contains("source") && zero_proof.at("sites") == 2 &&
+          zero_proof.contains("modular_relation"), zero.dump());
+  const auto zero_body = Read(fs::path("slide-out") / zero.at("open_adapter").at("path").get<string>());
   const auto& trap = rows.at("trap");
   const auto& terminal = trap.at("semantic_verification").at("call_boundary");
   Require(terminal.at("sites") == 1 && terminal.contains("terminal_fault_relation") &&
@@ -554,7 +560,8 @@ void RebasedEvents(const string& cli, const string& compiler) {
   const auto body = Read(fs::path("slide-out") / probe.at("open_adapter").at("path").get<string>());
   Write("slide.cc", "using u64 = unsigned long long; using u32 = unsigned;\n"
         "constexpr u64 entry = " + probe.at("va").dump() + "ull, helper = " +
-        rows.at("helper").at("va").dump() + "ull, trap_entry = " + trap.at("va").dump() + "ull;\n" + R"(
+        rows.at("helper").at("va").dump() + "ull, trap_entry = " + trap.at("va").dump() +
+        "ull, zero_entry = " + zero.at("va").dump() + "ull;\n" + R"(
 struct State {
   u64 base, x4=0, x5=0, x6=0, x30=0;
   [[noreturn]] void synchronous_trap_at(u64 pc, unsigned word) {
@@ -586,6 +593,11 @@ struct Env {
   }
   struct Reply { bool resumed; u64 destination; };
   Reply call_with_resume(State& s, u64 pc, u64 target) {
+    if (s.base == bias+zero_entry) {
+      if (pc != s.base+4*calls || target || s.x30 != pc+4 || ++calls > 2) throw 12;
+      s.x30 = calls == 1 ? 0x1234 : 0xabc0;
+      return {!s.fault, pc+4};
+    }
     if (s.base == bias+trap_entry) {
       if (pc != s.base || s.x30 != pc+4 || target != 0x4560 || ++calls != 1) throw 11;
       s.x30 = 0x7890;
@@ -606,11 +618,22 @@ struct Env {
 void run(State& s, Env& env) {
 )" + body + R"(
 }
+void zero_calls(State& s, Env& env) {
+)" + zero_body + R"(
+}
 void stopped(State& s, Env& env) {
 )" + stop + R"(
 }
 int main() {
   const u64 biases[] = {0, 0x123450000ull, 0x700000000000ull};
+  for (auto bias : biases) for (int halt=0; halt<2; ++halt) {
+    State s{bias+zero_entry};
+    s.fault = halt;
+    Env env{bias};
+    zero_calls(s,env);
+    if (env.calls != (halt ? 1 : 2) || env.returned == halt ||
+        s.x30 != (halt ? 0x1234 : 0xabc0) || env.queries != 1) return 6;
+  }
   for (auto bias : biases) {
     State s{bias+trap_entry};
     s.x30=0x4560;

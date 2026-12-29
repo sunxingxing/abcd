@@ -123,11 +123,9 @@ std::optional<ir::CallBinding> ProjectBinding(const artifact::ReadingCall& call)
   return facts;
 }
 
-// A relative coordinate is sufficient to compare displacements, never to
-// publish a runtime request. Only BindOpenTransfer exposes an executable PC.
-enum class TransferUse { kReading, kExecution };
-
-static std::optional<OpenTransfer> MatchTransfer(TransferUse use,
+// Only BindOpenTransfer publishes an executable PC. The reading projection
+// borrows the same operand validation without publishing a runtime request.
+static std::optional<OpenTransfer> MatchTransfer(
     std::span<const Point> graph, std::size_t site, const artifact::ReadingCall& call,
     std::uint64_t base, const RegisterRoles& roles, bool image_relative) {
   if (site >= graph.size() || graph[site].Word(site) > (UINT64_MAX - base) / 4 ||
@@ -140,8 +138,8 @@ static std::optional<OpenTransfer> MatchTransfer(TransferUse use,
       op.relocated_call || (op.symbolic_pc && !image_relative)) return {};
   if (!view->MatchReads(call.target_register ? 1u : 0u, [&](auto, TransferOperand input) {
         return !input.stack && input.reg < roles.size &&
-               (input.reg != roles.zero || (use == TransferUse::kReading && !call.tail &&
-                 !call.address && !call.function && !call.imported)) &&
+               (input.reg != roles.zero || (!call.tail && !call.address && !call.function &&
+                 !call.imported && call.symbol.empty())) &&
                call.target_register == input.reg;
       })) return {};
   OpenTransfer event{base + call.offset, {}, {}};
@@ -165,14 +163,14 @@ static std::optional<OpenTransfer> MatchTransfer(TransferUse use,
 std::optional<OpenTransfer> BindOpenTransfer(std::span<const Point> graph, std::size_t site,
                                              const artifact::ReadingCall& call,
                                              std::uint64_t base, const RegisterRoles& roles, bool image_relative) {
-  return MatchTransfer(TransferUse::kExecution, graph, site, call, base, roles, image_relative);
+  return MatchTransfer(graph, site, call, base, roles, image_relative);
 }
 
 bool ReadingOrigins::MatchesCall(std::span<const Point> graph, std::size_t site,
                                  const artifact::ReadingCall& call, const RegisterRoles& roles) const {
   // Share the physical transfer contract, not the adapter's proof. A
   // reading may survive rejection of an unrelated executable step.
-  if (!MatchTransfer(TransferUse::kReading, graph, site, call, base, roles, image_relative))
+  if (!MatchTransfer(graph, site, call, base, roles, image_relative))
     return false;
   if (!call.function) return true;
   // A resolved indirect call still reads its register. The local entry
@@ -1086,7 +1084,6 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
   result.open_control = !located || fn.fragmented_instructions ||
       (flow.has_register_jumps && resolution == CallResolution::kProvisional && !bounded) ||
       flow.has_authenticated_calls;
-  bool zero_target = false;
   const bool environment_transfer = flow.boundaries.environment_transfer;
   result.has_return_site = flow.boundaries.return_site;
   result.calls.reserve(flow.calls.size());
@@ -1131,9 +1128,8 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
     if (const auto reg = view->inputs.TargetRegister()) {
       if (*reg >= target_.roles.size || (*reg == target_.roles.zero && call.tail))
         result.open_control = true;
-      // A zero operand is readable, but never identifies a mapped entry
-      // or proves that the call will fault or return.
-      zero_target |= *reg == target_.roles.zero;
+      // The zero operand determines the request value, not a mapped
+      // entry or the outcome. Retain its physical register identity.
       call.target_register = *reg;
     }
     while (fixup != fn.calls.end() && fixup->offset < call.offset) ++fixup;
@@ -1215,7 +1211,7 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
   }
   result.reading_omits_handlers = fn.exceptions && result.reading_control_available;
   result.reading_environment_boundary = environment_transfer && result.reading_control_available;
-  result.open_control |= bool(fn.exceptions) || environment_transfer || zero_target;
+  result.open_control |= bool(fn.exceptions) || environment_transfer;
   result.reads_memory = footprint.reads;
   result.writes_memory = footprint.writes;
   result.language_throw_possible = footprint.language_throw;
