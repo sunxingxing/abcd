@@ -37,7 +37,8 @@ class DiscoveryGraph {
       if (word > previous + 1) ++slots;
       previous = word;
     }
-    dense.reserve(slots);
+    // A multi-entry projection may already own a virtual dispatch prefix.
+    dense.reserve(dense.size() + slots);
     previous = 0;
     for (auto& [word, point] : points_) {
       if (word > previous + 1) dense.emplace_back();

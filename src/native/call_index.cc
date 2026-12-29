@@ -15,6 +15,7 @@
 #include "cleanup_regions.h"
 #include "discovery.h"
 #include "integer_call.h"
+#include "landing_reading.h"
 #include "scalar_transfer.h"
 
 namespace abcd::artifact {
@@ -1356,9 +1357,17 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
     detail::PlanReadingElements(flow, target_.roles, layout);
   }
   auto rendered = target_.render({flow.graph, layout, flow.instructions, target_.data_order});
-  if (auto* source = std::get_if<Source>(&rendered))
+  if (auto* source = std::get_if<Source>(&rendered)) {
     evidence.reading = std::move(source->text);
-  else {
+    const auto& fn = functions_[index];
+    if (!evidence.reading.empty() && summary.reading_omits_handlers &&
+        fn.exceptions && fn.exceptions->candidate && !evidence.reading_window) {
+      evidence.candidate_handlers = detail::ReadLandings(
+          fn, index, model_, functions_, target_, flow, summary, [&](const Flow& landing) {
+            return DescribeCalls(index, landing, CallResolution::kProvisional);
+          });
+    }
+  } else {
     evidence.reading_inputs.clear();
     evidence.reading_positions.clear();
     evidence.reading_jumps.clear();

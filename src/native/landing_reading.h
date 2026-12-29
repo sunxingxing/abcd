@@ -1,0 +1,113 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+#include "abcd/artifact/call_binding.h"
+#include "discovery.h"
+
+namespace abcd::native::detail {
+// Project only ordinary calls that actually have candidate landing offsets.
+// The physical entry graph is a boundary, not an initial register state.
+template <class Describe>
+std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> ReadLandings(
+    const artifact::Function& fn, std::size_t index, AddressModel model,
+    std::span<const artifact::Function> functions, const Target& target,
+    const Flow& normal, const artifact::CallSummary& summary, Describe describe) {
+  const auto* address = std::get_if<artifact::VirtualAddress>(&fn.start);
+  if (!address || model == AddressModel::kSections || fn.fragmented_instructions ||
+      !fn.calls.empty() || !fn.embedded_data.empty() || fn.code.size() % 4 ||
+      fn.code.size() / 4 > normal.graph.size() ||
+      fn.code.size() > UINT64_MAX - address->value) return {};
+
+  artifact::RecoveryEvidence::LandingReading result;
+  const auto& layout = *fn.exceptions->candidate;
+  const artifact::ExceptionRoute* last = nullptr;
+  artifact::DescribeCandidateRoutes(summary, layout, [&](auto, const auto* route) {
+    if (!route || route == last) return;
+    last = route;
+    const auto offset = route->target;
+    if (offset && !(offset % 4) && offset < fn.code.size() &&
+        !normal.graph[offset / 4].operation)
+      result.entries.push_back(static_cast<std::size_t>(offset));
+  });
+  auto& roots = result.entries;
+  if (roots.empty()) return {};
+  std::ranges::sort(roots);
+  roots.erase(std::unique(roots.begin(), roots.end()), roots.end());
+
+  const bool relative = model == AddressModel::kRebased;
+  const CodeBase base = relative ? CodeBase{FunctionBase{index}} : CodeBase{*address};
+  const Decoder bounded = [&](std::uint32_t word, std::size_t offset) -> Decoded {
+    auto stop = [&](std::string_view reason) -> Decoded {
+      result.stops.push_back({offset, reason});
+      return Operation{Op::kRegionExit};
+    };
+    if (normal.graph[offset / 4].operation) return stop("normal_control");
+    auto decoded = target.decode(word, offset);
+    const auto* op = std::get_if<Operation>(&decoded);
+    if (!op) return stop(std::get<Failure>(decoded).reason);
+    if (op->EnvironmentTransfer()) return stop("environment_transfer");
+    if (op->AuthenticatesTarget()) return stop("authenticated_transfer");
+    if (op->op == Op::kBranch && op->register_target) return stop("register_jump");
+    if (op->op == Op::kReturn && op->left != target.roles.link)
+      return stop("non_link_return");
+    if (Branch(op->op)) {
+      const auto to = RelativeTarget(offset, op->displacement);
+      if (to && !*to) return stop("branch_to_function_entry");
+      if (op->op != Op::kBranch && (!to || *to >= fn.code.size()))
+        return stop("conditional_outside");
+    }
+    if (offset + 4 == fn.code.size() && Branch(op->op) && ir::HasNext(LocalPath(op->op)))
+      return stop("missing_conditional_fallthrough");
+    return decoded;
+  };
+  SparseFlow sparse;
+  sparse.graph.SetLimit(fn.code.size() / 4);
+  ReadingLimits limits{result.stops};
+  for (auto offset : roots)
+    if (ExtendFlow(fn.code, bounded, sparse, base, offset / 4, nullptr, &limits)) return {};
+  if (sparse.instructions <= result.stops.size()) return {};
+
+  // Insert the entry selector once, outside the machine graph. A back edge
+  // to an entry goes straight to its instruction, never through the selector.
+  Flow flow;
+  flow.graph.resize(roots.size());
+  sparse.graph.Compact(flow, sparse.calls);
+  for (std::size_t i = 0; i < roots.size(); ++i) {
+    auto& point = flow.graph[i];
+    const bool fallback = i + 1 == roots.size();
+    const auto offset = roots[fallback ? 0 : i + 1];
+    point.operation.emplace(fallback ? Op::kBranch : Op::kLandingIs, 64);
+    point.operation->value = offset;
+    point.target = sparse.graph[offset / 4].target;
+    point.leader = i;
+  }
+  result.instructions = sparse.instructions - result.stops.size();
+  if (limits.resume_outside) {
+    // The physical successor of the last call may be outside the range.
+    // Only a normal reply reaches this sentinel. It is never a branch target.
+    auto& boundary = flow.graph.emplace_back();
+    boundary.original_word = fn.code.size() / 4;
+    boundary.operation.emplace(Op::kRegionExit);
+    result.stops.push_back({fn.code.size(), "end_of_range"});
+  }
+  flow.instructions = sparse.instructions;
+  flow.boundaries = sparse.boundaries;
+  flow.has_exit = sparse.has_exit;
+  auto local = describe(flow);
+  if (!local.reading_control_available) return {};
+  auto plan = PlanControl(flow.graph);
+  plan.reading_calls = local.calls;
+  std::vector<artifact::ReadingInput> inputs;
+  std::vector<artifact::ReadingCallPosition> positions;
+  ReadingOrigins origins{inputs, positions, address->value, functions, relative};
+  plan.reading_origins = &origins;
+  auto rendered = target.render({flow.graph, plan, flow.instructions, target.data_order});
+  auto* body = std::get_if<artifact::Source>(&rendered);
+  if (!body || body->text.empty()) return {};
+  result.text = std::move(body->text);
+  result.calls = std::move(local.calls);
+  return std::make_shared<const artifact::RecoveryEvidence::LandingReading>(std::move(result));
+}
+}  // namespace abcd::native::detail

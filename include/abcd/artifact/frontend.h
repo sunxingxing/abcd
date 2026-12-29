@@ -832,6 +832,16 @@ struct RecoveryEvidence {
     std::optional<std::int64_t> taken_displacement{};
   };
   std::vector<InstructionBoundary> reading_stops;
+  // A distinct projection from unverified exception metadata. All offsets
+  // are relative to the original function. No normal-entry facts survive.
+  struct LandingReading {
+    std::vector<std::size_t> entries;
+    std::vector<InstructionBoundary> stops;
+    std::vector<ReadingCall> calls;
+    std::string text;
+    std::size_t instructions = 0;
+  };
+  std::shared_ptr<const LandingReading> candidate_handlers{};
   // A call-free bounded graph has exactly the ordinary entry projection.
   // Forward its verified fragment instead of decoding it a second time.
   std::optional<EntryRegion> prepared_entry;

@@ -727,6 +727,7 @@ struct ReadingBody {
   std::string text;
   std::vector<artifact::ReadingInput> origins;
   std::vector<artifact::ReadingCallPosition> positions;
+  std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> handlers;
 };
 
 bool WriteReading(const std::filesystem::path& directory, Json& entries, const ReadingBody& body) {
@@ -822,6 +823,17 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
     out << "// Machine-state view. The return target and preserved registers are not ABI guarantees.\n";
   else if (!cursor) header(false);
   out << text.substr(cursor);
+  if (const auto& handlers = body.handlers) {
+    out << "\n// Separate candidate exception paths. No verified edge from the body above.\n"
+           "// landing is a function-relative byte offset. State s is supplied after unwinding.\n"
+           "// Calls continue only on normal return. Stop on any further throw or fault.\n"
+           "// Entry offsets:";
+    for (auto entry : handlers->entries) out << " +" << entry;
+    out << "\n";
+    for (const auto& stop : handlers->stops)
+      out << "// Stop before +" << stop.offset << " (" << stop.reason << ")\n";
+    out << "candidate_handlers(landing, s) {\n" << handlers->text << "}\n";
+  }
   out.close();
   return !out.fail();
 }
@@ -1555,6 +1567,24 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     if (first.has_specification) hint["exception_specification"] = "unverified";
                   };
                   artifact::DescribeCandidateRoutes(summary, layout, describe);
+                  if (const auto& handlers = facts.candidate_handlers) {
+                    auto& region = boundary["candidate_handlers"];
+                    region = {{"verified", false}, {"executable", false},
+                              {"entry_offsets", handlers->entries},
+                              {"instructions", handlers->instructions},
+                              {"calls", Json::array()}, {"stops", Json::array()}};
+                    for (const auto& stop : handlers->stops)
+                      region["stops"].push_back({{"byte_offset", stop.offset}, {"reason", stop.reason}});
+                    for (const auto& call : handlers->calls) {
+                      Json item{{"byte_offset", call.offset}, {"tail", call.tail}};
+                      if (call.target_register) item["target_register"] = *call.target_register;
+                      else if (call.address) {
+                        item["target_va"] = call.address->value;
+                        item["address_domain"] = call.image_relative ? "image" : "fixed";
+                      }
+                      region["calls"].push_back(std::move(item));
+                    }
+                  }
                 }
               }
               if (summary.incomplete_continuation)
@@ -1742,7 +1772,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             for (const auto& call : summary.calls)
               if (call.function) ready = std::max(ready, *call.function);
             ReadingBody body{index, std::move(facts.reading), std::move(facts.reading_inputs),
-                             std::move(facts.reading_positions)};
+                             std::move(facts.reading_positions), std::move(facts.candidate_handlers)};
             if (ready > index) waiting.emplace(ready, std::move(body));
             else if (!WriteReading(*output, entries, body)) return fail("write_reading_body");
           }
