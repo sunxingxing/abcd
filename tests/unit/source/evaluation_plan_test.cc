@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/normal_plan_checks.h"
+#include "../../../src/source/evaluation_flow.h"
+#include "../../../src/source/exception_copy_emission.h"
 #include "../../../src/source/evaluation_aliases.h"
 #include "../../support/analysis/ssa_fixture.h"
 #include "abcd/analysis/value_import.h"
@@ -91,8 +93,19 @@ void CheckedNormalPlan() {
   auto changed = plan;
   changed.operations.clear();
   const auto other_graph = fixture.graph;
+  const auto reject_emission = [&] {
+    ExceptionCopyEmission pending;
+    pending.entries.push_back(17);
+    const auto before = pending;
+    const auto result = VerifyEvaluationForFlow(fixture.graph, plan, EvaluationFlow::kNormal,
+                                                nullptr, nullptr, &pending);
+    Check(std::get<EvaluationFailure>(result) == EvaluationError::kOwnership);
+    Check(pending == before);
+  };
+  reject_emission();
   {
     const ScopedNormalPlans reuse(&checked, nullptr);
+    reject_emission();
     Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(fixture.graph, plan)));
     Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, changed)) ==
         EvaluationError::kInvalidGraph);

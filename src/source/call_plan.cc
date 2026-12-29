@@ -16,6 +16,7 @@
 #include "phase_evaluation.h"
 #include "logical_evaluation.h"
 
+#include <exception>
 #include <new>
 #include <algorithm>
 #include <stdexcept>
@@ -569,74 +570,9 @@ void CheckExplicitReceiverOperands(const ValueProgram& graph, OpId id) {
         return true;
       }), Error::kBinding);
 }
-void VerifyBindings(const ValueProgram& graph, const EvaluationPlan& evaluation,
+void ProcessBindings(const ValueProgram& graph, const EvaluationPlan& evaluation,
     const CallPlan& plan, CallArgumentUses& array_uses, HostOperationSet host,
-    bool ark_spread, std::span<CallBinding> alternatives);
-std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram& graph,
-    const EvaluationPlan& evaluation, EvaluationFlow flow,
-    const ForOfEvaluationInput* iteration, HostOperationSet host, bool ark_spread) {
-  try {
-    CheckEvaluation(graph, evaluation, flow, iteration);
-    CallPlan plan{graph.revision, graph.cfg_revision, {}};
-    plan.operations.resize(graph.ops.size());
-    CallArgumentUses array_uses(graph, evaluation);
-    JoinedReferenceInputs joined_inputs;
-    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      const auto& op = graph.ops[i];
-      if (op.life != ValueLife::kLive || evaluation.operations[i].kind == EvaluationKind::kMemberProjection || evaluation.operations[i].kind == EvaluationKind::kForOfEvent) continue;
-      if (analysis::IsValueOperation<ValueConstruct>(op.operation)) {
-        plan.operations[i] = ConstructCall{};
-        continue;
-      }
-      if (analysis::IsValueOperation<ValueConstructApply>(op.operation)) {
-        const auto array = ApplyArray(graph, evaluation, op, array_uses);
-        plan.operations[i] = ApplyConstructor(graph, evaluation, op, array, host, ark_spread);
-        continue;
-      }
-      const auto* invoke = std::get_if<ValueInvoke>(&op.operation);
-      if (!invoke) continue;
-      const auto spread = SpreadArray(graph, evaluation, op, array_uses);
-      if (!NeedsMemberReference(graph, evaluation, OpId{static_cast<std::uint32_t>(i)})) {
-        plan.operations[i] = ValueCall{EvalMode::kIndirect, spread};
-        continue;
-      }
-      const auto& callee = graph.uses[op.first_use.value];
-      const auto resolved = ResolveEvaluationOperand(evaluation, callee.operand);
-      const auto* value = std::get_if<ValueId>(&resolved);
-      const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
-      const OpId call{static_cast<std::uint32_t>(i)};
-      if (CanHost(graph, evaluation, call, *invoke, host) &&
-          (!result || !ReferenceRead(graph.ops[result->op.value].operation))) {
-        plan.operations[i] = HostedReceiverCall{};
-        continue;
-      }
-      Require(value != nullptr, Error::kCallee);
-      if (!result || !ReferenceRead(graph.ops[result->op.value].operation)) {
-        const auto joined = JoinedReferenceProperty(graph, evaluation, op, joined_inputs);
-        if (joined && invoke->form == CallArgumentForm::kRegisters) {
-          plan.operations[i] = JoinedReceiverCall{*joined};
-          continue;
-        }
-        ReferenceFailure(graph, evaluation, {static_cast<std::uint32_t>(i)}, joined,
-            joined ? CallReferenceError::kJoinedReference : CallReferenceError::kNotPropertyResult);
-      }
-      const UseId receiver{op.first_use.value + 1};
-      plan.operations[i] = MemberCall{result->op, receiver, spread,
-          !MemberReferenceInline(graph, evaluation, call, result->op) && GuardedSnapshot(graph, evaluation, call, result->op)};
-    }
-    // Independent checking below validates the proposed property/receiver
-    // association, including the suppressed raw receiver occurrence.
-    VerifyBindings(graph, evaluation, plan, array_uses, host, ark_spread, plan.operations);
-    return plan;
-  } catch (const CallPlanFailure& failure) { return failure;
-  } catch (Error error) { return error;
-  } catch (const std::bad_alloc&) { return Error::kResourceLimit;
-  } catch (const std::length_error&) { return Error::kResourceLimit; }
-}
-
-void VerifyBindings(const ValueProgram& graph, const EvaluationPlan& evaluation,
-    const CallPlan& plan, CallArgumentUses& array_uses, HostOperationSet host,
-    bool ark_spread, std::span<CallBinding> alternatives) {
+    bool ark_spread, std::span<CallBinding> output = {}) {
   JoinedReferenceInputs joined_inputs;
   std::optional<ValueIdentities> identities;
   const auto same_identity = [&](const ValueOperand& left, const ValueOperand& right) {
@@ -655,6 +591,12 @@ void VerifyBindings(const ValueProgram& graph, const EvaluationPlan& evaluation,
     }
     return identities->canonical[a->value] == identities->canonical[b->value];
   };
+  // Only the local builder owns a mutable plan. Supplied plans are
+  // always checked read-only, including all NoCall slots and joined pairs.
+  const bool building = !output.empty();
+  Require(!building || (output.data() == plan.operations.data() &&
+                        output.size() == plan.operations.size()), Error::kBinding);
+  std::exception_ptr first_rejection;
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     const auto& op = graph.ops[i];
     const auto& binding = plan.operations[i];
@@ -665,78 +607,136 @@ void VerifyBindings(const ValueProgram& graph, const EvaluationPlan& evaluation,
       Require(std::holds_alternative<NoCall>(binding), Error::kBinding); continue;
     }
     if (!invoke) {
-      const auto* construct = std::get_if<ConstructCall>(&binding);
-      Require(construct, Error::kBinding);
-      if (analysis::IsValueOperation<ValueConstructApply>(op.operation)) {
+      const bool apply = analysis::IsValueOperation<ValueConstructApply>(op.operation);
+      const auto* supplied = std::get_if<ConstructCall>(&binding);
+      Require(building || supplied, Error::kBinding);
+      ConstructCall expected{};
+      if (apply) {
         const auto array = ApplyArray(graph, evaluation, op, array_uses);
-        Require(construct->array == array, Error::kArrayArguments);
-        Require(*construct == ApplyConstructor(graph, evaluation, op, array, host, ark_spread), Error::kConstructorIdentity);
-      } else Require(*construct == ConstructCall{}, Error::kBinding);
+        Require(building || supplied->array == array, Error::kArrayArguments);
+        expected = ApplyConstructor(graph, evaluation, op, array, host, ark_spread);
+      }
+      if (building) output[i] = expected;
+      Require(std::get<ConstructCall>(binding) == expected,
+              apply ? Error::kConstructorIdentity : Error::kBinding);
       continue;
     }
+    const OpId call{static_cast<std::uint32_t>(i)};
     const auto spread = SpreadArray(graph, evaluation, op, array_uses);
-    if (!NeedsMemberReference(graph, evaluation, OpId{static_cast<std::uint32_t>(i)})) {
+    if (!NeedsMemberReference(graph, evaluation, call)) {
+      if (building) output[i] = ValueCall{EvalMode::kIndirect, spread};
       const auto* value = std::get_if<ValueCall>(&binding);
-      Require(value && value->eval == EvalMode::kIndirect && value->array == spread, Error::kBinding); continue;
-    }
-    const bool may_host = CanHost(graph, evaluation, OpId{static_cast<std::uint32_t>(i)}, *invoke, host);
-    if (std::holds_alternative<HostedReceiverCall>(binding)) {
-      Require(may_host, Error::kBinding);
-      CheckExplicitReceiverOperands(graph, OpId{static_cast<std::uint32_t>(i)});
+      Require(value && value->eval == EvalMode::kIndirect && value->array == spread, Error::kBinding);
       continue;
     }
-    if (const auto* joined = std::get_if<JoinedReceiverCall>(&binding)) {
-      Require(!spread && invoke->form == CallArgumentForm::kRegisters, Error::kBinding);
-      CheckExplicitReceiverOperands(graph, OpId{static_cast<std::uint32_t>(i)});
-      if (alternatives.empty())
-        Require(JoinedReferenceProperty(graph, evaluation, op, joined_inputs) == joined->property,
-            Error::kBinding);
-      continue;
-    }
-    const auto* member = std::get_if<MemberCall>(&binding);
-    Require(member && member->array == spread && member->property.value < graph.ops.size() &&
-        member->receiver.value == op.first_use.value + 1, Error::kBinding);
-    const auto& property = graph.ops[member->property.value];
-    // Fresh evaluation verification owns availability and total effect order,
-    // including selected regions and phases. CFG block placement is not a
-    // Reference semantic: retain the original property result/base instead.
-    if (!(property.life == ValueLife::kLive && ReferenceRead(property.operation) && property.result))
-      ReferenceFailure(graph, evaluation, {static_cast<std::uint32_t>(i)}, {},
-          CallReferenceError::kNotPropertyResult);
-    const bool inline_read = MemberReferenceInline(graph, evaluation, {static_cast<std::uint32_t>(i)}, member->property);
-    Require(!member->guarded || (!inline_read &&
-        GuardedSnapshot(graph, evaluation, {static_cast<std::uint32_t>(i)}, member->property)), Error::kBinding);
-    // With an explicit receiver operation available, preserve the raw
-    // snapshots when the optional call still depends on a later projection.
-    const bool native_reference = inline_read || (member->guarded && (!may_host || alternatives.empty()));
-    if (!native_reference) {
-      if (!may_host || alternatives.empty()) {
-        const OpId call{static_cast<std::uint32_t>(i)};
-        ReferenceFailure(graph, evaluation, call, member->property,
-            SharedCallee(graph, evaluation, call, *property.result) ?
-                CallReferenceError::kSharedCallee :
-                SavedAcrossEffect(graph, evaluation, member->property, call, joined_inputs) ?
-                    CallReferenceError::kSavedAcrossEffect : CallReferenceError::kNotInline);
+    const bool may_host = CanHost(graph, evaluation, call, *invoke, host);
+    const auto resolved = ResolveEvaluationOperand(evaluation, graph.uses[op.first_use.value].operand);
+    if (building) {
+      const auto* value = std::get_if<ValueId>(&resolved);
+      const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
+      if (result && ReferenceRead(graph.ops[result->op.value].operation)) {
+        output[i] = MemberCall{result->op, UseId{op.first_use.value + 1}, spread, false};
+      } else if (may_host) {
+        output[i] = HostedReceiverCall{};
+      } else {
+        Require(value != nullptr, Error::kCallee);
+        const auto joined = JoinedReferenceProperty(graph, evaluation, op, joined_inputs);
+        if (!joined || invoke->form != CallArgumentForm::kRegisters)
+          ReferenceFailure(graph, evaluation, call, joined,
+              joined ? CallReferenceError::kJoinedReference : CallReferenceError::kNotPropertyResult);
+        output[i] = JoinedReceiverCall{*joined};
       }
-    } else {
-      Require(SameValue(ResolveEvaluationOperand(evaluation, graph.uses[op.first_use.value].operand),
-          *property.result), Error::kCallee);
-      const auto receiver = ResolveEvaluationOperand(evaluation, graph.uses[member->receiver.value].operand);
-      const auto base = ResolveEvaluationOperand(evaluation, graph.uses[property.first_use.value].operand);
-      // Native Reference identity may pass through retained or inline copies.
-      // Actual source availability remains a final flow obligation.
-      if (StableReceiver(graph, evaluation, receiver, property.first_use)) {
-        if (InlineReceiverIdentity(graph, evaluation, base, receiver) || same_identity(base, receiver)) continue;
-      }
-      if (!may_host || alternatives.empty())
-        ReferenceFailure(graph, evaluation, OpId{static_cast<std::uint32_t>(i)}, member->property,
-                         CallReferenceError::kReceiverIdentity);
     }
-    // Only plan construction may replace a failed native reference. Its
-    // already-verified evaluation and the raw operand order remain the same.
-    CheckExplicitReceiverOperands(graph, OpId{static_cast<std::uint32_t>(i)});
-    alternatives[i] = HostedReceiverCall{};
+    // Preserve the original diagnostic priority: a later proposal failure
+    // precedes an earlier reference rejection. No second operation walk.
+    if (first_rejection) continue;
+    const auto verify_reference = [&] {
+      if (std::holds_alternative<HostedReceiverCall>(binding)) {
+        Require(may_host, Error::kBinding);
+        CheckExplicitReceiverOperands(graph, call);
+        return;
+      }
+      if (const auto* joined = std::get_if<JoinedReceiverCall>(&binding)) {
+        Require(!spread && invoke->form == CallArgumentForm::kRegisters, Error::kBinding);
+        CheckExplicitReceiverOperands(graph, call);
+        if (!building)
+          Require(JoinedReferenceProperty(graph, evaluation, op, joined_inputs) == joined->property,
+              Error::kBinding);
+        return;
+      }
+      const auto* member = std::get_if<MemberCall>(&binding);
+      Require(member && member->array == spread && member->property.value < graph.ops.size() &&
+          member->receiver.value == op.first_use.value + 1, Error::kBinding);
+      const auto& property = graph.ops[member->property.value];
+      // Fresh evaluation verification owns availability and total effect order,
+      // including selected regions and phases. CFG block placement is not a
+      // Reference semantic: retain the original property result/base instead.
+      if (!(property.life == ValueLife::kLive && ReferenceRead(property.operation) && property.result))
+        ReferenceFailure(graph, evaluation, call, {},
+            CallReferenceError::kNotPropertyResult);
+      const bool inline_read = MemberReferenceInline(graph, evaluation, call, member->property);
+      if (building) {
+        std::get<MemberCall>(output[i]).guarded =
+            !inline_read && GuardedSnapshot(graph, evaluation, call, member->property);
+      } else {
+        Require(!member->guarded || (!inline_read &&
+            GuardedSnapshot(graph, evaluation, call, member->property)), Error::kBinding);
+      }
+      // With an explicit receiver operation available, preserve the raw
+      // snapshots when the optional call still depends on a later projection.
+      const bool native_reference = inline_read || (member->guarded && (!may_host || !building));
+      if (!native_reference) {
+        if (!may_host || !building) {
+          ReferenceFailure(graph, evaluation, call, member->property,
+              SharedCallee(graph, evaluation, call, *property.result) ?
+                  CallReferenceError::kSharedCallee :
+                  SavedAcrossEffect(graph, evaluation, member->property, call, joined_inputs) ?
+                      CallReferenceError::kSavedAcrossEffect : CallReferenceError::kNotInline);
+        }
+      } else {
+        Require(SameValue(resolved, *property.result), Error::kCallee);
+        const auto receiver = ResolveEvaluationOperand(evaluation, graph.uses[member->receiver.value].operand);
+        const auto base = ResolveEvaluationOperand(evaluation, graph.uses[property.first_use.value].operand);
+        // Native Reference identity may pass through retained or inline copies.
+        // Actual source availability remains a final flow obligation.
+        if (StableReceiver(graph, evaluation, receiver, property.first_use)) {
+          if (InlineReceiverIdentity(graph, evaluation, base, receiver) || same_identity(base, receiver)) return;
+        }
+        if (!may_host || !building)
+          ReferenceFailure(graph, evaluation, call, member->property,
+                           CallReferenceError::kReceiverIdentity);
+      }
+      // Only plan construction may replace a failed native reference. Its
+      // already-verified evaluation and the raw operand order remain the same.
+      CheckExplicitReceiverOperands(graph, call);
+      output[i] = HostedReceiverCall{};
+    };
+    if (!building) verify_reference();
+    else try {
+      verify_reference();
+    } catch (const CallPlanFailure&) {
+      first_rejection = std::current_exception();
+    } catch (Error) {
+      first_rejection = std::current_exception();
+    }
   }
+  if (first_rejection) std::rethrow_exception(first_rejection);
+}
+
+std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram& graph,
+    const EvaluationPlan& evaluation, EvaluationFlow flow,
+    const ForOfEvaluationInput* iteration, HostOperationSet host, bool ark_spread) {
+  try {
+    CheckEvaluation(graph, evaluation, flow, iteration);
+    CallPlan plan{graph.revision, graph.cfg_revision, {}};
+    plan.operations.resize(graph.ops.size());
+    CallArgumentUses array_uses(graph, evaluation);
+    ProcessBindings(graph, evaluation, plan, array_uses, host, ark_spread, plan.operations);
+    return plan;
+  } catch (const CallPlanFailure& failure) { return failure;
+  } catch (Error error) { return error;
+  } catch (const std::bad_alloc&) { return Error::kResourceLimit;
+  } catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 
 std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValueProgram& graph,
@@ -747,7 +747,7 @@ std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValuePr
     Require(plan.operations.size() == graph.ops.size(), Error::kBinding);
     CheckEvaluation(graph, evaluation, flow, iteration);
     CallArgumentUses array_uses(graph, evaluation);
-    VerifyBindings(graph, evaluation, plan, array_uses, host, ark_spread, {});
+    ProcessBindings(graph, evaluation, plan, array_uses, host, ark_spread);
     return std::uint64_t{};
   } catch (const CallPlanFailure& failure) { return failure;
   } catch (Error error) { return error;

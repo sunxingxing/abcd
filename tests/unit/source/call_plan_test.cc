@@ -187,6 +187,10 @@ void Member(bool wrong_receiver, bool shared_callee) {
   Check(std::holds_alternative<MemberCall>(plan.operations[call.value]));
   Check(std::holds_alternative<std::uint64_t>(VerifyCallPlan(fixture.graph, evaluation, plan)));
   auto forged = plan;
+  forged.operations.front() = ValueCall{};
+  Check(std::get<CallPlanFailure>(VerifyCallPlan(fixture.graph, evaluation, forged)) == CallPlanError::kBinding);
+  Check(std::holds_alternative<ValueCall>(forged.operations.front()));
+  forged = plan;
   std::get<MemberCall>(forged.operations[call.value]).property = call;
   Check(std::get<CallPlanFailure>(VerifyCallPlan(fixture.graph, evaluation, forged)) == CallPlanError::kReference);
   forged = plan;
@@ -198,6 +202,21 @@ void Member(bool wrong_receiver, bool shared_callee) {
   Check(std::holds_alternative<CallPlan>(BuildCallPlan(fixture.graph, evaluation)));
 
 
+}
+
+// Reference validation of the first proposal fails, but a later call
+// cannot even be proposed. Preserve proposal-first failure attribution.
+void RejectionOrder() {
+  Fixture fixture;
+  fixture.Add(ValueNamedRead{{0}}, true, {{OperandRole::kBase, ValueId{0}}});
+  fixture.Add(ValueInvoke{InvokeReceiver::kExplicit, 0}, true,
+      {{OperandRole::kCallee, ValueId{2}}, {OperandRole::kReceiver, ValueId{1}}});
+  const auto last = fixture.Add(ValueInvoke{InvokeReceiver::kExplicit, 0}, true,
+      {{OperandRole::kCallee, ValueId{0}}, {OperandRole::kReceiver, ValueId{1}}});
+  const auto evaluation = fixture.Evaluation();
+  const auto failure = std::get<CallPlanFailure>(BuildCallPlan(fixture.graph, evaluation));
+  Check(failure.reference && failure.reference->call == last &&
+        failure.reference->kind == CallReferenceError::kNotPropertyResult);
 }
 
 void SavedReference(bool reuse) {
@@ -408,6 +427,7 @@ int main() {
   Member(false, false);
   Member(true, false);
   Member(false, true);
+  RejectionOrder();
   SavedReference(false);
   SavedReference(true);
   ArgumentMultiplicity();

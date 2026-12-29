@@ -87,7 +87,7 @@ ScopedPhasedEvaluationCheck* ScopedPhasedEvaluationCheck::Find(
 std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan, EvaluationFlow flow, const ForOfEvaluationInput* for_of,
     const analysis::ExceptionRegions* exception_regions, ExceptionCopyEmission* pending_emission) {
-  if (flow == EvaluationFlow::kNormal && !exception_regions && !for_of &&
+  if (flow == EvaluationFlow::kNormal && !exception_regions && !for_of && !pending_emission &&
       ScopedNormalPlans::Matches(graph, plan)) {
     return std::uint64_t{1};
   }
