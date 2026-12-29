@@ -508,6 +508,31 @@ class OpenStateChecks {
       steps_[site].floating_checked = vector_check && FloatingStep(op);
     }
   }
+  // Stack link operations are opaque machine primitives. Match their
+  // original encoding before exposing a request. A combined return never
+  // commits a new link register and never resumes at the next word.
+  struct LinkEvent { std::uint64_t pc; std::uint32_t word; bool returns; };
+  std::optional<LinkEvent> StackLink(std::size_t site) {
+    using enum native::PointerAction;
+    if (!UnseenInstruction(site)) return {};
+    const auto& op = *graph_[site].operation;
+    const bool returns = op.op == native::Op::kReturn;
+    const bool sign = op.pointer_action == kSignCodeA || op.pointer_action == kSignCodeB;
+    const bool key_b = op.pointer_action == kSignCodeB || op.pointer_action == kAuthenticateCodeB;
+    if (op.link_modifier != native::LinkModifier::kStack || !op.right_stack ||
+        op.left_stack || op.destination_stack || op.flags || op.register_target ||
+        op.bits != 64 || op.left != kRegisters.link || op.right != kRegisters.zero ||
+        op.dst != (returns ? kRegisters.zero : kRegisters.link) ||
+        (!returns && op.op != native::Op::kPointerTransform) || (returns && sign) ||
+        (!sign && op.pointer_action != kAuthenticateCodeA && op.pointer_action != kAuthenticateCodeB))
+      return {};
+    const auto expected = returns ? (key_b ? 0xd65f0fffu : 0xd65f0bffu)
+                                  : (sign ? 0xd503233fu : 0xd50323bfu) | (key_b ? 64u : 0u);
+    if (Word(site) != expected || !order_.Consume(site)) return {};
+    MarkLocal(site, false);
+    steps_[site].boundary = native::OpenStep::Boundary::kLink;
+    return LinkEvent{*base_ + site * 4, expected, returns};
+  }
   // Bind the landing policy to the physical PC. Its outcome depends on
   // the incoming branch state and the mapping on this particular visit.
   std::optional<std::uint64_t> Landing(std::size_t site) {
@@ -589,7 +614,7 @@ class OpenStateChecks {
     if (site != evidence_.words || evidence_.terminal) return;
     if (call) ++evidence_.requests;
     const auto& op = *graph_[site].operation;
-    evidence_.terminal = op.PlainReturn() || op.op == native::Op::kTailCall ||
+    evidence_.terminal = op.op == native::Op::kReturn || op.op == native::Op::kTailCall ||
                          native::SynchronousTrap(op.op);
     ++evidence_.words;
   }

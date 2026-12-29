@@ -735,6 +735,24 @@ void TestLinkAuthentication() {
       CHECK(op.link_modifier == native::LinkModifier::kStack);
       CHECK(op.left == 30 && op.right_stack && !op.PlainReturn());
       CHECK(op.op == (word >= 0xd6000000 ? Op::kReturn : Op::kPointerTransform));
+      std::array<native::Point, 1> point{};
+      point[0].operation = op;
+      auto match = [&](unsigned encoding) {
+        std::array<std::uint8_t, 4> code{};
+        for (unsigned j = 0; j < 4; ++j) code[j] = encoding >> (8 * j);
+        arm64::OpenStateChecks checks(code, point, 256);
+        const auto event = checks.StackLink(0);
+        if (!event) return false;
+        CHECK(event->pc == 256 && event->word == word && event->returns == (op.op == Op::kReturn));
+        CHECK(!checks.StackLink(0));
+        return true;
+      };
+      CHECK(match(word));
+      for (unsigned bit = 0; bit < 32; ++bit) CHECK(!match(word ^ (1u << bit)));
+      point[0].operation->right_stack = false;
+      CHECK(!match(word));
+      point[0].operation = std::get<native::Operation>(extended(word, 0));
+      CHECK(!match(word));
       CHECK(native::ProjectEffects(op).abrupt == ir::Completion::kMayFault);
       CHECK(std::get<native::Operation>(extended(word, 0)).link_modifier ==
             native::LinkModifier::kDynamic);

@@ -83,11 +83,14 @@ struct OpenStep {
   std::uint8_t ordered_memory : 1 = 0;
   // Mutually exclusive terminal primitives. A generic state assignment
   // cannot witness an external event, even at the same physical PC.
-  enum class Boundary : std::uint8_t { kLocal, kInvoke, kTail, kLanding, kTrap, kSupervisor };
+  enum class Boundary : std::uint8_t { kLocal, kInvoke, kTail, kLanding, kTrap, kSupervisor, kLink };
   Boundary boundary : 3 = Boundary::kLocal;
   std::uint8_t floating_checked : 1 = 0;
 
   bool MatchesBoundary(const Operation& op) const {
+    if (op.TransformsLink())
+      return boundary == Boundary::kLink && op.link_modifier == LinkModifier::kStack &&
+             (op.op == Op::kPointerTransform || op.op == Op::kReturn);
     if (op.op == Op::kCall) return boundary == Boundary::kInvoke;
     if (op.op == Op::kTailCall) return boundary == Boundary::kTail;
     if (SynchronousTrap(op.op)) return boundary == Boundary::kTrap;
@@ -135,6 +138,9 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
       if (op.op == Op::kCall || op.op == Op::kTailCall) {
         update(result.requests);
         if (op.op == Op::kTailCall) update(result.tails);
+      } else if (step.boundary == kLink) {
+        update(result.link_operations);
+        if (op.op == Op::kReturn) update(result.returns);
       } else if (op.PlainReturn()) update(result.returns);
       else if (op.AccessesMemory()) {
         const auto sequence = op.TransferSequence();
@@ -184,7 +190,8 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
         // silently admit it, or an unknown terminal, into a call module.
         if (step.boundary == kSupervisor ||
             (LocalPath(op.op) == ir::NormalPath::kTerminal &&
-             !op.PlainReturn() && step.boundary != kTail && step.boundary != kTrap))
+             !op.PlainReturn() && step.boundary != kTail && step.boundary != kTrap &&
+             step.boundary != kLink))
           interaction_closed = false;
         account(true);
       }

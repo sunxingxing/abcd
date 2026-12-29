@@ -4253,6 +4253,17 @@ native::Result Render(const native::StructuredFunction& function) {
       join_reads = join_reads.subspan(1);
     }
     const auto& o = *point.operation;
+    if (open && plan.open_call_base && o.TransformsLink()) {
+      const auto link = state_checks.StackLink(i);
+      if (!link) return Failure{i * 4, "unverified_link_operation", artifact::Stage::kRender};
+      const auto operands = OpenAddress(link->pc, rebased) + ", " + Constant(link->word, 32) +
+                            ", u64(s.x30), u64(s.sp)";
+      if (link->returns)
+        emit("  return env.return_to(s, u64(s.authenticated_return_target_at(" + operands + ")));\n");
+      else
+        emit("  s.x30 = s.link_operation_at(" + operands + ");\n");
+      continue;
+    }
     if (open && plan.open_call_base && native::SynchronousTrap(o.op)) {
       const auto trap = state_checks.Trap(i);
       if (!trap) return Failure{i * 4, "unverified_trap", artifact::Stage::kRender};

@@ -1075,7 +1075,6 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
   result.open_control = !located || fn.fragmented_instructions ||
       (flow.has_register_jumps && resolution == CallResolution::kProvisional && !bounded) ||
       flow.has_authenticated_calls;
-  bool unverified_return_protocol = false;
   bool zero_target = false;
   const bool environment_transfer = flow.boundaries.environment_transfer;
   result.has_return_site = flow.boundaries.return_site;
@@ -1110,9 +1109,8 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
     }
     if (op.op != Op::kNop && op.op != Op::kBranch && op.op != Op::kRegionExit) has_body = true;
     if (op.TransformsLink()) {
-      unverified_return_protocol = true;
-      // The state renderer can express stack-based link effects at
-      // their original sites. Other modifiers need separate evidence.
+      // The open backend must independently witness each stack-based
+      // link request. Other modifiers need their own control protocol.
       result.open_control |= op.link_modifier != LinkModifier::kStack ||
           (op.op != Op::kPointerTransform && op.op != Op::kReturn);
     }
@@ -1206,8 +1204,7 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
   }
   result.reading_omits_handlers = fn.exceptions && result.reading_control_available;
   result.reading_environment_boundary = environment_transfer && result.reading_control_available;
-  result.open_control |= unverified_return_protocol || bool(fn.exceptions) ||
-                         environment_transfer || zero_target;
+  result.open_control |= bool(fn.exceptions) || environment_transfer || zero_target;
   result.reads_memory = footprint.reads;
   result.writes_memory = footprint.writes;
   result.language_throw_possible = footprint.language_throw;

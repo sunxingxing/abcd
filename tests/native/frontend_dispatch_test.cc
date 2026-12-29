@@ -5570,9 +5570,11 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
     const auto linked_rows = Export(cli, stem + ".so", directory, 3, "arm64+pauth");
     Require(linked_rows.size() == 3, linked_rows.dump());
     for (const auto& row : linked_rows) {
-      Require(!row.contains("source") && !row.contains("open_adapter") &&
-              row.at("call_summary").at("open_control") == true, row.dump());
+      Require(!row.contains("source") && row.at("semantic_verification").at("strict") == false,
+              row.dump());
       if (row.at("symbol") == "other_jump") {
+        Require(!row.contains("open_adapter") && row.at("call_summary").at("open_control") == true,
+                row.dump());
         const auto& fragment = row.at("reading");
         const auto text = Read(fs::path(directory) / fragment.at("path").get<string>());
         Require(row.at("recovery_level") == "partial" && fragment.at("calls").size() == 1 &&
@@ -5581,8 +5583,12 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
                 text.find("unresolved jump via s.x7") != string::npos, text);
         continue;
       }
-      Require(row.contains("reading") && row.at("call_summary").at("reading_control_available") == true,
-              row.dump());
+      Require(row.contains("reading") && row.contains("open_adapter") &&
+              row.at("call_summary").at("open_control") == false, row.dump());
+      const auto& proof = row.at("semantic_verification").at("call_boundary");
+      Require(proof.at("local_exits").at("link_operations") == 2 &&
+              proof.at("normal_paths").at("return_sites") == 1 && proof.contains("modular_relation"),
+              proof.dump());
       const auto body = Read(fs::path(directory) / row.at("reading").at("path").get<string>());
       const auto call = body.find("normal_return_of(");
       Require(body.find("s.sign_link_") < call && call != string::npos, body);
@@ -5594,6 +5600,91 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
         Require(check < body.find("return_to(s.x30, s)", call) &&
                 body.find("return_to(s.x30, s)", call) != string::npos, body);
       }
+    }
+    if (!big) {
+      Entries views;
+      for (const auto& row : linked_rows) views[row.at("symbol").get<string>()] = row;
+      auto adapter = [&](const string& name) {
+        return Read(fs::path(directory) / views.at(name).at("open_adapter").at("path").get<string>());
+      };
+      Write("links.cc", "using u64 = unsigned long long; using u32 = unsigned;\n"
+            "constexpr u64 separate = " + views.at("link_steps").at("va").dump() +
+            "ull, combined = " + views.at("combined_exit").at("va").dump() + "ull;\n" + R"(
+struct State {
+  u64 base, x30=81, sp=256, x3=33, x4=44, slot=0;
+  unsigned stage=0, fault=0;
+  bool joined;
+  void event(unsigned n) {
+    if (++stage!=n) throw 80;
+    if (fault==n) throw n;
+  }
+  u64 link_operation_at(u64 pc, u32 word, u64 link, u64 stack) {
+    if (stack!=256 || sp!=stack || link!=x30) throw 10;
+    if (!stage) {
+      if (pc!=base || word!=(joined?0xd503237fu:0xd503233fu) || link!=81) throw 11;
+      event(1);
+      return 91;
+    }
+    if (joined || pc!=base+16 || word!=0xd50323bfu || link!=99) throw 12;
+    event(5);
+    return 101;
+  }
+  u64 authenticated_return_target_at(u64 pc, u32 word, u64 link, u64 stack) {
+    if (!joined || pc!=base+16 || word!=0xd65f0fffu || link!=99 || stack!=256) throw 13;
+    event(5);
+    return 103;
+  }
+  template<unsigned bits> void store_le(u64 at,u64 value,bool stack,bool) {
+    if (bits!=64 || at!=240 || !stack || value!=91) throw 14;
+    event(2);
+    slot=value;
+  }
+  template<unsigned bits> u64 load_le(u64 at,bool stack,bool) {
+    if (bits!=64 || at!=240 || !stack || slot!=99) throw 15;
+    event(4);
+    return slot;
+  }
+};
+struct Env {
+  u64 image_load_bias() { return 0x100000000ull; }
+  struct Reply { bool resumed; u64 destination; };
+  Reply call_with_resume(State& s,u64 pc,u64 target) {
+    if (pc!=s.base+8 || target!=(s.joined?44:33) || s.x30!=pc+4 || s.sp!=240 || s.slot!=91) throw 20;
+    s.event(3);
+    s.slot=99;
+    return {true,pc+4};
+  }
+  void redirect(State&,u64,u64) { throw 21; }
+  void return_to(State& s,u64 target) {
+    if (target!=(s.joined?103:101) || s.x30!=(s.joined?99:101)) throw 22;
+    s.event(6);
+  }
+};
+void run(State& s,Env& env) {
+)" + adapter("link_steps") + R"(
+}
+void terminal(State& s,Env& env) {
+)" + adapter("combined_exit") + R"(
+}
+int main() {
+  Env env;
+  for (unsigned form=0;form<2;++form) for (unsigned stop=0;stop<=5;++stop) {
+    State s{env.image_load_bias()+(form?combined:separate)};
+    s.joined=form;
+    s.fault=stop;
+    try {
+      if (form) terminal(s,env); else run(s,env);
+      if (stop || s.stage!=6) return 1;
+    } catch (unsigned n) {
+      if (n!=stop || s.stage!=stop || (stop==1 && s.x30!=81) ||
+          (stop==5 && s.x30!=99)) return 2;
+    }
+  }
+}
+)");
+      RunChecked({"ccache", compiler, "-std=c++20", "-c", "links.cc", "-o", "links.o"});
+      RunChecked({compiler, "links.o", "-o", "links"});
+      RunChecked({"./links"});
     }
     for (const auto& row : Export(cli, stem + ".so", stem + "-link-disabled", 3))
       Require(!row.contains("reading") && row.at("refused") == "requires_pauth", row.dump());
