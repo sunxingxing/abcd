@@ -758,7 +758,7 @@ void CallIndex::PlanCleanups(std::size_t index, const Flow& flow,
   effects.cleanup = std::move(plan);
 }
 
-std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) const {
+artifact::Bytes CallIndex::EntryBytes(std::size_t index) const {
   if (index >= functions_.size() || model_ == AddressModel::kSections) return {};
   const auto& fn = functions_[index];
   const auto* address = std::get_if<artifact::VirtualAddress>(&fn.start);
@@ -772,6 +772,58 @@ std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) 
   }
   if (code.empty() || code.size() > UINT64_MAX - address->value) return {};
 
+  return code;
+}
+
+void CallIndex::ReadWindow(std::size_t index, artifact::RecoveryEvidence& evidence) const {
+  const auto code = EntryBytes(index);
+  if (code.empty()) return;
+  const auto& fn = functions_[index];
+  const auto address = std::get<artifact::VirtualAddress>(fn.start);
+  const bool relative = model_ == AddressModel::kRebased;
+  using Window = artifact::RecoveryEvidence::WindowReading;
+  // A bare branch is an observable transfer, not an empty executable
+  // prefix. Do not resolve through the destination or infer a tail call.
+  const auto first = DecodeWord(code, 0, target_.decode);
+  const auto* op = std::get_if<Operation>(&first);
+  if (!op) return;
+  if (op->op == Op::kBranch && !op->register_target) {
+    const auto target = detail::RelativeTarget(address.value, op->displacement);
+    if (!target || *target % 4 || (*target >= address.value && *target - address.value < code.size()))
+      return;
+    const auto* entry = FindAddress({0, *target});
+    if (!entry || !functions_[entry->index].refusal.empty() || functions_[entry->index].code.empty())
+      return;
+    evidence.reading_window = Window{4, relative, artifact::VirtualAddress{*target}};
+    return;
+  }
+  // Supply the original PC for address materialization. An outside branch
+  // becomes a tail in this model, so reject every call including tails.
+  if (fn.evidence != artifact::Evidence::kFrameRange) return;
+  const CodeBase base = relative ? CodeBase{FunctionBase{index}} : CodeBase{address};
+  Flow flow;
+  if (DecodeFlow(code, target_.decode, flow, base) || !flow.calls.empty() ||
+      flow.has_register_targets || flow.supervisor_calls) return;
+  bool body = false, returns = false;
+  for (const auto& point : flow.graph) {
+    if (!point.operation) continue;
+    const auto& instruction = *point.operation;
+    if (instruction.PlainReturn()) returns = true;
+    else if (instruction.op == Op::kReturn) return;
+    else if (instruction.op != Op::kNop && !Branch(instruction.op)) body = true;
+  }
+  if (!returns || !body) return;
+  evidence.reading_window = Window{code.size(), relative};
+  ReadControl(index, flow, evidence);
+  if (evidence.reading.empty()) evidence.reading_window.reset();
+}
+
+std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) const {
+  const auto code = EntryBytes(index);
+  if (code.empty()) return {};
+  const auto& fn = functions_[index];
+  if (!fn.refusal.empty() && fn.evidence != artifact::Evidence::kDefinedFunction) return {};
+  const auto* address = std::get_if<artifact::VirtualAddress>(&fn.start);
   // Rebuild reachability from the entry. No edge, call summary or register
   // observation from the failed full graph is valid in this projection.
   const CodeBase base = model_ == AddressModel::kFixed ? CodeBase{*address}
@@ -1211,10 +1263,11 @@ std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t ind
 void CallIndex::ReadControl(std::size_t index, Flow& flow,
                             artifact::RecoveryEvidence& evidence) const {
   const auto& summary = evidence.summary;
-  if (!summary.decoded || !summary.reading_control_available) return;
+  if (!evidence.reading_window && (!summary.decoded || !summary.reading_control_available)) return;
   // A leaf can still describe the return transfer even when its caller
   // cannot assume register preservation. Never manufacture a call event.
-  if (summary.calls.empty() && !summary.has_return_site && evidence.reading_jumps.empty() &&
+  if (!evidence.reading_window && summary.calls.empty() && !summary.has_return_site &&
+      evidence.reading_jumps.empty() &&
       evidence.reading_stops.empty() && !summary.incomplete_continuation) return;
   // The strict failure and physical summary have been finalized. Consume
   // the rejected root in place; no new reachability or target is inferred.
@@ -1288,7 +1341,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   // The ABI solve may preserve stack and nonvolatile register names across
   // environment transfers. This projection has no such contract. Keep the
   // physical reads and writes, including flags and frame accesses, in order.
-  if (!summary.reading_environment_boundary)
+  if (!summary.reading_environment_boundary && !evidence.reading_window)
     layout.scalars = PlanScalarJoins(flow, target_.roles, reading_, {}, {}, &layout);
   if (!layout.scalars.bindings.empty()) {
     PlanLocalDeclarations(layout, flow.graph, target_.roles);
@@ -1313,8 +1366,11 @@ Result CallIndex::Recover(std::size_t index, std::vector<artifact::FunctionArgum
   if (evidence) *evidence = {};
   auto result = RecoverRoot(index, nullptr, arguments, inputs, windows, evidence);
   if (evidence) {
-    if (auto* refusal = std::get_if<Failure>(&result)) evidence->verification.refusal = *refusal;
-    else evidence->verification.closed = true;
+    if (auto* refusal = std::get_if<Failure>(&result)) {
+      evidence->verification.refusal = *refusal;
+      if (refusal->stage == Stage::kRange && index < functions_.size() &&
+          !functions_[index].refusal.empty()) ReadWindow(index, *evidence);
+    } else evidence->verification.closed = true;
   }
   return result;
 }

@@ -5286,6 +5286,41 @@ void OverlappingEntryWindows(const string& cli) {
     }
     for (const auto& row : Export(cli, stem + ".o", stem + "-rel", 3))
       Require(!row.contains("entry_region"), "unlinked range projected");
+
+    const auto frame = stem + "_frames";
+    Assemble(frame, Function("wrapper", "b .Laccept") + ".size wrapper,28\n"
+                    ".cfi_startproc\nadd x0,x0,#7\nadrp x1,.Lpage\nret\n.cfi_endproc\n"
+                    ".cfi_startproc\nb .Laccept\n.cfi_endproc\n"
+                    ".cfi_startproc\nmov x1,x0\nnop\n.cfi_endproc\n" +
+                    Function("accept", ".Laccept: ret") +
+                    ".section .rodata\n.balign 4096\n.Lpage: .quad 0\n", big);
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared",
+                frame + ".o", "-o", frame + ".so"});
+    const auto windows = Export(cli, frame + ".so", frame + "-out", 3);
+    Require(windows.size() == 5 && windows.back().contains("source"), windows.dump());
+    for (unsigned i = 0; i < 4; ++i) {
+      const auto& row = windows.at(i);
+      Require(row.at("refused") == "overlapping_functions" && !row.contains("source") &&
+              !row.contains("call_summary") && !row.contains("open_adapter") &&
+              !row.contains("entry_region"), row.dump());
+      if (i == 3) {
+        Require(!row.contains("reading"), "fallthrough crossed frame boundary");
+        continue;
+      }
+      const auto& reading = row.at("reading");
+      const auto& window = reading.at("entry_window");
+      const auto body = Read(fs::path(frame + "-out") / reading.at("path").get<string>());
+      Require(row.at("recovery_level") == "partial" && reading.at("calls").empty() &&
+              !reading.at("executable").get<bool>(), row.dump());
+      if (i == 1)
+        Require(window.at("bytes") == 12 && body.find("return_to(") != string::npos &&
+                body.find("s.function_address(1)") != string::npos &&
+                !window.contains("target_va"), body);
+      else
+        Require(window.at("target_va") == windows.back().at("va") &&
+                window.at("bytes") == 4 && body.find("transfer_to(image_address(") != string::npos &&
+                body.find("tail_transfer(") == string::npos, body);
+    }
   }
 }
 

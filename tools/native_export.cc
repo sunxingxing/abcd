@@ -734,6 +734,18 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
   std::ofstream out(directory / reading.at("path").get<std::string>(), std::ios::binary);
   if (!out) return false;
   out << "// Reading only. State s includes registers, flags and memory.\n";
+  if (reading.contains("entry_window")) {
+    out << "// Partial entry only. Overlapping ranges prevent function attribution.\n";
+    const auto& window = reading.at("entry_window");
+    if (!window.contains("target_va"))
+      out << "// function_address refers only to the loaded start of this range.\n";
+    if (window.contains("target_va")) {
+      const bool relative = window.at("address_domain") == "image";
+      out << "// Jump only. Destination code is not followed.\n  transfer_to("
+          << (relative ? "image_address(" : "") << window.at("target_va")
+          << (relative ? ")" : "") << ", s);\n";
+    }
+  }
   if (reading.contains("environment_boundary"))
     out << "// Partial paths only. After an environment request, continue only on resumption\n"
            "// at the next instruction. Registers, flags and memory come from the new state.\n";
@@ -1442,13 +1454,24 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           } else {
             auto failure = std::get<artifact::Failure>(recovered);
             row["refused"] = failure.reason;
-            if (!facts.reading.empty()) {
+            if (facts.HasReading()) {
               const auto path = id + ".reading.txt";
-              row["reading"] = {{"path", path}, {"calls", row["call_summary"]["calls"]}, {"executable", false},
+              row["reading"] = {{"path", path}, {"calls", summary.decoded
+                                    ? row.at("call_summary").at("calls") : Json::array()}, {"executable", false},
                                 {"effects", "unknown"}, {"continuation", "normal_return_only"}};
               if (summary.calls.empty())
                 row["reading"]["continuation"] = summary.incomplete_continuation
                     ? "bounded_paths" : "machine_return";
+              if (const auto& window = facts.reading_window) {
+                auto& view = row["reading"];
+                auto& extent = view["entry_window"];
+                extent = {{"bytes", window->bytes}, {"scope", "entry_only"}};
+                if (window->jump) {
+                  view["continuation"] = "direct_jump";
+                  extent["target_va"] = window->jump->value;
+                  extent["address_domain"] = window->image_relative ? "image" : "fixed";
+                }
+              }
               if (summary.reading_environment_boundary)
                 row["reading"]["environment_boundary"] = {
                     {"resume", "next_instruction_only"}, {"state", "unconstrained"},
@@ -1519,7 +1542,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             if (failure.stage != artifact::Stage::kFormat &&
                 (failure.stage != artifact::Stage::kRange || !f.refusal.empty())) {
               auto region = std::move(facts.prepared_entry);
-              if (!region && (facts.reading_jumps.empty() || !summary.calls.empty()))
+              if (!region && !facts.reading_window &&
+                  (facts.reading_jumps.empty() || !summary.calls.empty()))
                 region = backend.RecoverEntry(entries.size());
               const std::span<const artifact::EntryStop> stops = region ? std::span(region->stops)
                                                                        : std::span<artifact::EntryStop>{};
@@ -1636,7 +1660,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           }
           const auto index = entries.size();
           entries.push_back(std::move(row));
-          if (!facts.reading.empty()) {
+          if (facts.HasReading()) {
             auto ready = index;
             for (const auto& call : summary.calls)
               if (call.function) ready = std::max(ready, *call.function);
@@ -1855,7 +1879,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                        {"partial", 0}, {"none", 0}};
         for (auto& entry : entries) {
           const bool incomplete = entry.contains("reading") &&
-              (entry.at("reading").contains("environment_boundary") ||
+              (entry.at("reading").contains("entry_window") ||
+               entry.at("reading").contains("environment_boundary") ||
                entry.at("reading").contains("exception_boundary") ||
                entry.at("reading").contains("incomplete_before") ||
                entry.at("reading").contains("instruction_boundaries") ||

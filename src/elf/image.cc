@@ -1487,7 +1487,9 @@ struct Parser {
   // Keep the claimed range rejected. Only its independent entry has
   // evidence, and only up to the next definition in this section.
   void ObserveEntry(const Symbol& sym, const Section& sec, U64 start, U64 size) {
-    if (!size || size % 4 || sym.evidence != artifact::Evidence::kDefinedFunction ||
+    if (!size || size % 4 ||
+        (sym.evidence != artifact::Evidence::kDefinedFunction &&
+         sym.evidence != artifact::Evidence::kFrameRange) ||
         !OrdinaryCode(sec) || UsesVariantPcs(sym.section, start))
       return;
     const auto map = mappings.upper_bound({sym.section, sym.offset});

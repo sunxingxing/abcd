@@ -1704,6 +1704,8 @@ class CallIndex {
                                       artifact::RecoveryEvidence* prefix = nullptr) const;
   std::optional<artifact::EntryRegion> SolveEntry(
       Flow& flow, std::vector<artifact::EntryStop> stops, std::uint32_t target_registers) const;
+  artifact::Bytes EntryBytes(std::size_t index) const;
+  void ReadWindow(std::size_t index, artifact::RecoveryEvidence& evidence) const;
   void ReadControl(std::size_t index, Flow& flow, artifact::RecoveryEvidence& evidence) const;
   void PlanCleanups(std::size_t index, const Flow& flow,
                     detail::CallEffects& effects) const;

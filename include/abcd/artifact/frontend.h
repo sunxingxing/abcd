@@ -775,6 +775,14 @@ struct RecoveryEvidence {
   CallSummary summary;
   SemanticVerification verification;
   std::string reading;
+  // A bounded observation, never a function or a call-summary dependency.
+  struct WindowReading {
+    std::size_t bytes;
+    bool image_relative;
+    std::optional<VirtualAddress> jump{};
+  };
+  std::optional<WindowReading> reading_window;
+  bool HasReading() const { return !reading.empty() || reading_window.has_value(); }
   // Executable only with a matching external event environment. Never a
   // closed Source or an input to ABI inference.
   std::string open_body;
