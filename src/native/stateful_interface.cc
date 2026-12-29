@@ -472,6 +472,13 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, ControlLayout& layout,
       }
       state.local_flags = false;
       effect = true;
+    } else if (op.ScalablePredicateMemory()) {
+      // Predicate bytes are transferred through the state adapter. Only
+      // the base is a scalar input. Do not project a fixed-width field.
+      if (op.memory.stack || op.left >= roles.size || op.left == roles.zero ||
+          op.memory.mode != AddressMode::kRuntimeScaled) return "opaque_memory";
+      read(op.left, 64);
+      effect = true;
     } else if (op.op == Op::kLoad || op.op == Op::kStore) {
       const auto& memory = op.memory;
       const bool update = !memory.stack && memory.mode == AddressMode::kPostIndex &&
@@ -525,9 +532,9 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, ControlLayout& layout,
       wide = inputs->wide;
       if (op.flags) state.local_flags = effect = true;
       if (op.ReadsScalableLength()) effect = true;
-      // Predicate destinations can consume GPR inputs without killing the
-      // same-numbered argument or return register.
-      if (op.GeneralData()) writes = Bit(op.dst);
+      // A GPR view alone is not a definition. A flags-only operation such
+      // as PTEST has no destination, even though its unused dst field is 0.
+      if (op.GeneralData() && !op.NoDataResult()) writes = Bit(op.dst);
     }
 
     if (uses & state.clobbered) return "unproven_call_output";

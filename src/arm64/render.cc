@@ -4978,7 +4978,8 @@ native::Result Render(const native::StructuredFunction& function) {
     }
     if (o.ScalablePredicateMemory()) {
       const string action = o.ReadsMemory() ? "LoadScalablePredicate" : "StoreScalablePredicate";
-      const auto base = o.memory.stack ? string("s.sp") : Reg(o.left, 64);
+      const auto base = o.memory.stack ? string("s.sp")
+                       : plan.stateful.Reads(i, o.left) ? EntryValue(plan, o.left, 64) : Reg(o.left, 64);
       emit("  {\n    const auto vector_bits = s.sve_vector_bits();\n"
            "    abcd::arm64::" + action + "(s, vector_bits, " + to_string(o.dst) + ", " + base +
            ", " + to_string(o.displacement) + (o.memory.stack ? ", true);\n" : ", false);\n") + "  }\n");

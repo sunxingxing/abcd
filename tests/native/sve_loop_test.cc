@@ -21,6 +21,13 @@ constexpr Program programs[] = {
     {"choose", "whilelo p0.b,x0,x1\ncsel x0,x0,x1,mi\nret", 2, 0},
     {"chunks", "mov x2,#0\n1: whilelo p0.s,x2,x0\nincw x2\nb.mi 1b\nmov x0,x2\nret", 1, 0},
     {"joined", "whilelo p0.s,x0,x1\nb.none 1f\ncntp x0,p0,p0.s\nb 2f\n1: cntw x0\n2: ret", 2, 0},
+    {"mask", "ptrue p7.s\nwhilelo p0.s,x0,x1\ncntp x0,p7,p0.s\nret", 2, 0},
+    {"test_flags", "whilelo p0.s,x0,x1\nptest p0,p0.b\ncsel x0,x0,x1,mi\nret", 2, 0},
+    {"keep_input", "ptrue p0.s\nptest p0,p0.b\nadd x0,x0,#2\nret", 1, 0},
+    {"logic_mask", "ptrue p7.s\nwhilelo p1.s,x0,x1\nands p0.b,p7/z,p1.b,p7.b\ncntp x0,p7,p0.s\nret", 2, 0},
+    {"reverse_mask", "whilelo p0.s,x0,x1\nrev p0.s,p0.s\ncntp x0,p0,p0.s\nret", 2, 0},
+    {"unpack_mask", "whilelo p1.b,x0,x1\npunpklo p0.h,p1.b\ncntp x0,p0,p0.h\nret", 2, 0},
+    {"shuffle", "whilelo p0.b,x0,x1\nzip1 p0.b,p0.b,p0.b\ncntp x0,p0,p0.b\nret", 2, 0},
     {"publish", "incw x0\nwhilelo p0.s,x0,x1\nret", 2, 0}};
 
 struct Input { unsigned start, end; };
@@ -37,7 +44,8 @@ struct RegisterState {
   u64 x0, x1, x2 = 0;
   unsigned vl, fault = 0, reads = 0, writes = 0, reg = 16;
   bool n = false, z = false, c = false, v = true;
-  std::array<std::uint8_t, 32> predicate{};
+  std::array<std::array<std::uint8_t, 32>, 16> predicates{};
+  std::array<bool, 16> defined{};
   unsigned sve_vector_bits() {
     if (++reads == fault) throw 42;
     return vl;
@@ -46,11 +54,12 @@ struct RegisterState {
     ++writes;
     reg = id;
     if (p.Bytes().size() != vl / 64) std::abort();
-    std::ranges::copy(p.Bytes(), predicate.begin());
+    std::ranges::copy(p.Bytes(), predicates.at(id).begin());
+    defined.at(id) = true;
   }
   std::span<const std::uint8_t> read_sve_predicate(unsigned id, unsigned bits) const {
-    if (id != reg || bits != vl) std::abort();
-    return {predicate.data(), vl / 64};
+    if (!defined.at(id) || bits != vl) std::abort();
+    return {predicates.at(id).data(), vl / 64};
   }
 };
 )cpp";
@@ -86,12 +95,11 @@ int main(int argc, char** argv) {
     for (auto [a, b] : inputs) {
       RegisterState s{a, b, 0, bits};
       run(s);
-      if (s.reg != reg || s.x1 != b || s.x0 > 65535) std::abort();
-      std::putchar(s.x0 & 255);
-      std::putchar(s.x0 >> 8);
+      if (s.reg != reg || s.x1 != b) std::abort();
+      for (unsigned shift = 0; shift < 64; shift += 8) std::putchar((s.x0 >> shift) & 255);
       std::putchar(s.n * 8 + s.z * 4 + s.c * 2 + s.v);
       std::putchar(0);
-      if (std::fwrite(s.predicate.data(), bits / 64, 1, stdout) != 1) std::abort();
+      if (std::fwrite(s.predicates.at(reg).data(), bits / 64, 1, stdout) != 1) std::abort();
     }
   }
 }
@@ -105,16 +113,37 @@ string Guest() {
   for (const auto& p : programs) {
     for (auto [a, b] : inputs)
       code << "mov x0,#" << a << "\nmov x1,#" << b << "\nbl " << p.name
-           << "\nmrs x3,nzcv\nlsr x3,x3,#28\nstrb w0,[x19],#1\nlsr x0,x0,#8\n"
-              "strb w0,[x19],#1\nstrb w3,[x19],#2\nstr p" << p.predicate << ",[x19]\naddpl x19,x19,#1\n";
+           << "\nmrs x3,nzcv\nlsr x3,x3,#28\n.rept 8\nstrb w0,[x19],#1\nlsr x0,x0,#8\n.endr\n"
+              "strb w3,[x19],#2\nstr p" << p.predicate << ",[x19]\naddpl x19,x19,#1\n";
   }
   code << "adr x1,buffer\nsub x2,x19,x1\nmov x0,#1\nmov x8,#64\nsvc #0\ncmp x0,x2\n"
           "cset w0,ne\nmov x8,#93\nsvc #0\n.bss\n.balign 8\nbuffer: .skip "
-       << 8 + std::size(programs) * std::size(inputs) * (lengths.back() / 64 + 4) << '\n';
+       << 8 + std::size(programs) * std::size(inputs) * (lengths.back() / 64 + 10) << '\n';
   return code.str();
 }
 
+void CheckBoundaries(const Target& target) {
+  // PTEST must not invent an X0 definition. Predicate memory, unlike
+  // register-only operations, still consumes a real base and may fault.
+  Assemble("bounds", Function("flags_only", "whilelo p0.s,x0,x1\nptest p0,p0.b\nret") +
+                     Function("address", "ldr p0,[x0]\nadd x0,x1,#1\nret"), target.big);
+  const auto rows = Export(target.tools, "bounds.o", "bounds-" + target.order, 0, true);
+  Require(rows.size() == 2, rows.dump());
+  for (const auto& row : rows) {
+    Require(row.contains("source") && row.at("recovery_level") == "strict", row.dump());
+    if (row.at("symbol") == "flags_only") {
+      Require(!row.contains("stateful_interface"), row.dump());
+    } else {
+      Require(row.at("symbol") == "address" && row.contains("stateful_interface"), row.dump());
+      const auto& args = row.at("stateful_interface").at("inputs");
+      Require(args.size() == 2 && args[0].at("register") == 0 && args[0].at("bits") == 64 &&
+              args[1].at("register") == 1, row.dump());
+    }
+  }
+}
+
 void Check(const Target& target) {
+  CheckBoundaries(target);
   string source;
   for (const auto& p : programs) source += Function(p.name, p.instructions);
   Assemble("loops", source, target.big);
@@ -122,7 +151,8 @@ void Check(const Target& target) {
   Require(rows.size() == std::size(programs), rows.dump());
   for (std::size_t i = 0; i < rows.size(); ++i) {
     const auto& row = rows[i];
-    Require(row.at("symbol") == programs[i].name && row.contains("stateful_interface"), row.dump());
+    Require(row.at("symbol") == programs[i].name && row.at("recovery_level") == "strict" &&
+            row.contains("stateful_interface"), row.dump());
     const auto& signature = row.at("stateful_interface");
     const auto& args = signature.at("inputs");
     Require(args.size() == programs[i].arguments && signature.at("result_bits") == 64 &&
@@ -133,7 +163,7 @@ void Check(const Target& target) {
   }
   target.Compile(Host(target, rows), Guest(), "loops.o");
   target.Execute([&](const string& cpu, unsigned bits, string_view guest, string_view host) {
-    const auto stride = bits / 64 + 4;
+    const auto stride = bits / 64 + 10;
     Require(guest.size() == std::size(programs) * std::size(inputs) * stride && guest.size() == host.size(),
             "unexpected output size");
     for (std::size_t i = 0; i < guest.size() / stride; ++i) {

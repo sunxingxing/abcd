@@ -76,6 +76,7 @@ struct Probe {
   bool store;
   unsigned base, predicate;
   int immediate;
+  unsigned advance = 0;
 };
 
 std::vector<Probe> Probes() {
@@ -188,6 +189,7 @@ constexpr auto host_state = R"cpp(
 #include <cstdlib>
 #include <span>
 #include "abcd/arm64/scalable_predicate_memory.h"
+using u64 = std::uint64_t;
 using abcd::arm64::ScalablePredicate;
 using abcd::arm64::ScalablePredicateAddress;
 enum class Fault { None, State, Address, Byte };
@@ -286,7 +288,7 @@ int main(int argc, char** argv) {
         p.run(state);
         if (state.queries != 1 || state.begins != 1 || state.steps != bits/64 ||
             state.preg_reads != p.store || state.preg_writes == p.store ||
-            state.x0 != old.x0 || state.x8 != old.x8 || state.x17 != old.x17) std::abort();
+            state.x0 != old.x0 + p.advance || state.x8 != old.x8 || state.x17 != old.x17) std::abort();
         auto wanted_memory = old.memory;
         auto wanted_regs = old.predicates;
         std::array<std::uint8_t, window> output{};
@@ -311,12 +313,12 @@ void CompileHost(const string& compiler, const string& include, const string& di
   std::ostringstream program;
   program << host_state;
   for (const auto& row : rows) program << Read(fs::path(directory) / row.at("source").get<string>()) << '\n';
-  program << "struct Probe {void (*run)(RegisterState&); unsigned rn, pt; int imm; bool store;};\n"
+  program << "struct Probe {void (*run)(RegisterState&); unsigned rn, pt; int imm; bool store; unsigned advance;};\n"
              "const Probe probes[] = {\n";
   for (std::size_t i = 0; i < probes.size(); ++i) {
     const auto& p = probes[i];
     program << '{' << rows.at(i).at("id").get<string>() << ',' << p.base << ',' << p.predicate << ','
-            << p.immediate << ',' << p.store << "},\n";
+            << p.immediate << ',' << p.store << ',' << p.advance << "},\n";
   }
   program << host_checks;
   Write("host.cc", program.str());
@@ -331,7 +333,7 @@ string Data(const string& bytes) {
   return result;
 }
 
-void CompileGuest(const std::vector<Probe>& probes, bool big) {
+void CompileGuest(const std::vector<Probe>& probes, bool big, const string& object) {
   std::ostringstream code;
   code << ".text\n.global _start\n_start:\nadr x19,results\nadr x20,payload\nadr x21,scratch\n"
           "adr x23,source\nrdvl x24,#1\nstr x24,[x19],#8\nlsr x24,x24,#3\n";
@@ -340,7 +342,10 @@ void CompileGuest(const std::vector<Probe>& probes, bool big) {
     if (p.store)
       code << "stp xzr,xzr,[x21]\nstp xzr,xzr,[x21,#16]\nstr xzr,[x21,#32]\n";
     code << "add x25," << (p.store ? "x21" : "x20") << ",#" << (p.predicate & 1) << '\n'
-         << "mov x26,#" << p.immediate << "\nmsub x" << p.base << ",x26,x24,x25\nbl " << p.name << '\n';
+         << "mov x26,#" << p.immediate << "\nmsub x" << p.base << ",x26,x24,x25\n";
+    if (p.advance) code << "add x27,x0,#" << p.advance << '\n';
+    code << "bl " << p.name << '\n';
+    if (p.advance) code << "cmp x0,x27\nb.ne failed\n";
     if (p.store)
       code << "ldp x2,x3,[x21]\nstp x2,x3,[x19]\nldp x2,x3,[x21,#16]\nstp x2,x3,[x19,#16]\n"
               "ldr x2,[x21,#32]\nstr x2,[x19,#32]\n";
@@ -353,7 +358,7 @@ void CompileGuest(const std::vector<Probe>& probes, bool big) {
           "svc #0\n.section .rodata\n.balign 8\npayload:\n" << Data(payload) << "source:\n" << Data(source)
        << ".bss\n.balign 8\nscratch: .skip " << window << "\nresults: .skip " << 8 + window * probes.size() << '\n';
   Assemble("driver", code.str(), big);
-  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-static", "-o", "guest", "driver.o", "memory.o"});
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-static", "-o", "guest", "driver.o", object});
 }
 
 void Compare(const std::vector<Probe>& probes, const string& emulator, bool big) {
@@ -497,9 +502,40 @@ struct Suite {
       Require(row.at("symbol") == probes[i].name && !row.contains("scalar_projection"), row.dump());
     }
     CheckProofs(engine, big, order);
+    // Keep the single-word evidence inventory separate from functions
+    // that also update the input address after the faulting transfer.
     CompileHost(compiler, include, directory, rows, probes);
-    CompileGuest(probes, big);
+    CompileGuest(probes, big, "memory.o");
     Compare(probes, emulator, big);
+    std::vector<Probe> execution;
+    string assembly;
+    for (bool store : {false, true}) {
+      for (unsigned pt : {0u, 1u, 15u}) {
+        const auto found = std::find_if(probes.begin(), probes.end(), [&](const Probe& p) {
+          return p.store == store && p.base == 0 && p.predicate == pt && p.immediate == -1;
+        });
+        Require(found != probes.end(), "missing predicate address probe");
+        auto probe = *found;
+        probe.name += "_advance";
+        probe.advance = 17;
+        assembly += Function(probe.name, probe.instruction + "\nadd x0,x0,#17");
+        execution.push_back(probe);
+      }
+    }
+    Assemble("advance", assembly, big);
+    const auto additional = Export(engine, "advance.o", "advance-" + order, 0, true);
+    Require(additional.size() == execution.size(), additional.dump());
+    for (std::size_t i = 0; i < additional.size(); ++i) {
+      const auto& row = additional[i];
+      const auto& signature = row.at("stateful_interface");
+      const auto& args = signature.at("inputs");
+      Require(row.at("symbol") == execution[i].name && row.at("recovery_level") == "strict" &&
+              args.size() == 1 && args[0].at("register") == 0 && args[0].at("bits") == 64 &&
+              signature.at("result_bits") == 64 && signature.at("result_register") == 0, row.dump());
+    }
+    CompileHost(compiler, include, "advance-" + order, additional, execution);
+    CompileGuest(execution, big, "advance.o");
+    Compare(execution, emulator, big);
     FaultPage(big, emulator);
     if (!evidence.empty()) WriteEvidence(evidence, order, emulator, probes);
     std::cout << order << ' ' << probes.size() << " predicate memory words per CPU/length";
