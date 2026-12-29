@@ -612,10 +612,19 @@ std::optional<LocalTransfer> LocalInputs(const Operation& op,
   return LocalTransfer{*inputs, reads_flags};
 }
 
+// PlanScalarJoins validates all logical register numbers before publishing
+// a row. A local constant has zero inputs and must not become a barrier.
+// The state-read flag is consumed by the planner, never by SSA binding.
+struct LocalRow {
+  std::array<std::uint8_t, ScalarTransfer::max_inputs> inputs{};
+  std::uint8_t count = UINT8_MAX;
+  explicit operator bool() const { return count != UINT8_MAX; }
+};
+
 // Both binding paths have already validated LocalInputs. Use the transfer's
 // logical sources, including implicit old destinations and zero-shift extracts.
 template <class Read>
-void BindInputs(ScalarBinding& binding, const ScalarTransfer& inputs, Read read) {
+void BindInputs(ScalarBinding& binding, const auto& inputs, Read read) {
   if (inputs.count) binding.left = read(inputs.inputs[0]);
   if (inputs.count > 1) binding.right = read(inputs.inputs[1]);
   if (inputs.count > 2) binding.accumulator = read(inputs.inputs[2]);
@@ -884,7 +893,7 @@ class RegisterValues {
                  std::optional<CallDomain> calls)
       : flow_(flow), roles_(roles), calls_(calls) {}
 
-  std::vector<ScalarBinding> BindJoins(std::uint32_t candidates,
+  std::vector<ScalarBinding> BindJoins(std::span<const LocalRow> locals, std::uint32_t candidates,
                                        std::span<const ScalarCall> tails,
                                        ScalarConvention convention, ScalarPlan& projection,
                                        JoinMode mode, std::span<const ScalarCall> ordinary,
@@ -2781,7 +2790,7 @@ bool AddressSum(const Operation& op) {
 // This projection keeps the identity of each write, even a move or a
 // constant. Only Phi inputs may join definitions of the same location.
 std::vector<ScalarBinding> RegisterValues::BindJoins(
-    std::uint32_t candidates, std::span<const ScalarCall> tails,
+    std::span<const LocalRow> locals, std::uint32_t candidates, std::span<const ScalarCall> tails,
     ScalarConvention convention, ScalarPlan& projection,
     JoinMode mode, std::span<const ScalarCall> ordinary,
     std::span<const StateCall> state_calls,
@@ -2925,7 +2934,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     // but leaves all previously captured general-register values intact.
     if (op.op == Op::kAdjustStack && op.bits == 64 && op.immediate && !op.flags &&
         !op.StackRegisterOffset()) return;
-    const auto inputs = LocalInputs(op, roles_);
+    const auto& inputs = locals[i];
     if (!inputs) {
       if (direct != ordinary.end() && op.PlainDirectCall()) {
         while (direct != ordinary.end() && direct->site < i) ++direct;
@@ -3092,7 +3101,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       return;
     }
     auto& binding = plan[i];
-    BindInputs(binding, *inputs, [&](unsigned reg) {
+    BindInputs(binding, inputs, [&](unsigned reg) {
       const auto source = read(block, reg);
       if (pair_mask) pair_read(i, reg, source);
       return source;
@@ -3610,7 +3619,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // including intermediate definitions in a shared arithmetic slice.
       if (source.flags) {
         if (!origins || layout->open_call_base || !can_initialize()) return;
-      } else if (source.op == Op::kLoad ? !source.PlainScalarTransfer() : !LocalInputs(source, roles_)) {
+      } else if (source.op == Op::kLoad ? !source.PlainScalarTransfer() : !locals[value.first]) {
         return;
       }
       auto& group = web(id);
@@ -3713,7 +3722,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           const bool b = flow_.graph[info[binding.right].first].operation->ScalarOffsetRead();
           const bool reply = !layout->open_call_base &&
               ((a && right->call_result_bits) || (b && left->call_result_bits));
-          if (((a && b) || reply) && can_initialize() && LocalInputs(op, roles_)) {
+          if (((a && b) || reply) && can_initialize() && locals[i]) {
             response_pair = reply;
             name_input(binding.left);
             name_input(binding.right);
@@ -3971,7 +3980,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         name_input(slot.definition);
         continue;
       }
-      if (!LocalInputs(producer, roles_)) continue;
+      if (!locals[value.first]) continue;
       const bool move = producer.RegisterMove(roles_.zero);
       // A direct normal-edge observation already supports prologue
       // storage across labels. Do not require an inline initializer.
@@ -5131,6 +5140,10 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   ScalarPlan plan;
   bool has_integer_seed = false;
   bool has_backedge = false, has_guest_memory = false;
+  // Borrowed only by the binding pass below. No rows escape this sealed
+  // operation sequence or survive a different register convention.
+  PhaseArena scratch;
+  std::pmr::vector<LocalRow> locals(flow.graph.size(), &scratch);
   for (std::size_t i = 0; i < flow.graph.size(); ++i) {
     const auto& point = flow.graph[i];
     if (!point.operation) continue;
@@ -5266,9 +5279,12 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       continue;
     }
     std::uint32_t operands = 0;
+    auto& row = locals[i];
+    row.count = static_cast<std::uint8_t>(inputs->count);
     for (unsigned j = 0; j < inputs->count; ++j) {
       const auto reg = inputs->inputs[j];
       if (reg >= roles.size) return {};
+      row.inputs[j] = static_cast<std::uint8_t>(reg);
       const auto input = std::uint32_t{1} << reg;
       repeated_reads |= operands & input;
       operands |= input;
@@ -5430,7 +5446,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   if (candidates)
     plan.bindings = RegisterValues({flow.graph, flow.leaders, 0, {}, false, false},
                                    roles, std::nullopt)
-                        .BindJoins(candidates, trace_tails || multi ? tails : tails.first(0),
+                        .BindJoins(locals, candidates, trace_tails || multi ? tails : tails.first(0),
                                    convention, plan, mode, replaced ? tails : tails.first(0),
                                    state_calls, layout, transfer, observations,
                                    loop_seeds & observations, scalar_seeds,

@@ -7703,6 +7703,24 @@ void TestJoinedBindings() {
   CHECK(plan[1].destination == 4 && plan[3].destination == 4);
   CHECK(plan[4].left == 4 && plan[4].right == 4 && plan[4].destination == 5);
   CHECK(plan[5].left == 5 && !plan[5].destination);
+  // Project the same sites with three repeated occurrences, then no
+  // register operands. A constant is still a local definition.
+  {
+    auto saved = p[4].operation;
+    p[4].operation.emplace(Op::kMultiplyAdd, 64, 0, 0, 0, 0);
+    const auto multiply = project();
+    CHECK(multiply.bindings.size() == p.size());
+    const auto& inputs = multiply.bindings[4];
+    CHECK(inputs.left == 4 && inputs.right == 4 && inputs.accumulator == 4);
+    p[4].operation.emplace(Op::kConstant, 64, 0);
+    p[4].operation->value = 17;
+    const auto constant = project();
+    CHECK(constant.bindings.size() == p.size());
+    CHECK(constant.bindings[4].destination && !constant.bindings[4].left &&
+          !constant.bindings[4].right && !constant.bindings[4].accumulator);
+    CHECK(constant.bindings[5].left == constant.bindings[4].destination);
+    p[4].operation = saved;
+  }
   for (auto kind : {Op::kSelect, Op::kSelectIncrement, Op::kSelectInvert,
                     Op::kSelectNegate, Op::kAddCarry, Op::kSubCarry}) {
     p[4].operation->op = kind;
