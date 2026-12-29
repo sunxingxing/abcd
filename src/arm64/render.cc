@@ -3236,7 +3236,8 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
                !op.StackRegisterOffset() && !op.AdjustsStack()) {
       // Capture the SP version at the writer. Even a plain copy is not
       // an immutable address when the stack moves before the transfer.
-      evaluation = Evaluation::kRegisterRead;
+      evaluation = bits == 64 && std::in_range<std::int32_t>(op.displacement)
+                       ? Evaluation::kStackAddress : Evaluation::kRegisterRead;
       expression = Adjusted("s.sp", op.displacement);
     } else if (op.ScalarOffsetRead() ||
                (binding && binding->reading_subscript && op.op == Op::kLoad && op.PlainScalarTransfer())) {
@@ -3283,6 +3284,8 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
     if (state_only && evaluation != Evaluation::kImmutable && evaluation != Evaluation::kMemoryRead &&
         evaluation != Evaluation::kRegisterRead) continue;
     origins.output.push_back({offset, point.Word(index) * 4, it->reg, bits, std::move(expression), evaluation});
+    if (evaluation == Evaluation::kStackAddress)
+      origins.output.back().stack_displacement = static_cast<std::int32_t>(op.displacement);
   }
 }
 

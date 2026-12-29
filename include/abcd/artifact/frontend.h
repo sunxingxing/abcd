@@ -829,8 +829,12 @@ struct ReadingInput {
   std::size_t call_offset, definition_offset;
   unsigned reg, bits;
   std::string expression;
-  enum class Evaluation { kAtDefinition, kAfterReturn, kImmutable, kMemoryRead, kRegisterRead, kJoined };
+  enum class Evaluation { kAtDefinition, kAfterReturn, kImmutable, kMemoryRead, kRegisterRead, kJoined,
+                          kStackAddress };
   Evaluation evaluation = Evaluation::kAtDefinition;
+  // Only for kStackAddress. Relative to SP at definition_offset, never
+  // the entry frame, transfer-time SP or a guarantee of object lifetime.
+  std::int32_t stack_displacement = 0;
 };
 // Byte positions after the target and statement in this reading body.
 // Neither position has meaning in the executable adapter.

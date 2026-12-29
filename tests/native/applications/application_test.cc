@@ -1058,6 +1058,13 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
                      (derived && names(entry->at("derived_address_inputs")));
             }
             Require(value.value("callee_base", false) == base, view.dump());
+            if (value.contains("stack_displacement")) {
+              const auto delta = value.at("stack_displacement").get<std::int64_t>();
+              string expression = "at(+" + value.at("definition_offset").dump() + ", s.sp";
+              if (delta) expression += (delta < 0 ? " - " : " + ") + std::to_string(delta < 0 ? -delta : delta) + "ull";
+              Require(base && value.at("evaluation") == "definition" &&
+                      value.at("expression") == expression + ")", view.dump());
+            }
             if (base) expected += "base ";
             expected += "reg[" + value.at("register").dump() + "]:" +
                         value.at("definition_bits").dump() + "=" + value.at("expression").get<string>();
@@ -1132,6 +1139,12 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
                       line.find(origin.value("expression", "")) != string::npos, line);
               const auto bits = origin.at("definition_bits").get<unsigned>();
               const auto width = input->at("bits").get<unsigned>();
+              if (origin.contains("stack_displacement"))
+                Require(bits == 64 && width == 64 && evaluation == "definition" &&
+                        origin.at("expression").get<string>().starts_with("s.sp") &&
+                        std::ranges::any_of(roles, [&](const Json& role) {
+                          return role.at("register") == reg;
+                        }), origin.dump());
               Require((bits == 32 || bits == 64) && origin.value("conversion", "") ==
                       (bits == width ? "" : bits > width ? "low32" : "zero_extend64"), origin.dump());
             }

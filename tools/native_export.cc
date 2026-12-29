@@ -615,26 +615,53 @@ void VisitAddressLayouts(const Json& callee, std::uint32_t slots, auto visit) {
   }
 }
 
+// The renderer seals one sorted producer slice per transfer. A base
+// denotes the old SP even if the caller moved SP before passing it.
+struct TransferOrigins {
+  std::span<const artifact::ReadingInput> inputs;
+  std::size_t site;
+
+  const artifact::ReadingInput* StackBase(unsigned reg) const {
+    const auto it = std::ranges::lower_bound(inputs, reg, {}, &artifact::ReadingInput::reg);
+    if (it == inputs.end() || it->reg != reg || it->call_offset != site || it->bits != 64 ||
+        it->evaluation != artifact::ReadingInput::Evaluation::kStackAddress) return nullptr;
+    return &*it;
+  }
+};
+
+void WriteObservedFields(std::ostream& out, const Json& members, const artifact::ReadingInput* stack) {
+  if (stack) out << " at SP(+" << stack->definition_offset << ')';
+  out << " {";
+  bool first = true;
+  for (const auto& member : members) {
+    if (!first) out << ", ";
+    first = false;
+    auto offset = member.at("displacement").get<std::int64_t>();
+    // Guest address arithmetic is modulo 2^64. No host pointer or
+    // allocation extent is inferred from the signed presentation.
+    if (stack)
+      offset = std::bit_cast<std::int64_t>(static_cast<std::uint64_t>(offset) +
+                                          static_cast<std::uint64_t>(stack->stack_displacement));
+    if (offset >= 0) out << '+';
+    out << offset << ':' << member.at("bits").get<unsigned>();
+    if (member.at("read").get<bool>()) out << 'R';
+    if (member.at("write").get<bool>()) out << 'W';
+  }
+  out << '}';
+}
+
 // Offsets below are relative to an unshifted guest base. Do not flatten
 // an indexed or translated layout, or turn observed uses into a prototype.
-void DescribeBaseLayouts(std::ostream& out, Json& notes, const Json& callee, std::uint32_t slots) {
+void DescribeBaseLayouts(std::ostream& out, Json& notes, const Json& callee, std::uint32_t slots,
+                         TransferOrigins origins) {
   VisitAddressLayouts(callee, slots, [&](const char* key, std::size_t index,
                                          unsigned reg, const Json& layout) {
     notes["base_layouts"][key].push_back(index);
-    if (callee.contains("record_interface") || layout.contains("stride_bytes") ||
-        layout.value("displacement", std::int64_t{}) != 0) return;
-    out << "; reg[" << reg << "] observed fields {";
-    bool first = true;
-    for (const auto& member : layout.at("members")) {
-      if (!first) out << ", ";
-      first = false;
-      const auto offset = member.at("displacement").get<std::int64_t>();
-      if (offset >= 0) out << '+';
-      out << offset << ':' << member.at("bits").get<unsigned>();
-      if (member.at("read").get<bool>()) out << 'R';
-      if (member.at("write").get<bool>()) out << 'W';
-    }
-    out << '}';
+    if (layout.contains("stride_bytes") || layout.value("displacement", std::int64_t{}) != 0) return;
+    const auto* stack = origins.StackBase(reg);
+    if (!stack && callee.contains("record_interface")) return;
+    out << "; reg[" << reg << "] observed fields";
+    WriteObservedFields(out, layout.at("members"), stack);
   });
 }
 
@@ -719,6 +746,9 @@ std::string ReadingArguments(const Json& edge, Json& notes, const Json& callee,
       args += '(';
     }
     using Evaluation = artifact::ReadingInput::Evaluation;
+    if (origin->evaluation == Evaluation::kStackAddress && width == 64 && reg < 32 &&
+        (address_slots & (1u << reg)))
+      source["stack_displacement"] = origin->stack_displacement;
     const bool immutable = origin->evaluation == Evaluation::kImmutable && !origin->expression.empty();
     if (joined) source["evaluation"] = "joined";
     else if (!immutable) {
@@ -756,7 +786,8 @@ std::string ReadingState(const Json& edge, Json& notes, std::span<const artifact
   const auto offset = edge.at("byte_offset").get<std::size_t>();
   auto available = [&](const auto& input) {
     return input.call_offset == offset &&
-           (input.evaluation == Evaluation::kImmutable || input.evaluation == Evaluation::kMemoryRead ||
+           (input.evaluation == Evaluation::kStackAddress || input.evaluation == Evaluation::kImmutable ||
+            input.evaluation == Evaluation::kMemoryRead ||
             input.evaluation == Evaluation::kRegisterRead || input.evaluation == Evaluation::kJoined) &&
            !input.expression.empty();
   };
@@ -790,7 +821,11 @@ std::string ReadingState(const Json& edge, Json& notes, std::span<const artifact
         {"definition_bits", input.bits},
         {"expression", text.substr(begin)}});
     auto& value = notes["pre_transfer_values"].back();
-    if (base_value(input)) value["callee_base"] = true;
+    if (base_value(input)) {
+      value["callee_base"] = true;
+      if (input.evaluation == Evaluation::kStackAddress)
+        value["stack_displacement"] = input.stack_displacement;
+    }
     if (joined) value["evaluation"] = "joined";
     else value["definition_offset"] = input.definition_offset;
     if (at_definition) value["evaluation"] = "definition";
@@ -847,6 +882,7 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
     const EntryAddressUses uses(local ? target : nullptr);
     const auto arguments = local ? ReadingArguments(edge, notes, *target, uses, inputs) : std::string{};
     if (arguments.empty()) {
+      const TransferOrigins producers{inputs, site.call_offset};
       const auto state = ReadingState(edge, notes, inputs, uses.Registers());
       if (state.empty() && !uses.Registers()) continue;
       if (!cursor) header(true);
@@ -868,13 +904,20 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
             notes["callee_record_interface"] = "record_interface";
             out << " as InputRecord" << base.at("record_type_slot").get<unsigned>();
           }
-          if (base.contains("members")) out << " " << base.at("members").size() << " fields";
+          if (base.contains("members")) {
+            const auto& members = base.at("members");
+            out << " " << members.size() << " fields";
+            // ReadingRecord excludes register-offset accesses. The same
+            // base may independently carry a dynamic stride below.
+            if (const auto* stack = producers.StackBase(base.at("register").get<unsigned>()))
+              WriteObservedFields(out, members, stack);
+          }
           if (base.contains("strides_bytes"))
             for (const auto& stride : base.at("strides_bytes"))
               out << " stride " << stride.get<unsigned>() << "B";
         }
       }
-      if (local && uses.Registers()) DescribeBaseLayouts(out, notes, *target, uses.Registers());
+      if (local && uses.Registers()) DescribeBaseLayouts(out, notes, *target, uses.Registers(), producers);
       cursor = site.end;
       continue;
     }
