@@ -87,7 +87,7 @@ void detail::ParameterWrites::Observe(std::size_t site, const Operation& op,
                                       std::uint32_t available, std::span<const AddressUse> uses) {
   if (inputs == UINT32_MAX) return;
   const auto previous = std::exchange(inputs, UINT32_MAX);
-  const auto dynamic = op.RuntimeStoreEnvelope();
+  const auto dynamic = op.WritesMemory() ? op.RuntimeAccessEnvelope() : std::nullopt;
   if ((!op.PlainFieldTransfer() && !dynamic) || op.memory.Writeback()) return;
   auto base = op.left;
   std::uint64_t displacement = 0;

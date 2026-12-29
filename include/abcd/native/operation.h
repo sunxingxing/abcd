@@ -801,9 +801,9 @@ struct Operation {
     if (memory.mode != AddressMode::kPostIndex) origin += displacement;
     return std::bit_cast<std::int64_t>(origin);
   }
-  // A possible write is usable for exclusion only, never initialization.
-  std::optional<ir::MemoryRange> RuntimeStoreEnvelope() const {
-    if (op != Op::kStoreScalablePredicate || memory.stack ||
+  // A possible access is usable for exclusion only, never initialization.
+  std::optional<ir::MemoryRange> RuntimeAccessEnvelope() const {
+    if (!ScalablePredicateMemory() || memory.stack ||
         memory.mode != AddressMode::kRuntimeScaled || !PlainTransferAttributes()) return {};
     return std::bit_cast<ScaledByteLimits>(value).Envelope(displacement);
   }

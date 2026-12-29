@@ -14444,8 +14444,8 @@ int main(int argc, char** argv) {
           CHECK(op->memory.mode == native::AddressMode::kRuntimeScaled && op->memory.stack == (rn == 31));
           CHECK(!op->memory.Writeback() && !op->AdjustsStack() && !op->flags);
           if (pt == 0) {
-            const auto envelope = op->RuntimeStoreEnvelope();
-            CHECK(bool(envelope) == (!load && rn != 31));
+            const auto envelope = op->RuntimeAccessEnvelope();
+            CHECK(bool(envelope) == (rn != 31));
             if (envelope) {
               // Enumerate all legal lengths independently of the endpoint calculation.
               std::int64_t first = INT64_MAX, last = INT64_MIN;

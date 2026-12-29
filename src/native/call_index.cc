@@ -631,11 +631,13 @@ bool PlainTailWriter(const CallFrame& frame) {
     if (!point.operation) continue;
     const auto& op = *point.operation;
     if (op.AccessesMemory()) {
-      // A runtime transfer needs a complete may-write proof, including
-      // the parameter origin. Never publish it as a definite store.
-      if (!op.PlainScalarTransfer() &&
-          (!op.RuntimeStoreEnvelope() || !frame.effects.parameter_writes.inputs ||
-           frame.effects.parameter_writes.inputs == UINT32_MAX)) return false;
+      // Reads still execute and can fault, but do not enlarge the write set.
+      // A scaled store additionally needs complete parameter provenance.
+      if (!op.PlainScalarTransfer()) {
+        if (!op.RuntimeAccessEnvelope()) return false;
+        const auto inputs = frame.effects.parameter_writes.inputs;
+        if (op.WritesMemory() && (!inputs || inputs == UINT32_MAX)) return false;
+      }
       if (op.memory.Writeback()) return false;
       writes |= op.WritesMemory() && !op.memory.stack;
     } else if (op.AdjustsStack()) {
