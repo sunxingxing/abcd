@@ -9,6 +9,7 @@
 
 #include "abcd/graph/block_flow.h"
 #include "abcd/graph/dense_components.h"
+#include "abcd/graph/disjoint_sets.h"
 #include "abcd/graph/incremental_joins.h"
 #include "abcd/graph/value_components.h"
 #include "abcd/graph/value_dependents.h"
@@ -395,6 +396,28 @@ struct Ring {
 }  // namespace
 
 int main() {
+  {
+    abcd::graph::DisjointSets groups(5u);
+    groups.Connect(3, 0);
+    groups.Connect(0, 2);
+    groups.Connect(1, 4);
+    const auto roots = std::move(groups).ReleaseRoots();
+    if (roots[0] != 3 || roots[2] != 3 || roots[4] != 1) return 7;
+  }
+  // Construct a balanced forest without touching the leaves between
+  // merges. A parent lookup or a single halving pass misses deep roots.
+  {
+    abcd::graph::DisjointSets groups(std::uint32_t{33});
+    for (unsigned width = 1; width < 32; width *= 2)
+      for (unsigned end = 32; end; end -= 2 * width)
+        groups.Connect(end - 1, end - 1 - width);
+    groups.Connect(31, 31);
+    if (groups.Size(31) != 32 || groups.Size(32) != 1) return 7;
+    const auto roots = std::move(groups).ReleaseRoots();
+    if (roots.size() != 33 || roots[32] != 32) return 7;
+    for (unsigned i = 0; i < 32; ++i)
+      if (roots[i] != 31) return 7;
+  }
   if (!CheckFifo() ||
       !CheckDefinitions<abcd::graph::PropagationOrder::kFirstInFirstOut>() ||
       !CheckDefinitions<abcd::graph::PropagationOrder::kDepthFirst>())

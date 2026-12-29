@@ -3271,7 +3271,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   auto definition_bits = [&](std::size_t site) {
     return plan[site].DefinitionBits(flow_.graph[site].operation->bits);
   };
-  auto web = [&](Id id) -> Value& { return info[webs.Root(id)]; };
+  // All live Phi edges are sealed. Storage, naming and final projection
+  // share this immutable index without changing individual SSA identities.
+  const auto roots = std::move(webs).ReleaseRoots();
+  auto web = [&](Id id) -> Value& { return info[roots[id]]; };
   for (const auto& observation : exposed) web(observation.value).storage = Storage::kState;
   if (computation || entry_candidates) {
     for (auto regs = computation ? candidates : entry_candidates; regs; regs &= regs - 1) {
@@ -3689,7 +3692,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (origins && op.flags && op.immediate && UpdatesLeftOperand(op) &&
           binding.left > zero && binding.destination > zero &&
           info[binding.left].count && info[binding.left].connected &&
-          webs.Root(binding.left) == webs.Root(binding.destination)) {
+          roots[binding.left] == roots[binding.destination]) {
         auto& counter = web(binding.left);
         if (counter.storage == Storage::kState) counter.storage = Storage::kMirrored;
       }
