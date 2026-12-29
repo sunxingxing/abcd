@@ -841,6 +841,8 @@ struct RecoveryEvidence {
   std::string open_body;
   std::vector<ReadingInput> reading_inputs;
   std::vector<ReadingCallPosition> reading_positions;
+  // Local normal-path observations, kept out of the callable contract.
+  AddressInputs reading_bases{};
   // Unexecuted transfers in the reading projection, never call sites.
   struct JumpBoundary {
     std::size_t offset;

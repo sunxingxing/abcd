@@ -642,6 +642,9 @@ struct ReadingOrigins {
   };
   std::vector<EntryRecord> records{};
   std::uint32_t record_bases = 0;
+  // Entry-relative memory uses survive layout conflicts. These describe
+  // observed operands only, never a complete set of function parameters.
+  artifact::AddressInputs entry_bases{};
   // Dense secondary SSA names, not architectural register numbers.
   // Materialized only when a normal-edge observation has field accesses.
   std::vector<artifact::AddressMembers> response_fields{};

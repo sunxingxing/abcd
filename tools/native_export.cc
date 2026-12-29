@@ -417,22 +417,23 @@ void DescribeStackAliases(Json& observations, const artifact::CheckedSource& che
   }
 }
 
+void DescribeAddressInputs(Json& row, const char* key, const artifact::AddressInputs& addresses) {
+  if (!addresses.Registers()) return;
+  auto inputs = Json::array();
+  for (unsigned id = 0; id < 32; ++id) {
+    const auto bit = std::uint32_t{1} << id;
+    if (!(addresses.Registers() & bit)) continue;
+    inputs.push_back({{"register", id},
+                      {"read", bool(addresses.reads & bit)},
+                      {"write", bool(addresses.writes & bit)},
+                      {"indexed", bool(addresses.indexed & bit)}});
+  }
+  row[key] = std::move(inputs);
+}
+
 void DescribeMemoryEvidence(Json& row, const artifact::Source& source) {
-  auto address_inputs = [&](const char* key, const artifact::AddressInputs& addresses) {
-    if (!addresses.Registers()) return;
-    auto inputs = Json::array();
-    for (unsigned id = 0; id < 32; ++id) {
-      const auto bit = std::uint32_t{1} << id;
-      if (!(addresses.Registers() & bit)) continue;
-      inputs.push_back({{"register", id},
-                        {"read", bool(addresses.reads & bit)},
-                        {"write", bool(addresses.writes & bit)},
-                        {"indexed", bool(addresses.indexed & bit)}});
-    }
-    row[key] = std::move(inputs);
-  };
-  address_inputs("address_inputs", source.addresses);
-  address_inputs("forwarded_address_inputs", source.forwarded_addresses);
+  DescribeAddressInputs(row, "address_inputs", source.addresses);
+  DescribeAddressInputs(row, "forwarded_address_inputs", source.forwarded_addresses);
   auto address = [](const auto& use) {
     Json item = {{"base_register", use.base},
                  {"displacement", use.displacement}};
@@ -600,9 +601,6 @@ void LinkAddressLayouts(Json& operand, const Json& callee, unsigned reg) {
 
 std::string ReadingArguments(const Json& edge, Json& notes, const Json& callee,
                              std::span<const artifact::ReadingInput> origins) {
-  if (!callee.contains("source") || edge.at("transfer_resolution") != "exact" ||
-      edge.at("implementation") != "local_entry" || edge.contains("link_symbol") ||
-      edge.contains("conditional_transfer")) return {};
   const auto key = callee.contains("stateful_interface") ? "stateful_interface" :
                    callee.contains("reader_interface") ? "reader_interface" : "scalar_projection";
   if (!callee.contains(key)) return {};
@@ -763,12 +761,39 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
         site.end <= site.position || site.end > text.size()) return false;
     const auto inputs = origins.subspan(first_input, site.inputs_end - first_input);
     first_input = site.inputs_end;
-    const auto arguments = target ? ReadingArguments(edge, notes, *target, inputs) : std::string{};
+    const bool local = target && edge.at("transfer_resolution") == "exact" &&
+        edge.at("implementation") == "local_entry" && !edge.contains("link_symbol") &&
+        !edge.contains("conditional_transfer");
+    const auto arguments = local ? ReadingArguments(edge, notes, *target, inputs) : std::string{};
     if (arguments.empty()) {
       const auto state = ReadingState(edge, notes, inputs);
-      if (state.empty()) continue;
+      // A precise local destination can expose address operands even
+      // without a signature. Reference the target's evidence once instead
+      // of copying it to every calling instruction.
+      const Json* bases = nullptr;
+      if (local) {
+        if (target->contains("address_inputs")) bases = &target->at("address_inputs");
+        else if (target->contains("reading") && target->at("reading").contains("entry_bases"))
+          bases = &target->at("reading").at("entry_bases");
+      }
+      if (state.empty() && !bases) continue;
       if (!cursor) header(true);
-      out << text.substr(cursor, site.end - cursor) << " // pre-transfer state only: " << state;
+      out << text.substr(cursor, site.end - cursor);
+      if (!state.empty()) out << " // pre-transfer state only: " << state;
+      if (bases) {
+        notes["callee_base_evidence"] = target->contains("address_inputs")
+            ? "address_inputs" : "reading.entry_bases";
+        out << (state.empty() ? " // " : "; ") << "observed callee bases: ";
+        bool first = true;
+        for (const auto& base : *bases) {
+          if (!first) out << ", ";
+          first = false;
+          out << "reg[" << base.at("register").get<unsigned>() << "] (";
+          if (base.at("indexed").get<bool>()) out << "indexed ";
+          out << (base.at("read").get<bool>() ? (base.at("write").get<bool>() ? "read/write" : "read")
+                                              : "write") << ")";
+        }
+      }
       cursor = site.end;
       continue;
     }
@@ -1654,6 +1679,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               // Only annotations allocate objects. Preserve the original
               // occurrence index even for multiple calls to one target.
               row["reading"]["calls"] = Json(summary.decoded ? summary.calls.size() : 0, nullptr);
+              DescribeAddressInputs(row["reading"], "entry_bases", facts.reading_bases);
               if (summary.calls.empty())
                 row["reading"]["continuation"] = summary.incomplete_continuation
                     ? "bounded_paths" : "machine_return";

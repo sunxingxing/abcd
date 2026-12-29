@@ -50,6 +50,11 @@ void Check(const Json& row, const char* refusal, const string& output) {
 
 void ReadingControl(const Tools& tools, bool big) {
   const auto program =
+      Function("before_base", "mov x0,x5\nbl open_base\nret") +
+      Function("open_base", "ldr w7,[x0]\nstr w7,[x0,#4]\nblr x3\nret") +
+      Function("after_base", "blr x2\nb open_base") +
+      Function("replaced_base", "blr x3\nldr w7,[x0]\nstr w7,[x0,#4]\nret") +
+      Function("mixed_base", "cbz x1,1f\nmov x0,x2\n1: ldr w7,[x0]\nstr w7,[x0,#4]\nblr x3\nret") +
       Function("opaque", "blr x1\nstr w0,[x2]\nret") +
       Function("caller", "bl opaque\ncbz w0,1f\nstr w0,[x3]\n1: ret") +
       Function("prepared", "blr x3\nmov x0,x19\nmov w2,#7\nbl opaque\nret") +
@@ -147,6 +152,22 @@ void ReadingControl(const Tools& tools, bool big) {
           !indexed_edge.at("address_operands").front().contains("element_layouts") &&
           indexed_text.find("[index_reader](5u, /* guest address */ 48ull)") != string::npos,
           indexed_text + indexed_entry.dump());
+  const auto& base = rows.at("open_base");
+  Require(base.contains("refused") && !base.contains("source") &&
+          base.at("reading").at("entry_bases") == Json::array({
+            {{"register", 0}, {"read", true}, {"write", true}, {"indexed", false}}}), base.dump());
+  for (auto name : {"before_base", "after_base"}) {
+    const auto& caller = rows.at(name);
+    const auto& edge = caller.at("reading").at("calls").back();
+    Require(edge.at("callee_base_evidence") == "reading.entry_bases" &&
+            !edge.contains("entry_interface") &&
+            !caller.at("call_summary").at("calls").back().contains("callee_base_evidence") &&
+            body(name).find("observed callee bases: reg[0] (read/write)") != string::npos, caller.dump());
+  }
+  for (auto name : {"replaced_base", "mixed_base"}) {
+    const auto& row = rows.at(name);
+    Require(!row.at("reading").contains("entry_bases"), row.dump());
+  }
   const auto& reader = indexed_entry.at("reader_interface");
   Require(reader.at("base_register") == 4 && reader.at("index_register") == 1 &&
           reader.at("index_bits") == 32 && reader.at("signed_index") == true &&

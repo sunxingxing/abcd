@@ -950,7 +950,8 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
       for (std::size_t i = 0; i < calls.size(); ++i) {
         const auto& call = calls.at(i);
         const auto& view = row.at("reading").at("calls").at(i);
-        Require(!call.contains("entry_interface") && !call.contains("input_origins") &&
+        Require(!call.contains("callee_base_evidence") &&
+                !call.contains("entry_interface") && !call.contains("input_origins") &&
                 !call.contains("address_operands") &&
                 !call.contains("pre_transfer_values"),
                 "reading evidence leaked into summary");
@@ -962,6 +963,19 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
             call.at("transfer_resolution") == "exact" && call.at("implementation") == "local_entry" &&
             !call.contains("link_symbol") && !call.contains("conditional_transfer");
         Require(projected == view.contains("entry_interface"), view.dump());
+        const bool bases = !projected && entry && call.at("transfer_resolution") == "exact" &&
+            call.at("implementation") == "local_entry" && !call.contains("link_symbol") &&
+            !call.contains("conditional_transfer") && (entry->contains("address_inputs") ||
+            (entry->contains("reading") && entry->at("reading").contains("entry_bases")));
+        Require(bases == view.contains("callee_base_evidence"), view.dump());
+        if (bases) {
+          Require(view.at("callee_base_evidence") == (entry->contains("address_inputs")
+                  ? "address_inputs" : "reading.entry_bases"), view.dump());
+          const auto& text = row.at("reading_text").get_ref<const string&>();
+          const auto at = text.find("site=+" + view.at("byte_offset").dump() + ");");
+          Require(at != string::npos && text.find("observed callee bases:", at) < text.find('\n', at),
+                  view.dump());
+        }
         Require(projected || !view.contains("input_origins"), view.dump());
         Require(projected || !view.contains("address_operands"), view.dump());
         auto joined_local = [&](const Json& value) {

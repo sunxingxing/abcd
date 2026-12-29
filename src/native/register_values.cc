@@ -3515,11 +3515,16 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
             const auto reg = std::countr_zero(mask);
             if (entry[reg] != origin) continue;
             plan[site].entry_object = reg + 1;
+            const auto bit = std::uint32_t{1} << reg;
+            // Capture the original SSA base before presentation selects
+            // a record or an array. No shape or alias promise is implied.
+            if (access.ReadsMemory()) origins->entry_bases.reads |= bit;
+            if (access.WritesMemory()) origins->entry_bases.writes |= bit;
             if (indexed) {
+              origins->entry_bases.indexed |= bit;
               indexed_entry = true;
               break;
             }
-            const auto bit = std::uint32_t{1} << reg;
             origins->record_bases |= seen_fields & bit;
             seen_fields |= bit;
             break;
