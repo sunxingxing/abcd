@@ -615,6 +615,7 @@ struct CheckedSource {
   std::vector<CheckedWrite> checked_writes{};
   std::vector<std::size_t> dependencies{};
   std::uint32_t checked_vector_low64 = 0;
+  bool delegates_to_body = false;
 };
 // An encoded operand, never evidence that the target is callable or bound.
 struct RelativeDestination {
@@ -823,6 +824,9 @@ struct OpenImageBinding {
   }
 };
 struct SemanticVerification {
+  // A complete state body with only plain returns can be wrapped at its
+  // actual exit. This is never an unconditional interprocedural contract.
+  bool environment_return_candidate = false;
   bool local_abi_verified = false;
   bool closed = false;
   std::optional<Failure> refusal;
@@ -1106,6 +1110,10 @@ class Backend {
   // enclosing adapter without restoring or otherwise changing guest state.
   virtual std::optional<CheckedSource> RecoverChecked(
       std::size_t, std::span<const std::size_t> = {}) const { return {}; }
+  // Rendering only. The export scheduler owns the eligibility proof and
+  // the corresponding already emitted state body in the same image.
+  virtual std::optional<CheckedSource> RenderEnvironmentReturn(
+      std::size_t, std::size_t) const { return {}; }
   virtual std::optional<EntryRegion> RecoverEntry(std::size_t index) const = 0;
   // Independent physical state proof for an exact tail destination. The
   // ordinary ABI projection may omit observable register writes.

@@ -17,6 +17,10 @@ class CheckedContinuations {
  public:
   // Re-observing a caller replaces or withdraws its pending request.
   bool Observe(std::size_t caller, const CallSummary& summary);
+  void ObserveBody(std::size_t id, const SemanticVerification& verification, const Source& source) {
+    if (verification.closed && verification.environment_return_candidate)
+      environment_.emplace(id, source.instructions);
+  }
   bool Finish(const Backend& backend, std::vector<std::size_t>& checked,
               const std::function<bool(std::size_t, const CheckedSource&)>& emit) &&;
 
@@ -27,6 +31,8 @@ class CheckedContinuations {
     std::size_t pending = 0;
   };
   std::map<std::size_t, Request> requests_;
+  // Instructions only, never a second copy of the callee body.
+  std::map<std::size_t, std::size_t> environment_;
 };
 
 // Image-local, advisory effects of entering a known callee. A physical

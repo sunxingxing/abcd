@@ -679,6 +679,111 @@ int main() {
   RunChecked({"./tails"});
 }
 
+void CheckEnvironment(const string& cli, bool reverse) {
+  Examples examples{
+      {"invoke", save_link + "bl service\nadd x0,x0,#7\n" + restore_link},
+      {"service", "mov x8,#222\nsvc #0\nret"},
+      {"twice", save_link + "bl service\nbl service\n" + restore_link},
+      {"unused", "svc #7\nret"},
+      {"unbalanced", "sub sp,sp,#16\nbl service\nret"},
+      {"other_exit", "svc #0\ncbnz x0,1f\nret\n1: udf #1"},
+      {"ambiguous_exit", save_link + "bl other_exit\n" + restore_link}};
+  if (reverse) std::ranges::reverse(examples);
+  const string image = reverse ? "environment_reverse" : "environment";
+  Assemble(image, examples);
+  const auto directory = fs::path(image + "-out");
+  RunChecked({cli, "d", "--json", image, "-o", directory.string(), "--require-complete"}, 3);
+  const auto manifest = Json::parse(Read(directory / "manifest.json"));
+  Rows rows;
+  for (const auto& row : manifest.at("entries")) rows.emplace(row.at("symbol").get<string>(), row);
+  const auto& service = rows.at("service");
+  Require(service.contains("source") && service.contains("checked_return"), service.dump());
+  const auto& guard = service.at("checked_return");
+  Require(guard.at("state_body") == service.at("source") &&
+          guard.at("registers") == Json::array({18,19,20,21,22,23,24,25,26,27,28,29,30}) &&
+          guard.at("vector_low64") == Json::array({8,9,10,11,12,13,14,15}), guard.dump());
+  for (auto name : {"invoke", "twice"}) {
+    const auto& row = rows.at(name);
+    Require(row.at("refused") == unproven && row.at("recovery_level") == "interface" &&
+            row.at("checked_return").at("checked_dependencies") == Json::array({guard.at("entry")}),
+            row.dump());
+  }
+  for (auto name : {"unused", "unbalanced", "other_exit", "ambiguous_exit"})
+    Require(!rows.at(name).contains("checked_return"), rows.at(name).dump());
+  if (reverse) return;
+  std::ofstream out("environment.cc");
+  out << R"cpp(
+#include <array>
+#include <cstdint>
+using u64 = std::uint64_t;
+using u32 = std::uint32_t;
+struct RegisterState {
+  u64 sp = 96, x0 = 0, x8 = 0, x18 = 0, x19 = 0, x20 = 0, x21 = 0, x22 = 0, x23 = 0,
+      x24 = 0, x25 = 0, x26 = 0, x27 = 0, x28 = 0, x29 = 0, x30 = 123, saved = 0;
+  std::array<u64, 2> vectors[32]{};
+  unsigned mode = 0, requests = 0, loads = 0;
+  template<int Bits> void store_le(u64 p, u64 v, bool, bool) {
+    if (Bits != 64 || p != 80) throw 1;
+    saved = v;
+  }
+  template<int Bits> u64 load_le(u64 p, bool, bool) {
+    if (Bits != 64 || p != 80) throw 2;
+    ++loads;
+    return saved;
+  }
+  void supervisor_call(u32 immediate) {
+    if (immediate || x8 != 222 || sp != 80 || x30 == 123) throw 3;
+    x0 = 10 + ++requests;
+    vectors[9][1] = 1;
+    switch (mode) {
+      case 1: ++x30; break;
+      case 2: ++sp; break;
+      case 3: ++x18; break;
+      case 4: ++x29; break;
+      case 5: ++vectors[8][0]; break;
+      case 6: saved = 456; break;
+      case 7: throw 7;
+    }
+  }
+};
+)cpp";
+  out << Read(directory / service.at("source").get<string>()) << '\n';
+  for (auto name : {"service", "invoke", "twice"}) {
+    const auto& item = rows.at(name).at("checked_return");
+    out << Read(directory / item.at("path").get<string>()) << "\nconstexpr auto run_" << name
+        << " = &" << item.at("entry").get<string>() << ";\n";
+  }
+  out << R"cpp(
+int main() {
+  RegisterState initial;
+  if (!run_invoke(initial) || initial.requests != 1 || initial.x0 != 18 ||
+      initial.sp != 96 || initial.x30 != 123 || !initial.vectors[9][1]) return 1;
+  RegisterState repeat;
+  if (!run_twice(repeat) || repeat.requests != 2 || repeat.x0 != 12) return 2;
+  for (unsigned mode = 1; mode <= 5; ++mode) {
+    RegisterState s;
+    s.mode = mode;
+    if (run_twice(s) || s.loads || s.requests != 1 || s.x0 != 11 ||
+        s.sp != (mode == 2 ? 81 : 80) || s.x18 != (mode == 3) ||
+        s.x29 != (mode == 4) || s.vectors[8][0] != (mode == 5)) return 3;
+  }
+  RegisterState damaged;
+  damaged.mode = 6;
+  if (run_invoke(damaged) || damaged.x30 != 456 || damaged.x0 != 18 ||
+      damaged.loads != 1 || damaged.sp != 96) return 4;
+  RegisterState fault;
+  fault.mode = 7;
+  try { (void)run_invoke(fault); return 5; }
+  catch (int code) { if (code != 7 || fault.loads || fault.requests != 1 || fault.sp != 80) return 6; }
+}
+)cpp";
+  out.close();
+  Require(out.good(), "writing supervisor fixture");
+  RunChecked({"ccache", "clang++", "-std=c++20", "-c", "environment.cc", "-o", "environment.o"});
+  RunChecked({"clang++", "environment.o", "-o", "run-environment"});
+  RunChecked({"./run-environment"});
+}
+
 void CheckComposition(const string& cli, const string& image, bool reverse) {
   Examples examples{
       {"outer", save_link + "bl middle\nbl middle\n" + restore_link},
@@ -757,6 +862,8 @@ int main(int argc, char** argv) try {
   }
   const auto cli = fs::absolute(argv[1]).string();
   cli_fixture::Workspace workspace;
+  CheckEnvironment(cli, false);
+  CheckEnvironment(cli, true);
   CheckComposition(cli, "forward", false);
   CheckComposition(cli, "reverse", true);
   Check(cli, "mixed", Mixed());

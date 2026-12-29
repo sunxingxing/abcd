@@ -1682,6 +1682,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           row["checked_return"] = {{"path", path}, {"entry", "checked_" + id},
                                    {"registers", std::move(registers)}, {"stack_pointer", true},
                                    {"instructions", checked.body.instructions}};
+          if (checked.delegates_to_body)
+            row["checked_return"]["state_body"] = row.at("source");
           for (auto mask = checked.checked_vector_low64; mask; mask &= mask - 1)
             row["checked_return"]["vector_low64"].push_back(std::countr_zero(mask));
           DescribeLocalAddressUses(row["checked_return"], checked.body);
@@ -2129,6 +2131,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             }
             DescribeLocalAddressUses(row, *source);
             DescribeMemoryEvidence(row, *source);
+            continuations.ObserveBody(entries.size(), facts.verification, *source);
             mappings.Observe(entries.size(), artifact::MappingEffects::Scope::kFunction,
                              source->mapping_requests);
             if (source->record_interface) {

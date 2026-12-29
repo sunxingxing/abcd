@@ -117,6 +117,69 @@ unsigned Count(std::string_view text, std::string_view token) {
   return count;
 }
 
+// Replay the emitted state adapter and both guards, without substituting
+// the source implementation for either recovered guest function.
+void ReplayMapping(const Tools& tools, const fs::path& directory, const Json& runtime,
+                   Json& functions, bool ledger) {
+  const auto& service = runtime.at("allocate_pages");
+  const auto& guard = service.at("checked_return");
+  auto& caller = functions.at(ledger ? "open_ledger" : "frontier_open");
+  const auto& checked = caller.at("checked_return");
+  Require(service.at("recovery_level") == "strict" && guard.at("state_body") == service.at("source") &&
+          caller.at("refused") == "unproven_callee" && caller.at("recovery_level") == "interface" &&
+          checked.at("checked_dependencies") == Json::array({guard.at("entry")}), caller.dump());
+  std::ofstream out;
+  out.exceptions(std::ios::failbit | std::ios::badbit);
+  out.open("mapping.cc");
+  out << "#define ABCD_TEST_MEMORY_BYTES 8192\n#define RegisterState GuestMemory\n"
+      << quality::HostRuntime(tools.native / "memory_state.inc")
+      << "\n#undef RegisterState\nconstexpr bool ledger = " << (ledger ? "true" : "false") << ";\n"
+      << R"cpp(
+struct RegisterState : GuestMemory {
+  unsigned requests = 0, mode = 0;
+  void supervisor_call(u32 imm) {
+    if (imm || x8 != 222 || x0 || x1 != (ledger ? 24 : 12) * 5 ||
+        x2 != 3 || x3 != 34 || x4 != ~u64{} || x5 || ++requests != 1) throw 1;
+    x0 = mode == 1 ? ~u64{} : 2048;
+    if (mode == 2) ++x19;
+  }
+};
+)cpp"
+      << cli_fixture::Read(directory / service.at("source").get<string>()) << '\n'
+      << cli_fixture::Read(directory / guard.at("path").get<string>()) << '\n'
+      << cli_fixture::Read(directory / checked.at("path").get<string>()) << '\n'
+      << "constexpr auto initialize = &" << checked.at("entry").get<string>() << ";\n"
+      << R"cpp(
+int main() {
+  for (unsigned mode = 0; mode < 3; ++mode) {
+    RegisterState s;
+    s.mode = mode;
+    s.sp = 8192;
+    s.x0 = 512;
+    s.x1 = 5;
+    s.memory.fill(0xa5);
+    const bool accepted = initialize(s);
+    if (s.requests != 1 || accepted != (mode != 2)) return 1;
+    if (mode != 2 && (s.sp != 8192 || s.x30 != 30 || s.x0 != (mode == 0))) return 2;
+    if (mode == 2 && (s.x0 != 2048 || s.sp == 8192)) return 3;
+    auto expected = [](unsigned i) -> u64 {
+      if (ledger) return i < 31 ? 0 : i == 31 ? 2048 : (5ull << 32);
+      return i < 3 ? 2048 + i * 20 : (5ull << 32) | 0xa5a5a5a5u;
+    };
+    for (unsigned i = 0; i < (ledger ? 33u : 4u); ++i)
+      if (s.load_le<64>(512 + i * 8, false, true) !=
+          (mode ? 0xa5a5a5a5a5a5a5a5ull : expected(i))) return 4;
+  }
+}
+)cpp";
+  out.close();
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-I", tools.include.string(),
+              "-c", "mapping.cc", "-o", "mapping.o"});
+  RunChecked({tools.compiler, "mapping.o", "-o", "mapping"});
+  RunChecked({"./mapping"});
+  caller["checked_mapping_trials_matched"] = 3;
+}
+
 void ReplayLedger(const Tools& tools, const std::vector<quality::Translation>& code,
                   Json& functions, const fs::path& directory) {
   auto& scan = functions.at("scan");
@@ -1261,6 +1324,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
     const auto label = text.substr(leave + 6, text.find(';', leave) - leave - 6);
     Require(text.find(label + ": {") < leave, text);
   }
+  ReplayMapping(tools, dir, startup, functions, ledger);
   Compare(tools, app, functions, code, dir);
   // A checked callback does not depend on a separate strict lookup body.
   if (ledger) ReplayLedger(tools, code, functions, dir);

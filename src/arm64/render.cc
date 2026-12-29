@@ -3537,6 +3537,12 @@ void DefineChecked(artifact::CheckedSource& checked, std::size_t index) {
       "// False leaves the actual return state in s. Do not resume the caller.\n"
       "[[nodiscard]] bool checked_function_" + to_string(index) + "(RegisterState& s) {\n";
   auto condition = ReturnCondition(&text, {checked.checked_registers, checked.checked_vector_low64});
+  if (checked.delegates_to_body) {
+    const auto function = "function_" + to_string(index);
+    source.text = text + "  void " + function + "(RegisterState&);\n  " + function +
+                  "(s);\n  return " + condition + ";\n}\n";
+    return;
+  }
   // All original returns leave this local body. There is no public
   // unchecked helper, and memory faults bypass the normal exit test.
   ScalarSyntax syntax{"const auto execute = [](RegisterState& s)", "execute(s)"};

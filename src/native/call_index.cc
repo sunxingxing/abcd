@@ -60,7 +60,7 @@ bool CheckedContinuations::Observe(std::size_t caller, const CallSummary& summar
 bool CheckedContinuations::Finish(
     const Backend& backend, std::vector<std::size_t>& checked,
     const std::function<bool(std::size_t, const CheckedSource&)>& emit) && {
-  if (checked.empty() || requests_.empty()) return true;
+  if ((checked.empty() && environment_.empty()) || requests_.empty()) return true;
   // Wait for each pending child once. Cycles cannot bootstrap their own
   // guards. Closed callees are validated by the backend, not by this queue.
   std::vector<std::size_t> ready;
@@ -81,11 +81,22 @@ bool CheckedContinuations::Finish(
     std::erase_if(request.callees, [&](auto child) {
       if (auto it = requests_.find(child); it != requests_.end())
         return it->second.pending != 0;
-      return !std::binary_search(checked.begin(), checked.begin() + initial, child);
+      return !std::binary_search(checked.begin(), checked.begin() + initial, child) &&
+             !environment_.contains(child);
     });
     if (request.callees.empty()) continue;
     auto source = backend.RecoverChecked(id, request.callees);
     if (!source || source->dependencies.empty()) continue;
+    // Emit each environment guard only after a real caller accepted
+    // that dependency. Zero marks an already published nonempty body.
+    for (auto child : source->dependencies) {
+      auto it = environment_.find(child);
+      if (it == environment_.end() || !it->second) continue;
+      auto guard = backend.RenderEnvironmentReturn(child, it->second);
+      if (!guard || !emit(child, *guard)) return false;
+      it->second = 0;
+      checked.push_back(child);
+    }
     if (!emit(id, *source)) return false;
     checked.push_back(id);
     for (auto user : request.users)
@@ -2290,6 +2301,23 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   if (evidence) {
     evidence->verification.local_abi_verified = root.effects.local_abi_verified;
     const bool refused = std::holds_alternative<Failure>(*output);
+    // A sequential supervisor response can replace every register. Only
+    // a plain return to the observed link may leave the checked wrapper.
+    // No fact about the service number or mapping outcome is required.
+    const auto& fn = functions_[index];
+    if (!refused && root.flow.boundaries.environment_transfer &&
+        root.flow.boundaries.return_site && root.effects.local_abi_verified &&
+        root.flow.calls.empty() && !root.flow.has_register_targets &&
+        !fn.exceptions && !fn.fragmented_instructions && !fn.preemptible) {
+      evidence->verification.environment_return_candidate =
+          std::ranges::all_of(root.flow.graph, [](const auto& point) {
+            if (!point.operation) return true;
+            const auto& op = *point.operation;
+            if (op.EnvironmentTransfer()) return op.op == Op::kSupervisorCall;
+            return !op.TransformsLink() && !op.UnknownStorageEffect() &&
+                   (LocalPath(op.op) != ir::NormalPath::kTerminal || op.PlainReturn());
+          });
+    }
     if (!functions_[index].fragmented_instructions)
       evidence->summary = refused ? rejected_summary()
                                   : DescribeCalls(index, root.flow, CallResolution::kBound);

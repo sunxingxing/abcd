@@ -59,6 +59,18 @@ class NativeBackend final : public Backend {
     return DefineReturnView(use.target, reg, use.stride, use.members, use.displacement, use.prefix,
                             use.slice_strides, use.pointees);
   }
+  std::optional<CheckedSource> RenderEnvironmentReturn(
+      std::size_t index, std::size_t instructions) const override {
+    if (index >= image_.functions.size() || !target_.roles.Valid()) return {};
+    const auto checks = Policy::EnvironmentReturn(target_.roles);
+    CheckedSource result{};
+    result.body.instructions = instructions;
+    result.checked_registers = checks.general;
+    result.checked_vector_low64 = checks.vector_low64;
+    result.delegates_to_body = true;
+    DefineChecked(result, index);
+    return result;
+  }
   std::optional<CheckedSource> RecoverChecked(
       std::size_t index, std::span<const std::size_t> available) const override {
     auto result = Calls().RecoverChecked(index, available);
