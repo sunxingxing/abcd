@@ -570,9 +570,10 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& d
       if (!ir::HasNext(path)) continue;
     }
     if (i + 1 == graph.size()) {
-      // Only the implicit edge can reach the end marker. Never extend
-      // discovery into an adjacent function or invent an environment reply.
-      if (limits && !o.EnvironmentTransfer() && !ir::HasTaken(path)) {
+      // Only the implicit edge reaches the end marker. A conditional's
+      // taken edge was already queued or recorded as a separate boundary,
+      // even when both outcomes have the same physical destination.
+      if (limits && !o.EnvironmentTransfer()) {
         limits->resume_outside = true;
         limits->Observe({at, "fallthrough_outside", artifact::Stage::kControl});
         continue;

@@ -66,8 +66,6 @@ std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> ReadLandings(
       const auto to = RelativeTarget(offset, op->displacement);
       if (to && !*to) return stop("branch_to_function_entry");
     }
-    if (offset + 4 == fn.code.size() && Branch(op->op) && ir::HasNext(LocalPath(op->op)))
-      return stop("missing_conditional_fallthrough");
     return decoded;
   };
   SparseFlow sparse;
@@ -111,8 +109,8 @@ std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> ReadLandings(
   }
   result.instructions = sparse.instructions - physical_stops;
   if (limits.resume_outside) {
-    // The physical successor of the last call may be outside the range.
-    // Only a normal reply reaches this sentinel. It is never a branch target.
+    // The final physical instruction falls through here, including on a
+    // non-taken branch. No explicit jump may target this sentinel.
     auto& boundary = flow.graph.emplace_back();
     boundary.original_word = fn.code.size() / 4;
     boundary.operation.emplace(Op::kRegionExit);

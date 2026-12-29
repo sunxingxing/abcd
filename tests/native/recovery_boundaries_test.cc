@@ -472,6 +472,24 @@ void DirectCalls() {
   CHECK(outside.reading_stops.size() == 1 && outside.reading_stops[0].taken_displacement == 8);
   CHECK(outside.reading.find("s.incomplete_taken_edge(0, 8)") != std::string::npos);
   CHECK(outside.reading.find("s.incomplete_before(8)") != std::string::npos);
+  // At the last word the explicit edge can be local, or alias the implicit
+  // successor address. Neither case permits dropping the predicate.
+  const auto end_loop = prefix({word, 0xb4ffffe0});
+  CHECK(end_loop.summary.incomplete_continuation && end_loop.reading_stops.empty());
+  CHECK(end_loop.summary.calls.size() == 1 && end_loop.summary.calls[0].offset == 0);
+  const auto call_in_loop = end_loop.reading.find("normal_return_of(");
+  const auto loop_condition = end_loop.reading.find("while (s.x0 == 0)");
+  const auto boundary_after_loop = end_loop.reading.find("s.incomplete_before(8)");
+  CHECK(end_loop.reading.find("do {") < call_in_loop && call_in_loop < loop_condition &&
+        loop_condition < boundary_after_loop && boundary_after_loop != std::string::npos);
+  const auto same_pc = prefix({0xb4000020});
+  CHECK(same_pc.summary.incomplete_continuation && same_pc.summary.calls.empty());
+  CHECK(same_pc.reading_stops.size() == 1 && same_pc.reading_stops[0].taken_displacement == 4);
+  CHECK(same_pc.reading.find("s.incomplete_taken_edge(0, 4)") != std::string::npos);
+  CHECK(same_pc.reading.find("s.incomplete_before(4)") != std::string::npos);
+  // An invalid instruction discovered only via the final taken edge still
+  // prevents publishing a prefix. The original refusal remains unchanged.
+  CHECK(prefix({0x14000002, 0xffffffff, 0xb4ffffe0}).reading.empty());
   const auto backward = prefix({0xb4ffffe0, 0x91000400, kRet});
   CHECK(backward.summary.calls.empty() && backward.summary.open_control);
   CHECK(backward.reading.find("s.incomplete_taken_edge(0, -4)") != std::string::npos);
