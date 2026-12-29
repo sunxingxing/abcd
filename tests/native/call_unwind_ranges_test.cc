@@ -78,8 +78,11 @@ string FrameRules(const Site& site) {
 string SiteProgram(const Site& site) {
   const auto& name = site.name;
   const string personality = name == "unknown" ? "other_personality" : "__gxx_personality_v0";
-  string program = ".text\n.global _start\n.type _start,%function\n_start:\n.cfi_startproc\n"
-                   ".cfi_personality 0x1b," + personality + "\n.cfi_lsda 0x1b,.Ltable\n";
+  string program = ".text\n.global _start\n.type _start,%function\n_start:\n.cfi_startproc\n";
+  if (name.starts_with("key_b")) program += ".cfi_b_key_frame\n";
+  const string encoding = name == "key_b_wide" ? "0x1c" : "0x1b";
+  program += ".cfi_personality " + encoding + "," + personality +
+             "\n.cfi_lsda " + encoding + ",.Ltable\n";
   const bool pair = name == "frame_pair" || name == "frame_swap";
   if (name == "tail") {
     program += "nop\nb helper\n";
@@ -160,6 +163,8 @@ void ExceptionSites(const Tools& tools, bool big) {
       {"unknown", {4, 4, 0, 0}, invalid},
       {"variant_personality", {4, 4, 16, 0}, invalid},
       {"variant_alias", {4, 4, 16, 0}, invalid},
+      {"key_b", {4, 4, 16, 0}, invalid},
+      {"key_b_wide", {4, 4, 16, 0}, invalid},
       {"tail", {4, 4, 16, 0}, {}},
   };
   for (const auto& site : cases) {
@@ -410,8 +415,61 @@ void IndexedFrames(const Tools& tools, const string& name, const Variants& varia
   CheckSizes(Inspect(tools, name, "fallback", conflict, 0), name);
 }
 
+void KeyFrames(const Tools& tools, const string& stem, bool big) {
+  const auto name = stem + "-key";
+  Build(name, R"(.text
+.global _start
+_start:
+.cfi_startproc
+.cfi_b_key_frame
+add x0,x0,#9
+ret
+.cfi_endproc
+)", name, big, true, true);
+  Image image{cli_fixture::Read(name), big};
+  const auto table = image.FrameTable();
+  const auto cie = image.Relative(table + 4, table + 4);
+  Require(image.bytes.substr(cie + 9, 3) == "zRB", "expected a key B frame");
+  auto check = [&](const Image& input, const string& tag) {
+    const auto rows = Inspect(tools, name, tag, input, 0);
+    Require(rows.size() == 1 && rows.at(0).at("size") == 8 &&
+            rows.at(0).at("evidence") == "frame_range" && rows.at(0).contains("source"),
+            tag + ": " + rows.dump());
+  };
+  check(image, "indexed");
+  auto raw = image;
+  raw.RemoveSections();
+  check(raw, "bare");
+  std::swap(raw.bytes.at(cie + 10), raw.bytes.at(cie + 11));
+  check(raw, "leading-marker");
+  Reject(tools, name, image, {"unknown-marker", cie + 11, 'X', 1});
+  Reject(tools, name, image, {"duplicate-marker", cie + 12, 'B', 1});
+  Reject(tools, name, image, {"bad-payload-size", cie + 16, 2, 1});
+  Reject(tools, name, image, {"wrong-pc-format", cie + 17, 0x1c, 1});
+
+  // Without symbols, the CIE/FDE alone must establish the code extent,
+  // even though the language-specific unwind action is not proved.
+  for (const string kind : {"key_b", "key_b_wide"}) {
+    const auto path = stem + "-" + kind;
+    Build(path, SiteProgram({kind, {4, 4, 16, 0}, invalid}), path, big, true, true);
+    Image stripped{cli_fixture::Read(path), big};
+    const auto rows = Inspect(tools, path, "stripped", stripped, 3);
+    Require(rows.size() == 1 && rows.at(0).at("evidence") == "frame_range" &&
+            rows.at(0).at("size") == 24 && !rows.at(0).contains("source"), rows.dump());
+    const auto header = stripped.FrameTable();
+    const auto common = stripped.Relative(header + 4, header + 4);
+    const auto frame = stripped.Relative(header, header + 16);
+    const bool wide = kind == "key_b_wide";
+    Require(stripped.bytes.substr(common + 9, 5) == "zPLRB" &&
+            stripped.Get(frame + 16, 1) == (wide ? 8 : 4), "unexpected pointer encoding");
+    Reject(tools, path, stripped, {"bad-personality", common + 19, wide ? 0x1bu : 0x1cu, 1});
+    Reject(tools, path, stripped, {"bad-table", frame + 16, wide ? 4u : 8u, 1});
+  }
+}
+
 void FrameRanges(const Tools& tools, bool big) {
   const string name = big ? "frame-be" : "frame-le";
+  KeyFrames(tools, name, big);
   PlainFrames(tools, name, LinkVariants(tools, name + "-plain", big, false).stripped);
   IndexedFrames(tools, name, LinkVariants(tools, name, big, true));
 }

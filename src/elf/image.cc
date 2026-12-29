@@ -1133,10 +1133,11 @@ struct Parser {
           return {};
       return offset;
     };
-    auto relative = [&](U64 base, U64 at) -> std::optional<U64> {
-      const auto delta = static_cast<std::int32_t>(r.Word(at));
+    auto relative = [&](U64 base, U64 at, unsigned width = 4) -> std::optional<U64> {
+      const auto delta = width == 8 ? std::bit_cast<std::int64_t>(r.Get(at, 8))
+                                    : static_cast<std::int32_t>(r.Word(at));
       if (delta < 0) {
-        const auto magnitude = U64(-std::int64_t(delta));
+        const auto magnitude = U64{0} - U64(delta);
         if (magnitude > base) return {};
         return base - magnitude;
       }
@@ -1180,9 +1181,69 @@ struct Parser {
     // Walk record boundaries in file order. Table order is by code address,
     // which need not be the order in which the linker wrote the records.
     struct FrameFormat {
-      bool supported, language;
+      bool supported;
+      unsigned table_width;
+      bool relative_table;
       std::optional<U64> personality;
       Bytes initial;
+    };
+    // Decode only v1 records with one-byte alignment factors and LR 30.
+    // AADWARF64 'B' has no payload. It changes the return-address key,
+    // not the code range. Never reuse plain unwind rules for these frames.
+    auto frame_format = [&](U64 va, U64 p, U64 length) -> FrameFormat {
+      const U64 end = p + 4 + length;
+      if (length < 13 || r.Get(p + 8, 1) != 1 || r.Get(p + 9, 1) != 'z') return {};
+      U64 cursor = p + 10;
+      bool key_b = false;
+      auto take = [&](char tag) {
+        if (cursor == end || r.Get(cursor, 1) != static_cast<unsigned>(tag)) return false;
+        ++cursor;
+        return true;
+      };
+      auto key = [&] {
+        if (!key_b) key_b = take('B');
+      };
+      key();
+      const bool language = take('P');
+      if (language) {
+        key();
+        if (!take('L')) return {};
+        key();
+      }
+      if (!take('R')) return {};
+      key();
+      if (!take(0) || end - cursor < 5) return {};
+      const auto code_align = r.Get(cursor, 1), data_align = r.Get(cursor + 1, 1);
+      if (!code_align || code_align >= 128 || data_align >= 128 || r.Get(cursor + 2, 1) != 30)
+        return {};
+      const auto size = r.Get(cursor + 3, 1);
+      cursor += 4;
+      if (!size || size > end - cursor || r.Get(cursor + size - 1, 1) != 0x1b) return {};
+      if (!language) return {size == 1, 0, false, {}, {}};
+      // Personality encoding, pointer, LSDA encoding, FDE encoding.
+      if (size != 7 && size != 11) return {};
+      const auto personality = r.Get(cursor, 1);
+      const auto lsda = r.Get(cursor + size - 2, 1);
+      // A personality may be indirect, but its encoded pointer must still
+      // fit the declared payload. Do not infer its width from the LSDA.
+      auto pointer_width = [](U64 encoding) -> unsigned {
+        switch (encoding & 0x0f) {
+          case 0x03: case 0x0b: return 4;
+          case 0x00: case 0x04: case 0x0c: return 8;
+          default: return 0;
+        }
+      };
+      const auto width = pointer_width(lsda);
+      if (!width || size != 3 + pointer_width(personality)) return {};
+      // Other fixed-width bases can establish the extent only. Preserve
+      // the unresolved language table without treating it as PC-relative.
+      FrameFormat format{true, width, lsda == 0x1b || lsda == 0x1c, {}, {}};
+      if (key_b || size != 7 || personality != 0x1b || lsda != 0x1b) return format;
+      const auto field = cursor + 1;
+      if (r.Word(field)) format.personality = relative(va + (field - p), field);
+      if (code_align == 4 && data_align == 0x78)
+        format.initial = r.Range(cursor + size, end - cursor - size);
+      return format;
     };
     struct FrameRange {
       U64 pc, span;
@@ -1219,32 +1280,7 @@ struct Parser {
       const U64 id = r.Word(p + 4);
       if (!id) {
         if (entry != entries.end() && va == entry->first) return;
-        // Version 1 zR, single-byte alignment factors, link register 30,
-        // one augmentation byte specifying PC-relative signed data.
-        const bool supported =
-            length >= 13 && r.Get(p + 8, 1) == 1 && r.Get(p + 9, 1) == 'z' &&
-            r.Get(p + 10, 1) == 'R' && !r.Get(p + 11, 1) &&
-            r.Get(p + 12, 1) > 0 && r.Get(p + 12, 1) < 128 &&
-            r.Get(p + 13, 1) < 128 && r.Get(p + 14, 1) == 30 &&
-            r.Get(p + 15, 1) == 1 && r.Get(p + 16, 1) == 0x1b;
-        // v1 zPLR. Decode the pointer format independently of whether
-        // the personality contract is known. Never invoke image code.
-        const bool language = length >= 21 && r.Get(p + 8, 1) == 1 &&
-                              !std::memcmp(r.bytes.data() + p + 9, "zPLR", 5) &&
-                              r.Get(p + 14, 1) > 0 && r.Get(p + 14, 1) < 128 &&
-                              r.Get(p + 15, 1) < 128 &&
-                              r.Get(p + 16, 1) == 30 && r.Get(p + 17, 1) == 7 &&
-                              r.Get(p + 24, 1) == 0x1b;
-        const bool direct =
-            language && r.Get(p + 18, 1) == 0x1b && r.Get(p + 23, 1) == 0x1b;
-        common.emplace(
-            va, FrameFormat{
-                    supported || language, language,
-                    direct && r.Word(p + 19) ? relative(va + 19, p + 19)
-                                             : std::nullopt,
-                    direct && r.Get(p + 14, 1) == 4 && r.Get(p + 15, 1) == 0x78
-                        ? r.Range(p + 25, length - 21)
-                        : Bytes{}});
+        common.emplace(va, frame_format(va, p, length));
       } else {
         if ((frame_header && (entry == entries.end() || va != entry->first)) ||
             id > va + 4)
@@ -1252,20 +1288,20 @@ struct Parser {
         auto cie = common.find(va + 4 - id);
         if (cie == common.end()) return;
         if (cie->second.supported) {
-          const auto augmentation = cie->second.language ? 4u : 0u;
+          const auto augmentation = cie->second.table_width;
           if (length < 13 + augmentation || r.Get(p + 16, 1) != augmentation)
             return;
           const auto pc = relative(va + 8, p + 8);
           const U64 span = r.Word(p + 12);
           if (!pc || (frame_header && *pc != entry->second) || span > INT32_MAX)
             return;
-          const auto table = augmentation && r.Word(p + 17)
-                                 ? relative(va + 17, p + 17)
+          const auto table = cie->second.relative_table && r.Get(p + 17, augmentation)
+                                 ? relative(va + 17, p + 17, augmentation)
                                  : std::nullopt;
           if (table) ++boundaries[*table];
           if (span && !(*pc % 4) && !(span % 4))
             ranges.push_back({*pc, span, &cie->second, table,
-                              table ? r.Range(p + 21, length - 17) : Bytes{}});
+                              table ? r.Range(p + 17 + augmentation, length - 13 - augmentation) : Bytes{}});
         }
         if (frame_header) ++entry;
       }
@@ -1365,7 +1401,7 @@ struct Parser {
           continue;
       }
       const Key key{index, offset};
-      if (range.format->language) {
+      if (range.format->table_width) {
         auto [position, added] = exception_tables.try_emplace(key);
         position->second = added ? cleanup(range) : artifact::ExceptionTable{};
       }
