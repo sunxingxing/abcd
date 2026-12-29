@@ -1667,6 +1667,8 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("guarded_update", "1: blr x3\ncbz w0,2f\nadd w20,w20,#7\nsub x21,x21,x4\ncbnz w1,1b\nret\n2: mov w1,#0\nret") +
       Function("reply_update", "1: blr x3\nadd w20,w20,#7\nsub x21,x21,x4\ncbnz w0,1b\nret") +
       Function("update_argument", "mov w20,#11\n1: mov w1,w20\nblr x3\nadd w20,w20,#7\ncbnz w0,1b\nret") +
+      Function("word_seed", "mov w20,w1\n1: add w0,w20,w2\nblr x3\nsub w4,w0,w20\ncbnz w4,1b\nmov x0,x20\nret") +
+      Function("word_seed_target", "mov w20,w1\n1: add w0,w20,w2\nblr x20\nsub w4,w0,w20\ncbnz w4,1b\nret") +
       Function("guarded_pointer", "cbz w1,2f\n1: ldr x9,[x2]\nstr w1,[x9]\nldr w0,[x9,#4]\ncbz w0,3f\n2: blr x3\ncbnz w0,1b\n3: ret") +
       Function("through_guard", "mov x19,x1\nblr x3\ncbz w0,1f\nblr x4\nstr x2,[x19]\n1: ret") +
       Function("changed_guard", "mov x19,x1\nblr x3\ncbz w0,1f\nadd x19,x19,#8\n1: blr x4\nstr x2,[x19]\nret") +
@@ -2502,6 +2504,36 @@ int main() {
           guarded.find("x21_after_call1 - s.x4") != string::npos, guarded);
   const auto update = read_view("reply_update");
   const auto carried = read_view("update_argument");
+  const auto word_seed = read_view("word_seed");
+  Require(word_seed.find("u64 joined_x20_") != string::npos, word_seed);
+  const auto seed_target = read_view("word_seed_target");
+  Require(seed_target.find("joined_x20_") == string::npos, seed_target);
+  Write("word_seed.cc", R"(
+using u64 = unsigned long long;
+using u32 = unsigned;
+struct State { u64 x0{}, x1{0x100000003ull}, x2{5}, x3{9}, x4{}, x20{}, x30{17}; };
+unsigned calls, exits;
+State normal_return_of(u64 target, State s, unsigned at) {
+  const u64 expected = calls ? 0x200000007ull : 3;
+  if (target != 9 || at != 8 || calls >= 2 || s.x20 != expected ||
+      s.x0 != u32(expected + 5)) throw 1;
+  s.x20 = ++calls == 1 ? 0x200000007ull : 0x40000000bull;
+  s.x0 = 11;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (target != 17 || s.x0 != 0x40000000bull || s.x20 != s.x0 || s.x4 != 0) throw 2;
+  ++exits;
+}
+void run(State s) {
+  unsigned site;
+)" + word_seed + R"(
+}
+int main() { run({}); return calls != 2 || exits != 1; }
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "word_seed.cc", "-o", "word_seed.o"});
+  RunChecked({compiler, "word_seed.o", "-o", "word_seed"});
+  RunChecked({"./word_seed"});
   const auto pointer = read_view("guarded_pointer");
   Require(pointer.find("u64 loaded_address2;") != string::npos &&
           pointer.find("loaded_address2 = s.load_le<64>") != string::npos &&
