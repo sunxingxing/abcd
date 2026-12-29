@@ -3054,16 +3054,23 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   }
   // An entry-block declaration dominates its consumers in physical
   // layout. A reordered region or loop needs independent storage.
+  std::uint32_t from_result = 0, to_result = 0;
   Id entry_end = track_pairs && layout->ranges.empty() && first_[0] == absent &&
                          (layout->points.empty() || layout->points.front().loop == LoopKind::kNone)
                      ? absent : 0;
   for (Id i = 0; i < plan.size(); ++i) {
     if (entry_end == absent && flow_.graph[i].leader) entry_end = i;
-    if (origins && observations && flow_.graph[i].operation) {
+    if (origins && flow_.graph[i].operation) {
       const auto& op = *flow_.graph[i].operation;
-      if (plan[i].right > zero && op.dst == layout->reading_register && op.RegisterMove(roles_.zero))
-        info[plan[i].right].result_input = true;
-      if (plan[i].left > zero && UpdatesLeftOperand(op)) info[plan[i].left].update_input = true;
+      if (plan[i].right > zero && op.RegisterMove(roles_.zero)) {
+        if (op.dst == layout->reading_register && op.right < roles_.size) {
+          if (observations) info[plan[i].right].result_input = true;
+          to_result |= 1u << op.right;
+        } else if (op.right == layout->reading_register && op.dst < roles_.size) {
+          from_result |= 1u << op.dst;
+        }
+      }
+      if (observations && plan[i].left > zero && UpdatesLeftOperand(op)) info[plan[i].left].update_input = true;
     }
     if (plan[i].destination) {
       info[plan[i].destination].first = i;
@@ -3080,8 +3087,13 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     info[phi.value].first = phi.row.first;
     info[phi.value].count = phi.row.count;
   }
-  if (state_leaf) {
-    for (auto regs = candidates; regs; regs &= regs - 1) {
+  // A register shuffled both ways can carry the next iteration's input.
+  // Split just the external edge from unknown. A bypassed response copy,
+  // pair writer or call kill still pins the entire web to machine state.
+  const auto feedback = from_result & to_result & convention.inputs & ~observations;
+  const auto entry_candidates = state_leaf ? candidates : candidates & feedback;
+  if (entry_candidates) {
+    for (auto regs = entry_candidates; regs; regs &= regs - 1) {
       const auto id = entry[std::countr_zero(regs)];
       if (id) info[id].entry_phi = true;
     }
@@ -3205,8 +3217,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   };
   auto web = [&](Id id) -> Value& { return info[webs.Root(id)]; };
   for (const auto& observation : exposed) web(observation.value).storage = Storage::kState;
-  if (computation || state_leaf) {
-    for (auto regs = candidates; regs; regs &= regs - 1) {
+  if (computation || entry_candidates) {
+    for (auto regs = computation ? candidates : entry_candidates; regs; regs &= regs - 1) {
       const auto reg = std::countr_zero(regs);
       if (!entry[reg] || info[entry[reg]].demand == Demand::kDead) continue;
       const auto bit = std::uint32_t{1} << reg;
@@ -3925,8 +3937,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     if (!group.name || definition_bits(group.name - 1) < definition_bits(i))
       group.name = static_cast<Id>(i + 1);
   }
-  if (mirror_leaf) {
-    for (auto regs = candidates; regs; regs &= regs - 1) {
+  if (mirror_leaf || feedback) {
+    for (auto regs = entry_candidates; regs; regs &= regs - 1) {
       const auto id = entry[std::countr_zero(regs)];
       if (!id) continue;
       const auto& group = web(id);

@@ -1667,6 +1667,8 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("guarded_update", "1: blr x3\ncbz w0,2f\nadd w20,w20,#7\nsub x21,x21,x4\ncbnz w1,1b\nret\n2: mov w1,#0\nret") +
       Function("reply_update", "1: blr x3\nadd w20,w20,#7\nsub x21,x21,x4\ncbnz w0,1b\nret") +
       Function("update_argument", "mov w20,#11\n1: mov w1,w20\nblr x3\nadd w20,w20,#7\ncbnz w0,1b\nret") +
+      Function("feedback", "1: mov w0,w3\nblr x5\nmov w3,w0\nmov w0,#0\nlsr w6,w3,#8\nand w7,w3,#127\ncbnz w6,1b\nret") +
+      Function("feedback_skip", "1: mov w0,w3\nblr x5\ncbz w1,2f\nmov w3,w0\n2: lsr w6,w3,#8\nand w7,w3,#127\ncbnz w6,1b\nret") +
       Function("word_seed", "mov w20,w1\n1: add w0,w20,w2\nblr x3\nsub w4,w0,w20\ncbnz w4,1b\nmov x0,x20\nret") +
       Function("word_seed_target", "mov w20,w1\n1: add w0,w20,w2\nblr x20\nsub w4,w0,w20\ncbnz w4,1b\nret") +
       Function("guarded_pointer", "cbz w1,2f\n1: ldr x9,[x2]\nstr w1,[x9]\nldr w0,[x9,#4]\ncbz w0,3f\n2: blr x3\ncbnz w0,1b\n3: ret") +
@@ -2504,6 +2506,43 @@ int main() {
           guarded.find("x21_after_call1 - s.x4") != string::npos, guarded);
   const auto update = read_view("reply_update");
   const auto carried = read_view("update_argument");
+  const auto feedback = read_view("feedback");
+  Require(feedback.find(" = s.x3;") != string::npos, feedback);
+  const auto skipped = read_view("feedback_skip");
+  Require(skipped.find("u32(s.x3) >> 8") != string::npos, skipped);
+  Write("feedback.cc", R"(
+using u64 = unsigned long long;
+using u32 = unsigned;
+struct State { u64 x0{}, x1{}, x3{0x100000005ull}, x5{71}, x6{}, x7{}, x30{13}; };
+unsigned calls, exits;
+bool bypass;
+State normal_return_of(u64 target, State s, unsigned at) {
+  const u64 expected = calls ? (bypass ? 0x300000101ull : 0x185ull) : 0x100000005ull;
+  if (target != 71 || at != 4 || calls >= 2 || s.x3 != expected || s.x0 != u32(expected)) throw 1;
+  if (calls && (s.x6 != 1 || s.x7 != (bypass ? 1 : 5))) throw 2;
+  s.x0 = ++calls == 1 ? 0x200000185ull : 0x40000008bull;
+  s.x1 = !bypass;
+  s.x3 = calls == 1 ? 0x300000101ull : 0x500000012ull;
+  return s;
+}
+void return_to(u64 target, State s) {
+  if (target != 13 || calls != 2 || s.x6 || s.x7 != (bypass ? 18 : 11) ||
+      s.x3 != (bypass ? 0x500000012ull : 139) || s.x0 != (bypass ? 0x40000008bull : 0)) throw 3;
+  ++exits;
+}
+void run(State s) {
+  unsigned site;
+  if (bypass) {
+)" + skipped + R"(
+  } else {
+)" + feedback + R"(
+  }
+}
+int main() { run({}); calls = 0; bypass = true; run({}); return exits != 2; }
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "feedback.cc", "-o", "feedback.o"});
+  RunChecked({compiler, "feedback.o", "-o", "feedback"});
+  RunChecked({"./feedback"});
   const auto word_seed = read_view("word_seed");
   Require(word_seed.find("u64 joined_x20_") != string::npos, word_seed);
   const auto seed_target = read_view("word_seed_target");
