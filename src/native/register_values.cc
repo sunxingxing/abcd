@@ -3656,15 +3656,31 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (value.count || value.first >= plan.size() || value.demand == Demand::kDead) continue;
       const auto& producer = *flow_.graph[value.first].operation;
       const auto& binding = plan[value.first];
-      if (binding.destination == slot.definition && !producer.flags &&
-          (binding.left > zero || binding.right > zero || binding.accumulator > zero) &&
-          LocalInputs(producer, roles_) &&
-          (can_initialize() ||
-           // A direct normal-edge observation already supports prologue
-           // storage across labels. Do not require an inline initializer.
-           (producer.RegisterMove(roles_.zero) && binding.right > zero &&
-            info[binding.right].auxiliary_response)))
-        name_operands(binding);
+      if (binding.destination != slot.definition || producer.flags || !LocalInputs(producer, roles_))
+        continue;
+      const bool move = producer.RegisterMove(roles_.zero);
+      // A direct normal-edge observation already supports prologue
+      // storage across labels. Do not require an inline initializer.
+      if (!can_initialize()) {
+        if (move && binding.right > zero && info[binding.right].auxiliary_response)
+          name_operands(binding);
+        continue;
+      }
+      name_operands(binding);
+      if (move) continue;
+      // Neither the flags nor the loaded bytes need survive until the
+      // transfer. Capture the result once at the actual operation.
+      bool capture_result = detail::Selects(producer.op) || detail::UsesCarry(producer.op);
+      for (const Id operand : {binding.left, binding.right, binding.accumulator}) {
+        if (operand <= zero) continue;
+        const auto& input = info[operand];
+        if (input.count || input.first >= plan.size() ||
+            plan[input.first].destination != operand ||
+            !flow_.graph[input.first].operation->ScalarOffsetRead()) continue;
+        name_input(operand);
+        capture_result = true;
+      }
+      if (capture_result) name_input(slot.definition);
     }
     while (!work.empty()) {
       const auto site = info[work.back()].first;

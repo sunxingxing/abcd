@@ -62,6 +62,12 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("merged_slots", "cbz w3,1f\nldr w0,[sp,#8]\nb 2f\n1: ldr w0,[sp,#8]\n2: mov w2,#9\nblr x9\nret") +
       Function("dynamic_mix", "blr x3\nadd x0,x19,#24\nmov w2,#7\nblr x30\nmov w2,#9\nbl sum_leaf\nret") +
       Function("dynamic_merge", "cbz w1,1f\nmov w2,#7\nb 2f\n1: mov w2,#9\n2: mov x0,#8\nblr x3\nret") +
+      Function("loaded_inputs", "ldr w8,[sp,#12]\nmov w9,#7\nmul w0,w8,w9\nstr w2,[sp,#12]\n"
+               "ldr x8,[sp,#16]\nadd x1,x8,#4\nmov x8,#9\nblr x3\nblr x4\nret") +
+      Function("selected_input", "cmp w8,#0\ncsel w0,w9,w10,eq\ncmp w11,#1\nmov w1,#12\nblr x4\nret") +
+      Function("carry_input", "cmp w8,#0\nadc w0,w9,w10\ncmp w11,#1\nmov w1,#12\nblr x4\nret") +
+      Function("loaded_kill", "ldr w8,[sp,#12]\nmov w9,#7\nmul w0,w8,w9\nmov w0,#4\n"
+               "mov w1,#8\nblr x3\nret") +
       Function("prepared_offset", "blr x3\nadd x0,x19,#24\nmov x19,#1\nmov w2,#7\nbl opaque\nret") +
       Function("mixed_offset", "blr x3\nadd x0,x19,x5\nmov w2,#7\nbl opaque\nret") +
       Function("old_register", "mov w0,w8\nsub x1,x9,#16\nmov x8,#9\nmov x9,#4\nblr x10\nret") +
@@ -231,6 +237,27 @@ void ReadingControl(const Tools& tools, bool big) {
           expired.find("[opaque], s, site=+12);\n") != string::npos &&
           expired_calls.front().at("pre_transfer_values").size() == 2 &&
           !expired_calls.back().contains("pre_transfer_values"), expired);
+  const auto loaded = body("loaded_inputs");
+  const auto& loaded_calls = rows.at("loaded_inputs").at("reading").at("calls");
+  Require(loaded.find("sp_plus_12_read1") != string::npos &&
+          loaded.find("sp_plus_16_read5") != string::npos &&
+          loaded.find("reg[0]:32=value3, reg[1]:64=value6") != string::npos &&
+          loaded_calls.size() == 2 && !loaded_calls.back().contains("pre_transfer_values") &&
+          !loaded_calls.front().contains("input_origins") &&
+          loaded_calls.front().at("pre_transfer_values").at(0).at("definition_offset") == 8 &&
+          loaded_calls.front().at("pre_transfer_values").at(1).at("definition_offset") == 20, loaded);
+  for (const auto* name : {"selected_input", "carry_input"}) {
+    const auto text = body(name);
+    const auto assigned = text.find("const u32 value2 = ");
+    const auto changed_flags = text.find("sub_flags", assigned);
+    Require(assigned < changed_flags && changed_flags < text.find("normal_return_of(") &&
+            text.find("reg[0]:32=value2, reg[1]:32=12u") != string::npos &&
+            rows.at(name).at("reading").at("calls").front().at("pre_transfer_values")
+                .front().at("definition_offset") == 4, text);
+  }
+  const auto killed = body("loaded_kill");
+  Require(killed.find("reg[0]:32=4u, reg[1]:32=8u") != string::npos &&
+          killed.find("reg[0]:32=value3") == string::npos, killed);
   const auto old = body("old_register");
   Require(old.find("reg[0]:32=at(+0, u32(s.x8)), reg[1]:64=at(+4, s.x9 - 16ull)") != string::npos, old);
   const auto after_join = body("mutable_offset");
