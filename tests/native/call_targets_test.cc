@@ -77,6 +77,11 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("below_stack", "sub x0,sp,#16\nbl open_base\nret") +
       Function("stack_pair", "blr x5\nadd x1,sp,#32\nadd x2,sp,#48\nbl copy_fields\nret") +
       Function("stack_reader", "blr x6\nadd x2,sp,#32\nbl address_reader\nret") +
+      Function("single_fixed", "ldr w8,[x0,#12]\nstrh w8,[x1,#2]\nblr x3\nret") +
+      Function("stack_fixed", "sub x1,sp,#16\nadd x0,sp,#32\nbl single_fixed\nret") +
+      Function("fixed_index", "ldur x8,[x0,#-8]\nstr w8,[x0,x2,lsl #2]\nblr x3\nret") +
+      Function("stack_index", "add x0,sp,#8\nbl fixed_index\nret") +
+      Function("expired_fixed", "blr x3\nldr w8,[x0,#12]\nret") +
       Function("stack_mixed", "add x0,sp,#16\nbl mixed_fields\nret") +
       Function("mixed_fields", "ldr w8,[x0]\nstr w8,[x0,#4]\nldr x7,[x0,x2,lsl #3]\nblr x3\nret") +
       Function("stack_word", "add w0,wsp,#16\nbl open_base\nret") +
@@ -234,10 +239,24 @@ void ReadingControl(const Tools& tools, bool big) {
   }
   for (auto name : {"pair_conflict", "pair_writeback"})
     Require(body(name).find("EntryRecord") == string::npos, body(name));
+  const auto& fixed = rows.at("single_fixed").at("reading").at("entry_bases");
+  Require(fixed.size() == 2 && !fixed.front().contains("members") &&
+          fixed.front().at("fixed_access") == Json{{"bits", 32}, {"displacement", 12},
+                                                   {"read", true}, {"write", false}} &&
+          fixed.back().at("fixed_access") == Json{{"bits", 16}, {"displacement", 2},
+                                                  {"read", false}, {"write", true}}, fixed.dump());
+  const auto fixed_call = body("stack_fixed");
+  Require(fixed_call.find("fixed access at SP(+4) {+44:32R}") != string::npos &&
+          fixed_call.find("fixed access at SP(+0) {-14:16W}") != string::npos &&
+          fixed_call.find("StackRecord") == string::npos, fixed_call);
+  const auto indexed_call = body("stack_index");
+  Require(indexed_call.find("fixed access at SP(+0) {+0:64R} stride 4B") != string::npos, indexed_call);
+  Require(!rows.at("expired_fixed").at("reading").contains("entry_bases"), body("expired_fixed"));
   const auto& overlap = rows.at("overlap_base").at("reading").at("entry_bases").front();
-  Require(!overlap.contains("members") && overlap.at("read") && overlap.at("write"), overlap.dump());
+  Require(!overlap.contains("members") && !overlap.contains("fixed_access") && overlap.at("read") && overlap.at("write"), overlap.dump());
   const auto& strides = rows.at("stride_base").at("reading").at("entry_bases").front();
   Require(strides.at("strides_bytes") == Json::array({4, 8}) && !strides.contains("members") &&
+          !strides.contains("fixed_access") &&
           body("stride_caller").find("stride 4B stride 8B") != string::npos, strides.dump());
   for (auto name : {"before_base", "after_base"}) {
     const auto& caller = rows.at(name);

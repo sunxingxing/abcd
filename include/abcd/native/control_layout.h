@@ -638,6 +638,7 @@ struct ReadingOrigins {
   // One mask per log2 byte stride. Multiple widths may alias the same base.
   artifact::ReadingStrides entry_arrays{};
   std::vector<artifact::ReadingRecord> records{};
+  std::vector<artifact::ReadingAccess> fixed_accesses{};
   std::uint32_t record_bases = 0;
   // Entry-relative memory uses survive layout conflicts. These describe
   // observed operands only, never a complete set of function parameters.

@@ -252,6 +252,11 @@ struct AddressMember {
 using AddressMembers = std::vector<AddressMember>;
 
 // Observation views only. Adjacent offsets need not share an allocation.
+// A single fixed access is a use of an entry value, not a record type.
+struct ReadingAccess {
+  unsigned reg;
+  AddressMember member;
+};
 struct ReadingRecord {
   unsigned reg;
   AddressMembers members;
@@ -880,6 +885,7 @@ struct RecoveryEvidence {
   // Local normal-path observations, kept out of the callable contract.
   AddressInputs reading_bases{};
   std::vector<ReadingRecord> reading_records{};
+  std::vector<ReadingAccess> reading_accesses{};
   ReadingStrides reading_strides{};
   // Unexecuted transfers in the reading projection, never call sites.
   struct JumpBoundary {

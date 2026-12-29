@@ -423,7 +423,7 @@ void DescribeAddressInputs(Json& row, const char* key, const artifact::AddressIn
                            const artifact::RecoveryEvidence* reading = nullptr) {
   if (!addresses.Registers()) return;
   auto inputs = Json::array();
-  std::size_t next_record = 0;
+  std::size_t next_record = 0, next_access = 0;
   for (unsigned id = 0; id < 32; ++id) {
     const auto bit = std::uint32_t{1} << id;
     if (!(addresses.Registers() & bit)) continue;
@@ -433,6 +433,9 @@ void DescribeAddressInputs(Json& row, const char* key, const artifact::AddressIn
                       {"indexed", bool(addresses.indexed & bit)}});
     if (!reading) continue;
     // Both lists follow the register mask in increasing order.
+    const auto& accesses = reading->reading_accesses;
+    if (next_access < accesses.size() && accesses[next_access].reg == id)
+      inputs.back()["fixed_access"] = DescribeMember(accesses[next_access++].member);
     const auto& records = reading->reading_records;
     if (next_record < records.size() && records[next_record].reg == id)
       inputs.back()["members"] = DescribeMembers(records[next_record++].members);
@@ -630,13 +633,11 @@ struct TransferOrigins {
   }
 };
 
-void WriteObservedFields(std::ostream& out, const Json& members, const artifact::ReadingInput* stack) {
+void WriteObservedFields(std::ostream& out, const Json& members, const artifact::ReadingInput* stack,
+                         bool single = false) {
   if (stack) out << " at SP(+" << stack->definition_offset << ')';
   out << " {";
-  bool first = true;
-  for (const auto& member : members) {
-    if (!first) out << ", ";
-    first = false;
+  auto write = [&](const Json& member) {
     auto offset = member.at("displacement").get<std::int64_t>();
     // Guest address arithmetic is modulo 2^64. No host pointer or
     // allocation extent is inferred from the signed presentation.
@@ -647,6 +648,16 @@ void WriteObservedFields(std::ostream& out, const Json& members, const artifact:
     out << offset << ':' << member.at("bits").get<unsigned>();
     if (member.at("read").get<bool>()) out << 'R';
     if (member.at("write").get<bool>()) out << 'W';
+  };
+  if (single) {
+    write(members);
+  } else {
+    bool first = true;
+    for (const auto& member : members) {
+      if (!first) out << ", ";
+      first = false;
+      write(member);
+    }
   }
   out << '}';
 }
@@ -1097,6 +1108,10 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
           if (group == &uses.local && base.contains("record_type_slot")) {
             notes["callee_record_interface"] = "record_interface";
             out << " as InputRecord" << base.at("record_type_slot").get<unsigned>();
+          }
+          if (const auto access = base.find("fixed_access"); access != base.end()) {
+            out << " fixed access";
+            WriteObservedFields(out, *access, producers.StackBase(base.at("register").get<unsigned>()), true);
           }
           if (base.contains("members")) {
             const auto& members = base.at("members");

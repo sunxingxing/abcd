@@ -1537,6 +1537,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
     evidence.reading = std::move(source->text);
     evidence.reading_bases = origins.entry_bases;
     evidence.reading_records = std::move(origins.records);
+    evidence.reading_accesses = std::move(origins.fixed_accesses);
     evidence.reading_stack_writes = std::move(origins.stack_writes);
     evidence.reading_strides = origins.entry_arrays;
     const auto& fn = functions_[index];

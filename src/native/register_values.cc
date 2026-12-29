@@ -3502,6 +3502,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     // Use the reaching definition at the base read, never the last store
     // to this displacement. Opaque calls have already killed old values.
     std::uint32_t seen_fields = 0;
+    std::array<Id, 32> fixed_sites;
     for (const auto site : projection.local_base_sites) {
       // A joined base can still have a unique index. Validate each
       // operand independently before resolving the base's storage.
@@ -3533,6 +3534,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
               break;
             }
             origins->record_bases |= access.memory.pair ? bit : (seen_fields & bit);
+            fixed_sites[reg] = site;
             seen_fields |= bit;
             break;
           }
@@ -3579,6 +3581,21 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (group.storage == Storage::kState) group.storage = Storage::kMirrored;
       plan[source].repeated_address |= plan[source].loaded_address;
       plan[source].loaded_address = true;
+    }
+    // Keep exactly one plain fixed observation independently of indexed
+    // accesses. Never salvage one lane of a pair or a rejected record.
+    if (origins) {
+      auto single = seen_fields & ~origins->record_bases;
+      origins->fixed_accesses.reserve(std::popcount(single));
+      for (; single; single &= single - 1) {
+        const auto reg = static_cast<unsigned>(std::countr_zero(single));
+        const auto site = fixed_sites[reg];
+        const auto& op = *flow_.graph[site].operation;
+        artifact::AddressMember member{op.AccessDisplacement(), op.memory.bits,
+                                       op.ReadsMemory(), op.WritesMemory()};
+        member.uses.address = plan[site].loaded_address;
+        origins->fixed_accesses.push_back({reg, member});
+      }
     }
   }
   if (mirror_leaf || mode == JoinMode::kStateRegions) {
@@ -5117,7 +5134,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   const auto target_registers = consumed;
   const auto indirect_targets = flow.calls.size() > 1 ? consumed : 0u;
   if (local_inputs) consumed |= convention.inputs;
-  std::uint32_t seen_bases = 0, observed_bases = 0, forwarded = 0;
+  std::uint32_t seen_bases = 0, observed_bases = 0, fixed_bases = 0, forwarded = 0;
   std::uint32_t repeated_reads = 0, response_operands = 0, updates = 0;
   std::uint32_t wide_loads = 0;
   std::uint32_t slot_loads = 0;
@@ -5268,6 +5285,8 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
         if (op.ScalarOffsetRead() && op.memory.bits == 64 && op.left == op.dst)
           observed_bases |= bit;
         seen_bases |= bit;
+        if (op.memory.mode == AddressMode::kOffset && op.PlainFieldTransfer() &&
+            !op.memory.discard_result) fixed_bases |= bit;
         if (op.memory.Indexed() && op.PlainFieldTransfer()) indexed_bases |= bit;
         if (op.ScalarOffsetRead() && op.memory.bits == 64 && op.dst < roles.size)
           wide_loads |= 1u << op.dst;
@@ -5440,7 +5459,9 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                    roles.PreservedMask() & ~primary;
     written |= consumed & (primary | observations);
     if (layout->reading_origins) {
-      written |= observed_bases & convention.inputs;
+      // A single dereference is enough to describe an entry access.
+      // Nominate it for SSA origin checks, not post-call preservation.
+      written |= (observed_bases | fixed_bases) & convention.inputs;
       if (observed_bases || std::popcount(seen_bases) > 1)
         written |= copied_inputs & convention.inputs;
     }
