@@ -1645,6 +1645,63 @@ void TestOpenOperandEvidence() {
     }
 }
 
+// Enumerate one loop and one named scope around two distinct calls and
+// a return. The interpreter follows the emitted boundaries directly.
+// Each position has one successor, so a repeated position proves a cycle.
+void TestOpenLoopLayouts() {
+  using Kind = native::LayoutRange::Kind;
+  std::array<native::Point, 3> graph{};
+  graph[0].operation.emplace(Op::kCall, 64);
+  graph[1].operation.emplace(Op::kCall, 64);
+  graph[2].operation.emplace(Op::kReturn, 64);
+  native::ControlLayout layout;
+  layout.points.resize(graph.size());
+  for (auto& step : layout.points) step.label = true;
+  // ABC are the physical events, L..E the loop, S..T the scope,
+  // X the loop transfer and Y the scope exit.
+  std::string order = "ABCELSTXY";
+  layout.ranges.resize(order.size());
+  unsigned checked = 0;
+  do {
+    const auto loop = order.find('L'), end = order.find('E');
+    const auto scope = order.find('S'), close = order.find('T');
+    const auto jump = order.find('X'), leave = order.find('Y');
+    if (!(loop < jump && jump < end && scope < leave && leave < close)) continue;
+    if ((loop < scope && scope < end && end < close) ||
+        (scope < loop && loop < close && close < end)) continue;
+    for (bool restart : {false, true}) {
+      ++checked;
+      auto& ranges = layout.ranges;
+      ranges[loop] = {Kind::kLoop};
+      ranges[end] = {Kind::kEnd};
+      ranges[scope] = {Kind::kBeginScope, 17};
+      ranges[close] = {Kind::kEndScope, 17};
+      ranges[jump] = {restart ? Kind::kContinue : Kind::kBreak};
+      ranges[leave] = {Kind::kLeave, 17};
+      for (std::size_t i = 0; i < graph.size(); ++i)
+        ranges[order.find(static_cast<char>('A' + i))] = {Kind::kBlock, i, i + 1};
+
+      const bool proved = native::VerifyOpenControl(graph, layout);
+      std::array<bool, 9> visited{};
+      std::string trace;
+      for (std::size_t pc = 0; pc < order.size() && !visited[pc];) {
+        visited[pc] = true;
+        const char event = order[pc++];
+        if (event == 'E' || (event == 'X' && restart)) pc = loop + 1;
+        else if (event == 'X') pc = end + 1;
+        else if (event == 'Y') pc = close + 1;
+        else if (event <= 'C') {
+          trace += event;
+          if (event == 'C') break;
+        }
+      }
+      // Unreachable loop headers have no incoming proof obligation.
+      if (proved || visited[loop]) CHECK(proved == (trace == "ABC"));
+    }
+  } while (std::next_permutation(order.begin(), order.end()));
+  CHECK(checked == 10080);
+}
+
 void TestOpenControlReplay() {
   {
     using arm64::OpenMemoryOrder;
@@ -2404,6 +2461,40 @@ void TestOpenControlReplay() {
   CHECK(VerifyOpenControl(sequence, order));
   order.ranges = {{Kind::kLoop}, {Kind::kEnd}, {Kind::kBlock, 0, 3}};
   CHECK(!VerifyOpenControl(sequence, order));
+  // The physical sequence must call twice and return. A label in a
+  // bypassed block cannot justify a synthetic backedge on another path.
+  {
+    native::ControlLayout spin;
+    spin.points.resize(sequence.size());
+    spin.points.front().label = true;
+    spin.ranges = {{Kind::kLoop}, {Kind::kContinue}, {Kind::kBlock, 0, 3}, {Kind::kEnd}};
+    CHECK(!VerifyOpenControl(sequence, spin));
+    spin.ranges = {{Kind::kLoop}, {Kind::kBeginScope, 7}, {Kind::kLeave, 7},
+                   {Kind::kBlock, 0, 3}, {Kind::kEndScope, 7}, {Kind::kEnd}};
+    CHECK(!VerifyOpenControl(sequence, spin));
+    spin.ranges = {{Kind::kLoop}, {Kind::kLoop}, {Kind::kBreak}, {Kind::kBlock, 0, 3},
+                   {Kind::kEnd}, {Kind::kContinue}, {Kind::kEnd}};
+    CHECK(!VerifyOpenControl(sequence, spin));
+    spin.ranges = {{Kind::kLoop}, {Kind::kBlock, 0, 1}, {Kind::kBreak}, {Kind::kEnd},
+                   {Kind::kBlock, 1, 3}};
+    CHECK(VerifyOpenControl(sequence, spin));
+
+    // A goto into a transparent chain must still execute the successor
+    // of its label. The branch and NOP cannot substitute for that call.
+    std::array<native::Point, 5> via_label{graph[2], {}, {}, sequence[0], sequence[2]};
+    via_label[0].target = 2;
+    via_label[2].operation.emplace(Op::kNop, 64);
+    spin.points.resize(5);
+    spin.points[2].label = spin.points[3].label = true;
+    spin.ranges = {{Kind::kLoop}, {Kind::kBlock, 0, 3}, {Kind::kContinue},
+                   {Kind::kBlock, 3, 5}, {Kind::kEnd}};
+    CHECK(!VerifyOpenControl(via_label, spin));
+    spin.ranges.clear();
+    CHECK(VerifyOpenControl(via_label, spin));
+    via_label[2].operation.emplace(Op::kBranch, 64);
+    via_label[2].target = 0;
+    CHECK(!VerifyOpenControl(via_label, spin));
+  }
   // A goto cannot refer to a return label missing from the emitted ranges.
   std::array<native::Point, 3> jump{graph[0], graph[4], graph[4]};
   jump[0].target = 2;
@@ -13498,6 +13589,7 @@ int main(int argc, char** argv) {
   TestScalarSaturation();
   TestSharedReturnPath();
   TestOpenOperandEvidence();
+  TestOpenLoopLayouts();
   TestOpenControlReplay();
   TestProjectedGuardOwnership();
   TestJoinOwnership();

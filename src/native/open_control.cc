@@ -3,6 +3,7 @@
 
 #include "abcd/native/control_layout.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace abcd::native {
@@ -19,7 +20,9 @@ class ControlReplay {
     Id exit, header = none, latch = none;
     Id outer = none;
     bool post_test = false;
-    Id progress = 0;
+    // Outermost loop whose header can reach the saved exit without
+    // consuming an evaluation point. none means no such path.
+    Id silent_exit = none;
   };
   std::span<const Point> graph_;
   std::span<const LayoutPoint> steps_;
@@ -30,7 +33,21 @@ class ControlReplay {
   // consumed inside BranchStep. Only a gap needs a visited suffix.
   Id prefix_ = 0;
   std::vector<bool> seen_;
-  Id next_ = none, loop_ = none, scope_ = none, progress_ = 0;
+  Id next_ = none, loop_ = none, scope_ = none, silent_ = none;
+
+  // Stack indices increase with nesting. A silent path from an outer
+  // header is also silent from each intervening header. At a join the
+  // oldest possible origin therefore represents the entire may-set.
+  bool SaveExit(Id at, Id destination) {
+    auto& region = regions_[at];
+    if (destination != none && silent_ < at)
+      region.silent_exit = std::min(region.silent_exit, silent_);
+    return Merge(region.exit, destination);
+  }
+  bool JoinExit(const Region& region) {
+    silent_ = std::min(silent_, region.silent_exit);
+    return Merge(next_, region.exit);
+  }
 
   LayoutPoint Step(Id id) const { return steps_.empty() ? LayoutPoint{} : steps_[id]; }
   Id Redirect(Id id) const {
@@ -38,24 +55,54 @@ class ControlReplay {
   }
   // Collapse only no-ops and effect-free local jumps. A jump-only
   // cycle has no anchor, so it cannot acquire a finite path certificate.
+  Id KnownAnchor(Id id) const {
+    if (id >= graph_.size() || !graph_[id].operation) return invalid;
+    const auto& op = *graph_[id].operation;
+    if (op.PlainReturn()) return returning;
+    if (op.op != Op::kNop && (!op.PlainJump() || op.register_target)) return id;
+    return redirects_.empty() ? none : redirects_[id];
+  }
   Id Anchor(Id id) {
+    const auto known = KnownAnchor(id);
+    return known == none ? ResolveChain(id) : known;
+  }
+  Id ResolveChain(Id id) {
+    if (redirects_.empty()) redirects_.assign(graph_.size(), none);
     const auto first = id;
-    Id result = invalid;
-    while (id < graph_.size() && graph_[id].operation) {
-      const auto& op = *graph_[id].operation;
-      if (op.PlainReturn()) { result = returning; break; }
-      if (op.op != Op::kNop && (!op.PlainJump() || op.register_target)) {
-        result = id;
-        break;
-      }
-      if (redirects_.empty()) redirects_.assign(graph_.size(), none);
-      if (redirects_[id] != none) { result = redirects_[id]; break; }
+    Id result;
+    bool linear = true;
+    do {
       redirects_[id] = invalid;
-      id = Redirect(id);
+      const auto next = Redirect(id);
+      linear &= next == id + 1;
+      id = next;
+      result = KnownAnchor(id);
+    } while (result == none);
+    if (result == invalid) return invalid;
+    // Preserve each re-entry label as a synchronization point. A
+    // continue there must not bypass the following call.
+    if (linear) {
+      for (auto i = id; i != first;) {
+        --i;
+        if (!steps_.empty() && steps_[i].label) result = i;
+        redirects_[i] = result;
+      }
+      return result;
     }
-    if (result != invalid)
-      for (auto i = first; i != id; i = Redirect(i)) redirects_[i] = result;
-    return result;
+    auto pending = first;
+    if (!steps_.empty()) {
+      for (auto i = first; i != id; i = Redirect(i)) {
+        if (!steps_[i].label) continue;
+        while (pending != i) {
+          redirects_[pending] = i;
+          pending = Redirect(pending);
+        }
+        redirects_[i] = i;
+        pending = Redirect(i);
+      }
+    }
+    for (; pending != id; pending = Redirect(pending)) redirects_[pending] = result;
+    return redirects_[first];
   }
 
   static bool Merge(Id& into, Id from) {
@@ -67,33 +114,40 @@ class ControlReplay {
     if (regions_.empty() || regions_.back().tag != Region::kThen) return false;
     regions_.back().tag = Region::kElse;
     std::swap(next_, regions_.back().exit);
+    std::swap(silent_, regions_.back().silent_exit);
     return true;
   }
   void Loop(Id header, Id exit = none, bool post_test = false) {
-    regions_.push_back({Region::kLoop, exit, header, none, loop_, post_test, progress_});
+    regions_.push_back({Region::kLoop, exit, header, none, loop_, post_test});
     loop_ = regions_.size() - 1;
+    silent_ = std::min(silent_, loop_);
   }
   bool Close(bool loop, Id latch = none) {
     if (regions_.empty()) return false;
     const auto region = regions_.back();
     if (region.tag == Region::kScope || loop != (region.tag == Region::kLoop)) return false;
     regions_.pop_back();
-    if (!loop) return Merge(next_, region.exit);
+    if (!loop) return JoinExit(region);
     // A synthetic backedge must not spin without consuming a physical
     // evaluation point, even if the continuation IDs happen to coincide.
-    if (region.header == none || region.progress == progress_ ||
+    if (region.header == none || (next_ != none && silent_ != none) ||
         region.post_test != (latch != none) ||
         !Merge(next_, region.header)) return false;
     if (latch == none) latch = region.header;
     if (!Merge(latch, region.latch)) return false;
     next_ = region.exit;
+    silent_ = region.silent_exit;
     loop_ = region.outer;
     return true;
   }
   bool LoopEdge(bool restart, Id destination) {
     if (loop_ == none) return false;
     auto& region = regions_[loop_];
-    return Merge(restart ? region.latch : region.exit, destination);
+    // A post-test continue still evaluates its physical latch. Other
+    // continues transfer directly back to the header.
+    if (!restart) return SaveExit(loop_, destination);
+    if (destination != none && !region.post_test && silent_ != none) return false;
+    return Merge(region.latch, destination);
   }
   bool Boundary(const LayoutRange& range) {
     switch (range.kind) {
@@ -102,21 +156,27 @@ class ControlReplay {
       case Kind::kEnd: return Close(!regions_.empty() && regions_.back().tag == Region::kLoop);
       case Kind::kLoop: Loop(next_); return true;
       case Kind::kBreak:
-      case Kind::kContinue: return LoopEdge(range.kind == Kind::kContinue, std::exchange(next_, none));
+      case Kind::kContinue:
+        if (!LoopEdge(range.kind == Kind::kContinue, std::exchange(next_, none))) return false;
+        silent_ = none;
+        return true;
       case Kind::kBeginScope:
         regions_.push_back({Region::kScope, none, range.first, none, scope_});
         scope_ = regions_.size() - 1;
         return true;
       case Kind::kEndScope:
         if (scope_ == none || scope_ + 1 != regions_.size() || regions_.back().header != range.first ||
-            !Merge(next_, regions_.back().exit)) return false;
+            !JoinExit(regions_.back())) return false;
         scope_ = regions_.back().outer;
         regions_.pop_back();
         return true;
       case Kind::kLeave:
         for (auto at = scope_; at != none; at = regions_[at].outer)
-          if (regions_[at].header == range.first)
-            return Merge(regions_[at].exit, std::exchange(next_, none));
+          if (regions_[at].header == range.first) {
+            if (!SaveExit(at, std::exchange(next_, none))) return false;
+            silent_ = none;
+            return true;
+          }
         return false;
     }
     return false;
@@ -154,6 +214,7 @@ class ControlReplay {
       if (graph_[i].target != i + 1 && !Step(graph_[i].target).label) return false;
       // A transfer to the adjacent word emits no goto or label.
       next_ = graph_[i].target == i + 1 ? yes : no;
+      if (next_ == none) silent_ = none;
       return true;
     }
     if (transfer == Transfer::kFallthrough) {
@@ -175,7 +236,7 @@ class ControlReplay {
       if (transfer == Transfer::kWhile) {
         Loop(first, no);
         // The predicate precedes the opening brace of a pre-test loop.
-        ++progress_;
+        silent_ = none;
       } else regions_.push_back({Region::kThen, no});
       next_ = yes;
       return true;
@@ -200,7 +261,7 @@ class ControlReplay {
         Loop(here, none, step.loop == LoopKind::kPostTest);
       if (here == i) {
         if (next_ == none && !step.label) return false;
-        if (step.transfer != Transfer::kWhile) ++progress_;
+        silent_ = none;
       }
       if (Branch(op.op)) {
         if (!BranchStep(i, end, step)) return false;
