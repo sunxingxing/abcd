@@ -993,7 +993,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
           Require(!projected && !values.empty(), view.dump());
           if (values.size() == 1) {
             const auto& load = values.front();
-            Require((load.at("evaluation") == "joined" ||
+            Require((load.value("callee_base", false) || load.at("evaluation") == "joined" ||
                      (load.at("evaluation") == "definition" &&
                       load.at("expression").get<string>().starts_with(
                           "at(+" + load.at("definition_offset").dump() + ", read_"))) &&
@@ -1006,6 +1006,16 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
             if (!seen.empty()) expected += ", ";
             Require(seen.insert(value.at("register").get<unsigned>()).second, view.dump());
             if (value.value("evaluation", "") == "joined") Require(joined_local(value), view.dump());
+            bool base = false;
+            if (bases && value.at("definition_bits") == 64) {
+              const auto& uses = entry->contains("address_inputs") ? entry->at("address_inputs")
+                  : entry->at("reading").at("entry_bases");
+              base = std::ranges::any_of(uses, [&](const auto& use) {
+                return use.at("register") == value.at("register");
+              });
+            }
+            Require(value.value("callee_base", false) == base, view.dump());
+            if (base) expected += "base ";
             expected += "reg[" + value.at("register").dump() + "]:" +
                         value.at("definition_bits").dump() + "=" + value.at("expression").get<string>();
           }

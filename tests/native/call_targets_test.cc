@@ -53,6 +53,11 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("before_base", "mov x0,x5\nbl open_base\nret") +
       Function("open_base", "ldr w7,[x0]\nstr w7,[x0,#4]\nblr x3\nret") +
       Function("after_base", "blr x2\nb open_base") +
+      Function("narrow_base", "mov w0,w5\nbl open_base\nret") +
+      Function("expired_base", "mov x0,x5\nblr x4\nbl open_base\nret") +
+      Function("offset_base", "add x0,x5,#24\nbl open_base\nret") +
+      Function("stack_base", "add x0,sp,#16\nsub sp,sp,#32\nbl open_base\nadd sp,sp,#32\nret") +
+      Function("dynamic_base", "add x0,sp,x5\nbl open_base\nret") +
       Function("stride_base", "ldr w7,[x0,x1,lsl #2]\nstr x6,[x0,x2,lsl #3]\nblr x3\nret") +
       Function("stride_caller", "blr x2\nb stride_base") +
       Function("overlap_base", "ldr x7,[x0]\nstr w7,[x0,#4]\nblr x3\nret") +
@@ -174,6 +179,18 @@ void ReadingControl(const Tools& tools, bool big) {
             !edge.contains("entry_interface") &&
             !caller.at("call_summary").at("calls").back().contains("callee_base_evidence") &&
             body(name).find("observed callee bases: reg[0] (read/write) 2 fields") != string::npos, caller.dump());
+  }
+  for (auto name : {"before_base", "offset_base"}) {
+    const auto& call = rows.at(name).at("reading").at("calls").back();
+    Require(call.contains("pre_transfer_values") &&
+            call.at("pre_transfer_values").front().value("callee_base", false) &&
+            body(name).find("base reg[0]:64=at(+0, s.x5") != string::npos, body(name));
+  }
+  const auto stack_text = body("stack_base");
+  Require(stack_text.find("base reg[0]:64=at(+0, s.sp + 16ull)") != string::npos, stack_text);
+  for (auto name : {"narrow_base", "expired_base", "after_base", "dynamic_base"}) {
+    const auto& call = rows.at(name).at("reading").at("calls").back();
+    Require(!call.contains("pre_transfer_values"), call.dump());
   }
   for (auto name : {"replaced_base", "mixed_base"}) {
     const auto& row = rows.at(name);

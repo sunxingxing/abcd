@@ -689,7 +689,8 @@ std::string ReadingArguments(const Json& edge, Json& notes, const Json& callee,
 // A caller can establish a group of slot values without a callable
 // interface. A load denotes the observed result at its original site.
 // Never attribute a read, return type or preservation guarantee to the target.
-std::string ReadingState(const Json& edge, Json& notes, std::span<const artifact::ReadingInput> inputs) {
+std::string ReadingState(const Json& edge, Json& notes, std::span<const artifact::ReadingInput> inputs,
+                         const Json* bases) {
   using Evaluation = artifact::ReadingInput::Evaluation;
   const auto offset = edge.at("byte_offset").get<std::size_t>();
   auto available = [&](const auto& input) {
@@ -698,18 +699,29 @@ std::string ReadingState(const Json& edge, Json& notes, std::span<const artifact
             input.evaluation == Evaluation::kRegisterRead || input.evaluation == Evaluation::kJoined) &&
            !input.expression.empty();
   };
+  // Match the sealed producer to a local use, not to a guessed formal.
+  // A narrow writer needs an explicit extension proof before linking.
+  std::uint32_t base_mask = 0;
+  if (bases)
+    for (const auto& base : *bases)
+      base_mask |= std::uint32_t{1} << base.at("register").get<unsigned>();
+  auto base_value = [&](const auto& input) {
+    return input.bits == 64 && input.reg < 32 && (base_mask & (std::uint32_t{1} << input.reg));
+  };
   // One observed load can be separated from the transfer by an aliasing
   // write. Keep its evaluation site. A lone target is already explicit.
   const auto first = std::ranges::find_if(inputs, available);
   if (first == inputs.end()) return {};
   if (std::find_if(first + 1, inputs.end(), available) == inputs.end() &&
-      ((first->evaluation != Evaluation::kMemoryRead && first->evaluation != Evaluation::kJoined) ||
+      ((!base_value(*first) && first->evaluation != Evaluation::kMemoryRead &&
+        first->evaluation != Evaluation::kJoined) ||
        (edge.contains("target_register") && edge.at("target_register") == first->reg)))
     return {};
   std::string text;
   for (const auto& input : inputs) {
     if (!available(input)) continue;
     if (!text.empty()) text += ", ";
+    if (base_value(input)) text += "base ";
     text += "reg[" + std::to_string(input.reg) + "]:" + std::to_string(input.bits) + "=";
     const auto begin = text.size();
     const bool joined = input.evaluation == Evaluation::kJoined;
@@ -721,6 +733,7 @@ std::string ReadingState(const Json& edge, Json& notes, std::span<const artifact
         {"definition_bits", input.bits},
         {"expression", text.substr(begin)}});
     auto& value = notes["pre_transfer_values"].back();
+    if (base_value(input)) value["callee_base"] = true;
     if (joined) value["evaluation"] = "joined";
     else value["definition_offset"] = input.definition_offset;
     if (at_definition) value["evaluation"] = "definition";
@@ -776,7 +789,6 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
         !edge.contains("conditional_transfer");
     const auto arguments = local ? ReadingArguments(edge, notes, *target, inputs) : std::string{};
     if (arguments.empty()) {
-      const auto state = ReadingState(edge, notes, inputs);
       // A precise local destination can expose address operands even
       // without a signature. Reference the target's evidence once instead
       // of copying it to every calling instruction.
@@ -786,6 +798,7 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
         else if (target->contains("reading") && target->at("reading").contains("entry_bases"))
           bases = &target->at("reading").at("entry_bases");
       }
+      const auto state = ReadingState(edge, notes, inputs, bases);
       if (state.empty() && !bases) continue;
       if (!cursor) header(true);
       out << text.substr(cursor, site.end - cursor);

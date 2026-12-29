@@ -3215,6 +3215,12 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
     } else if (op.op == Op::kConstant && !op.symbolic_pc) {
       expression = Constant(op.value, bits);
       evaluation = Evaluation::kImmutable;
+    } else if (!state_only && op.DerivesFrameAddress() && op.immediate && !op.flags &&
+               !op.StackRegisterOffset() && !op.AdjustsStack()) {
+      // Capture the SP version at the writer. Even a plain copy is not
+      // an immutable address when the stack moves before the transfer.
+      evaluation = Evaluation::kRegisterRead;
+      expression = Adjusted("s.sp", op.displacement);
     } else if (op.ScalarOffsetRead() ||
                (binding && binding->reading_subscript && op.op == Op::kLoad && op.PlainScalarTransfer())) {
       // Only the result at this definition survives. Neither the base
