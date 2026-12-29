@@ -604,6 +604,8 @@ struct CheckedWrite {
   bool through_call;
   std::vector<Save> saves{};
   std::vector<Write> writes{};
+  // Argument bases in local storage, not a bound on the callee's writes.
+  std::uint32_t local_frame_arguments = 0;
 };
 
 struct DispatchStop {

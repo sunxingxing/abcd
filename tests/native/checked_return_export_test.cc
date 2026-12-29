@@ -684,6 +684,86 @@ int main() {
   RunChecked({"./tails"});
 }
 
+void CheckFrameContinuation(const string& cli, bool reverse) {
+  const string save = "sub sp,sp,#32\nstr x30,[sp,#24]\nstr x3,[sp]\n";
+  const string reload = "ldr x0,[sp]\nldr x30,[sp,#24]\nadd sp,sp,#32\nret";
+  Examples examples{
+      {"write_index", save_link + "str x1,[x0,x2]\n" + restore_link},
+      {"copy_pair", "ldr x8,[x1]\nstr x8,[x0]\nstr x2,[x0,#8]\nret"},
+      {"read_local", save + "mov x1,sp\nbl copy_pair\n" + reload},
+      {"write_save", save + "add x0,sp,#24\nbl copy_pair\n" + reload},
+      {"local", save + "mov x0,sp\nbl write_index\n" + reload},
+      {"joined", save + "mov x0,sp\ncbz x4,1f\nadd x0,sp,#8\n1: bl write_index\n" + reload},
+      {"save_base", save + "add x0,sp,#24\nbl write_index\n" + reload},
+      {"joined_save", save + "mov x0,sp\ncbz x4,1f\nadd x0,sp,#24\n1: bl write_index\n" + reload},
+      {"past", save + "add x0,sp,#32\nbl write_index\n" + reload}};
+  if (reverse) std::ranges::reverse(examples);
+  const string image = reverse ? "local_reverse" : "local_forward";
+  Assemble(image, examples);
+  const auto directory = fs::path(image + "-out");
+  RunChecked({cli, "d", "--json", image, "-o", directory.string(), "--require-complete"}, 3);
+  const auto manifest = Json::parse(Read(directory / "manifest.json"));
+  Rows rows;
+  for (const auto& row : manifest.at("entries")) rows.emplace(row.at("symbol").get<string>(), row);
+  Require(rows.at("read_local").contains("checked_return"), rows.at("read_local").dump());
+  for (auto name : {"save_base", "joined_save", "past", "write_save"})
+    Require(!rows.at(name).contains("checked_return"), rows.at(name).dump());
+  for (auto name : {"local", "joined"}) {
+    const auto& row = rows.at(name);
+    Require(row.at("refused") == unproven && row.contains("checked_return"), row.dump());
+    const auto& alias = row.at("checked_return").at("observations").at("stack_aliases").at(0);
+    Require(alias.at("local_frame_arguments") == Json::array({0}) &&
+            !alias.at("known_footprint").get<bool>(), alias.dump());
+  }
+  if (reverse) return;
+  std::ofstream out("frame.cc");
+  out << R"cpp(
+#include <cstdint>
+using u64 = std::uint64_t;
+using u32 = std::uint32_t;
+struct RegisterState {
+  u64 x0 = 0, x1 = 91, x2 = 0, x3 = 17, x4 = 0, x30 = 123, sp = 96;
+  u64 words[12]{};
+  unsigned reads = 0, writes = 0;
+  template<int Bits> void store_le(u64 p, u64 v, bool, bool) {
+    if (Bits != 64 || p >= 96 || p % 8) throw 1;
+    words[p/8] = v;
+    ++writes;
+  }
+  template<int Bits> u64 load_le(u64 p, bool, bool) {
+    if (Bits != 64 || p >= 96 || p % 8) throw 2;
+    ++reads;
+    return words[p/8];
+  }
+};
+)cpp";
+  for (auto name : {"write_index", "local", "joined"}) {
+    const auto& checked = rows.at(name).at("checked_return");
+    out << Read(directory / checked.at("path").get<string>()) << "\nconstexpr auto run_" << name
+        << " = &" << checked.at("entry").get<string>() << ";\n";
+  }
+  out << R"cpp(
+int main() {
+  for (unsigned trial = 0; trial < 5; ++trial) {
+    RegisterState s;
+    s.x4 = trial == 4;
+    s.x2 = trial == 1 ? 24 : trial == 2 ? -16ull : 0;
+    const bool ok = (trial < 3 ? run_local : run_joined)(s);
+    if (ok != (trial != 1 && trial != 2) || s.writes != 4) return 1;
+    if (trial == 2) {
+      if (s.sp != 64 || s.x30 != 91 || s.reads != 1 || s.x0 != 64) return 2;
+    } else if (s.sp != 96 || s.reads != 3 || s.x30 != (trial == 1 ? 91 : 123) ||
+               s.x0 != (trial == 1 || trial == 4 ? 17 : 91)) return 3;
+  }
+}
+)cpp";
+  out.close();
+  Require(out.good(), "writing local frame fixture");
+  RunChecked({"ccache", "clang++", "-std=c++20", "-c", "frame.cc", "-o", "frame.o"});
+  RunChecked({"clang++", "frame.o", "-o", "frame"});
+  RunChecked({"./frame"});
+}
+
 void CheckDispatchContinuation(const string& cli, bool reverse) {
   Examples examples{
       {"leaf", "add x0,x0,#1\nret"},
@@ -973,6 +1053,8 @@ int main(int argc, char** argv) try {
   }
   const auto cli = fs::absolute(argv[1]).string();
   cli_fixture::Workspace workspace;
+  CheckFrameContinuation(cli, false);
+  CheckFrameContinuation(cli, true);
   CheckDispatchContinuation(cli, false);
   CheckDispatchContinuation(cli, true);
   CheckEnvironment(cli, false);

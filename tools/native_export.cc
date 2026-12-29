@@ -410,6 +410,8 @@ void DescribeStackAliases(Json& observations, const artifact::CheckedSource& che
   for (const auto& site : checked.checked_writes) {
     Json item{{"offset", site.offset}, {"through_call", site.through_call},
               {"known_footprint", !site.writes.empty()}};
+    for (auto mask = site.local_frame_arguments; mask; mask &= mask - 1)
+      item["local_frame_arguments"].push_back(std::countr_zero(mask));
     for (const auto& save : site.saves) {
       item["saves"].push_back({{save.vector_low64 ? "vector_low64" : "register", save.reg},
                                {"begin", save.begin}, {"end", save.end}});

@@ -117,6 +117,72 @@ unsigned Count(std::string_view text, std::string_view token) {
   return count;
 }
 
+// Execute the complete recovered business entry against the same linked
+// data and callback addresses as the original. Only the OS boundary is supplied.
+void ReplayApplication(const Tools& tools, const Application& app, const fs::path& directory,
+                       const Json& manifest, std::size_t image_size, Json& functions) {
+  auto& run = functions.at("run");
+  const auto entry = run.at("checked_return").at("entry").get<string>();
+  std::ofstream out;
+  out.exceptions(std::ios::failbit | std::ios::badbit);
+  out.open("whole.cc");
+  out << "#define ABCD_TEST_MEMORY_BYTES " << open_trace::text + image_size
+      << "\n#define RegisterState GuestMemory\n"
+      << quality::HostRuntime(tools.native / "memory_state.inc")
+      << R"cpp(
+#undef RegisterState
+#include <map>
+struct RegisterState : GuestMemory {
+  std::map<u64, u64> active;
+  u64 next = 0x10000;
+  unsigned requests = 0;
+  void supervisor_call(u32 imm) {
+    if (imm) throw 1;
+    if (x8 == 222) {
+      if (x0 || !x1 || x2 != 3 || x3 != 34 || x4 != ~u64{} || x5 ||
+          x1 > 0x280000 - next) throw 2;
+      x0 = next;
+      active.emplace(x0, x1);
+      next += (x1 + 4095) & ~4095ull;
+      ++requests;
+    } else {
+      if (x8 != 215 || active.at(x0) != x1) throw 3;
+      active.erase(x0);
+      x0 = 0;
+    }
+  }
+};
+)cpp";
+  for (const auto& row : manifest.at("entries")) {
+    if (row.contains("source"))
+      out << cli_fixture::Read(directory / row.at("source").get<string>()) << '\n';
+    if (row.contains("checked_return"))
+      out << cli_fixture::Read(directory / row.at("checked_return").at("path").get<string>()) << '\n';
+  }
+  out << "constexpr auto execute_application = &" << entry << ";\n"
+      << "constexpr auto image_base = " << open_trace::text << ";\n"
+      << "constexpr auto requests = " << (app.name == "ledger" ? 16 : 48) << "u;\n"
+      << R"cpp(
+int main() {
+  static RegisterState s;
+  auto* file = std::fopen("linked.bin", "rb");
+  const auto bytes = s.memory.size() - image_base;
+  if (!file || std::fread(s.memory.data() + image_base, 1, bytes, file) != bytes) return 1;
+  std::fclose(file);
+  s.x0 = s.sp = 0x300000;
+  if (!execute_application(s) || s.sp != 0x300000 || s.x30 != 30) return 2;
+  if (!s.active.empty() || s.requests != requests) return 3;
+  return std::fwrite(s.memory.data() + s.sp, 1, 320, stdout) == 320 ? 0 : 4;
+}
+)cpp";
+  out.close();
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-I", tools.include.string(),
+              "-c", "whole.cc", "-o", "whole.o"});
+  RunChecked({tools.compiler, "whole.o", "-o", "whole"});
+  Require(RunChecked({"./whole"}) == app.reference, "checked application " + app.name);
+  run["checked_batches_matched"] = 16;
+}
+
 // Replay the emitted state adapter and both guards, without substituting
 // the source implementation for either recovered guest function.
 void ReplayMapping(const Tools& tools, const fs::path& directory, const Json& runtime,
@@ -1434,6 +1500,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
     Require(text.find(label + ": {") < leave, text);
   }
   ReplayMapping(tools, dir, startup, functions, ledger);
+  ReplayApplication(tools, app, dir, manifest, bytes.size(), functions);
   Compare(tools, app, functions, code, dir);
   // A checked callback does not depend on a separate strict lookup body.
   if (ledger) ReplayLedger(tools, code, functions, dir);

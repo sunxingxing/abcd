@@ -107,6 +107,30 @@ struct RegisterFacts {
   // Never borrow the solver arena across recovery or a call-index entry.
   struct FrameSources;
   std::shared_ptr<const FrameSources> frame_sources;
+  // One search per site. A closed join contributes its entire base
+  // interval. This checks pointer positions, never the extent of writes.
+  template<class Accept>
+  std::optional<std::uint32_t> LocalFrameBases(std::size_t site, std::uint32_t mask,
+                                               Accept accept) const {
+    std::uint32_t found = 0;
+    if (!mask) return found;
+    auto it = std::ranges::lower_bound(reads, site, {}, &Read::instruction);
+    for (; it != reads.end() && it->instruction == site; ++it) {
+      if (it->argument >= 32 || !(mask & (1u << it->argument))) continue;
+      if (it->purpose == Purpose::kPossibleFrameArgument) return {};
+      if (it->purpose != Purpose::kFrameArgument && it->purpose != Purpose::kFrameMinimum) continue;
+      const auto first = std::bit_cast<std::int64_t>(it->value);
+      auto last = first;
+      if (it->purpose == Purpose::kFrameMinimum) {
+        const auto upper = At(site, Purpose::kFrameMaximum, it->argument);
+        if (!upper) return {};
+        last = std::bit_cast<std::int64_t>(*upper);
+      }
+      if (first > last || last >= 0 || !accept({first, last + 1})) return {};
+      found |= 1u << it->argument;
+    }
+    return found;
+  }
   bool MayPassFrame(std::size_t site, unsigned slot) const {
     return At(site, Purpose::kFrameArgument, slot) || At(site, Purpose::kFrameMinimum, slot) ||
            At(site, Purpose::kPossibleFrameArgument, slot);
@@ -332,7 +356,12 @@ struct CallEffects {
   std::span<const GuardedCall> dispatch{};
   std::vector<artifact::DispatchStop>* dispatch_stops = nullptr;
   // Sorted physical call sites with no private-frame guarantee.
-  std::vector<std::size_t> external_write_sites;
+  struct ExternalWrite {
+    std::size_t site;
+    // Possible argument bases, never a no-alias or frame-preservation fact.
+    std::uint32_t inputs = UINT32_MAX;
+  };
+  std::vector<ExternalWrite> external_write_sites;
   std::span<const std::size_t> checked_dependencies{};
   std::vector<ScalarCall> scalar_calls;
   std::vector<StateCall> state_calls;
@@ -400,7 +429,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     return Failure{0, "invalid_register_roles",
                    artifact::Stage::kCallingConvention};
   auto& calls = effects.state_calls;
-  std::ranges::sort(effects.external_write_sites);
+  std::ranges::sort(effects.external_write_sites, {}, &CallEffects::ExternalWrite::site);
   if (!effects.cleanup && !effects.entry_region)
     effects.preserved_writes = effects.callee_preserved_writes;
   if (calls.size() > 1) std::ranges::sort(calls, {}, &StateCall::site);
@@ -504,14 +533,21 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     bool first_writer_visit = false;
     if (flow.calls.empty() && op.WritesMemory() && !op.memory.stack)
       effects.parameter_writes.Observe(i, op, state.entry_inputs, reads.address_uses);
-    bool external_writer = op.op == Op::kCall && !effects.external_write_sites.empty() &&
-        std::ranges::binary_search(effects.external_write_sites, i);
+    const auto& writers = effects.external_write_sites;
+    const auto writer_site = op.op == Op::kCall && !writers.empty()
+        ? std::ranges::lower_bound(writers, i, {}, &CallEffects::ExternalWrite::site)
+        : writers.end();
+    bool external_writer = writer_site != writers.end() && writer_site->site == i;
+    std::uint32_t local_frame_arguments = 0;
     if (external_writer && possible_frame_inputs) {
-      // Conditional external alias checks cannot certify an unbounded
-      // write through an argument known to point into the caller frame.
-      for (auto mask = possible_frame_inputs; mask; mask &= mask - 1)
-        if (reads.MayPassFrame(i, std::countr_zero(mask)))
-          return std::string_view{"unproven_callee"};
+      // Only a bound state adapter can resume after an arbitrary write
+      // through a local argument. Keep the full external writer barrier.
+      const auto bases = reads.LocalFrameBases(i, possible_frame_inputs & writer_site->inputs,
+          [&](ir::MemoryRange locations) { return Policy::AllowsFrameWrites(state, locations); });
+      if (!bases || (*bases && (!effects.entry_region || !effects.return_checks ||
+          !std::ranges::binary_search(effects.checked_dependencies, flow.graph[i].target))))
+        return std::string_view{"unproven_callee"};
+      local_frame_arguments = *bases;
     }
     if (!calls.empty() && (op.PlainDirectCall() || flow.BoundRegisterCall(flow.graph[i]))) {
       auto call = std::ranges::lower_bound(calls, i, {}, &StateCall::site);
@@ -563,6 +599,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
           {flow.graph[i].Word(i) * 4, external_writer}, state.entry_inputs});
       // Save identities only disappear at merges. Retain the first
       // snapshot as a conservative superset, intersecting entry identities.
+      it->second.evidence.local_frame_arguments |= local_frame_arguments;
       if (fresh) Policy::DescribeSaves(state, it->second.evidence);
       else it->second.available &= state.entry_inputs;
     }
@@ -1343,7 +1380,7 @@ class CallIndex {
     kTailWriter,
     // Effect evidence for a restored direct tail only. Never a frame proof.
     kTailMapping,
-    // Strictly recovered leaf. No footprint or ordinary caller-frame proof.
+    // Strict leaf with optional write bases. No ordinary caller-frame proof.
     kLeafWriter,
     kUnproven
   };
@@ -1393,6 +1430,16 @@ class CallIndex {
     std::uint32_t payload = 0;
 
     Published(Summary status = Summary::kUnknown) : state(static_cast<std::uint8_t>(status)) {}
+    // Leaf writers have no callable shape or signature. Reuse their
+    // unused input field only for a complete, representable set of bases.
+    static Published LeafWriter(std::uint32_t bases) {
+      Published result{Summary::kLeafWriter};
+      if (bases <= UINT16_MAX) result.inputs = static_cast<std::uint16_t>(bases);
+      return result;
+    }
+    std::uint32_t LeafWriteBases() const {
+      return Status() == Summary::kLeafWriter && inputs ? inputs : UINT32_MAX;
+    }
     // Only computed stores can also set both shape bits. Their odd
     // status distinguishes them from the even multi-result encoding.
     // The primary register is never an extra output, so its bit in

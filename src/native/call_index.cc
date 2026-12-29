@@ -1237,7 +1237,7 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
     group.offset = point.Word(site) * 4;
     group.target_register = op.left;
     group.on_match = describe(matched.OnMatch());
-    if (!group.on_match.preserves_caller_frame) effects.external_write_sites.push_back(site);
+    if (!group.on_match.preserves_caller_frame) effects.external_write_sites.push_back({site});
     for (const auto& arm : targets)
       if (arm.checked_return) dependencies.push_back(arm.function);
     return GuardedCall{&point, {site, group.offset}, op.left, op.value, {targets, matched.Evidence()},
@@ -1271,7 +1271,7 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
     if (!facts) return {};
     if (!facts->Proves(Guarantee::kReturnConvention)) dependencies.push_back(id);
     if (!facts->Proves(Guarantee::kPreservesCallerFrame))
-      effects.external_write_sites.push_back(call);
+      effects.external_write_sites.push_back({call});
   }
   std::ranges::sort(dependencies);
   dependencies.erase(std::ranges::unique(dependencies).begin(), dependencies.end());
@@ -2090,12 +2090,13 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     caller.effects.state_calls.back().parameter_writes = ranges;
     return true;
   };
-  auto attach_leaf_writer = [](CallFrame& caller, std::size_t site, bool checked_child = false) {
+  auto attach_leaf_writer = [](CallFrame& caller, std::size_t site, bool checked_child,
+                               std::uint32_t bases = UINT32_MAX) {
     const auto& op = *caller.flow.graph[site].operation;
     if (!caller.effects.return_checks ||
         (op.op != Op::kCall && !(checked_child && op.op == Op::kTailCall)) ||
         (!op.PlainDirectCall() && !(checked_child && op.register_target))) return false;
-    caller.effects.external_write_sites.push_back(site);
+    caller.effects.external_write_sites.push_back({site, bases});
     caller.effects.private_writes = false;
     caller.effects.guarantees = {};
     return true;
@@ -2139,7 +2140,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         continue;
       }
       if (status == Summary::kLeafWriter) {
-        if (!attach_leaf_writer(frame, site)) return {Step::kReject};
+        if (!attach_leaf_writer(frame, site, false, summary.abi.LeafWriteBases())) return {Step::kReject};
         continue;
       }
       if (status == Summary::kUnproven) return {Step::kReject};
@@ -2233,10 +2234,11 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         frame.effects.local_stack_transfers &&
         !frame.effects.table && std::holds_alternative<Source>(result);
     if (current && leaf_writer) {
-      publish(frame.id, Published{Summary::kLeafWriter}.WithGuarantees(frame.effects.guarantees));
+      const auto leaf = Published::LeafWriter(frame.effects.parameter_writes.inputs);
+      publish(frame.id, leaf.WithGuarantees(frame.effects.guarantees));
       frames.resize(current - 1);
       auto& caller = at(parent);
-      return attach_leaf_writer(caller, caller.flow.calls[caller.cursor - 1]);
+      return attach_leaf_writer(caller, caller.flow.calls[caller.cursor - 1], false, leaf.LeafWriteBases());
     }
     if (current && !proven) return false;
     // An abrupt effect propagates to every member of a strongly connected
@@ -2306,7 +2308,9 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         proof.abi = prior.ComponentContract();
       } else {
         const auto* source = proven ? &std::get<Source>(result) : nullptr;
-        const auto abi = source ? Published::From(summary, *source) : Published{summary};
+        const auto abi = source ? Published::From(summary, *source)
+                         : leaf_writer ? Published::LeafWriter(frame.effects.parameter_writes.inputs)
+                                       : Published{summary};
         proof = publish(frame.id, abi.WithGuarantees(guarantees), source, frame.effects.preserved_writes);
       }
     }
