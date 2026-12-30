@@ -48,6 +48,110 @@ void Check(const Json& row, const char* refusal, const string& output) {
           output + ": expected refusal " + expected.dump() + ", got " + row.dump());
 }
 
+// One static producer, two dynamic results. Run both emitted views against
+// the same changing environment, including an abrupt second invocation.
+void ReplayTargetLoop(const Tools& tools, const Json& row, const string& output) {
+  const auto& calls = row.at("reading").at("calls");
+  const Json expected{{"evaluation", "normal_return"}, {"register", 9},
+                      {"source_register", 0}, {"definition_offset", 0}};
+  Require(calls.size() == 2 && calls.back().at("byte_offset") == 12 &&
+          calls.back().contains("target_observation") &&
+          calls.back().at("target_observation") == expected &&
+          !row.at("call_summary").at("calls").back().contains("target_observation") &&
+          row.contains("open_adapter") && !row.at("semantic_verification").at("strict").get<bool>(),
+          calls.dump());
+  auto read = [&](const char* key) {
+    return cli_fixture::Read(fs::path(output) / row.at(key).at("path").get<string>());
+  };
+  const auto reading = read("reading");
+  const auto adapter = read("open_adapter");
+  floating_guest::Write("reply_target_loop.cc",
+      "using u64 = unsigned long long; using u32 = unsigned;\nconstexpr u64 base = " +
+      row.at("va").dump() + "ull;\n" + R"(
+struct State { u64 x0=0, x1=0, x2=13, x3=41, x9=0, x30=7; };
+static unsigned events, returns, abrupt, mutation;
+static u64 saved;
+struct WrongTarget {};
+struct Stop {};
+void request(State& s, unsigned offset, u64 target) {
+  const unsigned event = events++;
+  const u64 next = event < 2 ? 0x100000040ull : 0x200000040ull;
+  if (event >= 4 || offset != (event % 2 ? 12 : 0)) throw 1;
+  if (event % 2 == 0) {
+    if (target != 41 || s.x0 != 0) throw 2;
+    s.x0 = next;
+  } else {
+    if (s.x0 != 13 || s.x9 != next) throw 3;
+    if (target != next) throw WrongTarget{};
+    s.x9 = 0;
+    s.x0 = 0;
+    s.x1 = event == 1;
+  }
+  if (events == abrupt) throw Stop{};
+  s.x30 = 7;
+}
+// Fault injection at the request boundary, independent of the state oracle.
+void deliver(State& s, unsigned offset, u64 target) {
+  if (events == 1) saved = target;
+  if (events == 3 && mutation == 1) target = saved;
+  if (events == 3 && mutation == 2) target = u32(target);
+  request(s, offset, target);
+}
+void finish(u64 target, const State& s) {
+  if (events != 4 || target != 7 || s.x0 || s.x1 || s.x9 || ++returns != 1) throw 4;
+}
+struct Env {
+  bool call(State& s, u64 pc, u64 target) {
+    if (s.x30 != pc + 4 || pc < base || pc > base + 12) throw 5;
+    deliver(s, unsigned(pc - base), target);
+    return true;
+  }
+  void return_to(State& s, u64 target) { finish(target, s); }
+};
+State normal_return_of(u64 target, State s, unsigned offset) {
+  deliver(s, offset, target);
+  return s;
+}
+void return_to(u64 target, State s) { finish(target, s); }
+void run_reading(State s) {
+  unsigned site;
+)" + reading + R"(
+}
+void run_adapter(State s) {
+  Env env;
+)" + adapter + R"(
+}
+int main() {
+  for (unsigned mode=0; mode<2; ++mode) {
+    for (abrupt=0; abrupt<=4; ++abrupt) {
+      events=returns=0;
+      try {
+        if (mode) run_adapter({}); else run_reading({});
+        if (abrupt || returns != 1) return 1;
+      } catch (Stop) {
+        if (!abrupt || events != abrupt || returns) return 2;
+      } catch (...) { return 3; }
+    }
+    abrupt = 0;
+    for (mutation = 1; mutation <= 2; ++mutation) {
+      events = returns = 0;
+      try {
+        if (mode) run_adapter({}); else run_reading({});
+        return 4;
+      } catch (WrongTarget) {
+        if (events != 4 || returns) return 5;
+      } catch (...) { return 6; }
+    }
+    mutation = 0;
+  }
+}
+)");
+  cli_fixture::RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", "reply_target_loop.cc",
+                           "-o", "reply_target_loop.o"});
+  cli_fixture::RunChecked({tools.compiler, "reply_target_loop.o", "-o", "reply_target_loop"});
+  cli_fixture::RunChecked({"./reply_target_loop"});
+}
+
 void ReadingControl(const Tools& tools, bool big) {
   const auto program =
       Function("register_local", "adr x9,open_base\nadd x0,sp,#16\nblr x9\nret") +
@@ -197,6 +301,7 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("sum_leaf", "add w0,w0,w2\nret") +
       Function("after_leaf", "blr x3\nbl sum_leaf\nret") +
       Function("reply_target", "blr x3\nblr x0\nret") +
+      Function("reply_target_loop", "1: blr x3\nmov x9,x0\nmov x0,x2\nblr x9\ncbnz x1,1b\nret") +
       Function("reply_copy", "blr x3\nmov x9,x0\nmov x0,x1\nblr x9\nret") +
       Function("reply_chain", "blr x3\nmov x8,x0\nmov x2,x8\nblr x2\nret") +
       Function("reply_phi", "blr x3\ncbz w1,1f\nmov x9,x0\nb 2f\n1: mov x9,x0\n2: blr x9\nret") +
@@ -253,6 +358,7 @@ void ReadingControl(const Tools& tools, bool big) {
     Require(edge.contains("target_observation") && edge.at("target_observation") == observation,
             edge.dump() + body(name));
   }
+  ReplayTargetLoop(tools, rows.at("reply_target_loop"), output);
   const auto& backward = rows.at("reply_backward").at("reading").at("calls").front();
   const Json expected_backward{{"evaluation", "normal_return"}, {"definition_offset", 12},
                                {"register", 9}, {"source_register", 0}};
