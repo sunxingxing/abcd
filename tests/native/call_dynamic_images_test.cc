@@ -652,6 +652,48 @@ void DynamicImages(const Tools& tools, bool register_call) {
               value.at("stack_displacement") == 32, request);
     }
   }
+  // Unknown jumps terminate only the reading path. Neither the stop nor
+  // any code behind it supplies a callee or a continuation proof.
+  floating_guest::Assemble("prefixes",
+      Function("stopped", "mov w0,#37\nbl first_import\nmov x9,x0\nbr x9\nbl second_import") +
+      Function("fork", "cbz x2,1f\nmov x0,#11\nbl first_import\nbr x4\n"
+                       "1: mov x0,#17\nbl second_import\nbr x5") +
+      Function("resume", "mov x0,#23\nbl first_import\ncbz x1,1f\nbr x6\n1: bl second_import\nret"));
+  RunChecked({"aarch64-linux-gnu-ld", "-shared", "prefixes.o", "-o", "prefixes"});
+  const auto prefixes = Export(tools, "prefixes", "prefixes-out", 3);
+  Require(prefixes.size() == 3, prefixes.dump());
+  for (const auto& row : prefixes) {
+    const auto name = row.at("symbol").get<string>();
+    const auto& view = row.at("reading");
+    const auto& events = view.at("calls");
+    const auto& stops = view.at("jump_boundaries");
+    const auto body = reading("prefixes-out", row);
+    Require(row.at("recovery_level") == "partial" && !row.contains("source") &&
+            !row.contains("open_adapter") && row.at("call_summary").at("open_control") == true &&
+            !row.at("semantic_verification").contains("call_boundary") &&
+            stops.size() == (name == "fork" ? 2 : 1) &&
+            events.size() == (name == "stopped" ? 1 : 2) &&
+            body.find("// Incomplete.") < body.find("normal_return_of("), row.dump());
+    for (const auto& stop : stops)
+      Require(body.find("incomplete_before(" + stop.at("byte_offset").dump() + ")") != string::npos, body);
+    const auto slot = [&](unsigned i, const string& literal) {
+      Require(events.at(i).contains("pre_transfer_values"), name + ": " + body);
+      const auto& input = events.at(i).at("pre_transfer_values").front();
+      Require(input.at("register") == 0 && input.at("expression") == literal &&
+              !events.at(i).contains("entry_interface"), body);
+    };
+    if (name == "stopped") {
+      slot(0, "37u");
+      Require(body.find("second_import") == string::npos && body.find("s.x9 = ") <
+              body.find("incomplete_before(12)") && body.find("unresolved jump via s.x9") != string::npos, body);
+    } else if (name == "fork") {
+      slot(0, "11ull");
+      slot(1, "17ull");
+    } else {
+      slot(0, "23ull");
+      Require(!events.back().contains("pre_transfer_values"), body);
+    }
+  }
   // A symbol string must not inject source lines or abort the export.
   Image unusual = damaged;
   const auto dynamic = unusual.TagValues(true);

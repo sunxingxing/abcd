@@ -1159,6 +1159,8 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
         << (effects.map ? (effects.unmap ? "map or unmap" : "map") : "unmap")
         << (prefix ? " in callee entry region.\n" : " in callee.\n");
   });
+  if (view.contains("jump_boundaries"))
+    out << "// Incomplete. Each unresolved jump stops before the transfer. Its target is not a callee.\n";
   auto header = [&](bool projected) {
     if (projected)
       out << "// Arguments describe local entry inputs. State s carries all effects.\n"
@@ -1297,8 +1299,6 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
     cursor = site.end;
   }
   if (first_input != origins.size() || !writes.empty()) return false;
-  if (view.contains("jump_boundaries"))
-    out << "// Incomplete. Each unresolved jump stops before the transfer. Its target is not a callee.\n";
   if (calls.empty())
     out << "// Machine-state view. The return target and preserved registers are not ABI guarantees.\n";
   else if (!cursor) header(false);

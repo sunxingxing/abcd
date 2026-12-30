@@ -1835,6 +1835,14 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
     exit.register_target = true;
     exit.left = stop.target_register;
   }
+  if (!evidence.reading_jumps.empty()) {
+    // DescribeCalls admitted only a complete cut before every unresolved
+    // jump, with no speculative successor. The consumed graph now ends at
+    // state-observing stops. This does not close the physical call summary.
+    flow.has_register_jumps = false;
+    flow.has_exit = true;
+    flow.sealed_reads.reset();
+  }
   if (summary.calls.empty() && !evidence.reading_jumps.empty() &&
       evidence.reading_stops.empty() && !summary.incomplete_continuation) {
     // No intervening call or followed register edge: replacing the stops
@@ -1847,8 +1855,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
       stops.push_back({stop.offset, artifact::EntryStop::Kind::kJump,
                        artifact::RegisterDestination{stop.target_register, false}});
     }
-    flow.has_register_targets = flow.has_register_jumps = false;
-    flow.has_exit = true;
+    flow.has_register_targets = false;
     evidence.prepared_entry = SolveEntry(flow, std::move(stops), targets);
     if (evidence.prepared_entry) {
       evidence.reading_jumps.clear();
