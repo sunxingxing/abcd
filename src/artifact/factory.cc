@@ -134,6 +134,12 @@ class NativeBackend final : public Backend {
       std::optional<RecoveryEvidence::JumpBoundary> tail) const override {
     return Calls().RecoverDispatch(index, candidates, checked_entries, additional, tail);
   }
+  bool ValidateDispatch(const DispatchSite& request, const GuardedDispatch& body,
+                        std::size_t caller, std::span<const std::size_t> candidates,
+                        std::span<const std::size_t> checked,
+                        std::span<const DispatchProposal> additional) const override {
+    return Calls().ValidateDispatch(request, body, caller, candidates, checked, additional);
+  }
 
  private:
   const native::CallIndex& Calls() const {

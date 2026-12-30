@@ -304,15 +304,15 @@ void CallViews() {
       const auto both = index.RecoverDispatch(3, last, {}, {&prior, 1}, site->request.TailBoundary());
       CHECK(both && site->request.Accepts(*both));
       auto relocated = std::to_array(mixed_calls);
-      CHECK(!site->request.ValidatePublication(*both, relocated, 3, last, {}, {&prior, 1}));
-      const auto regenerated = native::CallIndex(mixed_calls, native::AddressModel::kFixed, target,
-          native::detail::Solve<abi::Aapcs64>).RecoverDispatch(3, last, {}, {&prior, 1}, tail);
-      CHECK(regenerated && site->request.ValidatePublication(*regenerated, mixed_calls, 3, last, {}, {&prior, 1}));
-      const auto relocated_body = native::CallIndex(relocated, native::AddressModel::kFixed, target,
-          native::detail::Solve<abi::Aapcs64>).RecoverDispatch(3, last, {}, {&prior, 1}, tail);
+      relocated[3].start = artifact::VirtualAddress{0x1200 - sizeof(indirect)};
+      const native::CallIndex other(relocated, native::AddressModel::kFixed, target,
+                                    native::detail::Solve<abi::Aapcs64>);
+      const auto relocated_body = other.RecoverDispatch(3, last, {}, {&prior, 1}, tail);
       CHECK(relocated_body.has_value());
+      CHECK(!other.ValidateDispatch(site->request, *both, 3, last, {}, {&prior, 1}));
+      CHECK(index.ValidateDispatch(site->request, *both, 3, last, {}, {&prior, 1}));
       const auto publish_tail = [&] {
-        return site->request.ValidatePublication(*relocated_body, relocated, 3, last, {}, {&prior, 1});
+        return other.ValidateDispatch(site->request, *relocated_body, 3, last, {}, {&prior, 1});
       };
       CHECK(publish_tail());
       // The forwarded target cannot name a point inside the caller.
@@ -369,20 +369,40 @@ void CallViews() {
           later->AdditionalTargets(0)[0].function == 2 && later->targets.front().function == 1);
     const artifact::DispatchSite request{8, 3};
     const auto publish = [&](const auto& body) {
-      return request.ValidatePublication(body, graph, 3, only_leaf, {}, {&earlier, 1});
+      return cold.ValidateDispatch(request, body, 3, only_leaf, {}, {&earlier, 1});
     };
     CHECK(publish(*later));
+    // The same directory is insufficient without a closed proof. Checking
+    // must not trigger a solve, including when just one group is missing.
+    static thread_local unsigned pending_solves;
+    pending_solves = 0;
+    const native::CallIndex pending(graph, native::AddressModel::kFixed, target,
+        [](const native::Flow& flow, const native::Target& policy, native::detail::CallEffects& effects) {
+          ++pending_solves;
+          return native::detail::Solve<abi::Aapcs64>(flow, policy, effects);
+        });
+    const auto validate_pending = [&] {
+      return pending.ValidateDispatch(request, *later, 3, only_leaf, {}, {&earlier, 1});
+    };
+    CHECK(!validate_pending() && pending_solves == 0);
+    (void)pending.Recover(1);
+    CHECK(!validate_pending() && pending_solves == 1);
+    (void)pending.Recover(2);
+    CHECK(validate_pending() && pending_solves == 2);
     // Recheck both ends of a guard against the publication image. The
     // primary and auxiliary sites have different targets.
     auto changed = std::to_array(graph);
-    CHECK(!request.ValidatePublication(*later, changed, 3, only_leaf, {}, {&earlier, 1}));
-    CHECK(!request.ValidatePublication(*later, graph, 4, only_leaf, {}, {&earlier, 1}));
-    CHECK(!request.ValidatePublication(*later, std::span(graph).first(4), 3, only_leaf, {}, {&earlier, 1}));
-    const auto revised = native::CallIndex(changed, native::AddressModel::kFixed, target,
-        native::detail::Solve<abi::Aapcs64>).RecoverDispatch(3, only_leaf, {}, {&earlier, 1});
+    const native::CallIndex alternate(changed, native::AddressModel::kFixed, target,
+                                      native::detail::Solve<abi::Aapcs64>);
+    const auto revised = alternate.RecoverDispatch(3, only_leaf, {}, {&earlier, 1});
     CHECK(revised.has_value());
+    CHECK(!alternate.ValidateDispatch(request, *later, 3, only_leaf, {}, {&earlier, 1}));
+    CHECK(!cold.ValidateDispatch(request, *later, 4, only_leaf, {}, {&earlier, 1}));
+    auto truncated = *later;
+    truncated.image = truncated.image.first(4);
+    CHECK(!publish(truncated));
     const auto republish = [&] {
-      return request.ValidatePublication(*revised, changed, 3, only_leaf, {}, {&earlier, 1});
+      return alternate.ValidateDispatch(request, *revised, 3, only_leaf, {}, {&earlier, 1});
     };
     CHECK(republish());
     for (auto id : {1, 2, 3}) {
@@ -409,6 +429,17 @@ void CallViews() {
     changed[0].refusal = "unrelated";
     CHECK(republish());
     auto stale = *later;
+    // A consistent intersection cannot establish the inputs to the meet.
+    stale.targets.front().on_match.no_memory_read = !stale.targets.front().on_match.no_memory_read;
+    stale.on_match = stale.targets.front().on_match;
+    CHECK(!publish(stale));
+    stale = *later;
+    auto& extra = stale.additional_sites.front();
+    auto& guarantees = std::get<std::vector<artifact::DispatchTarget>>(extra.arms).front().on_match;
+    guarantees.terminates = !guarantees.terminates;
+    extra.on_match = guarantees;
+    CHECK(!publish(stale));
+    stale = *later;
     std::swap(stale.targets, std::get<std::vector<artifact::DispatchTarget>>(stale.additional_sites.front().arms));
     CHECK(!publish(stale));
     stale = *later;
@@ -435,10 +466,10 @@ void CallViews() {
     auto copy = *shared;
     CHECK(copy.AdditionalTargets(0).data() == copy.targets.data() &&
           copy.AdditionalTargets(0).data() != shared->targets.data());
-    CHECK(request.ValidatePublication(copy, graph, 3, other_leaf, {}, {&earlier, 1}));
-    CHECK(!request.ValidatePublication(copy, graph, 3, only_leaf, {}, {&earlier, 1}));
+    CHECK(cold.ValidateDispatch(request, copy, 3, other_leaf, {}, {&earlier, 1}));
+    CHECK(!cold.ValidateDispatch(request, copy, 3, only_leaf, {}, {&earlier, 1}));
     copy.additional_sites[0].arms = std::size_t{1};
-    CHECK(!request.ValidatePublication(copy, graph, 3, other_leaf, {}, {&earlier, 1}));
+    CHECK(!cold.ValidateDispatch(request, copy, 3, other_leaf, {}, {&earlier, 1}));
 
     // Same base with a different extent is a different pool. Two other
     // sites share the full pool, while each still reads its own register.
@@ -450,17 +481,17 @@ void CallViews() {
     CHECK(triple && triple->stops.size() == 3 && triple->targets.size() == 1 &&
           triple->AdditionalTargets(0).size() == 2 &&
           triple->AdditionalTargets(0).data() == triple->AdditionalTargets(1).data());
-    CHECK(third.ValidatePublication(*triple, graph, 4, subset, {}, extras));
+    CHECK(cold.ValidateDispatch(third, *triple, 4, subset, {}, extras));
     const auto moved = std::move(*triple);
-    CHECK(third.ValidatePublication(moved, graph, 4, subset, {}, extras));
+    CHECK(cold.ValidateDispatch(third, moved, 4, subset, {}, extras));
     *triple = moved;
     CHECK(triple->AdditionalTargets(1).data() != moved.AdditionalTargets(1).data());
     extras[1].candidates = subset;
-    CHECK(!third.ValidatePublication(*triple, graph, 4, subset, {}, extras));
+    CHECK(!cold.ValidateDispatch(third, *triple, 4, subset, {}, extras));
     extras[1].candidates = pool;
     triple->additional_sites[0].arms = std::size_t{0};
     CHECK(triple->AdditionalTargets(1).empty());
-    CHECK(!third.ValidatePublication(*triple, graph, 4, subset, {}, extras));
+    CHECK(!cold.ValidateDispatch(third, *triple, 4, subset, {}, extras));
 
     // Both BLR and BL can consume the same export-local checked entry.
     // STR X30,[SP,#-16]!; STR W1,[X3]; LDR X30,[SP],#16; RET.
@@ -483,15 +514,15 @@ void CallViews() {
     CHECK(leaf_solves == 1);
     const artifact::DispatchSite mixed_site{4, 3};
     const std::size_t slots[]{2, 1, 2};
-    CHECK(mixed_site.ValidatePublication(*composed, guarded_graph, 0, slots, other_leaf));
-    CHECK(!mixed_site.ValidatePublication(*composed, guarded_graph, 0, slots, {}));
+    CHECK(guarded.ValidateDispatch(mixed_site, *composed, 0, slots, other_leaf));
+    CHECK(!guarded.ValidateDispatch(mixed_site, *composed, 0, slots, {}));
     auto revoked = *composed;
     revoked.checked_dependencies.clear();
-    CHECK(!mixed_site.ValidatePublication(revoked, guarded_graph, 0, slots, other_leaf));
+    CHECK(!guarded.ValidateDispatch(mixed_site, revoked, 0, slots, other_leaf));
     revoked = *composed;
     revoked.targets.front().on_match.no_memory_write = true;
     revoked.on_match = revoked.targets.front().on_match;
-    CHECK(!mixed_site.ValidatePublication(revoked, guarded_graph, 0, slots, other_leaf));
+    CHECK(!guarded.ValidateDispatch(mixed_site, revoked, 0, slots, other_leaf));
     CHECK(!guarded.RecoverDispatch(0, other_leaf, {}) && leaf_solves == 2);
     const auto replay = guarded.RecoverDispatch(0, other_leaf, other_leaf);
     CHECK(replay && composed && replay->text == composed->text && leaf_solves == 2);
@@ -499,11 +530,11 @@ void CallViews() {
     // writer. A hit on either address cannot promise the leaf's effects.
     auto combined = guarded.RecoverDispatch(0, slots, other_leaf);
     CHECK(combined && combined->targets.size() == 2 &&
-          mixed_site.ValidatePublication(*combined, guarded_graph, 0, slots, other_leaf));
+          guarded.ValidateDispatch(mixed_site, *combined, 0, slots, other_leaf));
     CHECK(combined->targets.front().on_match.return_convention &&
           combined->on_match == artifact::EntryGuarantees{});
     combined->on_match = combined->targets.front().on_match;
-    CHECK(!mixed_site.ValidatePublication(*combined, guarded_graph, 0, slots, other_leaf));
+    CHECK(!guarded.ValidateDispatch(mixed_site, *combined, 0, slots, other_leaf));
   }
   {
     // BLR X3; RET. A rejected neighbour has no adapter but still owns

@@ -2851,7 +2851,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           auto body = backend.RecoverDispatch(site.receiver, targets, checked_entries, {},
                                               site.request.TailBoundary());
           if (!body || !site.request.Accepts(*body)) continue;
-          if (!site.request.ValidatePublication(*body, functions, site.receiver, targets, checked_entries))
+          if (!backend.ValidateDispatch(site.request, *body, site.receiver, targets, checked_entries))
             return fail("invalid_table_dispatch");
           if (!write_dispatch(site.receiver, *body)) return fail("write_guarded_dispatch");
           entries.at(site.receiver)["guarded_dispatch"]["dispatch_table"] = site.group;
@@ -2977,7 +2977,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           auto body = backend.RecoverDispatch(receiver, targets, checked_entries, proposals,
                                               site.request.TailBoundary());
           if (body && site.request.Accepts(*body)) {
-            if (!site.request.ValidatePublication(*body, functions, receiver, targets, checked_entries, proposals))
+            if (!backend.ValidateDispatch(site.request, *body, receiver, targets, checked_entries, proposals))
               return fail("invalid_callback_dispatch");
             if (!write_dispatch(receiver, *body)) return fail("write_guarded_dispatch");
             for (std::size_t i = 0; i < proposals.size(); ++i) {

@@ -297,42 +297,36 @@ static EntryGuarantees ProjectGuarantees(ir::CallContract facts) {
           facts.Proves(Guarantee::kNoNormalReturn), facts.Proves(Guarantee::kTerminates)};
 }
 
-static ir::CallContract ReadGuarantees(EntryGuarantees facts) {
-  using Guarantee = ir::CallGuarantee;
-  ir::CallContract result;
-  if (facts.return_convention) result.Establish(Guarantee::kReturnConvention);
-  if (facts.preserves_caller_frame) result.Establish(Guarantee::kPreservesCallerFrame);
-  if (facts.no_memory_read) result.Establish(Guarantee::kNoMemoryRead);
-  if (facts.no_memory_write) result.Establish(Guarantee::kNoMemoryWrite);
-  if (facts.no_throw) result.Establish(Guarantee::kNoThrow);
-  if (facts.no_fault) result.Establish(Guarantee::kNoFault);
-  if (facts.no_normal_return) result.Establish(Guarantee::kNoNormalReturn);
-  if (facts.terminates) result.Establish(Guarantee::kTerminates);
-  return result;
-}
+}  // namespace abcd::artifact
 
-// Both the solver and the publisher require the same physical entry
-// domain. Only the solver's image index can additionally prove ownership.
-static const VirtualAddress* DispatchEntry(const Function& fn) {
-  const auto* address = std::get_if<VirtualAddress>(&fn.start);
+namespace abcd::native {
+using artifact::ProjectGuarantees;
+using artifact::Stage;
+
+const artifact::VirtualAddress* CallIndex::DispatchEntry(std::size_t id) const {
+  if (id >= functions_.size()) return nullptr;
+  const auto& fn = functions_[id];
+  const auto* address = std::get_if<artifact::VirtualAddress>(&fn.start);
   if (!address || fn.preemptible || !fn.refusal.empty() || fn.fragmented_instructions ||
       fn.exceptions || fn.code.size() > UINT64_MAX - address->value) return nullptr;
-  return address;
+  return OwnsEntry(id, {0, address->value}) ? address : nullptr;
 }
 
-static bool DispatchDestination(bool forwards, VirtualAddress caller, std::size_t size,
-                                VirtualAddress destination) {
+static bool DispatchDestination(bool forwards, artifact::VirtualAddress caller, std::size_t size,
+                                artifact::VirtualAddress destination) {
   return !forwards || destination.value < caller.value || destination.value - caller.value >= size;
 }
 
-bool DispatchSite::ValidatePublication(
-    const GuardedDispatch& body, std::span<const Function> image, std::size_t caller,
-    std::span<const std::size_t> candidates, std::span<const std::size_t> checked,
-    std::span<const DispatchProposal> additional) const {
-  if (!Accepts(body) || caller >= image.size() || body.text.empty() ||
-      body.caller != caller || body.image.data() != image.data() || body.image.size() != image.size() ||
+bool CallIndex::ValidateDispatch(
+    const artifact::DispatchSite& request, const artifact::GuardedDispatch& body,
+    std::size_t caller, std::span<const std::size_t> candidates,
+    std::span<const std::size_t> checked, std::span<const artifact::DispatchProposal> additional) const {
+  const auto image = functions_;
+  if (!summaries_ || model_ != AddressModel::kFixed || !request.Accepts(body) ||
+      caller >= image.size() || body.text.empty() || body.caller != caller ||
+      body.image.data() != image.data() || body.image.size() != image.size() ||
       body.additional_sites.size() != additional.size()) return false;
-  const auto* start = DispatchEntry(image[caller]);
+  const auto* start = DispatchEntry(caller);
   if (!start || !image[caller].calls.empty()) return false;
   // Direct calls may also delegate to a checked entry. Every dependency,
   // including these, must have been published before this dispatch.
@@ -340,12 +334,12 @@ bool DispatchSite::ValidatePublication(
   for (std::size_t i = 0; i < dependencies.size(); ++i) {
     const auto id = dependencies[i];
     if (id >= image.size() || id == caller || (i && dependencies[i - 1] >= id) ||
-        !DispatchEntry(image[id]) || !std::ranges::binary_search(checked, id)) return false;
+        !DispatchEntry(id) || !std::ranges::binary_search(checked, id)) return false;
   }
   PhaseArena scratch;
   std::pmr::vector<std::size_t> ordered(&scratch);
   const auto valid = [&](const auto& group, std::span<const std::size_t> ids,
-                         std::span<const DispatchTarget> targets) {
+                         std::span<const artifact::DispatchTarget> targets) {
     if (targets.empty() || ids.empty() || group.offset >= image[caller].code.size()) return false;
     // Forwarding already supplies ordered IDs. Table slots retain physical
     // order and duplicates, so index only that case in lexical scratch.
@@ -355,18 +349,25 @@ bool DispatchSite::ValidatePublication(
       ids = ordered;
     }
     ir::CallContract common;
-    const DispatchTarget* previous = nullptr;
+    const artifact::DispatchTarget* previous = nullptr;
     for (const auto& arm : targets) {
       const auto id = arm.function;
       if (id >= image.size() || id == caller || !std::ranges::binary_search(ids, id) ||
           (previous && previous->address >= arm.address)) return false;
-      const auto* address = DispatchEntry(image[id]);
+      const auto* address = DispatchEntry(id);
       if (!address || address->value != arm.address ||
-          !DispatchDestination(tail && group.offset == offset, *start, image[caller].code.size(), *address) ||
+          !DispatchDestination(request.tail && group.offset == request.offset, *start,
+                               image[caller].code.size(), *address) ||
           arm.checked_return != std::ranges::binary_search(checked, id) ||
           (arm.checked_return && !std::ranges::binary_search(dependencies, id))) return false;
-      const auto facts = ReadGuarantees(arm.on_match);
-      if (arm.checked_return ? !facts.Opaque() : !arm.on_match.return_convention) return false;
+      // Re-read only the closed slot. A cold, withdrawn or pending
+      // summary cannot be repaired by the proposed arm or a new solve.
+      ir::CallContract facts;
+      if (!arm.checked_return) {
+        facts = summaries_[id].load(std::memory_order_acquire).Contract();
+        if (!facts.Proves(ir::CallGuarantee::kReturnConvention)) return false;
+      }
+      if (ProjectGuarantees(facts) != arm.on_match) return false;
       if (previous) common.Intersect(facts);
       else common = facts;
       previous = &arm;
@@ -377,7 +378,7 @@ bool DispatchSite::ValidatePublication(
   for (std::size_t i = 0; i < additional.size(); ++i) {
     const auto& proposal = additional[i];
     const auto& group = body.additional_sites[i];
-    if (group.offset == offset || group.offset != proposal.offset ||
+    if (group.offset == request.offset || group.offset != proposal.offset ||
         (i && additional[i - 1].offset >= group.offset) ||
         group.target_register != proposal.target_register ||
         group.offset >= image[caller].code.size()) return false;
@@ -395,11 +396,6 @@ bool DispatchSite::ValidatePublication(
   }
   return true;
 }
-}  // namespace abcd::artifact
-
-namespace abcd::native {
-using artifact::ProjectGuarantees;
-using artifact::Stage;
 
 std::optional<ir::CallBinding> ProjectBinding(const artifact::ReadingCall& call) {
   // The current SSA projects either an incoming identity or an address
@@ -1438,12 +1434,7 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
     std::span<const artifact::DispatchProposal> additional,
     std::optional<artifact::RecoveryEvidence::JumpBoundary> tail) const {
   if (!summaries_ || model_ != AddressModel::kFixed || index >= functions_.size()) return {};
-  auto unique_entry = [&](std::size_t id) -> const artifact::VirtualAddress* {
-    if (id >= functions_.size()) return nullptr;
-    const auto* address = artifact::DispatchEntry(functions_[id]);
-    return address && OwnsEntry(id, {0, address->value}) ? address : nullptr;
-  };
-  const auto* start = unique_entry(index);
+  const auto* start = DispatchEntry(index);
   if (!start || !functions_[index].calls.empty()) return {};
   using Guarantee = ir::CallGuarantee;
   // An empty contract denotes an actual checked dependency. A missing
@@ -1533,8 +1524,8 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
     // ownership before folding duplicates, never choose between alias owners.
     for (const auto id : ids) {
       if (id == index || (!targets.empty() && targets.back().function == id)) continue;
-      const auto* address = unique_entry(id);
-      if (!address || !artifact::DispatchDestination(forwards, *start, fn.code.size(), *address)) continue;
+      const auto* address = DispatchEntry(id);
+      if (!address || !DispatchDestination(forwards, *start, fn.code.size(), *address)) continue;
       targets.push_back({id, address->value});
     }
     if (targets.empty()) return {};
@@ -1622,7 +1613,7 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   for (const auto call : flow.calls) {
     if (flow.graph[call].operation->register_target) continue;
     const auto id = flow.graph[call].target;
-    if (id == index || !unique_entry(id)) return {};
+    if (id == index || !DispatchEntry(id)) return {};
     const auto facts = contract(id);
     if (!facts) return {};
     if (!facts->Proves(Guarantee::kReturnConvention)) dependencies.push_back(id);

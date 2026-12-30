@@ -1176,6 +1176,8 @@ struct OpenTailLeaf {
   OpenPathEvidence paths;
 };
 
+struct DispatchSite;
+
 class Backend {
  public:
   Backend() = default;
@@ -1220,6 +1222,11 @@ class Backend {
       std::size_t, std::span<const std::size_t>, std::span<const std::size_t> = {},
       std::span<const DispatchProposal> = {},
       std::optional<RecoveryEvidence::JumpBoundary> = {}) const { return {}; }
+  // Publication requires the originating backend's live, closed contracts.
+  // Missing evidence must never be supplied by the body under review.
+  virtual bool ValidateDispatch(const DispatchSite&, const GuardedDispatch&, std::size_t,
+                                std::span<const std::size_t>, std::span<const std::size_t>,
+                                std::span<const DispatchProposal> = {}) const { return false; }
 };
 using Visitor = std::function<int(const Backend&)>;
 using VisitResult = std::variant<int, Failure>;

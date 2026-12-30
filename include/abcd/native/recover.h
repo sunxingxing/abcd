@@ -1401,6 +1401,10 @@ class CallIndex {
       std::span<const std::size_t> checked_entries,
       std::span<const artifact::DispatchProposal> additional = {},
       std::optional<artifact::RecoveryEvidence::JumpBoundary> tail = {}) const;
+  bool ValidateDispatch(const artifact::DispatchSite& request, const artifact::GuardedDispatch& body,
+                        std::size_t caller, std::span<const std::size_t> candidates,
+                        std::span<const std::size_t> checked,
+                        std::span<const artifact::DispatchProposal> additional = {}) const;
   std::optional<artifact::CodeLocation> LocateCode(artifact::VirtualAddress address) const;
   std::vector<std::size_t> InitialFunctionTable(const artifact::DataWindow& object) const;
 
@@ -1879,6 +1883,7 @@ class CallIndex {
   std::unique_ptr<std::atomic<Published>[]> summaries_;
   const AddressEntry* FindAddress(Location key) const;
   bool OwnsEntry(std::size_t index, Location key) const;
+  const artifact::VirtualAddress* DispatchEntry(std::size_t id) const;
   Result RecoverRoot(std::size_t index, detail::CheckedReturns* checked,
                      std::vector<artifact::FunctionArgument>* arguments = nullptr,
                      std::uint32_t inputs = 0, std::span<const artifact::DataWindow> windows = {},
