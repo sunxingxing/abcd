@@ -705,7 +705,10 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
     Require(observation.at("entry") == "observe_open_chain" &&
             observation.at("scope") == "single_execution" &&
             observation.at("sample") == "before_host_return_to" &&
-            observation.at("strict_proof") == false, "wrong return observation scope");
+            observation.at("strict_proof") == false &&
+            observation.at("resume_observation").at("match") == "sequential_reply_only" &&
+            observation.at("resume_observation").at("link_register") == "excluded",
+            "wrong return observation scope");
     const auto& chain = dispatch.at("chain").at("tail_chain");
     Require(chain.at("entry") == "open_tail_chain" &&
             chain.at("requires") == "observer_only_tail_transfer" &&
@@ -840,8 +843,14 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
                     "ull;\n  if (env.mode == Trial::kRedirect) {\n"
                     "    if (!dispatch(s, env, address)) throw \"missing adapter entry\";\n"
                     "    return;\n  }\n"
-                    "  const auto observation = env.continuation ? observe_open_chain<true>(s, env, address)\n"
-                    "                                            : observe_open_chain<false>(s, env, address);\n"
+                    "  OpenResumeObservations resumes;\n"
+                    "  const auto observation = [&]() {\n"
+                    "    try {\n"
+                    "      return env.continuation ? observe_open_chain<true>(s, env, address, resumes)\n"
+                    "                              : observe_open_chain<false>(s, env, address, resumes);\n"
+                    "    } catch (...) { env.CheckResumes(resumes); throw; }\n"
+                    "  }();\n"
+                    "  env.CheckResumes(resumes);\n"
                     "  if (observation.matches_entry != env.return_matches) throw \"wrong return observation\";\n"
                     "  const auto result = observation.chain;\n"
                     "  const auto expected = env.tail_target ? OpenChainEnd::Tail :\n"
@@ -1154,7 +1163,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
                                   {"vector_denials", denials},
                                   {"guest_memory_prefixes", faults},
                                   {"guest_vector_states", faults},
-                                  {"ordinary_calls", calls},
+                                  {"ordinary_calls", calls}, {"resume_checks_matched", calls},
                                   {"redirect_trials", redirects},
                                   {"observed_offsets", observed}, {"tail", tail != 0},
                                   {"stop_trials", trials}, {"exception_trials", trials},

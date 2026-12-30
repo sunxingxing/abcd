@@ -1532,6 +1532,35 @@ OpenChainResult open_tail_chain(RegisterState& s, Host& host, u64 entry) {
 )cpp";
 
 constexpr auto open_return_check = R"cpp(
+// Counts dynamic ordinary requests, including repeated visits to one PC.
+// Only a verified sequential reply contributes to resumed and mismatches.
+struct OpenResumeObservations {
+  u64 requests = 0, resumed = 0, mismatches = 0;
+  u64 first_request = 0, first_pc = 0, first_target = 0;
+};
+template<class Return>
+struct OpenCallObserver {
+  const Return& returned;
+  OpenResumeObservations& trace;
+
+  template<class Machine>
+  void operator()(const Machine& s, u64 target) const { returned(s, target); }
+
+  template<class Machine>
+  auto before_resume(const Machine& s, u64 pc, u64 target) const {
+    ++trace.requests;
+    return [this, pc, target, matches = capture_open_resume(s)](const Machine& after) {
+      ++trace.resumed;
+      if (matches(after)) return;
+      if (++trace.mismatches == 1) {
+        trace.first_request = trace.requests;
+        trace.first_pc = pc;
+        trace.first_target = target;
+      }
+    };
+  }
+};
+
 // Pass the same RegisterState object used by the dispatch. A match describes
 // the state before return_to, not any subsequent mutation by the host.
 struct ObservedOpenChain {
@@ -1541,8 +1570,18 @@ struct ObservedOpenChain {
 template<bool FollowTails, class Machine, class Host>
 [[nodiscard]] ObservedOpenChain observe_open_chain(Machine& s, Host& host, u64 entry) {
   bool matched = false;
-  const auto observe = observe_open_return(s, matched);
-  const auto result = run_open_chain<FollowTails>(s, host, entry, observe);
+  const auto returned = observe_open_return(s, matched);
+  const auto result = run_open_chain<FollowTails>(s, host, entry, returned);
+  return {result, result.completion == OpenChainEnd::Returned && matched};
+}
+template<bool FollowTails, class Machine, class Host>
+[[nodiscard]] ObservedOpenChain observe_open_chain(Machine& s, Host& host, u64 entry,
+                                                  OpenResumeObservations& trace) {
+  trace = {};
+  bool matched = false;
+  const auto returned = observe_open_return(s, matched);
+  const OpenCallObserver observer{returned, trace};
+  const auto result = run_open_chain<FollowTails>(s, host, entry, observer);
   return {result, result.completion == OpenChainEnd::Returned && matched};
 }
 )cpp";
@@ -2937,7 +2976,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   {"entry", "observe_open_chain"}, {"scope", "single_execution"},
                   {"sample", "before_host_return_to"}, {"requires", "returned_to_entry_link"},
                   {"compares", "entry_stack_pointer_and_environment_preserved_registers"},
-                  {"other_completions", "no_match"}, {"strict_proof", false}};
+                  {"other_completions", "no_match"}, {"strict_proof", false},
+                  {"resume_observation", {{"argument", "OpenResumeObservations&"},
+                      {"scope", "dynamic_ordinary_calls"}, {"match", "sequential_reply_only"},
+                      {"link_register", "excluded"}, {"first_request", "one_based_or_zero"}}}};
             // Only open_chain re-enters solely through this dispatch set.
             // open_tail_chain also runs leaf/service adapters with other premises.
             if (composition.CoversRedirects())

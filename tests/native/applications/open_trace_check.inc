@@ -164,6 +164,13 @@ struct Environment {
   std::array<u64, 13> saved{};
   std::array<u64, 8> saved_low{};
   bool return_matches = false;
+  // Unlike the fixture's per-segment counter, these span redirects and tails.
+  unsigned requested = 0, sequential = 0;
+  void CheckResumes(const auto& trace) const {
+    if (trace.requests != requested || trace.resumed != sequential ||
+        trace.mismatches || trace.first_request || trace.first_pc || trace.first_target)
+      throw "wrong dynamic callback observation";
+  }
   std::optional<u64> tail_target;
   const char* continuation = nullptr;
   u64 handoff_target = 0;
@@ -283,6 +290,7 @@ struct Environment {
     return reply.Publish(true, pc + 4);
   }
   const Reply& call_with_resume(RegisterState& s, u64 pc, u64 target) {
+    ++requested;
     Crossing(pc, target);
     if (s.x30 != pc + 4 || s.x30 == finish) throw "invalid resume";
     Match(Read(), Observe(s, target));
@@ -313,7 +321,10 @@ struct Environment {
       throw "callback memory mismatch";
     s.observer = observer;
     ++trace.calls;
-    if (++calls != stop) return reply.Publish(true, pc + 4);
+    if (++calls != stop) {
+      ++sequential;
+      return reply.Publish(true, pc + 4);
+    }
     if (mode == Trial::kReenter && !redirected) {
       // The callback can restore the original entry state. Reuse the same
       // guest prefix as an independent oracle for the second visit. Only

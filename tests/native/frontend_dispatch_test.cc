@@ -1725,14 +1725,15 @@ int main() {
   const auto return_end = open_chain(return_state, relay, origin);
   if (return_end.completion != OpenChainEnd::Returned || return_end.terminal_target != complete ||
       relay.observed != complete || return_state.x30 || relay.calls != 2 || relay.redirects != 1) return 53;
-  // Re-enter after a redirect. Only the original entry state matters.
+  // The second request starts with X19 = 23 after redirection. In case
+  // zero the final state matches entry despite a changed call boundary.
   // The host deliberately overwrites the return state after observation.
   struct Reentry : Borrowed {
     unsigned change = 0;
     Reply call_with_resume(State& s, const u64 pc, const u64 target) {
       auto response = Borrowed::call_with_resume(s, pc, target);
       if (calls == 2) {
-        s.x19 = change == 1 ? 27 : 0;
+        s.x19 = change == 0 ? 0 : change == 1 ? 27 : 23;
         if (change == 2) ++s.sp;
         if (change == 3) ++s.x18;
         if (change == 4) ++s.vectors[8][0];
@@ -1743,14 +1744,20 @@ int main() {
       return response;
     }
   };
-  for (unsigned change=0; change<=6; ++change) {
+  OpenResumeObservations resumes{};
+  for (unsigned change=0; change<=7; ++change) {
     State candidate;
+    if (change) candidate.x19 = 23;
     Reentry host;
     host.change = change;
     host.relay = true;
     host.next = 0;
-    const auto observation = observe_open_chain<false>(candidate, host, origin);
-    if (observation.matches_entry != (change == 0) ||
+    const auto observation = observe_open_chain<false>(candidate, host, origin, resumes);
+    if (resumes.requests != 2 || resumes.resumed != 1 ||
+        resumes.mismatches != (change < 6) || resumes.first_request != (change < 6 ? 2 : 0) ||
+        resumes.first_pc != (change < 6 ? landing + 4 : 0) ||
+        resumes.first_target != (change < 6 ? reply : 0)) return 84;
+    if (observation.matches_entry != (change == 0 || change == 7) ||
         observation.chain.completion != OpenChainEnd::Returned ||
         observation.chain.terminal_target != complete + (change == 6) ||
         candidate.x30 || host.calls != 2 || host.redirects != 1) return 81;
@@ -1767,7 +1774,8 @@ int main() {
     const auto miss = observed_miss.chain;
     if (!miss.missed || miss.completion != OpenChainEnd::Miss || miss.terminal_target ||
         miss.destination != target || probe != State{} || trial.calls) return 4;
-    const auto result = open_chain(probe, trial, origin);
+    const auto result = observe_open_chain<false>(probe, trial, origin, resumes).chain;
+    if (resumes.requests != trial.limit || resumes.resumed || resumes.mismatches) return 85;
     if (!result.missed || result.completion != OpenChainEnd::Miss || result.terminal_target ||
         result.destination != target || trial.calls != trial.limit ||
         trial.redirects != trial.calls || probe.memory != trial.calls || probe.x0) return 5;
@@ -1818,7 +1826,8 @@ int main() {
   State borrowed_reply;
   if (!dispatch(borrowed_reply, loan, origin) || loan.calls != 1 ||
       loan.response.destination.reads || borrowed_reply.x0) return 58;
-  const auto paused_reply = open_chain(borrowed_reply, loan, origin);
+  const auto paused_reply = observe_open_chain<false>(borrowed_reply, loan, origin, resumes).chain;
+  if (resumes.requests != 1 || resumes.resumed || resumes.mismatches) return 86;
   if (paused_reply.completion != OpenChainEnd::Stopped || loan.calls != 2 ||
       loan.response.destination.reads || borrowed_reply.memory != 2) return 59;
   const auto service_reply = open_tail_chain(borrowed_reply, loan, to_terminal);
@@ -1826,13 +1835,15 @@ int main() {
       loan.response.destination.reads) return 60;
   loan.calls = 0;
   loan.response.resumed.value = true;
-  const auto diverted = open_chain(borrowed_reply, loan, origin);
+  const auto diverted = observe_open_chain<false>(borrowed_reply, loan, origin, resumes).chain;
+  if (resumes.requests != 1 || resumes.resumed || resumes.mismatches) return 87;
   if (!diverted.missed || diverted.destination || loan.calls != 1 ||
       loan.redirects != 1 || loan.response.destination.reads != 1) return 61;
   Trials failure{3};
   failure.fail = true;
-  try { open_chain(interrupted, failure, origin); return 6; }
+  try { (void)observe_open_chain<false>(interrupted, failure, origin, resumes); return 6; }
   catch (int e) { if (e != 7 || interrupted.memory != 3 || failure.redirects != 2) return 7; }
+  if (resumes.requests != 3 || resumes.resumed || resumes.mismatches) return 88;
   while (env.next) {
     const auto destination = env.next;
     env.next = 0;

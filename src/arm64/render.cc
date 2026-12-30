@@ -3539,9 +3539,16 @@ string DefineOpenReturnObserver(native::ReturnChecks checks, unsigned link) {
   string text = "template<class Machine>\n"
                 "auto observe_open_return(const Machine& s, bool& matched) {\n";
   const auto condition = ReturnCondition(&text, checks);
-  return text + "  return [=, &matched](const Machine& s, u64 target) {\n"
-                "    matched = target == entry_x" + to_string(link) + " && " + condition +
-                ";\n  };\n}\n";
+  text += "  return [=, &matched](const Machine& s, u64 target) {\n"
+          "    matched = target == entry_x" + to_string(link) + " && " + condition +
+          ";\n  };\n}\n";
+  // A reply's actual destination establishes resumption. The guest
+  // need not retain the published link in its volatile link register.
+  checks.general &= ~(1u << link);
+  text += "template<class Machine>\n"
+          "auto capture_open_resume(const Machine& s) {\n";
+  const auto resumed = ReturnCondition(&text, checks);
+  return text + "  return [=](const Machine& s) { return " + resumed + "; };\n}\n";
 }
 
 void DefineChecked(artifact::CheckedSource& checked, std::size_t index,
@@ -4664,10 +4671,18 @@ native::Result Render(const native::StructuredFunction& function) {
               // can legally destroy X30 before transferring control.
               declarations +=
                   "  const auto resume_call = [](auto& context, auto& state, const u64 pc, const u64 target) -> bool {\n"
+                  "    const auto request = [&]() -> bool {\n"
                   "    if constexpr (requires { context.call_with_resume(state, pc, target); }) {\n";
               AppendReply(declarations, false);
               declarations +=
                   "    } else return context.call(state, pc, target);\n"
+                  "    };\n"
+                  "    if constexpr (requires { context.observe_return.before_resume(state, pc, target); }) {\n"
+                  "      const auto compare = context.observe_return.before_resume(state, pc, target);\n"
+                  "      if (!request()) return false;\n"
+                  "      compare(state);\n"
+                  "      return true;\n"
+                  "    } else return request();\n"
                   "  };\n";
             }
             begin_address_line("    if (!resume_call(env, s, ",
