@@ -3,6 +3,8 @@
 
 #include "ordered_memory_guest.h"
 
+#include <algorithm>
+#include <bit>
 #include <cstdlib>
 
 namespace {
@@ -49,6 +51,89 @@ Cases Lscp() {
   for (auto base : {0xd9005800u, 0xd9405800u, 0xd9407800u})
     AddPairs(cases, base | (3u << 5), 8, false);
   return cases;
+}
+
+// Spell the ordered instruction from the fixture's operand roles. The
+// reference sequence uses ordinary loads/stores and is a separate oracle.
+string OrderedInstruction(const Transfer& t, bool lscp) {
+  const string base = t.Stack() ? "sp" : "x3";
+  if (t.kind == Kind::lane)
+    return string(t.load ? "ldap1" : "stl1") + " {v0.d}[" + to_string(t.word >> 30) + "],[" + base + "]";
+  if (t.kind == Kind::vector) {
+    const auto size = std::countr_zero(static_cast<unsigned>(t.width));
+    return string(t.load ? "ldapur " : "stlur ") + "bhsdq"[size] + "0,[" + base + ",#" + to_string(t.offset) + "]";
+  }
+  auto reg = [&](unsigned id) {
+    return string(t.width == 8 ? "x" : "w") + (id == 31 ? "zr" : to_string(id));
+  };
+  string op = t.load ? "ldapr" : "stlr";
+  string operands = reg(t.word & 31);
+  if (t.kind == Kind::pair) {
+    if (lscp) op = !t.load ? "stlp" : (t.word & (1u << 13)) ? "ldapp" : "ldap";
+    else op = t.load ? "ldiapp" : "stilp";
+    operands += "," + reg((t.word >> 16) & 31);
+  }
+  string address = "[" + base;
+  if (t.delta < 0) address += ",#" + to_string(t.delta) + "]!";
+  else if (t.delta > 0) address += "],#" + to_string(t.delta);
+  else address += "]";
+  return op + " " + operands + "," + address;
+}
+
+void VersionChecks(const string& feature, const Cases& cases) {
+  // Keep the encoding axis independent of whether a single-instruction
+  // function can legally return with this stack displacement.
+  string instructions;
+  std::vector<std::uint32_t> words;
+  for (auto transfer : cases) {
+    for (bool stack : {false, true}) {
+      if (stack) transfer.word |= 31u << 5;
+      instructions += OrderedInstruction(transfer, feature == "lscp") + "\n";
+      words.push_back(transfer.word);
+    }
+  }
+  Require(words.size() == (feature == "lscp" ? 20u : 120u), feature + " version inventory");
+  auto unique = words;
+  std::sort(unique.begin(), unique.end());
+  Require(std::adjacent_find(unique.begin(), unique.end()) == unique.end(), feature + " duplicate word");
+  string source = ".text\n";
+  Args revisions;
+  for (unsigned major : {8u, 9u}) {
+    for (unsigned minor = 0; minor < (major == 8 ? 10u : 8u); ++minor) {
+      const auto arch = "armv" + to_string(major) + (minor ? "." + to_string(minor) : "") + "-a+" + feature;
+      revisions.push_back(arch);
+      source += ".arch " + arch + "\n" + instructions;
+    }
+  }
+  for (bool big : {false, true}) {
+    Assemble(feature, source, big);
+    const auto object = feature + ".o";
+    Require(Read(object).at(5) == (big ? 2 : 1), object + " byte order");
+    const auto text = Text(object);
+    Require(text.size() == revisions.size() * words.size() * 4, feature + " instruction count");
+    std::size_t offset = 0;
+    for (const auto& arch : revisions) {
+      for (const auto word : words) {
+        Require(Word(text, offset) == word, arch + " mismatch at byte " + to_string(offset));
+        offset += 4;
+      }
+    }
+  }
+  std::cout << feature << ": " << revisions.size() << " explicit revisions x " << words.size()
+            << " words x 2 byte orders (encoding only)\n";
+}
+
+int Versions() {
+  for (const auto* tool : {"ccache", "aarch64-linux-gnu-gcc", "aarch64-linux-gnu-objcopy"}) {
+    if (!cli_fixture::Available(tool)) {
+      std::cerr << "missing " << tool << '\n';
+      return 77;
+    }
+  }
+  cli_fixture::Workspace workspace;
+  VersionChecks("rcpc3", Rcpc3());
+  VersionChecks("lscp", Lscp());
+  return 0;
 }
 
 string Leaf(const string& name, std::uint32_t word) {
@@ -296,6 +381,9 @@ void OrderedChecks(const Tools& tools, const string& state, const string& featur
     for (const auto& row : off) Require(row.at("refused") == "requires_" + feature, row.dump());
     if (!refusals.empty()) {
       Assemble("invalid", invalid, big);
+      const auto disabled = Export(tools, "invalid.o", feature + "-invalid-prior-" + order, 3, prior);
+      Require(disabled.size() == refusals.size(), feature + " disabled stack variant count");
+      for (const auto& row : disabled) Require(row.at("refused") == "requires_" + feature, row.dump());
       const auto bad = Export(tools, "invalid.o", feature + "-invalid-" + order, 3, profile);
       Require(bad.size() == refusals.size(), feature + " rejected count");
       for (std::size_t i = 0; i < bad.size(); ++i)
@@ -315,7 +403,8 @@ void OrderedChecks(const Tools& tools, const string& state, const string& featur
 }  // namespace
 
 int main(int argc, char** argv) try {
-  Require(argc == 3, "usage: native_ordered_memory_test abcd host_cxx");
+  if (argc == 2 && string(argv[1]) == "--versions") return Versions();
+  Require(argc == 3, "usage: native_ordered_memory_test abcd host_cxx | --versions");
   const auto native = fs::canonical(__FILE__).parent_path();
   const fs::path compiler = argv[2];
   const auto* evidence = std::getenv("ABCD_ARM64_EVIDENCE");

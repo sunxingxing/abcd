@@ -732,6 +732,7 @@ if(ABCD_BUILD_TOOLS)
     add_test(NAME native_frame_paths_test COMMAND native_frame_paths_test $<TARGET_FILE:abc_structure>)
     add_test(NAME native_checked_return_export_test COMMAND native_checked_return_export_test
       $<TARGET_FILE:abc_structure>)
+    add_test(NAME native_ordered_memory_versions_test COMMAND native_ordered_memory_test --versions)
     add_test(NAME native_ordered_memory_test COMMAND native_ordered_memory_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
     add_test(NAME native_local_address_export_test COMMAND native_local_address_export_test
@@ -757,6 +758,7 @@ if(ABCD_BUILD_TOOLS)
       native_call_dynamic_images_test native_call_relocatable_execution_test native_call_unwind_ranges_test
       native_call_cleanup_test native_elf_frontend_cli_test native_constrained_returns_test native_memory_observers_test
       native_frame_paths_test native_checked_return_export_test native_ordered_memory_test
+      native_ordered_memory_versions_test
       native_local_address_export_test native_stack_index_execution_test
       native_dereference_export_test native_dereference_execution_test native_unprivileged_execution_test
       native_prefetch_execution_test native_bulk_execution_test native_guarded_store_execution_test
