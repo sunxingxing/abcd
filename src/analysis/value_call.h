@@ -8,6 +8,7 @@
 #include "abcd/analysis/value_ir.h"
 #include "abcd/ir/call_view.h"
 #include "invocation_form.h"
+#include "invocation_effects.h"
 
 #include <array>
 #include <span>
@@ -76,6 +77,20 @@ struct CallReadOrigin {
   }
 };
 
+// Imported invocations retain their original phase obligations. A rewrite
+// must not silently turn a possible user call into an inert operation.
+inline bool MatchesImportedInvocation(const ValueOp& op) {
+  using Effects = InvocationEffects;
+  if (const auto* invoke = std::get_if<ValueInvoke>(&op.operation))
+    return Effects::Arguments(invoke->form).MatchesPhases(op);
+  if (std::get_if<ValueConstruct>(&op.operation)) return Effects::Plain().MatchesPhases(op);
+  if (const auto* super = std::get_if<ValueSuperCall>(&op.operation))
+    return (super->source == SuperArgumentSource::kInvocationFrame ?
+            Effects::Forwarded() : Effects::Expanded()).MatchesPhases(op);
+  return (std::get_if<ValueConstructApply>(&op.operation) || std::get_if<ValueSuperSpread>(&op.operation)) &&
+         Effects::Expanded().MatchesPhases(op);
+}
+
 inline std::optional<CallReadOrigin> ResolveCallReads(const ValueProgram& graph, OpId owner) {
   if (owner.value >= graph.ops.size()) return {};
   const auto& op = graph.ops[owner.value];
@@ -90,6 +105,7 @@ inline std::optional<CallReadOrigin> ResolveCallReads(const ValueProgram& graph,
       if (!op.use_count && origin >= graph.origins.size()) return CallReadOrigin{};
       break;
     case OperandProvenance::kImported:
+      if (!MatchesImportedInvocation(op)) return {};
       break;
     default: return {};
   }

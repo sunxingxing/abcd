@@ -10,6 +10,7 @@
 #include "numeric_update.h"
 #include "effect_order.h"
 #include "evaluation_plan.h"
+#include "evaluation_operands.h"
 #include "class_key_operands.h"
 #include "direct_class_key.h"
 #include "evaluation_members.h"
@@ -974,6 +975,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         }
         Require(op.use_count == shape->Count() && shape->expression == op.result.has_value(),
                 Error::kInvalidGraph);
+        EvaluationReads reads;
+        Require(reads.Bind(graph, {static_cast<std::uint32_t>(index)}, *shape), Error::kInvalidGraph);
         auto& placement = plan.operations[index];
         if (!IsReceiverField(graph, op, plan.aliases) && !IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, {static_cast<std::uint32_t>(index)}) && IsLiteralDefinition(op.operation)) {
           Require(plan.literals.has_value(), Error::kUnsupportedOperation);
@@ -1094,7 +1097,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           const analysis::UseId use{op.first_use.value + ordinal - 1};
           const auto& occurrence = graph.uses[use.value];
           if (TemplateHidden(plan, use)) continue;
-          if (const auto error = CheckEvaluationUse(graph, occurrence, *shape, ordinal - 1)) return *error;
+          if (const auto error = reads.Check(graph, occurrence, *shape, ordinal - 1)) return *error;
           own_operand(use);
           if (!callee || !expected || !EagerCallArgument(op, occurrence)) continue;
           // The literal's own argument can save it at the suffix boundary

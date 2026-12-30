@@ -831,6 +831,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       if (const auto error = CheckArgumentSnapshot(graph, op)) return *error;
       Require(shape.has_value(), Error::kUnsupportedOperation);
       Require(shape->Count() == op.use_count && shape->expression == op.result.has_value(), Error::kInvalidGraph);
+      EvaluationReads reads;
+      Require(reads.Bind(graph, id, *shape), Error::kInvalidGraph);
       const auto* class_key = class_keys.Conversion(id);
       if (class_key)
         Require(placement.kind == EvaluationKind::kInline && placement.consumer == class_key->key &&
@@ -869,7 +871,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
             (construction || (!logical_inputs.empty() && logical_inputs[i] == placement.consumer)), Error::kOwnership);
       } else if (placement.kind == EvaluationKind::kInline) {
         if (class_key) {
-          if (const auto error = CheckEvaluationUse(graph, graph.uses[op.first_use.value], *shape, 0)) return *error;
+          if (const auto error = reads.Check(graph, graph.uses[op.first_use.value], *shape, 0)) return *error;
           continue; // The class operand traversal below owns it.
         }
         witness.Obligation(EvaluationObligation::kInlineConsumer);
@@ -911,7 +913,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       for (std::uint32_t ordinal = 0; ordinal < op.use_count; ++ordinal) {
         const auto& use = graph.uses[op.first_use.value + ordinal];
         if(TemplateHidden(plan,{op.first_use.value+ordinal}))continue;
-        if (const auto error = CheckEvaluationUse(graph, use, *shape, ordinal)) return *error;
+        if (const auto error = reads.Check(graph, use, *shape, ordinal)) return *error;
       }
     }
     const auto replay_kind = [&kinds = std::as_const(pinned)](std::size_t i) {

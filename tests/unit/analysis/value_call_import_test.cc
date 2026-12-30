@@ -58,6 +58,15 @@ void Import(Form form, std::uint8_t arguments) {
   };
   const auto view = project();
   test::Check(view && MatchesRetainedReads(*view, 1) && !MatchesRetainedReads(*view, 0));
+  invalid.ops[1].before_throw = LanguageEffect::kNone;
+  test::Check(!project());
+  invalid.ops[1] = call;
+  invalid.ops[1].exceptional = ExceptionalCompletion::kImpossible;
+  test::Check(!project());
+  invalid.ops[1] = call;
+  invalid.ops[1].exception_cause = ExceptionCause::kResourceExhaustion;
+  test::Check(!project());
+  invalid.ops[1] = call;
   invalid.ops[1].operand_provenance = OperandProvenance::kSynthetic;
   const auto lost = VerifyImportedValues(invalid, method, proof, frame);
   test::Check(lost && lost->kind == ValueImportError::kInputMismatch);

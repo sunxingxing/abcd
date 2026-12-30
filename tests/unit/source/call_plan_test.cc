@@ -142,6 +142,14 @@ void ValueCallProjection() {
   graph.origins[origin.value].site = {81};
   const auto zero = ProjectValueCall<ValueSuperCall>(graph, empty);
   Check(zero && MatchesRetainedReads(*zero, 81) && !MatchesRetainedReads(*zero, 82));
+  auto& zero_op = graph.ops[empty.value];
+  zero_op.operand_provenance = OperandProvenance::kImported;
+  zero_op.normal = zero_op.before_throw = LanguageEffect::kUserCode |
+      LanguageEffect::kHeapRead | LanguageEffect::kHeapWrite | LanguageEffect::kAllocation;
+  Check(ProjectValueCall<ValueSuperCall>(graph, empty).has_value());
+  zero_op.normal = LanguageEffect::kUserCode;
+  Check(!ProjectValueCall<ValueSuperCall>(graph, empty));
+  zero_op.operand_provenance = OperandProvenance::kSynthetic;
   origin = {static_cast<std::uint32_t>(graph.origins.size())};
   const auto detached = ProjectValueCall<ValueSuperCall>(graph, empty);
   Check(detached && detached->MatchReads(0, read) && !MatchesRetainedReads(*detached, 81));
@@ -155,6 +163,15 @@ void ValueCallProjection() {
   Check(!forwards());
   graph.uses.back().purpose = ReadPurpose::kProtocol;
   Check(forwards());
+  auto& forwarding = graph.ops[forward.value];
+  forwarding.operand_provenance = OperandProvenance::kImported;
+  graph.uses.back().input = InputRead{graph.origins[forwarding.origin.value].site, 0};
+  forwarding.normal = forwarding.before_throw = LanguageEffect::kUserCode |
+      LanguageEffect::kHeapRead | LanguageEffect::kHeapWrite | LanguageEffect::kAllocation;
+  Check(!forwards());
+  forwarding.normal = forwarding.before_throw = forwarding.normal | LanguageEffect::kArgumentsRead;
+  Check(forwards());
+  forwarding.operand_provenance = OperandProvenance::kSynthetic;
   auto& parent_call = std::get<ValueSuperCall>(graph.ops[forward.value].operation);
   parent_call.source = SuperArgumentSource::kExplicit;
   parent_call.callee = SuperCalleeSource::kAccumulator;
@@ -357,8 +374,18 @@ void CallReadIdentity() {
     for (std::uint32_t n = 0; n < op.use_count; ++n)
       f.graph.uses[op.first_use.value + n].input = InputRead{site, n};
   }
+  auto& imported = f.graph.ops[invoke.value];
+  imported.operand_provenance = OperandProvenance::kImported;
+  imported.normal = imported.before_throw = LanguageEffect::kHeapRead |
+      LanguageEffect::kHeapWrite | LanguageEffect::kUserCode;
   const auto evaluation = f.Evaluation();
   const auto plan = std::get<CallPlan>(BuildCallPlan(f.graph, evaluation));
+  imported.before_throw = LanguageEffect::kNone;
+  Check(std::holds_alternative<EvaluationFailure>(BuildEvaluationPlan(f.graph)));
+  Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(f.graph, evaluation)));
+  imported.before_throw = imported.normal;
+  Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(f.graph, evaluation)));
+  imported.operand_provenance = OperandProvenance::kSynthetic;
   const auto ordered = [&] {
     const auto view = ProjectValueCall<ValueInvoke>(f.graph, invoke);
     return view && view->MatchReads(3, [](auto, const OperandUse&) { return true; });

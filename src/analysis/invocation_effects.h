@@ -13,30 +13,34 @@ struct InvocationEffects {
   static constexpr auto user = E::kHeapRead | E::kHeapWrite | E::kUserCode;
   LanguageEffect flags;
 
-  static constexpr InvocationEffects For(const OrdinaryCall&) { return {user}; }
-  static constexpr InvocationEffects For(const ConstructorCall&) { return {user}; }
-  static constexpr InvocationEffects For(const ReceiverCall& op) {
+  static constexpr InvocationEffects Plain() { return {user}; }
+  static constexpr InvocationEffects Expanded() { return {user | E::kAllocation}; }
+  static constexpr InvocationEffects Forwarded() { return {user | E::kAllocation | E::kArgumentsRead}; }
+  static constexpr InvocationEffects Arguments(CallArgumentForm form) {
     // APPLY acquires the array iterator before argument extraction.
-    return {op.form == CallArgumentForm::kApplyArray ? user | E::kAllocation : user};
+    return form == CallArgumentForm::kApplyArray ? Expanded() : Plain();
   }
+  static constexpr InvocationEffects For(const OrdinaryCall&) { return Plain(); }
+  static constexpr InvocationEffects For(const ConstructorCall&) { return Plain(); }
+  static constexpr InvocationEffects For(const ReceiverCall& op) { return Arguments(op.form); }
   // RuntimeNewObjApply can invoke getters while copying indexed arguments.
-  static constexpr InvocationEffects For(const ApplyConstructorCall&) { return {user | E::kAllocation}; }
+  static constexpr InvocationEffects For(const ApplyConstructorCall&) { return Expanded(); }
   // Super construction may throw before the later receiver initialization.
-  static constexpr InvocationEffects For(const SuperRange&) { return {user | E::kAllocation}; }
-  static constexpr InvocationEffects For(const SuperSpread&) { return {user | E::kAllocation}; }
-  static constexpr InvocationEffects For(const SuperForward&) {
-    return {user | E::kAllocation | E::kArgumentsRead};
-  }
+  static constexpr InvocationEffects For(const SuperRange&) { return Expanded(); }
+  static constexpr InvocationEffects For(const SuperSpread&) { return Expanded(); }
+  static constexpr InvocationEffects For(const SuperForward&) { return Forwarded(); }
 
   void Apply(SemanticEffects& effects) const {
     effects.normal = effects.before_throw = flags;
     effects.exceptional = ExceptionalCompletion::kMayThrow;
   }
-  bool Matches(const SemanticEffects& effects) const {
+  bool MatchesPhases(const auto& effects) const {
     return effects.normal == flags && effects.before_throw == flags &&
            effects.exceptional == ExceptionalCompletion::kMayThrow &&
-           effects.exception_cause == ExceptionCause::kUnclassified &&
-           effects.exception_refinement == ExceptionRefinement::kNone;
+           effects.exception_cause == ExceptionCause::kUnclassified;
+  }
+  bool Matches(const SemanticEffects& effects) const {
+    return MatchesPhases(effects) && effects.exception_refinement == ExceptionRefinement::kNone;
   }
 };
 }  // namespace abcd::analysis
