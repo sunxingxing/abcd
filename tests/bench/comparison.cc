@@ -16,6 +16,7 @@
 #include <iterator>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -70,6 +71,68 @@ std::string_view Image(std::string_view& bytes) {
   const auto frame = bytes.substr(0, size);
   bytes.remove_prefix(size);
   return frame;
+}
+
+// Decode the existing benchmark stream outside the measured process.
+// A file may contain several failing records or no selected records.
+void CheckAbcFiles(const Result& result, const std::vector<fs::path>& paths) {
+  std::string_view diagnostics = result.diagnostics, source = result.source;
+  size_t complete = 0, failed = 0, refused = 0, incomplete = 0;
+  size_t affected = 0, unselected = 0;
+  auto number = [](std::string_view field) {
+    size_t value{};
+    const auto end = field.data() + field.size();
+    const auto parsed = std::from_chars(field.data(), end, value);
+    Require(parsed.ec == std::errc{} && parsed.ptr == end, "invalid ABC diagnostic number");
+    return value;
+  };
+  auto pair = [&] {
+    auto row = Take(diagnostics, '\n');
+    const auto first = number(Take(row, ' '));
+    return std::pair{first, number(row)};
+  };
+  for (const auto& path : paths) {
+    Require(Take(diagnostics, '\n') == path.string(), "unexpected ABC order");
+    auto bodies = Image(source);
+    bool selected = false, problem = false;
+    // The driver receives absolute paths. Record headers start with an offset.
+    while (!diagnostics.empty() && diagnostics.front() >= '0' && diagnostics.front() <= '9') {
+      selected = true;
+      const auto [offset, kind] = pair();
+      if (kind == 0) {
+        Take(bodies, '\0');
+        if (!diagnostics.starts_with("incomplete\n")) {
+          ++complete;
+          continue;
+        }
+        Take(diagnostics, '\n');
+        ++incomplete;
+      } else if (kind == 1) {
+        ++failed;
+      } else {
+        Require(kind == 2, "unknown ABC recovery status");
+        ++refused;
+      }
+      problem = true;
+      std::cout << path.parent_path().filename().string() << '/' << path.filename().string()
+                << " record_offset=" << offset;
+      if (kind == 2) {
+        const auto [category, reason] = pair();
+        std::cout << " refusal_class=" << category << " reason=" << reason;
+      } else {
+        std::cout << (kind == 1 ? " program_failure" : " incomplete");
+      }
+      std::cout << '\n';
+    }
+    Require(bodies.empty(), "extra ABC record body");
+    affected += problem;
+    unselected += !selected;
+  }
+  Require(diagnostics.empty() && source.empty() && complete == result.counts[0] &&
+          failed + refused + incomplete == result.counts[1], "ABC census mismatch");
+  std::cout << "abc affected_files=" << affected << " no_selected_records=" << unselected
+            << " complete_records=" << complete << " program_failures=" << failed
+            << " refusals=" << refused << " incomplete=" << incomplete << '\n';
 }
 
 void CompareBodies(const Result& baseline, const Result& candidate,
@@ -169,10 +232,12 @@ void Compare(const std::array<string, 2>& versions, string name, std::vector<fs:
   const std::array references{run(0, -1), run(1, -1)};
   Require(references[0].counts == references[1].counts &&
           references[0].diagnostics == references[1].diagnostics, name + " outcome changed");
-  if (name == "abc")
+  if (name == "abc") {
     Require(references[0].source == references[1].source, "ABC source changed");
-  else
+    CheckAbcFiles(references[1], paths);
+  } else {
     CompareBodies(references[0], references[1], paths);
+  }
   // ELF readability changes are reviewed independently against the business corpus.
   for (int round = 0; round < Samples::rounds; ++round)
     for (unsigned position : {0u, 1u}) {

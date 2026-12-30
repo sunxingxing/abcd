@@ -32,8 +32,14 @@ class PhiOriginSearch {
     bool conflict = false;
 
     void Include(Id other) {
-      if (other == absent || (definition != absent && definition != other)) conflict = true;
-      else definition = other;
+      if (other == absent || (definition != absent && definition != other)) {
+        // Conflict is absorbing. Omitted dependencies remain independently
+        // queryable, including a path back to this now-conflicting row.
+        conflict = true;
+        remaining.count = 0;
+      } else {
+        definition = other;
+      }
     }
   };
   Projection projection_;

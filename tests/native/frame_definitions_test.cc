@@ -207,6 +207,24 @@ void CheckPhiOrigins() {
   abcd::graph::UniquePhiOrigin linked(unary, chain);
   for (auto id : {3u, 1u, 2u, 0u, 3u})
     Check(linked({UINT32_MAX, id}) == (id < 2 ? UINT32_MAX : 17u));
+  // The first two definitions settle the negative proof. Do not follow
+  // the remaining edges, even when one would close a cycle through us.
+  struct ObservedTable : abcd::graph::PhiOriginTable {
+    unsigned& visits;
+    PhiOrigin Input(std::uint32_t id) const {
+      ++visits;
+      return inputs[id];
+    }
+  };
+  constexpr std::array<PhiRow, 3> conflict{{{0, 4}, {4, 1}, {5, 1}}};
+  constexpr std::array<PhiOrigin, 6> edges{{
+      {0}, {17}, {UINT32_MAX, 1}, {UINT32_MAX, 2}, {UINT32_MAX, 0}, {21}}};
+  unsigned visits = 0;
+  abcd::graph::PhiOriginSearch lazy(ObservedTable{{conflict, edges}, visits});
+  Check(lazy({UINT32_MAX, 0}) == UINT32_MAX && visits == 2);
+  Check(lazy({UINT32_MAX, 0}) == UINT32_MAX && visits == 2);
+  Check(lazy({UINT32_MAX, 2}) == 21 && visits == 3);
+  Check(lazy({UINT32_MAX, 1}) == UINT32_MAX && visits == 4);
   constexpr std::array<PhiRow, 3> rows{{{0, 2}, {2, 2}, {4, 2}}};
   constexpr std::array<PhiOrigin, 6> operands{{
       {0}, {17}, {}, {UINT32_MAX, 0}, {UINT32_MAX, 1}, {UINT32_MAX, 2}}};
