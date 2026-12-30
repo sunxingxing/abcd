@@ -4754,7 +4754,9 @@ native::Result Render(const native::StructuredFunction& function) {
         body += ", s, site=+";
         append_number(offset);
         body += ");";
-        if (call->function || origins.output.size() != first_input)
+        // A later caller can provide callback evidence even when no
+        // register definition is available at this indirect transfer.
+        if (call->function || call->target_register || origins.output.size() != first_input)
           origins.positions.push_back({
               offset, position, body.size(),
               static_cast<std::size_t>(call - plan.reading_calls.data()),

@@ -1333,7 +1333,17 @@ void CallbackArguments(const Tools& tools, bool big) {
     const auto& group = row.at("callback_projection");
     Require(group.at("exhaustive") == false && group.at("diagnostic_only") == true &&
             group.at("projected_targets") == 2 && group.at("observed_targets") == 2, group.dump());
+    const auto text = cli_fixture::Read(fs::path(output) / row.at("reading").at("path").get<string>());
+    const auto direct = text.find("// 2 directly supplied candidates, not exhaustive");
+    const auto call = text.find("site=+0)");
+    Require(direct < call && call != string::npos &&
+            text.find("site=+0)", call + 1) == string::npos &&
+            !row.at("reading").at("calls").at(0).contains("entry_interface"), text);
     if (string(name) == "same_outputs") {
+      const auto forwarded_note = text.find("// 2 forwarded candidates, not exhaustive");
+      Require(direct < forwarded_note && forwarded_note < call &&
+              text.find("writes reg[8]:64 reg[9]:64", direct) < forwarded_note &&
+              text.find("conflicting register interfaces", forwarded_note) < call, text);
       const auto& indirect = row.at("forwarded_callbacks");
       Require(indirect.at("status") == "conflict" && indirect.at("observed_targets") == 2 &&
               indirect.at("projected_targets") == 2 && !indirect.contains("register_projection"), indirect.dump());
@@ -1342,6 +1352,8 @@ void CallbackArguments(const Tools& tools, bool big) {
               shape.at("additional_writes").size() == 2, group.dump());
     } else {
       Require(group.at("status") == "conflict" && !group.contains("register_projection"), group.dump());
+      Require(text.find("conflicting register interfaces", direct) < call &&
+              text.find("on normal return ->") == string::npos, text);
     }
   }
   Check(dispatch, unknown_target, output);

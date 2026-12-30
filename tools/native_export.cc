@@ -1078,6 +1078,50 @@ struct ReadingBody {
   std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> handlers;
 };
 
+void WriteRegisterResult(std::ostream& out, const Json& shape) {
+  out << "reg[" << shape.at("result_register") << "]:" << shape.at("result_bits");
+  if (const auto writes = shape.find("additional_writes"); writes != shape.end()) {
+    out << "; writes";
+    for (const auto& slot : *writes) out << " reg[" << slot.at("register") << "]:" << slot.at("bits");
+  }
+}
+
+// Candidate observations never supply arguments to the actual transfer.
+void WriteCallbackObservation(std::ostream& out, const Json& group, bool forwarded,
+                              std::size_t indentation) {
+  const auto count = group.at("observed_targets").get<std::size_t>();
+  out << std::string(indentation, ' ') << "// " << count << (forwarded ? " forwarded" : " directly supplied")
+      << (count == 1 ? " candidate" : " candidates") << ", not exhaustive";
+  const auto& scope = group.at("origin_scope");
+  if (scope == "entry_prefix") out << ", entry prefix only";
+  if (scope == "isolated_caller_frame") out << ", assuming disjoint stores";
+  if (scope == "isolated_caller_frame" || scope == "preserved_caller_frame" || forwarded)
+    out << ", subject to frame preservation";
+  out << ", assuming ABI returns: ";
+  if (const auto shape = group.find("register_projection"); shape != group.end()) {
+    out << '(';
+    bool first = true;
+    for (const auto& input : shape->at("inputs")) {
+      if (!first) out << ", ";
+      first = false;
+      out << "reg[" << input.at("register") << "]:" << input.at("bits");
+      if (input.value("guest_address", false)) out << " address";
+    }
+    out << ") on normal return -> ";
+    WriteRegisterResult(out, *shape);
+  } else {
+    out << (group.at("status") == "conflict" ? "conflicting" : "incomplete") << " register interfaces";
+  }
+  if (const auto bases = group.find("common_address_uses"); bases != group.end()) {
+    for (const auto& base : *bases) {
+      const bool read = base.at("all_read"), write = base.at("all_write");
+      out << "; all " << (read ? (write ? "read/write" : "read") : write ? "write" : "access")
+          << " via reg[" << base.at("register") << ']';
+    }
+  }
+  out << '\n';
+}
+
 // A normal reading borrows transfer facts from its summary. The nested
 // exception projection has a distinct incoming state and owns its own facts.
 bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
@@ -1085,7 +1129,7 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
                      const Json& transfers, std::string_view text,
                      std::span<const artifact::ReadingInput> origins,
                      std::span<const artifact::ReadingCallPosition> positions,
-                     std::span<const artifact::ReadingStackWrite> writes) {
+                     std::span<const artifact::ReadingStackWrite> writes, const Json* caller = nullptr) {
   std::size_t cursor = 0, first_input = 0;
   StackViews views;
   views.Plan(entries, origins, positions);
@@ -1149,12 +1193,24 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
       std::string declarations;
       const auto state = ReadingState(edge, notes, inputs, uses.Registers(), views,
                                       site.indentation, declarations);
-      if (state.empty() && !uses.Registers()) continue;
+      const bool observed = caller && !local &&
+          (edge.contains("candidate_group") || edge.contains("forwarded_group"));
+      if (state.empty() && !uses.Registers() && !observed) continue;
       if (!cursor && !bind) header(true);
-      if (!declarations.empty()) {
+      if (observed || !declarations.empty()) {
         if (site.statement < cursor || site.statement > site.position ||
             site.indentation > site.position - site.statement) return false;
-        out << text.substr(cursor, site.statement - cursor) << declarations;
+        out << text.substr(cursor, site.statement - cursor);
+        if (observed) {
+          for (const auto* name : {"candidate_group", "forwarded_group"}) {
+            const auto link = edge.find(name);
+            if (link == edge.end()) continue;
+            const auto& group = caller->at(link->get_ref<const std::string&>());
+            if (group.at("byte_offset") != site.call_offset) return false;
+            WriteCallbackObservation(out, group, name == std::string_view("forwarded_group"), site.indentation);
+          }
+        }
+        out << declarations;
         cursor = site.statement;
       }
       out << text.substr(cursor, site.end - cursor);
@@ -1200,15 +1256,8 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
     const auto& shape = target->at(notes.at("entry_interface").get_ref<const std::string&>());
     out << text.substr(cursor, site.position - cursor) << arguments
         << text.substr(site.position, site.end - site.position)
-        << " // on normal return -> reg[" << shape.at("result_register").get<unsigned>()
-        << "]:" << shape.at("result_bits").get<unsigned>();
-    // The state adapter commits these slots as well as the primary
-    // result. They are writes, not extra input arguments or ABI returns.
-    if (const auto writes = shape.find("additional_writes"); writes != shape.end()) {
-      out << "; writes";
-      for (const auto& slot : *writes)
-        out << " reg[" << slot.at("register").get<unsigned>() << "]:" << slot.at("bits").get<unsigned>();
-    }
+        << " // on normal return -> ";
+    WriteRegisterResult(out, shape);
     cursor = site.end;
   }
   if (first_input != origins.size() || !writes.empty()) return false;
@@ -1284,7 +1333,7 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
     }
   }
   if (!WriteProjection(out, entries, reading, mappings, transfers, body.text, body.origins, body.positions,
-                       body.stack_writes)) return false;
+                       body.stack_writes, &caller)) return false;
   if (const auto& handlers = body.handlers) {
     out << (verified_routes
             ? "\n// Separate landing paths. Table offsets verified, unwind state and handler execution unverified.\n"
@@ -1788,6 +1837,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         artifact::CallbackProjections callbacks(functions.size());
         std::vector<artifact::FunctionArgument> function_arguments;
         std::multimap<std::size_t, ReadingBody> waiting;
+        std::vector<ReadingBody> callback_bodies;
         std::map<std::size_t, artifact::CallbackSite> callback_inputs;
         std::map<std::size_t, std::vector<artifact::RecoveryEvidence::CallbackInput>> additional_inputs;
         std::vector<std::size_t> checked_entries;
@@ -2603,7 +2653,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             ReadingBody body{index, std::move(facts.reading), std::move(facts.reading_inputs),
                              std::move(facts.reading_positions), std::move(facts.reading_stack_writes),
                              std::move(facts.candidate_handlers)};
-            if (ready > index) waiting.emplace(ready, std::move(body));
+            if (ready >= functions.size()) return fail("invalid_reading_target");
+            // Only these bodies depend on observations from later callers.
+            if (callback_inputs.contains(index)) callback_bodies.push_back(std::move(body));
+            else if (ready > index) waiting.emplace(ready, std::move(body));
             else if (!WriteReading(*output, entries, body, mappings)) return fail("write_reading_body");
           }
           while (!waiting.empty() && waiting.begin()->first == index) {
@@ -2875,6 +2928,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           DescribeCallbackProjection(item, summary);
           entries.at(receiver)["callback_projection"] = std::move(item);
         }
+        for (const auto& pending : callback_bodies)
+          if (!WriteReading(*output, entries, pending, mappings)) return fail("write_reading_body");
+        callback_bodies.clear();
         if (!std::move(continuations).Finish(backend, checked_entries, emit_checked, published_dispatch))
           return fail("write_checked_return");
         for (const auto& summary : std::move(return_uses).Finish()) {
