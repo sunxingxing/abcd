@@ -11067,15 +11067,15 @@ void TestClosedExitContract() {
   // Binding is not completion. The same external or interposable site
   // must block strict recovery if an independent path can still reach it.
   const auto check_binding = [&](std::initializer_list<std::uint32_t> words,
-                                 std::string_view refusal, std::size_t offset) {
+                                 std::string_view refusal, std::size_t offset, std::uint64_t bias = 0) {
     const auto caller = MemoryCode(words);
     const auto fault = MemoryCode({trap});
     const auto normal = MemoryCode({ret});
     Function entries[]{
-        {VirtualAddress{0x3000}, Evidence::kDefinedFunction, "stop", fault, {}},
-        {VirtualAddress{0x3100}, Evidence::kDefinedFunction, "replaceable", fault, {}},
-        {VirtualAddress{0x3200}, Evidence::kDefinedFunction, "caller", caller, {}},
-        {VirtualAddress{0x3300}, Evidence::kDefinedFunction, "normal", normal, {}}};
+        {VirtualAddress{bias + 0x3000}, Evidence::kDefinedFunction, "stop", fault, {}},
+        {VirtualAddress{bias + 0x3100}, Evidence::kDefinedFunction, "replaceable", fault, {}},
+        {VirtualAddress{bias + 0x3200}, Evidence::kDefinedFunction, "caller", caller, {}},
+        {VirtualAddress{bias + 0x3300}, Evidence::kDefinedFunction, "normal", normal, {}}};
     entries[1].preemptible = true;
     const native::CallIndex calls(entries, native::AddressModel::kFixed, target,
                                    native::detail::Solve<abi::Aapcs64>);
@@ -11083,7 +11083,8 @@ void TestClosedExitContract() {
       RecoveryEvidence report;
       const auto body = calls.Recover(2, nullptr, 0, {}, &report);
       const auto& summary = report.summary;
-      if (refusal == "misaligned_target" || refusal == "unproven_register_target") {
+      if (refusal == "misaligned_target" || refusal == "unproven_register_target" ||
+          refusal == "call_address_overflow") {
         const auto direct = calls.Recover(2);
         CHECK(std::holds_alternative<Failure>(direct));
         CHECK(std::get<Failure>(direct).reason == refusal && std::get<Failure>(direct).offset == offset);
@@ -11103,7 +11104,10 @@ void TestClosedExitContract() {
           CHECK(last.target_register == 8 && report.HasReading() && !report.open_body.empty());
           CHECK(summary.calls.size() == 2 && summary.calls.front().function == 0);
         }
-        if (refusal == "misaligned_target") {
+        if (refusal == "call_address_overflow") {
+          CHECK(!last.address && !last.section_target && !last.target_register && summary.open_control);
+          CHECK(!last.relocation && report.open_body.empty());
+        } else if (refusal == "misaligned_target") {
           CHECK(last.target_register == 8 && !last.address && !last.target_input);
           CHECK(summary.has_return_site && summary.calls.size() == 2);
         } else if (offset == 12 && refusal != "unproven_register_target") {
@@ -11124,6 +11128,17 @@ void TestClosedExitContract() {
                 "unresolved_call_target", 12);
   check_binding({0x94000040u, outside, ret}, "unresolved_call_target", 4);
   check_binding({outside, ret}, "unresolved_call_target", 0);
+  // The PC-relative target falls outside the address domain. A normal
+  // bypass reaches exactly the same word as the closed continuation.
+  constexpr auto backwards_call = 0x96000000u, backwards_tail = 0x16000000u;
+  constexpr auto high = UINT64_MAX - 0x3fffull;
+  check_binding({0x97ffff80u, backwards_call, ret}, {}, 0);
+  check_binding({0x97ffff80u, backwards_tail}, {}, 0);
+  check_binding({choose, 0x97ffff7fu, backwards_call, ret}, "call_address_overflow", 8);
+  check_binding({choose, 0x97ffff7fu, backwards_tail}, "call_address_overflow", 8);
+  check_binding({0x94000040u, backwards_call, ret}, "call_address_overflow", 4);
+  check_binding({0x97ffff80u, outside, ret}, {}, 0, high);
+  check_binding({choose, 0x97ffff7fu, outside, ret}, "call_address_overflow", 8, high);
   constexpr auto stop_address = 0xd2860008u, invoke_x8 = 0xd63f0100u;  // MOV X8,#0x3000 / BLR X8.
   check_binding({stop_address, invoke_x8, ret}, {}, 0);
   check_binding({stop_address, invoke_x8, invoke_x8, ret}, {}, 0);

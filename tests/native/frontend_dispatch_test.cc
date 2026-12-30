@@ -1418,7 +1418,10 @@ void IndirectCalls(const string& cli) {
                               "blr x19\nblr x8\nadr x9,.Lcallee\nblr x9\nbl .Lcallee\nret");
   program += Function("reversed", "adr x8,.Lcallee\nblr x8\nblr x4\nret");
   program += Function("unaligned", "mov x8,#3\nblr x8\nadr x9,.Lcallee\nblr x9\nret");
-  program += Function("terminal", "udf #17");
+  // A same-section label gives the object and linked image the same first
+  // call without an unresolved interposable symbol in the object file.
+  program += Function("terminal", ".Lterminal: udf #17");
+  program += Function("bypass_overflow", "cbz x0,1f\nbl .Lterminal\n1: .inst 0x96000000\nret");
   program += Function("bypass_terminal", "cbz x0,1f\nbl terminal\n1: mov x8,#3\nblr x8\nret");
   program += Function("dependent", "adr x19,.Lcallee\nbl .Lopaque\nmov x8,x19\nblr x8\nret");
   program += Function("opaque_target", ".Lopaque: blr x7\nret");
@@ -1476,7 +1479,7 @@ void IndirectCalls(const string& cli) {
     for (const string image : {"paths.o", "paths"}) {
       const auto output = (big ? "paths-be-" : "paths-le-") + image;
       const auto entries = PartialExport(cli, image, output);
-      Require(entries.size() == 32 + std::size(cases), output + ": unexpected symbol set");
+      Require(entries.size() == 33 + std::size(cases), output + ": unexpected symbol set");
       Require(entries.at("leaf").contains("source"), output + ": missing leaf source");
       const auto conditional = [&](const Json& edge, unsigned reg) {
         Require(edge.at("target_register") == reg && edge.at("target_source") == "indirect" &&
@@ -1544,6 +1547,13 @@ void IndirectCalls(const string& cli) {
                 !calls.at(i).contains("conditional_transfer"), calls.at(i).dump());
       Require(calls.at(4).at("transfer_resolution") == "exact" &&
               calls.at(4).contains("function"), calls.at(4).dump());
+      const auto& overflow = entries.at("bypass_overflow");
+      Require(overflow.at("refused") == "call_address_overflow" && overflow.at("byte_offset") == 8 &&
+              !overflow.contains("source") && !overflow.contains("open_adapter"), overflow.dump());
+      const auto& unbound = overflow.at("call_summary").at("calls").at(1);
+      Require(unbound.at("target_source") == "direct" && unbound.at("transfer_resolution") == "unknown" &&
+              !unbound.contains("target_va") && !unbound.contains("target_offset") &&
+              !unbound.contains("function"), unbound.dump());
       const auto& reversed = entries.at("reversed");
       Require(reversed.at("byte_offset") == 8 && !reversed.contains("source"), reversed.dump());
       local(reversed.at("call_summary").at("calls").at(0), 8);

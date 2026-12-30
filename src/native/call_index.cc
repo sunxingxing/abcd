@@ -968,8 +968,21 @@ bool CallIndex::OwnsEntry(std::size_t index, Location key) const {
   const auto* entry = FindAddress(key);
   return entry && entry->index == index;
 }
-static Failure UnboundTransfer(const Point& point, std::size_t site) {
-  return Failure{point.Word(site) * 4,
+static std::pair<std::uint32_t, std::uint64_t> AddressCoordinates(const artifact::Address& address) {
+  if (const auto* section = std::get_if<artifact::SectionOffset>(&address))
+    return {section->section, section->offset};
+  return {0, std::get<artifact::VirtualAddress>(address).value};
+}
+
+static Failure UnboundTransfer(const Point& point, std::size_t site, std::uint64_t start) {
+  const auto at = point.Word(site) * 4;
+  const auto& op = *point.operation;
+  // Reconstruct the reason only for a demanded edge. Relocations use the
+  // fixup's section and offset, never the instruction's raw displacement.
+  if (point.target == SIZE_MAX && !op.register_target && !op.relocated_call &&
+      !detail::RelativeTarget(start + at, op.displacement))
+    return Failure{at, "call_address_overflow", Stage::kControl};
+  return Failure{at,
                  point.target != SIZE_MAX ? "preemptible_call_target"
                  : point.operation->op == Op::kTailCall ? "external_target"
                                                        : "unresolved_call_target",
@@ -991,11 +1004,8 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow,
   }
   if (flow.calls.empty()) return {};
   const auto& address = functions_[index].start;
-  const auto* section = std::get_if<artifact::SectionOffset>(&address);
-  const auto domain = section ? section->section : 0u;
-  const auto start = section
-                         ? section->offset
-                         : std::get<artifact::VirtualAddress>(address).value;
+  const bool section = std::holds_alternative<artifact::SectionOffset>(address);
+  const auto [domain, start] = AddressCoordinates(address);
   if (!OwnsEntry(index, {domain, start}))
     return Failure{flow.graph[flow.calls.front()].Word(flow.calls.front()) * 4,
                    "unverified_call_address", Stage::kControl};
@@ -1024,10 +1034,7 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow,
       if (!section) return Failure{at, "invalid_call_fixup", Stage::kControl};
       callee = FindAddress({fixup->target.section, fixup->target.offset});
       op.relocated_call = true;
-    } else {
-      const auto destination = detail::RelativeTarget(pc, op.displacement);
-      if (!destination)
-        return Failure{at, "call_address_overflow", Stage::kControl};
+    } else if (const auto destination = detail::RelativeTarget(pc, op.displacement)) {
       callee = FindAddress({domain, *destination});
     }
     point.target = callee && functions_[callee->index].refusal.empty()
@@ -1035,12 +1042,12 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow,
     if (point.target == SIZE_MAX || functions_[point.target].preemptible) {
       // Only a prior ordinary call can remove this dependency. Still
       // validate every fixup and relative address, including later sites.
-      if (!first_unbound || !prior_call) return UnboundTransfer(point, i);
+      if (!first_unbound || !prior_call) return UnboundTransfer(point, i, start);
       if (*first_unbound == SIZE_MAX) *first_unbound = i;
       continue;
     }
     prior_call |= op.op == Op::kCall;
-    op.symbolic_pc = section != nullptr || model_ == AddressModel::kRebased;
+    op.symbolic_pc = section || model_ == AddressModel::kRebased;
     if (op.AuthenticatesTarget() && !op.symbolic_pc)
       op.displacement = std::bit_cast<std::int64_t>(op.value - (pc + 4));
     op.value = op.symbolic_pc ? index : pc + 4;
@@ -2097,10 +2104,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         return failure;
       }
       if (frame.flow.has_register_targets) {
-        const auto* section = std::get_if<artifact::SectionOffset>(&fn.start);
-        const auto start =
-            section ? section->offset
-                    : std::get<artifact::VirtualAddress>(fn.start).value;
+        const auto start = AddressCoordinates(fn.start).second;
         if (std::holds_alternative<std::monostate>(base) ||
             fn.code.size() > UINT64_MAX - start)
           return Failure{0, "unverified_call_address", Stage::kControl};
@@ -2239,7 +2243,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       return UnboundRegisterTarget(point, site, reads, reads.Find(site, RegisterFacts::Purpose::kCallTarget),
                                    evidence, inputs);
     }
-    return UnboundTransfer(point, site);
+    return UnboundTransfer(point, site, AddressCoordinates(functions_[index].start).second);
   };
   std::optional<Failure> route_failure;
   auto reject = [&]() -> Result {
