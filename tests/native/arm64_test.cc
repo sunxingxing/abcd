@@ -381,6 +381,10 @@ void CallViews() {
       return cold.ValidateDispatch(request, body, 3, only_leaf, {}, {&earlier, 1});
     };
     CHECK(publish(*later));
+    // One surviving address can occur anywhere in an unsorted table.
+    const std::size_t observed[]{2, 1, 2, 2};
+    CHECK(cold.ValidateDispatch(request, *later, 3, observed, {}, {&earlier, 1}));
+    CHECK(!cold.ValidateDispatch(request, *later, 3, std::span(observed).last(2), {}, {&earlier, 1}));
     // The same directory is insufficient without a closed proof. Checking
     // must not trigger a solve, including when just one group is missing.
     static thread_local unsigned pending_solves;
@@ -986,6 +990,26 @@ void CallViews() {
   CHECK(visits == 3 && opaque.OnMatch().Opaque() && opaque.Unconditional().Opaque());
   const auto rejected = targets.Evaluate([](auto) { return std::nullopt; });
   CHECK(rejected.Evidence() == Evidence::kCandidates && rejected.OnMatch().Opaque());
+
+  // A checked arm contributes no guarantees. A later stale arm must
+  // invalidate the guard, never disappear into an already empty meet.
+  targets.evidence = Evidence::kCandidates;
+  visits = 0;
+  CHECK(!targets.VerifyGuards([&](auto facts) -> std::optional<ir::CallContract> {
+    if (++visits == 2) return std::nullopt;
+    return facts;
+  }));
+  CHECK(visits == 2);
+  const auto checked = targets.VerifyGuards(identity);
+  CHECK(checked && checked->OnMatch().Opaque());
+  targets.entries = std::span(contracts).subspan(1, 1);
+  const auto one = targets.VerifyGuards(identity);
+  CHECK(one && one->OnMatch().Proves(G::kNoThrow) && one->Unconditional().Opaque());
+  targets.evidence = Evidence::kUnresolved;
+  CHECK(!targets.VerifyGuards(identity));
+  targets.evidence = Evidence::kExhaustive;
+  targets.entries = {};
+  CHECK(!targets.VerifyGuards(identity));
 }
 
 // Export representative words only after their effect assertions ran. The

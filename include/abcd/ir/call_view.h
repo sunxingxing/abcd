@@ -119,13 +119,28 @@ struct CallTargets {
   // necessarily reopens the fallback, even for an exhaustive input set.
   template<class Project>
   constexpr CallAlternatives Evaluate(Project&& project) const {
-    if (evidence == TargetEvidence::kUnresolved) return {{}, evidence};
+    return *Fold<false>(project);
+  }
+
+  // An emitted guard must still justify every arm. Missing evidence
+  // invalidates the whole projection, even after the meet became opaque.
+  template<class Verify>
+  constexpr std::optional<CallAlternatives> VerifyGuards(Verify&& verify) const {
+    if (entries.empty() || evidence == TargetEvidence::kUnresolved) return std::nullopt;
+    return Fold<true>(verify);
+  }
+
+ private:
+  template<bool RequireAll, class Project>
+  constexpr std::optional<CallAlternatives> Fold(Project& project) const {
+    if (evidence == TargetEvidence::kUnresolved) return CallAlternatives{{}, evidence};
     auto scope = evidence;
     CallContract common;
     bool selected = false;
     for (const auto& entry : entries) {
       const std::optional<CallContract> facts = project(entry);
       if (!facts) {
+        if constexpr (RequireAll) return std::nullopt;
         scope = TargetEvidence::kCandidates;
         continue;
       }
@@ -133,7 +148,7 @@ struct CallTargets {
       else common = *facts;
       selected = true;
     }
-    return {common, scope};
+    return CallAlternatives{common, scope};
   }
 };
 

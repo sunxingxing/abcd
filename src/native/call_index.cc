@@ -343,36 +343,37 @@ bool CallIndex::ValidateDispatch(
     if (targets.empty() || ids.empty() || group.offset >= image[caller].code.size()) return false;
     // Forwarding already supplies ordered IDs. Table slots retain physical
     // order and duplicates, so index only that case in lexical scratch.
-    if (!std::ranges::is_sorted(ids)) {
+    if (targets.size() > 1 && !std::ranges::is_sorted(ids)) {
       ordered.assign(ids.begin(), ids.end());
       std::ranges::sort(ordered);
       ids = ordered;
     }
-    ir::CallContract common;
+    const ir::CallTargets<artifact::DispatchTarget> emitted{targets, ir::TargetEvidence::kCandidates};
     const artifact::DispatchTarget* previous = nullptr;
-    for (const auto& arm : targets) {
+    const auto verified = emitted.VerifyGuards([&](const auto& arm) -> std::optional<ir::CallContract> {
       const auto id = arm.function;
-      if (id >= image.size() || id == caller || !std::ranges::binary_search(ids, id) ||
-          (previous && previous->address >= arm.address)) return false;
+      const bool proposed = targets.size() == 1 ? std::ranges::find(ids, id) != ids.end()
+                                                : std::ranges::binary_search(ids, id);
+      if (id >= image.size() || id == caller || !proposed ||
+          (previous && previous->address >= arm.address)) return std::nullopt;
       const auto* address = DispatchEntry(id);
       if (!address || address->value != arm.address ||
           !DispatchDestination(request.tail && group.offset == request.offset, *start,
                                image[caller].code.size(), *address) ||
           arm.checked_return != std::ranges::binary_search(checked, id) ||
-          (arm.checked_return && !std::ranges::binary_search(dependencies, id))) return false;
+          (arm.checked_return && !std::ranges::binary_search(dependencies, id))) return std::nullopt;
       // Re-read only the closed slot. A cold, withdrawn or pending
       // summary cannot be repaired by the proposed arm or a new solve.
       ir::CallContract facts;
       if (!arm.checked_return) {
         facts = summaries_[id].load(std::memory_order_acquire).Contract();
-        if (!facts.Proves(ir::CallGuarantee::kReturnConvention)) return false;
+        if (!facts.Proves(ir::CallGuarantee::kReturnConvention)) return std::nullopt;
       }
-      if (ProjectGuarantees(facts) != arm.on_match) return false;
-      if (previous) common.Intersect(facts);
-      else common = facts;
+      if (ProjectGuarantees(facts) != arm.on_match) return std::nullopt;
       previous = &arm;
-    }
-    return ProjectGuarantees(common) == group.on_match;
+      return facts;
+    });
+    return verified && ProjectGuarantees(verified->OnMatch()) == group.on_match;
   };
   if (!valid(body, candidates, body.targets)) return false;
   for (std::size_t i = 0; i < additional.size(); ++i) {
