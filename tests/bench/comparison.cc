@@ -75,7 +75,7 @@ std::string_view Image(std::string_view& bytes) {
 
 // Decode the existing benchmark stream outside the measured process.
 // A file may contain several failing records or no selected records.
-void CheckAbcFiles(const Result& result, const std::vector<fs::path>& paths) {
+void CheckAbcFiles(const Result& result, const std::vector<fs::path>& paths, bool require_complete) {
   std::string_view diagnostics = result.diagnostics, source = result.source;
   size_t complete = 0, failed = 0, refused = 0, incomplete = 0;
   size_t affected = 0, unselected = 0;
@@ -130,6 +130,7 @@ void CheckAbcFiles(const Result& result, const std::vector<fs::path>& paths) {
   }
   Require(diagnostics.empty() && source.empty() && complete == result.counts[0] &&
           failed + refused + incomplete == result.counts[1], "ABC census mismatch");
+  if (require_complete) Require(!affected && !unselected, "incomplete ABC fixture coverage");
   std::cout << "abc affected_files=" << affected << " no_selected_records=" << unselected
             << " complete_records=" << complete << " program_failures=" << failed
             << " refusals=" << refused << " incomplete=" << incomplete << '\n';
@@ -191,8 +192,18 @@ struct Samples {
   }
 };
 
+std::vector<fs::path> CallFixtures(const fs::path& tests) {
+  std::vector<fs::path> fixtures;
+  for (const auto& dir : fs::directory_iterator(tests / "fixtures/isa")) {
+    if (!dir.is_directory() || dir.path().filename().string().find("call") == string::npos) continue;
+    for (const auto& file : fs::directory_iterator(dir))
+      if (file.path().extension() == ".abc") fixtures.push_back(file.path());
+  }
+  return fixtures;
+}
+
 void Compare(const std::array<string, 2>& versions, string name, std::vector<fs::path> paths,
-             unsigned repetitions) {
+             unsigned repetitions, bool check_workers = false) {
   Require(!paths.empty(), name + " missing inputs");
   std::ranges::sort(paths);
   const auto list = name + ".list";
@@ -209,7 +220,8 @@ void Compare(const std::array<string, 2>& versions, string name, std::vector<fs:
   auto run = [&](unsigned version, int round) {
     const string prefix = name + std::to_string(version);
     const auto output = RunChecked({versions[version], list,
-        round < 0 ? "1" : std::to_string(repetitions), prefix, round < 0 ? "8" : "4"});
+        round < 0 ? "1" : std::to_string(repetitions), prefix,
+        check_workers && version == 0 ? "1" : round < 0 ? "8" : "4"});
     std::istringstream stream(output);
     Result result;
     double wall{}, cpu{};
@@ -234,7 +246,11 @@ void Compare(const std::array<string, 2>& versions, string name, std::vector<fs:
           references[0].diagnostics == references[1].diagnostics, name + " outcome changed");
   if (name == "abc") {
     Require(references[0].source == references[1].source, "ABC source changed");
-    CheckAbcFiles(references[1], paths);
+    CheckAbcFiles(references[1], paths, check_workers);
+    if (check_workers) {
+      std::cout << "ABC 1/8 workers matched source_sha256=" << Digest(references[1].source) << '\n';
+      return;
+    }
   } else {
     CompareBodies(references[0], references[1], paths);
   }
@@ -255,6 +271,13 @@ void Compare(const std::array<string, 2>& versions, string name, std::vector<fs:
 }  // namespace
 
 int main(int argc, char** argv) try {
+  if (argc == 4 && std::string_view(argv[1]) == "--abc-workers") {
+    const auto engine = fs::absolute(argv[2]).string();
+    auto fixtures = CallFixtures(fs::absolute(argv[3]));
+    cli_fixture::Workspace workspace;
+    Compare({engine, engine}, "abc", std::move(fixtures), 1, true);
+    return 0;
+  }
   Require(argc == 5, "expected baseline candidate fixture-builder tests");
   const std::array versions{fs::absolute(argv[1]).string(), fs::absolute(argv[2]).string()};
   const auto builder = fs::absolute(argv[3]).string();
@@ -265,15 +288,10 @@ int main(int argc, char** argv) try {
   fs::create_directory("images");
   for (const auto& app : {"ledger", "routes"})
     RunChecked({builder, "--benchmark-inputs", (tests / "native").string(), "images", app});
-  std::vector<fs::path> images, fixtures;
+  std::vector<fs::path> images;
   for (const auto& image : fs::directory_iterator("images")) images.push_back(image.path());
   Require(images.size() == 20, "incomplete application builds");
-  for (const auto& dir : fs::directory_iterator(tests / "fixtures/isa")) {
-    if (!dir.is_directory() || dir.path().filename().string().find("call") == string::npos) continue;
-    for (const auto& file : fs::directory_iterator(dir))
-      if (file.path().extension() == ".abc") fixtures.push_back(file.path());
-  }
-  Compare(versions, "abc", std::move(fixtures), 3);
+  Compare(versions, "abc", CallFixtures(tests), 3);
   Compare(versions, "elf", std::move(images), 200);
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

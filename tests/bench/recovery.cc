@@ -156,16 +156,16 @@ void Batch(std::vector<Item>& jobs, size_t repeat) {
 int main(int argc, char** argv) try {
   if (argc != 5)
     throw std::runtime_error(
-        "usage: recovery LIST REPETITIONS OUTPUT_PREFIX 4|8");
+        "usage: recovery LIST REPETITIONS OUTPUT_PREFIX 1|4|8");
   size_t repeat{};
   const std::string_view count(argv[2]);
   const auto end = count.data() + count.size();
   const auto parsed = std::from_chars(count.data(), end, repeat);
   const auto threads = std::string_view(argv[4]);
   if (parsed.ec != std::errc{} || parsed.ptr != end || !repeat ||
-      (threads != "4" && threads != "8"))
+      (threads != "1" && threads != "4" && threads != "8"))
     throw std::runtime_error("invalid benchmark configuration");
-  const auto batch = threads == "4" ? Batch<4> : Batch<8>;
+  const auto batch = threads == "1" ? Batch<1> : threads == "4" ? Batch<4> : Batch<8>;
   std::vector<Item> jobs;
   std::ifstream list(argv[1]);
   for (std::string name; getline(list, name);) {

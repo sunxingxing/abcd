@@ -864,6 +864,9 @@ if(ABCD_BUILD_TOOLS)
       add_executable(recovery_comparison_test tests/bench/comparison.cc)
       target_link_libraries(recovery_comparison_test PRIVATE cli_test_fixture OpenSSL::Crypto)
       add_dependencies(recovery_comparison_test recovery_candidate native_application_test)
+      add_test(NAME recovery_abc_workers_test COMMAND recovery_comparison_test
+        --abc-workers $<TARGET_FILE:recovery_candidate> "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+      set_tests_properties(recovery_abc_workers_test PROPERTIES ENVIRONMENT "ABCD_CACHE_DIR=off")
       add_test(NAME recovery_comparison_test COMMAND recovery_comparison_test
         "${ABCD_RECOVERY_BASELINE}" $<TARGET_FILE:recovery_candidate>
         $<TARGET_FILE:native_application_test> "${CMAKE_CURRENT_SOURCE_DIR}/tests")

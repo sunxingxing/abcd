@@ -129,6 +129,70 @@ for (const {Arrow} of [old, now]) {
   }
 }
 
+// The host changes the base constructor to observe identity, multiplicity,
+// abrupt completion and the receiver returned by the derived constructor.
+void CheckCapturedSuper(const NodeEvidence& tools, const fs::path& source, const fs::path& emitted,
+                        unsigned copies) {
+  const auto rows = Observe(tools, source, emitted, R"js(
+for (const fail of [false, true]) {
+  for (const {Arrow} of [old, now]) {
+    const calls = [], token = {}, input = {};
+    Object.setPrototypeOf(Arrow, function(...args) {
+      calls.push([new.target === Arrow, args.length, args.every(x => x === input)]);
+      if (fail) throw token;
+      return token;
+    });
+    try { rows.push([Arrow.length, calls, 'return', new Arrow(input) === token]); }
+    catch (error) { rows.push([Arrow.length, calls, 'throw', error === token]); }
+  }
+}
+)js");
+  Require(rows.size() == 4, "missing captured super observations");
+  for (unsigned i = 0; i < rows.size(); ++i) {
+    const auto calls = Json::array({Json::array({true, copies, true})});
+    Require(rows.at(i) == Json::array({1, calls, i < 2 ? "return" : "throw", true}), rows.dump());
+  }
+}
+
+void CaptureVariants(const NodeEvidence& tools, const Encoder& encoder, const fs::path& abc) {
+  auto invoke = [&](unsigned slot, unsigned count) {
+    native_frame::Code code;
+    encoder.Add(code, "LDLEXVAR_IMM4_IMM4", {0, slot});
+    encoder.Add(code, "STA_V8", {0});
+    encoder.Add(code, "LDLEXVAR_IMM4_IMM4", {0, 2});
+    encoder.Add(code, "MOV_V4_V4", {1, 0});
+    encoder.Add(code, "SUPERCALLARROWRANGE_IMM8_IMM8_V8", {0, count, 2 - count});
+    return code.bytes;
+  };
+  const auto original = Read(abc);
+  const auto pattern = invoke(0, 1);
+  const auto start = original.find(pattern);
+  Require(start != string::npos && original.rfind(pattern) == start, "ambiguous local super invocation");
+  for (unsigned slot : {0u, 1u, 2u}) {
+    auto bytes = original;
+    bytes.replace(start, pattern.size(), invoke(slot, 2));
+    const auto checksum = adler32_z(1, reinterpret_cast<const Bytef*>(bytes.data() + 12), bytes.size() - 12);
+    for (unsigned i = 0; i < 4; ++i) bytes[8 + i] = static_cast<char>(checksum >> (8 * i));
+    const auto name = "capture-" + std::to_string(slot);
+    const auto out = fs::absolute(name);
+    const auto input = fs::absolute(name + ".abc");
+    Write(input, bytes);
+    const auto record = Recover(tools, input, out);
+    if (slot == 0) {
+      Require(record.at("source_status") == 0, record.dump());
+      Write("twice.mjs", "export class Arrow extends Object { constructor(x){ super(x,x); } }");
+      CheckCapturedSuper(tools, "twice.mjs", out / record.at("source").get<string>(), 2);
+    } else {
+      // Neither an uninitialized receiver nor the hidden function slot is an argument.
+      Require(record.at("source_status") != 0, record.dump());
+      const auto& causes = record.at("source_failure").at("causes");
+      Require(std::any_of(causes.begin(), causes.end(), [](const Json& cause) {
+        return cause.at("domain") == "abcd::source::DerivedProjectionError" && cause.at("value") == 1;
+      }), record.dump());
+    }
+  }
+}
+
 constexpr char kCalls[] = R"js(
 function calls(m, fail, names) {
   const trace = [], result = [];
@@ -289,7 +353,7 @@ int main(int argc, char** argv) try {
     const auto out = fs::absolute("export-" + abc.stem().string());
     const auto record = Recover(tools, abc, out);
     const auto stem = source.stem().string();
-    Require(entry.value("complete", true) == (stem != "arrow-refusal"), file);
+    Require(entry.value("complete", true), file);
     if (stem == "arrow-wide-refusal") {
       Require(record.at("source_status") == 0, record.dump());
       const auto emitted = out / record.at("source").get<string>();
@@ -297,12 +361,11 @@ int main(int argc, char** argv) try {
       tools.Record(abc, out, source, 2, {});
       continue;
     }
-    if (!entry.value("complete", true)) {
-      Require(record.at("source_status") != 0, record.dump());
-      const auto& causes = record.at("source_failure").at("causes");
-      Require(std::any_of(causes.begin(), causes.end(), [](const Json& cause) {
-        return cause.at("domain") == "abcd::source::DerivedProjectionError" && cause.at("value") == 1;
-      }), record.dump());
+    if (stem == "arrow-refusal") {
+      Require(record.at("source_status") == 0, record.dump());
+      CheckCapturedSuper(tools, source, out / record.at("source").get<string>(), 1);
+      if (file == "arrow-refusal-default.abc") CaptureVariants(tools, encoder, abc);
+      tools.Record(abc, out, source, 2, {});
       continue;
     }
     const auto count = std::stoi(stem.substr(5, stem.find('-') - 5));

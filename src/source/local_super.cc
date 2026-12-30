@@ -16,15 +16,16 @@ using abc::Opcode;
 // Symbolically execute the two activation records. A new lexical frame is
 // private until it escapes; the only permitted consumer is the local arrow.
 // All non-transport effects must have a corresponding native super event.
-enum class Kind { kUnknown, kConstructor, kReceiver, kArrow, kLiteral, kResult };
+enum class Kind { kUnknown, kConstructor, kReceiver, kArrow, kLiteral, kParameter, kResult };
 struct Value {
   Kind kind = Kind::kUnknown;
+  std::uint32_t ordinal = 0;
   const abc::DecodedInstruction* literal = nullptr;
 };
 struct Invocation {
   const FunctionCreationSite& site;
   std::vector<Value> cells;
-  std::vector<abc::DecodedInstruction> arguments;
+  std::vector<Value> arguments;
   std::optional<abc::DecodedInstruction> uninitialized, initialized;
   bool published = false;
   abc::CodeOffset invoked{};
@@ -36,6 +37,9 @@ struct Invocation {
       if (!frame.function || !frame.this_value) return false;
       slots[frame.function->value] = {Kind::kConstructor};
       slots[frame.this_value->value] = {Kind::kReceiver};
+      // Keep the entry identity even if a local later reuses its register.
+      for (std::uint32_t i = 0; i < frame.parameters; ++i)
+        slots[frame.first_parameter.value + i] = {Kind::kParameter, i};
     }
     Value acc;
     bool called = false;
@@ -72,7 +76,7 @@ struct Invocation {
         if (std::holds_alternative<Accumulator>(*value)) source = acc;
         else if (const auto* reg = std::get_if<abc::RegisterId>(value)) source = slots[reg->value];
         else if (!std::holds_alternative<EmptyArray>(*value) &&
-                 std::holds_alternative<Accumulator>(assign->destination)) source = {Kind::kLiteral, &d};
+                 std::holds_alternative<Accumulator>(assign->destination)) source = {Kind::kLiteral, 0, &d};
         else return false;
         if (const auto* reg = std::get_if<abc::RegisterId>(&assign->destination)) slots[reg->value] = source;
         else acc = source;
@@ -97,7 +101,7 @@ struct Invocation {
         auto& cell = cells[store->address.slot.value];
         if (child) {
           if (called || cell.kind != Kind::kUnknown ||
-              (acc.kind != Kind::kConstructor && acc.kind != Kind::kReceiver)) return false;
+              (acc.kind != Kind::kConstructor && acc.kind != Kind::kReceiver && acc.kind != Kind::kParameter)) return false;
         } else {
           if (!uninitialized || published || cell.kind != Kind::kReceiver || acc.kind != Kind::kResult)
             return false;
@@ -112,8 +116,8 @@ struct Invocation {
             acc.kind != Kind::kConstructor) return false;
         for (std::uint32_t j = 0; j < range->count; ++j) {
           const auto argument = slots[range->first.value + j];
-          if (argument.kind != Kind::kLiteral) return false;
-          arguments.push_back(*argument.literal);
+          if (argument.kind != Kind::kLiteral && argument.kind != Kind::kParameter) return false;
+          arguments.push_back(argument);
         }
         called = true;
         acc = {Kind::kResult};
@@ -162,12 +166,20 @@ struct WorkingBody {
     return Emit(Opcode::kMOV_V16_V16, {static_cast<std::uint8_t>(to), static_cast<std::uint8_t>(to >> 8),
         static_cast<std::uint8_t>(from), static_cast<std::uint8_t>(from >> 8)});
   }
-  bool Lower(const Invocation& call, std::uint16_t receiver) {
+  bool Lower(const Invocation& call, const abc::FrameLayout& frame) {
+    const auto receiver = frame.this_value->value;
     const auto count = static_cast<std::uint16_t>(call.arguments.size());
     // Stage high registers through a low slot, preserving argument zero
     // by filling the range from the end.
     for (std::uint32_t i = count; i > 0; --i) {
-      Put(call.arguments[i - 1]);
+      const auto& argument = call.arguments[i - 1];
+      if (argument.kind == Kind::kParameter) {
+        // Resizing the private scratch range shifts every incoming slot.
+        if (argument.ordinal >= frame.parameters ||
+            !Move(i - 1, frame.first_parameter.value + argument.ordinal)) return false;
+        continue;
+      }
+      Put(*argument.literal);
       if (!Emit(Opcode::kSTA_V8, {0}) || (i > 1 && !Move(i - 1, 0))) return false;
     }
     if (!Emit(Opcode::kWIDE_SUPERCALLTHISRANGE_PREF_IMM16_V8,
@@ -186,7 +198,7 @@ void FunctionContext::ProjectLocalSuper(const corpus::AbcFile& file, const abc::
     const analysis::FunctionCreationSites& sites) {
   if (local_super_ || !ConstructorSite() || ClassContext()->InstanceInitializer() ||
       Callable() != CallableKind::kDerivedConstructor || ModuleDomain() != analysis::ModuleDomain::kOrdinary ||
-      !Frame().function || !Frame().this_value || Frame().parameters || Length()) return;
+      !Frame().function || !Frame().this_value || Frame().parameters != Length()) return;
   const auto creators = sites.FromCreator(Target());
   if (creators.size() != 1) return;
   const auto* site = sites.At(creators.front());
@@ -228,7 +240,7 @@ void FunctionContext::ProjectLocalSuper(const corpus::AbcFile& file, const abc::
   const auto frame = layout(parent, std::max<std::uint32_t>(2, call.arguments.size()));
   if (!frame || !frame->this_value || frame->registers > UINT16_MAX) return;
   WorkingBody lowered{{}, header.profile};
-  if (!lowered.Lower(call, frame->this_value->value)) return;
+  if (!lowered.Lower(call, *frame)) return;
   local_super_ = std::make_shared<LocalSuper>(LocalSuper{*frame, std::move(lowered.body)});
 }
 }  // namespace abcd::source
