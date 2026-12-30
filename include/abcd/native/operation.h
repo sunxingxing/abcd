@@ -1169,6 +1169,9 @@ struct Point {
     });
   }
   bool overlaps_data = false;
+  // The sealed SSA target does not assume register preservation across
+  // any normal resumption. Entry binding is a separate obligation.
+  bool independent_target = false;
   ir::CallContract completion{};
   std::size_t leader = 0;
   // Physical word index for compacted runs. Dense graphs use their index.

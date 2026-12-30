@@ -147,8 +147,12 @@ struct RegisterFacts {
     return At(site, Purpose::kFrameArgument, slot) || At(site, Purpose::kFrameMinimum, slot) ||
            At(site, Purpose::kPossibleFrameArgument, slot);
   }
+  const Read* Find(std::size_t instruction, Purpose purpose, unsigned argument = 0) const;
   std::optional<std::uint64_t> At(std::size_t instruction,
-                                  Purpose purpose, unsigned argument = 0) const;
+                                  Purpose purpose, unsigned argument = 0) const {
+    if (const auto* read = Find(instruction, purpose, argument)) return read->value;
+    return {};
+  }
 };
 struct Flow : FlowStorage<std::vector<Point>> {
   // Only the final, unexecuted supervisor boundary may request a selector.

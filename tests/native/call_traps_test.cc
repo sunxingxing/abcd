@@ -106,6 +106,7 @@ alias_fault:
   program += Function("shared_return", "cbz x0,1f\nbl stop\n1: mov x0,#45\nret");
   program += Function("split_calls", "cbz x0,1f\nbl stop\nbl split_calls\n"
                                      "1: bl breakpoint_stop\nb split_calls");
+  program += Function("indirect_stop", "str x30,[sp,#-16]!\nadr x30,stop\nblr x30\nblr x8\nret");
   return program;
 }
 
@@ -163,11 +164,12 @@ void CheckHost(const Tools& tools, const string& folder, const Json& rows) {
 using u32 = unsigned;
 using u64 = unsigned long long;
 struct RegisterState {
-    u64 x0 = 0, x1 = 64, x2 = 0, x30 = 0, cell = 0;
+    u64 x0 = 0, x1 = 64, x2 = 0, x30 = 0, cell = 0, sp = 80;
     unsigned accesses = 0;
+    bool expect_stack = false;
     template<unsigned Bits> void store_le(u64 p, u64 value, bool stack, bool tagged) {
         static_assert(Bits == 64);
-        if (p != 64 || stack || !tagged || accesses++ != 0) throw 21;
+        if (p != 64 || stack != expect_stack || !tagged || accesses++ != 0) throw 21;
         cell = value;
     }
     template<unsigned Bits> u64 load_le(u64 p, bool stack, bool tagged) {
@@ -185,6 +187,7 @@ struct RegisterState {
   for (const auto& row : rows) host += floating_guest::Source(folder, row) + "\n";
   host += "constexpr u64 link_stop = " + rows.at(11).at("va").dump() + "ull + 4;\n";
   host += "constexpr u64 link_shared = " + rows.at(12).at("va").dump() + "ull + 8;\n";
+  host += "constexpr u64 indirect_link = " + rows.at(14).at("va").dump() + "ull + 12;\n";
   host += "constexpr u64 split = " + rows.at(13).at("va").dump() + "ull;\n";
   host += R"(
 int main() {
@@ -245,6 +248,13 @@ int main() {
     catch (RegisterState::Breakpoint b) {
         if (b.comment != 4660 || s.x30 != split + 16) return 34;
     }
+    s.accesses = 0;
+    s.expect_stack = true;
+    try { function_14(s); return 35; }
+    catch (unsigned imm) {
+        if (imm || s.x30 != indirect_link || s.sp != 64 ||
+            s.cell != split + 16 || s.accesses != 1) return 36;
+    }
 }
 )";
   floating_guest::Write("trap.cc", host);
@@ -265,14 +275,21 @@ void TrapOrder(const Tools& tools, bool big) {
   const auto rows = floating_guest::Export(tools, "trap", folder, 0);
   constexpr std::array names{"choose", "stop", "breakpoint_choose", "breakpoint_stop",
                              "via_stop", "via_two", "via_choice", "return_or_stop", "tail_or_stop",
-                             "write_stop", "write_or_return", "call_stop", "shared_return", "split_calls"};
+                             "write_stop", "write_or_return", "call_stop", "shared_return", "split_calls", "indirect_stop"};
   Require(rows.size() == names.size(), folder + ": " + rows.dump());
   for (std::size_t i = 0; i < names.size(); ++i) {
     const auto& row = rows.at(i);
     Require(row.at("symbol") == names[i] && !row.contains("scalar_projection"), folder + ": " + row.dump());
     const auto& summary = row.at("call_summary");
     const auto& guarantees = summary.at("entry_guarantees");
-    const bool trap_only = i == 1 || (i >= 3 && i <= 6) || i == 9 || i == 11 || i == 13;
+    const bool trap_only = i == 1 || (i >= 3 && i <= 6) || i == 9 || i == 11 || i == 13 || i == 14;
+    if (i == 14) {
+      const auto& calls = summary.at("calls");
+      Require(calls.size() == 1 && calls.at(0).at("target_source") == "indirect" &&
+              calls.at(0).at("target_register") == 30 &&
+              calls.at(0).at("byte_offset") == 8 && calls.at(0).at("function") == 1 &&
+              calls.at(0).at("tail") == false, row.dump());
+    }
     if (i == 13) {
       const auto& calls = summary.at("calls");
       Require(calls.size() == 2 && calls.at(0).at("byte_offset") == 4 &&
@@ -285,6 +302,8 @@ void TrapOrder(const Tools& tools, bool big) {
     }
     if (i == 9 || i == 11)
       Require(guarantees == Json::array({"no_throw", "no_normal_return"}), row.dump());
+    else if (i == 14)
+      Require(guarantees == Json::array({"no_memory_read", "no_throw", "no_normal_return"}), row.dump());
     else if (i == 10)
       Require(guarantees.empty(), row.dump());
     else if (trap_only)
@@ -326,6 +345,17 @@ void TrapOrder(const Tools& tools, bool big) {
                 rows.at(11).at("va").get<std::uint64_t>() + 4, folder + ": incorrect link");
     Require(trace.find("X02=0000000000000011", trace.rfind("PC=")) != string::npos,
             folder + ": missing write before fault");
+  }
+  constexpr Trap indirect{"indirect_stop", "stop", 0, 0, SIGILL};
+  RunChecked({"aarch64-linux-gnu-ld", endian, "-static", "-Ttext=0x400000", "-e", indirect.entry,
+              "-o", indirect.entry, "trap.o"});
+  const auto destination = VerifyInstruction(indirect);
+  for (const auto* cpu : cpus) {
+    TraceFault(emulator, cpu, step, indirect, destination);
+    const auto trace = cli_fixture::Read("fault.trace");
+    const auto link = trace.find("X30=", trace.rfind("PC="));
+    Require(link != string::npos && std::stoull(trace.substr(link + 4), nullptr, 16) ==
+                rows.at(14).at("va").get<std::uint64_t>() + 12, folder + ": incorrect BLR link");
   }
   CheckHost(tools, folder, rows);
   if (!tools.evidence.empty())

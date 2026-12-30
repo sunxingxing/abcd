@@ -489,7 +489,7 @@ std::optional<Failure> DecodeFlow(
   }
   if (failure) return failure;
   const bool deferred = exit_proof == ExitProof::kAfterCallBinding &&
-                        !flow.has_register_targets && !flow.calls.empty();
+                        !flow.has_register_jumps && !flow.has_authenticated_calls && !flow.calls.empty();
   if (!flow.has_exit && !flow.has_register_jumps && !deferred)
     return Failure{0, "no_proven_return", artifact::Stage::kControl};
   return {};

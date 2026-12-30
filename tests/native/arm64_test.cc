@@ -10795,7 +10795,11 @@ void TestClosedExitContract() {
         const auto& last = summary.calls.back();
         CHECK(last.offset == offset && !last.function);
         CHECK(last.preemptible == (refusal == "preemptible_call_target"));
-        if (offset == 12) {
+        if (refusal == "unproven_register_target") {
+          CHECK(last.target_register == 8 && report.HasReading() && !report.open_body.empty());
+          CHECK(summary.calls.size() == 2 && summary.calls.front().function == 0);
+        }
+        if (offset == 12 && refusal != "unproven_register_target") {
           CHECK(summary.calls.size() == 3 && summary.calls[1].offset == 8);
           CHECK(!summary.calls[1].function && report.HasReading() && !report.open_body.empty());
         }
@@ -10813,6 +10817,13 @@ void TestClosedExitContract() {
                 "unresolved_call_target", 12);
   check_binding({0x94000040u, outside, ret}, "unresolved_call_target", 4);
   check_binding({outside, ret}, "unresolved_call_target", 0);
+  constexpr auto stop_address = 0xd2860008u, invoke_x8 = 0xd63f0100u;  // MOV X8,#0x3000 / BLR X8.
+  check_binding({stop_address, invoke_x8, ret}, {}, 0);
+  check_binding({stop_address, invoke_x8, invoke_x8, ret}, {}, 0);
+  check_binding({0x97ffff80u, invoke_x8, ret}, {}, 0);
+  check_binding({choose, 0x97ffff7fu, invoke_x8, ret}, "unproven_register_target", 8);
+  check_binding({0xb4000060u, stop_address, invoke_x8, invoke_x8, ret},
+                "unproven_register_target", 12);
 
   // A direct branch is resolved to a tail after physical discovery.
   // Neither path has a local RET, but the tail can forward a return.

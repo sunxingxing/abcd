@@ -5,6 +5,7 @@
 #include <array>
 #include <bit>
 #include <unordered_map>
+#include <utility>
 
 #include "abcd/artifact/call_binding.h"
 #include "abcd/graph/strong_components.h"
@@ -429,12 +430,30 @@ CallIndex::CallIndex(std::span<const artifact::Function> functions,
 }
 
 namespace {
+Failure UnknownRegisterTarget(const Point& point, std::size_t site, const RegisterFacts& reads,
+                              artifact::RecoveryEvidence* observation, std::uint32_t guard_inputs) {
+  using Purpose = RegisterFacts::Purpose;
+  Failure failure{point.Word(site) * 4, "unproven_register_target", Stage::kControl};
+  const auto reg = static_cast<std::uint8_t>(point.operation->left);
+  if (const auto entry = reads.At(site, Purpose::kEntryTarget)) {
+    failure.call_origin = artifact::IndirectCallOrigin{reg, static_cast<std::uint8_t>(*entry)};
+  } else if (observation && guard_inputs) {
+    auto slot = reads.At(site, Purpose::kFrameCallbackInput);
+    const bool isolated = !slot;
+    if (isolated) slot = reads.At(site, Purpose::kIsolatedFrameCallbackInput);
+    if (slot && *slot < 32 && (guard_inputs & (1u << *slot)))
+      observation->frame_callback_candidate = artifact::FrameCallbackCandidate{
+          failure.offset, {reg, static_cast<std::uint8_t>(*slot)}, isolated};
+  }
+  return failure;
+}
+
 // Calls never add local successors. Once all local edges are known, use
 // the same SSA definitions and solved facts as the ABI stack projection.
 std::optional<Failure> ResolveSealedCalls(Flow& flow,
                                           const Target& target,
                                           CallDomain domain, artifact::RecoveryEvidence* observation,
-                                          std::uint32_t guard_inputs,
+                                          std::uint32_t guard_inputs, bool may_prune,
                                           std::vector<RegisterFacts::Read>& report_only) {
   const bool collect_partial = observation != nullptr;
   const auto& roles = target.roles;
@@ -455,29 +474,23 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
     auto& point = flow.graph[i];
     auto& op = *point.operation;
     if (!op.register_target) continue;
-    auto value = reads.At(i, RegisterFacts::Purpose::kCallTarget);
-    if (!value || *value % 4) {
-      Failure failure{point.Word(i) * 4, value ? "misaligned_target" : "unproven_register_target",
-                      Stage::kControl};
-      if (!value) {
-        if (const auto entry = reads.At(i, RegisterFacts::Purpose::kEntryTarget))
-          failure.call_origin = artifact::IndirectCallOrigin{
-              static_cast<std::uint8_t>(op.left), static_cast<std::uint8_t>(*entry)};
-        else if (domain.project_frame_candidate) {
-          auto slot = reads.At(i, RegisterFacts::Purpose::kFrameCallbackInput);
-          const bool isolated = !slot;
-          if (isolated) slot = reads.At(i, RegisterFacts::Purpose::kIsolatedFrameCallbackInput);
-          if (slot && *slot < 32 && (guard_inputs & (1u << *slot)))
-            observation->frame_callback_candidate = artifact::FrameCallbackCandidate{
-                failure.offset, {static_cast<std::uint8_t>(op.left), static_cast<std::uint8_t>(*slot)},
-                isolated};
-        }
-      }
+    const auto* read = reads.Find(i, RegisterFacts::Purpose::kCallTarget);
+    // An unobserved register never denotes address zero. A closed earlier
+    // invocation may eliminate the site before the binding is consumed.
+    if (!read && may_prune && i != flow.calls.front()) {
+      point.target = SIZE_MAX;
+      continue;
+    }
+    if (!read || read->value % 4) {
+      auto failure = read ? Failure{point.Word(i) * 4, "misaligned_target", Stage::kControl}
+                          : UnknownRegisterTarget(point, i, reads, observation,
+                                                  domain.project_frame_candidate ? guard_inputs : 0);
       if (collect_partial && flow.calls.size() > 1) flow.sealed_reads.emplace(std::move(reads));
       else if (collect_partial && failure.call_origin) report_only = std::move(reads.reads);
       return failure;
     }
-    op.value = *value;
+    op.value = read->value;
+    point.independent_target = read->independent_target;
     point.target = SIZE_MAX;  // Register address available, entry not yet bound.
     point.target_observed = true;
   }
@@ -949,6 +962,10 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow,
         [](const auto& item, auto offset) { return item.offset < offset; });
     const AddressEntry* callee = nullptr;
     if (op.register_target) {
+      if (first_unbound && !point.target_observed) {
+        if (*first_unbound == SIZE_MAX) *first_unbound = i;
+        continue;
+      }
       callee = FindAddress({domain, op.value});
     } else if (fixup != fixups.end() && fixup->offset == at) {
       if (!section) return Failure{at, "invalid_call_fixup", Stage::kControl};
@@ -1445,9 +1462,14 @@ static Result SolveClosedCalls(CallFrame& frame, const Target& target, CallIndex
   const auto live = frame.frontier ? std::move(frame.frontier->walk.reached)
                                    : NormalClosure(flow, [](auto mark) { mark(0); });
   // An already consumed dependency must still have a reachable consumer.
-  for (auto site : frame.Visited())
+  for (auto site : frame.Visited()) {
+    const auto& point = flow.graph[site];
     if (!live[site])
-      return Failure{flow.graph[site].Word(site) * 4, "unreachable_call_dependency", Stage::kControl};
+      return Failure{point.Word(site) * 4, "unreachable_call_dependency", Stage::kControl};
+    if (point.operation->register_target &&
+        (!flow.BoundRegisterCall(point) || !point.independent_target))
+      return Failure{point.Word(site) * 4, "unproven_register_target", Stage::kControl};
+  }
 
   PhaseArena scratch;
   std::pmr::vector<std::pair<std::size_t, Operation>> retired(&scratch);
@@ -1479,11 +1501,15 @@ static Result SolveClosedCalls(CallFrame& frame, const Target& target, CallIndex
   flow.has_exit = true;  // At least one reachable call has no normal completion.
   flow.instructions -= retired.size();
   if (frame.frontier) flow.calls.swap(frame.frontier->sites);
+  // Target identity is monotone under edge removal. Argument origins,
+  // reloads and frame proofs belong to the old projection, however.
+  auto prior_reads = std::exchange(flow.sealed_reads, std::nullopt);
   auto result = solve(flow, target, frame.effects);
   if (std::holds_alternative<Failure>(result)) {
     if (frame.frontier) flow.calls.swap(frame.frontier->sites);
     for (auto& [site, op] : retired) flow.graph[site].operation.emplace(std::move(op));
     for (auto [site, id] : renamed) flow.graph[site].leader = id;
+    flow.sealed_reads = std::move(prior_reads);
     flow.has_exit = had_exit;
     flow.instructions += retired.size();
     flow.leaders = leaders;
@@ -1931,6 +1957,14 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   auto at = [&](std::size_t slot) -> CallFrame& {
     return slot ? frames[slot - 1] : root;
   };
+  const auto may_prune = [&](const CallFrame& frame) {
+    const auto& flow = frame.flow;
+    const auto& fn = functions_[frame.id];
+    return !return_checks && !fn.exceptions && !fn.fragmented_instructions &&
+           !flow.has_register_jumps && !flow.has_authenticated_calls &&
+           (!flow.has_register_targets || model_ == AddressModel::kFixed) &&
+           !flow.boundaries.environment_transfer && !flow.boundaries.other_exit;
+  };
   auto enter = [&](CallFrame& frame) -> std::optional<Failure> {
     const auto id = frame.id;
     auto& fn = functions_[id];
@@ -2023,7 +2057,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         const auto failure = sealed
             ? ResolveSealedCalls(frame.flow, target_,
                                  {start, std::holds_alternative<artifact::VirtualAddress>(base)},
-                                 observing ? evidence : nullptr, guard_inputs, report_only)
+                                 observing ? evidence : nullptr, guard_inputs, may_prune(frame), report_only)
             : detail::ProveRegisterTargets(frame.flow, start, base, fn.code, target_);
         if (failure) {
           if (observing)
@@ -2034,11 +2068,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         }
       }
     }
-    const auto& flow = frame.flow;
-    const bool may_prune = !return_checks && !fn.exceptions && !fn.fragmented_instructions &&
-        !flow.has_register_targets && !flow.sealed_reads &&
-        !flow.boundaries.environment_transfer && !flow.boundaries.other_exit;
-    const auto resolution = Resolve(id, frame.flow, false, may_prune ? &frame.first_unbound : nullptr);
+    const auto resolution = Resolve(id, frame.flow, false,
+                                    may_prune(frame) ? &frame.first_unbound : nullptr);
     if (resolution) {
       if (evidence && &frame == &root && !fn.fragmented_instructions)
         evidence->summary = rejected_summary();
@@ -2148,6 +2179,12 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     const auto& record = proofs_->Get(id);
     return {record.abi, &record};
   };
+  const auto unbound_root = [&](std::size_t site) {
+    const auto& point = root.flow.graph[site];
+    if (point.operation->register_target && !point.target_observed && root.flow.sealed_reads)
+      return UnknownRegisterTarget(point, site, *root.flow.sealed_reads, evidence, inputs);
+    return UnboundTransfer(point, site);
+  };
   std::optional<Failure> route_failure;
   auto reject = [&]() -> Result {
     const bool projected = root.terminal_calls;
@@ -2161,7 +2198,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     // With no closed projection the original binding failure still
     // governs. Never forward argument facts through an unbound site.
     if (!projected && root.first_unbound != SIZE_MAX)
-      return UnboundTransfer(root.flow.graph[root.first_unbound], root.first_unbound);
+      return unbound_root(root.first_unbound);
     // The root was decoded and its direct destinations were resolved,
     // but a child prevented the ABI walk. Project the actual argument
     // definitions on this same graph. No speculative value enters a proof.
@@ -2288,7 +2325,9 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     const auto& op = *caller.flow.graph[site].operation;
     const auto& fn = functions_[caller.id];
     const auto& exits = caller.flow.boundaries;
-    if (!op.PlainDirectCall() || fn.exceptions ||
+    const auto& point = caller.flow.graph[site];
+    const bool sealed_target = point.independent_target && caller.flow.BoundRegisterCall(point);
+    if ((!op.PlainDirectCall() && !sealed_target) || fn.exceptions ||
         fn.fragmented_instructions || exits.environment_transfer || exits.other_exit ||
         caller.effects.return_checks || !contract.Proves(ir::CallGuarantee::kNoNormalReturn))
       return false;
@@ -2297,7 +2336,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     caller.effects.private_writes &= contract.Proves(ir::CallGuarantee::kNoMemoryWrite);
     caller.effects.callee_preserved_writes = UINT32_MAX;
     if (op.op == Op::kCall) {
-      if (caller.flow.sealed_reads || caller.flow.has_register_targets) return false;
+      if (!may_prune(caller)) return false;
       caller.flow.graph[site].completion.Establish(ir::CallGuarantee::kNoNormalReturn);
       caller.terminal_calls = true;
     } else {
@@ -2313,7 +2352,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       const auto& point = frame.flow.graph[site];
       const auto id = point.target;
       if (frame.first_unbound != SIZE_MAX && (id == SIZE_MAX || functions_[id].preemptible)) {
-        if (!current) route_failure = UnboundTransfer(point, site);
+        if (!current) route_failure = unbound_root(site);
         return {Step::kReject};
       }
       frame.returning_tails += point.operation->op == Op::kTailCall;
@@ -2600,9 +2639,16 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
                    (LocalPath(op.op) != ir::NormalPath::kTerminal || op.PlainReturn());
           });
     }
-    if (!functions_[index].fragmented_instructions)
-      evidence->summary = refused ? rejected_summary()
-                                  : DescribeCalls(index, root.flow, CallResolution::kBound);
+    if (!functions_[index].fragmented_instructions) {
+      const auto* failure = std::get_if<Failure>(&*output);
+      if (failure && failure->reason == "unproven_register_target" &&
+          root.first_unbound != SIZE_MAX && root.flow.sealed_reads)
+        evidence->summary = DescribeCalls(index, root.flow, CallResolution::kPartial, evidence,
+                                         failure->offset, inputs, report_only);
+      else
+        evidence->summary = refused ? rejected_summary()
+                                    : DescribeCalls(index, root.flow, CallResolution::kBound);
+    }
     if (!refused && evidence->summary.decoded)
       evidence->summary.entry_guarantees = ProjectGuarantees(entry_contract);
     if (refused && (!evidence->summary.calls.empty() ||

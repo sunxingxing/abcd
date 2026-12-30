@@ -6332,7 +6332,7 @@ std::optional<ScalarReads> DescribeScalarReads(const Operation& op,
   return reads;
 }
 
-std::optional<std::uint64_t> RegisterFacts::At(std::size_t instruction,
+const RegisterFacts::Read* RegisterFacts::Find(std::size_t instruction,
                                                Purpose purpose, unsigned argument) const {
   const auto found = std::lower_bound(reads.begin(), reads.end(), instruction,
                                       [](const Read& read, std::size_t index) {
@@ -6349,7 +6349,7 @@ std::optional<std::uint64_t> RegisterFacts::At(std::size_t instruction,
           purpose != Purpose::kEnvironmentInput && purpose != Purpose::kStopConstant &&
           purpose != Purpose::kForwardedConstant) ||
          it->argument == argument))
-      return it->value;
-  return {};
+      return &*it;
+  return nullptr;
 }
 }  // namespace abcd::native
