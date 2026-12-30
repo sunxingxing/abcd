@@ -4573,6 +4573,13 @@ native::Result Render(const native::StructuredFunction& function) {
            Constant(o.value, 32) + ");\n");
       continue;
     }
+    if (open && plan.open_call_base && o.op == Op::kRegionExit && o.register_target) {
+      const auto pc = state_checks.RegisterExit(i);
+      if (!pc) return Failure{i * 4, "unverified_register_exit", artifact::Stage::kRender};
+      emit("  {\n    const u64 target = " + Reg(o.left, 64) + ";\n    return env.before_jump(s, " +
+           OpenAddress(*pc, rebased) + ", target);\n  }\n");
+      continue;
+    }
     if (range_exit && o.op == Op::kRegionExit) {
       const auto end_pc = state_checks.RangeExit(i);
       if (!end_pc) return Failure{i * 4, "unverified_range_exit", artifact::Stage::kRender};

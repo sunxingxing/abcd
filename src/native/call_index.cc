@@ -1872,10 +1872,11 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   const bool services = summary.reading_environment_boundary;
   const bool prefix = summary.reading_omits_handlers;
   const bool range = summary.incomplete_continuation;
+  const bool jumps = !evidence.reading_jumps.empty();
   const bool eligible = range && !services && !summary.calls.empty() && !summary.calls.back().tail &&
       functions_[index].code.size() >= 4 && summary.calls.back().offset == functions_[index].code.size() - 4;
-  const bool restricted = (range ? eligible : services || prefix) && !evidence.reading_window &&
-      evidence.reading_jumps.empty() && evidence.reading_stops.empty() &&
+  const bool restricted = (range ? eligible : services || prefix || jumps) &&
+      !(jumps && services) && !evidence.reading_window && evidence.reading_stops.empty() &&
       !flow.has_register_jumps;
   if (!summary.calls.empty() && (!summary.open_control || restricted) &&
       (model_ == AddressModel::kFixed || (rebased && !functions_[index].fragmented_instructions))) {
@@ -1890,6 +1891,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
     if (auto* source = std::get_if<Source>(&adapter);
         source && (!restricted || (control_verified && services == (open.paths.supervisor_sites != 0) &&
             range == (open.paths.range_bytes != 0) &&
+            open.paths.register_exits == evidence.reading_jumps.size() &&
             !open.paths.terminal_supervisor && open.paths.interaction_closed &&
             open.requests_verified && open.completions_verified &&
             open.resume != artifact::OpenResumeProof::kUnverified))) {
@@ -1906,7 +1908,13 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
         evidence.verification.open_entry = open.entry;
         evidence.verification.open_paths = open.paths;
         evidence.verification.open_completions_verified =
-            open.completions_verified && !range && !functions_[index].exceptions;
+            open.completions_verified && !range && !jumps && !functions_[index].exceptions;
+        for (auto& jump : evidence.reading_jumps) {
+          const auto site = jump.offset / 4;
+          const auto& point = flow.graph[site];
+          jump.witnessed_offset = point.Word(site) * 4;
+          jump.witnessed_register = point.operation->left;
+        }
         evidence.verification.open_unwind_prefix = prefix && open.completions_verified;
         evidence.verification.open_resume = open.resume;
       }

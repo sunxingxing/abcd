@@ -752,17 +752,30 @@ class OpenStateChecks {
     steps_[site].boundary = native::OpenStep::Boundary::kTrap;
     return TrapEvent{*base_ + site * 4, word};
   }
+  // Stop before transferring control. A BR has no link write or ABI
+  // contract. No alignment or destination check is moved before the cut.
+  std::optional<std::uint64_t> RegisterExit(std::size_t site) {
+    if (!UnseenInstruction(site)) return {};
+    const auto& op = *graph_[site].operation;
+    if (op.op != native::Op::kRegionExit || !op.register_target || op.immediate ||
+        op.left >= kRegisters.zero || Word(site) != (0xd61f0000u | (op.left << 5)) ||
+        !order_.Consume(site)) return {};
+    MarkLocal(site, false);
+    steps_[site].boundary = native::OpenStep::Boundary::kEnvironment;
+    evidence_.terminal |= evidence_.words == site + 1;
+    return *base_ + site * 4;
+  }
   struct SupervisorEvent { std::uint64_t pc; unsigned immediate; bool local_successor; };
   std::optional<SupervisorEvent> Supervisor(std::size_t site) {
     if (!UnseenInstruction(site) || site >= (UINT64_MAX - *base_) / 4) return {};
     const auto& op = *graph_[site].operation;
     const bool last = site + 1 == graph_.size();
-    if (op.op != (last ? native::Op::kRegionExit : native::Op::kSupervisorCall) ||
+    if (op.register_target || op.op != (last ? native::Op::kRegionExit : native::Op::kSupervisorCall) ||
         op.value > 0xffff || Word(site) != (0xd4000001u | (op.value << 5)) ||
         (!last && (!graph_[site + 1].operation || graph_[site + 1].Word(site + 1) != site + 1)) ||
         !order_.Consume(site)) return {};
     MarkLocal(site, false);
-    steps_[site].boundary = native::OpenStep::Boundary::kSupervisor;
+    steps_[site].boundary = native::OpenStep::Boundary::kEnvironment;
     return SupervisorEvent{*base_ + site * 4, static_cast<unsigned>(op.value), !last};
   }
   artifact::OpenEntryEvidence Evidence() const {

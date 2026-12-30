@@ -2436,6 +2436,25 @@ void TestOpenControlReplay() {
   }
   {
     // A request must match the actual SVC word, immediate and successor.
+    // Neither a service nor a BLR can stand in for a BR to the same register.
+    const std::uint8_t branch[]{0xe0, 0x00, 0x1f, 0xd6};
+    const std::uint8_t invoke[]{0xe0, 0x00, 0x3f, 0xd6};
+    std::array<native::Point, 1> graph;
+    auto& op = graph[0].operation.emplace(Op::kRegionExit);
+    op.register_target = true;
+    op.left = 7;
+    CHECK(!arm64::OpenStateChecks(invoke, graph, 0).RegisterExit(0));
+    arm64::OpenStateChecks proof(branch, graph, 0x1000);
+    op.left = 8;
+    CHECK(!proof.RegisterExit(0));
+    op.left = 7;
+    CHECK(!proof.Supervisor(0));
+    CHECK(proof.RegisterExit(0) == 0x1000 && !proof.RegisterExit(0));
+    const auto paths = std::move(proof).Finish();
+    CHECK(paths.register_exits == 1 && !paths.requests && !paths.tails && !paths.supervisor_sites);
+    CHECK(!paths.CoversLeaf());
+  }
+  {
     // Only the final word can be projected as an out-of-extent handoff.
     const std::uint8_t code[]{0x21, 0, 0, 0xd4, 0xe1, 0xff, 0x1f, 0xd4};
     std::array<native::Point, 2> graph;
@@ -2606,7 +2625,7 @@ void TestOpenControlReplay() {
       const native::Operation request{op, 32};
       Step witness{};
       CHECK(!witness.MatchesBoundary(request));
-      witness.boundary = Step::Boundary::kSupervisor;
+      witness.boundary = Step::Boundary::kEnvironment;
       CHECK(witness.MatchesBoundary(request) == (op == Op::kSupervisorCall));
     }
     CHECK(!revoked.ordered_fault_steps && !revoked.store_prefixes);

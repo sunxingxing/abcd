@@ -2031,17 +2031,19 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               {"strict", facts.verification.closed}};
           if (facts.verification.refusal)
             row["semantic_verification"]["refusal"] = facts.verification.refusal->reason;
-          if (open.unwind_prefix || open.range_prefix) {
+          if (open.unwind_prefix || open.range_prefix || open.jump_prefix) {
             // The normal projection stops before local handler selection.
             // Do not enroll this artifact in dispatch or modular coverage.
-            const auto path = id + (open.range_prefix ? ".range-prefix.inc" : ".unwind-prefix.inc");
+            const auto path = id + (open.range_prefix ? ".range-prefix.inc" :
+                                    open.jump_prefix ? ".jump-prefix.inc" : ".unwind-prefix.inc");
             if (!Write(*output / path,
                        "// Normal prefix only. Stop on throw or fault before local unwinding.\n"
                        "// void prefix(RegisterState& s, Environment& env), shared state.\n"
                        "// Explicit destinations required. Redirect hands off and exits.\n" +
                        facts.open_body)) return fail("write_unwind_prefix");
             const auto& paths = facts.verification.open_paths;
-            auto& prefix = row["semantic_verification"][open.range_prefix ? "range_prefix" : "unwind_prefix"];
+            auto& prefix = row["semantic_verification"][open.range_prefix ? "range_prefix" :
+                                                       open.jump_prefix ? "jump_prefix" : "unwind_prefix"];
             prefix = {{"path", path}, {"scope", "until_first_abrupt_completion_or_handoff"},
                       {"requires", {"equal_entry_state", "faithful_local_primitives",
                                     "same_dynamic_replies_and_effects", "stop_before_local_unwind"}},
@@ -2049,6 +2051,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                       {"ordered_memory_steps", paths.ordered_fault_steps},
                       {"handlers_verified", false}, {"global_dispatch", false},
                       {"address_model", open.maximum_bias ? "rebased" : "fixed"}};
+            if (open.jump_prefix) {
+              prefix["requires"].push_back("stop_before_register_jump");
+              prefix["register_exits"] = paths.register_exits;
+            }
             if (open.range_prefix) {
               prefix["resume_offset"] = paths.range_bytes;
               prefix["requires"].push_back("redirect_on_extent_end");
@@ -2065,7 +2071,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               prefix["requires"].push_back("same_loaded_instance_and_valid_bias");
             }
           } else if (!facts.open_body.empty() && !facts.verification.open_unwind_prefix &&
-                     !summary.incomplete_continuation) {
+                     !summary.incomplete_continuation && !facts.verification.open_paths.register_exits) {
             const auto path = id + ".open.inc";
             const bool rebased = facts.verification.open_image_relative;
             const auto image_contract = rebased ? "same_image_and_valid_load_bias" : "fixed_image";

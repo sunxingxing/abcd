@@ -394,7 +394,7 @@ void DirectCalls() {
   boundary({kNop, kNop}, 0);
   boundary({0xb4000040, word}, 1, "external_target");  // separate taken and resume exits
   boundary({0xb4000040, 0x14000002, 0xffffffff, word}, 0);  // invalid sibling
-  enum class Scope { kNone, kUnwindPrefix, kServiceAdapter };
+  enum class Scope { kNone, kUnwindPrefix, kServiceAdapter, kJumpPrefix };
   auto prefix = [&](std::initializer_list<unsigned> words, bool handlers = false,
                     Scope expected = Scope::kNone) {
     const auto bytes = Code(words);
@@ -412,6 +412,18 @@ void DirectCalls() {
     const auto relation = facts.VisitCalls([](const auto&) {});
     CHECK(!relation.dispatch && !relation.CanChain());
     CHECK(relation.unwind_prefix == (expected == Scope::kUnwindPrefix));
+    CHECK(relation.jump_prefix == (expected == Scope::kJumpPrefix));
+    if (relation.jump_prefix) {
+      CHECK(facts.open_body.find("env.before_jump(s, ") != std::string::npos);
+      CHECK(relation.range_prefix == facts.summary.incomplete_continuation);
+      CHECK(!facts.verification.open_completions_verified);
+      auto changed = facts;
+      ++changed.reading_jumps.front().target_register;
+      CHECK(!changed.VisitCalls([](const auto&) {}).jump_prefix);
+      changed = facts;
+      changed.reading_jumps.clear();
+      CHECK(!changed.VisitCalls([](const auto&) {}).jump_prefix);
+    }
     CHECK(relation.normal == (expected == Scope::kServiceAdapter));
     CHECK(relation.modular == (expected == Scope::kServiceAdapter));
     CHECK(relation.terminal_faults == (expected == Scope::kServiceAdapter));
@@ -602,7 +614,7 @@ void DirectCalls() {
   CHECK(split.reading_jumps[1].offset == 12 && split.reading_jumps[1].target_register == 8);
   CHECK(split.reading.find("s.incomplete_before(4)") != std::string::npos);
   CHECK(split.reading.find("s.incomplete_before(12)") != std::string::npos);
-  const auto mixed = prefix({0xb4000040, jump7, word});
+  const auto mixed = prefix({0xb4000040, jump7, word}, false, Scope::kJumpPrefix);
   CHECK(mixed.reading_jumps.size() == 1 && mixed.summary.incomplete_continuation);
   CHECK(mixed.summary.calls.size() == 1 && !mixed.summary.calls.front().tail);
   CHECK(mixed.reading.find("s.incomplete_before(4)") != std::string::npos);
@@ -611,13 +623,19 @@ void DirectCalls() {
   // The ordinary path is independently readable. No proof can escape
   // through a local response or a guessed landing pad.
   CHECK(!mixed.summary.reading_omits_handlers);
-  const auto protected_mixed = prefix({0xb4000040, jump7, word}, true);
+  const auto protected_mixed = prefix({0xb4000040, jump7, word}, true, Scope::kJumpPrefix);
   CHECK(protected_mixed.summary.reading_omits_handlers && protected_mixed.summary.open_control);
   CHECK(protected_mixed.reading == mixed.reading && !protected_mixed.reading.empty());
-  CHECK(!protected_mixed.verification.open_control_verified &&
-        !protected_mixed.verification.open_requests_verified &&
+  CHECK(protected_mixed.verification.open_control_verified &&
+        protected_mixed.verification.open_requests_verified &&
         !protected_mixed.verification.open_completions_verified);
-  const auto protected_jump = prefix({0xd63f0060, jump7}, true);
+  const auto protected_jump = prefix({0xd63f0060, jump7}, true, Scope::kJumpPrefix);
+  const auto split_jump = prefix({0xd63f0060, 0xb4000040, jump7, jump8}, false, Scope::kJumpPrefix);
+  CHECK(split_jump.verification.open_paths.register_exits == 2);
+  CHECK(split_jump.verification.open_paths.requests == 1);
+  auto duplicate = split_jump;
+  duplicate.reading_jumps.back() = duplicate.reading_jumps.front();
+  CHECK(!duplicate.VisitCalls([](const auto&) {}).jump_prefix);
   CHECK(protected_jump.summary.reading_omits_handlers && protected_jump.summary.open_control);
   CHECK(protected_jump.reading_jumps.size() == 1 && protected_jump.summary.calls.size() == 1);
   CHECK(protected_jump.reading.find("normal_return_of(") <

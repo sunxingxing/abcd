@@ -6235,6 +6235,69 @@ void OverlappingEntryWindows(const string& cli) {
   }
 }
 
+void RegisterHandoffs(const string& cli, const string& compiler) {
+  Assemble("handoffs", Function("after_call", "blr x30\ncbz x0,1f\nbr x7\n1: br x8") +
+                       Function("mixed_exit", "cbz x0,2f\nbr x7\n2: blr x30"));
+  RunChecked({"aarch64-linux-gnu-ld", "-shared", "handoffs.o", "-o", "handoffs.so"});
+  const auto entries = PartialExport(cli, "handoffs.so", "handoffs-out");
+  const auto& split = entries.at("after_call");
+  const auto& mixed = entries.at("mixed_exit");
+  auto body = [](const Json& row, const char* scope, unsigned exits) {
+    const auto& proof = row.at("semantic_verification").at(scope);
+    Require(!row.contains("source") && !row.contains("open_adapter") &&
+            proof.at("register_exits") == exits && proof.at("requests") == 1 &&
+            proof.at("global_dispatch") == false, row.dump());
+    return Read(fs::path("handoffs-out") / proof.at("path").get<string>());
+  };
+  Write("handoffs.cc", "#include <cstdint>\nusing u64 = std::uint64_t;\n"
+        "constexpr u64 split = " + split.at("va").dump() + "ull, mixed = " +
+        mixed.at("va").dump() + R"cpp(ull;
+struct State { u64 x0=0, x7=7, x8=8, x30=39; };
+struct Env {
+  unsigned mode, calls=0, jumps=0, redirects=0;
+  u64 image_load_bias() { return 0x100000000ull; }
+  struct Reply { bool resumed; u64 destination; };
+  Reply call_with_resume(State& s, u64 pc, u64 target) {
+    if (++calls!=1 || target!=39 || s.x30!=pc+4 ||
+        pc!=image_load_bias()+(mode==5?mixed+8:split)) throw 1;
+    s.x0=mode; s.x7=71; s.x8=81; s.x30=91;
+    if (mode==3) throw 2;
+    return {mode!=2,mode==6?99:pc+4};
+  }
+  void before_jump(State& s,u64 pc,u64 target) {
+    if (++jumps!=1 || pc!=image_load_bias()+(mode==4?mixed+4:split+(mode?8:12)) ||
+        target!=(mode==4?7:mode?71:81) || s.x30!=(mode==4?39:91)) throw 3;
+  }
+  void redirect(State& s,u64 pc,u64 target) {
+    if (++redirects!=1 || s.x30!=91 || target!=(mode==6?99:pc+4)) throw 4;
+  }
+};
+void run(State& s, Env& env) {
+)cpp" + body(split, "jump_prefix", 2) + R"cpp(
+}
+void other(State& s, Env& env) {
+)cpp" + body(mixed, "range_prefix", 1) + R"cpp(
+}
+int main() {
+  for (unsigned mode=0;mode<7;++mode) {
+    State s; Env env{mode};
+    s.x0=mode==4;
+    try {
+      if (mode==4 || mode==5) other(s,env); else run(s,env);
+      if (mode==3) return 1;
+    } catch (int error) {
+      if (mode!=3 || error!=2) return 2;
+    }
+    if (env.calls!=(mode!=4) || env.jumps!=(mode<2 || mode==4) ||
+        env.redirects!=(mode>=5)) return 3;
+  }
+}
+)cpp");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "handoffs.cc", "-o", "handoffs-host.o"});
+  RunChecked({compiler, "handoffs-host.o", "-o", "execute-handoffs"});
+  RunChecked({"./execute-handoffs"});
+}
+
 void IncompleteEntryRegions(const string& cli, const string& compiler) {
   for (bool big : {false, true}) {
     const string stem = big ? "regions_be" : "regions_le";
@@ -6752,6 +6815,7 @@ int main(int argc, char** argv) try {
   RecordOptions(cli);
   VariantCallingConvention(cli);
   OverlappingEntryWindows(cli);
+  RegisterHandoffs(cli, argv[2]);
   IncompleteEntryRegions(cli, argv[2]);
   SupervisorRegions(cli, argv[2]);
   DynamicNames(cli);

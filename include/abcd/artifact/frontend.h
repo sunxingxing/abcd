@@ -816,17 +816,19 @@ struct OpenPathEvidence {
   // Physical extent ending at a verified ordinary call. The synthetic
   // handoff has no instruction slot and contributes no matched step.
   std::size_t range_bytes = 0;
+  std::size_t register_exits = 0;
   std::size_t supervisor_sites = 0;
   // A loop need not have any local return. Do not infer termination.
   bool Covers(std::size_t sites) const {
     return reachable && matched == reachable && sites && requests == sites &&
            tails <= requests && requests <= matched && returns <= matched - requests &&
-           supervisor_sites <= matched - requests - returns;
+           supervisor_sites <= matched - requests - returns &&
+           register_exits <= matched - requests - returns - supervisor_sites;
   }
   // A leaf can expose non-ABI state. Require a witnessed exit and a
   // complete local relation, without importing any callee guarantees.
   bool CoversLeaf() const {
-    return leaf_interactions_closed && reachable && matched == reachable && !requests && !tails &&
+    return !register_exits && leaf_interactions_closed && reachable && matched == reachable && !requests && !tails &&
            (returns || terminal_supervisor) && returns <= matched && supervisor_sites <= matched - returns &&
            (!terminal_supervisor || supervisor_sites) &&
            !unresolved_local_exits && ordered_fault_steps == memory_steps;
@@ -960,6 +962,10 @@ struct RecoveryEvidence {
   struct JumpBoundary {
     std::size_t offset;
     unsigned target_register;
+    // Only the executable projection binds these fields. The reading
+    // alone cannot authorize a jump or identify a callee.
+    unsigned witnessed_register = ~0u;
+    std::size_t witnessed_offset = ~std::size_t{};
   };
   std::vector<JumpBoundary> reading_jumps;
   struct InstructionBoundary {
@@ -999,6 +1005,7 @@ struct RecoveryEvidence {
     bool terminal_faults = false;
     bool unwind_prefix = false;
     bool range_prefix = false;
+    bool jump_prefix = false;
     bool dispatch = false;
     // Relative to equal entry states, common local primitives and a
     // shared environment. Never an unconditional ABI guarantee.
@@ -1046,29 +1053,40 @@ struct RecoveryEvidence {
     const bool fixed = !verification.open_image_relative && !binding;
     const bool prefix = verification.open_unwind_prefix;
     const bool range = paths.range_bytes != 0;
-    const bool restricted = services || prefix || range;
+    const bool jumps = paths.register_exits != 0;
+    const bool restricted = services || prefix || range || jumps;
+    if (paths.register_exits != reading_jumps.size() || (jumps && services)) return result;
+    const JumpBoundary* prior_jump = nullptr;
+    for (const auto& jump : reading_jumps) {
+      if ((prior_jump && prior_jump->offset >= jump.offset) ||
+          (bound && (jump.offset >= binding->bytes || jump.offset % binding->stride)) ||
+          jump.offset != jump.witnessed_offset || jump.target_register != jump.witnessed_register)
+        return result;
+      prior_jump = &jump;
+    }
     if (range != summary.incomplete_continuation) return result;
     if (range && (services || summary.calls.empty() || summary.calls.back().tail ||
                   paths.range_bytes < 4 || paths.range_bytes % 4 ||
                   summary.calls.back().offset != paths.range_bytes - 4 ||
                   (binding && binding->bytes != paths.range_bytes))) return result;
     // Exactly one scope must be witnessed by the lowering.
-    if ((prefix || range) == verification.open_completions_verified) return result;
+    if ((prefix || range || jumps) == verification.open_completions_verified) return result;
     if (prefix != summary.reading_omits_handlers ||
         services != summary.reading_environment_boundary || restricted != summary.open_control ||
         (restricted && (!summary.reading_control_available ||
                       reading_window || !reading_stops.empty() ||
-                      !reading_jumps.empty() || (!fixed && !bound) ||
+                      (!fixed && !bound) ||
                       paths.terminal_supervisor || !paths.interaction_closed))) return result;
     if (!ordered || tails != paths.tails || open_body.empty() ||
         !verification.open_control_verified || !verification.open_requests_verified ||
         !paths.Covers(summary.calls.size())) return result;
     const auto expected = result.ordinary ? OpenResumeProof::kExplicitDestination
                                           : OpenResumeProof::kTailOnly;
-    if (prefix || range) {
+    if (prefix || range || jumps) {
       if (!verification.unique_open_entry || verification.closed || verification.open_resume != expected ||
           paths.ordered_fault_steps != paths.memory_steps || paths.unresolved_local_exits) return result;
-      result.unwind_prefix = prefix && !range;
+      result.unwind_prefix = prefix && !range && !jumps;
+      result.jump_prefix = jumps;
       result.range_prefix = range;
       if (bound) result.maximum_bias = limit;
       return result;

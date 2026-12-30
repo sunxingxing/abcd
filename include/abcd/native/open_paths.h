@@ -87,7 +87,7 @@ struct OpenStep {
   std::uint8_t ordered_memory : 1 = 0;
   // Mutually exclusive terminal primitives. A generic state assignment
   // cannot witness an external event, even at the same physical PC.
-  enum class Boundary : std::uint8_t { kLocal, kInvoke, kTail, kLanding, kTrap, kSupervisor, kLink, kPointer };
+  enum class Boundary : std::uint8_t { kLocal, kInvoke, kTail, kLanding, kTrap, kEnvironment, kLink, kPointer };
   Boundary boundary : 3 = Boundary::kLocal;
   std::uint8_t floating_checked : 1 = 0;
 
@@ -100,7 +100,7 @@ struct OpenStep {
     if (op.op == Op::kTailCall) return boundary == Boundary::kTail;
     if (SynchronousTrap(op.op)) return boundary == Boundary::kTrap;
     if (op.op == Op::kBranchTargetIdentification) return boundary == Boundary::kLanding;
-    if (op.op == Op::kSupervisorCall || op.op == Op::kRegionExit) return boundary == Boundary::kSupervisor;
+    if (op.op == Op::kSupervisorCall || op.op == Op::kRegionExit) return boundary == Boundary::kEnvironment;
     if (op.EnvironmentTransfer()) return false;  // No matching request protocol yet.
     return boundary == Boundary::kLocal;
   }
@@ -143,7 +143,9 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
       if (op.op == Op::kCall || op.op == Op::kTailCall) {
         update(result.requests);
         if (op.op == Op::kTailCall) update(result.tails);
-      } else if (step.boundary == kSupervisor) {
+      } else if (step.boundary == kEnvironment && op.op == Op::kRegionExit && op.register_target) {
+        update(result.register_exits);
+      } else if (step.boundary == kEnvironment) {
         update(result.supervisor_sites);
         if (op.op == Op::kRegionExit) result.terminal_supervisor = add;
       } else if (op.Prefetch()) {
@@ -176,7 +178,7 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
         update(result.terminal_traps);
       } else if (step.boundary == kLanding) {
         update(result.landing_checks);
-      } else if (!checked && step.boundary != kSupervisor &&
+      } else if (!checked && step.boundary != kEnvironment &&
                  ProjectEffects(op).abrupt != ir::Completion::kImpossible) {
         update(result.unresolved_local_exits);
       }
@@ -201,7 +203,7 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
       if (!lost) {
         if (LocalPath(op.op) == ir::NormalPath::kTerminal &&
             !op.PlainReturn() && step.boundary != kTail && step.boundary != kTrap &&
-            step.boundary != kLink && step.boundary != kSupervisor)
+            step.boundary != kLink && step.boundary != kEnvironment)
           interaction_closed = false;
         account(true);
       }
@@ -228,7 +230,7 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
   // Publish only after all local successors have settled.
   const bool complete = interaction_closed && result.matched == result.reachable &&
                         !result.unresolved_local_exits && result.ordered_fault_steps == result.memory_steps;
-  result.leaf_interactions_closed = complete && !result.requests;
+  result.leaf_interactions_closed = complete && !result.requests && !result.register_exits;
   result.interaction_closed = complete && (!result.supervisor_sites || result.requests);
   return valid && (!emitted_handoff || result.range_bytes) ? result : artifact::OpenPathEvidence{};
 }
