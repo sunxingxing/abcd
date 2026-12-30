@@ -54,7 +54,8 @@ std::optional<OperandViewError> OperandView::Populate(const SemanticInstruction&
     operands_.emplace<ArgumentWindow>(snapshot->window);
     return {};
   }
-  if (CallOperands::Supports(instruction.operation)) {
+  if (const auto invocation = CallOperands::EffectsFor(instruction.operation)) {
+    if (!invocation->Matches(instruction.effects)) return Error::kMismatch;
     auto result = CallOperands::Build(instruction);
     if (auto* call = std::get_if<CallOperands>(&result)) {
       operands_.emplace<CallOperands>(std::move(*call));

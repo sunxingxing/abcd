@@ -4,6 +4,7 @@
 #include "call_operands.h"
 #include "operand_view.h"
 #include "abcd/analysis/exception_edge.h"
+#include "abcd/analysis/value_import.h"
 
 #include <cstdlib>
 #include <limits>
@@ -12,6 +13,49 @@ namespace {
 using namespace abcd;
 using namespace abcd::analysis;
 void Check(bool condition) { if (!condition) std::abort(); }
+constexpr auto invocation = LanguageEffect::kHeapRead | LanguageEffect::kHeapWrite |
+                            LanguageEffect::kUserCode;
+void CheckInvocation(SemanticInstruction input, LanguageEffect flags) {
+  auto& effects = input.effects;
+  effects.normal = effects.before_throw = flags;
+  effects.exceptional = ExceptionalCompletion::kMayThrow;
+  Check(std::holds_alternative<OperandView>(OperandView::Build(input)));
+  static_cast<void>(OperandView::ForImport(input));
+  const auto valid = effects;
+  const auto reject = [&] {
+    // The physical reads and write are unchanged.
+    Check(std::holds_alternative<CallOperands>(CallOperands::Build(input)));
+    Check(std::get<OperandViewError>(OperandView::Build(input)) == OperandViewError::kMismatch);
+    try {
+      static_cast<void>(OperandView::ForImport(input));
+      Check(false);
+    } catch (const ValueImportFailure& failure) {
+      Check(failure.kind == ValueImportError::kOperandMismatch && failure.pc == input.pc);
+    }
+    effects = valid;
+  };
+  effects.before_throw = LanguageEffect::kNone;
+  reject();
+  effects.normal = LanguageEffect::kHeapRead | LanguageEffect::kHeapWrite;
+  reject();
+  effects.exceptional = ExceptionalCompletion::kImpossible;
+  reject();
+  effects.exceptional = ExceptionalCompletion::kAlwaysThrow;
+  reject();
+  effects.exception_cause = ExceptionCause::kResourceExhaustion;
+  reject();
+  effects.exception_refinement = ExceptionRefinement::kInertNumeric;
+  reject();
+  if (flags != invocation) {
+    effects.normal = effects.before_throw = invocation;
+    reject();
+  }
+  if (flags == (invocation | LanguageEffect::kAllocation | LanguageEffect::kArgumentsRead)) {
+    effects.normal = effects.before_throw = invocation | LanguageEffect::kAllocation;
+    reject();
+  }
+}
+
 void InvocationForms() {
   // Match the physical read list exactly, including repeated registers.
   // Only the invocation form can distinguish an array from a list here.
@@ -23,6 +67,7 @@ void InvocationForms() {
     effects.reads = {Accumulator{}, abc::RegisterId{7}, abc::RegisterId{7}, abc::RegisterId{7}};
     effects.write = Accumulator{};
     Check(std::holds_alternative<CallOperands>(CallOperands::Build(instruction)) == (n == 1));
+    if (n == 1) CheckInvocation(instruction, invocation | LanguageEffect::kAllocation);
     auto& form = std::get<ReceiverCall>(instruction.operation).form;
     form = static_cast<CallArgumentForm>(255);
     Check(std::get<OperandViewError>(OperandView::Build(instruction)) == OperandViewError::kMismatch);
@@ -34,6 +79,7 @@ void InvocationForms() {
   reads.read_count = 1;
   reads.reads[0] = Accumulator{};
   reads.write = Accumulator{};
+  CheckInvocation(ordinary, invocation);
   auto& call = std::get<OrdinaryCall>(ordinary.operation);
   call.range_semantics = RangeCallSemantics::kIsaLayout;
   Check(std::get<CallOperandError>(CallOperands::Build(ordinary)) == CallOperandError::kSlot);
@@ -51,6 +97,7 @@ void FixedCalls() {
   effects.reads = {Accumulator{}, abc::RegisterId{7}, abc::RegisterId{7}, abc::RegisterId{7}};
   effects.write = Accumulator{};
   const auto plan = std::get<CallOperands>(CallOperands::Build(instruction));
+  CheckInvocation(instruction, invocation);
   Check(plan.Count() == 4);
   instruction.pc = abc::CodeOffset{16};
   instruction.origin = abc::CodeOffset{8};
@@ -244,6 +291,7 @@ void SuperCalls() {
     auto& effect = instruction.effects.normal_registers;
     effect.range = RegisterRange{{1}, count}; effect.write = Accumulator{};
     const auto plan = std::get<CallOperands>(CallOperands::Build(instruction));
+    CheckInvocation(instruction, invocation | LanguageEffect::kAllocation);
     Check(plan.Count() == count && !plan.At(count));
     Check(plan.View(instruction).source == ir::TargetSource::kImplicit);
     Check(!plan.View(instruction).Unresolved().ReadsTarget());
@@ -273,7 +321,9 @@ void FixedConstruction() {
     effect.reads[spread ? 1 : 0] = reg;
     effect.reads[spread ? 0 : 1] = Accumulator{};
     effect.write = Accumulator{};
-    Check(CallOperands::Supports(operation));
+    constexpr auto construction = invocation | LanguageEffect::kAllocation;
+    instruction.effects.normal = instruction.effects.before_throw =
+        forward ? construction | LanguageEffect::kArgumentsRead : construction;
     const auto plan = std::get<CallOperands>(CallOperands::Build(instruction));
     const auto view = plan.View(instruction);
     Check(view.MatchesTransfer(12, ir::TargetSource::kIndirect, false));
@@ -282,6 +332,7 @@ void FixedConstruction() {
     Check(plan.At(0)->role == OperandRole::kConstructor);
     Check(plan.At(0)->purpose == (forward ? ReadPurpose::kProtocol : ReadPurpose::kOperand));
     if (!forward) Check(plan.At(1)->role == OperandRole::kInput);
+    CheckInvocation(instruction, instruction.effects.normal);
     const auto imported = std::get<OperandView>(OperandView::Build(instruction));
     const auto scalar = std::get<ValueOperands>(DescribeValueOperands(instruction));
     Check(imported.Count() == effect.read_count && scalar.count == imported.Count());
@@ -300,7 +351,7 @@ void FixedConstruction() {
     Check(std::get<OperandError>(DescribeValueOperands(instruction)) == OperandError::kReadSlot);
     Check(std::get<CallOperandError>(CallOperands::Build(instruction)) == CallOperandError::kSlot);
   }
-  Check(!CallOperands::Supports(SemanticOperation{NoOperation{}}));
+  Check(!CallOperands::EffectsFor(SemanticOperation{NoOperation{}}));
 }
 void Construction() {
   SemanticInstruction instruction{{0}, ConstructorCall{CallRange{{10}, 3}, {}}, {}};
@@ -310,6 +361,7 @@ void Construction() {
   const auto plan = std::get<CallOperands>(CallOperands::Build(instruction));
   Check(plan.Count() == 3 && plan.At(0)->role == OperandRole::kConstructor);
   Check(plan.At(1)->role == OperandRole::kArgument);
+  CheckInvocation(instruction, invocation);
   Check(std::get<abc::RegisterId>(plan.At(2)->value).value == 12);
   const abc::RegisterId last{UINT32_MAX};
   std::get<ConstructorCall>(instruction.operation).inputs = CallRange{last, 1};

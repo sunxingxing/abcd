@@ -6,6 +6,7 @@
 
 #include "abcd/analysis/operation_effects.h"
 #include "abcd/ir/call_view.h"
+#include "invocation_effects.h"
 #include "semantic_operation.h"
 #include "value_operands.h"
 
@@ -23,11 +24,15 @@ class CallOperands {
            IsSemanticOperation<SuperSpread>(operation) ||
            IsSemanticOperation<SuperForward>(operation);
   }
-  [[nodiscard]] static bool Supports(const SemanticOperation& operation) {
-    return IsSemanticOperation<OrdinaryCall>(operation) ||
-           IsSemanticOperation<ReceiverCall>(operation) ||
-           IsSemanticOperation<ConstructorCall>(operation) ||
-           IsSemanticOperation<SuperRange>(operation) || FixedConstruction(operation);
+  [[nodiscard]] static std::optional<InvocationEffects> EffectsFor(const SemanticOperation& op) {
+    if (auto* value = std::get_if<OrdinaryCall>(&op)) return InvocationEffects::For(*value);
+    if (auto* value = std::get_if<ReceiverCall>(&op)) return InvocationEffects::For(*value);
+    if (auto* value = std::get_if<ConstructorCall>(&op)) return InvocationEffects::For(*value);
+    if (auto* value = std::get_if<SuperRange>(&op)) return InvocationEffects::For(*value);
+    if (auto* value = std::get_if<ApplyConstructorCall>(&op)) return InvocationEffects::For(*value);
+    if (auto* value = std::get_if<SuperSpread>(&op)) return InvocationEffects::For(*value);
+    if (auto* value = std::get_if<SuperForward>(&op)) return InvocationEffects::For(*value);
+    return {};
   }
   [[nodiscard]] static std::variant<CallOperands, CallOperandError> Build(
       const SemanticInstruction& instruction);

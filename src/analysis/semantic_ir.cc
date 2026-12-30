@@ -4,6 +4,7 @@
 #include "abcd/analysis/semantic_ir.h"
 #include "abcd/abc/profile_capabilities.h"
 #include "capture_flow.h"
+#include "invocation_effects.h"
 #include "semantic_register_effect.h"
 
 #include <new>
@@ -488,40 +489,8 @@ SemanticEffects Effects(const SemanticOperation& operation,
             // its conservative exceptional edge for source resource policy.
             effects.exception_cause = ExceptionCause::kResourceExhaustion;
           }
-        } else if constexpr (std::is_same_v<T, ApplyConstructorCall>) {
-          // RuntimeNewObjApply first copies JSArray indices to a TaggedArray,
-          // then constructs with func as newTarget. Index getters can throw.
-          effects.normal = LanguageEffect::kAllocation | LanguageEffect::kHeapRead |
-                           LanguageEffect::kHeapWrite | LanguageEffect::kUserCode;
-          effects.before_throw = effects.normal;
-          effects.exceptional = ExceptionalCompletion::kMayThrow;
-        } else if constexpr (std::is_same_v<T, OrdinaryCall> ||
-                             std::is_same_v<T, ReceiverCall> ||
-                             std::is_same_v<T, ConstructorCall>) {
-          effects.normal = LanguageEffect::kHeapRead |
-                           LanguageEffect::kHeapWrite | LanguageEffect::kUserCode;
-          if constexpr (std::is_same_v<T, ReceiverCall>) {
-            // RuntimeCallSpread / RuntimeGetCallSpreadArgs acquire the array's
-            // iterator before extraction. Raw APPLY never means a pure copy.
-            if (value.form == CallArgumentForm::kApplyArray)
-              effects.normal = effects.normal | LanguageEffect::kAllocation;
-          }
-          effects.before_throw = effects.normal;
-          effects.exceptional = ExceptionalCompletion::kMayThrow;
-        } else if constexpr (std::is_same_v<T, SuperForward> || std::is_same_v<T, SuperRange> || std::is_same_v<T, SuperSpread>) {
-          // Range uses invocation context; spread additionally reads the
-          // current constructor from acc and its argument array from a register.
-          // Both obtain newTarget from the invocation. Parent lookup/argument
-          // handling and user construction may throw after effects; only normal
-          // completion commits acc. Receiver initialization is a later protocol.
-          effects.normal = LanguageEffect::kHeapRead |
-                           LanguageEffect::kHeapWrite |
-                           LanguageEffect::kUserCode |
-                           LanguageEffect::kAllocation;
-          if constexpr (std::is_same_v<T, SuperForward>)
-            effects.normal = effects.normal | LanguageEffect::kArgumentsRead;
-          effects.before_throw = effects.normal;
-          effects.exceptional = ExceptionalCompletion::kMayThrow;
+        } else if constexpr (requires { InvocationEffects::For(value); }) {
+          InvocationEffects::For(value).Apply(effects);
         } else if constexpr (std::is_same_v<T, ThrowOperation>) {
           // Pinned interpreter THROW_PREF_NONE passes acc to Throw and jumps
           // directly to exception dispatch. No coercion, normal destination,
