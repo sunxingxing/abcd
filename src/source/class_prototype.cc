@@ -9,15 +9,21 @@
 #include <new>
 #include <stdexcept>
 namespace abcd::source {
-bool CheckPrototypeKey(const corpus::AbcFile& file, const abc::Header& header,
+std::variant<bool, abc::MetadataError> ResolvePrototypeKey(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, abc::EntityOffset method, abc::PoolIndex key) {
   const auto resolved = abc::ResolvePoolReference(file,header,index,method,key,abc::PoolEntityKind::kString);
   const auto* pool = std::get_if<abc::PoolReference>(&resolved);
-  if (!pool) return false;
+  if (!pool) return std::get<abc::MetadataError>(resolved);
   const auto text = abc::ReadEncodedStringEntity(file, header, pool->offset);
   const auto* spelling = std::get_if<abc::EncodedStringView>(&text);
-  if (!spelling) return false;
+  if (!spelling) return std::get<abc::MetadataError>(text);
   return IsClassPrototypeKey(spelling->text);
+}
+bool CheckPrototypeKey(const corpus::AbcFile& file, const abc::Header& header,
+    const abc::MetadataIndex& index, abc::EntityOffset method, abc::PoolIndex key) {
+  const auto result = ResolvePrototypeKey(file, header, index, method, key);
+  const auto* valid = std::get_if<bool>(&result);
+  return valid && *valid;
 }
 
 bool HasClassPrototypeKey(const ClassPrototypeRead& site, ExpressionConstants constants,

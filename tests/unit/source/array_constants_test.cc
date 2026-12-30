@@ -3,10 +3,12 @@
 
 #include <unistd.h>
 #include <bit>
+#include <filesystem>
 #include <iostream>
 #include <sstream>
 #include "analysis/ssa_fixture.h"
 #include "../../../src/source/tree_constants.h"
+#include "../../../src/source/class_prototype.h"
 #include "../../../src/source/function_tree.h"
 #include "../../../src/source/tree_semantics.h"
 #include "abcd/analysis/value_import.h"
@@ -53,7 +55,15 @@ int main(int argc, char**) {
   word(unsupported, 2);
   bytes[unsupported + 4] = static_cast<std::uint8_t>(abc::LiteralTag::kMethod);
   word(unsupported + 5, kMethod);
-  char path[] = "/tmp/abcd-array-constants-XXXXXX";
+  // Reading a prototype key has no dependency on the unsupported
+  // aggregate above. Full tree construction must still reject it.
+  constexpr std::uint32_t prototype = 430, key = kCounts.size() + 1;
+  bytes[prototype] = 19;
+  std::copy_n("prototype", 9, bytes.begin() + prototype + 1);
+  word(kPool + key * 4, prototype);
+  word(kPool + (key + 1) * 4, kText);
+  auto filename = (std::filesystem::temp_directory_path() / "abcd-array-constants-XXXXXX").string();
+  auto* path = filename.data();
   const auto fd = mkstemp(path); test::Check(fd >= 0);
   test::Check(write(fd, bytes.data(), bytes.size()) == static_cast<ssize_t>(bytes.size()));
   test::Check(close(fd) == 0);
@@ -62,9 +72,13 @@ int main(int argc, char**) {
   abc::Header header;
   header.kind = abc::AbcKind::kDynamic; header.file_size = bytes.size(); header.layout = abc::DynamicLayout{};
   abc::MetadataIndex index;
-  index.regions.push_back({200, 300, {}, {kCounts.size() + 1, kPool}, {}, {}});
+  index.regions.push_back({200, 300, {}, {key + 2, kPool}, {}, {}});
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {
     header.profile = profile;
+    test::Check(std::get<bool>(ResolvePrototypeKey(file, header, index, {kMethod}, {key})));
+    test::Check(!std::get<bool>(ResolvePrototypeKey(file, header, index, {kMethod}, {key + 1})));
+    test::Check(std::holds_alternative<abc::MetadataError>(
+        ResolvePrototypeKey(file, header, index, {kMethod}, {key + 2})));
     for (std::uint32_t slot = 0; slot <= kCounts.size(); ++slot) {
       const auto body = test::Body({static_cast<std::uint8_t>(abc::Opcode::kCREATEARRAYWITHBUFFER_IMM8_ID16),
           0, static_cast<std::uint8_t>(slot), 0, static_cast<std::uint8_t>(abc::Opcode::kRETURN)});

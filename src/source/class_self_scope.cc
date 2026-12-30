@@ -9,11 +9,12 @@
 #include <stdexcept>
 #include <tuple>
 
+#include "abcd/abc/string_entity.h"
 #include "capture_requirement.h"
+#include "class_prototype.h"
 #include "class_self_resource.h"
 #include "effect_order.h"
 #include "family_file.h"
-#include "tree_constants.h"
 #include "../analysis/copy_observations.h"
 
 namespace abcd::source {
@@ -214,7 +215,23 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
   };
   include(raw.call.method);
   include(raw.call.call);
-  std::optional<TreeConstants> constants;
+  // This proof owns the key of the prototype read only. Materializing
+  // every array and object in the enclosing method here repeats their
+  // expansion for every self scope and every verification pass.
+  const auto require_prototype = [&](const ClassPrototypeRead& read) {
+    const auto id = read.key.value_or(read.read);
+    q.Require(id.value < graph.ops.size() && graph.ops[id.value].life == ValueLife::kLive,
+              Error::kName);
+    const auto& op = graph.ops[id.value].operation;
+    const auto* literal = std::get_if<ValueString>(&op);
+    const auto* named = std::get_if<ValueNamedRead>(&op);
+    q.Require(read.key ? literal && literal->kind == PoolTextKind::kString : named != nullptr,
+              Error::kName);
+    const auto slot = read.key ? literal->string : named->name;
+    const auto resolved = ResolvePrototypeKey(input.file, input.header, input.index, raw.creator, slot);
+    const auto* valid = std::get_if<bool>(&resolved);
+    q.Require(valid && *valid, ClassSelfResource(resolved).value_or(Error::kName));
+  };
   for (const auto& definition : definitions) {
     q.failure.location =
         OperationLocation(graph, definition.definition, raw.creator);
@@ -230,18 +247,7 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
       if (method.operation) include(*method.operation);
     }
     if (definition.prototype) {
-      if (!constants) {
-        auto resolved = ResolveTreeConstants(
-            input.file, input.header, input.index, raw.creator, graph);
-        const auto* c = std::get_if<TreeConstants>(&resolved);
-        q.Require(c, ClassSelfResource(resolved).value_or(Error::kName));
-        constants.emplace(std::get<TreeConstants>(std::move(resolved)));
-      }
-      const ClassPrototypeRead read{
-          *definition.prototype, raw.call.creation, {}};
-      q.Require(HasClassPrototypeKey(read, constants->View(), constants->names,
-                                     constants->texts),
-                Error::kName);
+      require_prototype({*definition.prototype, raw.call.creation, {}});
       include(*definition.prototype);
     }
     scope.installations.push_back(definition.definition);
@@ -274,16 +280,7 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
     if (order.Before(graph, raw.call.call, op.block, op.order)) continue;
     q.Require(order.Before(graph, raw.store, op.block, op.order),
               Error::kOrder);
-    if (!constants) {
-      auto resolved = ResolveTreeConstants(
-          input.file, input.header, input.index, raw.creator, graph);
-      q.Require(std::get_if<TreeConstants>(&resolved),
-                ClassSelfResource(resolved).value_or(Error::kName));
-      constants.emplace(std::get<TreeConstants>(std::move(resolved)));
-    }
-    q.Require(HasClassPrototypeKey(read, constants->View(), constants->names,
-                                   constants->texts),
-              Error::kName);
+    require_prototype(read);
     q.Require(op.result.has_value(), Error::kCorrespondence);
     q.failure.location = OperationLocation(graph, read.read, raw.creator);
     const auto uses = VisitCopyObservations(graph, *op.result,

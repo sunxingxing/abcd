@@ -33,6 +33,9 @@ enum class ClassPrototypeError : std::uint8_t { kFlow, kResourceLimit, kWorkLimi
     const analysis::ValueProgram&);
 [[nodiscard]] bool HasClassPrototypeKey(const ClassPrototypeRead&, ExpressionConstants,
     std::span<const std::u16string> names, std::span<const std::u16string> texts);
+[[nodiscard]] std::variant<bool, abc::MetadataError> ResolvePrototypeKey(
+    const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
+    abc::EntityOffset, abc::PoolIndex);
 [[nodiscard]] bool CheckPrototypeKey(const corpus::AbcFile&, const abc::Header&,
     const abc::MetadataIndex&, abc::EntityOffset, abc::PoolIndex);
 }
