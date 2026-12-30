@@ -7,6 +7,7 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <deque>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -1837,7 +1838,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         artifact::CallbackProjections callbacks(functions.size());
         std::vector<artifact::FunctionArgument> function_arguments;
         std::multimap<std::size_t, ReadingBody> waiting;
-        std::vector<ReadingBody> callback_bodies;
+        std::deque<ReadingBody> callback_bodies;
         std::map<std::size_t, artifact::CallbackSite> callback_inputs;
         std::map<std::size_t, std::vector<artifact::RecoveryEvidence::CallbackInput>> additional_inputs;
         std::vector<std::size_t> checked_entries;
@@ -2862,6 +2863,23 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             DescribeCallbackProjection(row.at("forwarded_callbacks"), callbacks.For(forwarded));
             candidates.MergeGuardTargets(std::move(forwarded));
           }
+          if (summary.targets) {
+            auto& edge = row.at("call_summary").at("calls").at(site.index);
+            // The row owns a single candidate group. Both views reference it
+            // without copying the table or changing first-hop resolution.
+            edge["candidate_group"] = "callback_projection";
+            Json item{{"argument", site.argument}, {"byte_offset", edge.at("byte_offset")},
+                      {"origin_scope", site.OriginScope()}};
+            DescribeCallbackProjection(item, summary);
+            entries.at(receiver)["callback_projection"] = std::move(item);
+          }
+          // Both sequences follow function index order. A receiver without
+          // a guard still owns a reading, so drain before the empty-set exit.
+          if (!callback_bodies.empty() && callback_bodies.front().caller == receiver) {
+            if (!WriteReading(*output, entries, callback_bodies.front(), mappings))
+              return fail("write_reading_body");
+            callback_bodies.pop_front();
+          }
           // Forwarding and prefix evidence only nominate addresses. Recover
           // and check the body independently, even without a direct group.
           const auto& ids = candidates.Functions();
@@ -2918,19 +2936,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               }
             }
           }
-          if (!summary.targets) continue;
-          auto& edge = row.at("call_summary").at("calls").at(site.index);
-          // The row owns a single candidate group. Both views reference it
-          // without copying the table or changing first-hop resolution.
-          edge["candidate_group"] = "callback_projection";
-          Json item{{"argument", site.argument}, {"byte_offset", edge.at("byte_offset")},
-                    {"origin_scope", site.OriginScope()}};
-          DescribeCallbackProjection(item, summary);
-          entries.at(receiver)["callback_projection"] = std::move(item);
         }
-        for (const auto& pending : callback_bodies)
-          if (!WriteReading(*output, entries, pending, mappings)) return fail("write_reading_body");
-        callback_bodies.clear();
+        if (!callback_bodies.empty()) return fail("invalid_reading_target");
         if (!std::move(continuations).Finish(backend, checked_entries, emit_checked, published_dispatch))
           return fail("write_checked_return");
         for (const auto& summary : std::move(return_uses).Finish()) {

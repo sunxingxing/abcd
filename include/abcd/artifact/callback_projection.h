@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <map>
 #include <set>
 #include <span>
@@ -17,12 +18,19 @@ namespace abcd::artifact {
 // All pointers borrow the completed argument collection for this export.
 class CallbackForwarding {
   using Slot = std::pair<std::size_t, unsigned>;
-  std::multimap<Slot, const FunctionArgument*> incoming_;
+  std::vector<const FunctionArgument*> incoming_;
+  static Slot Destination(const FunctionArgument* edge) { return {edge->callee, edge->slot}; }
 
  public:
   explicit CallbackForwarding(std::span<const FunctionArgument> arguments) {
-    for (const auto& argument : arguments)
-      incoming_.emplace(Slot{argument.callee, argument.slot}, &argument);
+    incoming_.reserve(arguments.size());
+    for (const auto& argument : arguments) incoming_.push_back(&argument);
+    // All pointers refer into one pinned span. Preserve its order for
+    // equal slots so ties between shortest forwarding paths stay stable.
+    std::ranges::sort(incoming_, [](const auto* a, const auto* b) {
+      const auto left = Destination(a), right = Destination(b);
+      return left == right ? a < b : left < right;
+    });
   }
 
   template<class Visit>
@@ -33,19 +41,19 @@ class CallbackForwarding {
       const FunctionArgument* edge;
     };
     const Slot root{receiver, argument};
-    std::set<Slot> seen{root};
-    std::vector<Step> pending{{root, 0, nullptr}};
+    std::set<Slot> seen;
+    std::vector<Step> pending;
     std::vector<const FunctionArgument*> chain;
-    for (std::size_t i = 0; i < pending.size(); ++i) {
-      const auto [first, last] = incoming_.equal_range(pending[i].slot);
-      for (auto it = first; it != last; ++it) {
-        const auto* edge = it->second;
+    // Index zero is the implicit root. A leaf needs no worklist allocation.
+    for (std::size_t i = 0; i <= pending.size(); ++i) {
+      const auto slot = i ? pending[i - 1].slot : root;
+      for (const auto* edge : std::ranges::equal_range(incoming_, slot, {}, Destination)) {
         if (const auto* input = std::get_if<ForwardedInput>(&edge->candidate)) {
           const Slot from{edge->caller, input->slot};
-          if (seen.insert(from).second) pending.push_back({from, i, edge});
+          if (from != root && seen.insert(from).second) pending.push_back({from, i, edge});
         } else if (i || include_direct) {
           chain.clear();
-          for (auto step = i; step; step = pending[step].next) chain.push_back(pending[step].edge);
+          for (auto step = i; step; step = pending[step - 1].next) chain.push_back(pending[step - 1].edge);
           visit(*edge, chain);
         }
       }

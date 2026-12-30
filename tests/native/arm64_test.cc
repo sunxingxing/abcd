@@ -23,6 +23,7 @@
 #include "abcd/arm64/tag_block.h"
 #include "abcd/arm64/tagged_address.h"
 #include "abcd/artifact/call_binding.h"
+#include "abcd/artifact/callback_projection.h"
 #include "abcd/elf/image.h"
 #include "abcd/ir/call_contract.h"
 #include "abcd/native/call_view.h"
@@ -110,6 +111,37 @@ void ProcedureSlots() {
     CHECK(!slot(0xd503211f, true, landing));  // Different operation
     CHECK(!slot(0xd503201f, true, landing));  // Unrelated hint
   }
+}
+
+void CallbackPaths() {
+  using artifact::ForwardedInput;
+  using artifact::FunctionArgument;
+  // Two equal paths, a cycle back to the receiver and a different slot.
+  // The first path wins even though the competing caller has a smaller ID.
+  const FunctionArgument edges[] = {
+      {9, 0, 1, ForwardedInput{4, false}, 2},
+      {3, 4, 1, ForwardedInput{4, false}, 2},
+      {5, 8, 3, ForwardedInput{6, false}, 4},
+      {5, 12, 9, ForwardedInput{6, true}, 4},
+      {1, 16, 5, ForwardedInput{2, false}, 6},
+      {7, 20, 5, std::size_t{8}, 6},
+      {7, 24, 1, std::size_t{8}, 3},
+      {7, 28, 1, std::size_t{8}, 2}};
+  const artifact::CallbackForwarding paths(edges);
+  for (bool direct : {false, true}) {
+    unsigned visited = 0;
+    paths.Trace(1, 2, [&](const FunctionArgument& seed, const auto& chain) {
+      if (direct && !visited) {
+        CHECK(&seed == &edges[7] && chain.empty());
+      } else {
+        CHECK(&seed == &edges[5] && chain.size() == 2);
+        CHECK(chain[0] == &edges[3] && chain[1] == &edges[0]);
+      }
+      ++visited;
+    }, direct);
+    CHECK(visited == (direct ? 2 : 1));
+  }
+  paths.Trace(1, 3, [](const auto&, const auto&) { CHECK(false); });
 }
 
 void CallViews() {
@@ -14682,6 +14714,7 @@ int main(int argc, char** argv) {
   if (argc != 1) return 1;
   ProcedureSlots();
   CheckStatementIsolation();
+  CallbackPaths();
   CallViews();
   for (unsigned imm = 0; imm <= 0xffff; ++imm) {
     for (const bool breakpoint : {false, true}) {
