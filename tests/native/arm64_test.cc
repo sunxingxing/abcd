@@ -3041,6 +3041,16 @@ void TestOpenControlReplay() {
       const auto rejected = [&] {
         CHECK(std::get<artifact::Failure>(arm64::Render(body)).reason == "inconsistent_reading_call");
       };
+      summary[0].address.reset();
+      summary[0].target_input = 3;
+      CHECK(std::get<artifact::Source>(arm64::Render(body)).text.find("callback_from_x3_at_0") !=
+            std::string::npos);
+      summary[0].target_input = arm64::kRegisters.zero;
+      rejected();
+      summary[0].target_input = arm64::kRegisters.size;
+      summary[0].input_requires_preservation = true;
+      rejected();
+      summary[0] = call;
       summary[0].image_relative = true;
       rejected();
       summary[0] = call;
@@ -3087,6 +3097,24 @@ void TestOpenControlReplay() {
     };
     const auto event = bind();
     CHECK(event && std::get<unsigned>(event->target) == 30 && event->resume == 260);
+    {
+      const auto original = call;
+      call.address.reset();
+      call.target_input = 3;
+      call.input_requires_preservation = true;
+      CHECK(bind() && std::get<unsigned>(bind()->target) == 30);
+      call.target_input = UINT8_MAX;
+      CHECK(!bind());
+      call.target_input = 3;
+      call.target_register = arm64::kRegisters.zero;
+      points[0].operation->left = arm64::kRegisters.zero;
+      CHECK(!bind());
+      call.target_input.reset();
+      call.input_requires_preservation = false;
+      CHECK(bind() && std::get<unsigned>(bind()->target) == arm64::kRegisters.zero);
+      call = original;
+      points[0].operation->left = *call.target_register;
+    }
     call.requires_preservation = true;
     CHECK(bind() && std::get<unsigned>(bind()->target) == 30);
     call.requires_preservation = false;

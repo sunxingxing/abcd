@@ -271,6 +271,12 @@ std::optional<ir::CallBinding> ProjectBinding(const artifact::ReadingCall& call)
   return facts;
 }
 
+// An entry identity may be forwarded to a different target register.
+// The hardwired zero operand can issue a request but never carries an input.
+static bool CanForwardTarget(const RegisterRoles& roles, unsigned target, std::uint64_t input) {
+  return target < roles.size && target != roles.zero && input < roles.size && input != roles.zero;
+}
+
 // Only BindOpenTransfer publishes an executable PC. The reading projection
 // borrows the same operand validation without publishing a runtime request.
 static std::optional<OpenTransfer> MatchTransfer(
@@ -283,6 +289,8 @@ static std::optional<OpenTransfer> MatchTransfer(
   if (!view || !binding || !view->MatchesTransfer(call.offset, binding->source, call.tail) ||
       call.function.has_value() != binding->ExactLocalEntry()) return {};
   const auto& op = view->inputs.operation;
+  if (call.target_input && (!call.target_register ||
+      !CanForwardTarget(roles, *call.target_register, *call.target_input))) return {};
   if (view->NormalControl() != LocalPath(op.op) || op.AuthenticatesTarget() ||
       op.relocated_call || (op.symbolic_pc && !image_relative)) return {};
   if (!view->MatchReads(call.target_register ? 1u : 0u, [&](auto, TransferOperand input) {
@@ -1637,7 +1645,8 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
         if (read.instruction == i && read.purpose == RegisterFacts::Purpose::kCallTarget &&
             read.value % 4 == 0) settled = &read;
         if (read.instruction == i && read.purpose == RegisterFacts::Purpose::kEntryTarget &&
-            read.value < 32 && *call.target_register < 32) {
+            read.value < 32 && *call.target_register < 32 &&
+            CanForwardTarget(target_.roles, *call.target_register, read.value)) {
           call.target_input = static_cast<std::uint8_t>(read.value);
           // A loop can revisit even the first transfer after resumption.
           call.input_requires_preservation = after_resumption(i);
@@ -1645,7 +1654,8 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
         // A refusal at one transfer does not erase the SSA input identity
         // of another. These facts nominate guards only, never a binding.
         if (prefix && located && !call.tail && call.offset != refused_offset &&
-            read.instruction == i && read.value < 32 && *call.target_register < 32) {
+            read.instruction == i && read.value < 32 && *call.target_register < 32 &&
+            CanForwardTarget(target_.roles, *call.target_register, read.value)) {
           const bool frame = read.purpose == RegisterFacts::Purpose::kFrameCallbackInput;
           if (read.purpose == RegisterFacts::Purpose::kEntryTarget ||
               (frame && (guard_inputs & (1u << read.value))))
