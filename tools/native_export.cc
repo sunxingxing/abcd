@@ -674,11 +674,14 @@ struct TransferOrigins {
   std::span<const artifact::ReadingInput> inputs;
   std::size_t site;
 
-  const artifact::ReadingInput* StackBase(unsigned reg) const {
+  const artifact::ReadingInput* Find64(unsigned reg, artifact::ReadingInput::Evaluation kind) const {
     const auto it = std::ranges::lower_bound(inputs, reg, {}, &artifact::ReadingInput::reg);
     if (it == inputs.end() || it->reg != reg || it->call_offset != site || it->bits != 64 ||
-        it->evaluation != artifact::ReadingInput::Evaluation::kStackAddress) return nullptr;
+        it->evaluation != kind) return nullptr;
     return &*it;
+  }
+  const artifact::ReadingInput* StackBase(unsigned reg) const {
+    return Find64(reg, artifact::ReadingInput::Evaluation::kStackAddress);
   }
 };
 
@@ -1186,6 +1189,13 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
     const auto arguments = local ? ReadingArguments(edge, notes, *target, uses, inputs) : std::string{};
     if (arguments.empty()) {
       const TransferOrigins producers{inputs, site.call_offset};
+      if (!local && !inputs.empty() && edge.contains("target_register") &&
+          edge.at("transfer_resolution") == "unknown" && !edge.contains("target_input")) {
+        const auto reg = edge.at("target_register").get<unsigned>();
+        if (const auto* prior = producers.Find64(reg, artifact::ReadingInput::Evaluation::kAfterReturn))
+          notes["target_observation"] = {{"evaluation", "normal_return"}, {"register", reg},
+                                         {"definition_offset", prior->definition_offset}};
+      }
       const bool bind = uses.Registers() && !definitions.empty();
       if (bind) {
         if (!cursor) header(true);

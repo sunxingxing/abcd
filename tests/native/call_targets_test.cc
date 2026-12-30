@@ -196,6 +196,9 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("before_leaf", "blr x3\nbl sum_leaf\nret") +
       Function("sum_leaf", "add w0,w0,w2\nret") +
       Function("after_leaf", "blr x3\nbl sum_leaf\nret") +
+      Function("reply_target", "blr x3\nblr x0\nret") +
+      Function("reply_killed", "blr x3\nmov x0,x2\nblr x0\nret") +
+      Function("reply_join", "cbz w1,1f\nblr x3\nb 2f\n1: blr x4\n2: blr x0\nret") +
       Function("callback_inputs", "mov x19,x0\nblr x3\nblr x19\nblr x0\nret") +
       Function("callback_loop", "1: blr x19\ncbnz w0,1b\nret") +
       Function("tail_leaf", "blr x3\nb sum_leaf") +
@@ -226,6 +229,21 @@ void ReadingControl(const Tools& tools, bool big) {
       Require(site.at("transfer_resolution") == "unknown" && !site.contains("function"), site.dump());
     const auto& loop = rows.at("callback_loop").at(view).at("calls").front();
     Require(loop.at("target_input").contains("requires"), loop.dump());
+  }
+  for (const auto* name : {"reply_target", "callback_inputs", "reply_killed", "reply_join"}) {
+    const auto& row = rows.at(name);
+    const auto& edge = row.at("reading").at("calls").back();
+    const auto& summary = row.at("call_summary").at("calls").back();
+    Require(edge.at("target_register") == 0 && edge.at("transfer_resolution") == "unknown" &&
+            !summary.contains("target_observation") && !summary.contains("function"), edge.dump());
+    if (name == std::string_view("reply_killed") || name == std::string_view("reply_join")) {
+      Require(!edge.contains("target_observation"), edge.dump());
+      continue;
+    }
+    const auto offset = name == std::string_view("reply_target") ? 0u : 8u;
+    const Json observation{{"evaluation", "normal_return"}, {"register", 0}, {"definition_offset", offset}};
+    Require(edge.contains("target_observation") && edge.at("target_observation") == observation,
+            edge.dump() + body(name));
   }
   const auto callbacks = body("callback_inputs");
   Require(callbacks.find("const u64 callback_from_x3_at_4 = s.x3;") <

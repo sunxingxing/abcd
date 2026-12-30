@@ -3196,7 +3196,9 @@ struct ScalarSyntax {
 // Describe the producer at its own evaluation point. Never emit another
 // load, read a register after the call, or guess which slots are arguments.
 void DescribeReadingInputs(const native::StructuredFunction& function, std::size_t site,
-                           std::size_t offset, native::ReadingOrigins& origins, bool state_only) {
+                           const artifact::ReadingCall& call, native::ReadingOrigins& origins) {
+  const auto offset = call.offset;
+  const bool state_only = !call.function;
   const auto& bindings = function.layout.scalars.bindings;
   const auto& rows = origins.producers;
   auto it = std::ranges::lower_bound(rows, site, {}, &native::LocalArgument::site);
@@ -3221,6 +3223,16 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
     using Evaluation = artifact::ReadingInput::Evaluation;
     auto evaluation = Evaluation::kAtDefinition;
     string expression;
+    // A target read can consume a previous call's normal-edge state.
+    // Keep that site even if the pretty-printer also named the snapshot.
+    // It proves neither the value's type nor the implementation invoked.
+    if (op.op == Op::kCall && call.target_register == it->reg &&
+        it->reg == function.layout.reading_register && !call.address && !call.section_target &&
+        !call.target_input && !call.function) {
+      origins.output.push_back({offset, point.Word(index) * 4, it->reg, bits,
+                                {}, Evaluation::kAfterReturn});
+      continue;
+    }
     if (binding && binding->initialize && binding->destination == it->definition) {
       expression = LocalRead(function, it->definition, bits);
       evaluation = Evaluation::kImmutable;
@@ -4699,7 +4711,7 @@ native::Result Render(const native::StructuredFunction& function) {
         auto& origins = *plan.reading_origins;
         const auto first_input = origins.output.size();
         if (!origins.producers.empty())
-          DescribeReadingInputs(function, i, offset, origins, !call->function);
+          DescribeReadingInputs(function, i, *call, origins);
         if (!stack_candidates.empty()) {
           const auto inputs = std::span<const artifact::ReadingInput>(origins.output).subspan(first_input);
           for (const auto& write : stack_candidates) {

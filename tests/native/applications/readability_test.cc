@@ -34,6 +34,21 @@ void TestCalls() {
   auto reading = summary;
   reading.at(0)["pre_transfer_values"] = Json::array();
   Check(CorrespondingCalls(summary, reading));
+  auto observed = reading;
+  observed.at(1)["target_observation"] =
+      {{"definition_offset", 4u}, {"evaluation", "normal_return"}, {"register", 8u}};
+  Check(CorrespondingCalls(summary, observed));
+  Check(!CorrespondingCalls(observed, observed));
+  auto terminal = summary;
+  terminal.at(0)["tail"] = true;
+  observed.at(0)["tail"] = true;
+  Check(!CorrespondingCalls(terminal, observed));
+  observed.at(0)["tail"] = false;
+  observed.at(1).at("target_observation")["definition_offset"] = 8u;
+  Check(!CorrespondingCalls(summary, observed));
+  observed.at(1).at("target_observation")["definition_offset"] = 4u;
+  observed.at(1).at("target_observation")["register"] = 9u;
+  Check(!CorrespondingCalls(summary, observed));
   Check(!CorrespondingCalls(summary, Json::array({second, call})));
   Check(!CorrespondingCalls(summary, Json::array({call})));
   Check(!CorrespondingCalls(summary, Json::array({call, call})));
