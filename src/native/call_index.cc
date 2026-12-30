@@ -2428,7 +2428,9 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       checked->registers.general |= std::uint32_t{1} << target_.roles.link;
     }
     const bool abrupt_calls = frame.forwards_abrupt || frame.terminal_calls;
-    if (abrupt_calls && (!closes || frame.self_edge || current < frames.size())) return false;
+    const bool recursive = frame.self_edge || current < frames.size();
+    const bool independent = closes && !recursive;
+    if (abrupt_calls && !independent) return false;
     auto solve_frame = [&]() -> Result {
       if (frame.terminal_calls) return SolveClosedCalls(frame, target_, solve_);
       if (!frame.flow.has_exit) return Failure{0, "no_proven_return", Stage::kControl};
@@ -2442,9 +2444,11 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       return true;
     }
     const auto& fn = functions_[frame.id];
-    if (frame.effects.local_abi_verified && std::holds_alternative<Source>(result) &&
+    // A returning ordinary call contributes effects and a continuation,
+    // not an exit from this function. Once its dependencies have closed,
+    // the reachable exits alone decide whether a normal result can escape.
+    if (independent && frame.effects.local_abi_verified && std::holds_alternative<Source>(result) &&
         !fn.exceptions && !fn.fragmented_instructions &&
-        (abrupt_calls || frame.flow.calls.empty()) &&
         frame.flow.boundaries.OnlyAbruptExits(abrupt_calls, frame.returning_tails)) {
       const auto proof = publish(frame.id, Published::AbruptOnly().WithGuarantees(frame.effects.guarantees));
       if (!current) {
@@ -2463,7 +2467,6 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     const bool proven = private_return && std::holds_alternative<Source>(result);
     // An open component's ABI contract is conditional on all its members.
     if (!closes) return proven;
-    const bool recursive = frame.self_edge || current < frames.size();
     if (recursive &&
         (!proven || !HasReturnPaths(root, frames, active, current)))
       return false;

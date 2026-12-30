@@ -90,6 +90,13 @@ alias_fault:
     mov x0,#17
     mov x2,#0
     b call_stop
+.global resume_fault, early_fault
+resume_fault:
+    mov x0,#0
+    b nested_fault
+early_fault:
+    mov x0,#1
+    b nested_fault
 )";
   program += Function("choose", "cbz x0,1f\nudf #65535\n1: mov x0,#42\nret");
   program += Function("stop", "udf #0\nmov x8,#93\nsvc #0");
@@ -107,6 +114,8 @@ alias_fault:
   program += Function("split_calls", "cbz x0,1f\nbl stop\nbl split_calls\n"
                                      "1: bl breakpoint_stop\nb split_calls");
   program += Function("indirect_stop", "str x30,[sp,#-16]!\nadr x30,stop\nblr x30\nblr x8\nret");
+  program += Function("after_choice", "bl choose\nudf #77");
+  program += Function("nested_fault", "bl after_choice\nblr x8\nret");
   return program;
 }
 
@@ -188,6 +197,7 @@ struct RegisterState {
   host += "constexpr u64 link_stop = " + rows.at(11).at("va").dump() + "ull + 4;\n";
   host += "constexpr u64 link_shared = " + rows.at(12).at("va").dump() + "ull + 8;\n";
   host += "constexpr u64 indirect_link = " + rows.at(14).at("va").dump() + "ull + 12;\n";
+  host += "constexpr u64 resumed_link = " + rows.at(15).at("va").dump() + "ull + 4;\n";
   host += "constexpr u64 split = " + rows.at(13).at("va").dump() + "ull;\n";
   host += R"(
 int main() {
@@ -255,6 +265,16 @@ int main() {
         if (imm || s.x30 != indirect_link || s.sp != 64 ||
             s.cell != split + 16 || s.accesses != 1) return 36;
     }
+    s.x0 = 0;
+    try { function_16(s); return 37; }
+    catch (unsigned imm) {
+        if (imm != 77 || s.x0 != 42 || s.x30 != resumed_link) return 38;
+    }
+    s.x0 = 1;
+    try { function_16(s); return 39; }
+    catch (unsigned imm) {
+        if (imm != 65535 || s.x0 != 1 || s.x30 != resumed_link) return 40;
+    }
 }
 )";
   floating_guest::Write("trap.cc", host);
@@ -275,14 +295,20 @@ void TrapOrder(const Tools& tools, bool big) {
   const auto rows = floating_guest::Export(tools, "trap", folder, 0);
   constexpr std::array names{"choose", "stop", "breakpoint_choose", "breakpoint_stop",
                              "via_stop", "via_two", "via_choice", "return_or_stop", "tail_or_stop",
-                             "write_stop", "write_or_return", "call_stop", "shared_return", "split_calls", "indirect_stop"};
+                             "write_stop", "write_or_return", "call_stop", "shared_return", "split_calls", "indirect_stop",
+                             "after_choice", "nested_fault"};
   Require(rows.size() == names.size(), folder + ": " + rows.dump());
   for (std::size_t i = 0; i < names.size(); ++i) {
     const auto& row = rows.at(i);
     Require(row.at("symbol") == names[i] && !row.contains("scalar_projection"), folder + ": " + row.dump());
     const auto& summary = row.at("call_summary");
     const auto& guarantees = summary.at("entry_guarantees");
-    const bool trap_only = i == 1 || (i >= 3 && i <= 6) || i == 9 || i == 11 || i == 13 || i == 14;
+    const bool trap_only = i == 1 || (i >= 3 && i <= 6) || i == 9 || i == 11 || i == 13 || i == 14 || i == 15 || i == 16;
+    if (i == 15 || i == 16) {
+      const auto& calls = summary.at("calls");
+      Require(calls.size() == 1 && calls.front().at("function") == (i == 15 ? 0 : 15) &&
+              calls.front().at("byte_offset") == 0 && calls.front().at("tail") == false, row.dump());
+    }
     if (i == 14) {
       const auto& calls = summary.at("calls");
       Require(calls.size() == 1 && calls.at(0).at("target_source") == "indirect" &&
@@ -356,6 +382,23 @@ void TrapOrder(const Tools& tools, bool big) {
     const auto link = trace.find("X30=", trace.rfind("PC="));
     Require(link != string::npos && std::stoull(trace.substr(link + 4), nullptr, 16) ==
                 rows.at(14).at("va").get<std::uint64_t>() + 12, folder + ": incorrect BLR link");
+  }
+  for (const auto& probe : {Trap{"resume_fault", "after_choice", 4, 77, SIGILL},
+                            Trap{"early_fault", "choose", 4, 65535, SIGILL}}) {
+    RunChecked({"aarch64-linux-gnu-ld", endian, "-static", "-Ttext=0x400000", "-e", probe.entry,
+                "-o", probe.entry, "trap.o"});
+    const auto fault = VerifyInstruction(probe);
+    for (const auto* cpu : cpus) {
+      TraceFault(emulator, cpu, step, probe, fault);
+      const auto trace = cli_fixture::Read("fault.trace");
+      const auto last = trace.rfind("PC=");
+      const auto link = trace.find("X30=", last);
+      const auto value = trace.find("X00=", last);
+      Require(link != string::npos && value != string::npos &&
+              std::stoull(trace.substr(link + 4), nullptr, 16) == rows.at(15).at("va").get<std::uint64_t>() + 4 &&
+              std::stoull(trace.substr(value + 4), nullptr, 16) == (probe.word == 77 ? 42u : 1u),
+              folder + ": unexpected nested fault state");
+    }
   }
   CheckHost(tools, folder, rows);
   if (!tools.evidence.empty())

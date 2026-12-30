@@ -387,7 +387,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
                                    std::optional<std::uint64_t> link_site,
                                    std::uint32_t* preserved_writes,
                                    native::ReturnChecks* return_checks, bool external_writer,
-                                   ir::CallContract completion) {
+                                   ir::CallContract completion, bool check_call_link_at_exit) {
   if (roles.size > 32) return "invalid_register_roles";
   if (op.TransformsLink()) {
     using enum native::PointerAction;
@@ -543,7 +543,11 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
       }
     }
     if (id == roles.link) state.link_origin = 0;
-    if (!state.slots || !state.slots->counts[id])
+    // A resumed call may lead only to a fault. Propagate a dirty link
+    // through joins even when there was no save. Such a path must never
+    // return or tail-transfer without restoring the incoming identity.
+    const bool pending_link = check_call_link_at_exit && id == roles.link && op.op == Op::kCall;
+    if (!pending_link && (!state.slots || !state.slots->counts[id]))
       return id == roles.link ? "link_register_modified"
                               : "preserved_register_modified";
     state.dirty |= bit;

@@ -10765,6 +10765,63 @@ void TestClosedExitContract() {
   check({0xb5000000u, trap}, true);    // CBNZ X0, . may diverge.
   check({0xf9400001u, ret}, false);    // A load may fault or succeed.
 
+  // A normal reply from the inner call only reaches the local trap.
+  // Neither a bypass nor an unclosed recursive assumption may borrow it.
+  const auto outer = MemoryCode({0x94000040u, 0xd63f0100u, ret});
+  const auto middle = MemoryCode({0x94000040u, trap});
+  const auto returning = MemoryCode({ret});
+  const auto tail_escape = MemoryCode({choose, 0x17ffffbfu, 0x97ffffbeu, trap});
+  const auto return_escape = MemoryCode({choose, ret, 0x97ffff7eu, trap});
+  const auto recursive = MemoryCode({0x94000000u, trap});
+  const auto dirty_return = MemoryCode({choose, trap, 0x97fffefeu, ret});
+  const auto dirty_tail = MemoryCode({choose, trap, 0x97fffebeu, 0x17fffebdu});
+  const auto after_load = MemoryCode({0x94000040u, trap});
+  const auto loading = MemoryCode({0xf9400001u, ret});
+  const auto dirty_join = MemoryCode({0xb4000080u, 0xb4000041u, 0x97fffdfeu, ret, trap});
+  const Function nested[]{
+      {VirtualAddress{0x4000}, Evidence::kDefinedFunction, "outer", outer, {}},
+      {VirtualAddress{0x4100}, Evidence::kDefinedFunction, "middle", middle, {}},
+      {VirtualAddress{0x4200}, Evidence::kDefinedFunction, "returning", returning, {}},
+      {VirtualAddress{0x4300}, Evidence::kDefinedFunction, "tail_escape", tail_escape, {}},
+      {VirtualAddress{0x4400}, Evidence::kDefinedFunction, "return_escape", return_escape, {}},
+      {VirtualAddress{0x4500}, Evidence::kDefinedFunction, "recursive", recursive, {}},
+      {VirtualAddress{0x4600}, Evidence::kDefinedFunction, "dirty_return", dirty_return, {}},
+      {VirtualAddress{0x4700}, Evidence::kDefinedFunction, "dirty_tail", dirty_tail, {}},
+      {VirtualAddress{0x4800}, Evidence::kDefinedFunction, "after_load", after_load, {}},
+      {VirtualAddress{0x4900}, Evidence::kDefinedFunction, "loading", loading, {}},
+      {VirtualAddress{0x4a00}, Evidence::kDefinedFunction, "dirty_join", dirty_join, {}}};
+  for (bool warm : {false, true}) {
+    const native::CallIndex calls(nested, native::AddressModel::kFixed, target,
+                                  native::detail::Solve<abi::Aapcs64>);
+    if (warm) {
+      CHECK(std::holds_alternative<Source>(calls.Recover(1)));
+      CHECK(std::holds_alternative<Source>(calls.Recover(9)));
+    }
+    RecoveryEvidence memory;
+    CHECK(std::holds_alternative<Source>(calls.Recover(8, nullptr, 0, {}, &memory)));
+    const auto& effects = memory.summary.entry_guarantees;
+    CHECK(effects.no_normal_return && !effects.no_memory_read && effects.no_memory_write);
+    for (auto id : {0u, 1u, 3u, 4u, 5u, 6u, 7u, 10u, 0u}) {
+      RecoveryEvidence report;
+      const auto body = calls.Recover(id, nullptr, 0, {}, &report);
+      const auto& facts = report.summary.entry_guarantees;
+      CHECK(facts.no_normal_return == (id < 2));
+      if (id >= 5) {
+        CHECK(std::holds_alternative<Failure>(body));
+        if (id > 5) CHECK(std::get<Failure>(body).reason == "unrestored_register");
+        continue;
+      }
+      CHECK(std::holds_alternative<Source>(body));
+      if (id < 2) {
+        CHECK(!facts.terminates && !facts.return_convention && !facts.no_fault);
+        CHECK(!report.summary.has_return_site && report.summary.calls.size() == 1);
+        CHECK(report.summary.calls.front().function == id + 1);
+      } else {
+        CHECK(facts.return_convention && report.summary.has_return_site == (id == 4));
+      }
+    }
+  }
+
   // Binding is not completion. The same external or interposable site
   // must block strict recovery if an independent path can still reach it.
   const auto check_binding = [&](std::initializer_list<std::uint32_t> words,

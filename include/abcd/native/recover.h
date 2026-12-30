@@ -519,6 +519,12 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   };
   if (effects.cleanup || effects.entry_region || effects.return_checks)
     effects.guarantees.Intersect(ir::CallContract::FromCompletion(ir::Completion::kImpossible));
+  // A local fault can end a path after a returning call. The original
+  // call keeps its normal edge. Defer its link obligation to actual ABI
+  // exits only within a complete flow with no external continuation.
+  const bool check_call_link_at_exit = flow.boundaries.abrupt_exit &&
+      !flow.boundaries.environment_transfer && !flow.boundaries.other_exit &&
+      !effects.entry_region && !effects.table && !effects.cleanup && !effects.return_checks;
   bool environment_access = false, combines_lanes = false;
   std::vector<FrameAccess> frame_accesses;
   std::vector<bool> observed;
@@ -702,7 +708,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       return Policy::Transfer(op, target.roles, state, &effects.private_writes,
                               target.data_order, index, base, false, range, link_site,
                               &effects.preserved_writes, effects.return_checks, external_writer,
-                              flow.graph[i].completion);
+                              flow.graph[i].completion, check_call_link_at_exit);
     };
     if (writer) {
       // Only exact pre-clobber addresses can establish a definite store.
