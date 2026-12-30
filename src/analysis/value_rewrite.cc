@@ -196,7 +196,8 @@ std::variant<ValueRewriteProof, ValueRewriteError> VerifyValueRewrite(
       Require(a.life != ValueLife::kRemoved || b.life == ValueLife::kRemoved, Error::kEffect);
       if (a.life == ValueLife::kLive && b.life == ValueLife::kRemoved)
         Require(CanErasePureOp(a), Error::kEffect);
-      Require(a.origin.value < origins.size() && origins[a.origin.value] == OriginUse::kUnused,
+      Require(a.operand_provenance == b.operand_provenance &&
+              a.origin.value < origins.size() && origins[a.origin.value] == OriginUse::kUnused,
               Error::kOrigin);
       // A removed input slot can originate from unreachable bytecode, rather
       // than a pure-expression rewrite. Preserve its original disposition;

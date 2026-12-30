@@ -349,7 +349,8 @@ detail::NormalValueImport::NormalValueImport(
             reachable ? instruction.effects.before_throw : LanguageEffect::kNone,
             reachable ? instruction.effects.exceptional : ExceptionalCompletion::kImpossible, {index},
             reachable ? ValueLife::kLive : ValueLife::kRemoved,
-            reachable ? instruction.effects.exception_cause : ExceptionCause::kUnclassified});
+            reachable ? instruction.effects.exception_cause : ExceptionCause::kUnclassified,
+            OperandProvenance::kImported});
         exceptional += graph.ops.back().exceptional != ExceptionalCompletion::kImpossible;
         // Literal loads and immediate returns usually have no register inputs.
         // A hint only: Operands and LinkUse check every actual occurrence.

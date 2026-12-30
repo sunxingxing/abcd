@@ -278,7 +278,8 @@ void VerifyPhasedDefaultInput(const analysis::ValueProgram& graph,
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     const auto& op = graph.ops[i];
     const auto& raw = source.ops[i];
-    Need(graph.origins[i].site == source.origins[i].site &&
+    Need(op.operand_provenance == raw.operand_provenance &&
+         graph.origins[i].site == source.origins[i].site &&
          graph.origins[i].pc == source.origins[i].pc &&
          graph.origins[i].original == source.origins[i].original);
     if (op.life != analysis::ValueLife::kLive) continue;

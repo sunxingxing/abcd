@@ -511,6 +511,9 @@ void KeepObservable() {
   Check(graph.input.sites.data() == sites && graph.input.values.data() == inputs);
   Check(graph.input.sites == changed.input.sites && graph.input.values == changed.input.values);
   changed = graph;
+  changed.ops[1].operand_provenance = OperandProvenance::kImported;
+  Check(std::get<ValueRewriteError>(VerifyValueRewrite(graph, changed, identities)) == ValueRewriteError::kOrigin);
+  changed = graph;
   changed.input.sites[1].reset();
   Check(std::get<ValueRewriteError>(VerifyValueRewrite(graph, changed, identities)) == ValueRewriteError::kOrigin);
   changed = graph;

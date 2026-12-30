@@ -372,6 +372,9 @@ using ValueOperation = std::variant<ValueCopy, ValueUnary, ValueBinary, ValueHol
   const auto* acquisition = std::get_if<ValueIteratorAcquire>(&operation);
   return acquisition && acquisition->mode == IteratorMode::kSync;
 }
+// The origin table may also describe synthetic operations. Keep the
+// obligation to validate imported operands independent of the reads themselves.
+enum class OperandProvenance : std::uint8_t { kSynthetic, kImported };
 struct ValueOp {
   ValueOperation operation;
   WorkBlockId block;
@@ -385,6 +388,7 @@ struct ValueOp {
   OriginId origin;
   ValueLife life = ValueLife::kLive;
   ExceptionCause exception_cause = ExceptionCause::kUnclassified;
+  OperandProvenance operand_provenance = OperandProvenance::kSynthetic;
 };
 struct WorkEdge {
   WorkBlockId source;

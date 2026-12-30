@@ -158,6 +158,7 @@ std::optional<ValueImportFailure> VerifyImportedValues(
     const bool retains_effects = reachable && !HasInertNumberInput(input, reads.subspan(read_index),
         proof.values.Facts(), {static_cast<std::uint32_t>(i)});
     if (graph.input.sites[i] != OpId{static_cast<std::uint32_t>(i)} ||
+        op.operand_provenance != OperandProvenance::kImported ||
         op.origin.value != i || graph.origins[i].site.value != i ||
         graph.origins[i].pc != input.pc || graph.origins[i].original != input.origin ||
         graph.origins[i].disposition != OriginDisposition::kRetained ||

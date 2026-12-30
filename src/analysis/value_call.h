@@ -65,12 +65,28 @@ struct ValueCallLayout {
   }
 };
 
+inline bool MatchesCallRead(const OperandUse& use, std::size_t site, std::uint32_t ordinal) {
+  return use.input && use.input->site.value == site && use.input->ordinal == ordinal;
+}
+
+inline std::optional<InputSiteId> ImportedCallSite(const ValueProgram& graph, OpId owner) {
+  if (owner.value >= graph.ops.size()) return {};
+  const auto origin = graph.ops[owner.value].origin.value;
+  if (origin >= graph.origins.size()) return {};
+  const auto site = graph.origins[origin].site;
+  // Projections can omit the reverse table. If retained it must agree.
+  if (!graph.input.sites.empty() &&
+      (site.value >= graph.input.sites.size() || graph.input.sites[site.value] != owner)) return {};
+  return site;
+}
+
 // Borrowed from a single ValueProgram revision. SSA substitution can break
 // register ranges, even for two adjacent occurrences of the same value.
 struct ValueCallInputs {
   std::span<const OperandUse> uses;
   OpId owner;
   ValueCallLayout layout;
+  std::optional<InputSiteId> imported_site;
   std::uint32_t Count() const { return static_cast<std::uint32_t>(uses.size()); }
   static constexpr std::uint32_t UnitStrideSuffix() { return 0; }
   static bool IsTarget(const OperandUse& use) {
@@ -86,16 +102,13 @@ struct ValueCallInputs {
     const auto* op = std::get_if<OpId>(&use.owner);
     if (!op || *op != owner || use.incoming || use.life != ValueLife::kLive) return {};
     const auto expected = index < layout.prefix.size() ? layout.prefix[index] : OperandRole::kArgument;
-    if (use.role != expected || use.purpose != layout.purpose) return {};
+    if (use.role != expected || use.purpose != layout.purpose ||
+        (imported_site && !MatchesCallRead(use, imported_site->value, index))) return {};
     return &use;
   }
 };
 
 using ValueCallView = ir::CallView<ValueCallInputs, LanguagePhase>;
-
-inline bool MatchesCallRead(const OperandUse& use, std::size_t site, std::uint32_t ordinal) {
-  return use.input && use.input->site.value == site && use.input->ordinal == ordinal;
-}
 
 // Synthetic calls can have no input table. Once a call carries source
 // reads, every occurrence must belong to that same original invocation.
@@ -108,6 +121,10 @@ inline bool MatchesCallOccurrence(const ValueProgram& graph, const OperandUse& u
   const std::size_t first = op.first_use.value;
   if (ordinal >= op.use_count || first >= graph.uses.size() || ordinal >= graph.uses.size() - first ||
       &graph.uses[first + ordinal] != &use) return false;
+  if (op.operand_provenance == OperandProvenance::kImported) {
+    const auto site = ImportedCallSite(graph, *owner);
+    return site && MatchesCallRead(use, site->value, ordinal);
+  }
   if (!graph.uses[first].input) return !use.input;
   return op.origin.value < graph.origins.size() &&
          MatchesCallRead(use, graph.origins[op.origin.value].site.value, ordinal);
@@ -116,8 +133,11 @@ inline bool MatchesCallOccurrence(const ValueProgram& graph, const OperandUse& u
 // A retained call has one input record per original read. Equal SSA
 // values do not authorize exchanging occurrences or borrowing a Phi input.
 inline bool MatchesRetainedReads(const ValueCallView& view, std::size_t site) {
-  return view.MatchReads(view.inputs.Count(), [site](std::uint32_t ordinal, const OperandUse& use) {
-    return MatchesCallRead(use, site, ordinal);
+  const auto imported = view.inputs.imported_site;
+  if (imported && imported->value != site) return false;
+  return view.MatchReads(view.inputs.Count(), [site, imported](std::uint32_t ordinal, const OperandUse& use) {
+    // At already checked each imported occurrence against this site.
+    return imported || MatchesCallRead(use, site, ordinal);
   });
 }
 
@@ -132,8 +152,13 @@ std::optional<ValueCallView> ProjectValueCall(const ValueProgram& graph, OpId id
   const auto first = op.first_use.value;
   if (!layout || first > graph.uses.size() || op.use_count > graph.uses.size() - first ||
       layout->prefix.size() + std::uint64_t{layout->arguments} != op.use_count) return {};
+  std::optional<InputSiteId> input;
+  if (op.operand_provenance == OperandProvenance::kImported) {
+    input = ImportedCallSite(graph, id);
+    if (!input) return {};
+  }
   return ValueCallView{{id.value, op.origin.value}, layout->TargetKind(), ir::CallTransfer::kOrdinary,
-                       {std::span(graph.uses).subspan(first, op.use_count), id, *layout}, ProjectEffects(op)};
+                       {std::span(graph.uses).subspan(first, op.use_count), id, *layout, input}, ProjectEffects(op)};
 }
 }  // namespace abcd::analysis
 #endif

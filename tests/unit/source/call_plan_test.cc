@@ -444,7 +444,7 @@ void JoinedReference(bool wrong_receiver, unsigned copies) {
   handler.length = 1;
   body.tries.push_back(region);
   body.handlers.push_back(handler);
-  test::WithCapturedExceptionGraph(body, 3, [&](const auto& graph, const auto&, const auto&) {
+  test::WithCapturedExceptionGraph(body, 3, [&](const auto& graph, const auto&, const auto& input) {
     const auto plan = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph));
     const auto calls = BuildPhasedCallPlan(graph, plan);
     if (wrong_receiver) {
@@ -468,6 +468,31 @@ void JoinedReference(bool wrong_receiver, unsigned copies) {
         std::swap(target_read, receiver_read);
         test::Check(std::holds_alternative<CallPlanFailure>(VerifyPhasedCallPlan(swapped, plan, accepted)));
         test::Check(std::holds_alternative<CallPlanFailure>(BuildPhasedCallPlan(swapped, plan)));
+        const auto index = static_cast<std::size_t>(joined - accepted.operations.begin());
+        const auto& call = graph.ops.at(index);
+        const auto site = graph.origins.at(call.origin.value).site;
+        test::Check(call.operand_provenance == OperandProvenance::kImported);
+        const auto reject = [&] {
+          test::Check(std::holds_alternative<CallPlanFailure>(VerifyPhasedCallPlan(swapped, plan, accepted)));
+          test::Check(std::holds_alternative<CallPlanFailure>(BuildPhasedCallPlan(swapped, plan)));
+        };
+        target_read.reset();
+        receiver_read.reset();
+        reject();
+        swapped = graph;
+        swapped.input.sites.at(site.value).reset();
+        reject();
+        // Changing both the origin and the reads must not transfer
+        // ownership of another site's inputs to this call.
+        swapped = graph;
+        const InputSiteId other{site.value ? 0u : 1u};
+        swapped.origins.at(call.origin.value).site = other;
+        for (std::uint32_t i = 0; i < call.use_count; ++i)
+          swapped.uses.at(first + i).input->site = other;
+        reject();
+        swapped = graph;
+        swapped.ops.at(index).operand_provenance = OperandProvenance::kSynthetic;
+        test::Check(std::holds_alternative<ValueImportFailure>(VerifyImportedPhases(swapped, input)));
       }
     }
   });

@@ -94,7 +94,8 @@ void detail::PhaseImportScope::Assemble(ValueProgram& graph) const {
         live ? instruction.effects.before_throw : LanguageEffect::kNone,
         live ? instruction.effects.exceptional : ExceptionalCompletion::kImpossible, {op.value},
         live && !projected ? ValueLife::kLive : ValueLife::kRemoved,
-        live ? instruction.effects.exception_cause : ExceptionCause::kUnclassified});
+        live ? instruction.effects.exception_cause : ExceptionCause::kUnclassified,
+        OperandProvenance::kImported});
     if (live && node.exception) {
       std::optional<ValueHandler> handler;
       if (node.exception->target) {

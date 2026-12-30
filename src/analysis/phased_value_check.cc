@@ -156,7 +156,7 @@ void CheckOperands(const ValueProgram& graph, const PhaseImportInput& input,
     RequirePhase(graph.input.sites[i] == OpId{static_cast<std::uint32_t>(i)} &&
         origin.site.value == i && origin.pc == instruction.pc && origin.original == instruction.origin &&
         origin.disposition == (projected ? OriginDisposition::kElidedResetTransport : OriginDisposition::kRetained) &&
-        op.origin.value == i &&
+        op.origin.value == i && op.operand_provenance == OperandProvenance::kImported &&
         op.first_use.value == uses, Error::kInputMismatch, instruction.pc);
     if (graph.phases[op.block.value].reachability == PhaseReachability::kUnreachable) {
       RequirePhase(op.life == ValueLife::kRemoved && std::holds_alternative<ValueNop>(op.operation) &&

@@ -5,6 +5,7 @@
 
 #include "analysis/ssa_fixture.h"
 #include "value_edits.h"
+#include "../../../src/analysis/value_call.h"
 
 namespace {
 using namespace abcd;
@@ -50,6 +51,35 @@ void Import(Form form, std::uint8_t arguments) {
   erased_effects.exceptional = ExceptionalCompletion::kImpossible;
   test::Check(!CanErasePureOp(erased_effects));
   auto invalid = graph;
+  test::Check(call.operand_provenance == OperandProvenance::kImported);
+  const auto project = [&] {
+    return form == Form::kConstruct ? ProjectValueCall<ValueConstruct>(invalid, {1})
+                                    : ProjectValueCall<ValueInvoke>(invalid, {1});
+  };
+  const auto view = project();
+  test::Check(view && MatchesRetainedReads(*view, 1) && !MatchesRetainedReads(*view, 0));
+  invalid.ops[1].operand_provenance = OperandProvenance::kSynthetic;
+  const auto lost = VerifyImportedValues(invalid, method, proof, frame);
+  test::Check(lost && lost->kind == ValueImportError::kInputMismatch);
+  invalid = graph;
+  for (std::uint32_t n = 0; n < call.use_count; ++n) {
+    auto& use = invalid.uses[call.first_use.value + n];
+    test::Check(MatchesCallOccurrence(invalid, use, n));
+  }
+  for (std::uint32_t n = 0; n < call.use_count; ++n)
+    invalid.uses[call.first_use.value + n].input.reset();
+  test::Check(!MatchesCallOccurrence(invalid, invalid.uses[call.first_use.value], 0));
+  const auto erased = project();
+  test::Check(erased && !erased->MatchReads(call.use_count, [](auto, const auto&) { return true; }));
+  invalid = graph;
+  invalid.input.sites[1] = OpId{0};
+  test::Check(!project());
+  invalid.input.sites.clear();
+  const auto projected = project();
+  test::Check(projected && MatchesRetainedReads(*projected, 1));
+  invalid.uses[call.first_use.value].input.reset();
+  test::Check(!MatchesCallOccurrence(invalid, invalid.uses[call.first_use.value], 0));
+  invalid = graph;
   invalid.uses[call.first_use.value].role = OperandRole::kStoredValue;
   test::Check(VerifyImportedValues(invalid, method, proof, frame)->kind == ValueImportError::kOperandMismatch);
   invalid = graph;
