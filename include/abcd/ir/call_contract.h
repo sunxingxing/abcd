@@ -52,6 +52,11 @@ class CallContract {
   }
   constexpr void Intersect(CallContract other) { guarantees_ &= other.guarantees_; }
   constexpr bool Opaque() const { return guarantees_ == 0; }
+  // A possible normal result is independent of termination and of where
+  // the transfer sends that result. Only query this for an invocation.
+  constexpr bool MayReturnNormally(Completion invocation = Completion::kUnknown) const {
+    return PathsFor(invocation).normal && !Proves(CallGuarantee::kNoNormalReturn);
+  }
   constexpr bool NoAbruptExit() const {
     return Proves(CallGuarantee::kNoThrow) && Proves(CallGuarantee::kNoFault);
   }

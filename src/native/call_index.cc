@@ -2342,7 +2342,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     const bool sealed_target = point.independent_target && caller.flow.BoundRegisterCall(point);
     if ((!op.PlainDirectCall() && !sealed_target) || fn.exceptions ||
         fn.fragmented_instructions || exits.environment_transfer || exits.other_exit ||
-        caller.effects.return_checks || !contract.Proves(ir::CallGuarantee::kNoNormalReturn))
+        caller.effects.return_checks || contract.MayReturnNormally())
       return false;
     // A private stack spill before a fault remains a real write. It
     // cannot reach the caller frame at a verified call boundary.

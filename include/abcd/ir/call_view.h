@@ -190,7 +190,7 @@ struct CallView {
     const auto paths = PathsFor(effects.abrupt);
     switch (outcome) {
       case CallOutcome::kNormal:
-        if (!paths.normal || completion.Proves(CallGuarantee::kNoNormalReturn)) return {};
+        if (!completion.MayReturnNormally(effects.abrupt)) return {};
         break;
       case CallOutcome::kThrow: if (!paths.language_throw) return {}; break;
       case CallOutcome::kFault: if (!paths.machine_fault) return {}; break;

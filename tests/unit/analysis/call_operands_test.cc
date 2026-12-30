@@ -130,6 +130,7 @@ void FixedCalls() {
   Check(caught && caught->target && caught->target->handler_pc.value == 24);
   Check(std::holds_alternative<PendingException>(caught->exception));
   instruction.effects.exceptional = ExceptionalCompletion::kAlwaysThrow;
+  Check(!closed.completion.MayReturnNormally(plan.View(instruction).effects.abrupt));
   Check(!plan.View(instruction).HasLocalContinuation());
   Check(!plan.View(instruction).PossibleRoute(ir::CallOutcome::kNormal));
   Check(plan.View(instruction).NormalControl() == ir::NormalPath::kTerminal);

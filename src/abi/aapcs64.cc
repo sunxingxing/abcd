@@ -575,7 +575,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     state.entry_inputs = 0;  // X0-X7 are caller-saved.
     // No successor consumes a restored link on this path. The machine
     // operation still publishes the new link before entering the callee.
-    if (completion.Proves(ir::CallGuarantee::kNoNormalReturn)) return {};
+    if (!completion.MayReturnNormally()) return {};
     return write(roles.link, 0, false);
   }
   if (access.Writeback() && !access.stack) {

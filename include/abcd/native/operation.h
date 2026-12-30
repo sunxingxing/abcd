@@ -1156,8 +1156,11 @@ struct Point {
   // Owned by the closed projection. Keep the original BL and its link
   // write, even when the callee has no normal completion.
   ir::NormalPath NormalControl() const {
-    return completion.Proves(ir::CallGuarantee::kNoNormalReturn)
-               ? ir::NormalPath::kTerminal : LocalPath(operation->op);
+    const auto op = operation->op;
+    // Only an ordinary invocation can lose its local continuation.
+    // Tail transfers and non-call rewrites own their own control shape.
+    if (op == Op::kCall && !completion.MayReturnNormally()) return ir::NormalPath::kTerminal;
+    return LocalPath(op);
   }
   // Use dense projection indices. Keep edge occurrences distinct even
   // when both arms meet immediately. Consumers validate their own domain.

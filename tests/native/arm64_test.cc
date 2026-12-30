@@ -591,6 +591,28 @@ void CallViews() {
   ir::EffectFootprint ordinary;
   ordinary.Include(call->effects);
   CHECK(ordinary.Saturated());
+  {
+    auto revised = point;
+    revised.completion.Establish(ir::CallGuarantee::kNoNormalReturn);
+    CHECK(revised.NormalControl() == ir::NormalPath::kTerminal);
+    CHECK(!native::ProjectCall(revised, 2)->HasLocalContinuation());
+    revised.completion.Revoke(ir::CallGuarantee::kNoNormalReturn);
+    CHECK(revised.NormalControl() == ir::NormalPath::kFallthrough);
+    CHECK(native::ProjectCall(revised, 2)->HasLocalContinuation());
+    revised.completion.Establish(ir::CallGuarantee::kNoNormalReturn);
+    // A call-only proof cannot erase either occurrence after a rewrite.
+    revised.operation = native::Operation{Op::kZero};
+    revised.target = 3;
+    CHECK(!native::ProjectCall(revised, 2));
+    unsigned edges = 0;
+    revised.VisitNormalSuccessors(2, [&](unsigned ordinal, ir::FlowEdgeKind kind, std::size_t target) {
+      CHECK(ordinal == edges++ && target == 3);
+      CHECK(kind == (ordinal ? ir::FlowEdgeKind::kFallthrough : ir::FlowEdgeKind::kTaken));
+    });
+    CHECK(edges == 2);
+    revised.operation = native::Operation{Op::kNop};
+    CHECK(revised.NormalControl() == ir::NormalPath::kFallthrough);
+  }
   point.operation->op = Op::kTailCall;
   point.operation->register_target = false;
   const auto tail = native::ProjectCall(point, 2);
