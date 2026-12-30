@@ -10126,6 +10126,46 @@ void TestDecoder() {
       std::holds_alternative<native::Failure>(arm64::Baseline(0xd503201f, 2)));
 }
 
+void TestPhysicalCallInputs() {
+  native::Flow flow;
+  flow.leaders = 1;
+  flow.graph.resize(5);
+  flow.graph[0].operation.emplace(Op::kConstant, 64, 0).value = 17;
+  flow.graph[1].operation.emplace(Op::kCall, 64);
+  flow.graph[2].operation.emplace(Op::kConstant, 64, 0).value = 31;
+  flow.graph[3].operation.emplace(Op::kCall, 64);
+  flow.graph[4].operation.emplace(Op::kReturn, 64);
+  flow.calls = {1, 3};
+  const artifact::ReadingCall calls[]{{4, false, {}, artifact::VirtualAddress{256}, 0},
+                                      {12, false, {}, artifact::VirtualAddress{512}, 1}};
+  const auto producers = [&](std::span<const artifact::ReadingCall> sites) {
+    native::ControlLayout layout;
+    artifact::RecoveryEvidence evidence;
+    native::ReadingOrigins origins{evidence.reading_inputs, evidence.reading_positions, 0, {}};
+    layout.reading_calls = sites;
+    layout.reading_origins = &origins;
+    layout.reading_register = 0;
+    layout.points.resize(flow.graph.size());
+    layout.scalars = native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar,
+                                            {}, {}, &layout);
+    unsigned seen = 0;
+    for (const auto& producer : origins.producers) {
+      CHECK(producer.reg == 0 && (producer.site == 1 || producer.site == 3));
+      CHECK(producer.definition == producer.site);
+      seen |= 1u << producer.site;
+    }
+    return seen;
+  };
+  constexpr auto first = 1u << 1, second = 1u << 3;
+  CHECK(producers(calls) == (first | second));
+  // A lexical projection may encounter the higher physical PC first.
+  flow.graph[1].original_word = 3;
+  flow.graph[3].original_word = 1;
+  CHECK(producers(calls) == (first | second));
+  CHECK(producers(std::span(calls).first(1)) == second);
+  CHECK(producers(std::span(calls).last(1)) == first);
+}
+
 void TestReplyPlacement() {
   std::array<native::Point, 6> graph{};
   graph[0].operation.emplace(Op::kZero, 64, 0, 1);
@@ -15499,6 +15539,7 @@ int main(int argc, char** argv) {
   TestDiscardedResults();
   TestDecoder();
   TestZeroTestValue();
+  TestPhysicalCallInputs();
   TestReplyPlacement();
   TestComparisonInputs();
   TestReadingComparison();

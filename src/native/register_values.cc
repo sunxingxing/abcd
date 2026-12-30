@@ -654,6 +654,9 @@ struct LocalRow {
   bool plain_memory : 1 = false;
   bool defines : 1 = false;
   bool observes_state : 1 = true;
+  // Membership in this walk's physical reading projection, not a claim
+  // about the callee or the value of any argument register.
+  bool reading_call : 1 = false;
   std::uint32_t preserved = 0;
   explicit operator bool() const { return count != effect; }
 
@@ -3123,7 +3126,6 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   // of the new observation, even for an ABI-preserved register.
   std::pmr::vector<std::pair<Id, Id>> response_inputs(&memory_);
   std::array<Id, 32> before_call;
-  std::size_t next_reading = 0;
   Lift([&](Id block, std::size_t i, const Operation& op) {
     if (flow_.graph[i].leader) dirty = available = tracked_;
     if (Branch(op.op)) {
@@ -3227,26 +3229,21 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       }
       // State observation may have materialized incoming slots. Borrow
       // them before the call kill, without rooting any additional reads.
-      if (origins && (op.op == Op::kCall || op.op == Op::kTailCall)) {
-        const auto offset = flow_.graph[i].Word(i) * 4;
-        const auto calls = layout->reading_calls;
-        while (next_reading < calls.size() && calls[next_reading].offset < offset) ++next_reading;
-        if (next_reading < calls.size() && calls[next_reading].offset == offset) {
-          auto mask = convention.inputs & static_cast<std::uint32_t>(available.core);
-          // The dynamic target is already a real SSA read. It need not be
-          // an ABI argument slot. Do not force a read for a missing input.
-          if (op.register_target && op.left < 32 && plan[i].left > zero)
-            mask |= 1u << op.left;
-          // Even a lone slot can carry a load made before an aliasing
-          // write. Keep its definition until the reading projection can
-          // distinguish that observation from a simple assignment.
-          for (; mask; mask &= mask - 1) {
-            const unsigned reg = std::countr_zero(mask);
-            // Do not create a Phi solely to describe a possible argument.
-            const auto id = Slot(block, reg);
-            if (id == absent || id <= zero) continue;
-            snapshots.emplace_back(static_cast<Id>(i), reg, id);
-          }
+      if (origins && inputs.reading_call) {
+        auto mask = convention.inputs & static_cast<std::uint32_t>(available.core);
+        // The dynamic target is already a real SSA read. It need not be
+        // an ABI argument slot. Do not force a read for a missing input.
+        if (op.register_target && op.left < 32 && plan[i].left > zero)
+          mask |= 1u << op.left;
+        // Even a lone slot can carry a load made before an aliasing
+        // write. Keep its definition until the reading projection can
+        // distinguish that observation from a simple assignment.
+        for (; mask; mask &= mask - 1) {
+          const unsigned reg = std::countr_zero(mask);
+          // Do not create a Phi solely to describe a possible argument.
+          const auto id = Slot(block, reg);
+          if (id == absent || id <= zero) continue;
+          snapshots.emplace_back(static_cast<Id>(i), reg, id);
         }
       }
       if (effect.preserved != UINT32_MAX) {
@@ -5435,16 +5432,18 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     if (op.op == Op::kCall) last_normal_end = i + 1;
     // Target resolution is independent of caller-side state. Nominate
     // only registers already written, leaving actual kills and joins to SSA.
-    if (!local_inputs && layout && layout->reading_origins &&
-        (op.op == Op::kCall || op.op == Op::kTailCall)) {
+    if (state_reading && (op.op == Op::kCall || op.op == Op::kTailCall)) {
+      // Match once even when all ABI inputs are already nominated. A
+      // reordered projection can visit a lower physical offset next.
+      const auto* request = requests.Consume(point.Word(i) * 4);
+      locals[i].reading_call = request != nullptr;
       const auto prepared = written & convention.inputs;
       // A lone full-width copy may carry a base observed by this caller.
       // Only the sealed origin search can establish that identity.
       // An imported request can have just one prepared ABI slot. Its
       // declaration nominates a read for display, never a formal parameter.
-      const auto* request = requests.Consume(point.Word(i) * 4);
-      if ((request && request->imported) || (prepared & slot_loads) || std::popcount(prepared) > 1 ||
-          (op.register_target && seen_bases && (prepared & full_copies)))
+      if (!local_inputs && ((request && request->imported) || (prepared & slot_loads) ||
+          std::popcount(prepared) > 1 || (op.register_target && seen_bases && (prepared & full_copies))))
         consumed |= prepared;
     }
     has_integer_seed |= SeedsIntegerFacts(op);
