@@ -206,31 +206,48 @@ bool IsOpenTableCall(const CallSummary& summary, const EntryStop& stop) {
   return binding && binding->ReadsTarget() && binding->address == ir::AddressProof::kUnknown;
 }
 
+// An absent prefix leaves independent SSA evidence usable. Conflicting
+// observations at the same physical site invalidate the nomination.
+struct CallbackPrefix {
+  const RegisterDestination* target = nullptr;
+};
+
+static std::optional<CallbackPrefix> ResolveCallbackPrefix(
+    const Failure& failure, std::span<const EntryStop> stops, EntryStop::Kind kind) {
+  if (failure.stage != Stage::kControl || failure.reason != "unproven_register_target") return {};
+  CallbackPrefix prefix;
+  for (const auto& stop : stops) {
+    if (stop.offset != failure.offset) continue;
+    const auto* reg = std::get_if<RegisterDestination>(&stop.destination);
+    if (prefix.target || stop.kind != kind || !reg || reg->authenticated ||
+        (reg->entry_register && reg->load)) return {};
+    if (const auto& origin = failure.call_origin)
+      if (origin->target_register != reg->number ||
+          (reg->entry_register && origin->entry_register != *reg->entry_register)) return {};
+    prefix.target = reg;
+  }
+  return prefix;
+}
+
 // The prefix only nominates a register for a runtime guard. Do not turn
 // the original branch into a call edge or publish a return convention.
 std::optional<CallbackSite> BindJumpCallback(const CallSummary& summary, const Failure& failure,
                                              std::span<const EntryStop> stops) {
-  if (!summary.decoded || !summary.calls.empty() || failure.stage != Stage::kControl ||
-      failure.reason != "unproven_register_target") return {};
-  std::optional<CallbackSite> result;
-  for (const auto& stop : stops) {
-    if (stop.offset != failure.offset) continue;
-    const auto* reg = std::get_if<RegisterDestination>(&stop.destination);
-    if (result || stop.kind != EntryStop::Kind::kJump || !reg || reg->authenticated ||
-        reg->frame != ExitFrame::kRestored || !reg->entry_register || reg->load) return {};
-    if (const auto& origin = failure.call_origin)
-      if (origin->target_register != reg->number || origin->entry_register != *reg->entry_register)
-        return {};
-    result = CallbackSite{{}, *reg->entry_register, CallbackSite::Scope::kPrefix,
-                          {stop.offset, reg->number, true}};
-  }
-  return result;
+  if (!summary.decoded || !summary.calls.empty()) return {};
+  const auto prefix = ResolveCallbackPrefix(failure, stops, EntryStop::Kind::kJump);
+  if (!prefix || !prefix->target) return {};
+  const auto& reg = *prefix->target;
+  if (reg.frame != ExitFrame::kRestored || !reg.entry_register) return {};
+  return CallbackSite{{}, *reg.entry_register, CallbackSite::Scope::kPrefix,
+                      {failure.offset, reg.number, true}};
 }
 
 std::optional<CallbackSite> BindCallbackSite(const CallSummary& summary, const Failure& failure,
                                              std::span<const EntryStop> stops,
                                              std::optional<FrameCallbackCandidate> frame_candidate) {
-  if (!summary.decoded || failure.reason != "unproven_register_target") return {};
+  if (!summary.decoded || summary.calls.empty()) return {};
+  const auto prefix = ResolveCallbackPrefix(failure, stops, EntryStop::Kind::kCall);
+  if (!prefix) return {};
   std::optional<CallbackSite> site;
   for (std::size_t i = 0; i < summary.calls.size(); ++i) {
     const auto& call = summary.calls[i];
@@ -243,14 +260,9 @@ std::optional<CallbackSite> BindCallbackSite(const CallSummary& summary, const F
       if (origin->target_register != call.target_register) return {};
       slot = origin->entry_register;
     }
-    for (const auto& stop : stops) {
-      if (stop.offset != call.offset) continue;
-      const auto* reg = std::get_if<RegisterDestination>(&stop.destination);
-      if (call.tail || stop.kind != EntryStop::Kind::kCall || !reg || reg->authenticated ||
-          reg->number != call.target_register) return {};
-      if (!reg->entry_register) continue;
-      if (slot && slot != reg->entry_register) return {};
-      slot = reg->entry_register;
+    if (const auto* reg = prefix->target) {
+      if (call.tail || reg->number != call.target_register) return {};
+      if (reg->entry_register) slot = reg->entry_register;
     }
     using Scope = CallbackSite::Scope;
     auto scope = failure.call_origin ? Scope::kNormal : Scope::kPrefix;

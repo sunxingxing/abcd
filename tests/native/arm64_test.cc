@@ -512,6 +512,31 @@ void CallViews() {
     target.entry_register = 3;
     const auto prefix = artifact::BindCallbackSite(summary, refusal, {&stop, 1}, {});
     CHECK(prefix && prefix->scope == Scope::kPrefix);
+    std::array observations{stop, stop};
+    const auto bind = [&] { return artifact::BindCallbackSite(summary, refusal, observations, {}); };
+    CHECK(!bind());
+    observations[1].offset = 72;
+    CHECK(bind().has_value());
+    std::swap(observations[0], observations[1]);
+    CHECK(bind().has_value());
+    refusal.stage = artifact::Stage::kRender;
+    CHECK(!bind());
+    refusal.stage = artifact::Stage::kControl;
+    target.load.emplace().index_width = 64;
+    CHECK(!artifact::BindCallbackSite(summary, refusal, {&stop, 1}, {}));
+    target.load.reset();
+
+    artifact::CallSummary jump;
+    jump.decoded = true;
+    stop.kind = artifact::EntryStop::Kind::kJump;
+    target.frame = artifact::ExitFrame::kRestored;
+    CHECK(artifact::BindJumpCallback(jump, refusal, {&stop, 1}).has_value());
+    const std::array repeated{stop, stop};
+    CHECK(!artifact::BindJumpCallback(jump, refusal, repeated));
+    target.load.emplace().index_width = 64;
+    CHECK(!artifact::BindJumpCallback(jump, refusal, {&stop, 1}));
+    target.load.reset();
+    stop.kind = artifact::EntryStop::Kind::kCall;
     // Entry identities alone authorize neither an address nor a guard.
     CHECK(!artifact::BindCallbackSite(summary, refusal, {}, {}));
     summary.calls.pop_back();
