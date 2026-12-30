@@ -7,6 +7,7 @@
 #include <cmath>
 #include <limits>
 
+#include "../analysis/value_call.h"
 #include "effect_order.h"
 namespace abcd::source {
 namespace {
@@ -201,10 +202,12 @@ class Derive {
       RequireTree(invoke && invoke->form == CallArgumentForm::kRegisters &&
                       invoke->arguments >= 1,
                   kProof);
-      const auto prefix =
-          invoke->receiver == InvokeReceiver::kExplicit ? 2u : 1u;
-      RequireTree(argument.value == invocation.first_use.value + prefix,
-                  kProof);
+      // Project just the tag's first argument. The independent evaluation
+      // walk remains responsible for the complete ordered argument list.
+      const auto view = ProjectValueCall<ValueInvoke>(g, *call);
+      RequireTree(view.has_value(), kProof);
+      const auto prefix = static_cast<std::uint32_t>(view->inputs.layout.prefix.size());
+      RequireTree(view->inputs.At(prefix) == &g.uses[argument.value], kProof);
       auto& site = p.sites[next++];
       site.operation = id;
       site.call = *call;

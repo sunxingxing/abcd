@@ -5,6 +5,7 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <source_location>
 
 #include "../../../src/source/evaluation_plan.h"
 #include "../../../src/source/expression_constants.h"
@@ -16,8 +17,11 @@ using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
 namespace {
-void Check(bool value) {
-  if (!value) std::abort();
+void Check(bool value, std::source_location where = std::source_location::current()) {
+  if (!value) {
+    std::cerr << where.file_name() << ':' << where.line() << '\n';
+    std::abort();
+  }
 }
 struct Fixture {
   ValueProgram g;
@@ -263,6 +267,30 @@ int main() {
     retained->proof.sites[0].exceptions.pop_back();
     original.templates = std::move(retained);
     Check(!valid());
+  }
+  // Template recovery identifies the tag's first argument before the
+  // independent evaluation walk. Both proofs must use the same occurrence.
+  for (bool phased : {false, true}) {
+    auto f = phased ? Phased(Make(2)) : Make(2);
+    const auto proof = BuildTemplateConstructions(
+        f.g, f.aliases, SourceContract::kLanguageSourceV7);
+    const auto& site = proof.sites.front();
+    auto& op = f.g.ops[site.call.value];
+    op.operand_provenance = OperandProvenance::kImported;
+    const auto origin = f.g.origins[op.origin.value].site;
+    for (std::uint32_t i = 0; i < op.use_count; ++i)
+      f.g.uses[op.first_use.value + i].input = InputRead{origin, i};
+    auto& argument = f.g.uses[site.argument.value];
+    Check(!proof.hidden[site.argument.value] && Proves(f));
+    argument.input.reset();
+    Check(!Proves(f));
+    argument.input = InputRead{origin, 2};
+    Check(!Proves(f));
+    argument.input = InputRead{origin, 1};
+    argument.role = OperandRole::kReceiver;
+    Check(!Proves(f));
+    argument.role = OperandRole::kArgument;
+    Check(Proves(f));
   }
   // Check both quasi counts and the requested substitution counts (Q = S + 1).
   for (auto count : {1U, 200U, 201U, 202U, 400U, 401U, 800U, 801U}) {
