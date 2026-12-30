@@ -1,9 +1,12 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "call_correspondence.h"
 #include "readability.h"
 
+#include <cstdint>
 #include <filesystem>
+#include <set>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -20,7 +23,62 @@ void Check(bool ok) {
   if (!ok) throw std::runtime_error("readability review contract");
 }
 
+void TestCalls() {
+  using readability::CorrespondingCalls;
+  Json call{{"byte_offset", 4u}, {"tail", false}, {"target_source", "indirect"},
+            {"transfer_owner", "unknown"}, {"transfer_resolution", "unknown"},
+            {"target_evidence", "none"}, {"implementation", "unknown"}, {"target_register", 8u}};
+  auto second = call;
+  second["byte_offset"] = 12u;
+  const auto summary = Json::array({call, second});
+  auto reading = summary;
+  reading.at(0)["pre_transfer_values"] = Json::array();
+  Check(CorrespondingCalls(summary, reading));
+  Check(!CorrespondingCalls(summary, Json::array({second, call})));
+  Check(!CorrespondingCalls(summary, Json::array({call})));
+  Check(!CorrespondingCalls(summary, Json::array({call, call})));
+  const auto repeated = Json::array({call, call});
+  Check(!CorrespondingCalls(repeated, repeated));
+  for (const auto& patch : {Json{{"tail", true}}, Json{{"target_register", 9u}},
+                            Json{{"function", 0u}}, Json{{"target_va", 4096u}},
+                            Json{{"target_evidence", "exact"}}}) {
+    auto edited = reading;
+    edited.at(1).update(patch);
+    Check(!CorrespondingCalls(summary, edited));
+  }
+}
+
+void CheckCalls(const Json& report) {
+  std::size_t views = 0, sites = 0;
+  for (const auto& variant : report.at("variants")) {
+    std::size_t verified = 0, modules = 0;
+    for (const auto& [name, row] : variant.at("functions").items()) {
+      if (!row.contains("reading")) continue;
+      const auto& calls = row.at("call_summary").at("calls");
+      if (!readability::CorrespondingCalls(calls, row.at("reading").at("calls")))
+        throw std::runtime_error("inconsistent reading calls in " + name);
+      ++views;
+      if (row.contains("open_adapter")) {
+        const auto& trace = row.at("boundary_trace");
+        const auto& offsets = trace.at("observed_offsets");
+        Check(trace.at("qemu_matched") == true && trace.at("guest_edges_matched") == true &&
+              offsets.is_array() && offsets.size() == calls.size());
+        auto remaining = offsets.get<std::set<std::uint64_t>>();
+        for (const auto& call : calls)
+          Check(remaining.erase(call.at("byte_offset").get<std::uint64_t>()) == 1);
+        ++modules;
+        verified += calls.size();
+      }
+      sites += calls.size();
+    }
+    const auto& coverage = variant.at("business_open_verification");
+    Check(modules == coverage.at("conditional_modules") && verified == coverage.at("conditional_sites"));
+  }
+  std::cout << Json{{"reading_views", views}, {"reading_sites", sites}}.dump() << '\n';
+}
+
 void Test() {
+  TestCalls();
   Json variant = {{"runtime", {{"runtime_only", {{"reading_text", "abc"}}}}},
                   {"functions", {{"f", {{"reading_text", "abc"}, {"strict", false}}},
                                  {"g", {{"recovered_source", "abc"}, {"strict", true}}},
@@ -68,6 +126,10 @@ void Inventory(const char* path) {
 int main(int argc, char** argv) try {
   Test();
   if (argc == 3 && string(argv[1]) == "--inventory") Inventory(argv[2]);
+  else if (argc == 3 && string(argv[1]) == "--check-calls") {
+    std::ifstream file(argv[2]);
+    CheckCalls(Json::parse(file));
+  }
   else if (argc == 4 && string(argv[1]) == "--review") {
     // Reassess archived bodies after a review-only edit. Keep execution
     // evidence untouched and never overwrite the input benchmark.

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../quality/contract.h"
+#include "call_correspondence.h"
 #include "cli_fixture.h"
 #include "context_trials.h"
 #include "open_trace.h"
@@ -957,7 +958,8 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
               summary.at("write_before_abrupt") == true, name);
       Require(row.at("source_recovery").at("representation") == "opaque_calls" &&
               summary.at("open_control") == false &&
-              summary.at("calls").size() == reading.at("calls").size(), name);
+              readability::CorrespondingCalls(summary.at("calls"), reading.at("calls")),
+              name + ": inconsistent reading and summary calls");
       Require(row.contains("refused") && reading.at("executable") == false &&
               reading.at("effects") == "unknown", row.dump());
       const auto text = cli_fixture::Read(fs::path(dir) / reading.at("path").get<string>());
