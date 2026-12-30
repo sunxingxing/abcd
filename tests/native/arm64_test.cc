@@ -10869,6 +10869,36 @@ void TestClosedExitContract() {
     }
   }
 
+  // A faulting path can write below its entry SP, through an alias,
+  // or into its caller's frame. Only the first preserves that frame.
+  const auto forward = MemoryCode({0x14000040u});
+  const auto conditional = MemoryCode({choose, 0x9400003fu, ret});
+  const auto nested_stop = MemoryCode({0x94000040u, ret});
+  constexpr auto spill = 0xf81f0ffeu;  // STR X30, [SP, #-16]!
+  for (const auto store : {spill, 0xf9000020u, 0xf90003e0u}) {
+    const auto ending = MemoryCode({store, udf});
+    const Function chain[]{
+        {VirtualAddress{0x6000}, Evidence::kDefinedFunction, "forward", forward, {}},
+        {VirtualAddress{0x6100}, Evidence::kDefinedFunction, "conditional", conditional, {}},
+        {VirtualAddress{0x6200}, Evidence::kDefinedFunction, "nested_stop", nested_stop, {}},
+        {VirtualAddress{0x6300}, Evidence::kDefinedFunction, "ending", ending, {}}};
+    for (bool warm : {false, true}) {
+      const native::CallIndex calls(chain, native::AddressModel::kFixed, target,
+                                    native::detail::Solve<abi::Aapcs64>);
+      if (warm) CHECK(std::holds_alternative<Source>(calls.Recover(3)));
+      for (auto id : {0u, 3u, 2u, 1u, 0u}) {
+        RecoveryEvidence report;
+        const auto body = calls.Recover(id, nullptr, 0, {}, &report);
+        const auto& facts = report.summary.entry_guarantees;
+        CHECK(std::holds_alternative<Source>(body) == (id != 0 || store == spill));
+        CHECK(facts.preserves_caller_frame == (store == spill));
+        CHECK(facts.return_convention == (id < 2 && store == spill));
+        CHECK(facts.no_normal_return == (id >= 2));
+        CHECK(!facts.no_memory_write && !facts.no_fault && !facts.terminates);
+      }
+    }
+  }
+
   // Binding is not completion. The same external or interposable site
   // must block strict recovery if an independent path can still reach it.
   const auto check_binding = [&](std::initializer_list<std::uint32_t> words,

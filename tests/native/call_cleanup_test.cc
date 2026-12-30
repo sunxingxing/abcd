@@ -782,7 +782,8 @@ ret)asm");
   const auto& facts = fault.at("call_summary");
   Require(fault.at("semantic_verification").at("strict") == true &&
           fault.at("instructions") == 2 && facts.at("has_return_site") == false &&
-          facts.at("entry_guarantees") == Json::array({"no_memory_read", "no_throw", "no_normal_return"}),
+          facts.at("entry_guarantees") == Json::array({"preserves_caller_frame", "no_memory_read",
+                                                        "no_throw", "no_normal_return"}),
           fault.dump());
   const auto body = Source("negative-out", fault);
   const auto transfer = "return " + rows.at("fault_leaf").at("id").get<string>() + "(s);";

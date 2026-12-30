@@ -2329,9 +2329,10 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         fn.fragmented_instructions || exits.environment_transfer || exits.other_exit ||
         caller.effects.return_checks || !contract.Proves(ir::CallGuarantee::kNoNormalReturn))
       return false;
-    // Even a faulting target may have written through an alias first.
+    // A private stack spill before a fault remains a real write. It
+    // cannot reach the caller frame at a verified call boundary.
     caller.effects.guarantees.Intersect(contract);
-    caller.effects.private_writes &= contract.Proves(ir::CallGuarantee::kNoMemoryWrite);
+    caller.effects.private_writes &= contract.Proves(ir::CallGuarantee::kPreservesCallerFrame);
     caller.effects.callee_preserved_writes = UINT32_MAX;
     if (op.op == Op::kCall) {
       if (!may_prune(caller)) return false;
@@ -2448,7 +2449,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     if (independent && frame.effects.local_abi_verified && std::holds_alternative<Source>(result) &&
         !fn.exceptions && !fn.fragmented_instructions &&
         frame.flow.boundaries.OnlyAbruptExits(frame.forwards_abrupt, frame.returning_tails)) {
-      const auto proof = publish(frame.id, Published::AbruptOnly().WithGuarantees(frame.effects.guarantees));
+      const auto closed = Published::AbruptOnly(frame.effects.private_writes);
+      const auto proof = publish(frame.id, closed.WithGuarantees(frame.effects.guarantees));
       if (!current) {
         if (evidence) entry_contract = proof.abi.Contract();
         output.emplace(std::move(result));

@@ -1468,9 +1468,13 @@ class CallIndex {
     // No normal ABI is proven. This tag is valid only for a closed
     // state adapter and never represents a pending component.
     static constexpr std::uint8_t abrupt_only = 1u << status_bits;
-    static Published AbruptOnly() {
+    // No signature is encoded for this tag. Keep the caller frame
+    // proof separate from both memory purity and normal return.
+    static constexpr std::uint16_t abrupt_private_frame = 1;
+    static Published AbruptOnly(bool private_writes) {
       Published result{Summary::kUnproven};
       result.state |= abrupt_only;
+      if (private_writes) result.inputs = abrupt_private_frame;
       return result;
     }
     // Leaf writers have no callable shape or signature. Reuse their
@@ -1605,7 +1609,10 @@ class CallIndex {
           facts.Establish(G::kReturnConvention);
           break;
         case Summary::kUnproven:
-          if (state & abrupt_only) facts.Establish(G::kNoNormalReturn);
+          if (state & abrupt_only) {
+            facts.Establish(G::kNoNormalReturn);
+            if (inputs & abrupt_private_frame) facts.Establish(G::kPreservesCallerFrame);
+          }
           break;
         case Summary::kTailMapping:
         case Summary::kUnknown:

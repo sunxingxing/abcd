@@ -123,6 +123,8 @@ transferred_fault:
   program += Function("nested_fault", "bl after_choice\nblr x8\nret");
   program += Function("return_then_stop", "mov x19,x2\nbl choose\nbl stop\nblr x8\nret");
   program += Function("through_calls", "bl return_then_stop\nblr x9\nret");
+  program += Function("private_or_return", "cbz x0,1f\nbl indirect_stop\nblr x9\n1: ret");
+  program += Function("forward_private", "b private_or_return");
   return program;
 }
 
@@ -204,6 +206,7 @@ struct RegisterState {
   host += "constexpr u64 link_stop = " + rows.at(11).at("va").dump() + "ull + 4;\n";
   host += "constexpr u64 link_shared = " + rows.at(12).at("va").dump() + "ull + 8;\n";
   host += "constexpr u64 indirect_link = " + rows.at(14).at("va").dump() + "ull + 12;\n";
+  host += "constexpr u64 private_link = " + rows.at(19).at("va").dump() + "ull + 8;\n";
   host += "constexpr u64 stopped_link = " + rows.at(17).at("va").dump() + "ull + 12;\n";
   host += "constexpr u64 resumed_link = " + rows.at(15).at("va").dump() + "ull + 4;\n";
   host += "constexpr u64 split = " + rows.at(13).at("va").dump() + "ull;\n";
@@ -295,6 +298,17 @@ int main() {
     catch (unsigned imm) {
         if (imm != 65535 || s.x0 != 1 || s.x19 != 85 || s.x30 != stopped_link - 4) return 44;
     }
+    s = RegisterState{};
+    s.expect_stack = true;
+    s.x30 = 99;
+    function_20(s);
+    if (s.accesses || s.x30 != 99 || s.sp != 80) return 45;
+    s.x0 = 1;
+    try { function_20(s); return 46; }
+    catch (unsigned imm) {
+        if (imm || s.x30 != indirect_link || s.sp != 64 ||
+            s.cell != private_link || s.accesses != 1) return 47;
+    }
 }
 )";
   floating_guest::Write("trap.cc", host);
@@ -316,14 +330,15 @@ void TrapOrder(const Tools& tools, bool big) {
   constexpr std::array names{"choose", "stop", "breakpoint_choose", "breakpoint_stop",
                              "via_stop", "via_two", "via_choice", "return_or_stop", "tail_or_stop",
                              "write_stop", "write_or_return", "call_stop", "shared_return", "split_calls", "indirect_stop",
-                             "after_choice", "nested_fault", "return_then_stop", "through_calls"};
+                             "after_choice", "nested_fault", "return_then_stop", "through_calls",
+                             "private_or_return", "forward_private"};
   Require(rows.size() == names.size(), folder + ": " + rows.dump());
   for (std::size_t i = 0; i < names.size(); ++i) {
     const auto& row = rows.at(i);
     Require(row.at("symbol") == names[i] && !row.contains("scalar_projection"), folder + ": " + row.dump());
     const auto& summary = row.at("call_summary");
     const auto& guarantees = summary.at("entry_guarantees");
-    const bool trap_only = i == 1 || (i >= 3 && i <= 6) || i == 9 || i == 11 || i >= 13;
+    const bool trap_only = i == 1 || (i >= 3 && i <= 6) || i == 9 || i == 11 || (i >= 13 && i <= 18);
     if (i == 17 || i == 18) {
       const auto& calls = summary.at("calls");
       if (i == 17)
@@ -357,17 +372,22 @@ void TrapOrder(const Tools& tools, bool big) {
     if (i == 9 || i == 11)
       Require(guarantees == Json::array({"no_throw", "no_normal_return"}), row.dump());
     else if (i == 14)
-      Require(guarantees == Json::array({"no_memory_read", "no_throw", "no_normal_return"}), row.dump());
+      Require(guarantees == Json::array({"preserves_caller_frame", "no_memory_read",
+                                         "no_throw", "no_normal_return"}), row.dump());
+    else if (i == 19 || i == 20)
+      Require(guarantees == Json::array({"return_convention", "preserves_caller_frame",
+                                         "no_memory_read", "no_throw"}), row.dump());
     else if (i == 10)
       Require(guarantees.empty(), row.dump());
     else if (trap_only)
-      Require(guarantees == Json::array({"no_memory_read", "no_memory_write", "no_throw",
+      Require(guarantees == Json::array({"preserves_caller_frame", "no_memory_read",
+                                         "no_memory_write", "no_throw",
                                          "no_normal_return"}), row.dump());
     else
       Require(std::count(guarantees.begin(), guarantees.end(), "return_convention") == 1 &&
               std::count(guarantees.begin(), guarantees.end(), "no_fault") == 0, row.dump());
     Require(summary.at("machine_fault_possible") == true &&
-            summary.at("has_return_site") == (!trap_only && i != 8) &&
+            summary.at("has_return_site") == (!trap_only && i != 8 && i != 20) &&
             std::count(guarantees.begin(), guarantees.end(), "no_normal_return") == int(trap_only),
             folder + ": " + row.dump());
   }
