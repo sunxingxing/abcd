@@ -594,6 +594,34 @@ Json DescribeRegisterProjection(const artifact::ScalarInterface& signature, std:
   return projection;
 }
 
+void DescribeCallbackProjection(Json& item, const artifact::CallbackProjections::Summary& summary) {
+  item["observed_targets"] = summary.targets;
+  item["projected_targets"] = summary.projected;
+  item["status"] = summary.conflict ? "conflict" : summary.Agrees() ? "consistent" : "incomplete";
+  item["diagnostic_only"] = true;
+  item["exhaustive"] = false;
+  for (auto mask = summary.addresses; mask; mask &= mask - 1) {
+    const auto slot = std::countr_zero(mask);
+    const auto bit = 1u << slot;
+    item["common_address_uses"].push_back({{"register", slot},
+        {"all_read", bool(summary.reads & bit)}, {"all_write", bool(summary.writes & bit)}});
+  }
+  if (summary.Agrees()) {
+    auto shape = DescribeRegisterProjection(summary.signature, summary.extra_outputs);
+    for (auto& operand : shape.at("inputs"))
+      if (summary.addresses & summary.signature.wide_inputs & (1u << operand.at("register").get<unsigned>()))
+        operand["guest_address"] = true;
+    item["register_projection"] = std::move(shape);
+  }
+}
+
+void DescribeCallbackFrame(Json& evidence, artifact::CallbackSite::Scope scope) {
+  using Scope = artifact::CallbackSite::Scope;
+  if (scope == Scope::kIsolatedFrame) evidence["requires_disjoint_field_stores"] = true;
+  if (scope == Scope::kPreservedFrame || scope == Scope::kIsolatedFrame)
+    evidence["requires_frame_preservation"] = true;
+}
+
 // Describe physical entry slots, not the helper's C++ parameter order.
 // The reader owns any earlier publications and faulting memory accesses.
 Json DescribeReader(const artifact::Source& source) {
@@ -2724,11 +2752,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                         {"byte_offset", argument.offset}, {"argument", argument.slot},
                         {"requires_abi_normal_returns", true},
                         {"basis", argument.file_slot ? "file_initial_value" : "register_value"}};
-          if (input->second.scope == artifact::CallbackSite::Scope::kIsolatedFrame)
-            evidence["requires_disjoint_field_stores"] = true;
-          if (input->second.scope == artifact::CallbackSite::Scope::kPreservedFrame ||
-              input->second.scope == artifact::CallbackSite::Scope::kIsolatedFrame)
-            evidence["requires_frame_preservation"] = true;
+          DescribeCallbackFrame(evidence, input->second.scope);
           if (const auto* table = std::get_if<artifact::VirtualAddress>(&argument.candidate)) {
             const auto targets = observe_table(*table);
             if (targets.empty()) continue;
@@ -2748,6 +2772,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           auto& row = entries.at(receiver);
           auto candidates = callbacks.Take(receiver);
           const auto summary = callbacks.For(candidates);
+          artifact::CallbackCandidates forwarded;
           forwarding.Trace(receiver, site.argument, [&](const auto& seed, const auto& chain) {
             Json path = Json::array();
             for (const auto* hop : chain) {
@@ -2761,11 +2786,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             if (const auto* table = std::get_if<artifact::VirtualAddress>(&seed.candidate)) {
               const auto targets = observe_table(*table);
               if (targets.empty()) return;
-              candidates.IncludeTable(*table, targets);
+              forwarded.IncludeTable(*table, targets);
               witness["table_va"] = table->value;
             } else {
               const auto target = std::get<std::size_t>(seed.candidate);
-              candidates.Include(target);
+              forwarded.Include(target);
               witness["candidate"] = entries.at(target).at("id");
               if (seed.file_slot) witness["slot_va"] = *seed.file_slot;
             }
@@ -2774,11 +2799,16 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             if (group.is_null()) {
               group = {{"byte_offset", edge.at("byte_offset")}, {"argument", site.argument},
                        {"origin_scope", site.OriginScope()},
-                       {"requires_abi_normal_returns", true}, {"diagnostic_only", true}, {"exhaustive", false}};
+                       {"requires_abi_normal_returns", true}};
+              DescribeCallbackFrame(group, site.scope);
               edge["forwarded_group"] = "forwarded_callbacks";
             }
             group["witnesses"].push_back(std::move(witness));
           });
+          if (!forwarded.Functions().empty()) {
+            DescribeCallbackProjection(row.at("forwarded_callbacks"), callbacks.For(forwarded));
+            candidates.MergeGuardTargets(std::move(forwarded));
+          }
           // Forwarding and prefix evidence only nominate addresses. Recover
           // and check the body independently, even without a direct group.
           const auto& ids = candidates.Functions();
@@ -2840,24 +2870,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           // The row owns a single candidate group. Both views reference it
           // without copying the table or changing first-hop resolution.
           edge["candidate_group"] = "callback_projection";
-          Json item{{"argument", site.argument}, {"observed_targets", summary.targets},
-                    {"byte_offset", edge.at("byte_offset")}, {"exhaustive", false},
-                    {"origin_scope", site.OriginScope()},
-                    {"projected_targets", summary.projected}, {"diagnostic_only", true},
-                    {"status", summary.conflict ? "conflict" : summary.Agrees() ? "consistent" : "incomplete"}};
-          for (auto mask = summary.addresses; mask; mask &= mask - 1) {
-            const auto slot = std::countr_zero(mask);
-            const auto bit = 1u << slot;
-            item["common_address_uses"].push_back({{"register", slot},
-                {"all_read", bool(summary.reads & bit)}, {"all_write", bool(summary.writes & bit)}});
-          }
-          if (summary.Agrees()) {
-            auto shape = DescribeRegisterProjection(summary.signature, summary.extra_outputs);
-            for (auto& operand : shape.at("inputs"))
-              if (summary.addresses & summary.signature.wide_inputs & (1u << operand.at("register").get<unsigned>()))
-                operand["guest_address"] = true;
-            item["register_projection"] = std::move(shape);
-          }
+          Json item{{"argument", site.argument}, {"byte_offset", edge.at("byte_offset")},
+                    {"origin_scope", site.OriginScope()}};
+          DescribeCallbackProjection(item, summary);
           entries.at(receiver)["callback_projection"] = std::move(item);
         }
         if (!std::move(continuations).Finish(backend, checked_entries, emit_checked, published_dispatch))

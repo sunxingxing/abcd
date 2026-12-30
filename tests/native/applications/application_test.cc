@@ -1236,6 +1236,10 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
       const auto& hop = seed.at("via").at(0);
       Require(group.at("exhaustive") == false && group.at("diagnostic_only") == true &&
               group.at("requires_abi_normal_returns") == true && group.at("argument") == 3 &&
+              group.at("observed_targets") == 3 && group.at("projected_targets") == 3 &&
+              group.at("status") == "consistent" && group.at("register_projection").at("result_bits") == 32 &&
+              group.at("register_projection").at("inputs") ==
+                  Json::array({{{"register", 0}, {"bits", 64}, {"guest_address", true}}}) &&
               group.at("byte_offset") == receiver.at("byte_offset") &&
               group.at("witnesses").size() == 1 && seed.at("via").size() == 1 &&
               seed.at("caller") == functions.at("plan_routes").at("id") && seed.at("argument") == 3 &&

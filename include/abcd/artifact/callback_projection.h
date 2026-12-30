@@ -66,6 +66,8 @@ class CallbackCandidates {
     if (!targets.empty() && tables_.insert(address.value).second)
       functions_.insert(targets.begin(), targets.end());
   }
+  // Project each evidence scope before combining the guard addresses.
+  void MergeGuardTargets(CallbackCandidates&& other) { functions_.merge(other.functions_); }
   const auto& Functions() const { return functions_; }
 };
 
@@ -141,12 +143,12 @@ class CallbackProjections {
     std::uint32_t addresses = 0, reads = 0, writes = 0;
     bool Agrees() const { return targets && targets == projected && !conflict; }
   };
-  Summary For(const CallbackCandidates& direct) const {
+  Summary For(const CallbackCandidates& observed) const {
     Summary result;
-    if (direct.Functions().empty()) return result;
-    result.targets = direct.Functions().size();
+    if (observed.Functions().empty()) return result;
+    result.targets = observed.Functions().size();
     result.addresses = result.reads = result.writes = UINT32_MAX;
-    for (const auto id : direct.Functions()) {
+    for (const auto id : observed.Functions()) {
       const auto& shape = shapes_.at(id);
       // Address roles can agree even without a result projection. Include
       // every candidate, including unproven targets with empty facts.

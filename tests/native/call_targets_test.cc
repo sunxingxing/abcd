@@ -934,6 +934,8 @@ void ReplayTable(const Tools& tools, bool big, const string& output,
   const auto& forwarded = rows.at("forward_only");
   const auto& indirect = forwarded.at("guarded_dispatch");
   Require(!forwarded.contains("callback_projection") && !forwarded.contains("source") &&
+          forwarded.at("forwarded_callbacks").at("observed_targets") == 2 &&
+          forwarded.at("forwarded_callbacks").at("register_projection").at("result_bits") == 32 &&
           forwarded.at("forwarded_callbacks").at("witnesses").at(0).at("table_va") == table.at("base_va") &&
           indirect.at("targets") == dynamic.at("targets") && indirect.at("offset") == 4 &&
           indirect.at("unknown_target") == "incomplete_before", forwarded.dump());
@@ -1227,6 +1229,8 @@ void CallbackArguments(const Tools& tools, bool big) {
       Function("seed_changing", "adr x3,second_target\nbl relay_changing\nret") +
       Function("forward_only", "stp x29,x30,[sp,#-16]!\nblr x2\nldp x29,x30,[sp],#16\nret") +
       Function("relay_table", "mov x2,x3\nbl forward_only\nret") +
+      Function("relay_conflict", "mov x2,x3\nbl same_outputs\nret") +
+      Function("seed_conflict", "adr x3,multi_a\nbl relay_conflict\nadr x3,multi_c\nbl relay_conflict\nret") +
       Function("seed_table", "adrp x8,table\nadd x8,x8,:lo12:table\nldr x3,[x8,x1,lsl #3]\nbl relay_table\nret") +
       Function("pass_repeat", "adr x2,first_target\nadr x3,second_target\nbl repeat_input\nret") +
       Function("no_prefix", "1: blr x2\ncbnz x0,1b\nblr x3\nret") +
@@ -1302,6 +1306,8 @@ void CallbackArguments(const Tools& tools, bool big) {
   const auto& forwarded = dispatch.at("forwarded_callbacks");
   const auto& witnesses = forwarded.at("witnesses");
   Require(forwarded.at("diagnostic_only") == true && forwarded.at("exhaustive") == false &&
+          forwarded.at("observed_targets") == 1 && forwarded.at("status") == "consistent" &&
+          forwarded.at("register_projection") == dispatch.at("callback_projection").at("register_projection") &&
           forwarded.at("byte_offset") == 8 && witnesses.size() == 1 &&
           witnesses[0].at("candidate") == rows.at("first_target").at("id") &&
           witnesses[0].at("caller") == rows.at("seed_relay").at("id") &&
@@ -1328,6 +1334,9 @@ void CallbackArguments(const Tools& tools, bool big) {
     Require(group.at("exhaustive") == false && group.at("diagnostic_only") == true &&
             group.at("projected_targets") == 2 && group.at("observed_targets") == 2, group.dump());
     if (string(name) == "same_outputs") {
+      const auto& indirect = row.at("forwarded_callbacks");
+      Require(indirect.at("status") == "conflict" && indirect.at("observed_targets") == 2 &&
+              indirect.at("projected_targets") == 2 && !indirect.contains("register_projection"), indirect.dump());
       const auto& shape = group.at("register_projection");
       Require(group.at("status") == "consistent" && shape == rows.at("multi_a").at("register_projection") &&
               shape.at("additional_writes").size() == 2, group.dump());
