@@ -172,6 +172,15 @@ void CallViews() {
     }
     const auto foreign = points;
     rejected(render(foreign));
+    // A closed no-return proof cannot be imported into a projection
+    // that must handle a fresh external reply or a matched guard.
+    CHECK(native::VerifyOpenControl(points, layout));
+    points[0].ordinary_call_no_return = true;
+    rejected(render(points));
+    CHECK(!native::VerifyOpenControl(points, layout));
+    points[0].ordinary_call_no_return = false;
+    CHECK(native::VerifyOpenControl(points, layout));
+    CHECK(std::holds_alternative<artifact::Source>(render(points)));
     layout.scalars.constant_result = 0;
     rejected(render(points), "conflicting_dispatch_layout");
     layout.scalars.constant_result.reset();
@@ -870,6 +879,18 @@ void CallViews() {
   CHECK(tail->PossibleRoute(ir::CallOutcome::kNoReturn) == ir::CallRoute::kStop);
   CHECK(tail->PossibleRoute(ir::CallOutcome::kFault) == ir::CallRoute::kFault);
   CHECK(tail->PossibleRoute(ir::CallOutcome::kThrow) == ir::CallRoute::kUnwind);
+  {
+    auto closed = *tail;
+    closed.completion.Establish(ir::CallGuarantee::kNoThrow);
+    CHECK(!closed.PossibleRoute(ir::CallOutcome::kThrow));
+    CHECK(closed.PossibleRoute(ir::CallOutcome::kFault) == ir::CallRoute::kFault);
+    closed.completion.Revoke(ir::CallGuarantee::kNoThrow);
+    closed.completion.Establish(ir::CallGuarantee::kNoFault);
+    CHECK(!closed.PossibleRoute(ir::CallOutcome::kFault));
+    CHECK(closed.PossibleRoute(ir::CallOutcome::kThrow) == ir::CallRoute::kUnwind);
+    CHECK(closed.PossibleRoute(ir::CallOutcome::kNormal) == ir::CallRoute::kForward);
+    CHECK(!closed.HasLocalContinuation());
+  }
   CHECK(!tail->inputs.TargetRegister() && !tail->inputs.At(0));
   CHECK(tail->MatchReads(0, [](auto, auto) { return false; }));
   CHECK(!tail->MatchReads(1, [](auto, auto) { return true; }));

@@ -444,13 +444,12 @@ static std::optional<OpenTransfer> MatchTransfer(
       call.image_relative != image_relative || call.section_target || call.relocation) return {};
   const auto view = ProjectCall(graph[site], site);
   const auto binding = ProjectBinding(call);
-  if (!view || !binding || !view->MatchesTransfer(call.offset, binding->source, call.tail) ||
+  if (!view || !binding || !view->MatchesReturningTransfer(call.offset, binding->source, call.tail) ||
       call.function.has_value() != binding->ExactLocalEntry()) return {};
   const auto& op = view->inputs.operation;
   if (call.target_input && (!call.target_register ||
       !CanForwardTarget(roles, *call.target_register, *call.target_input))) return {};
-  if (view->NormalControl() != LocalPath(op.op) || op.AuthenticatesTarget() ||
-      op.relocated_call || (op.symbolic_pc && !image_relative)) return {};
+  if (op.AuthenticatesTarget() || op.relocated_call || (op.symbolic_pc && !image_relative)) return {};
   if (!view->MatchReads(call.target_register ? 1u : 0u, [&](auto, TransferOperand input) {
         return !input.stack && input.reg < roles.size &&
                (input.reg != roles.zero || (!call.tail && !call.address && !call.function &&

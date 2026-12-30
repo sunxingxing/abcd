@@ -77,7 +77,7 @@ struct GuardedCall {
     const auto view = ProjectCall(point, position);
     const bool tail = transfer == ir::CallTransfer::kTail;
     if (!view || tail != (link == 0) ||
-        !view->MatchesTransfer(site.origin, ir::TargetSource::kIndirect, tail) ||
+        !view->MatchesReturningTransfer(site.origin, ir::TargetSource::kIndirect, tail) ||
         view->inputs.TargetRegister() != reg) return false;
     const auto& op = view->inputs.operation;
     return !op.AuthenticatesTarget() && !op.symbolic_pc && !op.relocated_call && op.value == link;

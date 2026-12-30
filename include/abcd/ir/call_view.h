@@ -149,8 +149,8 @@ struct CallView {
   // non-owning projection by value. Never reference a temporary projection.
   Inputs inputs;
   EffectView<Phase> effects;
-  // Only closed, site-specific completion evidence can remove the
-  // normal alternative. A target proof cannot remove acquisition faults.
+  // Closed evidence for the entire invocation, including acquisition.
+  // Never substitute a target contract or a conditional guard here.
   CallContract completion{};
 
   // The instruction alone does not supply a resolver or a binding environment.
@@ -192,8 +192,13 @@ struct CallView {
       case CallOutcome::kNormal:
         if (!completion.MayReturnNormally(effects.abrupt)) return {};
         break;
-      case CallOutcome::kThrow: if (!paths.language_throw) return {}; break;
-      case CallOutcome::kFault: if (!paths.machine_fault) return {}; break;
+      case CallOutcome::kThrow:
+        if (!paths.language_throw || completion.Proves(CallGuarantee::kNoThrow)) return {};
+        break;
+      case CallOutcome::kFault:
+        if (!paths.machine_fault || completion.Proves(CallGuarantee::kNoFault)) return {};
+        break;
+      // Even a finite computation can stop without replying.
       case CallOutcome::kNoReturn: break;
       default: return {};
     }
@@ -207,6 +212,12 @@ struct CallView {
   }
   constexpr bool MatchesTransfer(std::size_t origin, TargetSource kind, bool tail) const {
     return site.origin == origin && source == kind && tail == (transfer == CallTransfer::kTail);
+  }
+  // Open and guarded lowerings have to handle a possible normal reply.
+  // A forwarded reply has no local successor but is still a real outcome.
+  constexpr bool MatchesReturningTransfer(std::size_t origin, TargetSource kind, bool tail) const {
+    return MatchesTransfer(origin, kind, tail) &&
+           PossibleRoute(CallOutcome::kNormal) == (tail ? CallRoute::kForward : CallRoute::kResume);
   }
 };
 }  // namespace abcd::ir

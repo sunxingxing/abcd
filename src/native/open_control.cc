@@ -267,7 +267,11 @@ class ControlReplay {
         if (!BranchStep(i, end, step)) return false;
       } else {
         if (step.transfer != Transfer::kOriginal || step.after != PredicateJoin::kLeaf) return false;
-        next_ = LocalPath(op.op) == ir::NormalPath::kTerminal ? none : Anchor(i + 1);
+        // An open replay must cover a possible ordinary reply. A closed
+        // graph which pruned that continuation cannot witness this layout.
+        const auto path = graph_[i].NormalControl();
+        if (op.op == Op::kCall && !ir::HasNext(path)) return false;
+        next_ = path == ir::NormalPath::kTerminal ? none : Anchor(i + 1);
         if (next_ == invalid) return false;
       }
     }
