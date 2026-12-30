@@ -1569,7 +1569,7 @@ void RedirectedCalls(const string& cli, const string& compiler) {
                            "to_unmatched", "unmatched_leaf",
                            "to_terminal", "terminal_service", "to_prefixed", "prefixed_service"})
     addresses += string("constexpr u64 ") + name + " = " + rows.at(name).at("va").dump() + "ull;\n";
-  Write("redirect.cc", "#include <cstdio>\nusing u32 = unsigned;\nusing u64 = unsigned long long;\n" + addresses + R"(
+  Write("redirect.cc", "#include <cstdio>\n#include <initializer_list>\nusing u32 = unsigned;\nusing u64 = unsigned long long;\n" + addresses + R"(
 constexpr u64 complete = entry + 20;
 struct State {
   u64 x0=0, x1=8, x2=8, x3=divert, x5=0, x6=0, x7=0, x8=0, x19=0, x30=complete, memory=0;
@@ -1757,10 +1757,38 @@ int main() {
         resumes.mismatches != (change < 6) || resumes.first_request != (change < 6 ? 2 : 0) ||
         resumes.first_pc != (change < 6 ? landing + 4 : 0) ||
         resumes.first_target != (change < 6 ? reply : 0)) return 84;
+    for (const auto& changed : {resumes.first_changes, resumes.all_changes}) {
+      const unsigned general = change < 2 ? 1u << 19 : change == 3 ? 1u << 18 : 0;
+      const unsigned vectors = change == 4 ? 1u << 8 : change == 5 ? 1u << 15 : 0;
+      if (changed.general != general || changed.vector_low64 != vectors ||
+          changed.stack_pointer != (change == 2)) return 89;
+    }
     if (observation.matches_entry != (change == 0 || change == 7) ||
         observation.chain.completion != OpenChainEnd::Returned ||
         observation.chain.terminal_target != complete + (change == 6) ||
         candidate.x30 || host.calls != 2 || host.redirects != 1) return 81;
+  }
+  {
+    // The second visit restores X20, changes X21 and SP, and preserves D9.
+    // A comparison against the function entry would miss the restoration.
+    OpenResumeObservations trace{};
+    const auto returned = [](const State&, u64) {};
+    const OpenCallObserver observer{returned, trace};
+    State current;
+    auto first = observer.before_resume(current, origin, reply);
+    current.x20 = 1;
+    ++current.vectors[9][0];
+    first(current);
+    auto second = observer.before_resume(current, origin, reply);
+    current.x20 = 0;
+    ++current.x21;
+    ++current.sp;
+    second(current);
+    if (trace.mismatches != 2 || trace.first_request != 1 ||
+        trace.first_changes.general != (1u << 20) || trace.first_changes.stack_pointer ||
+        trace.first_changes.vector_low64 != (1u << 9) ||
+        trace.all_changes.general != (3u << 20) || !trace.all_changes.stack_pointer ||
+        trace.all_changes.vector_low64 != (1u << 9)) return 90;
   }
   const u64 misses[]{0, landing+4, unchecked};
   for (auto target : misses)

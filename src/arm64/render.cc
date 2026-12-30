@@ -3528,21 +3528,25 @@ string SourcePrelude(const Source& source) {
     prelude += "#include \"abcd/native/guest_subobject.h\"\n";
   return prelude;
 }
+template<class Capture>
+void VisitReturnRegisters(native::ReturnChecks registers, Capture capture) {
+  for (auto mask = registers.general; mask; mask &= mask - 1) {
+    const unsigned id = std::countr_zero(mask);
+    capture("entry_x" + to_string(id), Reg(id, 64), "general", id);
+  }
+  for (auto mask = registers.vector_low64; mask; mask &= mask - 1) {
+    const unsigned id = std::countr_zero(mask);
+    capture("entry_d" + to_string(id), "s.vectors[" + to_string(id) + "][0]", "vector_low64", id);
+  }
+}
+
 string ReturnCondition(string* text, native::ReturnChecks registers) {
   if (text) *text += "  const u64 entry_sp = s.sp;\n";
   string condition = "s.sp == entry_sp";
-  const auto capture = [&](const string& saved, const string& reg) {
+  VisitReturnRegisters(registers, [&](const string& saved, const string& reg, const char*, unsigned) {
     if (text) *text += "  const u64 " + saved + " = " + reg + ";\n";
     condition += " && " + reg + " == " + saved;
-  };
-  for (auto mask = registers.general; mask; mask &= mask - 1) {
-    const unsigned id = std::countr_zero(mask);
-    capture("entry_x" + to_string(id), Reg(id, 64));
-  }
-  for (auto mask = registers.vector_low64; mask; mask &= mask - 1) {
-    const auto id = to_string(std::countr_zero(mask));
-    capture("entry_d" + id, "s.vectors[" + id + "][0]");
-  }
+  });
   return condition;
 }
 }  // namespace
@@ -3559,10 +3563,28 @@ string DefineOpenReturnObserver(native::ReturnChecks checks, unsigned link) {
   // A reply's actual destination establishes resumption. The guest
   // need not retain the published link in its volatile link register.
   checks.general &= ~(1u << link);
-  text += "template<class Machine>\n"
-          "auto capture_open_resume(const Machine& s) {\n";
-  const auto resumed = ReturnCondition(&text, checks);
-  return text + "  return [=](const Machine& s) { return " + resumed + "; };\n}\n";
+  text += R"cpp(struct OpenResumeChanges {
+  unsigned general = 0, vector_low64 = 0;
+  bool stack_pointer = false;
+  bool any() const { return general || vector_low64 || stack_pointer; }
+  void include(OpenResumeChanges other) {
+    general |= other.general;
+    vector_low64 |= other.vector_low64;
+    stack_pointer |= other.stack_pointer;
+  }
+};
+template<class Machine>
+auto capture_open_resume(const Machine& s) {
+  const u64 entry_sp = s.sp;
+)cpp";
+  string compare = "  return [=](const Machine& s) {\n"
+                   "    OpenResumeChanges changed;\n"
+                   "    changed.stack_pointer = s.sp != entry_sp;\n";
+  VisitReturnRegisters(checks, [&](const string& saved, const string& reg, const char* bank, unsigned id) {
+    text += "  const u64 " + saved + " = " + reg + ";\n";
+    compare += "    if (" + reg + " != " + saved + ") changed." + bank + " |= 1u << " + to_string(id) + ";\n";
+  });
+  return text + compare + "    return changed;\n  };\n}\n";
 }
 
 void DefineChecked(artifact::CheckedSource& checked, std::size_t index,

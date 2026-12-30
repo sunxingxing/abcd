@@ -1648,6 +1648,7 @@ constexpr auto open_return_check = R"cpp(
 struct OpenResumeObservations {
   u64 requests = 0, resumed = 0, mismatches = 0;
   u64 first_request = 0, first_pc = 0, first_target = 0;
+  OpenResumeChanges first_changes, all_changes;
 };
 template<class Return>
 struct OpenCallObserver {
@@ -1660,10 +1661,13 @@ struct OpenCallObserver {
   template<class Machine>
   auto before_resume(const Machine& s, u64 pc, u64 target) const {
     ++trace.requests;
-    return [this, pc, target, matches = capture_open_resume(s)](const Machine& after) {
+    return [this, pc, target, compare = capture_open_resume(s)](const Machine& after) {
       ++trace.resumed;
-      if (matches(after)) return;
+      const auto changed = compare(after);
+      if (!changed.any()) return;
+      trace.all_changes.include(changed);
       if (++trace.mismatches == 1) {
+        trace.first_changes = changed;
         trace.first_request = trace.requests;
         trace.first_pc = pc;
         trace.first_target = target;
@@ -3095,7 +3099,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   {"other_completions", "no_match"}, {"strict_proof", false},
                   {"resume_observation", {{"argument", "OpenResumeObservations&"},
                       {"scope", "dynamic_ordinary_calls"}, {"match", "sequential_reply_only"},
-                      {"link_register", "excluded"}, {"first_request", "one_based_or_zero"}}}};
+                      {"link_register", "excluded"}, {"first_request", "one_based_or_zero"},
+                      {"first_changes", "first_mismatching_reply"}, {"all_changes", "union_of_sequential_replies"},
+                      {"change_fields", {{"general", "register_bitmask"}, {"vector_low64", "register_bitmask"},
+                                         {"stack_pointer", "changed"}}}}}};
             // Only open_chain re-enters solely through this dispatch set.
             // open_tail_chain also runs leaf/service adapters with other premises.
             if (composition.CoversRedirects())

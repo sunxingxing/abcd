@@ -708,7 +708,9 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
             observation.at("sample") == "before_host_return_to" &&
             observation.at("strict_proof") == false &&
             observation.at("resume_observation").at("match") == "sequential_reply_only" &&
-            observation.at("resume_observation").at("link_register") == "excluded",
+            observation.at("resume_observation").at("link_register") == "excluded" &&
+            observation.at("resume_observation").at("first_changes") == "first_mismatching_reply" &&
+            observation.at("resume_observation").at("all_changes") == "union_of_sequential_replies",
             "wrong return observation scope");
     const auto& chain = dispatch.at("chain").at("tail_chain");
     Require(chain.at("entry") == "open_tail_chain" &&

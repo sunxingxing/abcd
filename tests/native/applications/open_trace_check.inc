@@ -168,7 +168,8 @@ struct Environment {
   unsigned requested = 0, sequential = 0;
   void CheckResumes(const auto& trace) const {
     if (trace.requests != requested || trace.resumed != sequential ||
-        trace.mismatches || trace.first_request || trace.first_pc || trace.first_target)
+        trace.mismatches || trace.first_request || trace.first_pc || trace.first_target ||
+        trace.first_changes.any() || trace.all_changes.any())
       throw "wrong dynamic callback observation";
   }
   std::optional<u64> tail_target;
