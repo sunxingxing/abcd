@@ -127,6 +127,7 @@ transferred_fault:
   program += Function("through_calls", "bl return_then_stop\nblr x9\nret");
   program += Function("private_or_return", "cbz x0,1f\nbl indirect_stop\nblr x9\n1: ret");
   program += Function("forward_private", "b private_or_return");
+  program += Function("final_bl", "bl stop");
   return program;
 }
 
@@ -205,6 +206,7 @@ struct RegisterState {
 };
 )";
   for (const auto& row : rows) host += floating_guest::Source(folder, row) + "\n";
+  host += "constexpr u64 final_link = " + rows.at(21).at("va").dump() + "ull + 4;\n";
   host += "constexpr u64 link_stop = " + rows.at(11).at("va").dump() + "ull + 4;\n";
   host += "constexpr u64 link_shared = " + rows.at(12).at("va").dump() + "ull + 8;\n";
   host += "constexpr u64 indirect_link = " + rows.at(14).at("va").dump() + "ull + 12;\n";
@@ -311,6 +313,11 @@ int main() {
         if (imm || s.x30 != indirect_link || s.sp != 64 ||
             s.cell != private_link || s.accesses != 1) return 47;
     }
+    s = RegisterState{};
+    try { function_21(s); return 48; }
+    catch (unsigned imm) {
+        if (imm || s.x30 != final_link || s.accesses) return 49;
+    }
 }
 )";
   floating_guest::Write("trap.cc", host);
@@ -333,14 +340,14 @@ void TrapOrder(const Tools& tools, bool big) {
                              "via_stop", "via_two", "via_choice", "return_or_stop", "tail_or_stop",
                              "write_stop", "write_or_return", "call_stop", "shared_return", "split_calls", "indirect_stop",
                              "after_choice", "nested_fault", "return_then_stop", "through_calls",
-                             "private_or_return", "forward_private"};
+                             "private_or_return", "forward_private", "final_bl"};
   Require(rows.size() == names.size(), folder + ": " + rows.dump());
   for (std::size_t i = 0; i < names.size(); ++i) {
     const auto& row = rows.at(i);
     Require(row.at("symbol") == names[i] && !row.contains("scalar_projection"), folder + ": " + row.dump());
     const auto& summary = row.at("call_summary");
     const auto& guarantees = summary.at("entry_guarantees");
-    const bool trap_only = i == 1 || (i >= 3 && i <= 6) || i == 9 || i == 11 || (i >= 13 && i <= 18);
+    const bool trap_only = i == 1 || (i >= 3 && i <= 6) || i == 9 || i == 11 || (i >= 13 && i <= 18) || i == 21;
     if (i == 17 || i == 18) {
       const auto& calls = summary.at("calls");
       if (i == 17)
@@ -366,7 +373,7 @@ void TrapOrder(const Tools& tools, bool big) {
       Require(calls.size() == 2 && calls.at(0).at("byte_offset") == 4 &&
               calls.at(1).at("byte_offset") == 12, row.dump());
     }
-    if (i == 11 || i == 12) {
+    if (i == 11 || i == 12 || i == 21) {
       Require(summary.at("calls").size() == 1 && summary.at("calls").at(0).at("tail") == false,
               row.dump());
       if (i == 11) Require(floating_guest::Source(folder, row).find("store_") == string::npos, row.dump());
@@ -465,6 +472,17 @@ void TrapOrder(const Tools& tools, bool big) {
     Require(read("X00=") == 42 && read("X19=") == 73 &&
             read("X30=") == rows.at(17).at("va").get<std::uint64_t>() + 12,
             folder + ": lost state at the second call");
+  }
+  constexpr Trap final_bl{"final_bl", "stop", 0, 0, SIGILL};
+  RunChecked({"aarch64-linux-gnu-ld", endian, "-static", "-Ttext=0x400000", "-e", final_bl.entry,
+              "-o", final_bl.entry, "trap.o"});
+  const auto final_fault = VerifyInstruction(final_bl);
+  for (const auto* cpu : cpus) {
+    TraceFault(emulator, cpu, step, final_bl, final_fault);
+    const auto trace = cli_fixture::Read("fault.trace");
+    const auto link = trace.find("X30=", trace.rfind("PC="));
+    Require(link != string::npos && std::stoull(trace.substr(link + 4), nullptr, 16) ==
+            rows.at(21).at("va").get<std::uint64_t>() + 4, folder + ": missing final link");
   }
   CheckHost(tools, folder, rows);
   if (!tools.evidence.empty())

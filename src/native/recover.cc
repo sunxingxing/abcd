@@ -446,7 +446,7 @@ std::optional<Failure> DecodeFlow(
     std::span<const artifact::DataRange> embedded_data, ReadingLimits* limits,
     ExitProof exit_proof) {
   if (limits) {
-    limits->stops.clear();
+    if (limits->stops) limits->stops->clear();
     limits->first.reset();
     limits->resume_outside = limits->verified = false;
   }
@@ -484,7 +484,7 @@ std::optional<Failure> DecodeFlow(
   const auto failure = detail::ExtendFlow(code, decode, flow, base, 0, nullptr, limits);
   if (limits && limits->first) {
     limits->verified = !failure;
-    if (failure) limits->stops.clear();
+    if (failure && limits->stops) limits->stops->clear();
     return limits->first;
   }
   if (failure) return failure;
@@ -520,11 +520,11 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& d
       return Failure{at, "control_enters_data", artifact::Stage::kControl};
     const auto decoded = DecodeWord(code, at, decode);
     if (auto* failure = std::get_if<Failure>(&decoded)) {
-      if (!limits || !(failure->feature_disabled || failure->unmodeled_operand) ||
+      if (!limits || !limits->stops || !(failure->feature_disabled || failure->unmodeled_operand) ||
           !at || point.fixup != Point::Fixup::kNone)
         return *failure;
       limits->Observe(*failure);
-      limits->stops.push_back({at, failure->reason});
+      limits->stops->push_back({at, failure->reason});
       point.operation.emplace(Op::kRegionExit);
       continue;
     }
@@ -643,11 +643,11 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& d
           flow.has_exit = true;
           continue;
         }
-        if (!limits || !ir::HasNext(path)) return outside;
+        if (!limits || !limits->stops || !ir::HasNext(path)) return outside;
         // Keep the predicate and discover its fallthrough. No address can
         // reference a synthetic stop until physical discovery has closed.
         limits->Observe(outside);
-        limits->stops.push_back({at, outside.reason, o.displacement});
+        limits->stops->push_back({at, outside.reason, o.displacement});
       } else {
         point.target = delta < 0 ? i - static_cast<std::size_t>(-delta)
                                  : i + static_cast<std::size_t>(delta);
@@ -660,7 +660,7 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& d
       // Only the implicit edge reaches the end marker. A conditional's
       // taken edge was already queued or recorded as a separate boundary,
       // even when both outcomes have the same physical destination.
-      if (limits && !o.EnvironmentTransfer()) {
+      if (limits && (limits->stops || o.op == Op::kCall) && !o.EnvironmentTransfer()) {
         limits->resume_outside = true;
         limits->Observe({at, "fallthrough_outside", artifact::Stage::kControl});
         continue;

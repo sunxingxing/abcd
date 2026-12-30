@@ -11117,6 +11117,44 @@ void TestClosedExitContract() {
       }
     }
   };
+  // The last BL is an ordinary call, even when its normal continuation
+  // would leave the extent. Only an independent closed proof can remove it.
+  check_binding({0x97ffff80u}, {}, 0);
+  check_binding({0x97ffff80u, 0x9400003fu}, {}, 0);
+  {
+    const auto fault = MemoryCode({trap});
+    const auto wrapper = MemoryCode({0x97ffffc0u});
+    const auto caller = MemoryCode({0x97ffffc0u, ret});
+    const auto normal = MemoryCode({ret});
+    const auto branch = MemoryCode({choose, 0x97fffeffu, 0x97ffffbeu});
+    const auto cycle = MemoryCode({0x94000000u});
+    const Function entries[]{
+        {VirtualAddress{0x3000}, Evidence::kDefinedFunction, "stop", fault, {}},
+        {VirtualAddress{0x3100}, Evidence::kDefinedFunction, "wrapper", wrapper, {}},
+        {VirtualAddress{0x3200}, Evidence::kDefinedFunction, "caller", caller, {}},
+        {VirtualAddress{0x3300}, Evidence::kDefinedFunction, "normal", normal, {}},
+        {VirtualAddress{0x3400}, Evidence::kDefinedFunction, "bypass", branch, {}},
+        {VirtualAddress{0x3500}, Evidence::kDefinedFunction, "cycle", cycle, {}}};
+    const native::CallIndex calls(entries, native::AddressModel::kFixed, target,
+                                  native::detail::Solve<abi::Aapcs64>);
+    for (int repeat = 0; repeat < 2; ++repeat) {
+      CHECK(std::holds_alternative<Source>(calls.Recover(2)));
+      RecoveryEvidence report;
+      CHECK(std::holds_alternative<Source>(calls.Recover(1, nullptr, 0, {}, &report)));
+      CHECK(report.summary.entry_guarantees.no_normal_return && report.summary.calls.size() == 1);
+      CHECK(!report.summary.calls[0].tail && !report.summary.incomplete_continuation);
+      for (auto id : {4u, 5u}) {
+        RecoveryEvidence rejected;
+        const auto result = calls.Recover(id, nullptr, 0, {}, &rejected);
+        CHECK(std::holds_alternative<Failure>(result));
+        CHECK(std::get<Failure>(result).reason == "fallthrough_outside");
+        CHECK(std::get<Failure>(result).offset == (id == 4 ? 8 : 0));
+        CHECK(!rejected.summary.entry_guarantees.no_normal_return);
+        CHECK(rejected.summary.incomplete_continuation && rejected.HasReading());
+        CHECK(rejected.summary.calls.size() == (id == 4 ? 2 : 1));
+      }
+    }
+  }
   constexpr auto outside = 0x94000400u, tail_outside = 0x14000400u;
   check_binding({0x97ffff80u, outside, ret}, {}, 0);
   check_binding({0x97ffff80u, 0x97ffffbfu, tail_outside}, {}, 0);

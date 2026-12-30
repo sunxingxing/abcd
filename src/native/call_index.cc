@@ -806,6 +806,11 @@ struct CallFrame {
   bool self_edge = false;
   bool forwards_abrupt = false;
   bool terminal_calls = false;
+  // A normal edge from the last BL must be discharged before ABI solving.
+  bool pending_resume = false;
+  Failure MissingResume() const {
+    return {(flow.graph.size() - 1) * 4, "fallthrough_outside", Stage::kControl};
+  }
   // Original binding diagnostic, independent of the projected call order.
   std::size_t first_unbound = SIZE_MAX;
   std::unique_ptr<CallFrontier> frontier{};
@@ -1521,6 +1526,8 @@ static Result SolveClosedCalls(CallFrame& frame, const Target& target, CallIndex
   auto& flow = frame.flow;
   const auto live = frame.frontier ? std::move(frame.frontier->walk.reached)
                                    : NormalClosure(flow, [](auto mark) { mark(0); });
+  if (frame.pending_resume && live.back() && !flow.graph.back().ordinary_call_no_return)
+    return frame.MissingResume();
   // An already consumed dependency must still have a reachable consumer.
   for (auto site : frame.Visited()) {
     const auto& point = flow.graph[site];
@@ -2025,6 +2032,19 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
            (!flow.has_register_targets || model_ == AddressModel::kFixed) &&
            !flow.boundaries.environment_transfer && !flow.boundaries.other_exit;
   };
+  // Only a rejected reading owns a synthetic continuation boundary.
+  const auto expose_prefix = [&](bool resume_outside) {
+    auto& summary = evidence->summary;
+    summary = DescribeCalls(index, root.flow, CallResolution::kProvisional, evidence);
+    summary.incomplete_continuation = resume_outside && summary.reading_control_available;
+    summary.open_control = true;
+    if (!summary.reading_control_available) evidence->reading_stops.clear();
+    if (summary.incomplete_continuation)
+      root.flow.graph.emplace_back().operation.emplace(Op::kRegionExit);
+    for (const auto& stop : evidence->reading_stops)
+      if (stop.taken_displacement)
+        detail::AppendTakenBoundary(root.flow, stop.offset / 4, stop);
+  };
   auto enter = [&](CallFrame& frame) -> std::optional<Failure> {
     const auto id = frame.id;
     auto& fn = functions_[id];
@@ -2076,32 +2096,27 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       frame.flow.boundaries = sparse.boundaries;
       frame.flow.has_exit = true;
     } else {
+      const bool observing = evidence && &frame == &root;
       std::optional<ReadingLimits> limits;
-      if (evidence && &frame == &root && fn.calls.empty() &&
-          model_ != AddressModel::kSections)
-        limits.emplace(ReadingLimits{evidence->reading_stops});
+      if (fn.calls.empty() && model_ != AddressModel::kSections) {
+        if (observing) limits.emplace(evidence->reading_stops);
+        else if (!fn.exceptions && !return_checks && !fn.fragmented_instructions) limits.emplace();
+      }
       if (auto failure = DecodeFlow(fn.code, target_.decode, frame.flow, base,
                                     fn.calls, fn.embedded_data, limits ? &*limits : nullptr,
                                     !fn.exceptions && !frame.effects.return_checks
                                         ? ExitProof::kAfterCallBinding : ExitProof::kLocal)) {
-        if (limits && limits->verified) {
-          auto& summary = evidence->summary;
-          summary = DescribeCalls(id, frame.flow, CallResolution::kProvisional, evidence);
-          summary.incomplete_continuation = limits->resume_outside && summary.reading_control_available;
-          summary.open_control = true;
-          if (!summary.reading_control_available) limits->stops.clear();
-          if (summary.incomplete_continuation) {
-            // Append only after physical target validation. The implicit
-            // normal edge alone can reach this non-instruction boundary.
-            frame.flow.graph.emplace_back().operation.emplace(Op::kRegionExit);
-          }
-          // An external conditional edge is neither a call nor a normal
-          // resume, even when both would reach the same physical address.
-          for (const auto& stop : limits->stops)
-            if (stop.taken_displacement)
-              detail::AppendTakenBoundary(frame.flow, stop.offset / 4, stop);
+        if (!limits || !limits->verified) return failure;
+        // Direct calls can be bound without traversing the missing edge.
+        // Register propagation still requires a closed physical domain.
+        if (!limits->resume_outside || (limits->stops && !limits->stops->empty()) ||
+            frame.flow.has_register_targets ||
+            !may_prune(frame) || !frame.flow.graph.back().operation ||
+            frame.flow.graph.back().operation->op != Op::kCall) {
+          if (observing) expose_prefix(limits->resume_outside);
+          return failure;
         }
-        return failure;
+        frame.pending_resume = true;
       }
       if (frame.flow.has_register_targets) {
         const auto start = AddressCoordinates(fn.start).second;
@@ -2109,7 +2124,6 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
             fn.code.size() > UINT64_MAX - start)
           return Failure{0, "unverified_call_address", Stage::kControl};
         const bool sealed = !frame.flow.has_register_jumps && !frame.flow.has_authenticated_calls;
-        const bool observing = evidence && &frame == &root;
         const auto guard_inputs = !fn.exceptions && !fn.fragmented_instructions ? inputs : 0;
         const auto failure = sealed
             ? ResolveSealedCalls(frame.flow, target_,
@@ -2128,6 +2142,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     const auto resolution = Resolve(id, frame.flow, false,
                                     may_prune(frame) ? &frame.first_unbound : nullptr);
     if (resolution) {
+      if (frame.pending_resume) return frame.MissingResume();
       if (evidence && &frame == &root && !fn.fragmented_instructions)
         evidence->summary = rejected_summary();
       return resolution;
@@ -2254,6 +2269,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     if (!return_checks)
       for (auto& frame : frames) publish(frame.id, {Summary::kUnproven});
     publish(root.id, {Summary::kUnproven});
+    if (root.pending_resume) return root.MissingResume();
     if (route_failure) return *route_failure;
     // With no closed projection the original binding failure still
     // governs. Never forward argument facts through an unbound site.
@@ -2317,6 +2333,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   };
   if (auto failure = enter(root)) {
     publish(index, {Summary::kUnproven});
+    if (evidence && root.pending_resume) expose_prefix(true);
     if (evidence && (!evidence->summary.calls.empty() || !evidence->reading_jumps.empty() ||
                      !evidence->reading_stops.empty() || evidence->summary.incomplete_continuation))
       ReadControl(index, root.flow, *evidence);
@@ -2491,6 +2508,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     const bool abrupt_calls = frame.forwards_abrupt || frame.terminal_calls;
     const bool recursive = frame.self_edge || current < frames.size();
     const bool independent = closes && !recursive;
+    if (frame.pending_resume && !frame.terminal_calls) return false;
     if (abrupt_calls && !independent) return false;
     auto solve_frame = [&]() -> Result {
       if (frame.terminal_calls) return SolveClosedCalls(frame, target_, solve_);
@@ -2683,6 +2701,15 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
           std::size_t{0}, advance, [](auto slot) { return slot; },
           [&](auto slot) -> auto& { return at(slot).low; }, finish))
     output.emplace(reject());
+  if (root.pending_resume && std::holds_alternative<Failure>(*output)) {
+    root.RestoreContinuations();
+    const auto failure = root.MissingResume();
+    if (evidence) {
+      expose_prefix(true);
+      ReadControl(index, root.flow, *evidence);
+    }
+    return failure;
+  }
   if (evidence) {
     evidence->verification.local_abi_verified = root.effects.local_abi_verified;
     const bool refused = std::holds_alternative<Failure>(*output);
