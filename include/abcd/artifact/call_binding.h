@@ -15,11 +15,18 @@ namespace abcd::artifact {
 // callers participate. Never publish these adapters as image-wide summaries.
 class CheckedContinuations {
  public:
+  CheckedContinuations() = default;
+  CheckedContinuations(const CheckedContinuations&) = delete;
+  CheckedContinuations& operator=(const CheckedContinuations&) = delete;
+
   // Before Prepare, the last observation of an entry replaces every
   // earlier role. Changes after publication require a fresh schedule.
   bool Observe(std::size_t caller, const CallSummary& summary);
+  // Register only after the exporter has written the independent guard.
+  void ObserveChecked(std::size_t id);
   void ObserveBody(std::size_t id, const SemanticVerification& verification, const Source& source) {
     if (!RequireCollecting()) return;
+    WithdrawChecked(id);
     Withdraw(requests_, id);
     if (verification.closed && verification.environment_return_candidate && source.instructions)
       environment_.insert_or_assign(id, source.instructions);
@@ -30,14 +37,20 @@ class CheckedContinuations {
   // Freeze exact dependencies before dispatch discovers its checked arms.
   void AwaitDispatch(std::size_t id) {
     if (!RequireCollecting()) return;
+    WithdrawChecked(id);
     Withdraw(environment_, id);
     auto& request = requests_[id];
     request.callees.clear();
     request.pending = 1;
   }
-  bool Prepare(const Backend&, std::vector<std::size_t>& checked, const Emit&);
-  bool Finish(const Backend&, std::vector<std::size_t>& checked, const Emit&,
-              std::span<const std::size_t> published) &&;
+  // The backend outlives publication within the same image visit. Only
+  // this frozen first phase may supply dependencies to peer dispatches.
+  bool Prepare(const Backend&, const Emit&);
+  std::span<const std::size_t> DispatchEntries() const & {
+    return phase_ == Phase::kPrepared ? std::span<const std::size_t>(checked_) : std::span<const std::size_t>{};
+  }
+  std::span<const std::size_t> DispatchEntries() const && = delete;
+  bool Finish(const Emit&, std::span<const std::size_t> published) &&;
 
  private:
   enum class Phase { kCollecting, kPublishing, kPrepared, kConsumed };
@@ -52,8 +65,10 @@ class CheckedContinuations {
   static void Withdraw(auto& entries, std::size_t id) {
     if (!entries.empty() && entries.rbegin()->first >= id) entries.erase(id);
   }
-  bool Drain(const Backend&, std::vector<std::size_t>&, const Emit&,
-             std::vector<std::size_t>&, std::size_t initial);
+  void WithdrawChecked(std::size_t id);
+  const Backend* backend_ = nullptr;
+  std::vector<std::size_t> checked_;
+  bool Drain(const Emit&, std::vector<std::size_t>&, bool preparing);
   struct Request {
     std::vector<std::size_t> callees;
     std::vector<std::size_t> users;

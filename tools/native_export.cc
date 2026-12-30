@@ -1880,7 +1880,6 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         std::deque<ReadingBody> callback_bodies;
         std::map<std::size_t, artifact::CallbackSite> callback_inputs;
         std::map<std::size_t, std::vector<artifact::RecoveryEvidence::CallbackInput>> additional_inputs;
-        std::vector<std::size_t> checked_entries;
         artifact::CheckedContinuations continuations;
         artifact::MappingEffects mappings;
         const auto write_checked = [&](std::size_t index, Json& row, const artifact::CheckedSource& checked) {
@@ -2543,7 +2542,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 failure.reason == "unproven_callee") {
               if (auto checked = backend.RecoverChecked(entries.size())) {
                 if (!write_checked(entries.size(), row, *checked)) return fail("write_checked_return");
-                checked_entries.push_back(entries.size());
+                continuations.ObserveChecked(entries.size());
               } else if (failure.reason == "unproven_callee") {
                 continuations.Observe(entries.size(), summary);
               }
@@ -2693,7 +2692,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 if (!window && region->stop_statement.end && !row.contains("checked_return")) {
                   if (auto guard = backend.RenderRegionReturn(entries.size(), std::move(*region))) {
                     if (!write_checked(entries.size(), row, *guard)) return fail("write_checked_return");
-                    checked_entries.push_back(entries.size());
+                    continuations.ObserveChecked(entries.size());
                   }
                 }
                 ++regions;
@@ -2729,8 +2728,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             [&](std::size_t index, const artifact::CheckedSource& checked) {
               return write_checked(index, entries.at(index), checked);
             };
-        if (!continuations.Prepare(backend, checked_entries, emit_checked))
+        if (!continuations.Prepare(backend, emit_checked))
           return fail("write_checked_return");
+        const auto checked_entries = continuations.DispatchEntries();
         std::vector<std::size_t> published_dispatch;
         std::map<std::uint64_t, std::vector<std::size_t>> observed_tables;
         auto callback_tables = Json::array();
@@ -2997,7 +2997,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           }
         }
         if (!callback_bodies.empty()) return fail("invalid_reading_target");
-        if (!std::move(continuations).Finish(backend, checked_entries, emit_checked, published_dispatch))
+        if (!std::move(continuations).Finish(emit_checked, published_dispatch))
           return fail("write_checked_return");
         for (const auto& summary : std::move(return_uses).Finish()) {
           if (summary.target >= entries.size()) return fail("invalid_return_target");

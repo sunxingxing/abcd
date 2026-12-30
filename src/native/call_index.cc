@@ -35,8 +35,27 @@ void ReadingRoutes::Visit(
   }
 }
 
+void CheckedContinuations::WithdrawChecked(std::size_t id) {
+  if (checked_.empty() || id > checked_.back()) return;
+  const auto it = std::ranges::lower_bound(checked_, id);
+  if (*it == id) checked_.erase(it);
+}
+
+void CheckedContinuations::ObserveChecked(std::size_t id) {
+  if (!RequireCollecting()) return;
+  Withdraw(requests_, id);
+  Withdraw(environment_, id);
+  if (checked_.empty() || id > checked_.back()) {
+    checked_.push_back(id);
+    return;
+  }
+  const auto it = std::ranges::lower_bound(checked_, id);
+  if (*it != id) checked_.insert(it, id);
+}
+
 bool CheckedContinuations::Observe(std::size_t caller, const CallSummary& summary) {
   if (!RequireCollecting()) return false;
+  WithdrawChecked(caller);
   Withdraw(environment_, caller);
   const auto withdraw = [&] {
     Withdraw(requests_, caller);
@@ -62,9 +81,9 @@ bool CheckedContinuations::Observe(std::size_t caller, const CallSummary& summar
   return true;
 }
 
-bool CheckedContinuations::Prepare(
-    const Backend& backend, std::vector<std::size_t>& checked, const Emit& emit) {
+bool CheckedContinuations::Prepare(const Backend& backend, const Emit& emit) {
   if (!RequireCollecting()) return false;
+  backend_ = &backend;
   phase_ = Phase::kPublishing;
   // Wait for each pending child once. Cycles cannot bootstrap their own
   // guards. Closed callees are validated by the backend, not by this queue.
@@ -78,40 +97,39 @@ bool CheckedContinuations::Prepare(
     }
     if (!request.pending) ready.push_back(id);
   }
-  if ((!checked.empty() || !environment_.empty()) &&
-      !Drain(backend, checked, emit, ready, checked.size())) return false;
+  if ((!checked_.empty() || !environment_.empty()) && !Drain(emit, ready, true)) {
+    phase_ = Phase::kConsumed;
+    return false;
+  }
   phase_ = Phase::kPrepared;
   return true;
 }
 
 bool CheckedContinuations::Finish(
-    const Backend& backend, std::vector<std::size_t>& checked, const Emit& emit,
-    std::span<const std::size_t> published) && {
+    const Emit& emit, std::span<const std::size_t> published) && {
   if (phase_ != Phase::kPrepared) {
     phase_ = Phase::kConsumed;
     return false;
   }
   phase_ = Phase::kPublishing;
-  const auto initial = checked.size();
   std::vector<std::size_t> ready;
   for (auto id : published) {
     auto it = requests_.find(id);
     if (it == requests_.end() || !it->second.callees.empty() || !it->second.pending) continue;
     it->second.pending = 0;
-    checked.push_back(id);
     for (auto user : it->second.users)
       if (!--requests_.at(user).pending) ready.push_back(user);
   }
   // Published dispatch IDs already resolve through requests_. Only the
   // frozen prefix is consulted by binary search while we drain their users.
-  const bool success = Drain(backend, checked, emit, ready, initial);
+  const bool success = Drain(emit, ready, false);
   phase_ = Phase::kConsumed;
   return success;
 }
 
 bool CheckedContinuations::Drain(
-    const Backend& backend, std::vector<std::size_t>& checked, const Emit& emit,
-    std::vector<std::size_t>& ready, std::size_t initial) {
+    const Emit& emit, std::vector<std::size_t>& ready, bool preparing) {
+  const auto initial = checked_.size();
   while (!ready.empty()) {
     const auto id = ready.back();
     ready.pop_back();
@@ -119,28 +137,34 @@ bool CheckedContinuations::Drain(
     std::erase_if(request.callees, [&](auto child) {
       if (auto it = requests_.find(child); it != requests_.end())
         return it->second.pending != 0;
-      return !std::binary_search(checked.begin(), checked.begin() + initial, child) &&
+      return !std::binary_search(checked_.begin(), checked_.begin() + initial, child) &&
              !environment_.contains(child);
     });
     if (request.callees.empty()) continue;
-    auto source = backend.RecoverChecked(id, request.callees);
+    auto source = backend_->RecoverChecked(id, request.callees);
+    if (phase_ != Phase::kPublishing) return false;
     if (!source || source->dependencies.empty()) continue;
+    // A backend may narrow the dependency set, but cannot introduce
+    // an unseen or unguarded target, even when the numeric ID exists.
+    if (!std::ranges::is_sorted(source->dependencies) ||
+        !std::ranges::includes(request.callees, source->dependencies)) return false;
     // Emit each environment guard only after a real caller accepted
     // that dependency. Zero marks an already published nonempty body.
     for (auto child : source->dependencies) {
       auto it = environment_.find(child);
       if (it == environment_.end() || !it->second) continue;
-      auto guard = backend.RenderEnvironmentReturn(child, it->second);
+      auto guard = backend_->RenderEnvironmentReturn(child, it->second);
+      if (phase_ != Phase::kPublishing) return false;
       if (!guard || !emit(child, *guard) || phase_ != Phase::kPublishing) return false;
       it->second = 0;
-      checked.push_back(child);
+      if (preparing) checked_.push_back(child);
     }
     if (!emit(id, *source) || phase_ != Phase::kPublishing) return false;
-    checked.push_back(id);
+    if (preparing) checked_.push_back(id);
     for (auto user : request.users)
       if (!--requests_.at(user).pending) ready.push_back(user);
   }
-  if (checked.size() != initial) std::ranges::sort(checked);
+  if (checked_.size() != initial) std::ranges::sort(checked_);
   return true;
 }
 

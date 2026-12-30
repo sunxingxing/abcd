@@ -255,11 +255,13 @@ struct ContinuationBackend final : Backend {
   std::optional<EntryRegion> RecoverEntry(std::size_t) const override { return {}; }
   std::optional<CheckedSource> RecoverChecked(
       std::size_t id, std::span<const std::size_t> children) const override {
-    CHECK(children.size() == 1 && children.front() == id + 1);
+    CHECK(children.size() == 1 && (!chain || children.front() == id + 1));
     CheckedSource result{};
-    result.dependencies.push_back(children.front());
+    result.dependencies.push_back(substitute ? children.front() + 1 : children.front());
     return result;
   }
+  bool chain = true;
+  bool substitute = false;
   std::optional<CheckedSource> RenderEnvironmentReturn(
       std::size_t, std::size_t instructions) const override {
     CheckedSource result{};
@@ -267,6 +269,75 @@ struct ContinuationBackend final : Backend {
     return result;
   }
 };
+
+// Compare the incremental queue with a fresh closure for all four-entry
+// schedules. Each entry is absent, checked, waiting for dispatch, a
+// published dispatch, an environment guard or a caller of another entry.
+void CheckContinuationClosure() {
+  ContinuationBackend backend;
+  backend.chain = false;
+  SemanticVerification proof{};
+  proof.closed = proof.environment_return_candidate = true;
+  Source body{};
+  body.instructions = 1;
+  constexpr unsigned count = 4;
+  using Set = std::array<bool, count>;
+  for (unsigned pattern = 0; pattern < (1u << (3 * count)); ++pattern) {
+    auto role = [pattern](unsigned id) { return (pattern >> (3 * id)) & 7u; };
+    auto target = [&](unsigned id) { return (id + role(id) - 4) % count; };
+    auto closure = [&](bool dispatched) {
+      Set available{}, used{};
+      for (unsigned id = 0; id < count; ++id)
+        available[id] = role(id) == 1 || (dispatched && role(id) == 3);
+      for (unsigned pass = 0; pass < count; ++pass) {
+        for (unsigned id = 0; id < count; ++id) {
+          if (role(id) < 5) continue;
+          const auto child = target(id);
+          if (role(child) == 4) used[child] = true;
+          available[id] = available[child] || used[child];
+        }
+      }
+      for (unsigned id = 0; id < count; ++id) available[id] |= used[id];
+      return available;
+    };
+    CheckedContinuations queue;
+    Set actual{};
+    std::vector<std::size_t> published;
+    for (unsigned id = 0; id < count; ++id) queue.ObserveChecked(id);
+    for (unsigned id = count; id-- > 0;) {
+      CallSummary edge{};
+      switch (role(id)) {
+        case 0: CHECK(!queue.Observe(id, edge)); break;
+        case 1: queue.ObserveChecked(id); actual[id] = true; break;
+        case 2: queue.AwaitDispatch(id); break;
+        case 3: queue.AwaitDispatch(id); published.push_back(id); break;
+        case 4: queue.ObserveBody(id, proof, body); break;
+        default:
+          edge.decoded = true;
+          edge.calls = {{0, false, {}, VirtualAddress{512}, target(id)}};
+          CHECK(queue.Observe(id, edge));
+      }
+    }
+    auto emit = [&](std::size_t id, const CheckedSource& source) {
+      CHECK(!actual.at(id));
+      if (role(id) >= 5) {
+        CHECK(source.dependencies.size() == 1 && source.dependencies.front() == target(id));
+        CHECK(actual[target(id)]);
+      } else CHECK(role(id) == 4);
+      actual[id] = true;
+      return true;
+    };
+    CHECK(queue.Prepare(backend, emit));
+    CHECK(actual == closure(false));
+    const auto frozen = queue.DispatchEntries();
+    CHECK(std::ranges::is_sorted(frozen) && frozen.size() == static_cast<std::size_t>(std::ranges::count(actual, true)));
+    for (unsigned id = 0; id < count; ++id)
+      CHECK(std::ranges::binary_search(frozen, id) == actual[id]);
+    for (auto id : published) actual[id] = true;
+    CHECK(std::move(queue).Finish(emit, published));
+    CHECK(actual == closure(true));
+  }
+}
 
 void CheckSummaryRefresh() {
   ContinuationBackend backend;
@@ -282,13 +353,12 @@ void CheckSummaryRefresh() {
   };
   const auto refresh = [&](auto change, bool available = false) {
     CheckedContinuations queue;
-    std::vector<std::size_t> checked;
     CHECK(queue.Observe(0, edge));
     queue.ObserveBody(1, proof, body);
     change(queue);
-    CHECK(queue.Prepare(backend, checked, emit));
-    if (available) CHECK((checked == std::vector<std::size_t>{0, 1}));
-    else CHECK(checked.empty());
+    CHECK(queue.Prepare(backend, emit));
+    if (available) CHECK(std::ranges::equal(queue.DispatchEntries(), std::array{0u, 1u}));
+    else CHECK(queue.DispatchEntries().empty());
   };
   refresh([&](auto& queue) {
     auto latest = proof;
@@ -310,62 +380,98 @@ void CheckSummaryRefresh() {
   refresh([](auto& queue) { CHECK(!queue.Observe(1, CallSummary{})); });
   refresh([](auto& queue) { queue.AwaitDispatch(1); });
 
+  // A later independent guard supersedes a pending dispatch or an
+  // exact request. Neither can hide the guard from its callers.
+  for (bool pending_dispatch : {false, true}) {
+    CheckedContinuations queue;
+    auto back = edge;
+    back.calls.front().function = 0;
+    CHECK(queue.Observe(0, edge));
+    if (pending_dispatch) queue.AwaitDispatch(1);
+    else CHECK(queue.Observe(1, back));
+    queue.ObserveChecked(3);
+    queue.ObserveChecked(1);
+    queue.ObserveChecked(1);
+    CHECK(queue.DispatchEntries().empty());
+    CHECK(queue.Prepare(backend, emit));
+    CHECK(std::ranges::equal(queue.DispatchEntries(), std::array{0u, 1u, 3u}));
+  }
+  {
+    CheckedContinuations queue;
+    CHECK(queue.Observe(0, edge));
+    queue.ObserveChecked(1);
+    queue.AwaitDispatch(1);
+    std::vector<std::size_t> emitted;
+    auto collect = [&](auto id, const auto&) { emitted.push_back(id); return true; };
+    CHECK(queue.Prepare(backend, collect));
+    CHECK(queue.DispatchEntries().empty() && emitted.empty());
+    const std::size_t published[]{1, 1};
+    CHECK(std::move(queue).Finish(collect, published));
+    CHECK(emitted == std::vector<std::size_t>{0});
+    CHECK(queue.DispatchEntries().empty());
+  }
+  {
+    CheckedContinuations queue;
+    CHECK(queue.Observe(0, edge));
+    queue.ObserveChecked(1);
+    queue.ObserveChecked(2);
+    backend.substitute = true;
+    CHECK(!queue.Prepare(backend, [](auto, const auto&) { std::abort(); return true; }));
+    CHECK(queue.DispatchEntries().empty());
+    backend.substitute = false;
+  }
+
   // A dispatch placeholder and an exact dependency must not coexist.
   for (bool dispatch : {false, true}) {
     CheckedContinuations queue;
-    std::vector<std::size_t> checked;
     queue.ObserveBody(1, proof, body);
     queue.AwaitDispatch(0);
     CHECK(queue.Observe(0, edge));
     if (dispatch) queue.AwaitDispatch(0);
-    CHECK(queue.Prepare(backend, checked, emit));
-    if (dispatch) CHECK(checked.empty());
-    else CHECK((checked == std::vector<std::size_t>{0, 1}));
+    CHECK(queue.Prepare(backend, emit));
+    if (dispatch) CHECK(queue.DispatchEntries().empty());
+    else CHECK(std::ranges::equal(queue.DispatchEntries(), std::array{0u, 1u}));
     const std::size_t published = 0;
-    CHECK(std::move(queue).Finish(backend, checked, emit, {&published, 1}));
-    if (dispatch) CHECK(checked == std::vector<std::size_t>{0});
-    else CHECK((checked == std::vector<std::size_t>{0, 1}));
-    CHECK(!std::move(queue).Finish(backend, checked, emit, {}));
+    CHECK(std::move(queue).Finish(emit, {&published, 1}));
+    CHECK(queue.DispatchEntries().empty());
+    CHECK(!std::move(queue).Finish(emit, {}));
   }
   for (bool repeat : {false, true}) {
     CheckedContinuations queue;
-    std::vector<std::size_t> checked;
     queue.AwaitDispatch(1);
     CHECK(queue.Observe(0, edge));
-    CHECK(queue.Prepare(backend, checked, emit));
-    if (repeat) CHECK(!queue.Prepare(backend, checked, emit));
+    CHECK(queue.Prepare(backend, emit));
+    if (repeat) CHECK(!queue.Prepare(backend, emit));
     else queue.ObserveBody(1, proof, body);
     const std::size_t published = 1;
-    CHECK(!std::move(queue).Finish(backend, checked, emit, {&published, 1}));
-    CHECK(checked.empty());
+    CHECK(!std::move(queue).Finish(emit, {&published, 1}));
+    CHECK(queue.DispatchEntries().empty());
   }
 
   // No cycle can publish itself. Replacing one member with a verified
   // body before freeze breaks the cycle without retaining the back edge.
   for (bool replace : {false, true}) {
     CheckedContinuations queue;
-    std::vector<std::size_t> checked;
     auto back = edge;
     back.calls.front().function = 0;
     CHECK(queue.Observe(0, edge));
     CHECK(queue.Observe(1, back));
     queue.ObserveBody(2, proof, body);
     if (replace) queue.ObserveBody(1, proof, body);
-    CHECK(queue.Prepare(backend, checked, emit));
-    if (replace) CHECK((checked == std::vector<std::size_t>{0, 1}));
-    else CHECK(checked.empty());
+    CHECK(queue.Prepare(backend, emit));
+    if (replace) CHECK(std::ranges::equal(queue.DispatchEntries(), std::array{0u, 1u}));
+    else CHECK(queue.DispatchEntries().empty());
   }
   {
     CheckedContinuations queue;
-    std::vector<std::size_t> checked;
     CHECK(queue.Observe(0, edge));
     queue.ObserveBody(1, proof, body);
-    CHECK(!queue.Prepare(backend, checked, [&](auto id, const auto&) {
+    CHECK(!queue.Prepare(backend, [&](auto id, const auto&) {
       CHECK(id == 1);
       queue.ObserveBody(1, SemanticVerification{}, body);
       return true;
     }));
-    CHECK(checked.empty());
+    CHECK(queue.DispatchEntries().empty());
   }
 
   MappingEffects effects;
@@ -389,6 +495,7 @@ void CheckSummaryRefresh() {
 }  // namespace
 int main() {
   CheckSummaryRefresh();
+  CheckContinuationClosure();
   {
     using enum ExceptionDecision;
     ExceptionTable table;
