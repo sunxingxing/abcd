@@ -2523,6 +2523,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                                                        : std::span<artifact::EntryStop>{};
               if (auto site = artifact::BindCallbackSite(summary, failure, stops,
                                                          facts.frame_callback_candidate)) {
+                if (site->scope == artifact::CallbackSite::Scope::kBeforeResumption)
+                  row.at("indirect_call_origin").at("requires_abi_normal_returns") = false;
                 callback_inputs.emplace(entries.size(), *site);
                 if (!facts.additional_callbacks.empty())
                   additional_inputs.emplace(entries.size(), std::move(facts.additional_callbacks));

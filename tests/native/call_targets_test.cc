@@ -332,6 +332,13 @@ void ReadingControl(const Tools& tools, bool big) {
             reading.at("continuation") == "normal_return_only", reading.dump());
     return cli_fixture::Read(fs::path(output) / reading.at("path").get<string>());
   };
+  // The first physical call may be reached again after its own return.
+  // Only the acyclic origin is independent of preceding ABI preservation.
+  for (const auto* name : {"callback_inputs", "callback_loop"}) {
+    const auto& row = rows.at(name);
+    Require(row.at("indirect_call_origin").at("requires_abi_normal_returns") ==
+                (std::string_view(name) == "callback_loop"), row.dump());
+  }
   // Same encoded transfer, but only the first reaching target is exact.
   for (const auto* view : {"reading", "call_summary"}) {
     const auto& sites = rows.at("callback_inputs").at(view).at("calls");

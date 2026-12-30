@@ -222,6 +222,11 @@ std::optional<CallbackSite> BindCallbackSite(const CallSummary& summary, const F
     // The sealed SSA observation is a veto, never a replacement for the
     // independent witness or a reason to weaken its frame assumptions.
     if (!slot || (call.target_input && *slot != *call.target_input)) return {};
+    // The prefix alone says nothing about a second visit. Reuse the
+    // normal closure only after all origin witnesses agree at this site.
+    if (scope == Scope::kNormal && call.target_input && !call.input_requires_preservation &&
+        !summary.open_control && !summary.incomplete_continuation)
+      scope = Scope::kBeforeResumption;
     site = CallbackSite{i, *slot, scope, {call.offset, *call.target_register}};
   }
   return site;

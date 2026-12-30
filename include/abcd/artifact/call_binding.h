@@ -194,7 +194,9 @@ struct DispatchSite {
 struct CallbackSite {
   std::size_t index;
   unsigned argument;
-  enum class Scope { kNormal, kPrefix, kPreservedFrame, kIsolatedFrame };
+  // Both normal scopes cover all visits. Only the second proves no
+  // preceding normal resumption can reach this particular request.
+  enum class Scope { kNormal, kBeforeResumption, kPrefix, kPreservedFrame, kIsolatedFrame };
   Scope scope;
   std::string_view OriginScope() const {
     if (scope == Scope::kPrefix) return "entry_prefix";

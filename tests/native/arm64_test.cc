@@ -472,6 +472,18 @@ void CallViews() {
     input.target_input = 3;
     const auto normal_input = project();
     CHECK(normal_input && normal_input->scope == Scope::kNormal);
+    input.input_requires_preservation = false;
+    CHECK(project().value().scope == Scope::kBeforeResumption);
+    summary.open_control = true;
+    CHECK(project().value().scope == Scope::kNormal);
+    summary.open_control = false;
+    summary.incomplete_continuation = true;
+    CHECK(project().value().scope == Scope::kNormal);
+    summary.incomplete_continuation = false;
+    input.target_input.reset();
+    CHECK(project().value().scope == Scope::kNormal);
+    input.target_input = 3;
+    input.input_requires_preservation = true;
     candidate.origin.entry_register = 4;
     CHECK(!project());
     refusal.call_origin.reset();

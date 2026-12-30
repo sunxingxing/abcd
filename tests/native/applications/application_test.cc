@@ -1015,7 +1015,6 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
       if (has_origin) {
         const auto& origin = entry.at("indirect_call_origin");
         Require(unresolved_call && callbacks.contains(name) &&
-                    origin.at("requires_abi_normal_returns") == true &&
                     origin.at("target_entry_register") == callbacks.at(name),
                 name + ": wrong full-graph callback origin " + origin.dump());
         for (const auto* view : {"call_summary", "reading"}) {
@@ -1025,6 +1024,9 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
           });
           Require(site != sites.end() && site->at("target_register") == origin.at("target_register") &&
                   site->at("target_input").at("entry_register") == callbacks.at(name) &&
+                  origin.at("requires_abi_normal_returns") ==
+                      (entry.at("call_summary").at("open_control").get<bool>() ||
+                       site->at("target_input").contains("requires")) &&
                   site->at("transfer_resolution") == "unknown" && !site->contains("function"),
                   name + ": lost callback input or invented binding");
         }
