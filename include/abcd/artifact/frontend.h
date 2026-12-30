@@ -890,12 +890,15 @@ struct ReadingInput {
   // One plus the caller's entry register observed in an address role.
   // This is independent of the target's input and memory effects.
   std::uint8_t caller_base = 0;
-  // One plus the original observation slot for a copied indirect target.
+  // One plus the observed slot for a copied target or immutable move.
   // reg remains the physical slot read by this transfer.
   std::uint8_t reply_source = 0;
-  // Only for kStackAddress. Relative to SP at definition_offset, never
-  // the entry frame, transfer-time SP or a guarantee of object lifetime.
-  std::int32_t stack_displacement = 0;
+  union Detail {
+    // kStackAddress only. Relative to SP at definition_offset.
+    std::int32_t stack_displacement;
+    // kImmutable with reply_source only. Never a callee signature fact.
+    std::uint32_t reply_offset;
+  } detail{};
 };
 // A complete direct SP-derived register assignment in the same straight-line
 // region as its consuming transfer. Half-open offsets include indentation

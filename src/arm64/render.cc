@@ -3306,8 +3306,19 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
     origins.output.push_back({offset, point.Word(index) * 4, it->reg, bits, std::move(expression), evaluation});
     if (bits == 64 && op.RegisterMove(kRegisters.zero))
       origins.output.back().caller_base = it->caller_base;
+    auto& input = origins.output.back();
     if (evaluation == Evaluation::kStackAddress)
-      origins.output.back().stack_displacement = static_cast<std::int32_t>(op.displacement);
+      input.detail.stack_displacement = static_cast<std::int32_t>(op.displacement);
+    if (evaluation == Evaluation::kImmutable && binding && op.RegisterMove(kRegisters.zero) &&
+        op.right < kRegisters.zero && !input.caller_base) {
+      const auto producer = function.layout.ReplySite(binding->right, op.right);
+      if (!producer || *producer >= function.graph.size()) continue;
+      const auto& prior = function.graph[*producer];
+      if (!prior.operation || prior.operation->op != Op::kCall ||
+          prior.Word(*producer) > UINT32_MAX / 4) continue;
+      input.reply_source = op.right + 1;
+      input.detail.reply_offset = static_cast<std::uint32_t>(prior.Word(*producer) * 4);
+    }
   }
 }
 

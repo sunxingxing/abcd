@@ -695,7 +695,7 @@ void WriteObservedFields(std::ostream& out, const Json& members, const artifact:
     // allocation extent is inferred from the signed presentation.
     if (stack)
       offset = std::bit_cast<std::int64_t>(static_cast<std::uint64_t>(offset) +
-                                          static_cast<std::uint64_t>(stack->stack_displacement));
+                                          static_cast<std::uint64_t>(stack->detail.stack_displacement));
     if (offset >= 0) out << '+';
     out << offset << ':' << member.at("bits").get<unsigned>();
     if (member.at("read").get<bool>()) out << 'R';
@@ -764,6 +764,12 @@ struct EntryAddressUses {
   std::uint32_t Registers() const { return local.mask | forwarded.mask | derived.mask; }
 };
 
+void DescribeReplyCopy(Json& value, const artifact::ReadingInput& input) {
+  if (input.evaluation == artifact::ReadingInput::Evaluation::kImmutable && input.reply_source)
+    value["normal_reply"] = {{"byte_offset", input.detail.reply_offset},
+                             {"register", input.reply_source - 1}};
+}
+
 std::string ReadingArguments(const Json& edge, Json& notes, const Json& callee,
                              const EntryAddressUses& uses,
                              std::span<const artifact::ReadingInput> origins) {
@@ -813,7 +819,7 @@ std::string ReadingArguments(const Json& edge, Json& notes, const Json& callee,
     using Evaluation = artifact::ReadingInput::Evaluation;
     if (origin->evaluation == Evaluation::kStackAddress && width == 64 && reg < 32 &&
         (address_slots & (1u << reg)))
-      source["stack_displacement"] = origin->stack_displacement;
+      source["stack_displacement"] = origin->detail.stack_displacement;
     const bool immutable = origin->evaluation == Evaluation::kImmutable && !origin->expression.empty();
     if (joined) source["evaluation"] = "joined";
     else if (!immutable) {
@@ -829,6 +835,7 @@ std::string ReadingArguments(const Json& edge, Json& notes, const Json& callee,
     }
     if (!immutable && !joined) args += ')';
     if (width != origin->bits) args += ')';
+    DescribeReplyCopy(source, *origin);
     notes["input_origins"].push_back(std::move(source));
   }
   // Both physical interfaces emit one operand per slot in register order.
@@ -1040,6 +1047,7 @@ std::string ReadingState(const Json& edge, Json& notes, std::span<const artifact
         {"definition_bits", input.bits},
         {"expression", text.substr(begin)}});
     auto& value = notes["pre_transfer_values"].back();
+    DescribeReplyCopy(value, input);
     if (caller_base(input)) {
       value["caller_entry_base"] = input.caller_base - 1;
       value["evaluation"] = "entry";
@@ -1047,7 +1055,7 @@ std::string ReadingState(const Json& edge, Json& notes, std::span<const artifact
     if (base_value(input)) {
       value["callee_base"] = true;
       if (input.evaluation == Evaluation::kStackAddress) {
-        value["stack_displacement"] = input.stack_displacement;
+        value["stack_displacement"] = input.detail.stack_displacement;
         if (const auto [type, written, projected] = views.Consume(input); type) {
           if (projected) value["stack_common_fields"] = true;
           const auto name = StackViews::Name(input);

@@ -692,6 +692,8 @@ struct ControlLayout {
   ReadingOrigins* reading_origins = nullptr;
   // Optional architectural observation on normal resume. No signature fact.
   unsigned reading_register = 32;
+  // Resolve a single snapshot, excluding joins and mutable local names.
+  std::optional<std::uint32_t> ReplySite(std::uint32_t definition, unsigned reg) const;
   std::optional<std::uint64_t> open_call_base{};
   // Present only while emitting a load-relative adapter. The base above
   // and all physical witnesses remain in the same linked image.

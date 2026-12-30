@@ -265,6 +265,7 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("other_offset", "ldr w8,[x1]\nldr w9,[x1,#8]\nstr w8,[x2]\nstr w9,[x2,#12]\nret") +
       Function("wide_leaf", "add x0,x0,x2\nret") +
       Function("wide_input", "blr x3\nmov w2,#7\nbl wide_leaf\nret") +
+      Function("reply_slots", "blr x3\nmov x2,x0\nmov w1,#5\nblr x4\nret") +
       Function("copy_input", "blr x3\nmov w2,w0\nldr w0,[sp,#8]\nbl sum_leaf\nret") +
       Function("computed_input", "blr x3\nldr w0,[x4,#8]\nadd w2,w5,#3\nbl sum_leaf\nret") +
       Function("kill_input", "mov w2,#5\nblr x3\nbl sum_leaf\nret") +
@@ -827,6 +828,32 @@ void ReadingControl(const Tools& tools, bool big) {
   Require(second != string::npos && twice.find(", 3u), s, site=+8);") < second, twice);
   Require(body("before_leaf") == body("after_leaf"), "callee order affected reading");
   const auto copy = body("copy_input");
+  const auto check_reply = [&](const char* name, unsigned site, unsigned reg) {
+    const auto& edge = rows.at(name).at("reading").at("calls").back();
+    const auto& origin = edge.at("input_origins").back();
+    Require(origin.at("register") == 2 && origin.at("definition_bits") == 32 &&
+            origin.contains("normal_reply") &&
+            origin.at("normal_reply") == Json{{"byte_offset", site}, {"register", reg}},
+            edge.dump());
+  };
+  check_reply("copy_input", 0, 0);
+  check_reply("forward_input", 0, 19);
+  check_reply("repeat_input", 4, 19);
+  const auto& reply_slots = rows.at("reply_slots");
+  const auto& indirect = reply_slots.at("reading").at("calls").back();
+  Require(indirect.contains("pre_transfer_values") && !indirect.contains("input_origins") &&
+          !reply_slots.at("call_summary").at("calls").back().contains("pre_transfer_values"),
+          indirect.dump());
+  const auto& slot = indirect.at("pre_transfer_values").back();
+  Require(slot.at("register") == 2 && slot.at("definition_bits") == 64 &&
+          slot.at("definition_offset") == 4 && slot.contains("normal_reply") &&
+          slot.at("normal_reply") == Json{{"byte_offset", 0}, {"register", 0}}, slot.dump());
+  for (const auto name : {"replace_input", "join_input", "offset_input", "latest_offset"}) {
+    const auto& edge = rows.at(name).at("reading").at("calls").back();
+    if (edge.contains("input_origins"))
+      for (const auto& input : edge.at("input_origins"))
+        Require(!input.contains("normal_reply"), edge.dump());
+  }
   const auto computed = body("computed_input");
   Require(computed.find("[sum_leaf](at(+4, read_u32(s.x4 + 8ull)), "
                         "at(+8, u32(u32(s.x5) + 3u))), s, site=+12);") != string::npos, computed);

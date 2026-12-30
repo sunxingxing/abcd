@@ -553,6 +553,19 @@ bool ScalarPlan::ImmutableReadingOperand(std::uint32_t definition) const {
          !producer.reuse_name && !producer.inline_next;
 }
 
+std::optional<std::uint32_t> ControlLayout::ReplySite(std::uint32_t definition, unsigned reg) const {
+  if (reading_calls.empty() || !scalars.ImmutableReadingOperand(definition)) return {};
+  if (definition > scalars.bindings.size()) {
+    const auto& snapshot = scalars.call_outputs[definition - scalars.bindings.size() - 1];
+    if (snapshot.reg != reg || snapshot.deferred_reply || snapshot.definition != definition) return {};
+    return snapshot.site;
+  }
+  const auto& producer = scalars.bindings[definition - 1];
+  if (reg != reading_register || !producer.call_result_bits || producer.selected ||
+      producer.entry_value || scalars.selection.phi == definition) return {};
+  return definition - 1;
+}
+
 const ScalarPlan::PairRead* ScalarPlan::PairOperand(std::size_t site, unsigned reg) const {
   if (pair_reads.empty()) return nullptr;
   auto it = std::ranges::lower_bound(pair_reads, site, {}, &PairRead::site);
