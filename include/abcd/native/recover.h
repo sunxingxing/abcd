@@ -292,7 +292,7 @@ std::optional<Failure> Propagate(const Graph& flow, State initial, Join join,
         }
       }
       // A growing transfer may have just resolved a jump to a tail call.
-      const auto path = LocalPath(operation.op);
+      const auto path = point.NormalControl();
       if (ir::HasTaken(path)) {
         if constexpr (std::is_same_v<Edge, std::nullptr_t>) {
           if (auto failure = enqueue(point.target, state)) return *failure;
@@ -694,7 +694,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                      std::optional<std::uint64_t> link_site = {}) {
       return Policy::Transfer(op, target.roles, state, &effects.private_writes,
                               target.data_order, index, base, false, range, link_site,
-                              &effects.preserved_writes, effects.return_checks, external_writer);
+                              &effects.preserved_writes, effects.return_checks, external_writer,
+                              flow.graph[i].completion);
     };
     if (writer) {
       // Only exact pre-clobber addresses can establish a definite store.

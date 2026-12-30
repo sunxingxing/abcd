@@ -10779,8 +10779,8 @@ void TestClosedExitContract() {
   CHECK(evidence.summary.calls.size() == 1 && !evidence.summary.has_return_site &&
         !evidence.summary.entry_guarantees.no_normal_return);
 
-  // A normal call still requires a continuation proof. Rejecting it
-  // must not erase a closed non-returning target used by another tail.
+  // A closed non-returning target removes BL's continuation but keeps
+  // the link publication. Independent tails share the same evidence.
   const auto stop = MemoryCode({trap});
   const auto invoke = MemoryCode({0x97ffffc0u, ret});  // BL 0x1100 at 0x1200.
   const auto dirty = MemoryCode({0xd10043ffu, 0x17ffff7fu});  // SUB SP,#16 then B 0x1100.
@@ -10792,6 +10792,7 @@ void TestClosedExitContract() {
   const auto write_stop = MemoryCode({0xf9000020u, trap});  // STR X0,[X1] before BRK.
   const auto mixed_write = MemoryCode({choose, 0x17ffffbfu, ret});
   const auto split = MemoryCode({choose, 0x17fffdbfu, 0x1400003eu});
+  const auto misaligned = MemoryCode({0xd10023ffu, 0x97fffd3fu, ret});
   const Function graph[]{
       functions[0],
       {VirtualAddress{0x1100}, Evidence::kDefinedFunction, "stop", stop, {}},
@@ -10804,7 +10805,8 @@ void TestClosedExitContract() {
       {VirtualAddress{0x1800}, Evidence::kDefinedFunction, "write_stop", write_stop, {}},
       {VirtualAddress{0x1900}, Evidence::kDefinedFunction, "mixed_write", mixed_write, {}},
       {VirtualAddress{0x1a00}, Evidence::kDefinedFunction, "split", split, {}},
-      {VirtualAddress{0x1b00}, Evidence::kDefinedFunction, "returns", leaf, {}}};
+      {VirtualAddress{0x1b00}, Evidence::kDefinedFunction, "returns", leaf, {}},
+      {VirtualAddress{0x1c00}, Evidence::kDefinedFunction, "misaligned", misaligned, {}}};
   for (const bool warm : {false, true}) {
     const native::CallIndex closed(graph, native::AddressModel::kFixed, target,
                                    native::detail::Solve<abi::Aapcs64>);
@@ -10817,14 +10819,23 @@ void TestClosedExitContract() {
       CHECK(facts.no_memory_write == (id != 9));
       CHECK(evidence.summary.has_return_site == (id != 10));
     }
-    for (const auto id : {4u, 2u, 3u, 6u, 7u, 0u, 4u}) {
+    for (const auto id : {4u, 2u, 3u, 6u, 7u, 0u, 4u, 12u, 2u}) {
       const auto body = closed.Recover(id, nullptr, 0, {}, &evidence);
-      const bool forwarded = id == 0 || id == 4;
+      const bool forwarded = id == 0 || id == 2 || id == 4;
       CHECK(std::holds_alternative<Source>(body) == forwarded);
       CHECK(evidence.summary.entry_guarantees.no_normal_return == forwarded);
       CHECK(!evidence.summary.entry_guarantees.return_convention);
-      if (id == 2) CHECK(std::get<Failure>(body).reason == "unproven_callee");
+      if (id == 2) {
+        const auto& source = std::get<Source>(body);
+        CHECK(source.instructions == 1 && !evidence.summary.has_return_site);
+        CHECK(source.text.find("s.x30 = ") < source.text.find("return function_1(s);"));
+        CHECK(source.text.find("return function_1(s);") != std::string::npos);
+      }
       if (id == 3) CHECK(std::get<Failure>(body).reason == "unbalanced_stack");
+      if (id == 12) {
+        CHECK(std::get<Failure>(body).reason == "unaligned_stack_adjustment");
+        CHECK(evidence.summary.has_return_site && evidence.summary.calls.size() == 1);
+      }
     }
   }
 }

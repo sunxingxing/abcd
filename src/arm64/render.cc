@@ -4936,7 +4936,7 @@ native::Result Render(const native::StructuredFunction& function) {
         continue;
       }
       begin_call("void " + name + "(RegisterState&)");
-      if (o.op == Op::kTailCall) {
+      if (point.NormalControl() == ir::NormalPath::kTerminal) {
         emit("  return " + name + "(s);\n");
         continue;
       }

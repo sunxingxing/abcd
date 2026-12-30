@@ -688,6 +688,12 @@ struct CallFrame {
   std::size_t returning_tails = 0;
   bool self_edge = false;
   bool forwards_abrupt = false;
+  bool terminal_calls = false;
+  void RestoreContinuations() {
+    if (!terminal_calls) return;
+    for (const auto site : flow.calls) flow.graph[site].completion = {};
+    terminal_calls = false;
+  }
   bool forwards_writer = false;
   detail::CallEffects effects{};
 };
@@ -1324,10 +1330,9 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   return body;
 }
 
-// A static site can be revisited after its own normal return. Conversely,
-// an invocation in a sibling arm need not precede this transfer. Project
-// only the normal continuation closure, never handler or transfer targets.
-static std::vector<bool> AfterResumption(const Flow& flow) {
+// Share normal-edge traversal without conflating entry and resumption roots.
+template<class Seed>
+static std::vector<bool> NormalClosure(const Flow& flow, Seed seed) {
   std::vector<bool> reached(flow.graph.size());
   PhaseArena scratch;
   std::pmr::vector<std::size_t> work(&scratch);
@@ -1336,16 +1341,7 @@ static std::vector<bool> AfterResumption(const Flow& flow) {
     reached[site] = true;
     work.push_back(site);
   };
-  for (const auto site : flow.calls) {
-    const auto view = ProjectCall(flow.graph[site], site);
-    if (view && view->HasLocalContinuation()) mark(site + 1);
-  }
-  if (flow.boundaries.environment_transfer) {
-    for (std::size_t i = 0; i < flow.graph.size(); ++i) {
-      const auto& op = flow.graph[i].operation;
-      if (op && op->EnvironmentTransfer() && ir::HasNext(LocalPath(op->op))) mark(i + 1);
-    }
-  }
+  seed(mark);
   while (!work.empty()) {
     const auto site = work.back();
     work.pop_back();
@@ -1355,6 +1351,71 @@ static std::vector<bool> AfterResumption(const Flow& flow) {
     });
   }
   return reached;
+}
+
+static std::vector<bool> AfterResumption(const Flow& flow) {
+  return NormalClosure(flow, [&](auto mark) {
+    for (const auto site : flow.calls) {
+      const auto view = ProjectCall(flow.graph[site], site);
+      if (view && view->HasLocalContinuation()) mark(site + 1);
+    }
+    if (flow.boundaries.environment_transfer) {
+      for (std::size_t i = 0; i < flow.graph.size(); ++i) {
+        const auto& op = flow.graph[i].operation;
+        if (op && op->EnvironmentTransfer() && ir::HasNext(flow.graph[i].NormalControl())) mark(i + 1);
+      }
+    }
+  });
+}
+
+// The closed graph can lose an ordinary continuation after target binding.
+// Keep physical IDs and the original operation at every surviving site.
+// Only the removed operations and changed block IDs need rollback storage.
+static Result SolveClosedCalls(CallFrame& frame, const Target& target, CallIndex::Solver solve) {
+  auto& flow = frame.flow;
+  const auto live = NormalClosure(flow, [](auto mark) { mark(0); });
+  // Typed call inputs were already attached by the component walk.
+  // Do not reuse a call plan whose consumer disappeared.
+  for (auto site : flow.calls)
+    if (!live[site])
+      return Failure{flow.graph[site].Word(site) * 4, "unreachable_call_dependency", Stage::kControl};
+
+  PhaseArena scratch;
+  std::pmr::vector<std::pair<std::size_t, Operation>> retired(&scratch);
+  std::pmr::vector<std::pair<std::size_t, std::size_t>> renamed(&scratch);
+  const auto boundaries = flow.boundaries;
+  const auto leaders = flow.leaders;
+  flow.leaders = 1;
+  flow.boundaries = {};
+  for (std::size_t i = 0; i < flow.graph.size(); ++i) {
+    auto& point = flow.graph[i];
+    if (!point.operation) continue;
+    if (point.leader) {
+      const auto id = live[i] ? flow.leaders++ : 0;
+      if (id != point.leader) {
+        renamed.emplace_back(i, point.leader);
+        point.leader = id;
+      }
+    }
+    if (!live[i]) {
+      retired.emplace_back(i, std::move(*point.operation));
+      point.operation.reset();
+      continue;
+    }
+    const auto& op = *point.operation;
+    flow.boundaries.Observe(op);
+    if (SynchronousTrap(op.op)) flow.boundaries.ObserveExit(op);
+  }
+  flow.instructions -= retired.size();
+  auto result = solve(flow, target, frame.effects);
+  if (std::holds_alternative<Failure>(result)) {
+    for (auto& [site, op] : retired) flow.graph[site].operation.emplace(std::move(op));
+    for (auto [site, id] : renamed) flow.graph[site].leader = id;
+    flow.instructions += retired.size();
+    flow.leaders = leaders;
+    flow.boundaries = boundaries;
+  }
+  return result;
 }
 
 artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& flow,
@@ -2006,6 +2067,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   };
   std::optional<Failure> route_failure;
   auto reject = [&]() -> Result {
+    root.RestoreContinuations();
     // Every frame depends on this failed proof. Report at the root call site
     // regardless of whether the callee was solved here or by another reader.
     if (!return_checks)
@@ -2132,13 +2194,13 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     caller.effects.guarantees = {};
     return true;
   };
-  // A verified tail forwards the callee's entire state and has no
-  // continuation. Never apply this rule to a BL or an open adapter.
+  // Only an exact closed target can discharge a normal successor.
+  // Ordinary calls retain their architectural link write.
   auto attach_abrupt = [&](CallFrame& caller, std::size_t site, ir::CallContract contract) {
     const auto& op = *caller.flow.graph[site].operation;
     const auto& fn = functions_[caller.id];
     const auto& exits = caller.flow.boundaries;
-    if (op.op != Op::kTailCall || !op.PlainDirectCall() || fn.exceptions ||
+    if (!op.PlainDirectCall() || fn.exceptions ||
         fn.fragmented_instructions || exits.environment_transfer || exits.other_exit ||
         caller.effects.return_checks || !contract.Proves(ir::CallGuarantee::kNoNormalReturn))
       return false;
@@ -2146,8 +2208,14 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     caller.effects.guarantees.Intersect(contract);
     caller.effects.private_writes &= contract.Proves(ir::CallGuarantee::kNoMemoryWrite);
     caller.effects.callee_preserved_writes = UINT32_MAX;
-    caller.forwards_abrupt = true;
-    --caller.returning_tails;
+    if (op.op == Op::kCall) {
+      if (caller.flow.sealed_reads || caller.flow.has_register_targets) return false;
+      caller.flow.graph[site].completion.Establish(ir::CallGuarantee::kNoNormalReturn);
+      caller.terminal_calls = true;
+    } else {
+      caller.forwards_abrupt = true;
+      --caller.returning_tails;
+    }
     return true;
   };
   auto advance = [&](std::size_t current) -> Step {
@@ -2228,22 +2296,21 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       frame.effects.entry_region = true;
       checked->registers.general |= std::uint32_t{1} << target_.roles.link;
     }
-    auto result = solve_(frame.flow, target_, frame.effects);
+    const bool abrupt_calls = frame.forwards_abrupt || frame.terminal_calls;
+    if (abrupt_calls && (!closes || frame.self_edge || current < frames.size())) return false;
+    auto result = frame.terminal_calls ? SolveClosedCalls(frame, target_, solve_)
+                                       : solve_(frame.flow, target_, frame.effects);
     if (frame.effects.return_checks) {
       if (!closes || current || frame.self_edge || !frames.empty() || !frame.effects.has_return_path)
         result = Failure{0, "unsupported_checked_control", Stage::kControl};
       output.emplace(std::move(result));
       return true;
     }
-    // A non-returning component cannot bootstrap its own proof. Every
-    // outgoing transfer must have independent closed evidence.
-    if (frame.forwards_abrupt && (!closes || frame.self_edge || current < frames.size()))
-      return false;
     const auto& fn = functions_[frame.id];
     if (frame.effects.local_abi_verified && std::holds_alternative<Source>(result) &&
         !fn.exceptions && !fn.fragmented_instructions &&
-        (frame.forwards_abrupt || frame.flow.calls.empty()) &&
-        frame.flow.boundaries.OnlyAbruptExits(frame.forwards_abrupt, frame.returning_tails)) {
+        (abrupt_calls || frame.flow.calls.empty()) &&
+        frame.flow.boundaries.OnlyAbruptExits(abrupt_calls, frame.returning_tails)) {
       const auto proof = publish(frame.id, Published::AbruptOnly().WithGuarantees(frame.effects.guarantees));
       if (!current) {
         if (evidence) entry_contract = proof.abi.Contract();
@@ -2266,7 +2333,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         (!proven || !HasReturnPaths(root, frames, active, current)))
       return false;
     if (const auto* writer = std::get_if<Source>(&result);
-        writer && !recursive && !proven && !frame.forwards_abrupt &&
+        writer && !recursive && !proven && !abrupt_calls &&
         frame.effects.has_return_path && !frame.effects.cleanup) {
       Published proof{Summary::kUnproven};
       // Only a direct tail can pass the original environment response
@@ -2419,6 +2486,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   if (evidence) {
     evidence->verification.local_abi_verified = root.effects.local_abi_verified;
     const bool refused = std::holds_alternative<Failure>(*output);
+    if (refused) root.RestoreContinuations();
     // A sequential supervisor response can replace every register. Only
     // a plain return to the observed link may leave the checked wrapper.
     // No fact about the service number or mapping outcome is required.

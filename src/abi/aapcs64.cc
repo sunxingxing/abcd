@@ -386,7 +386,8 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
                                    ir::MemoryRange* frame_access,
                                    std::optional<std::uint64_t> link_site,
                                    std::uint32_t* preserved_writes,
-                                   native::ReturnChecks* return_checks, bool external_writer) {
+                                   native::ReturnChecks* return_checks, bool external_writer,
+                                   ir::CallContract completion) {
   if (roles.size > 32) return "invalid_register_roles";
   if (op.TransformsLink()) {
     using enum native::PointerAction;
@@ -561,8 +562,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     }
   }
   if (native::ProjectEffects(op).normal.Calls()) {
-    // The callee summary guarantees balanced stack, private writes and
-    // preserved registers. The call itself replaces the link register.
+    // Validate the incoming frame even if this invocation cannot resume.
     if (!op.symbolic_pc && !op.value) return "unresolved_call";
     if (state.offset > 0 || state.offset % Aapcs64::entry_stack_alignment ||
         (state.slots && !state.slots->origins.empty() &&
@@ -570,6 +570,9 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
           state.slots->origins.rbegin()->first > -8)))
       return "invalid_call_frame";
     state.entry_inputs = 0;  // X0-X7 are caller-saved.
+    // No successor consumes a restored link on this path. The machine
+    // operation still publishes the new link before entering the callee.
+    if (completion.Proves(ir::CallGuarantee::kNoNormalReturn)) return {};
     return write(roles.link, 0, false);
   }
   if (access.Writeback() && !access.stack) {

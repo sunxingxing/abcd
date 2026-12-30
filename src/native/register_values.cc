@@ -2100,7 +2100,7 @@ class RegisterValues {
       const auto value = ReadValue(block, op.left);
       reads_.push_back({i, value, Purpose::kCallTarget, 0, IndependentInput(value, resumed)});
     }
-    const auto path = LocalPath(op.op);
+    const auto path = flow_.graph[i].NormalControl();
     if (path == ir::NormalPath::kTerminal) return;
     if (!ir::HasTaken(path)) {
       if ((calls_ ? !calls_->fixed : flow_.link_modifiers != 0) &&
@@ -4739,7 +4739,7 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
       block = static_cast<Id>(point.leader);
       states[block].begin = i;
       if (i && graph[i - 1].operation &&
-          ir::HasNext(LocalPath(graph[i - 1].operation->op)))
+          ir::HasNext(graph[i - 1].NormalControl()))
         states[block].fallthrough = previous;
     }
     states[block].last = i;
@@ -4872,7 +4872,7 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
     }
     const auto& end = graph[state.last];
     const auto& terminator = *end.operation;
-    const auto path = LocalPath(terminator.op);
+    const auto path = end.NormalControl();
     const auto decision = reachable && ir::HasTaken(path) && ir::HasNext(path)
                               ? ScalarDecision(terminator, roles, result, value)
                               : std::nullopt;

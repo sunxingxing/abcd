@@ -149,7 +149,7 @@ class NormalControl {
       auto& block = blocks.back();
       ++block.instruction_count;
       block.end = p.Word(i) + 1;
-      block.transfer = LocalPath(p.operation->op);
+      block.transfer = p.NormalControl();
       begin = block.transfer != ir::NormalPath::kFallthrough;
     }
     for (auto& block : blocks) {

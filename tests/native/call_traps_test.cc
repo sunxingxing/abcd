@@ -55,6 +55,10 @@ string Program() {
 .global _start, bad, mixed, debug_entry, debug_mixed
 _start:
     mov x0,#0
+    bl shared_return
+    cmp x0,#45
+    b.ne failed
+    mov x0,#0
     bl return_or_stop
     cmp x0,#44
     b.ne failed
@@ -85,7 +89,7 @@ alias_fault:
     str xzr,[x1]
     mov x0,#17
     mov x2,#0
-    b write_or_return
+    b call_stop
 )";
   program += Function("choose", "cbz x0,1f\nudf #65535\n1: mov x0,#42\nret");
   program += Function("stop", "udf #0\nmov x8,#93\nsvc #0");
@@ -98,6 +102,8 @@ alias_fault:
   program += Function("tail_or_stop", "cbz x0,1f\nb via_choice\n1: b choose");
   program += Function("write_stop", "str x0,[x1]\nldr x2,[x1]\nudf #42");
   program += Function("write_or_return", "cbz x0,1f\nb write_stop\n1: ret");
+  program += Function("call_stop", "bl write_stop\nstr x0,[x1]\nret");
+  program += Function("shared_return", "cbz x0,1f\nbl stop\n1: mov x0,#45\nret");
   return program;
 }
 
@@ -155,7 +161,7 @@ void CheckHost(const Tools& tools, const string& folder, const Json& rows) {
 using u32 = unsigned;
 using u64 = unsigned long long;
 struct RegisterState {
-    u64 x0 = 0, x1 = 64, x2 = 0, cell = 0;
+    u64 x0 = 0, x1 = 64, x2 = 0, x30 = 0, cell = 0;
     unsigned accesses = 0;
     template<unsigned Bits> void store_le(u64 p, u64 value, bool stack, bool tagged) {
         static_assert(Bits == 64);
@@ -175,6 +181,8 @@ struct RegisterState {
 };
 )";
   for (const auto& row : rows) host += floating_guest::Source(folder, row) + "\n";
+  host += "constexpr u64 link_stop = " + rows.at(11).at("va").dump() + "ull + 4;\n";
+  host += "constexpr u64 link_shared = " + rows.at(12).at("va").dump() + "ull + 8;\n";
   host += R"(
 int main() {
     RegisterState s;
@@ -216,6 +224,17 @@ int main() {
     catch (unsigned imm) {
         if (imm != 42 || s.accesses != 2 || s.cell != 17 || s.x2 != 17) return 25;
     }
+    s.accesses = s.cell = s.x2 = 0;
+    try { function_11(s); return 26; }
+    catch (unsigned imm) {
+        if (imm != 42 || s.accesses != 2 || s.x2 != 17 || s.x30 != link_stop) return 27;
+    }
+    s.x0 = 0;
+    function_12(s);
+    if (s.x0 != 45 || s.x30 != link_stop) return 28;
+    s.x0 = 1;
+    try { function_12(s); return 29; }
+    catch (unsigned imm) { if (imm || s.x0 != 1 || s.x30 != link_shared) return 30; }
 }
 )";
   floating_guest::Write("trap.cc", host);
@@ -236,15 +255,20 @@ void TrapOrder(const Tools& tools, bool big) {
   const auto rows = floating_guest::Export(tools, "trap", folder, 0);
   constexpr std::array names{"choose", "stop", "breakpoint_choose", "breakpoint_stop",
                              "via_stop", "via_two", "via_choice", "return_or_stop", "tail_or_stop",
-                             "write_stop", "write_or_return"};
+                             "write_stop", "write_or_return", "call_stop", "shared_return"};
   Require(rows.size() == names.size(), folder + ": " + rows.dump());
   for (std::size_t i = 0; i < names.size(); ++i) {
     const auto& row = rows.at(i);
     Require(row.at("symbol") == names[i] && !row.contains("scalar_projection"), folder + ": " + row.dump());
     const auto& summary = row.at("call_summary");
     const auto& guarantees = summary.at("entry_guarantees");
-    const bool trap_only = i == 1 || (i >= 3 && i <= 6) || i == 9;
-    if (i == 9)
+    const bool trap_only = i == 1 || (i >= 3 && i <= 6) || i == 9 || i == 11;
+    if (i == 11 || i == 12) {
+      Require(summary.at("calls").size() == 1 && summary.at("calls").at(0).at("tail") == false,
+              row.dump());
+      if (i == 11) Require(floating_guest::Source(folder, row).find("store_") == string::npos, row.dump());
+    }
+    if (i == 9 || i == 11)
       Require(guarantees == Json::array({"no_throw", "no_normal_return"}), row.dump());
     else if (i == 10)
       Require(guarantees.empty(), row.dump());
@@ -282,6 +306,9 @@ void TrapOrder(const Tools& tools, bool big) {
   for (const auto* cpu : cpus) {
     TraceFault(emulator, cpu, step, alias, pc);
     const auto trace = cli_fixture::Read("fault.trace");
+    const auto link = trace.find("X30=", trace.rfind("PC="));
+    Require(link != string::npos && std::stoull(trace.substr(link + 4), nullptr, 16) ==
+                rows.at(11).at("va").get<std::uint64_t>() + 4, folder + ": incorrect link");
     Require(trace.find("X02=0000000000000011", trace.rfind("PC=")) != string::npos,
             folder + ": missing write before fault");
   }

@@ -51,13 +51,11 @@ inline std::optional<MachineCall> ProjectCall(const Point& point, std::size_t in
   if (!point.operation) return {};
   const auto& op = *point.operation;
   if (op.op != Op::kCall && op.op != Op::kTailCall) return {};
-  // This projection has no target summary. Even if the instruction
-  // itself can only fault (e.g. target authentication), successful
-  // dispatch can still enter a callee that unwinds or never returns.
+  // A closed continuation proof leaves the acquisition effects intact.
   return MachineCall{{index, point.Word(index) * 4},
                      TransferOperands{op}.TargetKind(),
                      op.op == Op::kTailCall ? ir::CallTransfer::kTail : ir::CallTransfer::kOrdinary,
-                     {op}, {{op, false}, {op, true}, ir::Completion::kUnknown}};
+                     {op}, {{op, false}, {op, true}, ir::Completion::kUnknown}, point.completion};
 }
 std::optional<MachineCall> ProjectCall(const Point&&, std::size_t) = delete;
 

@@ -114,6 +114,14 @@ void FixedCalls() {
   Check(view.PossibleRoute(ir::CallOutcome::kThrow) == ir::CallRoute::kUnwind);
   Check(!view.PossibleRoute(ir::CallOutcome::kFault));
   using G = ir::CallGuarantee;
+  auto closed = view;
+  closed.completion.Establish(G::kNoNormalReturn);
+  Check(!closed.HasLocalContinuation() && !closed.PossibleRoute(ir::CallOutcome::kNormal));
+  Check(closed.PossibleRoute(ir::CallOutcome::kThrow) == ir::CallRoute::kUnwind);
+  Check(!closed.PossibleRoute(ir::CallOutcome::kFault));
+  Check(view.HasLocalContinuation());
+  closed.completion.Revoke(G::kNoNormalReturn);
+  Check(closed.HasLocalContinuation());
   const auto may = ir::CallContract::FromCompletion(view.effects.abrupt);
   Check(may.Proves(G::kNoFault) && !may.Proves(G::kNoThrow) && !may.Proves(G::kTerminates));
   ExceptionDispatch dispatch;

@@ -11,6 +11,7 @@
 #include <variant>
 
 #include "abcd/artifact/frontend.h"
+#include "abcd/ir/call_contract.h"
 #include "abcd/ir/control_flow.h"
 #include "abcd/ir/effects.h"
 #include "abcd/ir/integer_constraint.h"
@@ -1152,16 +1153,23 @@ struct Point {
     return op.op == Op::kCall && op.register_target && !op.symbolic_pc &&
            !op.relocated_call && !op.AuthenticatesTarget() && !op.TransformsLink();
   }
+  // Owned by the closed projection. Keep the original BL and its link
+  // write, even when the callee has no normal completion.
+  ir::NormalPath NormalControl() const {
+    return completion.Proves(ir::CallGuarantee::kNoNormalReturn)
+               ? ir::NormalPath::kTerminal : LocalPath(operation->op);
+  }
   // Use dense projection indices. Keep edge occurrences distinct even
   // when both arms meet immediately. Consumers validate their own domain.
   template<class Visit>
   void VisitNormalSuccessors(std::size_t site, Visit&& visit) const {
     if (!operation) return;
-    ir::VisitNormalEdges(LocalPath(operation->op), [&](unsigned ordinal, ir::FlowEdgeKind kind) {
+    ir::VisitNormalEdges(NormalControl(), [&](unsigned ordinal, ir::FlowEdgeKind kind) {
       visit(ordinal, kind, kind == ir::FlowEdgeKind::kTaken ? target : site + 1);
     });
   }
   bool overlaps_data = false;
+  ir::CallContract completion{};
   std::size_t leader = 0;
   // Physical word index for compacted runs. Dense graphs use their index.
   std::size_t original_word = 0;

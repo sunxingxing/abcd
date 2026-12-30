@@ -149,6 +149,9 @@ struct CallView {
   // non-owning projection by value. Never reference a temporary projection.
   Inputs inputs;
   EffectView<Phase> effects;
+  // Only closed, site-specific completion evidence can remove the
+  // normal alternative. A target proof cannot remove acquisition faults.
+  CallContract completion{};
 
   // The instruction alone does not supply a resolver or a binding environment.
   constexpr CallBinding Unresolved() const { return {source}; }
@@ -186,7 +189,9 @@ struct CallView {
   constexpr std::optional<CallRoute> PossibleRoute(CallOutcome outcome) const {
     const auto paths = PathsFor(effects.abrupt);
     switch (outcome) {
-      case CallOutcome::kNormal: if (!paths.normal) return {}; break;
+      case CallOutcome::kNormal:
+        if (!paths.normal || completion.Proves(CallGuarantee::kNoNormalReturn)) return {};
+        break;
       case CallOutcome::kThrow: if (!paths.language_throw) return {}; break;
       case CallOutcome::kFault: if (!paths.machine_fault) return {}; break;
       case CallOutcome::kNoReturn: break;
