@@ -689,7 +689,7 @@ void Refusals(const Tools& tools) {
       {"overwrite", "stp x29,x30,[sp,#-16]!\nstr x0,[sp,#8]\nbl leaf\nldp x29,x30,[sp],#16\nret", "ret"},
       {"wrong", "sub sp,sp,#32\nstr x30,[sp,#8]\nstr x0,[sp,#16]\nbl leaf\nldr x30,[sp,#16]\nadd sp,sp,#32\nret", "ret"},
       {"after", Replace(safe, "\nret", "\nmov x30,x0\nret"), "ret"},
-      {"fault", safe, "udf #31\nret"},
+      {"fault_bad_frame", "sub sp,sp,#8\nbl leaf\nret", "udf #31\nret"},
       {"fault_cycle", "cbnz x0,1f\nudf #1\n1: " + safe, recurse},
       {"cycle", safe, recurse},
       {"partial", partial, Replace(safe, "bl leaf", "bl leaf\nbl caller")},
@@ -734,6 +734,10 @@ void Refusals(const Tools& tools) {
     assembly += Function(name + "_caller", bind(caller));
     assembly += Function(name + "_leaf", bind(leaf));
   }
+  // A closed fault is a valid exit. The pre-call save remains observable,
+  // while the restore and RET have no executing predecessor.
+  assembly += Function("fault_caller", Replace(safe, "leaf", "fault_leaf"));
+  assembly += Function("fault_leaf", "udf #31\nret");
   assembly += Function("raised", Replace(safe, "leaf", "above"));
   assembly += Function("above", "str x30,[sp,#-16]!\nadd sp,sp,#32\nbl lower\nsub sp,sp,#32\nldr x30,[sp],#16\nret");
   assembly += Function("lower", "str x0,[sp,#-16]!\nadd sp,sp,#16\nret");
@@ -773,7 +777,19 @@ ret)asm");
     Require(row.contains("refused"), row.dump());
   }
   Require(rows.at("fault_leaf").contains("source"), rows.at("fault_leaf").dump());
-  for (const auto* name : {"fault_caller", "fault_cycle_caller", "fault_cycle_leaf", "register_cycle_caller",
+  refusal("fault_bad_frame_caller", "unaligned_stack_adjustment");
+  const auto& fault = rows.at("fault_caller");
+  const auto& facts = fault.at("call_summary");
+  Require(fault.at("semantic_verification").at("strict") == true &&
+          fault.at("instructions") == 2 && facts.at("has_return_site") == false &&
+          facts.at("entry_guarantees") == Json::array({"no_memory_read", "no_throw", "no_normal_return"}),
+          fault.dump());
+  const auto body = Source("negative-out", fault);
+  const auto transfer = "return " + rows.at("fault_leaf").at("id").get<string>() + "(s);";
+  const auto link = "s.x30 = " + std::to_string(fault.at("va").get<std::uint64_t>() + 8) + "ull;";
+  Require(body.find("store_le<64>") < body.find(link) && body.find(link) < body.find(transfer) &&
+          body.find(transfer) != string::npos && body.find("load_le<64>") == string::npos, body);
+  for (const auto* name : {"fault_cycle_caller", "fault_cycle_leaf", "register_cycle_caller",
                            "indexed_caller", "self_caller", "raised", "diamond", "left", "right"})
     refusal(name, "unproven_callee");
   refusal("register_interior_caller", "unresolved_call_target");

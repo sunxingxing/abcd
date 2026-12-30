@@ -675,6 +675,57 @@ template std::optional<Failure> detail::ProveRegisterTargets(
     FlowStorage<detail::DiscoveryGraph>&, std::uint64_t, const CodeBase&,
     artifact::Bytes, const Target&);
 namespace {
+// Resume only after the current transfer's completion contract is known.
+// A point is queued once even if several incoming edges meet there.
+template<class Work>
+struct NormalWalk {
+  std::vector<bool> reached;
+  Work work;
+
+  void Mark(const Flow& flow, std::size_t site) {
+    if (site >= reached.size() || reached[site] || !flow.graph[site].operation) return;
+    reached[site] = true;
+    work.push_back(site);
+  }
+  void Expand(const Flow& flow) {
+    const auto site = work.back();
+    work.pop_back();
+    flow.graph[site].VisitNormalSuccessors(site, [&](unsigned, ir::FlowEdgeKind, std::size_t next) {
+      Mark(flow, next);
+    });
+  }
+};
+
+// Created only when a closed ordinary call precedes further dependencies.
+// Keep the original call list intact until the projected solve commits.
+struct CallFrontier {
+  NormalWalk<std::vector<std::size_t>> walk;
+  std::vector<bool> pending;
+  std::vector<std::size_t> sites;
+
+  CallFrontier(const Flow& flow, std::size_t cursor)
+      : walk{std::vector<bool>(flow.graph.size()), {}}, pending(flow.graph.size()) {
+    sites.reserve(flow.calls.size());
+    for (std::size_t i = 0; i < flow.calls.size(); ++i) {
+      if (i < cursor) sites.push_back(flow.calls[i]);
+      else pending[flow.calls[i]] = true;
+    }
+    walk.Mark(flow, 0);
+  }
+  bool Advance(const Flow& flow) {
+    while (!walk.work.empty()) {
+      const auto site = walk.work.back();
+      if (pending[site]) {
+        pending[site] = false;
+        sites.push_back(site);
+        return true;  // Expand this site on resumption, never speculatively.
+      }
+      walk.Expand(flow);
+    }
+    return false;
+  }
+};
+
 // Only recursive components need a second reachability question. A call
 // can reach its continuation once its target has some finite return path.
 // This is a structural witness, not a termination claim for all inputs.
@@ -689,6 +740,22 @@ struct CallFrame {
   bool self_edge = false;
   bool forwards_abrupt = false;
   bool terminal_calls = false;
+  std::unique_ptr<CallFrontier> frontier{};
+  bool AdvanceCall() {
+    if (!frontier) {
+      if (cursor == flow.calls.size()) return false;
+      if (!terminal_calls) {
+        ++cursor;
+        return true;
+      }
+      frontier = std::make_unique<CallFrontier>(flow, cursor);
+    }
+    return frontier->Advance(flow);
+  }
+  std::span<const std::size_t> Visited() const {
+    if (frontier) return frontier->sites;
+    return std::span(flow.calls).first(cursor);
+  }
   void RestoreContinuations() {
     if (!terminal_calls) return;
     for (const auto site : flow.calls) flow.graph[site].completion = {};
@@ -1333,24 +1400,12 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
 // Share normal-edge traversal without conflating entry and resumption roots.
 template<class Seed>
 static std::vector<bool> NormalClosure(const Flow& flow, Seed seed) {
-  std::vector<bool> reached(flow.graph.size());
   PhaseArena scratch;
-  std::pmr::vector<std::size_t> work(&scratch);
-  const auto mark = [&](std::size_t site) {
-    if (site >= reached.size() || reached[site] || !flow.graph[site].operation) return;
-    reached[site] = true;
-    work.push_back(site);
-  };
-  seed(mark);
-  while (!work.empty()) {
-    const auto site = work.back();
-    work.pop_back();
-    const auto& point = flow.graph[site];
-    point.VisitNormalSuccessors(site, [&](unsigned, ir::FlowEdgeKind, std::size_t next) {
-      mark(next);
-    });
-  }
-  return reached;
+  NormalWalk<std::pmr::vector<std::size_t>> walk{
+      std::vector<bool>(flow.graph.size()), std::pmr::vector<std::size_t>(&scratch)};
+  seed([&](std::size_t site) { walk.Mark(flow, site); });
+  while (!walk.work.empty()) walk.Expand(flow);
+  return std::move(walk.reached);
 }
 
 static std::vector<bool> AfterResumption(const Flow& flow) {
@@ -1373,10 +1428,10 @@ static std::vector<bool> AfterResumption(const Flow& flow) {
 // Only the removed operations and changed block IDs need rollback storage.
 static Result SolveClosedCalls(CallFrame& frame, const Target& target, CallIndex::Solver solve) {
   auto& flow = frame.flow;
-  const auto live = NormalClosure(flow, [](auto mark) { mark(0); });
-  // Typed call inputs were already attached by the component walk.
-  // Do not reuse a call plan whose consumer disappeared.
-  for (auto site : flow.calls)
+  const auto live = frame.frontier ? std::move(frame.frontier->walk.reached)
+                                   : NormalClosure(flow, [](auto mark) { mark(0); });
+  // An already consumed dependency must still have a reachable consumer.
+  for (auto site : frame.Visited())
     if (!live[site])
       return Failure{flow.graph[site].Word(site) * 4, "unreachable_call_dependency", Stage::kControl};
 
@@ -1406,14 +1461,22 @@ static Result SolveClosedCalls(CallFrame& frame, const Target& target, CallIndex
     flow.boundaries.Observe(op);
     if (SynchronousTrap(op.op)) flow.boundaries.ObserveExit(op);
   }
+  const bool had_exit = flow.has_exit;
+  flow.has_exit = true;  // At least one reachable call has no normal completion.
   flow.instructions -= retired.size();
+  if (frame.frontier) flow.calls.swap(frame.frontier->sites);
   auto result = solve(flow, target, frame.effects);
   if (std::holds_alternative<Failure>(result)) {
+    if (frame.frontier) flow.calls.swap(frame.frontier->sites);
     for (auto& [site, op] : retired) flow.graph[site].operation.emplace(std::move(op));
     for (auto [site, id] : renamed) flow.graph[site].leader = id;
+    flow.has_exit = had_exit;
     flow.instructions += retired.size();
     flow.leaders = leaders;
     flow.boundaries = boundaries;
+  } else if (frame.frontier) {
+    frame.cursor = flow.calls.size();
+    frame.frontier.reset();
   }
   return result;
 }
@@ -1910,7 +1973,9 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
           model_ != AddressModel::kSections)
         limits.emplace(ReadingLimits{evidence->reading_stops});
       if (auto failure = DecodeFlow(fn.code, target_.decode, frame.flow, base,
-                                    fn.calls, fn.embedded_data, limits ? &*limits : nullptr)) {
+                                    fn.calls, fn.embedded_data, limits ? &*limits : nullptr,
+                                    !fn.exceptions && !frame.effects.return_checks
+                                        ? ExitProof::kAfterCallBinding : ExitProof::kLocal)) {
         if (limits && limits->verified) {
           auto& summary = evidence->summary;
           summary = DescribeCalls(id, frame.flow, CallResolution::kProvisional, evidence);
@@ -2119,9 +2184,9 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     }
     // A recursive edge may have been deferred before a later call failed.
     // A warm traversal would reject at the first such edge.
-    auto site = root.flow.calls[root.cursor - 1];
-    for (std::size_t n = 0; n + 1 < root.cursor; ++n) {
-      const auto earlier = root.flow.calls[n];
+    const auto visited = root.Visited();
+    auto site = visited.back();
+    for (const auto earlier : visited.first(visited.size() - 1)) {
       if (active.contains(root.flow.graph[earlier].target)) {
         site = earlier;
         break;
@@ -2220,8 +2285,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   };
   auto advance = [&](std::size_t current) -> Step {
     auto& frame = at(current);
-    while (frame.cursor < frame.flow.calls.size()) {
-      const auto site = frame.flow.calls[frame.cursor++];
+    while (frame.AdvanceCall()) {
+      const auto site = frame.Visited().back();
       const auto& point = frame.flow.graph[site];
       const auto id = point.target;
       frame.returning_tails += point.operation->op == Op::kTailCall;
@@ -2298,8 +2363,12 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     }
     const bool abrupt_calls = frame.forwards_abrupt || frame.terminal_calls;
     if (abrupt_calls && (!closes || frame.self_edge || current < frames.size())) return false;
-    auto result = frame.terminal_calls ? SolveClosedCalls(frame, target_, solve_)
-                                       : solve_(frame.flow, target_, frame.effects);
+    auto solve_frame = [&]() -> Result {
+      if (frame.terminal_calls) return SolveClosedCalls(frame, target_, solve_);
+      if (!frame.flow.has_exit) return Failure{0, "no_proven_return", Stage::kControl};
+      return solve_(frame.flow, target_, frame.effects);
+    };
+    auto result = solve_frame();
     if (frame.effects.return_checks) {
       if (!closes || current || frame.self_edge || !frames.empty() || !frame.effects.has_return_path)
         result = Failure{0, "unsupported_checked_control", Stage::kControl};
@@ -2320,7 +2389,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       active.erase(frame.id);
       frames.resize(current - 1);
       auto& caller = at(parent);
-      return attach_abrupt(caller, caller.flow.calls[caller.cursor - 1], proof.abi.Contract());
+      return attach_abrupt(caller, caller.Visited().back(), proof.abi.Contract());
     }
     const bool private_return = frame.effects.local_abi_verified &&
         frame.effects.has_return_path && frame.effects.private_writes;
@@ -2371,8 +2440,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         frames.resize(current - 1);
         auto& caller = at(parent);
         if (proof.Status() == Summary::kTailMapping)
-          return attach_mapping(caller, caller.flow.calls[caller.cursor - 1], attached);
-        return attach_store(caller, caller.flow.calls[caller.cursor - 1], attached);
+          return attach_mapping(caller, caller.Visited().back(), attached);
+        return attach_store(caller, caller.Visited().back(), attached);
       }
     }
     const bool leaf_writer = !proven && !recursive && frame.flow.calls.empty() &&
@@ -2384,7 +2453,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       publish(frame.id, leaf.WithGuarantees(frame.effects.guarantees));
       frames.resize(current - 1);
       auto& caller = at(parent);
-      return attach_leaf_writer(caller, caller.flow.calls[caller.cursor - 1], false, leaf.LeafWriteBases());
+      return attach_leaf_writer(caller, caller.Visited().back(), false, leaf.LeafWriteBases());
     }
     if (current && !proven) return false;
     // An abrupt effect propagates to every member of a strongly connected
@@ -2463,7 +2532,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     if (current) {
       auto& caller = at(parent);
       caller.effects.guarantees.Intersect(proof.abi.Contract());
-      proof.Attach(caller.effects, caller.flow.calls[caller.cursor - 1]);
+      proof.Attach(caller.effects, caller.Visited().back());
     }
     for (auto slot = current; slot <= frames.size(); ++slot) {
       const auto id = at(slot).id;

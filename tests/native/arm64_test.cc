@@ -10792,7 +10792,11 @@ void TestClosedExitContract() {
   const auto write_stop = MemoryCode({0xf9000020u, trap});  // STR X0,[X1] before BRK.
   const auto mixed_write = MemoryCode({choose, 0x17ffffbfu, ret});
   const auto split = MemoryCode({choose, 0x17fffdbfu, 0x1400003eu});
-  const auto misaligned = MemoryCode({0xd10023ffu, 0x97fffd3fu, ret});
+  const auto misaligned = MemoryCode({0xd10023ffu, 0x97fffd3fu, 0x97fffffeu, ret});
+  // Bypass reaches the invalid callee at +12. The recursive call at +8
+  // is reachable only through the lost continuation of BL stop.
+  const auto bypass = MemoryCode({0xb4000060u, 0x97fffcffu, 0x97fffffeu, 0x97fffd7du, ret});
+  const auto resumes = MemoryCode({0x97ffff40u, 0x14000000u});  // BL returns then spin.
   const Function graph[]{
       functions[0],
       {VirtualAddress{0x1100}, Evidence::kDefinedFunction, "stop", stop, {}},
@@ -10806,7 +10810,9 @@ void TestClosedExitContract() {
       {VirtualAddress{0x1900}, Evidence::kDefinedFunction, "mixed_write", mixed_write, {}},
       {VirtualAddress{0x1a00}, Evidence::kDefinedFunction, "split", split, {}},
       {VirtualAddress{0x1b00}, Evidence::kDefinedFunction, "returns", leaf, {}},
-      {VirtualAddress{0x1c00}, Evidence::kDefinedFunction, "misaligned", misaligned, {}}};
+      {VirtualAddress{0x1c00}, Evidence::kDefinedFunction, "misaligned", misaligned, {}},
+      {VirtualAddress{0x1d00}, Evidence::kDefinedFunction, "bypass", bypass, {}},
+      {VirtualAddress{0x1e00}, Evidence::kDefinedFunction, "resumes", resumes, {}}};
   for (const bool warm : {false, true}) {
     const native::CallIndex closed(graph, native::AddressModel::kFixed, target,
                                    native::detail::Solve<abi::Aapcs64>);
@@ -10819,7 +10825,7 @@ void TestClosedExitContract() {
       CHECK(facts.no_memory_write == (id != 9));
       CHECK(evidence.summary.has_return_site == (id != 10));
     }
-    for (const auto id : {4u, 2u, 3u, 6u, 7u, 0u, 4u, 12u, 2u}) {
+    for (const auto id : {4u, 2u, 3u, 6u, 7u, 0u, 4u, 12u, 13u, 2u, 13u, 14u}) {
       const auto body = closed.Recover(id, nullptr, 0, {}, &evidence);
       const bool forwarded = id == 0 || id == 2 || id == 4;
       CHECK(std::holds_alternative<Source>(body) == forwarded);
@@ -10832,9 +10838,15 @@ void TestClosedExitContract() {
         CHECK(source.text.find("return function_1(s);") != std::string::npos);
       }
       if (id == 3) CHECK(std::get<Failure>(body).reason == "unbalanced_stack");
+      if (id == 14) CHECK(std::get<Failure>(body).reason == "no_proven_return");
       if (id == 12) {
         CHECK(std::get<Failure>(body).reason == "unaligned_stack_adjustment");
-        CHECK(evidence.summary.has_return_site && evidence.summary.calls.size() == 1);
+        CHECK(evidence.summary.has_return_site && evidence.summary.calls.size() == 2);
+      }
+      if (id == 13) {
+        CHECK(std::get<Failure>(body).reason == "unproven_callee");
+        CHECK(std::get<Failure>(body).offset == 12);
+        CHECK(evidence.summary.has_return_site && evidence.summary.calls.size() == 3);
       }
     }
   }

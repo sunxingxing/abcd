@@ -102,8 +102,10 @@ alias_fault:
   program += Function("tail_or_stop", "cbz x0,1f\nb via_choice\n1: b choose");
   program += Function("write_stop", "str x0,[x1]\nldr x2,[x1]\nudf #42");
   program += Function("write_or_return", "cbz x0,1f\nb write_stop\n1: ret");
-  program += Function("call_stop", "bl write_stop\nstr x0,[x1]\nret");
+  program += Function("call_stop", "bl write_stop\nstr x0,[x1]\nb call_stop");
   program += Function("shared_return", "cbz x0,1f\nbl stop\n1: mov x0,#45\nret");
+  program += Function("split_calls", "cbz x0,1f\nbl stop\nbl split_calls\n"
+                                     "1: bl breakpoint_stop\nb split_calls");
   return program;
 }
 
@@ -183,6 +185,7 @@ struct RegisterState {
   for (const auto& row : rows) host += floating_guest::Source(folder, row) + "\n";
   host += "constexpr u64 link_stop = " + rows.at(11).at("va").dump() + "ull + 4;\n";
   host += "constexpr u64 link_shared = " + rows.at(12).at("va").dump() + "ull + 8;\n";
+  host += "constexpr u64 split = " + rows.at(13).at("va").dump() + "ull;\n";
   host += R"(
 int main() {
     RegisterState s;
@@ -235,6 +238,13 @@ int main() {
     s.x0 = 1;
     try { function_12(s); return 29; }
     catch (unsigned imm) { if (imm || s.x0 != 1 || s.x30 != link_shared) return 30; }
+    try { function_13(s); return 31; }
+    catch (unsigned imm) { if (imm || s.x30 != split + 8) return 32; }
+    s.x0 = 0;
+    try { function_13(s); return 33; }
+    catch (RegisterState::Breakpoint b) {
+        if (b.comment != 4660 || s.x30 != split + 16) return 34;
+    }
 }
 )";
   floating_guest::Write("trap.cc", host);
@@ -255,14 +265,19 @@ void TrapOrder(const Tools& tools, bool big) {
   const auto rows = floating_guest::Export(tools, "trap", folder, 0);
   constexpr std::array names{"choose", "stop", "breakpoint_choose", "breakpoint_stop",
                              "via_stop", "via_two", "via_choice", "return_or_stop", "tail_or_stop",
-                             "write_stop", "write_or_return", "call_stop", "shared_return"};
+                             "write_stop", "write_or_return", "call_stop", "shared_return", "split_calls"};
   Require(rows.size() == names.size(), folder + ": " + rows.dump());
   for (std::size_t i = 0; i < names.size(); ++i) {
     const auto& row = rows.at(i);
     Require(row.at("symbol") == names[i] && !row.contains("scalar_projection"), folder + ": " + row.dump());
     const auto& summary = row.at("call_summary");
     const auto& guarantees = summary.at("entry_guarantees");
-    const bool trap_only = i == 1 || (i >= 3 && i <= 6) || i == 9 || i == 11;
+    const bool trap_only = i == 1 || (i >= 3 && i <= 6) || i == 9 || i == 11 || i == 13;
+    if (i == 13) {
+      const auto& calls = summary.at("calls");
+      Require(calls.size() == 2 && calls.at(0).at("byte_offset") == 4 &&
+              calls.at(1).at("byte_offset") == 12, row.dump());
+    }
     if (i == 11 || i == 12) {
       Require(summary.at("calls").size() == 1 && summary.at("calls").at(0).at("tail") == false,
               row.dump());

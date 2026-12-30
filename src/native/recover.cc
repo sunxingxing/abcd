@@ -443,7 +443,8 @@ std::vector<artifact::Function> DiscoverFunctions(
 std::optional<Failure> DecodeFlow(
     artifact::Bytes code, const Decoder& decode, Flow& flow, CodeBase base,
     std::span<const artifact::DirectCallFixup> fixups,
-    std::span<const artifact::DataRange> embedded_data, ReadingLimits* limits) {
+    std::span<const artifact::DataRange> embedded_data, ReadingLimits* limits,
+    ExitProof exit_proof) {
   if (limits) {
     limits->stops.clear();
     limits->first.reset();
@@ -487,7 +488,9 @@ std::optional<Failure> DecodeFlow(
     return limits->first;
   }
   if (failure) return failure;
-  if (!flow.has_exit && !flow.has_register_jumps)
+  const bool deferred = exit_proof == ExitProof::kAfterCallBinding &&
+                        !flow.has_register_targets && !flow.calls.empty();
+  if (!flow.has_exit && !flow.has_register_jumps && !deferred)
     return Failure{0, "no_proven_return", artifact::Stage::kControl};
   return {};
 }

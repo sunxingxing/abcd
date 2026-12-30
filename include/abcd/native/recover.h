@@ -219,11 +219,14 @@ struct ReadingLimits {
     if (!first) first = refusal;
   }
 };
+// Only the component solver can discharge a missing local exit using a
+// closed ordinary call. All other consumers require local evidence.
+enum class ExitProof { kLocal, kAfterCallBinding };
 std::optional<Failure> DecodeFlow(
     artifact::Bytes code, const Decoder& decode, Flow& flow, CodeBase base = {},
     std::span<const artifact::DirectCallFixup> fixups = {},
     std::span<const artifact::DataRange> embedded_data = {},
-    ReadingLimits* limits = nullptr);
+    ReadingLimits* limits = nullptr, ExitProof exit_proof = ExitProof::kLocal);
 
 namespace detail {
 void ProveMappingReturns(const Flow& flow, const RegisterRoles& roles, unsigned status_register,
