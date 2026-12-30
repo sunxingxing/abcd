@@ -439,9 +439,9 @@ CallIndex& CallIndex::operator=(CallIndex&&) noexcept = default;
 
 CallIndex::CallIndex(std::span<const artifact::Function> functions,
                      AddressModel model, Target target, Solver solve, ScalarConvention reading,
-                     std::span<const artifact::EntryWindow> entry_windows)
+                     std::span<const artifact::EntryWindow> entry_windows, ImportLookup imports)
     : functions_(functions), entry_windows_(entry_windows), model_(model), target_(target), solve_(solve),
-      reading_(reading) {
+      reading_(reading), imports_(std::move(imports)) {
   addresses_.reserve(functions.size());
   for (std::size_t i = 0; i < functions.size(); ++i) {
     const auto& address = functions[i].start;
@@ -1751,6 +1751,10 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
           call.preemptible = target.preemptible;
           call.symbol = target.name;
           if (!target.preemptible) call.function = entry->index;
+        } else if (call.address && imports_) {
+          // Only after excluding local entries and conditional SSA facts.
+          // Both normal and landing views borrow the same linkage evidence.
+          call.imported = imports_(*call.address);
         }
       }
     }

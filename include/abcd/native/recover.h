@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <functional>
 #include <map>
 #include <memory>
 #include <type_traits>
@@ -1380,9 +1381,11 @@ std::vector<artifact::Function> DiscoverFunctions(
 class CallIndex {
  public:
   using Solver = Result (*)(const Flow&, const Target&, detail::CallEffects&);
+  // An immutable image declaration, never a runtime binding or an ABI proof.
+  using ImportLookup = std::function<const artifact::ImportWrite*(artifact::VirtualAddress)>;
   CallIndex(std::span<const artifact::Function> functions, AddressModel model,
             Target target, Solver solve, ScalarConvention reading = {0, 32},
-            std::span<const artifact::EntryWindow> entry_windows = {});
+            std::span<const artifact::EntryWindow> entry_windows = {}, ImportLookup imports = {});
   ~CallIndex();
   CallIndex(CallIndex&&) noexcept;
   CallIndex& operator=(CallIndex&&) noexcept;
@@ -1429,6 +1432,7 @@ class CallIndex {
   Target target_;
   Solver solve_;
   ScalarConvention reading_;
+  ImportLookup imports_;
   std::vector<AddressEntry> addresses_;
   // One atomic snapshot. The ABI proof and its optional integer projection
   // must never be observed from different traversals. Large register banks

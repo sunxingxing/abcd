@@ -610,6 +610,48 @@ void DynamicImages(const Tools& tools, bool register_call) {
     cursor = text.find('\n', start);
     Require(text.find("declared import \"" + name + "\"", start) < cursor, text);
   }
+  // Inputs are observations of the request, not an inferred prototype.
+  using floating_guest::Function;
+  floating_guest::Assemble("requests",
+      Function("single", "mov w0,#37\nbl first_import\nbl second_import\nret") +
+      Function("replace", "mov x1,#2\nmov x1,x20\nb second_import") +
+      Function("frame", "add x2,sp,#32\nsub sp,sp,#16\nbl first_import\nret") +
+      Function("partial", "cbz x6,1f\nmov x0,#3\n1: bl first_import\nret") +
+      Function("outside", "mov x9,#5\nb first_import"));
+  RunChecked({"aarch64-linux-gnu-ld", "-shared", "requests.o", "-o", "requests"});
+  const auto requests = Export(tools, "requests", "requests-out", 3);
+  Require(requests.size() == 5, requests.dump());
+  for (const auto& row : requests) {
+    const auto name = row.at("symbol").get<string>();
+    const auto request = reading("requests-out", row);
+    const auto& sites = row.at("reading").at("calls");
+    const auto& first = sites.front();
+    const auto& summary = row.at("call_summary").at("calls").front();
+    Require(!summary.contains("pre_transfer_values") && !summary.contains("function") &&
+            summary.at("implementation") == "unknown" && !first.contains("entry_interface") &&
+            !first.contains("input_origins") && row.contains("refused"), row.dump());
+    if (name == "partial" || name == "outside") {
+      Require(!first.contains("pre_transfer_values"), request);
+      continue;
+    }
+    Require(first.contains("pre_transfer_values") && first.at("pre_transfer_values").size() == 1,
+            name + ": " + request);
+    const auto& value = first.at("pre_transfer_values").front();
+    Require(!value.contains("callee_base") && !value.contains("stack_record"), value.dump());
+    if (name == "single") {
+      Require(value.at("register") == 0 && value.at("definition_bits") == 32 &&
+              value.at("expression") == "37u" && sites.size() == 2 &&
+              !sites.back().contains("pre_transfer_values") &&
+              request.find("pre-transfer state only: reg[0]:32=37u") != string::npos, request);
+    } else if (name == "replace") {
+      Require(summary.at("tail") && value.at("register") == 1 && value.at("definition_offset") == 4 &&
+              value.at("expression") == "at(+4, s.x20)", request);
+    } else {
+      Require(name == "frame" && value.at("register") == 2 && value.at("definition_offset") == 0 &&
+              value.at("expression") == "at(+0, s.sp + 32ull)" &&
+              value.at("stack_displacement") == 32, request);
+    }
+  }
   // A symbol string must not inject source lines or abort the export.
   Image unusual = damaged;
   const auto dynamic = unusual.TagValues(true);

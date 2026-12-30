@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <algorithm>
+#include <functional>
 #include <mutex>
 
 #include "abcd/abi/aapcs64.h"
@@ -32,7 +33,6 @@ class NativeBackend final : public Backend {
   Result Recover(std::size_t index, std::vector<FunctionArgument>* arguments,
                  RecoveryEvidence* evidence) const override {
     auto result = Calls().Recover(index, arguments, Policy::scalar.inputs, image_.data_windows, evidence);
-    if (evidence) linkage_(evidence->summary);
     if (auto* source = std::get_if<Source>(&result))
       DefineFunction(*source, index);
     return result;
@@ -139,7 +139,8 @@ class NativeBackend final : public Backend {
   const native::CallIndex& Calls() const {
     std::call_once(initialize_, [&] {
       calls_.emplace(image_.functions, model_, target_,
-                     native::detail::Solve<Policy>, Policy::scalar, image_.entry_windows);
+                     native::detail::Solve<Policy>, Policy::scalar, image_.entry_windows,
+                     std::cref(linkage_));
     });
     return *calls_;
   }
@@ -205,14 +206,11 @@ class ElfFactory final : public FrontendFactory {
       const elf::Object& object;
       const native::Decoder& decode;
       bool signed_slots;
-      void operator()(CallSummary& summary) const {
-        if (object.procedure_slots.empty()) return;
-        for (auto& call : summary.calls) {
-          if (!call.address || call.function || call.preemptible || call.requires_preservation) continue;
-          const auto at = call.address->value;
-          if (const auto slot = abi::ProcedureLinkageSlot(object.CodeAt(at), at, decode, signed_slots))
-            call.imported = object.ProcedureSlot(*slot);
-        }
+      const ImportWrite* operator()(VirtualAddress address) const {
+        if (object.procedure_slots.empty()) return nullptr;
+        const auto at = address.value;
+        const auto slot = abi::ProcedureLinkageSlot(object.CodeAt(at), at, decode, signed_slots);
+        return slot ? object.ProcedureSlot(*slot) : nullptr;
       }
       auto InitialCodeSlots(VirtualAddress base, unsigned stride, std::uint64_t upper) const {
         return object.InitialCodeSlots(base, stride, upper);

@@ -5400,6 +5400,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   ScalarPlan plan;
   bool has_integer_seed = false;
   bool has_backedge = false, has_guest_memory = false;
+  CallSiteCursor requests(state_reading ? layout->reading_calls : std::span<const artifact::ReadingCall>{});
   // Borrowed only by the binding pass below. No rows escape this sealed
   // operation sequence or survive a different register convention.
   PhaseArena scratch;
@@ -5425,7 +5426,10 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       const auto prepared = written & convention.inputs;
       // A lone full-width copy may carry a base observed by this caller.
       // Only the sealed origin search can establish that identity.
-      if ((prepared & slot_loads) || std::popcount(prepared) > 1 ||
+      // An imported request can have just one prepared ABI slot. Its
+      // declaration nominates a read for display, never a formal parameter.
+      const auto* request = requests.Consume(point.Word(i) * 4);
+      if ((request && request->imported) || (prepared & slot_loads) || std::popcount(prepared) > 1 ||
           (op.register_target && seen_bases && (prepared & full_copies)))
         consumed |= prepared;
     }

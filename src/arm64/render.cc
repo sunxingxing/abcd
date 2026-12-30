@@ -3253,7 +3253,7 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
     } else if (op.op == Op::kConstant && !op.symbolic_pc) {
       expression = Constant(op.value, bits);
       evaluation = Evaluation::kImmutable;
-    } else if (!state_only && op.DerivesFrameAddress() && op.immediate && !op.flags &&
+    } else if (op.DerivesFrameAddress() && op.immediate && !op.flags &&
                !op.StackRegisterOffset() && !op.AdjustsStack()) {
       // Capture the SP version at the writer. Even a plain copy is not
       // an immutable address when the stack moves before the transfer.
@@ -3303,7 +3303,7 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
       if (!expression.empty() && bits == 32) expression = "u32(" + expression + ")";
     }
     if (state_only && evaluation != Evaluation::kImmutable && evaluation != Evaluation::kMemoryRead &&
-        evaluation != Evaluation::kRegisterRead) continue;
+        evaluation != Evaluation::kRegisterRead && evaluation != Evaluation::kStackAddress) continue;
     origins.output.push_back({offset, point.Word(index) * 4, it->reg, bits, std::move(expression), evaluation});
     if (bits == 64 && op.RegisterMove(kRegisters.zero))
       origins.output.back().caller_base = it->caller_base;
@@ -4748,6 +4748,8 @@ native::Result Render(const native::StructuredFunction& function) {
         const auto first_input = origins.output.size();
         if (!origins.producers.empty())
           DescribeReadingInputs(function, i, *call, origins);
+        // Only a local entry can supply a verified stack record layout.
+        if (!call->function) stack_candidates.clear();
         if (!stack_candidates.empty()) {
           const auto inputs = std::span<const artifact::ReadingInput>(origins.output).subspan(first_input);
           for (const auto& write : stack_candidates) {
@@ -4802,13 +4804,14 @@ native::Result Render(const native::StructuredFunction& function) {
         body += ", s, site=+";
         append_number(offset);
         body += ");";
-        // Linkage and callback evidence can arrive after lowering, even
-        // for a transfer with no visible argument definitions.
-        origins.positions.push_back({
-            offset, position, body.size(),
-            static_cast<std::size_t>(call - plan.reading_calls.data()),
-            origins.output.size(), statement_start, static_cast<std::size_t>(indent + 2),
-            call->function.value_or(SIZE_MAX)});
+        // Imports need an annotation even without visible definitions.
+        // Later callers can still supply callback evidence for a register.
+        if (call->imported || call->function || call->target_register || origins.output.size() != first_input)
+          origins.positions.push_back({
+              offset, position, body.size(),
+              static_cast<std::size_t>(call - plan.reading_calls.data()),
+              origins.output.size(), statement_start, static_cast<std::size_t>(indent + 2),
+              call->function.value_or(SIZE_MAX)});
         body += '\n';
         if (!call->tail && origins.vector_words) {
           const auto index = static_cast<std::size_t>(call - plan.reading_calls.data());
