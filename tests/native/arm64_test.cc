@@ -504,6 +504,32 @@ void CallViews() {
     const artifact::ReadingCall unsorted[]{{4, false}, {28, true}, {16, false}};
     native::CallSiteCursor malformed(unsorted);
     CHECK(!malformed.Consume(28));
+
+    // Retire a long ordered prefix, then cross two bitmap boundaries.
+    // Compare both delayed and immediate overflow allocation with an
+    // independent set of consumed physical positions.
+    std::vector<artifact::ReadingCall> large;
+    for (unsigned i = 0; i < 212; ++i) large.push_back({i * 4, false});
+    for (bool delayed : {false, true}) {
+      native::CallSiteCursor cursor(large);
+      std::vector<bool> used(large.size());
+      std::size_t pending = 0;
+      auto consume = [&](unsigned i) {
+        CHECK(cursor.Consume(i * 4) == (used[i] ? nullptr : &large[i]));
+        used[i] = true;
+        while (pending < used.size() && used[pending]) ++pending;
+        CHECK(cursor.Complete() == (pending == used.size()));
+        if (!cursor.Complete()) CHECK(cursor.PendingOffset() == pending * 4);
+      };
+      for (unsigned i = 0; i < 80; ++i) consume(i);
+      CHECK(!cursor.Consume(large.back().offset + 4));
+      consume(144);
+      if (delayed)
+        for (unsigned i = 80; i < 146; ++i) consume(i);
+      for (unsigned i : {209, 208, 146, 145, 144, 145, 209}) consume(i);
+      for (unsigned i = 212; i > 80; --i) consume(i - 1);
+      CHECK(cursor.Complete());
+    }
   }
   point.operation = native::Operation{Op::kCall};
   point.operation->register_target = true;

@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdint>
 #include <type_traits>
 #include <vector>
 
@@ -99,25 +100,32 @@ class PhysicalCallCursor {
     if (next_ == sites_.size() || offset < Offset(sites_[next_])) return nullptr;
     auto index = next_;
     if (offset != Offset(sites_[next_])) {
-      if (seen_.empty()) {
+      if (suffix_begin_ == SIZE_MAX) {
         // The prefix is retired. Validate the remaining search domain
         // only when layout order first diverges from physical order.
         const auto rest = sites_.subspan(next_);
         for (std::size_t i = 1; i < rest.size(); ++i)
           if (Offset(rest[i - 1]) >= Offset(rest[i])) return nullptr;
-        seen_.resize(sites_.size());
+        suffix_begin_ = next_ + 1;
       }
       const auto suffix = sites_.subspan(next_ + 1);
       const auto found = std::ranges::lower_bound(suffix, offset, {}, Offset);
       if (found == suffix.end() || Offset(*found) != offset) return nullptr;
       index = next_ + 1 + static_cast<std::size_t>(found - suffix.begin());
-      if (seen_[index]) return nullptr;
-      seen_[index] = true;
+      const auto bit = index - suffix_begin_;
+      // A sparse miss needs no storage. Allocate overflow only on the
+      // first successful out-of-order read beyond the inline word.
+      if (bit >= 64 && overflow_.empty())
+        overflow_.resize((sites_.size() - suffix_begin_ - 1) / 64);
+      auto& word = bit < 64 ? inline_seen_ : overflow_[bit / 64 - 1];
+      const auto mask = std::uint64_t{1} << (bit % 64);
+      if (word & mask) return nullptr;
+      word |= mask;
     } else {
       if (index + 1 < sites_.size() && Offset(sites_[index + 1]) <= offset) return nullptr;
       ++next_;
-      if (!seen_.empty())
-        while (next_ < sites_.size() && seen_[next_]) ++next_;
+      if (suffix_begin_ != SIZE_MAX)
+        while (next_ < sites_.size() && Seen(next_ - suffix_begin_)) ++next_;
     }
     return &sites_[index];
   }
@@ -127,7 +135,17 @@ class PhysicalCallCursor {
  private:
   std::span<const Site> sites_;
   std::size_t next_ = 0;
-  std::vector<bool> seen_;
+  // The first pending site always advances next_ directly. Only later
+  // sites can be consumed ahead of it. The origin stays fixed as we advance.
+  std::size_t suffix_begin_ = SIZE_MAX;
+  std::uint64_t inline_seen_ = 0;
+  std::vector<std::uint64_t> overflow_;
+
+  bool Seen(std::size_t bit) const {
+    if (bit >= 64 && overflow_.empty()) return false;
+    const auto word = bit < 64 ? inline_seen_ : overflow_[bit / 64 - 1];
+    return (word >> (bit % 64)) & 1u;
+  }
 };
 
 using CallSiteCursor = PhysicalCallCursor<artifact::ReadingCall>;
