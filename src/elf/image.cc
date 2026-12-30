@@ -184,6 +184,7 @@ struct Parser {
   }
   bool unverified_dynamic = false;
   bool linkage_conflict = false;
+  bool first_hash = false;
   bool interpreter = false;
   std::optional<U64> dynamic_header{};
   U64 frame_header = 0;
@@ -626,6 +627,16 @@ struct Parser {
     }
     if (!terminated) return false;
     const bool symbols_match = DynamicSymbolsMatch(tags);
+    if (first_hash) {
+      const auto& hash = sections.front();
+      Require(symbols_match && tags.contains(kGnuHash) && tags.at(kGnuHash) == hash.addr &&
+                  hash.link && hash.link < sections.size() && sections[hash.link].type == 11 &&
+                  FileOffset(hash.addr, hash.size) == hash.file,
+              "section_zero");
+      const auto bound = sections[hash.link].size / 24;
+      const auto count = GnuSymbolCount(hash.addr, hash.size, bound);
+      Require(count.exact && count.minimum == bound, "section_zero");
+    }
     constexpr U64 pie = 0x08000000;  // DF_1_PIE
     position_independent_executable =
         out.kind == Kind::kShared && tags.contains(kFlags1) &&
@@ -894,7 +905,12 @@ struct Parser {
     if (sh) {
       Require(sh >= 64 && sh % 8 == 0 && r.Get(58, 2) == 64, "section_table");
       r.Range(sh, 64);
-      Require(r.Word(sh + 4) == 0, "section_zero");
+      // A read-only loader index can occupy the reserved slot only if
+      // no count, name or segment index is extended through that slot.
+      // Section index zero in a symbol continues to denote SHN_UNDEF.
+      first_hash = r.Word(sh + 4) == 0x6ffffff6 && !Relative() && ns && np &&
+                   np != 0xffff && names != 0xffff && r.Get(sh + 8, 8) == 2;
+      Require(first_hash || r.Word(sh + 4) == 0, "section_zero");
       if (!ns) ns = r.Get(sh + 32, 8);
       if (np == 0xffff) np = r.Word(sh + 44);
       if (names == 0xffff) names = r.Word(sh + 40);
@@ -941,7 +957,7 @@ struct Parser {
       out.return_address_signing = (flags & 2) != 0;
     }
     sections.resize(ns);
-    for (U64 i = 1; i < ns; ++i) {
+    for (U64 i = first_hash ? 0 : 1; i < ns; ++i) {
       auto p = sh + 64 * i;
       auto& s = sections[i];
       s = {r.Word(p + 4),    r.Get(p + 8, 8),  r.Get(p + 16, 8),
@@ -1806,6 +1822,8 @@ std::variant<Object, Error> Parse(artifact::Bytes bytes) {
     parser.Relocations();
     const bool require_loader_tables = parser.procedure_relocations || parser.data_relocations;
     const bool code_stable = parser.IndexDynamicImage();
+    if (parser.first_hash)
+      Require(code_stable && parser.out.module.has_value(), "section_zero");
     if (require_loader_tables)
       Require(code_stable && !parser.procedure_relocations && !parser.data_relocations,
               "relocation_target");
