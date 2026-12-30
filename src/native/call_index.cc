@@ -1493,9 +1493,7 @@ static Result SolveClosedCalls(CallFrame& frame, const Target& target, CallIndex
       point.operation.reset();
       continue;
     }
-    const auto& op = *point.operation;
-    flow.boundaries.Observe(op);
-    if (SynchronousTrap(op.op)) flow.boundaries.ObserveExit(op);
+    flow.boundaries.Observe(point);
   }
   const bool had_exit = flow.has_exit;
   flow.has_exit = true;  // At least one reachable call has no normal completion.
@@ -2449,7 +2447,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     // the reachable exits alone decide whether a normal result can escape.
     if (independent && frame.effects.local_abi_verified && std::holds_alternative<Source>(result) &&
         !fn.exceptions && !fn.fragmented_instructions &&
-        frame.flow.boundaries.OnlyAbruptExits(abrupt_calls, frame.returning_tails)) {
+        frame.flow.boundaries.OnlyAbruptExits(frame.forwards_abrupt, frame.returning_tails)) {
       const auto proof = publish(frame.id, Published::AbruptOnly().WithGuarantees(frame.effects.guarantees));
       if (!current) {
         if (evidence) entry_contract = proof.abi.Contract();

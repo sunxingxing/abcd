@@ -97,6 +97,11 @@ resume_fault:
 early_fault:
     mov x0,#1
     b nested_fault
+.global transferred_fault
+transferred_fault:
+    mov x2,#73
+    mov x0,#0
+    b through_calls
 )";
   program += Function("choose", "cbz x0,1f\nudf #65535\n1: mov x0,#42\nret");
   program += Function("stop", "udf #0\nmov x8,#93\nsvc #0");
@@ -116,6 +121,8 @@ early_fault:
   program += Function("indirect_stop", "str x30,[sp,#-16]!\nadr x30,stop\nblr x30\nblr x8\nret");
   program += Function("after_choice", "bl choose\nudf #77");
   program += Function("nested_fault", "bl after_choice\nblr x8\nret");
+  program += Function("return_then_stop", "mov x19,x2\nbl choose\nbl stop\nblr x8\nret");
+  program += Function("through_calls", "bl return_then_stop\nblr x9\nret");
   return program;
 }
 
@@ -173,7 +180,7 @@ void CheckHost(const Tools& tools, const string& folder, const Json& rows) {
 using u32 = unsigned;
 using u64 = unsigned long long;
 struct RegisterState {
-    u64 x0 = 0, x1 = 64, x2 = 0, x30 = 0, cell = 0, sp = 80;
+    u64 x0 = 0, x1 = 64, x2 = 0, x19 = 0, x30 = 0, cell = 0, sp = 80;
     unsigned accesses = 0;
     bool expect_stack = false;
     template<unsigned Bits> void store_le(u64 p, u64 value, bool stack, bool tagged) {
@@ -197,6 +204,7 @@ struct RegisterState {
   host += "constexpr u64 link_stop = " + rows.at(11).at("va").dump() + "ull + 4;\n";
   host += "constexpr u64 link_shared = " + rows.at(12).at("va").dump() + "ull + 8;\n";
   host += "constexpr u64 indirect_link = " + rows.at(14).at("va").dump() + "ull + 12;\n";
+  host += "constexpr u64 stopped_link = " + rows.at(17).at("va").dump() + "ull + 12;\n";
   host += "constexpr u64 resumed_link = " + rows.at(15).at("va").dump() + "ull + 4;\n";
   host += "constexpr u64 split = " + rows.at(13).at("va").dump() + "ull;\n";
   host += R"(
@@ -275,6 +283,18 @@ int main() {
     catch (unsigned imm) {
         if (imm != 65535 || s.x0 != 1 || s.x30 != resumed_link) return 40;
     }
+    s.x2 = 73;
+    s.x0 = 0;
+    try { function_18(s); return 41; }
+    catch (unsigned imm) {
+        if (imm || s.x0 != 42 || s.x19 != 73 || s.x30 != stopped_link) return 42;
+    }
+    s.x2 = 85;
+    s.x0 = 1;
+    try { function_18(s); return 43; }
+    catch (unsigned imm) {
+        if (imm != 65535 || s.x0 != 1 || s.x19 != 85 || s.x30 != stopped_link - 4) return 44;
+    }
 }
 )";
   floating_guest::Write("trap.cc", host);
@@ -296,14 +316,22 @@ void TrapOrder(const Tools& tools, bool big) {
   constexpr std::array names{"choose", "stop", "breakpoint_choose", "breakpoint_stop",
                              "via_stop", "via_two", "via_choice", "return_or_stop", "tail_or_stop",
                              "write_stop", "write_or_return", "call_stop", "shared_return", "split_calls", "indirect_stop",
-                             "after_choice", "nested_fault"};
+                             "after_choice", "nested_fault", "return_then_stop", "through_calls"};
   Require(rows.size() == names.size(), folder + ": " + rows.dump());
   for (std::size_t i = 0; i < names.size(); ++i) {
     const auto& row = rows.at(i);
     Require(row.at("symbol") == names[i] && !row.contains("scalar_projection"), folder + ": " + row.dump());
     const auto& summary = row.at("call_summary");
     const auto& guarantees = summary.at("entry_guarantees");
-    const bool trap_only = i == 1 || (i >= 3 && i <= 6) || i == 9 || i == 11 || i == 13 || i == 14 || i == 15 || i == 16;
+    const bool trap_only = i == 1 || (i >= 3 && i <= 6) || i == 9 || i == 11 || i >= 13;
+    if (i == 17 || i == 18) {
+      const auto& calls = summary.at("calls");
+      if (i == 17)
+        Require(calls.size() == 2 && calls[0].at("function") == 0 && calls[1].at("function") == 1 &&
+                calls[0].at("byte_offset") == 4 && calls[1].at("byte_offset") == 8, row.dump());
+      else
+        Require(calls.size() == 1 && calls.front().at("function") == 17, row.dump());
+    }
     if (i == 15 || i == 16) {
       const auto& calls = summary.at("calls");
       Require(calls.size() == 1 && calls.front().at("function") == (i == 15 ? 0 : 15) &&
@@ -399,6 +427,22 @@ void TrapOrder(const Tools& tools, bool big) {
               std::stoull(trace.substr(value + 4), nullptr, 16) == (probe.word == 77 ? 42u : 1u),
               folder + ": unexpected nested fault state");
     }
+  }
+  constexpr Trap transferred{"transferred_fault", "stop", 0, 0, SIGILL};
+  RunChecked({"aarch64-linux-gnu-ld", endian, "-static", "-Ttext=0x400000", "-e", transferred.entry,
+              "-o", transferred.entry, "trap.o"});
+  const auto stopped = VerifyInstruction(transferred);
+  for (const auto* cpu : cpus) {
+    TraceFault(emulator, cpu, step, transferred, stopped);
+    const auto trace = cli_fixture::Read("fault.trace");
+    const auto read = [&](const char* name) {
+      const auto pos = trace.find(name, trace.rfind("PC="));
+      Require(pos != string::npos, folder + ": missing final register " + name);
+      return std::stoull(trace.substr(pos + 4), nullptr, 16);
+    };
+    Require(read("X00=") == 42 && read("X19=") == 73 &&
+            read("X30=") == rows.at(17).at("va").get<std::uint64_t>() + 12,
+            folder + ": lost state at the second call");
   }
   CheckHost(tools, folder, rows);
   if (!tools.evidence.empty())

@@ -586,7 +586,7 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& d
       }
     }
     ObserveAddress(flow, o);
-    flow.boundaries.Observe(o);
+    const auto path = flow.boundaries.Observe(point);
     // Cheap demand filter only. The sealed SSA transfer validates the
     // zero register, extensions, actual dependencies and all predecessors.
     if (o.bits == 64 && o.dst < 32 && o.GeneralData() &&
@@ -623,9 +623,7 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& d
       // The owner must still verify its destination before accepting it.
       if constexpr (StopAtCall) continue;
     }
-    const auto path = LocalPath(o.op);
     if (path == ir::NormalPath::kTerminal) {
-      flow.boundaries.ObserveExit(o);
       flow.has_exit = true;
       continue;
     }

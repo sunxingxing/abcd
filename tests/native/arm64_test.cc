@@ -10822,6 +10822,53 @@ void TestClosedExitContract() {
     }
   }
 
+  // Closed calls and local faults end the same preservation obligation.
+  // A bypass to RET or a tail still observes every incoming dirty bit.
+  constexpr auto write19 = 0xaa0003f3u;  // MOV X19, X0
+  const auto sequence = MemoryCode({0x94000040u, 0x9400007fu, 0xd63f0100u, ret});
+  const auto halt = MemoryCode({udf});
+  const auto merged = MemoryCode({0xb4000080u, 0xb4000041u, write19, ret, trap});
+  const auto tail_write = MemoryCode({choose, trap, write19, 0x17ffff3du});
+  const auto platform_write = MemoryCode({0xaa0003f2u, trap});
+  const auto separate = MemoryCode({choose, ret, write19, trap});
+  const auto dirty_bypass = MemoryCode({write19, choose, 0x97fffebeu, ret});
+  const Function exits[]{
+      {VirtualAddress{0x5000}, Evidence::kDefinedFunction, "sequence", sequence, {}},
+      {VirtualAddress{0x5100}, Evidence::kDefinedFunction, "returns", returning, {}},
+      {VirtualAddress{0x5200}, Evidence::kDefinedFunction, "halt", halt, {}},
+      {VirtualAddress{0x5300}, Evidence::kDefinedFunction, "merged", merged, {}},
+      {VirtualAddress{0x5400}, Evidence::kDefinedFunction, "tail_write", tail_write, {}},
+      {VirtualAddress{0x5500}, Evidence::kDefinedFunction, "platform", platform_write, {}},
+      {VirtualAddress{0x5600}, Evidence::kDefinedFunction, "separate", separate, {}},
+      {VirtualAddress{0x5700}, Evidence::kDefinedFunction, "dirty_bypass", dirty_bypass, {}}};
+  for (bool warm : {false, true}) {
+    const native::CallIndex calls(exits, native::AddressModel::kFixed, target,
+                                  native::detail::Solve<abi::Aapcs64>);
+    if (warm) {
+      CHECK(std::holds_alternative<Source>(calls.Recover(2)));
+      CHECK(std::holds_alternative<Source>(calls.Recover(1)));
+    }
+    for (auto id : {0u, 3u, 4u, 5u, 6u, 7u, 0u}) {
+      RecoveryEvidence report;
+      const auto body = calls.Recover(id, nullptr, 0, {}, &report);
+      const auto& summary = report.summary;
+      CHECK(summary.entry_guarantees.no_normal_return == (id == 0));
+      if (id == 0 || id == 6) {
+        CHECK(std::holds_alternative<Source>(body));
+        CHECK(summary.has_return_site == (id == 6));
+        if (!id) {
+          CHECK(summary.calls.size() == 2);
+          CHECK(summary.calls[0].function == 1 && summary.calls[1].function == 2);
+        }
+      } else {
+        CHECK(std::holds_alternative<Failure>(body));
+        CHECK(std::get<Failure>(body).reason ==
+              (id == 5 ? "platform_register_modified" : "unrestored_register"));
+        if (id == 7) CHECK(summary.has_return_site && summary.calls.size() == 1);
+      }
+    }
+  }
+
   // Binding is not completion. The same external or interposable site
   // must block strict recovery if an independent path can still reach it.
   const auto check_binding = [&](std::initializer_list<std::uint32_t> words,

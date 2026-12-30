@@ -24,23 +24,31 @@ struct FlowBoundaries {
   bool return_site = false;
   bool environment_transfer = false;
   bool needs_selector = false;
-  // Non-vacuous meet over decoded terminal sites. Only a closed flow
-  // can consume it. A branch resolved to a tail later is in flow.calls.
+  // Non-vacuous meet over the current projection. A tail transfer
+  // contributes through its own callee contract, never by fallthrough.
   bool abrupt_exit = false, other_exit = false;
-  void ObserveExit(const Operation& op) {
-    if (op.op == Op::kReturn) return;  // Already recorded separately in Observe.
-    if (ir::PathsFor(NativePhase{op, false}.Completion()).normal) other_exit = true;
-    else abrupt_exit = true;
-  }
   bool OnlyAbruptExits(bool abrupt_tail, std::size_t returning_tails) const {
     return (abrupt_exit || abrupt_tail) && !return_site && !returning_tails &&
            !other_exit && !environment_transfer;
   }
-  void Observe(const Operation& op) {
-    return_site |= op.op == Op::kReturn;
-    if (!op.EnvironmentTransfer()) return;
-    environment_transfer = true;
-    needs_selector |= op.op == Op::kSupervisorCall && !op.value;
+  ir::NormalPath Observe(const Point& point) {
+    const auto& op = *point.operation;
+    const auto path = point.NormalControl();
+    if (op.EnvironmentTransfer()) {
+      environment_transfer = true;
+      needs_selector |= op.op == Op::kSupervisorCall && !op.value;
+    }
+    if (path != ir::NormalPath::kTerminal) return path;
+    if (op.op == Op::kReturn) return_site = true;
+    else if (op.op != Op::kTailCall) {
+      // A terminal ordinary call has a closed no-normal-return proof.
+      // Its instruction alone still has an unknown completion.
+      if (op.op == Op::kCall || !ir::PathsFor(NativePhase{op, false}.Completion()).normal)
+        abrupt_exit = true;
+      else
+        other_exit = true;
+    }
+    return path;
   }
 };
 // Decode reachable words once. Only joins and block entries need snapshots.
@@ -519,10 +527,10 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   };
   if (effects.cleanup || effects.entry_region || effects.return_checks)
     effects.guarantees.Intersect(ir::CallContract::FromCompletion(ir::Completion::kImpossible));
-  // A local fault can end a path after a returning call. The original
-  // call keeps its normal edge. Defer its link obligation to actual ABI
-  // exits only within a complete flow with no external continuation.
-  const bool check_call_link_at_exit = flow.boundaries.abrupt_exit &&
+  // Both a local fault and a closed call can end a path without an
+  // ABI return. Check preservation on all returning paths in this same
+  // projection. Open regions and exception handlers need separate proofs.
+  const bool check_preservation_at_exit = flow.boundaries.abrupt_exit &&
       !flow.boundaries.environment_transfer && !flow.boundaries.other_exit &&
       !effects.entry_region && !effects.table && !effects.cleanup && !effects.return_checks;
   bool environment_access = false, combines_lanes = false;
@@ -708,7 +716,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       return Policy::Transfer(op, target.roles, state, &effects.private_writes,
                               target.data_order, index, base, false, range, link_site,
                               &effects.preserved_writes, effects.return_checks, external_writer,
-                              flow.graph[i].completion, check_call_link_at_exit);
+                              flow.graph[i].completion, check_preservation_at_exit);
     };
     if (writer) {
       // Only exact pre-clobber addresses can establish a definite store.
