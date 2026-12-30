@@ -515,6 +515,16 @@ class EffectOperandCursor {
 
   EffectOperands At(std::size_t site, const Operation& op, const RegisterRoles& roles) {
     if (op.flags) return FlagOperands(op, roles);
+    // A PC-derived address reads the pinned instruction position, not
+    // machine registers or memory. Keep the symbolic anchor until rendering.
+    if (layout_ && layout_->reading_origins && op.op == Op::kRelativeAddress &&
+        op.symbolic_pc && op.bits == 64 && op.distance < 64 && op.dst < roles.size) {
+      EffectOperands address;
+      address.preserved = UINT32_MAX;
+      address.defines = op.dst != roles.zero;
+      address.observes_state = false;
+      return address;
+    }
     const auto& access = op.memory;
     // In a reading view the fixed vector bank is disjoint from the
     // general-register web. A fault still observes every prior write.
@@ -3430,6 +3440,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   // An entry-block declaration dominates its consumers in physical
   // layout. A reordered region or loop needs independent storage.
   std::uint32_t from_result = 0, to_result = 0;
+  graph::DisjointSets webs(count, &memory_);
   Id entry_end = track_pairs && layout->ranges.empty() && first_[0] == absent &&
                          (layout->points.empty() || layout->points.front().loop == LoopKind::kNone)
                      ? absent : 0;
@@ -3449,6 +3460,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     }
     if (plan[i].destination) {
       info[plan[i].destination].first = i;
+      // PC writers emit directly to state. Pin their entire storage web,
+      // but retain each SSA identity for unique-origin queries at calls.
+      if (origins && flow_.graph[i].operation->op == Op::kRelativeAddress)
+        webs.Connect(plan[i].destination, unknown);
       // A dead result does not suppress a faulting access or a flag
       // update. Calls already root their arguments separately.
       const auto& op = *flow_.graph[i].operation;
@@ -3473,7 +3488,6 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (id) info[id].entry_phi = true;
     }
   }
-  graph::DisjointSets webs(count, &memory_);
   for (const auto& pair : pair_definitions) {
     info[pair.definition].first = pair.site;
     // A component never owns scalar storage. Keep the old state barrier

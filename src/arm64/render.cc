@@ -3250,6 +3250,11 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
         evaluation = Evaluation::kRegisterRead;
       expression = binding && binding->right ? LocalRead(function, binding->right, bits)
                                               : Reg(op.right, bits);
+    } else if (op.op == Op::kRelativeAddress && op.symbolic_pc && bits == 64) {
+      // Use the original writer PC, including the page alignment step.
+      // The function index is not an absolute machine address.
+      expression = ProgramAddress(op, point.Word(index) * 4);
+      evaluation = Evaluation::kImmutable;
     } else if (op.op == Op::kConstant && !op.symbolic_pc) {
       expression = Constant(op.value, bits);
       evaluation = Evaluation::kImmutable;

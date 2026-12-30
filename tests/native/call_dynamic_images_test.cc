@@ -652,6 +652,47 @@ void DynamicImages(const Tools& tools, bool register_call) {
               value.at("stack_displacement") == 32, request);
     }
   }
+  // A rebased PC is an image-scoped value, never a literal function index.
+  floating_guest::Assemble("addresses",
+      Function("forward_address", "mov w1,#37\nadr x0,.+16\nbl first_import\nbl second_import\nret") +
+      Function("backward_address", "nop\nadr x2,.-4\nb first_import") +
+      Function("page_address", "mov x1,#7\nadrp x0,.\nb second_import") +
+      Function("address_kill", "adr x0,.+16\nmov w0,#7\nb first_import") +
+      Function("address_join", "cbz x6,1f\nadr x0,.+8\nb 2f\n1: adr x0,.-8\n2: b first_import"));
+  RunChecked({"aarch64-linux-gnu-ld", "-shared", "--no-relax", "addresses.o", "-o", "addresses"});
+  const auto addresses = Export(tools, "addresses", "addresses-out", 3);
+  Require(addresses.size() == 5, addresses.dump());
+  for (unsigned index = 0; index < addresses.size(); ++index) {
+    const auto& row = addresses.at(index);
+    const auto name = row.at("symbol").get<string>();
+    const auto body = reading("addresses-out", row);
+    const auto& events = row.at("reading").at("calls");
+    const auto& event = events.front();
+    Require(!row.contains("source") && !event.contains("input_origins") &&
+            !row.at("call_summary").at("calls").front().contains("pre_transfer_values"), body);
+    if (name == "address_join") {
+      Require(!event.contains("pre_transfer_values"), body);
+      continue;
+    }
+    Require(event.contains("pre_transfer_values"), name + ": " + body);
+    const auto& inputs = event.at("pre_transfer_values");
+    const auto& value = inputs.front();
+    if (name == "address_kill") {
+      Require(value.at("expression") == "7u" && value.at("definition_offset") == 4, body);
+      continue;
+    }
+    const string pc = "(s.function_address(" + std::to_string(index) + ") + 4ull)";
+    const string expression = name == "page_address" ? "(" + pc + " & 18446744073709547520ull)" :
+        pc + (name == "forward_address" ? " + 16ull" : " - 4ull");
+    Require(value.at("register") == (name == "backward_address" ? 2 : 0) &&
+            value.at("definition_offset") == 4 && value.at("definition_bits") == 64 &&
+            value.at("expression") == expression && body.find(expression) != string::npos, body);
+    if (name != "backward_address")
+      Require(inputs.size() == 2 && inputs.back().at("register") == 1 &&
+              inputs.back().at("expression") == (name == "page_address" ? "7ull" : "37u"), body);
+    if (name == "forward_address")
+      Require(events.size() == 2 && !events.back().contains("pre_transfer_values"), body);
+  }
   // Unknown jumps terminate only the reading path. Neither the stop nor
   // any code behind it supplies a callee or a continuation proof.
   floating_guest::Assemble("prefixes",
