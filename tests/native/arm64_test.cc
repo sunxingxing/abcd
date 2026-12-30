@@ -421,6 +421,43 @@ void CallViews() {
   candidate.origin.target_register = 10;
   CHECK(!project());
 
+  {
+    auto& input = summary.calls.front();
+    input.target_input = 3;
+    input.input_requires_preservation = true;
+    candidate.origin.target_register = 9;
+    const auto isolated_input = project();
+    CHECK(isolated_input && isolated_input->scope == Scope::kIsolatedFrame);
+    input.target_input = 4;
+    CHECK(!project());
+    refusal.call_origin = artifact::IndirectCallOrigin{9, 3};
+    CHECK(!artifact::BindCallbackSite(summary, refusal, {}, {}));
+    input.target_input = 3;
+    const auto normal_input = project();
+    CHECK(normal_input && normal_input->scope == Scope::kNormal);
+    candidate.origin.entry_register = 4;
+    CHECK(!project());
+    refusal.call_origin.reset();
+    artifact::EntryStop stop{68, artifact::EntryStop::Kind::kCall,
+                             artifact::RegisterDestination{9, false}};
+    auto& target = std::get<artifact::RegisterDestination>(stop.destination);
+    target.entry_register = 4;
+    CHECK(!artifact::BindCallbackSite(summary, refusal, {&stop, 1}, {}));
+    target.entry_register = 3;
+    const auto prefix = artifact::BindCallbackSite(summary, refusal, {&stop, 1}, {});
+    CHECK(prefix && prefix->scope == Scope::kPrefix);
+    // Entry identities alone authorize neither an address nor a guard.
+    CHECK(!artifact::BindCallbackSite(summary, refusal, {}, {}));
+    summary.calls.pop_back();
+    target.entry_register.reset();
+    target.load.emplace().index_width = 64;
+    CHECK(!artifact::IsOpenTableCall(summary, stop));
+    input.target_input.reset();
+    CHECK(artifact::DescribeBinding(input).conflicting);
+    input.input_requires_preservation = false;
+    CHECK(artifact::IsOpenTableCall(summary, stop));
+  }
+
   artifact::CheckedContinuations continuations;
   summary.calls = {{68, false, {}, artifact::VirtualAddress{512}, 1}};
   CHECK(continuations.Observe(0, summary));
@@ -440,6 +477,15 @@ void CallViews() {
   summary.calls[0].requires_preservation = false;
   summary.calls[0].target_register.reset();
   CHECK(continuations.Observe(0, summary));
+  summary.calls.front().target_input = 0;
+  CHECK(!continuations.Observe(0, summary));
+  summary.calls.front().target_register = 9;
+  CHECK(!continuations.Observe(0, summary));
+  summary.calls.front().address.reset();
+  summary.calls.front().function.reset();
+  CHECK(artifact::DescribeBinding(summary.calls.front()).resolution == "unknown");
+  summary.calls.front().target_register.reset();
+  CHECK(artifact::DescribeBinding(summary.calls.front()).conflicting);
 
   artifact::ReadingCall edge{68, false, 9, artifact::VirtualAddress{512}};
   const auto imported = artifact::ImportWrite{4, {2048}, 0, 8, 0};

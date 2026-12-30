@@ -159,7 +159,9 @@ bool IsOpenTableCall(const CallSummary& summary, const EntryStop& stop) {
         call.target_register != reg->number) return false;
     site = &call;
   }
-  if (!site) return false;
+  // An indexed load cannot corroborate a full-width entry value at
+  // the same request. Do not substitute a table for that callback.
+  if (!site || site->target_input) return false;
   const auto binding = native::ProjectBinding(*site);
   return binding && binding->ReadsTarget() && binding->address == ir::AddressProof::kUnknown;
 }
@@ -191,13 +193,19 @@ std::optional<CallbackSite> BindCallbackSite(const CallSummary& summary, const F
     }
     using Scope = CallbackSite::Scope;
     auto scope = failure.call_origin ? Scope::kNormal : Scope::kPrefix;
-    if (!slot && frame_candidate && !call.tail && frame_candidate->offset == call.offset &&
-        frame_candidate->origin.target_register == call.target_register) {
-      slot = frame_candidate->origin.entry_register;
-      scope = frame_candidate->requires_disjoint_field_stores ?
-          Scope::kIsolatedFrame : Scope::kPreservedFrame;
+    if (frame_candidate && !call.tail && frame_candidate->offset == call.offset) {
+      const auto& origin = frame_candidate->origin;
+      if (origin.target_register != call.target_register ||
+          (slot && *slot != origin.entry_register)) return {};
+      if (!slot) {
+        slot = origin.entry_register;
+        scope = frame_candidate->requires_disjoint_field_stores ?
+            Scope::kIsolatedFrame : Scope::kPreservedFrame;
+      }
     }
-    if (!slot) return {};
+    // The sealed SSA observation is a veto, never a replacement for the
+    // independent witness or a reason to weaken its frame assumptions.
+    if (!slot || (call.target_input && *slot != *call.target_input)) return {};
     site = CallbackSite{i, *slot, scope, {call.offset, *call.target_register}};
   }
   return site;
@@ -208,6 +216,11 @@ namespace abcd::native {
 using artifact::Stage;
 
 std::optional<ir::CallBinding> ProjectBinding(const artifact::ReadingCall& call) {
+  // The current SSA projects either an incoming identity or an address
+  // for a target read. A stale identity must not decorate an exact entry.
+  if (call.input_requires_preservation && !call.target_input) return {};
+  if (call.target_input && (!call.target_register || call.address || call.section_target ||
+                            !call.symbol.empty())) return {};
   const bool local = call.function.has_value() || call.preemptible;
   if ((call.section_target && (call.address || call.image_relative)) ||
       (call.function && call.preemptible) || (local && !call.address && !call.section_target) ||
