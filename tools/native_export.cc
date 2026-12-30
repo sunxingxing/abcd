@@ -1446,9 +1446,13 @@ struct OpenChainResult {
   OpenChainEnd completion;
   u64 terminal_target;
 };
-template<class Machine, class Host, bool FollowTails = false>
+struct IgnoreOpenReturn {
+  void operator()(const RegisterState&, u64) const {}
+};
+template<class Machine, class Host, bool FollowTails, class Observer>
 struct OpenChainRelay {
   Host& host;
+  const Observer& observe_return;
   u64 next = 0;
   bool pending = false;
   OpenChainEnd completion = OpenChainEnd::Stopped;
@@ -1478,6 +1482,7 @@ struct OpenChainRelay {
     }
   }
   void return_to(Machine& state, const u64 target) {
+    observe_return(state, target);
     host.return_to(state, target);
     next = target;
     completion = OpenChainEnd::Returned;
@@ -1491,9 +1496,9 @@ struct OpenChainRelay {
       host.observe_memory_site(pc, count);
   }
 };
-template<bool FollowTails, class Host>
-OpenChainResult run_open_chain(RegisterState& s, Host& host, u64 entry) {
-  OpenChainRelay<RegisterState, Host, FollowTails> env{host};
+template<bool FollowTails, class Host, class Observer = IgnoreOpenReturn>
+OpenChainResult run_open_chain(RegisterState& s, Host& host, u64 entry, const Observer& observer = {}) {
+  OpenChainRelay<RegisterState, Host, FollowTails, Observer> env{host, observer};
   const auto dispatch_one = [&](u64 destination) -> bool {
     if constexpr (FollowTails) {
       if (env.completion == OpenChainEnd::Tail) {
@@ -1523,6 +1528,22 @@ OpenChainResult open_chain(RegisterState& s, Host& host, u64 entry) {
 template<class Host>
 OpenChainResult open_tail_chain(RegisterState& s, Host& host, u64 entry) {
   return run_open_chain<true>(s, host, entry);
+}
+)cpp";
+
+constexpr auto open_return_check = R"cpp(
+// Pass the same RegisterState object used by the dispatch. A match describes
+// the state before return_to, not any subsequent mutation by the host.
+struct ObservedOpenChain {
+  OpenChainResult chain;
+  bool matches_entry;
+};
+template<bool FollowTails, class Machine, class Host>
+[[nodiscard]] ObservedOpenChain observe_open_chain(Machine& s, Host& host, u64 entry) {
+  bool matched = false;
+  const auto observe = observe_open_return(s, matched);
+  const auto result = run_open_chain<FollowTails>(s, host, entry, observe);
+  return {result, result.completion == OpenChainEnd::Returned && matched};
 }
 )cpp";
 
@@ -2887,6 +2908,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (leaf->requires_supervisor) chain += "            } else return false;\n";
             }
             chain += open_chain_end;
+            const auto observer = backend.RenderOpenReturnObserver();
+            if (!observer.empty()) {
+              chain += observer;
+              chain += open_return_check;
+            }
             if (!Write(*output / "open_chain.inc", chain)) return fail("write_open_chain");
             manifest["open_dispatch"]["chain"] = {
                 {"path", "open_chain.inc"}, {"kind", "conditional_redirect_chain"},
@@ -2906,6 +2932,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 {"miss", "handoff_before_unmatched_entry"}, {"termination", "unproved"},
                 {"completion", {"miss", "stopped", "returned", "tail"}},
                 {"terminal_target", "return_or_tail_only"}, {"abrupt", "propagate"}};
+            if (!observer.empty())
+              manifest["open_dispatch"]["chain"]["return_observation"] = {
+                  {"entry", "observe_open_chain"}, {"scope", "single_execution"},
+                  {"sample", "before_host_return_to"}, {"requires", "returned_to_entry_link"},
+                  {"compares", "entry_stack_pointer_and_environment_preserved_registers"},
+                  {"other_completions", "no_match"}, {"strict_proof", false}};
             // Only open_chain re-enters solely through this dispatch set.
             // open_tail_chain also runs leaf/service adapters with other premises.
             if (composition.CoversRedirects())

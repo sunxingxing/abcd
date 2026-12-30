@@ -3533,6 +3533,17 @@ string ReturnCondition(string* text, native::ReturnChecks registers) {
 }
 }  // namespace
 
+string DefineOpenReturnObserver(native::ReturnChecks checks, unsigned link) {
+  if (link >= 32 || !(checks.general & (1u << link))) return {};
+  // Capture exactly the ABI projection. The state itself remains borrowed.
+  string text = "template<class Machine>\n"
+                "auto observe_open_return(const Machine& s, bool& matched) {\n";
+  const auto condition = ReturnCondition(&text, checks);
+  return text + "  return [=, &matched](const Machine& s, u64 target) {\n"
+                "    matched = target == entry_x" + to_string(link) + " && " + condition +
+                ";\n  };\n}\n";
+}
+
 void DefineChecked(artifact::CheckedSource& checked, std::size_t index,
                    artifact::EntryRegion::StopStatement stop,
                    std::span<const artifact::DispatchStop> failures) {

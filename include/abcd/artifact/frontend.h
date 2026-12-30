@@ -1139,6 +1139,8 @@ class Backend {
       std::size_t, std::span<const std::size_t> = {}) const { return {}; }
   // Rendering only. The export scheduler owns the eligibility proof and
   // the corresponding already emitted state body in the same image.
+  // Optional image-wide observer for one actual return, never a callable summary.
+  virtual std::string RenderOpenReturnObserver() const { return {}; }
   virtual std::optional<CheckedSource> RenderEnvironmentReturn(
       std::size_t, std::size_t) const { return {}; }
   virtual std::optional<CheckedSource> RenderRegionReturn(

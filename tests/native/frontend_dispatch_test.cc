@@ -1574,6 +1574,8 @@ constexpr u64 complete = entry + 20;
 struct State {
   u64 x0=0, x1=8, x2=8, x3=divert, x5=0, x6=0, x7=0, x8=0, x19=0, x30=complete, memory=0;
   bool fail_literal=false;
+  u64 x18=0, x20=0, x21=0, x22=0, x23=0, x24=0, x25=0, x26=0, x27=0, x28=0, x29=0;
+  u64 vectors[32][2]{};
   u64 sp=80;
   unsigned writes=0;
   [[noreturn]] void synchronous_trap_at(u64 pc, unsigned word) {
@@ -1723,6 +1725,36 @@ int main() {
   const auto return_end = open_chain(return_state, relay, origin);
   if (return_end.completion != OpenChainEnd::Returned || return_end.terminal_target != complete ||
       relay.observed != complete || return_state.x30 || relay.calls != 2 || relay.redirects != 1) return 53;
+  // Re-enter after a redirect. Only the original entry state matters.
+  // The host deliberately overwrites the return state after observation.
+  struct Reentry : Borrowed {
+    unsigned change = 0;
+    Reply call_with_resume(State& s, const u64 pc, const u64 target) {
+      auto response = Borrowed::call_with_resume(s, pc, target);
+      if (calls == 2) {
+        s.x19 = change == 1 ? 27 : 0;
+        if (change == 2) ++s.sp;
+        if (change == 3) ++s.x18;
+        if (change == 4) ++s.vectors[8][0];
+        if (change == 5) ++s.vectors[15][0];
+        if (change == 6) ++s.x5;
+        ++s.vectors[8][1];
+      }
+      return response;
+    }
+  };
+  for (unsigned change=0; change<=6; ++change) {
+    State candidate;
+    Reentry host;
+    host.change = change;
+    host.relay = true;
+    host.next = 0;
+    const auto observation = observe_open_chain<false>(candidate, host, origin);
+    if (observation.matches_entry != (change == 0) ||
+        observation.chain.completion != OpenChainEnd::Returned ||
+        observation.chain.terminal_target != complete + (change == 6) ||
+        candidate.x30 || host.calls != 2 || host.redirects != 1) return 81;
+  }
   const u64 misses[]{0, landing+4, unchecked};
   for (auto target : misses)
     if (dispatch(s, env, target) || s != State{} || env.calls || env.next != origin) return 1;
@@ -1730,7 +1762,9 @@ int main() {
     State probe;
     Trials trial{100000};
     trial.final = target;
-    const auto miss = open_chain(probe, trial, target);
+    const auto observed_miss = observe_open_chain<false>(probe, trial, target);
+    if (observed_miss.matches_entry) return 82;
+    const auto miss = observed_miss.chain;
     if (!miss.missed || miss.completion != OpenChainEnd::Miss || miss.terminal_target ||
         miss.destination != target || probe != State{} || trial.calls) return 4;
     const auto result = open_chain(probe, trial, origin);
@@ -1742,7 +1776,9 @@ int main() {
   Trials stopped{3};
   stopped.stop = true;
   State paused;
-  const auto end = open_chain(paused, stopped, origin);
+  const auto observed_stop = observe_open_chain<false>(paused, stopped, origin);
+  if (observed_stop.matches_entry) return 83;
+  const auto end = observed_stop.chain;
   if (end.missed || end.completion != OpenChainEnd::Stopped || end.destination ||
       end.terminal_target || stopped.redirects != 2 || paused.memory != 3) return 9;
   // The reply belongs to the environment. Copying it or even reading

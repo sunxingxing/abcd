@@ -160,6 +160,10 @@ struct Environment {
   Snapshot interrupted{};
   std::set<u64> sites;
   u64 finish = 0, tail_site = 0;
+  u64 entry_sp = 0;
+  std::array<u64, 13> saved{};
+  std::array<u64, 8> saved_low{};
+  bool return_matches = false;
   std::optional<u64> tail_target;
   const char* continuation = nullptr;
   u64 handoff_target = 0;
@@ -205,6 +209,9 @@ struct Environment {
     const auto row = Read();
     if (row.destination != entry) throw "wrong function";
     finish = row.registers[30];
+    entry_sp = row.sp;
+    std::copy_n(row.registers.begin() + 18, saved.size(), saved.begin());
+    for (unsigned i = 0; i < saved_low.size(); ++i) saved_low[i] = row.vectors[i + 8][0];
     for (unsigned i = 0; i < 31; ++i) s.*registers[i] = row.registers[i];
     s.sp = row.sp;
     s.n = row.flags & (1ull << 31);
@@ -371,7 +378,12 @@ struct Environment {
   void return_to(RegisterState& s, u64 target) {
     Crossing(std::nullopt, target);
     if (target != finish) throw "wrong return";
-    Match(Read(), Observe(s, target));
+    const auto returned = Read();
+    Match(returned, Observe(s, target));
+    return_matches = returned.sp == entry_sp &&
+                     std::equal(saved.begin(), saved.end(), returned.registers.begin() + 18);
+    for (unsigned i = 0; i < saved_low.size(); ++i)
+      return_matches &= saved_low[i] == returned.vectors[i + 8][0];
     ended = true;
   }
 };
@@ -435,9 +447,9 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter,
           if (!env.successor) throw "missing tail handoff";
           const auto writes = std::count_if(trace.events.begin(), trace.events.end(),
                                             [](const auto& event) { return event.write; });
-          std::printf("handoff %s %llu %llu %u %u %zu %u\n", name, env.tail_site,
+          std::printf("handoff %s %llu %llu %u %u %zu %u %u\n", name, env.tail_site,
                       env.handoff_target, env.calls, trace.current - env.supervisors,
-                      static_cast<std::size_t>(writes), env.supervisors);
+                      static_cast<std::size_t>(writes), env.supervisors, unsigned(env.return_matches));
           return;
         }
         ordinary = env.calls;
@@ -445,6 +457,7 @@ void Replay(const char* name, const char* path, u64 entry, Adapter adapter,
         std::printf("%s %u %llu %zu", name, env.calls, env.tail_target ? env.tail_site - entry + 1 : 0,
                     env.sites.size());
         for (auto site : env.sites) std::printf(" %llu", site - entry);
+        std::printf(" %u", unsigned(env.return_matches));
       }
     } catch (const char* why) {
       std::fprintf(stderr, "%s after %u calls: %s\n", name, env.calls, why);

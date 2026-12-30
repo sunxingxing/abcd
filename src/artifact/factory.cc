@@ -15,7 +15,8 @@
 
 namespace abcd::artifact {
 namespace {
-template <class Policy, auto DefineFunction, auto DefineChecked, auto DefineReturnView, class Linkage>
+template <class Policy, auto DefineFunction, auto DefineChecked, auto DefineReturnView,
+          auto DefineOpenReturnObserver, class Linkage>
 class NativeBackend final : public Backend {
  public:
   NativeBackend(const Image& image, Description description,
@@ -58,6 +59,10 @@ class NativeBackend final : public Backend {
         })) return {};
     return DefineReturnView(use.target, reg, use.stride, use.members, use.displacement, use.prefix,
                             use.slice_strides, use.pointees);
+  }
+  std::string RenderOpenReturnObserver() const override {
+    if (!target_.roles.Valid()) return {};
+    return DefineOpenReturnObserver(Policy::EnvironmentReturn(target_.roles), target_.roles.link);
   }
   std::optional<CheckedSource> RenderEnvironmentReturn(
       std::size_t index, std::size_t instructions) const override {
@@ -215,7 +220,7 @@ class ElfFactory final : public FrontendFactory {
     };
     const Linkage linkage{object, stub_decoder ? *stub_decoder : target.decode, signed_slots};
     const NativeBackend<abi::Aapcs64, arm64::DefineFunction, arm64::DefineChecked,
-                        arm64::DefineReturnView, Linkage> backend(
+                        arm64::DefineReturnView, arm64::DefineOpenReturnObserver, Linkage> backend(
         object.image,
         {Format(), "arm64",
          object.code_windows.empty() ? "sized_function_symbols"

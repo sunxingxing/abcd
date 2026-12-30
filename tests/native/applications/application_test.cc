@@ -701,6 +701,11 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
     Require(dispatch.at("chain").at("continues") == "redirect_to_verified_exact_entry" &&
             dispatch.at("chain").at("miss") == "handoff_before_unmatched_entry" &&
             dispatch.at("chain").at("termination") == "unproved", "wrong redirect scope");
+    const auto& observation = dispatch.at("chain").at("return_observation");
+    Require(observation.at("entry") == "observe_open_chain" &&
+            observation.at("scope") == "single_execution" &&
+            observation.at("sample") == "before_host_return_to" &&
+            observation.at("strict_proof") == false, "wrong return observation scope");
     const auto& chain = dispatch.at("chain").at("tail_chain");
     Require(chain.at("entry") == "open_tail_chain" &&
             chain.at("requires") == "observer_only_tail_transfer" &&
@@ -835,8 +840,10 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
                     "ull;\n  if (env.mode == Trial::kRedirect) {\n"
                     "    if (!dispatch(s, env, address)) throw \"missing adapter entry\";\n"
                     "    return;\n  }\n"
-                    "  const auto result = env.continuation ? open_tail_chain(s, env, address)\n"
-                    "                                       : open_chain(s, env, address);\n"
+                    "  const auto observation = env.continuation ? observe_open_chain<true>(s, env, address)\n"
+                    "                                            : observe_open_chain<false>(s, env, address);\n"
+                    "  if (observation.matches_entry != env.return_matches) throw \"wrong return observation\";\n"
+                    "  const auto result = observation.chain;\n"
                     "  const auto expected = env.tail_target ? OpenChainEnd::Tail :\n"
                     "      (env.mode == Trial::kStop || env.mode == Trial::kReenter) ? OpenChainEnd::Stopped : OpenChainEnd::Returned;\n"
                     "  const auto target = expected == OpenChainEnd::Stopped ? 0 : env.tail_target.value_or(env.finish);\n"
@@ -1054,9 +1061,9 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
     while (results >> symbol) {
       if (symbol == "handoff") {
         std::uint64_t pc, target;
-        unsigned requests, accesses, stores, supervisors;
-        Require(bool(results >> symbol >> pc >> target >> requests >> accesses >> stores >> supervisors) &&
-                stores <= accesses, "invalid handoff");
+        unsigned requests, accesses, stores, supervisors, matched;
+        Require(bool(results >> symbol >> pc >> target >> requests >> accesses >> stores >> supervisors >> matched) &&
+                matched <= 1 && stores <= accesses, "invalid handoff");
         const auto expected_edge = pending_handoffs.find(symbol);
         Require(expected_edge != pending_handoffs.end() && expected_edge->second == std::pair{pc, target},
                 "unexpected handoff " + symbol);
@@ -1064,7 +1071,8 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
         handoffs.push_back({{"caller", symbol}, {"pc", pc}, {"target", target},
                             {"callee", adapter_entries.at(target)->at("symbol")},
                             {"successor_calls", requests}, {"successor_access_events", accesses},
-                            {"successor_store_events", stores}, {"supervisor_events", supervisors}});
+                            {"successor_store_events", stores}, {"supervisor_events", supervisors},
+                            {"return_matches_entry", matched != 0}});
         continue;
       }
       Require(bool(results >> calls >> tail >> count), "truncated trace " + symbol);
@@ -1084,6 +1092,8 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
         check_site(offset, false);
       }
       if (tail) check_site(tail - 1, true);
+      unsigned matched;
+      Require(bool(results >> matched) && matched <= 1 && (!tail || !matched), "invalid return witness");
       unsigned trials;
       Require(bool(results >> trials) && trials == calls + (tail != 0), "missing completion trials");
       unsigned faults, writes, seconds, denials, redirects;
@@ -1140,6 +1150,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
       module_sites += observed.size();
       reentries += redirects;
       record["boundary_trace"] = {{"qemu_matched", true}, {"guest_edges_matched", true},
+                                  {"return_matches_entry", matched != 0},
                                   {"vector_denials", denials},
                                   {"guest_memory_prefixes", faults},
                                   {"guest_vector_states", faults},
