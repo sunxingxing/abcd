@@ -796,7 +796,7 @@ struct CallFrame {
   }
   void RestoreContinuations() {
     if (!terminal_calls) return;
-    for (const auto site : flow.calls) flow.graph[site].completion = {};
+    for (const auto site : flow.calls) flow.graph[site].ordinary_call_no_return = false;
     terminal_calls = false;
   }
   bool forwards_writer = false;
@@ -2352,7 +2352,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     const bool sealed_target = point.independent_target && caller.flow.BoundRegisterCall(point);
     if ((!op.PlainDirectCall() && !sealed_target) || fn.exceptions ||
         fn.fragmented_instructions || exits.environment_transfer || exits.other_exit ||
-        caller.effects.return_checks || contract.MayReturnNormally())
+        caller.effects.return_checks || contract.MayReturnNormally() ||
+        (op.op == Op::kCall && !may_prune(caller)))
       return false;
     // A private stack spill before a fault remains a real write. It
     // cannot reach the caller frame at a verified call boundary.
@@ -2360,8 +2361,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     caller.effects.private_writes &= contract.Proves(ir::CallGuarantee::kPreservesCallerFrame);
     caller.effects.callee_preserved_writes = UINT32_MAX;
     if (op.op == Op::kCall) {
-      if (!may_prune(caller)) return false;
-      caller.flow.graph[site].completion.Establish(ir::CallGuarantee::kNoNormalReturn);
+      caller.flow.graph[site].ordinary_call_no_return = true;
       caller.terminal_calls = true;
     } else {
       caller.forwards_abrupt = true;

@@ -55,7 +55,7 @@ inline std::optional<MachineCall> ProjectCall(const Point& point, std::size_t in
   return MachineCall{{index, point.Word(index) * 4},
                      TransferOperands{op}.TargetKind(),
                      op.op == Op::kTailCall ? ir::CallTransfer::kTail : ir::CallTransfer::kOrdinary,
-                     {op}, {{op, false}, {op, true}, ir::Completion::kUnknown}, point.completion};
+                     {op}, {{op, false}, {op, true}, ir::Completion::kUnknown}, point.InvocationCompletion()};
 }
 std::optional<MachineCall> ProjectCall(const Point&&, std::size_t) = delete;
 

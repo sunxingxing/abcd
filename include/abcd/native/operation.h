@@ -1153,14 +1153,17 @@ struct Point {
     return op.op == Op::kCall && op.register_target && !op.symbolic_pc &&
            !op.relocated_call && !op.AuthenticatesTarget() && !op.TransformsLink();
   }
-  // Owned by the closed projection. Keep the original BL and its link
-  // write, even when the callee has no normal completion.
+  // The closed projection prunes an ordinary call's continuation. It
+  // supplies no completion facts for a replacement tail or a non-call.
+  ir::CallContract InvocationCompletion() const {
+    ir::CallContract facts;
+    if (ordinary_call_no_return && operation && operation->op == Op::kCall)
+      facts.Establish(ir::CallGuarantee::kNoNormalReturn);
+    return facts;
+  }
   ir::NormalPath NormalControl() const {
-    const auto op = operation->op;
-    // Only an ordinary invocation can lose its local continuation.
-    // Tail transfers and non-call rewrites own their own control shape.
-    if (op == Op::kCall && !completion.MayReturnNormally()) return ir::NormalPath::kTerminal;
-    return LocalPath(op);
+    if (!InvocationCompletion().MayReturnNormally()) return ir::NormalPath::kTerminal;
+    return LocalPath(operation->op);
   }
   // Use dense projection indices. Keep edge occurrences distinct even
   // when both arms meet immediately. Consumers validate their own domain.
@@ -1175,7 +1178,7 @@ struct Point {
   // The sealed SSA target does not assume register preservation across
   // any normal resumption. Entry binding is a separate obligation.
   bool independent_target = false;
-  ir::CallContract completion{};
+  bool ordinary_call_no_return = false;
   std::size_t leader = 0;
   // Physical word index for compacted runs. Dense graphs use their index.
   std::size_t original_word = 0;

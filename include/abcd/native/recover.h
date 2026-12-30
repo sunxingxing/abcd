@@ -716,7 +716,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       return Policy::Transfer(op, target.roles, state, &effects.private_writes,
                               target.data_order, index, base, false, range, link_site,
                               &effects.preserved_writes, effects.return_checks, external_writer,
-                              flow.graph[i].completion, check_preservation_at_exit);
+                              flow.graph[i].InvocationCompletion(), check_preservation_at_exit);
     };
     if (writer) {
       // Only exact pre-clobber addresses can establish a definite store.

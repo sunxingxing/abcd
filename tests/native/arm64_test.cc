@@ -593,17 +593,24 @@ void CallViews() {
   CHECK(ordinary.Saturated());
   {
     auto revised = point;
-    revised.completion.Establish(ir::CallGuarantee::kNoNormalReturn);
+    revised.ordinary_call_no_return = true;
     CHECK(revised.NormalControl() == ir::NormalPath::kTerminal);
     CHECK(!native::ProjectCall(revised, 2)->HasLocalContinuation());
-    revised.completion.Revoke(ir::CallGuarantee::kNoNormalReturn);
+    revised.ordinary_call_no_return = false;
     CHECK(revised.NormalControl() == ir::NormalPath::kFallthrough);
     CHECK(native::ProjectCall(revised, 2)->HasLocalContinuation());
-    revised.completion.Establish(ir::CallGuarantee::kNoNormalReturn);
+    revised.ordinary_call_no_return = true;
+    // The old proof belonged to an ordinary invocation. A replacement
+    // tail may forward a result even though it has no local successor.
+    revised.operation->op = Op::kTailCall;
+    const auto forwarded = native::ProjectCall(revised, 2);
+    CHECK(forwarded && forwarded->completion.Opaque());
+    CHECK(forwarded->PossibleRoute(ir::CallOutcome::kNormal) == ir::CallRoute::kForward);
+    CHECK(!forwarded->HasLocalContinuation() && revised.NormalControl() == ir::NormalPath::kTerminal);
     // A call-only proof cannot erase either occurrence after a rewrite.
     revised.operation = native::Operation{Op::kZero};
     revised.target = 3;
-    CHECK(!native::ProjectCall(revised, 2));
+    CHECK(!native::ProjectCall(revised, 2) && revised.InvocationCompletion().Opaque());
     unsigned edges = 0;
     revised.VisitNormalSuccessors(2, [&](unsigned ordinal, ir::FlowEdgeKind kind, std::size_t target) {
       CHECK(ordinal == edges++ && target == 3);
