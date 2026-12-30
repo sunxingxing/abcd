@@ -48,33 +48,37 @@ inline bool MatchesAtomicUpdate(std::uint32_t word, const native::Operation& op)
                                      : (release ? kRelease : kPlain));
 }
 
-// Scalar LDAR/STLR and LDXR/STXR families. Pair transfers and
-// unprivileged variants require different fault and permission contracts.
-inline bool SynchronizedScalar(const native::Operation& op) {
+// Scalar LDAR/STLR and ordinary single/pair exclusive accesses.
+// Unprivileged transfers require a separate permission contract.
+inline bool SynchronizedTransfer(const native::Operation& op) {
   const auto& m = op.memory;
   const bool load = op.op == native::Op::kLoad;
   if ((!load && op.op != native::Op::kStore) || !op.GeneralData() ||
-      m.pair || m.combined_pair || m.mode != native::AddressMode::kOffset ||
+      m.combined_pair || m.mode != native::AddressMode::kOffset ||
       m.layout != native::StructureLayout::kNone || m.Authenticated() ||
       m.write_check != ir::WriteCheck::kNone || m.unprivileged_request ||
       m.non_temporal || m.register_post_index || m.discard_result || m.sign ||
       op.displacement || op.left_extension.width || op.right_extension.width ||
       op.element_bits || op.flags || op.left > 31 || op.dst > 31 ||
       m.stack != (op.left == kRegisters.zero)) return false;
+  if (m.pair && (!m.exclusive || (m.bits != 32 && m.bits != 64) ||
+                 m.second > 31 || (load && op.dst == m.second))) return false;
   return (m.exclusive && m.order == native::MemoryOrder::kPlain) ||
          m.order == (load ? native::MemoryOrder::kAcquire : native::MemoryOrder::kRelease);
 }
 
 inline bool MatchesSynchronizedAccess(std::uint32_t word, const native::Operation& op) {
-  if (!SynchronizedScalar(op)) return false;
+  if (!SynchronizedTransfer(op)) return false;
   const auto& m = op.memory;
   const bool load = op.op == native::Op::kLoad;
   const unsigned size = word >> 30;
   const unsigned status = op.ConditionalStore() ? m.status : kRegisters.zero;
   if (m.bits != (8u << size) || op.bits != (size == 3 ? 64u : 32u) || status > 31 ||
-      (op.ConditionalStore() && (status == op.dst || (!m.stack && status == op.left))))
+      (op.ConditionalStore() && (status == op.dst || (m.pair && status == m.second) ||
+                                 (!m.stack && status == op.left))))
     return false;
-  return word == ((size << 30) | 0x08007c00u | (m.exclusive ? 0 : 1u << 23) |
+  const unsigned form = m.pair ? 0x08200000u | (m.second << 10) : 0x08007c00u;
+  return word == ((size << 30) | form | (m.exclusive ? 0 : 1u << 23) |
                   (load ? 1u << 22 : 0) | (status << 16) |
                   (m.order == native::MemoryOrder::kPlain ? 0 : 1u << 15) |
                   (op.left << 5) | op.dst);
@@ -450,11 +454,11 @@ class OpenMemoryOrder {
   explicit OpenMemoryOrder(const native::Operation& op) : op_(op) {}
   static bool Supports(const native::Operation& op) {
     return op.PlainDataTransfer() || op.PlainLiteralLoad() || PlainStructure(op) ||
-           SynchronizedScalar(op) || ScalarAtomicUpdate(op);
+           SynchronizedTransfer(op) || ScalarAtomicUpdate(op);
   }
 
   void Site(std::uint64_t pc, unsigned count) {
-    if (pc_ || issued_ || next_ || count != Count()) valid_ = false;
+    if (pc_ || issued_ || next_ || count != op_.TransferSequence().count) valid_ = false;
     pc_ = pc;
   }
   bool At(std::uint64_t pc) const { return valid_ && pc_ == pc; }
@@ -481,12 +485,17 @@ class OpenMemoryOrder {
         issued_ || op_.memory.layout != native::StructureLayout::kNone ||
         !Supports(op_) || load != op_.ReadsMemory() ||
         protocol.order != op_.memory.order || protocol.exclusive != op_.memory.exclusive ||
+        protocol.exclusive_pair != (pair && protocol.exclusive) ||
         bits != op_.memory.bits || pair != op_.memory.pair || (!load && next_ != Count())) {
       valid_ = false;
       return;
     }
     issued_ = true;
-    const auto witness = native::VerifyMemoryRequest(op_, load, Count(), bits / 8, protocol);
+    // Count() describes register occurrences. Request shape follows the
+    // emitted primitive, independently checked against the lifted effects.
+    const bool combined = protocol.exclusive_pair && !load;
+    const auto witness = native::VerifyMemoryRequest(op_, load, combined ? 1 : Count(),
+                                                     (bits / 8) * (combined ? 2 : 1), protocol);
     if (witness == native::MemoryWitness::kMismatch) valid_ = false;
     ordered_ = witness == native::MemoryWitness::kOrdered;
     SkipDiscarded();

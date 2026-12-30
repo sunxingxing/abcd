@@ -2573,7 +2573,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     if (atomic)
       witness->IssueAtomic(op.left, access.action, op.right, access.bits, memory.order);
     else
-      witness->Issue(load, access.bits, access.pair, {memory.order, memory.exclusive});
+      witness->Issue(load, access.bits, access.pair,
+                     {memory.order, memory.exclusive, false, memory.exclusive && access.pair});
   }
   auto assign = [&](unsigned id, string value, unsigned half = 0) {
     if ((op.GeneralData() && id == kRegisters.zero) || (binding && binding->discard_result) ||

@@ -29,10 +29,14 @@ struct TransferProtocol {
   // Opt in only for an indivisible, unconditional read-modify-write.
   // The frontend still proves the action, operands and publication order.
   bool atomic_update = false;
+  // Two load steps publish together. A conditional pair store issues
+  // one full-width request and produces one success status.
+  bool exclusive_pair = false;
 
   constexpr bool Matches(const MemoryEffect& m) const {
     if (m.atomic_update != atomic_update || m.order != order || m.exclusive != exclusive)
       return false;
+    if (exclusive_pair && (!exclusive || atomic_update)) return false;
     if (atomic_update)
       return !exclusive && !m.conditional && m.Reads() && m.reads == m.writes &&
              m.sequence.count == 1 && (order == Ordering::kPlain || order == Ordering::kAcquire ||
@@ -40,7 +44,7 @@ struct TransferProtocol {
     if (m.Reads() == m.Writes() ||
         m.conditional != (exclusive && m.Writes())) return false;
     if (!exclusive && order == Ordering::kPlain) return true;
-    if (m.sequence.count != 1) return false;
+    if (m.sequence.count != (exclusive_pair && m.Reads() ? 2u : 1u)) return false;
     return order == Ordering::kPlain ||
            order == (m.Reads() ? Ordering::kAcquire : Ordering::kRelease);
   }

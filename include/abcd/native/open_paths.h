@@ -13,6 +13,10 @@ namespace abcd::native {
 enum class MemoryWitness { kMismatch, kNormalOnly, kOrdered };
 inline MemoryWitness VerifyMemoryRequest(const Operation& op, bool load, unsigned count,
                                          unsigned step_bytes, ir::TransferProtocol protocol = {}) {
+  // A doubleword scalar and a pair of words can have identical fault
+  // footprints. Check the operand shape before projecting memory effects.
+  if (protocol.exclusive_pair != (op.memory.exclusive && op.memory.pair))
+    return MemoryWitness::kMismatch;
   const auto effects = NativePhase::ProjectBoth(op);
   if (effects.abrupt != ir::Completion::kMayFault) return MemoryWitness::kMismatch;
   const auto& memory = effects.before_abrupt.memory;

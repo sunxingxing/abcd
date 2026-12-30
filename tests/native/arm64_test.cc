@@ -2282,6 +2282,46 @@ void TestOpenControlReplay() {
         CHECK(!missing.Complete(op));
       }
     }
+    // A pair consumes two slots but only the conditional store combines
+    // their fault boundary. The monitor protocol must be explicit.
+    for (unsigned size : {2u, 3u})
+      for (bool load : {false, true})
+        for (bool ordered : {false, true})
+          for (unsigned second : {2u, 31u}) {
+            const auto word = (size << 30) | 0x08200020u | (second << 10) |
+                              (load ? 0x005f0000u : 4u << 16) | (ordered ? 0x8000u : 0u);
+            const auto op = decode(word);
+            CHECK(arm64::MatchesStateStep(word, op) && OpenMemoryOrder::Supports(op));
+            for (unsigned bit = 0; bit < 32; ++bit)
+              CHECK(!arm64::MatchesStateStep(word ^ (1u << bit), op));
+            const auto bits = 8u << size;
+            const ir::TransferProtocol protocol{op.memory.order, true, false, true};
+            CHECK(native::VerifyMemoryRequest(op, load, load ? 1 : 2, load ? bits / 4 : bits / 8,
+                                              protocol) == MemoryWitness::kMismatch);
+            auto emit = [&](bool wrong_site, bool reverse, bool omit_pair) {
+              OpenMemoryOrder witness(op);
+              witness.Site(8, (load != wrong_site) ? 2 : 1);
+              if (!load) {
+                witness.StoreInput(reverse ? second : 0);
+                witness.StoreInput(reverse ? 0 : second);
+              }
+              auto request = protocol;
+              request.exclusive_pair = !omit_pair;
+              witness.Issue(load, bits, true, request);
+              if (load) {
+                witness.Publish(reverse ? 1 : 0, 0);
+                if (second != 31) witness.Publish(1, second);
+              } else {
+                CHECK(!witness.Complete(op));
+                witness.PublishStatus(4);
+              }
+              return witness.Ordered();
+            };
+            CHECK(emit(false, false, false));
+            CHECK(!emit(true, false, false));
+            CHECK(!emit(false, true, false));
+            CHECK(!emit(false, false, true));
+          }
     const auto lse = *arm64::SelectDecoder("arm64+lse");
     for (unsigned action = 0; action <= 8; ++action)
       for (unsigned size = 0; size < 4; ++size)
@@ -2313,7 +2353,14 @@ void TestOpenControlReplay() {
             op.memory.action = native::AtomicAction::kCompareExchange;
             CHECK(!arm64::MatchesStateStep(word, op) && !OpenMemoryOrder::Supports(op));
           }
+    // One 64-bit exclusive store and two 32-bit slots have the same
+    // total byte count. Neither can witness the other's protocol.
     const auto conditional = decode(0xc804fc20u);
+    const auto pair_store = decode(0x88248820u);
+    CHECK(native::VerifyMemoryRequest(conditional, false, 1, 8,
+          {native::MemoryOrder::kRelease, true, false, true}) == MemoryWitness::kMismatch);
+    CHECK(native::VerifyMemoryRequest(pair_store, false, 1, 8,
+          {native::MemoryOrder::kRelease, true}) == MemoryWitness::kMismatch);
     for (unsigned id : {0u, 4u, 31u}) {
       OpenMemoryOrder bad(conditional);
       bad.StoreInput(0);

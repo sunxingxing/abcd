@@ -753,6 +753,147 @@ int main() {
   RunChecked({"./monitor-host"});
 }
 
+void PairMonitorEvents(const string& cli, const string& compiler) {
+  for (bool big : {false, true}) {
+    const string name = big ? "monitor_be" : "monitor_le";
+    Assemble(name, Function("probe", "ldaxp x0,x2,[x1]\nblr x3\nstlxp w4,x2,x0,[x1]\nmov x30,x5\nret"), big);
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name + ".so"});
+    const auto entries = Export(cli, name + ".so", name, 3);
+    const auto& row = entries.at(0);
+    const auto& boundary = row.at("semantic_verification").at("call_boundary");
+    Require(boundary.contains("terminal_fault_relation") &&
+            boundary.at("local_exits").at("monitor_steps") == 2 &&
+            boundary.at("local_exits").at("ordered_accesses") == 2 &&
+            boundary.at("local_exits").at("ordered_fault_steps") == 3, boundary.dump());
+    const auto body = Read(fs::path(name) / row.at("open_adapter").at("path").get<string>());
+    const string suffix = big ? "_be" : "_le";
+    Write(name + ".cc", "using u64 = unsigned long long; using u32 = unsigned;\n"
+          "constexpr u64 base = 0x100000000ull + " + row.at("va").dump() + "ull;\n" + R"(
+#include <array>
+#include <iostream>
+struct State {
+  u64 x0=90,x1=16,x2=91,x3=64,x4=99,x5=80,x30=0;
+  std::array<u64,2> memory{11,22};
+  unsigned mode=0;
+  bool reserved=false;
+  template<unsigned bits> auto load_exclusive_pair_acquire)" + suffix + R"((u64 address,bool stack,bool) {
+    if (bits!=64 || address!=16 || stack || reserved) throw 1;
+    const auto first=memory[0];
+    if (mode==2) throw 12; // Second read fails before either register is published.
+    reserved=true;
+    return std::array<u64,2>{first,memory[1]};
+  }
+  template<unsigned bits> unsigned store_exclusive_pair_release)" + suffix + R"((u64 address,u64 a,u64 b,bool stack,bool) {
+    if (bits!=64 || address!=16 || stack || a!=24 || b!=12 || x4!=99) throw 2;
+    if (mode==3) throw 13;
+    const bool success=reserved;
+    reserved=false;
+    if (success) memory={a,b};
+    return !success;
+  }
+};
+struct Env {
+  unsigned sites=0,calls=0;
+  bool returned=false;
+  u64 image_load_bias() { return 0x100000000ull; }
+  void observe_memory_site(u64 pc,unsigned count) {
+    if (sites>=2 || pc!=base+8*sites || count!=2-sites) throw 3;
+    ++sites;
+  }
+  bool call(State& s,u64 pc,u64 target) {
+    if (pc!=base+4 || target!=64 || s.x30!=base+8 || !s.reserved ||
+        s.x0!=11 || s.x2!=22 || ++calls!=1) throw 4;
+    s.x0+=1;
+    s.x2+=2;
+    if (s.mode==1) { s.reserved=false; s.memory={33,44}; }
+    return true;
+  }
+  void return_to(State&,u64 pc) {
+    if (pc!=80) throw 5;
+    returned=true;
+  }
+};
+void run(State& s,Env& env) {
+)" + body + R"(
+}
+int main() {
+  for (unsigned mode=0; mode<4; ++mode) {
+    State s;
+    Env env;
+    s.mode=mode;
+    try {
+      run(s,env);
+      if (mode>1 || !env.returned || env.sites!=2 || s.x4!=mode || s.reserved ||
+          s.memory[0]!=(mode ? 33u : 24u) || s.memory[1]!=(mode ? 44u : 12u)) return 1;
+      for (auto value : {s.x0,s.x2,s.x4,s.memory[0],s.memory[1]})
+        for (unsigned i=0; i<8; ++i) std::cout.put(char(value >> (8*i)));
+    } catch (int code) {
+      if (mode<2 || code!=int(10+mode) || env.returned || s.x4!=99 ||
+          s.memory[0]!=11 || s.memory[1]!=22 || env.sites!=mode-1 || env.calls!=mode-2 ||
+          s.x0!=(mode==2 ? 90u : 12u) || s.x2!=(mode==2 ? 91u : 24u)) return 2;
+    }
+  }
+}
+)");
+    RunChecked({"ccache", compiler, "-std=c++20", "-c", name + ".cc", "-o", name + "-host.o"});
+    RunChecked({compiler, name + "-host.o", "-o", name + "-host"});
+    const auto host = RunChecked({"./" + name + "-host"});
+    const string emulator = big ? "qemu-aarch64_be" : "qemu-aarch64";
+    if (!cli_fixture::Available(emulator.c_str())) {
+      std::cout << "pair monitor guest skipped: missing " << emulator << '\n';
+      continue;
+    }
+    // Link the same probe object into the guest. The callback either
+    // preserves the reservation or clears it and replaces both words.
+    Assemble("driver", R"(
+.text
+.global _start
+_start:
+  ldr x7,[sp]
+  sub x7,x7,#1
+  sub sp,sp,#64
+  mov x1,sp
+  mov x0,#11
+  mov x2,#22
+  stp x0,x2,[x1]
+  adr x3,callback
+  adr x5,done
+  b probe
+callback:
+  add x0,x0,#1
+  add x2,x2,#2
+  cbz x7,1f
+  clrex
+  mov x8,#33
+  mov x9,#44
+  stp x8,x9,[x1]
+1:
+  ret
+done:
+  ldp x8,x9,[x1]
+  stp x0,x2,[sp,#16]
+  stp x4,x8,[sp,#32]
+  str x9,[sp,#48]
+  mov x0,#1
+  add x1,sp,#16
+  mov x2,#40
+  mov x8,#64
+  svc #0
+  mov x0,#0
+  mov x8,#93
+  svc #0
+)", big);
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "driver.o", name + ".o", "-o", "guest"});
+    auto guest = RunChecked({emulator, "./guest"}) + RunChecked({emulator, "./guest", "clear"});
+    Require(guest.size() == 80, "incomplete pair monitor observations");
+    if (big)
+      for (unsigned i = 0; i < guest.size(); i += 8)
+        std::reverse(guest.begin() + i, guest.begin() + i + 8);
+    Require(guest == host, "pair monitor register or memory disagreement");
+    std::cout << emulator << " pair monitor matched both outcomes\n";
+  }
+}
+
 void RebasedEvents(const string& cli, const string& compiler) {
   Assemble("slide", Function("probe", ".inst 0xd503245f\nadr x4,1f\nadrp x5,1f\n"
                                       "ldr x6,1f\nbl helper\nblr x30\nret") +
@@ -6535,6 +6676,7 @@ int main(int argc, char** argv) try {
   AtomicEvents(cli, argv[2]);
   PackedWordEvents(cli, argv[2]);
   FloatingEvents(cli, argv[2], argv[3]);
+  PairMonitorEvents(cli, argv[2]);
   MonitorEvents(cli, argv[2], argv[3]);
   MappingRequests(cli);
   ForwardedMappings(cli, argv[2]);
