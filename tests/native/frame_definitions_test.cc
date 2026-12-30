@@ -194,6 +194,19 @@ void CheckOverlaps(std::pmr::memory_resource& resource) {
 void CheckPhiOrigins() {
   using abcd::ir::PhiOrigin;
   using abcd::ir::PhiRow;
+  // No arena allocation for an absent, unknown or concrete leaf. A
+  // cyclic unary dependency must still enter the component solver.
+  constexpr std::array<PhiRow, 4> leaves{{{}, {0, 1}, {1, 1}, {2, 1}}};
+  constexpr std::array<PhiOrigin, 3> sources{{{}, {0}, {17}}};
+  abcd::graph::PhiOriginSearch direct(abcd::graph::PhiOriginTable{leaves, sources},
+                                      std::pmr::null_memory_resource());
+  for (auto id : {0u, 1u, 2u, 3u, 2u})
+    Check(direct({UINT32_MAX, id}) == (id < 2 ? UINT32_MAX : id == 2 ? 0u : 17u));
+  constexpr std::array<PhiRow, 4> unary{{{0, 1}, {1, 1}, {2, 1}, {3, 1}}};
+  constexpr std::array<PhiOrigin, 4> chain{{{UINT32_MAX, 1}, {UINT32_MAX, 0}, {UINT32_MAX, 3}, {17}}};
+  abcd::graph::UniquePhiOrigin linked(unary, chain);
+  for (auto id : {3u, 1u, 2u, 0u, 3u})
+    Check(linked({UINT32_MAX, id}) == (id < 2 ? UINT32_MAX : 17u));
   constexpr std::array<PhiRow, 3> rows{{{0, 2}, {2, 2}, {4, 2}}};
   constexpr std::array<PhiOrigin, 6> operands{{
       {0}, {17}, {}, {UINT32_MAX, 0}, {UINT32_MAX, 1}, {UINT32_MAX, 2}}};

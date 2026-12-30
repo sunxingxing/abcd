@@ -3610,41 +3610,42 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   bool indexed_entry = false;
   std::uint32_t seen_fields = 0;
   std::array<Id, 32> fixed_sites;
-  if (layout && !layout->reading_calls.empty()) {
-    // The first external operand of a block-zero Phi is the entry
-    // value. Every other unknown (including a call kill) is a veto.
-    // Keep this distinction local to reading, after web construction.
-    struct EntryOrigins {
-      std::span<const Value> info;
-      std::span<const Use> uses;
-      const RegisterProjection& flow;
-      std::span<const ScalarBinding> bindings;
-      unsigned zero_register;
-      auto size() const { return info.size(); }
-      ir::PhiRow Row(Id id) const {
-        const auto site = info[id].first;
-        if (info[id].count) return {site, info[id].count};
-        // Virtual single-input rows keep copy/Phi cycles in the same SCC
-        // search. Unknown writes and normal call observations have no row.
-        if (site == absent || uses.size() >= absent - site) return {};
-        const auto& op = *flow.graph[site].operation;
-        if (op.bits != 64 || !op.RegisterMove(zero_register)) return {};
-        return {static_cast<Id>(uses.size() + site), 1};
-      }
-      ir::PhiOrigin Input(Id ordinal) const {
-        if (ordinal >= uses.size()) {
-          const auto source = bindings[ordinal - uses.size()].right;
-          if (source > zero) return {absent, source};
-          return {};
-        }
-        const auto [source, consumer] = uses[ordinal];
-        if (source == unknown && info[consumer].entry_phi && ordinal == info[consumer].first)
-          return {consumer};
+  // The first external operand of a block-zero Phi is the entry
+  // value. Every other unknown (including a call kill) is a veto.
+  // Keep this distinction local to reading, after web construction.
+  struct EntryOrigins {
+    std::span<const Value> info;
+    std::span<const Use> uses;
+    const RegisterProjection& flow;
+    std::span<const ScalarBinding> bindings;
+    unsigned zero_register;
+    auto size() const { return info.size(); }
+    ir::PhiRow Row(Id id) const {
+      const auto site = info[id].first;
+      if (info[id].count) return {site, info[id].count};
+      // Virtual single-input rows keep copy/Phi cycles in the same SCC
+      // search. Unknown writes and normal call observations have no row.
+      if (site == absent || uses.size() >= absent - site) return {};
+      const auto& op = *flow.graph[site].operation;
+      if (op.bits != 64 || !op.RegisterMove(zero_register)) return {};
+      return {static_cast<Id>(uses.size() + site), 1};
+    }
+    ir::PhiOrigin Input(Id ordinal) const {
+      if (ordinal >= uses.size()) {
+        const auto source = bindings[ordinal - uses.size()].right;
         if (source > zero) return {absent, source};
         return {};
       }
-    };
-    graph::PhiOriginSearch entries(EntryOrigins{info, uses_, flow_, plan, roles_.zero}, &memory_);
+      const auto [source, consumer] = uses[ordinal];
+      if (source == unknown && info[consumer].entry_phi && ordinal == info[consumer].first)
+        return {consumer};
+      if (source > zero) return {absent, source};
+      return {};
+    }
+  };
+  std::optional<graph::PhiOriginSearch<EntryOrigins>> entry_search;
+  if (layout && !layout->reading_calls.empty()) {
+    auto& entries = entry_search.emplace(EntryOrigins{info, uses_, flow_, plan, roles_.zero}, &memory_);
     for (auto mask = candidates & convention.inputs; mask; mask &= mask - 1) {
       const auto id = entry[std::countr_zero(mask)];
       if (id) info[id].entry_phi = true;
@@ -3761,24 +3762,6 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (group.storage == Storage::kState) group.storage = Storage::kMirrored;
       plan[source].repeated_address |= plan[source].loaded_address;
       plan[source].loaded_address = true;
-    }
-    // Query sealed identities before scalar storage replaces the SSA ids.
-    // A matching origin links two caller observations, never a callee use.
-    if (origins) {
-      const auto bases = origins->entry_bases.reads | origins->entry_bases.writes;
-      if (bases) {
-        for (auto& input : snapshots) {
-          if (!flow_.graph[input.site].operation->register_target) continue;
-          const auto origin = entries({absent, input.definition});
-          if (origin == absent) continue;
-          for (auto mask = bases; mask; mask &= mask - 1) {
-            const auto reg = std::countr_zero(mask);
-            if (entry[reg] != origin) continue;
-            input.caller_base = reg + 1;
-            break;
-          }
-        }
-      }
     }
   }
   if (mirror_leaf || mode == JoinMode::kStateRegions) {
@@ -4425,7 +4408,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     // Compact into the consumed prefix of the arena storage. Only the
     // sealed rows outlive this solve, in the same site and operand order.
     auto next = snapshots.begin();
+    const auto bases = origins->entry_bases.reads | origins->entry_bases.writes;
     for (auto input : snapshots) {
+      const auto reaching = input.definition;
       // Only a single concrete writer across all sealed incoming edges
       // identifies an evaluation point. A shared web name is insufficient.
       if (info[input.definition].count) {
@@ -4448,6 +4433,23 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const auto& value = info[input.definition];
       if (value.count || value.first >= plan.size() || value.demand == Demand::kDead ||
           plan[value.first].destination != input.definition) continue;
+      // Only a surviving full-width copy can publish an entry base.
+      // Skip its virtual unary row, but keep the complete incoming Phi
+      // when a writer was selected through a join. Storage names below
+      // are not valid SSA identities.
+      if (bases && entry_search && flow_.graph[input.site].operation->register_target) {
+        const auto& op = *flow_.graph[value.first].operation;
+        const auto source = reaching == input.definition ? plan[value.first].right : reaching;
+        if (op.bits == 64 && op.RegisterMove(roles_.zero) && source > zero) {
+          const auto origin = (*entry_search)({absent, source});
+          for (auto mask = bases; origin != absent && mask; mask &= mask - 1) {
+            const auto reg = std::countr_zero(mask);
+            if (entry[reg] != origin) continue;
+            input.caller_base = reg + 1;
+            break;
+          }
+        }
+      }
       input.definition = value.first + 1;
       *next++ = input;
     }

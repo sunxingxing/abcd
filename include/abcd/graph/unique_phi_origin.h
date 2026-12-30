@@ -99,7 +99,17 @@ class PhiOriginSearch {
 
   Id operator()(ir::PhiOrigin origin) {
     if (origin.join == absent) return origin.definition;
-    if (nodes_.empty()) nodes_.resize(projection_.size());
+    if (nodes_.empty()) {
+      // A terminal row has no graph dependencies. Avoid allocating the
+      // dense traversal workspace until a query actually needs it.
+      const auto row = projection_.Row(origin.join);
+      if (!row.count) return absent;
+      if (row.count == 1) {
+        const auto input = projection_.Input(row.first);
+        if (input.join == absent) return input.definition;
+      }
+      nodes_.resize(projection_.size());
+    }
     if (nodes_[origin.join].number == absent) {
       Enter(origin.join);
       (void)VisitComponentTree(origin.join, [&](Id) { return Advance(); },
