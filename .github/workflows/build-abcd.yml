@@ -240,7 +240,7 @@ jobs:
           if not exist "build\abcd*.pgc" exit /b 1
           if exist build\pgort*.dll del build\pgort*.dll
           cmake -S . -B build -DABCD_PGO=USE || exit /b 1
-          cmake --build build --target abc_structure record_pipeline_test record_failure_json_test export_directory_test windows_allocator_test --parallel 3 || exit /b 1
+          cmake --build build --target abc_structure record_pipeline_test record_failure_json_test export_directory_test abcd_cli_test windows_allocator_test --parallel 3 || exit /b 1
           sccache --show-stats || exit /b 1
           sccache --stop-server
       - name: Verify and package Windows x64 executable

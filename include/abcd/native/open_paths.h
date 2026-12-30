@@ -219,11 +219,11 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
           // Only the final ordinary request can resume at the synthetic
           // boundary. Any other incoming edge still fails the bounds check.
           if (emitted_handoff && id + 1 == graph.size() && next == graph.size() &&
-              point.operation->op == Op::kCall && steps[id].boundary == kInvoke) {
-            result.range_bytes = steps[id].state == kReached ? graph.size() * 4 : 0;
+              point.operation->op == Op::kCall && steps[id].boundary == OpenStep::Boundary::kInvoke) {
+            result.range_bytes = steps[id].state == OpenStep::kReached ? graph.size() * 4 : 0;
             return;
           }
-          offer(next, steps[id].state == kLost);
+          offer(next, steps[id].state == OpenStep::kLost);
         });
       });
   // A lost predecessor never recovers, including a late loop backedge.

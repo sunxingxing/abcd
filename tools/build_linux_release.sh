@@ -80,7 +80,7 @@ LLVM_PROFILE_FILE="$work/profiles/%m.profraw" python3.11 tests/tools/release_pgo
 llvm-profdata merge -o build/abcd.profdata "$work"/profiles/*.profraw
 llvm-profdata show build/abcd.profdata
 cmake -S . -B build -DABCD_PGO=USE
-cmake --build build --target abc_structure abc_file_test record_pipeline_test record_failure_json_test export_directory_test --parallel 3
+cmake --build build --target abc_structure abc_file_test record_pipeline_test record_failure_json_test export_directory_test abcd_cli_test --parallel 3
 sccache --show-stats
 sccache --stop-server
 ctest --test-dir build --no-tests=error -R '^(abc_file|record_pipeline|record_failure_json|export_directory|abcd_cli)_test$' --output-on-failure
