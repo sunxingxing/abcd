@@ -33,6 +33,7 @@
 
 #include "abcd/analysis/creation_site_instructions.h"
 #include "abcd/corpus/detect.h"
+#include "abcd/abc/byte_reader.h"
 #include "abcd/source/global_reference.h"
 #include "abcd/source/record_module_context.h"
 #include "abcd/source/record_program.h"
@@ -348,6 +349,21 @@ struct RecordTiming {
   std::int64_t recovery_ns = 0;
 };
 
+// A capture can continue beyond one complete ABC. Never scan for embedded
+// magic. Select only an offset-zero dynamic header with its own extent.
+// DetectAbc still validates the checksum of precisely those bytes.
+void SelectAbcPayload(corpus::AbcFile& file) {
+  const auto bytes = file.Snapshot();
+  if (bytes.size() < 20) return;
+  abc::ByteReader reader(bytes.subspan(16, 4));
+  const auto length = std::get<std::uint32_t>(reader.ReadU32Le());
+  if (length >= bytes.size()) return;
+  const auto parsed = abc::ParseHeader(bytes.first(length), length);
+  const auto* header = std::get_if<abc::Header>(&parsed);
+  if (header && header->kind == abc::AbcKind::kDynamic)
+    (void)file.SelectSnapshotPrefix(length);
+}
+
 int ExportAbc(std::unique_ptr<corpus::AbcFile> owned, ExportClock::time_point started,
            std::filesystem::path output, SourceMode mode, source::SourceContract contract,
            const tools::ProcessLimit& limit, bool debug_artifacts, Shard shard,
@@ -356,6 +372,9 @@ int ExportAbc(std::unique_ptr<corpus::AbcFile> owned, ExportClock::time_point st
            abc::BundleDescriptor bundle_descriptor, const source::HostOperationBindings* host,
            ResultFormat format, bool require_complete) {
   const bool emit_source = mode == SourceMode::kValueTree;
+  const auto input_size = owned->Size();
+  if (!require_complete) SelectAbcPayload(*owned);
+  const auto trailing = input_size - owned->Size();
   const auto& file = *owned;
   const auto fingerprint = file.Fingerprint();
   const auto* hash = std::get_if<corpus::FileFingerprint>(&fingerprint);
@@ -372,6 +391,8 @@ int ExportAbc(std::unique_ptr<corpus::AbcFile> owned, ExportClock::time_point st
   const auto* header = std::get_if<abc::Header>(&parsed);
   if (!header || header->checksum != hash->adler32)
     return Fail(ExportError::kHeader);
+  if (trailing && format == ResultFormat::kText)
+    std::cerr << "abcd: excluded " << trailing << " bytes after the declared ABC payload\n";
   // Bind each record invocation to this input. The entry reports its actual
   // recovery result; the batch layer does not fabricate route refusals.
   auto identity = source::MakeRouteInputIdentity(*hash, *header);
@@ -610,8 +631,9 @@ int ExportAbc(std::unique_ptr<corpus::AbcFile> owned, ExportClock::time_point st
     // source_failure_domain instead of a result-variant index.
     manifest << "{\"schema\":2,\"view\":\""
              << (emit_source ? "declarations_with_value_source" : "declarations_only")
-             << "\",\"sha256\":\"" << Hex(hash->sha256)
-             << "\",\"packaging\":" << static_cast<unsigned>(*packaging)
+             << "\",\"sha256\":\"" << Hex(hash->sha256) << "\"";
+    if (trailing) manifest << ",\"trailing_bytes\":" << trailing;
+    manifest << ",\"packaging\":" << static_cast<unsigned>(*packaging)
              << ",\"source_contract\":\""
              << source::SourceContractName(identity.contract)
              << "\",\"source_route\":\""
@@ -1052,6 +1074,7 @@ int ExportAbc(std::unique_ptr<corpus::AbcFile> owned, ExportClock::time_point st
   auto report_fields = nlohmann::json{
       {"output", PathText(output)},
       {"counts", counts}, {"workers", workers}};
+  if (trailing) report_fields["trailing_bytes"] = trailing;
   if (format == ResultFormat::kJson) {
     report_fields["recovery"] = {{"selected", selected.size()}, {"complete", written},
         {"incomplete", incomplete}, {"approximate", approximate},
@@ -1231,8 +1254,10 @@ std::filesystem::path ArgPath(std::string_view value) {
 #endif
 }
 
-int InspectAbc(const corpus::AbcFile& file, const std::filesystem::path& input,
+int InspectAbc(corpus::AbcFile& file, const std::filesystem::path& input,
                ResultFormat format, const tools::ProcessLimit& limit) {
+  const auto input_size = file.Size();
+  SelectAbcPayload(file);
   const auto fingerprint = file.Fingerprint();
   const auto* hash = std::get_if<corpus::FileFingerprint>(&fingerprint);
   if (!hash) return Fail(ExportError::kHash);
@@ -1249,14 +1274,17 @@ int InspectAbc(const corpus::AbcFile& file, const std::filesystem::path& input,
   }
   const auto version = detection->version ? tools::FormatAbcVersion(*detection->version) : std::string{};
   if (format == ResultFormat::kJson) {
-    nlohmann::json report{{"input", PathText(input)}, {"kind", kind}, {"size_bytes", hash->size},
+    nlohmann::json report{{"input", PathText(input)}, {"kind", kind}, {"size_bytes", input_size},
         {"abc_version", version.empty() ? nlohmann::json(nullptr) : nlohmann::json(version)}};
+    if (input_size != hash->size) report["trailing_bytes"] = input_size - hash->size;
     tools::ReportProcessMemory(report, limit);
     std::cout << report.dump() << '\n';
   } else {
     WritePath(std::cout << "Input: ", input) << '\n' << "Kind: " << kind << '\n'
               << "ABC version: " << (version.empty() ? "unknown" : version) << '\n'
-              << "Size: " << hash->size << " bytes\n";
+              << "Size: " << input_size << " bytes\n";
+    if (input_size != hash->size)
+      std::cout << "Trailing bytes: " << input_size - hash->size << '\n';
   }
   return detection->kind == corpus::SampleKind::kInvalid ? EXIT_FAILURE : EXIT_SUCCESS;
 }

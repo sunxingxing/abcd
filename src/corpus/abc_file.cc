@@ -62,6 +62,7 @@ bool SameFileTimes(const struct stat& left, const struct stat& right) {
 // The published view never points at a mutable POSIX file: MAP_PRIVATE
 // alone cannot protect readers from truncation (SIGBUS).
 struct AbcFile::Storage {
+  std::size_t extent = 0;
   std::unique_ptr<std::uint8_t[]> heap;
   std::span<const std::uint8_t> bytes;
 #if defined(_WIN32)
@@ -148,6 +149,7 @@ std::optional<FileError> AbcFile::ValidateRegular() {
 }
 
 std::uint64_t AbcFile::Size() const {
+  if (snapshot_) return snapshot_->extent;
   return static_cast<std::uint64_t>(stamp_.st_size);
 }
 #else
@@ -218,6 +220,7 @@ std::optional<FileError> AbcFile::ValidateRegular() {
 }
 
 std::uint64_t AbcFile::Size() const {
+  if (snapshot_) return snapshot_->extent;
   return stamp_.size;
 }
 #endif
@@ -281,15 +284,23 @@ std::optional<FileError> AbcFile::PrepareSnapshot() {
     image->bytes = {image->heap.get(), size};
   }
   if (const auto error = CheckUnchanged()) return error;
+  image->extent = size;
   snapshot_ = std::move(image);
   return std::nullopt;
+}
+
+bool AbcFile::SelectSnapshotPrefix(std::size_t bytes) {
+  if (!snapshot_ || !bytes || bytes >= snapshot_->extent ||
+      snapshot_->extent != snapshot_->bytes.size()) return false;
+  snapshot_->extent = bytes;
+  return true;
 }
 
 bool AbcFile::IsMapped() const { return snapshot_ && !snapshot_->heap; }
 
 std::span<const std::uint8_t> AbcFile::Snapshot() const {
   if (!snapshot_) return {};
-  return snapshot_->bytes;
+  return snapshot_->bytes.first(snapshot_->extent);
 }
 
 std::span<const std::uint8_t> AbcFile::View(std::uint64_t offset, std::size_t length) const {

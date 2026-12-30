@@ -293,7 +293,9 @@ jobs:
     needs: architecture
     if: ${{ !inputs.windows_only && inputs.targets != 'linux' }}
     name: abcd-macos-arm64
-    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
+    # A hosted arm64 queue can expire before a runner starts. Keep the
+    # manual choice and use the other image on automatic-build retries.
+    runs-on: ${{ inputs.macos_runner || (github.run_attempt != '1' && 'macos-26') || 'macos-15' }}
     concurrency:
       group: build-abcd-${{ github.run_id }}${{ inputs.suffix }}-abcd-macos-arm64
       cancel-in-progress: false

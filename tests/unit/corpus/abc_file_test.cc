@@ -182,6 +182,13 @@ void SnapshotsEntireLargeFileOnce() {
   Check(file->View(UINT64_MAX, 1).empty());
   Check(image.size() == size && image.front() == 'a' && image.back() == 'z');
   Check(!file->PrepareSnapshot() && file->Snapshot().data() == image.data());
+  Check(!file->SelectSnapshotPrefix(0) && !file->SelectSnapshotPrefix(size + 1));
+  Check(file->SelectSnapshotPrefix(2));
+  Check(file->Size() == 2 && file->Snapshot().size() == 2 && file->View(1, 2).empty());
+  std::array<std::uint8_t, 1> byte{};
+  Check(file->ReadAt(2, byte) == FileError::kBounds && !file->CheckUnchanged());
+  Check(!file->SelectSnapshotPrefix(1) && !file->SelectSnapshotPrefix(3));
+  Check(std::get<FileFingerprint>(file->Fingerprint()).size == 2);
 }
 
 void SnapshotKeepsBytesAndRejectsChangedBackingFile() {

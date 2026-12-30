@@ -224,6 +224,22 @@ struct Suite {
     Require(Entries() == before, "inspect created files");
   }
 
+  void CapturedPayload() const {
+    auto payload = Read(fixture);
+    Write("capture.abc", payload + "unrelated");
+    const auto info = Report({"i", "--json", "capture.abc"});
+    Require(info.at("kind") == "dynamic" && info.at("trailing_bytes") == 9 &&
+            info.at("size_bytes") == payload.size() + 9, info.dump());
+    const auto result = Report({"d", "--json", "capture.abc", "-o", "bounded"});
+    Require(result.at("recovery") == recovery && result.at("trailing_bytes") == 9, result.dump());
+    Run({"d", "capture.abc", "--require-complete", "-o", "bounded-strict"}, 1);
+    payload.at(8) ^= 1;
+    Write("bad-checksum.abc", payload + "unrelated");
+    Run({"d", "bad-checksum.abc", "-o", "bad-payload"}, 1);
+    Write("short.abc", Read(fixture).substr(0, payload.size() - 1));
+    Run({"d", "short.abc", "-o", "short-payload"}, 1);
+  }
+
   void Damaged() const {
     const auto raw = Read(fixture.parent_path() / "terminal_close_return-O0.abc");
     const string guard("\xfb\x14\x12\x9b\xdd\x00\x60\x04", 8);
@@ -558,6 +574,7 @@ struct Suite {
     Shards();
     Collisions(baseline);
     Cache(manifest, baseline);
+    CapturedPayload();
     Write("invalid.abc", "invalid ABC");
     const auto invalid = Report({"inspect", "--json", "invalid.abc"}, 1);
     const auto alias = Report({"i", "--json", "invalid.abc"}, 1);
