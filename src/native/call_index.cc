@@ -182,6 +182,27 @@ bool IsOpenTableCall(const CallSummary& summary, const EntryStop& stop) {
   return binding && binding->ReadsTarget() && binding->address == ir::AddressProof::kUnknown;
 }
 
+// The prefix only nominates a register for a runtime guard. Do not turn
+// the original branch into a call edge or publish a return convention.
+std::optional<CallbackSite> BindJumpCallback(const CallSummary& summary, const Failure& failure,
+                                             std::span<const EntryStop> stops) {
+  if (!summary.decoded || !summary.calls.empty() || failure.stage != Stage::kControl ||
+      failure.reason != "unproven_register_target") return {};
+  std::optional<CallbackSite> result;
+  for (const auto& stop : stops) {
+    if (stop.offset != failure.offset) continue;
+    const auto* reg = std::get_if<RegisterDestination>(&stop.destination);
+    if (result || stop.kind != EntryStop::Kind::kJump || !reg || reg->authenticated ||
+        reg->frame != ExitFrame::kRestored || !reg->entry_register || reg->load) return {};
+    if (const auto& origin = failure.call_origin)
+      if (origin->target_register != reg->number || origin->entry_register != *reg->entry_register)
+        return {};
+    result = CallbackSite{{}, *reg->entry_register, CallbackSite::Scope::kPrefix,
+                          {stop.offset, reg->number, true}};
+  }
+  return result;
+}
+
 std::optional<CallbackSite> BindCallbackSite(const CallSummary& summary, const Failure& failure,
                                              std::span<const EntryStop> stops,
                                              std::optional<FrameCallbackCandidate> frame_candidate) {
@@ -227,7 +248,7 @@ std::optional<CallbackSite> BindCallbackSite(const CallSummary& summary, const F
     if (scope == Scope::kNormal && call.target_input && !call.input_requires_preservation &&
         !summary.open_control && !summary.incomplete_continuation)
       scope = Scope::kBeforeResumption;
-    site = CallbackSite{i, *slot, scope, {call.offset, *call.target_register}};
+    site = CallbackSite{i, *slot, scope, {call.offset, *call.target_register, call.tail}};
   }
   return site;
 }

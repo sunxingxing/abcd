@@ -1157,6 +1157,9 @@ void ReplayTable(const Tools& tools, bool big, const string& output,
        << "void split_table(State& s) {\n"
        << cli_fixture::Read(fs::path(output) / rows.at("split_jump").at("guarded_dispatch")
                             .at("path").get<string>()) << "\n}\n"
+       << "void jump_input(State& s) {\n"
+       << cli_fixture::Read(fs::path(output) / rows.at("jump_input").at("guarded_dispatch")
+                            .at("path").get<string>()) << "\n}\n"
        << "void tail_table(State& s) {\n"
        << cli_fixture::Read(fs::path(output) / rows.at("jump_table").at("guarded_dispatch")
                             .at("path").get<string>()) << "\n}\n"
@@ -1175,6 +1178,23 @@ void ReplayTable(const Tools& tools, bool big, const string& output,
        << R"cpp(
 int main() {
   static State s;
+  // A valid function elsewhere in the image is still outside this guard.
+  for (u64 address : {first, second, u64{7}}) {
+    s.x0 = 16;
+    s.x2 = address;
+    s.x9 = 0;
+    s.sp = 128;
+    s.x30 = 30;
+    s.write<32, big>(16, 10, false, true);
+    s.accesses = 0;
+    jump_input(s);
+    if (s.x9 != address || s.x2 != address || s.x30 != 30 || s.sp != 128) return 81;
+    if (address == first) {
+      if (s.stop != ~0u || s.x0 != 10) return 82;
+    } else if (s.stop != 4 || s.x0 != 16 || s.accesses) return 83;
+    s.stop = ~0u;
+    s.accesses = 0;
+  }
   // Replace a single slot between invocations. Internal and unknown
   // destinations must stop at BR with the original link still visible.
   for (u64 address : {first, second, jump_entry, jump_entry + 4, u64{7}}) {
@@ -1419,6 +1439,10 @@ void CallbackArguments(const Tools& tools, bool big) {
       Function("relay_table", "mov x2,x3\nbl forward_only\nret") +
       Function("relay_conflict", "mov x2,x3\nbl same_outputs\nret") +
       Function("seed_conflict", "adr x3,multi_a\nbl relay_conflict\nadr x3,multi_c\nbl relay_conflict\nret") +
+      Function("jump_input", "mov x9,x2\nbr x9") +
+      Function("pass_jump", "adr x2,first_target\nbl jump_input\nret") +
+      Function("jump_dirty", "sub sp,sp,#16\nmov x9,x2\nbr x9") +
+      Function("pass_dirty_jump", "adr x2,first_target\nbl jump_dirty\nret") +
       Function("seed_table", "adrp x8,table\nadd x8,x8,:lo12:table\nldr x3,[x8,x1,lsl #3]\nbl relay_table\nret") +
       Function("pass_repeat", "adr x2,first_target\nadr x3,second_target\nbl repeat_input\nret") +
       Function("no_prefix", "1: blr x2\ncbnz x0,1b\nblr x3\nret") +
@@ -1504,6 +1528,19 @@ void CallbackArguments(const Tools& tools, bool big) {
           witnesses[0].at("via")[1].at("input") == 1 && witnesses[0].at("via")[1].at("argument") == 2,
           forwarded.dump());
   const auto& repeat = rows.at("repeat_input");
+  const auto& jump_input = rows.at("jump_input");
+  Require(jump_input.contains("callback_projection") && jump_input.contains("guarded_dispatch"), jump_input.dump());
+  const auto& arm = jump_input.at("guarded_dispatch");
+  Require(jump_input.at("callback_projection").at("jump_candidate") &&
+          jump_input.at("callback_projection").at("argument") == 2 &&
+          jump_input.at("entry_region").at("transfers")[0].at("kind") == "jump" &&
+          jump_input.contains("refused") && !jump_input.contains("source") &&
+          arm.at("tail") && !arm.at("exhaustive") && arm.at("unknown_target") == "incomplete_before" &&
+          arm.at("targets").size() == 1 &&
+          arm.at("targets")[0].at("address") == rows.at("first_target").at("va"), jump_input.dump());
+  const auto& dirty_jump = rows.at("jump_dirty");
+  Require(!dirty_jump.contains("callback_projection") && !dirty_jump.contains("guarded_dispatch"),
+          dirty_jump.dump());
   const auto& bare = rows.at("no_prefix");
   Require(!bare.contains("entry_region") && !bare.contains("callback_projection") &&
           !bare.at("call_summary").at("calls")[0].contains("candidate_group"), bare.dump());

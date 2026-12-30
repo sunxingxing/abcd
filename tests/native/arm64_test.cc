@@ -288,7 +288,24 @@ void CallViews() {
       const auto single = index.RecoverDispatch(0, last, {}, {}, tail);
       CHECK(single && single->tail && single->offset == 12 && single->targets.size() == 1 &&
             single->targets[0].function == 2 && single->additional_sites.empty());
-      const auto both = index.RecoverDispatch(3, last, {}, {&prior, 1}, tail);
+      // Feed a classified callback through the same request as export.
+      // A prior BLR reads the same register but cannot claim the tail arm.
+      artifact::CallSummary summary;
+      summary.decoded = true;
+      summary.calls.push_back({4, false, 3});
+      summary.calls.push_back({12, true, 3});
+      artifact::Failure failure{12, "unproven_register_target", artifact::Stage::kControl};
+      failure.call_origin = artifact::IndirectCallOrigin{3, 3};
+      const auto site = artifact::BindCallbackSite(summary, failure, {}, {});
+      CHECK(site && site->index == 1 && site->request.tail);
+      const auto both = index.RecoverDispatch(3, last, {}, {&prior, 1}, site->request.TailBoundary());
+      CHECK(both && site->request.Accepts(*both));
+      failure.offset = 4;
+      const auto ordinary = artifact::BindCallbackSite(summary, failure, {}, {});
+      CHECK(ordinary && !ordinary->request.TailBoundary() && !ordinary->request.Accepts(*both));
+      auto wrong_transfer = site->request;
+      wrong_transfer.tail = false;
+      CHECK(!wrong_transfer.Accepts(*both));
       CHECK(both && both->tail && both->offset == 12 && both->targets.size() == 1 &&
             both->targets[0].function == 2 && both->additional_sites.size() == 1 &&
             both->additional_sites[0].offset == 4 && both->additional_sites[0].targets.size() == 1 &&

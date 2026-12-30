@@ -184,6 +184,13 @@ struct DispatchSite {
 
   bool tail = false;
 
+  // Nominate a jump for guarded decoding only. The backend independently
+  // checks its instruction, frame and each candidate before forwarding.
+  std::optional<RecoveryEvidence::JumpBoundary> TailBoundary() const {
+    if (!tail) return {};
+    return RecoveryEvidence::JumpBoundary{offset, target_register};
+  }
+
   bool Accepts(const GuardedDispatch& body) const {
     return tail == body.tail && !body.exhaustive && body.offset == offset && body.target_register == target_register;
   }
@@ -192,7 +199,8 @@ struct DispatchSite {
 // Index into the same immutable summary. A prefix ends at its first transfer
 // and says nothing about subsequent visits to that instruction.
 struct CallbackSite {
-  std::size_t index;
+  // A jump-only prefix has no entry in the closed call summary.
+  std::optional<std::size_t> index;
   unsigned argument;
   // Both normal scopes cover all visits. Only the second proves no
   // preceding normal resumption can reach this particular request.
@@ -206,6 +214,8 @@ struct CallbackSite {
   }
   DispatchSite request;
 };
+std::optional<CallbackSite> BindJumpCallback(const CallSummary& summary, const Failure& failure,
+                                             std::span<const EntryStop> stops);
 std::optional<CallbackSite> BindCallbackSite(const CallSummary& summary, const Failure& failure,
                                              std::span<const EntryStop> stops,
                                              std::optional<FrameCallbackCandidate> frame_candidate);

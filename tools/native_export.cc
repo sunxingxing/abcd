@@ -2529,8 +2529,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 region = backend.RecoverEntry(entries.size());
               const std::span<const artifact::EntryStop> stops = region ? std::span(region->stops)
                                                                        : std::span<artifact::EntryStop>{};
-              if (auto site = artifact::BindCallbackSite(summary, failure, stops,
-                                                         facts.frame_callback_candidate)) {
+              auto site = artifact::BindCallbackSite(summary, failure, stops, facts.frame_callback_candidate);
+              if (!site && !f.exceptions && !facts.reading_window)
+                site = artifact::BindJumpCallback(summary, failure, stops);
+              if (site) {
                 if (site->scope == artifact::CallbackSite::Scope::kBeforeResumption)
                   row.at("indirect_call_origin").at("requires_abi_normal_returns") = false;
                 callback_inputs.emplace(entries.size(), *site);
@@ -2816,9 +2818,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           if (site.upper && *site.upper < targets.size())
             targets = targets.first(static_cast<std::size_t>(*site.upper) + 1);
           if (targets.empty()) continue;
-          std::optional<artifact::RecoveryEvidence::JumpBoundary> tail;
-          if (site.request.tail) tail.emplace(site.request.offset, site.request.target_register);
-          auto body = backend.RecoverDispatch(site.receiver, targets, checked_entries, {}, tail);
+          auto body = backend.RecoverDispatch(site.receiver, targets, checked_entries, {},
+                                              site.request.TailBoundary());
           if (!body || !site.request.Accepts(*body)) continue;
           if (!write_dispatch(site.receiver, *body)) return fail("write_guarded_dispatch");
           entries.at(site.receiver)["guarded_dispatch"]["dispatch_table"] = site.group;
@@ -2875,14 +2876,15 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               witness["candidate"] = entries.at(target).at("id");
               if (seed.file_slot) witness["slot_va"] = *seed.file_slot;
             }
-            auto& edge = row.at("call_summary").at("calls").at(site.index);
             auto& group = row["forwarded_callbacks"];
             if (group.is_null()) {
-              group = {{"byte_offset", edge.at("byte_offset")}, {"argument", site.argument},
+              group = {{"byte_offset", site.request.offset}, {"argument", site.argument},
                        {"origin_scope", site.OriginScope()},
                        {"requires_abi_normal_returns", true}};
               DescribeCallbackFrame(group, site.scope);
-              edge["forwarded_group"] = "forwarded_callbacks";
+              if (site.index)
+                row.at("call_summary").at("calls").at(*site.index)["forwarded_group"] = "forwarded_callbacks";
+              else group["jump_candidate"] = true;
             }
             group["witnesses"].push_back(std::move(witness));
           });
@@ -2891,12 +2893,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             candidates.MergeGuardTargets(std::move(forwarded));
           }
           if (summary.targets) {
-            auto& edge = row.at("call_summary").at("calls").at(site.index);
-            // The row owns a single candidate group. Both views reference it
-            // without copying the table or changing first-hop resolution.
-            edge["candidate_group"] = "callback_projection";
-            Json item{{"argument", site.argument}, {"byte_offset", edge.at("byte_offset")},
+            Json item{{"argument", site.argument}, {"byte_offset", site.request.offset},
                       {"origin_scope", site.OriginScope()}};
+            if (site.index)
+              row.at("call_summary").at("calls").at(*site.index)["candidate_group"] = "callback_projection";
+            else item["jump_candidate"] = true;
             DescribeCallbackProjection(item, summary);
             entries.at(receiver)["callback_projection"] = std::move(item);
           }
@@ -2941,7 +2942,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               proposals.push_back({input.offset, input.origin.target_register, ids_for_site});
             }
           }
-          auto body = backend.RecoverDispatch(receiver, targets, checked_entries, proposals);
+          auto body = backend.RecoverDispatch(receiver, targets, checked_entries, proposals,
+                                              site.request.TailBoundary());
           if (body && site.request.Accepts(*body)) {
             if (body->additional_sites.size() != proposals.size()) return fail("dispatch_site_count");
             for (std::size_t i = 0; i < proposals.size(); ++i) {
