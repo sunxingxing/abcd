@@ -311,19 +311,36 @@ static ir::CallContract ReadGuarantees(EntryGuarantees facts) {
   return result;
 }
 
+// Both the solver and the publisher require the same physical entry
+// domain. Only the solver's image index can additionally prove ownership.
+static const VirtualAddress* DispatchEntry(const Function& fn) {
+  const auto* address = std::get_if<VirtualAddress>(&fn.start);
+  if (!address || fn.preemptible || !fn.refusal.empty() || fn.fragmented_instructions ||
+      fn.exceptions || fn.code.size() > UINT64_MAX - address->value) return nullptr;
+  return address;
+}
+
+static bool DispatchDestination(bool forwards, VirtualAddress caller, std::size_t size,
+                                VirtualAddress destination) {
+  return !forwards || destination.value < caller.value || destination.value - caller.value >= size;
+}
+
 bool DispatchSite::ValidatePublication(
     const GuardedDispatch& body, std::span<const Function> image, std::size_t caller,
     std::span<const std::size_t> candidates, std::span<const std::size_t> checked,
     std::span<const DispatchProposal> additional) const {
   if (!Accepts(body) || caller >= image.size() || body.text.empty() ||
+      body.caller != caller || body.image.data() != image.data() || body.image.size() != image.size() ||
       body.additional_sites.size() != additional.size()) return false;
+  const auto* start = DispatchEntry(image[caller]);
+  if (!start || !image[caller].calls.empty()) return false;
   // Direct calls may also delegate to a checked entry. Every dependency,
   // including these, must have been published before this dispatch.
   const auto& dependencies = body.checked_dependencies;
   for (std::size_t i = 0; i < dependencies.size(); ++i) {
     const auto id = dependencies[i];
     if (id >= image.size() || id == caller || (i && dependencies[i - 1] >= id) ||
-        !std::ranges::binary_search(checked, id)) return false;
+        !DispatchEntry(image[id]) || !std::ranges::binary_search(checked, id)) return false;
   }
   PhaseArena scratch;
   std::pmr::vector<std::size_t> ordered(&scratch);
@@ -343,8 +360,9 @@ bool DispatchSite::ValidatePublication(
       const auto id = arm.function;
       if (id >= image.size() || id == caller || !std::ranges::binary_search(ids, id) ||
           (previous && previous->address >= arm.address)) return false;
-      const auto* address = std::get_if<VirtualAddress>(&image[id].start);
-      if (!address || address->value != arm.address || image[id].preemptible ||
+      const auto* address = DispatchEntry(image[id]);
+      if (!address || address->value != arm.address ||
+          !DispatchDestination(tail && group.offset == offset, *start, image[caller].code.size(), *address) ||
           arm.checked_return != std::ranges::binary_search(checked, id) ||
           (arm.checked_return && !std::ranges::binary_search(dependencies, id))) return false;
       const auto facts = ReadGuarantees(arm.on_match);
@@ -1422,11 +1440,8 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   if (!summaries_ || model_ != AddressModel::kFixed || index >= functions_.size()) return {};
   auto unique_entry = [&](std::size_t id) -> const artifact::VirtualAddress* {
     if (id >= functions_.size()) return nullptr;
-    const auto& fn = functions_[id];
-    const auto* address = std::get_if<artifact::VirtualAddress>(&fn.start);
-    if (!address || fn.preemptible || !fn.refusal.empty() || fn.fragmented_instructions ||
-        fn.exceptions || fn.code.size() > UINT64_MAX - address->value) return nullptr;
-    return OwnsEntry(id, {0, address->value}) ? address : nullptr;
+    const auto* address = artifact::DispatchEntry(functions_[id]);
+    return address && OwnsEntry(id, {0, address->value}) ? address : nullptr;
   };
   const auto* start = unique_entry(index);
   if (!start || !functions_[index].calls.empty()) return {};
@@ -1519,8 +1534,7 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
     for (const auto id : ids) {
       if (id == index || (!targets.empty() && targets.back().function == id)) continue;
       const auto* address = unique_entry(id);
-      if (!address || (forwards && address->value >= start->value &&
-                       address->value - start->value < fn.code.size())) continue;
+      if (!address || !artifact::DispatchDestination(forwards, *start, fn.code.size(), *address)) continue;
       targets.push_back({id, address->value});
     }
     if (targets.empty()) return {};
@@ -1559,6 +1573,8 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
                        {targets, ir::TargetEvidence::kCandidates}, view->transfer};
   };
   artifact::GuardedDispatch body{};
+  body.image = functions_;
+  body.caller = index;
   body.tail = tail.has_value();
   effects.dispatch_stops = &body.stops;
   const auto primary_facts = resolve_targets(candidates, body.tail, body.targets);

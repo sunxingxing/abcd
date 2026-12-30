@@ -1152,6 +1152,11 @@ struct GuardedDispatch {
   std::size_t instructions = 0;
   std::vector<DispatchStop> stops{};
 
+  // Borrowed only for publication within the originating immutable image.
+  // The table's extent defines the ID domain, including direct dependencies.
+  std::span<const Function> image{};
+  std::size_t caller = SIZE_MAX;
+
   std::span<const DispatchTarget> AdditionalTargets(std::size_t i) const & {
     if (i >= additional_sites.size()) return {};
     const auto& arms = additional_sites[i].arms;

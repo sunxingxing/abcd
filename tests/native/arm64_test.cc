@@ -303,6 +303,23 @@ void CallViews() {
       CHECK(site && site->index == 1 && site->request.tail);
       const auto both = index.RecoverDispatch(3, last, {}, {&prior, 1}, site->request.TailBoundary());
       CHECK(both && site->request.Accepts(*both));
+      auto relocated = std::to_array(mixed_calls);
+      CHECK(!site->request.ValidatePublication(*both, relocated, 3, last, {}, {&prior, 1}));
+      const auto regenerated = native::CallIndex(mixed_calls, native::AddressModel::kFixed, target,
+          native::detail::Solve<abi::Aapcs64>).RecoverDispatch(3, last, {}, {&prior, 1}, tail);
+      CHECK(regenerated && site->request.ValidatePublication(*regenerated, mixed_calls, 3, last, {}, {&prior, 1}));
+      const auto relocated_body = native::CallIndex(relocated, native::AddressModel::kFixed, target,
+          native::detail::Solve<abi::Aapcs64>).RecoverDispatch(3, last, {}, {&prior, 1}, tail);
+      CHECK(relocated_body.has_value());
+      const auto publish_tail = [&] {
+        return site->request.ValidatePublication(*relocated_body, relocated, 3, last, {}, {&prior, 1});
+      };
+      CHECK(publish_tail());
+      // The forwarded target cannot name a point inside the caller.
+      relocated[3].start = artifact::VirtualAddress{0x1200 - sizeof(indirect) + 4};
+      CHECK(!publish_tail());
+      relocated[3].start = artifact::VirtualAddress{0x1200 - sizeof(indirect)};
+      CHECK(publish_tail());
       failure.offset = 4;
       const auto ordinary = artifact::BindCallbackSite(summary, failure, {}, {});
       CHECK(ordinary && !ordinary->request.TailBoundary() && !ordinary->request.Accepts(*both));
@@ -355,6 +372,42 @@ void CallViews() {
       return request.ValidatePublication(body, graph, 3, only_leaf, {}, {&earlier, 1});
     };
     CHECK(publish(*later));
+    // Recheck both ends of a guard against the publication image. The
+    // primary and auxiliary sites have different targets.
+    auto changed = std::to_array(graph);
+    CHECK(!request.ValidatePublication(*later, changed, 3, only_leaf, {}, {&earlier, 1}));
+    CHECK(!request.ValidatePublication(*later, graph, 4, only_leaf, {}, {&earlier, 1}));
+    CHECK(!request.ValidatePublication(*later, std::span(graph).first(4), 3, only_leaf, {}, {&earlier, 1}));
+    const auto revised = native::CallIndex(changed, native::AddressModel::kFixed, target,
+        native::detail::Solve<abi::Aapcs64>).RecoverDispatch(3, only_leaf, {}, {&earlier, 1});
+    CHECK(revised.has_value());
+    const auto republish = [&] {
+      return request.ValidatePublication(*revised, changed, 3, only_leaf, {}, {&earlier, 1});
+    };
+    CHECK(republish());
+    for (auto id : {1, 2, 3}) {
+      auto& fn = changed[id];
+      fn.refusal = "unavailable";
+      CHECK(!republish());
+      fn = graph[id];
+      fn.fragmented_instructions = 1;
+      CHECK(!republish());
+      fn = graph[id];
+      fn.exceptions = std::make_shared<artifact::ExceptionTable>();
+      CHECK(!republish());
+      fn = graph[id];
+      fn.preemptible = true;
+      CHECK(!republish());
+      fn = graph[id];
+    }
+    changed[3].start = artifact::VirtualAddress{UINT64_MAX - 3};
+    CHECK(!republish());
+    changed[3] = graph[3];
+    changed[3].calls.push_back({4, {}});
+    CHECK(!republish());
+    changed[3] = graph[3];
+    changed[0].refusal = "unrelated";
+    CHECK(republish());
     auto stale = *later;
     std::swap(stale.targets, std::get<std::vector<artifact::DispatchTarget>>(stale.additional_sites.front().arms));
     CHECK(!publish(stale));
