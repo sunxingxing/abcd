@@ -884,9 +884,12 @@ struct ReadingInput {
   std::size_t call_offset, definition_offset;
   unsigned reg, bits;
   std::string expression;
-  enum class Evaluation { kAtDefinition, kAfterReturn, kImmutable, kMemoryRead, kRegisterRead, kJoined,
+  enum class Evaluation : std::uint8_t { kAtDefinition, kAfterReturn, kImmutable, kMemoryRead, kRegisterRead, kJoined,
                           kStackAddress };
   Evaluation evaluation = Evaluation::kAtDefinition;
+  // One plus the caller's entry register observed in an address role.
+  // This is independent of the target's input and memory effects.
+  std::uint8_t caller_base = 0;
   // Only for kStackAddress. Relative to SP at definition_offset, never
   // the entry frame, transfer-time SP or a guarantee of object lifetime.
   std::int32_t stack_displacement = 0;

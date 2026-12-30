@@ -3762,6 +3762,24 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       plan[source].repeated_address |= plan[source].loaded_address;
       plan[source].loaded_address = true;
     }
+    // Query sealed identities before scalar storage replaces the SSA ids.
+    // A matching origin links two caller observations, never a callee use.
+    if (origins) {
+      const auto bases = origins->entry_bases.reads | origins->entry_bases.writes;
+      if (bases) {
+        for (auto& input : snapshots) {
+          if (!flow_.graph[input.site].operation->register_target) continue;
+          const auto origin = entries({absent, input.definition});
+          if (origin == absent) continue;
+          for (auto mask = bases; mask; mask &= mask - 1) {
+            const auto reg = std::countr_zero(mask);
+            if (entry[reg] != origin) continue;
+            input.caller_base = reg + 1;
+            break;
+          }
+        }
+      }
+    }
   }
   if (mirror_leaf || mode == JoinMode::kStateRegions) {
     // A single consumer can reuse an existing local through a copy, or a
@@ -5378,7 +5396,11 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     if (!local_inputs && layout && layout->reading_origins &&
         (op.op == Op::kCall || op.op == Op::kTailCall)) {
       const auto prepared = written & convention.inputs;
-      if ((prepared & slot_loads) || std::popcount(prepared) > 1) consumed |= prepared;
+      // A lone full-width copy may carry a base observed by this caller.
+      // Only the sealed origin search can establish that identity.
+      if ((prepared & slot_loads) || std::popcount(prepared) > 1 ||
+          (op.register_target && seen_bases && (prepared & full_copies)))
+        consumed |= prepared;
     }
     has_integer_seed |= SeedsIntegerFacts(op);
     RecordIntegerOperands(plan, flow.graph.size(), i, op, roles, UINT64_MAX);

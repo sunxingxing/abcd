@@ -104,6 +104,12 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("opaque", "blr x1\nstr w0,[x2]\nret") +
       Function("caller", "bl opaque\ncbz w0,1f\nstr w0,[x3]\n1: ret") +
       Function("prepared", "blr x3\nmov x0,x19\nmov w2,#7\nbl opaque\nret") +
+      Function("caller_base", "mov x0,x1\nldr w12,[x1]\nblr x9\nblr x9\nret") +
+      Function("base_chain", "mov x10,x1\nldr w12,[x1]\nmov x0,x10\nblr x9\nret") +
+      Function("base_narrow", "mov w0,w1\nldr w12,[x1]\nblr x9\nret") +
+      Function("base_changed", "ldr w12,[x1]\nmov x1,x8\nmov x0,x1\nblr x9\nret") +
+      Function("base_conflict", "ldr w12,[x1]\nmov x10,x1\ncbz x7,1f\nmov x10,x2\n1: mov x0,x10\nblr x9\nret") +
+      Function("base_target", "mov x0,x1\nldr w12,[x1]\nblr x0\nret") +
       Function("dynamic_slots", "mov w0,#5\nmov x2,#7\nblr x4\nblr x5\nret") +
       Function("one_load", "ldr x0,[sp,#8]\nstr x7,[sp,#8]\nblr x9\nblr x9\nret") +
       Function("one_target", "ldr x0,[sp,#8]\nblr x0\nret") +
@@ -495,6 +501,20 @@ void ReadingControl(const Tools& tools, bool big) {
   }
   const auto forwarded = body("forward_input");
   const auto prepared = body("prepared");
+  for (auto name : {"caller_base", "base_chain"}) {
+    const auto& row = rows.at(name);
+    const auto& calls = row.at("reading").at("calls");
+    Require(calls.front().contains("pre_transfer_values"), string(name) + ": " + body(name));
+    const auto& slot = calls.front().at("pre_transfer_values").front();
+    Require(slot.at("caller_entry_base") == 1 && slot.at("register") == 0 &&
+            slot.at("evaluation") == "entry" && !slot.contains("callee_base") &&
+            !calls.front().contains("entry_interface") && !calls.front().contains("input_origins") &&
+            !row.at("call_summary").at("calls").front().contains("pre_transfer_values") &&
+            body(name).find("reg[0]:64=entry_base(x1)") != string::npos, body(name));
+    if (calls.size() > 1) Require(!calls.back().contains("pre_transfer_values"), body(name));
+  }
+  for (auto name : {"base_narrow", "base_changed", "base_conflict", "base_target"})
+    Require(body(name).find("entry_base(") == string::npos, body(name));
   const auto dynamic = body("dynamic_slots");
   const auto& dynamic_calls = rows.at("dynamic_slots").at("reading").at("calls");
   Require(dynamic.find("const u64 callback_from_x4_at_8 = s.x4;") != string::npos &&

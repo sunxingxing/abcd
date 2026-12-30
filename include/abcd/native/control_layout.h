@@ -217,7 +217,9 @@ struct ScalarBinding {
 };
 struct LocalArgument {
   std::uint32_t site;
-  std::uint16_t reg;
+  std::uint8_t reg;
+  // Reading snapshots only. One plus the caller's original base register.
+  std::uint8_t caller_base = 0;
   // Width of a reading snapshot, never a callee signature constraint.
   std::uint8_t bits = 64;
   bool scalar_observation : 1 = false;
@@ -232,7 +234,7 @@ struct LocalArgument {
   bool repeated_base : 1 = false;
   std::uint32_t definition;
   constexpr LocalArgument(std::uint32_t site, unsigned reg, std::uint32_t definition)
-      : site(site), reg(static_cast<std::uint16_t>(reg)), definition(definition) {}
+      : site(site), reg(static_cast<std::uint8_t>(reg)), definition(definition) {}
 };
 struct ScalarPlan {
   // Secondary results share an instruction ordinal. Keep the component

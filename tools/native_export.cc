@@ -963,12 +963,17 @@ std::string ReadingState(const Json& edge, Json& notes, std::span<const artifact
   auto base_value = [&](const auto& input) {
     return input.bits == 64 && input.reg < 32 && (base_mask & (std::uint32_t{1} << input.reg));
   };
+  const bool unresolved = edge.contains("target_register") && edge.at("transfer_resolution") == "unknown";
+  auto caller_base = [&](const auto& input) {
+    return unresolved && input.caller_base && input.bits == 64 &&
+           edge.at("target_register") != input.reg;
+  };
   // One observed load can be separated from the transfer by an aliasing
   // write. Keep its evaluation site. A lone target is already explicit.
   const auto first = std::ranges::find_if(inputs, available);
   if (first == inputs.end()) return {};
   if (std::find_if(first + 1, inputs.end(), available) == inputs.end() &&
-      ((!base_value(*first) && first->evaluation != Evaluation::kMemoryRead &&
+      ((!base_value(*first) && !caller_base(*first) && first->evaluation != Evaluation::kMemoryRead &&
         first->evaluation != Evaluation::kJoined) ||
        (edge.contains("target_register") && edge.at("target_register") == first->reg)))
     return {};
@@ -980,14 +985,20 @@ std::string ReadingState(const Json& edge, Json& notes, std::span<const artifact
     text += "reg[" + std::to_string(input.reg) + "]:" + std::to_string(input.bits) + "=";
     const auto begin = text.size();
     const bool joined = input.evaluation == Evaluation::kJoined;
-    const bool at_definition = !joined && input.evaluation != Evaluation::kImmutable;
-    if (at_definition)
+    const bool at_definition = !joined && !caller_base(input) && input.evaluation != Evaluation::kImmutable;
+    if (caller_base(input))
+      text += "entry_base(x" + std::to_string(input.caller_base - 1) + ")";
+    else if (at_definition)
       text += "at(+" + std::to_string(input.definition_offset) + ", " + input.expression + ")";
     else text += input.expression;
     notes["pre_transfer_values"].push_back({{"register", input.reg},
         {"definition_bits", input.bits},
         {"expression", text.substr(begin)}});
     auto& value = notes["pre_transfer_values"].back();
+    if (caller_base(input)) {
+      value["caller_entry_base"] = input.caller_base - 1;
+      value["evaluation"] = "entry";
+    }
     if (base_value(input)) {
       value["callee_base"] = true;
       if (input.evaluation == Evaluation::kStackAddress) {

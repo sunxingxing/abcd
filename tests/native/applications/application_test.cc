@@ -1325,7 +1325,8 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
           Require(!projected && !values.empty(), view.dump());
           if (values.size() == 1) {
             const auto& load = values.front();
-            Require((load.value("callee_base", false) || load.at("evaluation") == "joined" ||
+            Require((load.value("callee_base", false) || load.contains("caller_entry_base") ||
+                     load.at("evaluation") == "joined" ||
                      (load.at("evaluation") == "definition" &&
                       load.at("expression").get<string>().starts_with(
                           "at(+" + load.at("definition_offset").dump() + ", read_"))) &&
@@ -1339,6 +1340,17 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
             if (!seen.empty()) expected += ", ";
             Require(seen.insert(value.at("register").get<unsigned>()).second, view.dump());
             if (value.value("evaluation", "") == "joined") Require(joined_local(value), view.dump());
+            if (value.contains("caller_entry_base")) {
+              const auto& reg = value.at("caller_entry_base");
+              Require(view.at("transfer_resolution") == "unknown" &&
+                      view.at("target_register") != value.at("register") &&
+                      value.at("definition_bits") == 64 && value.at("evaluation") == "entry" &&
+                      value.contains("definition_offset") &&
+                      value.at("expression") == "entry_base(x" + reg.dump() + ")" &&
+                      std::ranges::any_of(row.at("reading").at("entry_bases"), [&](const auto& use) {
+                        return use.at("register") == reg && (use.at("read") == true || use.at("write") == true);
+                      }), view.dump());
+            }
             bool base = false;
             if (exact && value.at("definition_bits") == 64) {
               auto names = [&](const Json& uses) {

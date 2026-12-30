@@ -3290,6 +3290,8 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
     if (state_only && evaluation != Evaluation::kImmutable && evaluation != Evaluation::kMemoryRead &&
         evaluation != Evaluation::kRegisterRead) continue;
     origins.output.push_back({offset, point.Word(index) * 4, it->reg, bits, std::move(expression), evaluation});
+    if (bits == 64 && op.RegisterMove(kRegisters.zero))
+      origins.output.back().caller_base = it->caller_base;
     if (evaluation == Evaluation::kStackAddress)
       origins.output.back().stack_displacement = static_cast<std::int32_t>(op.displacement);
   }
