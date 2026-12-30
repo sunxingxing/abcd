@@ -45,6 +45,9 @@ inline bool CorrespondingCalls(const nlohmann::json& summary, const nlohmann::js
         view.at("target_register") != observation->at("register") ||
         view.at("target_source") != "indirect" || view.at("transfer_resolution") != "unknown" ||
         view.contains("target_input")) return false;
+    if (const auto slot = observation->find("source_register"); slot != observation->end()) {
+      if (!slot->is_number_unsigned() || *slot == observation->at("register")) return false;
+    }
     const auto source = sites.find(observation->at("definition_offset").get<Offset>());
     if (source == sites.end() || source->second) return false;
   }

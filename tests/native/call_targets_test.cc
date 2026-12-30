@@ -197,6 +197,14 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("sum_leaf", "add w0,w0,w2\nret") +
       Function("after_leaf", "blr x3\nbl sum_leaf\nret") +
       Function("reply_target", "blr x3\nblr x0\nret") +
+      Function("reply_copy", "blr x3\nmov x9,x0\nmov x0,x1\nblr x9\nret") +
+      Function("reply_chain", "blr x3\nmov x8,x0\nmov x2,x8\nblr x2\nret") +
+      Function("reply_phi", "blr x3\ncbz w1,1f\nmov x9,x0\nb 2f\n1: mov x9,x0\n2: blr x9\nret") +
+      Function("reply_backward", "b 2f\n1: blr x9\nret\n2: blr x3\nmov x9,x0\nb 1b") +
+      Function("reply_loop", "blr x3\nmov x9,x0\n1: mov x10,x9\nmov x9,x10\ncbnz w2,1b\nblr x9\nret") +
+      Function("reply_partial", "blr x3\nmov w9,w0\nblr x9\nret") +
+      Function("reply_conflict", "blr x3\ncbz w1,1f\nmov x9,x0\nb 2f\n1: mov x9,x4\n2: blr x9\nret") +
+      Function("reply_clobbered", "blr x3\nmov x9,x0\nblr x4\nblr x9\nret") +
       Function("reply_killed", "blr x3\nmov x0,x2\nblr x0\nret") +
       Function("reply_join", "cbz w1,1f\nblr x3\nb 2f\n1: blr x4\n2: blr x0\nret") +
       Function("callback_inputs", "mov x19,x0\nblr x3\nblr x19\nblr x0\nret") +
@@ -244,6 +252,28 @@ void ReadingControl(const Tools& tools, bool big) {
     const Json observation{{"evaluation", "normal_return"}, {"register", 0}, {"definition_offset", offset}};
     Require(edge.contains("target_observation") && edge.at("target_observation") == observation,
             edge.dump() + body(name));
+  }
+  const auto& backward = rows.at("reply_backward").at("reading").at("calls").front();
+  const Json expected_backward{{"evaluation", "normal_return"}, {"definition_offset", 12},
+                               {"register", 9}, {"source_register", 0}};
+  Require(backward.contains("target_observation") && backward.at("target_observation") == expected_backward,
+          backward.dump() + body("reply_backward"));
+  for (const auto* name : {"reply_copy", "reply_chain", "reply_phi", "reply_loop", "reply_partial",
+                           "reply_conflict", "reply_clobbered"}) {
+    const auto& row = rows.at(name);
+    const auto& edge = row.at("reading").at("calls").back();
+    const auto& summary = row.at("call_summary").at("calls").back();
+    Require(!summary.contains("target_observation") && !summary.contains("function") &&
+            summary.at("transfer_resolution") == "unknown", edge.dump());
+    const auto key = std::string_view(name);
+    if (key == "reply_partial" || key == "reply_conflict" || key == "reply_clobbered") {
+      Require(!edge.contains("target_observation"), string(name) + edge.dump());
+      continue;
+    }
+    const Json expected{{"evaluation", "normal_return"}, {"definition_offset", 0},
+                        {"register", key == "reply_chain" ? 2 : 9}, {"source_register", 0}};
+    Require(edge.contains("target_observation") && edge.at("target_observation") == expected,
+            string(name) + edge.dump() + body(name));
   }
   const auto callbacks = body("callback_inputs");
   Require(callbacks.find("const u64 callback_from_x3_at_4 = s.x3;") <

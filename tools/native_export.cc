@@ -1192,9 +1192,12 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
       if (!local && !inputs.empty() && edge.contains("target_register") &&
           edge.at("transfer_resolution") == "unknown" && !edge.contains("target_input")) {
         const auto reg = edge.at("target_register").get<unsigned>();
-        if (const auto* prior = producers.Find64(reg, artifact::ReadingInput::Evaluation::kAfterReturn))
-          notes["target_observation"] = {{"evaluation", "normal_return"}, {"register", reg},
-                                         {"definition_offset", prior->definition_offset}};
+        if (const auto* prior = producers.Find64(reg, artifact::ReadingInput::Evaluation::kAfterReturn)) {
+          auto& observation = notes["target_observation"];
+          observation = {{"evaluation", "normal_return"}, {"register", reg},
+                         {"definition_offset", prior->definition_offset}};
+          if (prior->reply_source) observation["source_register"] = prior->reply_source - 1;
+        }
       }
       const bool bind = uses.Registers() && !definitions.empty();
       if (bind) {

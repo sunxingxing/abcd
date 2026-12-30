@@ -39,6 +39,14 @@ void TestCalls() {
       {{"definition_offset", 4u}, {"evaluation", "normal_return"}, {"register", 8u}};
   Check(CorrespondingCalls(summary, observed));
   Check(!CorrespondingCalls(observed, observed));
+  auto copied = observed;
+  auto& slot = copied.at(1).at("target_observation")["source_register"];
+  slot = 0u;
+  Check(CorrespondingCalls(summary, copied));
+  slot = 8u;
+  Check(!CorrespondingCalls(summary, copied));
+  slot = -1;
+  Check(!CorrespondingCalls(summary, copied));
   auto terminal = summary;
   terminal.at(0)["tail"] = true;
   observed.at(0)["tail"] = true;

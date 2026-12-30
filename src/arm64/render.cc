@@ -3227,10 +3227,12 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
     // Keep that site even if the pretty-printer also named the snapshot.
     // It proves neither the value's type nor the implementation invoked.
     if (op.op == Op::kCall && call.target_register == it->reg &&
-        it->reg == function.layout.reading_register && !call.address && !call.section_target &&
+        function.layout.reading_register < 32 && !call.address && !call.section_target &&
         !call.target_input && !call.function) {
       origins.output.push_back({offset, point.Word(index) * 4, it->reg, bits,
                                 {}, Evaluation::kAfterReturn});
+      if (it->reg != function.layout.reading_register)
+        origins.output.back().reply_source = function.layout.reading_register + 1;
       continue;
     }
     if (binding && binding->initialize && binding->destination == it->definition) {

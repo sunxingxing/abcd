@@ -3223,6 +3223,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         while (next_reading < calls.size() && calls[next_reading].offset < offset) ++next_reading;
         if (next_reading < calls.size() && calls[next_reading].offset == offset) {
           auto mask = convention.inputs & static_cast<std::uint32_t>(available.core);
+          // The dynamic target is already a real SSA read. It need not be
+          // an ABI argument slot. Do not force a read for a missing input.
+          if (op.register_target && op.left < 32 && plan[i].left > zero)
+            mask |= 1u << op.left;
           // Even a lone slot can carry a load made before an aliasing
           // write. Keep its definition until the reading projection can
           // distinguish that observation from a simple assignment.
@@ -3630,22 +3634,29 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (op.bits != 64 || !op.RegisterMove(zero_register)) return {};
       return {static_cast<Id>(uses.size() + site), 1};
     }
-    ir::PhiOrigin Input(Id ordinal) const {
-      if (ordinal >= uses.size()) {
-        const auto source = bindings[ordinal - uses.size()].right;
-        if (source > zero) return {absent, source};
-        return {};
+    ir::PhiOrigin Origin(Id source) const {
+      if (source <= zero || source == absent) return {};
+      const auto& value = info[source];
+      if (!value.count && value.first < bindings.size()) {
+        const auto& binding = bindings[value.first];
+        if (binding.call_result_bits == 64 && binding.destination == source &&
+            flow.graph[value.first].operation->op == Op::kCall) return {source};
       }
+      return {absent, source};
+    }
+    ir::PhiOrigin Input(Id ordinal) const {
+      if (ordinal >= uses.size())
+        return Origin(bindings[ordinal - uses.size()].right);
       const auto [source, consumer] = uses[ordinal];
       if (source == unknown && info[consumer].entry_phi && ordinal == info[consumer].first)
         return {consumer};
-      if (source > zero) return {absent, source};
-      return {};
+      return Origin(source);
     }
   };
+  const EntryOrigins sealed{info, uses_, flow_, plan, roles_.zero};
   std::optional<graph::PhiOriginSearch<EntryOrigins>> entry_search;
   if (layout && !layout->reading_calls.empty()) {
-    auto& entries = entry_search.emplace(EntryOrigins{info, uses_, flow_, plan, roles_.zero}, &memory_);
+    auto& entries = entry_search.emplace(sealed, &memory_);
     for (auto mask = candidates & convention.inputs; mask; mask &= mask - 1) {
       const auto id = entry[std::countr_zero(mask)];
       if (id) info[id].entry_phi = true;
@@ -4167,6 +4178,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     // The snapshot proves what reaches a possible input slot, not that
     // the callee consumes it. Keep the final assignment at its original site.
     for (const auto& slot : snapshots) {
+      if (!(convention.inputs & (1u << slot.reg))) continue;
       const auto& value = info[slot.definition];
       if (value.count || value.first >= plan.size() || value.demand == Demand::kDead) continue;
       const auto& producer = *flow_.graph[value.first].operation;
@@ -4411,6 +4423,19 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     const auto bases = origins->entry_bases.reads | origins->entry_bases.writes;
     for (auto input : snapshots) {
       const auto reaching = input.definition;
+      const auto& consumer = *flow_.graph[input.site].operation;
+      if (entry_search && consumer.register_target && consumer.left == input.reg &&
+          plan[input.site].left == reaching && reaching > zero) {
+        // Terminal identities are either entry Phis or the primary
+        // normal response. The sealed edges, not byte order, prove reach.
+        const auto origin = (*entry_search)(sealed.Origin(reaching));
+        if (origin != absent && !info[origin].count && info[origin].first != input.site) {
+          input.definition = info[origin].first + 1;
+          *next++ = input;
+          continue;
+        }
+      }
+      if (!(convention.inputs & (1u << input.reg))) continue;
       // Only a single concrete writer across all sealed incoming edges
       // identifies an evaluation point. A shared web name is insufficient.
       if (info[input.definition].count) {
