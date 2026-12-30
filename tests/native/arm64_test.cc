@@ -2941,6 +2941,9 @@ void TestOpenControlReplay() {
     auto& summary = result.summary;
     summary.decoded = true;
     summary.calls.push_back({4, false, 3});
+    using Binding = artifact::OpenImageBinding;
+    const Binding fixed{0x1000, (complete.reachable + 1) * 4, 4, Binding::Model::kFixed};
+    proof.open_binding = fixed;
     proof.open_control_verified = proof.open_requests_verified = proof.open_completions_verified = true;
     proof.open_paths = complete;
     const auto relation = [&] { return result.VisitCalls([](const auto&) {}); };
@@ -3008,7 +3011,6 @@ void TestOpenControlReplay() {
     CHECK(!relation().normal && !relation().CanChain());
     proof.open_image_relative = true;
     CHECK(relation().normal && !relation().dispatch && !relation().CanChain() && !relation().modular);
-    using Binding = artifact::OpenImageBinding;
     proof.open_binding = Binding{0x1000, complete.reachable * 4, 4};
     const auto instance = relation();
     CHECK(instance.modular && !instance.dispatch && !instance.CanChain() && !proof.closed);
@@ -3060,6 +3062,14 @@ void TestOpenControlReplay() {
     summary.calls.front().image_relative = false;
     CHECK(!relation().normal);
     proof.open_image_relative = false;
+    CHECK(!relation().modular && !relation().CanChain());
+    proof.open_binding = fixed;
+    CHECK(relation().modular && relation().CanChain() && !relation().maximum_bias);
+    for (auto offset : {2u, 24u, 28u}) {
+      summary.calls.front().offset = offset;
+      CHECK(!relation().normal && !relation().CanChain());
+    }
+    summary.calls.front().offset = 4;
     // The same request count does not prove the same transfer protocol.
     summary.calls.front().tail = true;
     CHECK(!relation().normal && !relation().dispatch && !relation().CanChain());

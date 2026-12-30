@@ -2051,7 +2051,8 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
       // An unresolved register target can stop recovery before Resolve
       // checks the caller. Local path evidence alone cannot bind an entry.
       evidence.verification.unique_open_entry = OwnsEntry(index, {0, *layout.open_call_base});
-      if (rebased && open.binding && open.binding->entry == *layout.open_call_base &&
+      if (open.binding && open.binding->entry == *layout.open_call_base &&
+          (open.binding->model == artifact::OpenImageBinding::Model::kRebased) == rebased &&
           open.binding->bytes == functions_[index].code.size())
         evidence.verification.open_binding = open.binding;
       evidence.verification.open_control_verified = control_verified;

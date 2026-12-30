@@ -4167,10 +4167,11 @@ native::Result Render(const native::StructuredFunction& function) {
   // needs a declaration in the prologue for sibling branches. Remember
   // the first signature without allocating a hash table for one callee.
   string declarations;
-  if (rebased) {
-    declarations = "  const u64 image_bias = env.image_load_bias();\n";
-    if (open && plan.open_call_base)
-      open->binding = artifact::OpenImageBinding{*plan.open_call_base, open->code.size(), 4};
+  if (rebased) declarations = "  const u64 image_bias = env.image_load_bias();\n";
+  if (open && plan.open_call_base) {
+    using Binding = artifact::OpenImageBinding;
+    open->binding = Binding{*plan.open_call_base, open->code.size(), 4,
+                            rebased ? Binding::Model::kRebased : Binding::Model::kFixed};
   }
   bool service_declared = false;
   bool memory_observer = false;

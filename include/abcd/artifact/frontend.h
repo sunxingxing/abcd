@@ -838,26 +838,32 @@ struct OpenPathEvidence {
 // stand in for a body whose every transfer was witnessed as a tail.
 enum class OpenResumeProof : std::uint8_t { kUnverified, kTailOnly, kExplicitDestination };
 enum class ResumeScope { kLocal, kRangeEnd };
-// Coordinates for one emission under one stable image load bias. This
-// describes arithmetic premises, not loader identity or dispatch rights.
+// Physical extent and address model of one emission. These arithmetic
+// premises establish neither loader identity nor dispatch rights.
 struct OpenImageBinding {
   std::uint64_t entry, bytes;
   // A fixed instruction stride also constrains the minimum bias alignment.
   unsigned stride;
+  enum class Model { kFixed, kRebased };
+  Model model = Model::kRebased;
+  constexpr bool Contains(std::size_t offset) const {
+    return stride && offset < bytes && offset % stride == 0;
+  }
   constexpr bool Valid() const {
     return stride && !(stride & (stride - 1)) && bytes &&
            !(entry % stride) && !(bytes % stride) && bytes <= UINT64_MAX - entry;
   }
   constexpr bool Include(const ReadingCall& call, std::uint64_t& maximum_bias,
                          ResumeScope scope = ResumeScope::kLocal) const {
-    if (!stride || !call.image_relative || call.relocation || call.section_target ||
-        call.offset >= bytes || call.offset % stride ||
+    if (call.image_relative != (model == Model::kRebased) || call.relocation || call.section_target ||
+        !Contains(call.offset) ||
         (scope == ResumeScope::kRangeEnd ? call.tail || bytes - call.offset != stride
                                          : !call.tail && bytes - call.offset <= stride)) return false;
     // A register is already a runtime address. A linked hint attached
     // to it never participates in the runtime target computation.
     if (call.target_register) return true;
     if (!call.address || call.address->value % stride) return false;
+    if (model == Model::kFixed) return true;
     const auto limit = UINT64_MAX - call.address->value;
     if (limit < maximum_bias) maximum_bias = limit;
     return true;
@@ -880,7 +886,8 @@ struct SemanticVerification {
   OpenResumeProof open_resume = OpenResumeProof::kUnverified;
   // Ownership in the complete linked image, including refused ranges.
   bool unique_open_entry = false;
-  // Present only for a witnessed entry-time bias capture.
+  // Fixed and rebased bodies share physical coordinates. Only a rebased
+  // binding witnesses the entry-time load bias capture.
   std::optional<OpenImageBinding> open_binding{};
   OpenEntryEvidence open_entry{};
   OpenPathEvidence open_paths{};
@@ -1028,18 +1035,20 @@ struct RecoveryEvidence {
     const auto& binding = verification.open_binding;
     // Every reachable physical point needs a distinct instruction slot.
     // This also bounds service PCs, which aren't stored in the call list.
-    bool bound = verification.open_image_relative && binding && binding->Valid() &&
-                 verification.open_paths.reachable <= binding->bytes / binding->stride;
-    auto limit = bound ? UINT64_MAX - binding->entry - binding->bytes : std::uint64_t{};
+    const bool relative = verification.open_image_relative;
+    bool located = binding && binding->Valid() &&
+                   (binding->model == OpenImageBinding::Model::kRebased) == relative &&
+                   verification.open_paths.reachable <= binding->bytes / binding->stride;
+    auto limit = located && relative ? UINT64_MAX - binding->entry - binding->bytes : std::uint64_t{};
     const ReadingCall* previous = nullptr;
     bool ordered = true;
     for (const auto& call : summary.calls) {
       if ((previous && call.offset <= previous->offset) ||
           call.image_relative != verification.open_image_relative) ordered = false;
-      if (bound) {
+      if (located) {
         const auto scope = verification.open_paths.range_bytes && &call == &summary.calls.back()
                                ? ResumeScope::kRangeEnd : ResumeScope::kLocal;
-        bound = binding->Include(call, limit, scope);
+        located = binding->Include(call, limit, scope);
       }
       previous = &call;
       tails += call.tail;
@@ -1050,25 +1059,32 @@ struct RecoveryEvidence {
     // A supervisor request has its own reply protocol. It cannot close
     // the physical summary or participate in ordinary call dispatch.
     const bool services = paths.supervisor_sites != 0;
-    const bool fixed = !verification.open_image_relative && !binding;
+    // A relative projection can still describe local transitions without
+    // bias evidence. Fixed dispatch always requires the actual code extent.
+    if (!relative && !located) return result;
+    const bool fixed = !relative && located;
+    const bool bound = relative && located;
     const bool prefix = verification.open_unwind_prefix;
     const bool range = paths.range_bytes != 0;
     const bool jumps = paths.register_exits != 0;
     const bool restricted = services || prefix || range || jumps;
     if (paths.register_exits != reading_jumps.size() || (jumps && services)) return result;
     const JumpBoundary* prior_jump = nullptr;
+    auto call = summary.calls.begin();
     for (const auto& jump : reading_jumps) {
-      if ((prior_jump && prior_jump->offset >= jump.offset) ||
-          (bound && (jump.offset >= binding->bytes || jump.offset % binding->stride)) ||
+      // Both streams are in physical order. One instruction cannot be
+      // both a request and an unexecuted handoff.
+      while (call != summary.calls.end() && call->offset < jump.offset) ++call;
+      if ((call != summary.calls.end() && call->offset == jump.offset) ||
+          (prior_jump && prior_jump->offset >= jump.offset) ||
+          !located || !binding->Contains(jump.offset) ||
           jump.offset != jump.witnessed_offset || jump.target_register != jump.witnessed_register)
         return result;
       prior_jump = &jump;
     }
     if (range != summary.incomplete_continuation) return result;
-    if (range && (services || summary.calls.empty() || summary.calls.back().tail ||
-                  paths.range_bytes < 4 || paths.range_bytes % 4 ||
-                  summary.calls.back().offset != paths.range_bytes - 4 ||
-                  (binding && binding->bytes != paths.range_bytes))) return result;
+    if (range && (services || summary.calls.empty() || !located ||
+                  binding->bytes != paths.range_bytes)) return result;
     // Exactly one scope must be witnessed by the lowering.
     if ((prefix || range || jumps) == verification.open_completions_verified) return result;
     if (prefix != summary.reading_omits_handlers ||

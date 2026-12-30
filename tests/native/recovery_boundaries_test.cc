@@ -633,6 +633,14 @@ void DirectCalls() {
   const auto split_jump = prefix({0xd63f0060, 0xb4000040, jump7, jump8}, false, Scope::kJumpPrefix);
   CHECK(split_jump.verification.open_paths.register_exits == 2);
   CHECK(split_jump.verification.open_paths.requests == 1);
+  // Preserve counts and sorted order while corrupting only the call slot.
+  for (const auto offset : {8u, 2u, 16u, 12u}) {
+    auto changed = split_jump;
+    changed.summary.calls.front().offset = offset;
+    unsigned visits = 0;
+    const auto rejected = changed.VisitCalls([&](const auto&) { ++visits; });
+    CHECK(visits == 1 && !rejected.jump_prefix && !rejected.modular);
+  }
   auto duplicate = split_jump;
   duplicate.reading_jumps.back() = duplicate.reading_jumps.front();
   CHECK(!duplicate.VisitCalls([](const auto&) {}).jump_prefix);
