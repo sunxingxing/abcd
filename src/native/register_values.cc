@@ -450,6 +450,18 @@ struct EffectOperands {
     return mask;
   }
 
+  // Pair identities are per register version, even when one operand
+  // supplies multiple roles in the same request. Observe before writeback.
+  template<class Observe>
+  void ObservePairInputs(const Operation& op, const ScalarBinding& binding, Observe observe) const {
+    if (!op.flags && !plain_memory) return;
+    if (left < 32) observe(left, binding.left);
+    if (right < 32 && right != left) observe(right, binding.right);
+    if (plain_memory && op.memory.Indexed() && accumulator < 32 &&
+        accumulator != left && accumulator != right)
+      observe(accumulator, binding.accumulator);
+  }
+
   template<class Read>
   void Bind(ScalarBinding& binding, Read read) const {
     if (left < 32) binding.left = read(left);
@@ -3145,13 +3157,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       effect.Bind(plan[i], [&](unsigned reg) {
         return tracked_.Has(reg) ? read(block, reg) : Id{0};
       });
-      if (pair_mask && (op.flags || effect.plain_memory)) {
-        pair_read(i, effect.left, plan[i].left);
-        pair_read(i, effect.right, plan[i].right);
-        if (origins && effect.plain_memory && op.memory.Indexed() &&
-            effect.accumulator != effect.left && effect.accumulator != effect.right)
-          pair_read(i, effect.accumulator, plan[i].accumulator);
-      }
+      if (pair_mask)
+        effect.ObservePairInputs(op, plan[i], [&](unsigned reg, Id source) {
+          pair_read(i, reg, source);
+        });
       // Target acquisition precedes link publication and every post-call
       // observation, even when the same register carries the next result.
       if (op.register_target && layout && !layout->reading_calls.empty() &&
@@ -5993,11 +6002,9 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       const auto transfer = LocalInputs(op, roles);
       if (!transfer) {
         const auto effect = forward.At(i, op, roles);
-        if (pair_mask && op.flags) {
-          observe_pair(i, effect.left);
-          observe_pair(i, effect.right);
-        }
         effect.Bind(plan[i], consume);
+        if (pair_mask)
+          effect.ObservePairInputs(op, plan[i], [&](unsigned reg, Id) { observe_pair(i, reg); });
         if (effect.plain_memory && plan[i].right)
           result.local_base_sites.push_back(static_cast<std::uint32_t>(i));
         if (!effect.preserved) {

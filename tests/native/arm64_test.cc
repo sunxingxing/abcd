@@ -11460,6 +11460,26 @@ void TestPairComponentIdentity() {
   const auto select = recover({pair, 0xeb09011fu, 0x9a898100u, ret});
   CHECK(select.find("u64(pair_at_1[0])>u64(pair_at_1[1])") != std::string::npos);
   CHECK(select.find("?u64(pair_at_1[0]):u64(pair_at_1[1])") != std::string::npos);
+  // STR X9,[X8,X9,LSL #3] uses one lane twice. A following LDR
+  // overwrites only the base, after consuming its reaching definition.
+  constexpr auto store = 0xf8297909u;
+  constexpr auto replace_base = 0xf9400108u;
+  const auto access = recover({pair, store, replace_base, store, ret});
+  CHECK(access.find("load_le<64>(u64(pair_at_1[0])") != std::string::npos);
+  CHECK(access.find("store_le<64>(u64(pair_at_1[0])") != std::string::npos);
+  CHECK(access.find("store_le<64>(u64(pair_at_1[0])") ==
+        access.rfind("store_le<64>(u64(pair_at_1[0])"));
+  CHECK(access.find("s.x9") == access.rfind("s.x9") && access.find("s.x9=") != std::string::npos);
+  // LDR X0,[X2,X9,LSL #3] has no other use of the pair. A path
+  // replacing W9 must disqualify the old index at the merge.
+  constexpr auto by_index = 0xf8697840u;
+  const auto guarded_index = recover({pair, 0xb4000042u, by_index, ret});
+  CHECK(guarded_index.find("u64(pair_at_1[1])") != std::string::npos);
+  CHECK(recover({pair, 0xb4000042u, 0x52800009u, by_index, ret}).find("pair_at_") ==
+        std::string::npos);
+  const auto indexed = recover({words, store, ret});
+  CHECK(indexed.find("u64(u32(pair_at_1[0]))") != std::string::npos);
+  CHECK(indexed.find("u64(u32(pair_at_1[1]))") != std::string::npos);
   const auto killed = recover({pair, clear, sum, ret});
   CHECK(killed.find("u64(pair_at_1[0])") == std::string::npos);
   CHECK(killed.find("u64(pair_at_1[1])") != std::string::npos);

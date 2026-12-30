@@ -2319,7 +2319,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   if (explicit_index && reading_element) {
     adjusted = ReadingElement(function, site, *binding, op);
   } else if (explicit_index) {
-    const auto* pair_index = plan.reading_origins && (!binding || !binding->accumulator)
+    const auto* pair_index = (!binding || !binding->accumulator)
                                  ? plan.scalars.PairOperand(site, op.right) : nullptr;
     const bool local = local_array && binding && binding->local_subscript && !named && !slot &&
                        !joined && !pointee && !record && !plan.reading_origins && !witness;
