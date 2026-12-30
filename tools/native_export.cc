@@ -582,6 +582,18 @@ Json DescribeIntegerInterface(const artifact::ScalarInterface& signature,
           {"result_register", signature.result_register},
           {"result_bits", signature.result_bits}};
 }
+Json DescribeRegisterProjection(const artifact::ScalarInterface& signature, std::uint32_t extra_outputs) {
+  auto projection = DescribeIntegerInterface(signature);
+  if (extra_outputs) {
+    auto& writes = projection["additional_writes"] = Json::array();
+    for (auto mask = extra_outputs; mask; mask &= mask - 1)
+      writes.push_back({{"register", std::countr_zero(mask)}, {"bits", 64}});
+    projection["requires_register_state"] = true;
+    projection["result_on_normal_return"] = true;
+  }
+  return projection;
+}
+
 // Describe physical entry slots, not the helper's C++ parameter order.
 // The reader owns any earlier publications and faulting memory accesses.
 Json DescribeReader(const artifact::Source& source) {
@@ -2175,13 +2187,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             else if (source->extra_outputs && source->computation.result_bits) {
               // Preserve ordered by-value inputs even when a slot is also
               // overwritten. Secondary outputs are whole machine slots.
-              auto projection = DescribeIntegerInterface(source->computation);
-              auto& writes = projection["additional_writes"] = Json::array();
-              for (auto mask = source->extra_outputs; mask; mask &= mask - 1)
-                writes.push_back({{"register", std::countr_zero(mask)}, {"bits", 64}});
-              projection["requires_register_state"] = true;
-              projection["result_on_normal_return"] = true;
-              row["register_projection"] = std::move(projection);
+              row["register_projection"] = DescribeRegisterProjection(source->computation, source->extra_outputs);
             }
             if (source->load_result && !scalar.result_bits && !source->stateful.result_bits) {
               auto reader = DescribeReader(*source);
@@ -2846,7 +2852,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 {"all_read", bool(summary.reads & bit)}, {"all_write", bool(summary.writes & bit)}});
           }
           if (summary.Agrees()) {
-            auto shape = DescribeIntegerInterface(summary.signature);
+            auto shape = DescribeRegisterProjection(summary.signature, summary.extra_outputs);
             for (auto& operand : shape.at("inputs"))
               if (summary.addresses & summary.signature.wide_inputs & (1u << operand.at("register").get<unsigned>()))
                 operand["guest_address"] = true;

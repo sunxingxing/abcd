@@ -74,14 +74,21 @@ class CallbackCandidates {
 class CallbackProjections {
   struct Shape {
     std::uint32_t inputs = 0, wide = 0, reads = 0, writes = 0;
+    std::uint32_t extra_outputs = 0;
     unsigned char result = 0, bits = 0;
 
     static Shape From(const Source& source) {
       Shape shape;
       shape.reads = source.addresses.reads | source.forwarded_addresses.reads;
       shape.writes = source.addresses.writes | source.forwarded_addresses.writes;
-      if (source.extra_outputs || source.store_bits) return shape;
+      if (source.store_bits) return shape;
       auto signature = source.stateful.result_bits ? source.stateful : source.scalar;
+      if (source.extra_outputs) {
+        // Only pure register computations describe all secondary publications.
+        if (source.load_result || signature.result_bits) return shape;
+        signature = source.computation;
+        shape.extra_outputs = source.extra_outputs;
+      }
       if (source.load_result) {
         const auto& memory = source.memory_parameters;
         if (memory.base >= 32 || (memory.wide_inputs & ~memory.scalar_inputs)) return shape;
@@ -97,7 +104,8 @@ class CallbackProjections {
         shape.reads |= base;
       }
       if ((signature.result_bits != 32 && signature.result_bits != 64) ||
-          signature.result_register >= 32 || (signature.wide_inputs & ~signature.inputs))
+          signature.result_register >= 32 || (shape.extra_outputs & (1u << signature.result_register)) ||
+          (signature.wide_inputs & ~signature.inputs))
         return shape;
       shape.inputs = signature.inputs;
       shape.wide = signature.wide_inputs;
@@ -129,6 +137,7 @@ class CallbackProjections {
     std::size_t targets = 0, projected = 0;
     bool conflict = false;
     ScalarInterface signature{};
+    std::uint32_t extra_outputs = 0;
     std::uint32_t addresses = 0, reads = 0, writes = 0;
     bool Agrees() const { return targets && targets == projected && !conflict; }
   };
@@ -148,13 +157,18 @@ class CallbackProjections {
       auto& signature = result.signature;
       if (!result.projected) {
         signature = {shape.inputs, shape.wide, shape.result, shape.bits};
+        result.extra_outputs = shape.extra_outputs;
       } else {
         result.conflict |= signature.inputs != shape.inputs || signature.wide_inputs != shape.wide ||
-                           signature.result_register != shape.result || signature.result_bits != shape.bits;
+                           signature.result_register != shape.result || signature.result_bits != shape.bits ||
+                           result.extra_outputs != shape.extra_outputs;
       }
       ++result.projected;
     }
-    if (!result.Agrees()) result.signature = {};
+    if (!result.Agrees()) {
+      result.signature = {};
+      result.extra_outputs = 0;
+    }
     return result;
   }
 };

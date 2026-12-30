@@ -1177,6 +1177,12 @@ void CallbackArguments(const Tools& tools, bool big) {
   const auto program =
       Function("first_target", "ldr w0,[x0]\nret") + Function("second_target", "ldr w0,[x0,#4]\nret") +
       Function("wide_target", "ldr x0,[x0]\nret") + Function("unknown_shape", "ret") +
+      Function("multi_a", "mov w8,#7\nmov w9,#11\nmadd w0,w0,w8,w9\nret") +
+      Function("multi_b", "mov w8,#2\nmov w9,#5\nmadd w0,w0,w8,w9\nret") +
+      Function("multi_c", "mov w8,#2\nmov w10,#5\nmadd w0,w0,w8,w10\nret") +
+      Function("same_outputs", "blr x2\nret") + Function("other_outputs", "blr x2\nret") +
+      Function("seed_same", "adr x2,multi_a\nbl same_outputs\nadr x2,multi_b\nbl same_outputs\nret") +
+      Function("seed_other", "adr x2,multi_a\nbl other_outputs\nadr x2,multi_c\nbl other_outputs\nret") +
       Function("conflicting", "blr x2\nret") + Function("missing", "blr x2\nret") +
       Function("table_only", "blr x2\nret") +
       Function("checked_writer", "str x30,[sp,#-16]!\nstr x1,[x0]\nldr x30,[sp],#16\nret") +
@@ -1315,6 +1321,20 @@ void CallbackArguments(const Tools& tools, bool big) {
           repeat.at("callback_projection").at("exhaustive") == false &&
           repeat.at("callback_candidates")[0].at("candidate") == rows.at("first_target").at("id"),
           repeat.dump());
+  for (const auto* name : {"same_outputs", "other_outputs"}) {
+    const auto& row = rows.at(name);
+    Check(row, unknown_target, output);
+    const auto& group = row.at("callback_projection");
+    Require(group.at("exhaustive") == false && group.at("diagnostic_only") == true &&
+            group.at("projected_targets") == 2 && group.at("observed_targets") == 2, group.dump());
+    if (string(name) == "same_outputs") {
+      const auto& shape = group.at("register_projection");
+      Require(group.at("status") == "consistent" && shape == rows.at("multi_a").at("register_projection") &&
+              shape.at("additional_writes").size() == 2, group.dump());
+    } else {
+      Require(group.at("status") == "conflict" && !group.contains("register_projection"), group.dump());
+    }
+  }
   Check(dispatch, unknown_target, output);
   for (const auto* name : {"dispatch", "table_only", "conflicting", "missing"}) {
     const auto& row = rows.at(name);
