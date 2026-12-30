@@ -93,11 +93,31 @@ struct ValueCallInputs {
 
 using ValueCallView = ir::CallView<ValueCallInputs, LanguagePhase>;
 
+inline bool MatchesCallRead(const OperandUse& use, std::size_t site, std::uint32_t ordinal) {
+  return use.input && use.input->site.value == site && use.input->ordinal == ordinal;
+}
+
+// Synthetic calls can have no input table. Once a call carries source
+// reads, every occurrence must belong to that same original invocation.
+inline bool MatchesCallOccurrence(const ValueProgram& graph, const OperandUse& use,
+                                  std::uint32_t ordinal) {
+  const auto* owner = std::get_if<OpId>(&use.owner);
+  if (!owner || owner->value >= graph.ops.size() || use.incoming || use.life != ValueLife::kLive)
+    return false;
+  const auto& op = graph.ops[owner->value];
+  const std::size_t first = op.first_use.value;
+  if (ordinal >= op.use_count || first >= graph.uses.size() || ordinal >= graph.uses.size() - first ||
+      &graph.uses[first + ordinal] != &use) return false;
+  if (!graph.uses[first].input) return !use.input;
+  return op.origin.value < graph.origins.size() &&
+         MatchesCallRead(use, graph.origins[op.origin.value].site.value, ordinal);
+}
+
 // A retained call has one input record per original read. Equal SSA
 // values do not authorize exchanging occurrences or borrowing a Phi input.
 inline bool MatchesRetainedReads(const ValueCallView& view, std::size_t site) {
   return view.MatchReads(view.inputs.Count(), [site](std::uint32_t ordinal, const OperandUse& use) {
-    return use.input && use.input->site.value == site && use.input->ordinal == ordinal;
+    return MatchesCallRead(use, site, ordinal);
   });
 }
 

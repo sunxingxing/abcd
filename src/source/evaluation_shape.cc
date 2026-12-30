@@ -222,6 +222,7 @@ std::optional<EvaluationShape> DescribeEvaluation(const analysis::ValueOperation
       const auto layout = analysis::ValueCallLayout::For(op);
       if (!layout) return {};
       EvaluationShape shape{layout->prefix, true, layout->arguments};
+      shape.ordered_call_reads = true;
       if constexpr (std::is_same_v<T, analysis::ValueSuperCall> ||
                     std::is_same_v<T, analysis::ValueSuperSpread>) {
         if constexpr (std::is_same_v<T, analysis::ValueSuperCall>) {
@@ -279,6 +280,8 @@ std::optional<EvaluationFailure> CheckEvaluationUse(
   const auto purpose = conditional || heritage || receiver_guard || record || shape.inputs == InputEvaluation::kInvocationConstructor ? analysis::ReadPurpose::kProtocol : analysis::ReadPurpose::kOperand;
   if (use.purpose != purpose) return EvaluationError::kProtocolOperand;
   if (use.role != shape.Role(ordinal)) return EvaluationError::kInvalidGraph;
+  if (shape.ordered_call_reads && !analysis::MatchesCallOccurrence(graph, use, ordinal))
+    return EvaluationError::kInvalidGraph;
   if (record) {
     const auto* value = std::get_if<analysis::ValueId>(&use.operand);
     if (!value || value->value >= graph.values.size()) return EvaluationError::kInvalidGraph;

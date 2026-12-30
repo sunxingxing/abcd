@@ -657,6 +657,7 @@ struct EvaluationShape {
   // Native super syntax reads its receiver implicitly, without evaluating an
   // explicit expression in the bytecode receiver operand's position.
   bool implicit_base = false;
+  bool ordered_call_reads = false;
   [[nodiscard]] bool CanEmbedOperandEvaluation(analysis::OperandRole role) const {
     return !implicit_base || role != analysis::OperandRole::kBase;
   }

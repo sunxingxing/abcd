@@ -331,6 +331,45 @@ void ArgumentMultiplicity() {
   }
 }
 
+void CallReadIdentity() {
+  Fixture f;
+  const auto invoke = f.Add(ValueInvoke{InvokeReceiver::kUndefined, 2}, true,
+      {{OperandRole::kCallee, ValueId{0}}, {OperandRole::kArgument, ValueId{1}},
+       {OperandRole::kArgument, ValueId{1}}});
+  const auto construct = f.Add(ValueConstruct{1}, true,
+      {{OperandRole::kConstructor, ValueId{0}}, {OperandRole::kArgument, ValueId{1}}});
+  for (auto id : {invoke, construct}) {
+    auto& op = f.graph.ops[id.value];
+    // Input sites need not coincide with operation IDs or PCs.
+    const InputSiteId site{17 + id.value};
+    f.graph.origins[op.origin.value].site = site;
+    for (std::uint32_t n = 0; n < op.use_count; ++n)
+      f.graph.uses[op.first_use.value + n].input = InputRead{site, n};
+  }
+  const auto evaluation = f.Evaluation();
+  const auto plan = std::get<CallPlan>(BuildCallPlan(f.graph, evaluation));
+  const auto rejected = [&] {
+    Check(std::holds_alternative<CallPlanFailure>(VerifyCallPlan(f.graph, evaluation, plan)));
+    Check(std::holds_alternative<CallPlanFailure>(BuildCallPlan(f.graph, evaluation)));
+  };
+  auto& uses = f.graph.uses;
+  const auto saved = uses[1].input;
+  uses[1].input.reset();
+  rejected();
+  uses[1].input = saved;
+  const auto target = uses[0].input;
+  uses[0].input.reset();
+  rejected();
+  uses[0].input = target;
+  std::swap(uses[1].input, uses[2].input);
+  rejected();
+  std::swap(uses[1].input, uses[2].input);
+  std::swap(uses[1].input, uses[4].input);
+  rejected();
+  std::swap(uses[1].input, uses[4].input);
+  Check(std::holds_alternative<std::uint64_t>(VerifyCallPlan(f.graph, evaluation, plan)));
+}
+
 void ValueAndConstruction() {
   Fixture fixture;
   fixture.Add(ValueNamedRead{{0}}, true, {{OperandRole::kBase, ValueId{0}}});
@@ -417,6 +456,19 @@ void JoinedReference(bool wrong_receiver, unsigned copies) {
         return std::holds_alternative<JoinedReceiverCall>(call);
       }));
       test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedCallPlan(graph, plan, accepted)));
+      if (!copies) {
+        auto swapped = graph;
+        const auto joined = std::ranges::find_if(accepted.operations, [](const auto& binding) {
+          return std::holds_alternative<JoinedReceiverCall>(binding);
+        });
+        const auto first = swapped.ops.at(joined - accepted.operations.begin()).first_use.value;
+        auto& target_read = swapped.uses.at(first).input;
+        auto& receiver_read = swapped.uses.at(first + 1).input;
+        test::Check(target_read && receiver_read);
+        std::swap(target_read, receiver_read);
+        test::Check(std::holds_alternative<CallPlanFailure>(VerifyPhasedCallPlan(swapped, plan, accepted)));
+        test::Check(std::holds_alternative<CallPlanFailure>(BuildPhasedCallPlan(swapped, plan)));
+      }
     }
   });
 }
@@ -431,6 +483,7 @@ int main() {
   SavedReference(false);
   SavedReference(true);
   ArgumentMultiplicity();
+  CallReadIdentity();
   ValueAndConstruction();
   NonProperty();
   JoinedReference(false, 0);
