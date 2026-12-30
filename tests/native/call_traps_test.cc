@@ -5,6 +5,7 @@
 #include "execution_evidence.h"
 #include "floating_guest.h"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <csignal>
@@ -175,6 +176,13 @@ void TrapOrder(const Tools& tools, bool big) {
   for (std::size_t i = 0; i < names.size(); ++i) {
     const auto& row = rows.at(i);
     Require(row.at("symbol") == names[i] && !row.contains("scalar_projection"), folder + ": " + row.dump());
+    const auto& summary = row.at("call_summary");
+    const auto& guarantees = summary.at("entry_guarantees");
+    const bool trap_only = i == 1 || i == 3;
+    Require(summary.at("machine_fault_possible") == true &&
+            summary.at("has_return_site") == !trap_only &&
+            std::count(guarantees.begin(), guarantees.end(), "no_normal_return") == int(trap_only),
+            folder + ": " + row.dump());
   }
   for (const auto* cpu : cpus) RunChecked({emulator, "-cpu", cpu, "trap"}, 42);
   const auto step = RunChecked({emulator, "-help"}).find("-one-insn-per-tb") != string::npos

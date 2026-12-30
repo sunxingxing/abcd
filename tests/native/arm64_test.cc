@@ -10736,6 +10736,50 @@ std::string CompactMemoryText(std::string text) {
   return text;
 }
 
+void TestClosedExitContract() {
+  using namespace artifact;
+  const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
+  auto check = [&](std::initializer_list<std::uint32_t> words, bool only_faults) {
+    const auto code = MemoryCode(words);
+    const Function functions[]{
+        {VirtualAddress{0x1000}, Evidence::kDefinedFunction, "entry", code, {}}};
+    const native::CallIndex index(functions, native::AddressModel::kFixed, target,
+                                  native::detail::Solve<abi::Aapcs64>);
+    for (int repeat = 0; repeat < 2; ++repeat) {
+      RecoveryEvidence evidence;
+      const auto result = index.Recover(0, nullptr, 0, {}, &evidence);
+      CHECK(std::holds_alternative<Source>(result));
+      const auto& summary = evidence.summary;
+      CHECK(summary.decoded && summary.machine_fault_possible);
+      const auto facts = summary.entry_guarantees;
+      CHECK(facts.no_normal_return == only_faults);
+      if (only_faults) CHECK(!facts.terminates && !facts.no_fault && !facts.return_convention);
+    }
+  };
+  constexpr auto trap = 0xd4200000u, udf = 0u, ret = 0xd65f03c0u;
+  constexpr auto choose = 0xb4000040u;  // CBZ X0, .+8
+  check({trap, ret}, true);             // Unreachable RET.
+  check({choose, udf, trap}, true);
+  check({choose, trap, ret}, false);
+  check({choose, ret, trap}, false);
+  check({0xb5000000u, trap}, true);    // CBNZ X0, . may diverge.
+  check({0xf9400001u, ret}, false);    // A load may fault or succeed.
+
+  // A direct branch is resolved to a tail after physical discovery.
+  // Neither path has a local RET, but the tail can forward a return.
+  const auto branch = MemoryCode({choose, 0x1400003fu, trap});
+  const auto leaf = MemoryCode({ret});
+  const Function functions[]{
+      {VirtualAddress{0x1000}, Evidence::kDefinedFunction, "forward", branch, {}},
+      {VirtualAddress{0x1100}, Evidence::kDefinedFunction, "leaf", leaf, {}}};
+  const native::CallIndex index(functions, native::AddressModel::kFixed, target,
+                                native::detail::Solve<abi::Aapcs64>);
+  RecoveryEvidence evidence;
+  CHECK(std::holds_alternative<Source>(index.Recover(0, nullptr, 0, {}, &evidence)));
+  CHECK(evidence.summary.calls.size() == 1 && !evidence.summary.has_return_site &&
+        !evidence.summary.entry_guarantees.no_normal_return);
+}
+
 void TestLeafFrameOrigin() {
   native::Flow flow;
   flow.leaders = 1;
@@ -14829,6 +14873,7 @@ int main(int argc, char** argv) {
   TestFlagEncodings();
   TestRanges();
   TestScalarReaderChains();
+  TestClosedExitContract();
   TestLeafFrameOrigin();
   TestFrameReadIdentity();
   TestPrivateFrameCallResult();

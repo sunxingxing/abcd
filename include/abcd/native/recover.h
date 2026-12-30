@@ -24,6 +24,14 @@ struct FlowBoundaries {
   bool return_site = false;
   bool environment_transfer = false;
   bool needs_selector = false;
+  // Non-vacuous meet over decoded terminal sites. Only a closed flow
+  // can consume it. A branch resolved to a tail later is in flow.calls.
+  bool abrupt_exit = false, other_exit = false;
+  void ObserveExit(ir::Completion completion) {
+    if (ir::PathsFor(completion).normal) other_exit = true;
+    else abrupt_exit = true;
+  }
+  bool OnlyAbruptExits() const { return abrupt_exit && !other_exit && !environment_transfer; }
   void Observe(const Operation& op) {
     return_site |= op.op == Op::kReturn;
     if (!op.EnvironmentTransfer()) return;

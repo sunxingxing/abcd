@@ -1573,10 +1573,23 @@ void CheckDerivedAddresses(const char* cli) {
             entries[i].dump());
   Require(source(2).find("load_le<64>(value1 + value2,") != string::npos, source(2));
   for (unsigned i : {3u, 4u, 5u}) {
-    const string base = i == 5 ? "value1" : "address3";
+    const auto text = source(i);
     Require(!entries[i].contains("address_fields") &&
-            (!entries[i].contains("frame_slots") || entries[i].at("frame_slots").empty()) &&
-            source(i).find("store_le<32>(" + base + " + ") != string::npos, source(i));
+            (!entries[i].contains("frame_slots") || entries[i].at("frame_slots").empty()),
+            entries[i].dump());
+    if (i != 5) {
+      Require(text.find("store_le<32>(address3 + ") != string::npos, text);
+      continue;
+    }
+    // Both uses share x8 = x3 + 8*x2. Only the store adds another
+    // 4*x2. The load reads field +4, possibly aliasing the preceding store.
+    const auto base = text.find("value1 = address3 + index2 * 8ull;");
+    const auto publish = text.find("s.x8 = value1;");
+    const auto store = text.find("s.store_le<32>(abcd::native::AddressArray<4>{value1}[index2], input1,");
+    const auto load = text.find("array3[index2].field_4.load_le(s)");
+    Require(text.find("GuestField<32> field_4{address + 4ull};") < base &&
+            text.find("AddressArray<8, InputElement3> array3{address3};") < base &&
+            base < publish && publish < store && store < load && load != string::npos, text);
   }
   for (unsigned i = 0; i < std::size(cases); ++i) {
     const auto text = source(i + 6);

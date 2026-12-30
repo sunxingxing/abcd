@@ -2391,8 +2391,15 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     if (!functions_[index].fragmented_instructions)
       evidence->summary = refused ? rejected_summary()
                                   : DescribeCalls(index, root.flow, CallResolution::kBound);
-    if (!refused && evidence->summary.decoded)
+    if (!refused && evidence->summary.decoded) {
+      // An all-abrupt leaf has no normal ABI to publish to callers.
+      // Its closed control proof is independent of that cache. A loop
+      // can still diverge before reaching any terminal instruction.
+      if (!evidence->summary.open_control && root.flow.calls.empty() &&
+          root.flow.boundaries.OnlyAbruptExits())
+        entry_contract.Establish(ir::CallGuarantee::kNoNormalReturn);
       evidence->summary.entry_guarantees = ProjectGuarantees(entry_contract);
+    }
     if (refused && (!evidence->summary.calls.empty() ||
                     std::get<Failure>(*output).stage == Stage::kCallingConvention))
       ReadControl(index, root.flow, *evidence);
