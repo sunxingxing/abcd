@@ -158,15 +158,18 @@ constexpr bool ValidResumeOrder(std::span<const ResumeStep> steps) {
 }
 static_assert(ValidResumeOrder(resume_steps));
 
+using artifact::ResumeScope;
+
 // Re-encode the request independently of the decoded graph and resolved
 // addresses. A match establishes the transfer for any common incoming
 // register state, not equality of the states reaching this instruction.
 inline bool VerifyOpenRequest(artifact::Bytes code, std::uint64_t base, std::size_t offset,
-                              const native::OpenTransfer& event) {
+                              const native::OpenTransfer& event, ResumeScope scope = ResumeScope::kLocal) {
   if ((offset & 3) || (base & 3) || offset > code.size() || code.size() - offset < 4 ||
       offset > UINT64_MAX - base || event.pc != base + offset) return false;
+  if (scope == ResumeScope::kRangeEnd && (!event.resume || code.size() - offset != 4)) return false;
   if (event.resume && (event.pc > UINT64_MAX - 4 || *event.resume != event.pc + 4 ||
-                       code.size() - offset < 8)) return false;
+                       (scope == ResumeScope::kLocal && code.size() - offset < 8))) return false;
   std::uint32_t word;
   if (const auto* reg = std::get_if<unsigned>(&event.target)) {
     // BLR XZR reads the architectural zero, never SP or an image-relative

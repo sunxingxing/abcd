@@ -567,14 +567,27 @@ class OpenStateChecks {
   OpenStateChecks(artifact::Bytes bytes, std::span<const native::Point> graph,
                   std::optional<std::uint64_t> base = {},
                   std::span<const native::LayoutRange> ranges = {},
-                  std::optional<std::size_t> image_function = {})
+                  std::optional<std::size_t> image_function = {}, bool range_exit = false)
       : bytes_(bytes), graph_(graph), base_(base), image_function_(image_function), order_(graph, ranges),
-        steps_(bytes.size() / 4 >= graph.size() ? graph.size() : 0) {}
+        steps_(range_exit ? (bytes.size() % 4 == 0 && bytes.size() / 4 + 1 == graph.size()
+                                 ? graph.size() - 1 : 0)
+                          : (bytes.size() / 4 >= graph.size() ? graph.size() : 0)) {}
+  std::optional<std::uint64_t> RangeExit(std::size_t site) {
+    if (!base_ || !site || site != steps_.size() || site + 1 != graph_.size() ||
+        !graph_[site].operation || graph_[site].operation->op != native::Op::kRegionExit ||
+        graph_[site].Word(site) != site || handoff_ ||
+        steps_[site - 1].boundary != native::OpenStep::Boundary::kInvoke ||
+        !order_.Consume(site)) return {};
+    handoff_ = true;
+    return *base_ + bytes_.size();
+  }
   template<class Emit>
   bool Request(std::size_t site, const artifact::ReadingCall& call, Emit&& emit) {
     if (!UnseenInstruction(site)) return false;
     const auto event = native::BindOpenTransfer(graph_, site, call, *base_, kRegisters, image_function_.has_value());
-    if (!event || !VerifyOpenRequest(bytes_, *base_, call.offset, *event)) return false;
+    const auto scope = steps_.size() < graph_.size() && site + 1 == steps_.size()
+                           ? ResumeScope::kRangeEnd : ResumeScope::kLocal;
+    if (!event || !VerifyOpenRequest(bytes_, *base_, call.offset, *event, scope)) return false;
     OpenRequestEmission witness(*event, image_function_.has_value());
     emit(*event, witness);
     if (!witness.Complete()) {
@@ -757,9 +770,10 @@ class OpenStateChecks {
   }
   artifact::OpenPathEvidence Finish() && {
     if (steps_.empty() || !order_.Finish()) return {};
-    return native::VerifyOpenPaths(graph_, steps_, [&](std::size_t site, const native::Point& point) {
+    if (steps_.size() != graph_.size() && !handoff_) return {};
+    return native::VerifyOpenPaths(graph_.first(steps_.size()), steps_, [&](std::size_t site, const native::Point& point) {
       return MatchesControlStep(Word(site), site, point);
-    });
+    }, handoff_);
   }
 
  private:
@@ -789,5 +803,6 @@ class OpenStateChecks {
   native::OpenEmissionOrder order_;
   std::vector<native::OpenStep> steps_;
   artifact::OpenEntryEvidence evidence_;
+  bool handoff_ = false;
 };
 }  // namespace abcd::arm64

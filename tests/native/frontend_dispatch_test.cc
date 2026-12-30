@@ -6329,6 +6329,13 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
             end_call.at("recovery_level") == "partial" && !end_call.contains("open_adapter") &&
             end_call.at("reading").at("incomplete_before") == 8 &&
             end_call.at("reading").at("calls").at(0).at("tail") == false, end_call.dump());
+    const auto& handoff = end_call.at("semantic_verification").at("range_prefix");
+    Require(handoff.at("resume_offset") == 8 && handoff.at("steps") == 2 &&
+            !handoff.at("global_dispatch").get<bool>(), handoff.dump());
+    const auto adapter = Read(fs::path(output) / handoff.at("path").get<string>());
+    Require(adapter.find("if (!resume_call(") < adapter.find("env.redirect(s, ") &&
+            adapter.find("env.redirect(s, ") != string::npos &&
+            adapter.find("incomplete_before") == string::npos, adapter);
     const auto prefix = Read(fs::path(output) / end_call.at("reading").at("path").get<string>());
     Require(prefix.find("normal_return_of(") < prefix.find("s.incomplete_before(8)") &&
             prefix.find("s.incomplete_before(8)") != string::npos, prefix);

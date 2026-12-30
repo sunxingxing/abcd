@@ -875,6 +875,7 @@ struct OpenLowering {
   artifact::OpenEntryEvidence entry{};
   artifact::OpenPathEvidence paths{};
   bool supervisor_events = false;  // One-shot input, never evidence.
+  bool range_exit = false;
   std::optional<artifact::OpenImageBinding> binding{};
 };
 struct StructuredFunction {

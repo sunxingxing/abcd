@@ -109,7 +109,7 @@ static_assert(sizeof(OpenStep) == 1);
 
 template<class CheckControl>
 artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::span<OpenStep> steps,
-                                          CheckControl check_control) {
+                                          CheckControl check_control, bool emitted_handoff = false) {
   if (graph.empty() || graph.size() != steps.size()) return {};
   artifact::OpenPathEvidence result;
   bool valid = true;
@@ -214,6 +214,13 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
       [&](std::size_t id, auto offer) {
         const auto& point = graph[id];
         point.VisitNormalSuccessors(id, [&](unsigned, ir::FlowEdgeKind, std::size_t next) {
+          // Only the final ordinary request can resume at the synthetic
+          // boundary. Any other incoming edge still fails the bounds check.
+          if (emitted_handoff && id + 1 == graph.size() && next == graph.size() &&
+              point.operation->op == Op::kCall && steps[id].boundary == kInvoke) {
+            result.range_bytes = steps[id].state == kReached ? graph.size() * 4 : 0;
+            return;
+          }
           offer(next, steps[id].state == kLost);
         });
       });
@@ -223,6 +230,6 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
                         !result.unresolved_local_exits && result.ordered_fault_steps == result.memory_steps;
   result.leaf_interactions_closed = complete && !result.requests;
   result.interaction_closed = complete && (!result.supervisor_sites || result.requests);
-  return valid ? result : artifact::OpenPathEvidence{};
+  return valid && (!emitted_handoff || result.range_bytes) ? result : artifact::OpenPathEvidence{};
 }
 }  // namespace abcd::native

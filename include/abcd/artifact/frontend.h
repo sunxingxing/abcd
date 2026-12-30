@@ -813,6 +813,9 @@ struct OpenPathEvidence {
   // outside this leaf. Its proof never closes an ordinary call module.
   bool leaf_interactions_closed = false;
   bool terminal_supervisor = false;
+  // Physical extent ending at a verified ordinary call. The synthetic
+  // handoff has no instruction slot and contributes no matched step.
+  std::size_t range_bytes = 0;
   std::size_t supervisor_sites = 0;
   // A loop need not have any local return. Do not infer termination.
   bool Covers(std::size_t sites) const {
@@ -832,6 +835,7 @@ struct OpenPathEvidence {
 // One emission's verified continuation protocol. Missing evidence cannot
 // stand in for a body whose every transfer was witnessed as a tail.
 enum class OpenResumeProof : std::uint8_t { kUnverified, kTailOnly, kExplicitDestination };
+enum class ResumeScope { kLocal, kRangeEnd };
 // Coordinates for one emission under one stable image load bias. This
 // describes arithmetic premises, not loader identity or dispatch rights.
 struct OpenImageBinding {
@@ -842,10 +846,12 @@ struct OpenImageBinding {
     return stride && !(stride & (stride - 1)) && bytes &&
            !(entry % stride) && !(bytes % stride) && bytes <= UINT64_MAX - entry;
   }
-  constexpr bool Include(const ReadingCall& call, std::uint64_t& maximum_bias) const {
+  constexpr bool Include(const ReadingCall& call, std::uint64_t& maximum_bias,
+                         ResumeScope scope = ResumeScope::kLocal) const {
     if (!stride || !call.image_relative || call.relocation || call.section_target ||
         call.offset >= bytes || call.offset % stride ||
-        (!call.tail && bytes - call.offset <= stride)) return false;
+        (scope == ResumeScope::kRangeEnd ? call.tail || bytes - call.offset != stride
+                                         : !call.tail && bytes - call.offset <= stride)) return false;
     // A register is already a runtime address. A linked hint attached
     // to it never participates in the runtime target computation.
     if (call.target_register) return true;
@@ -992,6 +998,7 @@ struct RecoveryEvidence {
     bool ordered_memory = false;
     bool terminal_faults = false;
     bool unwind_prefix = false;
+    bool range_prefix = false;
     bool dispatch = false;
     // Relative to equal entry states, common local primitives and a
     // shared environment. Never an unconditional ABI guarantee.
@@ -1022,7 +1029,11 @@ struct RecoveryEvidence {
     for (const auto& call : summary.calls) {
       if ((previous && call.offset <= previous->offset) ||
           call.image_relative != verification.open_image_relative) ordered = false;
-      if (bound) bound = binding->Include(call, limit);
+      if (bound) {
+        const auto scope = verification.open_paths.range_bytes && &call == &summary.calls.back()
+                               ? ResumeScope::kRangeEnd : ResumeScope::kLocal;
+        bound = binding->Include(call, limit, scope);
+      }
       previous = &call;
       tails += call.tail;
       visit(call);
@@ -1034,13 +1045,19 @@ struct RecoveryEvidence {
     const bool services = paths.supervisor_sites != 0;
     const bool fixed = !verification.open_image_relative && !binding;
     const bool prefix = verification.open_unwind_prefix;
-    const bool restricted = services || prefix;
+    const bool range = paths.range_bytes != 0;
+    const bool restricted = services || prefix || range;
+    if (range != summary.incomplete_continuation) return result;
+    if (range && (services || summary.calls.empty() || summary.calls.back().tail ||
+                  paths.range_bytes < 4 || paths.range_bytes % 4 ||
+                  summary.calls.back().offset != paths.range_bytes - 4 ||
+                  (binding && binding->bytes != paths.range_bytes))) return result;
     // Exactly one scope must be witnessed by the lowering.
-    if (prefix == verification.open_completions_verified) return result;
+    if ((prefix || range) == verification.open_completions_verified) return result;
     if (prefix != summary.reading_omits_handlers ||
         services != summary.reading_environment_boundary || restricted != summary.open_control ||
         (restricted && (!summary.reading_control_available ||
-                      summary.incomplete_continuation || reading_window || !reading_stops.empty() ||
+                      reading_window || !reading_stops.empty() ||
                       !reading_jumps.empty() || (!fixed && !bound) ||
                       paths.terminal_supervisor || !paths.interaction_closed))) return result;
     if (!ordered || tails != paths.tails || open_body.empty() ||
@@ -1048,10 +1065,11 @@ struct RecoveryEvidence {
         !paths.Covers(summary.calls.size())) return result;
     const auto expected = result.ordinary ? OpenResumeProof::kExplicitDestination
                                           : OpenResumeProof::kTailOnly;
-    if (prefix) {
+    if (prefix || range) {
       if (!verification.unique_open_entry || verification.closed || verification.open_resume != expected ||
           paths.ordered_fault_steps != paths.memory_steps || paths.unresolved_local_exits) return result;
-      result.unwind_prefix = true;
+      result.unwind_prefix = prefix && !range;
+      result.range_prefix = range;
       if (bound) result.maximum_bias = limit;
       return result;
     }

@@ -1871,20 +1871,25 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   // Never add speculative landing edges to the entry-state analysis.
   const bool services = summary.reading_environment_boundary;
   const bool prefix = summary.reading_omits_handlers;
-  const bool restricted = (services || prefix) && !evidence.reading_window &&
+  const bool range = summary.incomplete_continuation;
+  const bool eligible = range && !services && !summary.calls.empty() && !summary.calls.back().tail &&
+      functions_[index].code.size() >= 4 && summary.calls.back().offset == functions_[index].code.size() - 4;
+  const bool restricted = (range ? eligible : services || prefix) && !evidence.reading_window &&
       evidence.reading_jumps.empty() && evidence.reading_stops.empty() &&
-      !summary.incomplete_continuation && !flow.has_register_jumps;
+      !flow.has_register_jumps;
   if (!summary.calls.empty() && (!summary.open_control || restricted) &&
       (model_ == AddressModel::kFixed || (rebased && !functions_[index].fragmented_instructions))) {
     if (rebased) layout.open_image_function = index;
     layout.open_call_base = std::get<artifact::VirtualAddress>(functions_[index].start).value;
     OpenLowering open{functions_[index].code};
     open.supervisor_events = services;
+    open.range_exit = range;
     auto adapter = target_.render({flow.graph, layout, flow.instructions, target_.data_order,
                                    nullptr, nullptr, &open});
     const bool control_verified = std::holds_alternative<Source>(adapter) && VerifyOpenControl(flow.graph, layout);
     if (auto* source = std::get_if<Source>(&adapter);
         source && (!restricted || (control_verified && services == (open.paths.supervisor_sites != 0) &&
+            range == (open.paths.range_bytes != 0) &&
             !open.paths.terminal_supervisor && open.paths.interaction_closed &&
             open.requests_verified && open.completions_verified &&
             open.resume != artifact::OpenResumeProof::kUnverified))) {
@@ -1901,7 +1906,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
         evidence.verification.open_entry = open.entry;
         evidence.verification.open_paths = open.paths;
         evidence.verification.open_completions_verified =
-            open.completions_verified && !functions_[index].exceptions;
+            open.completions_verified && !range && !functions_[index].exceptions;
         evidence.verification.open_unwind_prefix = prefix && open.completions_verified;
         evidence.verification.open_resume = open.resume;
       }

@@ -2986,6 +2986,11 @@ void TestOpenControlReplay() {
     native::OpenTransfer event{256, VirtualAddress{256}, 260};
     CHECK(VerifyOpenRequest(code, 256, 0, event));
     CHECK(!VerifyOpenRequest(std::span(code).first(4), 256, 0, event));
+    using arm64::ResumeScope;
+    CHECK(VerifyOpenRequest(std::span(code).first(4), 256, 0, event, ResumeScope::kRangeEnd));
+    CHECK(!VerifyOpenRequest(code, 256, 0, event, ResumeScope::kRangeEnd));
+    CHECK(!VerifyOpenRequest(std::span(code).first(4), 256, 0, {256, VirtualAddress{256}, 264},
+                             ResumeScope::kRangeEnd));
     event = {260, 30u, 264};
     CHECK(VerifyOpenRequest(code, 256, 4, event));
     event.target = 29u;

@@ -360,7 +360,22 @@ void DirectCalls() {
     const auto observed = index.Recover(0, nullptr, 0, {}, &evidence);
     CHECK(std::holds_alternative<Failure>(observed) && std::get<Failure>(observed).reason == reason);
     CHECK(std::get<Failure>(observed).offset == std::get<Failure>(strict).offset);
-    CHECK(!evidence.verification.closed && evidence.open_body.empty());
+    CHECK(!evidence.verification.closed);
+    const bool range = sites && reason == "fallthrough_outside";
+    const auto relation = evidence.VisitCalls([](const auto&) {});
+    CHECK(relation.range_prefix == range && !relation.modular && !relation.normal && !relation.CanChain());
+    CHECK(evidence.open_body.empty() != range);
+    if (range) {
+      const auto& paths = evidence.verification.open_paths;
+      CHECK(paths.range_bytes == bytes.size() && paths.matched == words.size());
+      CHECK(evidence.open_body.find("env.redirect(s, ") != std::string::npos);
+      auto altered = evidence;
+      altered.summary.calls.back().offset += 4;
+      CHECK(!altered.VisitCalls([](const auto&) {}).range_prefix);
+      altered = evidence;
+      altered.summary.incomplete_continuation = false;
+      CHECK(!altered.VisitCalls([](const auto&) {}).modular);
+    }
     if (!sites) {
       CHECK(evidence.reading.empty() && !evidence.summary.incomplete_continuation);
       return;
@@ -404,6 +419,19 @@ void DirectCalls() {
   };
   // Only a unique linked entry may carry an instance-local proof.
   // Exercise the path that rejects BLR before normal address resolution.
+  const auto range_call = Code({0xd63f03c0});  // BLR X30 reads the old link.
+  {
+    Function fn{VirtualAddress{0x1000}, Evidence::kDefinedFunction, {}, range_call, {}};
+    const native::CallIndex image(std::span(&fn, 1), native::AddressModel::kRebased, target,
+                                  native::detail::Solve<abi::Aapcs64>);
+    RecoveryEvidence facts;
+    CHECK(std::holds_alternative<Failure>(image.Recover(0, nullptr, 0, {}, &facts)));
+    const auto relation = facts.VisitCalls([](const auto&) {});
+    CHECK(relation.range_prefix && !relation.modular && !relation.CanChain());
+    CHECK(relation.maximum_bias == UINT64_MAX - 0x1004);
+    facts.verification.open_binding->bytes += 4;
+    CHECK(!facts.VisitCalls([](const auto&) {}).range_prefix);
+  }
   const auto indirect = Code({0xd63f0060, kRet});
   for (unsigned other : {0x1000u, 0x1004u, 0x1008u}) {
     Function entries[] = {

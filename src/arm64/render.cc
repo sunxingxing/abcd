@@ -3799,6 +3799,7 @@ native::Result Render(const native::StructuredFunction& function) {
   const auto& [graph, plan, count, order, cleanups, cleanup_body, open, stop_statement, dispatch_stops] = function;
   // Consume the requested protocol before resetting per-emission proofs.
   const bool supervisor_events = open && open->supervisor_events;
+  const bool range_exit = open && open->range_exit;
   // The input bytes are borrowed. Every proof belongs to this emission,
   // including when an early return rejects the new layout.
   if (open) *open = native::OpenLowering{open->code};
@@ -4026,7 +4027,7 @@ native::Result Render(const native::StructuredFunction& function) {
                          !plan.load_result && !plan.store_operand && plan.state_calls.empty() &&
                          plan.scalar_calls.empty() && plan.loop_publications.empty()
                              ? open->code : artifact::Bytes{}, graph, plan.open_call_base, plan.ranges,
-                             plan.open_image_function);
+                             plan.open_image_function, range_exit);
   // Record failure expressions as they are emitted. The checked projection
   // changes only their completion protocol, never the target or the guard.
   const auto emit_failure = [&](const string& prefix, std::string_view failure) {
@@ -4570,6 +4571,13 @@ native::Result Render(const native::StructuredFunction& function) {
       if (!pc) return Failure{i * 4, "unverified_landing", artifact::Stage::kRender};
       emit("  s.branch_target_identification_at(" + OpenAddress(*pc, rebased) + ", " +
            Constant(o.value, 32) + ");\n");
+      continue;
+    }
+    if (range_exit && o.op == Op::kRegionExit) {
+      const auto end_pc = state_checks.RangeExit(i);
+      if (!end_pc) return Failure{i * 4, "unverified_range_exit", artifact::Stage::kRender};
+      emit("  env.redirect(s, " + OpenAddress(*end_pc - 4, rebased) + ", " +
+           OpenAddress(*end_pc, rebased) + ");\n  return;\n");
       continue;
     }
     if (supervisor_events &&
