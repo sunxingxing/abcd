@@ -622,7 +622,7 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& d
     }
     const auto path = LocalPath(o.op);
     if (path == ir::NormalPath::kTerminal) {
-      flow.boundaries.ObserveExit(NativePhase{o, false}.Completion());
+      flow.boundaries.ObserveExit(o);
       flow.has_exit = true;
       continue;
     }

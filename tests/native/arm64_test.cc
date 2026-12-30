@@ -10789,6 +10789,9 @@ void TestClosedExitContract() {
   // One proved tail to stop and a cycle through another function.
   const auto cycle = MemoryCode({choose, 0x17fffebfu, 0x1400003eu});
   const auto back = MemoryCode({0x17ffffc0u});
+  const auto write_stop = MemoryCode({0xf9000020u, trap});  // STR X0,[X1] before BRK.
+  const auto mixed_write = MemoryCode({choose, 0x17ffffbfu, ret});
+  const auto split = MemoryCode({choose, 0x17fffdbfu, 0x1400003eu});
   const Function graph[]{
       functions[0],
       {VirtualAddress{0x1100}, Evidence::kDefinedFunction, "stop", stop, {}},
@@ -10797,12 +10800,24 @@ void TestClosedExitContract() {
       {VirtualAddress{0x1400}, Evidence::kDefinedFunction, "chain", chain, {}},
       {VirtualAddress{0x1500}, Evidence::kDefinedFunction, "mixed", mixed, {}},
       {VirtualAddress{0x1600}, Evidence::kDefinedFunction, "cycle", cycle, {}},
-      {VirtualAddress{0x1700}, Evidence::kDefinedFunction, "back", back, {}}};
+      {VirtualAddress{0x1700}, Evidence::kDefinedFunction, "back", back, {}},
+      {VirtualAddress{0x1800}, Evidence::kDefinedFunction, "write_stop", write_stop, {}},
+      {VirtualAddress{0x1900}, Evidence::kDefinedFunction, "mixed_write", mixed_write, {}},
+      {VirtualAddress{0x1a00}, Evidence::kDefinedFunction, "split", split, {}},
+      {VirtualAddress{0x1b00}, Evidence::kDefinedFunction, "returns", leaf, {}}};
   for (const bool warm : {false, true}) {
     const native::CallIndex closed(graph, native::AddressModel::kFixed, target,
                                    native::detail::Solve<abi::Aapcs64>);
     if (warm) CHECK(std::holds_alternative<Source>(closed.Recover(1)));
-    for (const auto id : {4u, 2u, 3u, 5u, 6u, 7u, 0u, 4u}) {
+    for (const auto id : {5u, 9u, 10u, 5u, 9u, 10u}) {
+      CHECK(std::holds_alternative<Source>(closed.Recover(id, nullptr, 0, {}, &evidence)));
+      const auto facts = evidence.summary.entry_guarantees;
+      CHECK(!facts.no_normal_return && !facts.no_fault && !facts.terminates);
+      CHECK(facts.preserves_caller_frame == (id != 9));
+      CHECK(facts.no_memory_write == (id != 9));
+      CHECK(evidence.summary.has_return_site == (id != 10));
+    }
+    for (const auto id : {4u, 2u, 3u, 6u, 7u, 0u, 4u}) {
       const auto body = closed.Recover(id, nullptr, 0, {}, &evidence);
       const bool forwarded = id == 0 || id == 4;
       CHECK(std::holds_alternative<Source>(body) == forwarded);

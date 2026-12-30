@@ -27,11 +27,15 @@ struct FlowBoundaries {
   // Non-vacuous meet over decoded terminal sites. Only a closed flow
   // can consume it. A branch resolved to a tail later is in flow.calls.
   bool abrupt_exit = false, other_exit = false;
-  void ObserveExit(ir::Completion completion) {
-    if (ir::PathsFor(completion).normal) other_exit = true;
+  void ObserveExit(const Operation& op) {
+    if (op.op == Op::kReturn) return;  // Already recorded separately in Observe.
+    if (ir::PathsFor(NativePhase{op, false}.Completion()).normal) other_exit = true;
     else abrupt_exit = true;
   }
-  bool OnlyAbruptExits() const { return abrupt_exit && !other_exit && !environment_transfer; }
+  bool OnlyAbruptExits(bool abrupt_tail, std::size_t returning_tails) const {
+    return (abrupt_exit || abrupt_tail) && !return_site && !returning_tails &&
+           !other_exit && !environment_transfer;
+  }
   void Observe(const Operation& op) {
     return_site |= op.op == Op::kReturn;
     if (!op.EnvironmentTransfer()) return;
@@ -632,7 +636,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
             facts.Intersect(ir::CallContract::FromCompletion(abrupt));
           else if (Branch(op.op) && flow.graph[i].target <= i)
             facts.Revoke(G::kTerminates);
-        } else if (abrupt == ir::Completion::kMayFault && !unknown_storage &&
+        } else if ((abrupt == ir::Completion::kMayFault || abrupt == ir::Completion::kAlwaysFault) &&
+                   !unknown_storage &&
                    !op.SystemAccess() && !op.Barrier()) {
           facts.Revoke(G::kNoFault);
           facts.Revoke(G::kTerminates);
@@ -1481,6 +1486,8 @@ class CallIndex {
     }
     bool HasEffectBits() const {
       switch (Status()) {
+        case Summary::kUnproven:
+          return state & abrupt_only;
         case Summary::kPrivate:
         case Summary::kLeafWriter:
         case Summary::kTailWriter:

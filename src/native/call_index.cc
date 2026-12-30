@@ -683,8 +683,11 @@ struct CallFrame {
   Flow flow{};
   std::size_t cursor = 0;
   std::size_t parent = 0, low = 0;
+  // Only tail transfers can add a non-local normal exit. Each starts
+  // as possible until the callee supplies a closed contrary proof.
+  std::size_t returning_tails = 0;
   bool self_edge = false;
-  std::size_t abrupt_tails = 0;
+  bool forwards_abrupt = false;
   bool forwards_writer = false;
   detail::CallEffects effects{};
 };
@@ -2131,23 +2134,29 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   };
   // A verified tail forwards the callee's entire state and has no
   // continuation. Never apply this rule to a BL or an open adapter.
-  auto attach_abrupt = [&](CallFrame& caller, std::size_t site) {
+  auto attach_abrupt = [&](CallFrame& caller, std::size_t site, ir::CallContract contract) {
     const auto& op = *caller.flow.graph[site].operation;
     const auto& fn = functions_[caller.id];
     const auto& exits = caller.flow.boundaries;
     if (op.op != Op::kTailCall || !op.PlainDirectCall() || fn.exceptions ||
         fn.fragmented_instructions || exits.environment_transfer || exits.other_exit ||
-        caller.effects.return_checks) return false;
-    caller.effects.guarantees = {};
+        caller.effects.return_checks || !contract.Proves(ir::CallGuarantee::kNoNormalReturn))
+      return false;
+    // Even a faulting target may have written through an alias first.
+    caller.effects.guarantees.Intersect(contract);
+    caller.effects.private_writes &= contract.Proves(ir::CallGuarantee::kNoMemoryWrite);
     caller.effects.callee_preserved_writes = UINT32_MAX;
-    ++caller.abrupt_tails;
+    caller.forwards_abrupt = true;
+    --caller.returning_tails;
     return true;
   };
   auto advance = [&](std::size_t current) -> Step {
     auto& frame = at(current);
     while (frame.cursor < frame.flow.calls.size()) {
       const auto site = frame.flow.calls[frame.cursor++];
-      const auto id = frame.flow.graph[site].target;
+      const auto& point = frame.flow.graph[site];
+      const auto id = point.target;
+      frame.returning_tails += point.operation->op == Op::kTailCall;
       if (return_checks && id == index) return {Step::kReject};
       // The export owns these adapters. Their availability does not depend
       // on a previous failed strict walk or an image-wide cache publication.
@@ -2186,8 +2195,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         continue;
       }
       if (status == Summary::kUnproven) {
-        if (!contract.Proves(ir::CallGuarantee::kNoNormalReturn) ||
-            !attach_abrupt(frame, site)) return {Step::kReject};
+        if (!attach_abrupt(frame, site, contract)) return {Step::kReject};
         continue;
       }
       if (const auto it = active.find(id); it != active.end()) {
@@ -2229,13 +2237,14 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     }
     // A non-returning component cannot bootstrap its own proof. Every
     // outgoing transfer must have independent closed evidence.
-    if (frame.abrupt_tails && (!closes || frame.self_edge || current < frames.size() ||
-                               frame.abrupt_tails != frame.flow.calls.size())) return false;
+    if (frame.forwards_abrupt && (!closes || frame.self_edge || current < frames.size()))
+      return false;
     const auto& fn = functions_[frame.id];
     if (frame.effects.local_abi_verified && std::holds_alternative<Source>(result) &&
         !fn.exceptions && !fn.fragmented_instructions &&
-        (frame.abrupt_tails || (frame.flow.calls.empty() && frame.flow.boundaries.OnlyAbruptExits()))) {
-      const auto proof = publish(frame.id, Published::AbruptOnly());
+        (frame.forwards_abrupt || frame.flow.calls.empty()) &&
+        frame.flow.boundaries.OnlyAbruptExits(frame.forwards_abrupt, frame.returning_tails)) {
+      const auto proof = publish(frame.id, Published::AbruptOnly().WithGuarantees(frame.effects.guarantees));
       if (!current) {
         if (evidence) entry_contract = proof.abi.Contract();
         output.emplace(std::move(result));
@@ -2244,7 +2253,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       active.erase(frame.id);
       frames.resize(current - 1);
       auto& caller = at(parent);
-      return attach_abrupt(caller, caller.flow.calls[caller.cursor - 1]);
+      return attach_abrupt(caller, caller.flow.calls[caller.cursor - 1], proof.abi.Contract());
     }
     const bool private_return = frame.effects.local_abi_verified &&
         frame.effects.has_return_path && frame.effects.private_writes;
@@ -2257,7 +2266,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         (!proven || !HasReturnPaths(root, frames, active, current)))
       return false;
     if (const auto* writer = std::get_if<Source>(&result);
-        writer && !recursive && !proven && frame.effects.has_return_path && !frame.effects.cleanup) {
+        writer && !recursive && !proven && !frame.forwards_abrupt &&
+        frame.effects.has_return_path && !frame.effects.cleanup) {
       Published proof{Summary::kUnproven};
       // Only a direct tail can pass the original environment response
       // through unchanged. No ordinary-call ABI guarantee follows.

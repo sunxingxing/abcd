@@ -55,20 +55,37 @@ string Program() {
 .global _start, bad, mixed, debug_entry, debug_mixed
 _start:
     mov x0,#0
-    bl choose
+    bl return_or_stop
+    cmp x0,#44
+    b.ne failed
+    mov x0,#0
+    bl tail_or_stop
+    mov x8,#93
+    svc #0
+failed:
+    mov x0,#99
     mov x8,#93
     svc #0
 mixed:
     mov x0,#1
     b choose
 bad:
-    b via_two
+    mov x0,#1
+    b return_or_stop
 debug_entry:
     mov x0,#1
-    b via_choice
+    b tail_or_stop
 debug_mixed:
     mov x0,#1
     b breakpoint_choose
+.global alias_fault
+alias_fault:
+    sub sp,sp,#16
+    mov x1,sp
+    str xzr,[x1]
+    mov x0,#17
+    mov x2,#0
+    b write_or_return
 )";
   program += Function("choose", "cbz x0,1f\nudf #65535\n1: mov x0,#42\nret");
   program += Function("stop", "udf #0\nmov x8,#93\nsvc #0");
@@ -77,6 +94,10 @@ debug_mixed:
   program += Function("via_stop", "b stop");
   program += Function("via_two", "b via_stop");
   program += Function("via_choice", "cbz x0,1f\nb breakpoint_stop\n1: b via_two");
+  program += Function("return_or_stop", "cbz x0,1f\nb via_two\n1: mov x0,#44\nret");
+  program += Function("tail_or_stop", "cbz x0,1f\nb via_choice\n1: b choose");
+  program += Function("write_stop", "str x0,[x1]\nldr x2,[x1]\nudf #42");
+  program += Function("write_or_return", "cbz x0,1f\nb write_stop\n1: ret");
   return program;
 }
 
@@ -134,7 +155,20 @@ void CheckHost(const Tools& tools, const string& folder, const Json& rows) {
 using u32 = unsigned;
 using u64 = unsigned long long;
 struct RegisterState {
-    u64 x0 = 0;
+    u64 x0 = 0, x1 = 64, x2 = 0, cell = 0;
+    unsigned accesses = 0;
+    template<unsigned Bits> void store_le(u64 p, u64 value, bool stack, bool tagged) {
+        static_assert(Bits == 64);
+        if (p != 64 || stack || !tagged || accesses++ != 0) throw 21;
+        cell = value;
+    }
+    template<unsigned Bits> u64 load_le(u64 p, bool stack, bool tagged) {
+        static_assert(Bits == 64);
+        if (p != 64 || stack || !tagged || accesses++ != 1) throw 22;
+        return cell;
+    }
+    template<unsigned Bits> void store_be(u64 p, u64 v, bool a, bool b) { store_le<Bits>(p, v, a, b); }
+    template<unsigned Bits> u64 load_be(u64 p, bool a, bool b) { return load_le<Bits>(p, a, b); }
     [[noreturn]] void undefined_instruction(u32 imm) { throw imm; }
     struct Breakpoint { u32 comment; };
     [[noreturn]] void software_breakpoint(u32 imm) { throw Breakpoint{imm}; }
@@ -164,10 +198,30 @@ int main() {
     s.x0 = 0;
     try { function_6(s); return 13; }
     catch (unsigned imm) { if (imm || s.x0) return 14; }
+    function_7(s);
+    if (s.x0 != 44) return 15;
+    s.x0 = 0;
+    function_8(s);
+    if (s.x0 != 42) return 16;
+    s.x0 = 1;
+    try { function_7(s); return 17; }
+    catch (unsigned imm) { if (imm || s.x0 != 1) return 18; }
+    try { function_8(s); return 19; }
+    catch (RegisterState::Breakpoint b) { if (b.comment != 4660 || s.x0 != 1) return 20; }
+    s.x0 = 0;
+    function_10(s);
+    if (s.accesses) return 23;
+    s.x0 = 17;
+    try { function_10(s); return 24; }
+    catch (unsigned imm) {
+        if (imm != 42 || s.accesses != 2 || s.cell != 17 || s.x2 != 17) return 25;
+    }
 }
 )";
   floating_guest::Write("trap.cc", host);
-  RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", "trap.cc", "-o", "trap-host.o"});
+  const auto include = fs::canonical(__FILE__).parent_path().parent_path().parent_path() / "include";
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-I", include.string(), "-c", "trap.cc",
+              "-o", "trap-host.o"});
   RunChecked({tools.compiler, "trap-host.o", "-o", "trap-host"});
   RunChecked({"./trap-host"});
 }
@@ -181,17 +235,27 @@ void TrapOrder(const Tools& tools, bool big) {
   const string folder = "trap-" + order;
   const auto rows = floating_guest::Export(tools, "trap", folder, 0);
   constexpr std::array names{"choose", "stop", "breakpoint_choose", "breakpoint_stop",
-                             "via_stop", "via_two", "via_choice"};
+                             "via_stop", "via_two", "via_choice", "return_or_stop", "tail_or_stop",
+                             "write_stop", "write_or_return"};
   Require(rows.size() == names.size(), folder + ": " + rows.dump());
   for (std::size_t i = 0; i < names.size(); ++i) {
     const auto& row = rows.at(i);
     Require(row.at("symbol") == names[i] && !row.contains("scalar_projection"), folder + ": " + row.dump());
     const auto& summary = row.at("call_summary");
     const auto& guarantees = summary.at("entry_guarantees");
-    const bool trap_only = i == 1 || i >= 3;
-    if (trap_only) Require(guarantees == Json::array({"no_normal_return"}), row.dump());
+    const bool trap_only = i == 1 || (i >= 3 && i <= 6) || i == 9;
+    if (i == 9)
+      Require(guarantees == Json::array({"no_throw", "no_normal_return"}), row.dump());
+    else if (i == 10)
+      Require(guarantees.empty(), row.dump());
+    else if (trap_only)
+      Require(guarantees == Json::array({"no_memory_read", "no_memory_write", "no_throw",
+                                         "no_normal_return"}), row.dump());
+    else
+      Require(std::count(guarantees.begin(), guarantees.end(), "return_convention") == 1 &&
+              std::count(guarantees.begin(), guarantees.end(), "no_fault") == 0, row.dump());
     Require(summary.at("machine_fault_possible") == true &&
-            summary.at("has_return_site") == !trap_only &&
+            summary.at("has_return_site") == (!trap_only && i != 8) &&
             std::count(guarantees.begin(), guarantees.end(), "no_normal_return") == int(trap_only),
             folder + ": " + row.dump());
   }
@@ -209,6 +273,17 @@ void TrapOrder(const Tools& tools, bool big) {
     probes.push_back({{"probe", string(trap.symbol) + "+" + to_string(trap.offset)}, {"word", trap.word},
                       {"disabled", nullptr}, {"byte_order", order}, {"executions", 1}, {"oracle", "qemu"},
                       {"runtime", runtime}, {"signal", trap.signal == SIGILL ? "SIGILL" : "SIGTRAP"}});
+  }
+  // Inspect the final state at the fault, independently of the ISA coverage probes.
+  constexpr Trap alias{"alias_fault", "write_stop", 8, 42, SIGILL};
+  RunChecked({"aarch64-linux-gnu-ld", endian, "-static", "-Ttext=0x400000", "-e", alias.entry,
+              "-o", alias.entry, "trap.o"});
+  const auto pc = VerifyInstruction(alias);
+  for (const auto* cpu : cpus) {
+    TraceFault(emulator, cpu, step, alias, pc);
+    const auto trace = cli_fixture::Read("fault.trace");
+    Require(trace.find("X02=0000000000000011", trace.rfind("PC=")) != string::npos,
+            folder + ": missing write before fault");
   }
   CheckHost(tools, folder, rows);
   if (!tools.evidence.empty())
