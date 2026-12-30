@@ -120,7 +120,7 @@ transferred_fault:
                                      "1: bl breakpoint_stop\nb split_calls");
   program += Function("indirect_stop", "str x30,[sp,#-16]!\nadr x30,stop\nblr x30\nblr x8\nret");
   program += Function("after_choice", "bl choose\nudf #77");
-  program += Function("nested_fault", "bl after_choice\nblr x8\nret");
+  program += Function("nested_fault", "bl after_choice\nmov x9,#3\nblr x9\nblr x8\nret");
   program += Function("return_then_stop", "mov x19,x2\nbl choose\nbl stop\nblr x8\nret");
   program += Function("through_calls", "bl return_then_stop\nblr x9\nret");
   program += Function("private_or_return", "cbz x0,1f\nbl indirect_stop\nblr x9\n1: ret");

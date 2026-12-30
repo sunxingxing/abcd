@@ -11083,6 +11083,11 @@ void TestClosedExitContract() {
       RecoveryEvidence report;
       const auto body = calls.Recover(2, nullptr, 0, {}, &report);
       const auto& summary = report.summary;
+      if (refusal == "misaligned_target" || refusal == "unproven_register_target") {
+        const auto direct = calls.Recover(2);
+        CHECK(std::holds_alternative<Failure>(direct));
+        CHECK(std::get<Failure>(direct).reason == refusal && std::get<Failure>(direct).offset == offset);
+      }
       if (refusal.empty()) {
         CHECK(std::holds_alternative<Source>(body));
         CHECK(summary.entry_guarantees.no_normal_return && summary.calls.size() == 1);
@@ -11098,7 +11103,10 @@ void TestClosedExitContract() {
           CHECK(last.target_register == 8 && report.HasReading() && !report.open_body.empty());
           CHECK(summary.calls.size() == 2 && summary.calls.front().function == 0);
         }
-        if (offset == 12 && refusal != "unproven_register_target") {
+        if (refusal == "misaligned_target") {
+          CHECK(last.target_register == 8 && !last.address && !last.target_input);
+          CHECK(summary.has_return_site && summary.calls.size() == 2);
+        } else if (offset == 12 && refusal != "unproven_register_target") {
           CHECK(summary.calls.size() == 3 && summary.calls[1].offset == 8);
           CHECK(!summary.calls[1].function && report.HasReading() && !report.open_body.empty());
         }
@@ -11120,6 +11128,12 @@ void TestClosedExitContract() {
   check_binding({stop_address, invoke_x8, ret}, {}, 0);
   check_binding({stop_address, invoke_x8, invoke_x8, ret}, {}, 0);
   check_binding({0x97ffff80u, invoke_x8, ret}, {}, 0);
+  // A known invalid target, like an unresolved one, is a dependency
+  // only if the call remains reachable after the earlier call closes.
+  constexpr auto load_unaligned_address = 0xd2800068u;  // MOV X8,#3
+  check_binding({0x97ffff80u, load_unaligned_address, invoke_x8, ret}, {}, 0);
+  check_binding({choose, 0x97ffff7fu, load_unaligned_address, invoke_x8, ret}, "misaligned_target", 12);
+  check_binding({0x94000040u, load_unaligned_address, invoke_x8, ret}, "misaligned_target", 8);
   check_binding({choose, 0x97ffff7fu, invoke_x8, ret}, "unproven_register_target", 8);
   check_binding({0xb4000060u, stop_address, invoke_x8, invoke_x8, ret},
                 "unproven_register_target", 12);

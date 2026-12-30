@@ -1418,6 +1418,8 @@ void IndirectCalls(const string& cli) {
                               "blr x19\nblr x8\nadr x9,.Lcallee\nblr x9\nbl .Lcallee\nret");
   program += Function("reversed", "adr x8,.Lcallee\nblr x8\nblr x4\nret");
   program += Function("unaligned", "mov x8,#3\nblr x8\nadr x9,.Lcallee\nblr x9\nret");
+  program += Function("terminal", "udf #17");
+  program += Function("bypass_terminal", "cbz x0,1f\nbl terminal\n1: mov x8,#3\nblr x8\nret");
   program += Function("dependent", "adr x19,.Lcallee\nbl .Lopaque\nmov x8,x19\nblr x8\nret");
   program += Function("opaque_target", ".Lopaque: blr x7\nret");
   // One static BLR can consume the previous invocation's X19 on a backedge.
@@ -1474,7 +1476,7 @@ void IndirectCalls(const string& cli) {
     for (const string image : {"paths.o", "paths"}) {
       const auto output = (big ? "paths-be-" : "paths-le-") + image;
       const auto entries = PartialExport(cli, image, output);
-      Require(entries.size() == 30 + std::size(cases), output + ": unexpected symbol set");
+      Require(entries.size() == 32 + std::size(cases), output + ": unexpected symbol set");
       Require(entries.at("leaf").contains("source"), output + ": missing leaf source");
       const auto conditional = [&](const Json& edge, unsigned reg) {
         Require(edge.at("target_register") == reg && edge.at("target_source") == "indirect" &&
@@ -1546,6 +1548,13 @@ void IndirectCalls(const string& cli) {
       Require(reversed.at("byte_offset") == 8 && !reversed.contains("source"), reversed.dump());
       local(reversed.at("call_summary").at("calls").at(0), 8);
       if (image == "paths") {
+        const auto& bypass = entries.at("bypass_terminal");
+        Require(bypass.at("refused") == "misaligned_target" && bypass.at("byte_offset") == 12 &&
+                !bypass.contains("source") && bypass.at("call_summary").at("has_return_site"), bypass.dump());
+        const auto& reachable = bypass.at("call_summary").at("calls");
+        Require(reachable.size() == 2 && reachable[1].at("target_register") == 8 &&
+                reachable[1].at("transfer_resolution") == "unknown" && !reachable[1].contains("function"),
+                bypass.dump());
         const auto& unaligned = entries.at("unaligned");
         Require(unaligned.at("refused") == "misaligned_target" &&
                 unaligned.at("byte_offset") == 4, unaligned.dump());

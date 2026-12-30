@@ -479,9 +479,12 @@ CallIndex::CallIndex(std::span<const artifact::Function> functions,
 }
 
 namespace {
-Failure UnknownRegisterTarget(const Point& point, std::size_t site, const RegisterFacts& reads,
-                              artifact::RecoveryEvidence* observation, std::uint32_t guard_inputs) {
+Failure UnboundRegisterTarget(const Point& point, std::size_t site, const RegisterFacts& reads,
+                              const RegisterFacts::Read* target, artifact::RecoveryEvidence* observation,
+                              std::uint32_t guard_inputs) {
   using Purpose = RegisterFacts::Purpose;
+  if (target && target->value % 4)
+    return Failure{point.Word(site) * 4, "misaligned_target", Stage::kControl};
   Failure failure{point.Word(site) * 4, "unproven_register_target", Stage::kControl};
   const auto reg = static_cast<std::uint8_t>(point.operation->left);
   if (const auto entry = reads.At(site, Purpose::kEntryTarget)) {
@@ -519,21 +522,22 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
   domain.project_frame_candidate = observation && guard_inputs && domain.fixed &&
                                    (flow.calls.size() > 1 || flow.leaders > 1);
   auto reads = ProveRegisterReads(flow, roles, domain, copies, {}, environment);
+  bool deferred = false;
   for (auto i : flow.calls) {
     auto& point = flow.graph[i];
     auto& op = *point.operation;
     if (!op.register_target) continue;
     const auto* read = reads.Find(i, RegisterFacts::Purpose::kCallTarget);
-    // An unobserved register never denotes address zero. A closed earlier
-    // invocation may eliminate the site before the binding is consumed.
-    if (!read && may_prune && i != flow.calls.front()) {
-      point.target = SIZE_MAX;
-      continue;
-    }
     if (!read || read->value % 4) {
-      auto failure = read ? Failure{point.Word(i) * 4, "misaligned_target", Stage::kControl}
-                          : UnknownRegisterTarget(point, i, reads, observation,
-                                                  domain.project_frame_candidate ? guard_inputs : 0);
+      // A target defect belongs to the invocation, not to decoding.
+      // Keep it unbound until the normal frontier demands this site.
+      if (may_prune && i != flow.calls.front()) {
+        point.target = SIZE_MAX;
+        deferred = true;
+        continue;
+      }
+      auto failure = UnboundRegisterTarget(point, i, reads, read, observation,
+                                           domain.project_frame_candidate ? guard_inputs : 0);
       if (collect_partial && flow.calls.size() > 1) flow.sealed_reads.emplace(std::move(reads));
       else if (collect_partial && failure.call_origin) report_only = std::move(reads.reads);
       return failure;
@@ -543,7 +547,7 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
     point.target = SIZE_MAX;  // Register address available, entry not yet bound.
     point.target_observed = true;
   }
-  if (flow.NeedsRegisterFacts() || copies || environment || (collect_partial && flow.calls.size() > 1))
+  if (deferred || flow.NeedsRegisterFacts() || copies || environment || (collect_partial && flow.calls.size() > 1))
     flow.sealed_reads.emplace(std::move(reads));
   else if (collect_partial)
     report_only = std::move(reads.reads);
@@ -2230,8 +2234,11 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   };
   const auto unbound_root = [&](std::size_t site) {
     const auto& point = root.flow.graph[site];
-    if (point.operation->register_target && !point.target_observed && root.flow.sealed_reads)
-      return UnknownRegisterTarget(point, site, *root.flow.sealed_reads, evidence, inputs);
+    if (point.operation->register_target && !point.target_observed && root.flow.sealed_reads) {
+      const auto& reads = *root.flow.sealed_reads;
+      return UnboundRegisterTarget(point, site, reads, reads.Find(site, RegisterFacts::Purpose::kCallTarget),
+                                   evidence, inputs);
+    }
     return UnboundTransfer(point, site);
   };
   std::optional<Failure> route_failure;
