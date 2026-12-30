@@ -128,12 +128,23 @@ void ValueCallProjection() {
   auto& array = graph.uses.back();
   constructor.input = InputRead{{7}, 0};
   array.input = InputRead{{7}, 1};
+  Check(!retained());
+  graph.origins[graph.ops[super_spread.value].origin.value].site = {7};
   Check(retained());
   std::swap(constructor.input, array.input);
   Check(!retained());
   std::swap(constructor.input, array.input);
   array.purpose = ReadPurpose::kProtocol;
   Check(!retained());
+
+  const auto empty = f.Add(ValueSuperCall{0, {}}, true, {});
+  auto& origin = graph.ops[empty.value].origin;
+  graph.origins[origin.value].site = {81};
+  const auto zero = ProjectValueCall<ValueSuperCall>(graph, empty);
+  Check(zero && MatchesRetainedReads(*zero, 81) && !MatchesRetainedReads(*zero, 82));
+  origin = {static_cast<std::uint32_t>(graph.origins.size())};
+  const auto detached = ProjectValueCall<ValueSuperCall>(graph, empty);
+  Check(detached && detached->MatchReads(0, read) && !MatchesRetainedReads(*detached, 81));
 
   const auto forward = f.Add(ValueSuperCall{0, {}, SuperArgumentSource::kInvocationFrame}, true,
       {{Role::kConstructor, ValueId{0}}});
@@ -348,7 +359,13 @@ void CallReadIdentity() {
   }
   const auto evaluation = f.Evaluation();
   const auto plan = std::get<CallPlan>(BuildCallPlan(f.graph, evaluation));
+  const auto ordered = [&] {
+    const auto view = ProjectValueCall<ValueInvoke>(f.graph, invoke);
+    return view && view->MatchReads(3, [](auto, const OperandUse&) { return true; });
+  };
+  Check(ordered());
   const auto rejected = [&] {
+    Check(!ordered());
     Check(std::holds_alternative<CallPlanFailure>(VerifyCallPlan(f.graph, evaluation, plan)));
     Check(std::holds_alternative<CallPlanFailure>(BuildCallPlan(f.graph, evaluation)));
   };
