@@ -327,8 +327,9 @@ bool DispatchSite::ValidatePublication(
   }
   PhaseArena scratch;
   std::pmr::vector<std::size_t> ordered(&scratch);
-  const auto valid = [&](const auto& group, std::span<const std::size_t> ids) {
-    if (group.targets.empty() || ids.empty() || group.offset >= image[caller].code.size()) return false;
+  const auto valid = [&](const auto& group, std::span<const std::size_t> ids,
+                         std::span<const DispatchTarget> targets) {
+    if (targets.empty() || ids.empty() || group.offset >= image[caller].code.size()) return false;
     // Forwarding already supplies ordered IDs. Table slots retain physical
     // order and duplicates, so index only that case in lexical scratch.
     if (!std::ranges::is_sorted(ids)) {
@@ -338,7 +339,7 @@ bool DispatchSite::ValidatePublication(
     }
     ir::CallContract common;
     const DispatchTarget* previous = nullptr;
-    for (const auto& arm : group.targets) {
+    for (const auto& arm : targets) {
       const auto id = arm.function;
       if (id >= image.size() || id == caller || !std::ranges::binary_search(ids, id) ||
           (previous && previous->address >= arm.address)) return false;
@@ -354,14 +355,25 @@ bool DispatchSite::ValidatePublication(
     }
     return ProjectGuarantees(common) == group.on_match;
   };
-  if (!valid(body, candidates)) return false;
+  if (!valid(body, candidates, body.targets)) return false;
   for (std::size_t i = 0; i < additional.size(); ++i) {
     const auto& proposal = additional[i];
     const auto& group = body.additional_sites[i];
     if (group.offset == offset || group.offset != proposal.offset ||
         (i && additional[i - 1].offset >= group.offset) ||
-        group.target_register != proposal.target_register || !valid(group, proposal.candidates))
-      return false;
+        group.target_register != proposal.target_register ||
+        group.offset >= image[caller].code.size()) return false;
+    const auto targets = body.AdditionalTargets(i);
+    if (targets.empty()) return false;
+    if (const auto* owner = std::get_if<std::size_t>(&group.arms)) {
+      // The accessor admits only an earlier, independently verified owner.
+      const auto ids = *owner ? additional[*owner - 1].candidates : candidates;
+      const auto facts = *owner ? body.additional_sites[*owner - 1].on_match : body.on_match;
+      if (group.on_match != facts) return false;
+      if (ids.data() == proposal.candidates.data() && ids.size() == proposal.candidates.size())
+        continue;
+    }
+    if (!valid(group, proposal.candidates, targets)) return false;
   }
   return true;
 }
@@ -1499,13 +1511,9 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   detail::CallEffects effects;
   effects.entry_region = true;
   std::vector<std::size_t> dependencies;
-  auto bind = [&](std::size_t site, std::span<const std::size_t> ids, auto& group)
-      -> std::optional<GuardedCall> {
-    const auto& point = flow.graph[site];
-    const auto view = ProjectCall(point, site);
-    if (!view) return {};
-    const bool forwards = view->transfer == ir::CallTransfer::kTail;
-    auto& targets = group.targets;
+  auto resolve_targets = [&](std::span<const std::size_t> ids, bool forwards,
+                             std::vector<artifact::DispatchTarget>& targets)
+      -> std::optional<artifact::MatchedTargetGuarantees> {
     // Slots are ordered observations, but guards match addresses. Resolve
     // ownership before folding duplicates, never choose between alias owners.
     for (const auto id : ids) {
@@ -1534,19 +1542,29 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
     });
     targets.resize(accepted);
     if (targets.empty()) return {};
+    for (const auto& arm : targets)
+      if (arm.checked_return) dependencies.push_back(arm.function);
+    return ProjectGuarantees(matched.OnMatch());
+  };
+  auto bind = [&](std::size_t site, std::span<const artifact::DispatchTarget> targets, auto& group)
+      -> std::optional<GuardedCall> {
+    const auto& point = flow.graph[site];
+    const auto view = ProjectCall(point, site);
+    if (!view || targets.empty()) return {};
     const auto& op = view->inputs.operation;
     group.offset = view->site.origin;
     group.target_register = op.left;
-    group.on_match = ProjectGuarantees(matched.OnMatch());
     if (!group.on_match.preserves_caller_frame) effects.external_write_sites.push_back({site});
-    for (const auto& arm : targets)
-      if (arm.checked_return) dependencies.push_back(arm.function);
-    return GuardedCall{&point, view->site, op.left, op.value, {targets, matched.Evidence()}, view->transfer};
+    return GuardedCall{&point, view->site, op.left, op.value,
+                       {targets, ir::TargetEvidence::kCandidates}, view->transfer};
   };
   artifact::GuardedDispatch body{};
   body.tail = tail.has_value();
   effects.dispatch_stops = &body.stops;
-  const auto first = bind(primary, candidates, body);
+  const auto primary_facts = resolve_targets(candidates, body.tail, body.targets);
+  if (!primary_facts) return {};
+  body.on_match = *primary_facts;
+  const auto first = bind(primary, body.targets, body);
   if (!first) return {};
   // The ordinary one-site path borrows the stack object directly.
   std::vector<GuardedCall> guards;
@@ -1554,9 +1572,31 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
   if (!additional.empty()) {
     guards.reserve(additional.size() + 1);
     body.additional_sites.reserve(additional.size());
+    // The proposal pool is immutable for this call. Equal registers or
+    // overlapping subspans are not evidence of identical candidate sets.
+    PhaseArena scratch;
+    using Pool = std::span<const std::size_t>;
+    const auto less = [](Pool a, Pool b) {
+      return a.data() == b.data() ? a.size() < b.size() :
+          std::less<const std::size_t*>{}(a.data(), b.data());
+    };
+    std::pmr::map<Pool, std::size_t, decltype(less)> owners(less, &scratch);
     for (std::size_t i = 0; i < additional.size(); ++i) {
       if (guards.size() == i && additional[i].offset > body.offset) guards.push_back(*first);
-      auto guard = bind(positions[i], additional[i].candidates, body.additional_sites.emplace_back());
+      const auto ids = additional[i].candidates;
+      auto& group = body.additional_sites.emplace_back();
+      if (!body.tail && ids.data() == candidates.data() && ids.size() == candidates.size()) {
+        group.arms = std::size_t{0};
+        group.on_match = body.on_match;
+      } else if (auto [it, fresh] = owners.try_emplace(ids, i); !fresh) {
+        group.arms = it->second + 1;
+        group.on_match = body.additional_sites[it->second].on_match;
+      } else {
+        const auto facts = resolve_targets(ids, false, std::get<std::vector<artifact::DispatchTarget>>(group.arms));
+        if (!facts) return {};
+        group.on_match = *facts;
+      }
+      auto guard = bind(positions[i], body.AdditionalTargets(i), group);
       if (!guard) return {};
       guards.push_back(*guard);
     }

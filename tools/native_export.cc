@@ -2753,9 +2753,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           if (!Write(*output / path, "// Partial body. Unknown targets stop before the call.\n" +
                                          body.text))
             return false;
-          const auto describe_site = [&](const auto& group) {
+          const auto describe_site = [&](const auto& group, std::span<const artifact::DispatchTarget> arms) {
             Json targets = Json::array();
-            for (const auto& target : group.targets) {
+            for (const auto& target : arms) {
               targets.push_back({{"function", target.function}, {"address", target.address},
                                  {"on_match", DescribeGuarantees(target.on_match)}});
               if (target.checked_return)
@@ -2768,11 +2768,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             return site;
           };
           auto& dispatch = entries.at(receiver)["guarded_dispatch"];
-          dispatch = describe_site(body);
+          dispatch = describe_site(body, body.targets);
           dispatch["path"] = path;
           if (body.tail) dispatch["tail"] = true;
-          for (const auto& group : body.additional_sites)
-            dispatch["additional_sites"].push_back(describe_site(group));
+          for (std::size_t i = 0; i < body.additional_sites.size(); ++i)
+            dispatch["additional_sites"].push_back(describe_site(body.additional_sites[i], body.AdditionalTargets(i)));
           if (body.checked_registers) {
             dispatch["invalid_return"] = "incomplete_return";
             dispatch["check_sp"] = true;

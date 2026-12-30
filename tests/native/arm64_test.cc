@@ -285,7 +285,10 @@ void CallViews() {
       CHECK(!index.RecoverDispatch(3, last, {}, {}, tail));
       CHECK(!index.RecoverDispatch(3, last, {}, {&swapped, 1}, tail));
       CHECK(!index.RecoverDispatch(4, last, {}, {&entry, 1}, Boundary{4, 3}));
-      const auto single = index.RecoverDispatch(0, last, {}, {}, tail);
+      const auto separate = index.RecoverDispatch(3, first, {}, {&prior, 1}, tail);
+    CHECK(separate && separate->AdditionalTargets(0).size() == 1 &&
+          separate->AdditionalTargets(0).data() != separate->targets.data());
+    const auto single = index.RecoverDispatch(0, last, {}, {}, tail);
       CHECK(single && single->tail && single->offset == 12 && single->targets.size() == 1 &&
             single->targets[0].function == 2 && single->additional_sites.empty());
       // Feed a classified callback through the same request as export.
@@ -308,8 +311,8 @@ void CallViews() {
       CHECK(!wrong_transfer.Accepts(*both));
       CHECK(both && both->tail && both->offset == 12 && both->targets.size() == 1 &&
             both->targets[0].function == 2 && both->additional_sites.size() == 1 &&
-            both->additional_sites[0].offset == 4 && both->additional_sites[0].targets.size() == 1 &&
-            both->additional_sites[0].targets[0].function == 1 && both->stops.size() == 2);
+            both->additional_sites[0].offset == 4 && both->AdditionalTargets(0).size() == 1 &&
+            both->AdditionalTargets(0)[0].function == 1 && both->stops.size() == 2);
       CHECK(!index.RecoverDispatch(3, last, {}, {&prior, 1}));
     }
 
@@ -320,11 +323,15 @@ void CallViews() {
                                       0xbe, 0, 0, 0x94, 0xfd, 0x7b, 0xc1, 0xa8, 0xc0, 3, 0x5f, 0xd6};
     constexpr std::uint8_t twice[] = {0xfd, 0x7b, 0xbf, 0xa9, 0x60, 0, 0x3f, 0xd6,
                                       0x60, 0, 0x3f, 0xd6, 0xfd, 0x7b, 0xc1, 0xa8, 0xc0, 3, 0x5f, 0xd6};
+    constexpr std::uint8_t thrice[] = {0xfd, 0x7b, 0xbf, 0xa9, 0x60, 0, 0x3f, 0xd6,
+                                       0x80, 0, 0x3f, 0xd6, 0x60, 0, 0x3f, 0xd6,
+                                       0xfd, 0x7b, 0xc1, 0xa8, 0xc0, 3, 0x5f, 0xd6};
     const artifact::Function graph[]{
         {artifact::VirtualAddress{0x1000}, artifact::Evidence::kDefinedFunction, "mixed", mixed, {}},
         functions[1],
         {artifact::VirtualAddress{0x1300}, artifact::Evidence::kDefinedFunction, "direct", leaf, {}},
-        {artifact::VirtualAddress{0x1400}, artifact::Evidence::kDefinedFunction, "twice", twice, {}}};
+        {artifact::VirtualAddress{0x1400}, artifact::Evidence::kDefinedFunction, "twice", twice, {}},
+        {artifact::VirtualAddress{0x1500}, artifact::Evidence::kDefinedFunction, "thrice", thrice, {}}};
     static thread_local unsigned leaf_solves;
     leaf_solves = 0;
     const native::CallIndex cold(graph, native::AddressModel::kFixed, target,
@@ -341,15 +348,15 @@ void CallViews() {
     const artifact::DispatchProposal earlier{4, 3, other_leaf};
     const auto later = cold.RecoverDispatch(3, only_leaf, {}, {&earlier, 1});
     CHECK(later && later->offset == 8 && later->additional_sites.size() == 1);
-    CHECK(later->additional_sites[0].offset == 4 && later->additional_sites[0].targets.size() == 1 &&
-          later->additional_sites[0].targets[0].function == 2 && later->targets.front().function == 1);
+    CHECK(later->additional_sites[0].offset == 4 && later->AdditionalTargets(0).size() == 1 &&
+          later->AdditionalTargets(0)[0].function == 2 && later->targets.front().function == 1);
     const artifact::DispatchSite request{8, 3};
     const auto publish = [&](const auto& body) {
       return request.ValidatePublication(body, graph, 3, only_leaf, {}, {&earlier, 1});
     };
     CHECK(publish(*later));
     auto stale = *later;
-    std::swap(stale.targets, stale.additional_sites.front().targets);
+    std::swap(stale.targets, std::get<std::vector<artifact::DispatchTarget>>(stale.additional_sites.front().arms));
     CHECK(!publish(stale));
     stale = *later;
     stale.targets.front().address += 4;
@@ -368,6 +375,39 @@ void CallViews() {
       CHECK(body && body->targets.size() == 1 && body->targets.front().function == 1);
       CHECK(leaf_solves == 2);
     }
+
+    const auto shared = cold.RecoverDispatch(3, other_leaf, {}, {&earlier, 1});
+    CHECK(shared && shared->AdditionalTargets(0).data() == shared->targets.data() &&
+          shared->stops.size() == 2 && leaf_solves == 2);
+    auto copy = *shared;
+    CHECK(copy.AdditionalTargets(0).data() == copy.targets.data() &&
+          copy.AdditionalTargets(0).data() != shared->targets.data());
+    CHECK(request.ValidatePublication(copy, graph, 3, other_leaf, {}, {&earlier, 1}));
+    CHECK(!request.ValidatePublication(copy, graph, 3, only_leaf, {}, {&earlier, 1}));
+    copy.additional_sites[0].arms = std::size_t{1};
+    CHECK(!request.ValidatePublication(copy, graph, 3, other_leaf, {}, {&earlier, 1}));
+
+    // Same base with a different extent is a different pool. Two other
+    // sites share the full pool, while each still reads its own register.
+    const std::size_t pool[]{1, 2};
+    const auto subset = std::span(pool).first(1);
+    artifact::DispatchProposal extras[]{{4, 3, pool}, {8, 4, pool}};
+    const artifact::DispatchSite third{12, 3};
+    auto triple = cold.RecoverDispatch(4, subset, {}, extras);
+    CHECK(triple && triple->stops.size() == 3 && triple->targets.size() == 1 &&
+          triple->AdditionalTargets(0).size() == 2 &&
+          triple->AdditionalTargets(0).data() == triple->AdditionalTargets(1).data());
+    CHECK(third.ValidatePublication(*triple, graph, 4, subset, {}, extras));
+    const auto moved = std::move(*triple);
+    CHECK(third.ValidatePublication(moved, graph, 4, subset, {}, extras));
+    *triple = moved;
+    CHECK(triple->AdditionalTargets(1).data() != moved.AdditionalTargets(1).data());
+    extras[1].candidates = subset;
+    CHECK(!third.ValidatePublication(*triple, graph, 4, subset, {}, extras));
+    extras[1].candidates = pool;
+    triple->additional_sites[0].arms = std::size_t{0};
+    CHECK(triple->AdditionalTargets(1).empty());
+    CHECK(!third.ValidatePublication(*triple, graph, 4, subset, {}, extras));
 
     // Both BLR and BL can consume the same export-local checked entry.
     // STR X30,[SP,#-16]!; STR W1,[X3]; LDR X30,[SP],#16; RET.

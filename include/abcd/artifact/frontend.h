@@ -1130,7 +1130,9 @@ struct DispatchProposal {
 struct DispatchGroup {
   std::size_t offset;
   unsigned target_register;
-  std::vector<DispatchTarget> targets;
+  // Zero denotes the ordinary primary, n + 1 an earlier owning group.
+  // Indices, not spans, survive copying or moving the enclosing dispatch.
+  std::variant<std::vector<DispatchTarget>, std::size_t> arms;
   MatchedTargetGuarantees on_match{};
 };
 
@@ -1149,6 +1151,18 @@ struct GuardedDispatch {
   std::uint32_t checked_vector_low64 = 0;
   std::size_t instructions = 0;
   std::vector<DispatchStop> stops{};
+
+  std::span<const DispatchTarget> AdditionalTargets(std::size_t i) const & {
+    if (i >= additional_sites.size()) return {};
+    const auto& arms = additional_sites[i].arms;
+    if (const auto* own = std::get_if<std::vector<DispatchTarget>>(&arms)) return *own;
+    const auto owner = std::get<std::size_t>(arms);
+    if (!owner && !tail) return targets;
+    if (!owner || owner > i) return {};
+    const auto* prior = std::get_if<std::vector<DispatchTarget>>(&additional_sites[owner - 1].arms);
+    return prior ? std::span<const DispatchTarget>(*prior) : std::span<const DispatchTarget>{};
+  }
+  std::span<const DispatchTarget> AdditionalTargets(std::size_t) const && = delete;
 };
 
 struct OpenTailLeaf {
