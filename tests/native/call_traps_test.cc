@@ -62,9 +62,10 @@ mixed:
     mov x0,#1
     b choose
 bad:
-    b stop
+    b via_two
 debug_entry:
-    b breakpoint_stop
+    mov x0,#1
+    b via_choice
 debug_mixed:
     mov x0,#1
     b breakpoint_choose
@@ -73,6 +74,9 @@ debug_mixed:
   program += Function("stop", "udf #0\nmov x8,#93\nsvc #0");
   program += Function("breakpoint_choose", "cbz x0,1f\nbrk #65535\n1: mov x0,#43\nret");
   program += Function("breakpoint_stop", "brk #4660\nmov x8,#93\nsvc #0");
+  program += Function("via_stop", "b stop");
+  program += Function("via_two", "b via_stop");
+  program += Function("via_choice", "cbz x0,1f\nb breakpoint_stop\n1: b via_two");
   return program;
 }
 
@@ -155,6 +159,11 @@ int main() {
     catch (RegisterState::Breakpoint b) { if (b.comment != 65535 || s.x0 != 1) return 8; }
     try { function_3(s); return 9; }
     catch (RegisterState::Breakpoint b) { if (b.comment != 4660 || s.x0 != 1) return 10; }
+    try { function_6(s); return 11; }
+    catch (RegisterState::Breakpoint b) { if (b.comment != 4660 || s.x0 != 1) return 12; }
+    s.x0 = 0;
+    try { function_6(s); return 13; }
+    catch (unsigned imm) { if (imm || s.x0) return 14; }
 }
 )";
   floating_guest::Write("trap.cc", host);
@@ -171,14 +180,16 @@ void TrapOrder(const Tools& tools, bool big) {
   RunChecked({"aarch64-linux-gnu-ld", endian, "-static", "-Ttext=0x400000", "-o", "trap", "trap.o"});
   const string folder = "trap-" + order;
   const auto rows = floating_guest::Export(tools, "trap", folder, 0);
-  constexpr std::array names{"choose", "stop", "breakpoint_choose", "breakpoint_stop"};
+  constexpr std::array names{"choose", "stop", "breakpoint_choose", "breakpoint_stop",
+                             "via_stop", "via_two", "via_choice"};
   Require(rows.size() == names.size(), folder + ": " + rows.dump());
   for (std::size_t i = 0; i < names.size(); ++i) {
     const auto& row = rows.at(i);
     Require(row.at("symbol") == names[i] && !row.contains("scalar_projection"), folder + ": " + row.dump());
     const auto& summary = row.at("call_summary");
     const auto& guarantees = summary.at("entry_guarantees");
-    const bool trap_only = i == 1 || i == 3;
+    const bool trap_only = i == 1 || i >= 3;
+    if (trap_only) Require(guarantees == Json::array({"no_normal_return"}), row.dump());
     Require(summary.at("machine_fault_possible") == true &&
             summary.at("has_return_site") == !trap_only &&
             std::count(guarantees.begin(), guarantees.end(), "no_normal_return") == int(trap_only),

@@ -10778,6 +10778,40 @@ void TestClosedExitContract() {
   CHECK(std::holds_alternative<Source>(index.Recover(0, nullptr, 0, {}, &evidence)));
   CHECK(evidence.summary.calls.size() == 1 && !evidence.summary.has_return_site &&
         !evidence.summary.entry_guarantees.no_normal_return);
+
+  // A normal call still requires a continuation proof. Rejecting it
+  // must not erase a closed non-returning target used by another tail.
+  const auto stop = MemoryCode({trap});
+  const auto invoke = MemoryCode({0x97ffffc0u, ret});  // BL 0x1100 at 0x1200.
+  const auto dirty = MemoryCode({0xd10043ffu, 0x17ffff7fu});  // SUB SP,#16 then B 0x1100.
+  const auto chain = MemoryCode({0x17ffff00u});  // B 0x1000 at 0x1400.
+  const auto mixed = MemoryCode({choose, 0x17fffeffu, ret});  // B 0x1100 or RET.
+  // One proved tail to stop and a cycle through another function.
+  const auto cycle = MemoryCode({choose, 0x17fffebfu, 0x1400003eu});
+  const auto back = MemoryCode({0x17ffffc0u});
+  const Function graph[]{
+      functions[0],
+      {VirtualAddress{0x1100}, Evidence::kDefinedFunction, "stop", stop, {}},
+      {VirtualAddress{0x1200}, Evidence::kDefinedFunction, "invoke", invoke, {}},
+      {VirtualAddress{0x1300}, Evidence::kDefinedFunction, "dirty", dirty, {}},
+      {VirtualAddress{0x1400}, Evidence::kDefinedFunction, "chain", chain, {}},
+      {VirtualAddress{0x1500}, Evidence::kDefinedFunction, "mixed", mixed, {}},
+      {VirtualAddress{0x1600}, Evidence::kDefinedFunction, "cycle", cycle, {}},
+      {VirtualAddress{0x1700}, Evidence::kDefinedFunction, "back", back, {}}};
+  for (const bool warm : {false, true}) {
+    const native::CallIndex closed(graph, native::AddressModel::kFixed, target,
+                                   native::detail::Solve<abi::Aapcs64>);
+    if (warm) CHECK(std::holds_alternative<Source>(closed.Recover(1)));
+    for (const auto id : {4u, 2u, 3u, 5u, 6u, 7u, 0u, 4u}) {
+      const auto body = closed.Recover(id, nullptr, 0, {}, &evidence);
+      const bool forwarded = id == 0 || id == 4;
+      CHECK(std::holds_alternative<Source>(body) == forwarded);
+      CHECK(evidence.summary.entry_guarantees.no_normal_return == forwarded);
+      CHECK(!evidence.summary.entry_guarantees.return_convention);
+      if (id == 2) CHECK(std::get<Failure>(body).reason == "unproven_callee");
+      if (id == 3) CHECK(std::get<Failure>(body).reason == "unbalanced_stack");
+    }
+  }
 }
 
 void TestLeafFrameOrigin() {

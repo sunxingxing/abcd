@@ -684,6 +684,7 @@ struct CallFrame {
   std::size_t cursor = 0;
   std::size_t parent = 0, low = 0;
   bool self_edge = false;
+  std::size_t abrupt_tails = 0;
   bool forwards_writer = false;
   detail::CallEffects effects{};
 };
@@ -2128,6 +2129,20 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     caller.effects.guarantees = {};
     return true;
   };
+  // A verified tail forwards the callee's entire state and has no
+  // continuation. Never apply this rule to a BL or an open adapter.
+  auto attach_abrupt = [&](CallFrame& caller, std::size_t site) {
+    const auto& op = *caller.flow.graph[site].operation;
+    const auto& fn = functions_[caller.id];
+    const auto& exits = caller.flow.boundaries;
+    if (op.op != Op::kTailCall || !op.PlainDirectCall() || fn.exceptions ||
+        fn.fragmented_instructions || exits.environment_transfer || exits.other_exit ||
+        caller.effects.return_checks) return false;
+    caller.effects.guarantees = {};
+    caller.effects.callee_preserved_writes = UINT32_MAX;
+    ++caller.abrupt_tails;
+    return true;
+  };
   auto advance = [&](std::size_t current) -> Step {
     auto& frame = at(current);
     while (frame.cursor < frame.flow.calls.size()) {
@@ -2170,7 +2185,11 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         if (!attach_leaf_writer(frame, site, false, summary.abi.LeafWriteBases())) return {Step::kReject};
         continue;
       }
-      if (status == Summary::kUnproven) return {Step::kReject};
+      if (status == Summary::kUnproven) {
+        if (!contract.Proves(ir::CallGuarantee::kNoNormalReturn) ||
+            !attach_abrupt(frame, site)) return {Step::kReject};
+        continue;
+      }
       if (const auto it = active.find(id); it != active.end()) {
         frame.self_edge |= current == it->second;
         return {Step::kActive, it->second};
@@ -2207,6 +2226,25 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         result = Failure{0, "unsupported_checked_control", Stage::kControl};
       output.emplace(std::move(result));
       return true;
+    }
+    // A non-returning component cannot bootstrap its own proof. Every
+    // outgoing transfer must have independent closed evidence.
+    if (frame.abrupt_tails && (!closes || frame.self_edge || current < frames.size() ||
+                               frame.abrupt_tails != frame.flow.calls.size())) return false;
+    const auto& fn = functions_[frame.id];
+    if (frame.effects.local_abi_verified && std::holds_alternative<Source>(result) &&
+        !fn.exceptions && !fn.fragmented_instructions &&
+        (frame.abrupt_tails || (frame.flow.calls.empty() && frame.flow.boundaries.OnlyAbruptExits()))) {
+      const auto proof = publish(frame.id, Published::AbruptOnly());
+      if (!current) {
+        if (evidence) entry_contract = proof.abi.Contract();
+        output.emplace(std::move(result));
+        return true;
+      }
+      active.erase(frame.id);
+      frames.resize(current - 1);
+      auto& caller = at(parent);
+      return attach_abrupt(caller, caller.flow.calls[caller.cursor - 1]);
     }
     const bool private_return = frame.effects.local_abi_verified &&
         frame.effects.has_return_path && frame.effects.private_writes;
@@ -2391,15 +2429,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     if (!functions_[index].fragmented_instructions)
       evidence->summary = refused ? rejected_summary()
                                   : DescribeCalls(index, root.flow, CallResolution::kBound);
-    if (!refused && evidence->summary.decoded) {
-      // An all-abrupt leaf has no normal ABI to publish to callers.
-      // Its closed control proof is independent of that cache. A loop
-      // can still diverge before reaching any terminal instruction.
-      if (!evidence->summary.open_control && root.flow.calls.empty() &&
-          root.flow.boundaries.OnlyAbruptExits())
-        entry_contract.Establish(ir::CallGuarantee::kNoNormalReturn);
+    if (!refused && evidence->summary.decoded)
       evidence->summary.entry_guarantees = ProjectGuarantees(entry_contract);
-    }
     if (refused && (!evidence->summary.calls.empty() ||
                     std::get<Failure>(*output).stage == Stage::kCallingConvention))
       ReadControl(index, root.flow, *evidence);

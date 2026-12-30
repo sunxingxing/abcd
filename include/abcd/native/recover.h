@@ -1438,6 +1438,14 @@ class CallIndex {
     std::uint32_t payload = 0;
 
     Published(Summary status = Summary::kUnknown) : state(static_cast<std::uint8_t>(status)) {}
+    // No normal ABI is proven. This tag is valid only for a closed
+    // state adapter and never represents a pending component.
+    static constexpr std::uint8_t abrupt_only = 1u << status_bits;
+    static Published AbruptOnly() {
+      Published result{Summary::kUnproven};
+      result.state |= abrupt_only;
+      return result;
+    }
     // Leaf writers have no callable shape or signature. Reuse their
     // unused input field only for a complete, representable set of bases.
     static Published LeafWriter(std::uint32_t bases) {
@@ -1567,8 +1575,10 @@ class CallIndex {
         case Summary::kTailWriter:
           facts.Establish(G::kReturnConvention);
           break;
-        case Summary::kTailMapping:
         case Summary::kUnproven:
+          if (state & abrupt_only) facts.Establish(G::kNoNormalReturn);
+          break;
+        case Summary::kTailMapping:
         case Summary::kUnknown:
           break;
       }
