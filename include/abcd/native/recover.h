@@ -1864,6 +1864,7 @@ class CallIndex {
   void PlanCleanups(std::size_t index, const Flow& flow,
                     detail::CallEffects& effects) const;
   std::optional<Failure> Resolve(std::size_t index, Flow& flow,
-                                 bool guard_register_calls = false) const;
+                                 bool guard_register_calls = false,
+                                 std::size_t* first_unbound = nullptr) const;
 };
 }  // namespace abcd::native

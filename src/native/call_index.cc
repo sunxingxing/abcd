@@ -740,6 +740,8 @@ struct CallFrame {
   bool self_edge = false;
   bool forwards_abrupt = false;
   bool terminal_calls = false;
+  // Original binding diagnostic, independent of the projected call order.
+  std::size_t first_unbound = SIZE_MAX;
   std::unique_ptr<CallFrontier> frontier{};
   bool AdvanceCall() {
     if (!frontier) {
@@ -900,8 +902,17 @@ bool CallIndex::OwnsEntry(std::size_t index, Location key) const {
   const auto* entry = FindAddress(key);
   return entry && entry->index == index;
 }
+static Failure UnboundTransfer(const Point& point, std::size_t site) {
+  return Failure{point.Word(site) * 4,
+                 point.target != SIZE_MAX ? "preemptible_call_target"
+                 : point.operation->op == Op::kTailCall ? "external_target"
+                                                       : "unresolved_call_target",
+                 Stage::kControl};
+}
+
 std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow,
-                                         bool guard_register_calls) const {
+                                         bool guard_register_calls,
+                                         std::size_t* first_unbound) const {
   const auto& fixups = functions_[index].calls;
   for (const auto& fixup : fixups) {
     const auto site = fixup.offset / 4;
@@ -922,6 +933,7 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow,
   if (!OwnsEntry(index, {domain, start}))
     return Failure{flow.graph[flow.calls.front()].Word(flow.calls.front()) * 4,
                    "unverified_call_address", Stage::kControl};
+  bool prior_call = false;
   for (auto i : flow.calls) {
     auto& point = flow.graph[i];
     auto& op = *point.operation;
@@ -948,14 +960,16 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow,
         return Failure{at, "call_address_overflow", Stage::kControl};
       callee = FindAddress({domain, *destination});
     }
-    if (!callee || !functions_[callee->index].refusal.empty())
-      return Failure{
-          at,
-          op.op == Op::kTailCall ? "external_target" : "unresolved_call_target",
-          Stage::kControl};
-    point.target = callee->index;
-    if (functions_[callee->index].preemptible)
-      return Failure{at, "preemptible_call_target", Stage::kControl};
+    point.target = callee && functions_[callee->index].refusal.empty()
+                       ? callee->index : SIZE_MAX;
+    if (point.target == SIZE_MAX || functions_[point.target].preemptible) {
+      // Only a prior ordinary call can remove this dependency. Still
+      // validate every fixup and relative address, including later sites.
+      if (!first_unbound || !prior_call) return UnboundTransfer(point, i);
+      if (*first_unbound == SIZE_MAX) *first_unbound = i;
+      continue;
+    }
+    prior_call |= op.op == Op::kCall;
     op.symbolic_pc = section != nullptr || model_ == AddressModel::kRebased;
     if (op.AuthenticatesTarget() && !op.symbolic_pc)
       op.displacement = std::bit_cast<std::int64_t>(op.value - (pc + 4));
@@ -2020,7 +2034,11 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         }
       }
     }
-    const auto resolution = Resolve(id, frame.flow);
+    const auto& flow = frame.flow;
+    const bool may_prune = !return_checks && !fn.exceptions && !fn.fragmented_instructions &&
+        !flow.has_register_targets && !flow.sealed_reads &&
+        !flow.boundaries.environment_transfer && !flow.boundaries.other_exit;
+    const auto resolution = Resolve(id, frame.flow, false, may_prune ? &frame.first_unbound : nullptr);
     if (resolution) {
       if (evidence && &frame == &root && !fn.fragmented_instructions)
         evidence->summary = rejected_summary();
@@ -2132,6 +2150,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   };
   std::optional<Failure> route_failure;
   auto reject = [&]() -> Result {
+    const bool projected = root.terminal_calls;
     root.RestoreContinuations();
     // Every frame depends on this failed proof. Report at the root call site
     // regardless of whether the callee was solved here or by another reader.
@@ -2139,11 +2158,15 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       for (auto& frame : frames) publish(frame.id, {Summary::kUnproven});
     publish(root.id, {Summary::kUnproven});
     if (route_failure) return *route_failure;
+    // With no closed projection the original binding failure still
+    // governs. Never forward argument facts through an unbound site.
+    if (!projected && root.first_unbound != SIZE_MAX)
+      return UnboundTransfer(root.flow.graph[root.first_unbound], root.first_unbound);
     // The root was decoded and its direct destinations were resolved,
     // but a child prevented the ABI walk. Project the actual argument
     // definitions on this same graph. No speculative value enters a proof.
     const auto& flow = root.flow;
-    if (arguments && inputs && model_ == AddressModel::kFixed &&
+    if (root.first_unbound == SIZE_MAX && arguments && inputs && model_ == AddressModel::kFixed &&
         !flow.has_register_targets && !functions_[index].exceptions &&
         !functions_[index].fragmented_instructions) {
       using Purpose = RegisterFacts::Purpose;
@@ -2289,6 +2312,10 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       const auto site = frame.Visited().back();
       const auto& point = frame.flow.graph[site];
       const auto id = point.target;
+      if (frame.first_unbound != SIZE_MAX && (id == SIZE_MAX || functions_[id].preemptible)) {
+        if (!current) route_failure = UnboundTransfer(point, site);
+        return {Step::kReject};
+      }
       frame.returning_tails += point.operation->op == Op::kTailCall;
       if (return_checks && id == index) return {Step::kReject};
       // The export owns these adapters. Their availability does not depend

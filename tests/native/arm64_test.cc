@@ -10765,6 +10765,55 @@ void TestClosedExitContract() {
   check({0xb5000000u, trap}, true);    // CBNZ X0, . may diverge.
   check({0xf9400001u, ret}, false);    // A load may fault or succeed.
 
+  // Binding is not completion. The same external or interposable site
+  // must block strict recovery if an independent path can still reach it.
+  const auto check_binding = [&](std::initializer_list<std::uint32_t> words,
+                                 std::string_view refusal, std::size_t offset) {
+    const auto caller = MemoryCode(words);
+    const auto fault = MemoryCode({trap});
+    const auto normal = MemoryCode({ret});
+    Function entries[]{
+        {VirtualAddress{0x3000}, Evidence::kDefinedFunction, "stop", fault, {}},
+        {VirtualAddress{0x3100}, Evidence::kDefinedFunction, "replaceable", fault, {}},
+        {VirtualAddress{0x3200}, Evidence::kDefinedFunction, "caller", caller, {}},
+        {VirtualAddress{0x3300}, Evidence::kDefinedFunction, "normal", normal, {}}};
+    entries[1].preemptible = true;
+    const native::CallIndex calls(entries, native::AddressModel::kFixed, target,
+                                   native::detail::Solve<abi::Aapcs64>);
+    for (int repeat = 0; repeat < 2; ++repeat) {
+      RecoveryEvidence report;
+      const auto body = calls.Recover(2, nullptr, 0, {}, &report);
+      const auto& summary = report.summary;
+      if (refusal.empty()) {
+        CHECK(std::holds_alternative<Source>(body));
+        CHECK(summary.entry_guarantees.no_normal_return && summary.calls.size() == 1);
+        CHECK(summary.calls.front().function == 0 && !summary.has_return_site);
+      } else {
+        CHECK(std::holds_alternative<Failure>(body));
+        CHECK(std::get<Failure>(body).offset == offset && std::get<Failure>(body).reason == refusal);
+        CHECK(!summary.entry_guarantees.no_normal_return && !summary.calls.empty());
+        const auto& last = summary.calls.back();
+        CHECK(last.offset == offset && !last.function);
+        CHECK(last.preemptible == (refusal == "preemptible_call_target"));
+        if (offset == 12) {
+          CHECK(summary.calls.size() == 3 && summary.calls[1].offset == 8);
+          CHECK(!summary.calls[1].function && report.HasReading() && !report.open_body.empty());
+        }
+      }
+    }
+  };
+  constexpr auto outside = 0x94000400u, tail_outside = 0x14000400u;
+  check_binding({0x97ffff80u, outside, ret}, {}, 0);
+  check_binding({0x97ffff80u, 0x97ffffbfu, tail_outside}, {}, 0);
+  check_binding({choose, 0x97ffff7fu, outside, ret}, "unresolved_call_target", 8);
+  check_binding({choose, 0x97ffff7fu, tail_outside}, "external_target", 8);
+  check_binding({0xb4000060u, 0x97ffff7fu, outside, 0x97ffffbdu, ret},
+                "preemptible_call_target", 12);
+  check_binding({0xb4000060u, 0x97ffff7fu, outside, outside, ret},
+                "unresolved_call_target", 12);
+  check_binding({0x94000040u, outside, ret}, "unresolved_call_target", 4);
+  check_binding({outside, ret}, "unresolved_call_target", 0);
+
   // A direct branch is resolved to a tail after physical discovery.
   // Neither path has a local RET, but the tail can forward a return.
   const auto branch = MemoryCode({choose, 0x1400003fu, trap});

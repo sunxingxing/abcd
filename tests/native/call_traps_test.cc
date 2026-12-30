@@ -102,7 +102,7 @@ alias_fault:
   program += Function("tail_or_stop", "cbz x0,1f\nb via_choice\n1: b choose");
   program += Function("write_stop", "str x0,[x1]\nldr x2,[x1]\nudf #42");
   program += Function("write_or_return", "cbz x0,1f\nb write_stop\n1: ret");
-  program += Function("call_stop", "bl write_stop\nstr x0,[x1]\nb call_stop");
+  program += Function("call_stop", "bl write_stop\nstr x0,[x1]\nbl .+0x10000\nb call_stop");
   program += Function("shared_return", "cbz x0,1f\nbl stop\n1: mov x0,#45\nret");
   program += Function("split_calls", "cbz x0,1f\nbl stop\nbl split_calls\n"
                                      "1: bl breakpoint_stop\nb split_calls");
