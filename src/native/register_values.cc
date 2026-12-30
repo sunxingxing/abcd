@@ -4382,8 +4382,12 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         if (!value.count && value.first < result.site && !value.auxiliary_response &&
             plan[value.first].destination == prior) {
           const auto& writer = *flow_.graph[value.first].operation;
+          // A plain indexed read also has one identifiable result.
+          // Neither its base nor its index must survive the call.
+          const bool indexed_read = writer.op == Op::kLoad && writer.PlainScalarTransfer() &&
+              writer.memory.mode == AddressMode::kRegisterOffset && !writer.memory.discard_result;
           if (writer.dst == result.reg &&
-              (writer.ScalarOffsetRead() || (writer.RegisterMove(roles_.zero) &&
+              (writer.ScalarOffsetRead() || indexed_read || (writer.RegisterMove(roles_.zero) &&
                writer.right != roles_.zero && writer.right != result.reg)))
             chain.prior = {value.first + 1, result.site + 1};
         }

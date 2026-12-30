@@ -3189,6 +3189,27 @@ struct ScalarSyntax {
   string declaration, expression;
 };
 
+// With no binding, describe the physical operands at the original read.
+// A later reply must never refer to an out-of-scope local or reissue a load.
+string ReadingLoad(const native::StructuredFunction& function, std::size_t index,
+                   const native::ScalarBinding* binding, const Operation& op) {
+  const auto location = [&] {
+    if (binding) {
+      if (binding->reading_subscript) return ReadingElement(function, index, *binding, op);
+      auto field = ReadingField(function, *binding, op);
+      if (!field.empty()) return field;
+    }
+    auto base = op.memory.stack ? string("s.sp")
+        : binding && binding->right ? LocalRead(function, binding->right, 64) : Reg(op.left, 64);
+    auto address = Adjusted(std::move(base), op.AccessDisplacement());
+    if (op.memory.mode == native::AddressMode::kRegisterOffset)
+      return IndexedAddress(op, std::move(address));
+    return address;
+  };
+  return string(op.memory.sign ? "read_s" : "read_u") + to_string(op.memory.bits) +
+         "(" + location() + ")";
+}
+
 // Produce definitions and direct invocations from the same ordered ABI
 // signature. Reference operands always alias the actual state slot. Only
 // snapshots may use a reaching local or a narrowed entry value.
@@ -3270,18 +3291,7 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
       // Only the result at this definition survives. Neither the base
       // register nor the addressed bytes need remain unchanged.
       evaluation = Evaluation::kMemoryRead;
-      const auto location = [&] {
-        if (binding) {
-          if (binding->reading_subscript) return ReadingElement(function, index, *binding, op);
-          auto field = ReadingField(function, *binding, op);
-          if (!field.empty()) return field;
-        }
-        auto base = op.memory.stack ? string("s.sp")
-            : binding && binding->right ? LocalRead(function, binding->right, 64) : Reg(op.left, 64);
-        return Adjusted(std::move(base), op.AccessDisplacement());
-      };
-      expression = string(op.memory.sign ? "read_s" : "read_u") + to_string(op.memory.bits) +
-                   "(" + location() + ")";
+      expression = ReadingLoad(function, index, binding, op);
     } else if ((native::ScalarBinding::PlainBinary(op, kRegisters) || op.op == Op::kUnsignedField) &&
                (!index || bindings.empty() || !bindings[index - 1].inline_next)) {
       // Reuse the scalar renderer without disturbing the main traversal's
@@ -4893,9 +4903,14 @@ native::Result Render(const native::StructuredFunction& function) {
                 append_number(graph[first].Word(first) * 4);
                 body += ": ";
                 if (output.bits == 32 || writer.bits == 32) body += "low 32 bits of ";
-                body += writer.op == Op::kLoad ? "load result" : "x" + to_string(writer.right);
-                body += " at +";
-                append_number(graph[site].Word(site) * 4);
+                if (writer.op == Op::kLoad) {
+                  body += "at(+";
+                  append_number(graph[site].Word(site) * 4);
+                  body += ", " + ReadingLoad(function, site, nullptr, writer) + ")";
+                } else {
+                  body += "x" + to_string(writer.right) + " at +";
+                  append_number(graph[site].Word(site) * 4);
+                }
                 body += '\n';
               }
               if (fields && fields->size() == 1) {
