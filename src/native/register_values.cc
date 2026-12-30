@@ -5364,7 +5364,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   if (!roles.Valid() || roles.size > 32 || flow.graph.empty() ||
       flow.graph.size() > UINT32_MAX || !flow.leaders ||
       flow.leaders > flow.graph.size() || flow.has_register_jumps ||
-      (flow.leaders < 2 && flow.calls.empty()))
+      (flow.leaders < 2 && flow.calls.empty() && !(layout && layout->reading_origins)))
     return {};
   EffectOperandCursor<> cursor(layout);
   std::uint32_t written = 0, repeated = 0, consumed = 0;

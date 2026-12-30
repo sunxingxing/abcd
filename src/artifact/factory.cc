@@ -21,11 +21,14 @@ template <class Policy, auto DefineFunction, auto DefineChecked, auto DefineRetu
 class NativeBackend final : public Backend {
  public:
   NativeBackend(const Image& image, Description description,
-                native::Target target, native::AddressModel model, const Linkage& linkage)
+                native::Target target, native::AddressModel model, const Linkage& linkage,
+                std::optional<native::Decoder> decoder, std::vector<std::string_view>& observed,
+                std::span<const Function> unbound, bool inferred_ranges)
       : image_(image),
         description_(description),
         target_(target),
-        model_(model), linkage_(linkage) {}
+        model_(model), linkage_(linkage), decoder_(std::move(decoder)), observed_(observed),
+        unbound_(unbound), inferred_ranges_(inferred_ranges) {}
   Description Describe() const override { return description_; }
   std::span<const Function> Functions() const override {
     return image_.functions;
@@ -35,6 +38,10 @@ class NativeBackend final : public Backend {
     auto result = Calls().Recover(index, arguments, Policy::scalar.inputs, image_.data_windows, evidence);
     if (auto* source = std::get_if<Source>(&result))
       DefineFunction(*source, index);
+    else if (evidence && ((decoder_ && (std::get<Failure>(result).feature_disabled ||
+                                         !evidence->reading_stops.empty())) ||
+             (index < unbound_.size() && !unbound_[index].code.empty() && unbound_[index].refusal.empty())))
+      ReadAlternative(index, *evidence);
     return result;
   }
   std::vector<std::size_t> InitialFunctionTable(VirtualAddress base) const override {
@@ -142,6 +149,40 @@ class NativeBackend final : public Backend {
   }
 
  private:
+  void ReadAlternative(std::size_t index, RecoveryEvidence& evidence) const {
+    // Keep the same physical ranges but solve from scratch. In particular,
+    // never reuse primary call summaries or publish alternate ABI facts.
+    std::lock_guard lock(alternative_mutex_);
+    observed_.clear();
+    if (!alternate_calls_) {
+      auto target = target_;
+      if (decoder_) target.decode = *decoder_;
+      const auto functions = unbound_.empty() ? std::span<const Function>(image_.functions) : unbound_;
+      native::CallIndex::ImportLookup imports;
+      // Only independently validated linker stubs can name an import.
+      if (unbound_.empty() || inferred_ranges_) imports = std::cref(linkage_);
+      alternate_calls_.emplace(functions, model_, target, native::detail::Solve<Policy>,
+                               Policy::scalar, image_.entry_windows, std::move(imports));
+    }
+    RecoveryEvidence local;
+    auto body = alternate_calls_->Recover(index, nullptr, Policy::scalar.inputs, image_.data_windows, &local);
+    if (observed_.empty() && unbound_.empty()) return;
+    const bool unverified = !unbound_.empty() && !inferred_ranges_;
+    if (auto* source = std::get_if<Source>(&body)) {
+      DefineFunction(*source, index);
+      evidence.conditional_body.emplace(observed_, std::move(source->text), false, unverified, inferred_ranges_);
+    } else if (!local.reading.empty()) {
+      const auto& summary = local.summary;
+      const bool fragment = summary.reading_omits_handlers || summary.reading_environment_boundary ||
+          summary.incomplete_continuation || local.reading_window || !local.reading_jumps.empty() ||
+          !local.reading_stops.empty();
+      auto& view = evidence.conditional_body.emplace(observed_, std::move(local.reading), fragment,
+                                                     unverified, inferred_ranges_);
+      view.calls = std::move(local.summary.calls);
+      view.inputs = std::move(local.reading_inputs);
+      view.positions = std::move(local.reading_positions);
+    }
+  }
   const native::CallIndex& Calls() const {
     std::call_once(initialize_, [&] {
       calls_.emplace(image_.functions, model_, target_,
@@ -155,6 +196,12 @@ class NativeBackend final : public Backend {
   const native::Target target_;
   const native::AddressModel model_;
   const Linkage& linkage_;
+  const std::optional<native::Decoder> decoder_;
+  std::vector<std::string_view>& observed_;
+  const std::span<const Function> unbound_;
+  const bool inferred_ranges_;
+  mutable std::mutex alternative_mutex_;
+  mutable std::optional<native::CallIndex> alternate_calls_;
   mutable std::once_flag initialize_;
   mutable std::optional<native::CallIndex> calls_;
 };
@@ -195,9 +242,29 @@ class ElfFactory final : public FrontendFactory {
         object.kind == elf::Kind::kExecutable ? native::AddressModel::kFixed
         : object.kind == elf::Kind::kShared   ? native::AddressModel::kRebased
                                               : native::AddressModel::kSections;
-    if (!object.code_windows.empty())
+    std::vector<std::string_view> observed;
+    std::optional<native::Decoder> reading;
+    if (origin != "explicit") reading = arm64::ReadingDecoder(observed);
+    bool inferred_ranges = false;
+    if (!object.code_windows.empty()) {
       object.image.functions = native::DiscoverFunctions(
           object.code_windows, object.entry, target, model);
+      if (object.image.functions.empty() && reading && object.unbound_functions.empty()) {
+        auto discovery = target;
+        discovery.decode = *reading;
+        auto ranges = native::DiscoverFunctions(object.code_windows, object.entry, discovery, model);
+        if (!ranges.empty() && !observed.empty()) {
+          inferred_ranges = true;
+          object.unbound_functions = std::move(ranges);
+          for (const auto& range : object.unbound_functions) {
+            auto& refused = object.image.functions.emplace_back();
+            refused.start = range.start;
+            refused.evidence = range.evidence;
+            refused.refusal = "inferred_instruction_set";
+          }
+        }
+      }
+    }
     // PLT declarations describe linker code only. An explicit profile
     // remains authoritative for both the body and the stub.
     const bool signed_slots = object.module && object.module->signed_procedure_slots;
@@ -231,7 +298,7 @@ class ElfFactory final : public FrontendFactory {
                                      : "entry_control_flow",
          profile, 64, static_cast<unsigned>(object.kind),
          object.image.data_order, object.entry, object.module ? &*object.module : nullptr, origin},
-        target, model, linkage);
+        target, model, linkage, std::move(reading), observed, object.unbound_functions, inferred_ranges);
     return visitor(backend);
   }
 };

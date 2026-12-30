@@ -183,6 +183,7 @@ struct Parser {
     entry.span = std::max(entry.span, FixupBytes(type));
   }
   bool unverified_dynamic = false;
+  bool linkage_conflict = false;
   bool interpreter = false;
   std::optional<U64> dynamic_header{};
   U64 frame_header = 0;
@@ -427,6 +428,11 @@ struct Parser {
   // Only publish names after checking that the loader selected these bytes.
   // The symbol records are collected during the existing symbol walk.
   artifact::ModuleInfo module{};
+  std::set<U64> detached_symbols;
+  // A linked relocation section may describe several data regions. Only
+  // the exact loader table can discharge an out-of-section target.
+  const Section* procedure_relocations = nullptr;
+  const Section* data_relocations = nullptr;
   void ModuleNames(const std::map<U64, U64>& tags, std::span<const U64> needed,
                    std::optional<U64> soname) {
     if (!soname && needed.empty()) return;
@@ -585,7 +591,7 @@ struct Parser {
           break;
         case kBtiPlt:
         case kPacPlt:  // PLT properties do not introduce relocation streams.
-          if (value || !tags.emplace(tag, value).second) supported = false;
+          if (value || !tags.emplace(tag, value).second) linkage_conflict = true;
           break;
         case 24:  // DT_BIND_NOW
           bind_now = true;
@@ -700,6 +706,7 @@ struct Parser {
       const auto type = static_cast<U32>(info);
       const auto fixup = static_cast<DynamicFixup>(type);
       const auto index = info >> 32;
+      if (detached_symbols.contains(index)) return false;
       if (!SupportedFixup(fixup, index) || !writable(at, FixupBytes(type))) return false;
       if (!index || !verified_symbols) return true;
       const auto* symbol = out.module->FindUndefined(index);
@@ -733,6 +740,8 @@ struct Parser {
                    s.file == *offset && s.size == length;
           });
       if (!sections.empty() && match == sections.end()) return false;
+      auto& pending = address == kJumpRel ? procedure_relocations : data_relocations;
+      if (match != sections.end() && &*match == pending) pending = nullptr;
       // Relocations() already checked the link index. A static symbol
       // table may have the same indices but cannot identify imports.
       if (match != sections.end() && sections[match->link].type != 11)
@@ -793,6 +802,16 @@ struct Parser {
       if (!PackedRela(r.Range(*offset, length)).Decode(accept) || relative_prefix) return false;
     }
     if ((relr || auth_relr) && !CheckRelr(relr, auth_relr, writable)) return false;
+    // An inconsistent stub declaration cannot introduce a new relocation
+    // stream. Reach this branch only after validating *every* write. Drop
+    // all loader-derived identities, including partial RELR observations.
+    if (linkage_conflict) {
+      out.procedure_slots.clear();
+      out.checkpoints.clear();
+      out.relative_words = {};
+      out.module->incomplete = true;
+      return true;
+    }
     out.bti_plt = tags.contains(kBtiPlt);
     out.module->signed_procedure_slots = tags.contains(kPacPlt);
     if (verified_symbols) out.module->import_writes.emplace(std::move(writes));
@@ -1011,6 +1030,15 @@ struct Parser {
       if (sections.empty()) {
         index = 0;  // Linked VA domain without section identity.
       } else {
+        // An orphan STT_OBJECT cannot define code, a mapping marker or a
+        // callable alias. Never reinterpret it as SHN_UNDEF. Both section
+        // and loader relocation consumers independently reject its index.
+        if (index >= sections.size() && dynamic && dynamic_header && !Relative() &&
+            (info & 15) == 1 && off && r.Word(p) < strings_size) {
+          detached_symbols.insert(off / 24);
+          ++module.detached_objects;
+          continue;
+        }
         Require(index < sections.size(), "symbol_section");
         if (!(sections[index].flags & 4)) {
           const auto& section = sections[index];
@@ -1096,6 +1124,8 @@ struct Parser {
         Require((info >> 32) < symbols.size / 24, "relocation_symbol");
         const auto type = static_cast<U32>(info);
         if (type == 0 || type == 256) continue;
+        if (symbols.type == 11)
+          Require(!detached_symbols.contains(info >> 32), "symbol_section");
         const auto at = r.Get(s.file + off, 8);
         if (Relative()) {
           Require(s.info && at < sections[s.info].size, "relocation_target");
@@ -1107,8 +1137,20 @@ struct Parser {
         } else {
           if (s.info) {
             const auto& target = sections[s.info];
-            Require(at >= target.addr && at - target.addr < target.size,
-                    "relocation_target");
+            if (at < target.addr || at - target.addr >= target.size) {
+              // sh_info can identify PLT stubs or just one data region
+              // in a multi-region DT_RELA table without SHF_INFO_LINK.
+              const bool stubs = OrdinaryCode(target) &&
+                  type == static_cast<U32>(DynamicFixup::kJumpSlot);
+              const bool data = !(s.flags & 0x40) && (target.flags & 7) == 3 &&
+                  type == static_cast<U32>(DynamicFixup::kRelative);
+              auto& pending = stubs ? procedure_relocations : data_relocations;
+              Require(dynamic_header && s.type == 4 && (s.flags & 2) && symbols.type == 11 &&
+                          (stubs || data) && !(at % 8) && DataTarget(at, FixupBytes(type)) &&
+                          (!pending || pending == &s), "relocation_target");
+              pending = &s;
+              ++module.verified_data_writes;
+            }
           }
           AddRelocation(0, at, type);
         }
@@ -1762,13 +1804,34 @@ std::variant<Object, Error> Parse(artifact::Bytes bytes) {
     parser.Headers();
     parser.Symbols();
     parser.Relocations();
-    const bool stable = parser.IndexDynamicImage();
-    if (stable) parser.FrameRanges();
+    const bool require_loader_tables = parser.procedure_relocations || parser.data_relocations;
+    const bool code_stable = parser.IndexDynamicImage();
+    if (require_loader_tables)
+      Require(code_stable && !parser.procedure_relocations && !parser.data_relocations,
+              "relocation_target");
+    const bool stable = code_stable && !parser.linkage_conflict;
+    if (code_stable) parser.FrameRanges();
     std::erase_if(parser.definitions,
                   [](const auto& item) { return !item.second.size; });
     Require(stable || !parser.sections.empty() || !parser.definitions.empty(),
             "dynamic_binding_unverified");
-    parser.Functions(stable);
+    parser.Functions(code_stable);
+    if (code_stable && !stable) {
+      auto& image = parser.out.image;
+      image.entry_windows.clear();
+      parser.out.unbound_functions = std::move(image.functions);
+      image.functions.clear();
+      image.functions.reserve(parser.out.unbound_functions.size());
+      for (auto& body : parser.out.unbound_functions) {
+        auto& rejected = image.functions.emplace_back();
+        rejected.start = body.start;
+        rejected.name = body.name;
+        rejected.evidence = body.evidence;
+        rejected.aliases = std::move(body.aliases);
+        rejected.preemptible = body.preemptible;
+        rejected.refusal = body.refusal.empty() ? "dynamic_binding_unverified" : body.refusal;
+      }
+    }
     // Equal aliases share one extent. Any other overlap invalidates all
     // members of the connected group, regardless of symbol table order.
     auto& objects = parser.out.image.data_objects;

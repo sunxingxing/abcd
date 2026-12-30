@@ -12,6 +12,28 @@ using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
 void Check(bool value) { if (!value) std::abort(); }
+void SnapshotDuringConstruction() {
+  for (auto count : {0u, 2u, 201u}) for (bool observe : {false, true}) {
+    const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(
+        1, count, {false, false, true, false}));
+    const ArgumentFrameFact invocation{frame};
+    std::vector<std::uint8_t> bytes{0x09, 1, static_cast<std::uint8_t>(abc::Opcode::kGETUNMAPPEDARGS),
+                                    0x61, 0, 0x33, 0, 0, 0, 0};
+    if (observe) bytes.push_back(static_cast<std::uint8_t>(abc::Opcode::kDEBUGGER));
+    bytes.insert(bytes.end(), {0x00, 0x3d, 0, 0x65});
+    const auto body = test::Body(bytes);
+    const auto method = std::get<SemanticMethod>(BuildSemanticMethod(
+        body, abc::ProfileId::kDynamic1206, frame.registers, {}, &frame));
+    const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, method,
+        frame.registers, frame.locals, CapturedValues::kReject, {}, ClosureWrites::kLanguage, {},
+        CallResultValues::kUnknown, FrameReceiver::kUnknown, &invocation));
+    const ScopeFacts scopes(method, proof);
+    const auto capture = scopes.Rebase({3}, {{0}, {0}}, CaptureDomain::kLanguage);
+    Check(std::holds_alternative<CaptureCell>(capture) == !observe);
+    Check(std::get<ScopeError>(scopes.Rebase({3}, {{0}, {0}}, CaptureDomain::kDefined)) ==
+          ScopeError::kInitialization);
+  }
+}
 void Deferred() {
   // Real decoded private-environment construction. Debugger is an observation
   // barrier; an outer-cell store is an escape even without a direct call.
@@ -190,4 +212,4 @@ void Run() {
   Check(std::holds_alternative<CapturePlan>(BuildCapturePlan(scopes, {2}, creation, {&use, 1})));
 }
 }  // namespace
-int main() { Run(); Deferred(); }
+int main() { Run(); Deferred(); SnapshotDuringConstruction(); }

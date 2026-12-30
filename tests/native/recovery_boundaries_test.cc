@@ -583,6 +583,14 @@ void DirectCalls() {
     CHECK(facts.reading.find("s.incomplete_before(" + std::to_string(end) + ")") != std::string::npos);
   }
   const auto leaf = prefix({0x91000400, count, word});
+  // Two independent definitions feed an addition before a feature gate.
+  // The rejected suffix must not consume either reaching value.
+  const auto arithmetic = prefix({0x91000408, 0x91000829, 0x8b090102, count, word});
+  CHECK(arithmetic.reading.find("s.incomplete_before(12)") != std::string::npos);
+  CHECK(arithmetic.reading.find("s.x8 + s.x9") == std::string::npos);
+  CHECK(arithmetic.reading.find("s.x0 + 1ull") != std::string::npos);
+  CHECK(arithmetic.reading.find("s.x1 + 2ull") != std::string::npos);
+  CHECK(arithmetic.summary.calls.empty() && arithmetic.reading_stops.size() == 1);
   CHECK(!leaf.summary.incomplete_continuation && leaf.summary.calls.empty());
   CHECK(leaf.reading.find("s.incomplete_before(4)") != std::string::npos);
   CHECK(prefix({count, word}).reading.empty());
@@ -607,6 +615,12 @@ void DirectCalls() {
   const auto ready = prefix({0xb4000040, jump7, jump8});
   CHECK(ready.prepared_entry && ready.prepared_entry->stops.size() == 2);
   CHECK(ready.reading.empty() && ready.reading_jumps.empty());
+  const auto computed = prefix({0x91000408, 0x91000829, 0x8b090102, jump7});
+  CHECK(computed.prepared_entry && computed.prepared_entry->stops.size() == 1);
+  CHECK(computed.reading_jumps.size() == 1 && computed.reading_jumps.front().target_register == 7);
+  CHECK(computed.reading.find("s.incomplete_before(12)") != std::string::npos);
+  CHECK(computed.reading.find("s.x8 + s.x9") == std::string::npos);
+  CHECK(computed.summary.calls.empty() && computed.open_body.empty());
   const auto split = prefix({0xb4000040, jump7, 0xaa0103f3, jump8});
   CHECK(split.summary.open_control && split.summary.calls.empty());
   CHECK(split.reading_jumps.size() == 2);

@@ -778,6 +778,14 @@ std::string ReadingArguments(const Json& edge, Json& notes, const Json& callee,
                    callee.contains("register_projection") ? "register_projection" : "scalar_projection";
   if (!callee.contains(key)) return {};
   notes["entry_interface"] = key;
+  // Helper widths describe the local computation, never the ABI slot or
+  // an unknown implementation. Convert only after reading the original value.
+  std::array<unsigned, artifact::ScalarInterface::detailed_slots> narrow{};
+  if (std::string_view(key) == "scalar_projection" || std::string_view(key) == "register_projection") {
+    if (const auto widths = callee.find("narrow_parameters"); widths != callee.end())
+      for (const auto& value : *widths)
+        narrow.at(value.at("register").get<unsigned>()) = value.at("bits").get<unsigned>();
+  }
   const auto local = uses.local.mask;
   const auto forwarded = uses.forwarded.mask;
   const auto derived = uses.derived.mask;
@@ -790,6 +798,11 @@ std::string ReadingArguments(const Json& edge, Json& notes, const Json& callee,
     const auto reg = input.at("register").get<unsigned>();
     const auto width = input.at("bits").get<unsigned>();
     const bool alias = input.value("aliases_state_slot", false);
+    const auto bits = reg < narrow.size() ? narrow[reg] : 0;
+    if (bits) {
+      args += "u" + std::to_string(bits) + "(";
+      notes["helper_parameters"].push_back({{"register", reg}, {"bits", bits}, {"storage_bits", width}});
+    }
     if (!alias && width == 64 && reg < 32) {
       const auto bit = std::uint32_t{1} << reg;
       if ((local | forwarded | derived) & bit) {
@@ -805,6 +818,7 @@ std::string ReadingArguments(const Json& edge, Json& notes, const Json& callee,
     if (alias || origin == origins.end() || origin->call_offset != offset || origin->reg != reg) {
       if (alias) args += '&';
       args += "reg[" + std::to_string(reg) + "]:" + std::to_string(width);
+      if (bits) args += ')';
       continue;
     }
     Json source{{"register", reg}, {"definition_bits", origin->bits}};
@@ -835,6 +849,7 @@ std::string ReadingArguments(const Json& edge, Json& notes, const Json& callee,
     }
     if (!immutable && !joined) args += ')';
     if (width != origin->bits) args += ')';
+    if (bits) args += ')';
     DescribeReplyCopy(source, *origin);
     notes["input_origins"].push_back(std::move(source));
   }
@@ -1148,7 +1163,9 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
                      std::span<const artifact::ReadingStackWrite> writes, const Json* caller = nullptr) {
   std::size_t cursor = 0, first_input = 0;
   StackViews views;
-  views.Plan(entries, origins, positions);
+  // Conditional projections have no corresponding primary callee facts.
+  const bool isolated = entries.is_null();
+  if (!isolated) views.Plan(entries, origins, positions);
   mappings.Visit(positions, [&](const auto& site, const auto& effects) {
     const bool prefix = effects.scope == artifact::MappingEffects::Scope::kEntryRegion;
     auto& note = view.at("calls").at(site.call_index)["callee_mapping"];
@@ -1184,9 +1201,9 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
     // The report may confirm the position, never authorize a binding.
     const bool local = site.local_entry != SIZE_MAX;
     if (local != edge.contains("function") ||
-        (local && (site.local_entry >= entries.size() || edge.at("function") != site.local_entry)))
+        (local && ((!isolated && site.local_entry >= entries.size()) || edge.at("function") != site.local_entry)))
       return false;
-    const auto* target = local ? &entries.at(site.local_entry) : nullptr;
+    const auto* target = local && !isolated ? &entries.at(site.local_entry) : nullptr;
     if (target && target->contains("refused")) notes["target_refusal"] = target->at("refused");
     if (site.call_offset != edge.at("byte_offset") || site.position <= cursor ||
         site.end <= site.position || site.end > text.size()) return false;
@@ -1200,7 +1217,7 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
     writes = writes.subspan(count);
     first_input = site.inputs_end;
     const EntryAddressUses uses(target);
-    const auto arguments = local ? ReadingArguments(edge, notes, *target, uses, inputs) : std::string{};
+    const auto arguments = target ? ReadingArguments(edge, notes, *target, uses, inputs) : std::string{};
     if (arguments.empty()) {
       const TransferOrigins producers{inputs, site.call_offset};
       if (!local && !inputs.empty() && edge.contains("target_register") &&
@@ -1286,7 +1303,7 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
               out << " stride " << stride.get<unsigned>() << "B";
         }
       }
-      if (local && uses.Registers()) DescribeBaseLayouts(out, notes, *target, uses.Registers(), producers);
+      if (target && uses.Registers()) DescribeBaseLayouts(out, notes, *target, uses.Registers(), producers);
       cursor = site.end;
       continue;
     }
@@ -1421,6 +1438,10 @@ Json DescribeModule(const artifact::ModuleInfo& module) {
                  {"undefined_symbols", std::move(symbols)},
                  {"incomplete", module.incomplete}};
   if (!module.name.empty()) result["name"] = module.name;
+  if (module.detached_objects)
+    result["diagnostics"]["symbol_section"]["discarded_objects"] = module.detached_objects;
+  if (module.verified_data_writes)
+    result["diagnostics"]["relocation_target"]["verified_data_slots"] = module.verified_data_writes;
   if (module.import_writes) {
     auto writes = Json::array();
     for (const auto& write : *module.import_writes)
@@ -1870,7 +1891,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         std::error_code ec;
         if (!std::filesystem::create_directories(*output, ec) || ec)
           return fail("new_output_required");
-        std::size_t emitted = 0, regions = 0, checked_returns = 0;
+        std::size_t emitted = 0, regions = 0, checked_returns = 0, conditional = 0;
         Json entries = Json::array();
         entries.get_ref<Json::array_t&>().reserve(functions.size());
         artifact::ReturnUseIndex return_uses;
@@ -2397,6 +2418,42 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           } else {
             auto failure = std::get<artifact::Failure>(recovered);
             row["refused"] = failure.reason;
+            if (auto& body = facts.conditional_body) {
+              const auto path = id + ".conditional.txt";
+              std::string header = "// Reading only. No unconditional ABI or platform guarantee.\n";
+              if (body->unverified_linkage)
+                header += "// Unverified dynamic linkage. External implementations are unknown.\n";
+              if (body->inferred_ranges)
+                header += "// Function discovery assumes instruction extensions.\n";
+              if (!body->extensions.empty()) {
+                header += "// Extensions observed during recovery (assumed available):";
+                for (const auto name : body->extensions) header += " " + std::string(name);
+                header += "\n";
+              }
+              header += "// Calls may throw or never return. Only normal continuations are shown.\n";
+              if (body->fragment) header += "// Partial control flow. Unshown paths remain unknown.\n";
+              auto& view = row["conditional_reading"];
+              view = {{"path", path}, {"fragment", body->fragment}, {"executable", false}};
+              if (body->unverified_linkage) view["linkage"] = "unverified";
+              if (body->inferred_ranges) view["inferred_ranges"] = true;
+              if (!body->extensions.empty()) {
+                view["observed_extensions"] = body->extensions;
+                view["profile_origin"] = "reachable_instructions";
+              }
+              if (body->calls.empty()) {
+                if (!Write(*output / path, header + body->text)) return fail("write_conditional_body");
+              } else {
+                auto& calls = view["calls"] = Json::array();
+                for (const auto& call : body->calls) calls.push_back(describe_call(call));
+                std::ofstream out(*output / path, std::ios::binary);
+                out << header;
+                if (!WriteProjection(out, nullptr, view, {}, calls, body->text, body->inputs,
+                                     body->positions, {})) return fail("conditional_call_projection");
+                out.close();
+                if (!out) return fail("write_conditional_body");
+              }
+              ++conditional;
+            }
             if (facts.HasReading()) {
               const auto path = id + ".reading.txt";
               row["reading"] = {{"path", path}, {"executable", false},
@@ -3020,20 +3077,27 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                entry.at("reading").contains("incomplete_before") ||
                entry.at("reading").contains("instruction_boundaries") ||
                entry.at("reading").contains("jump_boundaries"));
+          const bool inferred = entry.contains("conditional_reading") &&
+              !entry.at("conditional_reading").at("fragment").get<bool>();
           const auto level = entry.contains("source") ? "strict"
+              : inferred ? "conservative"
               : entry.contains("checked_return") &&
                 entry.at("checked_return").contains("incomplete_before") ? "partial"
               : entry.contains("checked_return") ? "interface"
               : incomplete ? "partial"
               : entry.contains("reading") ? "conservative"
+              : entry.contains("conditional_reading") ?
+                  (entry.at("conditional_reading").at("fragment").get<bool>() ? "partial" : "conservative")
               : entry.contains("entry_region") || entry.contains("guarded_dispatch") ? "partial" : "none";
           // A checked adapter may coexist with an opaque reading body.
           // Neither the adapter nor a strict proof certifies readability.
           const auto representation = entry.contains("source") ? "translated_body"
+                  : inferred ? "conditional_body"
                   : incomplete ? "fragment"
                   : entry.contains("reading") && entry.at("reading").at("calls").empty() ? "machine_state"
                   : entry.contains("reading") ? "opaque_calls"
                   : entry.contains("checked_return") ? "checked_body"
+                  : entry.contains("conditional_reading") ? "conditional_body"
                   : entry.contains("entry_region") || entry.contains("guarded_dispatch")
                       ? "fragment" : "none";
           labels.push_back({level, representation});
@@ -3041,6 +3105,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         }
         report["recovery_levels"] = std::move(levels);
         report["written"] = emitted;
+        if (conditional) {
+          report["conditional_readings"] = conditional;
+          report["strict_written"] = emitted;
+        }
         if (checked_returns) report["checked_returns"] = checked_returns;
         if (regions) report["entry_regions"] = regions;
         report["refused"] = functions.size() - emitted;
@@ -3188,11 +3256,13 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     << " function ranges recovered";
           if (regions)
             std::cout << ", " << regions << " incomplete entry regions";
+          if (conditional)
+            std::cout << ", " << conditional << " conditional readings";
           if (checked_returns)
             std::cout << ", " << checked_returns << " separate checked returns";
           std::cout << '\n';
         }
-        return !emitted || (strict && emitted != functions.size()) ? 3 : 0;
+        return (!emitted && !conditional) || (strict && (!emitted || emitted != functions.size())) ? 3 : 0;
       },
       profile);
   if (auto* error = std::get_if<artifact::Failure>(&visit))

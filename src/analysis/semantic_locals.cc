@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "semantic_locals.h"
+#include "argument_inputs.h"
 #include "semantic_operation.h"
 #include "cyclic_local_initialization.h"
 #include "abcd/analysis/block_order.h"
@@ -124,6 +125,10 @@ std::variant<LocalAccessPlan, SemanticProofFailure> SemanticMethodAnalysis::Loca
              method.flow.blocks[block + 1].first_instruction <= i) ++block;
       const auto first = method.flow.blocks[block].first_instruction;
       const auto& operation = method.instructions[i].operation;
+      // An unmapped argument snapshot reads the invocation window and
+      // allocates a private object. Neither action exposes the fresh
+      // lexical environment. Frame ownership is checked by VerifyArgumentInputs.
+      const auto* snapshot = std::get_if<ArgumentSnapshot>(&operation);
       if (i == first) { unexposed.reset(); module_prefix.reset(); published = false; }
       // Only a fresh environment's uninterrupted, unobservable construction
       // prefix permits deferred capture initialization. Never restart after a
@@ -136,6 +141,7 @@ std::variant<LocalAccessPlan, SemanticProofFailure> SemanticMethodAnalysis::Loca
               allocations[next->value]->value == i) { unexposed = *next; module_prefix = *next; }
         }
       } else if (!IsSemanticOperation<FunctionCreation>(operation) &&
+          !(snapshot && MatchesArgumentSnapshot(method.instructions[i], snapshot->window)) &&
           !IsSemanticOperation<LexicalStore>(operation) &&
           !(IsSemanticOperation<ScalarAssignment>(operation) &&
             method.instructions[i].effects.normal == LanguageEffect::kNone)) {

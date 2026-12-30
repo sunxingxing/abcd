@@ -1144,6 +1144,28 @@ void Profile(const string& cli) {
               report.at("functions") == 1, "probe profile");
   const auto rows = Export(cli, "probe.abc", "probe-source", 0, profile);
   Require(rows.size() == 1 && rows.at(0).contains("source"), "expected one probe source");
+  const auto automatic = Json::parse(RunChecked({cli, "d", "--json", "probe.abc", "-o", "probe-auto"}));
+  Require(automatic.at("strict_written") == 0 && automatic.at("conditional_readings") == 1 &&
+          automatic.at("recovery_levels").at("conservative") == 1, automatic.dump());
+  const auto inferred = Export(cli, "probe.abc", "probe-strict", 3);
+  const auto& conditional = inferred.at(0).at("conditional_reading");
+  Require(!conditional.at("fragment").get<bool>() && !conditional.at("executable").get<bool>() &&
+          conditional.at("observed_extensions") == Json::array({"cssc"}) &&
+          inferred.at(0).at("refused") == "requires_cssc", inferred.dump());
+  const auto constrained = Export(cli, "probe.abc", "probe-base", 3, "arm64");
+  Require(!constrained.at(0).contains("conditional_reading"), constrained.dump());
+  Assemble("hints", Function("entry", "add w0,w0,#1\npaciasp\nadd w0,w0,#2\nautiasp\nret\nbti c"),
+           false, "armv8.5-a");
+  const auto hints = Export(cli, "hints.o", "hint-out", 3);
+  const auto& view = hints.at(0).at("conditional_reading");
+  const auto text = Read(fs::path("hint-out") / view.at("path").get<string>());
+  Require(view.at("observed_extensions") == Json::array({"pauth"}) &&
+          text.find("sign_link") != string::npos && text.find("authenticate_link") != string::npos &&
+          text.find(" + 2u") != string::npos, text);
+  RunChecked({"aarch64-linux-gnu-ld", "-s", "-e", "entry", "hints.o", "-o", "stripped-hints"});
+  const auto discovered = Export(cli, "stripped-hints", "discovered-hints", 3);
+  Require(discovered.size() == 1 && discovered.at(0).at("conditional_reading").at("inferred_ranges") &&
+          !discovered.at(0).contains("source"), discovered.dump());
   RunChecked({cli, "i", "--target-profile=arm64", "--target-profile", profile, "probe.abc"}, 2);
 }
 
@@ -6516,7 +6538,7 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
                 !jump.contains("target_entry_register") &&
                 !jump.contains("exit_frame") && !jump.contains("target_va") &&
                 jump.at("kind") == "jump", "authentication lost");
-    rows = Export(cli, stem + ".so", stem + "-disabled", 3);
+    rows = Export(cli, stem + ".so", stem + "-disabled", 3, "arm64");
     Require(!rows.at(0).contains("entry_region"), "disabled feature created an exit");
     const auto& disabled = rows.at(0);
     const auto& reading = disabled.at("reading");

@@ -222,6 +222,8 @@ struct ModuleInfo {
   bool signed_procedure_slots = false;
   // Absent when the loader's relocation view could not be verified.
   std::optional<std::vector<ImportWrite>> import_writes;
+  std::size_t detached_objects = 0;
+  std::size_t verified_data_writes = 0;
 
   // Sparse declarations are in dynamic symbol table order. A declaration
   // says nothing about the provider selected by the loader.

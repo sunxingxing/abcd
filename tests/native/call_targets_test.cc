@@ -265,6 +265,9 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("other_offset", "ldr w8,[x1]\nldr w9,[x1,#8]\nstr w8,[x2]\nstr w9,[x2,#12]\nret") +
       Function("wide_leaf", "add x0,x0,x2\nret") +
       Function("wide_input", "blr x3\nmov w2,#7\nbl wide_leaf\nret") +
+      Function("byte_product", "mul w0,w0,w1\nand w0,w0,#255\nret") +
+      Function("word_product", "mul w0,w0,w1\nret") +
+      Function("typed_product", "blr x3\nmov w0,#257\nmov w1,#258\nbl byte_product\nbl word_product\nret") +
       Function("reply_slots", "blr x3\nmov x2,x0\nmov w1,#5\nblr x4\nret") +
       Function("copy_input", "blr x3\nmov w2,w0\nldr w0,[sp,#8]\nbl sum_leaf\nret") +
       Function("computed_input", "blr x3\nldr w0,[x4,#8]\nadd w2,w5,#3\nbl sum_leaf\nret") +
@@ -858,6 +861,13 @@ void ReadingControl(const Tools& tools, bool big) {
   Require(computed.find("[sum_leaf](at(+4, read_u32(s.x4 + 8ull)), "
                         "at(+8, u32(u32(s.x5) + 3u))), s, site=+12);") != string::npos, computed);
   const auto wide = body("wide_input");
+  const auto typed = body("typed_product");
+  const auto& products = rows.at("typed_product").at("reading").at("calls");
+  Require(typed.find("[byte_product](u8(257u), u8(258u))") != string::npos &&
+          products.at(1).at("helper_parameters").size() == 2 &&
+          products.at(1).at("helper_parameters").front().at("storage_bits") == 32 &&
+          !products.at(0).contains("helper_parameters") && !products.at(2).contains("helper_parameters") &&
+          !rows.at("typed_product").at("call_summary").at("calls").at(1).contains("helper_parameters"), typed);
   Require(wide.find("[wide_leaf](after_return(+0, s.x0), zero_extend64(7u))") != string::npos, wide);
   const auto& origins = rows.at("wide_input").at("reading").at("calls").back().at("input_origins");
   Require(origins.size() == 2 && origins.at(1).at("register") == 2 &&

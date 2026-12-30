@@ -2010,10 +2010,6 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
     }
     flow.has_register_targets = false;
     evidence.prepared_entry = SolveEntry(flow, std::move(stops), targets);
-    if (evidence.prepared_entry) {
-      evidence.reading_jumps.clear();
-      return;
-    }
   }
   auto layout = PlanControl(flow.graph);
   layout.reading_calls = summary.calls;
@@ -2090,8 +2086,19 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   // The ABI solve may preserve stack and nonvolatile register names across
   // environment transfers. This projection has no such contract. Keep the
   // physical reads and writes, including flags and frame accesses, in order.
-  if (!summary.reading_environment_boundary && !evidence.reading_window)
+  if (!summary.reading_environment_boundary &&
+      !(evidence.reading_window && evidence.reading_window->environment_boundary))
     detail::PlanReadingValues(flow, target_.roles, reading_, layout);
+  // Keep the executable stop projection separate. A computed prefix can
+  // additionally expose local definitions, even when every jump stays
+  // unresolved. Avoid duplicating a plain state-only entry.
+  if (evidence.prepared_entry && std::ranges::none_of(layout.scalars.bindings, [](const auto& binding) {
+        return binding.destination && !binding.dead && !binding.discard_result &&
+               (binding.local || binding.initialize || binding.declares_mutable);
+      })) {
+    evidence.reading_jumps.clear();
+    return;
+  }
   auto rendered = target_.render({flow.graph, layout, flow.instructions, target_.data_order});
   if (auto* source = std::get_if<Source>(&rendered)) {
     evidence.reading = std::move(source->text);

@@ -29,6 +29,9 @@ struct Object {
   // Linked-image declarations, independent of the host and loader.
   bool bti_compatible = false;
   bool bti_plt = false;  // Linker declaration, scoped to procedure stubs.
+  // Indexed like image.functions. Populated only when every loader write
+  // was bounded outside code but procedure linkage metadata was inconsistent.
+  std::vector<artifact::Function> unbound_functions{};
   bool return_address_signing = false;
   artifact::Bytes CodeAt(std::uint64_t address) const;
   const artifact::ImportWrite* ProcedureSlot(std::uint64_t address) const;

@@ -931,6 +931,19 @@ struct ReadingCallPosition {
   std::size_t local_entry = SIZE_MAX;
 };
 struct RecoveryEvidence {
+  // Presentation only. These observations never enter callable summaries.
+  struct ConditionalBody {
+    // Gates observed while recovering this body, not a platform profile.
+    std::vector<std::string_view> extensions;
+    std::string text;
+    bool fragment;
+    bool unverified_linkage = false;
+    bool inferred_ranges = false;
+    std::vector<ReadingCall> calls{};
+    std::vector<ReadingInput> inputs{};
+    std::vector<ReadingCallPosition> positions{};
+  };
+  std::optional<ConditionalBody> conditional_body;
   // A separate, hypothetical projection. Neither a proven call origin
   // nor an address. Valid only for the refused transfer in this recovery.
   std::optional<FrameCallbackCandidate> frame_callback_candidate;

@@ -99,6 +99,9 @@ struct Features {
   bool scalable_vectors = false;
 };
 std::optional<native::Decoder> SelectDecoder(std::string_view profile);
+// Observations belong to one serialized reading solve and must outlive
+// every copy of the decoder. They do not change subsequent decodes.
+native::Decoder ReadingDecoder(std::vector<std::string_view>& observed);
 native::Decoded Decode(std::uint32_t word, std::size_t offset,
                        Features features);
 native::Decoded Baseline(std::uint32_t word, std::size_t offset);

@@ -161,13 +161,24 @@ void CheckProperties(SharedObject image) {
       CHECK(description.profile_origin == (!requested.empty() ? "explicit" :
             expected == "arm64" ? "default" : "elf_gnu_property"));
       CHECK(backend.Functions().size() == 1);
-      const auto body = backend.Recover(0);
+      RecoveryEvidence evidence;
+      const auto body = backend.Recover(0, nullptr, &evidence);
       if (expected.find("+bti") != expected.npos) {
+        CHECK(!evidence.conditional_body);
         CHECK(std::holds_alternative<Source>(body));
         CHECK(std::get<Source>(body).text.find("branch_target_identification") != expected.npos);
       } else {
         CHECK(std::holds_alternative<Failure>(body));
         CHECK(std::get<Failure>(body).reason == "requires_bti");
+        CHECK(!evidence.HasReading() && !evidence.verification.closed && evidence.open_body.empty());
+        CHECK(evidence.conditional_body.has_value() == requested.empty());
+        if (requested.empty()) {
+          CHECK(std::ranges::find(evidence.conditional_body->extensions, "bti") !=
+                evidence.conditional_body->extensions.end());
+          CHECK(!evidence.conditional_body->fragment);
+          CHECK(evidence.conditional_body->text.find("branch_target_identification") != expected.npos);
+        }
+        CHECK(std::holds_alternative<Failure>(backend.Recover(0, nullptr, &evidence)));
       }
       return 0;
     }, requested);
@@ -508,6 +519,99 @@ void CheckRelativeStreams(SharedObject image) {
   image.Expect(1027, slots, rejected, __LINE__);
 }
 
+void CheckDataMetadata(SharedObject image) {
+  image.Initialize();
+  auto check = [](const SharedObject& object, std::string_view error, bool detached = false) {
+    const auto result = SelectFrontend(object.bytes)->Visit(object.bytes, [&](const Backend& backend) {
+      CHECK(error.empty() && backend.Functions().size() == 1);
+      CHECK(std::holds_alternative<Source>(backend.Recover(0)));
+      const auto* module = backend.Describe().module;
+      CHECK(module && module->detached_objects == unsigned(detached));
+      CHECK(module->verified_data_writes == unsigned(!detached));
+      return 0;
+    });
+    if (error.empty()) CHECK(result.index() == 0);
+    else CHECK(std::holds_alternative<Failure>(result) && std::get<Failure>(result).reason == error);
+  };
+  image.Put(image.rela, 8, image.slots);
+  image.Put(image.rela + 8, 8, image.jump ? 1026 : 1027);
+  if (!image.jump) {
+    auto orphan = image;
+    constexpr unsigned moved = 400;
+    orphan.Tag(3, 6, moved);
+    orphan.Put(image.hash + 4, 4, 3);
+    std::copy_n(image.bytes.begin() + image.symbols, 48, orphan.bytes.begin() + moved);
+    orphan.Section(3, 11, 2, moved, 72, 24, 2, 1);
+    orphan.bytes[moved + 52] = 0x11;
+    orphan.Put(moved + 54, 2, 23);
+    orphan.Put(moved + 48, 4, 1);
+    check(orphan, {}, true);
+    auto consumed = orphan;
+    consumed.Put(image.rela + 8, 8, (U64{2} << 32) | 1025);
+    check(consumed, "symbol_section");
+    orphan.bytes[moved + 52] = 0x12;
+    check(orphan, "symbol_section");
+    orphan.bytes[moved + 52] = 0x11;
+    orphan.Put(moved + 54, 2, 0xffff);
+    check(orphan, "symbol_section");
+    image.Put(60, 2, 8);
+    image.Section(7, 1, 3, image.slots + 16, 8, 0);
+  }
+  image.Section(4, 4, image.jump ? 0x42 : 2, image.rela, 24, 24, 3, image.jump ? 1 : 7);
+  check(image, {});
+  auto corrupt = image;
+  corrupt.Tag(6, image.jump ? 2 : 8, 23);
+  check(corrupt, "relocation_target");
+  image.Put(image.rela, 8, image.slots + 1);
+  check(image, "relocation_target");
+  image.Put(image.rela, 8, image.code + 8);
+  check(image, "relocation_target");
+}
+void CheckUnboundReading(SharedObject image) {
+  image.Initialize();
+  image.Tag(11, 0x70000001, 1);  // Invalid BTI stub declaration, independent of writes.
+  image.Put(image.rela, 8, image.slots);
+  image.Put(image.rela + 8, 8, 1027);
+  auto read = [](const SharedObject& sample) {
+    RecoveryEvidence observation;
+    const auto result = SelectFrontend(sample.bytes)->Visit(sample.bytes, [&](const Backend& backend) {
+      CHECK(backend.Functions().size() == 1 && backend.Functions().front().code.empty());
+      CHECK(std::holds_alternative<Failure>(backend.Recover(0, nullptr, &observation)));
+      CHECK(!observation.verification.closed && observation.open_body.empty());
+      CHECK(!observation.HasReading() && observation.summary.calls.empty());
+      CHECK(!backend.RecoverEntry(0) && !backend.RecoverChecked(0));
+      return 0;
+    });
+    CHECK(result.index() == 0);
+    return observation.conditional_body;
+  };
+  const auto leaf = read(image);
+  CHECK(leaf && leaf->unverified_linkage && leaf->extensions.empty() &&
+        !leaf->fragment && leaf->text.find(" + ") != std::string::npos);
+  auto gated = image;
+  const std::uint8_t bti[]{0x5f, 0x24, 3, 0xd5};
+  std::ranges::copy(bti, gated.bytes.begin() + image.code);
+  const auto mixed = read(gated);
+  CHECK(mixed && mixed->unverified_linkage && mixed->extensions.size() == 1 &&
+        mixed->extensions.front() == "bti" && mixed->text.find("branch_target_identification") != std::string::npos);
+  auto caller = image;
+  caller.Put(image.symbols + 40, 8, 16);
+  if (image.sections) caller.Section(1, 1, 6, image.code, 16, 0);
+  // Opaque BLR, then consume a fresh response. Both adds must remain in order.
+  const std::uint8_t code[]{0, 4, 0, 0x11, 0x60, 0, 0x3f, 0xd6,
+                            0, 8, 0, 0x11, 0xc0, 3, 0x5f, 0xd6};
+  std::ranges::copy(code, caller.bytes.begin() + image.code);
+  const auto body = read(caller);
+  CHECK(body && !body->fragment);
+  const auto transfer = body->text.find("normal_return_of(");
+  CHECK(body->text.find(" + 1u") < transfer && transfer < body->text.find(" + 2u") &&
+        body->text.find(" + 2u") != std::string::npos);
+  caller.Put(image.rela, 8, image.code + 4);
+  CHECK(!read(caller));
+  caller.Put(image.rela, 8, image.slots);
+  caller.Tag(6, image.jump ? 2 : 8, 23);
+  CHECK(!read(caller));
+}
 void Check(SharedObject image) {
   constexpr auto rejected = "dynamic_binding_unverified";
   constexpr auto overlap = "unresolved_relocation";
@@ -546,6 +650,8 @@ int main() {
         if (!jump) CheckProperties({big, sections, false});
         if (!jump) CheckPacked({big, sections, false});
         CheckRelativeStreams({big, sections, jump});
+        CheckUnboundReading({big, sections, jump});
+        if (sections) CheckDataMetadata({big, sections, jump});
         Check({big, sections, jump});
         CheckAliases({big, sections, jump});
         CheckModule({big, sections, jump});

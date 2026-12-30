@@ -4,6 +4,7 @@
 #include "abcd/arm64/decode.h"
 #include "abcd/arm64/scalable_vector_length.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <limits>
@@ -1288,9 +1289,7 @@ native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
 
 }  // namespace
 
-std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
-  if (!profile.starts_with("arm64")) return std::nullopt;
-  profile.remove_prefix(5);
+namespace {
   struct Extension {
     std::string_view name;
     std::array<bool Features::*, 3> members;
@@ -1374,6 +1373,45 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
       {"cmh", {&Features::cmh}},
       {"sve", {&Features::scalable_vectors}},
   };
+}  // namespace
+
+native::Decoder ReadingDecoder(std::vector<std::string_view>& observed) {
+  return [&observed](std::uint32_t word, std::size_t at) {
+    Features features{};
+    auto decoded = DecodeInstruction(word, at, features, true);
+    if (std::holds_alternative<Operation>(decoded)) return decoded;
+    // Each retry must enable at least one previously absent feature.
+    // A recognized gate alone never validates operands or reserved bits.
+    const auto mark = observed.size();
+    while (auto* failure = std::get_if<native::Failure>(&decoded)) {
+      if (!failure->feature_disabled || !failure->reason.starts_with("requires_")) break;
+      auto gate = failure->reason.substr(9);
+      if (gate == "pauth_lr") gate = "pauth-lr";
+      if (gate == "ls64_v") gate = "ls64-v";
+      if (gate == "ls64_accdata") gate = "ls64-accdata";
+      bool changed = false;
+      for (const auto& extension : extensions) {
+        if (extension.name != gate) continue;
+        for (auto member : extension.members) {
+          if (!member) break;
+          changed |= !(features.*member);
+          features.*member = true;
+        }
+        if (changed && std::ranges::find(observed, extension.name) == observed.end())
+          observed.push_back(extension.name);
+        break;
+      }
+      if (!changed) break;
+      decoded = DecodeInstruction(word, at, features, true);
+    }
+    if (std::holds_alternative<native::Failure>(decoded)) observed.resize(mark);
+    return decoded;
+  };
+}
+
+std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
+  if (!profile.starts_with("arm64")) return std::nullopt;
+  profile.remove_prefix(5);
   Features features{};
   while (!profile.empty()) {
     if (profile.front() != '+') return std::nullopt;
