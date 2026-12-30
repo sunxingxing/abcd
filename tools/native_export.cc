@@ -724,7 +724,8 @@ std::string ReadingArguments(const Json& edge, Json& notes, const Json& callee,
                              const EntryAddressUses& uses,
                              std::span<const artifact::ReadingInput> origins) {
   const auto key = callee.contains("stateful_interface") ? "stateful_interface" :
-                   callee.contains("reader_interface") ? "reader_interface" : "scalar_projection";
+                   callee.contains("reader_interface") ? "reader_interface" :
+                   callee.contains("register_projection") ? "register_projection" : "scalar_projection";
   if (!callee.contains(key)) return {};
   notes["entry_interface"] = key;
   const auto local = uses.local.mask;
@@ -1161,6 +1162,13 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
         << text.substr(site.position, site.end - site.position)
         << " // on normal return -> reg[" << shape.at("result_register").get<unsigned>()
         << "]:" << shape.at("result_bits").get<unsigned>();
+    // The state adapter commits these slots as well as the primary
+    // result. They are writes, not extra input arguments or ABI returns.
+    if (const auto writes = shape.find("additional_writes"); writes != shape.end()) {
+      out << "; writes";
+      for (const auto& slot : *writes)
+        out << " reg[" << slot.at("register").get<unsigned>() << "]:" << slot.at("bits").get<unsigned>();
+    }
     cursor = site.end;
   }
   if (first_input != origins.size() || !writes.empty()) return false;
@@ -2164,6 +2172,17 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             const auto& scalar = source->scalar;
             if (scalar.result_bits)
               row["scalar_projection"] = DescribeIntegerInterface(scalar);
+            else if (source->extra_outputs && source->computation.result_bits) {
+              // Preserve ordered by-value inputs even when a slot is also
+              // overwritten. Secondary outputs are whole machine slots.
+              auto projection = DescribeIntegerInterface(source->computation);
+              auto& writes = projection["additional_writes"] = Json::array();
+              for (auto mask = source->extra_outputs; mask; mask &= mask - 1)
+                writes.push_back({{"register", std::countr_zero(mask)}, {"bits", 64}});
+              projection["requires_register_state"] = true;
+              projection["result_on_normal_return"] = true;
+              row["register_projection"] = std::move(projection);
+            }
             if (source->load_result && !scalar.result_bits && !source->stateful.result_bits) {
               auto reader = DescribeReader(*source);
               if (!reader.is_null()) row["reader_interface"] = std::move(reader);

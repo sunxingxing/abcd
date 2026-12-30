@@ -199,6 +199,9 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("callback_inputs", "mov x19,x0\nblr x3\nblr x19\nblr x0\nret") +
       Function("callback_loop", "1: blr x19\ncbnz w0,1b\nret") +
       Function("tail_leaf", "blr x3\nb sum_leaf") +
+      Function("many_call", "blr x3\nbl many_outputs\nret") +
+      Function("many_outputs", "mov w8,#7\nmov w9,#11\nmadd w0,w0,w8,w9\nret") +
+      Function("many_tail", "blr x3\nb many_outputs") +
       Function("ordinary", "mov w0,#7\nret") +
       "unnamed:\n  ret\n";
   Link("reading", program, big);
@@ -498,6 +501,23 @@ void ReadingControl(const Tools& tools, bool big) {
     Require(text.find(leaf.at("id").get<string>() +
                       "[sum_leaf](low32(after_return(+0, s.x0)), reg[2]:32), s, site=+4);"
                       " // on normal return -> reg[0]:32") != string::npos, text);
+  }
+  const auto& many = rows.at("many_outputs");
+  Require(many.contains("register_projection") && !many.contains("scalar_projection"), many.dump());
+  const auto& shape = many.at("register_projection");
+  Require(shape.at("inputs") == Json::array({Json{{"register", 0}, {"bits", 32}}}) &&
+          shape.at("additional_writes") == Json::array({Json{{"register", 8}, {"bits", 64}},
+                                                         Json{{"register", 9}, {"bits", 64}}}),
+          shape.dump());
+  for (auto name : {"many_call", "many_tail"}) {
+    const auto& row = rows.at(name);
+    const auto& calls = row.at("reading").at("calls");
+    Require(!calls.front().contains("entry_interface") &&
+            calls.back().at("entry_interface") == "register_projection" &&
+            !row.at("call_summary").at("calls").back().contains("entry_interface"), row.dump());
+    const auto text = body(name);
+    Require(text.find("[many_outputs](low32(after_return(+0, s.x0))), s, site=+4);"
+                      " // on normal return -> reg[0]:32; writes reg[8]:64 reg[9]:64") != string::npos, text);
   }
   const auto forwarded = body("forward_input");
   const auto prepared = body("prepared");

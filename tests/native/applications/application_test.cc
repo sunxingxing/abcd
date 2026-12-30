@@ -1273,7 +1273,7 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
             ? &manifest.at("entries").at(call.at("function").get<std::size_t>()) : nullptr;
         const bool projected = entry && entry->contains("source") &&
             (entry->contains("scalar_projection") || entry->contains("stateful_interface") ||
-             entry->contains("reader_interface")) &&
+             entry->contains("reader_interface") || entry->contains("register_projection")) &&
             call.at("transfer_resolution") == "exact" && call.at("implementation") == "local_entry" &&
             !call.contains("link_symbol") && !call.contains("conditional_transfer");
         Require(projected == view.contains("entry_interface"), view.dump());
@@ -1424,7 +1424,8 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
         if (projected) {
           const auto id = entry->at("id").get<string>();
           const auto key = entry->contains("stateful_interface") ? "stateful_interface" :
-                           entry->contains("reader_interface") ? "reader_interface" : "scalar_projection";
+                           entry->contains("reader_interface") ? "reader_interface" :
+                           entry->contains("register_projection") ? "register_projection" : "scalar_projection";
           const auto& text = row.at("reading_text").get_ref<const string&>();
           const auto marker = "site=+" + view.at("byte_offset").dump() + ");";
           const auto end = text.find(marker);
@@ -1463,8 +1464,22 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
           }
           Require(roles == view.value("address_operands", Json::array()) &&
                   Count(line, "/* guest address */") == roles.size(), line);
-          const auto result = " // on normal return -> reg[" + shape.at("result_register").dump() +
-                              "]:" + shape.at("result_bits").dump();
+          auto result = " // on normal return -> reg[" + shape.at("result_register").dump() +
+                        "]:" + shape.at("result_bits").dump();
+          if (entry->contains("register_projection")) {
+            Require(!entry->contains("scalar_projection") && shape.at("requires_register_state") &&
+                    shape.at("result_on_normal_return") && !shape.at("additional_writes").empty(),
+                    shape.dump());
+            result += "; writes";
+            unsigned previous = 0;
+            for (const auto& output : shape.at("additional_writes")) {
+              const auto slot = output.at("register").get<unsigned>();
+              Require(slot >= previous && slot < 31 && slot != shape.at("result_register") &&
+                      output.at("bits") == 64, shape.dump());
+              previous = slot + 1;
+              result += " reg[" + std::to_string(slot) + "]:64";
+            }
+          }
           Require(text.compare(end + marker.size(), result.size(), result) == 0, line);
           Require(view.at("function") == call.at("function") && view.at("entry_interface") == key &&
                   line.find(id + "[") != string::npos && line.find("](") != string::npos &&
