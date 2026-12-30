@@ -206,6 +206,13 @@ struct DispatchSite {
     return RecoveryEvidence::JumpBoundary{offset, target_register};
   }
 
+  // Audit the returned arm set against the same image and frozen guards
+  // before publishing either the body or its conditional guarantees.
+  bool ValidatePublication(const GuardedDispatch& body, std::span<const Function> image,
+                           std::size_t caller, std::span<const std::size_t> candidates,
+                           std::span<const std::size_t> checked,
+                           std::span<const DispatchProposal> additional = {}) const;
+
   bool Accepts(const GuardedDispatch& body) const {
     return tail == body.tail && !body.exhaustive && body.offset == offset && body.target_register == target_register;
   }

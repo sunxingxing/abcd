@@ -288,18 +288,88 @@ std::optional<CallbackSite> BindCallbackSite(const CallSummary& summary, const F
   }
   return site;
 }
-}  // namespace abcd::artifact
 
-namespace abcd::native {
-using artifact::Stage;
-
-static artifact::EntryGuarantees ProjectGuarantees(ir::CallContract facts) {
+static EntryGuarantees ProjectGuarantees(ir::CallContract facts) {
   using Guarantee = ir::CallGuarantee;
   return {facts.Proves(Guarantee::kReturnConvention), facts.Proves(Guarantee::kPreservesCallerFrame),
           facts.Proves(Guarantee::kNoMemoryRead), facts.Proves(Guarantee::kNoMemoryWrite),
           facts.Proves(Guarantee::kNoThrow), facts.Proves(Guarantee::kNoFault),
           facts.Proves(Guarantee::kNoNormalReturn), facts.Proves(Guarantee::kTerminates)};
 }
+
+static ir::CallContract ReadGuarantees(EntryGuarantees facts) {
+  using Guarantee = ir::CallGuarantee;
+  ir::CallContract result;
+  if (facts.return_convention) result.Establish(Guarantee::kReturnConvention);
+  if (facts.preserves_caller_frame) result.Establish(Guarantee::kPreservesCallerFrame);
+  if (facts.no_memory_read) result.Establish(Guarantee::kNoMemoryRead);
+  if (facts.no_memory_write) result.Establish(Guarantee::kNoMemoryWrite);
+  if (facts.no_throw) result.Establish(Guarantee::kNoThrow);
+  if (facts.no_fault) result.Establish(Guarantee::kNoFault);
+  if (facts.no_normal_return) result.Establish(Guarantee::kNoNormalReturn);
+  if (facts.terminates) result.Establish(Guarantee::kTerminates);
+  return result;
+}
+
+bool DispatchSite::ValidatePublication(
+    const GuardedDispatch& body, std::span<const Function> image, std::size_t caller,
+    std::span<const std::size_t> candidates, std::span<const std::size_t> checked,
+    std::span<const DispatchProposal> additional) const {
+  if (!Accepts(body) || caller >= image.size() || body.text.empty() ||
+      body.additional_sites.size() != additional.size()) return false;
+  // Direct calls may also delegate to a checked entry. Every dependency,
+  // including these, must have been published before this dispatch.
+  const auto& dependencies = body.checked_dependencies;
+  for (std::size_t i = 0; i < dependencies.size(); ++i) {
+    const auto id = dependencies[i];
+    if (id >= image.size() || id == caller || (i && dependencies[i - 1] >= id) ||
+        !std::ranges::binary_search(checked, id)) return false;
+  }
+  PhaseArena scratch;
+  std::pmr::vector<std::size_t> ordered(&scratch);
+  const auto valid = [&](const auto& group, std::span<const std::size_t> ids) {
+    if (group.targets.empty() || ids.empty() || group.offset >= image[caller].code.size()) return false;
+    // Forwarding already supplies ordered IDs. Table slots retain physical
+    // order and duplicates, so index only that case in lexical scratch.
+    if (!std::ranges::is_sorted(ids)) {
+      ordered.assign(ids.begin(), ids.end());
+      std::ranges::sort(ordered);
+      ids = ordered;
+    }
+    ir::CallContract common;
+    const DispatchTarget* previous = nullptr;
+    for (const auto& arm : group.targets) {
+      const auto id = arm.function;
+      if (id >= image.size() || id == caller || !std::ranges::binary_search(ids, id) ||
+          (previous && previous->address >= arm.address)) return false;
+      const auto* address = std::get_if<VirtualAddress>(&image[id].start);
+      if (!address || address->value != arm.address || image[id].preemptible ||
+          arm.checked_return != std::ranges::binary_search(checked, id) ||
+          (arm.checked_return && !std::ranges::binary_search(dependencies, id))) return false;
+      const auto facts = ReadGuarantees(arm.on_match);
+      if (arm.checked_return ? !facts.Opaque() : !arm.on_match.return_convention) return false;
+      if (previous) common.Intersect(facts);
+      else common = facts;
+      previous = &arm;
+    }
+    return ProjectGuarantees(common) == group.on_match;
+  };
+  if (!valid(body, candidates)) return false;
+  for (std::size_t i = 0; i < additional.size(); ++i) {
+    const auto& proposal = additional[i];
+    const auto& group = body.additional_sites[i];
+    if (group.offset == offset || group.offset != proposal.offset ||
+        (i && additional[i - 1].offset >= group.offset) ||
+        group.target_register != proposal.target_register || !valid(group, proposal.candidates))
+      return false;
+  }
+  return true;
+}
+}  // namespace abcd::artifact
+
+namespace abcd::native {
+using artifact::ProjectGuarantees;
+using artifact::Stage;
 
 std::optional<ir::CallBinding> ProjectBinding(const artifact::ReadingCall& call) {
   // The current SSA projects either an incoming identity or an address

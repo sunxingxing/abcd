@@ -343,6 +343,23 @@ void CallViews() {
     CHECK(later && later->offset == 8 && later->additional_sites.size() == 1);
     CHECK(later->additional_sites[0].offset == 4 && later->additional_sites[0].targets.size() == 1 &&
           later->additional_sites[0].targets[0].function == 2 && later->targets.front().function == 1);
+    const artifact::DispatchSite request{8, 3};
+    const auto publish = [&](const auto& body) {
+      return request.ValidatePublication(body, graph, 3, only_leaf, {}, {&earlier, 1});
+    };
+    CHECK(publish(*later));
+    auto stale = *later;
+    std::swap(stale.targets, stale.additional_sites.front().targets);
+    CHECK(!publish(stale));
+    stale = *later;
+    stale.targets.front().address += 4;
+    CHECK(!publish(stale));
+    stale = *later;
+    stale.additional_sites.front().on_match.terminates = !stale.additional_sites.front().on_match.terminates;
+    CHECK(!publish(stale));
+    stale = *later;
+    stale.targets.push_back(stale.targets.front());
+    CHECK(!publish(stale));
     const artifact::DispatchProposal after{8, 3, only_leaf};
     const auto before = cold.RecoverDispatch(3, other_leaf, {}, {&after, 1});
     CHECK(before && before->offset == 4 && before->text == later->text && leaf_solves == 2);
@@ -371,9 +388,29 @@ void CallViews() {
           !composed->on_match.return_convention && !composed->on_match.preserves_caller_frame &&
           composed->checked_dependencies == std::vector<std::size_t>{2});
     CHECK(leaf_solves == 1);
+    const artifact::DispatchSite mixed_site{4, 3};
+    const std::size_t slots[]{2, 1, 2};
+    CHECK(mixed_site.ValidatePublication(*composed, guarded_graph, 0, slots, other_leaf));
+    CHECK(!mixed_site.ValidatePublication(*composed, guarded_graph, 0, slots, {}));
+    auto revoked = *composed;
+    revoked.checked_dependencies.clear();
+    CHECK(!mixed_site.ValidatePublication(revoked, guarded_graph, 0, slots, other_leaf));
+    revoked = *composed;
+    revoked.targets.front().on_match.no_memory_write = true;
+    revoked.on_match = revoked.targets.front().on_match;
+    CHECK(!mixed_site.ValidatePublication(revoked, guarded_graph, 0, slots, other_leaf));
     CHECK(!guarded.RecoverDispatch(0, other_leaf, {}) && leaf_solves == 2);
     const auto replay = guarded.RecoverDispatch(0, other_leaf, other_leaf);
     CHECK(replay && composed && replay->text == composed->text && leaf_solves == 2);
+    // An unordered table can nominate both a strict leaf and a checked
+    // writer. A hit on either address cannot promise the leaf's effects.
+    auto combined = guarded.RecoverDispatch(0, slots, other_leaf);
+    CHECK(combined && combined->targets.size() == 2 &&
+          mixed_site.ValidatePublication(*combined, guarded_graph, 0, slots, other_leaf));
+    CHECK(combined->targets.front().on_match.return_convention &&
+          combined->on_match == artifact::EntryGuarantees{});
+    combined->on_match = combined->targets.front().on_match;
+    CHECK(!mixed_site.ValidatePublication(*combined, guarded_graph, 0, slots, other_leaf));
   }
   {
     // BLR X3; RET. A rejected neighbour has no adapter but still owns
