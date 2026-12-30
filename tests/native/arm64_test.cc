@@ -200,6 +200,11 @@ void CallViews() {
         if (!body || body->targets.size() != 1) continue;
         CHECK(body->offset == 4 && body->target_register == 3 && !body->exhaustive);
         CHECK(body->targets.front().function == 1 && body->on_match.return_convention);
+        artifact::RecoveryEvidence observed;
+        CHECK(std::holds_alternative<artifact::Source>(index.Recover(1, nullptr, 0, {}, &observed)));
+        CHECK(observed.summary.entry_guarantees == body->on_match && body->on_match.terminates);
+        CHECK(std::holds_alternative<artifact::Failure>(index.Recover(0, nullptr, 0, {}, &observed)));
+        CHECK(observed.summary.decoded && observed.summary.entry_guarantees == artifact::EntryGuarantees{});
         CHECK(body->checked_dependencies.empty() && !body->targets.front().checked_return);
         if (reference.empty()) reference = body->text;
         CHECK(!reference.empty() && body->text == reference);
@@ -13234,8 +13239,23 @@ void TestCallIndex() {
       pure[1].code = loop;
       for (unsigned first : {0u, 1u, 2u}) {
         const native::CallIndex cycle(pure, native::AddressModel::kFixed, target, observe_completion);
-        CHECK(std::holds_alternative<Source>(cycle.Recover(first)));
-        CHECK(std::holds_alternative<Source>(cycle.Recover(0)));
+        artifact::RecoveryEvidence evidence;
+        CHECK(std::holds_alternative<Source>(cycle.Recover(first, nullptr, 0, {}, &evidence)));
+        const auto verify_member = [](const artifact::EntryGuarantees& entry) {
+          return entry.return_convention && entry.preserves_caller_frame &&
+                 entry.no_fault && entry.no_throw && entry.no_memory_read &&
+                 entry.no_memory_write && !entry.terminates && !entry.no_normal_return;
+        };
+        if (first) CHECK(verify_member(evidence.summary.entry_guarantees));
+        for (unsigned member : {1u, 2u}) {
+          CHECK(std::holds_alternative<Source>(cycle.Recover(member, nullptr, 0, {}, &evidence)));
+          CHECK(verify_member(evidence.summary.entry_guarantees));
+        }
+        CHECK(std::holds_alternative<Source>(cycle.Recover(0, nullptr, 0, {}, &evidence)));
+        // The caller's own stack save and reload can fault.
+        const auto caller = evidence.summary.entry_guarantees;
+        CHECK(caller.return_convention && caller.no_throw && !caller.no_fault &&
+              !caller.no_memory_read && !caller.no_memory_write && !caller.terminates);
         CHECK(incoming.NoAbruptExit() && !incoming.Proves(Guarantee::kTerminates));
         CHECK(incoming.Proves(Guarantee::kNoMemoryRead) && incoming.Proves(Guarantee::kNoMemoryWrite));
       }

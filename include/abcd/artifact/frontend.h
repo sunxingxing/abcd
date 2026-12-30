@@ -734,6 +734,20 @@ struct ReadingCall {
   std::optional<std::uint8_t> target_input{};
   bool input_requires_preservation = false;
 };
+// Positive guarantees for the specified implementation on entry. Missing
+// bits mean unknown. This projection never resolves a call to that entry.
+struct EntryGuarantees {
+  bool return_convention : 1 = false;
+  bool preserves_caller_frame : 1 = false;
+  bool no_memory_read : 1 = false;
+  bool no_memory_write : 1 = false;
+  bool no_throw : 1 = false;
+  bool no_fault : 1 = false;
+  bool no_normal_return : 1 = false;
+  bool terminates : 1 = false;
+  bool operator==(const EntryGuarantees&) const = default;
+};
+
 // Local observations of decoded normal control, independent of a callee
 // contract. Unknown calls do not imply that any register or memory survives.
 struct CallSummary {
@@ -756,6 +770,8 @@ struct CallSummary {
   bool machine_fault_possible : 1 = false;
   bool read_before_abrupt : 1 = false;
   bool write_before_abrupt : 1 = false;
+  // Closed invocation contract, distinct from may-effects of local sites.
+  EntryGuarantees entry_guarantees{};
   std::vector<ReadingCall> calls;
 };
 // Normal, sequential execution from a common entry. No ABI guarantees.
@@ -1047,18 +1063,8 @@ struct RecoveryEvidence {
   }
 };
 
-// Applies to the selected callee only, after the target guard succeeds.
-// False means unknown. This is not a summary of the enclosing function.
-struct MatchedTargetGuarantees {
-  bool return_convention;
-  bool preserves_caller_frame;
-  bool no_memory_read;
-  bool no_memory_write;
-  bool no_throw;
-  bool no_fault;
-  bool no_normal_return;
-  bool terminates;
-};
+// These apply only to the selected callee after a successful target guard.
+using MatchedTargetGuarantees = EntryGuarantees;
 
 struct DispatchTarget {
   std::size_t function;

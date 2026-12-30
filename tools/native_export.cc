@@ -209,7 +209,7 @@ void DescribeIndex(Json& item, const artifact::AddressIndex& index) {
   item["stride_bytes"] = index.Stride();
 }
 
-Json DescribeGuarantees(const artifact::MatchedTargetGuarantees& facts) {
+Json DescribeGuarantees(const artifact::EntryGuarantees& facts) {
   Json guarantees = Json::array();
   if (facts.return_convention) guarantees.push_back("return_convention");
   if (facts.preserves_caller_frame) guarantees.push_back("preserves_caller_frame");
@@ -1796,7 +1796,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             open = facts.VisitCalls([&](const artifact::ReadingCall& call) {
               calls.push_back(describe_call(call));
             });
-            row["call_summary"] = {{"local_read", summary.reads_memory},
+            row["call_summary"] = {{"entry_guarantees", DescribeGuarantees(summary.entry_guarantees)},
+                                   {"local_read", summary.reads_memory},
                                    {"local_write", summary.writes_memory},
                                    {"abrupt_possible", summary.abrupt_possible},
                                    {"language_throw_possible", bool(summary.language_throw_possible)},

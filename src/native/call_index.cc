@@ -215,6 +215,14 @@ std::optional<CallbackSite> BindCallbackSite(const CallSummary& summary, const F
 namespace abcd::native {
 using artifact::Stage;
 
+static artifact::EntryGuarantees ProjectGuarantees(ir::CallContract facts) {
+  using Guarantee = ir::CallGuarantee;
+  return {facts.Proves(Guarantee::kReturnConvention), facts.Proves(Guarantee::kPreservesCallerFrame),
+          facts.Proves(Guarantee::kNoMemoryRead), facts.Proves(Guarantee::kNoMemoryWrite),
+          facts.Proves(Guarantee::kNoThrow), facts.Proves(Guarantee::kNoFault),
+          facts.Proves(Guarantee::kNoNormalReturn), facts.Proves(Guarantee::kTerminates)};
+}
+
 std::optional<ir::CallBinding> ProjectBinding(const artifact::ReadingCall& call) {
   // The current SSA projects either an incoming identity or an address
   // for a target read. A stale identity must not decorate an exact entry.
@@ -1149,12 +1157,6 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
     if (!facts.Proves(Guarantee::kReturnConvention)) return std::nullopt;
     return facts;
   };
-  auto describe = [](ir::CallContract facts) -> artifact::MatchedTargetGuarantees {
-    return {facts.Proves(Guarantee::kReturnConvention), facts.Proves(Guarantee::kPreservesCallerFrame),
-            facts.Proves(Guarantee::kNoMemoryRead), facts.Proves(Guarantee::kNoMemoryWrite),
-            facts.Proves(Guarantee::kNoThrow), facts.Proves(Guarantee::kNoFault),
-            facts.Proves(Guarantee::kNoNormalReturn), facts.Proves(Guarantee::kTerminates)};
-  };
   const auto& fn = functions_[index];
   Flow flow;
   if (candidates.empty()) return {};
@@ -1247,7 +1249,7 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
       const auto facts = contract(target.function);
       if (!facts) return std::nullopt;
       target.checked_return = !facts->Proves(Guarantee::kReturnConvention);
-      target.on_match = describe(*facts);
+      target.on_match = ProjectGuarantees(*facts);
       targets[accepted++] = target;
       return facts;
     });
@@ -1256,7 +1258,7 @@ std::optional<artifact::GuardedDispatch> CallIndex::RecoverDispatch(
     const auto& op = view->inputs.operation;
     group.offset = view->site.origin;
     group.target_register = op.left;
-    group.on_match = describe(matched.OnMatch());
+    group.on_match = ProjectGuarantees(matched.OnMatch());
     if (!group.on_match.preserves_caller_frame) effects.external_write_sites.push_back({site});
     for (const auto& arm : targets)
       if (arm.checked_return) dependencies.push_back(arm.function);
@@ -2181,6 +2183,9 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     return {Step::kEnd};
   };
   std::optional<Result> output;
+  // Capture this walk's actual closed root, never a second cache observation.
+  // In particular, neither a checked wrapper nor a pending component qualifies.
+  ir::CallContract entry_contract;
   auto finish = [&](std::size_t current, bool closes, std::size_t& parent) {
     auto& frame = at(current);
     parent = frame.parent;
@@ -2241,6 +2246,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         const auto attached = publish(frame.id, proof.WithGuarantees(frame.effects.guarantees), writer, UINT32_MAX,
                                       bounded ? std::move(footprint.groups) : std::vector<ParameterWriteRanges>{});
         if (!current) {
+          if (evidence) entry_contract = attached.abi.Contract();
           output.emplace(std::move(result));
           return true;
         }
@@ -2349,10 +2355,12 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       if (recursive) summaries_[id].store(proof.abi, std::memory_order_release);
       if (current) active.erase(id);
     }
-    if (!current)
+    if (!current) {
+      if (evidence) entry_contract = proof.abi.Contract();
       output.emplace(std::move(result));
-    else
+    } else {
       frames.resize(current - 1);
+    }
     return true;
   };
   // Active slots are discovery numbers. Retired suffixes can be reused.
@@ -2383,6 +2391,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     if (!functions_[index].fragmented_instructions)
       evidence->summary = refused ? rejected_summary()
                                   : DescribeCalls(index, root.flow, CallResolution::kBound);
+    if (!refused && evidence->summary.decoded)
+      evidence->summary.entry_guarantees = ProjectGuarantees(entry_contract);
     if (refused && (!evidence->summary.calls.empty() ||
                     std::get<Failure>(*output).stage == Stage::kCallingConvention))
       ReadControl(index, root.flow, *evidence);

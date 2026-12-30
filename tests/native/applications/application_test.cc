@@ -789,6 +789,10 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
     const auto level = row.at("recovery_level").get<string>();
     if (!system) levels.at(level) = levels.at(level).get<unsigned>() + 1;
     Require((level == "strict") == row.contains("source"), row.dump());
+    if (row.contains("call_summary")) {
+      const auto& guarantees = row.at("call_summary").at("entry_guarantees");
+      Require(guarantees.is_array() && (level == "strict" || guarantees.empty()), name);
+    }
     const auto& verification = row.at("semantic_verification");
     Require(verification.at("strict") == row.contains("source") &&
             verification.at("checked_return") == row.contains("checked_return") &&
@@ -806,7 +810,9 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
                   std::ranges::find(guard.at("checked_dependencies"), arm.at("checked_entry")) !=
                       guard.at("checked_dependencies").end(), arm.dump());
         } else {
-          Require(local.contains("return_convention") && local.size() == arm.at("on_match").size(), name);
+          const auto& target = manifest.at("entries").at(arm.at("function").get<std::size_t>());
+          Require(local.contains("return_convention") && local.size() == arm.at("on_match").size() &&
+                  arm.at("on_match") == target.at("call_summary").at("entry_guarantees"), name);
         }
         std::erase_if(common, [&](const string& fact) { return !local.contains(fact); });
       }
