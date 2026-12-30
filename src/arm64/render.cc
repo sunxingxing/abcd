@@ -3762,32 +3762,41 @@ void DefineFunction(Source& source, std::size_t index) {
                 Reg(scalar.result_register, 64) + " = " + expression + ";\n}\n";
 }
 
-// The same validated reply program handles both protocols. Only ARM64
-// knows the sequential PC. A service observes no synthetic link write.
-static void AppendReply(string& declarations, bool supervisor) {
+// Emit the same reply steps checked by VerifyCallReplies. A service
+// has a dynamic continuation flag. An ordinary call's scope is fixed.
+enum class ReplyProtocol { kCall, kSupervisor, kRangeEnd };
+static void AppendReply(string& output, ReplyProtocol protocol, std::size_t indent = 0) {
+  const bool supervisor = protocol == ReplyProtocol::kSupervisor;
+  const bool handoff = protocol == ReplyProtocol::kRangeEnd;
+  auto line = [&](std::string_view text) {
+    output.append(indent + (handoff ? 4 : 6), ' ');
+    output += text;
+    output += '\n';
+  };
   for (auto action : resume_steps) {
     switch (action) {
       case ResumeStep::kRequest:
-        declarations += supervisor
-            ? "      const auto& reply = context.supervisor_with_resume(state, pc, immediate);\n"
-            : "      const auto& reply = context.call_with_resume(state, pc, target);\n";
+        if (handoff) line("const auto& reply = env.call_with_resume(s, pc, target);");
+        else if (supervisor) line("const auto& reply = context.supervisor_with_resume(state, pc, immediate);");
+        else line("const auto& reply = context.call_with_resume(state, pc, target);");
         break;
       case ResumeStep::kStop:
-        declarations += "      if (!static_cast<bool>(reply.resumed)) return false;\n";
+        line(handoff ? "if (!static_cast<bool>(reply.resumed)) return;"
+                     : "if (!static_cast<bool>(reply.resumed)) return false;");
         break;
       case ResumeStep::kCaptureDestination:
-        declarations += "      const u64 destination = reply.destination;\n";
+        line("const u64 destination = reply.destination;");
         break;
       case ResumeStep::kContinueAtLink:
-        declarations += supervisor
-            ? "      if (local_successor && destination == pc + 4) return true;\n"
-            : "      if (destination == pc + 4) return true;\n";
+        if (!handoff)
+          line(supervisor ? "if (local_successor && destination == pc + 4) return true;"
+                          : "if (destination == pc + 4) return true;");
         break;
       case ResumeStep::kRedirect:
-        declarations += "      context.redirect(state, pc, destination);\n";
+        line(handoff ? "env.redirect(s, pc, destination);" : "context.redirect(state, pc, destination);");
         break;
       case ResumeStep::kExit:
-        declarations += "      return false;\n";
+        line(handoff ? "return;" : "return false;");
         break;
     }
   }
@@ -4156,6 +4165,7 @@ native::Result Render(const native::StructuredFunction& function) {
   bool service_declared = false;
   bool memory_observer = false;
   std::size_t guarded_resumes = 0, forwarded_tails = 0;
+  bool local_reply_declared = false;
   bool vector_guard = false;
   string first_prototype;
   std::unordered_set<string> other_prototypes;
@@ -4581,10 +4591,10 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (range_exit && o.op == Op::kRegionExit) {
-      const auto end_pc = state_checks.RangeExit(i);
-      if (!end_pc) return Failure{i * 4, "unverified_range_exit", artifact::Stage::kRender};
-      emit("  env.redirect(s, " + OpenAddress(*end_pc - 4, rebased) + ", " +
-           OpenAddress(*end_pc, rebased) + ");\n  return;\n");
+      if (!state_checks.ConsumeRangeExit(i))
+        return Failure{i * 4, "unverified_range_exit", artifact::Stage::kRender};
+      // The request itself emitted the terminal protocol. This synthetic
+      // point only witnesses its place in the layout.
       continue;
     }
     if (supervisor_events &&
@@ -4595,7 +4605,7 @@ native::Result Render(const native::StructuredFunction& function) {
         declarations +=
             "  const auto resume_service = [](auto& context, auto& state, const u64 pc,"
             " const unsigned immediate, bool local_successor) -> bool {\n";
-        AppendReply(declarations, true);
+        AppendReply(declarations, ReplyProtocol::kSupervisor);
         declarations += "  };\n";
         service_declared = true;
       }
@@ -4734,14 +4744,27 @@ native::Result Render(const native::StructuredFunction& function) {
             constexpr unsigned link = kRegisters.link;
             begin_address_line("    " + Reg(link, 64) + " = ", witness.PublishLink(link, *event.resume, rebased));
             body += ";\n";
-            if (!guarded_resumes++) {
+            ++guarded_resumes;
+            if (witness.HandsOff()) {
+              // Even a reply at the architectural link leaves this extent.
+              // Do not enter a local observer or synthesize a destination.
+              begin_address_line("    const u64 pc = ",
+                                 witness.Transfer(ir::CallTransfer::kOrdinary, event.pc, rebased,
+                                                  ResumeScope::kRangeEnd));
+              body += ";\n";
+              AppendReply(body, ReplyProtocol::kRangeEnd, indent);
+              emit("  }\n");
+              return;
+            }
+            if (!local_reply_declared) {
+              local_reply_declared = true;
               // The event supplies the actual destination. The callback
               // can legally destroy X30 before transferring control.
               declarations +=
                   "  const auto resume_call = [](auto& context, auto& state, const u64 pc, const u64 target) -> bool {\n"
                   "    const auto request = [&]() -> bool {\n"
                   "    if constexpr (requires { context.call_with_resume(state, pc, target); }) {\n";
-              AppendReply(declarations, false);
+              AppendReply(declarations, ReplyProtocol::kCall);
               declarations +=
                   "    } else return context.call(state, pc, target);\n"
                   "    };\n"

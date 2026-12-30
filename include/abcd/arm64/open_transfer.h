@@ -50,13 +50,16 @@ inline constexpr RequestStep tail_request[] = {RequestStep::kCapture, RequestSte
 static_assert(ValidRequestOrder(ordinary_request, false));
 static_assert(ValidRequestOrder(tail_request, true));
 
+using artifact::ResumeScope;
+
 // Consume the operands actually sent to the emitter, not a second walk
 // over the planned steps. The witness borrows one physical request and
 // cannot be carried over to a later occurrence of the same target.
 class OpenRequestEmission {
  public:
-  OpenRequestEmission(const native::OpenTransfer& event, bool image_relative)
-      : event_(event), image_relative_(image_relative),
+  OpenRequestEmission(const native::OpenTransfer& event, bool image_relative,
+                      ResumeScope scope = ResumeScope::kLocal)
+      : event_(event), scope_(scope), image_relative_(image_relative),
         remaining_(event.resume ? std::span<const RequestStep>(ordinary_request)
                                 : std::span<const RequestStep>(tail_request)) {}
   OpenRequestEmission(const OpenRequestEmission&) = delete;
@@ -76,10 +79,13 @@ class OpenRequestEmission {
                                         image_relative_ == rebased);
     return address;
   }
-  std::uint64_t Transfer(ir::CallTransfer kind, std::uint64_t pc, bool rebased) {
+  bool HandsOff() const { return scope_ == ResumeScope::kRangeEnd; }
+  std::uint64_t Transfer(ir::CallTransfer kind, std::uint64_t pc, bool rebased,
+                         ResumeScope emitted = ResumeScope::kLocal) {
     Consume(kind == ir::CallTransfer::kOrdinary ? RequestStep::kInvokeOnState : RequestStep::kTailOnState,
             (kind == ir::CallTransfer::kOrdinary || kind == ir::CallTransfer::kTail) &&
-                pc == event_.pc && image_relative_ == rebased);
+                pc == event_.pc && image_relative_ == rebased && emitted == scope_ &&
+                (!HandsOff() || event_.resume.has_value()));
     return pc;
   }
   bool Complete() const { return valid_ && remaining_.empty(); }
@@ -90,6 +96,7 @@ class OpenRequestEmission {
     else remaining_ = remaining_.subspan(1);
   }
   const native::OpenTransfer& event_;
+  ResumeScope scope_;
   bool image_relative_, valid_ = true;
   std::span<const RequestStep> remaining_;
 };
@@ -157,8 +164,6 @@ constexpr bool ValidResumeOrder(std::span<const ResumeStep> steps) {
   return true;
 }
 static_assert(ValidResumeOrder(resume_steps));
-
-using artifact::ResumeScope;
 
 // Re-encode the request independently of the decoded graph and resolved
 // addresses. A match establishes the transfer for any common incoming

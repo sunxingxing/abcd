@@ -6255,21 +6255,31 @@ void RegisterHandoffs(const string& cli, const string& compiler) {
 struct State { u64 x0=0, x7=7, x8=8, x30=39; };
 struct Env {
   unsigned mode, calls=0, jumps=0, redirects=0;
+  struct Observer {
+    unsigned prepared=0, compared=0;
+    auto before_resume(State&,u64,u64) {
+      ++prepared;
+      return [this](State& s) {
+        if (s.x30!=91) throw 5;
+        ++compared;
+      };
+    }
+  } observe_return;
   u64 image_load_bias() { return 0x100000000ull; }
   struct Reply { bool resumed; u64 destination; };
   Reply call_with_resume(State& s, u64 pc, u64 target) {
     if (++calls!=1 || target!=39 || s.x30!=pc+4 ||
-        pc!=image_load_bias()+(mode==5?mixed+8:split)) throw 1;
+        pc!=image_load_bias()+(mode==5 || mode>=7?mixed+8:split)) throw 1;
     s.x0=mode; s.x7=71; s.x8=81; s.x30=91;
-    if (mode==3) throw 2;
-    return {mode!=2,mode==6?99:pc+4};
+    if (mode==3 || mode==9) throw 2;
+    return {mode!=2 && mode!=8,mode==6 || mode==7?99:pc+4};
   }
   void before_jump(State& s,u64 pc,u64 target) {
     if (++jumps!=1 || pc!=image_load_bias()+(mode==4?mixed+4:split+(mode?8:12)) ||
         target!=(mode==4?7:mode?71:81) || s.x30!=(mode==4?39:91)) throw 3;
   }
   void redirect(State& s,u64 pc,u64 target) {
-    if (++redirects!=1 || s.x30!=91 || target!=(mode==6?99:pc+4)) throw 4;
+    if (++redirects!=1 || s.x30!=91 || target!=(mode==6 || mode==7?99:pc+4)) throw 4;
   }
 };
 void run(State& s, Env& env) {
@@ -6279,17 +6289,19 @@ void other(State& s, Env& env) {
 )cpp" + body(mixed, "range_prefix", 1) + R"cpp(
 }
 int main() {
-  for (unsigned mode=0;mode<7;++mode) {
+  for (unsigned mode=0;mode<10;++mode) {
     State s; Env env{mode};
     s.x0=mode==4;
     try {
-      if (mode==4 || mode==5) other(s,env); else run(s,env);
-      if (mode==3) return 1;
+      if (mode==4 || mode==5 || mode>=7) other(s,env); else run(s,env);
+      if (mode==3 || mode==9) return 1;
     } catch (int error) {
-      if (mode!=3 || error!=2) return 2;
+      if ((mode!=3 && mode!=9) || error!=2) return 2;
     }
     if (env.calls!=(mode!=4) || env.jumps!=(mode<2 || mode==4) ||
-        env.redirects!=(mode>=5)) return 3;
+        env.redirects!=(mode>=5 && mode<=7)) return 3;
+    if (env.observe_return.prepared!=(mode<4 || mode==6) ||
+        env.observe_return.compared!=(mode<2)) return 4;
   }
 }
 )cpp");
@@ -6396,8 +6408,9 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
     Require(handoff.at("resume_offset") == 8 && handoff.at("steps") == 2 &&
             !handoff.at("global_dispatch").get<bool>(), handoff.dump());
     const auto adapter = Read(fs::path(output) / handoff.at("path").get<string>());
-    Require(adapter.find("if (!resume_call(") < adapter.find("env.redirect(s, ") &&
+    Require(adapter.find("env.call_with_resume(s, pc, target)") < adapter.find("env.redirect(s, ") &&
             adapter.find("env.redirect(s, ") != string::npos &&
+            adapter.find("before_resume") == string::npos &&
             adapter.find("incomplete_before") == string::npos, adapter);
     const auto prefix = Read(fs::path(output) / end_call.at("reading").at("path").get<string>());
     Require(prefix.find("normal_return_of(") < prefix.find("s.incomplete_before(8)") &&

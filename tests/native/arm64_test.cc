@@ -3281,6 +3281,18 @@ void TestOpenControlReplay() {
     wrong[0] = 0xa0;  // Original BLR X29 conflicts with both graph and reading.
     arm64::OpenStateChecks conflict(wrong, points, 256);
     CHECK(!conflict.Request(0, call, EmitRegisterCall) && !conflict.Evidence().words);
+    // The terminal and the local protocol issue the same request. A
+    // mismatch in either direction must still invalidate the witness.
+    for (auto expected : {artifact::ResumeScope::kLocal, artifact::ResumeScope::kRangeEnd}) {
+      for (auto actual : {artifact::ResumeScope::kLocal, artifact::ResumeScope::kRangeEnd}) {
+        const native::OpenTransfer event{256, 30u, 260};
+        arm64::OpenRequestEmission emission(event, false, expected);
+        emission.CaptureRegister(30);
+        emission.PublishLink(30, 260, false);
+        emission.Transfer(ir::CallTransfer::kOrdinary, 256, false, actual);
+        CHECK(emission.Complete() == (expected == actual));
+      }
+    }
     arm64::OpenStateChecks validated(raw, points, 256);
     CHECK(!validated.Request(0, {0, true, 30}, EmitRegisterCall));
     CHECK(validated.Request(0, call, EmitRegisterCall) && !validated.Request(0, call, EmitRegisterCall));
