@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "abcd/artifact/call_binding.h"
 #include "abcd/artifact/frontend.h"
 
 #include <algorithm>
@@ -244,8 +245,150 @@ std::string Run(bool big) {
   CHECK(std::get<int>(visited) == 7);
   return text;
 }
+// A caller can use only the last pre-publication observation of a callee.
+struct ContinuationBackend final : Backend {
+  Description Describe() const override { return {}; }
+  std::span<const Function> Functions() const override { return {}; }
+  Result Recover(std::size_t, std::vector<FunctionArgument>*, RecoveryEvidence*) const override {
+    std::abort();
+  }
+  std::optional<EntryRegion> RecoverEntry(std::size_t) const override { return {}; }
+  std::optional<CheckedSource> RecoverChecked(
+      std::size_t id, std::span<const std::size_t> children) const override {
+    CHECK(children.size() == 1 && children.front() == id + 1);
+    CheckedSource result{};
+    result.dependencies.push_back(children.front());
+    return result;
+  }
+  std::optional<CheckedSource> RenderEnvironmentReturn(
+      std::size_t, std::size_t instructions) const override {
+    CheckedSource result{};
+    result.body.instructions = instructions;
+    return result;
+  }
+};
+
+void CheckSummaryRefresh() {
+  ContinuationBackend backend;
+  SemanticVerification proof{};
+  proof.closed = proof.environment_return_candidate = true;
+  Source body{};
+  body.instructions = 7;
+  CallSummary edge{};
+  edge.decoded = true;
+  edge.calls = {{0, false, {}, VirtualAddress{512}, 1}};
+  const auto emit = [](std::size_t id, const CheckedSource& source) {
+    return id == 0 || source.body.instructions == 7;
+  };
+  const auto refresh = [&](auto change, bool available = false) {
+    CheckedContinuations queue;
+    std::vector<std::size_t> checked;
+    CHECK(queue.Observe(0, edge));
+    queue.ObserveBody(1, proof, body);
+    change(queue);
+    CHECK(queue.Prepare(backend, checked, emit));
+    if (available) CHECK((checked == std::vector<std::size_t>{0, 1}));
+    else CHECK(checked.empty());
+  };
+  refresh([&](auto& queue) {
+    auto latest = proof;
+    latest.closed = false;
+    queue.ObserveBody(1, latest, body);
+  });
+  refresh([&](auto& queue) {
+    auto latest = proof;
+    latest.environment_return_candidate = false;
+    queue.ObserveBody(1, latest, body);
+  });
+  refresh([&](auto& queue) { queue.ObserveBody(1, proof, Source{}); });
+  refresh([&](auto& queue) {
+    auto other = body;
+    other.instructions = 9;
+    queue.ObserveBody(1, proof, other);
+    queue.ObserveBody(1, proof, body);
+  }, true);
+  refresh([](auto& queue) { CHECK(!queue.Observe(1, CallSummary{})); });
+  refresh([](auto& queue) { queue.AwaitDispatch(1); });
+
+  // A dispatch placeholder and an exact dependency must not coexist.
+  for (bool dispatch : {false, true}) {
+    CheckedContinuations queue;
+    std::vector<std::size_t> checked;
+    queue.ObserveBody(1, proof, body);
+    queue.AwaitDispatch(0);
+    CHECK(queue.Observe(0, edge));
+    if (dispatch) queue.AwaitDispatch(0);
+    CHECK(queue.Prepare(backend, checked, emit));
+    if (dispatch) CHECK(checked.empty());
+    else CHECK((checked == std::vector<std::size_t>{0, 1}));
+    const std::size_t published = 0;
+    CHECK(std::move(queue).Finish(backend, checked, emit, {&published, 1}));
+    if (dispatch) CHECK(checked == std::vector<std::size_t>{0});
+    else CHECK((checked == std::vector<std::size_t>{0, 1}));
+    CHECK(!std::move(queue).Finish(backend, checked, emit, {}));
+  }
+  for (bool repeat : {false, true}) {
+    CheckedContinuations queue;
+    std::vector<std::size_t> checked;
+    queue.AwaitDispatch(1);
+    CHECK(queue.Observe(0, edge));
+    CHECK(queue.Prepare(backend, checked, emit));
+    if (repeat) CHECK(!queue.Prepare(backend, checked, emit));
+    else queue.ObserveBody(1, proof, body);
+    const std::size_t published = 1;
+    CHECK(!std::move(queue).Finish(backend, checked, emit, {&published, 1}));
+    CHECK(checked.empty());
+  }
+
+  // No cycle can publish itself. Replacing one member with a verified
+  // body before freeze breaks the cycle without retaining the back edge.
+  for (bool replace : {false, true}) {
+    CheckedContinuations queue;
+    std::vector<std::size_t> checked;
+    auto back = edge;
+    back.calls.front().function = 0;
+    CHECK(queue.Observe(0, edge));
+    CHECK(queue.Observe(1, back));
+    queue.ObserveBody(2, proof, body);
+    if (replace) queue.ObserveBody(1, proof, body);
+    CHECK(queue.Prepare(backend, checked, emit));
+    if (replace) CHECK((checked == std::vector<std::size_t>{0, 1}));
+    else CHECK(checked.empty());
+  }
+  {
+    CheckedContinuations queue;
+    std::vector<std::size_t> checked;
+    CHECK(queue.Observe(0, edge));
+    queue.ObserveBody(1, proof, body);
+    CHECK(!queue.Prepare(backend, checked, [&](auto id, const auto&) {
+      CHECK(id == 1);
+      queue.ObserveBody(1, SemanticVerification{}, body);
+      return true;
+    }));
+    CHECK(checked.empty());
+  }
+
+  MappingEffects effects;
+  ReadingCallPosition site{};
+  site.local_entry = 1;
+  const auto present = [&] {
+    bool found = false;
+    effects.Visit({&site, 1}, [&](const auto&, const auto& actions) {
+      CHECK(actions.map && !actions.unmap);
+      found = true;
+    });
+    return found;
+  };
+  MappingRequest request{};
+  request.action = MappingRequest::Action::kMap;
+  effects.Observe(1, MappingEffects::Scope::kFunction, {&request, 1});
+  CHECK(present());
+  effects.Observe(1, MappingEffects::Scope::kEntryRegion, {});
+  CHECK(!present());
+}
 }  // namespace
 int main() {
+  CheckSummaryRefresh();
   {
     using enum ExceptionDecision;
     ExceptionTable table;

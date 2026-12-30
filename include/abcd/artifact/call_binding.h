@@ -15,20 +15,43 @@ namespace abcd::artifact {
 // callers participate. Never publish these adapters as image-wide summaries.
 class CheckedContinuations {
  public:
-  // Re-observing a caller replaces or withdraws its pending request.
+  // Before Prepare, the last observation of an entry replaces every
+  // earlier role. Changes after publication require a fresh schedule.
   bool Observe(std::size_t caller, const CallSummary& summary);
   void ObserveBody(std::size_t id, const SemanticVerification& verification, const Source& source) {
-    if (verification.closed && verification.environment_return_candidate)
-      environment_.emplace(id, source.instructions);
+    if (!RequireCollecting()) return;
+    Withdraw(requests_, id);
+    if (verification.closed && verification.environment_return_candidate && source.instructions)
+      environment_.insert_or_assign(id, source.instructions);
+    else
+      Withdraw(environment_, id);
   }
   using Emit = std::function<bool(std::size_t, const CheckedSource&)>;
   // Freeze exact dependencies before dispatch discovers its checked arms.
-  void AwaitDispatch(std::size_t id) { requests_[id].pending = 1; }
+  void AwaitDispatch(std::size_t id) {
+    if (!RequireCollecting()) return;
+    Withdraw(environment_, id);
+    auto& request = requests_[id];
+    request.callees.clear();
+    request.pending = 1;
+  }
   bool Prepare(const Backend&, std::vector<std::size_t>& checked, const Emit&);
   bool Finish(const Backend&, std::vector<std::size_t>& checked, const Emit&,
               std::span<const std::size_t> published) &&;
 
  private:
+  enum class Phase { kCollecting, kPublishing, kPrepared, kConsumed };
+  Phase phase_ = Phase::kCollecting;
+  bool RequireCollecting() {
+    if (phase_ == Phase::kCollecting) return true;
+    phase_ = Phase::kConsumed;
+    return false;
+  }
+  // The exporter normally visits increasing IDs. Avoid a map lookup
+  // when the entry cannot have a previous observation.
+  static void Withdraw(auto& entries, std::size_t id) {
+    if (!entries.empty() && entries.rbegin()->first >= id) entries.erase(id);
+  }
   bool Drain(const Backend&, std::vector<std::size_t>&, const Emit&,
              std::vector<std::size_t>&, std::size_t initial);
   struct Request {
@@ -55,7 +78,10 @@ class MappingEffects {
   };
 
   void Observe(std::size_t function, Scope scope, std::span<const MappingRequest> requests) {
-    if (requests.empty()) return;
+    if (requests.empty()) {
+      if (!by_entry_.empty() && by_entry_.rbegin()->first >= function) by_entry_.erase(function);
+      return;
+    }
     Actions actions{scope};
     for (const auto& request : requests) {
       if (request.action == MappingRequest::Action::kMap) actions.map = true;

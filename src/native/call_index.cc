@@ -36,8 +36,10 @@ void ReadingRoutes::Visit(
 }
 
 bool CheckedContinuations::Observe(std::size_t caller, const CallSummary& summary) {
+  if (!RequireCollecting()) return false;
+  Withdraw(environment_, caller);
   const auto withdraw = [&] {
-    requests_.erase(caller);
+    Withdraw(requests_, caller);
     return false;
   };
   if (!summary.decoded || summary.calls.empty()) return withdraw();
@@ -50,7 +52,9 @@ bool CheckedContinuations::Observe(std::size_t caller, const CallSummary& summar
         !(binding->address == ir::AddressProof::kDataFlow && call.address &&
           !call.image_relative)) return withdraw();
   }
-  auto& ids = requests_[caller].callees;
+  auto& request = requests_[caller];
+  request.pending = 0;
+  auto& ids = request.callees;
   ids.clear();
   for (const auto& call : summary.calls) ids.push_back(*call.function);
   std::ranges::sort(ids);
@@ -60,6 +64,8 @@ bool CheckedContinuations::Observe(std::size_t caller, const CallSummary& summar
 
 bool CheckedContinuations::Prepare(
     const Backend& backend, std::vector<std::size_t>& checked, const Emit& emit) {
+  if (!RequireCollecting()) return false;
+  phase_ = Phase::kPublishing;
   // Wait for each pending child once. Cycles cannot bootstrap their own
   // guards. Closed callees are validated by the backend, not by this queue.
   std::vector<std::size_t> ready;
@@ -72,13 +78,20 @@ bool CheckedContinuations::Prepare(
     }
     if (!request.pending) ready.push_back(id);
   }
-  if (checked.empty() && environment_.empty()) return true;
-  return Drain(backend, checked, emit, ready, checked.size());
+  if ((!checked.empty() || !environment_.empty()) &&
+      !Drain(backend, checked, emit, ready, checked.size())) return false;
+  phase_ = Phase::kPrepared;
+  return true;
 }
 
 bool CheckedContinuations::Finish(
     const Backend& backend, std::vector<std::size_t>& checked, const Emit& emit,
     std::span<const std::size_t> published) && {
+  if (phase_ != Phase::kPrepared) {
+    phase_ = Phase::kConsumed;
+    return false;
+  }
+  phase_ = Phase::kPublishing;
   const auto initial = checked.size();
   std::vector<std::size_t> ready;
   for (auto id : published) {
@@ -91,7 +104,9 @@ bool CheckedContinuations::Finish(
   }
   // Published dispatch IDs already resolve through requests_. Only the
   // frozen prefix is consulted by binary search while we drain their users.
-  return Drain(backend, checked, emit, ready, initial);
+  const bool success = Drain(backend, checked, emit, ready, initial);
+  phase_ = Phase::kConsumed;
+  return success;
 }
 
 bool CheckedContinuations::Drain(
@@ -116,11 +131,11 @@ bool CheckedContinuations::Drain(
       auto it = environment_.find(child);
       if (it == environment_.end() || !it->second) continue;
       auto guard = backend.RenderEnvironmentReturn(child, it->second);
-      if (!guard || !emit(child, *guard)) return false;
+      if (!guard || !emit(child, *guard) || phase_ != Phase::kPublishing) return false;
       it->second = 0;
       checked.push_back(child);
     }
-    if (!emit(id, *source)) return false;
+    if (!emit(id, *source) || phase_ != Phase::kPublishing) return false;
     checked.push_back(id);
     for (auto user : request.users)
       if (!--requests_.at(user).pending) ready.push_back(user);
