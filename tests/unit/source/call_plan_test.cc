@@ -131,6 +131,13 @@ void ValueCallProjection() {
   Check(!retained());
   graph.origins[graph.ops[super_spread.value].origin.value].site = {7};
   Check(retained());
+  // Sharing a retained source with its original owner is permitted.
+  graph.input.sites.resize(8);
+  graph.input.sites[7] = parent;
+  Check(retained());
+  graph.input.sites[7] = super_spread;
+  Check(!retained());
+  graph.input.sites.clear();
   std::swap(constructor.input, array.input);
   Check(!retained());
   std::swap(constructor.input, array.input);
@@ -537,6 +544,13 @@ void JoinedReference(bool wrong_receiver, unsigned copies) {
         swapped = graph;
         swapped.ops.at(index).operand_provenance = OperandProvenance::kSynthetic;
         test::Check(std::holds_alternative<ValueImportFailure>(VerifyImportedPhases(swapped, input)));
+        reject();
+        swapped.ops.at(index).before_throw = LanguageEffect::kNone;
+        test::Check(std::holds_alternative<EvaluationFailure>(BuildPhasedEvaluationPlan(swapped)));
+        test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(swapped, plan)));
+        swapped = graph;
+        swapped.origins.at(call.origin.value).disposition = OriginDisposition::kElidedPure;
+        reject();
       }
     }
   });

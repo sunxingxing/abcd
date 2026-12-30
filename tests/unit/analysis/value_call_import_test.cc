@@ -70,6 +70,20 @@ void Import(Form form, std::uint8_t arguments) {
   invalid.ops[1].operand_provenance = OperandProvenance::kSynthetic;
   const auto lost = VerifyImportedValues(invalid, method, proof, frame);
   test::Check(lost && lost->kind == ValueImportError::kInputMismatch);
+  // The export path must independently reject the conflicting owner,
+  // even after the first read and the exception effects disappear.
+  invalid.ops[1].before_throw = LanguageEffect::kNone;
+  test::Check(!project());
+  for (std::uint32_t n = 0; n < call.use_count; ++n)
+    invalid.uses[call.first_use.value + n].input.reset();
+  test::Check(!project());
+  invalid = graph;
+  for (auto disposition : {OriginDisposition::kElidedPure, OriginDisposition::kCombined,
+                           OriginDisposition::kElidedResetTransport}) {
+    invalid.origins[call.origin.value].disposition = disposition;
+    test::Check(!project());
+    test::Check(!MatchesCallOccurrence(invalid, invalid.uses[call.first_use.value], 0));
+  }
   invalid = graph;
   for (std::uint32_t n = 0; n < call.use_count; ++n) {
     auto& use = invalid.uses[call.first_use.value + n];

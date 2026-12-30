@@ -97,24 +97,27 @@ inline std::optional<CallReadOrigin> ResolveCallReads(const ValueProgram& graph,
   const auto first = op.first_use.value;
   if (op.life != ValueLife::kLive || first > graph.uses.size() ||
       op.use_count > graph.uses.size() - first) return {};
-  const auto origin = op.origin.value;
+  const auto* origin = op.origin.value < graph.origins.size() ? &graph.origins[op.origin.value] : nullptr;
+  // Check the independent owner before consulting the first occurrence.
+  // A rewrite may share a site, but cannot be its imported operation.
+  if (origin && !graph.input.sites.empty()) {
+    const auto site = origin->site.value;
+    const bool owns = site < graph.input.sites.size() && graph.input.sites[site] == owner;
+    if (owns != (op.operand_provenance == OperandProvenance::kImported)) return {};
+  }
   switch (op.operand_provenance) {
     case OperandProvenance::kSynthetic:
-      if (op.use_count && !graph.uses[first].input) return CallReadOrigin{};
-      // Even an implicit zero-argument call needs an origin to prove retention.
-      if (!op.use_count && origin >= graph.origins.size()) return CallReadOrigin{};
+      if (op.use_count ? !graph.uses[first].input : !origin) return CallReadOrigin{};
       break;
     case OperandProvenance::kImported:
       if (!MatchesImportedInvocation(op)) return {};
       break;
     default: return {};
   }
-  if (origin >= graph.origins.size()) return {};
-  const auto site = graph.origins[origin].site;
-  // Rewrites can share an origin. Only imports own the reverse mapping.
-  if (op.operand_provenance == OperandProvenance::kImported && !graph.input.sites.empty() &&
-      (site.value >= graph.input.sites.size() || graph.input.sites[site.value] != owner)) return {};
-  return CallReadOrigin{site};
+  // Even a zero-argument invocation needs a surviving evaluation point
+  // before it can claim retained reads.
+  if (!origin || origin->disposition != OriginDisposition::kRetained) return {};
+  return CallReadOrigin{origin->site};
 }
 
 // Borrowed from a single ValueProgram revision. SSA substitution can break
