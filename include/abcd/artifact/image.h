@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -221,6 +222,14 @@ struct ModuleInfo {
   bool signed_procedure_slots = false;
   // Absent when the loader's relocation view could not be verified.
   std::optional<std::vector<ImportWrite>> import_writes;
+
+  // Sparse declarations are in dynamic symbol table order. A declaration
+  // says nothing about the provider selected by the loader.
+  const UndefinedSymbol* FindUndefined(std::uint64_t index) const {
+    if (!index || incomplete) return nullptr;
+    const auto it = std::ranges::lower_bound(undefined_symbols, index, {}, &UndefinedSymbol::index);
+    return it != undefined_symbols.end() && it->index == index ? &*it : nullptr;
+  }
 };
 enum class Architecture { kArm64 };
 enum class ByteOrder { kLittle, kBig };

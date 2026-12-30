@@ -696,16 +696,14 @@ struct Parser {
       return false;
     std::vector<artifact::ImportWrite> writes;
     bool verified_symbols = symbols_match && !out.module->incomplete;
-    const auto& imports = out.module->undefined_symbols;
     auto record = [&](U64 at, U64 info, std::int64_t addend, bool procedure) {
       const auto type = static_cast<U32>(info);
       const auto fixup = static_cast<DynamicFixup>(type);
       const auto index = info >> 32;
       if (!SupportedFixup(fixup, index) || !writable(at, FixupBytes(type))) return false;
       if (!index || !verified_symbols) return true;
-      const auto symbol = std::ranges::lower_bound(
-          imports, index, {}, &artifact::UndefinedSymbol::index);
-      if (symbol == imports.end() || symbol->index != index) return true;
+      const auto* symbol = out.module->FindUndefined(index);
+      if (!symbol) return true;
       if (procedure && fixup == DynamicFixup::kJumpSlot && !(at % 8) &&
           !addend && !sections.empty() &&
           (symbol->kind == artifact::SymbolKind::kFunction ||

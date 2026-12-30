@@ -4802,14 +4802,13 @@ native::Result Render(const native::StructuredFunction& function) {
         body += ", s, site=+";
         append_number(offset);
         body += ");";
-        // A later caller can provide callback evidence even when no
-        // register definition is available at this indirect transfer.
-        if (call->function || call->target_register || origins.output.size() != first_input)
-          origins.positions.push_back({
-              offset, position, body.size(),
-              static_cast<std::size_t>(call - plan.reading_calls.data()),
-              origins.output.size(), statement_start, static_cast<std::size_t>(indent + 2),
-              call->function.value_or(SIZE_MAX)});
+        // Linkage and callback evidence can arrive after lowering, even
+        // for a transfer with no visible argument definitions.
+        origins.positions.push_back({
+            offset, position, body.size(),
+            static_cast<std::size_t>(call - plan.reading_calls.data()),
+            origins.output.size(), statement_start, static_cast<std::size_t>(indent + 2),
+            call->function.value_or(SIZE_MAX)});
         body += '\n';
         if (!call->tail && origins.vector_words) {
           const auto index = static_cast<std::size_t>(call - plan.reading_calls.data());

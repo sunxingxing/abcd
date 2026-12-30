@@ -560,6 +560,14 @@ void DynamicImages(const Tools& tools, bool register_call) {
   Require(imported.at("target_source") == "direct" && imported.at("transfer_owner") == "internal" &&
           imported.at("link_symbol").at("linkage") == "external" &&
           imported.at("implementation") == "unknown" && !imported.contains("function"), imported.dump());
+  const auto reading = [](const string& out, const Json& row) {
+    return Read(std::filesystem::path(out) / row.at("reading").at("path").get<string>());
+  };
+  const string declaration = "declared import \"imported\" (runtime implementation unknown)";
+  const auto body = reading("mixed-out", entries.at("importer"));
+  Require(imported.at("link_symbol").at("name") == "imported" &&
+          !imported.contains("entry_symbol") && body.find(declaration) != string::npos &&
+          body.find("normal_return_of(image_address(") != string::npos, body);
   Image damaged{Read("mixed"), false};
   const auto entry_offset = damaged.Offset(imported.at("target_va").get<uint64_t>());
   const auto relocation = damaged.Offset(damaged.Get(damaged.TagValues(true).at(DT_JMPREL)));
@@ -572,7 +580,8 @@ void DynamicImages(const Tools& tools, bool register_call) {
     const auto wrong = Export(tools, name, name + "-out", 3);
     for (const auto& row : wrong) {
       if (row.at("symbol") != "importer") continue;
-      Require(!row.at("call_summary").at("calls").at(0).contains("link_symbol"), row.dump());
+      Require(!row.at("call_summary").at("calls").at(0).contains("link_symbol") &&
+              reading(name + "-out", row).find("declared import") == string::npos, row.dump());
       return;
     }
     throw std::runtime_error(name + ": missing importer");
@@ -582,6 +591,43 @@ void DynamicImages(const Tools& tools, bool register_call) {
   reject("wrong-addend", damaged, relocation + 16, 8, 8);
 
   if (register_call) return;
+  // The first call has no preceding definitions. Its position still matters.
+  floating_guest::Assemble("sequence", floating_guest::Function(
+      "sequence", "bl first_import\nbl second_import\nb first_import"));
+  RunChecked({"aarch64-linux-gnu-ld", "-shared", "sequence.o", "-o", "sequence"});
+  const auto sequence = Export(tools, "sequence", "sequence-out", 3);
+  Require(sequence.size() == 1, sequence.dump());
+  const auto& calls = sequence.at(0).at("call_summary").at("calls");
+  const auto text = reading("sequence-out", sequence.at(0));
+  Require(calls.size() == 3, calls.dump());
+  std::size_t cursor = 0;
+  for (unsigned i = 0; i < 3; ++i) {
+    const auto& edge = calls.at(i);
+    const string name = i == 1 ? "second_import" : "first_import";
+    const auto start = text.find(i == 2 ? "tail_transfer(" : "normal_return_of(", cursor);
+    Require(start != string::npos && edge.at("byte_offset") == 4 * i && edge.at("tail") == (i == 2) &&
+            edge.at("link_symbol").at("name") == name && edge.at("implementation") == "unknown", text);
+    cursor = text.find('\n', start);
+    Require(text.find("declared import \"" + name + "\"", start) < cursor, text);
+  }
+  // A symbol string must not inject source lines or abort the export.
+  Image unusual = damaged;
+  const auto dynamic = unusual.TagValues(true);
+  const auto symbol = unusual.Offset(unusual.Get(dynamic.at(DT_SYMTAB))) +
+                      24 * (unusual.Get(relocation + 8) >> 32);
+  const auto name_at = unusual.Offset(unusual.Get(dynamic.at(DT_STRTAB))) + unusual.Get(symbol, 4);
+  Require(unusual.bytes.substr(name_at, 8) == "imported", "dynamic name");
+  unusual.bytes.replace(name_at, 8, "x\n\"\\\xff" "abc");
+  Write("unusual", unusual.bytes);
+  const auto escaped = Export(tools, "unusual", "unusual-out", 3);
+  unsigned escaped_count = 0;
+  for (const auto& row : escaped) {
+    if (row.at("symbol") != "importer") continue;
+    const auto escaped_text = reading("unusual-out", row);
+    Require(escaped_text.find(R"(declared import "x\n\"\\\ufffdabc")") != string::npos, escaped_text);
+    ++escaped_count;
+  }
+  Require(escaped_count == 1, escaped.dump());
   // The tag describes the jump slot only. It must not enable PAUTH for
   // unrelated function bodies or prove a concrete external implementation.
   RunChecked({"aarch64-linux-gnu-ld", "-shared", "-z", "pac-plt", "mixed.o", "-o", "signed"});
@@ -600,6 +646,7 @@ void DynamicImages(const Tools& tools, bool register_call) {
       Require(row.at("refused") == "unresolved_call_target" && !edge.contains("function") &&
               edge.at("target_source") == "direct" && edge.at("implementation") == "unknown" &&
               edge.contains("link_symbol") == matched, row.dump());
+      Require((reading(name, row).find(declaration) != string::npos) == matched, row.dump());
       if (matched) {
         const auto& symbol = edge.at("link_symbol");
         const auto slot = linked.Offset(linked.Get(tags.at(DT_JMPREL)));
