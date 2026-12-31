@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../../../src/source/function_file.h"
 #include "../../../src/source/rest_ownership.h"
 #include "../../../src/source/function_values.h"
 #include "../../../src/source/module_aliases.h"
@@ -11,6 +12,36 @@
 #include <string_view>
 namespace {
 using namespace abcd; using namespace abcd::source; using namespace abcd::analysis;
+void PrivateRestSignature() {
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2,4,{true,true,true,true}));
+  RouteInputIdentity identity{};
+  identity.profile = abc::ProfileId::kDynamic1206;
+  PrivateNamePreparation owner{};
+  owner.class_site = {12};
+  owner.installation = {34};
+  owner.creation = {1, {2}};
+  PrivateMethodSignature method{{1}, 0, {1}, abc::ClassPlacement::kPrototype,
+      abc::ClassMethodKind::kOrdinary, abc::FunctionKind::kNone, 0, frame};
+  const auto resolve = [&] { return ClassTreeContext::PrivateTemplate(identity, {10}, {20}, owner, method); };
+  const FunctionContext context(resolve().value());
+  test::Check(context.Frame().parameters == 1 && context.Length() == 0);
+  const auto op = [](abc::Opcode value) { return static_cast<std::uint8_t>(value); };
+  const std::vector<std::uint8_t> bytes{op(abc::Opcode::kCOPYRESTARGS_IMM8), 0, op(abc::Opcode::kRETURN)};
+  const auto body = test::Body(bytes);
+  const auto input = std::get<FunctionInput>(FunctionInput::Build(
+      identity, {}, {}, body, frame, InputCaptureMode::kClosed));
+  const auto values = std::get<FunctionValues>(BuildFunctionValues(input, body, frame));
+  const auto verify = [&](const FunctionContext& candidate) {
+    return ProveRestOwnership(values.graph, body, candidate.Frame(), candidate.Length());
+  };
+  test::Check(std::holds_alternative<RestOwnership>(verify(context)));
+  method.length = 1;
+  const FunctionContext changed(resolve().value());
+  test::Check(context.Occurrence() != changed.Occurrence());
+  test::Check(std::holds_alternative<RestOwnershipError>(verify(changed)));
+  method.length = 2;
+  test::Check(!resolve());
+}
 void Run(std::size_t gap, bool physical = false, bool observable = false) {
   const auto op = [](abc::Opcode value) {return static_cast<std::uint8_t>(value);};
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(4, 4, {true,true,true,true}));
@@ -429,6 +460,7 @@ void ModulePrefix(bool transport, bool lazy, bool caught) {
 }
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc == 1) PrivateRestSignature();
   if (argc == 2 && std::string_view(argv[1]) == "--prefix-read") {
     PrefixReads();
     return 0;

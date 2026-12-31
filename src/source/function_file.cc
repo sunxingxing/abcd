@@ -138,7 +138,7 @@ std::optional<PrivateMethodBody> ReadPrivateMethodBody(const corpus::AbcFile& fi
 std::vector<PrivateMethodSignature> PrivateSignatures(const corpus::AbcFile& file,
     const abc::Header& header, const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const abc::MethodInfo& creator, const abc::PrivateClassBuffer& templates,
-    const analysis::PrivateNameWindow& window) {
+    const analysis::PrivateNameWindow& window, bool check_body = false) {
   std::vector<PrivateMethodSignature> result;
   result.reserve(templates.methods.size());
   for (std::size_t ordinal = 0; ordinal < templates.methods.size(); ++ordinal) {
@@ -148,7 +148,11 @@ std::vector<PrivateMethodSignature> PrivateSignatures(const corpus::AbcFile& fil
     const auto& method = index.methods[target->value];
     if (!method.code || method.owner_offset != creator.owner_offset) continue;
     const auto frame = ReadPrivateMethodFrame(file,header,index,method);
-    if (!frame || frame->frame.parameters != member.length) continue;
+    if (!frame || frame->frame.parameters < member.length) continue;
+    // Only a complete class rechecks reflected length against the recovered
+    // default or rest parameters. A partial signature has no such witness.
+    if (frame->frame.parameters != member.length &&
+        (!check_body || member.kind != abc::ClassMethodKind::kOrdinary)) continue;
     const auto arity = ClassAccessorArity(member.kind);
     if (arity && (*arity != member.length || frame->kind != abc::FunctionKind::kNone)) continue;
     if (member.kind == abc::ClassMethodKind::kAsyncGenerator) continue;
@@ -163,7 +167,7 @@ std::vector<PrivateMethodSignature> PrivateSignatures(const corpus::AbcFile& fil
     const auto slot = std::size_t{window.first.value} + window.fields + ordinal;
     result.push_back({*target, static_cast<std::uint16_t>(ordinal), {static_cast<std::uint16_t>(slot)},
         ordinal < templates.instance_methods ? abc::ClassPlacement::kPrototype : abc::ClassPlacement::kStatic,
-        member.kind, frame->kind, frame->frame});
+        member.kind, frame->kind, member.length, frame->frame});
   }
   return result;
 }
@@ -910,7 +914,7 @@ BindPrivateNames(const corpus::AbcFile& file, const abc::Header& header, const a
         }
         if (!raw.window.instance_brand || templates.instance_methods != raw.window.methods ||
             !std::holds_alternative<BaseInitializationCall>(raw.signature.Initializer())) return Error::kInput;
-        auto signatures = PrivateSignatures(file, header, index, lookup, method, templates, raw.window);
+        auto signatures = PrivateSignatures(file, header, index, lookup, method, templates, raw.window, true);
         const auto initializer = ResolvePrivateMethod(file, header, index, lookup, method, site.retained_member->method);
         if (!initializer || signatures.size() != raw.window.methods ||
             std::ranges::any_of(signatures, [](const auto& signature) {

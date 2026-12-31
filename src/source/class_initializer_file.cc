@@ -333,7 +333,8 @@ std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadClassPrivateFiel
         const auto& signature = table->methods[method->ordinal];
         if (signature.target != context.Position() || signature.ordinal != method->ordinal ||
             signature.slot != method->slot || signature.kind != method->kind ||
-            signature.placement != method->placement || signature.frame != context.Frame() ||
+            signature.placement != method->placement || signature.length != method->length ||
+            signature.frame != context.Frame() ||
             (signature.function == abc::FunctionKind::kAsync) != (context.Callable() == CallableKind::kAsyncMethod))
           return Error::kInput;
         creation = method->installation;
