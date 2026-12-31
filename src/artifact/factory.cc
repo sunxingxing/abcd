@@ -88,6 +88,12 @@ class NativeBackend final : public Backend {
     if (evidence && description_.module && index < image_.functions.size() &&
         std::holds_alternative<Failure>(result))
       ProjectTerminalImport(*description_.module, image_.functions[index].code.size(), *evidence);
+    if (evidence && !evidence->conditional_body && target_.roles.ReservesPlatform() &&
+        description_.profile_origin != "explicit" && !inferred_ranges_) {
+      if (const auto* failure = std::get_if<Failure>(&result);
+          failure && (failure->reason == "platform_register_modified" || failure->reason == "unproven_callee"))
+        ReadPlatformAlternative(index, *evidence);
+    }
     return result;
   }
   std::vector<std::size_t> InitialFunctionTable(VirtualAddress base) const override {
@@ -195,6 +201,27 @@ class NativeBackend final : public Backend {
   }
 
  private:
+  void ReadPlatformAlternative(std::size_t index, RecoveryEvidence& evidence) const {
+    // The failed child may already be cached in the selected ABI. Recheck
+    // the entire dependency chain under one distinct register convention,
+    // using the original decoder, ranges and linkage. Never transfer facts
+    // or argument observations between the two indices.
+    std::call_once(initialize_platform_, [&] {
+      auto target = target_;
+      target.roles.platform_use = native::PlatformRegisterUse::kCallerSaved;
+      platform_calls_.emplace(image_.functions, model_, target, native::detail::Solve<Policy>,
+                              Policy::scalar, image_.entry_windows, std::cref(linkage_));
+    });
+    auto result = platform_calls_->Recover(index, nullptr, Policy::scalar.inputs, image_.data_windows);
+    if (auto* source = std::get_if<Source>(&result)) {
+      DefineFunction(*source, index);
+      auto& view = evidence.conditional_body.emplace(RecoveryEvidence::ConditionalBody{});
+      view.caller_saved_platform_register = target_.roles.platform;
+      view.text = std::move(source->text);
+      view.fragment = false;
+    }
+  }
+
   void ReadAlternative(std::size_t index, RecoveryEvidence& evidence) const {
     // Keep the same physical ranges but solve from scratch. In particular,
     // never reuse primary call summaries or publish alternate ABI facts.
@@ -260,6 +287,8 @@ class NativeBackend final : public Backend {
   const bool inferred_ranges_;
   mutable std::mutex alternative_mutex_;
   mutable std::optional<native::CallIndex> alternate_calls_;
+  mutable std::once_flag initialize_platform_;
+  mutable std::optional<native::CallIndex> platform_calls_;
   mutable std::once_flag initialize_;
   mutable std::optional<native::CallIndex> calls_;
 };

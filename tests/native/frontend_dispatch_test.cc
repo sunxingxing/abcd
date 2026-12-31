@@ -1172,9 +1172,12 @@ void Profile(const string& cli) {
 void PlatformRegister(const string& cli, const string& compiler) {
   for (bool big : {false, true}) {
     const string stem = big ? "scratch-big" : "scratch-little";
+    std::map<string, string> alternatives;
     Assemble(stem, Function("wide", ".Lwide:\nadd x18,x0,x1\nmov x0,x18\nret") +
                    Function("narrow", "mov w18,w0\nmov x0,x18\nret") +
                    Function("preserved", "mov x19,x0\nret") +
+                   Function("both", "mov x18,x0\nmov x19,x1\nret") +
+                   Function("after", "mov x18,x0\neor x0,x18,x1\nret") +
                    Function("caller", "str x30,[sp,#-16]!\nmov x18,x0\nbl .Lwide\n"
                                       "mov x0,x18\nldr x30,[sp],#16\nret") + ".hidden wide\n", big);
     for (const string profile : {"", "linux-arm64", "arm64+x18-scratch", "linux-arm64+cssc+x18-scratch"}) {
@@ -1183,16 +1186,30 @@ void PlatformRegister(const string& cli, const string& compiler) {
       const auto rows = Export(cli, stem + ".o", dir, 3, profile);
       const auto manifest = Json::parse(Read(fs::path(dir) / "manifest.json"));
       Require(manifest.at("profile") == (profile.empty() ? "arm64" : profile), dir);
-      Require(rows.size() == 4, dir);
+      Require(rows.size() == 6, dir);
       std::map<string, string> ids;
       string bodies;
       for (const auto& row : rows) {
-        if (row.at("symbol") == "preserved") {
+        const auto symbol = row.at("symbol").get<string>();
+        const bool conditional = profile.empty() && symbol != "both" && symbol != "preserved";
+        Require(row.contains("conditional_reading") == conditional, row.dump());
+        if (conditional) {
+          const auto& view = row.at("conditional_reading");
+          const auto text = Read(fs::path(dir) / view.at("path").get<string>());
+          Require(view.at("requires_caller_saved_platform_register") == 18 &&
+                  !view.contains("observed_extensions") && !view.at("fragment").get<bool>() &&
+                  !view.at("executable").get<bool>() && !row.contains("source") &&
+                  text.find("Assumes register 18 is caller-saved") != string::npos, row.dump() + text);
+          alternatives.emplace(symbol, text);
+        }
+        if (symbol == "preserved" || (scratch && symbol == "both")) {
           Require(row.at("refused") == "preserved_register_modified", row.dump());
         } else if (scratch) {
           Require(row.contains("source"), row.dump());
           ids.emplace(row.at("symbol").get<string>(), row.at("id").get<string>());
-          bodies += Read(fs::path(dir) / row.at("source").get<string>()) + "\n";
+          const auto body = Read(fs::path(dir) / row.at("source").get<string>());
+          Require(!body.empty() && alternatives.at(symbol).ends_with(body), row.dump());
+          bodies += body + "\n";
         } else if (row.at("symbol") != "caller") {
           Require(row.at("refused") == "platform_register_modified", row.dump());
         } else {

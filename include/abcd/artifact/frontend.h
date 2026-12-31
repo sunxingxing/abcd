@@ -982,6 +982,9 @@ struct RecoveryEvidence {
     bool fragment;
     bool unverified_linkage = false;
     bool inferred_ranges = false;
+    // This reading alone assumes the platform register is caller-saved.
+    // No alternate call proof is exported to the selected ABI.
+    std::optional<unsigned> caller_saved_platform_register{};
     // Belongs to this decode, even when the primary decode failed earlier.
     bool omits_handlers = false;
     // The projection is total on normal paths only if this external

@@ -2677,6 +2677,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (body->fragment) header += "// Partial control flow. Unshown paths remain unknown.\n";
               auto& view = row["conditional_reading"];
               view = {{"path", path}, {"fragment", body->fragment}, {"executable", false}};
+              if (const auto reg = body->caller_saved_platform_register) {
+                view["requires_caller_saved_platform_register"] = *reg;
+                header += "// Assumes register " + std::to_string(*reg) +
+                          " is caller-saved throughout the call chain.\n";
+              }
               DescribeBoundaries(view, body->stops, body->jumps);
               if (body->omits_handlers) {
                 view["exception_boundary"] = exception_boundary();
