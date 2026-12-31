@@ -1056,7 +1056,7 @@ class StackViews {
 // interface. A load denotes the observed result at its original site.
 // Never attribute a read, return type or preservation guarantee to the target.
 std::string ReadingState(const Json& edge, Json& notes, std::span<const artifact::ReadingInput> inputs,
-                         std::uint32_t base_mask, bool external, StackViews& views, std::size_t indentation,
+                         std::uint32_t base_mask, bool declared, StackViews& views, std::size_t indentation,
                          std::string& declarations) {
   using Evaluation = artifact::ReadingInput::Evaluation;
   const auto offset = edge.at("byte_offset").get<std::size_t>();
@@ -1083,9 +1083,9 @@ std::string ReadingState(const Json& edge, Json& notes, std::span<const artifact
   if (first == inputs.end()) return {};
   if (std::find_if(first + 1, inputs.end(), available) == inputs.end()) {
     if (edge.contains("target_register") && edge.at("target_register") == first->reg) return {};
-    // External linkage has no local interface to explain a prepared slot.
-    // Keep the observation even for a single value, without inferring arity.
-    if (!external && !base_value(*first) && !caller_base(*first) &&
+    // Keep single-slot observations for unbound declarations without
+    // transferring an interface from the definition to the request.
+    if (!declared && !base_value(*first) && !caller_base(*first) &&
         first->evaluation != Evaluation::kMemoryRead && first->evaluation != Evaluation::kJoined)
       return {};
   }
@@ -1112,7 +1112,7 @@ std::string ReadingState(const Json& edge, Json& notes, std::span<const artifact
       value["caller_entry_base"] = input.caller_base - 1;
       value["evaluation"] = "entry";
     }
-    if ((external || base_value(input)) && input.evaluation == Evaluation::kStackAddress)
+    if ((declared || base_value(input)) && input.evaluation == Evaluation::kStackAddress)
       value["stack_displacement"] = input.detail.stack_displacement;
     if (base_value(input)) {
       value["callee_base"] = true;
@@ -1287,8 +1287,6 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
       const auto link_symbol = edge.find("link_symbol");
       const bool external = !local && link_symbol != edge.end() &&
           link_symbol->contains("linkage") && link_symbol->at("linkage") == "external";
-      const auto state = ReadingState(edge, notes, inputs, uses.Registers(), external, views,
-                                      site.indentation, declarations);
       const bool observed = caller && !local &&
           (edge.contains("candidate_group") || edge.contains("forwarded_group"));
       const bool named_import = external && link_symbol->contains("name");
@@ -1297,6 +1295,9 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
       // implementation. Keep the transfer and all of its operands opaque.
       const bool named_entry = !local && !external && edge.contains("entry_symbol") &&
                                edge.at("implementation") == "preemptible";
+      const auto state = ReadingState(edge, notes, inputs, uses.Registers(),
+                                      external || named_definition || named_entry,
+                                      views, site.indentation, declarations);
       const auto load = edge.find("target_load");
       if (state.empty() && !uses.Registers() && !observed && !named_import && !named_entry && !named_definition &&
           load == edge.end()) continue;

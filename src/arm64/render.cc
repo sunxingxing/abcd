@@ -4866,7 +4866,7 @@ native::Result Render(const native::StructuredFunction& function) {
         body += ");";
         // A named first hop can be annotated even without visible inputs.
         // Later callers can still supply callback evidence for a register.
-        if (call->imported || call->procedure_definition || (call->preemptible && !call->symbol.empty()) ||
+        if (call->HasUnboundDeclaration() ||
             call->function || call->target_register || origins.output.size() != first_input)
           origins.positions.push_back({
               offset, position, body.size(),

@@ -536,6 +536,75 @@ int main() {
   }
 }
 
+void DeclaredRequestValues(const Tools& tools, bool big) {
+  using floating_guest::Function;
+  const string name = big ? "prepared-be" : "prepared-le";
+  floating_guest::Assemble(name,
+      Function("request", "mov w3,#43\nbl service\nbl service\nret") +
+      Function("replace", "mov x1,#2\nmov x1,x20\nb service") +
+      Function("stack", "add x2,sp,#32\nsub sp,sp,#16\nbl service\nret") +
+      Function("partial", "cbz x6,1f\nmov x0,#3\n1: bl service\nret") +
+      Function("outside", "mov x9,#5\nb service") +
+      Function("service", "add x0,x0,#5\nret"), big);
+  floating_guest::Assemble(name + "-imports",
+      Function("single", "mov w0,#37\nbl first_import\nbl second_import\nret") +
+      Function("replace", "mov x1,#2\nmov x1,x20\nb second_import") +
+      Function("frame", "add x2,sp,#32\nsub sp,sp,#16\nbl first_import\nret") +
+      Function("partial", "cbz x6,1f\nmov x0,#3\n1: bl first_import\nret") +
+      Function("outside", "mov x9,#5\nb first_import"), big);
+  enum class Link { kImport, kStub, kEntry };
+  for (auto link : {Link::kImport, Link::kStub, Link::kEntry}) {
+    const bool imported = link == Link::kImport;
+    const bool through_stub = link == Link::kStub;
+    const string path = name + (imported ? "-imports" : through_stub ? "-plt" : "-entry");
+    std::vector<string> args{"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared",
+                             (imported ? path : name) + ".o", "-o", path};
+    if (link == Link::kEntry) args.push_back("-Bsymbolic");
+    RunChecked(args);
+    const auto rows = Export(tools, path, path + "-out", 3);
+    Require(rows.size() == (imported ? 5 : 6) && (imported || rows.back().contains("scalar_projection")), rows.dump());
+    for (const auto& row : rows) {
+      const auto symbol = row.at("symbol").get<string>();
+      if (symbol == "service") continue;
+      const auto& reading = row.at("reading");
+      const auto& sites = reading.at("calls");
+      const auto& first = sites.front();
+      const auto& edge = row.at("call_summary").at("calls").front();
+      Require(row.contains("refused") && !row.contains("source") && !edge.contains("function") &&
+              edge.contains("link_symbol") == imported &&
+              edge.contains("procedure_definition") == through_stub &&
+              edge.at("implementation") == (link == Link::kEntry ? "preemptible" : "unknown") &&
+              !edge.contains("pre_transfer_values") && !first.contains("entry_interface") &&
+              !first.contains("input_origins"), row.dump());
+      const auto body = Read(std::filesystem::path(path + "-out") / reading.at("path").get<string>());
+      if (symbol == "partial" || symbol == "outside") {
+        Require(!first.contains("pre_transfer_values") && body.find("pre-transfer state only") == string::npos, body);
+        continue;
+      }
+      Require(first.contains("pre_transfer_values") && first.at("pre_transfer_values").size() == 1, body);
+      const auto& value = first.at("pre_transfer_values").front();
+      Require(!value.contains("callee_base") && !value.contains("stack_record"), value.dump());
+      if (symbol == "single") {
+        Require(value.at("register") == 0 && value.at("definition_bits") == 32 &&
+                value.at("expression") == "37u" && sites.size() == 2 &&
+                !sites.back().contains("pre_transfer_values") &&
+                body.find("pre-transfer state only: reg[0]:32=37u") != string::npos, body);
+      } else if (symbol == "request") {
+        Require(value.at("register") == 3 && value.at("definition_bits") == 32 &&
+                value.at("expression") == "43u" && sites.size() == 2 &&
+                !sites.back().contains("pre_transfer_values") &&
+                body.find("pre-transfer state only: reg[3]:32=43u") != string::npos, body);
+      } else if (symbol == "replace") {
+        Require(edge.at("tail") && value.at("register") == 1 && value.at("definition_offset") == 4 &&
+                value.at("expression") == "at(+4, s.x20)", body);
+      } else {
+        Require(symbol == (imported ? "frame" : "stack") && value.at("register") == 2 && value.at("definition_offset") == 0 &&
+                value.at("stack_displacement") == 32 && value.at("expression") == "at(+0, s.sp + 32ull)", body);
+      }
+    }
+  }
+}
+
 void DefinedProcedures(const Tools& tools, bool big) {
   const string name = big ? "defined-be" : "defined-le";
   Write(name + ".S", floating_guest::Function("caller", "bl service\nb service") +
@@ -1354,48 +1423,7 @@ void DynamicImages(const Tools& tools, bool register_call) {
     cursor = text.find('\n', start);
     Require(text.find("declared import \"" + name + "\"", start) < cursor, text);
   }
-  // Inputs are observations of the request, not an inferred prototype.
   using floating_guest::Function;
-  floating_guest::Assemble("requests",
-      Function("single", "mov w0,#37\nbl first_import\nbl second_import\nret") +
-      Function("replace", "mov x1,#2\nmov x1,x20\nb second_import") +
-      Function("frame", "add x2,sp,#32\nsub sp,sp,#16\nbl first_import\nret") +
-      Function("partial", "cbz x6,1f\nmov x0,#3\n1: bl first_import\nret") +
-      Function("outside", "mov x9,#5\nb first_import"));
-  RunChecked({"aarch64-linux-gnu-ld", "-shared", "requests.o", "-o", "requests"});
-  const auto requests = Export(tools, "requests", "requests-out", 3);
-  Require(requests.size() == 5, requests.dump());
-  for (const auto& row : requests) {
-    const auto name = row.at("symbol").get<string>();
-    const auto request = reading("requests-out", row);
-    const auto& sites = row.at("reading").at("calls");
-    const auto& first = sites.front();
-    const auto& summary = row.at("call_summary").at("calls").front();
-    Require(!summary.contains("pre_transfer_values") && !summary.contains("function") &&
-            summary.at("implementation") == "unknown" && !first.contains("entry_interface") &&
-            !first.contains("input_origins") && row.contains("refused"), row.dump());
-    if (name == "partial" || name == "outside") {
-      Require(!first.contains("pre_transfer_values"), request);
-      continue;
-    }
-    Require(first.contains("pre_transfer_values") && first.at("pre_transfer_values").size() == 1,
-            name + ": " + request);
-    const auto& value = first.at("pre_transfer_values").front();
-    Require(!value.contains("callee_base") && !value.contains("stack_record"), value.dump());
-    if (name == "single") {
-      Require(value.at("register") == 0 && value.at("definition_bits") == 32 &&
-              value.at("expression") == "37u" && sites.size() == 2 &&
-              !sites.back().contains("pre_transfer_values") &&
-              request.find("pre-transfer state only: reg[0]:32=37u") != string::npos, request);
-    } else if (name == "replace") {
-      Require(summary.at("tail") && value.at("register") == 1 && value.at("definition_offset") == 4 &&
-              value.at("expression") == "at(+4, s.x20)", request);
-    } else {
-      Require(name == "frame" && value.at("register") == 2 && value.at("definition_offset") == 0 &&
-              value.at("expression") == "at(+0, s.sp + 32ull)" &&
-              value.at("stack_displacement") == 32, request);
-    }
-  }
   // A rebased PC is an image-scoped value, never a literal function index.
   floating_guest::Assemble("addresses",
       Function("forward_address", "mov w1,#37\nadr x0,.+16\nbl first_import\nbl second_import\nret") +
@@ -1551,6 +1579,7 @@ int main(int argc, char** argv) try {
   for (bool big : {false, true}) {
     SectionlessImports(tools, big);
     DefinedProcedures(tools, big);
+    DeclaredRequestValues(tools, big);
     UnsizedProcedures(tools, big);
     EntryMemoryJumps(tools, big);
     ImportedPointerLoads(tools, big);

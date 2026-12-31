@@ -5525,9 +5525,9 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       const auto prepared = written & convention.inputs;
       // A lone full-width copy may carry a base observed by this caller.
       // Only the sealed origin search can establish that identity.
-      // An imported request can have just one prepared ABI slot. Its
-      // declaration nominates a read for display, never a formal parameter.
-      if (!local_inputs && ((request && request->imported) || (prepared & slot_loads) ||
+      // An unbound declaration can explain a single prepared ABI slot.
+      // Its physical definition still needs the same sealed SSA proof.
+      if (!local_inputs && ((request && request->HasUnboundDeclaration()) || (prepared & slot_loads) ||
           std::popcount(prepared) > 1 || (op.register_target && seen_bases && (prepared & full_copies))))
         consumed |= prepared;
     }
