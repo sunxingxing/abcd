@@ -2471,6 +2471,13 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (body->fragment) header += "// Partial control flow. Unshown paths remain unknown.\n";
               auto& view = row["conditional_reading"];
               view = {{"path", path}, {"fragment", body->fragment}, {"executable", false}};
+              if (body->nonreturning_import_offset) {
+                const auto offset = *body->nonreturning_import_offset;
+                header += "// Assumes the imported call at +" + std::to_string(offset) +
+                          " never returns normally. A normal reply violates this assumption.\n";
+                view["requires_no_normal_return"] = {{"byte_offset", offset},
+                                                     {"binding_verified", false}};
+              }
               if (body->unverified_linkage) view["linkage"] = "unverified";
               if (body->inferred_ranges) view["inferred_ranges"] = true;
               if (!body->extensions.empty()) {

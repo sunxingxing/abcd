@@ -2102,8 +2102,15 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
     evidence.reading_jumps.clear();
     return;
   }
-  auto rendered = target_.render({flow.graph, layout, flow.instructions, target_.data_order});
+  // Retain a renderer-owned span only for a single unambiguous range
+  // exit. A taken-edge stop or register jump is a different obligation.
+  artifact::EntryRegion::StopStatement resume_stop;
+  const bool sole_exit = eligible && !prefix && !jumps && !evidence.reading_window &&
+                         evidence.reading_stops.empty();
+  auto rendered = target_.render({flow.graph, layout, flow.instructions, target_.data_order,
+                                  nullptr, nullptr, nullptr, sole_exit ? &resume_stop : nullptr});
   if (auto* source = std::get_if<Source>(&rendered)) {
+    evidence.resume_stop = resume_stop;
     evidence.reading = std::move(source->text);
     evidence.reading_bases = origins.entry_bases;
     evidence.reading_records = std::move(origins.records);

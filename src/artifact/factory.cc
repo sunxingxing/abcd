@@ -16,6 +16,50 @@
 
 namespace abcd::artifact {
 namespace {
+// A version request identifies the assumed ABI, never the actual provider.
+// LSB __stack_chk_fail and the C termination routines have no normal return.
+// Keep this assumption out of the solver, including its transitive contracts.
+bool DeclaresTermination(const UndefinedSymbol& symbol) {
+  if (symbol.weak || symbol.kind != SymbolKind::kFunction || !symbol.version ||
+      symbol.version->weak || symbol.version->dependency != "libc.so" ||
+      symbol.version->name != "LIBC")
+    return false;
+  return symbol.name == "__stack_chk_fail" || symbol.name == "abort" ||
+         symbol.name == "exit" || symbol.name == "_exit" || symbol.name == "_Exit";
+}
+
+void ProjectTerminalImport(const ModuleInfo& module, std::size_t bytes, RecoveryEvidence& evidence) {
+  const auto& summary = evidence.summary;
+  const auto stop = evidence.resume_stop;
+  if (module.incomplete_versions || evidence.conditional_body || !summary.incomplete_continuation ||
+      summary.reading_omits_handlers || summary.reading_environment_boundary ||
+      summary.calls.empty() || bytes < 4 || stop.begin >= stop.end || stop.end > evidence.reading.size())
+    return;
+  const auto& call = summary.calls.back();
+  if (call.tail || call.target_register || call.requires_preservation || !call.imported ||
+      call.offset != bytes - 4 || call.preemptible || call.function)
+    return;
+  const auto* symbol = module.FindUndefined(call.imported->symbol_index);
+  if (!symbol || !DeclaresTermination(*symbol)) return;
+  // Position records describe the original text. Only an edit beyond every
+  // recorded call can preserve those offsets without remapping them.
+  bool witnessed = false;
+  for (const auto& site : evidence.reading_positions) {
+    if (site.end > stop.begin) return;
+    witnessed |= site.call_offset == call.offset;
+  }
+  if (!witnessed) return;
+  auto& view = evidence.conditional_body.emplace();
+  view.fragment = false;
+  view.nonreturning_import_offset = call.offset;
+  view.text = evidence.reading;
+  view.text.replace(stop.begin, stop.end - stop.begin,
+                    "  return s.unexpected_normal_return(" + std::to_string(call.offset) + ");\n");
+  view.calls = summary.calls;
+  view.inputs = evidence.reading_inputs;
+  view.positions = evidence.reading_positions;
+}
+
 template <class Policy, auto DefineFunction, auto DefineChecked, auto DefineReturnView,
           auto DefineOpenReturnObserver, class Linkage>
 class NativeBackend final : public Backend {
@@ -42,6 +86,9 @@ class NativeBackend final : public Backend {
                                          !evidence->reading_stops.empty())) ||
              (index < unbound_.size() && !unbound_[index].code.empty() && unbound_[index].refusal.empty())))
       ReadAlternative(index, *evidence);
+    if (evidence && description_.module && index < image_.functions.size() &&
+        std::holds_alternative<Failure>(result))
+      ProjectTerminalImport(*description_.module, image_.functions[index].code.size(), *evidence);
     return result;
   }
   std::vector<std::size_t> InitialFunctionTable(VirtualAddress base) const override {

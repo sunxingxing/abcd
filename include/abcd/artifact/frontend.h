@@ -939,6 +939,9 @@ struct RecoveryEvidence {
     bool fragment;
     bool unverified_linkage = false;
     bool inferred_ranges = false;
+    // The projection is total on normal paths only if this external
+    // transfer obeys its declared termination contract.
+    std::optional<std::size_t> nonreturning_import_offset{};
     std::vector<ReadingCall> calls{};
     std::vector<ReadingInput> inputs{};
     std::vector<ReadingCallPosition> positions{};
@@ -972,6 +975,7 @@ struct RecoveryEvidence {
   std::string open_body;
   std::vector<ReadingInput> reading_inputs;
   std::vector<ReadingCallPosition> reading_positions;
+  EntryRegion::StopStatement resume_stop{};
   std::vector<ReadingStackWrite> reading_stack_writes;
   // Local normal-path observations, kept out of the callable contract.
   AddressInputs reading_bases{};

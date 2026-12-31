@@ -5891,6 +5891,13 @@ if(BUILD_TESTING)
     target_link_libraries(record_pipeline_test PRIVATE Threads::Threads)
     add_test(NAME record_pipeline_test COMMAND record_pipeline_test)
     set_tests_properties(record_pipeline_test PROPERTIES TIMEOUT 20)
+    find_program(ABCD_NATIVE_CLANG NAMES clang)
+    find_program(ABCD_NATIVE_LLD NAMES ld.lld)
+    if(ABCD_NATIVE_CLANG AND ABCD_NATIVE_LLD AND NOT CMAKE_CROSSCOMPILING)
+      add_test(NAME native_terminal_import_test COMMAND ${Python3_EXECUTABLE}
+        -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/terminal_import.py
+        $<TARGET_FILE:abc_structure> ${ABCD_NATIVE_CLANG} ${ABCD_NATIVE_LLD})
+    endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
       add_test(NAME native_arm64_coverage_test COMMAND ${Python3_EXECUTABLE}
         -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/arm64_coverage_test.py)
