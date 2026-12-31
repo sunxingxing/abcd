@@ -62,6 +62,50 @@ struct NumericExceptionPort {
   analysis::ExceptionEdge original;
 };
 }  // namespace
+// A provisional close binding cannot redirect a lexical store or choose
+// a different environment for a new closure. Check all continuations from
+// the certified arrivals, including subsequent exceptions and back edges.
+// Reads still require source selection or a visible approximation.
+bool ReadOnlyCloseContinuation(const analysis::ExceptionFlow& flow,
+    std::span<const FrameCloseArrival> arrivals,
+    std::span<const analysis::EnvironmentFrameObservation> observations) {
+  using namespace analysis;
+  if (arrivals.empty()) return false;
+  std::vector<bool> reached(flow.nodes.size());
+  std::vector<ExceptionNodeId> pending;
+  const auto visit = [&](ExceptionNodeId target) {
+    if (target.value >= reached.size()) return false;
+    if (!reached[target.value]) {
+      reached[target.value] = true;
+      pending.push_back(target);
+    }
+    return true;
+  };
+  bool failure = false;
+  for (const auto& arrival : arrivals) {
+    if (arrival.source.value >= flow.nodes.size()) return false;
+    const auto& node = flow.nodes[arrival.source.value];
+    if (node.successor_count > node.successors.size() || arrival.successor >= node.successor_count) return false;
+    const auto& edge = node.successors[arrival.successor];
+    if (edge.kind != ExceptionArcKind::kException || !visit(edge.target)) return false;
+    failure |= arrival.kind == FrameCloseArrivalKind::kCloseFailure;
+  }
+  if (!failure) return false;
+  while (!pending.empty()) {
+    const auto& node = flow.nodes[pending.back().value];
+    pending.pop_back();
+    if (node.successor_count > node.successors.size()) return false;
+    for (const auto& edge : std::span(node.successors).first(node.successor_count))
+      if (!visit(edge.target)) return false;
+  }
+  for (const auto& site : observations) {
+    if (site.phase.value >= reached.size()) return false;
+    if (!reached[site.phase.value]) continue;
+    const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&site.operation);
+    if (!cell || cell->kind != EnvironmentFrameAccessKind::kRead) return false;
+  }
+  return true;
+}
 bool IsOmittablePhasedControl(const PhasedControlFailure& failure) {
   const auto* region = std::get_if<ExceptionControlRegionFailure>(&failure.cause);
   if (failure.kind != PhasedMethodError::kControl || !region ||
@@ -1371,8 +1415,19 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                       // A class prepared for capture requirements may not yet have
                       // its creator's module seal. Keep the close partition pending
                       // so the bound family can prove the actual frame selection.
-                      const bool pending_close = check_exact_reads && context.ClassContext() &&
-                          !reads && !failure.frame_close_arrivals.empty();
+                      const auto pending_closure = [&] {
+                        if (!candidate || !context.CreationSite() || context.HasClassCaptureRoot() ||
+                            context.Identity().contract != SourceContract::kLanguageSourceV10 ||
+                            !IsArrowCallable(context.Callable())) return false;
+                        const auto position = context.Position().value;
+                        if (position >= binding->index.methods.size()) return false;
+                        const auto& method = binding->index.methods[position];
+                        return method.offset == context.Target() &&
+                            binding->record.OrdinarySynchronous(binding->file, method.owner_offset) &&
+                            ReadOnlyCloseContinuation(flow, failure.frame_close_arrivals, framed.frames->Observations());
+                      };
+                      const bool pending_close = check_exact_reads && !reads && !failure.frame_close_arrivals.empty() &&
+                          (context.ClassContext() || pending_closure());
                       const bool selected_reads = (check_exact_reads || partial_closure) && reads && !reads->reads.empty();
                       // The terminal proof covers the physical cleanup on every
                       // close failure. Keep it conditional until the final tree

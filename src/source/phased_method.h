@@ -8,6 +8,8 @@
 
 namespace abcd::source {
 struct PrefixCaptureBinding;
+[[nodiscard]] bool ReadOnlyCloseContinuation(const analysis::ExceptionFlow&,
+    std::span<const FrameCloseArrival>, std::span<const analysis::EnvironmentFrameObservation>);
 // A failed close-only projection can admit the ordinary frame for a
 // closure only as a measured slot-range approximation. A depth conflict
 // alone is insufficient, as is capacity evidence for another invocation.

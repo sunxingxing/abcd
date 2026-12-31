@@ -19,6 +19,40 @@ using namespace abcd::source;
 using test::Check;
 
 namespace {
+void CloseContinuation() {
+  using namespace analysis;
+  ExceptionFlow flow;
+  flow.nodes.resize(5);
+  const auto connect = [&](unsigned source, unsigned target, ExceptionArcKind kind) {
+    auto& node = flow.nodes[source];
+    node.successors[node.successor_count++] = {{target}, kind};
+  };
+  connect(0, 1, ExceptionArcKind::kNormal);
+  connect(1, 2, ExceptionArcKind::kException);
+  connect(2, 3, ExceptionArcKind::kNormal);
+  connect(3, 4, ExceptionArcKind::kException);
+  FrameCloseArrival arrival{{7}, FrameCloseArrivalKind::kCloseFailure, {1}, 0};
+  const EnvironmentFrameCellAccess write{EnvironmentFrameAccessKind::kWrite, {}};
+  const EnvironmentFrameCellAccess read{EnvironmentFrameAccessKind::kRead, {}};
+  std::array<EnvironmentFrameObservation, 2> observations{{{{0}, write, {}}, {{4}, read, {}}}};
+  const auto checked = [&] { return ReadOnlyCloseContinuation(flow, {&arrival, 1}, observations); };
+  Check(checked());
+  observations.back().operation = write;
+  Check(!checked());
+  observations.back().operation = EnvironmentFrameObserver::kCreateFunction;
+  Check(!checked());
+  observations.back().operation = read;
+  arrival.kind = FrameCloseArrivalKind::kNonThrowingComparison;
+  Check(!checked());
+  arrival.kind = FrameCloseArrivalKind::kCloseFailure;
+  arrival.successor = 1;
+  Check(!checked());
+  arrival.successor = 0;
+  connect(4, 2, ExceptionArcKind::kTaken);
+  Check(checked());
+  connect(4, 0, ExceptionArcKind::kFallthrough);
+  Check(!checked());
+}
 void MeasuredClosureGap() {
   constexpr auto module = analysis::EntryFrameCoverage::kModuleChain;
   constexpr abc::EntityOffset method{31};
@@ -662,6 +696,7 @@ void RetainFailedFrameRefinement() {
 
 int main() {
   MeasuredClosureGap();
+  CloseContinuation();
   RetainFailedFrameRefinement();
   {
     FunctionTree tree{};
