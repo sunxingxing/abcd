@@ -35,7 +35,8 @@ struct Aapcs64 {
     std::shared_ptr<Saves> slots;
     native::StackDefinitions initialized;
     std::uint64_t dirty = 0;
-    // Volatile GPR -> original protected register plus one, or zero.
+    // GPR -> another protected register's entry value plus one, or zero.
+    // A protected carrier must independently restore its own value.
     // Never substitutes for a stack slot in an unwind description.
     std::array<std::uint8_t, 32> register_saves{};
     // Zero is the plain incoming LR. A proof holds only at the entry SP

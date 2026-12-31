@@ -46,6 +46,14 @@ constexpr FrameCase accepted[]{
     {"register_chain", "mov x9,x24\nmov x24,x1\nmov x10,x9\nmov x9,x0\nmov x24,x10"},
     {"register_join", "mov x8,x20\ncbz x0,1f\nmov x8,x20\n1: mov x20,x1\nmov x20,x8"},
     {"register_link", "mov x11,x30\nmov x30,x0\nmov x30,x11"},
+    {"protected_chain", "mov x8,x22\nmov x22,x19\nmov x19,x1\nmov x19,x22\nmov x22,x8"},
+    {"protected_call", "str x22,[sp,#16]\nmov x22,x19\nmov x19,x0\nbl leaf\nmov x19,x22\nldr x22,[sp,#16]"},
+    {"protected_join", "str x21,[sp,#16]\nmov x21,x24\ncbz x1,1f\nmov x21,x24\n1: mov x24,x0\nmov x24,x21\nldr x21,[sp,#16]"},
+    {"reload_pair", "stp x20,x23,[sp,#16]\nmov x20,x0\nmov x23,x1\nldp x9,x10,[sp,#16]\nmov x23,x10\nmov x20,x9"},
+    {"spill_copy", "mov x9,x25\nstr x9,[sp,#16]\nmov x9,x0\nmov x25,x1\nldr x25,[sp,#16]"},
+    {"spill_pair", "mov x9,x21\nmov x10,x24\nstp x10,x9,[sp,#16]\nbl leaf\nmov x21,x0\nmov x24,x1\nldp x12,x11,[sp,#16]\nmov x21,x11\nmov x24,x12"},
+    {"spill_dirty", "str x22,[sp,#16]\nmov x22,x21\nstr x22,[sp,#24]\nldr x22,[sp,#16]\nmov x21,x0\nldr x21,[sp,#24]"},
+    {"spill_same_low", "mov x9,x25\nstr x25,[sp,#16]\nmov x25,x0\nstrh w9,[sp,#16]\nmov x9,x0\nldr x25,[sp,#16]"},
     {"aligned_mask", "add x8,x29,#15\nand sp,x8,#-16", nullptr, "s.sp = s.x8 & "},
     {"negative_mask", "sub x8,x29,#1\nand sp,x8,#-16\nadd sp,sp,#16", nullptr, "s.sp = s.x8 & "},
     {"xor_low", "add x8,x29,#1\neor sp,x8,#1", nullptr, "s.sp = s.x8 ^ "},
@@ -72,6 +80,17 @@ constexpr FrameCase unsafe_saves[]{
     {"register_narrow", "mov w8,w19\nmov x19,x0\nmov x19,x8", modified},
     {"register_overwrite", "mov x8,x19\nmov w8,w8\nmov x19,x0\nmov x19,x8", modified},
     {"register_call", "mov x8,x19\nbl leaf\nmov x19,x0\nmov x19,x8", modified},
+    {"protected_narrow", "mov x8,x22\nmov x22,x19\nmov w22,w22\nmov x19,x0\nmov x19,x22\nmov x22,x8", modified},
+    {"protected_partial", "mov x8,x22\nmov x22,x19\ncbz x0,1f\nmov x22,x21\n1: mov x19,x0\nmov x19,x22\nmov x22,x8", modified},
+    {"protected_loop", "mov x8,x22\nmov x22,x19\n1: mov x19,x0\nmov x19,x22\nmov x22,x1\ncbnz x0,1b\nmov x22,x8", modified},
+    {"reload_low", "str x25,[sp,#16]\nmov x25,x1\nldr w8,[sp,#16]\nmov x25,x8", "unrestored_register"},
+    {"reload_wrong", "stp x25,x20,[sp,#16]\nmov x25,x1\nldr x8,[sp,#24]\nmov x25,x8", "unrestored_register"},
+    {"reload_stale", "str x25,[sp,#16]\nmov x25,x1\nstrb w0,[sp,#19]\nldr x8,[sp,#16]\nmov x25,x8", modified},
+    {"spill_wrong_low", "mov x9,x25\nstr x25,[sp,#16]\nmov x25,x0\nstrh w9,[sp,#17]\nmov x9,x0\nldr x25,[sp,#16]", modified},
+    {"spill_unused_copy", "mov x9,x25\nstr x25,[sp,#16]\nmov x25,x0\nstrh w9,[sp,#17]\nldr x25,[sp,#16]", "unrestored_register"},
+    {"spill_lost", "mov x9,x25\nbl leaf\nstr x9,[sp,#16]\nmov x25,x1\nldr x25,[sp,#16]", modified},
+    {"spill_partial", "mov x9,x25\nstr w9,[sp,#16]\nmov x9,x0\nmov x25,x1\nldr x25,[sp,#16]", modified},
+    {"spill_inconsistent", "mov x9,x25\ncbz x0,1f\nmov x9,x21\n1: str x9,[sp,#16]\nmov x9,x0\nmov x25,x1\nldr x25,[sp,#16]", modified},
     {"register_pair", "mov x8,x19\nldp x7,x8,[sp]\nmov x19,x0\nmov x19,x8", modified},
     {"register_status", "mov x8,x19\nstxr w8,x1,[x0]\nmov x19,x0\nmov x19,x8", modified},
     {"register_writeback", "mov x8,x19\nldr x1,[x8],#8\nmov x19,x0\nmov x19,x8", modified},
@@ -88,7 +107,10 @@ constexpr FrameCase unsafe_saves[]{
     {"clobbered", "mov x8,sp\nbl leaf\nstr x0,[x8,#16]", modified},
     {"narrowed", "mov x8,sp\nmov w8,w8\nstr x0,[x8,#16]", modified},
     {"status", "mov x8,sp\nadd x9,sp,#16\nstxr w8,x0,[x9]\nstr x1,[x8,#16]", modified},
-    {"pair", "mov x8,sp\nldp x7,x8,[sp]\nstr x1,[x8,#16]", modified},
+    // The pair destroys the frame address in X8 but also copies both
+    // saved registers. The final reload is unproved, so RET must fail.
+    {"pair", "mov x8,sp\nldp x7,x8,[sp]\nstr x1,[x8,#16]", "unrestored_register"},
+    {"pair_lost", "mov x8,sp\nldp x7,x8,[sp]\nmov x7,x0\nstr x1,[x8,#16]", modified},
     {"rebased", "mov x8,sp\nstr x0,[x8,#16]!\nstur x1,[x8,#-16]", modified},
     {"outside", "str x1,[x29,#32]", modified},
     {"below", "stur x1,[x29,#-8]", modified}};
@@ -271,10 +293,13 @@ int main() {
   const auto links = name + "-links";
   Link(links, Function("stale", "mov x8,x30\npaciasp\nmov x30,x8\nret") +
               Function("signed_copy", "paciasp\nmov x8,x30\nmov x30,x0\nmov x30,x8\nret") +
-              Function("plain", "paciasp\nautiasp\nmov x8,x30\nmov x30,x0\nmov x30,x8\nret"), big);
+              Function("plain", "paciasp\nautiasp\nmov x8,x30\nmov x30,x0\nmov x30,x8\nret") +
+              Function("signed_slot", "paciasp\nstr x30,[sp,#-16]!\nldr x8,[sp],#16\nmov x30,x8\nret") +
+              Function("stale_carrier", "mov x8,x19\nmov x19,x30\npaciasp\nmov x30,x19\nmov x19,x8\nret"), big);
   const auto auth = floating_guest::Export(tools, links, links + "-out", 3, "arm64+pauth");
-  Require(auth.size() == 3 && auth.at(0).at("refused") == "link_register_modified" &&
-          auth.at(1).at("refused") == "link_register_modified" && auth.at(2).contains("source"), auth.dump());
+  Require(auth.size() == 5 && auth.at(2).contains("source"), auth.dump());
+  for (unsigned id : {0u, 1u, 3u, 4u})
+    Require(auth.at(id).at("refused") == "link_register_modified", auth.at(id).dump());
 }
 
 void MaskedStack(const Tools& tools, bool big) {
@@ -285,6 +310,49 @@ void MaskedStack(const Tools& tools, bool big) {
   Require(rows.size() == 1, rows.dump());
   auto host = CompareFrame(tools, big, name, state + floating_guest::Source(folder, rows.at(0)) + check);
   Require(host == Snapshot{-16, -16, 0, 15}, name + " host=" + Json(host).dump());
+}
+
+void ProtectedLink(const Tools& tools, bool big, bool through_copy) {
+  const string name = string(big ? "protected-link-be" : "protected-link-le") + (through_copy ? "-copy" : "");
+  const auto folder = name + "-out";
+  string start = entry;
+  start.insert(start.find("bl probe"), "mov x23,#13\nlsl x23,x23,#44\n");
+  const string save = through_copy
+      ? "mov x10,x23\nstr x10,[sp,#-16]!\nmov x23,x30\nstrh w10,[sp,#" +
+            std::to_string(big ? 6 : 0) + "]\nmov x10,xzr\n"
+      : "str x23,[sp,#-16]!\nmov x23,x30\n";
+  Link(name, start + Function("helper", "add x0,x0,#7\nmov x8,#0\nret") +
+      Function("probe", save + "mov x0,#5\nbl helper\n"
+                        "mov x30,x23\nldr x8,[sp],#16\nmov x23,x8\nmov x1,x23\n"
+                        "mov x2,x0\nmov x3,x8\nret"), big);
+  const auto rows = floating_guest::Export(tools, name, folder, 0);
+  Require(rows.size() == 2 && rows[1].at("symbol") == "probe", rows.dump());
+  const auto runtime = cli_fixture::Read(fs::path(tools.include).parent_path() / "tests/native/memory_state.inc");
+  const auto host = CompareFrame(tools, big, name, runtime + "\n" +
+      floating_guest::Source(folder, rows[0]) + "\n" + floating_guest::Source(folder, rows[1]) +
+      "\nconstexpr int accesses = " + (through_copy ? "3" : "2") + R"cpp(;
+int main() {
+  for (int fault = 0; fault <= accesses; ++fault) {
+    RegisterState s;
+    s.x23 = 13ull << 44;
+    const auto before = s;
+    s.fault = fault;
+    try { function_1(s); }
+    catch (int error) {
+      if (error != 1 || fault == accesses || s.accesses != unsigned(fault + 1) ||
+          s.x23 != (fault ? before.x30 : before.x23) ||
+          s.sp != (fault ? before.sp - 16 : before.sp) || s.x30 != before.x30) return 1;
+      continue;
+    }
+    if (fault != accesses || s.sp != before.sp || s.x23 != before.x23 ||
+        s.x30 != before.x30 || s.accesses != accesses) return 2;
+    u64 values[]{s.x0, s.x1, s.x2, s.x3};
+    return std::fwrite(values, 8, 4, stdout) != 4;
+  }
+  return 3;
+}
+)cpp");
+  Require(host == Snapshot{12, 13ll << 44, 12, 13ll << 44}, name + Json(host).dump());
 }
 
 void SpilledTarget(const Tools& tools, bool big) {
@@ -343,11 +411,13 @@ int main(int argc, char** argv) try {
   cli_fixture::Workspace workspace;
   FrameAliases(tools);
   RegisterSaves(tools, false);
+  for (bool copy : {false, true}) ProtectedLink(tools, false, copy);
   MaskedStack(tools, false);
   SpilledTarget(tools, false);
   if (cli_fixture::Available("qemu-aarch64_be") || !tools.evidence.empty()) {
     MaskedStack(tools, true);
     RegisterSaves(tools, true);
+    for (bool copy : {false, true}) ProtectedLink(tools, true, copy);
     SpilledTarget(tools, true);
   }
   return 0;

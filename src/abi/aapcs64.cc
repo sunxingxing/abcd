@@ -536,23 +536,40 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     return data_id(i ? (op.dst + i) % 32 : op.dst);
   };
   const unsigned count = structure || op.AtomicBlock() ? op.register_count : 1;
+  // A dirty carrier can still hold a different register's entry value.
+  // Never attribute the carrier's own identity to that value.
+  using Origin = State::Saves::Origin;
+  const auto entry_origin = [&](unsigned id) -> std::optional<Origin> {
+    if (protected_id(id) && !(state.dirty & (std::uint64_t{1} << id)))
+      return Origin{id, id == roles.link ? state.link_origin : 0};
+    if (id < 32 && state.register_saves[id])
+      return Origin{state.register_saves[id] - 1u, 0};
+    return {};
+  };
   // Capture the source before killing the destination. Signed links require
   // their own modifier proof and remain confined to the stack-save path.
   std::uint8_t copied = 0;
   if (op.GeneralData() && op.left_view == native::RegisterView::kGeneral &&
       op.bits == 64 && op.RegisterMove(roles.zero) && !op.left_extension.width &&
       op.right < roles.size && op.right != roles.zero) {
-    if (!protected_id(op.right)) {
-      copied = state.register_saves[op.right];
-    } else if (!(state.dirty & (std::uint64_t{1} << op.right)) &&
-               (op.right != roles.link || !state.link_origin)) {
-      copied = op.right + 1;
-    }
+    if (auto source = entry_origin(op.right); source && !source->link)
+      copied = source->id + 1;
   }
   auto write = [&](unsigned id, Offset from, bool reload) -> std::string_view {
+    const Origin* saved = nullptr;
+    if (reload && full && state.slots) {
+      const auto it = state.slots->origins.find(from);
+      if (it != state.slots->origins.end()) saved = &it->second;
+    }
+    // Each result of a pair has its own source. An indirect restore
+    // must not turn a vector half, signed link or cleanup object into
+    // an ordinary entry GPR. Capture before post-index slot release.
+    auto origin = id == op.dst ? copied : std::uint8_t{0};
+    if (saved && id < 32 && saved->id < 32 && protected_id(saved->id) && !saved->link)
+      origin = saved->id + 1;
     if (id < 32) {
       state.entry_inputs &= ~(std::uint32_t{1} << id);
-      state.register_saves[id] = id == op.dst && id != roles.zero && !protected_id(id) ? copied : 0;
+      state.register_saves[id] = id != roles.zero && origin != id + 1 ? origin : 0;
     }
     if (id == roles.platform && roles.ReservesPlatform()) return "platform_register_modified";
     if (!protected_id(id)) return {};
@@ -561,18 +578,10 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     // may substitute its old local for the value actually reloaded.
     if (preserved_writes && id < 32 && id != roles.link)
       *preserved_writes |= static_cast<std::uint32_t>(bit);
-    if (copied == id + 1 && id == op.dst) {
+    if (origin == id + 1 || (saved && saved->id == id)) {
       state.dirty &= ~bit;
-      if (id == roles.link) state.link_origin = 0;
+      if (id == roles.link) state.link_origin = saved ? saved->link : 0;
       return {};
-    }
-    if (reload && full && state.slots) {
-      const auto it = state.slots->origins.find(from);
-      if (it != state.slots->origins.end() && it->second.id == id) {
-        state.dirty &= ~bit;
-        if (id == roles.link) state.link_origin = it->second.link;
-        return {};
-      }
     }
     if (id == roles.link) state.link_origin = 0;
     // A dirty register can reach a fault without crossing an ABI exit.
@@ -606,7 +615,11 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
           state.slots->origins.rbegin()->first > -8)))
       return "invalid_call_frame";
     state.entry_inputs = 0;  // X0-X7 are caller-saved.
-    state.register_saves = {};
+    // The same normal-return convention that preserves clean registers
+    // preserves the current contents of dirty callee-saved registers.
+    // LR is overwritten by the call. Cleanup starts with no copies.
+    for (unsigned i = 0; i < state.register_saves.size(); ++i)
+      if (i < roles.first_preserved || i > roles.last_preserved) state.register_saves[i] = 0;
     // No successor consumes a restored link on this path. The machine
     // operation still publishes the new link before entering the callee.
     if (!completion.MayReturnNormally()) return {};
@@ -631,9 +644,8 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
       const unsigned low = data_order == artifact::ByteOrder::kBig ? 8 - bytes : 0;
       const auto intersect = [&](unsigned id, Offset at) {
         const auto base = at & ~Offset{7};
-        if (at - base != low || !protected_id(id) ||
-            (state.dirty & (std::uint64_t{1} << id)) ||
-            !state.Matches(base, id, id == roles.link ? state.link_origin : 0))
+        const auto source = entry_origin(id);
+        if (at - base != low || !source || !state.Matches(base, source->id, source->link))
           state.Invalidate(at, at + bytes);
       };
       intersect(op.dst, slot);
@@ -641,13 +653,12 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     } else {
       state.Invalidate(location.start, location.end);
       const auto save = [&](unsigned id, Offset at) {
-        if (full && at < 0 && protected_id(id) &&
-            !(state.dirty & (std::uint64_t{1} << id))) {
-          auto& slots = state.Edit();
-          slots.origins.emplace(at, State::Saves::Origin{
-              id, id == roles.link ? state.link_origin : 0});
-          ++slots.counts[id];
-        }
+        if (!full || at >= 0) return;
+        const auto source = entry_origin(id);
+        if (!source) return;
+        auto& slots = state.Edit();
+        slots.origins.emplace(at, *source);
+        ++slots.counts[source->id];
       };
       // Neither a computed value nor a conditional write establishes a save.
       if (!transfer.atomic_update && !transfer.conditional && !transfer.guarded_stack) {
