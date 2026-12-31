@@ -407,6 +407,21 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     result.owners = std::move(member_projection.owners);
     result.prototypes = std::move(member_projection.prototypes);
     result.key_evaluations = std::move(member_projection.key_evaluations);
+    // No use, or (phased graphs) only dead pure register copies of it.
+    const auto unobserved = [&](ValueId value) {
+      for (std::size_t hops = 0; hops <= graph.ops.size(); ++hops) {
+        const auto first = graph.values[value.value].first_use;
+        if (!first) return true;
+        const auto& use = graph.uses[first->value];
+        const auto* copy_id = std::get_if<OpId>(&use.owner);
+        if (graph.phases.empty() || use.next || !copy_id) return false;
+        const auto& copy = graph.ops[copy_id->value];
+        if (copy.life != ValueLife::kLive || !std::holds_alternative<ValueCopy>(copy.operation) ||
+            !CanErasePureOp(copy) || !copy.result) return false;
+        value = *copy.result;
+      }
+      return false;
+    };
     const auto finish = [&](const EffectOrder* effects = nullptr) {
       if (!prototype_reads.empty()) {
         auto discovered = FindClassPrototypeReads(graph);
@@ -437,7 +452,7 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
           while (next < candidates.reads.size() && candidates.reads[next].read < site.read) { ++next; }
           require(next < candidates.reads.size() && candidates.reads[next] == site); ++next;
           const auto& read = graph.ops[site.read.value];
-          if (graph.values[read.result->value].first_use) continue;
+          if (!unobserved(*read.result)) continue;
           auto& owner = result.owners[site.read.value];
           if (owner) { require(*owner == site.creation); continue; }
           owner = site.creation; result.prototypes.push_back(site.read);
@@ -589,21 +604,6 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
         require(HasOrderedEffect(op), Error::kFlow); effects[id.value] = call.creation;
       };
       project(call.method); project(call.call);
-      // No use, or (phased graphs) only dead pure register copies of it.
-      const auto unobserved = [&](ValueId value) {
-        for (std::size_t hops = 0; hops <= graph.ops.size(); ++hops) {
-          const auto first = graph.values[value.value].first_use;
-          if (!first) return true;
-          const auto& use = graph.uses[first->value];
-          const auto* copy_id = std::get_if<OpId>(&use.owner);
-          if (graph.phases.empty() || use.next || !copy_id) return false;
-          const auto& copy = graph.ops[copy_id->value];
-          if (copy.life != ValueLife::kLive || !std::holds_alternative<ValueCopy>(copy.operation) ||
-              !CanErasePureOp(copy) || !copy.result) return false;
-          value = *copy.result;
-        }
-        return false;
-      };
       // Observers of the class value, through pure register copies (phased
       // graphs keep them; normal graphs have none). A copy is no observation;
       // its own uses are. Each copy has one operand, so each use is seen once.
