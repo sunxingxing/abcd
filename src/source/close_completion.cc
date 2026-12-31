@@ -24,8 +24,35 @@ bool CloseReturnRoots::Stable(const RegisterValue& root) {
   if (std::holds_alternative<MethodEntry>(origin)) return true;
   const auto* phi = std::get_if<PhiValue>(&origin);
   if (!phi) return false;
+  return Acyclic(phi->block.value);
+}
+bool CloseReturnRoots::StableAt(ValueId root, ExceptionNodeId entry,
+    const DominatorTree& dom) {
+  if (root.value >= values_.size()) return false;
+  if (Stable(values_[root.value])) return true;
+  const auto* write = std::get_if<InstructionValue>(&values_[root.value].origin);
+  if (!write || write->instruction.value >= flow_.nodes.size() ||
+      flow_.nodes[write->instruction.value].phase != ExceptionPhase::kCommit ||
+      entry.value >= dom.nodes.size() || !dom.Dominates({write->instruction.value}, {entry.value}) ||
+      !Acyclic(entry.value)) return false;
+  if (Acyclic(write->instruction.value)) return true;
+  // The definition dominates this one-shot entry, so it cannot run again
+  // after entry. A copy from an older evaluation would have to cross a
+  // backedge in the same identity class, through a loop-carried SSA phi.
+  // Index such merges only on the first return with a cyclic producer.
+  if (carried_.empty()) {
+    if (!ids_ || ids_->canonical.size() != values_.size()) return false;
+    carried_.resize(values_.size());
+    for (std::size_t i = 0; i < values_.size(); ++i) {
+      const auto* phi = std::get_if<PhiValue>(&values_[i].origin);
+      if (phi && !Acyclic(phi->block.value)) carried_[ids_->canonical[i].value] = true;
+    }
+  }
+  return !carried_[root.value];
+}
+bool CloseReturnRoots::Acyclic(std::uint32_t node) {
   // Use every edge of the original exceptional SSA flow. A loop elsewhere
-  // can carry copies of this phi without ever selecting a new input.
+  // can carry a copy without re-evaluating the definition.
   if (!cyclic_) {
     auto cycles = AnalyzeFlowCycles(flow_);
     if (const auto* error = std::get_if<TreeStructureError>(&cycles))
@@ -33,7 +60,7 @@ bool CloseReturnRoots::Stable(const RegisterValue& root) {
           CloseCompletionError::kResourceLimit : CloseCompletionError::kInput};
     cyclic_ = std::move(std::get<FlowCycles>(cycles).cyclic);
   }
-  return phi->block.value < cyclic_->size() && !(*cyclic_)[phi->block.value];
+  return node < cyclic_->size() && !(*cyclic_)[node];
 }
 namespace {
 struct Checks {
@@ -662,7 +689,7 @@ class Proof {
       const auto root=Identity(ValueId{earlier->value});
       if(Identity(ValueId{returned->value})!=root ||
           !g_.values[root.value].domain.IsLanguage() ||
-          !return_roots_.Stable(in_.ssa.Values()[root.value]))continue;
+          !return_roots_.StableAt(root,close.entries[exit.entry].entry.edge.source,body_dom_))continue;
       exit.pending.payload=incoming.payload;
       changed=true;
     }
@@ -789,7 +816,7 @@ class Proof {
   std::pmr::vector<Calls> calls_;
   std::pmr::vector<std::uint32_t> pred_offsets_;
   std::pmr::vector<CompletionEdge> preds_;
-  CloseReturnRoots return_roots_{in_.flow};
+  CloseReturnRoots return_roots_{in_.flow,in_.ssa.Values(),ids_};
   std::pmr::vector<std::uint32_t> marks_;
   std::pmr::vector<CloseBodyPort> body_ports_;
   std::pmr::vector<CloseCatchExit> catch_exits_{&q_.memory};

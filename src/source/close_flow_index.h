@@ -16,10 +16,18 @@ class CloseReturnRoots {
  public:
   explicit CloseReturnRoots(const analysis::ExceptionFlow& flow) : flow_(flow) {}
   [[nodiscard]] bool Stable(const analysis::RegisterValue& root);
+  CloseReturnRoots(const analysis::ExceptionFlow& flow, std::span<const analysis::RegisterValue> values,
+      const analysis::ValueIdentities& ids) : flow_(flow), values_(values), ids_(&ids) {}
+  [[nodiscard]] bool StableAt(analysis::ValueId root, analysis::ExceptionNodeId entry,
+      const analysis::DominatorTree& dom);
 
  private:
   const analysis::ExceptionFlow& flow_;
   std::optional<std::vector<std::uint8_t>> cyclic_;
+  std::span<const analysis::RegisterValue> values_;
+  const analysis::ValueIdentities* ids_ = nullptr;
+  std::vector<bool> carried_;
+  bool Acyclic(std::uint32_t node);
 };
 
 // A single synchronous handoff from entry discovery to completion. Each
