@@ -6,8 +6,13 @@
 #include "function_input.h"
 #include "abcd/source/record_module_context.h"
 #include "abcd/abc/method_target.h"
+namespace abcd::analysis { struct ExceptionFlow; class ExceptionSsa; }
 namespace abcd::source {
 class FilePhasedFunction;
+// Borrow the original flow and its SSA. Indexed by instruction, for local
+// observations only, never module publication.
+[[nodiscard]] std::vector<bool> PrivatePhaseReads(
+    const analysis::ExceptionFlow&, const analysis::ExceptionSsa&);
 enum class ModulePrefixError { kResourceLimit, kWorkLimit, kRead, kChanged };
 // OpenHarmony-v7.0-Release RuntimeDefinefunc does not invoke the new body.
 // For a qualified module entry, its Sendable branch clones import binding

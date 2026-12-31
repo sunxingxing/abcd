@@ -38,20 +38,45 @@ bool PrivateInitializationPrefix(const analysis::SemanticMethod& method,
       if (target <= b || target > init->block.value) return false;
     }
   }
-  const auto external_receiver = [&](InstructionId site) {
-    for (;;) {
-      const auto reads = method.ssa.Reads(site);
-      if (reads.size() != 1) return false;
-      const auto value = method.ssa.ValueAt(reads.front().value.value);
-      if (std::holds_alternative<MethodEntry>(value.origin)) return true;
-      const auto* source = std::get_if<InstructionValue>(&value.origin);
-      if (!source || source->instruction >= site) return false;
-      site = source->instruction;
-      const auto& producer = method.instructions[site.value].operation;
-      if (std::holds_alternative<GlobalObjectLoad>(producer)) return true;
+  // On the forward-only prefix, a getter or call cannot receive an object
+  // created with this lexical environment. Follow all copies and phi arms
+  // once, including callee and arguments. A previously checked getter
+  // can only return an external value: no earlier operation published a
+  // closure or wrote to foreign storage. Local cell loads remain unknown.
+  std::vector<bool> checked;
+  std::vector<SsaValueId> pending;
+  const auto external_inputs = [&](InstructionId site) {
+    const auto reads = method.ssa.Reads(site);
+    if (reads.empty()) return false;
+    if (checked.empty()) checked.resize(method.ssa.ValueCount());
+    for (const auto& read : reads) pending.push_back(read.value);
+    while (!pending.empty()) {
+      const auto id = pending.back();
+      pending.pop_back();
+      if (checked[id.value]) continue;
+      checked[id.value] = true;
+      const auto& value = method.ssa.ValueAt(id.value);
+      if (std::holds_alternative<MethodEntry>(value.origin)) continue;
+      if (std::holds_alternative<PhiValue>(value.origin)) {
+        const auto inputs = method.ssa.Inputs(id);
+        if (inputs.empty()) return false;
+        for (const auto& input : inputs) pending.push_back(input.value);
+        continue;
+      }
+      const auto* definition = std::get_if<InstructionValue>(&value.origin);
+      if (!definition || definition->instruction >= site) return false;
+      const auto from = definition->instruction;
+      const auto& producer = method.instructions[from.value].operation;
+      if (const auto* load = std::get_if<LexicalLoad>(&producer); load && load->address.depth.value) continue;
+      if (std::holds_alternative<GlobalObjectLoad>(producer) ||
+          std::holds_alternative<GlobalAccess>(producer) ||
+          std::holds_alternative<EmptyObjectCreation>(producer) ||
+          std::holds_alternative<NamedRead>(producer)) continue;
       const auto* move = std::get_if<ScalarAssignment>(&producer);
       if (!move || !std::holds_alternative<ScalarValue>(move->expression)) return false;
+      for (const auto& source : method.ssa.Reads(from)) pending.push_back(source.value);
     }
+    return true;
   };
   for (std::uint32_t i = 1; i < init->store.value; ++i) {
     const auto& instruction = method.instructions[i];
@@ -60,9 +85,15 @@ bool PrivateInitializationPrefix(const analysis::SemanticMethod& method,
       if (write->address.depth.value != 0) return false;
     } else if (const auto* function = std::get_if<FunctionCreation>(&op)) {
       if (function->kind != CreationKind::kFunction) return false;
-    } else if (std::holds_alternative<NamedRead>(op)) {
-      if (!external_receiver({i})) return false;
-    } else if (!std::holds_alternative<GlobalObjectLoad>(op) &&
+    } else if (std::holds_alternative<NamedRead>(op) || std::holds_alternative<ConstructorCall>(op) ||
+               std::holds_alternative<OrdinaryCall>(op)) {
+      if (!external_inputs({i})) return false;
+    } else if (const auto* global = std::get_if<GlobalAccess>(&op)) {
+      if (global->operation != GlobalOp::kReadName && global->operation != GlobalOp::kReadVar) return false;
+    } else if (!std::holds_alternative<EmptyObjectCreation>(op) &&
+               !std::holds_alternative<StringLoad>(op) &&
+               !std::holds_alternative<LexicalLoad>(op) &&
+               !std::holds_alternative<GlobalObjectLoad>(op) &&
                !std::holds_alternative<BranchOperation>(op) && !std::holds_alternative<JumpOperation>(op) &&
                !(std::holds_alternative<ScalarAssignment>(op) &&
                  instruction.effects.normal == LanguageEffect::kNone &&
