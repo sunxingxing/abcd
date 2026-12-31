@@ -8,7 +8,8 @@
 
 namespace abcd::analysis {
 // Requires a freshly decoded method. Retain PCs, site indices, register state
-// and all live operations when normalizing jumps over unsupported branches.
+// and all live operations when normalizing jumps over unsupported branches
+// or isolated unreachable loops.
 void ProjectSkippedBranches(abc::MethodBody& body);
 }  // namespace abcd::analysis
 #endif

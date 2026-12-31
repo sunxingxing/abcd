@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "abcd/analysis/semantic_ir.h"
+#include "abcd/analysis/environment_flow.h"
 #include "abcd/analysis/isa_catalog.h"
 #include <array>
 #include <cstdlib>
@@ -16,6 +17,48 @@ using Op = abc::Opcode;
 using test::Check;
 constexpr auto Byte(Op opcode) { return static_cast<std::uint8_t>(opcode); }
 constexpr auto kUnsupported = Byte(Op::kJSTRICTEQNULL_IMM8);
+void CheckSkippedLoop() {
+  const auto environment = [](const abc::MethodBody& body) {
+    const auto result = analysis::BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, 4);
+    const auto* method = std::get_if<analysis::SemanticMethod>(&result);
+    Check(method != nullptr);
+    return analysis::AnalyzeEnvironments(body, method->flow, 4);
+  };
+  // The impossible fallthrough creates a lexical frame on the backedge.
+  const auto loop = [](std::uint8_t value, Op entry = Op::kNEWLEXENV_IMM8) {
+    return test::Body({Byte(Op::kLDAI_IMM32), value, 0, 0, 0, Byte(Op::kJEQZ_IMM8), 6,
+                       Byte(entry), 1, Byte(Op::kJNEZ_IMM8), 0xfe, Byte(Op::kRETURN)});
+  };
+  auto body = loop(0);
+  Check(std::holds_alternative<analysis::EnvironmentFlowFailure>(environment(body)));
+  analysis::ProjectSkippedBranches(body);
+  const auto& code = body.instructions;
+  Check(code[0].decoded.opcode == Op::kLDAI_IMM32 && code[1].decoded.opcode == Op::kJEQZ_IMM8);
+  Check(code[1].branch_target == abc::CodeOffset{11} && code[1].decoded.branch_delta == 6);
+  Check(code[2].decoded.opcode == Op::kNOP && code[3].decoded.opcode == Op::kNOP);
+  Check(!code[3].branch_target && code[4].decoded.opcode == Op::kRETURN);
+  Check(std::holds_alternative<analysis::EnvironmentFlow>(environment(body)));
+
+  const auto unchanged = [](abc::MethodBody input) {
+    analysis::ProjectSkippedBranches(input);
+    Check(input.instructions[3].decoded.opcode == Op::kJNEZ_IMM8);
+    Check(input.instructions[3].branch_target == abc::CodeOffset{7});
+  };
+  unchanged(loop(1));
+  unchanged(loop(0, Op::kSUSPENDGENERATOR_V8));
+  auto caught = loop(0);
+  caught.handlers.push_back({{}, {11}, 1});
+  unchanged(caught);
+  for (const std::uint8_t delta : {0xfa, 0xfc}) {
+    // The suffix can reenter at the guard (without its load) or in the loop.
+    unchanged(test::Body({Byte(Op::kLDAI_IMM32), 0, 0, 0, 0, Byte(Op::kJEQZ_IMM8), 6,
+                          Byte(Op::kNEWLEXENV_IMM8), 1, Byte(Op::kJNEZ_IMM8), 0xfe,
+                          Byte(Op::kJNEZ_IMM8), delta, Byte(Op::kRETURN)}));
+  }
+  unchanged(test::Body({Byte(Op::kLDAI_IMM32), 0, 0, 0, 0, Byte(Op::kJEQZ_IMM8), 6,
+                        Byte(Op::kNEWLEXENV_IMM8), 1, Byte(Op::kJNEZ_IMM8), 0xfe,
+                        Byte(Op::kRESUMEGENERATOR), Byte(Op::kRETURN)}));
+}
 
 void CheckSkippedBranches() {
   const auto lift = [](const abc::MethodBody& body) {
@@ -70,10 +113,21 @@ void CheckSkippedBranches() {
 }  // namespace
 int main() {
   CheckSkippedBranches();
+  CheckSkippedLoop();
   using namespace abcd;
   static_assert(static_cast<unsigned>(analysis::SemanticError::kResourceLimit) == 6);
   static_assert(static_cast<unsigned>(analysis::SemanticError::kNonExecutableInstruction) == 7);
   for (const auto n : {200,201,400,800}) {
+    std::vector<std::uint8_t> loops;
+    for (int i = 0; i < n; ++i)
+      loops.insert(loops.end(), {Byte(Op::kJMP_IMM8), 5, Byte(Op::kLDTRUE), Byte(Op::kJEQZ_IMM8), 0xff});
+    loops.push_back(Byte(Op::kRETURNUNDEFINED));
+    auto skipped = test::Body(loops);
+    analysis::ProjectSkippedBranches(skipped);
+    for (int i = 0; i < n; ++i) {
+      Check(skipped.instructions[3 * i].decoded.opcode == Op::kJMP_IMM8);
+      Check(skipped.instructions[3 * i + 2].decoded.opcode == Op::kNOP);
+    }
     std::vector<std::uint8_t> islands;
     for (int i = 0; i < n; ++i)
       islands.insert(islands.end(), {Byte(Op::kJMP_IMM8), 4, kUnsupported, 0});

@@ -69,7 +69,14 @@ class FlowReadVersions {
             (*definition->copy == binding || (!cyclic.empty() &&
               !flow.bindings[definition->copy->value].MayBeChangedByUserCode())) &&
             !flow.bindings[binding.value].MayBeChangedByUserCode();
-        if (flow.TransferBinding(binding, arc) != FlowUnitTransfer::kPreserved ||
+        const auto& event = flow.events[arc.from.value];
+        // A binding visible outside this frame can change without a local write.
+        const bool exposed = flow.bindings[binding.value].MayBeChangedByUserCode() &&
+            (arc.completion != FlowCompletion::kNormal || event.kind == FlowEventKind::kSuspend ||
+             event.kind == FlowEventKind::kConcurrentNotification || event.MayInvokeUserCode(arc.completion) ||
+             (event.effects && (ObservesCurrentEnvironment(event.effects->normal) ||
+                 HasLanguageEffect(event.effects->normal, LanguageEffect::kConcurrentNotification))));
+        if (exposed || flow.TransferBinding(binding, arc) != FlowUnitTransfer::kPreserved ||
             (writes && !copy)) {
           root = true;
           continue;
