@@ -539,6 +539,29 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       return analyzed;
     };
     auto analyzed = build_phases(true, true);
+    if (const auto* failed = std::get_if<PhasedInputFailure>(&analyzed);
+        failed && failed->cause.kind == analysis::ExceptionInputError::kInternalValue &&
+        context.Callable() == CallableKind::kMethod && !context.Concurrent() &&
+        context.ModuleDomain() == analysis::ModuleDomain::kOrdinary &&
+        identity.contract == SourceContract::kLanguageSourceV10 &&
+        kSourceResourceFailures == ResourceFailureScope::kExcluded && lookup &&
+        !original && !private_class && !private_creator && private_fields.empty() &&
+        !sendable_slots && !concurrent_projection && source_pcs.empty() && patterns.empty()) {
+      auto trial = body;
+      if (ProjectInitialSnapshot(trial, frame, failed->cause.pc)) {
+        (void)SplitSharedCatchEntries(trial);
+        const auto previous = lexical_allocations;
+        std::swap(body, trial);
+        auto retry = build_phases(true, true);
+        if (std::holds_alternative<PhasedBody>(retry)) {
+          original.emplace(std::move(trial));
+          analyzed = std::move(retry);
+        } else {
+          std::swap(body, trial);
+          lexical_allocations = previous;
+        }
+      }
+    }
     // Retain the original graph refusal unless an ordinary method can be
     // completely rebuilt. A frame-local proof alone cannot discharge reads
     // and writes through closures created in previous iterations.

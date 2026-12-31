@@ -24,8 +24,9 @@ bool SplitSharedCatchEntries(abc::MethodBody& body) {
   if (end > UINT32_MAX || count > (UINT32_MAX - end) / width ||
       count > code.max_size() - code.size()) return false;
 
-  // A normal arm loads its own value and falls through to the same store
-  // that consumes the caught accumulator. Keep both instructions in place.
+  // Normal entry supplies its own accumulator. The common instruction
+  // either saves that payload or overwrites it without reading it. Keep
+  // the instruction itself and all its effects at the original location.
   const auto at = [&](abc::CodeOffset pc) {
     return std::ranges::lower_bound(code, pc, {}, &abc::BodyInstruction::offset);
   };
@@ -46,7 +47,9 @@ bool SplitSharedCatchEntries(abc::MethodBody& body) {
         (finish == code.end() ? limit != end : finish->offset.value != limit)) return false;
     const auto store = at(handler.offset);
     if (store == code.end() || store == code.begin() || store->offset != handler.offset ||
-        store->decoded.opcode != Op::kSTA_V8 || (store - 1)->decoded.opcode != Op::kLDA_V8) return false;
+        (store - 1)->decoded.opcode != Op::kLDA_V8) return false;
+    const auto& op = store->decoded;
+    if (op.opcode != Op::kSTA_V8 && (!op.accumulator_write || op.accumulator_read)) return false;
     arms.push_back((store - 1)->offset);
     ranges.push_back({region.offset, {static_cast<std::uint32_t>(limit)}});
   }

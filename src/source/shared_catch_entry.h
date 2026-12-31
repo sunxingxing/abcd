@@ -7,7 +7,7 @@
 #include "abcd/abc/method_body.h"
 
 namespace abcd::source {
-// After the V10 repeated receiver frame proof only. The caller retains the
+// After a V10 initial dispatch proof only. The caller retains the
 // original decoded body and runs all phase proofs on the projected body.
 // False leaves the working body unchanged.
 [[nodiscard]] bool SplitSharedCatchEntries(abc::MethodBody& body);
