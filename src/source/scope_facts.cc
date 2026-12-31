@@ -47,8 +47,20 @@ std::optional<analysis::InstructionId> PrivateInitializationPrefix(const analysi
     analysis::InstructionId creation, analysis::InstructionId allocation,
     const MethodConstants* constants = nullptr) {
   using namespace analysis;
-  if (allocation.value != 0 || locals.block_entries.empty() || method.instructions.empty() ||
-      !std::holds_alternative<PushEnvironment>(method.instructions.front().operation)) return {};
+  // A literal default may be cached in a register before the environment
+  // is pushed. Admit only nonthrowing scalar moves in the entry block.
+  if (locals.block_entries.empty() || method.flow.blocks.empty() || allocation >= creation ||
+      allocation.value >= method.instructions.size() ||
+      allocation.value >= method.flow.blocks.front().instruction_count ||
+      !std::holds_alternative<PushEnvironment>(method.instructions[allocation.value].operation)) return {};
+  for (std::uint32_t i = 0; i < allocation.value; ++i) {
+    const auto& instruction = method.instructions[i];
+    const auto* move = std::get_if<ScalarAssignment>(&instruction.operation);
+    if (!move || !std::holds_alternative<ScalarValue>(move->expression) ||
+        instruction.effects.normal != LanguageEffect::kNone ||
+        instruction.effects.before_throw != LanguageEffect::kNone ||
+        instruction.effects.exceptional != ExceptionalCompletion::kImpossible) return {};
+  }
   const auto init = std::lower_bound(locals.initializations.begin(), locals.initializations.end(), cell.value,
       [](const auto& row, auto id) { return row.cell.value < id; });
   if (init == locals.initializations.end() || init->cell.value != cell.value || init->store <= creation ||
@@ -93,7 +105,7 @@ std::optional<analysis::InstructionId> PrivateInitializationPrefix(const analysi
       const auto from = definition->instruction;
       const auto& producer = method.instructions[from.value].operation;
       if (const auto* load = std::get_if<LexicalLoad>(&producer); load && load->address.depth.value) continue;
-      if (constants && std::holds_alternative<LexicalLoad>(producer)) {
+      if (std::holds_alternative<LexicalLoad>(producer)) {
         const auto store = SingleLocalStore(method, locals, from);
         if (!store) return false;
         const auto reads = method.ssa.Reads(*store);
@@ -115,7 +127,7 @@ std::optional<analysis::InstructionId> PrivateInitializationPrefix(const analysi
     return true;
   };
   std::optional<InstructionId> data;
-  for (std::uint32_t i = 1; i < init->store.value; ++i) {
+  for (std::uint32_t i = allocation.value + 1; i < init->store.value; ++i) {
     const auto& instruction = method.instructions[i];
     const auto& op = instruction.operation;
     if (const auto* write = std::get_if<LexicalStore>(&op)) {
@@ -315,6 +327,28 @@ bool ClosurePublication::Initializes(const analysis::LocalAccessPlan& locals,
   return found != locals.stores.end() && found->cell.value == cell.value && found->instruction == *store;
 }
 
+std::optional<analysis::InstructionId> ClosurePublication::UniqueStore(
+    const analysis::ValueProgram& graph, analysis::ValueId value) {
+  using namespace analysis;
+  std::optional<InstructionId> store;
+  bool private_value = true;
+  auto checked = VisitCopyObservations(graph, value, [&](UseId, const OperandUse& use) {
+    const auto* owner = std::get_if<OpId>(&use.owner);
+    if (!owner || use.role != OperandRole::kStoredValue ||
+        !std::holds_alternative<ValueLexicalStore>(graph.ops[owner->value].operation)) {
+      private_value = false;
+      return;
+    }
+    const auto& origin = graph.origins[graph.ops[owner->value].origin.value];
+    if (origin.disposition != OriginDisposition::kRetained || origin.site.value >= graph.input.sites.size() ||
+        graph.input.sites[origin.site.value] != *owner || (store && store->value != origin.site.value))
+      private_value = false;
+    store = InstructionId{origin.site.value};
+  });
+  if (std::holds_alternative<ValueSimplifyError>(checked)) throw std::bad_alloc{};
+  return private_value ? store : std::nullopt;
+}
+
 ScopeFacts ScopeFacts::ForCreation(const analysis::ValueProgram& graph, analysis::InstructionId site,
     std::span<const MemberDefinitionSite> definitions) const {
   using namespace analysis;
@@ -338,23 +372,7 @@ ScopeFacts ScopeFacts::ForCreation(const analysis::ValueProgram& graph, analysis
   // binding before any invocation. A phi, call or foreign escape invalidates
   // this proof. SSA availability prevents a renewed allocation between the
   // dominating creation and its store to that same local environment.
-  std::optional<InstructionId> store;
-  bool private_value = true;
-  auto checked = VisitCopyObservations(graph, *op.result, [&](UseId, const OperandUse& use) {
-    const auto* owner = std::get_if<OpId>(&use.owner);
-    if (!owner || use.role != OperandRole::kStoredValue ||
-        !std::holds_alternative<ValueLexicalStore>(graph.ops[owner->value].operation)) {
-      private_value = false;
-      return;
-    }
-    const auto& origin = graph.origins[graph.ops[owner->value].origin.value];
-    if (origin.disposition != OriginDisposition::kRetained || origin.site.value >= graph.input.sites.size() ||
-        graph.input.sites[origin.site.value] != *owner || (store && store->value != origin.site.value))
-      private_value = false;
-    store = InstructionId{origin.site.value};
-  });
-  if (std::holds_alternative<ValueSimplifyError>(checked)) throw std::bad_alloc{};
-  if (private_value && store) {
+  if (const auto store = ClosurePublication::UniqueStore(graph, *op.result)) {
     result.publication_.creation_ = site;
     result.publication_.store_ = store;
   } else if (const auto* phases = std::get_if<ExceptionScopeFacts>(&input_)) {

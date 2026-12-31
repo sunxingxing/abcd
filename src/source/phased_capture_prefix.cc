@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "module_capture_prefix.h"
+#include "scope_facts.h"
+#include "../analysis/semantic_operation.h"
 #include "method_timing.h"
 #include "module_binding_name.h"
 #include "phased_function_file.h"
@@ -15,6 +17,25 @@
 #include <tuple>
 
 namespace abcd::source {
+namespace {
+// The only way to expose this closure through register copies is its
+// retained store to a local cell. Any other use, including a phi, fails
+// the proof. The observation census below still counts every lexical
+// load and every other environment capture, including those in handlers.
+bool ConfinedClosure(const analysis::ValueProgram& graph, const analysis::ExceptionFlow& flow,
+    std::span<const std::uint8_t> private_effect, analysis::InstructionId site) {
+  using namespace analysis;
+  if (site.value >= graph.input.sites.size() || site.value >= private_effect.size() ||
+      !private_effect[site.value] || !graph.input.sites[site.value]) return false;
+  const auto& op = graph.ops[graph.input.sites[site.value]->value];
+  const auto* creation = std::get_if<ValueFunctionCreation>(&op.operation);
+  if (!creation || creation->kind != CreationKind::kFunction || op.life != ValueLife::kLive || !op.result)
+    return false;
+  const auto store = ClosurePublication::UniqueStore(graph, *op.result);
+  return store && store->value < private_effect.size() && private_effect[store->value] &&
+      IsSemanticOperation<LexicalStore>(flow.instructions[store->value].operation);
+}
+}  // namespace
 std::vector<bool> PrivatePhaseReads(const analysis::ExceptionFlow& flow, const analysis::ExceptionSsa& ssa) {
   using namespace analysis;
   std::vector<bool> result(flow.instructions.size());
@@ -211,7 +232,11 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
       bool Within(std::uint32_t begin, std::uint32_t end) const {
         return !high || (begin <= low && high < end);
       }
-    } local_observations, module_observations;
+    } local_observations, module_observations, frame_observations;
+    const auto first = input.Children().front();
+    const bool confined = !input.IsModuleEntry() && !sendable && !source.input.environments.renewal &&
+        locals.plan.allocations.size() == 1 && locals.plan.allocations.front() &&
+        ConfinedClosure(graph, flow, private_effect, first);
     const auto private_reads = input.IsModuleEntry() || locals.deferred_initializations.empty()
         ? std::vector<bool>{} : PrivatePhaseReads(flow, source.input.ssa);
     // Ordinary cells cannot be observed before their allocation. A module
@@ -224,6 +249,12 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
       if (node.phase == ExceptionPhase::kCommit) commits[node.instruction.value] = entry;
       if (!entry || node.phase != ExceptionPhase::kBefore) continue;
       const auto& instruction = flow.instructions[node.instruction.value];
+      if (confined && node.instruction != first &&
+          node.instruction != locals.plan.allocations.front() &&
+          !(private_effect[node.instruction.value] && IsSemanticOperation<LexicalStore>(instruction.operation)) &&
+          (CapturesEnvironment(instruction.operation) || IsSemanticOperation<LexicalLoad>(instruction.operation) ||
+           ObservesCurrentEnvironment(instruction.effects.normal | instruction.effects.before_throw)))
+        frame_observations.Add(entry);
       if (private_effect[node.instruction.value]) continue;
       const auto& effects = instruction.effects;
       if (effects.normal == LanguageEffect::kNone && effects.before_throw == LanguageEffect::kNone &&
@@ -242,7 +273,8 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
       const auto scope = std::lower_bound(locals.capture_scopes.begin(), locals.capture_scopes.end(), key,
           [](const auto& item, auto key) { return std::tuple(item.cell.value, item.begin) < key; });
       if (scope == locals.capture_scopes.end() || std::tuple(scope->cell.value, scope->begin) != key ||
-          !local_observations.Within(scope->begin, scope->end)) continue;
+          (!local_observations.Within(scope->begin, scope->end) &&
+           (!confined || !frame_observations.Within(scope->begin, scope->end)))) continue;
       const auto owner = locals.plan.cells[candidate.cell.value].environment.value;
       if (owner >= locals.plan.allocations.size() || !locals.plan.allocations[owner]) return Error::kRead;
       if (result.initializations.empty()) arena(result.initializations, locals.plan.cells.size());

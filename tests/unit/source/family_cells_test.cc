@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../../../src/source/module_capture_prefix.h"
 #include "../../../src/source/family_cells.h"
 #include "../../../src/source/default_body.h"
 #include "../../../src/source/default_functions.h"
@@ -25,20 +26,27 @@ void Uleb(std::vector<std::uint8_t>& bytes, std::uint32_t value) {
   } while (value);
 }
 abc::CodeInfo Append(std::vector<std::uint8_t>& bytes, std::vector<std::uint8_t> code, bool caught,
-    std::uint32_t parameters = 0) {
+    std::uint32_t parameters = 0, std::uint32_t protected_start = 0,
+    std::vector<std::uint8_t> recovery = {}) {
   const auto handler = static_cast<std::uint32_t>(code.size());
-  if (caught) code.push_back(Op(abc::Opcode::kRETURNUNDEFINED));
+  if (caught && recovery.empty()) recovery.push_back(Op(abc::Opcode::kRETURNUNDEFINED));
+  code.insert(code.end(), recovery.begin(), recovery.end());
   const auto offset = static_cast<std::uint32_t>(bytes.size());
   constexpr std::uint32_t kLocals = 1, kImplicitArguments = 3;
   Uleb(bytes, kLocals); Uleb(bytes, kImplicitArguments + parameters); Uleb(bytes, code.size()); Uleb(bytes, caught ? 1 : 0);
   const auto start = static_cast<std::uint32_t>(bytes.size());
   bytes.insert(bytes.end(), code.begin(), code.end());
   if (caught) {
-    Uleb(bytes, 0); Uleb(bytes, handler); Uleb(bytes, 1);
-    Uleb(bytes, 0); Uleb(bytes, handler); Uleb(bytes, 1);
+    Uleb(bytes, protected_start); Uleb(bytes, handler - protected_start); Uleb(bytes, 1);
+    Uleb(bytes, 0); Uleb(bytes, handler); Uleb(bytes, recovery.size());
   }
   return {{offset}, {start}, kLocals, kImplicitArguments + parameters, static_cast<std::uint32_t>(code.size()), caught ? 1U : 0U};
 }
+struct ProtectedBody {
+  std::vector<std::uint8_t> code;
+  std::uint32_t start;
+  std::vector<std::uint8_t> recovery;
+};
 enum class Access { kNone, kGuarded, kRead, kWrite };
 void AccessCode(std::vector<std::uint8_t>& code, Access access, std::uint8_t depth = 0) {
   if (access == Access::kNone) return;
@@ -70,7 +78,8 @@ struct Fixture {
   Fixture(Access own, Access child, bool caught, unsigned creations = 1,
       SourceContract contract = SourceContract::kLanguageSourceV1,
       Access default_capture = Access::kNone, bool local_environment = false,
-      bool signature_default = false, bool signature_local = false) {
+      bool signature_default = false, bool signature_local = false,
+      std::optional<ProtectedBody> protected_body = {}) {
     const bool entry = default_capture != Access::kNone;
     std::vector<std::uint8_t> bytes(kCode);
     const auto word = [&](std::size_t at, std::uint32_t value) {
@@ -112,7 +121,9 @@ struct Fixture {
     // the lexical access (which Round B will project as an extra throw point).
     if (caught) leaf.insert(leaf.end(), {Op(abc::Opcode::kLDA_V8), 1, Op(abc::Opcode::kCALLARG0_IMM8), 0});
     leaf.push_back(Op(abc::Opcode::kRETURNUNDEFINED));
-    const abc::CodeInfo codes[]{Append(bytes, parent, false), Append(bytes, middle, false, (entry||signature_default) ? 1 : 0), Append(bytes, leaf, caught)};
+    const abc::CodeInfo codes[]{Append(bytes, parent, false),
+        protected_body ? Append(bytes, protected_body->code, true, 0, protected_body->start, protected_body->recovery)
+                       : Append(bytes, middle, false, (entry||signature_default) ? 1 : 0), Append(bytes, leaf, caught)};
     const auto fd = mkstemp(path); test::Check(fd >= 0);
     test::Check(write(fd, bytes.data(), bytes.size()) == static_cast<ssize_t>(bytes.size()) && close(fd) == 0);
     file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
@@ -433,8 +444,45 @@ void MissingMapping() {
   family.members[2].incoming->phase_operation = OpId{static_cast<std::uint32_t>(family.members[1].function.Graph().ops.size())};
   test::Check(std::get<CaptureCellFailure>(PlanFamilyCells(family)) == CaptureCellError::kCell);
 }
+void PrivateClosurePrefix() {
+  enum class Exposure { kNone, kCall, kLoad, kSibling, kDebugger, kCatch };
+  constexpr std::uint8_t kClosureSlot = 0x10;
+  for (auto exposure : {Exposure::kNone, Exposure::kCall, Exposure::kLoad,
+                        Exposure::kSibling, Exposure::kDebugger, Exposure::kCatch}) {
+    // An arbitrary callback supplies the value of slot zero. Until it
+    // commits, only the closure in slot one has access to this new frame.
+    std::vector<std::uint8_t> code{Op(abc::Opcode::kNEWLEXENV_IMM8), 2};
+    CreationCode(code, 1);
+    code.insert(code.end(), {Op(abc::Opcode::kSTLEXVAR_IMM4_IMM4), kClosureSlot});
+    if (exposure == Exposure::kSibling) CreationCode(code, 1);
+    if (exposure == Exposure::kDebugger) code.push_back(Op(abc::Opcode::kDEBUGGER));
+    if (exposure == Exposure::kLoad)
+      code.insert(code.end(), {Op(abc::Opcode::kLDLEXVAR_IMM4_IMM4), kClosureSlot});
+    else if (exposure != Exposure::kCall)
+      code.insert(code.end(), {Op(abc::Opcode::kLDA_V8), 3});
+    const auto start = static_cast<std::uint32_t>(code.size());
+    code.insert(code.end(), {Op(abc::Opcode::kCALLARG0_IMM8), 0, Op(abc::Opcode::kSTLEXVAR_IMM4_IMM4), 0,
+        Op(abc::Opcode::kLDLEXVAR_IMM4_IMM4), kClosureSlot, Op(abc::Opcode::kRETURN)});
+    std::vector<std::uint8_t> recovery;
+    if (exposure == Exposure::kCatch)
+      recovery = {Op(abc::Opcode::kLDLEXVAR_IMM4_IMM4), kClosureSlot, Op(abc::Opcode::kRETURN)};
+    Fixture fixture(Access::kNone, Access::kRead, false, 1, kSourceContract,
+        Access::kNone, false, false, false, ProtectedBody{std::move(code), start, std::move(recovery)});
+    const auto middle = fixture.Read({1}, true);
+    const auto& phase = *middle.Phase();
+    const auto prefix = std::get<PhasedCapturePrefixes>(BuildPhasedCapturePrefixes(
+        *fixture.file, fixture.header, fixture.index, *fixture.lookup, fixture.index.methods[1], nullptr, phase));
+    const auto& cells = phase.Locals().plan.cells;
+    const auto target = std::find_if(cells.begin(), cells.end(), [](const auto& cell) { return !cell.slot.value; });
+    test::Check(target != cells.end());
+    const auto index = static_cast<std::size_t>(target - cells.begin());
+    const bool accepted = index < prefix.initializations.size() && prefix.initializations[index];
+    test::Check(accepted == (exposure == Exposure::kNone));
+  }
+}
 }  // namespace
 int main() {
+  PrivateClosurePrefix();
   RetireNormalInputs();
   std::pair<std::uint64_t, std::size_t> previous_partition{};
   for (auto count : {1U, 2U, 200U, 201U, 400U, 800U}) {
