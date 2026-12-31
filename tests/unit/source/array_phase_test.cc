@@ -16,7 +16,47 @@ template<class T, class... V> T Take(std::variant<V...> result, const char* stag
   if (!std::holds_alternative<T>(result)) { std::cerr << stage << " variant " << result.index() << "\n"; std::abort(); }
   return std::get<T>(std::move(result));
 }
-void Run(bool observe, bool outside = false, bool rhs = false, bool staging = false) {
+enum class CatchSelection { kNone, kUniform, kChanged };
+std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
+  // The first call changes the value returned by the handler. All throws
+  // during [source ? source() : undefined, ...source] must see that result.
+  using abc::Opcode;
+  std::vector<std::uint8_t> bytes;
+  const auto emit = [&](Opcode code, std::initializer_list<std::uint8_t> args = {}) {
+    const auto wire = static_cast<std::uint16_t>(code);
+    bytes.push_back(static_cast<std::uint8_t>(wire));
+    if (wire > UINT8_MAX) bytes.push_back(static_cast<std::uint8_t>(wire >> 8));
+    bytes.insert(bytes.end(), args);
+  };
+  constexpr std::uint8_t array = 0, cursor = 1, saved = 2, source = 4;
+  emit(Opcode::kLDAI_IMM32, {0, 0, 0, 0});
+  emit(Opcode::kSTA_V8, {saved});
+  emit(Opcode::kLDA_V8, {source});
+  emit(Opcode::kCALLARG0_IMM8, {0});
+  emit(Opcode::kSTA_V8, {saved});
+  emit(Opcode::kCREATEEMPTYARRAY_IMM8, {0});
+  emit(Opcode::kSTA_V8, {array});
+  emit(Opcode::kLDA_V8, {source});
+  emit(Opcode::kISTRUE);
+  emit(Opcode::kJEQZ_IMM8, {8});
+  emit(Opcode::kLDA_V8, {source});
+  emit(Opcode::kCALLARG0_IMM8, {1});
+  emit(Opcode::kJMP_IMM8, {3});
+  emit(Opcode::kLDUNDEFINED);
+  emit(Opcode::kSTOWNBYINDEX_IMM8_V8_IMM16, {2, array, 0, 0});
+  if (mode == CatchSelection::kChanged) {
+    emit(Opcode::kLDAI_IMM32, {2, 0, 0, 0});
+    emit(Opcode::kSTA_V8, {saved});
+  }
+  emit(Opcode::kLDAI_IMM32, {1, 0, 0, 0});
+  emit(Opcode::kSTA_V8, {cursor});
+  emit(Opcode::kLDA_V8, {source});
+  emit(Opcode::kSTARRAYSPREAD_V8_V8, {array, cursor});
+  emit(Opcode::kLDA_V8, {array});
+  emit(Opcode::kRETURN);
+  return bytes;
+}
+std::vector<std::uint8_t> SpreadArray(bool rhs, bool staging, std::uint32_t& begin) {
   const auto op=[](abc::Opcode opcode){return static_cast<std::uint8_t>(opcode);};
   // A fresh array and numeric cursor exist before the throwing operation.
   // Handler observation is an independent use, not a compiler-shape predicate.
@@ -27,21 +67,29 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
     bytes.back() = 4; // sole parameter follows four local registers
     bytes.insert(bytes.begin(), {op(abc::Opcode::kLDAI_IMM32),0,0,0,0,op(abc::Opcode::kSTA_V8),2});
   }
-  const auto begin=static_cast<std::uint32_t>(bytes.size());
+  begin=static_cast<std::uint32_t>(bytes.size());
   if (rhs) bytes.insert(bytes.end(), {op(abc::Opcode::kCALLARG0_IMM8),0});
   if (staging) bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8),3,
       op(abc::Opcode::kLDAI_IMM32),1,0,0,0,op(abc::Opcode::kSTA_V8),2,op(abc::Opcode::kLDA_V8),3});
   bytes.insert(bytes.end(),{op(abc::Opcode::kSTARRAYSPREAD_V8_V8),0,1,
       op(abc::Opcode::kLDA_V8),0,op(abc::Opcode::kRETURN)});
+  return bytes;
+}
+void Run(bool observe, bool outside = false, bool rhs = false, bool staging = false,
+         CatchSelection selection = CatchSelection::kNone) {
+  const auto op=[](abc::Opcode opcode){return static_cast<std::uint8_t>(opcode);};
+  std::uint32_t begin = 0;
+  const bool selected = selection != CatchSelection::kNone;
+  auto bytes = selected ? SelectedArray(selection) : SpreadArray(rhs, staging, begin);
   const auto handler=static_cast<std::uint32_t>(bytes.size());
-  if(staging)bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),2});
+  if(staging || selected)bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),2});
   if(observe)bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),0});
   bytes.push_back(op(abc::Opcode::kRETURN));
   auto body=test::Body(bytes);
   abc::TryRegion region;region.offset={outside ? begin : 0};region.length=handler-region.offset.value;region.handler_count=1;
   abc::CatchHandler caught;caught.offset={handler};caught.length=bytes.size()-handler;
   body.tries.push_back(region);body.handlers.push_back(caught);
-  const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(staging ? 4 : 2,1,{}));
+  const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(staging || selected ? 4 : 2,1,{}));
   const auto flow=Take<ExceptionFlow>(BuildExceptionFlow(body,abc::ProfileId::kDynamic1206,frame.registers), "flow");
 
   const auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers), "ssa");
@@ -62,6 +110,13 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   const ExpressionConstants resolved{constants,names.size()};
   const auto result=BuildPhasedEvaluationPlan(graph,IncomingCells::kReject,{},{},{},{},ClosureWrites::kUnknown,
       {SourceContract::kLanguageSourceV1,resolved,names});
+  if (selection == CatchSelection::kChanged) {
+    const auto& failure = std::get<EvaluationFailure>(result);
+    const auto* cause = std::get_if<ArrayInitializationError>(&failure.evaluation.plan_cause);
+    test::Check((cause && *cause == ArrayInitializationError::kCatchStaging) ||
+        failure.evaluation.input_check == EvaluationInputCheck::kArrayOperandUse);
+    return;
+  }
   if(staging || observe) {
     const auto& failure = std::get<EvaluationFailure>(result);
     const auto cause = std::get<ArrayInitializationError>(failure.evaluation.plan_cause);
@@ -72,6 +127,7 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   if(const auto* error=std::get_if<EvaluationFailure>(&result))std::cerr<<"eval "<<unsigned(error->kind)<<'\n';
   test::Check(std::holds_alternative<EvaluationPlan>(result));
   const auto& evaluation=std::get<EvaluationPlan>(result);
+  if (selected) test::Check(evaluation.exception_stage_domain == ExceptionStageDomain::kUniform);
   const auto regions=std::get<ExceptionPlan>(BuildExceptionPlan(body,graph,input));
   const auto control=std::get<ExceptionControl>(BuildExceptionControl(body,graph,input,regions));
   const ExceptionTreeInput context{body,input,regions,control};
@@ -89,4 +145,8 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
     if(auto* spread=std::get_if<ArraySpreadElement>(&element->element)) {element->element=ArrayValueElement{spread->iterable};break;}
   test::Check(std::holds_alternative<TreeSemanticError>(VerifyExceptionTreeSemantics(graph,context,evaluation,changed,resolved)));
 }
-int main(){Run(false);Run(true);Run(false,true);Run(false,false,true);Run(false,true,true);Run(false,false,true,true);}
+int main() {
+  Run(false, false, false, false, CatchSelection::kUniform);
+  Run(false, false, false, false, CatchSelection::kChanged);
+  Run(false); Run(true); Run(false,true); Run(false,false,true); Run(false,true,true); Run(false,false,true,true);
+}

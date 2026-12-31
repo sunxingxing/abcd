@@ -98,6 +98,34 @@ void LoopEntryTail(abc::ProfileId profile, bool split, bool throwing) {
   test::Check(layout.regions.front().body.end == InstructionId{2});
   test::Check(layout.scopes[0] && !layout.scopes[2]);
 }
+void InteriorLoopEntry(abc::ProfileId profile, bool throwing, bool wrong_target, bool shared) {
+  // The first read skips an embedded loop transfer and reaches a second
+  // protected read. The latch can enter the transfer at either copy.
+  std::vector<std::uint8_t> bytes{G, 0, 0, 0, J, 0, S, 0, S, 0};
+  if (throwing) bytes.insert(bytes.end(), {G, 0, 0, 0});
+  const auto destination = wrong_target ? 4U : 0U;
+  bytes.insert(bytes.end(), {J, static_cast<std::uint8_t>(destination - bytes.size())});
+  bytes[5] = static_cast<std::uint8_t>(bytes.size() - 4);
+  bytes.insert(bytes.end(), {G, 0, 0, 0, J, 4});
+  const auto handler = static_cast<unsigned>(bytes.size());
+  bytes.insert(bytes.end(), {U, R, T, B, static_cast<std::uint8_t>(6 - handler - 3)});
+  if (shared) bytes.insert(bytes.end(), {B, static_cast<std::uint8_t>(8 - bytes.size())});
+  bytes.insert(bytes.end(), {U, R});
+  auto body = test::Body(bytes);
+  Region(body, 0, handler, handler, 2);
+  const auto inferred = InferRegions(body, profile);
+  if (throwing || wrong_target) {
+    const auto* failure = std::get_if<CatchRegionFailure>(&inferred);
+    test::Check(failure && failure->kind == CatchRegionError::kNormalEntry);
+    return;
+  }
+  const auto& layout = std::get<ExceptionRegions>(inferred);
+  test::Check(layout.regions.front().body.end == InstructionId{7});
+  const CatchScope protected_body{TryId{0}, CatchPart::kProtected};
+  test::Check(layout.scopes[0] == protected_body && layout.scopes[5] == protected_body);
+  test::Check(!layout.scopes[2] && !layout.scopes[3] && !layout.scopes[4]);
+  test::Check(layout.scopes[7] == CatchScope{TryId{0}, CatchPart::kHandler});
+}
 void NestedForwardExit(abc::ProfileId profile, bool split, bool gap) {
   // Both protected ranges end at the inner handler. Only the inner
   // failure reaches the final read, whose exceptions must escape.
@@ -580,6 +608,9 @@ int main() {
         ProtectedBackedge(profile, padding, split, false);
         ProtectedBackedge(profile, padding, split, true);
       }
+      InteriorLoopEntry(profile, false, false, split);
+      InteriorLoopEntry(profile, true, false, split);
+      InteriorLoopEntry(profile, false, true, split);
       LoopEntryTail(profile, split, false);
       LoopEntryTail(profile, split, true);
     }

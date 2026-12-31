@@ -748,6 +748,10 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     // Collect the earliest required cut per region before changing ownership.
     // Recheck every original arc once if any protected boundary moved.
     std::vector<std::optional<InstructionId>> cuts;
+    // A loop latch can also target a copy run embedded between live
+    // protected blocks. Index by the terminating jump so overlapping entries
+    // into the same run cost one sweep and keep every instruction in place.
+    std::vector<std::optional<InstructionId>> reentries;
     for (bool replay = false;; replay = true) {
       for (const auto& node : flow.nodes) {
         const auto source = node.instruction.value;
@@ -796,14 +800,40 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
           // that only transports values back to the protected entry. Its
           // instructions still execute, but need no exception dispatch.
           if (replay || scope->part != CatchPart::kProtected || region.forwarding_tail ||
-              target <= region.body.begin.value || !inert({target}, region.body.end))
+              target <= region.body.begin.value)
             return fail(Error::kNormalEntry, pc, scope->region, result.scopes[source]);
+          if (!inert({target}, region.body.end)) {
+            const auto at = next_control(target);
+            const auto* jump = at < region.body.end.value
+                ? std::get_if<JumpOperation>(&flow.instructions[at].operation) : nullptr;
+            if (!jump || !IsHandlerTransport(flow.instructions[at]) ||
+                jump->target != body.instructions[region.body.begin.value].offset)
+              return fail(Error::kNormalEntry, pc, scope->region, result.scopes[source]);
+            if (reentries.empty()) reentries.resize(count);
+            auto& first = reentries[at];
+            if (!first || target < first->value) first = InstructionId{target};
+            continue;
+          }
           if (cuts.empty()) cuts.resize(result.regions.size());
           auto& cut = cuts[scope->region.value];
           if (!cut || target < cut->value) cut = InstructionId{target};
         }
       }
-      if (replay || cuts.empty()) break;
+      if (replay || (cuts.empty() && reentries.empty())) break;
+      // The encoded protection still spans the run. Only its lexical owner
+      // changes. Never detach a child scope or bypass exception dispatch.
+      for (std::size_t end = 0; end < reentries.size(); ++end) {
+        if (!reentries[end]) continue;
+        const auto first = reentries[end]->value;
+        const auto scope = *result.scopes[first];
+        const auto parent = result.regions[scope.region.value].parent;
+        for (auto i = first; i <= end; ++i) {
+          if (result.scopes[i] != scope)
+            return fail(Error::kNormalEntry, body.instructions[i].offset, scope.region, result.scopes[i]);
+          result.scopes[i] = parent;
+        }
+      }
+      if (cuts.empty()) continue;
       for (const auto id : order) {
         const auto cut = cuts[id.value];
         if (!cut) continue;

@@ -322,6 +322,66 @@ struct DecisionBytes {
   }
   std::vector<std::uint8_t> bytes;
 };
+void ArraySelectionPrefix() {
+  using namespace analysis;
+  using abc::Opcode;
+  // The second element has an inner selection in its condition. The array
+  // route starts at the first element and needs that later prefix up front.
+  DecisionBytes code;
+  constexpr std::uint8_t array = 0, cursor = 1, input = 2;
+  code.Emit(Opcode::kLDAI_IMM32, {1, 0, 0, 0});
+  code.Emit(Opcode::kSTA_V8, {cursor});
+  code.Emit(Opcode::kCREATEEMPTYARRAY_IMM8, {0});
+  code.Emit(Opcode::kSTA_V8, {array});
+  const auto element = [&](std::optional<std::size_t> prior = {}) {
+    const auto other = code.Test();
+    code.Read(input, 0);
+    const auto end = code.Jump();
+    code.Bind(other);
+    if (prior) code.Bind(*prior);
+    code.Read(input, 2);
+    code.Bind(end);
+    if (prior) code.Emit(Opcode::kSTARRAYSPREAD_V8_V8, {array, cursor});
+    else code.Emit(Opcode::kSTOWNBYINDEX_IMM8_V8_IMM16, {0, array, 0, 0});
+  };
+  code.Read(input, 0);
+  element();
+  code.Read(input, 1);
+  const auto outer = code.Test();
+  code.Read(input, 2);
+  const auto inner = code.Test();
+  code.Emit(Opcode::kLDTRUE);
+  const auto done = code.Jump();
+  code.Bind(inner);
+  code.Emit(Opcode::kLDFALSE);
+  code.Bind(done);
+  element(outer);
+  code.Emit(Opcode::kLDA_V8, {array});
+  code.Emit(Opcode::kRETURN);
+  const auto graph = Import(code.bytes, input);
+  const std::vector<std::u16string> names{u"first", u"second", u"third"};
+  std::vector<ExpressionConstant> constants(graph.ops.size());
+  for (std::size_t i = 0; i < graph.ops.size(); ++i)
+    if (const auto* field = std::get_if<ValueNamedRead>(&graph.ops[i].operation))
+      constants[i] = NameId{field->name.value};
+  const ExpressionConstants view{constants, names.size()};
+  auto built = BuildEvaluationPlan(graph, IncomingCells::kReject, {}, {}, {}, {},
+      ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {FunctionSyntax{}.identity.contract, view, names});
+  Check(std::holds_alternative<EvaluationPlan>(built));
+  auto& plan = std::get<EvaluationPlan>(built);
+  Check(HasArraySelections(plan));
+  Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, plan)));
+  const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
+  const auto regions = FindSelectionExpressions(graph, control, plan);
+  for (const auto& region : regions) {
+    if (!region.prefix_parent) continue;
+    Check(plan.logical_values[region.merged.value] == region.branch);
+    plan.logical_values[region.merged.value].reset();
+    Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, plan)));
+    return;
+  }
+  Check(false);
+}
 std::string ReplayDecision(bool split, bool arm_effects) {
   using namespace analysis;
   // The first selection feeds a local predicate. The next selected value
@@ -1199,6 +1259,7 @@ std::string BooleanDecision(unsigned count, abc::ProfileId profile) {
 }
 int main(int argc, char** argv) {
   if (argc == 1) {
+    ArraySelectionPrefix();
     for (const bool split : {false, true}) for (const bool renamed : {false, true})
       ArrayDecision(split, renamed, false);
     ArrayDecision(false, false, true);

@@ -1,6 +1,9 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../../../src/source/phased_derived_projection.h"
+#include "../../../src/source/phased_function_file.h"
+#include "../../../src/source/derived_result_domains.h"
 #include "../../../src/source/derived_value_states.h"
 #include "../../../src/source/prepared_family.h"
 #include "../../../src/source/family_emission.h"
@@ -26,7 +29,7 @@ enum class Child { kReadOnly, kWrite, kWriteOtherCell, kEscape,
   kPrivateReadOnly, kPrivateReadThroughLocal, kPrivateReadOwnLocal,
   kPrivateStoreAndLexicalWrite, kPrivateInstallLocal, kPrivateInstallCaptured };
 enum class CellBranch { kNone, kReceiver, kMixed };
-enum class CaptureScenario { kBase, kReceiver, kUndefined, kForwarded, kUninitializedGuard,
+enum class CaptureScenario { kJoinedResult, kStaleResult, kBase, kReceiver, kUndefined, kForwarded, kUninitializedGuard,
   kInitialUndefined, kEarlyCreation, kBranchInitialization, kBufferedMethod,
   kBufferedDescendant, kSelfGuard, kCopiedSelfGuard, kParameterGuard };
 enum class PropertyReceiver { kNone, kCaptured, kOverwritten };
@@ -138,6 +141,29 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
         kLoad, kReceiver});
   }
   constructor.push_back(kReturn);
+  const bool joined = scenario == CaptureScenario::kJoinedResult || scenario == CaptureScenario::kStaleResult;
+  if (joined) {
+    // The first arm returns a defined result. The other arm has two optional calls.
+    // The second binding sees a mixed cell. A saved copy from before that
+    // binding must never count as the initialized receiver on the final edge.
+    constexpr auto branch_zero = static_cast<std::uint8_t>(abc::Opcode::kJEQZ_IMM8);
+    const std::vector<std::uint8_t> bind{kSuper, 0, 1, kArgument, kStore, kResult,
+        kLexLoad, 0, kCheckPrefix, kSuperCheck, 1, kLoad, kResult, kLexStore, 0};
+    constructor = {static_cast<std::uint8_t>(abc::Opcode::kNEWLEXENV_IMM8), 1,
+        kLoad, kReceiver, kLexStore, 0, kLoad, kArgument, branch_zero, 5,
+        static_cast<std::uint8_t>(abc::Opcode::kLDTRUE), static_cast<std::uint8_t>(abc::Opcode::kJMP_IMM8), 0,
+        kLoad, 8, branch_zero, static_cast<std::uint8_t>(2 + bind.size())};
+    constructor.insert(constructor.end(), bind.begin(), bind.end());
+    constructor.insert(constructor.end(), {kLexLoad, 0, kStore, kSavedReceiver,
+        kLoad, 9, branch_zero, static_cast<std::uint8_t>(2 + bind.size())});
+    constructor.insert(constructor.end(), bind.begin(), bind.end());
+    constructor.insert(constructor.end(), {kLexLoad, 0, kCheckPrefix, kSuperCheck, 0});
+    if (scenario == CaptureScenario::kStaleResult) constructor.insert(constructor.end(), {kLoad, kSavedReceiver});
+    else constructor.insert(constructor.end(), {kLexLoad, 0});
+    constructor.insert(constructor.end(), {static_cast<std::uint8_t>(abc::Opcode::kJMP_IMM8), 2});
+    constructor[12] = static_cast<std::uint8_t>(constructor.size() - 11);
+    constructor.push_back(kReturn);
+  }
   if (layout != Layout::kForward) {
     Check((scenario == CaptureScenario::kInitialUndefined || scenario == CaptureScenario::kForwarded) &&
         branch == CellBranch::kNone && !literal);
@@ -287,7 +313,7 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
     caller.front() = static_cast<std::uint8_t>(abc::Opcode::kLDHOLE);
   }
   const auto caller_info = write_body(kCallerCode, 1, 4, caller);
-  const auto constructor_info = write_body(kConstructorCode, 4, 4, constructor);
+  const auto constructor_info = write_body(kConstructorCode, 4, joined ? 6 : 4, constructor);
   const auto child_info = write_body(child_code, reference && !forwarded ? 4 : copied ? 1 : 0, self_guard ? 4 : 3,
       buffered_descendant ? std::vector<std::uint8_t>{kCreateObject, 0, kObjectSlot, 0, kReturn} :
       forwarded ? std::vector<std::uint8_t>{kDefine, 0, 6, 0, 0, kReturn} : descendant);
@@ -328,6 +354,18 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   auto resolved = ClassTreeContext::ResolveConstructor(file, header, index, lookup, roles, parent, creation, identity);
   Check(std::holds_alternative<ClassTreeContext>(resolved));
   FunctionContext context{std::get<ClassTreeContext>(std::move(resolved))};
+  if (joined) {
+    auto loaded = FilePhasedFunction::Read(file, header, index, context);
+    Check(std::holds_alternative<FilePhasedFunction>(loaded));
+    auto proof = PhasedDerivedProjection::Prove(std::get<FilePhasedFunction>(loaded), context);
+    if (scenario == CaptureScenario::kStaleResult)
+      Check(std::get<DerivedProjectionError>(proof) == DerivedProjectionError::kOperand);
+    else {
+      const auto& projection = std::get<PhasedDerivedProjection>(proof);
+      Check(projection.Native() && projection.Native()->bindings.size() == 2);
+    }
+    Check(!file.CheckUnchanged()); Check(unlink(path) == 0); return 0;
+  }
   auto loaded = ReadFunctionValues(file, header, index, {1}, identity, InputCaptureMode::kConditional, nullptr, &context);
   Check(std::holds_alternative<FileFunction>(loaded)); auto& function = std::get<FileFunction>(loaded);
   if (layout == Layout::kReversedCapture) {
@@ -664,6 +702,13 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
 }
 }
 int main(int argc, char** argv) {
+  for (const auto scenario : {CaptureScenario::kJoinedResult, CaptureScenario::kStaleResult})
+    Run(abc::ProfileId::kDynamic1206, 1, Child::kReadOnly, false, CellBranch::kNone, false, false, scenario);
+  const RegisterValue joined{{}, PhiValue{{7}}};
+  Check(DerivedResultDomains::JoinedAtReturn(joined, {7}, {}));
+  Check(!DerivedResultDomains::JoinedAtReturn(joined, {8}, {}));
+  Check(!DerivedResultDomains::JoinedAtReturn(joined, {7}, 0));
+  Check(!DerivedResultDomains::JoinedAtReturn({{}, InstructionValue{{7}}}, {7}, {}));
   if (argc == 1) {
     for (auto scenario : {CaptureScenario::kSelfGuard, CaptureScenario::kCopiedSelfGuard,
                           CaptureScenario::kParameterGuard})

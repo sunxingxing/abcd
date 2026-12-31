@@ -1218,9 +1218,9 @@ SelectionIndex::SelectionIndex(const ValueProgram& graph, const EvaluationPlan& 
 }
 // A literal route may start before a later field's contained dependencies.
 // Schedule those prefixes before the entry, preserving independent field proof
-// order. Only continuation chains are grouped. This is ordering, not admission:
-// every attempted domain still checks readiness and the full effect interval.
-std::vector<std::size_t> EvaluationOrder(SelectionForest::View forest,
+// order. Group each array route and each continuation chain for scheduling.
+// Every attempted domain still checks readiness and the full effect interval.
+std::vector<std::size_t> EvaluationOrder(SelectionForest::View forest, const EvaluationPlan& plan,
     const SelectionIndex& index, std::span<const std::optional<OpId>> published = {}) {
   const auto regions = forest.regions;
   const auto branches = forest.branches;
@@ -1247,6 +1247,15 @@ std::vector<std::size_t> EvaluationOrder(SelectionForest::View forest,
     };
     for (std::size_t i = 0; i < count; ++i) {
       if (const auto next = index.continuations[regions[i].branch.value]) join(i, *next);
+      // All selected operands are replayed at the array route entry. A
+      // prefix required by a later element must be ready at that entry too.
+      if (index.array_regions.empty()) continue;
+      const auto* array = index.array_regions[regions[i].branch.value].starts;
+      if (!array) continue;
+      for (const auto use : ArrayInitializations(plan)->Selections(*array)) {
+        if (const auto* member = index.array_selections[use.value])
+          join(i, *branches[member->branch.value]);
+      }
     }
     for (std::size_t i = 0; i < count; ++i) { groups[i] = root_of(i); ++starts[groups[i] + 1]; ranks[i] = count; }
     for (std::size_t i = 0; i < count; ++i) {
@@ -4242,7 +4251,7 @@ std::vector<DiscardedSelection> BuildLogicalValues(const ValueProgram& graph, Ev
   selected.reserve(graph.ops.size());
   route.reserve(regions.size());
   std::vector<ReferenceFieldPrefix> object_prefixes;
-  for (const auto r : EvaluationOrder(prefixes.Traversal(), index)) {
+  for (const auto r : EvaluationOrder(prefixes.Traversal(), plan, index)) {
     const auto& region = regions[r];
     if (!index.consumers[region.branch.value].InlineUse() ||
         (index.consumers[region.branch.value].reference_only && !index.IsScopedContinuation(region.branch))) continue;
@@ -5291,7 +5300,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     }
     arm.checked = true;
   };
-  for (const auto r : EvaluationOrder(forest, index, plan.logical_values)) {
+  for (const auto r : EvaluationOrder(forest, plan, index, plan.logical_values)) {
     const auto& region = regions[r];
     if (!arm_owners.empty() && arm_owners[region.branch.value]) {
       // Replay the complete original arm at its dependency-ordered entry.

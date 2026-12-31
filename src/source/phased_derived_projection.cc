@@ -890,6 +890,10 @@ class ReceiverProof {
       // reachable input at its own edge. Only a receiver guard can consume
       // the uninitialized receiver representation as undefined.
       if (kind == DemandKind::kExplicitResult) {
+        // On a Phi input the read point precedes the outgoing edge. The
+        // segment proof extends to that edge only across a stable binding.
+        if (edge && receiver == after && receiver_event(point) == ReceiverEvent::kNone &&
+            CurrentLexicalReceiver(id, point)) return;
         const auto kinds = input_.values.Facts()[id.value];
         if (kinds.IsDefined()) return;
         if (kinds.IsLanguage()) {
@@ -904,7 +908,9 @@ class ReceiverProof {
            std::holds_alternative<PhiValue>(values[RegisterRoot(id).value].origin)), Error::kOperand);
       // A mixed Phi can serve the successful arm of a check. If a later
       // Commit can reach this use, the Phi's pre-Commit value may be stale.
-      Require(!(receiver & after) || !newer_commit, Error::kOperand);
+      Require(!(receiver & after) || !newer_commit ||
+          (kind == DemandKind::kExplicitResult && DerivedResultDomains::JoinedAtReturn(values[id.value], point, edge)),
+          Error::kOperand);
       if (demanded.empty()) {
         demanded.resize(values.size());
         // A value may need the before/after receiver separately from its
