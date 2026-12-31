@@ -16,6 +16,20 @@
 #include "abcd/native/product.h"
 
 namespace abcd::native::detail {
+// General-register writes on the successful edge of an ordinary transfer.
+// The data bank selects the load destinations, never the address bank.
+// A writeback replaces the base but does not supply a loaded value.
+enum class TransferWrite { kLoad, kWriteback };
+template<class Visit>
+void VisitTransferWrites(const Operation& op, Visit visit) {
+  if (op.GeneralData() && op.op == Op::kLoad && !op.memory.discard_result) {
+    visit(op.dst, TransferWrite::kLoad);
+    if (op.HasPairedResult()) visit(op.SecondResult(), TransferWrite::kLoad);
+  }
+  if (op.memory.Writeback() && !op.memory.stack)
+    visit(op.left, TransferWrite::kWriteback);
+}
+
 // Operands are read before any destination write. The same description
 // drives slice selection, SSA uses and concrete address propagation.
 struct ScalarTransfer {

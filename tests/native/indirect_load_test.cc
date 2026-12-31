@@ -878,6 +878,23 @@ spin:
   mov x0,x2
   str x8,[x0],#8
   bl scalar
+  ldpsw x1,x0,[x3,#8]!
+  bl sum
+  ldp x0,x1,[sp],#16
+  bl sum
+  mov x0,x7
+  ldr x1,[x2,x3,lsl #3]
+  ldr d0,[x4]
+  stp x0,x1,[sp,#16]
+  bl sum
+  mov x0,x6
+  mov w1,#4
+  str d1,[x0],#8
+  bl sum
+  mov x0,x6
+  mov x1,x7
+  ldar x0,[x2]
+  bl sum
   ldr x0,[x2,#8]
   str x0,[x2,#8]
   b scalar
@@ -890,6 +907,10 @@ reader: ldr w0,[x4,w1,sxtw #2]
 scalar: add x0,x0,#1
   ret
 .size scalar,.-scalar
+.type sum,%function
+sum: add x0,x0,x1
+  ret
+.size sum,.-sum
 )";
   RunChecked({"ccache", clang, big ? "--target=aarch64_be-linux-gnu" : "--target=aarch64-linux-gnu",
               "-c", "inputs.s"});
@@ -901,13 +922,13 @@ scalar: add x0,x0,#1
   const auto& first = calls.at(0).at("projection").at("input_origins");
   const auto& wide = calls.at(3).at("projection").at("input_origins");
   const auto& loaded = region.at("jumps").at(0).at("projection").at("input_origins");
-  Require(region.at("offsets") == Json::array({32, 36}) && calls.size() == 7 &&
+  Require(region.at("offsets") == Json::array({32, 36}) && calls.size() == 12 &&
           first.size() == 1 && first[0].at("register") == 4 && first[0].at("definition_offset") == 36 &&
           !calls[1].at("projection").contains("input_origins") &&
           !calls[2].at("projection").contains("input_origins") &&
           wide.size() == 1 && wide[0].at("definition_offset") == 76 &&
           wide[0].at("conversion") == "zero_extend64" && wide[0].at("evaluation") == "immutable" &&
-          loaded.size() == 1 && loaded[0].at("definition_offset") == 120 &&
+          loaded.size() == 1 && loaded[0].at("definition_offset") == 188 &&
           loaded[0].at("evaluation") == "definition", region.dump());
   const auto& declared = calls[4].at("pre_transfer_values");
   const auto& indirect = calls[5].at("pre_transfer_values");
@@ -916,12 +937,30 @@ scalar: add x0,x0,#1
           declared[0].at("expression") == "12u" && calls[5].at("target_register") == 5 &&
           indirect.size() == 2 && indirect[0].at("register") == 2 && indirect[1].at("register") == 6 &&
           !calls[6].at("projection").contains("input_origins"), region.dump());
+  const auto inputs = [&](unsigned i) -> const Json& { return calls.at(i).at("projection").at("input_origins"); };
+  const auto& signed_pair = inputs(7);
+  const auto& stack_pair = inputs(8);
+  const auto& indexed = inputs(9);
+  const auto& writeback = inputs(10);
+  Require(signed_pair.size() == 2 && signed_pair[0].at("definition_offset") == 120 &&
+          signed_pair[0].at("expression") == "read_s32(s.x3 + 12ull)" &&
+          signed_pair[1].at("expression") == "read_s32(s.x3 + 8ull)" &&
+          signed_pair[0].at("definition_bits") == 64 && !signed_pair[1].contains("conversion") &&
+          stack_pair.size() == 2 && stack_pair[0].at("expression") == "read_u64(s.sp)" &&
+          stack_pair[1].at("expression") == "read_u64(s.sp + 8ull)" &&
+          indexed.size() == 2 && indexed[0].at("definition_offset") == 136 &&
+          indexed[1].at("expression") == "read_u64(s.x2 + (s.x3 << 3))" &&
+          writeback.size() == 1 && writeback[0].at("register") == 1 &&
+          writeback[0].at("definition_offset") == 160 && writeback[0].at("conversion") == "zero_extend64" &&
+          !calls[11].at("projection").contains("input_origins"), calls.dump());
   const auto text = Read("out/" + region.at("path").get<string>());
   Require(text.find("\"reader\"(reg[1]:32, /* guest address */ at(+36, s.x6))") != string::npos &&
           text.find("\"scalar\"(zero_extend64(8u))") != string::npos &&
           text.find("+92 pre-transfer state only: reg[3]:32=12u") != string::npos &&
           text.find("+104 pre-transfer state only: reg[2]:32=17u, reg[6]:64=at(+100, s.x9)") != string::npos &&
-          text.find("\"scalar\"(at(+120, read_u64(s.x2 + 8ull)))") != string::npos, text);
+          text.find("\"sum\"(at(+120, read_s32(s.x3 + 12ull)), at(+120, read_s32(s.x3 + 8ull)))") != string::npos &&
+          text.find("\"sum\"(reg[0]:64, zero_extend64(4u))") != string::npos &&
+          text.find("\"scalar\"(at(+188, read_u64(s.x2 + 8ull)))") != string::npos, text);
 }
 
 // Every landing shares the remaining suffix. Replaying discovery per slot

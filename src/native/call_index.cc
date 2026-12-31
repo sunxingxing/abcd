@@ -1398,11 +1398,14 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
     // BR has no static successor. Its allowed destinations are roots.
     if (op.op == Op::kBranch && op.register_target) return;
     auto after = states[site].before;
-    // A store reads the slot encoded in dst. Writeback can also change its base.
-    const bool store = op.op == Op::kStore && op.PlainScalarTransfer() && !op.memory.Writeback();
-    if (!store && !Branch(op.op) && !op.PreservesRegisterFile() && !op.AdjustsStack()) {
-      if (op.ScalarOffsetRead() || op.DerivesFrameAddress() ||
-          op.op == Op::kRelativeAddress || detail::ScalarTransfer::Describe(op, roles)) {
+    if (op.PlainIntegerTransfer() || op.PlainVectorDataTransfer()) {
+      detail::VisitTransferWrites(op, [&](unsigned reg, detail::TransferWrite kind) {
+        if (reg >= roles.size || reg == roles.zero) return;
+        after[reg] = kind == detail::TransferWrite::kLoad ? static_cast<std::uint32_t>(site + 1) : 0;
+      });
+    } else if (!Branch(op.op) && !op.PreservesRegisterFile() && !op.AdjustsStack()) {
+      if (op.DerivesFrameAddress() || op.op == Op::kRelativeAddress ||
+          detail::ScalarTransfer::Describe(op, roles)) {
         if (op.dst < roles.size && op.dst != roles.zero && !op.NoDataResult())
           after[op.dst] = static_cast<std::uint32_t>(site + 1);
       } else {

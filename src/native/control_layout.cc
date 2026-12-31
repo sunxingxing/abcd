@@ -1705,11 +1705,9 @@ PredicateProof::FlagInputs PredicateProof::Resolve(std::size_t site, bool branch
       // Writeback changes the address register in either bank's transfer.
       if (state && (op.PlainIntegerTransfer() ||
                     (!layout.reading_calls.empty() && op.PlainVectorTransfer()))) {
-        if (op.GeneralData() && op.op == Op::kLoad) {
-          changed |= physical(op.dst);
-          if (op.HasPairedResult()) changed |= physical(op.SecondResult());
-        }
-        if (op.memory.Writeback() && !op.memory.stack) changed |= physical(op.left);
+        detail::VisitTransferWrites(op, [&](unsigned reg, detail::TransferWrite) {
+          changed |= physical(reg);
+        });
         continue;
       }
       if (op.op != Op::kNop) changed |= physical(op.dst);

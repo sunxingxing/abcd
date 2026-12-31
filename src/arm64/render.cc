@@ -3192,7 +3192,7 @@ struct ScalarSyntax {
 // With no binding, describe the physical operands at the original read.
 // A later reply must never refer to an out-of-scope local or reissue a load.
 string ReadingLoad(const native::StructuredFunction& function, std::size_t index,
-                   const native::ScalarBinding* binding, const Operation& op) {
+                   const native::ScalarBinding* binding, const Operation& op, unsigned result) {
   const auto location = [&] {
     if (binding) {
       if (binding->reading_subscript) return ReadingElement(function, index, *binding, op);
@@ -3201,7 +3201,10 @@ string ReadingLoad(const native::StructuredFunction& function, std::size_t index
     }
     auto base = op.memory.stack ? string("s.sp")
         : binding && binding->right ? LocalRead(function, binding->right, 64) : Reg(op.left, 64);
-    auto address = Adjusted(std::move(base), op.AccessDisplacement());
+    // Pair order follows increasing addresses in either byte order. LDPSW
+    // extends each word independently, so use the memory element width.
+    const bool second = op.HasPairedResult() && result == op.SecondResult();
+    auto address = Adjusted(std::move(base), op.AccessDisplacement(second ? op.memory.bits / 8 : 0));
     if (op.memory.mode == native::AddressMode::kRegisterOffset)
       return IndexedAddress(op, std::move(address));
     return address;
@@ -3286,12 +3289,13 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
       evaluation = bits == 64 && std::in_range<std::int32_t>(op.displacement)
                        ? Evaluation::kStackAddress : Evaluation::kRegisterRead;
       expression = Adjusted("s.sp", op.displacement);
-    } else if (op.ScalarOffsetRead() ||
+    } else if ((function.jump_operands && op.op == Op::kLoad && op.PlainIntegerTransfer()) ||
+               op.ScalarOffsetRead() ||
                (binding && binding->reading_subscript && op.op == Op::kLoad && op.PlainScalarTransfer())) {
       // Only the result at this definition survives. Neither the base
       // register nor the addressed bytes need remain unchanged.
       evaluation = Evaluation::kMemoryRead;
-      expression = ReadingLoad(function, index, binding, op);
+      expression = ReadingLoad(function, index, binding, op, it->reg);
     } else if ((native::ScalarBinding::PlainBinary(op, kRegisters) || op.op == Op::kUnsignedField) &&
                (!index || bindings.empty() || !bindings[index - 1].inline_next)) {
       // Reuse the scalar renderer without disturbing the main traversal's
@@ -4992,7 +4996,7 @@ native::Result Render(const native::StructuredFunction& function) {
                 if (writer.op == Op::kLoad) {
                   body += "at(+";
                   append_number(graph[site].Word(site) * 4);
-                  body += ", " + ReadingLoad(function, site, nullptr, writer) + ")";
+                  body += ", " + ReadingLoad(function, site, nullptr, writer, output.reg) + ")";
                 } else {
                   body += "x" + to_string(writer.right) + " at +";
                   append_number(graph[site].Word(site) * 4);
