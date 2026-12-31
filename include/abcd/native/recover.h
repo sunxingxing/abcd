@@ -1380,6 +1380,7 @@ std::vector<artifact::Function> DiscoverFunctions(
 
 class CallIndex {
  public:
+  class LocalDefinitionReading;
   using Solver = Result (*)(const Flow&, const Target&, detail::CallEffects&);
   // An immutable image declaration, never a runtime binding or an ABI proof.
   using ImportLookup = std::function<const artifact::ImportWrite*(artifact::VirtualAddress)>;
@@ -1438,6 +1439,10 @@ class CallIndex {
   Solver solve_;
   ScalarConvention reading_;
   ImportLookup imports_;
+  bool assume_local_definitions_ = false;
+  bool RequiresBinding(std::size_t id) const {
+    return id == SIZE_MAX || (!assume_local_definitions_ && functions_[id].preemptible);
+  }
   std::vector<AddressEntry> addresses_;
   // One atomic snapshot. The ABI proof and its optional integer projection
   // must never be observed from different traversals. Large register banks
@@ -1487,14 +1492,20 @@ class CallIndex {
     // A plain rejection has no signature. Keep its cause in the same
     // atomic publication without using the component identity payload.
     static constexpr std::uint16_t blocked_before_abi = 2;
-    static_assert(!(blocked_before_abi & abrupt_private_frame));
-    static Published Rejected(bool before_abi) {
+    static constexpr std::uint16_t preemptible_dependency = 4;
+    static_assert(!(blocked_before_abi & abrupt_private_frame) &&
+                  !(preemptible_dependency & (blocked_before_abi | abrupt_private_frame)));
+    static Published Rejected(bool before_abi, bool preemptible) {
       Published result{Summary::kUnproven};
       if (before_abi) result.inputs = blocked_before_abi;
+      if (preemptible) result.inputs |= preemptible_dependency;
       return result;
     }
     bool BlockedBeforeAbi() const {
-      return state == static_cast<std::uint8_t>(Summary::kUnproven) && inputs == blocked_before_abi;
+      return state == static_cast<std::uint8_t>(Summary::kUnproven) && (inputs & blocked_before_abi);
+    }
+    bool PreemptibleDependency() const {
+      return state == static_cast<std::uint8_t>(Summary::kUnproven) && (inputs & preemptible_dependency);
     }
     static Published AbruptOnly(bool private_writes) {
       Published result{Summary::kUnproven};
@@ -1918,5 +1929,22 @@ class CallIndex {
   std::optional<Failure> Resolve(std::size_t index, Flow& flow,
                                  bool guard_register_calls = false,
                                  std::size_t* first_unbound = nullptr) const;
+};
+// Borrow the same immutable image and machine but never share a proof
+// directory. Only a complete reading may escape this binding assumption.
+class CallIndex::LocalDefinitionReading {
+ public:
+  explicit LocalDefinitionReading(const CallIndex& primary)
+      : calls_(primary.functions_, primary.model_, primary.target_, primary.solve_, primary.reading_,
+               primary.entry_windows_, primary.imports_) {
+    calls_.assume_local_definitions_ = true;
+  }
+  std::optional<Source> Recover(std::size_t index, std::span<const artifact::DataWindow> windows) const {
+    auto result = calls_.Recover(index, nullptr, calls_.reading_.inputs, windows);
+    if (auto* source = std::get_if<Source>(&result)) return std::move(*source);
+    return {};
+  }
+ private:
+  CallIndex calls_;
 };
 }  // namespace abcd::native

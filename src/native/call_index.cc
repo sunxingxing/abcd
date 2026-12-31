@@ -1178,7 +1178,7 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow,
     }
     point.target = callee && functions_[callee->index].refusal.empty()
                        ? callee->index : SIZE_MAX;
-    if (point.target == SIZE_MAX || functions_[point.target].preemptible) {
+    if (RequiresBinding(point.target)) {
       // Only a prior ordinary call can remove this dependency. Still
       // validate every fixup and relative address, including later sites.
       if (!first_unbound || !prior_call) return UnboundTransfer(point, i, start);
@@ -2483,13 +2483,14 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   };
   std::optional<Failure> route_failure;
   bool blocked_before_abi = false;
+  bool preemptible_dependency = false;
   bool rejected_external_writer = false;
   auto reject = [&]() -> Result {
     // Only propagate through first dependencies. A preceding call could
     // change the continuation or leave a recursive component unresolved.
     blocked_before_abi = blocked_before_abi && !return_checks && root.Visited().size() == 1 &&
         std::ranges::all_of(frames, [](const CallFrame& frame) { return frame.Visited().size() <= 1; });
-    const auto rejected = Published::Rejected(blocked_before_abi);
+    const auto rejected = Published::Rejected(blocked_before_abi, preemptible_dependency);
     const bool projected = root.terminal_calls;
     root.RestoreContinuations();
     // Every frame depends on this failed proof. Report at the root call site
@@ -2556,13 +2557,16 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         break;
       }
     }
-    if (evidence) evidence->verification.dependency_blocked_before_abi = blocked_before_abi;
+    if (evidence) {
+      evidence->verification.dependency_blocked_before_abi = blocked_before_abi;
+      evidence->verification.preemptible_dependency = preemptible_dependency;
+    }
     Failure failure{root.flow.graph[site].Word(site) * 4, "unproven_callee", Stage::kControl};
     failure.rejected_external_writer = rejected_external_writer && site == visited.back();
     return failure;
   };
   if (auto failure = enter(root)) {
-    publish(index, Published::Rejected(true));
+    publish(index, Published::Rejected(true, failure->reason == "preemptible_call_target"));
     if (evidence && root.pending_resume) expose_prefix(true);
     if (evidence && (!evidence->summary.calls.empty() || !evidence->reading_jumps.empty() ||
                      !evidence->reading_stops.empty() || evidence->summary.incomplete_continuation))
@@ -2663,8 +2667,9 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       const auto site = frame.Visited().back();
       const auto& point = frame.flow.graph[site];
       const auto id = point.target;
-      if (frame.first_unbound != SIZE_MAX && (id == SIZE_MAX || functions_[id].preemptible)) {
+      if (frame.first_unbound != SIZE_MAX && RequiresBinding(id)) {
         blocked_before_abi = true;
+        preemptible_dependency = id != SIZE_MAX;
         if (!current) route_failure = unbound_root(site);
         return {Step::kReject};
       }
@@ -2709,6 +2714,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       if (status == Summary::kUnproven) {
         if (!attach_abrupt(frame, site, contract)) {
           blocked_before_abi = summary.abi.BlockedBeforeAbi();
+          preemptible_dependency = summary.abi.PreemptibleDependency();
           return {Step::kReject};
         }
         continue;
@@ -2719,8 +2725,9 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       }
       frames.push_back(CallFrame{id});
       frames.back().parent = current;
-      if (enter(frames.back())) {
+      if (auto failure = enter(frames.back())) {
         blocked_before_abi = true;
+        preemptible_dependency = failure->reason == "preemptible_call_target";
         return {Step::kReject};
       }
       return {Step::kChild, frames.size()};

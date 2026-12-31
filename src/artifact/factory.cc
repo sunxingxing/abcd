@@ -88,6 +88,20 @@ class NativeBackend final : public Backend {
     if (evidence && description_.module && index < image_.functions.size() &&
         std::holds_alternative<Failure>(result))
       ProjectTerminalImport(*description_.module, image_.functions[index].code.size(), *evidence);
+    if (evidence && !evidence->conditional_body && unbound_.empty() &&
+        model_ == native::AddressModel::kRebased) {
+      if (const auto* failure = std::get_if<Failure>(&result);
+          failure && (failure->reason == "preemptible_call_target" ||
+                      (failure->reason == "unproven_callee" && evidence->verification.preemptible_dependency))) {
+        std::call_once(initialize_local_, [&] { local_reading_.emplace(Calls()); });
+        if (auto body = local_reading_->Recover(index, image_.data_windows)) {
+          DefineFunction(*body, index);
+          auto& view = evidence->conditional_body.emplace(RecoveryEvidence::ConditionalBody{});
+          view.requires_local_definitions = true;
+          view.text = std::move(body->text);
+        }
+      }
+    }
     if (evidence && CanReadPlatformAlternative(*evidence)) {
       if (const auto* failure = std::get_if<Failure>(&result);
           failure && (failure->reason == "platform_register_modified" ||
@@ -329,6 +343,8 @@ class NativeBackend final : public Backend {
   mutable std::optional<native::CallIndex> alternate_calls_;
   mutable std::once_flag initialize_platform_;
   mutable std::optional<native::CallIndex> platform_calls_;
+  mutable std::once_flag initialize_local_;
+  mutable std::optional<native::CallIndex::LocalDefinitionReading> local_reading_;
   mutable std::once_flag initialize_;
   mutable std::optional<native::CallIndex> calls_;
 };

@@ -927,7 +927,7 @@ void DynamicImages(const Tools& tools, bool register_call) {
     return rows;
   };
   const auto pie = check("pie");
-  check("shared");
+  const auto shared = check("shared");
   const auto outer = pie.at(0).at("va").get<uint64_t>();
   const auto inner = pie.at(1).at("va").get<uint64_t>();
 
@@ -951,6 +951,20 @@ void DynamicImages(const Tools& tools, bool register_call) {
   Require(results.at(0).at("refused") == "preemptible_call_target" && results.at(1).contains("source"),
           "public: " + results.dump());
   const auto& public_edge = results.at(0).at("call_summary").at("calls").at(0);
+  const auto local_reading = [](const string& folder, const Json& row) {
+    Require(row.contains("conditional_reading") && !row.contains("source") &&
+            !row.contains("checked_return"), row.dump());
+    const auto& view = row.at("conditional_reading");
+    Require(view.at("requires_local_definitions") == true && view.at("executable") == false &&
+            view.at("fragment") == false && !view.contains("requires_caller_saved_platform_register"),
+            view.dump());
+    const auto text = Read(std::filesystem::path(folder) / view.at("path").get<string>());
+    Require(text.find("preemptible") != string::npos, text);
+    return text;
+  };
+  const auto assumed = local_reading("public-out", results.at(0));
+  Require(assumed.ends_with(Read(std::filesystem::path("shared-out") /
+                                shared.at(0).at("source").get<string>())), assumed);
   Require(!public_edge.contains("function") &&
           public_edge.at("implementation") == "preemptible" &&
           public_edge.at("target_va") == results.at(1).at("va") &&
@@ -965,7 +979,8 @@ void DynamicImages(const Tools& tools, bool register_call) {
   std::map<string, Json> entries;
   for (const auto& row : mixed) entries[row.at("symbol").get<string>()] = row;
   Require(entries.at("outer").contains("source") && entries.at("inner").contains("source") &&
-              entries.at("importer").at("refused") == "unresolved_call_target",
+              entries.at("importer").at("refused") == "unresolved_call_target" &&
+              !entries.at("importer").contains("conditional_reading"),
           "mixed: " + mixed.dump());
   const auto& imported = entries.at("importer").at("call_summary").at("calls").at(0);
   Require(imported.at("target_source") == "direct" && imported.at("transfer_owner") == "internal" &&
@@ -996,6 +1011,36 @@ void DynamicImages(const Tools& tools, bool register_call) {
               string::npos && public_body.find("declared import") == string::npos &&
               public_body.find("normal_return_of(") != string::npos, public_body);
   if (!register_call) {
+    // One caller discovers the failure through the hidden wrapper. The
+    // other sees its cached rejection. Both keep the primary diagnosis.
+    const string chain_program =
+        floating_guest::Function("cold", "b middle") +
+        floating_guest::Function("middle", "b visible") + ".hidden middle\n" +
+        floating_guest::Function("warm", "b middle") +
+        floating_guest::Function("visible", "mov x0,#7\nret") +
+        floating_guest::Function("broken", "b invalid") +
+        floating_guest::Function("invalid", "mov x19,x0\nret") +
+        floating_guest::Function("combined", "b platform") +
+        floating_guest::Function("platform", "mov x18,x0\nret");
+    floating_guest::Assemble("chain", chain_program);
+    floating_guest::Assemble("protected-chain", chain_program + ".protected visible\n");
+    RunChecked({"aarch64-linux-gnu-ld", "-shared", "-Bsymbolic", "chain.o", "-o", "chain"});
+    RunChecked({"aarch64-linux-gnu-ld", "-shared", "-Bsymbolic", "protected-chain.o", "-o", "protected-chain"});
+    const auto chain = Export(tools, "chain", "chain-out", 3);
+    const auto local = Export(tools, "protected-chain", "protected-out", 3);
+    Require(chain.size() == 8, chain.dump());
+    for (auto id : {0, 2}) {
+      const auto& row = chain.at(id);
+      Require(row.at("refused") == "unproven_callee" &&
+              row.at("call_summary").at("calls").at(0).at("function") == 1 &&
+              local_reading("chain-out", row).ends_with(Read(std::filesystem::path("protected-out") /
+                  local.at(id).at("source").get<string>())), row.dump());
+    }
+    Require(chain.at(1).at("refused") == "preemptible_call_target" &&
+            chain.at(1).contains("conditional_reading"), chain.at(1).dump());
+    for (auto id : {4, 6})
+      Require(chain.at(id).at("refused") == "preemptible_call_target" &&
+              !chain.at(id).contains("conditional_reading"), chain.at(id).dump());
     floating_guest::Assemble("handoff", floating_guest::Function("start", "b destination") +
                                         floating_guest::Function("destination", "ret"));
     RunChecked({"aarch64-linux-gnu-ld", "-shared", "-Bsymbolic", "handoff.o", "-o", "handoff"});
@@ -1009,6 +1054,8 @@ void DynamicImages(const Tools& tools, bool register_call) {
     const auto rows = Export(tools, "escaped", "escaped-out", 3);
     const auto& jump = rows.at(0).at("call_summary").at("calls").at(0);
     const auto tail = reading("escaped-out", rows.at(0));
+    Require(local_reading("escaped-out", rows.at(0)).find("function_1(") != string::npos,
+            rows.at(0).dump());
     Require(jump.at("tail") == true && !jump.contains("function") &&
             jump.at("implementation") == "preemptible" &&
             tail.find("tail_transfer(") != string::npos &&

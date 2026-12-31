@@ -924,6 +924,8 @@ struct SemanticVerification {
   // A dependency failed before any calling convention could affect it.
   // This rules out a platform register retry, never establishes a call contract.
   bool dependency_blocked_before_abi = false;
+  // A transitive proof stopped at a preemptible definition in this image.
+  bool preemptible_dependency = false;
 };
 // A pre-transfer value observed at its producer, not a signature fact.
 // A joined local is read at call_offset and has no single writer.
@@ -997,6 +999,7 @@ struct RecoveryEvidence {
       std::uint32_t general, vector_low64;
     };
     std::optional<ReturnGuard> return_guard{};
+    bool requires_local_definitions = false;
     // Belongs to this decode, even when the primary decode failed earlier.
     bool omits_handlers = false;
     // The projection is total on normal paths only if this external

@@ -2692,6 +2692,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (body->fragment) header += "// Partial control flow. Unshown paths remain unknown.\n";
               auto& view = row["conditional_reading"];
               view = {{"path", path}, {"fragment", body->fragment}, {"executable", false}};
+              if (body->requires_local_definitions) {
+                view["requires_local_definitions"] = true;
+                header += "// Assumes all preemptible targets in the call chain use this image's definitions.\n";
+              }
               if (const auto reg = body->caller_saved_platform_register) {
                 view["requires_caller_saved_platform_register"] = *reg;
                 header += "// Assumes register " + std::to_string(*reg) +
