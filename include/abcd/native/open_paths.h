@@ -146,8 +146,10 @@ inline bool CompactLeafLayout(std::span<const Point> graph, std::size_t words, s
 template<class CheckControl>
 artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::span<OpenStep> steps,
                                           CheckControl check_control, bool emitted_handoff = false,
-                                          std::size_t fragmented = 0, std::size_t words = 0) {
+                                          std::size_t fragmented = 0, std::size_t words = 0,
+                                          std::size_t taken_exits = 0, bool fallthrough = false) {
   if (graph.empty() || graph.size() != steps.size()) return {};
+  if ((fallthrough && !emitted_handoff) || (taken_exits && (fragmented || words != graph.size()))) return {};
   if (fragmented && (emitted_handoff || !CompactLeafLayout(graph, words, fragmented))) return {};
   artifact::OpenPathEvidence result;
   bool valid = true;
@@ -165,6 +167,7 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
     if (step.state == kLost || (reached && !lost)) return false;
     const bool checked = step.vector_checked;
     const auto& op = *graph[id].operation;
+    const bool external = Branch(op.op) && graph[id].target >= graph.size();
     // Account once per physical site. A late predecessor can withdraw
     // every observation at the site, including both halves of a pair.
     auto account = [&](bool add) {
@@ -173,6 +176,7 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
         else field -= count;
       };
       update(result.matched);
+      if (external) update(result.taken_exits);
       if (checked) update(result.vector_access_sites);
       if (step.floating_checked) {
         update(result.floating_sites);
@@ -236,6 +240,14 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
       account(false);
     } else {
       ++result.reachable;
+      // The backend binds each synthetic destination to its unique
+      // physical predicate. A local edge cannot borrow this witness.
+      if (external && (step.state != kMatched || !ir::HasNext(LocalPath(op.op)) ||
+                       graph[id].target - graph.size() < std::size_t(emitted_handoff) ||
+                       graph[id].target - graph.size() - emitted_handoff >= taken_exits)) {
+        valid = false;
+        return false;
+      }
       if (Branch(op.op) || op.PlainReturn() || op.op == Op::kNop) {
         // The layout may absorb these instructions. Validate their physical
         // semantics even when no standalone statement has been emitted.
@@ -264,11 +276,10 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
   graph::PropagateValues(pending, merge, [](auto, auto offer) { offer(0, false); },
       [&](std::size_t id, auto offer) {
         const auto& point = graph[id];
-        point.VisitNormalSuccessors(id, [&](unsigned, ir::FlowEdgeKind, std::size_t next) {
-          // Only a verified final request can resume at the synthetic
-          // boundary. Any other incoming edge still fails the bounds check.
+        point.VisitNormalSuccessors(id, [&](unsigned, ir::FlowEdgeKind kind, std::size_t next) {
+          if (kind == ir::FlowEdgeKind::kTaken && next >= graph.size()) return;
           if (emitted_handoff && id + 1 == graph.size() && next == graph.size() &&
-              steps[id].CanHandOff(point.operation->op)) {
+              (fallthrough || steps[id].CanHandOff(point.operation->op))) {
             result.range_bytes = steps[id].state == OpenStep::kReached ? graph.size() * 4 : 0;
             return;
           }
@@ -280,9 +291,12 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
   const bool complete = interaction_closed && result.matched == result.reachable &&
                         !result.unresolved_local_exits && result.ordered_fault_steps == result.memory_steps;
   if (fragmented && result.reachable != fragmented) return {};
+  if (result.taken_exits != taken_exits) return {};
+  result.fallthrough_exit = fallthrough;
   result.fragmented_instructions = fragmented;
-  result.leaf_interactions_closed = complete && !result.requests && !result.register_exits && !result.instruction_exits;
-  result.interaction_closed = complete && (!result.supervisor_sites || result.requests || result.register_exits || result.instruction_exits);
+  const bool cut = result.register_exits || result.instruction_exits || result.taken_exits;
+  result.leaf_interactions_closed = complete && !result.requests && !cut;
+  result.interaction_closed = complete && (!result.supervisor_sites || result.requests || cut);
   return valid && (!emitted_handoff || result.range_bytes) ? result : artifact::OpenPathEvidence{};
 }
 }  // namespace abcd::native

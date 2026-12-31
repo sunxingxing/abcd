@@ -2150,6 +2150,46 @@ void TestSharedReturnPath() {
   CHECK(!layout[2].label);
 }
 
+void TestTakenEdgeEvidence() {
+  const auto lift = *arm64::SelectDecoder("arm64");
+  std::array<native::Point, 3> graph{};
+  std::array<std::uint8_t, 8> bytes{};
+  auto& exit = graph[2].operation.emplace(Op::kRegionExit);
+  exit.immediate = true;
+  exit.value = 0;
+  graph[0].target = 2;
+  const auto put = [&](unsigned site, unsigned word) {
+    graph[site].operation = std::get<native::Operation>(lift(word, site * 4));
+    for (unsigned j = 0; j < 4; ++j) bytes[site * 4 + j] = word >> (8 * j);
+  };
+  put(1, 0xd65f03c0);
+  const auto valid = [&](bool emit = true) {
+    arm64::OpenStateChecks checks(bytes, graph, 256, {}, {}, false, 0, 1);
+    checks.Record(0);
+    checks.Record(1);
+    if (emit && checks.TakenExit(2) != 256) return false;
+    const auto paths = std::move(checks).Finish();
+    return paths.CoversStoppedPrefix() && paths.matched == 2 && paths.taken_exits == 1 &&
+           paths.returns == 1 && !paths.CoversReturningLeaf();
+  };
+  for (unsigned word : {0xb4000060u, 0x54ffffe1u, 0x37000061u}) {
+    put(0, word);
+    exit.displacement = graph[0].operation->displacement;
+    CHECK(valid() && !valid(false));
+    bytes[0] ^= 32;
+    CHECK(!valid());
+    bytes[0] ^= 32;
+    exit.value = 4;
+    CHECK(!valid());
+    exit.value = 0;
+    exit.displacement += 4;
+    CHECK(!valid());
+  }
+  put(0, 0xb4000020);  // An in-range edge cannot hand off to the host.
+  exit.displacement = 4;
+  CHECK(!valid());
+}
+
 void TestFoldedRegisterCopies() {
   const auto lift = *arm64::SelectDecoder("arm64");
   {
@@ -16280,6 +16320,7 @@ int main(int argc, char** argv) {
   TestScalarSaturation();
   TestSharedReturnPath();
   TestFoldedRegisterCopies();
+  TestTakenEdgeEvidence();
   TestOpenOperandEvidence();
   TestOpenLoopLayouts();
   TestOpenControlReplay();

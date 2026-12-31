@@ -7223,7 +7223,8 @@ int main() {
 
 void InstructionHandoffs(const string& cli, const string& compiler) {
   Assemble("cut", Function("split_cut", "blr x3\ncbz x0,1f\nadd x1,x1,#3\n.inst 0x0420e3e0\n"
-                                        "1: add x1,x1,#7\n.inst 0xd53fffff\nmov x1,#0\nret"));
+                                        "1: add x1,x1,#7\n.inst 0xd53fffff\nmov x1,#0\nret") +
+                  Function("edge_cut", "cbz x0,.-4\nadd x1,x1,#5\ntbnz x0,#1,.+4"));
   RunChecked({"aarch64-linux-gnu-ld","-e","split_cut","cut.o","-o","cut"});
   RunChecked({"aarch64-linux-gnu-ld","-shared","cut.o","-o","cut.so"});
   for (bool loaded : {false,true}) {
@@ -7238,8 +7239,17 @@ void InstructionHandoffs(const string& cli, const string& compiler) {
             info.at("requests")==1 && stops==row.at("reading").at("instruction_boundaries") &&
             stops.at(0).at("byte_offset")==12 && stops.at(1).at("byte_offset")==20 &&
             std::ranges::count(info.at("requires"),"stop_before_instruction")==1,row.dump());
+    const auto& edge = rows.at(1).at("semantic_verification").at("instruction_prefix");
+    Require(edge.at("taken_exits")==2 && edge.at("instruction_exits")==0 &&
+            edge.at("executable_sites")==3 && edge.at("steps")==3 && edge.at("resume_offset")==12 &&
+            !edge.at("global_dispatch").get<bool>() &&
+            std::ranges::count(edge.at("requires"),"taken_edge")==1 &&
+            std::ranges::count(edge.at("requires"),"fallthrough")==1 &&
+            edge.at("instruction_boundaries").at(0).at("taken_displacement")==-4 &&
+            edge.at("instruction_boundaries").at(1).at("taken_displacement")==4,edge.dump());
     Write("cut-host.cc","using u64=unsigned long long; using u32=unsigned;\n"
           "constexpr u64 bias=" + string(loaded ? "0x200000000ull" : "0") +
+          ",edge_base=bias+" + rows.at(1).at("va").dump() + "ull" +
           ",base=bias+" + row.at("va").dump() + R"cpp(ull;
 struct State { u64 x0=0,x1=0,x3=81,x30=0; };
 struct Env {
@@ -7254,6 +7264,13 @@ struct Env {
   void before_instruction(State& s,u64 pc) {
     if (++stops!=1 || mode>1 || pc!=base+(mode ? 12 : 20) || s.x1!=(mode ? 22 : 26)) throw 2;
   }
+  void taken_edge(State& s,u64 pc,long long delta) {
+    if (++stops!=1 || mode==1 || s.x1!=(mode ? 5 : 0) ||
+        pc!=edge_base+(mode ? 8 : 0) || delta!=(mode ? 4 : -4)) throw 4;
+  }
+  void fallthrough(State& s,u64 pc) {
+    if (++stops!=1 || mode!=1 || s.x1!=5 || pc!=edge_base+12) throw 5;
+  }
   void redirect(State&,u64 pc,u64 target) {
     if (++redirects!=1 || mode!=3 || pc!=base || target!=base+12) throw 3;
   }
@@ -7261,7 +7278,14 @@ struct Env {
 void run(State& s,Env& env) {
 )cpp" + Read(fs::path(dir)/info.at("path").get<string>()) + R"cpp(
 }
+void branch(State& s,Env& env) {
+)cpp" + Read(fs::path(dir)/edge.at("path").get<string>()) + R"cpp(
+}
 int main() {
+  for(unsigned mode=0;mode<3;++mode) {
+    State s; s.x0=mode; Env env{mode}; branch(s,env);
+    if (env.calls || env.stops!=1 || env.redirects || s.x30) return 2;
+  }
   for(unsigned mode=0;mode<4;++mode) {
     State s; Env env{mode}; run(s,env);
     if (env.calls!=1 || env.stops!=(mode<2) || env.redirects!=(mode==3) ||

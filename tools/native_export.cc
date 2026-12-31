@@ -2739,7 +2739,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               prefix["register_exits"] = paths.register_exits;
             }
             if (open.instruction_prefix) {
-              prefix["requires"].push_back("stop_before_instruction");
+              if (paths.instruction_exits) prefix["requires"].push_back("stop_before_instruction");
+              if (paths.taken_exits) {
+                prefix["requires"].push_back("taken_edge");
+                prefix["taken_exits"] = paths.taken_exits;
+              }
               prefix["instruction_exits"] = paths.instruction_exits;
               prefix["executable_sites"] = paths.matched - paths.instruction_exits - paths.register_exits;
             }
@@ -2747,7 +2751,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               DescribeBoundaries(prefix, backend, f.start, facts.reading_stops, facts.reading_jumps);
             if (open.range_prefix) {
               prefix["resume_offset"] = paths.range_bytes;
-              prefix["requires"].push_back("redirect_on_extent_end");
+              prefix["requires"].push_back(paths.fallthrough_exit ? "fallthrough" : "redirect_on_extent_end");
             }
             if (open.ordinary) prefix["requires"].push_back("call_with_resume");
             if (paths.supervisor_sites) {
@@ -2763,7 +2767,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             }
           } else if (!summary.calls.empty() && !facts.open_body.empty() && !facts.verification.open_unwind_prefix &&
                      !summary.incomplete_continuation && !facts.verification.open_paths.register_exits &&
-                     !facts.verification.open_paths.instruction_exits) {
+                     !facts.verification.open_paths.instruction_exits && !facts.verification.open_paths.taken_exits) {
             const auto path = id + ".open.inc";
             const bool rebased = facts.verification.open_image_relative;
             const auto image_contract = rebased ? "same_image_and_valid_load_bias" : "fixed_image";

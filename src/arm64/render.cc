@@ -3848,6 +3848,7 @@ native::Result Render(const native::StructuredFunction& function) {
   const bool range_exit = open && open->range_exit;
   const auto fragmented = open ? open->fragmented_instructions : 0;
   const bool instruction_stops = open && open->instruction_stops;
+  const auto taken_exits = open ? open->taken_exits : 0;
   // The input bytes are borrowed. Every proof belongs to this emission,
   // including when an early return rejects the new layout.
   if (open) *open = native::OpenLowering{open->code};
@@ -4076,7 +4077,7 @@ native::Result Render(const native::StructuredFunction& function) {
                          !plan.load_result && !plan.store_operand && plan.state_calls.empty() &&
                          plan.scalar_calls.empty() && plan.loop_publications.empty()
                              ? open->code : artifact::Bytes{}, graph, plan.open_call_base, plan.ranges,
-                             plan.open_image_function, range_exit, fragmented);
+                             plan.open_image_function, range_exit, fragmented, taken_exits);
   // Record failure expressions as they are emitted. The checked projection
   // changes only their completion protocol, never the target or the guard.
   const auto emit_failure = [&](const string& prefix, std::string_view failure) {
@@ -4683,15 +4684,26 @@ native::Result Render(const native::StructuredFunction& function) {
            OpenAddress(*pc, rebased) + ", target);\n  }\n");
       continue;
     }
-    if (instruction_stops && o.op == Op::kRegionExit && (!range_exit || i + 1 < graph.size())) {
+    if (taken_exits && o.op == Op::kRegionExit && o.immediate) {
+      const auto pc = state_checks.TakenExit(i);
+      if (!pc) return Failure{i * 4, "unverified_taken_exit", artifact::Stage::kRender};
+      emit("  return env.taken_edge(s, " + OpenAddress(*pc, rebased) + ", " +
+           to_string(o.displacement) + "ll);\n");
+      continue;
+    }
+    if (instruction_stops && o.op == Op::kRegionExit && i < open->code.size() / 4) {
       const auto pc = state_checks.InstructionExit(i);
       if (!pc) return Failure{i * 4, "unverified_instruction_exit", artifact::Stage::kRender};
       emit("  return env.before_instruction(s, " + OpenAddress(*pc, rebased) + ");\n");
       continue;
     }
     if (range_exit && o.op == Op::kRegionExit) {
-      if (!state_checks.ConsumeRangeExit(i))
+      const bool fallthrough = instruction_stops && i && graph[i - 1].operation &&
+          graph[i - 1].operation->op != Op::kCall && graph[i - 1].operation->op != Op::kSupervisorCall;
+      if (!state_checks.ConsumeRangeExit(i, fallthrough))
         return Failure{i * 4, "unverified_range_exit", artifact::Stage::kRender};
+      if (fallthrough)
+        emit("  return env.fallthrough(s, " + OpenAddress(*plan.open_call_base + i * 4, rebased) + ");\n");
       // The request itself emitted the terminal protocol. This synthetic
       // point only witnesses its place in the layout.
       continue;

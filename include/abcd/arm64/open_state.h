@@ -473,7 +473,7 @@ inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
 // Validate the original predicate and its physical edge, independently of
 // structured polarity, lexical order and short-circuit grouping.
 inline bool MatchesControlStep(std::uint32_t word, std::size_t site, const native::Point& point,
-                               std::span<const native::Point> graph = {}) {
+                               std::span<const native::Point> graph = {}, bool taken_exit = false) {
   using native::Op;
   if (!point.operation) return false;
   const auto& op = *point.operation;
@@ -495,6 +495,9 @@ inline bool MatchesControlStep(std::uint32_t word, std::size_t site, const nativ
     const auto encoded = (word >> shift) & (2 * sign - 1);
     const auto delta = (encoded ^ sign) - sign;
     if (op.displacement != 4 * delta) return false;
+    if (taken_exit)
+      return site < graph.size() && point.target >= graph.size() && op.op != Op::kBranch &&
+             (delta < 0 ? std::size_t(-delta) > site : std::size_t(delta) >= graph.size() - site);
     if (!graph.empty() && (point.target >= graph.size() || !graph[point.target].operation)) return false;
     const auto target = graph.empty() ? point.target : graph[point.target].Word(point.target);
     return delta < 0 ? target <= site && site - target == std::size_t(-delta)
@@ -637,19 +640,43 @@ class OpenStateChecks {
                   std::optional<std::uint64_t> base = {},
                   std::span<const native::LayoutRange> ranges = {},
                   std::optional<std::size_t> image_function = {}, bool range_exit = false,
-                  std::size_t fragmented = 0)
+                  std::size_t fragmented = 0, std::size_t taken = 0)
       : bytes_(bytes), graph_(graph), base_(base), image_function_(image_function), order_(graph, ranges),
-        steps_(range_exit ? (bytes.size() % 4 == 0 && bytes.size() / 4 + 1 == graph.size()
-                                 ? graph.size() - 1 : 0)
-                          : (bytes.size() / 4 >= graph.size() ? graph.size() : 0)), fragmented_(fragmented) {
-    if (fragmented && (range_exit || bytes.size() % 4)) steps_.clear();
+        fragmented_(fragmented), taken_(taken), range_(range_exit) {
+    const auto words = bytes.size() / 4;
+    if (taken || range_exit) {
+      if (fragmented || bytes.size() % 4 || taken > graph.size() ||
+          graph.size() - taken != words + range_exit) return;
+      steps_.resize(words);
+    } else if (words >= graph.size() && (!fragmented || !(bytes.size() % 4))) {
+      steps_.resize(graph.size());
+    }
   }
-  bool ConsumeRangeExit(std::size_t site) {
-    if (!base_ || !site || site != steps_.size() || site + 1 != graph_.size() ||
+  // A synthetic taken target carries the physical source offset, never
+  // its own PC. Bind the emitted edge to the predicate, even in reordered blocks.
+  std::optional<std::uint64_t> TakenExit(std::size_t site) {
+    if (!taken_ || site < steps_.size() + range_ || site >= graph_.size() ||
+        !graph_[site].operation) return {};
+    const auto& exit = *graph_[site].operation;
+    const auto source = exit.value / 4;
+    if (exit.op != native::Op::kRegionExit || !exit.immediate || exit.register_target ||
+        exit.value % 4 || !UnseenInstruction(source) || graph_[source].target != site ||
+        !native::Branch(graph_[source].operation->op) ||
+        exit.displacement != graph_[source].operation->displacement || !order_.Consume(site)) return {};
+    steps_[source].state = native::OpenStep::kMatched;
+    return Pc(source);
+  }
+  bool ConsumeRangeExit(std::size_t site, bool fallthrough = false) {
+    if (!range_ || !base_ || !site || site != steps_.size() || site >= graph_.size() ||
         !graph_[site].operation || graph_[site].operation->op != native::Op::kRegionExit ||
-        graph_[site].Word(site) != site || handoff_ ||
-        !graph_[site - 1].operation || !steps_[site - 1].CanHandOff(graph_[site - 1].operation->op) ||
-        !order_.Consume(site)) return false;
+        graph_[site].operation->immediate || graph_[site].operation->register_target ||
+        graph_[site].Word(site) != site || handoff_ || !graph_[site - 1].operation) return false;
+    const auto op = graph_[site - 1].operation->op;
+    if (fallthrough ? (op == native::Op::kCall || op == native::Op::kSupervisorCall ||
+                       !ir::HasNext(native::LocalPath(op)) || site > (UINT64_MAX - *base_) / 4)
+                    : !steps_[site - 1].CanHandOff(op)) return false;
+    if (!order_.Consume(site)) return false;
+    fallthrough_ = fallthrough;
     handoff_ = true;
     return true;
   }
@@ -657,7 +684,7 @@ class OpenStateChecks {
   bool Request(std::size_t site, const artifact::ReadingCall& call, Emit&& emit) {
     if (!UnseenInstruction(site)) return false;
     const auto event = native::BindOpenTransfer(graph_, site, call, *base_, kRegisters, image_function_.has_value());
-    const auto scope = steps_.size() < graph_.size() && site + 1 == steps_.size()
+    const auto scope = range_ && site + 1 == steps_.size()
                            ? ResumeScope::kRangeEnd : ResumeScope::kLocal;
     if (!event || !VerifyOpenRequest(bytes_, *base_, call.offset, *event, scope)) return false;
     OpenRequestEmission witness(*event, image_function_.has_value(), scope);
@@ -901,10 +928,12 @@ class OpenStateChecks {
   }
   artifact::OpenPathEvidence Finish() && {
     if (steps_.empty() || !order_.Finish()) return {};
-    if (steps_.size() != graph_.size() && !handoff_) return {};
-    return native::VerifyOpenPaths(graph_.first(steps_.size()), steps_, [&](std::size_t site, const native::Point& point) {
-      return MatchesControlStep(Word(site), point.Word(site), point, graph_);
-    }, handoff_, fragmented_, bytes_.size() / 4);
+    if (range_ != handoff_) return {};
+    const auto physical = graph_.first(steps_.size());
+    return native::VerifyOpenPaths(physical, steps_, [&](std::size_t site, const native::Point& point) {
+      return MatchesControlStep(Word(site), point.Word(site), point, physical,
+                                taken_ && point.target >= physical.size());
+    }, handoff_, fragmented_, bytes_.size() / 4, taken_, fallthrough_);
   }
 
  private:
@@ -939,6 +968,8 @@ class OpenStateChecks {
   native::OpenEmissionOrder order_;
   std::vector<native::OpenStep> steps_;
   std::size_t fragmented_;
+  std::size_t taken_;
+  bool range_, fallthrough_ = false;
   artifact::OpenEntryEvidence evidence_;
   bool handoff_ = false;
 };

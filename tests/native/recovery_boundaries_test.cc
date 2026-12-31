@@ -461,7 +461,7 @@ void DirectCalls() {
     CHECK(std::holds_alternative<Failure>(observed) && std::get<Failure>(observed).reason == reason);
     CHECK(std::get<Failure>(observed).offset == std::get<Failure>(strict).offset);
     CHECK(!evidence.verification.closed);
-    const bool range = sites && reason == "fallthrough_outside";
+    const bool range = sites != 0;
     const auto relation = evidence.VisitCalls([](const auto&) {});
     CHECK(relation.range_prefix == range && !relation.modular && !relation.normal && !relation.CanChain());
     CHECK(evidence.open_body.empty() != range);
@@ -542,14 +542,15 @@ void DirectCalls() {
     CHECK(relation.state_leaf == (expected == Scope::kStateLeaf));
     CHECK(relation.instruction_prefix == (expected == Scope::kInstructionPrefix));
     if (relation.instruction_prefix) {
-      CHECK(facts.open_body.find("env.before_instruction(s, ") != std::string::npos);
+      CHECK(facts.open_body.find(facts.verification.open_paths.taken_exits ? "env.taken_edge(s, " :
+                                 "env.before_instruction(s, ") != std::string::npos);
       CHECK(!facts.reading_stops.empty() && !facts.verification.open_completions_verified);
       CHECK(!facts.verification.open_paths.CoversLeaf());
       auto changed = facts;
       changed.reading_stops.front().offset += 4;
       CHECK(!changed.VisitCalls([](const auto&) {}).instruction_prefix);
       changed = facts;
-      changed.reading_stops.front().taken_displacement = 4;
+      changed.reading_stops.front().taken_displacement = 0;
       CHECK(!changed.VisitCalls([](const auto&) {}).instruction_prefix);
       changed = facts;
       changed.reading_stops.clear();
@@ -758,7 +759,7 @@ void DirectCalls() {
   CHECK(prefix({service, word, kNop}).open_body.empty());
   CHECK(prefix({0xd4000022, word}).open_body.empty());
   CHECK(prefix({word, 0xd4000043}).open_body.empty());
-  const auto outside = prefix({0xb4000040, word});
+  const auto outside = prefix({0xb4000040, word}, false, Scope::kInstructionPrefix);
   CHECK(outside.reading_stops.size() == 1 && outside.reading_stops[0].taken_displacement == 8);
   CHECK(outside.reading.find("s.incomplete_taken_edge(0, 8)") != std::string::npos);
   CHECK(outside.reading.find("s.incomplete_before(8)") != std::string::npos);
@@ -776,7 +777,16 @@ void DirectCalls() {
   const auto boundary_after_loop = end_loop.reading.find("s.incomplete_before(8)");
   CHECK(end_loop.reading.find("do {") < call_in_loop && call_in_loop < loop_condition &&
         loop_condition < boundary_after_loop && boundary_after_loop != std::string::npos);
-  const auto same_pc = prefix({0xb4000020});
+  const auto same_pc = prefix({0xb4000020}, false, Scope::kInstructionPrefix);
+  CHECK(same_pc.verification.open_paths.taken_exits == 1 &&
+        same_pc.verification.open_paths.matched == 1 && same_pc.verification.open_paths.fallthrough_exit);
+  CHECK(same_pc.open_body.find("env.fallthrough(s, ") != std::string::npos);
+  auto altered_edge = same_pc;
+  altered_edge.verification.open_paths.taken_exits = 0;
+  CHECK(!altered_edge.VisitCalls([](const auto&) {}).instruction_prefix);
+  altered_edge = same_pc;
+  altered_edge.verification.open_paths.fallthrough_exit = false;
+  CHECK(!altered_edge.VisitCalls([](const auto&) {}).instruction_prefix);
   CHECK(same_pc.summary.incomplete_continuation && same_pc.summary.calls.empty());
   CHECK(same_pc.reading_stops.size() == 1 && same_pc.reading_stops[0].taken_displacement == 4);
   CHECK(same_pc.reading.find("s.incomplete_taken_edge(0, 4)") != std::string::npos);
@@ -784,7 +794,7 @@ void DirectCalls() {
   // An invalid instruction discovered only via the final taken edge still
   // prevents publishing a prefix. The original refusal remains unchanged.
   CHECK(prefix({0x14000002, 0xffffffff, 0xb4ffffe0}).reading.empty());
-  const auto backward = prefix({0xb4ffffe0, 0x91000400, kRet});
+  const auto backward = prefix({0xb4ffffe0, 0x91000400, kRet}, false, Scope::kInstructionPrefix);
   CHECK(backward.summary.calls.empty() && backward.summary.open_control);
   CHECK(backward.reading.find("s.incomplete_taken_edge(0, -4)") != std::string::npos);
   CHECK(prefix({0xb4000040, 0xffffffff}).reading.empty());
@@ -792,6 +802,10 @@ void DirectCalls() {
   // Either discovery order must retain the original strict failure. A
   // disabled instruction is not a NOP and cannot reach the word after it.
   constexpr auto cut = Scope::kInstructionPrefix;
+  const auto mixed_cut = prefix({0xb4ffffe0, count}, false, cut);
+  CHECK(mixed_cut.verification.open_paths.instruction_exits == 1 &&
+        mixed_cut.verification.open_paths.taken_exits == 1);
+  CHECK(mixed_cut.open_body.find("env.before_instruction(s, ") != std::string::npos);
   for (const auto& facts : {prefix({0xb4000040, count, word}, false, cut),
                             prefix({0xb4000040, 0x14000002, count, word}, false, cut)}) {
     CHECK(facts.summary.open_control && facts.summary.incomplete_continuation);
@@ -822,6 +836,24 @@ void DirectCalls() {
     CHECK(facts.VisitCalls([](const auto&) {}).instruction_prefix);
     CHECK(facts.verification.open_paths.instruction_exits == exits);
     CHECK(facts.verification.open_paths.matched == 2 * exits - 1);
+    // Every taken edge leaves at the same end address, while the last
+    // fallthrough returns. Each predicate still owns a separate event.
+    std::vector<std::uint8_t> branches;
+    for (unsigned i = 0; i < exits; ++i) {
+      const auto branch = Code({0xb4000000u | ((exits + 1 - i) << 5) | (i % 31)});
+      branches.insert(branches.end(), branch.begin(), branch.end());
+    }
+    const auto ret = Code({kRet});
+    branches.insert(branches.end(), ret.begin(), ret.end());
+    Function edges{VirtualAddress{0x4000}, Evidence::kDefinedFunction, {}, branches, {}};
+    native::CallIndex edge_index(std::span(&edges, 1), native::AddressModel::kRebased, target,
+                                 native::detail::Solve<abi::Aapcs64>);
+    RecoveryEvidence edge_facts;
+    CHECK(std::holds_alternative<Failure>(edge_index.Recover(0, nullptr, 0, {}, &edge_facts)));
+    CHECK(edge_facts.VisitCalls([](const auto&) {}).instruction_prefix);
+    CHECK(edge_facts.verification.open_paths.matched == exits + 1);
+    CHECK(edge_facts.verification.open_paths.taken_exits == exits);
+    CHECK(edge_facts.verification.open_paths.returns == 1);
   }
   // Two independent definitions feed an addition before a feature gate.
   // The rejected suffix must not consume either reaching value.
