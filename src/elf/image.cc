@@ -723,7 +723,7 @@ struct Parser {
       const auto* symbol = out.module->FindUndefined(index);
       if (!symbol) return true;
       if (procedure && fixup == DynamicFixup::kJumpSlot && !(at % 8) &&
-          !addend && !sections.empty() &&
+          !addend &&
           (symbol->kind == artifact::SymbolKind::kFunction ||
            symbol->kind == artifact::SymbolKind::kUnknown))
         out.procedure_slots.push_back(writes.size());
@@ -734,6 +734,13 @@ struct Parser {
     // Relocations(). A section alone never establishes loader coverage.
     const bool has_packed = android || tags.contains(kAndroidRela) ||
                             tags.contains(kAndroidRelaSize);
+    // Without sections, Relocations() has no writes to index. A procedure
+    // slot needs the entire loader write set, including symbol-free writes
+    // and writes in DT_RELA preceding DT_JMPREL. Reuse the packed-stream
+    // overlap index even when the image contains only explicit addends.
+    const bool index_writes = sections.empty() &&
+        (relr || auth_relr || has_packed ||
+         (verified_symbols && tags.contains(kPltSize) && tags.at(kPltSize)));
     auto table = [&](U64 address, U64 bytes, U64 descriptor, U64 expected) {
       if (!tags.contains(address) && !tags.contains(bytes) &&
           !tags.contains(descriptor))
@@ -767,7 +774,7 @@ struct Parser {
           return false;
         if (sections.empty() && (info >> 32) >= symbol_count) return false;
         if (!type || type == 256) continue;
-        if (sections.empty() && (relr || auth_relr || has_packed)) AddRelocation(0, at, type);
+        if (index_writes) AddRelocation(0, at, type);
         if (!record(at, info, std::bit_cast<std::int64_t>(r.Get(*offset + pos + 16, 8)),
                     address == kJumpRel)) return false;
       }
@@ -838,8 +845,8 @@ struct Parser {
     }
     const auto& writes = *out.module->import_writes;
     const auto slot = [&](std::size_t id) { return writes[id].destination.value; };
-    // The loader view was matched against section fixups. Reject partial
-    // overlaps and duplicates even when the other write has no symbol.
+    // Section fixups or the loader tables supplied every ordinary write.
+    // Reject partial overlaps and duplicates even for symbol-free writes.
     std::erase_if(out.procedure_slots, [&](std::size_t id) {
       const auto address = slot(id);
       auto it = relocations.lower_bound({0, FirstPossibleFixup(address)});

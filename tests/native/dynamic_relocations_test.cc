@@ -6,6 +6,7 @@
 #include <iostream>
 
 #include "abcd/artifact/frontend.h"
+#include "abcd/elf/image.h"
 
 namespace {
 using namespace abcd::artifact;
@@ -256,6 +257,56 @@ void CheckAliases(SharedObject image) {
     }
   }
 }
+void CheckProcedureSlot(SharedObject image) {
+  image.Initialize();
+  constexpr auto slot = SharedObject::slots, rela = SharedObject::rela;
+  constexpr auto symbol = SharedObject::symbols + 24;
+  // Turn the single definition into an undefined function. This test
+  // inspects the loader declaration without relying on a particular stub.
+  image.Put(symbol + 6, 2, 0);
+  image.Put(symbol + 8, 8, 0);
+  image.Put(symbol + 16, 8, 0);
+  image.Put(rela, 8, slot);
+  image.Put(rela + 8, 8, (U64{1} << 32) | 1026);
+  auto check = [&](bool accepted) {
+    auto parsed = abcd::elf::Parse(image.bytes);
+    const auto* object = std::get_if<abcd::elf::Object>(&parsed);
+    CHECK(object);
+    const auto* write = object->ProcedureSlot(slot);
+    CHECK(bool(write) == accepted);
+    if (write) CHECK(write->symbol_index == 1 && write->destination.value == slot);
+    CHECK(!object->ProcedureSlot(slot + 1));
+  };
+  check(image.jump);
+  image.Put(rela + 16, 8, 1);
+  check(false);
+  image.Put(rela + 16, 8, 0);
+  image.bytes[symbol + 4] = 0x11;  // Object rather than function.
+  check(false);
+  image.bytes[symbol + 4] = 0x12;
+  check(image.jump);
+  if (image.sections || !image.jump) return;
+
+  // No packed stream. Check all writes, including those without imports,
+  // independent of which table owns the overlapping destination.
+  constexpr unsigned other = 400;
+  image.Tag(8, 7, other);
+  image.Tag(9, 8, 24);
+  image.Tag(10, 9, 24);
+  image.Put(other + 8, 8, 1027);
+  for (int delta : {-8, -7, 0, 7, 8}) {
+    image.Put(other, 8, int(slot) + delta);
+    check(delta == -8 || delta == 8);
+  }
+  image.Put(other, 8, slot - 8);
+  image.Put(other + 8, 8, 1031);  // The second descriptor word overlaps.
+  check(false);
+  image.Put(other, 8, slot - 16);
+  check(true);
+  image.Tag(8, 0, 0);
+  check(true);
+}
+
 void CheckModule(SharedObject image) {
   image.Initialize();
   constexpr auto strings = SharedObject::strings;
@@ -679,5 +730,6 @@ int main() {
         Check({big, sections, jump});
         CheckAliases({big, sections, jump});
         CheckModule({big, sections, jump});
+        CheckProcedureSlot({big, sections, jump});
       }
 }

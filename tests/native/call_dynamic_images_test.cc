@@ -287,6 +287,52 @@ int main() {
   }
 }
 
+void SectionlessImports(const Tools& tools, bool big) {
+  const string name = big ? "imports-be" : "imports-le";
+  Write(name + ".S", floating_guest::Function("caller", "bl external_a\nb external_b") +
+      ".data\n.balign 8\n.quad external_data\n");
+  RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
+              "-c", name + ".S", "-o", name + ".o"});
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "--hash-style=both", "-shared",
+              name + ".o", "-o", name});
+  const auto reference = Export(tools, name, name + "-out", 3);
+  Require(reference.size() == 1, reference.dump());
+  const auto& caller = reference.front();
+  const auto& calls = caller.at("call_summary").at("calls");
+  Require(calls.size() == 2 && calls[0].at("link_symbol").at("name") == "external_a" &&
+          calls[1].at("link_symbol").at("name") == "external_b", calls.dump());
+  auto view = [](const string& path, const Json& row) {
+    return Read(std::filesystem::path(path) / row.at("reading").at("path").get<string>());
+  };
+  Image image{Read(name), big};
+  image.RemoveSections();
+  auto check = [&](const string& suffix, bool collision) {
+    const string path = name + suffix;
+    Write(path, image.bytes);
+    const auto rows = Export(tools, path, path + "-out", 3);
+    Require(rows.size() == 1 && rows.front().at("refused") == caller.at("refused"), rows.dump());
+    const auto& edges = rows.front().at("call_summary").at("calls");
+    Require(edges.size() == 2 && edges[1] == calls[1], edges.dump());
+    Require(edges[0].at("implementation") == "unknown" && !edges[0].contains("function"),
+            edges.dump());
+    const auto body = view(path + "-out", rows.front());
+    if (collision) {
+      Require(!edges[0].contains("link_symbol") && body.find("external_a") == string::npos &&
+              body.find("external_b") != string::npos, body);
+    } else {
+      Require(edges[0] == calls[0] && body == view(name + "-out", caller), body);
+    }
+  };
+  check("-bare", false);
+  const auto tags = image.TagValues(true);
+  const auto data = image.Offset(image.Get(tags.at(DT_RELA)));
+  const auto original = image.Get(data);
+  image.Set(data, calls[0].at("link_symbol").at("slot_va").get<uint64_t>());
+  check("-overlap", true);
+  image.Set(data, original);
+  check("-restored", false);
+}
+
 void PackedImages(const Tools& tools, bool big) {
   const string name = big ? "packed-be" : "packed-le";
   // Keep one ordinary RELA record alongside 130 consecutive and one sparse relative pointer.
@@ -805,6 +851,7 @@ int main(int argc, char** argv) try {
   for (bool register_call : {false, true}) DynamicImages(tools, register_call);
   cli_fixture::Workspace workspace;
   for (bool big : {false, true}) {
+    SectionlessImports(tools, big);
     PackedImages(tools, big);
     IndexedJumps(tools, big);
   }
