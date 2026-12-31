@@ -6,6 +6,7 @@
 #include "class_self_order.h"
 #include "capture_cell_targets.h"
 #include "capture_requirement.h"
+#include "dynamic_async.h"
 #include "phased_function_file.h"
 #include "function_file.h"
 #include "function_captures.h"
@@ -19,31 +20,43 @@
 namespace abcd::source {
 const RouteInputIdentity& CaptureInput::Identity() const {
   return std::visit([](auto* input) -> const RouteInputIdentity& {
-    if constexpr (std::is_same_v<decltype(input), const FunctionInput*>) return input->Identity();
-    else return input->Phases().Identity();
+    if constexpr (std::is_same_v<decltype(input), const FilePhasedFunction*>) return input->Phases().Identity();
+    else return input->Identity();
   }, input_);
 }
 abc::EntityOffset CaptureInput::Method() const {
   return std::visit([](auto* input) {
-    if constexpr (std::is_same_v<decltype(input), const FunctionInput*>) return input->Method();
-    else return input->Phases().Target();
+    if constexpr (std::is_same_v<decltype(input), const FilePhasedFunction*>) return input->Phases().Target();
+    else return input->Method();
   }, input_);
 }
 abc::EntityOffset CaptureInput::Record() const { return std::visit([](auto* input) { return input->Record(); }, input_); }
-InputCaptureMode CaptureInput::Mode() const { return std::visit([](auto* input) { return input->Mode(); }, input_); }
+InputCaptureMode CaptureInput::Mode() const {
+  return std::visit([](auto* input) {
+    if constexpr (std::is_same_v<decltype(input), const DynamicAsync*>) return InputCaptureMode::kConditional;
+    else return input->Mode();
+  }, input_);
+}
 bool CaptureInput::MatchesOwner(const FunctionContext& owner) const {
   return std::visit([&](auto* input) { return input->MatchesOwner(owner); }, input_);
 }
 std::span<const CaptureUse> CaptureInput::Captures() const {
   if (captures_) return *captures_;
-  return std::visit([](auto* input) { return input->Captures(); }, input_);
+  return std::visit([](auto* input) -> std::span<const CaptureUse> {
+    if constexpr (std::is_same_v<decltype(input), const DynamicAsync*>) return {};
+    else return input->Captures();
+  }, input_);
 }
 std::span<const InputCaptureAccess> CaptureInput::CaptureAccesses() const {
-  return std::visit([](auto* input) { return input->CaptureAccesses(); }, input_);
+  return std::visit([](auto* input) -> std::span<const InputCaptureAccess> {
+    if constexpr (std::is_same_v<decltype(input), const DynamicAsync*>) return {};
+    else return input->CaptureAccesses();
+  }, input_);
 }
 std::span<const analysis::SemanticInstruction> CaptureInput::Instructions() const {
   return std::visit([](auto* input) -> std::span<const analysis::SemanticInstruction> {
     if constexpr (std::is_same_v<decltype(input), const FunctionInput*>) return input->Input().instructions;
+    else if constexpr (std::is_same_v<decltype(input), const DynamicAsync*>) return {};
     else return input->Phases().TreeInput(input->Body()).input.flow.instructions;
   }, input_);
 }
@@ -57,9 +70,20 @@ CaptureInput CaptureChild::OriginalInput() const {
     else return *function;
   }, function_);
 }
+// Dynamic leaves have their own immutable revision pair. They never supply
+// a graph for lexical operations, signature defaults or forwarded cells.
+analysis::IrRevision CaptureChild::Revision() const {
+  if (const auto* leaf = std::get_if<const DynamicAsync*>(&function_)) return (*leaf)->Revision();
+  return Graph().revision;
+}
+analysis::CfgRevision CaptureChild::Cfg() const {
+  if (const auto* leaf = std::get_if<const DynamicAsync*>(&function_)) return (*leaf)->Cfg();
+  return Graph().cfg_revision;
+}
 const analysis::ValueProgram& CaptureChild::Graph() const {
   return std::visit([](auto function) -> const analysis::ValueProgram& {
     if constexpr (std::is_same_v<decltype(function), CaptureFunction>) return function.values.graph;
+    else if constexpr (std::is_same_v<decltype(function), const DynamicAsync*>) throw CaptureCellError::kCell;
     else return function->Phases().Graph();
   }, function_);
 }
@@ -67,6 +91,7 @@ const analysis::ValueEnvironments* CaptureChild::Environments() const {
   return std::visit([](auto function) -> const analysis::ValueEnvironments* {
     if constexpr (std::is_same_v<decltype(function), CaptureFunction>)
       return function.values.environments ? &*function.values.environments : nullptr;
+    else if constexpr (std::is_same_v<decltype(function), const DynamicAsync*>) return nullptr;
     else return function->Phases().CellEnvironments();
   }, function_);
 }
@@ -75,6 +100,7 @@ const CellPlan* CaptureChild::Cells() const {
   return std::visit([](auto function) -> const CellPlan* {
     if constexpr (std::is_same_v<decltype(function), CaptureFunction>)
       return function.values.cells ? &*function.values.cells : nullptr;
+    else if constexpr (std::is_same_v<decltype(function), const DynamicAsync*>) return nullptr;
     else return function->Phases().Cells();
   }, function_);
 }
@@ -128,9 +154,9 @@ void Owner(CaptureChild function, bool check_uses = true) {
         Error::kBinding);
   }
   const auto* cells = function.Cells(); const auto* environments = function.Environments();
-  const auto& graph = function.Graph();
   Require((environments != nullptr) == (cells != nullptr), Error::kCell);
   if (cells) {
+    const auto& graph = function.Graph();
     Require(cells->revision == graph.revision && cells->cfg_revision == graph.cfg_revision &&
         environments->revision == graph.revision && environments->cfg_revision == graph.cfg_revision, Error::kRevision);
     Require(cells->operations.size() == graph.ops.size(), Error::kCell);
@@ -532,7 +558,7 @@ std::variant<std::uint64_t, CaptureCellFailure> VerifyCaptureTargets(
     Require(plan.identity == parent.identity && plan.parent == parent.method &&
         plan.child == child.Input().Method(), Error::kOwner);
     Require(plan.parent_revision == parent.graph.revision && plan.parent_cfg == parent.graph.cfg_revision &&
-        plan.child_revision == child.Graph().revision && plan.child_cfg == child.Graph().cfg_revision, Error::kRevision);
+        plan.child_revision == child.Revision() && plan.child_cfg == child.Cfg(), Error::kRevision);
     const auto operation = Creation(parent, site, creation);
     Require(plan.creation == operation &&
         plan.original_pc == parent.instructions[site.value].origin, Error::kCreation);
@@ -596,7 +622,7 @@ std::variant<CaptureCells, CaptureCellFailure> BindCaptureTargets(
     const auto operation = Creation(parent, site, creation);
     CaptureCells plan{parent.identity, parent.method, child.Input().Method(),
         parent.graph.revision, parent.graph.cfg_revision,
-        child.Graph().revision, child.Graph().cfg_revision, operation, std::move(input)};
+        child.Revision(), child.Cfg(), operation, std::move(input)};
     plan.original_pc = parent.instructions[site.value].origin;
     const auto incoming = Incoming(child);
     plan.targets.resize(incoming.cells.size());

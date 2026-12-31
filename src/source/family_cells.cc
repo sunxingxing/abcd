@@ -45,6 +45,7 @@ void PlanFamilyStorage(FileFamily& family, std::span<const FamilyCellDemand> ext
     std::pmr::vector<std::size_t> counts(family.members.size(), &scratch);
     for (const auto& entry : external) {
       require(entry.creator.value < family.members.size(), Error::kOwner);
+      require(!family.members[entry.creator.value].function.Dynamic(), Error::kCreation);
       const auto& graph = family.members[entry.creator.value].function.Graph();
       require(entry.demand.creation.value < graph.ops.size(), Error::kCreation);
       const auto& op = graph.ops[entry.demand.creation.value];
@@ -58,6 +59,9 @@ void PlanFamilyStorage(FileFamily& family, std::span<const FamilyCellDemand> ext
     for (const auto& entry : external) {demands[entry.creator.value].push_back(entry.demand);}
   }
   for (auto& member : family.members) {
+    if (member.function.Dynamic())
+      require(!member.function.Defaults() && !member.function.Storage() && member.children.empty() &&
+          member.objects.empty() && member.classes.empty() && member.arrays.empty(), Error::kCoverage);
     member.function.ClearStorage();const auto& defaults=member.function.Defaults();
     if(defaults&&!defaults->SignatureCreations().empty()) {
       require(defaults->Graph().revision==member.function.Graph().revision&&defaults->Graph().cfg_revision==member.function.Graph().cfg_revision,Error::kRevision);
@@ -79,6 +83,9 @@ void PlanFamilyStorage(FileFamily& family, std::span<const FamilyCellDemand> ext
     // reach this member's consumed requirement lists again.
     const auto member_demands = std::move(demands[i]);
     const auto member_bindings = std::move(bindings[i]);
+    if (const auto* leaf = function.Dynamic())
+      require(i && member.context && leaf->MatchesOwner(*member.context) &&
+          member_demands.empty() && member_bindings.empty(), Error::kCoverage);
     const auto* capture = function.Defaults() ? function.Defaults()->Capture() : nullptr;
     const auto* defaults = function.Defaults() ? &*function.Defaults() : nullptr;
     const auto signature = defaults ? defaults->SignatureCaptures() : std::span<const SignatureCapture>{};
@@ -187,6 +194,7 @@ void PlanFamilyStorage(FileFamily& family, std::span<const FamilyCellDemand> ext
     require(member.incoming && member.incoming->parent.value < i, Error::kOwner);
     const auto& edge = *member.incoming;
     const auto& parent = family.members[edge.parent.value].function;
+    require(!parent.Dynamic(), Error::kCreation);
     const auto& graph = parent.Graph();
     const auto* parent_defaults=parent.Defaults()?&*parent.Defaults():nullptr;
     const auto* signature_creation=parent_defaults?parent_defaults->CreationAt(edge.site):nullptr;

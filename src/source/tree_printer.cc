@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "dynamic_async.h"
 #include "predicate_projection.h"
 #ifdef ABCD_TRACE_EXIT_RECOVERY
 #include <cstdio>
@@ -2976,14 +2977,14 @@ class TreePrinter {
       if (Tree().invocation != InvocationForm::kDeclared) Append("](");
       else {
         Append("]: ");
-        Append(Tree().callable == CallableKind::kAsyncArrow ? "async (" : Tree().callable == CallableKind::kArrow ? "(" :
+        Append(Tree().callable == CallableKind::kAsyncArrow ? (family_ && family_->members[current_].dynamic ? "(" : "async (") : Tree().callable == CallableKind::kArrow ? "(" :
             Tree().callable == CallableKind::kAsyncGenerator ? "async function*(" :
             Tree().callable == CallableKind::kGenerator ? "function*(" :
             Tree().callable == CallableKind::kAsyncFunction ? "async function(" : "function(");
       }
     } else {
       if (start.grouped) Append("(");
-      Append(Tree().callable == CallableKind::kAsyncArrow ? "async (" : Tree().callable == CallableKind::kArrow ? "(" :
+      Append(Tree().callable == CallableKind::kAsyncArrow ? (family_ && family_->members[current_].dynamic ? "(" : "async (") : Tree().callable == CallableKind::kArrow ? "(" :
           Tree().callable == CallableKind::kAsyncGenerator ? "async function*(" :
           Tree().callable == CallableKind::kGenerator ? "function*(" :
           Tree().callable == CallableKind::kAsyncFunction ? "async function(" : "function(");
@@ -5883,6 +5884,23 @@ class TreePrinter {
     }
     Result().statements[at.id.value].begin = written_;
     Push(EndStatement{at.id});
+    if (family_ && family_->members[current_].dynamic) {
+      const auto& leaf = *family_->members[current_].dynamic;
+      if (at.id != Tree().body || !leaf.Covers(Tree())) throw Error::kUnsupportedContext;
+      std::vector<std::string> symbols;
+      for (const auto& symbol : Tree().symbols) {
+        auto name = Names().BindingName(Tree().names[symbol.name.value]);
+        if (!ClassBindingIdentifier(name)) throw Error::kUnsupportedContext;
+        auto& text = symbols.emplace_back();
+        WriteIdentifier(name, [&](std::string_view bytes) { text.append(bytes); });
+      }
+      const auto rendered = leaf.Render(Tree(), symbols);
+      if (!rendered) throw Error::kUnsupportedContext;
+      Result().approximate = true;
+      Result().javascript_only = true;
+      Append(*rendered);
+      return;
+    }
     const auto& receivers = Variables().readable.receivers;
     if (!StaticBody() && !ProgramBody() && !receivers.empty()) {
       const auto it = std::ranges::lower_bound(receivers, at.id, {}, &ReceiverInitializer::statement);

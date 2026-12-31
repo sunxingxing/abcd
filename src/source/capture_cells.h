@@ -48,6 +48,9 @@ class CaptureChild {
   CaptureChild(const FunctionInput& input, const FunctionValues& values) : function_(CaptureFunction{input, values}) {}
   CaptureChild(const FilePhasedFunction& function, const CaptureStorage* storage = nullptr)
       : function_(&function), storage_(storage) {}
+  explicit CaptureChild(const DynamicAsync& function) : function_(&function) {}
+  analysis::IrRevision Revision() const;
+  analysis::CfgRevision Cfg() const;
   CaptureInput Input() const;
   CaptureInput OriginalInput() const;
   const analysis::ValueProgram& Graph() const;
@@ -56,7 +59,7 @@ class CaptureChild {
   bool MatchesInput() const;
   const DefaultBody* Defaults() const;
  private:
-  std::variant<CaptureFunction, const FilePhasedFunction*> function_;
+  std::variant<CaptureFunction, const FilePhasedFunction*, const DynamicAsync*> function_;
   const CaptureStorage* storage_ = nullptr;
 };
 struct CaptureCellBinding {

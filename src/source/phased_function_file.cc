@@ -619,7 +619,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     }
     if (const auto* failed = std::get_if<PhasedInputFailure>(&analyzed);
         failed && failed->cause.kind == analysis::ExceptionInputError::kInternalValue &&
-        context.Callable() == CallableKind::kMethod && !context.Concurrent() &&
+        (context.Callable() == CallableKind::kMethod || context.Callable() == CallableKind::kArrow) && !context.Concurrent() &&
         context.ModuleDomain() == analysis::ModuleDomain::kOrdinary &&
         identity.contract == SourceContract::kLanguageSourceV10 &&
         kSourceResourceFailures == ResourceFailureScope::kExcluded && lookup &&

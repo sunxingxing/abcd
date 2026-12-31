@@ -58,9 +58,11 @@ class WriteCheck {
     std::size_t sites = 0;
     for (std::size_t i = 0; i < count; ++i) {
       member_ = {static_cast<std::uint32_t>(i)};
-      const auto source = Member(i);
       offsets_[i] = sites;
-      const auto size = Instructions(source).size();
+      // A sealed dynamic leaf has no creation or store sites of its own.
+      // Its incoming edge still consumes the parent's original barrier.
+      if (DynamicMember(i)) continue;
+      const auto size = Instructions(Member(i)).size();
       Require(size <= std::numeric_limits<std::size_t>::max() - sites, Error::kResourceLimit);
       sites += size;
     }
@@ -69,6 +71,29 @@ class WriteCheck {
   }
   void VerifyOwner(std::size_t i) {
     member_ = {static_cast<std::uint32_t>(i)};
+    if (const auto* leaf = DynamicMember(i)) {
+      const auto& plan = *leaf->function.Dynamic();
+      const auto& target = members_[i];
+      const auto& tree = target.tree;
+      const auto& file = *std::get<const FileFamily*>(inputs_);
+      Require(i && leaf->context && plan.MatchesOwner(*leaf->context) && plan.Covers(tree) &&
+          target.dynamic.get() == &plan && target.record == plan.Record() &&
+          tree.owner == file.Owner(member_) && tree.identity == plan.Identity() &&
+          tree.identity.contract == SourceContract::kLanguageSourceV10 &&
+          tree.method == plan.Method() && tree.callable == CallableKind::kAsyncArrow &&
+          tree.value_revision == plan.Revision() && target.flow.value_revision == plan.Revision() &&
+          tree.cfg_revision == plan.Cfg() && target.flow.cfg_revision == plan.Cfg(), Error::kOwner);
+      Require(!leaf->function.Storage() && !leaf->function.Defaults() && leaf->children.empty() &&
+          leaf->objects.empty() && leaf->classes.empty() && leaf->arrays.empty() &&
+          !leaf->class_projection && !leaf->phase_creations && !leaf->object_descriptors &&
+          !leaf->object_contexts && !tree.sendable && !tree.concurrent && !tree.phased_defaults &&
+          tree.signature.empty() && tree.captures.empty() && tree.closure_captures.empty() &&
+          target.carried.empty() && target.source_carried.empty(), Error::kCoverage);
+      for (const auto& alias : tree.modules)
+        Require(!alias.local && alias.access == ModuleAccess::kReadOnly, Error::kDomain);
+      return;
+    }
+    Require(!members_[i].dynamic, Error::kOwner);
     const auto source = Member(i);
     const auto& graph = Graph(source);
     const auto& tree = members_[i].tree;
@@ -119,6 +144,10 @@ class WriteCheck {
   }
   void VerifyMember(std::size_t i) {
     member_ = {static_cast<std::uint32_t>(i)}; pc_.reset();
+    if (const auto* leaf = DynamicMember(i)) {
+      VerifyLeafCreation(i, *leaf);
+      return;
+    }
     const auto source = Member(i);
     const auto& target = members_[i];
     const auto instructions = Instructions(source);
@@ -157,18 +186,7 @@ class WriteCheck {
       if (const auto* error = std::get_if<CaptureCellFailure>(&checked))
         Fail(*error == CaptureCellError::kResourceLimit ? Error::kResourceLimit :
             *error == CaptureCellError::kWorkLimit ? Error::kWorkLimit : Error::kCapture);
-      const auto& outer = members_[p];
-      const CaptureTree parent_tree{outer.tree, outer.flow, outer.carried, outer.source_carried};
-      const CaptureTree child_tree{target.tree, target.flow, target.carried, target.source_carried};
-      const auto captured = VerifyCaptureTree(*target.incoming, parent_tree, child_tree);
-      if (const auto* error = std::get_if<CaptureTreeError>(&captured))
-        Fail(*error == CaptureTreeError::kResourceLimit ? Error::kResourceLimit :
-            *error == CaptureTreeError::kWorkLimit ? Error::kWorkLimit : Error::kCapture);
-      // Parent edges have already been checked in this preorder. The raw
-      // store census later in this member checks each actual assignment or
-      // update against its original captured address and this final alias.
-      CarriedEdge(*target.incoming, parent_tree, child_tree);
-      ++facts_.creations;
+      VerifyEdgeTrees(p, target);
     }
     for (const auto& object : source.objects) {
       std::uint32_t methods = 0; bool descriptors = false;
@@ -240,8 +258,10 @@ class WriteCheck {
   }
   void VerifyBarriers(std::size_t i) {
     member_ = {static_cast<std::uint32_t>(i)}; pc_.reset();
-    const auto source = Member(i);
-    std::visit([&](auto input) { Barriers(input, i); }, source.function);
+    if (!DynamicMember(i)) {
+      const auto source = Member(i);
+      std::visit([&](auto input) { Barriers(input, i); }, source.function);
+    }
     if (!closed_.empty()) closed_[i] = 1;
   }
   void CheckCoverage() {
@@ -262,6 +282,49 @@ class WriteCheck {
   }
   FamilyWriteFacts Facts() const { return facts_; }
  private:
+  const FileFamilyMember* DynamicMember(std::size_t i) const {
+    const auto* file = std::get_if<const FileFamily*>(&inputs_);
+    if (!file) return nullptr;
+    Require(i < (*file)->members.size() && (closed_.empty() || !closed_[i]), Error::kOwner);
+    const auto& source = (*file)->members[i];
+    return source.function.Dynamic() ? &source : nullptr;
+  }
+  void VerifyEdgeTrees(std::size_t parent, const FamilyMember& target) {
+    const auto& outer = members_[parent];
+    const CaptureTree parent_tree{outer.tree, outer.flow, outer.carried, outer.source_carried};
+    const CaptureTree child_tree{target.tree, target.flow, target.carried, target.source_carried};
+    const auto captured = VerifyCaptureTree(*target.incoming, parent_tree, child_tree);
+    if (const auto* error = std::get_if<CaptureTreeError>(&captured))
+      Fail(*error == CaptureTreeError::kResourceLimit ? Error::kResourceLimit :
+          *error == CaptureTreeError::kWorkLimit ? Error::kWorkLimit : Error::kCapture);
+    CarriedEdge(*target.incoming, parent_tree, child_tree);
+    ++facts_.creations;
+  }
+  void VerifyLeafCreation(std::size_t i, const FileFamilyMember& source) {
+    const auto& target = members_[i];
+    Require(source.incoming && source.context && target.incoming, Error::kCapture);
+    const auto& edge = *source.incoming;
+    const auto p = edge.parent.value;
+    const auto* site = source.context->CreationSite();
+    const auto& cells = *target.incoming;
+    Require(p < i && (parents_.empty() || (parents_[i] && parents_[i]->function == edge.parent)) &&
+        site && site->creator == members_[p].tree.method && site->target == target.tree.method &&
+        site->pc == cells.original_pc.value_or(edge.creation.offset) &&
+        site->resolved.position == edge.creation.target.position && site->creation == edge.creation.creation &&
+        site->property == analysis::kNoLiteralProperty && edge.creation.property == site->property &&
+        cells.input.bindings.empty() && cells.targets.empty() && cells.deferred.empty() &&
+        cells.guarded_slots.empty(), Error::kCapture);
+    const auto parent = Member(p);
+    const auto child = source.function.Capture();
+    const auto checked = edge.phase_operation
+        ? Capture(parent, child, PhasedWriteEdge{{*edge.phase_operation, edge.site, edge.creation},
+                                               *source.context}, cells, p)
+        : Capture(parent, child, NormalWriteEdge{edge.site, edge.creation}, cells, p);
+    if (const auto* error = std::get_if<CaptureCellFailure>(&checked))
+      Fail(*error == CaptureCellError::kResourceLimit ? Error::kResourceLimit :
+          *error == CaptureCellError::kWorkLimit ? Error::kWorkLimit : Error::kCapture);
+    VerifyEdgeTrees(p, target);
+  }
   void Classes(std::size_t owner, const FamilyWriteInput& source) {
     if (source.classes.empty()) return;
     Require(owner < members_.size(), Error::kCoverage);
@@ -378,6 +441,7 @@ class WriteCheck {
     Require(closed_.empty() || (i < closed_.size() && !closed_[i]), Error::kOwner);
     if (const auto* file = std::get_if<const FileFamily*>(&inputs_)) {
       const auto& member = (*file)->members[i];
+      Require(!member.function.Dynamic(), Error::kOwner);
       std::optional<FamilyWriteEdge> edge;
       if (member.incoming) {
         const auto& incoming = *member.incoming;

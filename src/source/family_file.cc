@@ -1122,6 +1122,25 @@ class FamilyReader {
         }
       }
       if (auto* error = std::get_if<PhasedFileFailure>(&read)) {
+        // Creation, module ownership and ABI are already resolved at this
+        // occurrence. Keep the original diagnostic unless the entire leaf
+        // protocol, including every guarded external import, is certified.
+        const auto* async = std::get_if<AsyncCompletionFailure>(error);
+        const auto* site = owner->CreationSite();
+        if (async && async->kind == FunctionEmitError::kKind &&
+            async->async.check == AsyncCompletionCheck::kPreludeEffects &&
+            identity_.contract == SourceContract::kLanguageSourceV10 &&
+            occurrence && mode == InputCaptureMode::kConditional && modules_ &&
+            owner->Callable() == CallableKind::kAsyncArrow && !owner->Concurrent() &&
+            owner->ModuleDomain() == analysis::ModuleDomain::kOrdinary && !sendable &&
+            !private_class && !private_creator && private_fields.empty() && !owner->PrivateFieldOwner() &&
+            site && site->property == analysis::kNoLiteralProperty &&
+            site->creation.kind == analysis::CreationKind::kFunction &&
+            site->creation.home_object == analysis::HomeObjectInput::kCurrentFunction) {
+          auto leaf = DynamicAsync::Read(file_, header_, index_, *owner, *modules_, module_owner_);
+          if (leaf && leaf->MatchesOwner(*owner) && leaf->Record() == modules_->record())
+            return FamilyFunction{std::move(leaf)};
+        }
         if (auto* failed = std::get_if<PhasedFlowFailure>(error);
             failed && (IsOmittablePhasedFrame(*failed) || failed->UnnormalizedGeneratorEntry())) {
           if (occurrence && !failed->UnnormalizedGeneratorEntry())
