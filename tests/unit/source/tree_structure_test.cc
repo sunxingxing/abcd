@@ -16,6 +16,7 @@
 #include "abcd/analysis/hole_guard.h"
 #include "abcd/corpus/abc_file.h"
 #include "abcd/source/tree_printer.h"
+#include "abcd/source/global_reference.h"
 
 #include <cstdlib>
 #include <bit>
@@ -89,6 +90,28 @@ FunctionTree NamedTdzCarrier() {
   tree.arguments = {{3}, {7}};
   tree.statements[1].statement = ReturnStmt{ExprId{8}};
   return tree;
+}
+void ModuleNamedTdz() {
+  for (auto destination : {FamilySourceDestination::kJavaScriptModule,
+                           FamilySourceDestination::kArkTsModule,
+                           FamilySourceDestination::kUnspecified}) {
+    GlobalScope scope{};
+    scope.family_destination = destination;
+    auto tree = NamedTdzCarrier();
+    tree.texts[0] = u"tdzRead";
+    std::ostringstream text;
+    const auto result = PrintFunctionTree(tree, text, &scope);
+    const auto& printed = std::get<PrintedFunction>(result);
+    Check(!printed.incomplete && !printed.approximate);
+    if (destination == FamilySourceDestination::kUnspecified) {
+      Check(printed.javascript_only);
+      Check(text.str().find("class tdzRead extends tdzRead") != std::string::npos);
+    } else {
+      Check(!printed.javascript_only);
+      Check(text.str().find("const tdzRead1 = () => tdzRead; tdzRead1(); let tdzRead = 0;") != std::string::npos);
+      Check(text.str().find("class tdzRead") == std::string::npos);
+    }
+  }
 }
 void NamedTdz() {
   auto tree = NamedTdzCarrier();
@@ -779,6 +802,7 @@ int main(int argc, char** argv) {
     Check(std::holds_alternative<PrintedFunction>(printed));
     return 0;
   }
+  ModuleNamedTdz();
   NamedTdz();
   SyntaxGrowth();
   StaticElementSequences();
