@@ -138,8 +138,40 @@ inline bool MatchesConditionalCompare(std::uint32_t word, const native::Operatio
 // A folded copy can still be a W write. Only an X self-copy may disappear
 // from the emitted body. Check the encoded input even for that identity.
 inline bool MatchesFoldedCopy(std::uint32_t word, unsigned bits, unsigned dst, unsigned source) {
-  if (bits != ((word >> 31) ? 64u : 32u) || dst != (word & 31) ||
-      source != ((word >> 5) & 31)) return false;
+  if (bits != ((word >> 31) ? 64u : 32u) || dst != (word & 31)) return false;
+  const auto left = (word >> 5) & 31, right = (word >> 16) & 31;
+  constexpr auto zero = kRegisters.zero;
+  const auto distance = (word >> 10) & 63;
+  if ((word & 0x1f000000u) == 0x0a000000u) {
+    // Shifting ZR preserves zero at any legal distance. Equal register
+    // numbers alone prove idempotence only for an unshifted operand.
+    if (distance >= bits) return false;
+    const auto kind = (word >> 29) & 3;
+    const bool inverted = word & (1u << 21);
+    if (kind == 3) return false;  // ANDS/BICS publish flags.
+    if (inverted) return kind == 0 && right == zero && source == left;
+    if (kind != 2 && !distance && left == right) return source == left;
+    return kind != 0 && ((right == zero && source == left) ||
+                         (left == zero && !distance && source == right));
+  }
+  if ((word & 0x3f200000u) == 0x0b000000u) {
+    if (distance >= bits || ((word >> 22) & 3) == 3) return false;
+    return (right == zero && source == left) ||
+           (!(word & (1u << 30)) && !distance && left == zero && source == right);
+  }
+  // Extended ADD/SUB name SP in Rn and Rd, but Rm still names ZR.
+  if ((word & 0x3fe00000u) == 0x0b200000u)
+    return left != zero && dst != zero && source == left && right == zero &&
+           ((word >> 10) & 7) <= 4;
+  if ((word & 0x7f000000u) == 0x1b000000u) {
+    // A zero product leaves Ra unchanged for either accumulator sign.
+    const auto kind = (word >> 21) & 7;
+    return (kind == 0 || (bits == 64 && (kind == 1 || kind == 5))) &&
+           (left == zero || right == zero) && source == ((word >> 10) & 31);
+  }
+  if (source != left) return false;
+  // LSLV, LSRV, ASRV and RORV by a zero register.
+  if ((word & 0x7fe0f000u) == 0x1ac02000u) return right == zero;
   if ((word & 0x3fe00800u) == 0x1a800000u) {
     // AL/NV always choose Rn. Only plain CSEL leaves Rm unchanged.
     const bool plain = !(word & ((1u << 30) | (1u << 10)));

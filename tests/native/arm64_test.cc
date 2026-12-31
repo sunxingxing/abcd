@@ -2150,6 +2150,70 @@ void TestSharedReturnPath() {
   CHECK(!layout[2].label);
 }
 
+void TestFoldedRegisterCopies() {
+  const auto lift = *arm64::SelectDecoder("arm64");
+  for (unsigned bits : {32u, 64u}) for (unsigned src = 0; src < 31; ++src) {
+    const auto width = bits == 64 ? 1u << 31 : 0u;
+    const auto left = src << 5, right = src << 16;
+    const auto other = (src + 1) % 31;
+    for (auto dst : {src, other}) {
+      const auto check = [&](unsigned base) {
+        const auto word = width | base | dst;
+        native::Point point{};
+        point.operation = std::get<native::Operation>(lift(word, 0));
+        auto& op = *point.operation;
+        if (bits == 64 && dst == src) {
+          CHECK(op.op == Op::kNop && op.identity_write && op.dst == dst);
+          CHECK(arm64::MatchesControlStep(word, 0, point));
+          CHECK(!arm64::MatchesControlStep(word ^ (1u << 31), 0, point));
+          op.dst = other;
+          CHECK(!arm64::MatchesControlStep(word, 0, point));
+        } else {
+          CHECK(op.op == Op::kOr && op.left == 31 && op.right == src && op.dst == dst);
+          CHECK(arm64::MatchesStateStep(word, op));
+          op.right = other;
+          CHECK(!arm64::MatchesStateStep(word, op));
+          op.right = src;
+          op.flags = true;
+          CHECK(!arm64::MatchesStateStep(word, op));
+        }
+      };
+      for (unsigned shift = 0; shift < 4; ++shift) {
+        const auto mode = shift << 22;
+        const auto shifted_zero = mode | ((bits - 1) << 10) | (31u << 16) | left;
+        for (auto base : {0x0a000000u, 0x2a000000u}) check(base | mode | left | right);
+        for (auto base : {0x0a200000u, 0x2a000000u, 0x4a000000u}) check(base | shifted_zero);
+        for (auto base : {0x2a000000u, 0x4a000000u}) check(base | mode | (31u << 5) | right);
+        if (shift != 3) {
+          check(0x0b000000u | mode | (31u << 5) | right);
+          for (auto base : {0x0b000000u, 0x4b000000u}) check(base | shifted_zero);
+        }
+        check(0x1adf2000u | (shift << 10) | left);
+      }
+      for (auto base : {0x0b3f0000u, 0x4b3f0000u})
+        for (unsigned option = 0; option < 8; ++option)
+          check(base | (option << 13) | (4u << 10) | left);
+      for (auto kind : {0u, 1u, 5u}) {
+        if (kind && bits == 32) continue;
+        for (auto base : {0x1b000000u, 0x1b008000u}) {
+          const auto product = base | (kind << 21) | (src << 10);
+          check(product | (31u << 16) | (other << 5));
+          check(product | (other << 16) | (31u << 5));
+        }
+      }
+    }
+  }
+  // Shifted equal registers, inversion, flag writes, SP, reserved shifts,
+  // nonzero factors, high products and pointer operations cannot witness a copy.
+  for (auto word : {0xaa010420u, 0xaa210020u, 0xea010020u, 0xca010020u, 0x8b010020u,
+                    0xcb0103e0u, 0xab1f0020u, 0x8bdf0020u, 0x8b3f1420u, 0x8b2103e0u,
+                    0x9b020420u, 0x9b5f0420u, 0x9b7f0420u, 0x9ac22020u,
+                    0x2a1f8020u, 0x1b3f0420u, 0x0b1f8020u}) {
+    native::Operation copy{Op::kOr, (word >> 31) ? 64u : 32u, 0, 31, 1};
+    CHECK(!arm64::MatchesStateStep(word, copy));
+  }
+}
+
 void TestOpenOperandEvidence() {
   using arm64::MatchesStateStep;
   const auto fp16 = *arm64::SelectDecoder("arm64+fp16");
@@ -16149,6 +16213,7 @@ int main(int argc, char** argv) {
   TestScalarLane();
   TestScalarSaturation();
   TestSharedReturnPath();
+  TestFoldedRegisterCopies();
   TestOpenOperandEvidence();
   TestOpenLoopLayouts();
   TestOpenControlReplay();

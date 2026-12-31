@@ -323,6 +323,56 @@ int main() {
   }
 }
 
+void FoldedRegisterTransfers(const string& cli, const string& compiler) {
+  Assemble("transfers", Function("transfer",
+      "blr x3\nand x4,x4,x4\norr w5,w5,w5\neor x6,x4,xzr,ror #39\n"
+      "add x7,x6,wzr,sxtb #4\nmsub x8,xzr,x5,x7\nlsrv x9,x8,xzr\nblr x9"));
+  RunChecked({"aarch64-linux-gnu-ld","-shared","transfers.o","-o","transfers.so"});
+  const auto rows = PartialExport(cli, "transfers.so", "transferred");
+  const auto& row = rows.at("transfer");
+  const auto& proof = row.at("semantic_verification").at("range_prefix");
+  Require(proof.at("requests")==2 && proof.at("steps")==8, row.dump());
+  const auto body = Read(fs::path("transferred") / proof.at("path").get<string>());
+  Write("transfers.cc", "using u64=unsigned long long; using u32=unsigned;\n"
+        "constexpr u64 base=4096+" + row.at("va").dump() + "ull;\n" + R"(
+struct State { u64 x3=17,x4=0,x5=0,x6=0,x7=0,x8=0,x9=0,x30=0; };
+struct Env {
+  u64 input;
+  bool resume;
+  unsigned calls=0;
+  u64 image_load_bias() { return 4096; }
+  struct Reply { bool resumed; u64 destination; };
+  Reply call_with_resume(State& s,u64 pc,u64 target) {
+    if (s.x30!=pc+4) throw 1;
+    if (++calls==1) {
+      if (pc!=base || target!=17) throw 2;
+      s.x4=s.x5=input;
+      return {resume,pc+4};
+    }
+    if (calls!=2 || pc!=base+28 || target!=input || s.x4!=input ||
+        s.x5!=u32(input) || s.x6!=input || s.x7!=input || s.x8!=input) throw 3;
+    return {false,0};
+  }
+  void redirect(State&,u64,u64) { throw 4; }
+};
+void run(State& s,Env& env) {
+)" + body + R"(
+}
+int main() {
+  constexpr u64 inputs[]{0,1,0x8000000000000000ull,0x76543210fedcba98ull,~0ull};
+  for (auto input : inputs) for (unsigned mode=0;mode<2;++mode) {
+    State s;
+    Env env{input,bool(mode)};
+    run(s,env);
+    if (env.calls!=1+mode || (!mode && (s.x5!=input || s.x9))) return 1;
+  }
+}
+)");
+  RunChecked({"ccache",compiler,"-std=c++20","-O2","-c","transfers.cc","-o","transfers-host.o"});
+  RunChecked({compiler,"transfers-host.o","-o","transfers-host"});
+  RunChecked({"./transfers-host"});
+}
+
 void OpenDivergence(const string& cli, const string& compiler) {
   Assemble("diverge", Function("spin", "cbz x1,2f\nblr x3\n1: b 1b\n2: blr x3") +
                       Function("chain", "cbz x1,2f\nblr x3\n1: nop\nb 1b\n2: blr x3"));
@@ -7585,6 +7635,7 @@ int main(int argc, char** argv) try {
   ExceptionSelection(cli, argv[2], argv[3]);
   UnwindPrefixes(cli, argv[2]);
   MixedServiceEvents(cli, argv[2]);
+  FoldedRegisterTransfers(cli, argv[2]);
   OpenDivergence(cli, argv[2]);
   ServiceHandoffs(cli, argv[2]);
   StructureEvents(cli, argv[2], argv[3]);
