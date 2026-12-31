@@ -5,9 +5,89 @@
 #define ABCD_SOURCE_PHASED_METHOD_H_
 
 #include "phased_body.h"
+#include "abcd/analysis/exception_binding_view.h"
 
 namespace abcd::source {
 struct PrefixCaptureBinding;
+// A checked assignment can cross the end of the known module chain on
+// exceptional arrivals only. Preserve the guard and the assignment on the
+// ordinary path. This supplies no evidence for an alternate store target.
+inline std::optional<PhasedCaptureGap> GuardedModuleStoreGap(const analysis::ExceptionFlow& flow,
+    const analysis::EnvironmentCaptureTransitions& paths, std::size_t index,
+    analysis::EntryFrameCount entry, analysis::ExceptionNodeId observed) {
+  using namespace analysis;
+  if (!paths.exact || entry.coverage != EntryFrameCoverage::kModuleChain || !index ||
+      index >= paths.sites.size()) return {};
+  const auto& read = paths.sites[index - 1];
+  const auto& write = paths.sites[index];
+  if (read.phase != observed || flow.nodes[observed.value].phase != ExceptionPhase::kBefore ||
+      flow.nodes[write.phase.value].phase != ExceptionPhase::kBefore) return {};
+  const auto& input = flow.instructions[flow.nodes[observed.value].instruction.value];
+  const auto* load = std::get_if<LexicalLoad>(&input.operation);
+  const auto* store = std::get_if<LexicalStore>(
+      &flow.instructions[flow.nodes[write.phase.value].instruction.value].operation);
+  if (!load || !store || load->address.depth != store->address.depth ||
+      load->address.slot != store->address.slot || !std::holds_alternative<Accumulator>(store->value)) return {};
+  const auto matches = [](const auto& lhs, const auto& rhs) {
+    return lhs.Fixed() && rhs.Fixed() && lhs.chain.locals == rhs.chain.locals &&
+        lhs.chain.outer.value == rhs.chain.outer.value;
+  };
+  if (!matches(read.before_transition, write.before_transition) ||
+      !matches(read.after_transition, write.after_transition)) return {};
+  const auto depth = load->address.depth.value;
+  const auto ordinary = read.before_transition.chain;
+  const auto alternate = read.after_transition.chain;
+  if (depth < ordinary.locals || depth < alternate.locals ||
+      std::uint64_t{ordinary.outer.value} + depth - ordinary.locals >= entry.value ||
+      std::uint64_t{alternate.outer.value} + depth - alternate.locals != entry.value) return {};
+
+  // Only the first differing store is considered. Count all incoming arcs
+  // once, so no branch or catch can bypass the guard. Pure copies may
+  // transport values but cannot change the checked accumulator before it.
+  std::vector<unsigned char> incoming(flow.nodes.size());
+  for (const auto& node : flow.nodes) {
+    for (unsigned i = 0; i < node.successor_count; ++i) {
+      auto& count = incoming[node.successors[i].target.value];
+      if (count < 2) ++count;
+    }
+  }
+  bool guarded = false, reloaded = false;
+  auto cursor = observed;
+  for (std::size_t steps = 0; steps < flow.nodes.size(); ++steps) {
+    const auto& node = flow.nodes[cursor.value];
+    std::optional<ExceptionNodeId> next;
+    for (unsigned i = 0; i < node.successor_count; ++i) {
+      const auto& arc = node.successors[i];
+      if (arc.kind == ExceptionArcKind::kException) continue;
+      if (next || arc.kind == ExceptionArcKind::kTaken) return {};
+      next = arc.target;
+    }
+    if (!next || !next->value || incoming[next->value] != 1) return {};
+    cursor = *next;
+    if (cursor == write.phase) {
+      if (!reloaded) return {};
+      return PhasedCaptureGap{input.origin.value_or(input.pc), input.pc, load->address,
+          PhasedCaptureGapKind::kFrameSelection, {}, true};
+    }
+    const auto& target = flow.nodes[cursor.value];
+    if (target.phase == ExceptionPhase::kCommit) continue;
+    if (target.phase != ExceptionPhase::kBefore) return {};
+    const auto& op = flow.instructions[target.instruction.value].operation;
+    if (!guarded && AccumulatorGuard(std::get_if<HoleGuard>(&op))) {
+      guarded = true;
+      continue;
+    }
+    const auto* copy = std::get_if<ScalarAssignment>(&op);
+    if (AccumulatorCopy(copy)) continue;
+    const auto* value = copy ? std::get_if<ScalarValue>(&copy->expression) : nullptr;
+    if (!guarded || !value || copy->completion != CompletionEffect::kNormal ||
+        !std::holds_alternative<Accumulator>(copy->destination) ||
+        !std::holds_alternative<abc::RegisterId>(*value)) return {};
+    reloaded = true;
+  }
+  return {};
+}
+
 // The caller has replayed both paths to the first differing read. Ask the
 // same creator family that bound the closure about this one shifted slot.
 // No creator walk is needed for a store or an unresolved loader boundary.

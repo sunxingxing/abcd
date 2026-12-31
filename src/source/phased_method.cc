@@ -829,6 +829,10 @@ std::optional<FrameReadArrivals> ProjectFrameReads(const analysis::FramedValueIn
     const auto* binding = std::get_if<LexicalBinding>(&ordinary);
     if (!binding) return {};
     if (cell->kind != EnvironmentFrameAccessKind::kRead) {
+      if (cell->kind == EnvironmentFrameAccessKind::kWrite && !closure.captured && !result.reads.empty()) {
+        gap = GuardedModuleStoreGap(framed.flow, *paths, i, entry_frames, result.reads.back().observation);
+        if (gap) return {};
+      }
       // Re-entering a loop can reach a fresh local write with a varying
       // outer chain. A read selector cannot redirect a store. Keep the
       // checked ordinary binding only as an explicit approximation from
