@@ -1094,6 +1094,12 @@ struct RecoveryEvidence {
     // This reading alone assumes the platform register is caller-saved.
     // No alternate call proof is exported to the selected ABI.
     std::optional<unsigned> caller_saved_platform_register{};
+    struct Calls {
+      std::string profile;
+      std::vector<std::size_t> targets;
+    };
+    // Ordinary definitions await independent replay of the root and its callees.
+    std::optional<Calls> candidate_calls{};
     // Normal continuation also requires the wrapper's SP and register
     // comparisons to pass. This does not publish a callable adapter.
     struct ReturnGuard {
@@ -1101,10 +1107,6 @@ struct RecoveryEvidence {
       // This profile proves only a checked entry. False never resumes.
       std::optional<std::string> verified_leaf_profile{};
       // Bound sites from the replay, still awaiting transitive definitions.
-      struct Calls {
-        std::string profile;
-        std::vector<std::size_t> targets;
-      };
       std::optional<Calls> replayed_calls{};
     };
     std::optional<ReturnGuard> return_guard{};

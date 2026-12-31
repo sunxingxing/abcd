@@ -359,7 +359,16 @@ void CheckProfileDependencies() {
     CHECK(!module.Add("test", std::array<std::size_t, 1>{n + 1}));
     CHECK(!module.Add("test", std::array<std::size_t, 2>{0, n + 4}));
     CHECK(!module.Add("other", std::array<std::size_t, 1>{0}));
+    using Calls = RecoveryEvidence::ConditionalBody::Calls;
+    CHECK(!module.AddCall(n, Calls{"test", {0, n + 1}}, "bad"));
+    CHECK(!module.AddCall(n + 3, Calls{"other", {0, 1}}, "wrapper"));
+    CHECK(!module.AddCall(n + 3, Calls{"test", {1, 0}}, "wrapper"));
+    CHECK(!module.AddCall(n + 3, Calls{"test", {0, 1}}, "stale"));
     CHECK(module.Used().empty());
+    CHECK(module.AddCall(n + 3, Calls{"test", {0, 1}}, "wrapper"));
+    CHECK(module.Used().size() == n + 1);
+    CHECK(module.AddCall(0, Calls{"test", {1, 1}}, "body"));
+    CHECK(!module.AddCall(0, Calls{"test", {1}}, "body"));
     CHECK(module.Add("test", std::array<std::size_t, 2>{n + 3, 1}));
     CHECK(module.Add("test", std::array<std::size_t, 2>{0, 0}));
     CHECK(module.Used().size() == n + 1 && module.Used().front() == n + 3);

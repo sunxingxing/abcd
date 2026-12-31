@@ -1920,6 +1920,7 @@ int main() {
     RunChecked({compiler, writers + "-host.o", "-o", writers + "-host"});
     RunChecked({"./" + writers + "-host"});
     std::map<string, string> alternatives, profile_leaves, guarded_leaves;
+    string call_module;
     Assemble(stem, Function("wide", ".Lwide:\nadd x18,x0,x1\nmov x0,x18\nret") +
                    Function("narrow", "mov w18,w0\nmov x0,x18\nret") +
                    Function("preserved", "mov x19,x0\nret") +
@@ -1948,6 +1949,17 @@ int main() {
         Require(row.contains("conditional_reading") == conditional, row.dump());
         const auto& verification = row.at("semantic_verification");
         const bool independent = conditional && !guarded && symbol != "caller";
+        Require(verification.contains("profile_call") == (conditional && symbol == "caller"), row.dump());
+        if (verification.contains("profile_call")) {
+          const auto& call = verification.at("profile_call");
+          const auto& module = manifest.at("profile_dependencies");
+          Require(call.at("path") == module.at("path") && call.at("entry") == row.at("id") &&
+                  call.at("target_profile") == "arm64+x18-scratch" && call.at("targets") == Json::array({0}) &&
+                  call.at("requires_caller_saved_platform_register") == 18 &&
+                  !call.at("global_dispatch").get<bool>() && !verification.at("strict").get<bool>() &&
+                  module.at("definitions").size() == 2, row.dump());
+          call_module = Read(fs::path(dir) / call.at("path").get<string>());
+        }
         Require(verification.contains("profile_leaf") == independent, row.dump());
         Require(verification.contains("profile_checked_leaf") == (conditional && guarded), row.dump());
         if (independent) {
@@ -2007,6 +2019,8 @@ int main() {
           const auto body = Read(fs::path(dir) / row.at("source").get<string>());
           Require(!body.empty() && alternatives.at(symbol).ends_with(body), row.dump());
           if (symbol != "caller") Require(profile_leaves.at(symbol).ends_with(body), row.dump());
+          if (symbol == "caller" || symbol == "wide")
+            Require(call_module.find(body) != string::npos, row.dump());
           bodies += body + "\n";
         } else if (row.at("symbol") != "caller") {
           Require(row.at("refused") == "platform_register_modified", row.dump());
@@ -2035,6 +2049,12 @@ struct RegisterState {
 };
 )cpp";
       while (host.find("_ORDER") != string::npos) host.replace(host.find("_ORDER"), 6, big ? "_be" : "_le");
+      Write(stem + "-module.cc", host + "#include \"" + stem + "-/profile-dependencies.inc\"\n"
+            "int main(){ RegisterState s; " + ids.at("caller") + "(s);\n"
+            "return s.x0!=16 || s.x18!=16 || s.x30!=100 || s.sp!=32; }\n");
+      RunChecked({"ccache", compiler, "-std=c++20", "-c", stem + "-module.cc", "-o", stem + "-module.o"});
+      RunChecked({compiler, stem + "-module.o", "-o", stem + "-module"});
+      RunChecked({"./" + stem + "-module"});
       host += bodies + "int main(){ RegisterState s; " + ids.at("caller") + "(s);\n"
               "if (s.x0!=16 || s.x18!=16 || s.x30!=100 || s.sp!=32) return 1;\n"
               "s.x0=8; if (!" + ids.at("early") + "(s) || !" + ids.at("late") +

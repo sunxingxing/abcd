@@ -449,14 +449,19 @@ class NativeBackend final : public Backend {
   }
 
   void ReadPlatformAlternative(std::size_t index, const Failure& primary, RecoveryEvidence& evidence) const {
-    auto result = PlatformCalls().Recover(index, nullptr, Policy::scalar.inputs, image_.data_windows);
+    std::vector<std::size_t> targets;
+    auto result = PlatformCalls().Recover(index, nullptr, Policy::scalar.inputs, image_.data_windows,
+                                          nullptr, &targets);
     if (auto* source = std::get_if<Source>(&result)) {
       DefineFunction(*source, index);
       auto& view = evidence.conditional_body.emplace(RecoveryEvidence::ConditionalBody{});
       view.caller_saved_platform_register = target_.roles.platform;
       view.text = std::move(source->text);
       view.fragment = false;
-      if (!platform_suffix_.empty() && evidence.summary.calls.empty())
+      if (platform_suffix_.empty() || !unbound_.empty() || inferred_ranges_) return;
+      if (!targets.empty())
+        view.candidate_calls.emplace(PlatformProfile(), std::move(targets));
+      else if (evidence.summary.calls.empty())
         VerifyProfileLeaf(index, PlatformTarget(), PlatformProfile(), source->instructions, view);
     } else {
       const auto& failure = std::get<Failure>(result);

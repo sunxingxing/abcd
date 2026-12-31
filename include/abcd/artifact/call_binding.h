@@ -17,6 +17,8 @@ class ProfileDependencies {
  public:
   explicit ProfileDependencies(const Backend& backend) : backend_(backend) {}
   bool Add(std::string_view profile, std::span<const std::size_t> targets);
+  bool AddCall(std::size_t id, const RecoveryEvidence::ConditionalBody::Calls& candidate,
+               std::string_view text);
   std::string_view Profile() const { return profile_; }
   std::span<const std::size_t> Used() const { return used_; }
   const ProfileDefinition& Definition(std::size_t id) const { return nodes_.at(id).definition; }

@@ -3105,7 +3105,17 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               const auto& guard = body->return_guard;
               const auto* calls = guard && guard->replayed_calls ? &*guard->replayed_calls : nullptr;
               const auto& leaf_profile = guard ? guard->verified_leaf_profile : body->verified_leaf_profile;
-              if (calls ? profile_dependencies.Add(calls->profile, calls->targets) : leaf_profile.has_value()) {
+              if (!guard && body->candidate_calls) {
+                const auto& candidate = *body->candidate_calls;
+                if (profile_dependencies.AddCall(entries.size(), candidate, body->text)) {
+                  auto& proof = row["semantic_verification"]["profile_call"];
+                  proof = {{"path", "profile-dependencies.inc"}, {"entry", id},
+                           {"target_profile", candidate.profile}, {"targets", candidate.targets},
+                           {"scope", "closed_dependencies"}, {"global_dispatch", false}};
+                  if (const auto reg = body->caller_saved_platform_register)
+                    proof["requires_caller_saved_platform_register"] = *reg;
+                }
+              } else if (calls ? profile_dependencies.Add(calls->profile, calls->targets) : leaf_profile.has_value()) {
                 const auto& profile = calls ? calls->profile : *leaf_profile;
                 const auto path = id + (calls ? ".profile-checked-call.inc" :
                                         guard ? ".profile-checked-leaf.inc" : ".profile-leaf.inc");

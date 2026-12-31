@@ -79,6 +79,16 @@ bool ProfileDependencies::Close(std::size_t id) {
   return false;
 }
 
+bool ProfileDependencies::AddCall(std::size_t id, const RecoveryEvidence::ConditionalBody::Calls& candidate,
+                                  std::string_view text) {
+  if (candidate.profile.empty() || candidate.targets.empty() || text.empty()) return false;
+  if (profile_.empty()) profile_ = candidate.profile;
+  if (profile_ != candidate.profile || !Close(id)) return false;
+  const auto& replay = Definition(id);
+  if (replay.targets != candidate.targets || replay.text != text) return false;
+  return Add(profile_, {&id, 1});
+}
+
 bool ProfileDependencies::Add(std::string_view profile, std::span<const std::size_t> targets) {
   if (profile.empty() || targets.empty()) return false;
   if (profile_.empty()) profile_ = profile;
