@@ -18,6 +18,60 @@ using Op = abc::Opcode;
 using test::Check;
 constexpr auto Byte(Op opcode) { return static_cast<std::uint8_t>(opcode); }
 constexpr auto kUnsupported = Byte(Op::kJSTRICTEQNULL_IMM8);
+void CheckDeadDispatchSnapshot() {
+  // Both arms kill the local reload, including the normal edge of a
+  // possibly throwing environment allocation. Keep the call and its PC.
+  const std::vector<std::uint8_t> bytes{
+      Byte(Op::kSTA_V8), 2, Byte(Op::kLDTRUE),
+      Byte(Op::kSTRICTNOTEQ_IMM8_V8), 0, 1, Byte(Op::kJEQZ_IMM8), 9,
+      Byte(Op::kLDA_V8), 2, Byte(Op::kNEWLEXENV_IMM8), 1,
+      Byte(Op::kLDA_V8), 2, Byte(Op::kRETURNUNDEFINED),
+      Byte(Op::kLDA_V8), 2, Byte(Op::kLDA_V8), 0, Byte(Op::kCALLARG0_IMM8), 0,
+      Byte(Op::kSTA_V8), 2, Byte(Op::kJMP_IMM8), 235};
+  const auto original = test::Body(bytes);
+  const auto copy = analysis::CopyWithSkippedBranches(original, 3, 4);
+  Check(copy.has_value());
+  auto direct = original;
+  analysis::ProjectSkippedBranches(direct, 3, 4);
+  Check(original.instructions.front().decoded.opcode == Op::kSTA_V8);
+  for (const auto* result : std::array<const abc::MethodBody*, 2>{&*copy, &direct}) {
+    Check(result->instructions.size() == original.instructions.size());
+    for (std::size_t i = 0; i < original.instructions.size(); ++i) {
+      const auto& before = original.instructions[i];
+      const auto& after = result->instructions[i];
+      Check(before.offset == after.offset && before.branch_target == after.branch_target);
+      Check(before.decoded.size == after.decoded.size);
+      const auto pc = before.offset.value;
+      const bool dead = pc == 0 || pc == 8 || pc == 12 || pc == 15 || pc == 21;
+      Check(after.decoded.opcode == (dead ? Op::kNOP : before.decoded.opcode));
+    }
+    Check(!analysis::CopyWithSkippedBranches(*result, 3, 4));
+    Check(std::holds_alternative<analysis::SemanticMethod>(
+        analysis::BuildSemanticMethod(*result, abc::ProfileId::kDynamic1206, 4)));
+  }
+  Check(!analysis::CopyWithSkippedBranches(original, 2, 4));  // Snapshot aliases a parameter.
+  Check(!analysis::CopyWithSkippedBranches(original, 3, 2));
+  auto different = bytes;
+  different[3] = Byte(Op::kSTRICTEQ_IMM8_V8);
+  Check(analysis::CopyWithSkippedBranches(test::Body(different), 3, 4).has_value());
+  auto caught = original;
+  caught.handlers.emplace_back();
+  Check(!analysis::CopyWithSkippedBranches(caught, 3, 4));
+  auto changed = bytes;
+  changed[14] = Byte(Op::kRETURN);  // Live return value.
+  Check(!analysis::CopyWithSkippedBranches(test::Body(changed), 3, 4));
+  changed = bytes;
+  changed[17] = Byte(Op::kCALLARG0_IMM8);  // A read/write of the accumulator.
+  Check(!analysis::CopyWithSkippedBranches(test::Body(changed), 3, 4));
+  changed = bytes;
+  changed[2] = Byte(Op::kDEBUGGER);
+  Check(!analysis::CopyWithSkippedBranches(test::Body(changed), 3, 4));
+  changed = bytes;
+  changed[19] = Byte(Op::kCALLRANGE_IMM8_IMM8_V8);
+  changed.insert(changed.begin() + 21, {2, 1});  // Arguments v1..v2.
+  changed.back() -= 2;
+  Check(!analysis::CopyWithSkippedBranches(test::Body(changed), 3, 4));
+}
 void CheckClosureLoopEntry() {
   // The first branch may enter the suffix before the first header visit.
   // Both arms create closures. One form also writes a local on each edge.
@@ -374,6 +428,7 @@ int main() {
   CheckSplitLoopEntry();
   CheckShortLoopEntry();
   CheckClosureLoopEntry();
+  CheckDeadDispatchSnapshot();
   CheckIntegerDispatch();
   using namespace abcd;
   static_assert(static_cast<unsigned>(analysis::SemanticError::kResourceLimit) == 6);
