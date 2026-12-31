@@ -546,7 +546,7 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
       auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code, instruction_count_hint);
       if (const auto* error = std::get_if<abc::BodyFailure>(&decoded)) return FunctionFileFailure{*error};
       body = std::get<abc::MethodBody>(std::move(decoded));
-      analysis::ProjectSkippedBranches(body);
+      analysis::ProjectSkippedBranches(body, frame.locals, frame.registers);
     }
     if (private_class && owner) {
       if (auto error = ProjectInstanceBrand(body, header.profile, frame, *owner, *private_class)) {

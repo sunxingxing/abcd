@@ -279,7 +279,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
         method.code->arguments, abc::DecodeCallFlags(call.value)));
     Require(frame == context.Frame(), Error::kFrame);
     auto body = Take<abc::MethodBody>(abc::DecodeMethodBody(file, header.profile, *method.code, instruction_count_hint));
-    analysis::ProjectSkippedBranches(body);
+    analysis::ProjectSkippedBranches(body, frame.locals, frame.registers);
     if (private_class) {
       if (auto error = ProjectInstanceBrand(body, header.profile, frame, context, *private_class)) {
         if (*error == PrivateFieldInitializationError::kResourceLimit) throw PhasedFileFailure{Error::kResourceLimit};
