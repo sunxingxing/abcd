@@ -4,6 +4,8 @@
 #include "../../../src/source/function_tree.h"
 #include "../../../src/source/tree_semantics.h"
 #include "../../../src/source/super_store.h"
+#include "../../../src/source/original_flow.h"
+#include "../../../src/source/binding_initializer.h"
 #include "abcd/analysis/named_write.h"
 #include "abcd/analysis/value_write.h"
 #include "../../support/analysis/ssa_fixture.h"
@@ -81,7 +83,82 @@ void Source(std::uint32_t n,bool computed,bool split) {
   Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(g,control,evaluation,wrong,resolved)));
   Check(std::holds_alternative<ConstructedFunction>(run()));
 }
+void DerivedThisStore() {
+  // Exercise the occurrence handoff between operand and projection checks.
+  // The receiver certificate is produced separately by derived projection.
+  FunctionTree tree{};
+  tree.owner = {5};
+  tree.callable = CallableKind::kDerivedConstructor;
+  tree.home_object = HomeObjectBinding::kClass;
+  tree.strictness = Strictness::kStrict;
+  tree.names = {u"item"};
+  constexpr ExprId base{0}, rhs{1}, access{2};
+  tree.expressions = {{ThisExpr{tree.owner}, {0}}, {ThisExpr{tree.owner}, {0}},
+      {AssignmentExpr{MemberTarget{base, NameId{0}}, rhs, PropertyLookup::kSuper}, {0}}};
+  OriginalFlow original{};
+  original.identity = tree.identity;
+  original.method = tree.method;
+  original.value_revision = tree.value_revision;
+  original.cfg_revision = tree.cfg_revision;
+  original.values.push_back({OpResult{{0}}, ValueKinds::Language(), UseId{0}});
+  original.operations.push_back({.result = ValueId{0}, .life = ValueLife::kLive});
+  original.uses.emplace_back(OperandUse{OpId{1}, OperandRole::kBase, ReadPurpose::kOperand, ValueId{0}});
+  original.uses.emplace_back(OperandUse{OpId{1}, OperandRole::kStoredValue, ReadPurpose::kOperand, ValueId{0}});
+  original.operations.push_back({.first_use = {0}, .use_count = 2, .life = ValueLife::kLive,
+      .intrinsic_expression = access});
+  BindingInitializers projected{};
+  projected.replacements.resize(3);
+  projected.transports.resize(3);
+  projected.read_sources.resize(3);
+  projected.read_literals.resize(3);
+  const auto check = [&](bool expected) {
+    Check(InitializedSuperThisStore(tree, access, original) == expected);
+    Check(ProjectedSuperThisStore(tree, access, original, projected) == expected);
+  };
+  Check(!SuperStoreRhsCandidates(tree)[rhs.value]);
+  check(false);
+  original.super_receivers.push_back({access, base, {0}});
+  check(true);
+  for (const auto id : {base, rhs, access}) {
+    projected.replacements[id.value] = ExprId{1};
+    Check(!ProjectedSuperThisStore(tree, access, original, projected));
+    projected.replacements[id.value].reset();
+    projected.transports[id.value] = ExpressionTransport{};
+    Check(!ProjectedSuperThisStore(tree, access, original, projected));
+    projected.transports[id.value].reset();
+  }
+  auto& assignment = std::get<AssignmentExpr>(tree.expressions[access.value].expression);
+  auto& member = std::get<MemberTarget>(assignment.target);
+  member.key = ComputedKey{base};
+  check(false);
+  member.key = NameId{0};
+  original.method = {123};
+  check(false);
+  original.method = tree.method;
+  check(true);
+  original.uses[1].operand = ValueId{1};
+  check(false);
+  original.uses[1].operand = ValueId{0};
+  original.super_receivers.front().base = rhs;
+  check(false);
+  original.super_receivers.front().base = base;
+  original.values[0].life = ValueLife::kRemoved;
+  check(false);
+  original.values[0].life = ValueLife::kLive;
+  for (const auto id : {base, rhs}) {
+    tree.expressions[id.value].expression = ThisExpr{{6}};
+    check(false);
+    tree.expressions[id.value].expression = SymbolExpr{{0}};
+    check(false);
+    tree.expressions[id.value].expression = ThisExpr{tree.owner};
+  }
+  tree.callable = CallableKind::kMethod;
+  check(false);
+  tree.callable = CallableKind::kDerivedConstructor;
+  check(true);
+}
 int main() {
+  DerivedThisStore();
   static_assert(sizeof(AssignmentExpr)<=sizeof(CallExpr));
   for(auto n:{1U,200U,201U,400U,800U})for(bool computed:{false,true})for(bool split:{false,true})Source(n,computed,split);
   abc::DecodedInstruction d{};d.operand_count=3;d.operands[0]={0,abc::OperandKind::kImmediate};d.operands[1]={5,abc::OperandKind::kString};d.operands[2]={7,abc::OperandKind::kRegister};

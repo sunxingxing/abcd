@@ -2,10 +2,70 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "super_store.h"
+#include "binding_initializer.h"
+#include "original_flow.h"
+#include <algorithm>
 #include "expression_children.h"
 #include "expression_observation.h"
 #include <limits>
 namespace abcd::source {
+namespace {
+bool SameReceiver(const FunctionTree& tree, ExprId access, const OriginalFlow& original,
+                  const OriginalSuperReceiver& proof) {
+  if (tree.callable != CallableKind::kDerivedConstructor || tree.home_object != HomeObjectBinding::kClass ||
+      tree.invocation != InvocationForm::kDeclared || tree.strictness != Strictness::kStrict ||
+      tree.identity != original.identity || tree.method != original.method ||
+      tree.value_revision != original.value_revision || tree.cfg_revision != original.cfg_revision ||
+      proof.property != access || access.value >= tree.expressions.size()) return false;
+  const auto* store = std::get_if<AssignmentExpr>(&tree.expressions[access.value].expression);
+  if (!store || store->lookup != analysis::PropertyLookup::kSuper) return false;
+  const auto* target = std::get_if<MemberTarget>(&store->target);
+  if (!target || !std::holds_alternative<NameId>(target->key) || target->base != proof.base ||
+      target->base == store->value) return false;
+  const auto own_this = [&](ExprId id) {
+    if (id.value >= tree.expressions.size()) return false;
+    const auto* self = std::get_if<ThisExpr>(&tree.expressions[id.value].expression);
+    return self && self->owner == tree.owner;
+  };
+  if (!own_this(target->base) || !own_this(store->value)) return false;
+  // The derived receiver proof owns this exact base. The named store reads
+  // the same SSA value twice, so the second direct read is initialized too.
+  const auto first = proof.occurrence.value;
+  if (first >= original.uses.size() || original.uses.size() - first < 2) return false;
+  const auto& base = original.uses[first];
+  const auto* value = std::get_if<analysis::ValueId>(&base.operand);
+  if (!value || value->value >= original.values.size() ||
+      original.values[value->value].life != analysis::ValueLife::kLive) return false;
+  const auto& rhs = original.uses[first + 1];
+  const auto* owner = std::get_if<analysis::OpId>(&base.owner);
+  if (!owner || owner->value >= original.operations.size()) return false;
+  const auto& op = original.operations[owner->value];
+  return op.life == analysis::ValueLife::kLive && op.first_use == proof.occurrence &&
+      op.use_count == 2 && op.intrinsic_expression == access && rhs.owner == base.owner &&
+      base.life == analysis::ValueLife::kLive && rhs.life == analysis::ValueLife::kLive &&
+      base.role == analysis::OperandRole::kBase && rhs.role == analysis::OperandRole::kStoredValue &&
+      base.purpose == analysis::ReadPurpose::kOperand && rhs.purpose == analysis::ReadPurpose::kOperand &&
+      base.operand == rhs.operand;
+}
+}
+bool InitializedSuperThisStore(const FunctionTree& tree, ExprId access, const OriginalFlow& original) {
+  return !original.super_receivers.empty() &&
+      SameReceiver(tree, access, original, original.super_receivers.back());
+}
+bool ProjectedSuperThisStore(const FunctionTree& tree, ExprId access, const OriginalFlow& original,
+                             const BindingInitializers& plan) {
+  const auto& proofs = original.super_receivers;
+  const auto proof = std::ranges::lower_bound(proofs, access, {}, &OriginalSuperReceiver::property);
+  if (proof == proofs.end() || !SameReceiver(tree, access, original, *proof)) return false;
+  const auto unchanged = [&](ExprId id) {
+    return id.value < plan.replacements.size() && !plan.replacements[id.value] &&
+        id.value < plan.transports.size() && !plan.transports[id.value] &&
+        id.value < plan.read_literals.size() && !plan.read_literals[id.value] &&
+        id.value < plan.read_sources.size() && !plan.read_sources[id.value];
+  };
+  const auto& store = std::get<AssignmentExpr>(tree.expressions[access.value].expression);
+  return unchanged(access) && unchanged(proof->base) && unchanged(store.value);
+}
 std::vector<std::uint8_t> SuperStoreRhsCandidates(
     const FunctionTree& tree) {
   bool present = false;
