@@ -18,6 +18,35 @@ using Op = abc::Opcode;
 using test::Check;
 constexpr auto Byte(Op opcode) { return static_cast<std::uint8_t>(opcode); }
 constexpr auto kUnsupported = Byte(Op::kJSTRICTEQNULL_IMM8);
+void CheckShortLoopEntry() {
+  // The first branch cannot reach the end with a signed eight-bit offset.
+  // A copy for the later edge must include the accumulator reload.
+  for (const auto branch : {Op::kJEQZ_IMM8, Op::kJNEZ_IMM8}) {
+    std::vector<std::uint8_t> bytes{Byte(Op::kLDTRUE), Byte(branch), 123};
+    bytes.resize(119, Byte(Op::kNOP));
+    bytes.insert(bytes.end(), {Byte(Op::kLDA_V8), 0, Byte(branch), 3, Byte(Op::kRETURN),
+        Byte(Op::kLDNULL), Byte(Op::kSTRICTEQ_IMM8_V8), 0, 1, Byte(Op::kJMP_IMM8), 2,
+        Byte(Op::kLDA_V8), 1, Byte(Op::kJMP_IMM8), 243});
+    auto body = test::Body(bytes);
+    const auto size = body.instructions.size();
+    const auto copy = analysis::CopyWithSkippedBranches(body);
+    Check(copy && body.instructions.size() == size);
+    analysis::ProjectSkippedBranches(body);
+    for (const auto* result : std::array<const abc::MethodBody*, 2>{&*copy, &body}) {
+      const auto& code = result->instructions;
+      Check(code.size() == size + 4 && code[1].branch_target == abc::CodeOffset{124});
+      Check(code[size - 7].branch_target == abc::CodeOffset{134});
+      Check(code[size - 7].decoded.branch_delta == 13 && code[size - 7].decoded.operands[0].raw_bits == 13);
+      Check(code[size].decoded.opcode == Op::kLDNULL && code[size + 1].decoded.opcode == Op::kSTRICTEQ_IMM8_V8);
+      Check(code[size + 2].decoded.opcode == Op::kLDA_V8 && code[size + 2].decoded.operands[0].raw_bits == 1);
+      Check(code.back().branch_target == abc::CodeOffset{119} && code.back().decoded.branch_delta == -21);
+      Check(!analysis::CopyWithSkippedBranches(*result));
+    }
+    // The later branch also falls out of range. Never truncate either offset.
+    bytes.insert(bytes.end(), 120, Byte(Op::kRETURN));
+    Check(!analysis::CopyWithSkippedBranches(test::Body(bytes)));
+  }
+}
 void CheckSplitLoopEntry() {
   // The call may run on entry, then again after each failed header test.
   const std::vector<std::uint8_t> program{
@@ -224,6 +253,7 @@ int main() {
   CheckSkippedBranches();
   CheckSkippedLoop();
   CheckSplitLoopEntry();
+  CheckShortLoopEntry();
   CheckIntegerDispatch();
   using namespace abcd;
   static_assert(static_cast<unsigned>(analysis::SemanticError::kResourceLimit) == 6);

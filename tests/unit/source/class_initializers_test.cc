@@ -1054,10 +1054,10 @@ void ObjectOperands(unsigned count, ObjectOperandFlow flow) {
 }
 
 void SavedAccessorKeys() {
-  enum class Input { kSeparateCalls, kObserved, kWrongHome, kInterleaved, kPaired, kStatic, kNameSetting };
+  enum class Input { kSeparateCalls, kObserved, kWrongHome, kInterleaved, kPaired, kStatic, kModuleCall, kSharedArray, kBarrier, kNameSetting };
   using Op = abc::Opcode;
   for (const auto input : {Input::kSeparateCalls, Input::kObserved, Input::kWrongHome,
-                           Input::kInterleaved, Input::kPaired, Input::kStatic, Input::kNameSetting}) {
+                           Input::kInterleaved, Input::kPaired, Input::kStatic, Input::kModuleCall, Input::kSharedArray, Input::kBarrier, Input::kNameSetting}) {
     std::vector<std::uint8_t> bytes;
     const auto emit = [&](Op op, std::initializer_list<std::uint8_t> operands = {}) {
       bytes.push_back(static_cast<std::uint8_t>(op));
@@ -1074,8 +1074,23 @@ void SavedAccessorKeys() {
     if (input != Input::kStatic) emit(Op::kLDOBJBYNAME_IMM8_ID16, {0, 13, 0});
     emit(Op::kSTA_V8, {2});
     for (unsigned n = 0; n < 2; ++n) {
-      emit(Op::kLDA_V8, {7});
-      emit(Op::kCALLTHIS0_IMM8_V8, {0, 6});
+      if (input == Input::kModuleCall || input == Input::kSharedArray || input == Input::kBarrier) {
+        emit(Op::kLDEXTERNALMODULEVAR_IMM8, {2});
+        constexpr auto check = static_cast<std::uint16_t>(Op::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16);
+        bytes.insert(bytes.end(), {static_cast<std::uint8_t>(check), static_cast<std::uint8_t>(check >> 8), 9, 0});
+        emit(Op::kSTA_V8, {7});
+        emit(Op::kLDA_STR_ID16, {8, 0});
+        emit(Op::kSTA_V8, {6});
+        emit(Op::kCREATEARRAYWITHBUFFER_IMM8_ID16, {0, 12, 0});
+        emit(Op::kSTA_V8, {3});
+        if (input == Input::kSharedArray) emit(Op::kSTMODULEVAR_IMM8, {0});
+        if (input == Input::kBarrier) emit(Op::kDEBUGGER);
+        emit(Op::kLDA_V8, {7});
+        emit(Op::kCALLARGS2_IMM8_V8_V8, {0, 6, 3});
+      } else {
+        emit(Op::kLDA_V8, {7});
+        emit(Op::kCALLTHIS0_IMM8_V8, {0, 6});
+      }
       emit(Op::kSTA_V8, {3});
       if (input == Input::kObserved) emit(Op::kSTMODULEVAR_IMM8, {0});
       if (input == Input::kInterleaved) emit(Op::kDEBUGGER);
@@ -1104,13 +1119,13 @@ void SavedAccessorKeys() {
       test::Check(!AccessorKeyCall(graph, std::get<ComputedMemberKey>(sites.sites[0].key).use));
       continue;
     }
-    if (input != Input::kSeparateCalls && input != Input::kInterleaved) {
+    if (input != Input::kSeparateCalls && input != Input::kModuleCall && input != Input::kBarrier && input != Input::kInterleaved) {
       test::Check(sites.sites.empty());
       continue;
     }
     test::Check(sites.sites.size() == 2 && sites.sites[0].prototype == sites.sites[1].prototype);
     const auto projected = ProjectClassMembers(graph, {}, sites.sites);
-    if (input == Input::kInterleaved) {
+    if (input == Input::kInterleaved || input == Input::kBarrier) {
       test::Check(std::get<ClassInitializerError>(projected) == ClassInitializerError::kFlow);
       continue;
     }

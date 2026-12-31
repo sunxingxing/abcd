@@ -160,6 +160,13 @@ bool SplittableEffect(Op op) {
     case Op::kMUL2_IMM8_V8:
     case Op::kDIV2_IMM8_V8:
     case Op::kSTRICTNOTEQ_IMM8_V8:
+    case Op::kSTRICTEQ_IMM8_V8:
+    case Op::kLDOBJBYVALUE_IMM8_V8:
+    case Op::kLDUNDEFINED:
+    case Op::kLDNULL:
+    case Op::kCALLRUNTIME_ISFALSE_PREF_IMM8:
+    case Op::kMOV_V4_V4:
+    case Op::kCALLTHISRANGE_IMM8_IMM8_V8:
     case Op::kCREATEEMPTYARRAY_IMM8:
     case Op::kCREATEARRAYWITHBUFFER_IMM8_ID16:
     case Op::kCREATEOBJECTWITHBUFFER_IMM8_ID16:
@@ -180,6 +187,7 @@ bool SplittableEffect(Op op) {
 
 struct EntrySplit {
   std::size_t entry, first, jump;
+  std::optional<std::size_t> reload;
   abc::CodeOffset start;
 };
 
@@ -210,10 +218,15 @@ std::vector<EntrySplit> FindEntrySplits(const abc::MethodBody& body) {
     const auto [it, fresh] = entries.emplace(*site.branch_target, i);
     if (fresh || it->second == code.size()) continue;
     const auto entry = std::exchange(it->second, code.size());
-    const auto& branch = code[entry];
-    const auto delta = end - branch.offset.value;
-    if ((branch.decoded.opcode != Op::kJEQZ_IMM16 && branch.decoded.opcode != Op::kJNEZ_IMM16) ||
-        delta > INT16_MAX) continue;
+    // Either arm can own the copy. A short branch near the loop header
+    // may reach the appended code even when the earlier entry cannot.
+    const auto fits = [&](std::size_t pos) {
+      const auto op = code[pos].decoded.opcode;
+      const auto delta = end - code[pos].offset.value;
+      return ((op == Op::kJEQZ_IMM16 || op == Op::kJNEZ_IMM16) && delta <= INT16_MAX) ||
+          ((op == Op::kJEQZ_IMM8 || op == Op::kJNEZ_IMM8) && delta <= INT8_MAX);
+    };
+    if (!fits(entry) && !fits(i)) continue;
     const auto first = lookup(*site.branch_target);
     auto last = first;
     while (last < code.size() && SplittableEffect(code[last].decoded.opcode)) {
@@ -223,13 +236,18 @@ std::vector<EntrySplit> FindEntrySplits(const abc::MethodBody& body) {
     }
     if (first == last || !jump(last)) continue;
     auto header = lookup(*code[last].branch_target);
-    if (header < code.size() && code[header].decoded.opcode == Op::kLDA_V8 && jump(header + 1))
+    std::optional<std::size_t> reload;
+    // A shared register reload followed by a jump could still form a
+    // second loop entry. Copy the reload and target the actual header.
+    if (header < code.size() && code[header].decoded.opcode == Op::kLDA_V8 && jump(header + 1)) {
+      reload = header;
       header = lookup(*code[header + 1].branch_target);
+    }
     if (header <= entry || header >= i) continue;
-    const auto tail = end + (code[last].offset.value - code[first].offset.value);
-    if (tail + 5 > UINT32_MAX || tail - code[last].branch_target->value > std::uint64_t(INT32_MAX) + 1)
+    const auto tail = end + (code[last].offset.value - code[first].offset.value) + (reload ? code[*reload].decoded.size : 0);
+    if (tail + 5 > UINT32_MAX || tail - code[header].offset.value > std::uint64_t(INT32_MAX) + 1)
       return {};
-    splits.push_back({entry, first, last, {static_cast<std::uint32_t>(end)}});
+    splits.push_back({fits(entry) ? entry : i, first, last, reload, {static_cast<std::uint32_t>(end)}});
     end = tail + 5;
   }
   return splits;
@@ -237,7 +255,7 @@ std::vector<EntrySplit> FindEntrySplits(const abc::MethodBody& body) {
 
 void ApplyEntrySplits(abc::MethodBody& body, std::span<const EntrySplit> splits) {
   auto& code = body.instructions;
-  for (const auto& [entry, first, last, start] : splits) {
+  for (const auto& [entry, first, last, reload, start] : splits) {
     auto& branch = code[entry];
     const auto delta = start.value - branch.offset.value;
     branch.branch_target = start;
@@ -246,7 +264,16 @@ void ApplyEntrySplits(abc::MethodBody& body, std::span<const EntrySplit> splits)
     for (auto i = first; i <= last; ++i) {
       auto site = code[i];
       site.offset.value = start.value + (site.offset.value - code[first].offset.value);
-      if (i == last) SetJump(site, *site.branch_target);
+      if (i == last) {
+        if (reload) {
+          auto load = code[*reload];
+          load.offset = site.offset;
+          code.push_back(load);
+          site.offset.value += load.decoded.size;
+          site.branch_target = code[*reload + 1].branch_target;
+        }
+        SetJump(site, *site.branch_target);
+      }
       code.push_back(site);
     }
   }

@@ -380,24 +380,58 @@ class TreePrinter {
       throw Error::kUnsupportedContext;
     const auto* statement = std::get_if<ExpressionStmt>(&tree.statements[call.statement->value].statement);
     const auto* invocation = std::get_if<ExplicitReceiverCallExpr>(&tree.expressions[call.expression->value].expression);
-    if (!statement || statement->expression != *call.expression || !invocation ||
-        invocation->surface != ReceiverCallSurface::kHost ||
-        invocation->arguments.first > tree.arguments.size() ||
-        invocation->arguments.count > tree.arguments.size() - invocation->arguments.first)
-      throw Error::kUnsupportedContext;
-    // No property replay, fresh allocation, class-name shadow or deferred
-    // argument evaluation is authorized by the print projection.
-    const auto helper = ResolveHostOperation(scope_, HostOperation::kCallReceiver);
-    if (!helper || *helper == definition.name) throw Error::kUnsupportedContext;
-    for (auto expr : {invocation->callee, invocation->receiver}) {
-      const auto* symbol = std::get_if<SymbolExpr>(&tree.expressions[expr.value].expression);
-      if (!symbol) throw Error::kUnsupportedContext;
-      const auto storage = Initializers().Storage(symbol->symbol);
+    if (const auto* direct = std::get_if<CallExpr>(&tree.expressions[call.expression->value].expression)) {
+      if (!statement || statement->expression != *call.expression || direct->reference != CallReference::kValue ||
+          direct->array_arguments || direct->arguments.first > tree.arguments.size() ||
+          direct->arguments.count > tree.arguments.size() - direct->arguments.first) throw Error::kUnsupportedContext;
+      const auto* callee = std::get_if<SymbolExpr>(&tree.expressions[direct->callee.value].expression);
+      if (!callee || tree.symbols[callee->symbol.value].kind != BindingKind::kModule ||
+          callee->loading != analysis::ModuleLoading::kOrdinary ||
+          callee->domain != analysis::ModuleDomain::kOrdinary) throw Error::kUnsupportedContext;
+      const auto storage = Initializers().Storage(callee->symbol);
       if (Names().BindingName(tree.names[tree.symbols[storage.value].name.value]) == definition.name)
         throw Error::kUnsupportedContext;
+      // Only a verified module call may evaluate its own fresh constant array
+      // here. No member lookup, spread, free read or deferred argument.
+      for (auto id : std::span{tree.arguments}.subspan(direct->arguments.first, direct->arguments.count)) {
+        const auto& argument = tree.expressions[id.value].expression;
+        if (std::holds_alternative<TreeLiteral>(argument)) continue;
+        if (const auto* array = std::get_if<ArrayExpr>(&argument)) {
+          if (array->elements.count != array->buffered) throw Error::kUnsupportedContext;
+          for (auto element : std::span{tree.arguments}.subspan(array->elements.first, array->elements.count)) {
+            const auto* part = std::get_if<ArrayElement>(&tree.expressions[element.value].expression);
+            const auto* value = part ? std::get_if<ArrayValueElement>(&part->element) : nullptr;
+            if (!value || !std::holds_alternative<TreeLiteral>(tree.expressions[value->value.value].expression))
+              throw Error::kUnsupportedContext;
+          }
+        } else if (const auto* object = std::get_if<ObjectExpr>(&argument)) {
+          if (object->kind != AggregateKind::kArray || object->properties.count != object->buffered)
+            throw Error::kUnsupportedContext;
+          for (auto& prop : std::span{tree.properties}.subspan(object->properties.first, object->properties.count))
+            if (!std::holds_alternative<TreeLiteral>(tree.expressions[prop.value.value].expression))
+              throw Error::kUnsupportedContext;
+        } else throw Error::kUnsupportedContext;
+      }
+    } else {
+      if (!statement || statement->expression != *call.expression || !invocation ||
+          invocation->surface != ReceiverCallSurface::kHost ||
+          invocation->arguments.first > tree.arguments.size() ||
+          invocation->arguments.count > tree.arguments.size() - invocation->arguments.first)
+        throw Error::kUnsupportedContext;
+      // No property replay, fresh allocation, class-name shadow or deferred
+      // argument evaluation is authorized by the print projection.
+      const auto helper = ResolveHostOperation(scope_, HostOperation::kCallReceiver);
+      if (!helper || *helper == definition.name) throw Error::kUnsupportedContext;
+      for (auto expr : {invocation->callee, invocation->receiver}) {
+        const auto* symbol = std::get_if<SymbolExpr>(&tree.expressions[expr.value].expression);
+        if (!symbol) throw Error::kUnsupportedContext;
+        const auto storage = Initializers().Storage(symbol->symbol);
+        if (Names().BindingName(tree.names[tree.symbols[storage.value].name.value]) == definition.name)
+          throw Error::kUnsupportedContext;
+      }
+      for (auto id : std::span{tree.arguments}.subspan(invocation->arguments.first, invocation->arguments.count))
+        if (!std::holds_alternative<TreeLiteral>(tree.expressions[id.value].expression)) throw Error::kUnsupportedContext;
     }
-    for (auto id : std::span{tree.arguments}.subspan(invocation->arguments.first, invocation->arguments.count))
-      if (!std::holds_alternative<TreeLiteral>(tree.expressions[id.value].expression)) throw Error::kUnsupportedContext;
     const auto* body = std::get_if<BlockStmt>(&tree.statements[tree.body.value].statement);
     if (!body) throw Error::kUnsupportedContext;
     const auto children = std::span{tree.children}.subspan(body->first_child, body->child_count);

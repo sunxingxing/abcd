@@ -356,6 +356,29 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
           graph.ops[method.value].block == creation.block &&
           order->before[method.value] == EffectPredecessor{*call} &&
           order->before[site.definition.value] == EffectPredecessor{method}, Error::kFlow);
+      if (std::get<ValueInvoke>(invoke.operation).receiver == InvokeReceiver::kUndefined) {
+        if (key_calls.empty()) key_calls.resize(graph.ops.size());
+        const auto claim = [&](OpId id) {
+          require(!owner(id.value) && !key_calls[id.value] &&
+              graph.ops[id.value].block == creation.block &&
+              order.Before(graph, site.creation, invoke.block, graph.ops[id.value].order), Error::kFlow);
+          key_calls[id.value] = site.creation;
+        };
+        for (std::uint32_t i = 0; i < invoke.use_count; ++i) {
+          const auto* id = std::get_if<ValueId>(&graph.uses[invoke.first_use.value + i].operand);
+          if (!id) continue;
+          const auto source = std::get<OpResult>(graph.values[id->value].origin).op;
+          claim(source);
+          if (i) continue;
+          const auto guard = order->after[source.value];
+          require(guard && std::holds_alternative<ValueGuard>(graph.ops[guard->value].operation) &&
+              graph.ops[guard->value].use_count == 1 &&
+              graph.uses[graph.ops[guard->value].first_use.value].operand == ValueOperand{*id}, Error::kFlow);
+          claim(*guard);
+        }
+        claim(*call);
+        continue;
+      }
       for (std::size_t i = 0; i < 2; ++i) {
         const auto value = std::get<ValueId>(graph.uses[invoke.first_use.value + i].operand);
         const auto* result = std::get_if<OpResult>(&graph.values[value.value].origin);
