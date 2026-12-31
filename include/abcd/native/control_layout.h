@@ -630,6 +630,7 @@ struct ReadingOrigins {
     std::size_t site;
     std::optional<artifact::ReadingCall::BaseSource> source{};
     artifact::AddressMembers pointee{};
+    std::vector<artifact::LocalDereference> accesses{};
     bool valid = true;
   };
   std::vector<BaseLoad> base_load_sites{};

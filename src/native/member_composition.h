@@ -52,18 +52,23 @@ inline bool ValidUses(const artifact::AddressMember& member) {
 
 // Both lanes come from the same original memory event. Validate the
 // complete footprint before publishing either interval.
-inline bool AppendReadingMembers(artifact::AddressMembers& members, const Operation& op, bool address) {
+template<class Visit>
+bool VisitReadingMembers(const Operation& op, bool address, Visit visit) {
   const bool read = op.op == Op::kLoad;
   artifact::AddressMember field{op.AccessDisplacement(), op.memory.bits, read, !read};
   field.uses.address = address && !op.memory.pair;
   if (!ValidUses(field) || !ir::MemoryRange::Project(field.displacement, op.TransferSequence()))
     return false;
-  members.push_back(field);
+  visit(field);
   if (op.memory.pair) {
     field.displacement += op.memory.bits / 8;
-    members.push_back(field);
+    visit(field);
   }
   return true;
+}
+
+inline bool AppendReadingMembers(artifact::AddressMembers& members, const Operation& op, bool address) {
+  return VisitReadingMembers(op, address, [&](const auto& field) { members.push_back(field); });
 }
 
 inline std::optional<ir::MemoryRange> MemberRange(const artifact::AddressMember& member,

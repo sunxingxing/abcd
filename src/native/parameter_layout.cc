@@ -1221,7 +1221,7 @@ std::optional<AddressIndex> LocalIndex(const Operation& op, const RegisterRoles&
                       static_cast<std::uint8_t>(ext.width ? ext.width : 64),
                       ext.sign, op.op == Op::kSub ? 0 - step : step};
 }
-static std::optional<AddressIndex> PhysicalIndex(const Operation& op, const RegisterRoles& roles) {
+std::optional<AddressIndex> PhysicalIndex(const Operation& op, const RegisterRoles& roles) {
   if (!op.memory.Indexed() || op.right == roles.zero) return AddressIndex{};
   if (op.distance >= 64 || (op.right_extension.width != 32 && op.right_extension.width != 64))
     return std::nullopt;

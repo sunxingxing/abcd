@@ -146,6 +146,22 @@ void WriteBaseLoads(std::ostream& out, const Json& view) {
         WriteObservedFields(out, *fields, nullptr);
       }
       out << ". Loaded value unknown.\n";
+      if (const auto sites = load.find("pointee_sites"); sites != load.end()) {
+        for (const auto& site : *sites) {
+          const bool indexed = site.contains("index_register");
+          if (!indexed && load.contains("pointee_accesses")) continue;
+          out << "// +" << site.at("offset") << " through pointer loaded at +" << load.at("byte_offset");
+          if (indexed) {
+            out << (site.at("subtract") ? " - " : " + ") << (site.at("sign_extend") ? "i" : "u")
+                << site.at("index_bits") << "(reg" << site.at("index_register") << ") * "
+                << site.at("stride_bytes") << " (index at access)";
+          } else {
+            out << " (unmerged fixed access)";
+          }
+          WriteObservedFields(out, site, nullptr, true);
+          out << '\n';
+        }
+      }
     }
   }
 }
@@ -392,6 +408,18 @@ Json DescribeReturnUses(const artifact::ReturnUseSummary& result) {
   return observation;
 }
 
+Json DescribeDereference(const artifact::LocalDereference& use) {
+  auto item = DescribeMember(use.member);
+  item["definition"] = use.definition;
+  item["offset"] = use.offset;
+  // A computed subscript belongs to the address instruction. Its
+  // register can hold an unrelated value by the time memory is read.
+  DescribeIndex(item, use.index);
+  if (use.index_offset) item["index_offset"] = *use.index_offset;
+  if (use.index.width) item["index_role"] = "physical";
+  return item;
+}
+
 void DescribeLocalAddressUses(Json& row, const artifact::Source& source) {
   if (!source.forwarded_results.empty() && !source.return_selections.empty()) {
     const auto& first = source.forwarded_results.front();
@@ -436,17 +464,8 @@ void DescribeLocalAddressUses(Json& row, const artifact::Source& source) {
       item["index_role"] = "physical";
     }
   }
-  for (const auto& use : source.local_dereferences) {
-    auto item = DescribeMember(use.member);
-    item["definition"] = use.definition;
-    item["offset"] = use.offset;
-    // A computed subscript belongs to the address instruction. Its
-    // register can hold an unrelated value by the time memory is read.
-    DescribeIndex(item, use.index);
-    if (use.index_offset) item["index_offset"] = *use.index_offset;
-    if (use.index.width) item["index_role"] = "physical";
-    row["local_dereferences"].push_back(std::move(item));
-  }
+  for (const auto& use : source.local_dereferences)
+    row["local_dereferences"].push_back(DescribeDereference(use));
   for (const auto& view : source.joined_pointees) {
     Json item{{"calls", view.calls}};
     for (const auto& step : view.slices) {
@@ -1624,6 +1643,7 @@ void DescribeBaseLoads(Json& view, std::span<const artifact::TargetBaseLoad> loa
     auto node = DescribeTargetLoad(load.operand);
     node["value_known"] = false;
     if (!load.pointee.empty()) node["pointee_accesses"] = DescribeMembers(load.pointee);
+    for (const auto& use : load.accesses) node["pointee_sites"].push_back(DescribeDereference(use));
     if (const auto& source = load.base_source) {
       node["base_source"] = DescribeBaseSource(*source);
       if (source->kind == artifact::ReadingCall::BaseSource::Kind::kPcRelative) {

@@ -3780,14 +3780,24 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (!loads.empty()) {
         for (const auto site : projection.local_base_sites) {
           const auto& op = *flow_.graph[site].operation;
-          if (op.memory.mode != AddressMode::kOffset || !op.ReadingFieldAccess()) continue;
+          if (!op.ReadingFieldAccess()) continue;
           const auto origin = (*search)(bases.Origin(plan[site].right));
           if (origin == absent || info[origin].count) continue;
           const auto producer = info[origin].first;
           if (producer >= load_index.size() || load_index[producer] == absent) continue;
           auto& load = loads[load_index[producer]];
-          if (load.valid)
-            load.valid = detail::AppendReadingMembers(load.pointee, op, load_index[site] != absent);
+          const auto index = detail::PhysicalIndex(op, roles_);
+          if (!index) continue;
+          const auto definition = flow_.graph[producer].Word(producer) * 4;
+          const auto offset = flow_.graph[site].Word(site) * 4;
+          // Keep each event independently of fixed-field coalescing. The
+          // same register at different sites need not hold the same index.
+          const bool valid = detail::VisitReadingMembers(op, load_index[site] != absent,
+              [&](const artifact::AddressMember& field) {
+                load.accesses.push_back({definition, offset, field, *index});
+                if (!index->width) load.pointee.push_back(field);
+              });
+          if (!valid && !index->width) load.valid = false;
         }
         for (auto& load : loads)
           if (!load.valid || !detail::CoalesceDirect(load.pointee, detail::MemberAnchor::kInterior))

@@ -153,7 +153,7 @@ Json Field(int offset, unsigned bits, bool read = true, bool write = false) {
 }
 
 void Pointee(const string& cli, const string& clang, const string& linker,
-             const string& accesses, const Json& expected) {
+             const string& accesses, const Json& expected, unsigned unmerged = 0) {
   cli_fixture::Workspace workspace;
   const auto row = Export(cli, clang, linker, "ldr x8,[x0]\n" + accesses +
                           "\nldr x9,[x8,#16]\nblr x9\nret");
@@ -165,6 +165,40 @@ void Pointee(const string& cli, const string& clang, const string& linker,
   Require(node.value("pointee_accesses", Json(nullptr)) == expected, node.dump());
   const auto text = Read("out/" + row.at("reading").at("path").get<string>());
   Require((text.find("observed accesses through loaded pointer") != string::npos) == !expected.is_null(), text);
+  if (expected.is_null()) {
+    const auto& sites = node.at("pointee_sites");
+    Require(sites.size() == unmerged && sites.back().at("bits") == 64 && sites.back().at("displacement") == 16 &&
+            text.find("unmerged fixed access") != string::npos, node.dump() + text);
+    if (sites.size() == 4)
+      Require(sites[0].at("offset") == 4 && sites[1].at("offset") == 4 &&
+              sites[0].at("displacement") == 8 && sites[1].at("displacement") == 16 &&
+              sites[2].at("offset") == 8 && sites[2].at("write"), sites.dump());
+  }
+}
+
+void IndexedPointee(const string& cli, const string& clang, const string& linker, bool mixed) {
+  cli_fixture::Workspace workspace;
+  const auto row = Export(cli, clang, linker, string("ldr x8,[x0]; mov x7,x8; ") +
+      (mixed ? "str w6,[x7,x2]; ldrh w5,[x8,#4]; " : "") +
+      "ldr x9,[x7,w2,sxtw #3]; mov w2,w4; blr x9; ret");
+  const auto& summary = row.at("call_summary");
+  const auto& node = summary.at("target_base_loads").at(0);
+  const auto& sites = node.at("pointee_sites");
+  Require(sites.size() == (mixed ? 3 : 1) && node.contains("pointee_accesses") == mixed &&
+          summary.at("calls").at(0).at("implementation") == "unknown", node.dump());
+  const auto& target = sites.back();
+  Require(target.at("definition") == 0 && target.at("offset") == (mixed ? 16 : 8) &&
+          target.at("bits") == 64 && target.at("read") && !target.at("write") &&
+          target.at("index_register") == 2 && target.at("index_bits") == 32 &&
+          target.at("sign_extend") && target.at("stride_bytes") == 8 &&
+          target.at("index_role") == "physical" && !target.contains("index_offset"), target.dump());
+  if (mixed)
+    Require(node.at("pointee_accesses") == Json::array({Field(4, 16)}) &&
+            sites[0].at("offset") == 8 && sites[0].at("bits") == 32 && sites[0].at("write") &&
+            sites[0].at("index_bits") == 64 && sites[0].at("stride_bytes") == 1 &&
+            !sites[1].contains("index_register") && sites[1].at("offset") == 12, node.dump());
+  const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+  Require(text.find("through pointer loaded at +0 + i32(reg2) * 8 (index at access)") != string::npos, text);
 }
 
 void PointeeAfterCall(const string& cli, const string& clang, const string& linker) {
@@ -174,6 +208,8 @@ void PointeeAfterCall(const string& cli, const string& clang, const string& link
       "ldr x19,[x0]; ldr x10,[x19,#24]; blr x10; ret");
   const auto& nodes = row.at("call_summary").at("target_base_loads");
   Require(nodes.size() == 2 && nodes[0].at("byte_offset") == 0 && nodes[1].at("byte_offset") == 20 &&
+          nodes[0].at("pointee_sites").size() == 2 && nodes[1].at("pointee_sites").size() == 1 &&
+          nodes[1].at("pointee_sites")[0].at("definition") == 20 &&
           nodes[0].at("pointee_accesses") == Json::array({Field(0, 32), Field(16, 64)}) &&
           nodes[1].at("pointee_accesses") == Json::array({Field(24, 64)}), nodes.dump());
 }
@@ -195,6 +231,8 @@ void LoadChain(const string& cli, const string& clang, const string& linker, uns
             call.at("implementation") == "unknown" && !call.contains("target_va"), call.dump());
   for (unsigned i = 0; i < depth; ++i) {
     const auto& node = loads.at(depth - 1 - i);
+    const auto& sites = node.at("pointee_sites");
+    Require(sites.size() == (i + 1 == depth ? 2 : 1) && sites.front().at("definition") == 4 * i, sites.dump());
     Require(node.at("byte_offset") == 4 * i && node.at("value_known") == false &&
             node.at("base_register") == (i ? 8 : 0) && node.at("displacement") == (i ? -8 : 0), node.dump());
     auto next = Field(-8, 64);
@@ -274,6 +312,7 @@ int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
   RetryLoads(argv[1], argv[2], argv[3]);
   PointeeAfterCall(argv[1], argv[2], argv[3]);
+  for (bool mixed : {false, true}) IndexedPointee(argv[1], argv[2], argv[3], mixed);
   const auto target = Field(16, 64);
   for (auto setup : {"mov x5,x8", "mov x5,x8; cbz x3,1f; mov x5,x8; 1: nop"})
     Pointee(argv[1], argv[2], argv[3], string(setup) + "\nldur w4,[x5,#-4]\nstur w6,[x8,#-4]",
@@ -286,8 +325,9 @@ int main(int argc, char** argv) try {
                      "mov x5,x8; cbz x1,1f; ldr x5,[x0]; 1: ldr w4,[x5]",
                      "ldr x4,[x8,x1,lsl #3]", "ldr w4,[x8,#4] ; ldr x8,[x1]"})
     Pointee(argv[1], argv[2], argv[3], setup, Json::array({target}));
-  for (auto overlap : {"ldr w4,[x8,#16]", "ldr w4,[x8,#20]", "ldp x4,x5,[x8,#8]; strh w3,[x8,#10]"})
-    Pointee(argv[1], argv[2], argv[3], overlap, nullptr);
+  for (auto overlap : {"ldr w4,[x8,#16]", "ldr w4,[x8,#20]"})
+    Pointee(argv[1], argv[2], argv[3], overlap, nullptr, 2);
+  Pointee(argv[1], argv[2], argv[3], "ldp x4,x5,[x8,#8]; strh w3,[x8,#10]", nullptr, 4);
   IndexedBase(argv[1], argv[2], argv[3]);
   LoadBoundary(argv[1], argv[2], argv[3], "mov x4,#4096; ",
                {{"kind", "constant"}, {"byte_offset", 0}, {"absolute", 4096}});

@@ -801,6 +801,9 @@ struct TargetBaseLoad {
   // Observed fixed accesses through this definition, relative to its value.
   // A repeated instruction need not produce the same address on each visit.
   AddressMembers pointee{};
+  // Individual observations survive an incompatible fixed layout. Register
+  // indices refer to the instruction at offset, not the earlier definition.
+  std::vector<LocalDereference> accesses{};
 };
 
 // Local observations of decoded normal control, independent of a callee
