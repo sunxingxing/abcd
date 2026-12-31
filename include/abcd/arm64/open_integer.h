@@ -3,9 +3,41 @@
 
 #pragma once
 
+#include <algorithm>
+
 #include "abcd/arm64/decode.h"
 
 namespace abcd::arm64 {
+// Immediate and extended ADD/SUB use SP for Rn=31 and for Rd=31
+// without flags. A shifted register instruction instead names ZR.
+inline bool MatchesStackArithmetic(std::uint32_t word, const native::Operation& op) {
+  using native::Op;
+  const bool immediate = (word & 0x1f800000u) == 0x11000000u;
+  if (!immediate && (word & 0x1fe00000u) != 0x0b200000u) return false;
+  const bool subtract = word & (1u << 30), flags = word & (1u << 29);
+  const auto base = (word >> 5) & 31, dst = word & 31;
+  const bool reads_sp = base == kRegisters.zero;
+  const bool writes_sp = dst == kRegisters.zero && !flags;
+  const auto kind = writes_sp ? (reads_sp ? Op::kAdjustStack : Op::kSetStack)
+                    : reads_sp ? Op::kStackAddress : subtract ? Op::kSub : Op::kAdd;
+  const bool negative_offset = (reads_sp || writes_sp) && subtract;
+  if (op.op != kind || op.immediate != immediate || op.flags != flags ||
+      op.bits != ((word >> 31) ? 64u : 32u) || op.left != base || op.dst != dst ||
+      op.subtract_offset != negative_offset || op.left_extension.width ||
+      op.shift != native::Shift::kLeft) return false;
+  if (immediate) {
+    const auto amount = ((word >> 10) & 4095) << ((word & (1u << 22)) ? 12 : 0);
+    const auto displacement = reads_sp || writes_sp ? std::int64_t(amount) : 0;
+    return !op.right_extension.width && !op.distance && op.value == amount &&
+           op.displacement == (negative_offset ? -displacement : displacement);
+  }
+  const auto option = (word >> 13) & 7;
+  return !op.displacement && op.right == ((word >> 16) & 31) &&
+         op.distance <= 4 && op.distance == ((word >> 10) & 7) &&
+         op.right_extension.width == std::min(op.bits, 8u << (option & 3)) &&
+         op.right_extension.sign == bool(option & 4);
+}
+
 // The fixed-address lifter folds ADR and ADRP to constants. A matching
 // destination alone does not establish either the page or the slide.
 inline bool MatchesAddress(std::uint32_t word, const native::Operation& op,

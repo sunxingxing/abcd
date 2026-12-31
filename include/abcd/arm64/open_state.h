@@ -340,15 +340,8 @@ inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
       (op.dst == kRegisters.zero && !op.AdjustsStack() && !op.flags)) return false;
   if ((word & 0x7f000000u) == 0x1b000000u) return MatchesProduct(word, op);
   if (op.left_extension.width) return false;
-  if ((word & 0x1fe00000u) == 0x0b200000u) {
-    const auto option = (word >> 13) & 7;
-    return !op.immediate && op.left != kRegisters.zero && op.left == ((word >> 5) & 31) &&
-           op.right == ((word >> 16) & 31) && op.flags == bool(word & (1u << 29)) &&
-           op.op == ((word & (1u << 30)) ? Op::kSub : Op::kAdd) &&
-           op.distance <= 4 && op.distance == ((word >> 10) & 7) &&
-           op.right_extension.width == std::min(op.bits, 8u << (option & 3)) &&
-           op.right_extension.sign == bool(option & 4);
-  }
+  if ((word & 0x1fe00000u) == 0x0b200000u || (word & 0x1f800000u) == 0x11000000u)
+    return MatchesStackArithmetic(word, op);
   if (op.right_extension.width) return false;
   if ((word & 0x7fa00000u) == 0x13800000u) return MatchesExtract(word, op);
   if ((word & 0x7fff0000u) == 0x5ac00000u) return MatchesUnaryStep(word, op);
@@ -391,18 +384,7 @@ inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
     if (!(word & (1u << 30))) value = ~value;
     return op.value == (op.bits == 32 ? std::uint32_t(value) : value);
   }
-  if (!op.immediate || (word & 0x1f800000u) != 0x11000000u ||
-      op.flags != bool(word & (1u << 29)) ||
-      op.left != ((word >> 5) & 31)) return false;
-  const bool subtract = word & (1u << 30);
-  const auto amount = ((word >> 10) & 4095) << ((word & (1u << 22)) ? 12 : 0);
-  if (op.value != amount) return false;
-  if (op.left != kRegisters.zero && (op.dst != kRegisters.zero || op.flags))
-    return op.op == (subtract ? Op::kSub : Op::kAdd);
-  const auto kind = op.dst != kRegisters.zero ? Op::kStackAddress :
-                    op.left == kRegisters.zero ? Op::kAdjustStack : Op::kSetStack;
-  return op.bits == 64 && op.op == kind && op.subtract_offset == subtract &&
-         op.displacement == (subtract ? -std::int64_t(amount) : std::int64_t(amount));
+  return false;
 }
 
 // Validate the original predicate and its physical edge, independently of

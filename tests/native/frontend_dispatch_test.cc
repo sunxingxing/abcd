@@ -470,6 +470,66 @@ struct RegisterState {
   }
 }
 
+void StackArithmeticEvents(const string& cli, const string& compiler) {
+  Assemble("stack_events", Function("probe",
+      "sub sp,sp,w1,uxtw #4\nadd x2,sp,w4,sxtw #2\nblr x3\n"
+      "add w5,wsp,w1,uxtb #1\nsub wsp,wsp,#32\nmov x7,sp\nadd sp,x6,xzr\n"
+      "cmp sp,w4,sxtw #2\nadd sp,sp,x1,lsl #4\nblr x3\nret") +
+      Function("handoff", "sub sp,sp,x2,lsl #4\nadd x0,sp,x2,lsl #3\nblr x3"));
+  RunChecked({"aarch64-linux-gnu-ld", "-shared", "stack_events.o", "-o", "stack_events.so"});
+  const auto entries = Export(cli, "stack_events.so", "stack-out", 3);
+  const auto& probe = entries.at(0);
+  const auto& boundary = probe.at("semantic_verification").at("call_boundary");
+  Require(boundary.at("sites") == 2 && boundary.contains("modular_relation") &&
+          !probe.contains("source"), probe.dump());
+  const auto& partial = entries.at(1);
+  const auto& prefix = partial.at("semantic_verification").at("range_prefix");
+  Require(partial.at("refused") == "fallthrough_outside" && !partial.contains("source") &&
+          prefix.at("resume_offset") == 12 && prefix.at("steps") == 3, partial.dump());
+  const auto body = Read(fs::path("stack-out") / probe.at("open_adapter").at("path").get<string>());
+  Write("stack_events.cc", "using u64=unsigned long long; using u32=unsigned;\n"
+        "constexpr u64 base=0x100000000ull+" + probe.at("va").dump() + R"(ull;
+struct State {
+  u64 sp=0x100000100ull,x1=0x100000003ull,x2=0,x3=37,x4=0xfffffffeu,x5=0,x6=0,x7=0,x30=0;
+  bool compared=false;
+};
+void sub_flags(State& s,u64 a,u64 b) {
+  if(a!=0x200000080ull || b!=~11ull) throw 1;
+  s.compared=true;
+}
+struct Env {
+  unsigned calls=0;
+  bool returned=false;
+  u64 image_load_bias() const { return 0x100000000ull; }
+  bool call(State& s,u64 pc,u64 target) {
+    if(target!=37 || s.x30!=pc+4) throw 2;
+    if(++calls==1) {
+      if(pc!=base+8 || s.sp!=0x1000000d0ull || s.x2!=s.sp-8) throw 3;
+      s.sp=0x1fffffff0ull; s.x1=0x109; s.x4=0xfffffffdu; s.x6=0x200000080ull;
+    } else if(calls!=2 || pc!=base+36 || s.sp!=0x200001110ull || s.x5!=2 ||
+              s.x7!=0xffffffd0ull || !s.compared) throw 4;
+    return true;
+  }
+  void return_to(State&,u64 pc) {
+    if(pc!=base+40) throw 5;
+    returned=true;
+  }
+};
+void run(State& s,Env& env) {
+)" + body + R"(
+}
+int main() {
+  State s;
+  Env env;
+  run(s,env);
+  return !env.returned || env.calls!=2;
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "stack_events.cc", "-o", "stack-host.o"});
+  RunChecked({compiler, "stack-host.o", "-o", "stack-host"});
+  RunChecked({"./stack-host"});
+}
+
 void FloatingEvents(const string& cli, const string& compiler, const string& include) {
   Assemble("float_events", Function("probe", "blr x3\nfmul v0.4s,v0.4s,v0.s[1]\n"
                                             "ucvtf v8.2d,v8.2d\nfmul v8.2d,v8.2d,v8.2d\n"
@@ -7025,6 +7085,7 @@ int main(int argc, char** argv) try {
   StructureEvents(cli, argv[2], argv[3]);
   AtomicEvents(cli, argv[2]);
   PackedWordEvents(cli, argv[2]);
+  StackArithmeticEvents(cli, argv[2]);
   FloatingEvents(cli, argv[2], argv[3]);
   PairMonitorEvents(cli, argv[2]);
   MonitorEvents(cli, argv[2], argv[3]);

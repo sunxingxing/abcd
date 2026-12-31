@@ -2337,6 +2337,36 @@ void TestOpenOperandEvidence() {
   CHECK(!MatchesStateStep(0xb9c00460u, decode(0x79c00460u)));
   CHECK(!MatchesStateStep(0xf9800460u, decode(0xb9800460u)));
   CHECK(!MatchesStateStep(0x69000460u, decode(0x69400460u)));
+  // Only flag-free Rd=31 writes SP. Rn=31 always reads SP in these
+  // classes, while an extended Rm=31 contributes zero.
+  for (unsigned wide : {0u, 1u})
+    for (unsigned action = 0; action < 4; ++action)
+      for (unsigned base : {7u, 31u})
+        for (unsigned dst : {9u, 31u}) {
+          const auto fields = (wide << 31) | (action << 29) | (base << 5) | dst;
+          const bool stack = base == 31 || (dst == 31 && !(action & 1));
+          for (unsigned operand : {0x11001400u, 0x11400400u, 0x0b210c00u, 0x0b3fd000u}) {
+            const auto word = fields | operand;
+            auto op = decode(word);
+            CHECK(MatchesStateStep(word, op));
+            for (unsigned bit : {0u, 5u, 10u, 16u, 29u, 30u, 31u})
+              CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+            if (stack) {
+              op.subtract_offset = !op.subtract_offset;
+              CHECK(!MatchesStateStep(word, op));
+              op = decode(word);
+              op.op = action & 2 ? Op::kSub : Op::kAdd;
+              CHECK(!MatchesStateStep(word, op));
+            }
+            op = decode(word);
+            if (op.immediate) ++op.displacement;
+            else op.right_extension.sign = !op.right_extension.sign;
+            CHECK(!MatchesStateStep(word, op));
+          }
+        }
+  const auto extended_sp = decode(0x8b2143ffu);
+  CHECK(!MatchesStateStep(0x8b2157ffu, extended_sp));  // reserved scale
+  CHECK(!MatchesStateStep(0x8b0103ffu, extended_sp));  // shifted ZR operands
   for (auto [word, mask] : std::initializer_list<std::pair<std::uint32_t, std::uint32_t>>{
            {0xf8695903, 0x8000}, {0xb8287941, 0x1000}, {0xb8786937, 0x2000},
            {0x8b294908, 0x400}, {0x1aca0909, 0x400}, {0x1ac82535, 0x400},
