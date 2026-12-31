@@ -2695,10 +2695,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               {"strict", facts.verification.closed}};
           if (facts.verification.refusal)
             row["semantic_verification"]["refusal"] = facts.verification.refusal->reason;
-          if (open.state_leaf || open.unwind_prefix || open.range_prefix || open.jump_prefix) {
+          if (open.state_leaf || open.unwind_prefix || open.range_prefix || open.jump_prefix || open.instruction_prefix) {
             // The normal projection stops before local handler selection.
             // Do not enroll this artifact in dispatch or modular coverage.
-            const auto path = id + (open.state_leaf ? ".state-leaf.inc" : open.range_prefix ? ".range-prefix.inc" :
+            const auto path = id + (open.instruction_prefix ? ".instruction-prefix.inc" :
+                                    open.state_leaf ? ".state-leaf.inc" : open.range_prefix ? ".range-prefix.inc" :
                                     open.jump_prefix ? ".jump-prefix.inc" : ".unwind-prefix.inc");
             const char* header = open.state_leaf
                 ? "// void leaf(RegisterState& s, Environment& env), shared state.\n"
@@ -2709,7 +2710,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             if (!Write(*output / path, header + facts.open_body))
               return fail(open.state_leaf ? "write_state_leaf" : "write_unwind_prefix");
             const auto& paths = facts.verification.open_paths;
-            auto& prefix = row["semantic_verification"][open.state_leaf ? "state_leaf" :
+            auto& prefix = row["semantic_verification"][open.instruction_prefix ? "instruction_prefix" :
+                                                       open.state_leaf ? "state_leaf" :
                                                        open.range_prefix ? "range_prefix" :
                                                        open.jump_prefix ? "jump_prefix" : "unwind_prefix"];
             prefix = {{"path", path}, {"scope", open.state_leaf ? "leaf_machine_state" :
@@ -2735,8 +2737,14 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             if (open.jump_prefix) {
               prefix["requires"].push_back("stop_before_register_jump");
               prefix["register_exits"] = paths.register_exits;
-              DescribeBoundaries(prefix, backend, f.start, {}, facts.reading_jumps);
             }
+            if (open.instruction_prefix) {
+              prefix["requires"].push_back("stop_before_instruction");
+              prefix["instruction_exits"] = paths.instruction_exits;
+              prefix["executable_sites"] = paths.matched - paths.instruction_exits - paths.register_exits;
+            }
+            if (open.jump_prefix || open.instruction_prefix)
+              DescribeBoundaries(prefix, backend, f.start, facts.reading_stops, facts.reading_jumps);
             if (open.range_prefix) {
               prefix["resume_offset"] = paths.range_bytes;
               prefix["requires"].push_back("redirect_on_extent_end");
@@ -2754,7 +2762,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               prefix["requires"].push_back("same_loaded_instance_and_valid_bias");
             }
           } else if (!summary.calls.empty() && !facts.open_body.empty() && !facts.verification.open_unwind_prefix &&
-                     !summary.incomplete_continuation && !facts.verification.open_paths.register_exits) {
+                     !summary.incomplete_continuation && !facts.verification.open_paths.register_exits &&
+                     !facts.verification.open_paths.instruction_exits) {
             const auto path = id + ".open.inc";
             const bool rebased = facts.verification.open_image_relative;
             const auto image_contract = rebased ? "same_image_and_valid_load_bias" : "fixed_image";

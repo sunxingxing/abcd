@@ -521,7 +521,8 @@ void DirectCalls() {
     --facts.verification.open_paths.fragmented_instructions;
     CHECK(!facts.VisitCalls([](const auto&) {}).state_leaf);
   }
-  enum class Scope { kNone, kUnwindPrefix, kServiceAdapter, kJumpPrefix, kRangePrefix, kStateLeaf };
+  enum class Scope { kNone, kUnwindPrefix, kServiceAdapter, kJumpPrefix, kRangePrefix, kStateLeaf,
+                     kInstructionPrefix };
   auto prefix = [&](std::initializer_list<unsigned> words, bool handlers = false,
                     Scope expected = Scope::kNone, native::ScalarConvention reading = {0, 32}) {
     const auto bytes = Code(words);
@@ -539,10 +540,26 @@ void DirectCalls() {
     const auto relation = facts.VisitCalls([](const auto&) {});
     CHECK(!relation.dispatch && !relation.CanChain());
     CHECK(relation.state_leaf == (expected == Scope::kStateLeaf));
+    CHECK(relation.instruction_prefix == (expected == Scope::kInstructionPrefix));
+    if (relation.instruction_prefix) {
+      CHECK(facts.open_body.find("env.before_instruction(s, ") != std::string::npos);
+      CHECK(!facts.reading_stops.empty() && !facts.verification.open_completions_verified);
+      CHECK(!facts.verification.open_paths.CoversLeaf());
+      auto changed = facts;
+      changed.reading_stops.front().offset += 4;
+      CHECK(!changed.VisitCalls([](const auto&) {}).instruction_prefix);
+      changed = facts;
+      changed.reading_stops.front().taken_displacement = 4;
+      CHECK(!changed.VisitCalls([](const auto&) {}).instruction_prefix);
+      changed = facts;
+      changed.reading_stops.clear();
+      CHECK(!changed.VisitCalls([](const auto&) {}).instruction_prefix);
+    }
     CHECK(relation.unwind_prefix == (expected == Scope::kUnwindPrefix));
     CHECK(relation.jump_prefix == (expected == Scope::kJumpPrefix));
     CHECK(relation.range_prefix == (expected == Scope::kRangePrefix ||
-                                    (relation.jump_prefix && facts.summary.incomplete_continuation)));
+                                    ((relation.jump_prefix || relation.instruction_prefix) &&
+                                     facts.summary.incomplete_continuation)));
     if (relation.jump_prefix) {
       CHECK(facts.open_body.find("env.before_jump(s, ") != std::string::npos);
       if (facts.summary.calls.empty()) {
@@ -774,8 +791,9 @@ void DirectCalls() {
   constexpr unsigned count = 0x0420e3e0;  // CNTB X0, ALL, unavailable in baseline
   // Either discovery order must retain the original strict failure. A
   // disabled instruction is not a NOP and cannot reach the word after it.
-  for (const auto& facts : {prefix({0xb4000040, count, word}),
-                            prefix({0xb4000040, 0x14000002, count, word})}) {
+  constexpr auto cut = Scope::kInstructionPrefix;
+  for (const auto& facts : {prefix({0xb4000040, count, word}, false, cut),
+                            prefix({0xb4000040, 0x14000002, count, word}, false, cut)}) {
     CHECK(facts.summary.open_control && facts.summary.incomplete_continuation);
     CHECK(facts.reading_stops.size() == 1 && facts.reading_stops[0].reason == "requires_sve");
     CHECK(facts.summary.calls.size() == 1 && !facts.summary.calls.front().tail);
@@ -784,10 +802,30 @@ void DirectCalls() {
     const auto end = facts.summary.calls.front().offset + 4;
     CHECK(facts.reading.find("s.incomplete_before(" + std::to_string(end) + ")") != std::string::npos);
   }
-  const auto leaf = prefix({0x91000400, count, word});
+  const auto leaf = prefix({0x91000400, count, word}, false, cut);
+  CHECK(leaf.verification.open_entry.words == 1 && leaf.verification.open_paths.instruction_exits == 1);
+  auto split_cut = prefix({0xb4000040, count, count}, false, cut);
+  CHECK(split_cut.verification.open_paths.instruction_exits == 2);
+  split_cut.reading_stops.back() = split_cut.reading_stops.front();
+  CHECK(!split_cut.VisitCalls([](const auto&) {}).instruction_prefix);
+  for (unsigned exits : {200u, 201u, 400u, 800u}) {
+    std::vector<std::uint8_t> bytes;
+    const auto pair = Code({0xb4000040, count});
+    for (unsigned i = 1; i < exits; ++i) bytes.insert(bytes.end(), pair.begin(), pair.end());
+    const auto last = Code({count});
+    bytes.insert(bytes.end(), last.begin(), last.end());
+    Function fn{VirtualAddress{0x1000}, Evidence::kDefinedFunction, {}, bytes, {}};
+    native::CallIndex index(std::span(&fn, 1), native::AddressModel::kFixed, target,
+                            native::detail::Solve<abi::Aapcs64>);
+    RecoveryEvidence facts;
+    CHECK(std::holds_alternative<Failure>(index.Recover(0, nullptr, 0, {}, &facts)));
+    CHECK(facts.VisitCalls([](const auto&) {}).instruction_prefix);
+    CHECK(facts.verification.open_paths.instruction_exits == exits);
+    CHECK(facts.verification.open_paths.matched == 2 * exits - 1);
+  }
   // Two independent definitions feed an addition before a feature gate.
   // The rejected suffix must not consume either reaching value.
-  const auto arithmetic = prefix({0x91000408, 0x91000829, 0x8b090102, count, word});
+  const auto arithmetic = prefix({0x91000408, 0x91000829, 0x8b090102, count, word}, false, cut);
   CHECK(arithmetic.reading.find("s.incomplete_before(12)") != std::string::npos);
   CHECK(arithmetic.reading.find("s.x8 + s.x9") == std::string::npos);
   CHECK(arithmetic.reading.find("s.x0 + 1ull") != std::string::npos);
@@ -812,11 +850,11 @@ void DirectCalls() {
   CHECK(stops.reading.find("s.incomplete_before(4)") != std::string::npos);
   CHECK(stops.reading.find("s.incomplete_before(12)") != std::string::npos);
   for (auto unsupported : {0xd53fffffu, 0xd51fffe1u}) {
-    const auto stopped = prefix({0x91000400, unsupported, word});
+    const auto stopped = prefix({0x91000400, unsupported, word}, false, cut);
     CHECK(stopped.reading_stops.size() == 1 && stopped.summary.calls.empty());
     CHECK(stopped.reading.find("s.incomplete_before(4)") != std::string::npos);
     CHECK(prefix({unsupported, word}).reading.empty());
-    CHECK(prefix({0x91000400, unsupported, word}, true).summary.reading_omits_handlers);
+    CHECK(prefix({0x91000400, unsupported, word}, true, cut).summary.reading_omits_handlers);
   }
   const auto ready = prefix({0xb4000040, jump7, jump8}, false, Scope::kJumpPrefix);
   CHECK(ready.prepared_entry && ready.prepared_entry->stops.size() == 2);

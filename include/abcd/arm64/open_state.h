@@ -855,8 +855,19 @@ class OpenStateChecks {
     }
     if (!order_.Consume(site)) return {};
     MarkLocal(site, false);
-    steps_[site].boundary = native::OpenStep::Boundary::kTrap;
+    steps_[site].boundary = native::OpenStep::Boundary::kTerminal;
     return TrapEvent{Pc(site), word};
+  }
+  // A physical cut observes the PC only. Never read the unknown
+  // instruction or extend the verified entry words through it.
+  std::optional<std::uint64_t> InstructionExit(std::size_t site) {
+    if (!site || fragmented_ || !UnseenInstruction(site)) return {};
+    const auto& op = *graph_[site].operation;
+    if (op.op != native::Op::kRegionExit || op.register_target || op.immediate ||
+        !order_.Consume(site)) return {};
+    steps_[site] = {native::OpenStep::kMatched};
+    steps_[site].boundary = native::OpenStep::Boundary::kTerminal;
+    return Pc(site);
   }
   // Stop before transferring control. A BR has no link write or ABI
   // contract. No alignment or destination check is moved before the cut.

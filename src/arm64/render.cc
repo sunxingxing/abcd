@@ -3847,6 +3847,7 @@ native::Result Render(const native::StructuredFunction& function) {
   const bool supervisor_events = open && open->supervisor_events;
   const bool range_exit = open && open->range_exit;
   const auto fragmented = open ? open->fragmented_instructions : 0;
+  const bool instruction_stops = open && open->instruction_stops;
   // The input bytes are borrowed. Every proof belongs to this emission,
   // including when an early return rejects the new layout.
   if (open) *open = native::OpenLowering{open->code};
@@ -4517,7 +4518,7 @@ native::Result Render(const native::StructuredFunction& function) {
           const auto& paths = open->paths;
           if (open->completions_verified && plan.reading_calls.empty() &&
               !forwarded_tails && !guarded_resumes &&
-              (paths.CoversJumpPrefix() || paths.CoversReturningLeaf()))
+              (paths.CoversStoppedPrefix() || paths.CoversReturningLeaf()))
             open->resume = artifact::OpenResumeProof::kNoCalls;
           else if (open->completions_verified && paths.Covers(plan.reading_calls.size()) &&
               forwarded_tails == paths.tails && guarded_resumes == paths.requests - paths.tails)
@@ -4680,6 +4681,12 @@ native::Result Render(const native::StructuredFunction& function) {
       if (!pc) return Failure{i * 4, "unverified_register_exit", artifact::Stage::kRender};
       emit("  {\n    const u64 target = " + Reg(o.left, 64) + ";\n    return env.before_jump(s, " +
            OpenAddress(*pc, rebased) + ", target);\n  }\n");
+      continue;
+    }
+    if (instruction_stops && o.op == Op::kRegionExit && (!range_exit || i + 1 < graph.size())) {
+      const auto pc = state_checks.InstructionExit(i);
+      if (!pc) return Failure{i * 4, "unverified_instruction_exit", artifact::Stage::kRender};
+      emit("  return env.before_instruction(s, " + OpenAddress(*pc, rebased) + ");\n");
       continue;
     }
     if (range_exit && o.op == Op::kRegionExit) {

@@ -2450,14 +2450,25 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   const bool ends_service = range && services && resume_point && *resume_point &&
       *resume_point + 1 == flow.graph.size() && flow.graph[*resume_point - 1].operation &&
       flow.graph[*resume_point - 1].operation->op == Op::kSupervisorCall;
-  const bool restricted = (range ? ends_call || ends_service : services || prefix || jumps) &&
-      !evidence.reading_window && evidence.reading_stops.empty() &&
+  // Only an actual instruction slot may hand off before decode. A taken
+  // edge needs a separate proof of its predicate and destination.
+  const bool stops = !evidence.reading_stops.empty() &&
+      std::ranges::all_of(evidence.reading_stops, [&](const auto& stop) {
+        const auto id = stop.offset / 4;
+        return !stop.taken_displacement && stop.offset && !(stop.offset % 4) &&
+               id < functions_[index].code.size() / 4 && id < flow.graph.size() &&
+               flow.graph[id].operation && flow.graph[id].operation->op == Op::kRegionExit &&
+               !flow.graph[id].operation->register_target && !flow.graph[id].operation->immediate;
+      });
+  const bool restricted = (range ? ends_call || ends_service : services || prefix || jumps || stops) &&
+      !evidence.reading_window && (evidence.reading_stops.empty() || stops) &&
       !flow.has_register_jumps;
   const auto fragmented = functions_[index].fragmented_instructions;
   const bool leaf = summary.calls.empty() && !jumps && !range && summary.has_return_site &&
       !summary.reading_no_local_exit && !evidence.reading_window && evidence.reading_stops.empty() &&
       (!fragmented || (!services && !prefix));
-  if ((!summary.calls.empty() || (jumps && !range) || leaf) && !summary.reading_explicit_return &&
+  if ((evidence.reading_stops.empty() || stops) &&
+      (!summary.calls.empty() || ((jumps || stops) && !range) || leaf) && !summary.reading_explicit_return &&
       (!summary.open_control || (leaf && fragmented) || (restricted && !summary.reading_no_local_exit)) &&
       (model_ == AddressModel::kFixed || rebased) && (!fragmented || leaf)) {
     if (rebased) layout.open_image_function = index;
@@ -2467,6 +2478,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
     open.supervisor_events = services;
     open.range_exit = range;
     open.fragmented_instructions = fragmented;
+    open.instruction_stops = stops;
     auto adapter = target_.render({flow.graph, layout, flow.instructions, target_.data_order,
                                    nullptr, nullptr, &open});
     const bool control_verified = std::holds_alternative<Source>(adapter) && VerifyOpenControl(flow.graph, layout);
@@ -2475,6 +2487,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
             range == (open.paths.range_bytes != 0) &&
             open.paths.fragmented_instructions == fragmented &&
             open.paths.register_exits == evidence.reading_jumps.size() &&
+            open.paths.instruction_exits == evidence.reading_stops.size() &&
             ends_service == open.paths.terminal_supervisor &&
             (leaf ? open.paths.CoversReturningLeaf() : open.paths.interaction_closed) &&
             open.requests_verified && open.completions_verified &&
@@ -2493,7 +2506,11 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
         evidence.verification.open_entry = open.entry;
         evidence.verification.open_paths = open.paths;
         evidence.verification.open_completions_verified =
-            open.completions_verified && !range && !jumps && !functions_[index].exceptions;
+            open.completions_verified && !range && !jumps && !stops && !functions_[index].exceptions;
+        for (auto& stop : evidence.reading_stops) {
+          const auto site = stop.offset / 4;
+          stop.witnessed_offset = flow.graph[site].Word(site) * 4;
+        }
         for (auto& jump : evidence.reading_jumps) {
           const auto site = jump.offset / 4;
           const auto& point = flow.graph[site];
@@ -2688,6 +2705,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     summary.incomplete_continuation = resume_outside && summary.reading_control_available;
     summary.open_control = true;
     if (!summary.reading_control_available) evidence->reading_stops.clear();
+    std::ranges::sort(evidence->reading_stops, {}, &artifact::RecoveryEvidence::InstructionBoundary::offset);
     if (summary.incomplete_continuation) {
       resume_point = root.flow.graph.size();
       root.flow.graph.emplace_back().operation.emplace(Op::kRegionExit);

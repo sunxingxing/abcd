@@ -87,7 +87,7 @@ struct OpenStep {
   std::uint8_t ordered_memory : 1 = 0;
   // Mutually exclusive terminal primitives. A generic state assignment
   // cannot witness an external event, even at the same physical PC.
-  enum class Boundary : std::uint8_t { kLocal, kInvoke, kTail, kLanding, kTrap, kEnvironment, kLink, kPointer };
+  enum class Boundary : std::uint8_t { kLocal, kInvoke, kTail, kLanding, kTerminal, kEnvironment, kLink, kPointer };
   Boundary boundary : 3 = Boundary::kLocal;
   std::uint8_t floating_checked : 1 = 0;
 
@@ -103,7 +103,9 @@ struct OpenStep {
     if (op.op == Op::kPointerTransform) return boundary == Boundary::kPointer;
     if (op.op == Op::kCall) return boundary == Boundary::kInvoke;
     if (op.op == Op::kTailCall) return boundary == Boundary::kTail;
-    if (SynchronousTrap(op.op)) return boundary == Boundary::kTrap;
+    if (SynchronousTrap(op.op)) return boundary == Boundary::kTerminal;
+    if (op.op == Op::kRegionExit && boundary == Boundary::kTerminal)
+      return !op.register_target && !op.immediate;
     if (op.op == Op::kBranchTargetIdentification) return boundary == Boundary::kLanding;
     if (op.ScalarScalableCount() || op.Waits() ||
         op.op == Op::kSystemRead || op.op == Op::kSystemWrite ||
@@ -221,8 +223,8 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
         update(result.other_barriers);
       } else if (op.op == Op::kClearExclusive) {
         update(result.monitor_steps);
-      } else if (step.boundary == kTrap) {
-        update(result.terminal_traps);
+      } else if (step.boundary == kTerminal) {
+        update(op.op == Op::kRegionExit ? result.instruction_exits : result.terminal_traps);
       } else if (step.boundary == kLanding) {
         update(result.landing_checks);
       } else if (!checked && step.boundary != kEnvironment &&
@@ -249,7 +251,7 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
       if (!step.MatchesBoundary(op)) lost = true;
       if (!lost) {
         if (LocalPath(op.op) == ir::NormalPath::kTerminal &&
-            !op.PlainReturn() && step.boundary != kTail && step.boundary != kTrap &&
+            !op.PlainReturn() && step.boundary != kTail && step.boundary != kTerminal &&
             step.boundary != kLink && step.boundary != kEnvironment)
           interaction_closed = false;
         account(true);
@@ -279,8 +281,8 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
                         !result.unresolved_local_exits && result.ordered_fault_steps == result.memory_steps;
   if (fragmented && result.reachable != fragmented) return {};
   result.fragmented_instructions = fragmented;
-  result.leaf_interactions_closed = complete && !result.requests && !result.register_exits;
-  result.interaction_closed = complete && (!result.supervisor_sites || result.requests || result.register_exits);
+  result.leaf_interactions_closed = complete && !result.requests && !result.register_exits && !result.instruction_exits;
+  result.interaction_closed = complete && (!result.supervisor_sites || result.requests || result.register_exits || result.instruction_exits);
   return valid && (!emitted_handoff || result.range_bytes) ? result : artifact::OpenPathEvidence{};
 }
 }  // namespace abcd::native

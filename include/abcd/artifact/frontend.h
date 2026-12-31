@@ -911,27 +911,31 @@ struct OpenPathEvidence {
   // handoff has no instruction slot and contributes no matched step.
   std::size_t range_bytes = 0;
   std::size_t register_exits = 0;
+  std::size_t instruction_exits = 0;
   std::size_t supervisor_sites = 0;
   // A loop need not have any local return. Do not infer termination.
   bool Covers(std::size_t sites) const {
     return reachable && matched == reachable && sites && requests == sites &&
            tails <= requests && requests <= matched && returns <= matched - requests &&
            supervisor_sites <= matched - requests - returns &&
-           register_exits <= matched - requests - returns - supervisor_sites;
+           register_exits <= matched - requests - returns - supervisor_sites &&
+           instruction_exits <= matched - requests - returns - supervisor_sites - register_exits;
   }
-  // A call-free cut must have actual work before at least one BR.
-  // It establishes neither a call protocol nor a complete leaf.
-  bool CoversJumpPrefix() const {
-    return register_exits && !requests && !tails && !range_bytes && !terminal_supervisor &&
+  // A call-free cut must have actual work before an unexecuted boundary.
+  bool CoversStoppedPrefix() const {
+    return (register_exits || instruction_exits) && !requests && !tails && !range_bytes && !terminal_supervisor &&
            interaction_closed && matched == reachable && register_exits < matched &&
-           returns <= matched - register_exits &&
-           supervisor_sites <= matched - register_exits - returns &&
+           instruction_exits < matched - register_exits &&
+           returns <= matched - register_exits - instruction_exits &&
+           supervisor_sites <= matched - register_exits - instruction_exits - returns &&
            !unresolved_local_exits && ordered_fault_steps == memory_steps;
   }
+  bool CoversJumpPrefix() const { return register_exits && CoversStoppedPrefix(); }
   // A leaf can expose non-ABI state. Require a witnessed exit and a
   // complete local relation, without importing any callee guarantees.
   bool CoversLeaf() const {
-    return !register_exits && leaf_interactions_closed && reachable && matched == reachable && !requests && !tails &&
+    return !register_exits && !instruction_exits && leaf_interactions_closed && reachable && matched == reachable &&
+           !requests && !tails &&
            (returns || terminal_supervisor) && returns <= matched && supervisor_sites <= matched - returns &&
            (!terminal_supervisor || supervisor_sites) &&
            !unresolved_local_exits && ordered_fault_steps == memory_steps;
@@ -1058,6 +1062,7 @@ struct RecoveryEvidence {
     // When present only the taken edge stops, after testing the condition.
     // Otherwise stop before executing the instruction at offset.
     std::optional<std::int64_t> taken_displacement{};
+    std::size_t witnessed_offset = ~std::size_t{};
   };
   // Presentation only. These observations never enter callable summaries.
   struct ConditionalBody {
@@ -1175,6 +1180,7 @@ struct RecoveryEvidence {
     bool unwind_prefix = false;
     bool range_prefix = false;
     bool jump_prefix = false;
+    bool instruction_prefix = false;
     // Machine-state return only. No caller preservation or call signature.
     bool state_leaf = false;
     bool dispatch = false;
@@ -1236,7 +1242,23 @@ struct RecoveryEvidence {
     const bool prefix = verification.open_unwind_prefix;
     const bool range = paths.range_bytes != 0;
     const bool jumps = paths.register_exits != 0;
-    const bool restricted = services || prefix || range || jumps;
+    const bool stops = paths.instruction_exits != 0;
+    const bool cut = jumps || stops;
+    const bool restricted = services || prefix || range || cut;
+    if (paths.instruction_exits != reading_stops.size()) return result;
+    auto transfer = summary.calls.begin();
+    auto branch = reading_jumps.begin();
+    std::size_t prior_stop = 0;
+    for (const auto& stop : reading_stops) {
+      if (!located || !binding->Contains(stop.offset) || stop.offset <= prior_stop ||
+          stop.offset != stop.witnessed_offset || stop.taken_displacement ||
+          (paths.terminal_supervisor && stop.offset == binding->bytes - binding->stride)) return result;
+      while (transfer != summary.calls.end() && transfer->offset < stop.offset) ++transfer;
+      while (branch != reading_jumps.end() && branch->offset < stop.offset) ++branch;
+      if ((transfer != summary.calls.end() && transfer->offset == stop.offset) ||
+          (branch != reading_jumps.end() && branch->offset == stop.offset)) return result;
+      prior_stop = stop.offset;
+    }
     if (paths.fragmented_instructions && (restricted || !summary.calls.empty())) return result;
     if (paths.register_exits != reading_jumps.size()) return result;
     const JumpBoundary* prior_jump = nullptr;
@@ -1254,7 +1276,7 @@ struct RecoveryEvidence {
       prior_jump = &jump;
     }
     if (range != summary.incomplete_continuation) return result;
-    if (summary.calls.empty() && !jumps) {
+    if (summary.calls.empty() && !cut) {
       // A supervisor request in a leaf has its own continuation protocol.
       // Never reuse this evidence for a tail transfer or a dispatch hit.
       if (!located || !paths.CoversReturningLeaf() || !summary.has_return_site ||
@@ -1274,23 +1296,24 @@ struct RecoveryEvidence {
     if (range && (summary.calls.empty() || !located ||
                   binding->bytes != paths.range_bytes)) return result;
     // Exactly one scope must be witnessed by the lowering.
-    if ((prefix || range || jumps) == verification.open_completions_verified) return result;
+    if ((prefix || range || cut) == verification.open_completions_verified) return result;
     if (prefix != summary.reading_omits_handlers ||
         services != summary.reading_environment_boundary || restricted != summary.open_control ||
         (restricted && (!summary.reading_control_available ||
-                      reading_window || !reading_stops.empty() ||
+                      reading_window ||
                       (!fixed && !bound) ||
                       !paths.interaction_closed))) return result;
     const bool no_calls = summary.calls.empty();
     if (!ordered || tails != paths.tails || open_body.empty() ||
         !verification.open_control_verified || !verification.open_requests_verified ||
-        !(no_calls ? paths.CoversJumpPrefix() : paths.Covers(summary.calls.size()))) return result;
+        !(no_calls ? paths.CoversStoppedPrefix() : paths.Covers(summary.calls.size()))) return result;
     const auto expected = no_calls ? OpenResumeProof::kNoCalls :
                           result.ordinary ? OpenResumeProof::kExplicitDestination : OpenResumeProof::kTailOnly;
-    if (prefix || range || jumps) {
+    if (prefix || range || cut) {
       if (!verification.unique_open_entry || verification.closed || verification.open_resume != expected ||
           paths.ordered_fault_steps != paths.memory_steps || paths.unresolved_local_exits) return result;
-      result.unwind_prefix = prefix && !range && !jumps;
+      result.unwind_prefix = prefix && !range && !cut;
+      result.instruction_prefix = stops;
       result.jump_prefix = jumps;
       result.range_prefix = range;
       if (bound) result.maximum_bias = limit;

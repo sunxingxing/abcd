@@ -7221,6 +7221,60 @@ int main() {
   }
 }
 
+void InstructionHandoffs(const string& cli, const string& compiler) {
+  Assemble("cut", Function("split_cut", "blr x3\ncbz x0,1f\nadd x1,x1,#3\n.inst 0x0420e3e0\n"
+                                        "1: add x1,x1,#7\n.inst 0xd53fffff\nmov x1,#0\nret"));
+  RunChecked({"aarch64-linux-gnu-ld","-e","split_cut","cut.o","-o","cut"});
+  RunChecked({"aarch64-linux-gnu-ld","-shared","cut.o","-o","cut.so"});
+  for (bool loaded : {false,true}) {
+    const string dir = loaded ? "cut-loaded" : "cut-fixed";
+    const auto rows = Export(cli,loaded ? "cut.so" : "cut",dir,3,"arm64");
+    const auto& row = rows.at(0);
+    const auto& info = row.at("semantic_verification").at("instruction_prefix");
+    const auto& stops = info.at("instruction_boundaries");
+    Require(!row.contains("source") && !row.contains("open_adapter") &&
+            !info.at("global_dispatch").get<bool>() && info.contains("binding")==loaded &&
+            info.at("instruction_exits")==2 && info.at("executable_sites")==4 &&
+            info.at("requests")==1 && stops==row.at("reading").at("instruction_boundaries") &&
+            stops.at(0).at("byte_offset")==12 && stops.at(1).at("byte_offset")==20 &&
+            std::ranges::count(info.at("requires"),"stop_before_instruction")==1,row.dump());
+    Write("cut-host.cc","using u64=unsigned long long; using u32=unsigned;\n"
+          "constexpr u64 bias=" + string(loaded ? "0x200000000ull" : "0") +
+          ",base=bias+" + row.at("va").dump() + R"cpp(ull;
+struct State { u64 x0=0,x1=0,x3=81,x30=0; };
+struct Env {
+  unsigned mode,calls=0,stops=0,redirects=0;
+  u64 image_load_bias() { return bias; }
+  struct Reply { bool resumed; u64 destination; };
+  Reply call_with_resume(State& s,u64 pc,u64 target) {
+    if (++calls!=1 || pc!=base || target!=81 || s.x30!=pc+4) throw 1;
+    s.x0=mode; s.x1=19;
+    return {mode!=2,mode==3 ? pc+12 : pc+4};
+  }
+  void before_instruction(State& s,u64 pc) {
+    if (++stops!=1 || mode>1 || pc!=base+(mode ? 12 : 20) || s.x1!=(mode ? 22 : 26)) throw 2;
+  }
+  void redirect(State&,u64 pc,u64 target) {
+    if (++redirects!=1 || mode!=3 || pc!=base || target!=base+12) throw 3;
+  }
+};
+void run(State& s,Env& env) {
+)cpp" + Read(fs::path(dir)/info.at("path").get<string>()) + R"cpp(
+}
+int main() {
+  for(unsigned mode=0;mode<4;++mode) {
+    State s; Env env{mode}; run(s,env);
+    if (env.calls!=1 || env.stops!=(mode<2) || env.redirects!=(mode==3) ||
+        s.x1!=(mode==0 ? 26 : mode==1 ? 22 : 19)) return 1;
+  }
+}
+)cpp");
+    RunChecked({"ccache",compiler,"-std=c++20","-O2","-c","cut-host.cc","-o","cut-host.o"});
+    RunChecked({compiler,"cut-host.o","-o","cut-host"});
+    RunChecked({"./cut-host"});
+  }
+}
+
 void RegisterHandoffs(const string& cli, const string& compiler) {
   Assemble("handoffs", Function("after_call", "blr x30\ncbz x0,1f\nbr x7\n1: br x8") +
                        Function("mixed_exit", "cbz x0,2f\nbr x7\n2: blr x30"));
@@ -7831,6 +7885,7 @@ int main(int argc, char** argv) try {
   ReturningStateLeaves(cli, argv[2]);
   CallFreeHandoffs(cli, argv[2]);
   RegisterHandoffs(cli, argv[2]);
+  InstructionHandoffs(cli, argv[2]);
   IncompleteEntryRegions(cli, argv[2]);
   SupervisorRegions(cli, argv[2]);
   DynamicNames(cli);
