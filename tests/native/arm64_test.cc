@@ -2485,6 +2485,21 @@ void TestOpenOperandEvidence() {
       op.value ^= 1;
       CHECK(!MatchesStateStep(word, op));
     }
+    for (unsigned mode : {1u, 3u, 5u, 7u, 9u, 11u}) {
+      for (unsigned form : {0u, 1u, 2u, 3u}) {
+        const auto word = 0x0f000405u | (form << 29) | (mode << 12) |
+                          ((imm & 224) << 11) | ((imm & 31) << 5);
+        auto op = decode(word);
+        CHECK(op.left == op.dst && MatchesStateStep(word, op));
+        for (unsigned bit : {0u, 5u, 11u, 12u, 16u, 29u, 30u})
+          CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+        op.left ^= 1;
+        CHECK(!MatchesStateStep(word, op));
+        op.left ^= 1;
+        op.value ^= 1;
+        CHECK(!MatchesStateStep(word, op));
+      }
+    }
     for (auto mode : {0u, 2u, 4u, 6u, 8u, 10u, 12u, 13u, 14u, 15u}) {
       for (unsigned invert : {0u, 1u}) {
         const auto word = 0x4f000405u | (invert << 29) | (mode << 12) |
@@ -2506,6 +2521,29 @@ void TestOpenOperandEvidence() {
     if (word & 0x800) op.source_bits ^= 96;
     else op.source_lane ^= 1;
     CHECK(!MatchesStateStep(word, op));
+  }
+  for (unsigned bits : {16u, 32u, 64u}) for (unsigned shape : {0u, 4u, 5u}) {
+    if (bits == 64 && !shape) continue;
+    for (unsigned u : {0u, 1u}) for (unsigned frac = 1; frac <= bits; ++frac) {
+      for (unsigned base : {0x0f00e420u, 0x0f00fc20u}) {
+        const auto word = base | (shape << 28) | (u << 29) | ((2 * bits - frac) << 16);
+        auto op = std::get<native::Operation>(half_compare(word, 0));
+        CHECK(op.fractional_bits == frac && MatchesStateStep(word, op));
+        for (unsigned bit = 0; bit < 32; ++bit)
+          CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+        op.rounding = native::Rounding::kPositive;
+        CHECK(!MatchesStateStep(word, op));
+        op = std::get<native::Operation>(half_compare(word, 0));
+        op.fractional_bits = 0;
+        CHECK(!MatchesStateStep(word, op));
+      }
+    }
+  }
+  for (unsigned base : {0x0e79d820u, 0x7e79c820u, 0x4e79a820u, 0x5ef9b820u}) {
+    const auto op = std::get<native::Operation>(half_compare(base, 0));
+    CHECK(MatchesStateStep(base, op));
+    for (unsigned bit = 0; bit < 32; ++bit)
+      CHECK(!MatchesStateStep(base ^ (1u << bit), op));
   }
   for (auto word : {0x1e220121u, 0x9e630142u, 0x1e02e960u, 0x9e58fc83u, 0x1e38001fu,
                     0x1e22c022u, 0x1e624021u, 0x1e612000u, 0x1e202028u,

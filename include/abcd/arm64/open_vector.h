@@ -92,7 +92,9 @@ inline bool PackedIntegerStep(const native::Operation& op) {
     return !op.immediate && (op.op == kAdd || op.op == kSub);
   if (op.lane_pattern != LanePattern::kIndependent) return false;
   if (op.input_element_bits) return !op.immediate && op.op == kNarrow;
-  if (op.immediate) return op.op == kLessSignedMask || op.op == kEqualMask || op.op == kShiftLanes;
+  if (op.immediate)
+    return op.op == kLessSignedMask || op.op == kEqualMask || op.op == kShiftLanes ||
+           op.op == kOr || op.op == kAndNot;
   if (product) return true;
   switch (op.op) {
     case kFloatNegate: case kFloatAbs:  // Only the sign bit changes.
@@ -112,6 +114,25 @@ inline bool PackedIntegerStep(const native::Operation& op) {
   }
 }
 
+inline bool MatchesShiftedVectorImmediate(std::uint32_t word, const native::Operation& op) {
+  using enum native::Op;
+  const unsigned mode = (word >> 12) & 15;
+  if ((word & 0x9ff80c00u) != 0x0f000400u || mode >= 14) return false;
+  const unsigned width = mode >= 8 && mode < 12 ? 16 : 32;
+  const unsigned shift = (mode >= 12 ? mode - 11 : (mode & 7) / 2) * 8;
+  const unsigned imm = ((word >> 11) & 224) | ((word >> 5) & 31);
+  const bool invert = word & (1u << 29);
+  if (op.element_bits != width) return false;
+  // ORR/BIC read the old destination. BIC complements the mask at
+  // evaluation time, whereas MVNI stores the complemented literal.
+  if (mode < 12 && (mode & 1))
+    return op.op == (invert ? kAndNot : kOr) && op.left == op.dst &&
+           op.left_view == native::RegisterView::kVectorFull && op.value == (imm << shift);
+  const auto mask = (std::uint64_t{1} << width) - 1;
+  const auto suffix = mode >= 12 ? (1u << shift) - 1 : 0;
+  return op.op == kBroadcast && op.value == (((imm << shift) | suffix) ^ (invert ? mask : 0));
+}
+
 inline bool MatchesPackedInteger(std::uint32_t word, const native::Operation& op) {
   using enum native::Op;
   using enum native::RegisterView;
@@ -119,6 +140,8 @@ inline bool MatchesPackedInteger(std::uint32_t word, const native::Operation& op
   const bool wide = word & (1u << 30);
   const unsigned width = wide ? 128 : 64;
   const unsigned first = (word >> 5) & 31, second = (word >> 16) & 31;
+  if (op.immediate && (op.op == kOr || op.op == kAndNot))
+    return op.bits == width && op.data_view == kVectorFull && MatchesShiftedVectorImmediate(word, op);
   if (op.op == kBitSelect) {
     if ((word & 0xbf20fc00u) != 0x2e201c00u || op.element_bits != 8 || op.bits != width ||
         op.left_view != kVectorFull || op.data_view != kVectorFull) return false;

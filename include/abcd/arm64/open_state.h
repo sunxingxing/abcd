@@ -233,16 +233,7 @@ inline bool MatchesBroadcast(std::uint32_t word, const native::Operation& op) {
            op.element_bits == (half ? 16 : invert ? 64 : 32) &&
            MatchesFloatLiteral(imm, op.element_bits, op.value);
   if (half) return false;
-  if (mode < 14) {
-    // Odd modes below 12 read the old destination (ORR/BIC).
-    if (mode < 12 && (mode & 1)) return false;
-    const unsigned width = mode == 8 || mode == 10 ? 16 : 32;
-    const unsigned shift = (mode >= 12 ? mode - 11 : (mode & 7) / 2) * 8;
-    const auto mask = (std::uint64_t{1} << width) - 1;
-    const auto suffix = mode >= 12 ? (1u << shift) - 1 : 0;
-    return op.element_bits == width &&
-           op.value == (((imm << shift) | suffix) ^ (invert ? mask : 0));
-  }
+  if (mode < 14) return MatchesShiftedVectorImmediate(word, op);
   if (!invert) return op.element_bits == 8 && op.value == imm;
   if (op.element_bits != 64) return false;
   for (unsigned lane = 0; lane < 8; ++lane)

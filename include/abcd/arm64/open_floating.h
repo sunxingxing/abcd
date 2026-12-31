@@ -10,7 +10,7 @@
 
 namespace abcd::arm64 {
 inline bool ConversionLanes(const native::Operation& op) {
-  return (op.element_bits == 32 || op.element_bits == 64) &&
+  return (op.element_bits == 16 || op.element_bits == 32 || op.element_bits == 64) &&
          (op.op == native::Op::kIntegerToFloat || op.op == native::Op::kFloatToInteger);
 }
 
@@ -252,23 +252,31 @@ inline bool MatchesPackedFloatingBinary(std::uint32_t word, const native::Operat
 inline bool MatchesConversionLanes(std::uint32_t word, const native::Operation& op) {
   using enum native::RegisterView;
   using native::Rounding;
-  const unsigned width = word & (1u << 22) ? 64 : 32;
+  const unsigned width = op.element_bits;
   const bool scalar = word & (1u << 28), wide = word & (1u << 30);
-  if (!ConversionLanes(op) || op.element_bits != width || op.source_bits != width ||
+  if (!ConversionLanes(op) || op.source_bits != width ||
       (scalar ? !wide || op.bits != width : op.bits != (wide ? 128 : 64) || op.bits <= width) ||
       op.left != ((word >> 5) & 31) || op.dst != (word & 31) || op.immediate || op.flags ||
       op.left_extension.width || op.right_extension.width || op.input_element_bits ||
-      op.fractional_bits || op.data_view != kVectorFull || op.left_view != kVectorFull ||
+      op.data_view != kVectorFull || op.left_view != kVectorFull ||
       op.indexed_right || op.lane_pattern != native::LanePattern::kIndependent ||
       op.unsigned_integer != bool(word & (1u << 29))) return false;
-  // Scalar and vector forms have the same rounding fields after checking Q and scalar.
-  const auto form = word & 0x8fbffc00u;
-  if (op.op == native::Op::kIntegerToFloat)
-    return form == 0x0e21d800u && op.rounding == Rounding::kCurrent && !op.signal_inexact;
-  if (!op.signal_inexact) return false;
-  if (form == 0x0e21c800u) return op.rounding == Rounding::kNearestAway;
-  return (word & 0x8f3fec00u) == 0x0e21a800u &&
-         unsigned(op.rounding) == (((word >> 11) & 2) | ((word >> 23) & 1));
+  const bool from_integer = op.op == native::Op::kIntegerToFloat;
+  if (op.signal_inexact == from_integer || (from_integer && op.rounding != Rounding::kCurrent))
+    return false;
+  // The fixed-point immediate encodes both the element width and scale.
+  // Its top bit must remain set even at the maximum fractional count.
+  const auto form = word & 0x8ffffc00u;
+  if (op.fractional_bits) {
+    if (op.fractional_bits > width || (!from_integer && op.rounding != Rounding::kZero)) return false;
+    const unsigned scale = 2 * width - op.fractional_bits;
+    return form == ((from_integer ? 0x0f00e400u : 0x0f00fc00u) | (scale << 16));
+  }
+  const unsigned base = width == 16 ? 0x0e790000u : width == 64 ? 0x0e610000u : 0x0e210000u;
+  if (from_integer) return form == (base | 0xd800u);
+  if (op.rounding == Rounding::kNearestAway) return form == (base | 0xc800u);
+  const unsigned mode = static_cast<unsigned>(op.rounding);
+  return mode < 4 && form == (base | 0xa800u | ((mode & 2) << 11) | ((mode & 1) << 23));
 }
 
 // Check the physical request independently of the decoder. The operand
