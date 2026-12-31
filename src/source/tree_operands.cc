@@ -205,12 +205,17 @@ class OperandCheck {
       RequireMeaning(found != members.end() && found->site == definition_site, Error::kConstant);
       const auto check = [&](const ClassDefinedMember* site, const RouteInputIdentity& identity,
           analysis::OpId method_id, abc::ClassMethodKind kind) {
-        const auto* method = std::get_if<analysis::ValueFunctionCreation>(&graph_.ops[method_id.value].operation);
+        RequireMeaning(method_id.value < graph_.ops.size(), Error::kConstant);
+        const auto& operation = graph_.ops[method_id.value];
+        RequireMeaning(operation.origin.value < graph_.origins.size(), Error::kConstant);
+        const auto* method = std::get_if<analysis::ValueFunctionCreation>(&operation.operation);
         const auto* key = std::get_if<ComputedMemberKey>(&definition_site.key);
+        // ResolveDefinedMember indexes the file occurrence before phase cleanup.
+        const auto& origin = graph_.origins[operation.origin.value];
         RequireMeaning(site && method && identity == tree_.identity &&
             site->function.creator == tree_.method && site->AtOperation(definition_site.definition) && site->kind == kind &&
             site->computed_key == (key ? std::optional{key->use} : std::nullopt) &&
-            site->function.pc == graph_.origins[graph_.ops[method_id.value].origin.value].pc &&
+            site->function.pc == origin.original.value_or(origin.pc) &&
             site->function.creation.method == method->method, Error::kConstant);
       };
       const auto methods = definition_site.Methods();

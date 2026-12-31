@@ -955,8 +955,19 @@ class Construction {
         Require(effects_.Before(g_, *finals_[array->value], op.block, op.order), Error::kEscape);
       } else {
         const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
-        Require(edge && g_.edges[edge->value].kind != FlowEdgeKind::kException, Error::kCatch);
+        Require(edge && edge->value < g_.edges.size(), Error::kCatch);
         const auto& flow = g_.edges[edge->value];
+        if (flow.kind == FlowEdgeKind::kException) {
+          // A handler phi snapshots its input before the throwing operation.
+          // The last initializer must have committed on every path to that
+          // point. The spread's own exceptional exit cannot observe success.
+          Require(flow.source.value < g_.phases.size() && flow.target.value < g_.phases.size() &&
+              g_.phases[flow.source.value].phase == ExceptionPhase::kBefore &&
+              g_.phases[flow.source.value].operation &&
+              g_.phases[flow.target.value].phase == ExceptionPhase::kCatch &&
+              effects_.Before(g_, *finals_[array->value], flow.source, 0), Error::kCatch);
+          continue;
+        }
         Require(effects_.Before(g_, *finals_[array->value], flow.source,
             g_.blocks[flow.source.value].op_count), Error::kEscape);
       }

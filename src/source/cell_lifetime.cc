@@ -84,6 +84,16 @@ class Planner {
     Reserve(result.scopes, capacity); Size(result.blocks, graph_.blocks.size());
     Size(result.cells, cells_.cells.size());
     std::vector<Task> tasks; Reserve(tasks, capacity);
+    // A single forward-layout retry can place several sibling declarations.
+    // Index their source order while walking control. Capture enumeration and
+    // operation IDs need not follow that order.
+    std::vector<std::uint32_t> ranks;
+    if (escape && !deferred.empty() && cells_.demands.size() > 1) Size(ranks, graph_.blocks.size());
+    std::uint32_t rank = 0;
+    const auto place = [&](analysis::WorkBlockId block, CellScopeId scope) {
+      result.blocks[block.value] = scope;
+      if (!ranks.empty()) ranks[block.value] = ++rank;
+    };
     std::vector<std::uint8_t> seen; Size(seen, control_.nodes.size());
     if (exceptions_) for (const auto inactive : exceptions_->control.inactive_controls) {
       Require(inactive.value < seen.size() && !seen[inactive.value], Error::kControl);
@@ -135,7 +145,7 @@ class Planner {
         }
         auto at=region.entry;
         while(true){if(at!=region.entry){Require(!seen[at.value],Error::kControl);seen[at.value]=1;}
-          result.blocks[at.value]=at==region.entry?task.scope:scope;
+          place(at, at == region.entry ? task.scope : scope);
           const auto t=switch_tests[at.value];const auto edge=t?proof.clauses[*t].test->miss:graph_.blocks[at.value].first_edge;
           const auto next=graph_.edges[edge.value].target;
           if(!proof.blocks[next.value]||proof.blocks[next.value]->region!=r||!proof.blocks[next.value]->Dispatch())break;at=next;
@@ -173,9 +183,9 @@ class Planner {
             CloseUnit({node.block.value}, *close);
             continue;
           }
-          result.blocks[std::get<PhaseControlUnit>(unit).block.value] = task.scope;
+          place(std::get<PhaseControlUnit>(unit).block, task.scope);
         } else {
-          result.blocks[node.block.value] = task.scope;
+          place(node.block, task.scope);
         }
         // A declaration on the miss path gives the whole predicate chain a
         // statement scope. Its private fallback can see that binding; the
@@ -214,7 +224,7 @@ class Planner {
               const auto* phase = std::get_if<PhaseControlUnit>(&exceptions_->control.units[at.value]);
               Require(phase, Error::kControl); block = phase->block;
             }
-            result.blocks[block.value] = evaluation_scope;
+            place(block, evaluation_scope);
             if (at == last) break;
             Require(condition.next && !condition.arms && !condition.decision, Error::kControl);
             at = *condition.next;
@@ -388,8 +398,17 @@ class Planner {
       if (owner.begin <= use.begin && use.end <= owner.end) continue;
       if (!escape) throw Error::kScopeEscape;
       const auto declaration = *deferred[cell->value];
+      // A label ending at a later declaration can strand an earlier store
+      // inside that label. Start with the first escaping store in the same
+      // scope. The rebuilt layout must still prove every access and capture.
+      if (capture_escape && capture_escape->declaration != declaration) {
+        const auto previous = graph_.ops[capture_escape->declaration.value].block;
+        const auto current = graph_.ops[declaration.value].block;
+        if (result.blocks[previous.value] != declared || ranks.empty() ||
+            ranks[previous.value] <= ranks[current.value]) continue;
+        capture_escape.reset();
+      }
       if (!capture_escape) capture_escape.emplace(declaration, demand.creation);
-      if (capture_escape->declaration != declaration) continue;
       // The retry must cover the whole demand for this declaration. Capture
       // enumeration follows the family, not the eventual source scope order.
       auto& captures = capture_escape->captures;

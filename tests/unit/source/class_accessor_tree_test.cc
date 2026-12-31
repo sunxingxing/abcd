@@ -913,6 +913,22 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
   auto missing = std::move(definition->definitions.back()); definition->definitions.pop_back();
   Check(std::holds_alternative<FunctionTreeFailure>(BuildFunctionTree(graph, control, evaluation, syntax, constants.View())));
   definition->definitions.push_back(std::move(missing));
+  if (!self_initializer) {
+    // The original creation PC must identify the file member even when
+    // the working PC still matches. Reject a stale file occurrence.
+    auto& origins = std::get<FileFunction>(loaded).values.graph.origins;
+    const auto rebuild = [&] { return BuildFunctionTree(graph, control, evaluation, syntax, constants.View()); };
+    const auto methods = definitions.front().Methods();
+    const auto method = std::ranges::find_if(methods, [](const auto& m) { return m.operation.has_value(); });
+    Check(method != methods.end());
+    auto& origin = origins[graph.ops[method->operation->value].origin.value];
+    const auto saved = origin;
+    origin.original = saved.pc;
+    Check(std::holds_alternative<ConstructedFunction>(rebuild()));
+    ++origin.original->value;
+    Check(std::holds_alternative<FunctionTreeFailure>(rebuild()));
+    origin = saved;
+  }
   const auto final_semantics = std::get<TreeSemantics>(VerifyTreeSemantics(
       graph, control, evaluation, std::get<ConstructedFunction>(tree).tree, constants.View()));
   Check(final_semantics.flow.original != nullptr);
