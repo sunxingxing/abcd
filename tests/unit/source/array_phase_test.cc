@@ -16,7 +16,8 @@ template<class T, class... V> T Take(std::variant<V...> result, const char* stag
   if (!std::holds_alternative<T>(result)) { std::cerr << stage << " variant " << result.index() << "\n"; std::abort(); }
   return std::get<T>(std::move(result));
 }
-enum class CatchSelection { kNone, kUniform, kChanged, kBeforeSpread, kAfterSpread };
+enum class CatchSelection { kNone, kUniform, kChanged, kBeforeSpread, kAfterSpread,
+                            kSavedPredicate, kSavedPredicateChanged };
 std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
   // The first call changes the value returned by the handler. All throws
   // during [source ? source() : undefined, ...source] must see that result.
@@ -28,23 +29,33 @@ std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
     if (wire > UINT8_MAX) bytes.push_back(static_cast<std::uint8_t>(wire >> 8));
     bytes.insert(bytes.end(), args);
   };
-  constexpr std::uint8_t array = 0, cursor = 1, saved = 2, source = 4;
+  constexpr std::uint8_t array = 0, cursor = 1, saved = 2, predicate = 3, source = 4;
+  const auto choose = [&](std::uint8_t test, std::uint8_t slot) {
+    emit(Opcode::kLDA_V8, {test});
+    emit(Opcode::kISTRUE);
+    emit(Opcode::kJEQZ_IMM8, {8});
+    emit(Opcode::kLDA_V8, {source});
+    emit(Opcode::kCALLARG0_IMM8, {slot});
+    emit(Opcode::kJMP_IMM8, {3});
+    emit(Opcode::kLDUNDEFINED);
+  };
   emit(Opcode::kLDAI_IMM32, {0, 0, 0, 0});
   emit(Opcode::kSTA_V8, {saved});
   emit(Opcode::kLDA_V8, {source});
   emit(Opcode::kCALLARG0_IMM8, {0});
   emit(Opcode::kSTA_V8, {saved});
+  const bool retained = mode == CatchSelection::kSavedPredicate || mode == CatchSelection::kSavedPredicateChanged;
+  if (retained) {
+    // The first decision can call user code. It completes before allocation
+    // and its saved result alone is tested inside the array expression.
+    choose(source, 3);
+    emit(Opcode::kSTA_V8, {predicate});
+  }
   emit(Opcode::kCREATEEMPTYARRAY_IMM8, {0});
   emit(Opcode::kSTA_V8, {array});
-  emit(Opcode::kLDA_V8, {source});
-  emit(Opcode::kISTRUE);
-  emit(Opcode::kJEQZ_IMM8, {8});
-  emit(Opcode::kLDA_V8, {source});
-  emit(Opcode::kCALLARG0_IMM8, {1});
-  emit(Opcode::kJMP_IMM8, {3});
-  emit(Opcode::kLDUNDEFINED);
+  choose(retained ? predicate : source, 1);
   emit(Opcode::kSTOWNBYINDEX_IMM8_V8_IMM16, {2, array, 0, 0});
-  if (mode == CatchSelection::kChanged) {
+  if (mode == CatchSelection::kChanged || mode == CatchSelection::kSavedPredicateChanged) {
     emit(Opcode::kLDAI_IMM32, {2, 0, 0, 0});
     emit(Opcode::kSTA_V8, {saved});
   }
@@ -128,7 +139,7 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
     test::Check(cause == ArrayInitializationError::kCatch || cause == ArrayInitializationError::kCatchStaging);
     return;
   }
-  if (selection == CatchSelection::kChanged) {
+  if (selection == CatchSelection::kChanged || selection == CatchSelection::kSavedPredicateChanged) {
     const auto& failure = std::get<EvaluationFailure>(result);
     const auto* cause = std::get_if<ArrayInitializationError>(&failure.evaluation.plan_cause);
     test::Check((cause && *cause == ArrayInitializationError::kCatchStaging) ||
@@ -146,6 +157,11 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   test::Check(std::holds_alternative<EvaluationPlan>(result));
   const auto& evaluation=std::get<EvaluationPlan>(result);
   if (selected) test::Check(evaluation.exception_stage_domain == ExceptionStageDomain::kUniform);
+  if (selection == CatchSelection::kSavedPredicate) {
+    test::Check(evaluation.phase_selections.size() == 1 && HasArraySelections(evaluation));
+    const auto& choice = evaluation.phase_selections.front();
+    test::Check(choice.input && SelectedArrayInput(evaluation, *choice.input) == choice.value);
+  }
   const auto regions=std::get<ExceptionPlan>(BuildExceptionPlan(body,graph,input));
   const auto control=std::get<ExceptionControl>(BuildExceptionControl(body,graph,input,regions));
   const ExceptionTreeInput context{body,input,regions,control};
@@ -164,6 +180,8 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   test::Check(std::holds_alternative<TreeSemanticError>(VerifyExceptionTreeSemantics(graph,context,evaluation,changed,resolved)));
 }
 int main() {
+  Run(false, false, false, false, CatchSelection::kSavedPredicate);
+  Run(false, false, false, false, CatchSelection::kSavedPredicateChanged);
   Run(false, false, false, false, CatchSelection::kBeforeSpread);
   Run(false, false, false, false, CatchSelection::kAfterSpread);
   Run(false, false, false, false, CatchSelection::kUniform);

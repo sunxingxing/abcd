@@ -33,6 +33,17 @@ bool HasAsyncCompletionCatch(const abc::MethodBody& body,
   const auto& caught = body.handlers.back();
   const auto user_handlers = body.handlers.size() - kCompletionHandlerCount;
   const auto end_pc = std::uint64_t(outer.offset.value) + outer.length;
+  const auto catch_end = std::uint64_t(caught.offset.value) + caught.length;
+  // The final RETURN may sit just beyond the recorded rejection handler.
+  // Execution falls through REJECT into that same return. No other suffix
+  // or instruction boundary inside the rejection is admitted.
+  const auto ends_at_return = [&] {
+    if (coverage != CompletionCatchCoverage::kNonthrowingSuffix || catch_end != last.offset.value ||
+        body.instructions.size() < 2 || last.decoded.opcode != abc::Opcode::kRETURN) return false;
+    const auto& reject = body.instructions[body.instructions.size() - 2];
+    return reject.offset >= handler && reject.decoded.opcode == abc::Opcode::kASYNCFUNCTIONREJECT_V8 &&
+           std::uint64_t(reject.offset.value) + reject.decoded.size == catch_end;
+  };
   if (outer.offset != begin || end_pc > handler.value ||
       (coverage == CompletionCatchCoverage::kFull && end_pc != handler.value) ||
       outer.first_handler != user_handlers ||
@@ -40,7 +51,7 @@ bool HasAsyncCompletionCatch(const abc::MethodBody& body,
       caught.offset != handler ||
       // es2abc may record the completion catch with code_size 0; the pinned
       // interpreter uses only its start, and it is the last code anyway.
-      (caught.length != 0 && std::uint64_t(caught.offset.value) + caught.length != code_end))
+      (caught.length != 0 && catch_end != code_end && !ends_at_return()))
     return false;
   const abc::CodeOffset end{static_cast<std::uint32_t>(end_pc)};
   if (end != handler) {
