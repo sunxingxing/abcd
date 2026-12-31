@@ -608,6 +608,13 @@ std::optional<bool> PhaseCorridors::FusionSemantics(OpId producer, OpId consumer
       analysis::IsValueOperation<ValueInvoke>(child.operation) &&
       HasCatchCopies(producer) && HasCatchCopies(consumer)) {
     const auto member = MemberProperty(graph_, plan_, producer);
+    // A throwing argument can install its own snapshot inside the call.
+    // Keep that save after the lookup and before the suspension prefix.
+    if (member && !snapshots_.empty() && child.use_count == 3 &&
+        std::get<ValueInvoke>(child.operation).arguments == 1) {
+      const auto arg = EvaluationProducer(graph_, plan_, UseId{child.first_use.value + 2});
+      if (arg && EvaluationMayThrow(graph_, plan_, *arg) && HasCatchCopies(*arg)) return {};
+    }
     if (member && !snapshots_.empty() &&
         snapshots_[EvaluationThrowSite(plan_, *member).value] !=
             snapshots_[EvaluationThrowSite(plan_, producer).value]) return {};
