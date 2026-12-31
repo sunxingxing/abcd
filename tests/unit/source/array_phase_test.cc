@@ -19,7 +19,10 @@ template<class T, class... V> T Take(std::variant<V...> result, const char* stag
 }
 enum class CatchSelection { kNone, kUniform, kChanged, kBeforeSpread, kAfterSpread,
                             kSavedPredicate, kSavedPredicateChanged, kPattern,
-                            kGuard, kGuardChanged };
+                            kGuard, kGuardChanged, kNested, kNestedPublished };
+bool Nested(CatchSelection mode) {
+  return mode == CatchSelection::kNested || mode == CatchSelection::kNestedPublished;
+}
 bool Guarded(CatchSelection mode) {
   return mode == CatchSelection::kGuard || mode == CatchSelection::kGuardChanged;
 }
@@ -34,7 +37,8 @@ std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
     if (wire > UINT8_MAX) bytes.push_back(static_cast<std::uint8_t>(wire >> 8));
     bytes.insert(bytes.end(), args);
   };
-  constexpr std::uint8_t array = 0, cursor = 1, saved = 2, predicate = 3, source = 4;
+  constexpr std::uint8_t array = 0, cursor = 1, saved = 2, predicate = 3;
+  const std::uint8_t source = Nested(mode) ? 5 : 4;
   const auto choose = [&](std::uint8_t test, std::uint8_t slot) {
     if (Guarded(mode)) {
       // Preserve both the guarded receiver and the result of capture.read()
@@ -91,7 +95,30 @@ std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
     emit(Opcode::kSTA_V8, {saved});
   };
   if (mode == CatchSelection::kBeforeSpread) publish();
-  emit(Opcode::kLDA_V8, {source});
+  if (Nested(mode)) {
+    // [source ? source() : undefined, ...(source ? [[source ? source() : undefined]] : [])]
+    constexpr std::uint8_t arm = predicate, child = 4;
+    emit(Opcode::kLDA_V8, {source});
+    emit(Opcode::kISTRUE);
+    const auto branch = bytes.size();
+    emit(Opcode::kJEQZ_IMM8, {0});
+    emit(Opcode::kCREATEEMPTYARRAY_IMM8, {6});
+    emit(Opcode::kSTA_V8, {arm});
+    emit(Opcode::kCREATEEMPTYARRAY_IMM8, {7});
+    emit(Opcode::kSTA_V8, {child});
+    if (mode == CatchSelection::kNestedPublished) {
+      emit(Opcode::kLDA_V8, {child});
+      emit(Opcode::kSTA_V8, {saved});
+    }
+    choose(source, 8);
+    emit(Opcode::kSTOWNBYINDEX_IMM8_V8_IMM16, {9, child, 0, 0});
+    emit(Opcode::kLDA_V8, {child});
+    emit(Opcode::kSTOWNBYINDEX_IMM8_V8_IMM16, {10, arm, 0, 0});
+    emit(Opcode::kLDA_V8, {arm});
+    emit(Opcode::kJMP_IMM8, {4});
+    bytes[branch + 1] = static_cast<std::uint8_t>(bytes.size() - branch);
+    emit(Opcode::kCREATEEMPTYARRAY_IMM8, {11});
+  } else emit(Opcode::kLDA_V8, {source});
   emit(Opcode::kSTARRAYSPREAD_V8_V8, {array, cursor});
   if (mode == CatchSelection::kAfterSpread) publish();
   if (mode == CatchSelection::kBeforeSpread || mode == CatchSelection::kAfterSpread) {
@@ -159,7 +186,7 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   abc::TryRegion region;region.offset={outside ? begin : 0};region.length=handler-region.offset.value;region.handler_count=1;
   abc::CatchHandler caught;caught.offset={handler};caught.length=bytes.size()-handler;
   body.tries.push_back(region);body.handlers.push_back(caught);
-  const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(staging || selected ? 4 : 2,1,{}));
+  const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(Nested(selection) ? 5 : staging || selected ? 4 : 2,1,{}));
   const auto flow=Take<ExceptionFlow>(BuildExceptionFlow(body,abc::ProfileId::kDynamic1206,
       frame.registers, {}, nullptr, {}, sites), "flow");
 
@@ -192,6 +219,10 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
           {contract, resolved, names}, guards.reads) :
       BuildPhasedEvaluationPlan(graph,IncomingCells::kReject,{},{},{},{},ClosureWrites::kUnknown,
           {contract,resolved,names});
+  if (selection == CatchSelection::kNestedPublished) {
+    test::Check(std::holds_alternative<EvaluationFailure>(result));
+    return;
+  }
   if (selection == CatchSelection::kBeforeSpread) {
     const auto& failure = std::get<EvaluationFailure>(result);
     const auto cause = std::get<ArrayInitializationError>(failure.evaluation.plan_cause);
@@ -222,6 +253,7 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
     test::Check(choice.input && SelectedArrayInput(evaluation, *choice.input) == choice.value);
     test::Check(evaluation.phase_prefixes.at(guards.reads.front().read.value) == choice.branch);
   } else if (selected && !pattern) test::Check(evaluation.exception_stage_domain == ExceptionStageDomain::kUniform);
+  if (selection == CatchSelection::kNested) test::Check(evaluation.phase_selections.size() == 3);
   if (selection == CatchSelection::kSavedPredicate) {
     test::Check(evaluation.phase_selections.size() == 1 && HasArraySelections(evaluation));
     const auto& choice = evaluation.phase_selections.front();
@@ -273,6 +305,8 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   test::Check(std::holds_alternative<TreeSemanticError>(VerifyExceptionTreeSemantics(graph,context,evaluation,changed,resolved)));
 }
 int main() {
+  Run(false, false, false, false, CatchSelection::kNested);
+  Run(false, false, false, false, CatchSelection::kNestedPublished);
   Run(false, false, false, false, CatchSelection::kGuard);
   Run(false, false, false, false, CatchSelection::kGuardChanged);
   Run(false, false, false, false, CatchSelection::kPattern);
