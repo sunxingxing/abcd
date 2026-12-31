@@ -139,14 +139,14 @@ void CheckRoute(bool family) {
   const auto& printed = std::get<source::PrintedSource>(result);
   const auto text = printed.text.View();
   const auto initial = text.find("nextValue()");
-  const auto loop = text.find("for (", initial);
-  const auto comparison = text.find("=== 7", loop);
-  const auto update = text.find("nextValue()", comparison);
-  const auto assignment = text.find("= \"answer\"", update);
-  // Returning 7 on the backedge must run the allocation arm a second
-  // time. Do not replace the second call or the comparison with a constant.
-  Check(initial < loop && loop < comparison && comparison < update && update < assignment);
-  Check(assignment != text.npos && text.find("nextValue()", update + 1) == text.npos);
+  // The first dispatch enters the initializer directly. Each subsequent
+  // call observes that assignment and its real result controls re-entry.
+  const auto loop = text.find("while (", initial);
+  const auto update = text.find("nextValue()", initial + 1);
+  const auto condition = text.find("= \"answer\", nextValue() === 7) {", loop);
+  Check(initial != text.npos && initial < loop && loop < condition && condition < update);
+  Check(update != text.npos && text.find("nextValue()", update + 1) == text.npos);
+  Check(text.find("= \"answer\"") == condition);
   Check(printed.approximate && !printed.incomplete);
   Check(text.find("APPROXIMATE: repeated entry frame allocation at PC 46") != text.npos);
 }
