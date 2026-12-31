@@ -132,6 +132,22 @@ void RepeatedResponses(const string& cli, const string& clang, const string& lin
   }
 }
 
+void RepeatedBases(const string& cli, const string& clang, const string& linker, unsigned count) {
+  cli_fixture::Workspace workspace;
+  string body = "blr x1\n";
+  for (unsigned i = 0; i < count; ++i)
+    body += "ldr x9,[x21,#8]\nmov x8,x21\nldr x10,[x8,#16]\nblr x10\n";
+  const auto row = Export(cli, clang, linker, body + "ret");
+  const auto& calls = row.at("call_summary").at("calls");
+  Require(calls.size() == count + 1, "base observation count");
+  for (unsigned i = 0; i < count; ++i) {
+    const auto& call = calls.at(i + 1);
+    Require(call.at("target_load").at("base_register") == 8 &&
+            call.at("target_base_source") == Json{{"kind", "normal_response"},
+                                                  {"byte_offset", 16 * i}, {"register", 21}}, call.dump());
+  }
+}
+
 void BaseSource(const string& cli, const string& clang, const string& linker,
                 const string& setup, const Json& expected, const string& note = {}) {
   cli_fixture::Workspace workspace;
@@ -160,6 +176,22 @@ int main(int argc, char** argv) try {
   BaseSource(argv[1], argv[2], argv[3], "blr x1; mov x8,x0; ",
              {{"kind", "normal_response"}, {"byte_offset", 0}, {"register", 0}},
              "reg0 after normal response at +0");
+  // The old x19 load cannot establish the base after an opaque call.
+  // Observe the register in the new state even if a copy outlives it.
+  for (auto setup : {"ldr x19,[x0]; blr x1; ldr x2,[x19]; mov x8,x19; mov x19,x0; ",
+                     "ldr x19,[x0]; blr x1; ldr x2,[x19]; mov x8,x19; cbz x2,1f; mov x8,x19; 1: "})
+    BaseSource(argv[1], argv[2], argv[3], setup,
+               {{"kind", "normal_response"}, {"byte_offset", 4}, {"register", 19}},
+               "reg19 after normal response at +4");
+  BaseSource(argv[1], argv[2], argv[3],
+             "ldr x20,[x0]; blr x1; ldr x2,[x20]; blr x3; ldr x4,[x20]; mov x8,x20; ",
+             {{"kind", "normal_response"}, {"byte_offset", 12}, {"register", 20}},
+             "reg20 after normal response at +12");
+  for (auto setup : {
+           "blr x1; ldr x2,[x19]; ldr x3,[x20]; mov x8,x19; cbz x2,1f; mov x8,x20; 1: ",
+           "blr x1; ldr x2,[x19]; cbz x2,1f; blr x3; 1: mov x8,x19; ",
+           "blr x1; ldr x2,[x19]; mov w8,w19; "})
+    BaseSource(argv[1], argv[2], argv[3], setup, nullptr);
   for (auto setup : {"ldr x4,[x0]; mov w8,w4; ", "ldr x8,[x0]; cbz x2,1f; ldr x8,[x0]; 1: ",
                      "ldr x19,[x0]; blr x1; mov x8,x19; ", "ldr x8,[x0]; add x8,x8,#8; "})
     BaseSource(argv[1], argv[2], argv[3], setup, nullptr);
@@ -185,6 +217,7 @@ int main(int argc, char** argv) try {
   for (unsigned count : {2u, 200u, 201u, 400u, 800u}) {
     ManyPaths(argv[1], argv[2], argv[3], count);
     RepeatedResponses(argv[1], argv[2], argv[3], count);
+    RepeatedBases(argv[1], argv[2], argv[3], count);
   }
   for (auto setup : {"ldr x9,[x0,#16]", "ldr x8,[x0,#16]; mov x9,x8"})
     Verify(argv[1], argv[2], argv[3], setup, 4, 0, 16);

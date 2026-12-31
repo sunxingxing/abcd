@@ -3375,7 +3375,6 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     bool scaled_word : 1 = false;
     bool stored_word : 1 = false;
     bool wide_read : 1 = false;
-    bool auxiliary_response : 1 = false;
     bool paired_response : 1 = false;
     bool updated_reply : 1 = false;
     bool argument_join : 1 = false;
@@ -3390,6 +3389,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     bool target_read : 1 = false;
     bool response_seen : 1 = false;
     Role role = Role::kUnknown;
+    // A call can define several independent observations. Keep the
+    // register on the original SSA value, never on its storage web.
+    std::optional<std::uint8_t> auxiliary_response{};
   };
   std::pmr::vector<Value> info(count, &memory_);
   // Syntactic uses still need bindings when their bit demand cancels.
@@ -3454,7 +3456,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   for (const auto& argument : arguments) mark(argument.definition, Demand::kLive);
   for (const auto& result : results) {
     info[result.definition].first = result.site;
-    info[result.definition].auxiliary_response = observations != 0;
+    if (observations) info[result.definition].auxiliary_response = result.reg;
     info[result.definition].loop_response = loop_seeds && (loop_seeds & (1u << result.reg));
     info[result.definition].join_candidate = join_candidates && (join_candidates & (1u << result.reg));
   }
@@ -3675,8 +3677,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const auto& value = info[source];
       if (!value.count && value.first < bindings.size()) {
         const auto& binding = bindings[value.first];
-        if (pointer_reads && binding.destination == source &&
-            pointer_reads->PlainPointerRead(*flow.graph[value.first].operation)) return {source};
+        if (pointer_reads && (value.auxiliary_response ||
+            (binding.destination == source &&
+             pointer_reads->PlainPointerRead(*flow.graph[value.first].operation)))) return {source};
         if (binding.call_result_bits == 64 && binding.destination == source &&
             flow.graph[value.first].operation->op == Op::kCall) return {source};
       }
@@ -3701,8 +3704,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (id) info[id].entry_phi = true;
     }
     if (origins && layout && !layout->reading_calls.empty()) {
-      // Loads are terminals only for this query. Keep their SCC results
-      // separate from the entry/response search used by call snapshots.
+      // Loads and auxiliary observations are terminals only for this
+      // query. Keep their SCC results separate from call snapshots.
       auto bases = sealed;
       bases.pointer_reads = this;
       std::optional<graph::PhiOriginSearch<EntryOrigins>> search;
@@ -3731,7 +3734,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           const auto offset = producer.Word(value.first) * 4;
           if (producer.operation->op == Op::kCall)
             origins->target_bases.emplace_back(i, Source{offset, Source::Kind::kNormalResponse,
-                static_cast<std::uint8_t>(layout->reading_register)});
+                value.auxiliary_response.value_or(layout->reading_register)});
           else
             origins->target_bases.emplace_back(i, Source{offset, Source::Kind::kLoad});
         }
@@ -4154,7 +4157,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           // Two independent reads of the same normal-edge state. An
           // intervening definition or a Phi cannot supply this witness.
           if (a.first == b.first && plan[a.first].call_result_bits &&
-              a.auxiliary_response != b.auxiliary_response && can_initialize()) {
+              a.auxiliary_response.has_value() != b.auxiliary_response.has_value() && can_initialize()) {
             web(a.auxiliary_response ? binding.left : binding.right).paired_response = true;
             response_pair = true;
           }
