@@ -1724,8 +1724,13 @@ class OperandSelections {
       auto boundary = enclosing_lookup;
       if (!boundary && SelectedArrayInput(plan_, input) == region.merged && IsArrayInitialization(plan_, consumer))
         boundary = ArrayInitializations(plan_)->owners[consumer.value];
+      // A selected base executes before its own lookup. Preserve any outer
+      // lookup boundary when the call is itself an argument.
+      const bool selected_base = !boundary && arm.start && HasArraySelections(plan_) &&
+          graph_.uses[input.value].role == OperandRole::kBase &&
+          MemberProperty(graph_, plan_, execution) == consumer;
       auto count = PredicatePrefix(first, execution, Placement::kConsumer, dispatch, &inline_calls,
-                                   boundary, lexical_anchor);
+                                   boundary, lexical_anchor, selected_base);
       if (!count) return {};
       // Several proved short-circuit tests can enter the same arm. Permit
       // their shared landing, while still checking each later corridor block,
@@ -2343,9 +2348,9 @@ class OperandSelections {
   std::optional<std::size_t> PredicatePrefix(const SelectionRegion& region, OpId execution,
       Placement placement = Placement::kConsumer, std::optional<OpId> dispatch = {},
       InlineReferences* inline_calls = nullptr, std::optional<OpId> enclosing_lookup = {},
-      std::optional<OpId> lexical_anchor = {}) {
+      std::optional<OpId> lexical_anchor = {}, bool selected_base = false) {
     const auto range = predicates_.ranges[region.branch.value];
-    const auto reference = placement == Placement::kConsumer && range.count ?
+    const auto reference = placement == Placement::kConsumer && range.count && !selected_base ?
         (enclosing_lookup ? enclosing_lookup : MemberProperty(graph_, plan_, execution)) : std::nullopt;
     std::size_t count = 0, retained = 0;
     for (std::size_t p = 0; p < range.count; ++p) {

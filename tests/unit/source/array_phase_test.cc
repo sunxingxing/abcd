@@ -3,6 +3,7 @@
 
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/source/evaluation_plan.h"
+#include "../../../src/source/phase_evaluation.h"
 #include "../../../src/source/exception_tree.h"
 #include "../../../src/source/module_guards.h"
 #include "abcd/analysis/exception_modules.h"
@@ -22,9 +23,12 @@ template<class T, class... V> T Take(std::variant<V...> result, const char* stag
 enum class CatchSelection { kNone, kUniform, kChanged, kBeforeSpread, kAfterSpread,
                             kSavedPredicate, kSavedPredicateChanged, kPattern,
                             kModuleCall, kModuleChanged, kFallback, kFallbackChanged,
-                            kGuard, kGuardChanged, kNested, kNestedPublished };
+                            kGuard, kGuardChanged, kNested, kNestedPublished, kReceiver, kOtherReceiver };
 bool ModuleCall(CatchSelection mode) {
   return mode == CatchSelection::kModuleCall || mode == CatchSelection::kModuleChanged;
+}
+bool Receiver(CatchSelection mode) {
+  return mode == CatchSelection::kReceiver || mode == CatchSelection::kOtherReceiver;
 }
 bool Nested(CatchSelection mode) {
   return mode == CatchSelection::kNested || mode == CatchSelection::kNestedPublished;
@@ -151,7 +155,32 @@ std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
     emit(Opcode::kSTA_V8, {saved});
   };
   if (mode == CatchSelection::kBeforeSpread) publish();
-  if (Nested(mode)) {
+  if (Receiver(mode)) {
+    // Spread (source ? (source.read || []).read() : []).read().
+    const auto invoke = [&](std::uint8_t slot, std::uint8_t receiver) {
+      emit(Opcode::kSTA_V8, {predicate});
+      emit(Opcode::kLDA_V8, {predicate});
+      emit(Opcode::kLDOBJBYNAME_IMM8_ID16, {slot, 0, 0});
+      emit(Opcode::kCALLTHIS0_IMM8_V8, {slot, receiver});
+    };
+    emit(Opcode::kLDA_V8, {source});
+    emit(Opcode::kISTRUE);
+    const auto branch = bytes.size();
+    emit(Opcode::kJEQZ_IMM8, {0});
+    emit(Opcode::kLDA_V8, {source});
+    emit(Opcode::kLDOBJBYNAME_IMM8_ID16, {3, 0, 0});
+    emit(Opcode::kSTA_V8, {predicate});
+    emit(Opcode::kISTRUE);
+    emit(Opcode::kJEQZ_IMM8, {6});
+    emit(Opcode::kLDA_V8, {predicate});
+    emit(Opcode::kJMP_IMM8, {4});
+    emit(Opcode::kCREATEEMPTYARRAY_IMM8, {5});
+    invoke(6, mode == CatchSelection::kReceiver ? predicate : source);
+    emit(Opcode::kJMP_IMM8, {4});
+    bytes[branch + 1] = static_cast<std::uint8_t>(bytes.size() - branch);
+    emit(Opcode::kCREATEEMPTYARRAY_IMM8, {7});
+    invoke(8, predicate);
+  } else if (Nested(mode)) {
     // [source ? source() : undefined, ...(source ? [[source ? source() : undefined]] : [])]
     constexpr std::uint8_t arm = predicate, child = 4;
     emit(Opcode::kLDA_V8, {source});
@@ -265,7 +294,7 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   const auto graph=Take<ValueProgram>(ImportPhasedValues(input), "import");
   std::vector<ExpressionConstant> constants(graph.ops.size());
   std::vector<std::u16string> names{u"source"};
-  if (ModuleCall(selection) || Guarded(selection) || selection == CatchSelection::kFallback ||
+  if (Receiver(selection) || ModuleCall(selection) || Guarded(selection) || selection == CatchSelection::kFallback ||
       selection == CatchSelection::kFallbackChanged) {
     names.push_back(u"capture");
     names.push_back(u"read");
@@ -317,6 +346,15 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   if(const auto* error=std::get_if<EvaluationFailure>(&result))std::cerr<<"eval "<<unsigned(error->kind)<<'\n';
   test::Check(std::holds_alternative<EvaluationPlan>(result));
   const auto& evaluation=std::get<EvaluationPlan>(result);
+  if (Receiver(selection)) {
+    std::size_t members = 0;
+    for (const auto& use : graph.uses)
+      if (use.role == OperandRole::kReceiver && IsMemberReceiver(graph, evaluation, use, true)) ++members;
+    // Only the outer call can consume a member reference when the inner
+    // call explicitly binds source instead of the selected base.
+    test::Check(members == (selection == CatchSelection::kReceiver ? 2U : 1U));
+    if (selection == CatchSelection::kOtherReceiver) return;
+  }
   if (Guarded(selection)) {
     test::Check(guards.reads.size() == 1 && evaluation.phase_selections.size() == 1);
     const auto& choice = evaluation.phase_selections.front();
@@ -378,6 +416,8 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   test::Check(std::holds_alternative<TreeSemanticError>(VerifyExceptionTreeSemantics(graph,context,evaluation,changed,resolved)));
 }
 int main() {
+  Run(false, false, false, false, CatchSelection::kReceiver);
+  Run(false, false, false, false, CatchSelection::kOtherReceiver);
   Run(false, false, false, false, CatchSelection::kModuleCall);
   Run(false, false, false, false, CatchSelection::kModuleChanged);
   Run(false, false, false, false, CatchSelection::kFallback);

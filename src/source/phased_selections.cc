@@ -728,6 +728,23 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     }
   }
   const auto phi_producer = [&](ValueId value) -> std::optional<OpId> {
+    // A member call consumes the selected base through a lookup and its VM
+    // receiver. Follow pure copies to prove they form one source reference.
+    if (HasArraySelections(evaluation)) {
+      const auto first = graph.values[value.value].first_use;
+      const auto second = first ? graph.uses[first->value].next : std::nullopt;
+      if (second && !graph.uses[second->value].next) {
+        for (auto id : {*first, *second}) {
+          const auto& use = graph.uses[id.value];
+          if (use.role != OperandRole::kReceiver || !IsMemberReceiver(graph, evaluation, use, true)) continue;
+          const auto call = std::get<OpId>(use.owner);
+          const auto member = MemberProperty(graph, evaluation, call);
+          if (member &&
+              BeforeLogicalFusion(graph, evaluation, call.value).kind == EvaluationKind::kPhiInput)
+            return call;
+        }
+      }
+    }
     if (!array_phi_roots.empty()) {
       if (const auto array = array_phi_roots[value.value].Unique()) return array;
     }
