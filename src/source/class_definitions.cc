@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "class_definitions.h"
+#include "accessor_key_call.h"
 #include "class_initializers.h"
 #include "caller_exit.h"
 #include <algorithm>
@@ -96,6 +97,7 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
       auto owner = producer(base);
       if (!home || !owner) continue;
       MemberDefinitionKey key;
+      bool called_key = false;
       if (accessor) {
         const auto& key_operand = input(id, 1, OperandRole::kKey);
         const ValueOperand* flag_value = &input(id, 4, OperandRole::kNameFlag, ReadPurpose::kProtocol);
@@ -113,8 +115,11 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
           const auto key_op = producer(key_operand);
           if (!key_op) continue;
           const auto* name = std::get_if<ValueString>(&graph.ops[key_op->value].operation);
-          if (!name || name->kind != PoolTextKind::kString) continue;
-          key = name->string;
+          if (name && name->kind == PoolTextKind::kString) key = name->string;
+          else if (receiver == DefinitionReceiver::kClass && AccessorKeyCall(graph, {op.first_use.value + 1})) {
+            key = ComputedMemberKey{UseId{op.first_use.value + 1}};
+            called_key = true;
+          } else continue;
         } else continue;
       } else if (computed) {
         input(id, 1, OperandRole::kKey);
@@ -190,6 +195,8 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
         methods[n] = method_id;
       }
       if (!valid || (!methods[0] && !methods[1])) continue;
+      if (called_key && (!prototype || (methods[0] && methods[1]) ||
+          std::get<ValueClassCreation>(graph.ops[owner->value].operation).kind != abc::ClassKind::kOrdinary)) continue;
       // A computed accessor must evaluate its key exactly once. A paired
       // descriptor cannot be expanded into two computed declarations.
       if (receiver == DefinitionReceiver::kObject && accessor && methods[0] && methods[1] &&

@@ -15,6 +15,7 @@
 #include "call_plan.h"
 #include "cell_evaluation.h"
 #include "class_definitions.h"
+#include "accessor_key_call.h"
 #include "class_key_evaluations.h"
 #include "class_prototype.h"
 #include "class_self_order.h"
@@ -335,6 +336,38 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       return result.owners[i]         ? result.owners[i]
              : private_stores.empty() ? std::optional<OpId>{}
                                       : private_stores[i];
+    };
+    // A prototype accessor may consume a later invocation. Its call remains
+    // an independent source statement until publication proves the precise
+    // statement sequence. Only count it for the private effect corridor.
+    std::vector<std::optional<OpId>> key_calls;
+    if (receiver == DefinitionReceiver::kClass) for (const auto& site : requested) {
+      const auto* key = std::get_if<ComputedMemberKey>(&site.key);
+      const auto* accessor = std::get_if<AccessorDefinition>(&site.members);
+      if (!key || !accessor || !site.prototype) continue;
+      const auto call = AccessorKeyCall(graph, key->use);
+      if (!call) continue;
+      require(!installations && !owner(call->value) &&
+          accessor->getter.has_value() != accessor->setter.has_value(), Error::kFlow);
+      const auto method = accessor->getter ? *accessor->getter : *accessor->setter;
+      const auto& invoke = graph.ops[call->value];
+      const auto& creation = graph.ops[site.creation.value];
+      require(invoke.block == creation.block && graph.ops[site.definition.value].block == creation.block &&
+          graph.ops[method.value].block == creation.block &&
+          order->before[method.value] == EffectPredecessor{*call} &&
+          order->before[site.definition.value] == EffectPredecessor{method}, Error::kFlow);
+      for (std::size_t i = 0; i < 2; ++i) {
+        const auto value = std::get<ValueId>(graph.uses[invoke.first_use.value + i].operand);
+        const auto* result = std::get_if<OpResult>(&graph.values[value.value].origin);
+        require(result && result->op.value < graph.ops.size() &&
+            order.Before(graph, result->op, creation.block, creation.order), Error::kFlow);
+      }
+      if (key_calls.empty()) key_calls.resize(graph.ops.size());
+      require(!key_calls[call->value], Error::kFlow);
+      key_calls[call->value] = site.creation;
+    }
+    const auto corridor_owner = [&](std::size_t i) {
+      return !key_calls.empty() && key_calls[i] ? key_calls[i] : owner(i);
     };
     const auto observe = [&](ValueId root, auto&& visitor) {
       const auto checked = VisitCopyObservations(graph, root, visitor);
@@ -760,12 +793,12 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       }
     }
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      if (!owner(i) || !HasOrderedEffect(graph.ops[i])) continue;
-      const auto creation = *owner(i);
+      if (!corridor_owner(i) || !HasOrderedEffect(graph.ops[i])) continue;
+      const auto creation = *corridor_owner(i);
       const auto anchor = entry(OpId{static_cast<std::uint32_t>(i)});
       const auto* predecessor = std::get_if<OpId>(&(*predecessors)[anchor.value]);
       require(predecessor && (*predecessor == creation ||
-                              owner(predecessor->value) == creation),
+                              corridor_owner(predecessor->value) == creation),
               Error::kFlow);
       require(order.Before(graph, *predecessor, graph.ops[i].block, graph.ops[i].order), Error::kFlow);
       if (order->before[anchor.value] != EffectPredecessor{*predecessor})
@@ -773,9 +806,9 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       require(!successors[predecessor->value], Error::kFlow); successors[predecessor->value] = 1;
     }
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      if (!owner(i) || !HasOrderedEffect(graph.ops[i]) || successors[i])
+      if (!corridor_owner(i) || !HasOrderedEffect(graph.ops[i]) || successors[i])
         continue;
-      auto& corridor = corridors[owner(i)->value];
+      auto& corridor = corridors[corridor_owner(i)->value];
       require(!corridor.tail, Error::kFlow); corridor.tail = OpId{static_cast<std::uint32_t>(i)};
     }
     std::size_t checked_data_receivers = 0;

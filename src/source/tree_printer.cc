@@ -345,7 +345,76 @@ class TreePrinter {
               ConcurrentReferenceProof* concurrent = nullptr, const PrivateFieldPrintScope* private_scope = nullptr)
       : family_(&family), class_root_(member), class_key_(key), output_(&output), scope_(scope), private_scope_(private_scope),
         inherited_concurrent_(concurrent), enclosing_names_(prepared) {}
-  std::size_t PrintClassKey(ExprId expression, std::size_t offset) {
+  // The input tree still owns the call as an ordinary effect statement.
+  // Transfer it only if the exact post-creation statement can be consumed
+  // by the matching single accessor in the original installation order.
+  ExprId AccessorCallKey(const ClassTree& definition, const MemberDefinitionSite& site,
+      ExprId creation, std::size_t ordinal) {
+    const auto& tree = Tree();
+    const auto* flow = Original();
+    const auto* accessor = std::get_if<AccessorDefinition>(&site.members);
+    if (!ProgramBody() || tree.identity.contract != SourceContract::kLanguageSourceV10 ||
+        !flow || !flow->phases.empty() || !site.prototype || !accessor ||
+        accessor->getter.has_value() == accessor->setter.has_value() ||
+        definition.sendable || definition.class_self || definition.initializer_site ||
+        definition.operation != site.creation ||
+        site.creation.value >= flow->operations.size()) throw Error::kUnsupportedContext;
+    const auto& owner = flow->operations[site.creation.value];
+    const auto key = std::get<ComputedMemberKey>(site.key).use;
+    if (key.value >= flow->uses.size() || !owner.statement || owner.expression != creation ||
+        owner.statement->value >= tree.statements.size()) throw Error::kUnsupportedContext;
+    const auto* root = std::get_if<ExpressionStmt>(&tree.statements[owner.statement->value].statement);
+    const auto* store = root ? std::get_if<AssignmentExpr>(&tree.expressions[root->expression.value].expression) : nullptr;
+    if (!store || store->value != creation || !std::holds_alternative<SymbolTarget>(store->target))
+      throw Error::kUnsupportedContext;
+    const auto& use = flow->uses[key.value];
+    const auto* value = std::get_if<analysis::ValueId>(&use.operand);
+    if (use.owner != decltype(use.owner){site.definition} || use.role != analysis::OperandRole::kKey ||
+        use.previous || use.next || !value || value->value >= flow->values.size()) throw Error::kUnsupportedContext;
+    const auto* result = std::get_if<analysis::OpResult>(&flow->values[value->value].origin);
+    if (!result || result->op.value >= flow->operations.size()) throw Error::kUnsupportedContext;
+    const auto& call = flow->operations[result->op.value];
+    if (!call.statement || !call.expression || call.block != owner.block || call.result != *value ||
+        call.intrinsic_expression != call.expression || call.result_expression != call.expression ||
+        call.statement->value >= tree.statements.size() || call.expression->value >= tree.expressions.size())
+      throw Error::kUnsupportedContext;
+    const auto* statement = std::get_if<ExpressionStmt>(&tree.statements[call.statement->value].statement);
+    const auto* invocation = std::get_if<ExplicitReceiverCallExpr>(&tree.expressions[call.expression->value].expression);
+    if (!statement || statement->expression != *call.expression || !invocation ||
+        invocation->surface != ReceiverCallSurface::kHost ||
+        invocation->arguments.first > tree.arguments.size() ||
+        invocation->arguments.count > tree.arguments.size() - invocation->arguments.first)
+      throw Error::kUnsupportedContext;
+    // No property replay, fresh allocation, class-name shadow or deferred
+    // argument evaluation is authorized by the print projection.
+    const auto helper = ResolveHostOperation(scope_, HostOperation::kCallReceiver);
+    if (!helper || *helper == definition.name) throw Error::kUnsupportedContext;
+    for (auto expr : {invocation->callee, invocation->receiver}) {
+      const auto* symbol = std::get_if<SymbolExpr>(&tree.expressions[expr.value].expression);
+      if (!symbol) throw Error::kUnsupportedContext;
+      const auto storage = Initializers().Storage(symbol->symbol);
+      if (Names().BindingName(tree.names[tree.symbols[storage.value].name.value]) == definition.name)
+        throw Error::kUnsupportedContext;
+    }
+    for (auto id : std::span{tree.arguments}.subspan(invocation->arguments.first, invocation->arguments.count))
+      if (!std::holds_alternative<TreeLiteral>(tree.expressions[id.value].expression)) throw Error::kUnsupportedContext;
+    const auto* body = std::get_if<BlockStmt>(&tree.statements[tree.body.value].statement);
+    if (!body) throw Error::kUnsupportedContext;
+    const auto children = std::span{tree.children}.subspan(body->first_child, body->child_count);
+    if (accessor_positions_.empty()) {
+      accessor_positions_.resize(tree.statements.size(), children.size());
+      for (std::size_t i = 0; i < children.size(); ++i) accessor_positions_[children[i].value] = i;
+      accessor_calls_.resize(tree.statements.size());
+    }
+    const auto start = accessor_positions_[owner.statement->value];
+    if (start >= children.size() || ordinal >= children.size() - start - 1 ||
+        children[start + 1 + ordinal] != *call.statement || accessor_calls_[call.statement->value])
+      throw Error::kUnsupportedContext;
+    accessor_calls_[call.statement->value] = *call.expression;
+    ++pending_accessor_calls_;
+    return *call.expression;
+  }
+  std::size_t PrintClassKey(ExprId expression, std::size_t offset, bool invoked = false) {
     if (!cached_class_keys_.empty()) {
       if (cached_class_index_ >= cached_class_keys_.size() || cached_class_keys_[cached_class_index_] != expression)
         throw Error::kUnsupportedContext;
@@ -357,7 +426,7 @@ class TreePrinter {
     }
     const auto& node = Tree().expressions[expression.value].expression;
     const auto* key = std::get_if<UnaryExpr>(&node);
-    if ((key ? key->operation != TreeUnary::kClassKey : !std::holds_alternative<SymbolExpr>(node)) || offset > std::numeric_limits<std::size_t>::max() - written_)
+    if ((!invoked && (key ? key->operation != TreeUnary::kClassKey : !std::holds_alternative<SymbolExpr>(node))) || offset > std::numeric_limits<std::size_t>::max() - written_)
       throw Error::kUnsupportedContext;
     const auto saved_written = written_;
     const auto saved_owner = current_, saved_depth = depth_;
@@ -365,7 +434,11 @@ class TreePrinter {
     written_ = start;
     const auto pending = actions_.size();
     if (key) BeginExpression(expression);
-    else {
+    else if (invoked) {
+      Result().approximate = true;
+      Append("/* APPROXIMATE: native syntax infers an accessor name the bytecode did not request. Key calls and "
+             "coercion may observe different class initialization timing on re-entry or throw. */ ");
+    } else {
       Result().approximate = true;
       Append("/* APPROXIMATE: using the encoded callable as key. Original key expression unknown. */ ");
     }
@@ -569,6 +642,7 @@ class TreePrinter {
     else if (module) PushModuleBody(indent);
     else Push(BeginFunction{});
     Drain();
+    if (pending_accessor_calls_) throw Error::kUnsupportedContext;
     FinalizeNullishRanges();
     if (fields) EndStaticBody(indent);
     Append("\n");
@@ -782,6 +856,7 @@ class TreePrinter {
     if (fields) { members_[current_].printed = true; PushStaticBody(indent); }
     else Push(BeginFunction{});
     Drain();
+    if (pending_accessor_calls_) throw Error::kUnsupportedContext;
     for (std::size_t i = 0; i < family_->members.size(); ++i) {
       current_ = i; if (retain_family_positions_) FinalizeNullishRanges();
       draft_.host_operations.Merge(Result().host_operations);
@@ -4264,6 +4339,12 @@ class TreePrinter {
     return std::get<AssignmentExpr>(Tree().expressions[expression.value].expression);
   }
   void StatementNode(ExpressionStmt node, Statement at) {
+    if (ProgramBody() && !accessor_calls_.empty() && accessor_calls_[at.id.value]) {
+      if (accessor_calls_[at.id.value] != node.expression || !pending_accessor_calls_) throw Error::kUnsupportedContext;
+      accessor_calls_[at.id.value].reset();
+      --pending_accessor_calls_;
+      return;
+    }
     if (Variables().readable.statements[at.id.value].branch == ReadableBranch::kSelectionStore) {
       const auto& store = SelectionStore(at.id);
       Push(std::string_view(";"));
@@ -6488,6 +6569,9 @@ class TreePrinter {
   PrintedFunction result_;
   PrintedFamilyDraft draft_;
   std::size_t current_ = 0;
+  std::vector<std::size_t> accessor_positions_;
+  std::vector<std::optional<ExprId>> accessor_calls_;
+  std::size_t pending_accessor_calls_ = 0;
   std::vector<bool> class_key_cache_;
   std::span<const ExprId> cached_class_keys_;
   std::size_t cached_class_index_ = 0;
@@ -7113,6 +7197,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
     if (parent && (keys.first > parent->tree.arguments.size() ||
         keys.count > parent->tree.arguments.size() - keys.first)) throw Failure::kUnsupportedContext;
     std::uint32_t next_key = 0;
+    std::size_t invoked_keys = 0;
     if (tree.installation_order &&
         (!tree.initializer ||
          tree.installation_order->initializer != tree.initializer->call ||
@@ -7130,9 +7215,18 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
       // body survived. Never let an omitted key slide to the next method.
       const auto* computed = std::get_if<ComputedMemberKey>(&accessor.site.key);
       std::optional<ExprId> key_expression;
+      const bool invoked = computed && !keys.count;
       if (computed) {
-        if (!creator || !parent || next_key == keys.count) throw Failure::kUnsupportedContext;
-        key_expression = parent->tree.arguments[keys.first + next_key++];
+        if (!creator || !parent) throw Failure::kUnsupportedContext;
+        if (invoked) {
+          if (accessor.omissions[0] || accessor.omissions[1] ||
+              accessor.bodies[0].has_value() == accessor.bodies[1].has_value()) throw Failure::kUnsupportedContext;
+          key_expression = creator->AccessorCallKey(tree, accessor.site, parent->expression, invoked_keys++);
+        }
+        else {
+          if (next_key == keys.count) throw Failure::kUnsupportedContext;
+          key_expression = parent->tree.arguments[keys.first + next_key++];
+        }
       }
       bool emitted_key = false;
       const auto emit_member = [&](const PreparedFamily& family, abc::ClassMethodKind kind) {
@@ -7144,12 +7238,12 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         if (!computed) { member(family); return; }
         if (emitted_key) throw Failure::kUnsupportedContext;
         emitted_key = true;
-        struct KeyContext { TreePrinter& creator; ExprId expression; std::size_t member_offset; };
-        KeyContext context{*creator, *key_expression, result.bytes};
+        struct KeyContext { TreePrinter& creator; ExprId expression; std::size_t member_offset; bool invoked; };
+        KeyContext context{*creator, *key_expression, result.bytes, invoked};
         const ClassKeyWriter writer{computed->use, &context,
             [](void* data, std::size_t offset) {
               const auto& key = *static_cast<const KeyContext*>(data);
-              return key.creator.PrintClassKey(key.expression, key.member_offset + offset);
+              return key.creator.PrintClassKey(key.expression, key.member_offset + offset, key.invoked);
             }};
         member(family, &writer);
       };
@@ -7170,7 +7264,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         }
       }
       if (key_expression && !emitted_key) {
-        if (!result.incomplete) throw Failure::kUnsupportedContext;
+        if (invoked || !result.incomplete) throw Failure::kUnsupportedContext;
         for (std::size_t level = 0; level <= indent; ++level) append("  ");
         append("// UNRECOVERED computed key (not executed): ");
         append(creator->ClassKeyComment(*key_expression, result.bytes));
