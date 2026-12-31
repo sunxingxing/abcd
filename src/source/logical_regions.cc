@@ -931,6 +931,15 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const auto& placement = evaluation.operations[id.value];
     if (!placement.temporary || !NormalExpressionRoot(op, placement) ||
         !HasRetainedEvaluationValue(graph, evaluation, *op.result)) return false;
+    // A binary argument can be evaluated before the child test but read
+    // only by a member call on one outcome. Retain the assignment on the
+    // original entry path. The same interval proof below must cover every
+    // event up to the predicate, including the binary's eager operands.
+    if (placement.temporary == TemporaryReason::kCrossRegionValue &&
+        analysis::IsValueOperation<ValueBinary>(op.operation)) {
+      const auto& uses = value_uses[op.result->value];
+      if (!uses.multiple && uses.use && references.ArgumentCall(graph.uses[uses.use->value])) return true;
+    }
     const auto result = ResolveEvaluationValue(evaluation, *op.result);
     const auto keeps = [&](const SelectionOperand& operand, std::optional<EdgeId> edge) {
       const auto* snapshot = std::get_if<SelectionSnapshot>(&operand);
