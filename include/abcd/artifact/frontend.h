@@ -1017,9 +1017,14 @@ struct RecoveryEvidence {
     bool requires_local_definitions = false;
     // Belongs to this decode, even when the primary decode failed earlier.
     bool omits_handlers = false;
-    // The projection is total on normal paths only if this external
-    // transfer obeys its declared termination contract.
-    std::optional<std::size_t> nonreturning_import_offset{};
+    // A normal reply at this site violates the reading assumption.
+    // A definition borrows the image's version record. For imports
+    // the exact declaration is already carried by the last call.
+    struct NonreturningCall {
+      std::size_t offset;
+      const VersionedSymbol* definition = nullptr;
+    };
+    std::optional<NonreturningCall> nonreturning_call{};
     ReadingAddresses addresses{};
     std::vector<ReadingCall> calls{};
     std::vector<ReadingInput> inputs{};

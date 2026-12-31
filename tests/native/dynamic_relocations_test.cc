@@ -177,7 +177,7 @@ void CheckProperties(SharedObject image) {
           CHECK(std::ranges::find(evidence.conditional_body->extensions, "bti") !=
                 evidence.conditional_body->extensions.end());
           CHECK(!evidence.conditional_body->fragment);
-          CHECK(!evidence.conditional_body->nonreturning_import_offset);
+          CHECK(!evidence.conditional_body->nonreturning_call);
           CHECK(evidence.conditional_body->text.find("branch_target_identification") != expected.npos);
         }
         CHECK(std::holds_alternative<Failure>(backend.Recover(0, nullptr, &evidence)));
@@ -816,13 +816,13 @@ int main() {
   // the nested type cannot be default-emplaced by std::optional.
   RecoveryEvidence evidence{};
   auto& first = evidence.conditional_body.emplace(RecoveryEvidence::ConditionalBody{});
-  CHECK(!first.fragment && !first.nonreturning_import_offset && first.calls.empty());
-  first.nonreturning_import_offset = 0;
+  CHECK(!first.fragment && !first.nonreturning_call && first.calls.empty());
+  first.nonreturning_call.emplace(0);
   first.caller_saved_platform_register = 18;
   first.omits_handlers = true;
   first.text = "previous";
   const auto& fresh = evidence.conditional_body.emplace(RecoveryEvidence::ConditionalBody{});
-  CHECK(!fresh.nonreturning_import_offset && !fresh.omits_handlers && fresh.text.empty() && fresh.positions.empty());
+  CHECK(!fresh.nonreturning_call && !fresh.omits_handlers && fresh.text.empty() && fresh.positions.empty());
   CHECK(!fresh.caller_saved_platform_register);
   for (bool big : {false, true})
     for (bool sections : {false, true})

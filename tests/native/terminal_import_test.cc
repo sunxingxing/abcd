@@ -176,10 +176,68 @@ void Check(const Case& test, const string& cli, const string& clang, const strin
           text.find("normal_return_of") < stop &&
           (text.find("return_to(") != string::npos) == (test.branch || test.sibling), text);
 }
+void CheckDefinition(const string& cli, const string& clang, const string& linker) {
+  cli_fixture::Workspace workspace;
+  for (bool direct : {false, true}) {
+    for (const string mode : {"valid", "wrong_provider", "wrong_version", "weak", "alias",
+                              "other_alias", "unversioned", "extension", "no_soname"}) {
+      const auto stem = string(direct ? "direct-" : "plt-") + mode;
+      const bool alias = mode == "alias" || mode == "other_alias";
+      const bool extension = mode == "extension";
+      const string target = mode == "other_alias" ? "observer" : "abort";
+      // The actual definition returns. A declaration can support an explicit
+      // assumption in the reading only, never a closed call contract.
+      std::ofstream(stem + ".s") << ".text\n.global caller\n.type caller,%function\ncaller:\n"
+          << (extension ? ".inst 0xd503245f\n" : "") << "bl " << target << "\n.size caller,.-caller\n"
+          << (mode == "weak" ? ".weak " : ".global ") << "abort\n.type abort,%function\nabort:\nret\n"
+          << ".size abort,.-abort\n"
+          << (alias ? ".global observer\n.type observer,%function\n.set observer,abort\n" : "");
+      RunChecked({"ccache", clang, "--target=aarch64-linux-gnu", "-c", stem + ".s", "-o", stem + ".o"});
+      std::vector<string> args{linker, "-shared", stem + ".o", "-o", stem + ".so"};
+      if (direct) args.push_back("-Bsymbolic");
+      if (mode != "no_soname") args.insert(args.end(), {"-soname", mode == "wrong_provider" ? "other.so" : "libc.so.6"});
+      if (mode != "unversioned") {
+        std::ofstream(stem + ".map") << (mode == "wrong_version" ? "GLIBC_2.24" : "GLIBC_2.17")
+            << " { global: abort;" << (alias ? " observer;" : "") << " };\n";
+        args.push_back("--version-script=" + stem + ".map");
+      }
+      RunChecked(args);
+      const auto result = cli_fixture::RunSeparate({cli, "d", stem + ".so", "-o", stem, "--json"});
+      Require(result.status == 0 || result.status == 3, result.output + result.error);
+      const auto rows = Json::parse(Read(stem + "/manifest.json")).at("entries");
+      Require(rows.size() == 2 && rows[0].at("symbol") == "caller" && rows[1].contains("source"), rows.dump());
+      const auto& row = rows[0];
+      const auto view = row.value("conditional_reading", Json::object());
+      const bool expected = mode == "valid" || extension || (mode == "alias" && !direct);
+      Require(!row.contains("source") && row.at("refused") ==
+              (extension ? "requires_bti" : "fallthrough_outside") &&
+              view.contains("requires_no_normal_return") == expected, stem + row.dump());
+      if (!expected) continue;
+      const auto& condition = view.at("requires_no_normal_return");
+      const auto& symbol = condition.at("definition");
+      const auto& edge = view.at("calls").at(0);
+      Require(condition.at("byte_offset") == (extension ? 4 : 0) && condition.at("binding_verified") == false &&
+              condition.at("soname") == "libc.so.6" && symbol.at("name") == "abort" &&
+              symbol.at("version") == "GLIBC_2.17" && symbol.at("weak") == false &&
+              !edge.contains("link_symbol") && edge.contains("procedure_definition") == !direct &&
+              view.at("executable") == false && view.at("fragment") == false, stem + row.dump());
+      if (!direct) Require(symbol.at("index") == edge.at("procedure_definition").at("index"), edge.dump());
+      const auto text = Read(stem + "/" + view.at("path").get<string>());
+      Require(text.find("unexpected_normal_return") != string::npos &&
+              text.find("imported call") == string::npos, text);
+      if (!extension) {
+        const auto original = Read(stem + "/" + row.at("reading").at("path").get<string>());
+        Require(original.find("incomplete_before(4)") != string::npos &&
+                original.find("unexpected_normal_return") == string::npos, original);
+      }
+    }
+  }
+}
 }  // namespace
 
 int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
+  CheckDefinition(argv[1], argv[2], argv[3]);
   const Case cases[]{
       {.symbol = "abort", .expected = true, .addresses = true},
       {.symbol = "abort", .bti = true, .expected = true, .addresses = true},

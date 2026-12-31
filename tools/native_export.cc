@@ -2790,12 +2790,18 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 view["exception_boundary"] = exception_boundary();
                 header += "// Stop on throw or fault. Exception handlers are not projected.\n";
               }
-              if (body->nonreturning_import_offset) {
-                const auto offset = *body->nonreturning_import_offset;
-                header += "// Assumes the imported call at +" + std::to_string(offset) +
+              if (const auto& terminal = body->nonreturning_call) {
+                auto& condition = view["requires_no_normal_return"];
+                condition = {{"byte_offset", terminal->offset}, {"binding_verified", false}};
+                if (terminal->definition) {
+                  condition["definition"] = DescribeSymbol(*terminal->definition);
+                  condition["soname"] = description.module->name;
+                  header += "// Assumes the call to the versioned definition at +";
+                } else {
+                  header += "// Assumes the imported call at +";
+                }
+                header += std::to_string(terminal->offset) +
                           " never returns normally. A normal reply violates this assumption.\n";
-                view["requires_no_normal_return"] = {{"byte_offset", offset},
-                                                     {"binding_verified", false}};
               }
               if (body->unverified_linkage) view["linkage"] = "unverified";
               if (body->inferred_ranges) view["inferred_ranges"] = true;

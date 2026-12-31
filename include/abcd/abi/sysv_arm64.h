@@ -35,33 +35,40 @@ constexpr bool CxxNoNormalReturn(std::string_view name, std::string_view version
     if (name == declaration) return true;
   return false;
 }
-}  // namespace detail
 
-// A declaration permits a conditional reading only. In particular, a
-// nonlocal transfer (longjmp) does not imply process termination, and
-// a symbol version does not identify the runtime provider.
-inline constexpr bool DeclaresNoNormalReturn(const artifact::UndefinedSymbol& symbol) {
-  if (symbol.weak || symbol.kind != artifact::SymbolKind::kFunction ||
-      !symbol.version || symbol.version->weak) return false;
-  const auto& version = *symbol.version;
-  const auto name = symbol.name;
-  if (version.dependency == "libstdc++.so.6") return detail::CxxNoNormalReturn(name, version.name);
+constexpr bool NoNormalReturn(std::string_view name, std::string_view version,
+                              std::string_view provider) {
+  if (provider == "libstdc++.so.6") return CxxNoNormalReturn(name, version);
   // Continue an existing unwind. Raising or rethrowing can report failure.
-  if (version.dependency == "libgcc_s.so.1")
-    return version.name == "GCC_3.0" && name == "_Unwind_Resume";
+  if (provider == "libgcc_s.so.1")
+    return version == "GCC_3.0" && name == "_Unwind_Resume";
   const bool common = name == "__stack_chk_fail" || name == "abort" ||
                       name == "exit" || name == "_exit" || name == "_Exit";
-  if (version.dependency == "libc.so" && version.name == "LIBC") return common;
+  if (provider == "libc.so" && version == "LIBC") return common;
   // AArch64 LP64 glibc exports. Do not infer compatibility from a version
   // number comparison. quick_exit has two distinct exported versions.
-  if (version.dependency != "libc.so.6") return false;
-  if (version.name == "GLIBC_2.24") return name == "quick_exit";
-  if (version.name != "GLIBC_2.17") return false;
+  if (provider != "libc.so.6") return false;
+  if (version == "GLIBC_2.24") return name == "quick_exit";
+  if (version != "GLIBC_2.17") return false;
   return common || name == "quick_exit" || name == "pthread_exit" ||
          name == "__assert_fail" || name == "__assert_perror_fail" ||
          name == "err" || name == "errx" || name == "verr" || name == "verrx" ||
          name == "longjmp" || name == "_longjmp" || name == "siglongjmp" ||
          name == "__longjmp_chk";
+}
+}  // namespace detail
+
+// A declaration permits a conditional reading only. A nonlocal transfer
+// need not terminate the process. Neither side proves runtime binding.
+inline constexpr bool DeclaresNoNormalReturn(const artifact::UndefinedSymbol& symbol) {
+  return !symbol.weak && symbol.kind == artifact::SymbolKind::kFunction &&
+         symbol.version && !symbol.version->weak &&
+         detail::NoNormalReturn(symbol.name, symbol.version->name, symbol.version->dependency);
+}
+inline constexpr bool DeclaresNoNormalReturn(const artifact::VersionedSymbol& symbol,
+                                             std::string_view soname) {
+  return !symbol.weak && symbol.version &&
+         detail::NoNormalReturn(symbol.name, *symbol.version, soname);
 }
 
 // SysV ARM64 procedure linkage table. Decode through the selected ISA

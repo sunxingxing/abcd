@@ -9,6 +9,7 @@
 #include "abcd/abi/linux_arm64.h"
 #include "abcd/abi/sysv_arm64.h"
 #include "abcd/arm64/decode.h"
+#include "abcd/artifact/call_binding.h"
 #include "abcd/artifact/frontend.h"
 #include "abcd/artifact/return_uses.h"
 #include "abcd/elf/image.h"
@@ -26,20 +27,47 @@ void PreserveReadingBoundaries(RecoveryEvidence::ConditionalBody& view, const Re
   view.fragment |= view.omits_handlers || !view.stops.empty() || !view.jumps.empty();
 }
 
+const VersionedSymbol* TerminalDefinition(const Backend& backend, const ReadingCall& call) {
+  if (!call.address) return nullptr;
+  if (call.procedure_definition) {
+    // The relocation identifies one exact symbol even among aliases.
+    const auto entry = ProcedureEntries(backend).Find(*call.procedure_definition);
+    return entry ? entry->version : nullptr;
+  }
+  // A direct branch has only a physical destination. Do not choose a
+  // symbol by name from multiple definitions or infer a version by order.
+  if (!call.preemptible || call.symbol.empty()) return nullptr;
+  const auto location = backend.LocateCode(*call.address);
+  const auto functions = backend.Functions();
+  if (!location || location->offset || location->function >= functions.size()) return nullptr;
+  const auto& fn = functions[location->function];
+  if (!fn.preemptible || fn.name != call.symbol || !fn.aliases.empty() ||
+      fn.versioned_symbols.size() != 1) return nullptr;
+  const auto& version = fn.versioned_symbols.front();
+  return version.name == call.symbol ? &version : nullptr;
+}
+
 // Keep the ABI assumption out of the solver and its transitive contracts.
-void ProjectTerminalImport(const ModuleInfo& module, std::size_t bytes, RecoveryEvidence& evidence) {
+void ProjectTerminalCall(const Backend& backend, const ModuleInfo& module, std::size_t bytes,
+                         RecoveryEvidence& evidence) {
   const auto& summary = evidence.summary;
   const auto stop = evidence.resume_stop;
-  if (module.incomplete_versions || evidence.conditional_body || !summary.incomplete_continuation ||
+  if (module.incomplete || module.incomplete_versions || evidence.conditional_body || !summary.incomplete_continuation ||
       summary.reading_environment_boundary ||
       summary.calls.empty() || bytes < 4 || stop.begin >= stop.end || stop.end > evidence.reading.size())
     return;
   const auto& call = summary.calls.back();
-  if (call.tail || call.target_register || call.requires_preservation || !call.imported ||
-      call.offset != bytes - 4 || call.preemptible || call.function)
+  if (call.tail || call.target_register || call.requires_preservation ||
+      call.offset != bytes - 4 || call.function)
     return;
-  const auto* symbol = module.FindUndefined(call.imported->symbol_index);
-  if (!symbol || !abi::DeclaresNoNormalReturn(*symbol)) return;
+  const VersionedSymbol* definition = nullptr;
+  if (call.imported) {
+    const auto* symbol = module.FindUndefined(call.imported->symbol_index);
+    if (!symbol || call.preemptible || call.procedure_definition || !abi::DeclaresNoNormalReturn(*symbol)) return;
+  } else {
+    definition = TerminalDefinition(backend, call);
+    if (!definition || !abi::DeclaresNoNormalReturn(*definition, module.name)) return;
+  }
   // The renderer can place another path after the terminal reply.
   // Reject intersecting edits and rebase only the untouched suffix.
   bool witnessed = false;
@@ -50,7 +78,7 @@ void ProjectTerminalImport(const ModuleInfo& module, std::size_t bytes, Recovery
   if (!witnessed) return;
   auto& view = evidence.conditional_body.emplace(RecoveryEvidence::ConditionalBody{});
   PreserveReadingBoundaries(view, evidence);
-  view.nonreturning_import_offset = call.offset;
+  view.nonreturning_call.emplace(call.offset, definition);
   // Only the reply marker changes. Keep the original reading independent.
   view.addresses = evidence.reading_addresses;
   view.text = evidence.reading;
@@ -98,7 +126,7 @@ class NativeBackend final : public Backend {
       ReadAlternative(index, *evidence);
     if (evidence && description_.module && index < image_.functions.size() &&
         std::holds_alternative<Failure>(result))
-      ProjectTerminalImport(*description_.module, image_.functions[index].code.size(), *evidence);
+      ProjectTerminalCall(*this, *description_.module, image_.functions[index].code.size(), *evidence);
     if (evidence && !evidence->conditional_body && unbound_.empty() &&
         model_ == native::AddressModel::kRebased) {
       if (const auto* failure = std::get_if<Failure>(&result);
@@ -337,7 +365,7 @@ class NativeBackend final : public Backend {
       // Compose assumptions only within this decode. The original evidence
       // may refer to different instruction boundaries and renderer spans.
       if (description_.module && unbound_.empty() && index < image_.functions.size()) {
-        ProjectTerminalImport(*description_.module, image_.functions[index].code.size(), local);
+        ProjectTerminalCall(*this, *description_.module, image_.functions[index].code.size(), local);
         if (local.conditional_body) {
           local.conditional_body->extensions = observed_;
           evidence.conditional_body = std::move(local.conditional_body);
