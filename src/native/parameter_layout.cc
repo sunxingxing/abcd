@@ -1234,8 +1234,8 @@ static std::optional<AddressIndex> PhysicalIndex(const Operation& op, const Regi
 // A natural physical stride justifies one subscript at the use site.
 // It says nothing about the lifetime or element type of other accesses.
 static unsigned NaturalElementBytes(const Operation& op, const AddressIndex& index) {
-  if (op.memory.mode != AddressMode::kRegisterOffset || !op.PlainFieldTransfer() ||
-      op.displacement || op.subtract_offset || op.memory.discard_result || !index.width) return 0;
+  if (op.memory.mode != AddressMode::kRegisterOffset || !op.ReadingFieldAccess() ||
+      op.displacement || op.subtract_offset || !index.width) return 0;
   const auto bytes = op.memory.bits / 8;
   return index.Stride() == bytes ? bytes : 0;
 }

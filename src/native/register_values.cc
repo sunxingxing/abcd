@@ -538,14 +538,14 @@ class EffectOperandCursor {
     // In a reading view the fixed vector bank is disjoint from the
     // general-register web. A fault still observes every prior write.
     // Never bind the vector data or the second lane as scalar inputs.
-    if (layout_ && !layout_->reading_calls.empty() &&
+    if (layout_ && (layout_->reading_origins || !layout_->reading_calls.empty()) &&
         (op.data_view == RegisterView::kVectorFull || op.data_view == RegisterView::kVectorLow)) {
       EffectOperands vector;
       if (op.op == Op::kBroadcast || op.op == Op::kBitMove) {
         vector.preserved = UINT32_MAX;
         return vector;
       }
-      if (!op.PlainVectorTransfer()) return {};
+      if (!op.PlainVectorTransfer() && !(layout_->reading_origins && op.ReadingFieldAccess())) return {};
       vector.preserved = UINT32_MAX;
       if (access.stack) return vector;
       if (op.left >= roles.size || op.left == roles.zero) return {};
@@ -553,6 +553,8 @@ class EffectOperandCursor {
       if (!Find(slots_, site) && !layout_->NamedBase(op, Find(uses_, site))) {
         vector.right = op.left;
         vector.plain_memory = !access.Writeback();
+        if (access.Indexed() && op.right < roles.size && op.right != roles.zero)
+          vector.accumulator = op.right;
       }
       return vector;
     }
@@ -3019,7 +3021,7 @@ bool OffsetBase(const Operation& op) {
 // a layout. Keep the single memory event and validate both intervals in
 // PlanReadingElements before exposing any field to the renderer.
 bool PairedFields(const Operation& op) {
-  return op.memory.mode == AddressMode::kOffset && !op.memory.discard_result && op.PlainFieldPair();
+  return op.memory.pair && op.ReadingFieldAccess();
 }
 
 bool AddressSum(const Operation& op) {
@@ -3797,14 +3799,12 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const auto& access = *flow_.graph[site].operation;
       if (origins && access.memory.mode == AddressMode::kRegisterOffset) {
         plan[site].entry_subscript = from_entry(plan[site].accumulator, access.right);
-        if (access.op == Op::kStore)
+        if (access.op == Op::kStore && access.GeneralData())
           plan[site].entry_store_data = from_entry(plan[site].left, access.dst);
       }
       const auto id = plan[site].right;
       const bool indexed = access.memory.mode == AddressMode::kRegisterOffset;
-      if (origins && (access.memory.mode == AddressMode::kOffset || indexed) &&
-          (access.PlainFieldTransfer() || access.PlainFieldPair()) &&
-          !access.memory.discard_result && id > zero) {
+      if (origins && access.ReadingFieldAccess() && id > zero) {
         const auto origin = entries({absent, id});
         if (origin != absent) {
           for (auto mask = candidates & convention.inputs; mask; mask &= mask - 1) {
@@ -3863,7 +3863,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         expose(plan[source].right, plan[source].left);
       }
       if (!load.ScalarOffsetRead() || load.memory.bits != 64 ||
-          !flow_.graph[site].operation->PlainScalarTransfer())
+          !(access.PlainScalarTransfer() ||
+            (origins && !access.memory.pair && access.ReadingFieldAccess())))
         continue;
       auto& group = web(id);
       if (group.storage == Storage::kState) group.storage = Storage::kMirrored;
@@ -5626,9 +5627,10 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
         if (op.ScalarOffsetRead() && op.memory.bits == 64 && op.left == op.dst)
           observed_bases |= bit;
         seen_bases |= bit;
-        if (op.memory.mode == AddressMode::kOffset && op.PlainFieldTransfer() &&
-            !op.memory.discard_result) fixed_bases |= bit;
-        if (op.memory.Indexed() && op.PlainFieldTransfer()) indexed_bases |= bit;
+        if (op.ReadingFieldAccess()) {
+          if (op.memory.Indexed()) indexed_bases |= bit;
+          else fixed_bases |= bit;
+        }
         if (op.ScalarOffsetRead() && op.memory.bits == 64 && op.dst < roles.size)
           wide_loads |= 1u << op.dst;
       }

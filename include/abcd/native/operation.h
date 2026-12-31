@@ -654,6 +654,17 @@ struct Operation {
   }
   // Guest fields do not own stack alignment or frame lifetime checks.
   bool PlainFieldTransfer() const { return !memory.stack && PlainScalarTransfer(); }
+  // Only the address is shared across register banks. The original
+  // operation still owns the data registers and pair transfer order.
+  bool ReadingFieldAccess() const {
+    if (memory.stack || memory.discard_result ||
+        (memory.mode != AddressMode::kOffset &&
+         (memory.pair || memory.mode != AddressMode::kRegisterOffset))) return false;
+    if (GeneralData()) return memory.pair ? PlainFieldPair() : PlainScalarTransfer();
+    return PlainVectorDataTransfer() &&
+           (memory.bits == 8 || memory.bits == 16 || memory.bits == 32 ||
+            memory.bits == 64 || memory.bits == 128);
+  }
   // One physical write site may cover two sequential transfers. Its full
   // byte footprint is relevant to aliasing, not a claim of atomicity.
   // A dynamic return check observes the actual reloads even when the

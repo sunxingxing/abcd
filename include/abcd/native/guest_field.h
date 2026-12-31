@@ -16,7 +16,7 @@ namespace abcd::native {
 // address. Changing SP never rebases a captured cell.
 template <unsigned Bits, bool StackRelative = false, bool StackAccess = StackRelative>
 struct GuestField {
-  static_assert(Bits == 8 || Bits == 16 || Bits == 32 || Bits == 64);
+  static_assert(Bits == 8 || Bits == 16 || Bits == 32 || Bits == 64 || Bits == 128);
   static_assert(!StackRelative || StackAccess);
   static constexpr unsigned byte_width = Bits / 8;
   std::uint64_t address;

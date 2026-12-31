@@ -152,6 +152,99 @@ int main() {
   cli_fixture::RunChecked({"./reply_target_loop"});
 }
 
+void VectorBases(const Tools& tools, bool big) {
+  const string name = big ? "vectors-be" : "vectors-le";
+  const string output = name + "-out";
+  Link(name,
+       Function("wide", "ldr q1,[x1]\nstr q1,[x1,#16]\nstr q1,[x2,x4,lsl #4]\nblr x5\nret") +
+       Function("pair", "ldp d1,d2,[x1,#-16]\nblr x5\nret") +
+       Function("copied", "mov x9,x6\nstr s9,[x9,#12]\nblr x5\nret") +
+       Function("loaded", "ldr x9,[x1]\nldr q0,[x9,x2,lsl #4]\nstr q0,[x9,x3,lsl #4]\nblr x5\nret") +
+       Function("mixed", "ldr q1,[x2]\nstr w3,[x2,#8]\nblr x5\nret") +
+       Function("expired", "blr x5\nldr d0,[x1]\nret") +
+       Function("updated", "ldr q0,[x2],#16\nstr q0,[x2]\nblr x5\nret") +
+       Function("narrow", "mov w9,w6\nstr s9,[x9,#12]\nblr x5\nret") +
+       Function("interleaved", "st2 {v0.2d,v1.2d},[x2]\nblr x5\nret"), big);
+  const auto rows = Entries(tools, name, output);
+  auto reading = [&](const string& symbol) -> const Json& {
+    const auto& row = rows.at(symbol);
+    Require(row.contains("refused") && !row.contains("address_inputs"), row.dump());
+    return row.at("reading");
+  };
+  auto bases = [&](const string& symbol) -> const Json& {
+    const auto& view = reading(symbol);
+    Require(view.contains("entry_bases"), view.dump());
+    return view.at("entry_bases");
+  };
+  const auto& wide = bases("wide");
+  Require(wide.size() == 2 && wide[0].at("register") == 1 &&
+          wide[0].at("members") == Json::array({
+              {{"displacement", 0}, {"bits", 128}, {"read", true}, {"write", false}},
+              {{"displacement", 16}, {"bits", 128}, {"read", false}, {"write", true}}}) &&
+          wide[1].at("register") == 2 && wide[1].at("indexed") && wide[1].at("write") &&
+          wide[1].at("strides_bytes") == Json::array({16}), wide.dump());
+  const auto& pair = bases("pair").front().at("members");
+  Require(pair.size() == 2 && pair[0].at("displacement") == -16 && pair[1].at("displacement") == -8 &&
+          pair[0].at("bits") == 64 && pair[1].at("bits") == 64, pair.dump());
+  const auto& copied = bases("copied").front();
+  Require(copied.at("register") == 6 && copied.at("fixed_access").at("bits") == 32 &&
+          copied.at("fixed_access").at("displacement") == 12, copied.dump());
+  const auto& mixed = bases("mixed").front();
+  Require(mixed.at("read") && mixed.at("write") && !mixed.contains("members") &&
+          !mixed.contains("fixed_access"), mixed.dump());
+  for (auto symbol : {"expired", "updated", "narrow", "interleaved"})
+    Require(!reading(symbol).contains("entry_bases"), reading(symbol).dump());
+  const auto code = cli_fixture::Read(fs::path(output) / reading("wide").at("path").get<string>());
+  Require(code.find("object1.field_0.load_") != string::npos &&
+          code.find("entry2_elements128[") != string::npos, code);
+  const auto& loaded = bases("loaded");
+  Require(loaded.size() == 1 && loaded[0].at("register") == 1 &&
+          loaded[0].at("fixed_access").at("uses").at("address"), loaded.dump());
+  const auto indirect = cli_fixture::Read(fs::path(output) / reading("loaded").at("path").get<string>());
+  Require(indirect.find("GuestArray<128>") != string::npos, indirect);
+  floating_guest::Write("wide.cc", cli_fixture::Read(tools.include) + R"(
+#include "abcd/native/guest_field.h"
+RegisterState normal_return_of(u64 target, RegisterState s, unsigned offset) {
+  if (target != 42 || offset != 12 || s.accesses != 3) throw 2;
+  return s;
+}
+void return_to(u64, const RegisterState&) {}
+void run(RegisterState& s) {
+  unsigned site;
+)" + code + R"(
+}
+void run_loaded(RegisterState& s) {
+  unsigned site;
+)" + indirect + R"(
+}
+int main() {
+  RegisterState address;
+  address.x1 = 8; address.x2 = 1; address.x3 = 2; address.x5 = 42;
+  address.memory[)" + std::to_string(big ? 15 : 8) + R"(] = 32;
+  for (unsigned i = 0; i < 16; ++i) address.memory[48+i] = i + 1;
+  run_loaded(address);
+  for (unsigned i = 0; i < 16; ++i) if (address.memory[64+i] != i + 1) return 6;
+  for (int fault = -1; fault < 3; ++fault) {
+    RegisterState s;
+    s.x1 = 16; s.x2 = 48; s.x4 = 2; s.x5 = 42; s.fault = fault;
+    for (unsigned i = 0; i < 16; ++i) s.memory[16+i] = i + 1;
+    try { run(s); if (fault >= 0) return 1; }
+    catch (int error) { if (error != 1 || fault < 0 || s.accesses != unsigned(fault + 1)) return 2; }
+    if (s.x1 != 16 || s.x2 != 48 || s.x4 != 2) return 3;
+    for (unsigned i = 0; i < 16; ++i) {
+      if (s.memory[32+i] != (fault == -1 || fault == 2 ? i + 1 : 0)) return 4;
+      if (s.memory[80+i] != (fault == -1 ? i + 1 : 0)) return 5;
+    }
+  }
+}
+)");
+  const auto include = fs::path(tools.include).parent_path().parent_path().parent_path() / "include";
+  cli_fixture::RunChecked({"ccache", tools.compiler, "-std=c++20", "-I", include.string(),
+                           "-c", "wide.cc", "-o", "wide.o"});
+  cli_fixture::RunChecked({tools.compiler, "wide.o", "-o", "wide"});
+  cli_fixture::RunChecked({"./wide"});
+}
+
 void ReadingControl(const Tools& tools, bool big) {
   const auto program =
       Function("register_local", "adr x9,open_base\nadd x0,sp,#16\nblr x9\nret") +
@@ -1800,6 +1893,7 @@ int main(int argc, char** argv) try {
   cli_fixture::Workspace workspace;
   for (bool big : {false, true}) {
     SealedReads(tools, big);
+    VectorBases(tools, big);
     ReadingControl(tools, big);
     CallbackArguments(tools, big);
     RegisterJumps(tools, big);

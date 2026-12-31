@@ -264,7 +264,7 @@ struct ReadingRecord {
   unsigned reg;
   AddressMembers members;
 };
-using ReadingStrides = std::array<std::uint32_t, 4>;  // register masks by log2 byte stride
+using ReadingStrides = std::array<std::uint32_t, 5>;  // log2 byte stride, through 128-bit transfers
 // Local normal-path observations from one decode, never a callable contract.
 struct ReadingAddresses {
   AddressInputs bases{};
