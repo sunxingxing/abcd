@@ -219,6 +219,16 @@ class NativeBackend final : public Backend {
       DefineFunction(*source, index);
       evidence.conditional_body.emplace(observed_, std::move(source->text), false, unverified, inferred_ranges_);
     } else if (!local.reading.empty()) {
+      // Compose assumptions only within this decode. The original evidence
+      // may refer to different instruction boundaries and renderer spans.
+      if (description_.module && unbound_.empty() && index < image_.functions.size()) {
+        ProjectTerminalImport(*description_.module, image_.functions[index].code.size(), local);
+        if (local.conditional_body) {
+          local.conditional_body->extensions = observed_;
+          evidence.conditional_body = std::move(local.conditional_body);
+          return;
+        }
+      }
       const auto& summary = local.summary;
       const bool fragment = summary.reading_omits_handlers || summary.reading_environment_boundary ||
           summary.incomplete_continuation || local.reading_window || !local.reading_jumps.empty() ||

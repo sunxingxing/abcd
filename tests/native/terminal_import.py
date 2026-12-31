@@ -11,7 +11,7 @@ import tempfile
 
 
 def check(cli, clang, linker, root, symbol, *, provider="libc.so", version="LIBC",
-          weak=False, branch=False, resume=False, expect=False):
+          weak=False, branch=False, resume=False, bti=False, expect=False):
     def run(*args):
         subprocess.run(args, cwd=root, check=True)
 
@@ -35,6 +35,7 @@ def check(cli, clang, linker, root, symbol, *, provider="libc.so", version="LIBC
         .type action,%function
         {'.weak ' + symbol if weak else ''}
     action:
+        {'.inst 0xd503245f' if bti else ''}
         {'cbnz w0,1f; ret; 1:' if branch else ''}
         bl {symbol}
         {'brk #1' if resume else ''}
@@ -49,13 +50,18 @@ def check(cli, clang, linker, root, symbol, *, provider="libc.so", version="LIBC
     assert "source" not in row
     conditional = row.get("conditional_reading", {})
     assert ("requires_no_normal_return" in conditional) == expect, row
+    if bti:
+        assert conditional.get("observed_extensions"), row
+        assert row["refused"] == "requires_bti", row
+        assert conditional["fragment"] != expect, row
     if not expect:
         return
-    offset = 8 if branch else 0
-    assert row["refused"] == "fallthrough_outside"
-    assert row["reading"]["incomplete_before"] == offset + 4
-    original = (output / row["reading"]["path"]).read_text()
-    assert "incomplete_before" in original
+    offset = (8 if branch else 0) + (4 if bti else 0)
+    if not bti:
+        assert row["refused"] == "fallthrough_outside"
+        assert row["reading"]["incomplete_before"] == offset + 4
+        original = (output / row["reading"]["path"]).read_text()
+        assert "incomplete_before" in original
     assert not conditional["fragment"] and not conditional["executable"]
     assert conditional["requires_no_normal_return"] == dict(byte_offset=offset, binding_verified=False)
     text = (output / conditional["path"]).read_text()
@@ -68,6 +74,9 @@ if __name__ == "__main__":
     for name, options in [
         ("abort", dict(expect=True)),
         ("__stack_chk_fail", dict(branch=True, expect=True)),
+        ("abort", dict(bti=True, expect=True)),
+        ("__stack_chk_fail", dict(bti=True, branch=True, expect=True)),
+        ("abort", dict(bti=True, weak=True)),
         ("exit", dict(branch=True, expect=True)),
         ("abort", dict(provider="other.so")),
         ("abort", dict(version="OTHER")),
