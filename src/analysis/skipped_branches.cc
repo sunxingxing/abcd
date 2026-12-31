@@ -257,7 +257,126 @@ std::vector<EntrySplit> FindEntrySplits(const abc::MethodBody& body) {
   return splits;
 }
 
+// Two conditional entries can share a latch containing DEFINEFUNC. Keep
+// its original site and route the incoming edges through one JEQZ instead
+// of copying a closure with its site-owned capture and source evidence.
+struct ClosureLoop {
+  std::size_t entry, header, back;
+  std::optional<std::size_t> initial;
+};
+
+std::optional<ClosureLoop> FindClosureLoop(const abc::MethodBody& body) {
+  const auto& code = body.instructions;
+  if (!body.tries.empty() || !body.handlers.empty() || code.size() < 8) return {};
+  const auto terminal = abc::GetControlTransfer(code.back().decoded.opcode);
+  if (terminal != abc::ControlTransfer::kJump && terminal != abc::ControlTransfer::kReturn &&
+      terminal != abc::ControlTransfer::kThrow) return {};
+  const auto end = std::uint64_t(code.back().offset.value) + code.back().decoded.size;
+  if (end + 15 > UINT32_MAX) return {};
+  std::optional<std::size_t> closure, previous, barrier;
+  for (std::size_t i = 0; i < code.size(); ++i) {
+    const auto& op = code[i];
+    if (HasCoroutine(op) || op.decoded.opcode == Op::kDEBUGGER) return {};
+    if (op.branch_target) previous = i;
+    if (op.decoded.opcode == Op::kDEFINEFUNC_IMM8_ID16_IMM8) {
+      closure = i;
+      barrier = previous;
+    }
+  }
+  if (!closure || !barrier) return {};
+  auto back = *closure + 1;
+  while (back < code.size() && !code[back].branch_target) ++back;
+  if (back == code.size()) return {};
+  const auto lookup = [&](abc::CodeOffset pc) {
+    const auto it = std::ranges::lower_bound(code, pc, {}, &abc::BodyInstruction::offset);
+    return it == code.end() || it->offset != pc ? code.size() : std::size_t(it - code.begin());
+  };
+  // At most one pair is considered. The second entry targets the same
+  // straight-line suffix as the first and stays inside the loop.
+  std::optional<std::size_t> inner;
+  for (auto i = *barrier + 1; i-- > 0;) {
+    const auto& test = code[i];
+    if (!test.decoded.conditional || !test.branch_target ||
+        *test.branch_target <= code[*barrier].offset || *test.branch_target > code[*closure].offset) continue;
+    if (!inner) { inner = i; continue; }
+    if (test.decoded.opcode != Op::kJEQZ_IMM16 || code[*inner].branch_target != test.branch_target ||
+        end + 7 - test.offset.value > INT16_MAX) return {};
+    const auto first = lookup(*test.branch_target);
+    if (first == code.size() || code[first].decoded.accumulator_read || !code[first].decoded.accumulator_write)
+      return {};
+    auto header = lookup(*code[back].branch_target);
+    std::optional<std::size_t> initial;
+    if (code[back].decoded.opcode == Op::kJMP_IMM16) {
+      // The untaken arm consists solely of a register reload and a
+      // jump. The header unconditionally kills that reload.
+      if (header != i + 3 || header >= *inner || code[i + 1].decoded.opcode != Op::kLDA_V8 ||
+          code[i + 2].decoded.opcode != Op::kJMP_IMM8 || code[i + 2].branch_target != code[header].offset)
+        return {};
+    } else {
+      // A lowered integer dispatch retains the original load and store
+      // before each long jump. Bypass only its dead reload and jump.
+      const auto landing = [&](std::size_t index) {
+        if (code[index].decoded.opcode != Op::kJMP_IMM32 || !code[index].branch_target) return code.size();
+        const auto load = lookup(*code[index].branch_target);
+        if (load + 1 >= code.size() || code[load].decoded.opcode != Op::kLDA_V8 ||
+            !code[load + 1].branch_target || code[load + 1].decoded.conditional) return code.size();
+        return lookup(*code[load + 1].branch_target);
+      };
+      header = landing(back);
+      if (header != i + 6 || header >= *inner || code[i + 1].decoded.opcode != Op::kLDA_V8 ||
+          code[i + 2].decoded.opcode != Op::kSTA_V8 || landing(i + 3) != header) return {};
+      initial = i + 3;
+    }
+    if (!code[header].decoded.accumulator_write || code[header].decoded.accumulator_read) return {};
+    return ClosureLoop{i, header, back, initial};
+  }
+  return {};
+}
+
+void ApplyClosureLoop(abc::MethodBody& body, ClosureLoop loop) {
+  auto& code = body.instructions;
+  const auto end = code.back().offset.value + code.back().decoded.size;
+  auto& entry = code[loop.entry];
+  auto test = entry;
+  const auto retarget = [](abc::BodyInstruction& op, abc::CodeOffset target) {
+    const auto delta = std::int64_t(target.value) - op.offset.value;
+    op.branch_target = target;
+    op.decoded.branch_delta = delta;
+    op.decoded.operands[0].raw_bits = static_cast<std::uint16_t>(delta);
+  };
+  test.offset = {end + (loop.initial ? 7U : 1U)};
+  retarget(test, *entry.branch_target);
+  const auto force_header = [&](std::uint32_t pc) {
+    code.push_back({{pc}, {.opcode = Op::kLDTRUE, .size = 1, .accumulator_write = true}, {}});
+  };
+  if (loop.initial) {
+    // The taken branch preserves its false-or-zero accumulator. Give
+    // each other edge a separate true load so the test is the sole join.
+    retarget(entry, test.offset);
+    SetJump(code[*loop.initial], {end});
+    SetJump(code[loop.back], {end + 6});
+    force_header(end);
+    abc::BodyInstruction hop{{end + 1}, {}, {}};
+    SetJump(hop, test.offset);
+    code.push_back(hop);
+  } else {
+    // Forward the original predicate unchanged to the relocated test.
+    entry.decoded = code[loop.back].decoded;
+    retarget(entry, test.offset);
+    retarget(code[loop.back], {end});
+  }
+  force_header(test.offset.value - 1);
+  code.push_back(test);
+  abc::BodyInstruction jump{{test.offset.value + test.decoded.size}, {}, {}};
+  SetJump(jump, code[loop.header].offset);
+  code.push_back(jump);
+}
+
 void ApplyEntrySplits(abc::MethodBody& body, std::span<const EntrySplit> splits) {
+  if (splits.empty()) {
+    if (const auto loop = FindClosureLoop(body)) ApplyClosureLoop(body, *loop);
+    return;
+  }
   auto& code = body.instructions;
   for (const auto& [entry, first, last, reload, start] : splits) {
     auto& branch = code[entry];
@@ -409,7 +528,7 @@ std::optional<abc::MethodBody> CopyWithSkippedBranches(
   }
   const auto ranges = FindSkippedRanges(body);
   const auto splits = FindEntrySplits(body);
-  if (ranges.empty() && splits.empty()) return std::nullopt;
+  if (ranges.empty() && splits.empty() && !FindClosureLoop(body)) return std::nullopt;
   auto copy = body;
   ApplySkippedRanges(copy, ranges);
   if (ranges.empty()) ApplyEntrySplits(copy, splits);
