@@ -404,8 +404,8 @@ dispatch:
   br x7
 done: ret
 anchor: nop
-  ret
-  ret
+  add x0,x0,#1
+  b tail
 second:
   cmp w3,#3
   b.hi done
@@ -414,6 +414,9 @@ second:
   adr x9,anchor
   add x9,x9,w4,sxth #2
   br x9
+tail:
+  cbz x0,done
+  br x11
 .size dispatch,.-dispatch
 )";
   RunChecked({"ccache", clang, big ? "--target=aarch64_be-linux-gnu" : "--target=aarch64-linux-gnu",
@@ -425,7 +428,8 @@ second:
   const auto& stop = row.at("entry_region").at("transfers").at(0);
   const auto& target = stop.at("relative_target");
   Require(!row.contains("source") && !stop.contains("target_va") &&
-          target.contains("table") == available && manifest.contains("relative_jump_tables") == available,
+          target.contains("table") == available && manifest.contains("relative_jump_tables") == available &&
+          row.contains("relative_continuation") == available,
           target.dump());
   if (!available) return;
   const auto& table = manifest.at("relative_jump_tables").at(target.at("table").get<unsigned>());
@@ -439,7 +443,23 @@ second:
   const auto& lookup = table.at("jump_lookup");
   Require(!lookup.at("executes_transfer") && lookup.at("miss") == "unknown" &&
           lookup.at("sources") == 2 && lookup.at("site_entry") == "relative_jump_table_0_at", lookup.dump());
+  const auto& region = row.at("relative_continuation");
+  Require(!region.at("exhaustive") && region.at("offsets") == Json::array({28,36,40}) &&
+          region.at("instructions") == 4 && region.at("stops") == Json::array({76}), region.dump());
   std::ofstream("lookup.cc") << Read("out/" + lookup.at("path").get<string>())
+      << R"(
+using u64 = unsigned long long;
+struct State {
+  u64 x0, x30;
+  u64 jump_return(u64 target) { return target; }
+  u64 incomplete_before(u64 offset) { return offset; }
+};
+u64 resume(State& s, u64 jump_offset, u64 bias, u64 address, unsigned& reads) {
+  auto read_register = [&](unsigned reg) {
+    ++reads;
+    return reg == (jump_offset == 24 ? 7 : 9) ? address : 0ull;
+  };
+)" << Read("out/" + region.at("path").get<string>()) << "}\n"
       << "\nint main(){ constexpr auto pc=" << start << R"(ull, bias=0x410000ull;
   const auto lookup = [](auto value, auto upper) { return relative_jump_table_0(value,bias,upper); };
   const auto hit = lookup(pc+bias+28,0);
@@ -449,12 +469,57 @@ second:
      relative_jump_table_0_at(0,68,bias,read).byte_offset!=40 ||
      relative_jump_table_0_at(1,68,bias,read).known ||
      relative_jump_table_0_at(0,64,bias,read).known || reads!=2)return 1;
+  State s{0,1234};
+  if(resume(s,64,bias,pc+bias+36,reads)!=64 || reads!=2 ||
+     resume(s,24,bias,pc+bias+40,reads)!=24 ||
+     resume(s,68,bias,pc+bias+32,reads)!=68 || s.x0 || reads!=4)return 2;
+  if(resume(s,68,bias,pc+bias+40,reads)!=1234 || s.x0 ||
+     resume(s,24,bias,pc+bias+36,reads)!=76 || s.x0!=1 ||
+     resume(s,68,bias,pc+bias+40,reads)!=76 || s.x0!=1 ||
+     resume(s,24,bias,pc+bias+28,reads)!=1234 || reads!=8)return 3;
   return !hit.known || hit.function || hit.byte_offset!=28 || lookup(pc+bias+36,0).known ||
          !lookup(pc+bias+36,1).known || lookup(pc+bias+32,3).known || lookup(0,3).known;
 })";
   RunChecked({"ccache", clang, "-std=c++20", "-c", "lookup.cc"});
   RunChecked({clang, "lookup.o", "-o", "lookup"});
   RunChecked({"./lookup"});
+}
+
+// Every landing shares the remaining suffix. Replaying discovery per slot
+// would expand this linear function into a quadratic number of statements.
+void SharedSuffix(const string& cli, const string& clang, const string& linker, unsigned count) {
+  cli_fixture::Workspace workspace;
+  std::ofstream assembly("suffix.s");
+  assembly << ".section .rodata\n.balign 2\noffsets:\n";
+  for (unsigned i = 0; i < count; ++i) assembly << ".hword " << i << "\n";
+  assembly << ".text\n.global dispatch\n.type dispatch,%function\ndispatch:\n"
+           << "cmp w1,#" << count - 1 << R"(
+  b.hi end
+  adr x4,offsets
+  ldrh w5,[x4,w1,uxtw #1]
+  adr x6,first
+  add x6,x6,w5,uxtw #2
+  br x6
+first:
+  .rept )" << count << R"(
+  add x2,x2,#1
+  .endr
+end: ret
+.size dispatch,.-dispatch
+)";
+  assembly.close();
+  RunChecked({"ccache", clang, "--target=aarch64-linux-gnu", "-c", "suffix.s"});
+  RunChecked({linker, "-shared", "suffix.o", "-o", "suffix.so"});
+  RunChecked({cli, "d", "suffix.so", "-o", "out", "--json"}, 3);
+  const auto manifest = Json::parse(Read("out/manifest.json"));
+  const auto& region = manifest.at("entries").at(0).at("relative_continuation");
+  Require(region.at("instructions") == count + 1 && region.at("stops").empty() &&
+          region.at("offsets").size() == count, region.dump());
+  const auto body = Read("out/" + region.at("path").get<string>());
+  std::size_t assignments = 0;
+  for (auto pos = body.find("s.x2 ="); pos != string::npos; pos = body.find("s.x2 =", pos + 1))
+    ++assignments;
+  Require(assignments == count, "shared suffix was omitted or duplicated");
 }
 
 void RelativeCoordinates(const string& cli, const string& clang, const string& linker) {
@@ -473,6 +538,7 @@ void RelativeCoordinates(const string& cli, const string& clang, const string& l
 
 int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
+  for (unsigned count : {200, 201, 400, 800}) SharedSuffix(argv[1], argv[2], argv[3], count);
   for (bool big : {false, true}) {
     RelativeTable(argv[1], argv[2], argv[3], big, ".rodata", true);
     RelativeTable(argv[1], argv[2], argv[3], big, ".data", false);

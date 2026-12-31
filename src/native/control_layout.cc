@@ -1633,6 +1633,7 @@ void PlanValueReuse(ControlLayout& layout, std::span<const Point> graph, const R
 }
 
 PredicateCursor::FlagInputs PredicateCursor::Inputs(std::size_t site) {
+  if (!function.layout.jump_entries.empty()) return {};
   const auto& graph = function.graph;
   if (site >= graph.size() || !graph[site].operation) return {};
   const auto op = graph[site].operation->op;

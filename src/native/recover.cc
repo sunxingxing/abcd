@@ -552,16 +552,10 @@ std::vector<artifact::Function> DiscoverFunctions(
   return functions;
 }
 
-std::optional<Failure> DecodeFlow(
-    artifact::Bytes code, const Decoder& decode, Flow& flow, CodeBase base,
+std::optional<Failure> detail::PrepareFlow(
+    artifact::Bytes code, Flow& flow,
     std::span<const artifact::DirectCallFixup> fixups,
-    std::span<const artifact::DataRange> embedded_data, ReadingLimits* limits,
-    ExitProof exit_proof) {
-  if (limits) {
-    if (limits->stops) limits->stops->clear();
-    limits->first.reset();
-    limits->resume_outside = limits->verified = false;
-  }
+    std::span<const artifact::DataRange> embedded_data) {
   if (code.empty() || code.size() % 4)
     return Failure{0, "instruction_extent", artifact::Stage::kControl};
   auto& graph = flow.graph;
@@ -593,6 +587,20 @@ std::optional<Failure> DecodeFlow(
     graph[fixup.offset / 4].fixup =
         fixup.tail ? Point::Fixup::kTail : Point::Fixup::kCall;
   }
+  return {};
+}
+
+std::optional<Failure> DecodeFlow(
+    artifact::Bytes code, const Decoder& decode, Flow& flow, CodeBase base,
+    std::span<const artifact::DirectCallFixup> fixups,
+    std::span<const artifact::DataRange> embedded_data, ReadingLimits* limits,
+    ExitProof exit_proof) {
+  if (limits) {
+    if (limits->stops) limits->stops->clear();
+    limits->first.reset();
+    limits->resume_outside = limits->verified = false;
+  }
+  if (auto failure = detail::PrepareFlow(code, flow, fixups, embedded_data)) return failure;
   const auto failure = detail::ExtendFlow(code, decode, flow, base, 0, nullptr, limits);
   if (limits && limits->first) {
     limits->verified = !failure;

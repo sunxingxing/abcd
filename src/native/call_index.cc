@@ -1331,6 +1331,62 @@ void CallIndex::ReadWindow(std::size_t index, artifact::RecoveryEvidence& eviden
   if (evidence.reading.empty()) evidence.reading_window.reset();
 }
 
+std::optional<artifact::JumpRegion> CallIndex::RecoverJumpRegion(
+    std::size_t index, std::span<const std::size_t> offsets) const {
+  const auto code = EntryBytes(index);
+  if (code.empty() || offsets.empty() || !functions_[index].refusal.empty()) return {};
+  Flow flow;
+  if (detail::PrepareFlow(code, flow, {}, functions_[index].embedded_data)) return {};
+  const auto valid = [&](std::size_t at) {
+    return at < code.size() && !(at % 4) && !flow.graph[at / 4].overlaps_data;
+  };
+  // Stop before an unmodelled effect or a transfer outside the local graph.
+  // Neither arm of an unverified conditional is committed.
+  const Decoder bounded = [&](std::uint32_t word, std::size_t at) -> Decoded {
+    auto decoded = target_.decode(word, at);
+    const auto* op = std::get_if<Operation>(&decoded);
+    if (!op || op->op == Op::kCall || op->op == Op::kSupervisorCall ||
+        op->register_target || op->TransformsLink() || op->UnknownStorageEffect())
+      return Operation{Op::kRegionExit};
+    const auto path = LocalPath(op->op);
+    if ((path == ir::NormalPath::kTerminal && !op->PlainReturn()) ||
+        (ir::HasNext(path) && !valid(at + 4))) return Operation{Op::kRegionExit};
+    if (ir::HasTaken(path)) {
+      const auto destination = detail::RelativeTarget(at, op->displacement);
+      if (!destination || !valid(*destination)) return Operation{Op::kRegionExit};
+    }
+    return decoded;
+  };
+  const CodeBase base = model_ == AddressModel::kFixed
+      ? CodeBase{std::get<artifact::VirtualAddress>(functions_[index].start)}
+      : CodeBase{FunctionBase{index}};
+  ControlLayout layout;
+  layout.points.resize(flow.graph.size());
+  layout.jump_entries = offsets;
+  std::size_t previous = 0;
+  for (auto at : offsets) {
+    if (at < previous || !valid(at)) return {};
+    previous = at + 4;
+    layout.points[at / 4].label = true;
+    if (!flow.graph[at / 4].operation &&
+        detail::ExtendFlow(code, bounded, flow, base, at / 4, nullptr)) return {};
+  }
+  if (!flow.calls.empty() || flow.has_register_jumps) return {};
+  std::vector<std::size_t> stops;
+  for (std::size_t i = 0; i < flow.graph.size(); ++i) {
+    const auto& point = flow.graph[i];
+    if (!point.operation) continue;
+    if (point.operation->op == Op::kRegionExit) stops.push_back(i * 4);
+    if (ir::HasTaken(LocalPath(point.operation->op)) && point.target != i + 1)
+      layout.points[point.target].label = true;
+  }
+  if (stops.size() == flow.instructions) return {};
+  auto result = target_.render({flow.graph, layout, flow.instructions, target_.data_order});
+  auto* source = std::get_if<Source>(&result);
+  if (!source) return {};
+  return artifact::JumpRegion{std::move(source->text), flow.instructions - stops.size(), std::move(stops)};
+}
+
 std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) const {
   const auto code = EntryBytes(index);
   if (code.empty()) return {};

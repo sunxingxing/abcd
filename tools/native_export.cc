@@ -206,6 +206,28 @@ struct JumpSource {
   bool stops_or_faults_only;
 };
 
+struct LocalJumps {
+  std::set<std::size_t> offsets;
+  std::map<std::size_t, std::size_t> site_tables;
+
+  std::string Guard(std::size_t function) const {
+    const auto id = std::to_string(function) + "ull";
+    std::string text =
+        "// Continue from an actual entry stop with the same physical state.\n"
+        "  const auto landing_offset = [&]() -> unsigned long long {\n"
+        "    switch (jump_offset) {\n";
+    for (const auto& [site, table] : site_tables) {
+      text += "      case " + std::to_string(site) + "ull: {\n"
+              "        const auto target = relative_jump_table_" + std::to_string(table) +
+              "_at(" + id + ", jump_offset, bias, read_register);\n"
+              "        if (target.known && target.function == " + id + ") return target.byte_offset;\n"
+              "        break;\n"
+              "      }\n";
+    }
+    return text + "    }\n    return ~0ull;\n  }();\n";
+  }
+};
+
 // One address may occur in multiple slots. Its lowest index suffices
 // for the site's inclusive upper bound. Never read the table a second
 // time or infer a tail call from an exact physical entry.
@@ -219,6 +241,22 @@ class JumpLandings {
     return location.has_value();
   }
   bool Empty() const { return first_.empty(); }
+
+  void CollectLocal(std::size_t table, std::span<const JumpSource> sites,
+                    std::map<std::size_t, LocalJumps>& local) const {
+    std::map<std::size_t, std::uint64_t> upper;
+    for (const auto& site : sites)
+      upper[site.function] = std::max(upper[site.function], site.upper);
+    for (const auto& [address, landing] : first_) {
+      if (!landing.location) continue;
+      const auto& [function, offset] = *landing.location;
+      const auto it = upper.find(function);
+      if (it != upper.end() && landing.first <= it->second)
+        local[function].offsets.insert(offset);
+    }
+    for (const auto& site : sites)
+      local[site.function].site_tables.emplace(site.offset, table);
+  }
 
   // Source sites are in function and byte-offset order. Share one target
   // lookup across all sites, with no edge expansion and no guest calls.
@@ -3407,6 +3445,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         };
         // A file offset table never supplies a callable pointer. Resolve
         // physical locations with the same guarded lookup as pointer tables.
+        std::map<std::size_t, LocalJumps> local_jumps;
         auto relative_groups = Json::array();
         for (std::size_t id = 0; id < relative_tables.size(); ++id) {
           const auto& [view, sites] = relative_tables[id];
@@ -3429,12 +3468,25 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           if (!source.empty()) {
             const auto path = name + ".inc";
             source += JumpLandings::SiteLookup(name, sites);
+            landings.CollectLocal(id, sites, local_jumps);
             if (!Write(*output / path, source)) return fail("write_relative_jump_table");
             table["jump_lookup"] = {{"path", path}, {"miss", "unknown"},
                                     {"site_entry", name + "_at"}, {"sources", sites.size()},
                                     {"input", "loaded_target"}, {"executes_transfer", false}};
           }
           relative_groups.push_back(std::move(table));
+        }
+        for (const auto& [function, jumps] : local_jumps) {
+          if (jumps.offsets.empty()) continue;
+          const std::vector<std::size_t> offsets(jumps.offsets.begin(), jumps.offsets.end());
+          auto region = backend.RecoverJumpRegion(function, offsets);
+          if (!region) continue;
+          const auto path = "function_" + std::to_string(function) + ".jump.inc";
+          if (!Write(*output / path, jumps.Guard(function) + region->text))
+            return fail("write_relative_continuation");
+          entries.at(function)["relative_continuation"] = {
+              {"path", path}, {"offsets", offsets}, {"instructions", region->instructions},
+              {"stops", region->stops}, {"exhaustive", false}};
         }
         // Function IDs are now available. Reuse callback observations,
         // including negative lookups. Never publish them as proven calls.

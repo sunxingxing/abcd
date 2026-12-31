@@ -249,6 +249,9 @@ std::optional<Failure> DecodeFlow(
     ReadingLimits* limits = nullptr, ExitProof exit_proof = ExitProof::kLocal);
 
 namespace detail {
+std::optional<Failure> PrepareFlow(artifact::Bytes code, Flow& flow,
+    std::span<const artifact::DirectCallFixup> fixups,
+    std::span<const artifact::DataRange> embedded_data);
 void ProveMappingReturns(const Flow& flow, const RegisterRoles& roles, unsigned status_register,
                        std::span<artifact::MappingRequest> requests);
 template <class Projection>
@@ -1411,6 +1414,8 @@ class CallIndex {
       std::size_t index, std::span<const std::size_t> available = {},
       std::optional<Failure>* refusal = nullptr) const;
   std::optional<artifact::EntryRegion> RecoverEntry(std::size_t index) const;
+  std::optional<artifact::JumpRegion> RecoverJumpRegion(
+      std::size_t index, std::span<const std::size_t> offsets) const;
   std::optional<artifact::OpenTailLeaf> RecoverOpenLeaf(std::size_t index) const;
   std::optional<artifact::GuardedDispatch> RecoverDispatch(
       std::size_t index, std::span<const std::size_t> candidates,

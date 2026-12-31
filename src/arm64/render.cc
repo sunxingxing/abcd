@@ -3824,6 +3824,7 @@ native::Result Render(const native::StructuredFunction& function) {
   // including when an early return rejects the new layout.
   if (open) *open = native::OpenLowering{open->code};
   PairLoads pairs;
+  if (!plan.jump_entries.empty()) pairs.jump_end = graph.size();
   auto packed_words = std::span(plan.packed_words);
   const auto& layout = plan.points;
   const bool transformed_read = plan.load_result && plan.scalars.read_transform_bits;
@@ -4378,6 +4379,12 @@ native::Result Render(const native::StructuredFunction& function) {
   bool consumed_close = false;
   auto uses = plan.address_uses;
   std::size_t range = 0, end = plan.ranges.empty() ? graph.size() : 0;
+  if (!plan.jump_entries.empty()) {
+    emit("  switch (landing_offset) {\n");
+    for (auto at : plan.jump_entries)
+      emit("    case " + to_string(at) + "ull: goto block_" + to_string(at / 4) + ";\n");
+    emit("    default: return s.incomplete_before(jump_offset);\n  }\n");
+  }
   for (std::size_t i = 0;; ++i) {
     while (i == end) {
       if (range == plan.ranges.size()) {
@@ -5327,6 +5334,10 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.op == Op::kReturn) {
+      if (!plan.jump_entries.empty()) {
+        emit("  return s.jump_return(" + Reg(o.left, 64) + ");\n");
+        continue;
+      }
       if (open) state_checks.Record(i);
       if (state_view && !open && o.left != kRegisters.link) {
         emit("  return_to(" + Reg(o.left, 64) + ", s);\n");

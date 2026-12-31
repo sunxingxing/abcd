@@ -716,6 +716,12 @@ struct EntryRegion {
   };
   StopStatement stop_statement{};
 };
+// Physical state at a local jump destination, without callable-entry facts.
+struct JumpRegion {
+  std::string text;
+  std::size_t instructions;
+  std::vector<std::size_t> stops;
+};
 struct Description {
   std::string_view format, machine, coverage, profile;
   unsigned bits, type;
@@ -1366,6 +1372,8 @@ class Backend {
   virtual std::optional<CheckedSource> RenderDispatchReturn(
       std::size_t, GuardedDispatch&&) const { return {}; }
   virtual std::optional<EntryRegion> RecoverEntry(std::size_t index) const = 0;
+  virtual std::optional<JumpRegion> RecoverJumpRegion(
+      std::size_t, std::span<const std::size_t>) const { return {}; }
   // Independent physical state proof for an exact tail destination. The
   // ordinary ABI projection may omit observable register writes.
   virtual std::optional<OpenTailLeaf> RecoverOpenLeaf(std::size_t) const { return {}; }

@@ -704,6 +704,7 @@ struct PackedWord {
 std::vector<PackedWord> PlanPackedWords(std::span<const Point> graph);
 
 struct ControlLayout {
+  std::span<const std::size_t> jump_entries{};
   std::vector<PackedWord> packed_words;
   std::span<const artifact::ReadingCall> reading_calls{};
   ReadingOrigins* reading_origins = nullptr;
