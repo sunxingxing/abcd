@@ -47,6 +47,7 @@ struct ProtectedBody {
   std::uint32_t start;
   std::vector<std::uint8_t> recovery;
 };
+enum class ForwardObject { kAbsent, kData, kEscape };
 enum class Access { kNone, kGuarded, kRead, kWrite };
 void AccessCode(std::vector<std::uint8_t>& code, Access access, std::uint8_t depth = 0) {
   if (access == Access::kNone) return;
@@ -79,7 +80,7 @@ struct Fixture {
       SourceContract contract = SourceContract::kLanguageSourceV1,
       Access default_capture = Access::kNone, bool local_environment = false,
       bool signature_default = false, bool signature_local = false,
-      std::optional<ProtectedBody> protected_body = {}) {
+      std::optional<ProtectedBody> protected_body = {}, ForwardObject object = ForwardObject::kAbsent) {
     const bool entry = default_capture != Access::kNone;
     std::vector<std::uint8_t> bytes(kCode);
     const auto word = [&](std::size_t at, std::uint32_t value) {
@@ -90,6 +91,25 @@ struct Fixture {
     CreationCode(parent, 0);
     parent.insert(parent.end(), {Op(abc::Opcode::kDEBUGGER), Op(abc::Opcode::kLDUNDEFINED),
         Op(abc::Opcode::kSTLEXVAR_IMM4_IMM4), 0, Op(abc::Opcode::kRETURNUNDEFINED)});
+    if (object != ForwardObject::kAbsent) {
+      // A primitive data literal at slot 2 and a property name at slot 3.
+      constexpr std::uint32_t literal = 400, key = 440;
+      word(kPool + 8, literal); word(kPool + 12, key);
+      word(literal, 4);
+      bytes[literal + 4] = static_cast<std::uint8_t>(abc::LiteralTag::kString);
+      word(literal + 5, key);
+      bytes[literal + 9] = static_cast<std::uint8_t>(abc::LiteralTag::kNull);
+      bytes[key] = 3; bytes[key + 1] = 'v';
+      using O = abc::Opcode;
+      parent = {Op(O::kNEWLEXENV_IMM8), 1};
+      CreationCode(parent, 0);
+      parent.insert(parent.end(), {Op(O::kSTA_V8), 5,
+          Op(O::kCREATEOBJECTWITHBUFFER_IMM8_ID16), 0, 2, 0, Op(O::kSTA_V8), 0,
+          Op(O::kLDA_V8), std::uint8_t(object == ForwardObject::kEscape ? 5 : 4),
+          Op(O::kDEFINEPROPERTYBYNAME_IMM8_ID16_V8), 1, 3, 0, 0,
+          Op(O::kLDA_V8), 4, Op(O::kCALLARG1_IMM8_V8), 2, 0,
+          Op(O::kLDUNDEFINED), Op(O::kSTLEXVAR_IMM4_IMM4), 0, Op(O::kRETURNUNDEFINED)});
+    }
     std::vector<std::uint8_t> middle;
     if (local_environment) middle.insert(middle.end(), {Op(abc::Opcode::kNEWLEXENV_IMM8), 1});
     constexpr std::uint8_t kFirstParameter = 4;
@@ -121,7 +141,7 @@ struct Fixture {
     // the lexical access (which Round B will project as an extra throw point).
     if (caught) leaf.insert(leaf.end(), {Op(abc::Opcode::kLDA_V8), 1, Op(abc::Opcode::kCALLARG0_IMM8), 0});
     leaf.push_back(Op(abc::Opcode::kRETURNUNDEFINED));
-    const abc::CodeInfo codes[]{Append(bytes, parent, false),
+    const abc::CodeInfo codes[]{Append(bytes, parent, false, object == ForwardObject::kAbsent ? 0 : 2),
         protected_body ? Append(bytes, protected_body->code, true, 0, protected_body->start, protected_body->recovery)
                        : Append(bytes, middle, false, (entry||signature_default) ? 1 : 0), Append(bytes, leaf, caught)};
     const auto fd = mkstemp(path); test::Check(fd >= 0);
@@ -129,7 +149,7 @@ struct Fixture {
     file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
     header.kind = abc::AbcKind::kDynamic; header.layout = abc::DynamicLayout{};
     header.profile = abc::ProfileId::kDynamic1206; header.version = {12, 0, 6, 0}; header.file_size = bytes.size();
-    index.regions.push_back({kParent, static_cast<std::uint32_t>(bytes.size()), {}, {2, kPool}, {}, {}});
+    index.regions.push_back({kParent, static_cast<std::uint32_t>(bytes.size()), {}, {object == ForwardObject::kAbsent ? 2U : 4U, kPool}, {}, {}});
     const std::uint32_t offsets[]{kParent, kMiddle, kChild};
     for (unsigned i = 0; i < 3; ++i) {
       abc::MethodInfo method{}; method.offset = {offsets[i]}; method.owner_offset = {128}; method.code = codes[i];
@@ -482,6 +502,21 @@ void PrivateClosurePrefix() {
 }
 }  // namespace
 int main() {
+  // Only the grandchild reads the cell. Discovery has no obligation for
+  // the middle function until its child has forwarded the request.
+  for (const auto object : {ForwardObject::kData, ForwardObject::kEscape}) {
+    Fixture fixture(Access::kNone, Access::kRead, true, 1, kSourceContract, Access::kNone,
+        false, false, false, {}, object);
+    auto family = ReadFunctionFamily(*fixture.file, fixture.header, fixture.index,
+        *fixture.lookup, *fixture.roles, *fixture.sites, {0}, fixture.identity);
+    if (object == ForwardObject::kData) {
+      const auto& members = std::get<FileFamily>(family).members;
+      test::Check(members.size() == 3 && members.front().function.Normal().module_capture_prefix);
+    } else {
+      const auto& error = std::get<FamilyFileFailure>(family);
+      test::Check(std::holds_alternative<CaptureCellFailure>(error.cause));
+    }
+  }
   PrivateClosurePrefix();
   RetireNormalInputs();
   std::pair<std::uint64_t, std::size_t> previous_partition{};
