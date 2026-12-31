@@ -15,6 +15,69 @@
 #include <tuple>
 
 namespace abcd::source {
+std::vector<bool> PrivatePhaseReads(const analysis::ExceptionFlow& flow, const analysis::ExceptionSsa& ssa) {
+  using namespace analysis;
+  std::vector<bool> result(flow.instructions.size());
+  std::vector<std::optional<ExceptionNodeId>> before(flow.instructions.size());
+  for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) {
+    const auto& node = flow.nodes[n];
+    if (node.phase == ExceptionPhase::kBefore) before[node.instruction.value] = ExceptionNodeId{n};
+  }
+  // A getter can call arbitrary code. Before any publication it cannot
+  // observe our closures via a receiver originating outside this activation
+  // or an empty default. Check every incoming arm, including exceptional
+  // joins, and never treat a catch accumulator as the instruction's commit.
+  const auto external = [](const SemanticOperation& op) {
+    if (const auto* global = std::get_if<GlobalAccess>(&op))
+      return global->operation == GlobalOp::kReadName || global->operation == GlobalOp::kReadVar;
+    return std::holds_alternative<GlobalObjectLoad>(op) || std::holds_alternative<EmptyObjectCreation>(op);
+  };
+  std::vector<bool> seen(ssa.Values().size());
+  std::vector<SsaValueId> pending;
+  const auto receiver = [&](ExceptionNodeId site) {
+    const auto reads = ssa.Reads(site);
+    if (reads.size() != 1) return false;
+    pending.push_back(reads.front().value);
+    while (!pending.empty()) {
+      const auto id = pending.back();
+      pending.pop_back();
+      if (seen[id.value]) continue;
+      seen[id.value] = true;
+      const auto& value = ssa.Values()[id.value];
+      if (std::holds_alternative<MethodEntry>(value.origin)) continue;
+      if (std::holds_alternative<PhiValue>(value.origin)) {
+        const auto inputs = ssa.Inputs(id);
+        if (inputs.empty()) return false;
+        for (const auto& arm : inputs) pending.push_back(arm.value);
+        continue;
+      }
+      const auto* source = std::get_if<InstructionValue>(&value.origin);
+      if (!source) return false;
+      const auto& origin = flow.nodes[source->instruction.value];
+      if (origin.phase != ExceptionPhase::kCommit) return false;
+      const auto index = origin.instruction.value;
+      const auto& producer = flow.instructions[index].operation;
+      if (external(producer)) continue;
+      const auto* move = std::get_if<ScalarAssignment>(&producer);
+      if (!move || !std::holds_alternative<ScalarValue>(move->expression) || !before[index]) return false;
+      const auto sources = ssa.Reads(*before[index]);
+      if (sources.size() != 1) return false;
+      pending.push_back(sources.front().value);
+    }
+    return true;
+  };
+  for (std::size_t i = 0; i < flow.instructions.size(); ++i) {
+    const auto& op = flow.instructions[i].operation;
+    if (external(op)) result[i] = true;
+    if (!std::holds_alternative<NamedRead>(op)) continue;
+    // Do not reuse any partial proof after a failed walk. Later reads
+    // stay observable, irrespective of physical vs execution order.
+    if (!before[i] || !receiver(*before[i])) break;
+    result[i] = true;
+  }
+  return result;
+}
+
 std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixes(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const abc::MethodLookup& lookup, const abc::MethodInfo& method,
@@ -149,6 +212,8 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
         return !high || (begin <= low && high < end);
       }
     } local_observations, module_observations;
+    const auto private_reads = input.IsModuleEntry() || locals.deferred_initializations.empty()
+        ? std::vector<bool>{} : PrivatePhaseReads(flow, source.input.ssa);
     // Ordinary cells cannot be observed before their allocation. A module
     // slot must cover every possible observation, including a callback that
     // reaches an exported closure through a module cycle.
@@ -165,7 +230,8 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
           effects.exceptional == ExceptionalCompletion::kImpossible &&
           !std::holds_alternative<ReturnOperation>(instruction.operation) &&
           !std::holds_alternative<ThrowOperation>(instruction.operation)) continue;
-      if (allocated[i]) local_observations.Add(entry);
+      if (allocated[i] && (private_reads.empty() || !private_reads[node.instruction.value]))
+        local_observations.Add(entry);
       module_observations.Add(entry);
     }
     for (const auto& candidate : locals.deferred_initializations) {

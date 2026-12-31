@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/capture_plan.h"
+#include "../../../src/source/module_capture_prefix.h"
 #include "abcd/analysis/exception_locals.h"
 #include "analysis/ssa_fixture.h"
 #include "../../../src/analysis/phased_value_import.h"
@@ -67,6 +68,41 @@ Input Make(unsigned width, bool copies, bool reset = false, bool extra = false,
   }
   throw std::runtime_error("missing creation");
 }
+void PrivateGetterInputs() {
+  using O = abc::Opcode;
+  const auto op = [](O code) { return static_cast<std::uint8_t>(code); };
+  for (bool escape : {false, true}) {
+    std::vector<std::uint8_t> code{op(O::kNEWLEXENV_IMM8), 1,
+        op(O::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 0, 0, 0, op(O::kSTA_V8), 0,
+        op(O::kLDA_V8), 2, op(O::kJEQZ_IMM8), 5};
+    if (escape) {
+      ++code.back();
+      code.insert(code.end(), {op(O::kLDA_V8), 0});
+    } else code.push_back(op(O::kCREATEEMPTYOBJECT));
+    code.insert(code.end(), {op(O::kSTA_V8), 2, op(O::kLDA_V8), 2});
+    const auto get = static_cast<std::uint32_t>(code.size());
+    code.insert(code.end(), {op(O::kLDOBJBYNAME_IMM8_ID16), 0, 1, 0,
+        op(O::kSTLEXVAR_IMM4_IMM4), 0, op(O::kRETURNUNDEFINED)});
+    const auto handler = static_cast<std::uint32_t>(code.size());
+    // This receiver is the catch payload, never the committed getter result.
+    code.insert(code.end(), {op(O::kLDOBJBYNAME_IMM8_ID16), 2, 2, 0, op(O::kRETURNUNDEFINED)});
+    auto body = test::Body(code);
+    body.tries.push_back({{get}, 4, 0, 1});
+    body.handlers.push_back({{}, {handler}, 5});
+    const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 3));
+    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 3));
+    const auto reads = PrivatePhaseReads(flow, ssa);
+    unsigned getters = 0;
+    for (unsigned i = 0; i < flow.instructions.size(); ++i) {
+      const auto& instruction = flow.instructions[i];
+      if (!std::holds_alternative<NamedRead>(instruction.operation)) continue;
+      ++getters;
+      test::Check(reads[i] == (!escape && instruction.pc.value == get));
+    }
+    test::Check(getters == 2);
+  }
+}
+
 void GuardedSlots(unsigned width, bool copies) {
   const auto input = Make(width, copies, false, false, false, true);
   const auto& flow = input.flow;
@@ -317,6 +353,7 @@ void CarriedDeclarations() {
 
 }
 int main() {
+  PrivateGetterInputs();
   CarriedDeclarations();
   for (auto n : {1U, 200U, 201U, 400U, 800U}) { Run(n, false); Run(n, true); Native(n, false); Native(n, true); }
   GuardedSlots(1, false); GuardedSlots(201, true);

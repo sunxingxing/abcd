@@ -34,6 +34,50 @@ void SnapshotDuringConstruction() {
           ScopeError::kInitialization);
   }
 }
+void PrivatePrefixCalls() {
+  using O = abc::Opcode;
+  const auto op = [](O code) { return static_cast<std::uint8_t>(code); };
+  enum class Input { kExternal, kReceiver, kConstructor, kArgument, kCallee, kCellReceiver, kPublished };
+  for (const auto input : {Input::kExternal, Input::kReceiver, Input::kConstructor,
+                           Input::kArgument, Input::kCallee, Input::kCellReceiver, Input::kPublished}) {
+    std::vector<std::uint8_t> bytes{op(O::kNEWLEXENV_IMM8), 2,
+        op(O::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 0, 0, 0, op(O::kSTA_V8), 0};
+    bytes.insert(bytes.end(), {op(O::kLDA_STR_ID16), 1, 0, op(O::kLDA_V8), 0});
+    bytes.insert(bytes.end(), {op(O::kSTLEXVAR_IMM4_IMM4), 16, op(O::kLDLEXVAR_IMM4_IMM4), 16});
+    if (input == Input::kCellReceiver) bytes.insert(bytes.end(), {op(O::kSTA_V8), 2});
+    if (input == Input::kPublished) bytes.insert(bytes.end(), {op(O::kSTLEXVAR_IMM4_IMM4), 1});
+    // An entry receiver or an empty default, with a possible closure on one arm.
+    bytes.insert(bytes.end(), {op(O::kLDA_V8), 2, op(O::kJEQZ_IMM8), 5});
+    if (input == Input::kReceiver) {
+      ++bytes.back();
+      bytes.insert(bytes.end(), {op(O::kLDA_V8), 0});
+    } else bytes.push_back(op(O::kCREATEEMPTYOBJECT));
+    bytes.insert(bytes.end(), {op(O::kSTA_V8), 2, op(O::kLDA_V8), 2,
+        op(O::kLDOBJBYNAME_IMM8_ID16), 0, 1, 0,
+        op(O::kTRYLDGLOBALBYNAME_IMM8_ID16), 2, 2, 0, op(O::kSTA_V8), 1,
+        op(O::kNEWOBJRANGE_IMM8_IMM8_V8), 3, 1, std::uint8_t(input == Input::kConstructor ? 0 : 1),
+        op(O::kLDA_V8), std::uint8_t(input == Input::kCallee ? 0 : 1),
+        op(O::kCALLARG1_IMM8_V8), 5, std::uint8_t(input == Input::kArgument ? 0 : 2),
+        op(O::kLDLEXVAR_IMM4_IMM4), 1, op(O::kCALLARG0_IMM8), 6,
+        op(O::kLDUNDEFINED), op(O::kSTLEXVAR_IMM4_IMM4), 0, op(O::kRETURNUNDEFINED)});
+    const auto body = test::Body(bytes);
+    const auto method = std::get<SemanticMethod>(BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, 3));
+    const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, method, 3, 0, CapturedValues::kLanguage, {},
+        ClosureWrites::kLanguage, {}, CallResultValues::kLanguage, {}, nullptr,
+        ArithmeticSemantics::kPinnedRuntime, GlobalReadValues::kLanguage));
+    const ScopeFacts scopes(method, proof);
+    const CreationBinding creation{{2}, std::get<FunctionCreation>(method.instructions[1].operation),
+        {{0}, {}}, OrdinaryCapture{EnvironmentId{0}}};
+    const CaptureUse use{{{0}, {0}}, CaptureDomain::kLanguage};
+    const auto plan = BuildCapturePlan(scopes, {1}, creation, {&use, 1});
+    if (input == Input::kExternal) {
+      Check(std::holds_alternative<CapturePlan>(plan));
+      Check(std::holds_alternative<std::uint64_t>(VerifyCapturePlan(
+          scopes, {1}, creation, {&use, 1}, std::get<CapturePlan>(plan))));
+    } else Check(std::get<CaptureFailure>(plan) == CaptureError::kScope);
+  }
+}
+
 void Deferred() {
   // Real decoded private-environment construction. Debugger is an observation
   // barrier; an outer-cell store is an escape even without a direct call.
@@ -212,4 +256,4 @@ void Run() {
   Check(std::holds_alternative<CapturePlan>(BuildCapturePlan(scopes, {2}, creation, {&use, 1})));
 }
 }  // namespace
-int main() { Run(); Deferred(); SnapshotDuringConstruction(); }
+int main() { Run(); PrivatePrefixCalls(); Deferred(); SnapshotDuringConstruction(); }
