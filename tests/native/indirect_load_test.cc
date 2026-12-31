@@ -489,12 +489,12 @@ void JumpCalls(const string& cli, const string& clang, const string& linker, boo
   cli_fixture::Workspace workspace;
   std::ofstream("calls.s") << R"(
 .section .rodata
-offsets: .byte 0,2,5,6
+offsets: .byte 0,2,5,6,8,9
 .text
 .global dispatch
 .type dispatch,%function
 dispatch:
-  cmp w2,#3
+  cmp w2,#5
   b.hi done
   adr x4,offsets
   ldrb w5,[x4,w2,uxtw]
@@ -510,6 +510,9 @@ done:
   ret
   blraa x8,x9
   blr x4
+  .word 0
+  b helper
+  )" << (big ? "blr x30" : "bl helper") << R"(
 .size dispatch,.-dispatch
 .type helper,%function
 helper: ret
@@ -525,17 +528,28 @@ helper: ret
   const auto start = row.at("va").get<std::uint64_t>();
   const auto& region = row.at("relative_continuation");
   const auto& calls = region.at("calls");
-  Require(!row.contains("source") && region.at("instructions") == 5 &&
-          region.at("stops") == Json::array({48,52}) && calls.size() == 2 &&
+  const auto& jumps = region.at("jumps");
+  Require(!row.contains("source") && region.at("instructions") == 7 &&
+          region.at("stops") == Json::array({48,52}) && calls.size() == 3 &&
           calls[0].at("byte_offset") == 28 && calls[0].at("resume_offset") == 32 &&
           calls[0].at("target_register") == 30 && !calls[0].contains("target_va") &&
           calls[1].at("byte_offset") == 36 && calls[1].at("resume_offset") == 40 &&
-          calls[1].at("target_va") == start + 56 && calls[1].at("image_relative"), region.dump());
+          calls[1].at("target_va") == start + 68 && calls[1].at("image_relative") &&
+          !calls[1].contains("resume_outside") && calls[2].at("resume_outside") &&
+          calls[2].at("byte_offset") == 64 && calls[2].at("resume_offset") == 68 &&
+          (big ? calls[2].at("target_register") == 30 : calls[2].at("target_va") == start + 68) &&
+          jumps.size() == 1 && jumps[0].at("byte_offset") == 60 &&
+          jumps[0].at("target_location").at("scope") == "physical_only" &&
+          jumps[0].at("target_location").at("function") == manifest.at("entries").at(1).at("id") &&
+          jumps[0].at("target_location").at("byte_offset") == 0 &&
+          jumps[0].at("target_va") == start + 68 && !jumps[0].contains("resume_offset"), region.dump());
   const auto& lookup = manifest.at("relative_jump_tables").at(0).at("jump_lookup");
   std::ofstream("resume.cc") << Read("out/" + lookup.at("path").get<string>())
+      << "\nconstexpr bool indirect_end = " << big << ";"
       << "\nusing u64 = unsigned long long;\nconstexpr u64 linked = " << start << R"(ull;
 struct State {
   u64 x0 = 0, x30 = 123;
+  u64 jump_to(u64 pc, u64 target) { return target == pc + 8 ? target : 0; }
   u64 jump_return(u64 target) { return target; }
   u64 incomplete_before(u64 offset) { return offset; }
   u64 jump_departed() { return 999; }
@@ -549,14 +563,16 @@ struct Environment {
     ++calls;
     bad |= s.x30 != pc + 4;
     if (pc == base + 28) bad |= target != 123 || s.x0 != 0;
-    else bad |= pc != base + 36 || target != base + 56 || s.x0 != (calls == 1 ? 0 : 11);
+    else if (pc == base + 64) bad |= target != (indirect_end ? 123 : base + 68) || s.x0 != 0;
+    else bad |= pc != base + 36 || target != base + 68 || s.x0 != (calls == 1 ? 0 : 11);
     s.x0 += 10;
     s.x30 = 321;
     return {mode != 1, mode == 2 ? pc + 8 : pc + 4};
   }
   void redirect(State& s, u64 pc, u64 destination) {
     ++redirects;
-    bad |= pc != base + 28 || destination != pc + 8 || s.x0 != 10;
+    bad |= (pc != base + 28 && pc != base + 64) ||
+           destination != pc + (mode == 2 ? 8 : 4) || s.x0 != 10;
   }
 };
 u64 resume(State& s, Environment& env, u64 bias, u64 offset) {
@@ -572,6 +588,11 @@ int main() {
       auto result = resume(s,env,bias,28);
       if (env.bad || result != (mode ? 999 : 321) || s.x0 != (mode ? 10 : 23) ||
           env.calls != (mode ? 1 : 2) || env.redirects != (mode == 2)) return 1;
+      State last;
+      Environment end{linked + bias, mode};
+      if (resume(last,end,bias,60) != end.base + 68 || last.x30 != 123 || end.calls) return 4;
+      if (resume(last,end,bias,64) != 999 || end.bad || last.x0 != 10 ||
+          end.calls != 1 || end.redirects != (mode != 1)) return 5;
     }
     State s;
     Environment env{linked + bias, 0};

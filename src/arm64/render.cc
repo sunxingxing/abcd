@@ -4634,6 +4634,7 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.op == Op::kRegionExit) {
+      if (plan.jump_range_exit && i + 1 == graph.size()) continue;
       if (state_view && o.immediate) {
         emit("  return s.incomplete_taken_edge(" + to_string(o.value) + ", " +
              to_string(o.displacement) + ");\n");
@@ -4751,8 +4752,26 @@ native::Result Render(const native::StructuredFunction& function) {
             return Failure{offset, "missing_jump_call_base", artifact::Stage::kRender};
           const auto event = native::BindOpenTransfer(graph, i, *call, *plan.open_call_base,
                                                        kRegisters, rebased);
-          if (!event || !event->resume)
+          if (!event)
             return Failure{offset, "inconsistent_jump_call", artifact::Stage::kRender};
+          const auto* reg = std::get_if<unsigned>(&event->target);
+          const auto target = reg ? Reg(*reg, 64)
+              : OpenAddress(std::get<artifact::VirtualAddress>(event->target).value, rebased);
+          if (!event->resume) {
+            emit("  return s.jump_to(" + OpenAddress(event->pc, rebased) + ", " + target + ");\n");
+            continue;
+          }
+          // Capture the operand before BLR overwrites a possible X30 input.
+          emit("  {\n    const u64 target = " + target + ";\n"
+               "    s.x30 = " + OpenAddress(*event->resume, rebased) + ";\n");
+          if (plan.jump_range_exit && i + 2 == graph.size()) {
+            // Even an exact link reply belongs to the host at this boundary.
+            emit("    const u64 pc = " + OpenAddress(event->pc, rebased) + ";\n"
+                 "    [&]() {\n");
+            AppendReply(body, ReplyProtocol::kRangeEnd, indent + 2);
+            emit("    }();\n    return s.jump_departed();\n  }\n");
+            continue;
+          }
           if (!local_reply_declared) {
             local_reply_declared = true;
             declarations +=
@@ -4760,14 +4779,7 @@ native::Result Render(const native::StructuredFunction& function) {
             AppendReply(declarations, ReplyProtocol::kCall);
             declarations += "  };\n";
           }
-          const auto* reg = std::get_if<unsigned>(&event->target);
-          const auto target = reg ? Reg(*reg, 64)
-              : OpenAddress(std::get<artifact::VirtualAddress>(event->target).value, rebased);
-          // BLR may consume the incoming link. A nonlocal completion has
-          // already left this state and cannot be retried as a stop.
-          emit("  {\n    const u64 target = " + target + ";\n"
-               "    s.x30 = " + OpenAddress(*event->resume, rebased) + ";\n"
-               "    if (!resume_call(env, s, " + OpenAddress(event->pc, rebased) +
+          emit("    if (!resume_call(env, s, " + OpenAddress(event->pc, rebased) +
                ", target)) return s.jump_departed();\n  }\n");
           continue;
         }

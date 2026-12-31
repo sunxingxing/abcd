@@ -31,16 +31,20 @@
 namespace abcd::tools {
 namespace {
 using Json = nlohmann::json;
-// Resolve only physical containment. The stop remains part of the reading.
+// Physical containment supplies no callable binding.
+void DescribeLanding(Json& view, const char* field, const artifact::Backend& backend,
+                     artifact::VirtualAddress target) {
+  if (const auto location = backend.LocateCode(target))
+    view[field] = {{"linked_target_va", target.value}, {"function", "function_" + std::to_string(location->function)},
+                   {"byte_offset", location->offset}, {"scope", "physical_only"}};
+}
+
 void DescribeLanding(Json& view, const char* field, const artifact::Backend& backend,
                      const artifact::Address& start, std::size_t offset, std::int64_t displacement) {
   const auto* base = std::get_if<artifact::VirtualAddress>(&start);
   if (!base || offset > UINT64_MAX - base->value) return;
   const auto target = artifact::RelativeTarget(base->value + offset, displacement);
-  if (!target) return;
-  if (const auto location = backend.LocateCode({*target}))
-    view[field] = {{"linked_target_va", *target}, {"function", "function_" + std::to_string(location->function)},
-                   {"byte_offset", location->offset}, {"scope", "physical_only"}};
+  if (target) DescribeLanding(view, field, backend, artifact::VirtualAddress{*target});
 }
 
 void DescribeBoundaries(Json& view, const artifact::Backend& backend, const artifact::Address& start,
@@ -3488,13 +3492,20 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               {"path", path}, {"offsets", offsets}, {"instructions", region->instructions},
               {"stops", region->stops}, {"exhaustive", false}};
           if (!region->requests.empty()) {
-            auto& calls = entries.at(function)["relative_continuation"]["calls"] = Json::array();
+            auto& continuation = entries.at(function)["relative_continuation"];
             for (const auto& call : region->requests) {
-              Json request{{"byte_offset", call.offset}, {"resume_offset", call.offset + 4},
-                           {"image_relative", call.image_relative}};
+              Json request{{"byte_offset", call.offset}, {"image_relative", call.image_relative}};
               if (call.target_register) request["target_register"] = *call.target_register;
               else request["target_va"] = call.address->value;
-              calls.push_back(std::move(request));
+              if (call.tail) {
+                if (call.address) DescribeLanding(request, "target_location", backend, *call.address);
+                continuation["jumps"].push_back(std::move(request));
+              } else {
+                request["resume_offset"] = call.offset + 4;
+                if (region->resume_outside && &call == &region->requests.back())
+                  request["resume_outside"] = true;
+                continuation["calls"].push_back(std::move(request));
+              }
             }
           }
         }

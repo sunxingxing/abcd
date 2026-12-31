@@ -803,6 +803,8 @@ struct JumpRegion {
   std::size_t instructions;
   std::vector<std::size_t> stops;
   std::vector<ReadingCall> requests;
+  // The last ordinary request writes a link just outside the decoded range.
+  bool resume_outside = false;
 };
 // Positive guarantees for the specified implementation on entry. Missing
 // bits mean unknown. This projection never resolves a call to that entry.

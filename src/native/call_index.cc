@@ -1341,7 +1341,8 @@ std::optional<artifact::JumpRegion> CallIndex::RecoverJumpRegion(
   const auto valid = [&](std::size_t at) {
     return at < code.size() && !(at % 4) && !flow.graph[at / 4].overlaps_data;
   };
-  // Stop before an unmodelled effect or a transfer outside the local graph.
+  // An ordinary call at the exact end may publish a nonlocal link. A
+  // direct jump outside the range can transfer without changing the link.
   // Neither arm of an unverified conditional is committed.
   const Decoder bounded = [&](std::uint32_t word, std::size_t at) -> Decoded {
     auto decoded = target_.decode(word, at);
@@ -1354,10 +1355,14 @@ std::optional<artifact::JumpRegion> CallIndex::RecoverJumpRegion(
          (!op->register_target && !detail::RelativeTarget(start.value + at, op->displacement))))
       return Operation{Op::kRegionExit};
     const auto path = LocalPath(op->op);
+    if (op->op == Op::kCall && at + 4 == code.size()) return decoded;
     if ((path == ir::NormalPath::kTerminal && !op->PlainReturn()) ||
         (ir::HasNext(path) && !valid(at + 4))) return Operation{Op::kRegionExit};
     if (ir::HasTaken(path)) {
       const auto destination = detail::RelativeTarget(at, op->displacement);
+      if ((!destination || *destination >= code.size()) && op->PlainJump() &&
+          !(op->displacement % 4) && detail::RelativeTarget(start.value + at, op->displacement))
+        return decoded;
       if (!destination || !valid(*destination)) return Operation{Op::kRegionExit};
     }
     return decoded;
@@ -1367,13 +1372,14 @@ std::optional<artifact::JumpRegion> CallIndex::RecoverJumpRegion(
   ControlLayout layout;
   layout.points.resize(flow.graph.size());
   layout.jump_entries = offsets;
+  ReadingLimits limits;
   std::size_t previous = 0;
   for (auto at : offsets) {
     if (at < previous || !valid(at)) return {};
     previous = at + 4;
     layout.points[at / 4].label = true;
     if (!flow.graph[at / 4].operation &&
-        detail::ExtendFlow(code, bounded, flow, base, at / 4, nullptr)) return {};
+        detail::ExtendFlow(code, bounded, flow, base, at / 4, nullptr, &limits)) return {};
   }
   if (flow.has_register_jumps) return {};
   std::vector<artifact::ReadingCall> requests;
@@ -1382,9 +1388,9 @@ std::optional<artifact::JumpRegion> CallIndex::RecoverJumpRegion(
     const auto& point = flow.graph[i];
     if (!point.operation) continue;
     if (point.operation->op == Op::kRegionExit) stops.push_back(i * 4);
-    if (point.operation->op == Op::kCall) {
+    if (point.operation->op == Op::kCall || point.operation->op == Op::kTailCall) {
       const auto& op = *point.operation;
-      artifact::ReadingCall call{i * 4, false};
+      artifact::ReadingCall call{i * 4, op.op == Op::kTailCall};
       call.image_relative = rebased;
       if (op.register_target) call.target_register = op.left;
       else call.address = artifact::VirtualAddress{*detail::RelativeTarget(start.value + call.offset, op.displacement)};
@@ -1394,6 +1400,15 @@ std::optional<artifact::JumpRegion> CallIndex::RecoverJumpRegion(
       layout.points[point.target].label = true;
   }
   if (stops.size() == flow.instructions || requests.size() != flow.calls.size()) return {};
+  if (limits.resume_outside) {
+    if (requests.empty() || requests.back().tail || requests.back().offset != code.size() - 4)
+      return {};
+    // As in the open reading, the marker witnesses the link only. Never
+    // count it as a decoded instruction, landing or pre-transfer stop.
+    flow.graph.emplace_back().operation.emplace(Op::kRegionExit);
+    layout.points.emplace_back();
+    layout.jump_range_exit = true;
+  }
   if (!requests.empty()) {
     layout.reading_calls = requests;
     layout.open_call_base = start.value;
@@ -1403,7 +1418,7 @@ std::optional<artifact::JumpRegion> CallIndex::RecoverJumpRegion(
   auto* source = std::get_if<Source>(&result);
   if (!source) return {};
   return artifact::JumpRegion{std::move(source->text), flow.instructions - stops.size(),
-                              std::move(stops), std::move(requests)};
+                              std::move(stops), std::move(requests), limits.resume_outside};
 }
 
 std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) const {
