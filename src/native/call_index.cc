@@ -21,6 +21,26 @@
 #include "scalar_transfer.h"
 
 namespace abcd::artifact {
+std::optional<ProcedureEntries::Entry> ProcedureEntries::Find(const ProcedureDefinition& definition) {
+  // Cache physical misses too, but never share a name or version between
+  // aliases at one address. Do not ask for a callee solve during export.
+  auto [where, fresh] = locations_.try_emplace(definition.definition.value);
+  if (fresh) where->second = backend_.LocateCode(definition.definition);
+  const auto& location = where->second;
+  if (!location || location->offset) return {};
+  const auto functions = backend_.Functions();
+  if (location->function >= functions.size()) return {};
+  const auto& function = functions[location->function];
+  if (function.name != definition.name &&
+      !std::ranges::binary_search(function.aliases, definition.name)) return {};
+  const auto& versions = function.versioned_symbols;
+  const auto version = std::ranges::lower_bound(versions, definition.symbol_index, {},
+                                                &VersionedSymbol::index);
+  const bool matched = version != versions.end() && version->index == definition.symbol_index &&
+                       version->name == definition.name && version->weak == definition.weak;
+  return Entry{location->function, matched ? &*version : nullptr};
+}
+
 const ExceptionRoute* ReadingRoutes::Find(std::size_t offset) const {
   return ir::ExceptionRouteAt(routes, offset);
 }

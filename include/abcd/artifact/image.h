@@ -203,6 +203,7 @@ struct Function {
   // A linkage hint only. The runtime must confirm the actual binding.
   bool resume_candidate = false;
   // Other function symbols at this exact location, excluding the primary name.
+  // Linked images publish sorted distinct aliases and versions in dynamic index order.
   std::vector<std::string_view> aliases{};
   std::vector<VersionedSymbol> versioned_symbols{};
 };
@@ -235,6 +236,7 @@ struct ProcedureDefinition {
   VirtualAddress destination;
   VirtualAddress definition;
   std::string_view name;
+  bool weak = false;
 };
 // Declarations from the image, never proof of the selected runtime provider.
 struct ModuleInfo {

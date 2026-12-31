@@ -918,7 +918,7 @@ struct Parser {
         const auto it = std::ranges::lower_bound(dynamic_functions, index, {}, &DynamicFunction::index);
         if (it != dynamic_functions.end() && it->index == index && !(it->value % 4) &&
             !Code(it->value, 4).empty())
-          out.procedure_definitions.push_back({index, {at}, {it->value}, it->name});
+          out.procedure_definitions.push_back({index, {at}, {it->value}, it->name, it->weak});
         return true;
       }
       if (slot &&

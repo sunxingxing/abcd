@@ -1338,6 +1338,15 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
       }
       const bool named = named_import || named_entry || named_definition;
       if (named) out << " (runtime implementation unknown)";
+      if (named_definition) {
+        const auto& definition = edge.at("procedure_definition");
+        if (definition.at("weak").get<bool>()) out << ", weak definition";
+        if (definition.value("non_default", false)) out << ", non-default";
+        if (const auto version = definition.find("version"); version != definition.end())
+          out << " version " << version->dump(-1, ' ', true, Json::error_handler_t::replace);
+        if (const auto entry = definition.find("image_entry"); entry != definition.end())
+          out << ", image entry " << entry->get_ref<const std::string&>();
+      }
       if (load != edge.end())
         out << (named ? "; " : " // ") << "target loaded at +" << load->at("byte_offset")
             << " from " << LoadAddressText(*load) << " (registers at load)";
@@ -2148,6 +2157,23 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         std::vector<TableCall> table_calls;
         OpenDispatch open_dispatch;
         std::set<std::size_t> tail_destinations;
+        artifact::ProcedureEntries procedure_entries(backend);
+        const auto describe_definition = [&](const artifact::ProcedureDefinition& definition) {
+          Json declaration{{"table", "dynamic"}, {"index", definition.symbol_index},
+                           {"slot_va", definition.destination.value}, {"name", definition.name},
+                           {"definition_va", definition.definition.value}, {"weak", definition.weak},
+                           {"evidence", "procedure_linkage_table"}};
+          if (description.module && description.module->signed_procedure_slots)
+            declaration["signed_slot"] = true;
+          const auto entry = procedure_entries.Find(definition);
+          if (!entry) return declaration;
+          declaration["image_entry"] = "function_" + std::to_string(entry->function);
+          if (const auto* version = entry->version) {
+            declaration["non_default"] = version->non_default;
+            if (version->version) declaration["version"] = *version->version;
+          }
+          return declaration;
+        };
         for (const auto& f : functions) {
           const auto id = "function_" + std::to_string(entries.size());
           Json row = {{"id", id}, {"symbol", f.name}, {"size", f.code.size()}};
@@ -2190,14 +2216,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               return edge;
             }
             if (!call.symbol.empty()) edge["entry_symbol"] = call.symbol;
-            if (const auto* definition = call.procedure_definition) {
-              auto& declaration = edge["procedure_definition"];
-              declaration = {{"table", "dynamic"}, {"index", definition->symbol_index},
-                             {"slot_va", definition->destination.value}, {"name", definition->name},
-                             {"definition_va", definition->definition.value}, {"evidence", "procedure_linkage_table"}};
-              if (description.module && description.module->signed_procedure_slots)
-                declaration["signed_slot"] = true;
-            }
+            if (call.procedure_definition)
+              edge["procedure_definition"] = describe_definition(*call.procedure_definition);
             if (call.imported) {
               edge["link_symbol"] = {{"table", "dynamic"}, {"index", call.imported->symbol_index},
                                      {"slot_va", call.imported->destination.value},

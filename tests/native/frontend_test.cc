@@ -245,6 +245,71 @@ std::string Run(bool big) {
   CHECK(std::get<int>(visited) == 7);
   return text;
 }
+void CheckProcedureEntries() {
+  struct Image final : Backend {
+    Function body{VirtualAddress{32}, Evidence::kDefinedFunction, "primary", {}, {}};
+    mutable unsigned queries = 0;
+    Description Describe() const override { return {}; }
+    std::span<const Function> Functions() const override { return {&body, 1}; }
+    Result Recover(std::size_t, std::vector<FunctionArgument>*, RecoveryEvidence*) const override {
+      std::abort();
+    }
+    std::optional<EntryRegion> RecoverEntry(std::size_t) const override { return {}; }
+    std::optional<CodeLocation> LocateCode(VirtualAddress address) const override {
+      ++queries;
+      if (address.value == 32 || address.value == 36) return CodeLocation{0, address.value - 32};
+      return {};
+    }
+  } image;
+  image.body.aliases = {"alternate"};
+  image.body.versioned_symbols = {{3, "alternate", "V1", true, true},
+                                  {5, "alternate", "V2", false, true}};
+  ProcedureEntries entries(image);
+  ProcedureDefinition slot{5, {512}, {32}, "alternate", true};
+  const auto newer = entries.Find(slot);
+  CHECK(newer && newer->function == 0 && newer->version == &image.body.versioned_symbols[1]);
+  slot.symbol_index = 3;
+  const auto older = entries.Find(slot);
+  CHECK(older && older->version == &image.body.versioned_symbols[0]);
+  slot.weak = false;
+  const auto mismatch = entries.Find(slot);
+  CHECK(mismatch && !mismatch->version);
+  slot.name = "unknown";
+  CHECK(!entries.Find(slot));
+  slot.name = "primary";
+  const auto primary = entries.Find(slot);
+  CHECK(primary && !primary->version && image.queries == 1);
+  for (auto at : {36u, 40u, 36u, 40u}) {
+    slot.definition = {at};
+    CHECK(!entries.Find(slot));
+  }
+  CHECK(image.queries == 3);
+  Image other;
+  other.body.name = "different";
+  slot.definition = {32};
+  CHECK(!ProcedureEntries(other).Find(slot) && other.queries == 1);
+
+  for (unsigned count : {200u, 201u, 402u, 804u}) {
+    Image many;
+    std::vector<std::string> names;
+    for (unsigned i = 0; i < count; ++i) names.push_back("alias_" + std::to_string(1000 + i));
+    for (unsigned i = 0; i < count; ++i) {
+      many.body.aliases.push_back(names[i]);
+      many.body.versioned_symbols.push_back({2 * i + 1, names[i], "PUBLIC", false, false});
+    }
+    ProcedureEntries references(many);
+    for (auto i = count; i-- > 0;) {
+      ProcedureDefinition alias{2 * i + 1, {512 + 8 * i}, {32}, names[i]};
+      const auto match = references.Find(alias);
+      CHECK(match && match->version == &many.body.versioned_symbols[i]);
+      ++alias.symbol_index;
+      const auto gap = references.Find(alias);
+      CHECK(gap && !gap->version);
+    }
+    CHECK(many.queries == 1);
+  }
+}
+
 // A caller can use only the last pre-publication observation of a callee.
 struct ContinuationBackend final : Backend {
   Description Describe() const override { return {}; }
@@ -496,6 +561,7 @@ void CheckSummaryRefresh() {
 int main() {
   CheckSummaryRefresh();
   CheckContinuationClosure();
+  CheckProcedureEntries();
   {
     using enum ExceptionDecision;
     ExceptionTable table;

@@ -11,6 +11,22 @@
 #include "abcd/artifact/frontend.h"
 
 namespace abcd::artifact {
+// A physical cross-reference for reading only. The backend, definition
+// and returned version all belong to the same immutable image visit.
+class ProcedureEntries {
+ public:
+  struct Entry {
+    std::size_t function;
+    const VersionedSymbol* version;
+  };
+  explicit ProcedureEntries(const Backend& backend) : backend_(backend) {}
+  std::optional<Entry> Find(const ProcedureDefinition& definition);
+
+ private:
+  const Backend& backend_;
+  std::map<std::uint64_t, std::optional<CodeLocation>> locations_;
+};
+
 // Export-local dependency schedule. Only previously rejected exact local
 // callers participate. Never publish these adapters as image-wide summaries.
 class CheckedContinuations {

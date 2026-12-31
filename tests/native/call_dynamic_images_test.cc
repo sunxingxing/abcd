@@ -441,8 +441,9 @@ void DefinedProcedures(const Tools& tools, bool big) {
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "--hash-style=both", "-shared",
               name + ".o", "-o", name});
   Image image{Read(name), big};
-  const auto relocation = image.Offset(image.Get(image.TagValues(true).at(DT_JMPREL)));
-  auto check = [&](const string& suffix, bool valid, string symbol_name = "service") {
+  auto relocation = image.Offset(image.Get(image.TagValues(true).at(DT_JMPREL)));
+  auto check = [&](const string& suffix, bool valid, string symbol_name = "service",
+                   string version = {}, bool non_default = false, bool linked = true) {
     const string path = name + suffix;
     Write(path, image.bytes);
     const auto rows = Export(tools, path, path + "-out", 3);
@@ -456,6 +457,15 @@ void DefinedProcedures(const Tools& tools, bool big) {
               edge.contains("procedure_definition") == valid, edge.dump());
       if (!valid) continue;
       const auto& declaration = edge.at("procedure_definition");
+      Require(declaration.at("weak") == (symbol_name == "alternate") &&
+              declaration.contains("image_entry") == linked &&
+              declaration.contains("version") == !version.empty() &&
+              declaration.value("non_default", false) == non_default, edge.dump());
+      if (linked) {
+        Require(declaration.at("image_entry") == rows[1].at("id") &&
+                rows[1].contains("scalar_projection") && !edge.contains("entry_interface"), rows.dump());
+      }
+      if (!version.empty()) Require(declaration.at("version") == version, edge.dump());
       Require(edge.at("transfer_owner") == "internal" && declaration.at("name") == symbol_name &&
               declaration.at("index") == (image.Get(relocation + 8) >> 32) &&
               declaration.at("slot_va") == image.Get(relocation) &&
@@ -464,6 +474,11 @@ void DefinedProcedures(const Tools& tools, bool big) {
     }
     const auto body = Read(std::filesystem::path(path + "-out") / rows[0].at("reading").at("path").get<string>());
     const string note = "PLT definition \"" + symbol_name + "\" (runtime implementation unknown)";
+    Require((body.find("image entry function_1") != string::npos) == (valid && linked) &&
+            (body.find("weak definition") != string::npos) == (symbol_name == "alternate") &&
+            (body.find("non-default") != string::npos) == non_default &&
+            (version.empty() ? body.find("version \"") == string::npos :
+                               body.find("version \"" + version + "\"") != string::npos), body);
     Require((valid ? body.find(note) != string::npos && body.find(note) != body.rfind(note)
                    : body.find("PLT definition") == string::npos) &&
             body.find("declared import") == string::npos, body);
@@ -480,17 +495,44 @@ void DefinedProcedures(const Tools& tools, bool big) {
   image.Set(data, image.Get(relocation));
   check("-overlap", false);
   image.Set(data, original);
-  const auto symbols = image.Offset(image.Get(tags.at(DT_SYMTAB)));
-  const auto strings = image.Offset(image.Get(tags.at(DT_STRTAB)));
-  const auto symbol = image.Get(relocation + 8) >> 32;
-  for (uint64_t i = 1; i < image.Get(image.Offset(image.Get(tags.at(DT_HASH))) + 4, 4); ++i) {
-    if (string(image.bytes.c_str() + strings + image.Get(symbols + 24 * i, 4)) != "alternate") continue;
-    Require(i != symbol, "distinct alias");
-    image.Set(relocation + 8, i << 32 | R_AARCH64_JUMP_SLOT);
-    check("-weak", true, "alternate");
-    return;
-  }
-  Require(false, "missing weak alias");
+  auto select_alias = [&](const auto& table) -> uint64_t {
+    const auto symbols = image.Offset(image.Get(table.at(DT_SYMTAB)));
+    const auto strings = image.Offset(image.Get(table.at(DT_STRTAB)));
+    const auto count = image.Get(image.Offset(image.Get(table.at(DT_HASH))) + 4, 4);
+    for (uint64_t i = 1; i < count; ++i) {
+      if (string(image.bytes.c_str() + strings + image.Get(symbols + 24 * i, 4)) != "alternate") continue;
+      Require(i != (image.Get(relocation + 8) >> 32), "distinct alias");
+      image.Set(relocation + 8, i << 32 | R_AARCH64_JUMP_SLOT);
+      return i;
+    }
+    throw std::runtime_error("missing weak alias");
+  };
+  const auto alias = select_alias(tags);
+  check("-weak", true, "alternate");
+  // A conflicting extent keeps the declaration but cannot supply an entry.
+  const auto size = image.Offset(image.Get(tags.at(DT_SYMTAB))) + alias * 24 + 16;
+  const auto extent = image.Get(size);
+  image.Set(size, 4);
+  check("-conflict", true, "alternate", {}, false, false);
+  image.Set(size, extent);
+  check("-restored", true, "alternate");
+
+  Write(name + ".map", "PRIMARY { global: service; }; SECONDARY { global: alternate; } PRIMARY;\n");
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "--hash-style=both", "-shared",
+              "--version-script", name + ".map", name + ".o", "-o", name + ".so"});
+  image.bytes = Read(name + ".so");
+  const auto version_tags = image.TagValues(true);
+  relocation = image.Offset(image.Get(version_tags.at(DT_JMPREL)));
+  check("-primary", true, "service", "PRIMARY");
+  const auto version = image.Offset(image.Get(version_tags.at(DT_VERSYM))) + 2 * select_alias(version_tags);
+  check("-version", true, "alternate", "SECONDARY");
+  image.RemoveSections();
+  image.Set(version, image.Get(version, 2) | 0x8000, 2);
+  check("-hidden", true, "alternate", "SECONDARY", true);
+  image.Set(version, 0x8001, 2);
+  check("-unnamed", true, "alternate", {}, true);
+  image.Set(version, 0x7fff, 2);
+  check("-invalid", true, "alternate");
 }
 
 void SectionlessImports(const Tools& tools, bool big) {
