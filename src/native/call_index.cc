@@ -589,6 +589,17 @@ struct CallIndex::ProofDirectory {
 };
 
 CallIndex::~CallIndex() = default;
+CodeBase FunctionCodeBase(const artifact::Function& fn, std::size_t index, AddressModel model) {
+  if (auto* section = std::get_if<artifact::SectionOffset>(&fn.start)) {
+    if (section->section && fn.code.size() <= UINT64_MAX - section->offset)
+      return FunctionBase{index};
+  } else if (model == AddressModel::kFixed)
+    return std::get<artifact::VirtualAddress>(fn.start);
+  else if (model == AddressModel::kRebased)
+    return FunctionBase{index};
+  return {};
+}
+
 CallIndex::CallIndex(CallIndex&&) noexcept = default;
 CallIndex& CallIndex::operator=(CallIndex&&) noexcept = default;
 
@@ -2729,14 +2740,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     const auto id = frame.id;
     auto& fn = functions_[id];
     if (!fn.refusal.empty()) return Failure{0, fn.refusal, Stage::kRange};
-    CodeBase base;
-    if (auto* section = std::get_if<artifact::SectionOffset>(&fn.start)) {
-      if (section->section && fn.code.size() <= UINT64_MAX - section->offset)
-        base = FunctionBase{id};
-    } else if (model_ == AddressModel::kFixed)
-      base = std::get<artifact::VirtualAddress>(fn.start);
-    else if (model_ == AddressModel::kRebased)
-      base = FunctionBase{id};
+    const auto base = FunctionCodeBase(fn, id, model_);
     // A landing can address the frame via the preserved frame pointer
     // even when the canonical frame address uses SP. Select these reads
     // before indirect-call observations are sealed.

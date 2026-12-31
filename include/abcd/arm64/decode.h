@@ -3,6 +3,8 @@
 
 #pragma once
 #include <span>
+#include <string>
+#include <utility>
 #include "abcd/native/operation.h"
 namespace abcd::artifact { struct ReturnPointee; }
 namespace abcd::arm64 {
@@ -99,6 +101,8 @@ struct Features {
   bool scalable_vectors = false;
 };
 std::optional<native::Decoder> SelectDecoder(std::string_view profile);
+std::optional<std::pair<std::string, native::Decoder>> ReplayDecoder(
+    std::string_view base, std::span<const std::string_view> observed);
 // Observations belong to one serialized reading solve and must outlive
 // every copy of the decoder. They do not change subsequent decodes.
 native::Decoder ReadingDecoder(std::vector<std::string_view>& observed);

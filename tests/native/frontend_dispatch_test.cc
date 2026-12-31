@@ -1756,7 +1756,7 @@ int main() {
   RunChecked({"./landing-host"});
 }
 
-void Profile(const string& cli) {
+void Profile(const string& cli, const string& compiler) {
   Assemble("probe", Function("probe", "cnt x0,x1\nret"), false, "armv8-a+cssc");
   fs::rename("probe.o", "probe.abc");
   const string profile = "arm64+cssc";
@@ -1774,7 +1774,54 @@ void Profile(const string& cli) {
           conditional.at("observed_extensions") == Json::array({"cssc"}) &&
           inferred.at(0).at("refused") == "requires_cssc", inferred.dump());
   const auto constrained = Export(cli, "probe.abc", "probe-base", 3, "arm64");
-  Require(!constrained.at(0).contains("conditional_reading"), constrained.dump());
+  Require(!constrained.at(0).contains("conditional_reading") &&
+          !constrained.at(0).at("semantic_verification").contains("profile_leaf"), constrained.dump());
+  Assemble("profile_leaf", Function("entry", "bti c\ncnt x0,x1\nret"), false, "armv8.5-a+cssc");
+  RunChecked({"aarch64-linux-gnu-ld", "-shared", "profile_leaf.o", "-o", "profile_leaf.so"});
+  const auto automatic_leaf = Export(cli, "profile_leaf.so", "leaf-auto", 3);
+  const auto& entry = automatic_leaf.at(0);
+  const auto& proof = entry.at("semantic_verification");
+  Require(!entry.contains("source") && !entry.contains("open_adapter") && !proof.at("strict").get<bool>() &&
+          proof.contains("profile_leaf"), entry.dump());
+  const auto& leaf = proof.at("profile_leaf");
+  Require(leaf.at("target_profile") == "arm64+cssc+bti" && !leaf.at("global_dispatch").get<bool>(),
+          leaf.dump());
+  const auto explicit_leaf = Export(cli, "profile_leaf.so", "leaf-explicit", 0,
+                                    leaf.at("target_profile").get<string>());
+  const auto definition = Read(fs::path("leaf-auto") / leaf.at("path").get<string>());
+  Require(definition.ends_with(Read(fs::path("leaf-explicit") / explicit_leaf.at(0).at("source").get<string>())),
+          definition);
+  Write("profile-host.cc", R"cpp(
+#include <bit>
+using u64=unsigned long long;
+using u32=unsigned;
+using std::popcount;
+struct RegisterState {
+  u64 x0=55,x1=0x8000000000000003ull;
+  unsigned checks=0;
+  bool deny=false;
+  void branch_target_identification(unsigned option) {
+    if (option!=1 || ++checks!=1) throw 1;
+    if (deny) throw 2;
+  }
+};
+)cpp" + definition + R"cpp(
+int main(){
+  RegisterState s;
+  function_0(s);
+  if (s.x0!=3 || s.checks!=1) return 1;
+  RegisterState t;
+  t.deny=true;
+  try { function_0(t); return 2; }
+  catch (int error) { return error!=2 || t.x0!=55 || t.checks!=1; }
+}
+)cpp");
+  RunChecked({"ccache", compiler, "-std=c++20", "-O2", "-c", "profile-host.cc", "-o", "profile-host.o"});
+  RunChecked({compiler, "profile-host.o", "-o", "profile-host"});
+  RunChecked({"./profile-host"});
+  Assemble("profile_call", Function("call", "bti c\nblr x3\nret"), false, "armv8.5-a");
+  const auto calls = Export(cli, "profile_call.o", "leaf-call", 3);
+  Require(!calls.at(0).at("semantic_verification").contains("profile_leaf"), calls.dump());
   Assemble("hints", Function("entry", "add w0,w0,#1\npaciasp\nadd w0,w0,#2\nautiasp\nret\nbti c"),
            false, "armv8.5-a");
   const auto hints = Export(cli, "hints.o", "hint-out", 3);
@@ -7946,7 +7993,7 @@ int main(int argc, char** argv) try {
   Require(argc == 4, "usage: frontend_dispatch_test <cli> <compiler> <include>");
   const auto cli = fs::canonical(argv[1]).string();
   cli_fixture::Workspace workspace;
-  Profile(cli);
+  Profile(cli, argv[2]);
   LandingPolicy(cli, argv[2]);
   WaitEvents(cli, argv[2]);
   ScalableCounts(cli, argv[2], argv[3]);

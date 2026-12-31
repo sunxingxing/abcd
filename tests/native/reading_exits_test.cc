@@ -29,6 +29,7 @@ void Check(const string& cli, const string& clang, const string& linker, bool bi
   function("next_entry", "mov w0,#19; ret");
   function("monitor", "cbnz x0,1f; ret; 1: smc #3");
   function("retry", ".inst 0xd503245f; hvc #1");
+  function("relative", ".inst 0xd503245f; adr x0,.; ret");
   function("spin", "1: str w2,[x1]; add w2,w2,#1; b 1b");
   function("ordinary", "1: bl external; str w0,[x2]; b 1b");
   function("returning", "1: sub x0,x0,#1; cbnz x0,1b; ret");
@@ -69,6 +70,23 @@ void Check(const string& cli, const string& clang, const string& linker, bool bi
           rows.at("service").at("reading").at("resume_location").at("scope") == "physical_only" &&
           rows.at("next_entry").contains("source"), service);
   const auto retry = body("retry", "conditional_reading");
+  const auto& relative = rows.at("relative");
+  const auto& proof = relative.at("semantic_verification");
+  Require(!relative.contains("source") && proof.contains("profile_leaf") &&
+          proof.at("profile_leaf").at("target_profile") == "arm64+bti" &&
+          !rows.at("retry").at("semantic_verification").contains("profile_leaf"), relative.dump());
+  const auto definition = Read("out/" + proof.at("profile_leaf").at("path").get<string>());
+  RunChecked({cli, "d", "exits.so", "-o", "explicit", "--json", "--target-profile", "arm64+bti"});
+  const auto replay = Json::parse(Read("explicit/manifest.json")).at("entries");
+  bool matched = false;
+  for (std::size_t i = 0; i < replay.size(); ++i) {
+    const auto& row = replay.at(i);
+    if (row.value("symbol", "") != "relative") continue;
+    matched = i && row.contains("source") &&
+              definition.find("s.function_address(" + std::to_string(i) + ")") != string::npos &&
+              definition.ends_with(Read("explicit/" + row.at("source").get<string>()));
+  }
+  Require(matched, definition);
   Require(rows.at("retry").at("refused") == "requires_bti" &&
           rows.at("retry").at("conditional_reading").contains("environment_boundary") &&
           retry.find("normal_resume_of(hypervisor_call") < retry.find("incomplete_before(8)") &&

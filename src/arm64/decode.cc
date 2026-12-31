@@ -1445,7 +1445,8 @@ native::Decoder ReadingDecoder(std::vector<std::string_view>& observed) {
   };
 }
 
-std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
+namespace {
+std::optional<Features> ProfileFeatures(std::string_view profile) {
   if (!profile.starts_with("arm64")) return std::nullopt;
   profile.remove_prefix(5);
   Features features{};
@@ -1467,9 +1468,50 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     if (!matched) return std::nullopt;
     profile.remove_prefix(name.size());
   }
-  return native::Decoder{[features](std::uint32_t word, std::size_t at) {
+  return features;
+}
+}  // namespace
+
+std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
+  auto parsed = ProfileFeatures(profile);
+  if (!parsed) return {};
+  return native::Decoder{[features = *parsed](std::uint32_t word, std::size_t at) {
     return DecodeInstruction(word, at, features, true);
   }};
+}
+
+std::optional<std::pair<std::string, native::Decoder>> ReplayDecoder(
+    std::string_view base, std::span<const std::string_view> observed) {
+  auto parsed = ProfileFeatures(base);
+  if (!parsed || observed.empty()) return {};
+  auto& required = *parsed;
+  for (auto name : observed) {
+    const auto* extension = std::ranges::find(extensions, name, &Extension::name);
+    if (extension == std::end(extensions)) return {};
+    for (auto member : extension->members)
+      if (member) required.*member = true;
+  }
+  // Prefer the strongest implied level. Explicit profiles reject repeated
+  // features, including prerequisites already provided by a stronger level.
+  std::string profile = "arm64";
+  for (auto width = extensions[0].members.size(); width; --width) {
+    for (const auto& extension : extensions) {
+      const auto& members = extension.members;
+      if (!members[width - 1] || (width < members.size() && members[width])) continue;
+      if (!std::ranges::all_of(members, [&](auto member) { return !member || required.*member; }))
+        continue;
+      profile += '+';
+      profile += extension.name;
+      for (auto member : members)
+        if (member) required.*member = false;
+    }
+  }
+  for (const auto& extension : extensions)
+    for (auto member : extension.members)
+      if (member && required.*member) return {};
+  auto decoder = SelectDecoder(profile);
+  if (!decoder) return {};
+  return std::pair{std::move(profile), std::move(*decoder)};
 }
 
 native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {

@@ -15979,6 +15979,20 @@ int main(int argc, char** argv) {
   for (unsigned low = 1; low < 32; ++low)
     CHECK(std::holds_alternative<native::Failure>(
         arm64::Baseline(0xd43fffe0u | low, 4)));
+  {
+    using namespace std::literals;
+    const std::array gates{"rcpc"sv, "rcpc3"sv, "rcpc2"sv, "bti"sv, "pauth-lr"sv};
+    auto combined = arm64::ReplayDecoder("arm64+bti+pauth", gates);
+    CHECK(combined && combined->first == "arm64+rcpc3+pauth-lr+bti");
+    auto reverse = gates;
+    std::ranges::reverse(reverse);
+    auto alternate = arm64::ReplayDecoder("arm64", reverse);
+    CHECK(alternate && alternate->first == combined->first);
+    CHECK(!arm64::ReplayDecoder("arm64+bti+bti", gates));
+    CHECK(!arm64::ReplayDecoder("arm64", std::array{"bad"sv}));
+    CHECK(!arm64::ReplayDecoder("arm64", {}));
+    CHECK(!arm64::SelectDecoder("arm64+rcpc+rcpc3"));
+  }
   const auto scalable = arm64::SelectDecoder("arm64+sve");
   CHECK(scalable.has_value());
   for (unsigned size = 0; size < 4; ++size) {

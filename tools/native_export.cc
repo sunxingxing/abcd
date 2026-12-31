@@ -3101,6 +3101,15 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (body->fragment) header += "// Partial control flow. Unshown paths remain unknown.\n";
               auto& view = row["conditional_reading"];
               view = {{"path", path}, {"fragment", body->fragment}, {"executable", false}};
+              if (const auto& profile = body->verified_leaf_profile) {
+                const auto leaf = id + ".profile-leaf.inc";
+                const auto condition = "// Requires target profile " + *profile +
+                    ". Not verified for the selected profile or enrolled in dispatch.\n";
+                if (!Write(*output / leaf, condition + body->text)) return fail("write_profile_leaf");
+                row["semantic_verification"]["profile_leaf"] = {
+                    {"path", leaf}, {"target_profile", *profile},
+                    {"scope", "independent_leaf"}, {"global_dispatch", false}};
+              }
               if (body->requires_local_definitions) {
                 view["requires_local_definitions"] = true;
                 header += "// Assumes all preemptible targets in the call chain use this image's definitions.\n";

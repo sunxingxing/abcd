@@ -158,7 +158,7 @@ void ProjectTerminalCall(const Backend& backend, const ModuleInfo& module, std::
 }
 
 template <class Policy, auto DefineFunction, auto DefineChecked, auto DefineReturnView,
-          auto DefineOpenReturnObserver, class Linkage>
+          auto DefineOpenReturnObserver, auto ReplayDecoder, class Linkage>
 class NativeBackend final : public Backend {
  public:
   NativeBackend(const Image& image, Description description,
@@ -427,7 +427,25 @@ class NativeBackend final : public Backend {
     const bool unverified = !unbound_.empty() && !inferred_ranges_;
     if (auto* source = std::get_if<Source>(&body)) {
       DefineFunction(*source, index);
-      evidence.conditional_body.emplace(observed_, std::move(source->text), false, unverified, inferred_ranges_);
+      auto& view = evidence.conditional_body.emplace(observed_, std::move(source->text), false,
+                                                     unverified, inferred_ranges_);
+      if (!unbound_.empty() || inferred_ranges_ || !local.verification.closed ||
+          !local.summary.calls.empty() || index >= image_.functions.size()) return;
+      const auto& fn = image_.functions[index];
+      if (!fn.calls.empty() || !fn.embedded_data.empty() || fn.fragmented_instructions ||
+          fn.exceptions || !fn.refusal.empty()) return;
+      auto replay = ReplayDecoder(description_.profile, observed_);
+      if (!replay) return;
+      auto target = target_;
+      target.decode = std::move(replay->second);
+      // Preserve the physical PC or original symbolic function identity,
+      // without any other functions or cached callee summaries.
+      auto independent = native::Recover<Policy>(fn.code, target, native::FunctionCodeBase(fn, index, model_));
+      if (auto* leaf = std::get_if<Source>(&independent);
+          leaf && leaf->instructions == source->instructions) {
+        DefineFunction(*leaf, index);
+        if (leaf->text == view.text) view.verified_leaf_profile = std::move(replay->first);
+      }
     } else if (!local.reading.empty()) {
       // Compose assumptions only within this decode. The original evidence
       // may refer to different instruction boundaries and renderer spans.
@@ -600,7 +618,7 @@ class ElfFactory final : public FrontendFactory {
     };
     const Linkage linkage{object, stub_decoder ? *stub_decoder : target.decode, signed_slots};
     const NativeBackend<abi::Aapcs64, arm64::DefineFunction, arm64::DefineChecked,
-                        arm64::DefineReturnView, arm64::DefineOpenReturnObserver, Linkage> backend(
+                        arm64::DefineReturnView, arm64::DefineOpenReturnObserver, arm64::ReplayDecoder, Linkage> backend(
         object.image,
         {Format(), "arm64",
          !object.code_windows.empty() ? "entry_control_flow" :

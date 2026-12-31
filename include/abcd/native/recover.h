@@ -1368,9 +1368,9 @@ struct PreciseInputs {
 }  // namespace detail
 
 template <class Policy>
-Result Recover(artifact::Bytes code, const Target& target) {
+Result Recover(artifact::Bytes code, const Target& target, CodeBase base = {}) {
   Flow flow;
-  if (auto failure = DecodeFlow(code, target.decode, flow)) return *failure;
+  if (auto failure = DecodeFlow(code, target.decode, flow, base)) return *failure;
   if (flow.has_register_jumps)
     return Failure{0, "unproven_register_target", artifact::Stage::kControl};
   if (!flow.calls.empty())
@@ -1382,6 +1382,7 @@ Result Recover(artifact::Bytes code, const Target& target) {
 
 // Owned by a single backend with a fixed image, decoder and calling convention.
 enum class AddressModel { kSections, kFixed, kRebased };
+CodeBase FunctionCodeBase(const artifact::Function& fn, std::size_t index, AddressModel model);
 // Recover only closed, disjoint instruction ranges rooted in a known entry.
 std::vector<artifact::Function> DiscoverFunctions(
     std::span<const artifact::CodeWindow> windows, std::uint64_t entry,
