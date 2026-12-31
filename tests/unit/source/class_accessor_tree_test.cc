@@ -418,8 +418,9 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
   const auto& creator = self_family ? self_family->members[0].function.Normal() : std::get<FileFunction>(loaded);
   const auto& graph = creator.values.graph; const auto& definitions = creator.values.definitions.sites;
   if (member_name != "value") {
+    const auto kind = ordinary_parity == 0 ? abc::ClassMethodKind::kOrdinary : abc::ClassMethodKind::kGetter;
     const auto context = ClassTreeContext::ResolveDefinedMember(file, header, index, lookup,
-        roles, functions, creator, definitions.front().definition, abc::ClassMethodKind::kGetter, identity);
+        roles, functions, creator, definitions.front().definition, kind, identity);
     if (member_name == "safe") Check(std::holds_alternative<ClassTreeContext>(context));
     else Check(std::get<ClassContextError>(std::get<ClassContextFailure>(context).error) == ClassContextError::kName);
     auto renamed = index;
@@ -427,11 +428,11 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
     renamed.methods[2].name_utf16_length = 3;
     for (const auto target : {FamilySourceDestination::kUnspecified, FamilySourceDestination::kJavaScriptModule}) {
       auto changed = ClassTreeContext::ResolveDefinedMember(file, header, renamed, lookup, roles, functions,
-          creator, definitions.front().definition, abc::ClassMethodKind::kGetter, identity, target);
-      if (!is_static && member_name == "safe" && IsModuleFamilyDestination(target)) {
-        const auto& getter = std::get<ClassTreeContext>(changed);
-        Check(getter.ApproximateMethodName() && getter.Name() == u"safe" &&
-            getter.MemberKind() == abc::ClassMethodKind::kGetter);
+          creator, definitions.front().definition, kind, identity, target);
+      if ((!is_static || kind == abc::ClassMethodKind::kOrdinary) && member_name == "safe" && IsModuleFamilyDestination(target)) {
+        const auto& renamed_member = std::get<ClassTreeContext>(changed);
+        Check(renamed_member.ApproximateMethodName() && renamed_member.Name() == u"safe" &&
+            renamed_member.MemberKind() == kind);
       } else {
         Check(std::get<ClassContextError>(std::get<ClassContextFailure>(changed).error) == ClassContextError::kName);
       }
@@ -1070,7 +1071,7 @@ int main(int argc, char** argv) {
     Recover(true, false, -1, false, abc::ProfileId::kDynamic1206, false, true, false,
             flow, false, false, FieldBody::kOuterCapture);
   for (const auto key : {"prototype", "name", "length", "constructor", "safe"})
-    Recover(true, false, -1, false, abc::ProfileId::kDynamic1206, false, true, false,
+    for (const int parity : {-1, 0}) Recover(true, false, parity, false, abc::ProfileId::kDynamic1206, false, true, false,
         ObserverFlow::kSameBlock, false, false, FieldBody::kSameBlock, PrototypeRead::kNone, false, key);
   for (const auto key : {"constructor", "safe", "123"})
     Recover(false, false, -1, false, abc::ProfileId::kDynamic1206, false, true, false,
