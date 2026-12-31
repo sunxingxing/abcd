@@ -6,6 +6,7 @@
 #include "../../../src/analysis/value_flow.h"
 #include "../../../src/source/function_tree.h"
 #include "../../../src/source/logical_evaluation.h"
+#include "../../../src/source/member_definitions.h"
 #include "../../../src/source/tree_semantics.h"
 #include "../../support/analysis/ssa_fixture.h"
 #include "abcd/analysis/value_import.h"
@@ -17,6 +18,70 @@ using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
 using test::Check;
+// A descriptor owns a conditional array field. The next outer element
+// starts another selection at that same join and includes an effect.
+void DescriptorArray() {
+  constexpr std::uint8_t outer = 0, home = 1, nested = 2, key = 3, getter = 4, setter = 5, condition = 6;
+  std::vector<std::uint8_t> bytes;
+  const auto op = [&](abc::Opcode code) { bytes.push_back(static_cast<std::uint8_t>(code)); };
+  const auto load = [&](std::uint8_t reg) { op(abc::Opcode::kLDA_V8); bytes.push_back(reg); };
+  const auto save = [&](std::uint8_t reg) { op(abc::Opcode::kSTA_V8); bytes.push_back(reg); };
+  const auto store = [&](std::uint8_t array, std::uint8_t index) {
+    op(abc::Opcode::kSTOWNBYINDEX_IMM8_V8_IMM16);
+    bytes.insert(bytes.end(), {0, array, index, 0});
+  };
+  const auto select = [&] {
+    load(condition); op(abc::Opcode::kISTRUE);
+    op(abc::Opcode::kJEQZ_IMM8); bytes.push_back(7);
+    op(abc::Opcode::kLDA_STR_ID16); bytes.insert(bytes.end(), {1, 0});
+    op(abc::Opcode::kJMP_IMM8); bytes.push_back(5);
+    op(abc::Opcode::kLDA_STR_ID16); bytes.insert(bytes.end(), {2, 0});
+  };
+  op(abc::Opcode::kCREATEEMPTYARRAY_IMM8); bytes.push_back(0); save(outer);
+  op(abc::Opcode::kCREATEEMPTYOBJECT); save(home);
+  op(abc::Opcode::kLDA_STR_ID16); bytes.insert(bytes.end(), {3, 0}); save(key);
+  load(home); op(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8);
+  bytes.insert(bytes.end(), {0, 4, 0, 0}); save(getter);
+  op(abc::Opcode::kLDUNDEFINED); save(setter);
+  op(abc::Opcode::kLDFALSE); op(abc::Opcode::kDEFINEGETTERSETTERBYVALUE_V8_V8_V8_V8);
+  bytes.insert(bytes.end(), {home, key, getter, setter});
+  op(abc::Opcode::kCREATEEMPTYARRAY_IMM8); bytes.push_back(0); save(nested);
+  select(); store(nested, 0);
+  load(nested); op(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8);
+  bytes.insert(bytes.end(), {0, 5, 0, home});
+  load(home); store(outer, 0);
+  select(); op(abc::Opcode::kSTA_V8); bytes.push_back(key);
+  op(abc::Opcode::kDEBUGGER);
+  load(key); store(outer, 1);
+  load(outer); op(abc::Opcode::kRETURN);
+
+  const auto body = test::Body(bytes);
+  const auto method = std::get<SemanticMethod>(
+      BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, condition + 1));
+  const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, method, condition, 1));
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(condition, 1, {}));
+  auto graph = std::get<ValueProgram>(ImportNormalValues(body, method, proof, frame));
+  Check(!std::holds_alternative<ValueSimplifyError>(SimplifyValues(graph, graph.revision)));
+  const auto sites = std::get<MemberDefinitionSites>(FindMemberDefinitions(graph, DefinitionReceiver::kObject));
+  Check(sites.sites.size() == 1);
+  std::vector<FunctionBinding> functions;
+  for (std::uint32_t i = 0; i < graph.ops.size(); ++i)
+    if (std::holds_alternative<ValueFunctionCreation>(graph.ops[i].operation))
+      functions.push_back({{i}, {1}});
+  auto built = BuildEvaluationPlan(graph, IncomingCells::kReject, functions, {}, {}, {},
+      ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {}, nullptr, {}, sites.sites);
+  Check(std::holds_alternative<EvaluationPlan>(built));
+  auto& evaluation = std::get<EvaluationPlan>(built);
+  const auto& site = sites.sites.front();
+  Check(evaluation.operations[site.creation.value].kind == EvaluationKind::kRoot);
+  Check(evaluation.logical_objects.at(site.creation.value).has_value());
+  Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, evaluation)));
+  auto wrong_home = evaluation;
+  wrong_home.object_definitions.front().creation = OpId{0};
+  Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, wrong_home)));
+  evaluation.logical_objects[site.creation.value] = site.definition;
+  Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, evaluation)));
+}
 ValueProgram Graph(unsigned count, bool split, bool renamed,
                    bool wrong_edge = false, bool early_observe = false) {
   std::vector<std::uint8_t> bytes;
@@ -210,6 +275,7 @@ void CheckGraph(unsigned count, bool split, bool renamed) {
 }
 }  // namespace
 int main() {
+  DescriptorArray();
   for (const auto wrong :
        {Graph(1, false, false, true), Graph(1, false, false, false, true)}) {
     Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(wrong)));

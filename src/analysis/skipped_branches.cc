@@ -62,10 +62,9 @@ struct SkippedRange {
   bool entered = false;
   bool loop = false;
 };
-}  // namespace
 
-void ProjectSkippedBranches(abc::MethodBody& body) {
-  auto& code = body.instructions;
+std::vector<SkippedRange> FindSkippedRanges(const abc::MethodBody& body) {
+  const auto& code = body.instructions;
   std::vector<SkippedRange> ranges;
   std::size_t first = 0;
   std::size_t previous_branch = code.size();
@@ -106,7 +105,7 @@ void ProjectSkippedBranches(abc::MethodBody& body) {
     }
     first = i + 1;
   }
-  if (ranges.empty()) return;
+  if (ranges.empty()) return ranges;
   // No edge may enter the skipped instructions. A conditional jump must
   // also be reached exclusively via its constant load. Internal backedges
   // are harmless only after every independent entry has been excluded.
@@ -126,15 +125,33 @@ void ProjectSkippedBranches(abc::MethodBody& body) {
     if (has_loop && !coroutine && HasCoroutine(code[i])) coroutine = true;
     if (code[i].branch_target) observe(*code[i].branch_target, i);
   }
+  std::erase_if(ranges, [coroutine](const auto& range) {
+    return range.entered || (range.loop && coroutine);
+  });
+  return ranges;
+}
+void ApplySkippedRanges(abc::MethodBody& body, std::span<const SkippedRange> ranges) {
   for (const auto& range : ranges) {
-    if (range.entered || (range.loop && coroutine)) continue;
     // Preserve the original branch and target for an otherwise decodable loop.
     const auto start = range.loop ? range.jump + 1 : range.jump;
     for (auto i = start; i < range.end; ++i) {
-      auto& site = code[i];
+      auto& site = body.instructions[i];
       site.decoded = {.opcode = abc::Opcode::kNOP, .size = site.decoded.size};
       site.branch_target.reset();
     }
   }
+}
+}  // namespace
+
+void ProjectSkippedBranches(abc::MethodBody& body) {
+  ApplySkippedRanges(body, FindSkippedRanges(body));
+}
+
+std::optional<abc::MethodBody> CopyWithSkippedBranches(const abc::MethodBody& body) {
+  const auto ranges = FindSkippedRanges(body);
+  if (ranges.empty()) return std::nullopt;
+  auto copy = body;
+  ApplySkippedRanges(copy, ranges);
+  return copy;
 }
 }  // namespace abcd::analysis

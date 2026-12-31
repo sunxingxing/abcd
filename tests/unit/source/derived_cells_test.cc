@@ -29,7 +29,7 @@ enum class Child { kReadOnly, kWrite, kWriteOtherCell, kEscape,
   kPrivateReadOnly, kPrivateReadThroughLocal, kPrivateReadOwnLocal,
   kPrivateStoreAndLexicalWrite, kPrivateInstallLocal, kPrivateInstallCaptured };
 enum class CellBranch { kNone, kReceiver, kMixed };
-enum class CaptureScenario { kJoinedResult, kStaleResult, kBase, kReceiver, kUndefined, kForwarded, kUninitializedGuard,
+enum class CaptureScenario { kSkippedLoop, kJoinedResult, kStaleResult, kBase, kReceiver, kUndefined, kForwarded, kUninitializedGuard,
   kInitialUndefined, kEarlyCreation, kBranchInitialization, kBufferedMethod,
   kBufferedDescendant, kSelfGuard, kCopiedSelfGuard, kParameterGuard };
 enum class PropertyReceiver { kNone, kCaptured, kOverwritten };
@@ -224,6 +224,12 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   if (child == Child::kEscape) descendant.insert(descendant.begin(), {0xfc, 0x00});
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  if (scenario == CaptureScenario::kSkippedLoop) {
+    // An impossible loop creates a lexical frame at the join. Any live
+    // child write following it still disqualifies a captured receiver.
+    descendant.insert(descendant.begin(), {byte(Op::kLDAI_IMM32), 0, 0, 0, 0,
+        byte(Op::kJEQZ_IMM8), 6, byte(Op::kNEWLEXENV_IMM8), 1, byte(Op::kJNEZ_IMM8), 0xfe});
+  }
   const bool local_private_read = child == Child::kPrivateReadThroughLocal || child == Child::kPrivateReadOwnLocal;
   if (child == Child::kPrivateReadOnly || local_private_read) {
     const auto level = static_cast<std::uint8_t>(child == Child::kPrivateReadThroughLocal ? 1 : 0);
@@ -760,6 +766,8 @@ int main(int argc, char** argv) {
         std::string_view(argv[1]) == "--reversed-reference-source" ? Layout::kReversedCapture : Layout::kForward); continue; }
     for (const auto branch : {CellBranch::kNone, CellBranch::kReceiver, CellBranch::kMixed})
       Run(profile, 1, Child::kReadOnly, false, branch, false, false, CaptureScenario::kBase);
+    for (auto child : {Child::kReadOnly, Child::kWrite})
+      Run(profile, 1, child, false, CellBranch::kNone, false, false, CaptureScenario::kSkippedLoop);
     // The child checks its captured receiver independently of the parent's
     // guard. Mutating another slot preserves the proof, aliasing it does not.
     for (auto child : {Child::kReadOnly, Child::kWriteOtherCell, Child::kWrite})

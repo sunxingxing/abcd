@@ -322,15 +322,26 @@ struct DecisionBytes {
   }
   std::vector<std::uint8_t> bytes;
 };
-void NestedSpreadSelection(bool barrier) {
+void NestedSpreadSelection(bool barrier, unsigned spread_depth) {
   using namespace analysis;
   using abc::Opcode;
   DecisionBytes code;
-  constexpr std::uint8_t outer = 0, child = 1, index = 2, choice = 3, argument = 4;
+  constexpr std::uint8_t outer = 0, child = 1, index = 2, choice = 3, first_object = 4;
+  const std::uint8_t argument = first_object + spread_depth;
   const auto condition = [&] {
     code.Emit(Opcode::kLDA_V8, {argument});
     return code.Test();
   };
+  for (std::uint8_t object = first_object; object < argument; ++object) {
+    // The spread snapshots the target before its next field. Restoring
+    // that allocation must leave normal array selections in their own domain.
+    code.Emit(Opcode::kCREATEEMPTYOBJECT);
+    code.Emit(Opcode::kSTA_V8, {object});
+    code.Emit(Opcode::kLDA_V8, {argument});
+    code.Emit(Opcode::kLDOBJBYNAME_IMM8_ID16, {0, 0, 0});
+    code.Emit(Opcode::kCOPYDATAPROPERTIES_V8, {object});
+    code.Emit(Opcode::kSTA_V8, {object});
+  }
   code.Emit(Opcode::kLDAI_IMM32, {0, 0, 0, 0});
   code.Emit(Opcode::kSTA_V8, {index});
   code.Emit(Opcode::kCREATEEMPTYARRAY_IMM8, {0});
@@ -355,6 +366,11 @@ void NestedSpreadSelection(bool barrier) {
   code.Bind(done);
   code.Emit(Opcode::kSTARRAYSPREAD_V8_V8, {outer, index});
   code.Emit(Opcode::kLDA_V8, {outer});
+  for (auto object = argument; object > first_object;) {
+    --object;
+    code.Emit(Opcode::kDEFINEFIELDBYNAME_IMM8_ID16_V8, {0, 0, 0, object});
+    code.Emit(Opcode::kLDA_V8, {object});
+  }
   code.Emit(Opcode::kRETURN);
   const auto graph = Import(code.bytes, argument);
   const std::vector<std::u16string> names{u"condition"};
@@ -1309,8 +1325,10 @@ std::string BooleanDecision(unsigned count, abc::ProfileId profile) {
 int main(int argc, char** argv) {
   if (argc == 1) {
     ArraySelectionPrefix();
-    NestedSpreadSelection(false);
-    NestedSpreadSelection(true);
+    for (const auto spread_depth : {0U, 1U, 2U}) {
+      NestedSpreadSelection(false, spread_depth);
+      NestedSpreadSelection(true, spread_depth);
+    }
     for (const bool split : {false, true}) for (const bool renamed : {false, true})
       ArrayDecision(split, renamed, false);
     ArrayDecision(false, false, true);

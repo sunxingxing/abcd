@@ -1277,12 +1277,25 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           plan.operations[i] = {EvaluationKind::kLogicalLeft, inputs[i], {}};
       }
       CommitPredicateSnapshots(graph, plan, &class_keys);
-      // Reopen just the allocation captured by its first computed
-      // definition. Its key conversion remains part of that field.
+      // Restore the failed allocation and other staged targets captured by
+      // their first spread. A single reverse walk also covers nested targets.
       if (literal_retry && literal_retry->restore_allocation) {
         const auto allocation = *literal_retry->restore_allocation;
+        std::vector<analysis::OpId> allocations;
         if (plan.operations[allocation.value].kind == EvaluationKind::kPredicateSnapshot)
-          RestoreSnapshotEvaluations(graph, plan, {&allocation, 1}, &class_keys);
+          allocations.push_back(allocation);
+        if (plan.literals) for (const auto& object : plan.literals->objects) {
+          if (object.allocation == allocation || !object.requires_native || object.indexed_first ||
+              object.form != LiteralForm::kStatements || !object.count) continue;
+          const auto& placement = plan.operations[object.allocation.value];
+          if (placement.kind != EvaluationKind::kPredicateSnapshot) continue;
+          const auto first = plan.literals->definitions[object.first];
+          const auto& op = graph.ops[first.value];
+          if (std::holds_alternative<analysis::ValueCopyProperties>(op.operation) &&
+              op.use_count && placement.consumer == op.first_use)
+            allocations.push_back(object.allocation);
+        }
+        if (!allocations.empty()) RestoreSnapshotEvaluations(graph, plan, allocations, &class_keys);
       }
     }
     if (flow == EvaluationFlow::kPhased) {
@@ -1534,7 +1547,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         return EvaluationFailure{Error::kUnsupportedOperation, evidence};
       }
     }
-    if (literal_retry && phased_prefixes == PhasePrefixDomain::kPredicate &&
+    // Normal allocation retries use logical values, never phase operands.
+    if (flow == EvaluationFlow::kPhased && literal_retry && phased_prefixes == PhasePrefixDomain::kPredicate &&
         plan.phase_selection_placement != PhaseSelectionPlacement::kStatements && HasArraySelections(plan)) {
       // A private array names the exact input that must have a sealed
       // selection before its ordered span can be replayed. The expanded
