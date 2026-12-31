@@ -72,7 +72,10 @@ class StoreCheck {
       // A parameter store already proved by the original signature may be
       // unreachable in the working body because its execution moved to entry.
       const bool moved = !phased_signature.empty() && phased_signature[i];
-      if (!moved && !before_.empty() && before_[i] && !input_environments_->Reachable(before_[i]->value)) {
+      const bool dead_normal = std::holds_alternative<NormalStoreInput>(input_) &&
+          i < input_environments_->before.size() && !input_environments_->Reachable(i);
+      if (dead_normal || (!moved && !before_.empty() && before_[i] &&
+                          !input_environments_->Reachable(before_[i]->value))) {
         CheckUnreachableStore(i, operation);
         continue;
       }
@@ -227,12 +230,16 @@ class StoreCheck {
   }
  private:
   void CheckUnreachableStore(std::size_t site, std::optional<analysis::OpId> operation) const {
-    // The phased importer preserves dead bytecode locations. Its Before node
-    // has no SSA operands or generated syntax, so there is no write to certify.
+    // Both importers retain dead sites as removed no-ops. Check the
+    // original location and absence of an SSA operand or emitted write.
     Require(operation && operation->value < graph_.ops.size() && !captured_[site] &&
         (signature_.empty() || !signature_[site]), Error::kStore);
     const auto& flow = target_.flow;
-    Require(MatchesUnreachablePhase(graph_, site, *before_[site], instructions_[site]) &&
+    const bool matches = std::holds_alternative<NormalStoreInput>(input_) ?
+        MatchesUnreachableOperation(graph_, site, instructions_[site]) &&
+            std::get<NormalStoreInput>(input_).function.Input().ssa.Reads({static_cast<std::uint32_t>(site)}).empty() :
+        MatchesUnreachablePhase(graph_, site, *before_[site], instructions_[site]);
+    Require(matches &&
         (!cells_ || !cells_->operations[operation->value]) &&
         operation->value < flow.expressions.size() && !flow.expressions[operation->value] &&
         operation->value < flow.statements.size() && !flow.statements[operation->value], Error::kStore);
