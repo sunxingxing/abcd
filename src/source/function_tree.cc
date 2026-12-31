@@ -1693,9 +1693,24 @@ class TreeBuilder {
         Require(IsForInTransport(graph_, evaluation_, id), Error::kOwnership);
         EmitEnumeration(id, draft); continue;
       }
+      // A projected method and its installation execute inside the
+      // object literal. Keep each original boundary without replaying the
+      // method as a separate expression in the lazy operand.
+      if (placement.kind == EvaluationKind::kMemberProjection) {
+        const auto owner = ObjectInstallationOwner(graph_, EvaluationMemberOwners(evaluation_), id.value);
+        Require(owner.has_value(), Error::kOwnership);
+        const auto kind = evaluation_.operations[owner->value].kind;
+        Require((kind == EvaluationKind::kInline || kind == EvaluationKind::kRoot) &&
+            !forest_.Initialization(*owner) &&
+            forest_.operations[owner->value] &&
+            std::holds_alternative<ObjectExpr>(tree_.expressions[forest_.operations[owner->value]->value].expression) &&
+            exceptions_ && exceptions_->ExpressionCatchScope(graph_, *owner) == exceptions_->ExpressionCatchScope(graph_, id),
+            Error::kOwnership);
+      }
       // An initialized guard owns only its original boundary. The checked,
       // possibly-throwing read disposition deliberately cannot enter this path.
-      if (placement.kind == EvaluationKind::kConcurrentNotification || Disposition(placement.kind) == EvaluationDisposition::kAnchor ||
+      if (placement.kind == EvaluationKind::kMemberProjection ||
+          placement.kind == EvaluationKind::kConcurrentNotification || Disposition(placement.kind) == EvaluationDisposition::kAnchor ||
           analysis::IsValueOperation<analysis::ValueJump>(op.operation)) {
         const AnchorId anchor{static_cast<std::uint32_t>(anchors_.size())};
         anchors_.push_back({BlockBoundary{drafts_[draft].statement, drafts_[draft].count}, TreeOriginId{op.origin.value}});
