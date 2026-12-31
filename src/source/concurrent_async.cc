@@ -205,7 +205,8 @@ std::variant<std::monostate, ConcurrentFailure> VerifyAsyncNotifications(
 
 namespace abcd::source {
 ConcurrentAsyncResult NormalizeConcurrentAsync(const abc::MethodBody& original,
-    const abc::FrameLayout& frame, abc::ProfileId profile) {
+    const abc::FrameLayout& frame, abc::ProfileId profile, bool* approximate_prelude) {
+  if (approximate_prelude) *approximate_prelude = false;
   try {
     const auto fail = [&](ConcurrentError kind, std::optional<abc::CodeOffset> pc = {}) {
       ConcurrentFailure error; error.kind = kind; error.pc = pc; throw error;
@@ -260,7 +261,7 @@ ConcurrentAsyncResult NormalizeConcurrentAsync(const abc::MethodBody& original,
     // exact implicit catch. Its scope is unchanged; only proved host-notify
     // suffixes have been projected. It cannot accept a new coroutine shape.
     auto normalized = ProveAsyncCompletion(projected, frame, &result.origins,
-        &result.awaits, profile, ResourceFailureScope::kExcluded);
+        &result.awaits, profile, ResourceFailureScope::kExcluded, AsyncEntry::kFunction, approximate_prelude);
     const auto to_raw = [&](abc::CodeOffset offset) {
       auto found = std::lower_bound(projected.instructions.begin(), projected.instructions.end(), offset,
           [](const auto& instruction, auto target) { return instruction.offset < target; });
@@ -343,8 +344,14 @@ std::variant<std::uint64_t, ConcurrentFailure> VerifyConcurrentAsyncRaw(
 template <class Input>
 std::variant<std::uint64_t, ConcurrentFailure> VerifyConcurrentAsyncInput(
     const ConcurrentAsyncEvidence& evidence, const Input& graph) {
-  if (const auto* raw = std::get_if<abc::MethodBody>(&evidence.input))
+  if (const auto* raw = std::get_if<abc::MethodBody>(&evidence.input)) {
+    if (evidence.approximate_prelude) {
+      ConcurrentFailure failure;
+      failure.kind = ConcurrentError::kCorrespondence;
+      return failure;
+    }
     return VerifyConcurrentAsyncRaw(*raw, evidence.frame, evidence.profile, graph);
+  }
   const auto& sites = std::get<std::vector<ConcurrentAsyncSite>>(evidence.input);
   return VerifyConcurrentSites(sites.size(), [&](std::size_t i) { return sites[i]; }, graph);
 }

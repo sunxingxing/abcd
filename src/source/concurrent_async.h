@@ -43,7 +43,8 @@ struct ConcurrentAsyncBody {
 // state, resume, implicit rejection, user handlers and parameter prelude.
 using ConcurrentAsyncResult = std::variant<ConcurrentAsyncBody, ConcurrentFailure, AsyncCompletionFailure>;
 [[nodiscard]] ConcurrentAsyncResult NormalizeConcurrentAsync(
-    const abc::MethodBody&, const abc::FrameLayout&, abc::ProfileId);
+    const abc::MethodBody&, const abc::FrameLayout&, abc::ProfileId,
+    bool* approximate_prelude = nullptr);
 struct ConcurrentAsyncSite {
   abc::CodeOffset pc;
   std::optional<abc::CodeOffset> original;
@@ -57,6 +58,7 @@ struct ConcurrentAsyncEvidence {
   abc::FrameLayout frame;
   abc::ProfileId profile;
   std::shared_ptr<const PhasedParameterDefaults> defaults = {};
+  bool approximate_prelude = false;
 };
 // Validate every working/original origin and native success return against
 // the async normalization owner. A raw caller proves the protocol first.

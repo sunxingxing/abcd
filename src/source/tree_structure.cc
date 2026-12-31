@@ -27,6 +27,7 @@
 #include "sendable_class.h"
 #include "parameter_syntax.h"
 #include "tree_checks.h"
+#include "concurrent_async.h"
 #include "tree_globals.h"
 #include "switch_syntax.h"
 
@@ -129,7 +130,10 @@ void CheckCallable(const FunctionTree& tree) {
               Error::kUnsupportedSyntax);
   RequireTree(!tree.approximate_rest_close || tree.identity.contract == SourceContract::kLanguageSourceV10,
               Error::kUnsupportedSyntax);
-  RequireTree(!tree.approximate_async_prelude || (IsAsyncCallable(tree.callable) && !tree.concurrent &&
+  if (tree.concurrent)
+    RequireTree(tree.approximate_async_prelude ==
+        (tree.concurrent->Async() && tree.concurrent->Async()->approximate_prelude), Error::kOwnership);
+  RequireTree(!tree.approximate_async_prelude || (IsAsyncCallable(tree.callable) &&
       tree.identity.contract == SourceContract::kLanguageSourceV10), Error::kUnsupportedSyntax);
   RequireTree(!tree.ark_async_generator_return || tree.callable == CallableKind::kAsyncGenerator,
       Error::kUnsupportedSyntax);

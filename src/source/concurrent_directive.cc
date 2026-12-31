@@ -7,6 +7,7 @@
 #include "function_context.h"
 #include "method_timing.h"
 #include "phased_function_file.h"
+#include "exception_tree.h"
 #include <limits>
 #include <new>
 #include <stdexcept>
@@ -66,6 +67,7 @@ std::variant<ConcurrentDirective,ConcurrentFailure> ProveConcurrentDirective(
       // The file-owned lifted flow and the working value graph are distinct
       // facts. Retain just the original/working site and return classification
       // needed again after the file input dies.
+      evidence->approximate_prelude = phases->TreeInput().approximate_async_prelude;
       auto& projected = evidence->input.emplace<std::vector<ConcurrentAsyncSite>>();
       projected.reserve(sites.size());
       for (const auto& site : sites) {
