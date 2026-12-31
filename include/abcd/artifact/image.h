@@ -228,6 +228,14 @@ struct ImportWrite {
   unsigned bytes;
   std::int64_t addend;
 };
+// Dynamic definition named by a procedure slot. Its value is not the
+// address of the stub or proof of the selected runtime implementation.
+struct ProcedureDefinition {
+  std::uint64_t symbol_index;
+  VirtualAddress destination;
+  VirtualAddress definition;
+  std::string_view name;
+};
 // Declarations from the image, never proof of the selected runtime provider.
 struct ModuleInfo {
   std::string_view name;

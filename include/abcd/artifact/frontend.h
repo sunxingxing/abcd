@@ -753,6 +753,7 @@ struct ReadingCall {
     std::uint64_t value = 0;  // absolute constant or modular PC addend
   };
   std::optional<BaseSource> target_base_source{};
+  const ProcedureDefinition* procedure_definition = nullptr;  // Borrowed from the pinned image.
 
   // Compare independent projections of the same function in this visit.
   // Matching the memory event does not bind its contents.

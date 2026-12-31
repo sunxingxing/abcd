@@ -27,6 +27,7 @@ struct Case {
   bool landing = false;
   SideExit side = SideExit::kNone;
   int jump_count = 1;
+  bool sibling = false;
 };
 
 void Check(const Case& test, const string& cli, const string& clang, const string& linker) {
@@ -73,6 +74,7 @@ void Check(const Case& test, const string& cli, const string& clang, const strin
                      (test.weak ? ".weak " + symbol + "\n" : "") + "action:\n" +
                      frame + (test.bti ? ".inst 0xd503245f\n" : "") + side +
                      (test.landing ? "blr x3\nb 2f\nret\n2:\n" : "") +
+                     (test.sibling ? "b 2f\n1: bl observer\nret\n2: cbz w0,1b\n" : "") +
                      (test.branch ? "cbnz w0,1f\nret\n1:\n" : "") + "bl " + symbol +
                      (test.resume ? "\nbrk #1" : "") + "\n.size action,.-action\n" + table);
   RunChecked({linker, "-shared", "caller.o", "provider.so", "-o", "caller.so"});
@@ -99,7 +101,8 @@ void Check(const Case& test, const string& cli, const string& clang, const strin
     if (test.bti) Require(conditional.contains("exception_boundary") == test.handlers, row.dump());
     return;
   }
-  const int offset = (test.branch ? 8 : 0) + base + (test.landing ? 12 : 0) + side_bytes;
+  const int offset = (test.branch ? 8 : 0) + base + (test.landing ? 12 : 0) +
+                     (test.sibling ? 16 : 0) + side_bytes;
   if (!test.bti) {
     const auto& reading = row.at("reading");
     const auto original = Read("out/" + reading.at("path").get<string>());
@@ -126,6 +129,11 @@ void Check(const Case& test, const string& cli, const string& clang, const strin
   const auto text = Read("out/" + conditional.at("path").get<string>());
   Require((text.find("Exception handlers are not projected") != string::npos) == test.handlers, text);
   const auto stop = text.find("unexpected_normal_return");
+  if (test.sibling) {
+    // The earlier physical block is emitted after the edited reply.
+    const auto note = text.find("site=+4); // declared import \"observer\"");
+    Require(note != string::npos && stop < note, text);
+  }
   Require(conditional.value("jump_boundaries", Json::array()) == jumps, row.dump());
   if (side_bytes)
     Require(row.at("recovery_level") == "partial" && conditional.at("continuation") == "bounded_paths",
@@ -146,13 +154,15 @@ void Check(const Case& test, const string& cli, const string& clang, const strin
           text.find("incomplete_before(" + std::to_string(offset + 4) + ")") == string::npos &&
           stop != string::npos &&
           text.find("unexpected_normal_return", stop + 1) == string::npos &&
-          text.find("normal_return_of") < stop && (text.find("return_to(") != string::npos) == test.branch, text);
+          text.find("normal_return_of") < stop &&
+          (text.find("return_to(") != string::npos) == (test.branch || test.sibling), text);
 }
 }  // namespace
 
 int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
   const Case cases[]{
+      {.symbol = "abort", .expected = true, .sibling = true},
       {.symbol = "abort", .expected = true, .side = SideExit::kRegister},
       {.symbol = "abort", .expected = true, .side = SideExit::kDisabled},
       {.symbol = "abort", .expected = true, .side = SideExit::kTaken},

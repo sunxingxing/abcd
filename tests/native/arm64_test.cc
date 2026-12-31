@@ -790,6 +790,20 @@ void CallViews() {
   auto inconsistent = *binding;
   inconsistent.implementation = ir::Implementation::kLocalEntry;
   CHECK(!inconsistent.ExactLocalEntry());  // External linkage remains a veto.
+  const artifact::ProcedureDefinition definition{7, {2056}, {768}, "service"};
+  auto via_stub = edge;
+  via_stub.procedure_definition = &definition;
+  CHECK(!native::ProjectBinding(via_stub));  // Cannot also be an import.
+  via_stub.imported = nullptr;
+  const auto stub = native::ProjectBinding(via_stub);
+  CHECK(stub && stub->ReadsTarget() && stub->ExactTransfer() && !stub->ExactLocalEntry());
+  CHECK(stub->first_hop == ir::TargetOwner::kInternal && stub->linkage == ir::TargetOwner::kUnknown &&
+        stub->implementation == ir::Implementation::kUnknown);
+  via_stub.requires_preservation = true;
+  CHECK(!native::ProjectBinding(via_stub));
+  via_stub.requires_preservation = false;
+  via_stub.function = 0;
+  CHECK(!native::ProjectBinding(via_stub));
   auto resolved = edge;
   resolved.imported = nullptr;
   CHECK(!native::ProjectBinding(resolved)->ExactLocalEntry());

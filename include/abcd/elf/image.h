@@ -15,6 +15,14 @@ struct Object {
   // Indices into module.import_writes for unique loader jump slots.
   // Keep entry discovery windows separate from linkage inspection.
   std::vector<std::size_t> procedure_slots{};
+  std::vector<artifact::ProcedureDefinition> procedure_definitions{};
+  bool HasProcedureSlots() const {
+    return !procedure_slots.empty() || !procedure_definitions.empty();
+  }
+  void ClearProcedureSlots() {
+    procedure_slots.clear();
+    procedure_definitions.clear();
+  }
   std::vector<artifact::CodeWindow> linkage_code{};
   // Borrow the validated ordinary RELR stream. Checkpoints point to
   // encoded words, not to individual expanded writes.

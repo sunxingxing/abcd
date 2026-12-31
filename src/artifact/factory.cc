@@ -40,23 +40,32 @@ void ProjectTerminalImport(const ModuleInfo& module, std::size_t bytes, Recovery
     return;
   const auto* symbol = module.FindUndefined(call.imported->symbol_index);
   if (!symbol || !abi::DeclaresNoNormalReturn(*symbol)) return;
-  // Position records describe the original text. Only an edit beyond every
-  // recorded call can preserve those offsets without remapping them.
+  // The renderer can place another path after the terminal reply.
+  // Reject intersecting edits and rebase only the untouched suffix.
   bool witnessed = false;
   for (const auto& site : evidence.reading_positions) {
-    if (site.end > stop.begin) return;
-    witnessed |= site.call_offset == call.offset;
+    if (site.end > stop.begin && site.statement < stop.end) return;
+    witnessed |= site.call_offset == call.offset && site.end <= stop.begin;
   }
   if (!witnessed) return;
   auto& view = evidence.conditional_body.emplace(RecoveryEvidence::ConditionalBody{});
   PreserveReadingBoundaries(view, evidence);
   view.nonreturning_import_offset = call.offset;
   view.text = evidence.reading;
-  view.text.replace(stop.begin, stop.end - stop.begin,
-                    "  return s.unexpected_normal_return(" + std::to_string(call.offset) + ");\n");
+  const auto replacement = "  return s.unexpected_normal_return(" + std::to_string(call.offset) + ");\n";
+  view.text.replace(stop.begin, stop.end - stop.begin, replacement);
   view.calls = summary.calls;
   view.inputs = evidence.reading_inputs;
   view.positions = evidence.reading_positions;
+  const auto rebase = [&](std::size_t offset) {
+    return stop.begin + replacement.size() + (offset - stop.end);
+  };
+  for (auto& site : view.positions) {
+    if (site.statement < stop.end) continue;
+    site.statement = rebase(site.statement);
+    site.position = rebase(site.position);
+    site.end = rebase(site.end);
+  }
 }
 
 template <class Policy, auto DefineFunction, auto DefineChecked, auto DefineReturnView,
@@ -307,11 +316,11 @@ class NativeBackend final : public Backend {
       auto target = target_;
       if (decoder_) target.decode = *decoder_;
       const auto functions = unbound_.empty() ? std::span<const Function>(image_.functions) : unbound_;
-      native::CallIndex::ImportLookup imports;
-      // Only independently validated linker stubs can name an import.
-      if (unbound_.empty() || inferred_ranges_) imports = std::cref(linkage_);
+      native::CallIndex::ProcedureLookup procedures;
+      // Only independently validated linker stubs can name a procedure.
+      if (unbound_.empty() || inferred_ranges_) procedures = std::cref(linkage_);
       alternate_calls_.emplace(functions, model_, target, native::detail::Solve<Policy>,
-                               Policy::scalar, image_.entry_windows, std::move(imports));
+                               Policy::scalar, image_.entry_windows, std::move(procedures));
     }
     RecoveryEvidence local;
     auto body = alternate_calls_->Recover(index, nullptr, Policy::scalar.inputs, image_.data_windows, &local);
@@ -439,7 +448,7 @@ class ElfFactory final : public FrontendFactory {
     // remains authoritative for both the body and the stub.
     const bool signed_slots = object.module && object.module->signed_procedure_slots;
     std::optional<native::Decoder> stub_decoder;
-    if (!object.procedure_slots.empty() && origin != "explicit" &&
+    if (object.HasProcedureSlots() && origin != "explicit" &&
         (signed_slots || object.bti_plt)) {
       const bool landing = object.bti_plt || object.bti_compatible;
       stub_decoder = arm64::SelectDecoder(signed_slots
@@ -449,11 +458,17 @@ class ElfFactory final : public FrontendFactory {
       const elf::Object& object;
       const native::Decoder& decode;
       bool signed_slots;
-      const ImportWrite* operator()(VirtualAddress address) const {
-        if (object.procedure_slots.empty()) return nullptr;
+      native::CallIndex::Procedure operator()(VirtualAddress address) const {
+        if (!object.HasProcedureSlots()) return {};
         const auto at = address.value;
         const auto slot = abi::ProcedureLinkageSlot(object.CodeAt(at), at, decode, signed_slots);
-        return slot ? object.ProcedureSlot(*slot) : nullptr;
+        if (!slot) return {};
+        if (const auto* imported = object.ProcedureSlot(*slot)) return imported;
+        const auto& definitions = object.procedure_definitions;
+        const auto it = std::ranges::lower_bound(definitions, *slot, {},
+            [](const auto& d) { return d.destination.value; });
+        if (it != definitions.end() && it->destination.value == *slot) return &*it;
+        return {};
       }
       auto InitialCodeSlots(VirtualAddress base, unsigned stride, std::uint64_t upper) const {
         return object.InitialCodeSlots(base, stride, upper);

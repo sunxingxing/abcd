@@ -431,6 +431,68 @@ void EntryMemoryJumps(const Tools& tools, bool big) {
   }
 }
 
+void DefinedProcedures(const Tools& tools, bool big) {
+  const string name = big ? "defined-be" : "defined-le";
+  Write(name + ".S", floating_guest::Function("caller", "bl service\nb service") +
+      floating_guest::Function("service", "add x0,x0,#3\nret") +
+      ".weak alternate\n.set alternate,service\n.data\n.balign 8\n.quad caller\n");
+  RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
+              "-c", name + ".S", "-o", name + ".o"});
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "--hash-style=both", "-shared",
+              name + ".o", "-o", name});
+  Image image{Read(name), big};
+  const auto relocation = image.Offset(image.Get(image.TagValues(true).at(DT_JMPREL)));
+  auto check = [&](const string& suffix, bool valid, string symbol_name = "service") {
+    const string path = name + suffix;
+    Write(path, image.bytes);
+    const auto rows = Export(tools, path, path + "-out", 3);
+    Require(rows.size() == 2 && rows[0].at("symbol") == "caller" &&
+            rows[0].at("refused") == "unresolved_call_target", rows.dump());
+    const auto& calls = rows[0].at("call_summary").at("calls");
+    Require(calls.size() == 2, calls.dump());
+    for (const auto& edge : calls) {
+      Require(!edge.contains("function") && !edge.contains("entry_symbol") &&
+              !edge.contains("link_symbol") && edge.at("implementation") == "unknown" &&
+              edge.contains("procedure_definition") == valid, edge.dump());
+      if (!valid) continue;
+      const auto& declaration = edge.at("procedure_definition");
+      Require(edge.at("transfer_owner") == "internal" && declaration.at("name") == symbol_name &&
+              declaration.at("index") == (image.Get(relocation + 8) >> 32) &&
+              declaration.at("slot_va") == image.Get(relocation) &&
+              declaration.at("definition_va") == rows[1].at("va") &&
+              edge.at("target_va") != rows[1].at("va"), edge.dump());
+    }
+    const auto body = Read(std::filesystem::path(path + "-out") / rows[0].at("reading").at("path").get<string>());
+    const string note = "PLT definition \"" + symbol_name + "\" (runtime implementation unknown)";
+    Require((valid ? body.find(note) != string::npos && body.find(note) != body.rfind(note)
+                   : body.find("PLT definition") == string::npos) &&
+            body.find("declared import") == string::npos, body);
+  };
+  check("-full", true);
+  image.RemoveSections();
+  check("-bare", true);
+  image.Set(relocation + 16, 4);
+  check("-addend", false);
+  image.Set(relocation + 16, 0);
+  const auto tags = image.TagValues(true);
+  const auto data = image.Offset(image.Get(tags.at(DT_RELA)));
+  const auto original = image.Get(data);
+  image.Set(data, image.Get(relocation));
+  check("-overlap", false);
+  image.Set(data, original);
+  const auto symbols = image.Offset(image.Get(tags.at(DT_SYMTAB)));
+  const auto strings = image.Offset(image.Get(tags.at(DT_STRTAB)));
+  const auto symbol = image.Get(relocation + 8) >> 32;
+  for (uint64_t i = 1; i < image.Get(image.Offset(image.Get(tags.at(DT_HASH))) + 4, 4); ++i) {
+    if (string(image.bytes.c_str() + strings + image.Get(symbols + 24 * i, 4)) != "alternate") continue;
+    Require(i != symbol, "distinct alias");
+    image.Set(relocation + 8, i << 32 | R_AARCH64_JUMP_SLOT);
+    check("-weak", true, "alternate");
+    return;
+  }
+  Require(false, "missing weak alias");
+}
+
 void SectionlessImports(const Tools& tools, bool big) {
   const string name = big ? "imports-be" : "imports-le";
   Write(name + ".S", floating_guest::Function("caller", "bl external_a\nb external_b") +
@@ -1341,6 +1403,7 @@ int main(int argc, char** argv) try {
   cli_fixture::Workspace workspace;
   for (bool big : {false, true}) {
     SectionlessImports(tools, big);
+    DefinedProcedures(tools, big);
     EntryMemoryJumps(tools, big);
     ImportedPointerLoads(tools, big);
     VersionedSymbols(tools, big);

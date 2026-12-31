@@ -448,6 +448,7 @@ struct Parser {
     U64 index;
     std::string_view name;
     bool weak;
+    U64 value;
   };
   std::vector<DynamicFunction> dynamic_functions{};
   std::set<U64> detached_symbols;
@@ -835,7 +836,6 @@ struct Parser {
     ModuleNames(tags, needed, duplicate_name ? std::nullopt : soname);
     if (!module.incomplete_versions)
       module.incomplete_versions = !SymbolVersions(tags, symbol_count);
-    dynamic_functions.clear();
     out.module.emplace(std::move(module));
     if (!supported) return false;
     if (android_tags && standard_tags) return false;
@@ -910,9 +910,18 @@ struct Parser {
         return checked_data_table && verified_symbols && fixup == DynamicFixup::kGlobalData;
       if (!index || !verified_symbols) return true;
       const auto* symbol = out.module->FindUndefined(index);
-      if (!symbol) return true;
-      if (procedure && fixup == DynamicFixup::kJumpSlot && !(at % 8) &&
-          !addend &&
+      const bool slot = procedure && fixup == DynamicFixup::kJumpSlot && !(at % 8) && !addend;
+      if (!symbol) {
+        if (!slot) return true;
+        // DynamicSymbolsMatch admits one loader-selected table. ReadSymbols
+        // retained its named global and weak functions in symbol-index order.
+        const auto it = std::ranges::lower_bound(dynamic_functions, index, {}, &DynamicFunction::index);
+        if (it != dynamic_functions.end() && it->index == index && !(it->value % 4) &&
+            !Code(it->value, 4).empty())
+          out.procedure_definitions.push_back({index, {at}, {it->value}, it->name});
+        return true;
+      }
+      if (slot &&
           (symbol->kind == artifact::SymbolKind::kFunction ||
            symbol->kind == artifact::SymbolKind::kUnknown))
         out.procedure_slots.push_back(writes.size());
@@ -1032,7 +1041,7 @@ struct Parser {
     // stream. Reach this branch only after validating *every* write. Drop
     // all loader-derived identities, including partial RELR observations.
     if (linkage_conflict) {
-      out.procedure_slots.clear();
+      out.ClearProcedureSlots();
       out.checkpoints.clear();
       out.relative_words = {};
       out.module->incomplete = true;
@@ -1047,15 +1056,14 @@ struct Parser {
   bool Relative() const { return out.kind == Kind::kObject; }
   void IndexImportSlots() {
     if (!out.module || !out.module->import_writes) {
-      out.procedure_slots.clear();
+      out.ClearProcedureSlots();
       return;
     }
     const auto& writes = *out.module->import_writes;
     const auto slot = [&](std::size_t id) { return writes[id].destination.value; };
     // Section fixups or the loader tables supplied every ordinary write.
     // Reject partial overlaps and duplicates even for symbol-free writes.
-    const auto ambiguous = [&](std::size_t id) {
-      const auto address = slot(id);
+    const auto ambiguous = [&](U64 address) {
       auto it = relocations.lower_bound({0, FirstPossibleFixup(address)});
       bool found = false;
       for (; it != relocations.end() && !it->first.first; ++it) {
@@ -1067,13 +1075,15 @@ struct Parser {
       }
       return !found;
     };
-    std::erase_if(out.procedure_slots, ambiguous);
+    std::erase_if(out.procedure_slots, [&](auto id) { return ambiguous(slot(id)); });
     std::ranges::sort(out.procedure_slots, {}, slot);
+    std::erase_if(out.procedure_definitions, [&](const auto& d) { return ambiguous(d.destination.value); });
+    std::ranges::sort(out.procedure_definitions, {}, [](const auto& d) { return d.destination.value; });
     auto& pointers = out.module->function_slots;
     for (std::size_t id = 0; id < writes.size(); ++id) {
       const auto& write = writes[id];
       if (write.relocation_type != static_cast<U32>(DynamicFixup::kGlobalData) ||
-          write.bytes != 8 || write.addend || slot(id) % 8 || ambiguous(id)) continue;
+          write.bytes != 8 || write.addend || slot(id) % 8 || ambiguous(slot(id))) continue;
       const auto* symbol = out.module->FindUndefined(write.symbol_index);
       if (symbol && symbol->kind == artifact::SymbolKind::kFunction && !symbol->name.empty())
         pointers.push_back(id);
@@ -1081,7 +1091,7 @@ struct Parser {
     std::ranges::sort(pointers, {}, slot);
   }
   void IndexPointerWindows() {
-    if (out.procedure_slots.empty() && out.relative_words.empty()) return;
+    if (!out.HasProcedureSlots() && out.relative_words.empty()) return;
     for (const auto& [address, segment] : loads) {
       if (!segment.filesz) continue;
       if ((segment.flags & 3) == 1)
@@ -1365,7 +1375,7 @@ struct Parser {
           key, Symbol{index, value - base, length, name, preemptible});
       const auto binding = info >> 4;
       if (dynamic && dynamic_header && (binding == 1 || binding == 2) && !name.empty())
-        dynamic_functions.push_back({&it->second, off / 24, name, binding == 2});
+        dynamic_functions.push_back({&it->second, off / 24, name, binding == 2, value});
       if (inserted) continue;
       auto& symbol = it->second;
       // A size-less alias supplies binding evidence, never a range. Keep
@@ -2169,7 +2179,7 @@ static std::variant<Object, Error> ParseImage(artifact::Bytes bytes, const Direc
       parser.EntryWindows();
       parser.IndexImportSlots();
       parser.IndexPointerWindows();
-    } else parser.out.procedure_slots.clear();
+    } else parser.out.ClearProcedureSlots();
     return std::move(parser.out);
   } catch (const Error& error) {
     return error;

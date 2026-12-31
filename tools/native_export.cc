@@ -1292,12 +1292,13 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
       const bool observed = caller && !local &&
           (edge.contains("candidate_group") || edge.contains("forwarded_group"));
       const bool named_import = external && link_symbol->contains("name");
+      const bool named_definition = edge.contains("procedure_definition");
       // The image entry can have a name without supplying a callable
       // implementation. Keep the transfer and all of its operands opaque.
       const bool named_entry = !local && !external && edge.contains("entry_symbol") &&
                                edge.at("implementation") == "preemptible";
       const auto load = edge.find("target_load");
-      if (state.empty() && !uses.Registers() && !observed && !named_import && !named_entry &&
+      if (state.empty() && !uses.Registers() && !observed && !named_import && !named_entry && !named_definition &&
           load == edge.end()) continue;
       if (!cursor && !bind) header(true);
       if (observed || !declarations.empty()) {
@@ -1328,11 +1329,14 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
               << " requested from "
               << version->at("dependency").dump(-1, ' ', true, Json::error_handler_t::replace);
         }
+      } else if (named_definition) {
+        out << " // PLT definition "
+            << edge.at("procedure_definition").at("name").dump(-1, ' ', true, Json::error_handler_t::replace);
       } else if (named_entry) {
         out << " // preemptible entry "
             << edge.at("entry_symbol").dump(-1, ' ', true, Json::error_handler_t::replace);
       }
-      const bool named = named_import || named_entry;
+      const bool named = named_import || named_entry || named_definition;
       if (named) out << " (runtime implementation unknown)";
       if (load != edge.end())
         out << (named ? "; " : " // ") << "target loaded at +" << load->at("byte_offset")
@@ -2186,6 +2190,14 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               return edge;
             }
             if (!call.symbol.empty()) edge["entry_symbol"] = call.symbol;
+            if (const auto* definition = call.procedure_definition) {
+              auto& declaration = edge["procedure_definition"];
+              declaration = {{"table", "dynamic"}, {"index", definition->symbol_index},
+                             {"slot_va", definition->destination.value}, {"name", definition->name},
+                             {"definition_va", definition->definition.value}, {"evidence", "procedure_linkage_table"}};
+              if (description.module && description.module->signed_procedure_slots)
+                declaration["signed_slot"] = true;
+            }
             if (call.imported) {
               edge["link_symbol"] = {{"table", "dynamic"}, {"index", call.imported->symbol_index},
                                      {"slot_va", call.imported->destination.value},

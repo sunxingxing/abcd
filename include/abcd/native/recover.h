@@ -1383,10 +1383,11 @@ class CallIndex {
   class LocalDefinitionReading;
   using Solver = Result (*)(const Flow&, const Target&, detail::CallEffects&);
   // An immutable image declaration, never a runtime binding or an ABI proof.
-  using ImportLookup = std::function<const artifact::ImportWrite*(artifact::VirtualAddress)>;
+  using Procedure = std::variant<const artifact::ImportWrite*, const artifact::ProcedureDefinition*>;
+  using ProcedureLookup = std::function<Procedure(artifact::VirtualAddress)>;
   CallIndex(std::span<const artifact::Function> functions, AddressModel model,
             Target target, Solver solve, ScalarConvention reading = {0, 32},
-            std::span<const artifact::EntryWindow> entry_windows = {}, ImportLookup imports = {});
+            std::span<const artifact::EntryWindow> entry_windows = {}, ProcedureLookup procedures = {});
   ~CallIndex();
   CallIndex(CallIndex&&) noexcept;
   CallIndex& operator=(CallIndex&&) noexcept;
@@ -1438,7 +1439,7 @@ class CallIndex {
   Target target_;
   Solver solve_;
   ScalarConvention reading_;
-  ImportLookup imports_;
+  ProcedureLookup procedures_;
   bool assume_local_definitions_ = false;
   bool RequiresBinding(std::size_t id) const {
     return id == SIZE_MAX || (!assume_local_definitions_ && functions_[id].preemptible);
@@ -1936,7 +1937,7 @@ class CallIndex::LocalDefinitionReading {
  public:
   explicit LocalDefinitionReading(const CallIndex& primary)
       : calls_(primary.functions_, primary.model_, primary.target_, primary.solve_, primary.reading_,
-               primary.entry_windows_, primary.imports_) {
+               primary.entry_windows_, primary.procedures_) {
     calls_.assume_local_definitions_ = true;
   }
   Result Recover(std::size_t index, std::span<const artifact::DataWindow> windows) const {
