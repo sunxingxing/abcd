@@ -1918,6 +1918,15 @@ void RegisterJumps(const Tools& tools, bool big) {
                             "1: adr x8,second\nadr x9,4f\nbr x9\n4: cbz x1,2b\nb 3b", unknown_target},
       {"split_conflict", split("leaf", "second"), unknown_target},
       {"split_same", split("leaf", "leaf")},
+      {"select_same", "adr x8,.Lentry\nadr x9,.Lentry\ncsel x8,x8,x9,eq\nbr x8"},
+      {"select_increment", "adr x8,.Lentry\nadr x9,.Lentry-1\ncsinc x9,x8,x9,ne\nbr x9"},
+      {"select_word", "adr x8,.Lentry\nadr x9,.Lentry\ncsel w10,w8,w9,hi\nbr x10"},
+      {"select_negate", "adr x8,leaf\nneg x9,x8\ncsneg x10,x8,x9,mi\nbr x10"},
+      {"select_invert", "adr x8,leaf\nmvn x9,x8\ncsinv x10,x8,x9,vs\nbr x10"},
+      {"select_unknown", "adr x8,leaf\ncsel x8,x8,x0,eq\nbr x8", unknown_target},
+      {"select_offset", "adr x8,leaf\nadr x9,leaf\ncsinc x8,x8,x9,eq\nbr x8", unknown_target},
+      {"select_backedge", "adr x8,1f\nadr x9,1f\n2: csel x10,x8,x9,eq\nbr x10\n"
+                          "1: adr x9,leaf\ncbnz x1,2b\nret", unknown_target},
       // PRFM encodes the hint in Rt, leaving X8 intact.
       {"hint_target", "adr x8,leaf\nprfm plil1keep,[sp,x1]\nbr x8"},
       {"hint_unknown", "prfm plil1keep,[sp,x1]\nbr x8", unknown_target},
@@ -1930,13 +1939,27 @@ void RegisterJumps(const Tools& tools, bool big) {
       {"revealed_bad", "adr x8,1f\nbr x8\nret\n1: .inst 0xffffffff", "unknown_encoding"},
       {"lost_loop", "adr x8,1f\n2: br x8\n1: mov x8,x0\ncbnz x1,2b\nret", unknown_target},
   };
-  string program = Function("leaf", "nop\nret") + Function("second", "ret");
+  string program = Function("leaf", ".protected leaf\n.Lentry: nop\nret") + Function("second", "ret");
+  program += Function("zero_alias", "adr x8,.Lentry\ncsel x9,x8,xzr,eq\nbr x9");
   for (const auto& test : cases) program += Function(test.name, test.body);
   Link("jumps", program, big);
   const string output = big ? "jumps-out-be" : "jumps-out-le";
   const auto rows = Entries(tools, "jumps", output);
+  cli_fixture::RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-Bsymbolic",
+                           "jumps.o", "-o", "jumps.so"});
+  for (const string suffix : {".o", ".so"}) {
+    const auto movable = Entries(tools, "jumps" + suffix, output + suffix);
+    for (const auto name : {"select_same", "select_increment"})
+      Check(movable.at(name), nullptr, output + suffix);
+    for (const auto name : {"select_word", "zero_alias"})
+      Check(movable.at(name), unknown_target, output + suffix);
+  }
   for (const auto& test : cases) Check(rows.at(test.name), test.refusal, output);
   const auto hint = Source(output, rows.at("hint_target"));
+  for (const auto name : {"select_same", "select_increment", "select_word", "select_negate", "select_invert"}) {
+    const auto body = Source(output, rows.at(name));
+    Require(body.find("return function_0(s);") != string::npos, output + ": " + body);
+  }
   const auto tail = hint.find("return function_0(s);");
   Require(tail != string::npos && hint.find("s.prefetch(s.sp + s.x1, 8);") < tail, output + ": " + hint);
   const auto source = Source(output, rows.at("split_same"));

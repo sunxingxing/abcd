@@ -16,6 +16,7 @@
 #include "abcd/native/recover.h"
 #include "../phase_arena.h"
 #include "cleanup_regions.h"
+#include "condition_values.h"
 #include "discovery.h"
 #include "integer_call.h"
 #include "landing_reading.h"
@@ -960,6 +961,23 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
     auto& dst = state.address[op.dst];
     if (op.op == Op::kRelativeAddress && op.symbolic_pc && !op.distance) {
       dst = start + i * 4 + static_cast<std::uint64_t>(op.displacement);
+    } else if (Selects(op.op)) {
+      // Discovery has no sealed flag facts. Both outcomes must agree for
+      // every load bias, including after a new predecessor is discovered.
+      const auto operand = [&](unsigned reg) -> std::optional<std::uint64_t> {
+        if (fixed && reg == roles.zero) return 0;
+        if (!known(reg)) return {};
+        return state.address[reg];
+      };
+      const auto left = operand(op.left);
+      const auto right = operand(op.right);
+      const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
+      if (!left || !right || (!fixed && !SelectPreservesBase(op)) ||
+          (*left & mask) != SelectAlternative(op, *right)) {
+        state.known &= ~bit(op.dst);
+        return {};
+      }
+      dst = *left & mask;
     } else {
       const auto rule = ScalarTransfer::Describe(op, roles);
       if (!rule || (!fixed && !ScalarTransfer::PreservesBase(op, roles))) {

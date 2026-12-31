@@ -2846,10 +2846,8 @@ class RegisterValues {
           auto b = values_[uses_[node.first_use + 1].definition].fact;
           if ((yes && a.SymbolicAddress()) || (no && b.SymbolicAddress())) {
             if (no && b.SymbolicAddress()) {
-              if (op.op == Op::kSelectIncrement)
-                ++b.bits;
-              else if (op.op != Op::kSelect)
-                return {0, Kind::kUnknown};
+              if (!detail::SelectPreservesBase(op)) return {0, Kind::kUnknown};
+              b.bits = detail::SelectAlternative(op, b.bits);
             }
             if (!yes) return b;
             if (!no) return a;
@@ -2860,10 +2858,7 @@ class RegisterValues {
         }
         if (yes && left.kind != Kind::kExact) return left;
         if (no && right.kind != Kind::kExact) return right;
-        auto other = right.bits;
-        if (op.op == Op::kSelectIncrement) ++other;
-        if (op.op == Op::kSelectNegate) other = 0 - other;
-        if (op.op == Op::kSelectInvert) other = ~other;
+        const auto other = detail::SelectAlternative(op, right.bits);
         if (yes && no && ((left.bits ^ other) & mask))
           return {0, Kind::kUnknown};
         return {(yes ? left.bits : other) & mask, Kind::kExact};

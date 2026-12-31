@@ -55,6 +55,15 @@ inline bool Selects(Op op) {
   return op == Op::kSelect || op == Op::kSelectIncrement ||
          op == Op::kSelectInvert || op == Op::kSelectNegate;
 }
+inline bool SelectPreservesBase(const Operation& op) {
+  return op.bits == 64 && (op.op == Op::kSelect || op.op == Op::kSelectIncrement);
+}
+inline std::uint64_t SelectAlternative(const Operation& op, std::uint64_t value) {
+  if (op.op == Op::kSelectIncrement) ++value;
+  if (op.op == Op::kSelectNegate) value = 0 - value;
+  if (op.op == Op::kSelectInvert) value = ~value;
+  return op.bits == 32 ? static_cast<std::uint32_t>(value) : value;
+}
 inline bool ConditionalCompare(Op op) {
   return op == Op::kCompareAdd || op == Op::kCompareSub;
 }
