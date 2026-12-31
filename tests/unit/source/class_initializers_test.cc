@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../../../src/source/accessor_key_call.h"
 #include "abcd/source/capture_preservation.h"
 #include "../../../src/source/class_initializers.h"
 #include "../../../src/source/class_initializer_file.h"
@@ -1052,6 +1053,77 @@ void ObjectOperands(unsigned count, ObjectOperandFlow flow) {
   }
 }
 
+void SavedAccessorKeys() {
+  enum class Input { kSeparateCalls, kObserved, kWrongHome, kInterleaved, kPaired, kStatic, kNameSetting };
+  using Op = abc::Opcode;
+  for (const auto input : {Input::kSeparateCalls, Input::kObserved, Input::kWrongHome,
+                           Input::kInterleaved, Input::kPaired, Input::kStatic, Input::kNameSetting}) {
+    std::vector<std::uint8_t> bytes;
+    const auto emit = [&](Op op, std::initializer_list<std::uint8_t> operands = {}) {
+      bytes.push_back(static_cast<std::uint8_t>(op));
+      bytes.insert(bytes.end(), operands);
+    };
+    emit(Op::kTRYLDGLOBALBYNAME_IMM8_ID16, {0, 15, 0});
+    emit(Op::kSTA_V8, {6});
+    emit(Op::kLDOBJBYNAME_IMM8_ID16, {0, 16, 0});
+    emit(Op::kSTA_V8, {7});
+    emit(Op::kLDHOLE);
+    emit(Op::kSTA_V8, {0});
+    emit(Op::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8, {0, 7, 0, 9, 0, 0, 0, 0});
+    emit(Op::kSTA_V8, {1});
+    if (input != Input::kStatic) emit(Op::kLDOBJBYNAME_IMM8_ID16, {0, 13, 0});
+    emit(Op::kSTA_V8, {2});
+    for (unsigned n = 0; n < 2; ++n) {
+      emit(Op::kLDA_V8, {7});
+      emit(Op::kCALLTHIS0_IMM8_V8, {0, 6});
+      emit(Op::kSTA_V8, {3});
+      if (input == Input::kObserved) emit(Op::kSTMODULEVAR_IMM8, {0});
+      if (input == Input::kInterleaved) emit(Op::kDEBUGGER);
+      for (std::uint8_t side : {0, 1}) {
+        if (side == n || input == Input::kPaired) {
+          emit(Op::kLDA_V8, {static_cast<std::uint8_t>(input == Input::kWrongHome ? 1 : 2)});
+          emit(Op::kDEFINEMETHOD_IMM8_ID16_IMM8, {0, 11, 0, side});
+        } else emit(Op::kLDUNDEFINED);
+        emit(Op::kSTA_V8, {static_cast<std::uint8_t>(4 + side)});
+      }
+      emit(input == Input::kNameSetting ? Op::kLDTRUE : Op::kLDFALSE);
+      emit(Op::kDEFINEGETTERSETTERBYVALUE_V8_V8_V8_V8, {2, 3, 4, 5});
+    }
+    emit(Op::kLDA_V8, {1});
+    emit(Op::kRETURN);
+    const auto body = test::Body(bytes);
+    const auto method = std::get<SemanticMethod>(BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, 8));
+    const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, method, 8, 0, CapturedValues::kReject,
+        {}, ClosureWrites::kUnknown, {}, CallResultValues::kLanguage));
+    const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(8, 0, {}));
+    auto graph = std::get<ValueProgram>(ImportNormalValues(body, method, proof, frame));
+    test::Check(!std::holds_alternative<ValueSimplifyError>(SimplifyValues(graph, graph.revision)));
+    const auto sites = std::get<ClassDefinitionSites>(FindClassDefinitions(graph));
+    if (input == Input::kNameSetting) {
+      test::Check(sites.sites.size() == 2);
+      test::Check(!AccessorKeyCall(graph, std::get<ComputedMemberKey>(sites.sites[0].key).use));
+      continue;
+    }
+    if (input != Input::kSeparateCalls && input != Input::kInterleaved) {
+      test::Check(sites.sites.empty());
+      continue;
+    }
+    test::Check(sites.sites.size() == 2 && sites.sites[0].prototype == sites.sites[1].prototype);
+    const auto projected = ProjectClassMembers(graph, {}, sites.sites);
+    if (input == Input::kInterleaved) {
+      test::Check(std::get<ClassInitializerError>(projected) == ClassInitializerError::kFlow);
+      continue;
+    }
+    const auto& checked = std::get<ClassProjection>(projected);
+    std::optional<OpId> previous;
+    for (const auto& site : sites.sites) {
+      auto call = AccessorKeyCall(graph, std::get<ComputedMemberKey>(site.key).use);
+      test::Check(call && call != previous && !checked.owners[call->value]);
+      previous = call;
+    }
+  }
+}
+
 void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool setter, AccessorCase kind = AccessorCase::kValid, bool ordinary = false, StaticTail tail = StaticTail::kNone, bool object = false, bool buffered = false, std::uint64_t* evaluation_work = nullptr) {
   std::vector<std::uint8_t> bytes;
   const bool converted_pair = kind == AccessorCase::kConvertedPair;
@@ -1623,6 +1695,7 @@ void Run(abc::ProfileId profile, unsigned count, Case kind, std::uint64_t* proje
 }
 }
 int main(int argc, char** argv) {
+  SavedAccessorKeys();
   if (argc == 1) {
     InitializerCreationOrigin();
     InstanceInitializerResultUses();
