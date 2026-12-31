@@ -330,7 +330,9 @@ void StructureEvents(const string& cli, const string& compiler, const string& in
                                       "umov w0,v0.s[1]\ncnt v2.8b,v31.8b\n"
                                       "prfm pldl1keep,[x2,#24]\nprfum pstl1keep,[x1,#-1]\n"
                                       "smax v3.2s,v31.2s,v0.2s\numaxp v3.2s,v3.2s,v31.2s\n"
-                                      "mvn v4.8b,v3.8b\nmov s5,v4.s[1]\nret"));
+                                      "mvn v4.8b,v3.8b\nmov s5,v4.s[1]\n"
+                                      "tbl v6.8b,{v31.16b,v0.16b},v6.8b\n"
+                                      "tbx v7.8b,{v31.16b,v0.16b},v7.8b\nret"));
   RunChecked({"aarch64-linux-gnu-ld", "-shared", "groups.o", "-o", "groups.so"});
   const auto entries = Export(cli, "groups.so", "groups-out", 3);
   const auto& row = entries.at(0);
@@ -339,7 +341,7 @@ void StructureEvents(const string& cli, const string& compiler, const string& in
   Require(boundary.contains("terminal_fault_relation") && exits.at("data_barriers") == 1 &&
           exits.at("execution_hints") == 3 && exits.at("other_barriers") == 4 &&
           exits.at("ordered_fault_steps") == 8 && exits.at("nonempty_store_prefixes") == 3 &&
-          exits.at("vector_access_sites") == 9 && exits.at("prefetch_sites") == 2, boundary.dump());
+          exits.at("vector_access_sites") == 11 && exits.at("prefetch_sites") == 2, boundary.dump());
   for (auto key : {"adapter_relation", "terminal_fault_relation"}) {
     const auto& required = boundary.at(key).at("requires");
     Require(std::ranges::count(required, "same_scheduling_and_event_delivery_each_visit") == 1 &&
@@ -393,11 +395,12 @@ struct Env {
   bool call(State& s,u64 pc,u64 target) {
     if (pc!=base || target!=99) throw 4;
     s.x1=32; s.x2=64; s.vectors[31]={7,8}; s.vectors[0]={9,10};
+    s.vectors[6]=s.vectors[7]={0x0f1fff2014041000ull,~0ull};
     return true;
   }
   void check_vector_access(const State&,u64 pc) {
-    constexpr unsigned offsets[]{4,40,44,48,52,64,68,72,76};
-    if (visits>=9 || pc!=base+offsets[visits++]) throw 5;
+    constexpr unsigned offsets[]{4,40,44,48,52,64,68,72,76,80,84};
+    if (visits>=11 || pc!=base+offsets[visits++]) throw 5;
   }
   void observe_memory_site(u64 pc,unsigned count) {
     if (sites>=2 || pc!=base+4+36*sites++ || count!=4 || visits!=sites) throw 6;
@@ -416,7 +419,9 @@ int main() {
       run(s,env);
       if (s.hints!=2 || s.vectors[3][0]!=0x300000003ull || s.vectors[3][1] ||
           s.vectors[4][0]!=~0x300000003ull || s.vectors[5][0]!=0xfffffffcu || s.vectors[5][1]) return 5;
-      if (stop!=8 || !env.returned || env.visits!=9 || s.done!=8 || s.x0!=1 ||
+      if (s.vectors[6][0]!=0x01030201ull || s.vectors[6][1] ||
+          s.vectors[7][0]!=0xff2001030201ull || s.vectors[7][1]) return 6;
+      if (stop!=8 || !env.returned || env.visits!=11 || s.done!=8 || s.x0!=1 ||
           s.x2!=80 || s.vectors[2][0]!=0x200000001ull || s.vectors[2][1]) return 1;
     } catch (unsigned position) {
       if (position!=stop || stop==8 || s.done!=stop || s.x2!=64 || env.returned || s.x0!=77) return 2;
@@ -1233,6 +1238,88 @@ int main() {
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "slide.cc", "-o", "slide-host.o"});
   RunChecked({compiler, "slide-host.o", "-o", "slide-host"});
   RunChecked({"./slide-host"});
+}
+
+void ScalableCounts(const string& cli, const string& compiler, const string& include) {
+  Assemble("counts", Function("probe", "1: blr x3\ncntd x7,all,mul #3\naddpl x8,x7,#-1\n"
+                                      "decb x8\nrdvl x9,#-2\nincd x10\nrdvl xzr,#0\ncbnz x0,1b\nret"),
+           false, "armv8.2-a+sve");
+  RunChecked({"aarch64-linux-gnu-ld", "-shared", "counts.o", "-o", "counts.so"});
+  const auto entries = Export(cli, "counts.so", "counts-out", 3, "arm64+sve");
+  const auto& row = entries.at(0);
+  const auto& proof = row.at("semantic_verification").at("call_boundary");
+  const auto& exits = proof.at("local_exits");
+  Require(exits.at("scalable_count_sites") == 6 && exits.at("unresolved_instructions") == 0 &&
+          exits.at("vector_access_sites") == 0 && !exits.contains("supervisor_sites"), proof.dump());
+  for (auto key : {"adapter_relation", "terminal_fault_relation", "redirect_prefix_relation"})
+    Require(std::ranges::count(proof.at(key).at("requires"),
+              "same_scalable_length_or_access_trap_each_visit") == 1, proof.dump());
+  Require(std::ranges::count(proof.at("terminal_fault_relation").at("observes"),
+              "scalable_count_pc_word_and_access_before_destination") == 1, proof.dump());
+  const auto body = Read(fs::path("counts-out") / row.at("open_adapter").at("path").get<string>());
+  Write("counts.cc", "#include \"abcd/arm64/scalable_vector_length.h\"\n"
+        "using u64=unsigned long long; using u32=unsigned;\n"
+        "constexpr u64 base=0x300000000ull+" + row.at("va").dump() + "ull;\n" + R"(
+struct State {
+  u64 x0=0,x3=13,x7=0,x8=0,x9=0,x10=0,x30=0;
+  unsigned calls=0,reads=0,stop=0,observed=0;
+  unsigned sve_vector_bits() {
+    if (observed!=reads+1 || calls!=1+reads/6) throw 1;
+    if (reads==stop) throw stop;
+    ++reads;
+    return calls==1 ? 128 : 2048;
+  }
+  void check(unsigned done) const {
+    const u64 lanes=calls==1 ? 2 : 32;
+    if (x7!=(done>=1 ? 3*lanes : 71) ||
+        x8!=(done>=3 ? 0-6*lanes : done>=2 ? 2*lanes : 82) ||
+        x9!=(done>=4 ? 0-16*lanes : 93) || x10!=(done>=5 ? 104+lanes : 104)) throw 2;
+  }
+};
+struct Env {
+  State& state;
+  bool returned=false;
+  u64 image_load_bias() { return 0x300000000ull; }
+  bool call(State& s,u64 pc,u64 target) {
+    if (pc!=base || target!=13 || s.reads!=6*s.calls || s.calls>=2) throw 3;
+    if (s.calls) s.check(6);
+    s.x7=71; s.x8=82; s.x9=93; s.x10=104;
+    s.x0=++s.calls==1;
+    return true;
+  }
+  void observe_scalable_count_site(u64 pc,unsigned word) {
+    constexpr unsigned words[]{0x04e2e3e7,0x046757e8,0x0430e7e8,0x04bf57c9,0x04f0e3ea,0x04bf501f};
+    const unsigned index=state.reads%6;
+    if (state.observed++!=state.reads || pc!=base+4+4*index || word!=words[index]) throw 4;
+    state.check(index);
+  }
+  void return_to(State& s,u64 target) {
+    if (target!=base+4 || s.reads!=12 || s.calls!=2) throw 5;
+    s.check(6);
+    returned=true;
+  }
+};
+void run(State& s,Env& env) {
+)" + body + R"(
+}
+int main() {
+  for (unsigned stop=0;stop<=12;++stop) {
+    State s;
+    s.stop=stop;
+    Env env{s};
+    try {
+      run(s,env);
+      if (stop!=12 || !env.returned || s.observed!=12) return 1;
+    } catch (unsigned trap) {
+      if (trap!=stop || stop==12 || env.returned || s.reads!=stop || s.observed!=stop+1) return 2;
+      s.check(stop%6);
+    }
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "counts.cc", "-o", "counts-host.o"});
+  RunChecked({compiler, "counts-host.o", "-o", "counts-host"});
+  RunChecked({"./counts-host"});
 }
 
 void WaitEvents(const string& cli, const string& compiler) {
@@ -7265,6 +7352,7 @@ int main(int argc, char** argv) try {
   Profile(cli);
   LandingPolicy(cli, argv[2]);
   WaitEvents(cli, argv[2]);
+  ScalableCounts(cli, argv[2], argv[3]);
   RebasedEvents(cli, argv[2]);
   ExceptionSelection(cli, argv[2], argv[3]);
   UnwindPrefixes(cli, argv[2]);

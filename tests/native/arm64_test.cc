@@ -3023,7 +3023,7 @@ void TestOpenControlReplay() {
       std::vector<std::uint8_t> bytes;
       std::vector<native::Point> points(words.size());
       std::size_t site = 0;
-      const auto decode = *arm64::SelectDecoder("arm64+pauth+lse+bti");
+      const auto decode = *arm64::SelectDecoder("arm64+pauth+lse+bti+sve");
       for (auto word : words) {
         auto& point = points[site];
         point.operation = std::get<native::Operation>(decode(word, site * 4));
@@ -3058,6 +3058,9 @@ void TestOpenControlReplay() {
           checks.Record(i, &memory);
         } else if (op.op == Op::kBranchTargetIdentification) {
           CHECK(checks.Landing(i) == 4 * i);
+        } else if (op.ScalarScalableCount()) {
+          const auto count = checks.ScalableCount(i);
+          CHECK(count && count->pc == 4 * i && !checks.ScalableCount(i));
         } else if (op.Waits()) {
           const auto wait = checks.Wait(i);
           CHECK(wait && wait->pc == 4 * i && !checks.Wait(i));
@@ -3185,6 +3188,13 @@ void TestOpenControlReplay() {
           waiting.interaction_closed && !waiting.supervisor_sites && !waiting.unresolved_local_exits);
     const auto lost_wait = solve(wait_loop, 4);
     CHECK(!lost_wait.wait_sites && !lost_wait.execution_hints && !lost_wait.interaction_closed);
+    const auto count_loop = {0xd2800021u, 0xd63f0060u, 0x04bf501fu, 0x04e0e3e2u,
+                             0x8b0000c6u, 0xb5ffff82u, 0xd65f03c0u};
+    const auto counted = solve(count_loop, SIZE_MAX);
+    CHECK(counted.Covers(1) && counted.scalable_count_sites == 2 && counted.interaction_closed &&
+          !counted.supervisor_sites && !counted.vector_access_sites && !counted.unresolved_local_exits);
+    const auto lost_count = solve(count_loop, 4);
+    CHECK(!lost_count.scalable_count_sites && !lost_count.requests && !lost_count.interaction_closed);
     const auto float_loop = {0xd2800021u, 0xd63f0060u, 0x1e211802u, 0x8b0000c6u,
                              0xb5ffffa2u, 0xd65f03c0u};
     CHECK(!solve(float_loop, SIZE_MAX).Covers(1));
@@ -9505,6 +9515,21 @@ void TestPackedLookup() {
   const auto decode = *arm64::SelectDecoder("arm64+lut");
   const auto prior = *arm64::SelectDecoder("arm64+i8mm+dotprod");
   CHECK(!arm64::SelectDecoder("arm64+lut+lut"));
+  for (unsigned wide : {0u, 1u})
+    for (unsigned field = 0; field < 8; ++field)
+      for (unsigned first = 0; first < 32; ++first) {
+        const auto word = 0x0e000000u | (wide << 30) | (first << 16) | (field << 12) |
+                          (first << 5) | ((first + 1) % 32);
+        auto op = std::get<native::Operation>(decode(word, 0));
+        CHECK(op.op == (field & 1 ? Op::kTableExtend : Op::kTableLookup));
+        CHECK(arm64::MatchesStateStep(word, op) && arm64::OpenStateChecks::NeedsVectorAccess(op));
+        for (unsigned bit : {0u, 5u, 12u, 13u, 14u, 16u, 22u, 30u})
+          CHECK(!arm64::MatchesStateStep(word ^ (1u << bit), op));
+        if (field & 1) {
+          op.extra ^= 1;
+          CHECK(!arm64::MatchesStateStep(word, op));
+        }
+      }
   for (unsigned encoding = 1; encoding <= 3; ++encoding)
     for (unsigned field = 0; field < 8; ++field) {
       const auto word = 0x4e1f03e0u | (encoding << 22) | (field << 12);
@@ -9523,6 +9548,16 @@ void TestPackedLookup() {
       CHECK(op.element_bits == (pair || encoding == 3 ? 16 : 8));
       CHECK(op.source_bits == (encoding == 1 ? 4 : 2));
       CHECK(op.source_lane == (encoding == 3 ? field : field >> (pair || encoding == 2 ? 1 : 2)));
+      CHECK(arm64::MatchesStateStep(word, op));
+      auto changed = op;
+      changed.register_count ^= 1;
+      CHECK(!arm64::MatchesStateStep(word, changed));
+      changed = op;
+      changed.source_lane ^= 1;
+      CHECK(!arm64::MatchesStateStep(word, changed));
+      changed = op;
+      changed.source_bits = 0;
+      CHECK(!arm64::MatchesStateStep(word, changed));
       const auto effect = native::ProjectEffects(op);
       CHECK(!effect.Normal().memory.Accesses() && !effect.FaultAt(0));
     }
@@ -15687,6 +15722,8 @@ int main(int argc, char** argv) {
           const auto* op = std::get_if<native::Operation>(&decoded);
           CHECK(op && op->op == Op::kScalableElementCount && op->dst == rd && op->bits == 64);
           CHECK(op->element_bits == (8u << size) && op->value == pattern && op->displacement == mul + 1);
+          CHECK(arm64::MatchesScalableCount(w, *op) && !native::OpenStep{}.MatchesBoundary(*op));
+          CHECK(!arm64::MatchesScalableCount(w ^ 32, *op) && !arm64::MatchesScalableCount(w ^ 1, *op));
           CHECK(!op->flags && !op->AdjustsStack());
           const auto effects = native::ProjectEffects(*op);
           CHECK(effects.Observable() && effects.abrupt == ir::Completion::kMayFault);
@@ -15704,6 +15741,10 @@ int main(int argc, char** argv) {
       const auto* op = std::get_if<native::Operation>(&decoded);
       CHECK(op && op->op == Op::kScalableElementCount && op->dst == rd && op->bits == 64);
       CHECK(op->element_bits == 8 && op->value == 31 && op->displacement == scale);
+      CHECK(arm64::MatchesScalableCount(w, *op) && !arm64::MatchesScalableCount(w ^ 1024, *op));
+      auto changed = *op;
+      changed.displacement = INT64_MIN;
+      CHECK(!arm64::MatchesScalableCount(w, changed));
       CHECK(!op->flags && !op->AdjustsStack());
       const auto effects = native::ProjectEffects(*op);
       CHECK(effects.Observable() && effects.abrupt == ir::Completion::kMayFault &&
@@ -15722,6 +15763,14 @@ int main(int argc, char** argv) {
           CHECK(op->dst == rd && op->left == rn && op->left_stack == (rn == 31));
           CHECK(op->destination_stack == (rd == 31) && op->AdjustsStack() == (rd == 31));
           CHECK(op->value == 31 && op->element_bits == width && op->displacement == scale && !op->flags);
+          CHECK(arm64::MatchesScalableCount(w, *op) == (rd != 31));
+          CHECK(!arm64::MatchesScalableCount(w ^ (1u << 16), *op));
+          auto changed = *op;
+          changed.left_stack = !op->left_stack;
+          CHECK(!arm64::MatchesScalableCount(w, changed));
+          changed = *op;
+          changed.destination_stack = !op->destination_stack;
+          CHECK(!arm64::MatchesScalableCount(w, changed));
           const auto effects = native::ProjectEffects(*op);
           CHECK(effects.Observable() && effects.abrupt == ir::Completion::kMayFault &&
                 effects.Normal().reads_execution_state && !effects.Normal().memory.Accesses());
@@ -15743,6 +15792,10 @@ int main(int argc, char** argv) {
             CHECK(op->dst == reg && op->left == reg && !op->AdjustsStack() && !op->left_stack);
             CHECK(op->element_bits == (8u << size) && op->value == pattern &&
                   op->displacement == direction * scale && !op->flags);
+            CHECK(arm64::MatchesScalableCount(w, *op) && !arm64::MatchesScalableCount(w ^ 1024, *op));
+            auto changed = *op;
+            changed.left ^= 1;
+            CHECK(!arm64::MatchesScalableCount(w, changed));
             const auto effects = native::ProjectEffects(*op);
             CHECK(effects.Observable() && effects.abrupt == ir::Completion::kMayFault &&
                   effects.Normal().reads_execution_state && !effects.Normal().memory.Accesses());

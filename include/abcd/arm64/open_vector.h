@@ -103,6 +103,7 @@ inline bool PackedIntegerStep(const native::Operation& op) {
     case kGreaterEqualSignedMask: case kGreaterEqualUnsignedMask:
     case kComplement: case kRbit: case kClz: case kCountLeadingSign:
     case kExtractBytes: case kBitSelect: case kShiftLanes:
+    case kTableLookup: case kTableExtend:
     case kInsertLane: case kExtractLane:
     case kZip: case kUnzip: case kTranspose:
     case kAnd: case kOr: case kAndNot: case kOrNot: case kXor:
@@ -311,6 +312,28 @@ inline bool MatchesPackedInteger(std::uint32_t word, const native::Operation& op
     return element == op.element_bits && element < group && op.distance == group;
   }
   if (op.right != ((word >> 16) & 31)) return false;
+  if (op.op == kTableLookup || op.op == kTableExtend) {
+    if ((word & 0xbf208c00u) != 0x0e000000u) return false;
+    const unsigned kind = (word >> 22) & 3;
+    const unsigned field = (word >> 12) & 7;
+    if (!kind) {
+      const bool extend = field & 1;
+      return !op.source_bits && !op.source_lane && op.element_bits == 8 &&
+             op.register_count == 1 + (field >> 1) &&
+             op.op == (extend ? kTableExtend : kTableLookup) && (!extend || op.extra == op.dst);
+    }
+    // LUTI2 and LUTI4 use the low field bits to select the element
+    // width. The remaining bits select the packed index group.
+    if (!wide || op.op != kTableLookup) return false;
+    if (kind == 1) {
+      const bool half = field & 1;
+      return (field & 3) && op.source_bits == 4 && op.register_count == (half ? 2 : 1) &&
+             op.element_bits == (half ? 16 : 8) && op.source_lane == (field >> (half ? 1 : 2));
+    }
+    return op.source_bits == 2 && op.register_count == 1 &&
+           (kind == 2 ? (field & 1) && op.element_bits == 8 && op.source_lane == (field >> 1)
+                      : op.element_bits == 16 && op.source_lane == field);
+  }
   if (op.op == kExtractBytes)
     return (word & 0xbfe08400u) == 0x2e000000u && op.element_bits == 8 &&
            op.distance < width / 8 && op.distance == ((word >> 11) & 15);

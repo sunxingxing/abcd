@@ -302,6 +302,37 @@ inline bool MatchesLiteralLoad(std::uint32_t word, const native::Operation& op, 
          op.memory.bits == (kind == 1 ? 64u : 32u) && op.memory.sign == (kind == 2);
 }
 
+// Reconstruct the scalar forms from the normalized count, not from the
+// current vector length. Even a zero multiplier or XZR requires access.
+inline bool MatchesScalableCount(std::uint32_t word, const native::Operation& op) {
+  if (!op.ScalarScalableCount() || !op.GeneralData() || op.bits != 64 ||
+      op.left_view != native::RegisterView::kGeneral || op.flags || op.immediate ||
+      op.symbolic_pc || op.register_target || op.destination_stack || op.right_stack ||
+      op.dst > kRegisters.zero || op.left > kRegisters.zero || op.value > 31 ||
+      op.element_bits < 8 || op.element_bits > 64 ||
+      !std::has_single_bit(unsigned(op.element_bits))) return false;
+  const bool add = op.op == native::Op::kScalableLengthAdd;
+  const auto scale = op.displacement;
+  if (op.value == 31 && scale >= -32 && scale <= 31) {
+    const auto operands = ((static_cast<unsigned>(scale) & 63u) << 5) | op.dst;
+    if (!add && !op.left_stack && op.element_bits == 8 && word == (0x04bf5000u | operands))
+      return true;  // RDVL
+    if (add && op.dst != kRegisters.zero && op.left_stack == (op.left == kRegisters.zero) &&
+        (op.element_bits == 8 || op.element_bits == 64)) {
+      const auto opcode = op.element_bits == 8 ? 0x04205000u : 0x04605000u;
+      if (word == (opcode | (op.left << 16) | operands)) return true;  // ADDVL, ADDPL
+    }
+  }
+  // CNT, INC and DEC use an unsigned multiplier minus one. In the
+  // updating forms the destination is also the input, including XZR.
+  if (op.left_stack || !scale || scale < -16 || scale > 16 ||
+      (add ? op.left != op.dst : scale < 0)) return false;
+  const auto opcode = !add ? 0x0420e000u : scale < 0 ? 0x0430e400u : 0x0430e000u;
+  const auto size = std::countr_zero(unsigned(op.element_bits)) - 3;
+  const auto multiplier = static_cast<unsigned>(scale < 0 ? -scale : scale);
+  return word == (opcode | (size << 22) | ((multiplier - 1) << 16) | (op.value << 5) | op.dst);
+}
+
 inline bool MatchesHintOrBarrier(std::uint32_t word, const native::Operation& op) {
   using native::Op;
   if (op.flags || op.register_target || !op.GeneralData() || op.element_bits) return false;
@@ -735,6 +766,15 @@ class OpenStateChecks {
   }
   struct SystemEvent { std::uint64_t pc; std::uint32_t word; };
   std::optional<SystemEvent> SystemRegisterAccess(std::size_t site);
+
+  std::optional<SystemEvent> ScalableCount(std::size_t site) {
+    if (!UnseenInstruction(site)) return {};
+    const auto word = Word(site);
+    if (!MatchesScalableCount(word, *graph_[site].operation) || !order_.Consume(site)) return {};
+    MarkLocal(site, false);
+    steps_[site].boundary = native::OpenStep::Boundary::kEnvironment;
+    return SystemEvent{*base_ + site * 4, word};
+  }
 
   // The host may block or trap. Only a normal wakeup reaches the successor.
   std::optional<SystemEvent> Wait(std::size_t site) {

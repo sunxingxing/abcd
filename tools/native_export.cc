@@ -38,6 +38,7 @@ void DescribeEventSites(Json& record, const artifact::OpenPathEvidence& paths) {
   if (paths.other_barriers) record["other_barriers"] = paths.other_barriers;
   if (paths.execution_hints) record["execution_hints"] = paths.execution_hints;
   if (paths.wait_sites) record["wait_sites"] = paths.wait_sites;
+  if (paths.scalable_count_sites) record["scalable_count_sites"] = paths.scalable_count_sites;
 }
 
 void DescribeEventRequirements(Json& relation, const artifact::OpenPathEvidence& paths) {
@@ -49,6 +50,8 @@ void DescribeEventRequirements(Json& relation, const artifact::OpenPathEvidence&
     relation["requires"].push_back("same_scheduling_and_event_delivery_each_visit");
   if (paths.wait_sites)
     relation["requires"].push_back("same_wait_state_deadline_block_wakeup_or_trap_each_visit");
+  if (paths.scalable_count_sites)
+    relation["requires"].push_back("same_scalable_length_or_access_trap_each_visit");
 }
 
 void DescribeSystemRequirements(Json& relation, const artifact::OpenPathEvidence& paths) {
@@ -2829,6 +2832,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     relation["observes"].push_back("landing_pc_option_and_denial_before_successor");
                   if (paths.wait_sites)
                     relation["observes"].push_back("wait_pc_word_and_completion_before_successor");
+                  if (paths.scalable_count_sites)
+                    relation["observes"].push_back("scalable_count_pc_word_and_access_before_destination");
                   if (paths.system_register_sites)
                     relation["observes"].push_back("system_register_pc_selector_rt_and_fault_before_commit");
                   if (paths.atomic_updates)

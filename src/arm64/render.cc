@@ -4206,10 +4206,10 @@ native::Result Render(const native::StructuredFunction& function) {
   bool memory_observer = false;
   bool system_observer = false;
   bool wait_observer = false;
-  const auto observe_site = [&](const OpenStateChecks::SystemEvent& event, bool wait) {
-    auto& declared = wait ? wait_observer : system_observer;
+  bool count_observer = false;
+  const auto observe_site = [&](const OpenStateChecks::SystemEvent& event, bool& declared,
+                                const string& name) {
     if (!declared) {
-      const string name = wait ? "wait_site" : "system_site";
       declarations +=
           "  const auto " + name + " = [](auto& context, u64 pc, unsigned word) {\n"
           "    if constexpr (requires { context.observe_" + name + "(pc, word); })\n"
@@ -4217,7 +4217,7 @@ native::Result Render(const native::StructuredFunction& function) {
           "  };\n";
       declared = true;
     }
-    begin_address_line(wait ? "  wait_site(env, " : "  system_site(env, ", event.pc);
+    begin_address_line("  " + name + "(env, ", event.pc);
     body += ", " + Constant(event.word, 32) + ");\n";
   };
   std::size_t guarded_resumes = 0, forwarded_tails = 0;
@@ -5245,7 +5245,7 @@ native::Result Render(const native::StructuredFunction& function) {
       if (open && plan.open_call_base && (o.op == Op::kSystemRead || o.op == Op::kSystemWrite)) {
         const auto event = state_checks.SystemRegisterAccess(i);
         if (!event) return Failure{point.Word(i) * 4, "unverified_system_register", artifact::Stage::kRender};
-        observe_site(*event, false);
+        observe_site(*event, system_observer, "system_site");
       }
       emit("  " + statement + "\n");
       continue;
@@ -5372,12 +5372,17 @@ native::Result Render(const native::StructuredFunction& function) {
            ", " + to_string(o.displacement) + (o.memory.stack ? ", true);\n" : ", false);\n") + "  }\n");
       continue;
     }
-    if (o.ReadsScalableLength()) {
+    if (o.ScalarScalableCount()) {
       const auto length = "abcd::arm64::CountScalableElements(s.sve_vector_bits(), " +
                           to_string(o.element_bits) + ", " + to_string(o.value) + ", " +
                           to_string(o.displacement) + ")";
       if (o.destination_stack)
         return Failure{point.Word(i) * 4, "unproven_scalable_stack", artifact::Stage::kRender};
+      if (open && plan.open_call_base) {
+        const auto event = state_checks.ScalableCount(i);
+        if (!event) return Failure{point.Word(i) * 4, "unverified_scalable_count", artifact::Stage::kRender};
+        observe_site(*event, count_observer, "scalable_count_site");
+      }
       if (o.dst == kRegisters.zero) {
         // Even a discarded XZR result must perform the checked state read.
         emit("  (void)" + length + ";\n");
@@ -5480,7 +5485,7 @@ native::Result Render(const native::StructuredFunction& function) {
       if (open && plan.open_call_base && o.Waits()) {
         const auto event = state_checks.Wait(i);
         if (!event) return Failure{point.Word(i) * 4, "unverified_wait", artifact::Stage::kRender};
-        observe_site(*event, true);
+        observe_site(*event, wait_observer, "wait_site");
       }
       if (open && o.Barrier()) state_checks.Record(i);
       emit("  " + SystemStatement(o) + "\n");

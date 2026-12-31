@@ -100,7 +100,8 @@ struct OpenStep {
     if (op.op == Op::kTailCall) return boundary == Boundary::kTail;
     if (SynchronousTrap(op.op)) return boundary == Boundary::kTrap;
     if (op.op == Op::kBranchTargetIdentification) return boundary == Boundary::kLanding;
-    if (op.Waits() || op.op == Op::kSystemRead || op.op == Op::kSystemWrite ||
+    if (op.ScalarScalableCount() || op.Waits() ||
+        op.op == Op::kSystemRead || op.op == Op::kSystemWrite ||
         op.op == Op::kSupervisorCall || op.op == Op::kRegionExit)
       return boundary == Boundary::kEnvironment;
     if (op.EnvironmentTransfer() || op.SystemAccess()) return false;  // No matching request protocol yet.
@@ -145,6 +146,8 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
       if (op.op == Op::kCall || op.op == Op::kTailCall) {
         update(result.requests);
         if (op.op == Op::kTailCall) update(result.tails);
+      } else if (step.boundary == kEnvironment && op.ScalarScalableCount()) {
+        update(result.scalable_count_sites);
       } else if (step.boundary == kEnvironment && op.Waits()) {
         update(result.wait_sites);
       } else if (step.boundary == kEnvironment && op.SystemAccess()) {

@@ -451,9 +451,12 @@ struct Operation {
   constexpr bool ScalableWhile() const {
     return op == Op::kScalableWhileLess || op == Op::kScalableWhileLessEqual;
   }
+  constexpr bool ScalarScalableCount() const {
+    return op == Op::kScalableElementCount || op == Op::kScalableLengthAdd;
+  }
   constexpr bool ReadsScalableLength() const {
-    return op == Op::kScalableElementCount || op == Op::kScalableLengthAdd ||
-           op == Op::kScalablePredicateInit || ScalableWhile() || ReadsScalablePredicates() ||
+    return ScalarScalableCount() || op == Op::kScalablePredicateInit ||
+           ScalableWhile() || ReadsScalablePredicates() ||
            ScalablePredicateMemory() || ScalableVectorMemory() || op == Op::kScalableBroadcast;
   }
   constexpr bool Prefetch() const {
