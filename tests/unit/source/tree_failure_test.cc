@@ -1,6 +1,8 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../../../src/source/phased_body.h"
+#include "../../support/analysis/ssa_fixture.h"
 #include "../../../src/source/family_route_failure.h"
 #include "../../../src/source/tree_failure_json.h"
 #include "../../../src/source/tree_print_failure_json.h"
@@ -57,8 +59,37 @@ void RoundTrip(const RouteFailure& failure) {
   Check(recorded.contains("source_pc")==failure.pc.has_value());
   Check(recorded["source_causes"]==routed["source_failure"]["causes"]);
 }
+void RenewalSlotLocation(bool load, bool normalized) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  // Slot 1 exists in the parent but not in either generation of the
+  // current one-slot environment. Never redirect the access to its parent.
+  const std::uint8_t bytes[] = {
+      byte(Op::kNEWLEXENV_IMM8), 2, byte(Op::kNEWLEXENV_IMM8), 1,
+      byte(Op::kLDUNDEFINED), byte(Op::kSTLEXVAR_IMM4_IMM4), 0,
+      byte(Op::kLDA_V8), 1, byte(Op::kJEQZ_IMM8), 17,
+      byte(load ? Op::kLDLEXVAR_IMM4_IMM4 : Op::kSTLEXVAR_IMM4_IMM4), 0x10,
+      byte(Op::kLDLEXVAR_IMM4_IMM4), 0, byte(Op::kSTA_V8), 0,
+      byte(Op::kPOPLEXENV), byte(Op::kNEWLEXENV_IMM8), 1,
+      byte(Op::kLDA_V8), 0, byte(Op::kSTLEXVAR_IMM4_IMM4), 0,
+      byte(Op::kJMP_IMM8), static_cast<std::uint8_t>(-17), byte(Op::kRETURNUNDEFINED)};
+  const auto body = test::Body(bytes);
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1, 1, {}));
+  RouteInputIdentity identity; identity.profile = abc::ProfileId::kDynamic1206;
+  const FunctionContext context(EntryTreeContext(identity, {0}, {15}, frame, RecordEntryKind::kAsyncModule));
+  std::vector<abc::CodeOffset> origins;
+  if (normalized) for (const auto& site : body.instructions) origins.push_back({site.offset.value + 80});
+  const auto result = PhasedBody::Build(context, body, nullptr, analysis::CapturedValues::kLanguage,
+      analysis::ClosureWrites::kLanguage, {}, origins);
+  const auto* failure = std::get_if<PhasedFlowFailure>(&result);
+  Check(failure && failure->renewal && failure->renewal->kind == analysis::EnvironmentRenewalError::kSlotMap);
+  Check(std::get<analysis::EnvironmentFlowFailure>(failure->cause).offset != failure->renewal->pc);
+  Check(failure->working_pc == abc::CodeOffset{11} && failure->pc == abc::CodeOffset{normalized ? 91U : 11U});
+}
 }
 int main() {
+  RenewalSlotLocation(true, true);
+  RenewalSlotLocation(false, false);
   {
     TreePrintTrace printer;
     const TreeLocation site{.method = abc::EntityOffset{7}, .operation = analysis::OpId{2},

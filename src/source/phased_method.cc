@@ -1302,12 +1302,26 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         // proof.
         constexpr auto renewal_resources = kSourceResourceFailures == ResourceFailureScope::kExcluded
             ? EnvironmentRenewalResources::kExcluded : EnvironmentRenewalResources::kObservable;
+        // A renewal refusal can identify the offending slot access after
+        // the original depth analysis stopped at an ambiguous loop join.
+        // Preserve the original join in the cause and publish the leaf's
+        // working and original locations only for a real lexical operation.
+        const auto locate_slot = [&](const EnvironmentRenewalFailure& error) {
+          if (error.kind != EnvironmentRenewalError::kSlotMap) return;
+          const auto site = std::ranges::lower_bound(flow.instructions, error.pc, {}, &SemanticInstruction::pc);
+          if (site == flow.instructions.end() || site->pc != error.pc ||
+              (!std::holds_alternative<LexicalLoad>(site->operation) &&
+               !std::holds_alternative<LexicalStore>(site->operation))) return;
+          failure.working_pc = site->pc;
+          failure.pc = site->origin.value_or(site->pc);
+        };
         auto renewed = ProveEnvironmentRenewal(flow, ssa, renewal_resources, std::move(unresolved_demand));
         const auto* renewed_proof = std::get_if<EnvironmentRenewal>(&renewed);
 
         if (const auto* error =
                 std::get_if<EnvironmentRenewalFailure>(&renewed)) {
           failure.renewal = *error;
+          locate_slot(*error);
           // An unchanged flow/SSA can lend its raw facts to frame selection.
           // This scratch scope accounts for the table while importing values.
           auto values = std::move(original_values);
