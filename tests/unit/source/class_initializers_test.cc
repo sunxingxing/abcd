@@ -209,6 +209,23 @@ void BaseInitializerPrefixControl() {
         InstanceInitializationError::kPrefix);
     return FindOrderedBaseInitialization(body, frame, {0}, abc::ProfileId::kDynamic2400);
   };
+  const auto closure = [&](bool invoke, std::uint8_t receiver) {
+    std::vector<std::uint8_t> bytes{
+        byte(Op::kNEWLEXENV_IMM8), 1, byte(Op::kLDA_V8), receiver, byte(Op::kSTLEXVAR_IMM4_IMM4), 0,
+        byte(Op::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 1, 0, 0, byte(Op::kSTA_V8), 1};
+    if (invoke) bytes.insert(bytes.end(), {byte(Op::kCALLARG0_IMM8), 0});
+    bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0, byte(Op::kSTA_V8), 0,
+        byte(Op::kLDLEXVAR_IMM8_IMM8), 1, 0,
+        static_cast<std::uint8_t>(call), static_cast<std::uint8_t>(call >> 8), 0, 0,
+        byte(Op::kRETURNUNDEFINED)});
+    const auto body = test::Body(bytes);
+    test::Check(std::get<InstanceInitializationError>(FindBaseInstanceInitialization(body, frame, {0})) ==
+        InstanceInitializationError::kPrefix);
+    return FindOrderedBaseInitialization(body, frame, {0}, abc::ProfileId::kDynamic2400);
+  };
+  test::Check(std::get<std::size_t>(closure(false, 2)) == 8);
+  test::Check(std::get<InstanceInitializationError>(closure(true, 2)) == InstanceInitializationError::kPrefix);
+  test::Check(std::get<InstanceInitializationError>(closure(false, 3)) == InstanceInitializationError::kReceiver);
   test::Check(std::get<std::size_t>(ordered(3)) == 8);
   test::Check(std::get<InstanceInitializationError>(ordered(2)) == InstanceInitializationError::kPrefix);
   test::Check(std::get<std::size_t>(spilled(2)) == 6);

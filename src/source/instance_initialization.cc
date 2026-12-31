@@ -773,7 +773,8 @@ std::variant<std::size_t, InstanceInitializationError> ProjectPrivateInstanceIni
 }
 static std::variant<BaseInitializationCall, InstanceInitializationError> ProveBaseInitializer(
     const abc::MethodBody& body, const abc::FrameLayout& frame, std::optional<analysis::LexicalSlot> slot, abc::ProfileId profile, BaseInitializationPrefix policy,
-    const analysis::EnvironmentFlow* environment, std::span<const analysis::SemanticInstruction> original) {
+    const analysis::EnvironmentFlow* environment, std::span<const analysis::SemanticInstruction> original,
+    bool keep_call_boundary = false) {
   using namespace analysis;
   const bool allow_private_order = policy == BaseInitializationPrefix::kUnobservedReceiver;
   if (!frame.this_value || frame.this_value->value >= frame.registers) return Error::kReceiver;
@@ -945,6 +946,7 @@ static std::variant<BaseInitializationCall, InstanceInitializationError> ProveBa
     // observers and implicit receiver operations carry authority outside the
     // ordinary register reads, so a receiver-use census alone cannot admit them.
     bool needs_private_field_order = false;
+    bool saved_function = false;
     const auto end = code.begin() + at + 1;
     for (std::size_t i = 0; i < at; ++i) {
       join(i);
@@ -956,6 +958,23 @@ static std::variant<BaseInitializationCall, InstanceInitializationError> ProveBa
         semantic = std::get_if<SemanticInstruction>(&*lifted);
       }
       if (!semantic || semantic->pc != code[i].offset) return Error::kPrefix;
+      // Only the ordered entry-frame projection keeps the field call at
+      // its original boundary. DEFINEFUNC captures the environment without
+      // invoking the body. Until initialization, allow only register saves
+      // and local loads, so the closure cannot escape or observe this.
+      const auto opcode = code[i].decoded.opcode;
+      if (saved_function && opcode != abc::Opcode::kSTA_V8 &&
+          !std::holds_alternative<analysis::LexicalLoad>(semantic->operation)) return Error::kPrefix;
+      if (keep_call_boundary && opcode == abc::Opcode::kDEFINEFUNC_IMM8_ID16_IMM8 &&
+          i + 1 < at && code[i + 1].decoded.opcode == abc::Opcode::kSTA_V8) {
+        const auto* creation = std::get_if<FunctionCreation>(&semantic->operation);
+        if (!creation || creation->kind != CreationKind::kFunction ||
+            creation->home_object != HomeObjectInput::kCurrentFunction) return Error::kPrefix;
+        accumulator = Value{};
+        saved_function = true;
+        needs_private_field_order = true;
+        continue;
+      }
       const auto& op = semantic->operation;
       const auto pure = semantic->effects.normal == LanguageEffect::kNone &&
           semantic->effects.exceptional == ExceptionalCompletion::kImpossible;
@@ -1157,7 +1176,7 @@ static std::variant<std::size_t, InstanceInitializationError> FindBaseCall(
   if (!frames) return std::get<analysis::EnvironmentFlowFailure>(bound).kind ==
       analysis::EnvironmentFlowError::kResourceLimit ? Error::kResourceLimit : failure;
   const auto captured = ProveBaseInitializer(body, frame, slot, profile,
-      prefix, frames, method->instructions);
+      prefix, frames, method->instructions, prefix == BaseInitializationPrefix::kUnobservedReceiver);
   if (const auto* call = std::get_if<BaseInitializationCall>(&captured))
     return static_cast<std::size_t>(call->instruction);
   return std::get<InstanceInitializationError>(captured);
