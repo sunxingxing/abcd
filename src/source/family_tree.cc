@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "record_host.h"
 #include "../phase_arena.h"
 #include "../analysis/value_operation.h"
 #include "parameter_recovery.h"
@@ -876,12 +877,7 @@ class FamilyTrees {
       const auto class_storage = i == 0 && context.IsModuleEntry() && globals &&
           IsModuleFamilyDestination(globals->family_destination)
           ? ClassStorageSource::kRecord : ClassStorageSource::kExplicit;
-      auto host_operations = AvailableHostOperations(globals);
-      // An explicit receiver changes operand use counts. Preserve the native
-      // evaluation schedule in siblings which already have a valid plan.
-      if (globals && !globals->saved_receiver_methods.empty() &&
-          !std::ranges::binary_search(globals->saved_receiver_methods, context.Target().value))
-        host_operations.Remove(HostOperation::kCallReceiver);
+      const auto host_operations = MethodHostOperations(globals, context.Target());
       const auto required_receivers = phase ? phase->Phases().InvocationReceiverUses() : ReceiverUses::kMemberReference;
       auto receiver_uses = SelectReceiverUses(host_operations, required_receivers);
       ensure_availability();

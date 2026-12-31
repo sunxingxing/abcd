@@ -202,6 +202,8 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
   }
   const auto target_code = AppendCode(bytes, target, kImplicitArguments + parameters);
   std::optional<abc::CodeInfo> writer_code;
+  const auto anonymous_name = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(), {1, 0, 3, 0x61, 0});
   if (child == ChildBody::kNestedWriter)
     writer_code = AppendCode(bytes, deferred_writer ? std::vector<std::uint8_t>{kReadCell, 0, kReturn} :
         std::vector<std::uint8_t>{kUndefined, kStoreCell, 0, kReadCell, 0, kReturn}, kImplicitArguments);
@@ -532,6 +534,24 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
     test::Check(opened_child.input.Captures().size() == (child == ChildBody::kCapture ? 1 : 0));
     auto created = std::get<CreationTreeContext>(CreationTreeContext::Resolve(
         file, header, index, lookup, roles, sites, range.first, identity));
+    if (child == ChildBody::kReceiver && !all_formats) {
+      auto changed = index;
+      auto& target_method = changed.methods[1];
+      target_method.name = {};
+      target_method.name_utf16_length = 0;
+      target_method.name_offset = {anonymous_name};
+      const auto resolve = [&] {
+        return CreationTreeContext::Resolve(file, header, changed, lookup, roles, sites, range.first, identity);
+      };
+      const auto anonymous = resolve();
+      test::Check(std::get<CreationTreeContext>(anonymous).Name().empty());
+      for (const auto offset : {0U, anonymous_name + 2, header.file_size}) {
+        target_method.name_offset = {offset};
+        const auto refused = resolve();
+        test::Check(std::get<CreationContextError>(std::get<CreationContextFailure>(refused).error) ==
+            CreationContextError::kName);
+      }
+    }
     const FunctionContext context{std::move(created)};
     if (child == ChildBody::kReceiver && !all_formats) {
       auto receiver_family = std::get<FileFamily>(ReadFunctionFamily(file, header, index,

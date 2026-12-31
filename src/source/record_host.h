@@ -4,12 +4,24 @@
 #ifndef ABCD_SOURCE_RECORD_HOST_H_
 #define ABCD_SOURCE_RECORD_HOST_H_
 
+#include <algorithm>
 #include "abcd/source/call_reference.h"
 #include "abcd/source/global_reference.h"
 #include "abcd/source/printed_source.h"
 #include "abcd/source/tree_print_failure.h"
 
 namespace abcd::source {
+// Explicit receiver storage changes operand use counts. During a scoped
+// retry, keep every other method, including the record entry, on its
+// original schedule. A host without a method filter remains record-wide.
+inline HostOperationSet MethodHostOperations(const GlobalScope* scope, abc::EntityOffset method) {
+  auto available = AvailableHostOperations(scope);
+  if (scope && !scope->saved_receiver_methods.empty() &&
+      !std::ranges::binary_search(scope->saved_receiver_methods, method.value))
+    available.Remove(HostOperation::kCallReceiver);
+  return available;
+}
+
 // Keep the saved-callee admission and the language fallback identical for
 // loader wrappers and modules. Explicit hosts supply their own binding.
 inline constexpr HostReceiverCallBinding kProjectedReceiver{u"invokeWithReceiver"};

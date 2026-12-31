@@ -1016,7 +1016,7 @@ void VerifyStaged(const analysis::ValueProgram& graph, const LiteralPlan& plan,
               : (std::holds_alternative<analysis::ValueOwnWrite>(op.operation) ||
                  (indexed && (indexed->kind == analysis::IndexedDefinition::kDefineField ||
                               indexed->kind == analysis::IndexedDefinition::kOwnStore)) ||
-                 IsComputedDataDefinition(op.operation) ||
+                 IsComputedLiteralDefinition(op.operation) ||
                  std::holds_alternative<analysis::ValueCopyProperties>(op.operation)),
           Error::kDefinition);
       if (cyclic) {
@@ -1092,7 +1092,41 @@ bool RequiresNativeDefinition(const analysis::ValueOperation& operation) {
   if (const auto* indexed = std::get_if<analysis::ValueIndexedWrite>(&operation))
     return indexed->kind == analysis::IndexedDefinition::kOwnStore;
   return std::holds_alternative<analysis::ValueCopyProperties>(operation) ||
-      IsComputedDataDefinition(operation);
+      IsComputedLiteralDefinition(operation);
+}
+// A later selected field can force an earlier named definition into staged
+// storage. A private function may still receive its name in the native
+// aggregate: no observation separates creation and the store, and the
+// function cannot escape through another operand. The complete construction
+// must still replay all key reads, effects and original definitions.
+bool PrivateComputedFunction(const analysis::ValueProgram& graph, const LiteralPath& path,
+    const analysis::ValueOp& allocation, analysis::OpId id, SourceContract contract) {
+  if (path.Phased() || !ComputedFunctionNames(contract)) return false;
+  const auto& op = graph.ops[id.value];
+  const auto* field = std::get_if<analysis::ValueComputedOwnWrite>(&op.operation);
+  if (!field || field->kind != analysis::OwnWriteKind::kStore || op.use_count != 3) return false;
+  const auto& rhs = graph.uses[op.first_use.value + 2];
+  if (rhs.life != analysis::ValueLife::kLive || rhs.owner != decltype(rhs.owner){id}) return false;
+  const auto* value = std::get_if<analysis::ValueId>(&rhs.operand);
+  if (!value || value->value >= graph.values.size()) return false;
+  const auto& definition = graph.values[value->value];
+  const auto* origin = std::get_if<analysis::OpResult>(&definition.origin);
+  if (!origin || origin->op.value >= graph.ops.size()) return false;
+  const auto& creation = graph.ops[origin->op.value];
+  if (creation.life != analysis::ValueLife::kLive || creation.result != *value ||
+      !std::holds_alternative<analysis::ValueFunctionCreation>(creation.operation) ||
+      !LiteralExpression(graph, creation, origin->op.value, {}, contract) ||
+      !path.Before(allocation, creation) || !path.MustFollow(origin->op, id)) return false;
+  bool found = false;
+  std::size_t visited = 0;
+  for (auto ref = definition.first_use; ref; ref = graph.uses[ref->value].next) {
+    if (ref->value >= graph.uses.size() || ++visited > graph.uses.size()) return false;
+    const auto& use = graph.uses[ref->value];
+    if (use.life != analysis::ValueLife::kLive) continue;
+    if (found || &use != &rhs) return false;
+    found = true;
+  }
+  return found;
 }
 std::variant<std::uint64_t, LiteralError> VerifyLiterals(
     const analysis::ValueProgram& graph, const LiteralPlan& plan, const EvaluationPlan* evaluation, Guards guards, Guards projected,
@@ -1196,7 +1230,9 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
         }
         if (object.form == LiteralForm::kStatements) {
           requires_native = requires_native || RequiresNativeDefinition(op.operation);
-          if (std::holds_alternative<analysis::ValueComputedOwnWrite>(op.operation)) {
+          if (NamesValue(op) && std::holds_alternative<analysis::ValueComputedOwnWrite>(op.operation)) {
+            Require(PrivateComputedFunction(graph, path, allocation, id, contract), Error::kNameSettingProof);
+          } else if (std::holds_alternative<analysis::ValueComputedOwnWrite>(op.operation)) {
             // Provisional storage identity only. The completed evaluation
             // must absorb this definition into a native aggregate. Its
             // dynamic key still coerces at the original Ark property write.

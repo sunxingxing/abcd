@@ -122,6 +122,13 @@ std::variant<CreationTreeContext, CreationContextFailure> CreationTreeContext::R
       }
     }
     auto name = SourceMethodName(file, header, method);
+    // Only a verified empty string entity denotes an anonymous function.
+    // An absent name offset or a named method still needs a valid name.
+    if (!name && mode == CreationContextMode::kFunction && method.name.empty() && !method.name_utf16_length) {
+      const auto raw = abc::ReadEncodedStringEntity(file, header, method.name_offset);
+      const auto* encoded = std::get_if<abc::EncodedStringView>(&raw);
+      if (encoded && encoded->text.empty() && !encoded->utf16_length) name.emplace();
+    }
     Require(name.has_value(), Error::kName);
     CreationTreeContext result;
     result.name_ = std::move(*name);
