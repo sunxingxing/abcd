@@ -1829,7 +1829,9 @@ class TreePrinter {
     NamedTdz(Tree().texts[node.name.value]);
   }
   void NamedTdz(std::u16string_view name) {
-    if ((scope_ && scope_->family_destination == FamilySourceDestination::kArkTsModule) ||
+    // A later sibling can require ArkTS after this module member prints.
+    // Use the common lexical form in both module destinations.
+    if ((scope_ && IsModuleFamilyDestination(scope_->family_destination)) ||
         Names().ark_construct_spread) {
       // A legal lexical closure reads the named binding before its declaration
       // initializes it. This invokes only a private callback and triggers the
