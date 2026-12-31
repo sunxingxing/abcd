@@ -558,6 +558,85 @@ int main() {
   RunChecked({"./stack-host"});
 }
 
+void PairAndRootEvents(const string& cli, const string& compiler, const string& include) {
+  Assemble("lanes", Function("probe", "blr x3\nand sp,x1,#-16\nuaddlp v1.4h,v0.8b\n"
+                                      "eor wsp,w1,#0xff\nsadalp v0.8h,v0.16b\n"
+                                      "cmge d2,d0,#0\ncmle v3.4h,v0.4h,#0\n"
+                                      "fsqrt v4.2d,v4.2d\nfsqrt v5.2s,v5.2s\nret"));
+  RunChecked({"aarch64-linux-gnu-ld", "-shared", "lanes.o", "-o", "lanes.so"});
+  const auto entries = Export(cli, "lanes.so", "lanes-out", 3);
+  const auto& row = entries.at(0);
+  const auto& proof = row.at("semantic_verification").at("call_boundary");
+  const auto& exits = proof.at("local_exits");
+  Require(exits.at("floating_sites") == 2 && exits.at("packed_floating_sites") == 2 &&
+          exits.at("vector_access_sites") == 6 && exits.at("unresolved_instructions") == 0 &&
+          std::ranges::count(proof.at("terminal_fault_relation").at("requires"),
+              "same_low_to_high_fp_lane_traps_before_vector_commit") == 1, proof.dump());
+  const auto body = Read(fs::path("lanes-out") / row.at("open_adapter").at("path").get<string>());
+  Write("lanes.cc", "#include \"abcd/native/vector.h\"\n#include \"abcd/arm64/floating.h\"\n"
+        "using u64=unsigned long long; using u32=unsigned;\n"
+        "constexpr u64 base=0x200000000ull+" + row.at("va").dump() + "ull;\n" + R"(
+struct State {
+  u64 x1=0,x3=53,x30=0,sp=0;
+  std::array<u64,2> vectors[32]{};
+  unsigned fpcr=256,fpsr=0;
+  void fp_trap(unsigned bit) { throw bit; }
+};
+struct Env {
+  unsigned mode,sites=0;
+  bool returned=false;
+  u64 image_load_bias() { return 0x200000000ull; }
+  bool call(State& s,u64 pc,u64 target) {
+    if (pc!=base || target!=53) throw 1;
+    s.x1=0x10000123full;
+    s.vectors[0]=s.vectors[1]=s.vectors[2]={~0ull,~0ull};
+    s.vectors[3][1]=1;
+    s.vectors[4]={0x4010000000000000ull,mode==1 ? 0xbff0000000000000ull : 0x4022000000000000ull};
+    s.vectors[5]={0x8000000041800000ull,~0ull};
+    return true;
+  }
+  void check_vector_access(const State& s,u64 pc) {
+    constexpr unsigned offsets[]{8,16,20,24,28,32};
+    if (sites>=6 || pc!=base+offsets[sites] || s.sp!=(sites ? 0x12c0ull : 0x100001230ull)) throw 2;
+    if (++sites==2 && mode==2) throw 64u;
+  }
+  void return_to(State&,u64 pc) {
+    if (pc!=base+4) throw 3;
+    returned=true;
+  }
+};
+void run(State& s, Env& env) {
+)" + body + R"(
+}
+int main() {
+  for (unsigned mode=0;mode<3;++mode) {
+    State s;
+    Env env{mode};
+    try {
+      run(s,env);
+      if (mode || !env.returned || env.sites!=6 || s.fpsr ||
+          s.vectors[4][0]!=0x4000000000000000ull || s.vectors[4][1]!=0x4008000000000000ull ||
+          s.vectors[5][0]!=0x8000000040800000ull || s.vectors[5][1]) return 1;
+    } catch (unsigned bit) {
+      if (!mode || env.returned || s.vectors[5][1]!=~0ull) return 2;
+      if (mode==2) {
+        if (bit!=64 || env.sites!=2 || s.vectors[0][0]!=~0ull || s.vectors[0][1]!=~0ull) return 3;
+        continue;
+      }
+      if (bit!=1 || env.sites!=5 || s.vectors[4][0]!=0x4010000000000000ull ||
+          s.vectors[4][1]!=0xbff0000000000000ull) return 4;
+    }
+    if (s.vectors[0][0]!=0xfffdfffdfffdfffdull || s.vectors[0][1]!=s.vectors[0][0] ||
+        s.vectors[1][0]!=0x01fe01fe01fe01feull || s.vectors[1][1] ||
+        s.vectors[2][0] || s.vectors[2][1] || s.vectors[3][0]!=~0ull || s.vectors[3][1]) return 5;
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "lanes.cc", "-o", "lanes-host.o"});
+  RunChecked({compiler, "lanes-host.o", "-o", "lanes-host"});
+  RunChecked({"./lanes-host"});
+}
+
 void FloatingEvents(const string& cli, const string& compiler, const string& include) {
   Assemble("float_events", Function("probe", "blr x3\nfmul v0.4s,v0.4s,v0.s[1]\n"
                                             "ucvtf v8.2d,v8.2d\nfmul v8.2d,v8.2d,v8.2d\n"
@@ -7362,6 +7441,7 @@ int main(int argc, char** argv) try {
   PackedWordEvents(cli, argv[2]);
   StackArithmeticEvents(cli, argv[2]);
   FloatingEvents(cli, argv[2], argv[3]);
+  PairAndRootEvents(cli, argv[2], argv[3]);
   PairMonitorEvents(cli, argv[2]);
   MonitorEvents(cli, argv[2], argv[3]);
   PlatformRegister(cli, argv[2]);

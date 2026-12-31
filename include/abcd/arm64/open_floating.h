@@ -168,9 +168,29 @@ inline bool MatchesFloatingMask(std::uint32_t word, const native::Operation& op)
   }
 }
 
+inline bool PackedSquareRoot(const native::Operation& op) {
+  return op.op == native::Op::kFloatSquareRoot && op.element_bits &&
+         op.lane_pattern == native::LanePattern::kIndependent && !op.input_element_bits;
+}
+
+inline bool MatchesPackedSquareRoot(std::uint32_t word, const native::Operation& op) {
+  using enum native::RegisterView;
+  const auto width = word & (1u << 30) ? 128u : 64u;
+  if (!PackedSquareRoot(op) || op.bits != width || op.element_bits >= width ||
+      op.flags || op.immediate || op.indexed_right || op.data_view != kVectorFull ||
+      op.left_view != kVectorFull || op.dst != (word & 31) || op.left != ((word >> 5) & 31))
+    return false;
+  switch (word & 0xbffffc00u) {
+    case 0x2ef9f800u: return op.element_bits == 16;
+    case 0x2ea1f800u: return op.element_bits == 32;
+    case 0x2ee1f800u: return op.element_bits == 64;
+    default: return false;
+  }
+}
+
 inline bool FloatingStep(const native::Operation& op) {
   return (op.element_bits ? FusedFloatingStep(op) : ScalarFloatingStep(op)) || PackedFloatingBinary(op) ||
-         ConversionLanes(op) || PackedPrecisionChange(op) || FloatingMaskStep(op);
+         PackedSquareRoot(op) || ConversionLanes(op) || PackedPrecisionChange(op) || FloatingMaskStep(op);
 }
 
 // Scalar FMADD names a separate addend. FMLA reads the old destination

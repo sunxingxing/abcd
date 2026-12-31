@@ -373,8 +373,9 @@ inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
                            op.memory.mode == native::AddressMode::kLiteral);
   if (op.symbolic_pc != (image_function.has_value() && pc_operand) ||
       (op.symbolic_pc && op.value != *image_function)) return false;
-  if (op.TransformsLink() || op.left_stack || op.right_stack || op.destination_stack)
-    return false;
+  if (op.TransformsLink() || op.left_stack || op.right_stack) return false;
+  if (op.destination_stack && (!op.LogicalStackWrite() || op.dst != kRegisters.zero ||
+      op.flags || (word & 0x1f800000u) != 0x12000000u)) return false;
   if (op.Prefetch()) return MatchesPrefetch(word, op, pc);
   if (op.ExecutionHint() || op.Barrier()) return MatchesHintOrBarrier(word, op);
   if (op.op == Op::kClearExclusive)
@@ -392,6 +393,7 @@ inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
   if (op.op == Op::kBroadcast) return MatchesBroadcast(word, op);
   if (FusedFloatingStep(op)) return MatchesFusedFloating(word, op);
   if (PackedFloatingBinary(op)) return MatchesPackedFloatingBinary(word, op);
+  if (PackedSquareRoot(op)) return MatchesPackedSquareRoot(word, op);
   if (FloatingMaskStep(op)) return MatchesFloatingMask(word, op);
   if (PackedPrecisionChange(op)) return MatchesPrecisionChange(word, op);
   if (ConversionLanes(op)) return MatchesConversionLanes(word, op);

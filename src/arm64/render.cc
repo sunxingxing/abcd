@@ -5736,6 +5736,7 @@ native::Result Render(const native::StructuredFunction& function) {
     }
     if (o.LogicalStackWrite()) {
       emit("  " + Assignment(o, predicate_cursor, i) + "\n");
+      if (open) state_checks.Record(i);
       continue;
     }
     // Immediate SP reads use normal scalar bindings. Indexed reads and

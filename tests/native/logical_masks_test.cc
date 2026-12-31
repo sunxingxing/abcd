@@ -5,6 +5,7 @@
 #include <variant>
 
 #include "abcd/arm64/decode.h"
+#include "abcd/arm64/open_state.h"
 
 namespace {
 
@@ -58,7 +59,8 @@ int main() {
           // The mask validity is independent of Rd and opc. With Rd=31,
           // only ANDS discards the result rather than replacing SP.
           for (unsigned opc = 0; opc < 4; ++opc) {
-            const auto stack = abcd::arm64::Baseline(word | (opc << 29) | 31u, 0);
+            const auto encoding = word | (opc << 29) | 31u;
+            const auto stack = abcd::arm64::Baseline(encoding, 0);
             const auto* op = std::get_if<abcd::native::Operation>(&stack);
             if (valid != (op != nullptr)) return 3;
             if (!op) continue;
@@ -67,6 +69,13 @@ int main() {
                 op->flags != (opc == 3) || op->value != expected ||
                 op->left_stack || op->left != 1 || op->dst != 31)
               return 4;
+            if (!abcd::arm64::MatchesStateStep(encoding, *op)) return 5;
+            auto changed = *op;
+            changed.destination_stack = !op->destination_stack;
+            if (abcd::arm64::MatchesStateStep(encoding, changed)) return 6;
+            changed = *op;
+            changed.value ^= 1;
+            if (abcd::arm64::MatchesStateStep(encoding, changed)) return 7;
           }
           if (valid) {
             const auto& op = std::get<abcd::native::Operation>(decoded);

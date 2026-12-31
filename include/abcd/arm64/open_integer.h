@@ -61,7 +61,9 @@ inline bool MatchesLogicalMask(std::uint32_t word, const native::Operation& op) 
   using native::Op;
   constexpr Op operations[]{Op::kAnd, Op::kOr, Op::kXor, Op::kAnd};
   const auto kind = (word >> 29) & 3;
-  if ((op.bits != 32 && op.bits != 64) || !op.immediate ||
+  if ((op.bits != 32 && op.bits != 64) || !op.immediate || op.distance ||
+      op.left_view != native::RegisterView::kGeneral ||
+      op.destination_stack != ((word & 31) == kRegisters.zero && kind != 3) ||
       op.op != operations[kind] || op.flags != (kind == 3) ||
       op.left != ((word >> 5) & 31)) return false;
   const auto last = (word >> 10) & 63;

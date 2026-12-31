@@ -2152,6 +2152,45 @@ void TestSharedReturnPath() {
 
 void TestOpenOperandEvidence() {
   using arm64::MatchesStateStep;
+  const auto fp16 = *arm64::SelectDecoder("arm64+fp16");
+  for (unsigned width : {0u, 1u << 30}) {
+    for (unsigned opcode : {0x2ef9f800u, 0x2ea1f800u, 0x2ee1f800u}) {
+      if (!width && opcode == 0x2ee1f800u) continue;
+      const auto word = opcode | width | (29u << 5) | 13u;
+      auto op = std::get<native::Operation>(fp16(word, 0));
+      CHECK(arm64::FloatingStep(op) && MatchesStateStep(word, op));
+      for (unsigned bit = 0; bit < 32; ++bit) CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+      op.indexed_right = true;
+      CHECK(!MatchesStateStep(word, op));
+    }
+    for (unsigned size = 0; size < 3; ++size) {
+      for (unsigned opcode : {0x0e202800u, 0x2e202800u, 0x0e206800u, 0x2e206800u}) {
+        const auto word = opcode | width | (size << 22) | (17u << 5) | 17u;
+        auto op = std::get<native::Operation>(arm64::Baseline(word, 0));
+        CHECK(MatchesStateStep(word, op) && !arm64::FloatingStep(op));
+        for (unsigned bit = 0; bit < 32; ++bit) CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+        if (op.op == Op::kAccumulateSum) {
+          op.extra ^= 1;
+          CHECK(!MatchesStateStep(word, op));
+          op.extra = op.dst;
+        }
+        op.input_element_bits = op.element_bits;
+        CHECK(!MatchesStateStep(word, op));
+      }
+    }
+  }
+  for (unsigned opcode : {0x0e208800u, 0x2e208800u, 0x0e209800u, 0x2e209800u, 0x0e20a800u})
+    for (unsigned shape : {0u, 0x40000000u, 0x50000000u})
+      for (unsigned size = 0; size < 4; ++size) {
+        if ((!shape && size == 3) || (shape == 0x50000000u && size != 3)) continue;
+        const auto word = opcode | shape | (size << 22) | (7u << 5) | 2u;
+        auto op = std::get<native::Operation>(arm64::Baseline(word, 0));
+        CHECK(op.immediate && MatchesStateStep(word, op));
+        CHECK(!MatchesStateStep(word ^ (1u << 29), op));
+        CHECK(!MatchesStateStep(0x0e203ce2u | shape | (size << 22), op));
+        op.immediate = false;
+        CHECK(!MatchesStateStep(word, op));
+      }
   for (unsigned word : {0xd53bd041u, 0xd51bd05fu, 0xd53be05fu, 0xd51b4423u}) {
     std::array<native::Point, 1> point{};
     point[0].operation = std::get<native::Operation>(arm64::Baseline(word, 0));

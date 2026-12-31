@@ -81,6 +81,8 @@ inline bool PackedIntegerStep(const native::Operation& op) {
   using native::LanePattern;
   const bool product = op.op == kMultiply || op.op == kMultiplyAdd || op.op == kMultiplySub;
   if (op.indexed_right && !product) return false;
+  if (op.lane_pattern == LanePattern::kWidenPairs)
+    return !op.immediate && (op.op == kAdd || op.op == kAccumulateSum);
   if (op.lane_pattern == LanePattern::kWidenRight)
     return !op.immediate && (op.op == kAdd || op.op == kSub);
   if (op.lane_pattern == LanePattern::kReduction || op.lane_pattern == LanePattern::kPairs)
@@ -93,7 +95,8 @@ inline bool PackedIntegerStep(const native::Operation& op) {
   if (op.lane_pattern != LanePattern::kIndependent) return false;
   if (op.input_element_bits) return !op.immediate && op.op == kNarrow;
   if (op.immediate)
-    return op.op == kLessSignedMask || op.op == kEqualMask || op.op == kShiftLanes ||
+    return op.op == kLessSignedMask || op.op == kLessEqualSignedMask || op.op == kEqualMask ||
+           op.op == kGreaterSignedMask || op.op == kGreaterEqualSignedMask || op.op == kShiftLanes ||
            op.op == kOr || op.op == kAndNot;
   if (product) return true;
   switch (op.op) {
@@ -186,6 +189,13 @@ inline bool MatchesPackedInteger(std::uint32_t word, const native::Operation& op
            op.data_view == (wide ? kVectorHigh : kVectorLow) && !op.distance && !op.round_shift &&
            op.element_bits == element && op.input_element_bits == 2 * element;
   if (op.data_view != kVectorFull) return false;
+  if (op.lane_pattern == native::LanePattern::kWidenPairs) {
+    const bool accumulate = op.op == kAccumulateSum;
+    return (word & 0x9f3ffc00u) == (accumulate ? 0x0e206800u : 0x0e202800u) &&
+           op.bits == width && element < 64 && op.input_element_bits == element &&
+           op.element_bits == 2 * element && op.unsigned_integer == bool(word & (1u << 29)) &&
+           !op.upper_half && (!accumulate || op.extra == op.dst);
+  }
   if (op.op == kLsl) {
     const unsigned input = op.input_element_bits;
     return (word & 0x9f80fc00u) == 0x0f00a400u && op.bits == 128 &&
@@ -234,7 +244,7 @@ inline bool MatchesPackedInteger(std::uint32_t word, const native::Operation& op
     if (!wide || op.bits != 64 || op.element_bits != 64 || op.input_element_bits) return false;
     switch (op.op) {
       case kShiftLanes: case kAdd: case kSub: case kNegate: case kAbs:
-      case kEqualMask: case kTestMask: case kLessSignedMask:
+      case kEqualMask: case kTestMask: case kLessSignedMask: case kLessEqualSignedMask:
       case kGreaterSignedMask: case kGreaterUnsignedMask:
       case kGreaterEqualSignedMask: case kGreaterEqualUnsignedMask:
         word &= ~scalar_bit;
@@ -287,14 +297,22 @@ inline bool MatchesPackedInteger(std::uint32_t word, const native::Operation& op
                         logical ? native::Shift::kRight : native::Shift::kArithmetic) &&
            op.distance == (mode == 5 ? encoded - bits : 2 * bits - encoded);
   }
-  if (op.immediate && op.op == kEqualMask)
-    return (word & 0xbf3ffc00u) == 0x0e209800u && op.element_bits == element && element < width;
+  // All remaining immediate comparisons are against zero. Do not let
+  // their unused second register match a register comparison.
+  if (op.immediate) {
+    if (op.value || op.element_bits != element || element >= width) return false;
+    switch (word & 0xbf3ffc00u) {
+      case 0x0e208800u: return op.op == kGreaterSignedMask;
+      case 0x2e208800u: return op.op == kGreaterEqualSignedMask;
+      case 0x0e209800u: return op.op == kEqualMask;
+      case 0x2e209800u: return op.op == kLessEqualSignedMask;
+      case 0x0e20a800u: return op.op == kLessSignedMask;
+      default: return false;
+    }
+  }
   if (op.op == kFloatNegate || op.op == kFloatAbs)
     return (word & 0xbfbffc00u) == (op.op == kFloatAbs ? 0x0ea0f800u : 0x2ea0f800u) &&
            op.element_bits == ((word & (1u << 22)) ? 64 : 32) && op.element_bits < width;
-  if (op.op == kLessSignedMask)
-    return (word & 0xbf3ffc00u) == 0x0e20a800u && op.immediate &&
-           op.element_bits == element && element < width;
   if (op.op == kComplement || op.op == kRbit)
     return op.element_bits == 8 &&
            (word & 0xbffffc00u) == (op.op == kComplement ? 0x2e205800u : 0x2e605800u);
