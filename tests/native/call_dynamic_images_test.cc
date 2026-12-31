@@ -1041,6 +1041,41 @@ void DynamicImages(const Tools& tools, bool register_call) {
     for (auto id : {4, 6})
       Require(chain.at(id).at("refused") == "preemptible_call_target" &&
               !chain.at(id).contains("conditional_reading"), chain.at(id).dump());
+    const string save = "str x30,[sp,#-16]!\n";
+    const string restore = "ldr x30,[sp],#16\nret";
+    const string writes =
+        floating_guest::Function("via_writer", save + "bl writer\n" + restore) +
+        floating_guest::Function("writer", "str x1,[x0]\nstr x2,[x0,#8]\nret") +
+        floating_guest::Function("via_leaf", save + "bl leaf\nstr x2,[x3]\n" + restore) +
+        floating_guest::Function("vector_save", "stp d9,d10,[sp,#-16]!\n" + save +
+            "bl leaf\nstr x2,[x3]\nldr x30,[sp],#16\nldp d9,d10,[sp],#16\nret") +
+        floating_guest::Function("damaged", save + "bl leaf\nstr x2,[sp]\n" + restore) +
+        floating_guest::Function("leaf", "ret") +
+        floating_guest::Function("warm_writer", save + "bl writer\n" + restore);
+    const auto link_writes = [&](const string& name, const string& visibility) {
+      floating_guest::Assemble(name, writes + visibility);
+      RunChecked({"aarch64-linux-gnu-ld", "-shared", "-Bsymbolic", name + ".o", "-o", name});
+      return Export(tools, name, name + "-out", 3);
+    };
+    const auto public_writes = link_writes("public-writes", "");
+    const auto bound_writes = link_writes("bound-writes", ".protected writer,leaf\n");
+    for (auto id : {0, 2, 3, 6}) {
+      const auto& row = public_writes.at(id);
+      const auto text = local_reading("public-writes-out", row);
+      const auto& guard = row.at("conditional_reading").at("requires_checked_return");
+      const auto& checked = bound_writes.at(id).at("checked_return");
+      const auto& edge = row.at("call_summary").at("calls").at(0);
+      Require(row.at("refused") == "preemptible_call_target" && !edge.contains("function") &&
+              edge.at("implementation") == "preemptible" && guard.at("stack_pointer") == true &&
+              guard.at("registers") == Json::array({30}) &&
+              guard.value("vector_low64", Json::array()) == (id == 3 ? Json::array({9, 10}) : Json::array()) &&
+              !bound_writes.at(id).contains("conditional_reading") &&
+              text.ends_with(Read(std::filesystem::path("bound-writes-out") / checked.at("path").get<string>())),
+              row.dump());
+    }
+    Require(public_writes.at(4).at("refused") == "preemptible_call_target" &&
+            !public_writes.at(4).contains("conditional_reading") &&
+            !bound_writes.at(4).contains("checked_return"), public_writes.at(4).dump());
     floating_guest::Assemble("handoff", floating_guest::Function("start", "b destination") +
                                         floating_guest::Function("destination", "ret"));
     RunChecked({"aarch64-linux-gnu-ld", "-shared", "-Bsymbolic", "handoff.o", "-o", "handoff"});

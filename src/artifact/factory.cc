@@ -94,12 +94,7 @@ class NativeBackend final : public Backend {
           failure && (failure->reason == "preemptible_call_target" ||
                       (failure->reason == "unproven_callee" && evidence->verification.preemptible_dependency))) {
         std::call_once(initialize_local_, [&] { local_reading_.emplace(Calls()); });
-        if (auto body = local_reading_->Recover(index, image_.data_windows)) {
-          DefineFunction(*body, index);
-          auto& view = evidence->conditional_body.emplace(RecoveryEvidence::ConditionalBody{});
-          view.requires_local_definitions = true;
-          view.text = std::move(body->text);
-        }
+        ReadLocalDefinition(index, *evidence);
       }
     }
     if (evidence && CanReadPlatformAlternative(*evidence)) {
@@ -242,14 +237,42 @@ class NativeBackend final : public Backend {
     return *platform_calls_;
   }
 
-  void ReadCheckedPlatform(std::size_t index, RecoveryEvidence& evidence) const {
-    auto checked = PlatformCalls().RecoverChecked(index);
-    if (!checked) return;
-    DefineChecked(*checked, index, {}, {});
+  static bool RejectedSave(const Failure& failure) {
+    return failure.reason == "preserved_register_modified" || failure.reason == "link_register_modified";
+  }
+
+  static bool RejectedWriter(const Failure& failure) {
+    return failure.reason == "unproven_callee" &&
+           (failure.rejected_external_writer || failure.stage == Stage::kCallingConvention);
+  }
+
+  static RecoveryEvidence::ConditionalBody& ProjectCheckedBody(
+      std::size_t index, CheckedSource& checked, RecoveryEvidence& evidence) {
+    DefineChecked(checked, index, {}, {});
     auto& view = evidence.conditional_body.emplace(RecoveryEvidence::ConditionalBody{});
-    view.caller_saved_platform_register = target_.roles.platform;
-    view.return_guard.emplace(checked->checked_registers, checked->checked_vector_low64);
-    view.text = std::move(checked->body.text);
+    view.return_guard.emplace(checked.checked_registers, checked.checked_vector_low64);
+    view.text = std::move(checked.body.text);
+    return view;
+  }
+
+  void ReadLocalDefinition(std::size_t index, RecoveryEvidence& evidence) const {
+    auto result = local_reading_->Recover(index, image_.data_windows);
+    if (auto* source = std::get_if<Source>(&result)) {
+      DefineFunction(*source, index);
+      auto& view = evidence.conditional_body.emplace(RecoveryEvidence::ConditionalBody{});
+      view.requires_local_definitions = true;
+      view.text = std::move(source->text);
+      return;
+    }
+    const auto& failure = std::get<Failure>(result);
+    if (!RejectedSave(failure) && !RejectedWriter(failure)) return;
+    if (auto checked = local_reading_->RecoverChecked(index))
+      ProjectCheckedBody(index, *checked, evidence).requires_local_definitions = true;
+  }
+
+  void ReadCheckedPlatform(std::size_t index, RecoveryEvidence& evidence) const {
+    if (auto checked = PlatformCalls().RecoverChecked(index))
+      ProjectCheckedBody(index, *checked, evidence).caller_saved_platform_register = target_.roles.platform;
   }
 
   void ReadPlatformAlternative(std::size_t index, const Failure& primary, RecoveryEvidence& evidence) const {
@@ -262,10 +285,9 @@ class NativeBackend final : public Backend {
       view.fragment = false;
     } else {
       const auto& failure = std::get<Failure>(result);
-      if (failure.reason == "preserved_register_modified" || failure.reason == "link_register_modified") {
+      if (RejectedSave(failure)) {
         ReadCheckedPlatform(index, evidence);
-      } else if (failure.reason == "unproven_callee" &&
-                 (failure.rejected_external_writer || failure.stage == Stage::kCallingConvention)) {
+      } else if (RejectedWriter(failure)) {
         // A writer may have been bound only after relaxing the platform
         // rule. If both walks reached it, prefer a primary checked body.
         if (primary.reason == "platform_register_modified")
