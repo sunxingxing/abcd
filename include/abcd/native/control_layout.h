@@ -901,6 +901,7 @@ struct OpenLowering {
   bool range_exit = false;
   std::size_t fragmented_instructions = 0;
   bool instruction_stops = false;
+  bool no_local_exit = false;
   std::size_t taken_exits = 0;
   std::optional<artifact::OpenImageBinding> binding{};
 };
@@ -962,7 +963,8 @@ ControlLayout PlanControl(std::span<const Point> graph,
 // Preserve divergence of cycles made entirely of transparent transfers.
 void PlanOpenProgress(std::span<const Point> graph, ControlLayout& layout);
 // Check the raw control projection before any signature or local-value rewrites.
-bool VerifyOpenControl(std::span<const Point> graph, const ControlLayout& layout);
+bool VerifyOpenControl(std::span<const Point> graph, const ControlLayout& layout,
+                       std::optional<unsigned> implicit_return = {});
 // Every reachable block must have a route to a verified resume terminal.
 bool PlanCleanupControl(CleanupPath& path);
 }  // namespace abcd::native

@@ -7147,6 +7147,77 @@ int main() {
   }
 }
 
+void StatePrefixes(const string& cli, const string& compiler) {
+  Assemble("state_prefix", Function("choose", "blr x3\ncbz x0,1f\nret x7\n1: ret x9") +
+                           Function("poll_value", "1: ldr x7,[x0]\nadd x0,x0,#8\nb 1b"));
+  RunChecked({"aarch64-linux-gnu-ld","-e","choose","state_prefix.o","-o","state_prefix"});
+  RunChecked({"aarch64-linux-gnu-ld","-shared","state_prefix.o","-o","state_prefix.so"});
+  for (bool loaded : {false,true}) {
+    const string dir = loaded ? "state-loaded" : "state-fixed";
+    const auto rows = PartialExport(cli, loaded ? "state_prefix.so" : "state_prefix", dir);
+    string code = "using u64=unsigned long long; using u32=unsigned;\n";
+    code += string("constexpr u64 bias=") + (loaded ? "0x400000000ull" : "0") + R"cpp(;
+struct State {
+  u64 x0=8,x3=73,x7=0,x9=0,x30=0;
+  template<unsigned bits> u64 load_le(u64 at,bool stack,bool tagged) {
+    static_assert(bits==64);
+    if (stack || !tagged || at!=x0 || at>32) throw 1;
+    if (at==32) throw 2;
+    return at+1;
+  }
+};
+struct Env {
+  u64 base;
+  unsigned mode,calls=0,returns=0,redirects=0;
+  u64 image_load_bias() { return bias; }
+  struct Reply { bool resumed; u64 destination; };
+  Reply call_with_resume(State& s,u64 pc,u64 target) {
+    if (++calls!=1 || pc!=base || target!=73 || s.x30!=base+4) throw 3;
+    s.x0=mode; s.x7=117; s.x9=119; s.x30=111;
+    return {mode!=2,mode==3 ? 53 : pc+4};
+  }
+  void redirect(State&,u64 pc,u64 target) {
+    if (++redirects!=1 || mode!=3 || pc!=base || target!=53) throw 4;
+  }
+  void return_to(State& s,u64 target) {
+    if (++returns!=1 || mode>1 || s.x30!=111 || target!=(mode ? 117 : 119)) throw 5;
+  }
+};
+)cpp";
+    for (const string name : {"choose","poll_value"}) {
+      const auto& row = rows.at(name);
+      const auto& info = row.at("semantic_verification").at("state_prefix");
+      Require(!row.contains("source") && !row.contains("open_adapter") &&
+              !info.at("global_dispatch").get<bool>() && info.contains("binding")==loaded,row.dump());
+      if (name=="choose")
+        Require(info.at("explicit_return_sites")==2 && info.at("return_sites")==2 &&
+                info.at("requests")==1 && std::ranges::count(info.at("requires"),"return_to")==1,row.dump());
+      else
+        Require(info.at("continuation")=="no_local_exit" && info.at("ordered_memory_steps")==1 &&
+                !info.contains("return_sites"),row.dump());
+      code += "constexpr u64 " + name + "_va=bias+" + row.at("va").dump() + "ull;\n";
+      code += "void " + name + "(State& s,Env& env){\n" +
+              Read(fs::path(dir)/info.at("path").get<string>()) + "}\n";
+    }
+    Write("state-host.cc",code + R"cpp(
+int main() {
+  for (unsigned mode=0;mode<4;++mode) {
+    State s; Env env{choose_va,mode}; choose(s,env);
+    if (env.calls!=1 || env.returns!=(mode<2) || env.redirects!=(mode==3)) return 1;
+  }
+  State s; Env env{poll_value_va,0};
+  try { poll_value(s,env); return 2; }
+  catch (int error) {
+    if (error!=2 || s.x0!=32 || s.x7!=25 || env.returns || env.calls) return 3;
+  }
+}
+)cpp");
+    RunChecked({"ccache",compiler,"-std=c++20","-O2","-c","state-host.cc","-o","state-host.o"});
+    RunChecked({compiler,"state-host.o","-o","state-host"});
+    RunChecked({"./state-host"});
+  }
+}
+
 void CallFreeHandoffs(const string& cli, const string& compiler) {
   Assemble("jump_only", Function("compute", "cbz x0,1f\nadd x7,x1,#8\nbr x7\n1: br x30") +
                        Function("service_then_jump", "svc #15\nbr x7") +
@@ -7909,6 +7980,7 @@ int main(int argc, char** argv) try {
   ReturningStateLeaves(cli, argv[2]);
   CallFreeHandoffs(cli, argv[2]);
   RegisterHandoffs(cli, argv[2]);
+  StatePrefixes(cli, argv[2]);
   InstructionHandoffs(cli, argv[2]);
   IncompleteEntryRegions(cli, argv[2]);
   SupervisorRegions(cli, argv[2]);

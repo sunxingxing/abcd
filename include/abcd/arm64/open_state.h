@@ -380,7 +380,10 @@ inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
   if (op.ExecutionHint() || op.Barrier()) return MatchesHintOrBarrier(word, op);
   if (op.op == Op::kClearExclusive)
     return !op.flags && op.value <= 15 && word == (0xd503305fu | (op.value << 8));
-  if (op.PlainReturn()) return !op.flags && word == 0xd65f03c0u && op.left == kRegisters.link;
+  if (op.PlainReturn())
+    return !op.flags && op.bits == 64 && !op.immediate && !op.register_target &&
+           op.left_view == native::RegisterView::kGeneral && op.left <= kRegisters.zero &&
+           word == (0xd65f0000u | (op.left << 5));
   if (op.AccessesMemory()) {
     if (op.op == Op::kAtomic) return MatchesAtomicUpdate(word, op);
     if (op.memory.layout != native::StructureLayout::kNone) return MatchesStructure(word, op);
@@ -930,10 +933,18 @@ class OpenStateChecks {
     if (steps_.empty() || !order_.Finish()) return {};
     if (range_ != handoff_) return {};
     const auto physical = graph_.first(steps_.size());
-    return native::VerifyOpenPaths(physical, steps_, [&](std::size_t site, const native::Point& point) {
+    std::size_t explicit_returns = 0;
+    auto paths = native::VerifyOpenPaths(physical, steps_, [&](std::size_t site, const native::Point& point) {
+      if (point.operation->PlainReturn() && point.operation->left != kRegisters.link) {
+        if (steps_[site].state != native::OpenStep::kMatched) return false;
+        ++explicit_returns;
+      }
       return MatchesControlStep(Word(site), point.Word(site), point, physical,
                                 taken_ && point.target >= physical.size());
     }, handoff_, fragmented_, bytes_.size() / 4, taken_, fallthrough_);
+    if (paths.matched == paths.reachable && explicit_returns <= paths.returns)
+      paths.explicit_returns = explicit_returns;
+    return paths;
   }
 
  private:

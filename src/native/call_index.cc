@@ -2379,9 +2379,9 @@ std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t ind
   if (DecodeFlow(fn.code, bounded, flow, *base, {}, fn.embedded_data) ||
       !flow.calls.empty() || flow.has_register_jumps ||
       flow.has_authenticated_calls) return {};
-  auto layout = PlanControl(flow.graph);
+  auto layout = PlanControl(flow.graph, target_.roles.link);
   layout.open_call_base = base->value;
-  if (!VerifyOpenControl(flow.graph, layout)) return {};
+  if (!VerifyOpenControl(flow.graph, layout, target_.roles.link)) return {};
   OpenLowering proof{fn.code};
   proof.supervisor_events = supervisor;
   auto result = target_.render({flow.graph, layout, flow.instructions, target_.data_order,
@@ -2462,16 +2462,18 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
           return Branch(op.op) && ir::HasNext(LocalPath(op.op)) && op.displacement == *stop.taken_displacement;
         return stop.offset && op.op == Op::kRegionExit && !op.register_target && !op.immediate;
       });
-  const bool restricted = (stops || (range ? ends_call || ends_service : services || prefix || jumps)) &&
+  const bool cycle = summary.open_control && summary.reading_no_local_exit;
+  const bool state = cycle || summary.reading_explicit_return;
+  const bool restricted = (stops || (range ? ends_call || ends_service : services || prefix || jumps || state)) &&
       !evidence.reading_window && (evidence.reading_stops.empty() || stops) &&
       !flow.has_register_jumps;
   const auto fragmented = functions_[index].fragmented_instructions;
-  const bool leaf = summary.calls.empty() && !jumps && !range && summary.has_return_site &&
+  const bool leaf = !state && summary.calls.empty() && !jumps && !range && summary.has_return_site &&
       !summary.reading_no_local_exit && !evidence.reading_window && evidence.reading_stops.empty() &&
       (!fragmented || (!services && !prefix));
   if ((evidence.reading_stops.empty() || stops) &&
-      (!summary.calls.empty() || (jumps && !range) || stops || leaf) && !summary.reading_explicit_return &&
-      (!summary.open_control || (leaf && fragmented) || (restricted && !summary.reading_no_local_exit)) &&
+      (!summary.calls.empty() || (jumps && !range) || stops || leaf || state) &&
+      (!summary.open_control || (leaf && fragmented) || restricted) &&
       (model_ == AddressModel::kFixed || rebased) && (!fragmented || leaf)) {
     if (rebased) layout.open_image_function = index;
     layout.open_call_base = std::get<artifact::VirtualAddress>(functions_[index].start).value;
@@ -2481,15 +2483,19 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
     open.range_exit = range;
     open.fragmented_instructions = fragmented;
     open.instruction_stops = stops;
+    open.no_local_exit = cycle;
     open.taken_exits = taken;
     auto adapter = target_.render({flow.graph, layout, flow.instructions, target_.data_order,
                                    nullptr, nullptr, &open});
-    const bool control_verified = std::holds_alternative<Source>(adapter) && VerifyOpenControl(flow.graph, layout);
+    const bool control_verified = std::holds_alternative<Source>(adapter) &&
+        VerifyOpenControl(flow.graph, layout, target_.roles.link);
     if (auto* source = std::get_if<Source>(&adapter);
         source && ((!restricted && !leaf) || (control_verified && services == (open.paths.supervisor_sites != 0) &&
             range == (open.paths.range_bytes != 0) &&
             open.paths.fragmented_instructions == fragmented &&
             open.paths.register_exits == evidence.reading_jumps.size() &&
+            open.paths.no_local_exit == cycle &&
+            bool(open.paths.explicit_returns) == summary.reading_explicit_return &&
             open.paths.taken_exits == taken && open.paths.instruction_exits == evidence.reading_stops.size() - taken &&
             open.paths.fallthrough_exit == (range && !ends_call && !ends_service) &&
             ends_service == open.paths.terminal_supervisor &&
@@ -2510,7 +2516,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
         evidence.verification.open_entry = open.entry;
         evidence.verification.open_paths = open.paths;
         evidence.verification.open_completions_verified =
-            open.completions_verified && !range && !jumps && !stops && !functions_[index].exceptions;
+            open.completions_verified && !range && !jumps && !stops && !state && !functions_[index].exceptions;
         for (auto& stop : evidence.reading_stops) {
           const auto site = stop.offset / 4;
           stop.witnessed_offset = flow.graph[site].Word(site) * 4;

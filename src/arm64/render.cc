@@ -3848,6 +3848,7 @@ native::Result Render(const native::StructuredFunction& function) {
   const bool range_exit = open && open->range_exit;
   const auto fragmented = open ? open->fragmented_instructions : 0;
   const bool instruction_stops = open && open->instruction_stops;
+  const bool no_local_exit = open && open->no_local_exit;
   const auto taken_exits = open ? open->taken_exits : 0;
   // The input bytes are borrowed. Every proof belongs to this emission,
   // including when an early return rejects the new layout.
@@ -4513,13 +4514,14 @@ native::Result Render(const native::StructuredFunction& function) {
           open->completions_verified = !cleanups && !cleanup_body;
           open->entry = state_checks.Evidence();
           open->paths = std::move(state_checks).Finish();
+          open->paths.no_local_exit &= no_local_exit;
           // The site cursor and Request bind each terminal to its own
           // physical transfer. Cross-check the emitted routes against the
           // settled path proof after all backedge withdrawals.
           const auto& paths = open->paths;
           if (open->completions_verified && plan.reading_calls.empty() &&
               !forwarded_tails && !guarded_resumes &&
-              (paths.CoversStoppedPrefix() || paths.CoversReturningLeaf()))
+              (paths.CoversStoppedPrefix() || paths.CoversReturningLeaf() || paths.CoversStatePrefix()))
             open->resume = artifact::OpenResumeProof::kNoCalls;
           else if (open->completions_verified && paths.Covers(plan.reading_calls.size()) &&
               forwarded_tails == paths.tails && guarded_resumes == paths.requests - paths.tails)
@@ -4774,7 +4776,7 @@ native::Result Render(const native::StructuredFunction& function) {
     if (open && Branch(o.op)) state_checks.Record(i);
     // A C++20 loop without observable progress may be deleted. Keep the
     // access local so it cannot touch the machine or invoke the host.
-    if (open && step.open_progress)
+    if (open && (step.open_progress || (no_local_exit && Branch(o.op))))
       emit("  { volatile unsigned progress = 0; (void)progress; }\n");
     if (step.transfer == Transfer::kFallthrough) continue;
     if (structured_read && (o.PlainReturn() || step.transfer == Transfer::kReturn)) {
@@ -4809,6 +4811,10 @@ native::Result Render(const native::StructuredFunction& function) {
       if (guard) {
         emit(line + "{\n");
         enter_scope();
+        // A pre-test loop can revisit its condition without re-entering
+        // the statement before the loop.
+        if (no_local_exit && step.transfer == Transfer::kWhile)
+          emit("  { volatile unsigned progress = 0; (void)progress; }\n");
       } else if (step.transfer == Transfer::kReturn) {
         if (!plan.scalars.extra_outputs) {
           emit_return(line);
@@ -5490,6 +5496,10 @@ native::Result Render(const native::StructuredFunction& function) {
         continue;
       }
       if (open) state_checks.Record(i);
+      if (open && o.left != kRegisters.link) {
+        emit("  return env.return_to(s, u64(" + Reg(o.left, 64) + "));\n");
+        continue;
+      }
       if (state_view && !open && o.left != kRegisters.link) {
         emit("  return_to(" + Reg(o.left, 64) + ", s);\n");
         continue;

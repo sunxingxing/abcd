@@ -2695,10 +2695,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               {"strict", facts.verification.closed}};
           if (facts.verification.refusal)
             row["semantic_verification"]["refusal"] = facts.verification.refusal->reason;
-          if (open.state_leaf || open.unwind_prefix || open.range_prefix || open.jump_prefix || open.instruction_prefix) {
+          if (open.state_leaf || open.unwind_prefix || open.range_prefix || open.jump_prefix ||
+              open.instruction_prefix || open.state_prefix) {
             // The normal projection stops before local handler selection.
             // Do not enroll this artifact in dispatch or modular coverage.
             const auto path = id + (open.instruction_prefix ? ".instruction-prefix.inc" :
+                                    open.state_prefix ? ".state-prefix.inc" :
                                     open.state_leaf ? ".state-leaf.inc" : open.range_prefix ? ".range-prefix.inc" :
                                     open.jump_prefix ? ".jump-prefix.inc" : ".unwind-prefix.inc");
             const char* header = open.state_leaf
@@ -2711,6 +2713,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               return fail(open.state_leaf ? "write_state_leaf" : "write_unwind_prefix");
             const auto& paths = facts.verification.open_paths;
             auto& prefix = row["semantic_verification"][open.instruction_prefix ? "instruction_prefix" :
+                                                       open.state_prefix ? "state_prefix" :
                                                        open.state_leaf ? "state_leaf" :
                                                        open.range_prefix ? "range_prefix" :
                                                        open.jump_prefix ? "jump_prefix" : "unwind_prefix"];
@@ -2726,6 +2729,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             if (paths.vector_access_sites) prefix["vector_access_sites"] = paths.vector_access_sites;
             DescribeAccessSites(prefix, paths);
             DescribeAccessRequirements(prefix, paths);
+            if (paths.explicit_returns) {
+              prefix["return_sites"] = paths.returns;
+              prefix["explicit_return_sites"] = paths.explicit_returns;
+              prefix["requires"].push_back("return_to");
+            }
+            if (paths.no_local_exit) prefix["continuation"] = "no_local_exit";
             if (open.state_leaf) {
               prefix["return_sites"] = paths.returns;
               prefix["nonempty_store_prefixes"] = paths.store_prefixes;
@@ -2766,6 +2775,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               prefix["requires"].push_back("same_loaded_instance_and_valid_bias");
             }
           } else if (!summary.calls.empty() && !facts.open_body.empty() && !facts.verification.open_unwind_prefix &&
+                     !summary.reading_explicit_return && !facts.verification.open_paths.no_local_exit &&
                      !summary.incomplete_continuation && !facts.verification.open_paths.register_exits &&
                      !facts.verification.open_paths.instruction_exits && !facts.verification.open_paths.taken_exits) {
             const auto path = id + ".open.inc";

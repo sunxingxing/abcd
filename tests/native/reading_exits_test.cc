@@ -76,7 +76,11 @@ void Check(const string& cli, const string& clang, const string& linker, bool bi
   for (const auto* name : {"spin", "cycle", "indirect"}) {
     const auto text = body(name);
     const auto& row = rows.at(name);
-    Require(row.at("refused") == "no_proven_return" && row.at("reading").at("continuation") == "no_local_exit" &&
+    const auto& proof = row.at("semantic_verification");
+    const auto scope = row.at("reading").contains("exception_boundary") ? "unwind_prefix" : "state_prefix";
+    Require(proof.contains(scope) && proof.at(scope).at("continuation") == "no_local_exit" &&
+            !proof.at(scope).at("global_dispatch").get<bool>() &&
+            row.at("refused") == "no_proven_return" && row.at("reading").at("continuation") == "no_local_exit" &&
             !row.at("call_summary").at("has_return_site").get<bool>() &&
             text.find("return_to(") == string::npos && text.find("incomplete_before(") == string::npos &&
             text.find("for (;;)") < text.find(".store_") && text.find(".store_") != string::npos,
@@ -91,6 +95,12 @@ void Check(const string& cli, const string& clang, const string& linker, bool bi
           rows.at("returning").contains("source"), rows.at("cycle").dump());
   const auto computed = body("computed");
   const auto both = body("both");
+  for (const string name : {"computed", "both"}) {
+    const auto& proof = rows.at(name).at("semantic_verification");
+    Require(proof.contains("state_prefix") &&
+            proof.at("state_prefix").at("explicit_return_sites") == (name == "both" ? 2 : 1) &&
+            proof.at("state_prefix").at("return_sites") == 2, rows.at(name).dump());
+  }
   Require(computed.find("return_to(s.x7, s)") != string::npos && computed.find("return_to(s.x30, s)") != string::npos &&
           both.find("return_to(s.x5, s)") != string::npos && both.find("return_to(s.x9, s)") != string::npos &&
           both.find("return_to(s.x30, s)") == string::npos, computed + both);

@@ -522,7 +522,7 @@ void DirectCalls() {
     CHECK(!facts.VisitCalls([](const auto&) {}).state_leaf);
   }
   enum class Scope { kNone, kUnwindPrefix, kServiceAdapter, kJumpPrefix, kRangePrefix, kStateLeaf,
-                     kInstructionPrefix };
+                     kInstructionPrefix, kStatePrefix };
   auto prefix = [&](std::initializer_list<unsigned> words, bool handlers = false,
                     Scope expected = Scope::kNone, native::ScalarConvention reading = {0, 32}) {
     const auto bytes = Code(words);
@@ -540,6 +540,7 @@ void DirectCalls() {
     const auto relation = facts.VisitCalls([](const auto&) {});
     CHECK(!relation.dispatch && !relation.CanChain());
     CHECK(relation.state_leaf == (expected == Scope::kStateLeaf));
+    CHECK(relation.state_prefix == (expected == Scope::kStatePrefix));
     CHECK(relation.instruction_prefix == (expected == Scope::kInstructionPrefix));
     if (relation.instruction_prefix) {
       CHECK(facts.open_body.find(facts.verification.open_paths.taken_exits ? "env.taken_edge(s, " :
@@ -642,6 +643,22 @@ void DirectCalls() {
     reject([](auto& e) { e.summary.reading_omits_handlers = true; });
     reject([](auto& e) { e.summary.has_return_site = false; });
   }
+  for (unsigned reg = 0; reg < 32; ++reg) {
+    if (reg == arm64::kRegisters.link) continue;
+    const auto ret = 0xd65f0000u | (reg << 5);
+    auto state = prefix({0xb4000041, kRet, ret}, false, Scope::kStatePrefix);
+    CHECK(state.verification.open_paths.explicit_returns == 1);
+    CHECK(state.verification.open_paths.returns == 2 && !state.verification.open_paths.CoversLeaf());
+    const auto target = reg == arm64::kRegisters.zero ? "0ull" : "s.x" + std::to_string(reg);
+    CHECK(state.open_body.find("env.return_to(s, u64(" + target + "))") != std::string::npos);
+    state.verification.open_paths.explicit_returns = 0;
+    CHECK(!state.VisitCalls([](const auto&) {}).state_prefix);
+  }
+  auto spin = prefix({0x91000400, 0x17ffffff}, false, Scope::kStatePrefix);
+  CHECK(spin.verification.open_paths.no_local_exit && !spin.verification.open_paths.returns);
+  CHECK(spin.open_body.find("volatile unsigned progress") != std::string::npos);
+  spin.summary.has_return_site = true;
+  CHECK(!spin.VisitCalls([](const auto&) {}).state_prefix);
   const auto state_service = prefix({0xaa0003f3, service, kRet}, false, Scope::kStateLeaf);
   CHECK(state_service.verification.open_paths.supervisor_sites == 1);
   CHECK(!state_service.verification.open_paths.interaction_closed);

@@ -4216,6 +4216,24 @@ void TestOpenControlReplay() {
   // A goto cannot refer to a return label missing from the emitted ranges.
   std::array<native::Point, 3> jump{graph[0], graph[4], graph[4]};
   jump[0].target = 2;
+  {
+    auto mixed = jump;
+    mixed[1].operation->left = arm64::kRegisters.link;
+    mixed[2].operation->left = 7;
+    native::ControlLayout collapsed;
+    collapsed.points.resize(3);
+    collapsed.points[0].transfer = Transfer::kReturn;
+    CHECK(!VerifyOpenControl(mixed, collapsed, arm64::kRegisters.link));
+    mixed[2].operation->left = arm64::kRegisters.link;
+    CHECK(VerifyOpenControl(mixed, collapsed, arm64::kRegisters.link));
+    for (unsigned reg = 0; reg < 32; ++reg) {
+      const auto word = 0xd65f0000u | (reg << 5);
+      auto ret = std::get<native::Operation>(arm64::Baseline(word, 0));
+      CHECK(arm64::MatchesStateStep(word, ret));
+      ret.left ^= 1;
+      CHECK(!arm64::MatchesStateStep(word, ret));
+    }
+  }
   native::ControlLayout labels;
   labels.points.resize(3);
   labels.points[2].label = true;

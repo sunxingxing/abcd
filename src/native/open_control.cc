@@ -58,6 +58,7 @@ class ControlReplay {
   };
   std::span<const Point> graph_;
   std::span<const LayoutPoint> steps_;
+  std::optional<unsigned> implicit_return_;
   std::vector<Region> regions_;
   std::vector<graph::PredicateFrame> predicates_;
   std::vector<Id> redirects_;
@@ -90,7 +91,9 @@ class ControlReplay {
   Id KnownAnchor(Id id) const {
     if (id >= graph_.size() || !graph_[id].operation) return invalid;
     const auto& op = *graph_[id].operation;
-    if (op.PlainReturn()) return returning;
+    // Only the implicit destination can be folded into a shared return.
+    // Distinct explicit operands must retain their own evaluation sites.
+    if (op.PlainReturn() && (!implicit_return_ || op.left == *implicit_return_)) return returning;
     if (Step(id).open_progress && op.PlainJump() && !op.register_target) return id;
     if (op.op != Op::kNop && (!op.PlainJump() || op.register_target)) return id;
     return redirects_.empty() ? none : redirects_[id];
@@ -315,8 +318,9 @@ class ControlReplay {
   }
 
  public:
-  ControlReplay(std::span<const Point> graph, std::span<const LayoutPoint> steps)
-      : graph_(graph), steps_(steps) {}
+  ControlReplay(std::span<const Point> graph, std::span<const LayoutPoint> steps,
+                std::optional<unsigned> implicit_return)
+      : graph_(graph), steps_(steps), implicit_return_(implicit_return) {}
   bool Verify(std::span<const LayoutRange> ranges) {
     if (graph_.empty() || (!steps_.empty() && steps_.size() != graph_.size())) return false;
     next_ = Anchor(0);
@@ -336,7 +340,8 @@ class ControlReplay {
 };
 }  // namespace
 
-bool VerifyOpenControl(std::span<const Point> graph, const ControlLayout& layout) {
-  return ControlReplay(graph, layout.points).Verify(layout.ranges);
+bool VerifyOpenControl(std::span<const Point> graph, const ControlLayout& layout,
+                       std::optional<unsigned> implicit_return) {
+  return ControlReplay(graph, layout.points, implicit_return).Verify(layout.ranges);
 }
 }  // namespace abcd::native

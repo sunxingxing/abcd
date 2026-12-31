@@ -156,6 +156,7 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
   using enum OpenStep::State;
   using enum OpenStep::Boundary;
   bool interaction_closed = true;
+  bool terminal = false;
   auto merge = [&](std::size_t id, bool lost) {
     if (!valid) return false;
     if (id >= graph.size() || !graph[id].operation || (!fragmented && graph[id].Word(id) != id)) {
@@ -240,6 +241,7 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
       account(false);
     } else {
       ++result.reachable;
+      terminal |= graph[id].NormalControl() == ir::NormalPath::kTerminal;
       // The backend binds each synthetic destination to its unique
       // physical predicate. A local edge cannot borrow this witness.
       if (external && (step.state != kMatched || !ir::HasNext(LocalPath(op.op)) ||
@@ -295,6 +297,7 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
   result.fallthrough_exit = fallthrough;
   result.fragmented_instructions = fragmented;
   const bool cut = result.register_exits || result.instruction_exits || result.taken_exits;
+  result.no_local_exit = complete && !terminal && !cut && !emitted_handoff;
   result.leaf_interactions_closed = complete && !result.requests && !cut;
   result.interaction_closed = complete && (!result.supervisor_sites || result.requests || cut);
   return valid && (!emitted_handoff || result.range_bytes) ? result : artifact::OpenPathEvidence{};
