@@ -414,7 +414,25 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
               ? std::get_if<AssignmentExpr>(&tree.expressions[producer->expression.value].expression) : nullptr;
           const auto* step = assignment ? Pattern(tree, assignment->value, PatternAction::kStep) : nullptr;
           if (step && ReadsRecord(tree, step->operand, record)) {
-            const auto following = next_step_consumer(j + 1);
+            auto following = next_step_consumer(j + 1);
+            if (following + 1 < block->child_count && !prepared && !step->fallback && !frame_marker(member)) {
+              // A local export's omitted ordinary TDZ read can precede the
+              // committed transfer. Its native PutValue checks the same cell.
+              const auto guard = tree.children[block->first_child + following];
+              const auto dest = tree.children[block->first_child + following + 1];
+              const auto* stmt = std::get_if<ExpressionStmt>(&tree.statements[guard.value].statement);
+              const auto* read = stmt ? std::get_if<SymbolExpr>(&tree.expressions[stmt->expression.value].expression) : nullptr;
+              if (read && read->loading == analysis::ModuleLoading::kOrdinary &&
+                  read->domain == analysis::ModuleDomain::kOrdinary && !read->approximate_import &&
+                  At(bindings.omitted, guard.value) && !frame_marker(guard) && !frame_marker(dest) &&
+                  retained_value(stmt->expression, {}) && !At(bindings.statement_values, guard.value) &&
+                  !At(bindings.forwarded_values, guard.value) && !At(bindings.declaration_completions, guard.value)) {
+                const auto store = form(dest, assignment->value);
+                const auto cell = bindings.ReadBinding(stmt->expression, read->symbol);
+                if (store && store->target && !store->declaration && bound[cell.value].module_declaration &&
+                    bindings.Storage(*store->target) == cell) ++following;
+              }
+            }
             if (following < block->child_count) {
               const auto destination = tree.children[block->first_child + following];
               if (!prepared && !step->fallback && !frame_marker(member)) {
