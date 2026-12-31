@@ -51,7 +51,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
                              bool nonadjacent = false, Targets targets = Targets::kDistinct,
                              OperandOrder order = OperandOrder::kLeft,
                              bool crossed_alias = false, bool external_entry = false,
-                             bool header_entries = false) {
+                             bool header_entries = false, int add_at = -1) {
   std::vector<std::uint8_t> code;
   const auto byte = [&](unsigned n) {
     Check(n <= 255);
@@ -212,6 +212,15 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
     }
     std::vector<std::size_t> matches;
     for (unsigned c = 0; c < width; ++c) {
+      if (static_cast<int>(c) == add_at) {
+        op(abc::Opcode::kLDA_V8);
+        byte(3);
+        op(abc::Opcode::kADD2_IMM8_V8);
+        byte(0);
+        byte(3);
+        op(abc::Opcode::kSTA_V8);
+        byte(2);
+      }
       const bool pair = order == OperandOrder::kSharedPair && (change ? c == 1 : c + 1 < width);
       if (pair) {
         // Alternate x === key and key === x. Only the last comparison
@@ -1710,6 +1719,18 @@ void IndependentLayouts() {
   }
 }
 
+void ConditionalCasePrelude() {
+  for (const bool split : {false, true}) {
+    for (int add_at : {0, 1}) {
+      const auto graph = Graph(1, false, split, 2, false, Targets::kDistinct,
+          OperandOrder::kLeft, false, false, false, add_at);
+      const auto control = Take<ControlPlan>(BuildControlPlan(graph));
+      Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph, control)));
+      Check(bool(control.switches) == (add_at == 0));
+      VerifiedTree(graph, control, Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+    }
+  }
+}
 void OrderedComparisons() {
   for (auto order : {OperandOrder::kRight, OperandOrder::kMixed}) {
     const auto graph = Graph(1, false, false, 3, false, Targets::kDistinct, order);
@@ -1961,6 +1982,7 @@ void Labels() {
 
 }  // namespace
 int main() {
+  ConditionalCasePrelude();
   Labels();
   SharedCaseEntries();
   GroupedMatchBreaks();
