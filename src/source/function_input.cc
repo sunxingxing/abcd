@@ -224,8 +224,10 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
           load && (load->domain == analysis::ModuleDomain::kSendable || (owner && owner->ModuleDomain()==analysis::ModuleDomain::kSendable))) {
         if (SendableOutput(identity.contract) != SendableOutputPolicy::kArkDirectiveV1)
           return FunctionInputFailure{analysis::SemanticFailure{analysis::SemanticError::kUnsupportedInstruction, instruction.pc}, method, instruction.pc};
-        if (!owner || !CanProjectModuleRead(identity.profile, owner->ModuleDomain(),
-            load->space, load->domain, module_storage))
+        if (!owner || (!CanProjectModuleRead(identity.profile, owner->ModuleDomain(),
+                load->space, load->domain, module_storage) &&
+            !AssumesStableImport(identity.profile, identity.contract, owner->ModuleDomain(),
+                load->space, load->domain, load->loading, module_storage)))
           return FunctionInputFailure{FunctionInputError::kModuleOwner, method, instruction.pc};
       }
       // An initialized entry premise is not a proof across receiver-changing

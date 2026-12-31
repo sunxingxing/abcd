@@ -1287,7 +1287,9 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
           return PhasedFlowFailure{Error::kInput, SemanticFailure{SemanticError::kUnsupportedInstruction, instruction.pc},
               context.Target(), source_pcs.empty() ? instruction.pc : source_pcs[i], instruction.pc};
         if (!CanProjectModuleRead(context.Identity().profile, context.ModuleDomain(),
-            load->space, load->domain, module_storage))
+            load->space, load->domain, module_storage) &&
+            !AssumesStableImport(context.Identity().profile, context.Identity().contract, context.ModuleDomain(),
+                load->space, load->domain, load->loading, module_storage))
           return Error::kModules;
       }
     }

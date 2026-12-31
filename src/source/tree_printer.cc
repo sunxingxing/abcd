@@ -1634,8 +1634,16 @@ class TreePrinter {
   }
   void MarkModuleRead(const SymbolExpr& read) {
     if (read.approximate_import) MarkApproximateImport();
-    // VerifyModuleDestination rejects cross-domain imports and checks the
-    // record-backed local alias before the printer reaches this occurrence.
+    // VerifyModuleDestination has already proved the regular import slot.
+    if (scope_ && scope_->module_enclosure &&
+        Tree().symbols[read.symbol.value].kind == BindingKind::kModule &&
+        AssumesStableImport(Tree().identity.profile, Tree().identity.contract, Tree().module_domain,
+            analysis::ModuleSpace::kExternal, read.domain, read.loading, scope_->module_enclosure->Storage())) {
+      Append("/* 近似恢复 (APPROXIMATE): this Sendable load in ordinary code assumes "
+             "an indexed import binding without hot replacement. */ ");
+      Result().approximate = true;
+      return;
+    }
     if (Tree().module_domain != analysis::ModuleDomain::kSendable ||
         Tree().symbols[read.symbol.value].kind != BindingKind::kModule ||
         !scope_ || !scope_->module_enclosure ||

@@ -408,3 +408,20 @@ exception/cleanup context. Other operands use the ordinary motion proof,
 including the order of property getters and coercions. The binding planner
 consumes the same recovery topology and publishes the usual checked
 replacement, without adding a source form or lowering.
+
+### Guarded Sendable imports in ordinary legacy code
+
+For dynamic 12.0.6 under Language Source V10, an ordinary function in
+an explicitly isolated ESM may contain a Sendable external load. The
+[pinned runtime](../../../references/openharmony/arkcompiler/ets_runtime/ecmascript/module/module_value_accessor.cpp#L388)
+uses the same indexed binding on the eager path, but only the ordinary
+accessor consults the hot reload manager. Recovery assumes a resolved
+index binding without hot replacement. It labels that assumption at the
+read and marks the record approximate. Strict publication still refuses it.
+
+Normal and phased input retain the encoded domain and initialization
+guard. Publication rechecks the regular import index, alias and loading
+mode. Namespace imports, local slots, shared or unknown storage, lazy
+loads and unguarded imports cannot use this rule. The import membership
+index is local to destination verification and costs at most one bit per
+symbol plus vector overhead.
