@@ -72,7 +72,11 @@ class TerminalChains {
   std::optional<Terminal::LocalChain> Find(const Backend& backend, const ModuleInfo& module,
                                            const native::CallIndex& calls, std::size_t index) {
     std::lock_guard lock(mutex_);
-    std::vector<std::size_t> path;
+    struct Step {
+      std::size_t index;
+      bool local_tail;
+    };
+    std::vector<Step> path;
     std::set<std::size_t> visiting;
     std::optional<Terminal::LocalChain> result;
     while (visiting.insert(index).second) {
@@ -80,19 +84,22 @@ class TerminalChains {
         result = it->second;
         break;
       }
-      path.push_back(index);
       const auto call = calls.SoleResumeCall(index);
+      path.push_back({index, call && call->function && call->tail});
       if (!call) break;
       if (!call->function) {
         if (auto symbol = TerminalDeclaration(backend, module, *call))
-          result.emplace(0, index, call->offset, *symbol);
+          result.emplace(0, index, call->offset, *symbol, 0, call->tail);
         break;
       }
       index = *call->function;
     }
-    for (auto id : std::views::reverse(path)) {
-      if (result) ++result->hops;
-      suffixes_.emplace(id, result);
+    for (auto step : std::views::reverse(path)) {
+      if (result) {
+        ++result->hops;
+        result->local_tail_hops += step.local_tail;
+      }
+      suffixes_.emplace(step.index, result);
     }
     return result;
   }

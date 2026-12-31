@@ -2458,14 +2458,22 @@ std::optional<artifact::ReadingCall> CallIndex::SoleResumeCall(std::size_t index
   ReadingLimits limits;
   // No stop sink. A second missing edge or an undecoded path invalidates
   // the entire observation, even if the final call was discovered first.
-  DecodeFlow(fn.code, target_.decode, flow, base, {}, fn.embedded_data, &limits);
-  if (!limits.verified || !limits.resume_outside || flow.has_exit || flow.has_register_targets ||
-      flow.boundaries.environment_transfer) return {};
+  const auto failure = DecodeFlow(fn.code, target_.decode, flow, base, {}, fn.embedded_data, &limits);
+  const auto& exits = flow.boundaries;
+  if ((failure && !(limits.verified && limits.resume_outside)) || flow.has_register_targets ||
+      exits.environment_transfer || exits.return_site || exits.other_exit) return {};
   const auto summary = DescribeCalls(index, flow, CallResolution::kProvisional);
-  if (summary.open_control || summary.calls.empty()) return {};
-  const auto& call = summary.calls.back();
-  if (call.tail || call.offset != fn.code.size() - 4) return {};
-  return call;
+  if (summary.open_control) return {};
+  // Earlier ordinary calls resume inside the projection. A tail transfer
+  // can be anywhere in physical order. Abrupt paths have no normal reply.
+  const artifact::ReadingCall* exit = nullptr;
+  for (const auto& call : summary.calls) {
+    if (!call.tail && !(limits.resume_outside && call.offset == fn.code.size() - 4)) continue;
+    if (exit) return {};
+    exit = &call;
+  }
+  if (!exit) return {};
+  return *exit;
 }
 
 std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t index) const {

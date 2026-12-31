@@ -1127,6 +1127,8 @@ struct RecoveryEvidence {
         std::size_t hops, endpoint_function, endpoint_offset;
         std::variant<std::reference_wrapper<const UndefinedSymbol>,
                      std::reference_wrapper<const VersionedSymbol>> declaration;
+        std::size_t local_tail_hops = 0;
+        bool endpoint_tail = false;
       };
       std::optional<LocalChain> local_chain{};
     };
