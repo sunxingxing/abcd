@@ -138,6 +138,8 @@ RecordSourceResult BuildCommonJsTree(
     for (auto& member : tree.members) member.sources.reset();
     std::ostringstream output;
     output << kPrefix;
+    if (!host && mode == RecordSourceMode::kVerified && identity.contract == SourceContract::kLanguageSourceV10)
+      globals.family_destination = FamilySourceDestination::kCommonJs;
     auto result = PrintFamilyDraft(tree, output, &globals, FamilyPositionRetention::kWhilePrinting);
     if (const auto* error = std::get_if<TreePrintFailure>(&result)) throw *error;
     const auto& printed = std::get<PrintedFamilyDraft>(result);

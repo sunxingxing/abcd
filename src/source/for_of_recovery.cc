@@ -185,7 +185,8 @@ void BindCloseActions(BreakRelays& relays, const FunctionTree& tree,const Origin
     const auto& close=original.view.closes[unit];
     const bool outward=enclosing!=original.enclosing_transfers.end() && enclosing->close.value==unit;
     if(outward)++enclosing;
-    if (!close || close->closed_return) continue;
+    // A resumed return is bound through its suspension, not a return statement.
+    if (!close || close->closed_return || close->yield) continue;
     const auto statement = unit < original.closes.size() ? original.closes[unit] : std::nullopt;
     const bool required = (bind_emitted_actions && statement) || outward ||
         original.view.loops[close->protocol.value].lowering == ForOfLowering::kArkInlineClose;
@@ -557,7 +558,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
     }
     f.frame_returns_verified = verified && std::ranges::find(matched, 0) == matched.end();
   }
-  const auto yield_close = [&](ExprId expression, OpId yield, IteratorProtocolId protocol) {
+  const auto yield_close = [&](ExprId expression, OpId yield, IteratorProtocolId protocol, bool inline_close) {
     Need(expression.value < f.actions.size() && f.actions[expression.value] &&
         yield.value < raw.operations.size() && raw.operations[yield.value].expression == expression &&
         protocol.value < native.statements.size());
@@ -568,7 +569,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
     const auto close = *close_entries[entry.value];
     const auto& action = f.iteration_closes[close];
     Need(action.loop == native.statements[protocol.value] &&
-        action.pending == PendingCompletionKind::kReturn && !action.guard_bypass);
+        action.pending == PendingCompletionKind::kReturn && action.guard_bypass.has_value() == inline_close);
     Close(f, action);
     return close;
   };
@@ -581,7 +582,9 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
     const auto& route = resume.route;
     Need(route.close.value < bound_closes.size() && !bound_closes[route.close.value] &&
         native.view.closes[route.close.value] && native.view.closes[route.close.value]->yield == route.yield);
-    const auto close = yield_close(resume.expression, route.yield, route.protocol);
+    Need(route.protocol.value < native.view.loops.size());
+    const auto close = yield_close(resume.expression, route.yield, route.protocol,
+        native.view.loops[route.protocol.value].lowering == ForOfLowering::kArkInlineClose);
     bound_closes[route.close.value] = close;
     if (nested_yield_close(route.close.value)) {
       Need(certificate && tails[close] && tails[close]->target == f.terminal);
@@ -590,7 +593,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
   }
   for (const auto& resume : native.delegate_returns) {
     const auto& route = resume.route;
-    const auto close = yield_close(resume.expression, route.yield, route.protocol);
+    const auto close = yield_close(resume.expression, route.yield, route.protocol, false);
     const auto& action = f.iteration_closes[close];
     // The raw close forwards failures to the generator's terminal handler.
     Need(action.await.has_value() == (tree.callable == CallableKind::kAsyncGenerator) &&

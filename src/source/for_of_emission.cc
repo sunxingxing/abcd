@@ -1920,12 +1920,19 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
     IndexExhaustionSteps(g, source, *evaluation, raw_blocks, bundles, out, q);
   }
   for (const auto& route : plan.yield_returns) {
+    q.Require(route.protocol.value < out.loops.size() && route.protocol.value < plan.identity.loops.size() &&
+        route.close.value < out.closes.size() &&
+        (out.close_stages.transfers.empty() || route.close.value < out.close_stages.transfers.size()));
     const auto& loop = out.loops[route.protocol.value];
     auto* close = out.closes[route.close.value];
     // The recovery flow replays the qualified close chain from the yield's
     // RETURN edge, including any enclosing iterator actions.
-    q.Require(close && !close->closed_return && !close->requires_finalizer &&
-        loop.lowering == ForOfLowering::kLanguage &&
+    // A verified close may also write the synchronous next-call slot.
+    // Keep its inline guard and bind the return to the suspension itself.
+    const auto& iterator = plan.identity.loops[route.protocol.value];
+    q.Require(close && close->protocol == route.protocol && !close->closed_return && !close->requires_finalizer &&
+        (loop.lowering == ForOfLowering::kLanguage ||
+            (loop.lowering == ForOfLowering::kArkInlineClose && iterator.advance_callee && !iterator.await)) &&
         (out.close_stages.transfers.empty() || !out.close_stages.transfers[route.close.value]));
     close->yield = route.yield;
   }
