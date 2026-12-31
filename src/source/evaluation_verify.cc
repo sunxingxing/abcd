@@ -1,6 +1,8 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "evaluation_plan.h"
+#include "member_installation.h"
 #include "private_literal_steps.h"
 #include "../phase_arena.h"
 #include "../analysis/value_operation.h"
@@ -29,7 +31,6 @@
 #include "normal_plan_checks.h"
 #include "phased_evaluation_check.h"
 #include "evaluation_sequence.h"
-#include "evaluation_plan.h"
 #include "class_key_operands.h"
 #include "direct_class_key.h"
 #include "for_in_evaluation.h"
@@ -328,7 +329,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
           !DirectClassDefinition(graph, plan, {static_cast<std::uint32_t>(i)})) if (const auto failure = NameSettingRefusal(graph,
           {static_cast<std::uint32_t>(i)}, true)) return *failure;
       has_definitions |= (!projected || computed_method) && op.life == analysis::ValueLife::kLive &&
-          IsLiteralDefinition(op.operation);
+          IsLiteralDefinition(op.operation) && DynamicInstallation(graph, op) == MemberInstallation::kNone;
       has_cells |= op.life == analysis::ValueLife::kLive && NeedsCellEvaluation(op.operation);
       if (op.life == analysis::ValueLife::kLive &&
           (projection.owners.empty() || !projection.owners[i]) && analysis::IsValueOperation<analysis::ValueFunctionCreation>(op.operation)) {
@@ -811,7 +812,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
             if (!demand || !SameCopyValue(*demand, occurrence.operand)) continue;
             const auto* owner = std::get_if<analysis::OpId>(&occurrence.owner);
             witness.Use(*use);
-            const bool protocol_use = IsArrayCursorInput(graph, plan, graph.uses[use->value]) ||
+            const bool protocol_use = InstallationFlag(graph, occurrence, plan.call_spread_contract) || IsArrayCursorInput(graph, plan, graph.uses[use->value]) ||
                 (owner && ForOfOperation(plan, *owner));
             Require(protocol_use || (owner &&
                 (BeforeLogicalFusion(graph, plan, owner->value).kind == EvaluationKind::kElidedPure ||
@@ -843,7 +844,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         visits[i] = EvaluationVisit::kDone;
         continue;
       }
-      const auto shape = DescribeEvaluation(op.operation);
+      const auto shape = DescribeMemberEvaluation(graph, op, plan.call_spread_contract);
       if (const auto error = CheckArgumentSnapshot(graph, op)) return *error;
       Require(shape.has_value(), Error::kUnsupportedOperation);
       Require(shape->Count() == op.use_count && shape->expression == op.result.has_value(), Error::kInvalidGraph);
@@ -852,7 +853,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         Require(placement.kind == EvaluationKind::kInline && placement.consumer == class_key->key &&
             !placement.temporary && !is_pinned &&
             (flow == EvaluationFlow::kPhased || sequence.Before(id, class_key->creation)), Error::kOwnership);
-      if (!IsReceiverField(graph, op, plan.aliases) && (!IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, {static_cast<std::uint32_t>(i)}) || placement.kind == EvaluationKind::kInitializer) && IsLiteralDefinition(op.operation)) {
+      if (!IsReceiverField(graph, op, plan.aliases) && (!IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, {static_cast<std::uint32_t>(i)}) || placement.kind == EvaluationKind::kInitializer) && IsLiteralDefinition(op.operation) && DynamicInstallation(graph, op) == MemberInstallation::kNone) {
         // Fresh LiteralPlan proved these definitions unobservable until complete.
         // They execute in object syntax, not as ordinary ordered heap writes;
         // producer snapshots remain pinned before allocation, never duplicated.
@@ -908,7 +909,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
               Error::kOwnership);
         }
         Require(!PredicateSnapshot(graph, graph.ops[owner->value], use.operand), Error::kOwnership);
-        const auto consumer_shape = DescribeEvaluation(graph.ops[owner->value].operation);
+        const auto consumer_shape = DescribeMemberEvaluation(graph, graph.ops[owner->value], plan.call_spread_contract);
         Require(consumer_shape && !consumer_shape->NeedsSnapshot(plan, *owner, use.role), Error::kOrder);
       } else {
         witness.Obligation(EvaluationObligation::kRootTemporary);
@@ -1002,7 +1003,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
               continue;
             }
             frame.argument_prefix = 0; ++frame.next_operand;
-            if (TemplateHidden(plan,use_id) || MemberUpdateWire(plan,use_id) || IsMemberReceiver(graph, plan, graph.uses[use_id.value]))
+            if (InstallationFlag(graph, graph.uses[use_id.value], plan.call_spread_contract) || TemplateHidden(plan,use_id) || MemberUpdateWire(plan,use_id) || IsMemberReceiver(graph, plan, graph.uses[use_id.value]))
               continue;
             const auto result = EvaluationProducer(graph, plan, use_id);
             if (!result || MemberUpdateIntrinsic(plan,*result)) continue;

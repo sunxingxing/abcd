@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "member_installation.h"
 #include "family_file.h"
 #include "closure_frame.h"
 #include "commonjs_carry.h"
@@ -292,7 +293,7 @@ class FamilyReader {
         AppendRoom(arrays); arrays.push_back({site, *array, std::move(buffer)});
         continue;
       }
-      bool object_method = false;
+      bool object_method = false, installed = false;
       if (const auto* creation = std::get_if<analysis::FunctionCreation>(&operation);
           creation && creation->kind == analysis::CreationKind::kMethod &&
           creation->home_object == analysis::HomeObjectInput::kAccumulator) {
@@ -303,6 +304,8 @@ class FamilyReader {
         const auto current = *graph.input.sites[site.value];
         const auto& owners = member.object_descriptors->projection.owners;
         object_method = current.value < owners.size() && owners[current.value].has_value();
+        installed = !object_method && identity_.contract == SourceContract::kLanguageSourceV10 &&
+            current.value < graph.ops.size() && IsInstalledMethod(graph, graph.ops[current.value]);
       }
       constexpr std::size_t kMethodLookups = 2;
       std::optional<analysis::CreationBinding> normal_binding;
@@ -365,7 +368,7 @@ class FamilyReader {
         if (phase_creation) return std::move(phase_creation->context);
         auto result = CreationTreeContext::Resolve(file_, header_, index_, lookup_, roles_, sites_, *occurrence, identity_,
             literal_method ? CreationContextMode::kObjectMethod :
-                object_method ? CreationContextMode::kMethodBody : CreationContextMode::kFunction);
+                (object_method || installed) ? CreationContextMode::kMethodBody : CreationContextMode::kFunction);
         if (const auto* error = std::get_if<CreationContextFailure>(&result)) Fail(*error);
         auto context = std::get<CreationTreeContext>(std::move(result));
         return context;

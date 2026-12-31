@@ -70,6 +70,17 @@ std::variant<ConstructedFamily, FamilyError> BuildFunctionFamily(
         Require(!literal_homes[child.value], Error::kHomeObject);
         literal_homes[child.value] = true;
       }
+      for (const auto& item : member.tree.expressions) {
+        const auto* assignment = std::get_if<AssignmentExpr>(&item.expression);
+        if (!assignment || assignment->installation == MemberInstallation::kNone) continue;
+        Require(member.tree.identity.contract == SourceContract::kLanguageSourceV10 &&
+            assignment->value.value < member.tree.expressions.size(), Error::kHomeObject);
+        const auto* method = std::get_if<FunctionExpr>(&member.tree.expressions[assignment->value.value].expression);
+        Require(method != nullptr, Error::kHomeObject);
+        const auto child = find(method->child, Error::kMissingChild);
+        Require(!literal_homes[child.value] && IsMethodCallable(result.members[child.value].tree.callable), Error::kHomeObject);
+        literal_homes[child.value] = true;
+      }
       for (std::size_t e = 0; e < member.tree.expressions.size(); ++e) {
         const auto* expression = std::get_if<FunctionExpr>(&member.tree.expressions[e].expression);
         if (!expression) continue;

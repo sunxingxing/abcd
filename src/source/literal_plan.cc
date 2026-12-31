@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "member_installation.h"
 #include "literal_plan.h"
 #include "evaluation_input_scope.h"
 
@@ -125,11 +126,12 @@ class LiteralPath {
  public:
   const analysis::DominatorTree& Dominators() const { return dominators_; }
   bool ReceiverField(const analysis::ValueOp& op) const {
-    return IsReceiverField(graph_, op, (evaluation_ ? *evaluation_ : normal_aliases_).aliases);
+    return (contract_ == SourceContract::kLanguageSourceV10 &&
+        DynamicInstallation(graph_, op) != MemberInstallation::kNone) || IsReceiverField(graph_, op, (evaluation_ ? *evaluation_ : normal_aliases_).aliases);
   }
   LiteralPath(const analysis::ValueProgram& graph, const EvaluationPlan* evaluation,
-      const analysis::DominatorTree& dominators, const CellEvaluation* cells)
-      : graph_(graph), evaluation_(evaluation),
+      const analysis::DominatorTree& dominators, const CellEvaluation* cells, SourceContract contract)
+      : contract_(contract), graph_(graph), evaluation_(evaluation),
         cells_(evaluation ? (evaluation->cells ? &*evaluation->cells : nullptr) : cells),
         dominators_(dominators) {
     if (!evaluation) {
@@ -305,6 +307,7 @@ class LiteralPath {
     return std::holds_alternative<analysis::ValueObjectAllocation>(operation) ||
         std::holds_alternative<analysis::ValueArrayAllocation>(operation);
   }
+  SourceContract contract_;
   const analysis::ValueProgram& graph_;
   const EvaluationPlan* evaluation_;
   const CellEvaluation* cells_;
@@ -1157,7 +1160,7 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
     std::optional<LiteralPath> owned_path;
     if (!checked_path) {
       dominators.emplace(Flow(graph, evaluation, cells));
-      owned_path.emplace(graph, evaluation, dominators->Tree(), cells);
+      owned_path.emplace(graph, evaluation, dominators->Tree(), cells, contract);
       checked_path = &*owned_path;
     }
     const auto& path = *checked_path;
@@ -1586,7 +1589,7 @@ std::variant<LiteralPlan, LiteralError> BuildWithStaging(
     // checked aliases, dominance and effect order are the same through this
     // build and verification. A standalone verifier still checks its inputs.
     const auto dominators = Flow(graph, evaluation, cells);
-    const LiteralPath path(graph, evaluation, dominators.Tree(), cells);
+    const LiteralPath path(graph, evaluation, dominators.Tree(), cells, contract);
     LiteralStaging staging;
     auto result = BuildLiterals(graph, evaluation, path, guards, projected,
         receiver_guards, cells, failure, contract, buffers, &staging);

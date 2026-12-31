@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "member_installation.h"
 #include "../phase_arena.h"
 #include "../analysis/value_operation.h"
 #include "object_descriptor_file.h"
@@ -421,7 +422,7 @@ class ForestBuilder {
         const auto& field_commits = evaluation_.literal_fields.commits;
         if (!field_commits.empty() && field_commits[i]) return;
         if (!field_commits.empty() && evaluation_.operations[i].kind == EvaluationKind::kInitializer &&
-            IsLiteralDefinition(op.operation)) {
+            IsLiteralDefinition(op.operation) && DynamicInstallation(graph_, op) == MemberInstallation::kNone) {
           const auto base = ResolveEvaluationOperand(evaluation_, graph_.uses[op.first_use.value].operand);
           const auto* value = std::get_if<analysis::ValueId>(&base);
           const auto* result = value ? std::get_if<analysis::OpResult>(&graph_.values[value->value].origin) : nullptr;
@@ -577,6 +578,33 @@ class ForestBuilder {
         }
         if (const auto cell = AbsorbedCellPostfix(graph_, evaluation_, {static_cast<std::uint32_t>(i)})) {
           forest_.operations[i] = LowerCellPostfix(*cell, origin);
+          return;
+        }
+        const auto install = DynamicInstallation(graph_, op);
+        if (install != MemberInstallation::kNone) {
+          Require(evaluation_.call_spread_contract == SourceContract::kLanguageSourceV10, Error::kUnsupportedOperation);
+          const auto base = Use(op.first_use, origin);
+          MemberKey key;
+          unsigned ordinal = 1;
+          if (install == MemberInstallation::kMethod) {
+            const auto* name = std::get_if<NameId>(&constants_.operations[i]);
+            Require(name && name->value < constants_.name_count, Error::kConstant);
+            key = *name;
+          } else {
+            key = ComputedKey{Use({op.first_use.value + 1}, origin)};
+            ordinal = install == MemberInstallation::kSetter ? 3 : 2;
+          }
+          const auto value = Use({op.first_use.value + ordinal}, origin);
+          Require(std::holds_alternative<FunctionExpr>(forest_.expressions[value.value].expression), Error::kOwnership);
+          forest_.operations[i] = Add(AssignmentExpr{MemberTarget{base, key}, value,
+              analysis::PropertyLookup::kObject, install}, origin);
+          return;
+        }
+        if (const auto* method = std::get_if<analysis::ValueFunctionCreation>(&op.operation);
+            method && method->home_object == analysis::HomeObjectInput::kAccumulator) {
+          Require(evaluation_.call_spread_contract == SourceContract::kLanguageSourceV10 &&
+              IsInstalledMethod(graph_, op), Error::kOwnership);
+          forest_.operations[i] = Lower(operation, op, {}, origin, constants_.operations[i]);
           return;
         }
         std::array<ExprId, kFixedExpressionOperands> operands{};

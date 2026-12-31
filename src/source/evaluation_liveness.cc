@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "member_installation.h"
 #include "evaluation_liveness.h"
 #include "edge_copy_index.h"
 #include "evaluation_aliases.h"
@@ -312,7 +313,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyElidedPureEvaluations(
       if (!result || plan.operations[result->op.value].kind != EvaluationKind::kElidedPure) continue;
       if (RepeatedEvaluationOperand(graph, plan, input)) continue;
       if (!owner || (plan.operations[owner->value].kind != EvaluationKind::kElidedPure &&
-          !IsArrayCursorInput(graph, plan, use) &&
+          !InstallationFlag(graph, use, plan.call_spread_contract) && !IsArrayCursorInput(graph, plan, use) &&
           !ForOfOperation(plan,*owner) &&
           !(!GuardedPeer(plan, *owner) && plan.cells && IsInitializedCellGuard(graph, *plan.cells, *owner))))
         return Error::kOwnership;
@@ -370,7 +371,7 @@ std::variant<EvaluationLivenessCost, EvaluationFailure> ElidePureEvaluations(
       const auto& op = graph.ops[pending[next].value];
       for (std::uint32_t i = 0; i < op.use_count; ++i) {
         const auto& use = graph.uses[op.first_use.value + i];
-        if (!IsArrayCursorInput(graph, plan, use)) operand(use.operand);
+        if (!InstallationFlag(graph, use, plan.call_spread_contract) && !IsArrayCursorInput(graph, plan, use)) operand(use.operand);
       }
     }
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {

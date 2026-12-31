@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "member_installation.h"
 #include "private_literal_steps.h"
 #include "../phase_arena.h"
 #include "../analysis/value_operation.h"
@@ -3277,7 +3278,7 @@ class FlowCheck {
         Require(expression != nullptr, Error::kPlacement);
         flow_.expressions[i] = *expression; continue;
       }
-      if (!IsReceiverField(graph_, op, evaluation_.aliases) && (!IsStagedLiteral(evaluation_.literals ? &*evaluation_.literals : nullptr, {static_cast<std::uint32_t>(i)}) || evaluation_.operations[i].kind == EvaluationKind::kInitializer) && IsLiteralDefinition(op.operation)) {
+      if (!IsReceiverField(graph_, op, evaluation_.aliases) && (!IsStagedLiteral(evaluation_.literals ? &*evaluation_.literals : nullptr, {static_cast<std::uint32_t>(i)}) || evaluation_.operations[i].kind == EvaluationKind::kInitializer) && IsLiteralDefinition(op.operation) && DynamicInstallation(graph_, op) == MemberInstallation::kNone) {
         const auto* property = std::get_if<PropertyId>(&placement);
         Require(property != nullptr, Error::kPlacement);
         Require(!flow_.defined_properties[property->value], Error::kPlacement);

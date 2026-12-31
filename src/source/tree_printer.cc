@@ -190,6 +190,7 @@ struct ExpressionOperand {
   bool value_result = false;
   bool statement_start = false;
   bool module_specifier = false;
+  MemberInstallation installation = MemberInstallation::kNone;
 };
 // Composition of language Boolean results, not a bytecode recovery pattern.
 // Keep the original parent grammar until a remaining conversion is emitted.
@@ -299,7 +300,7 @@ struct ObjectCursor {
 struct EndProperty { PropertyId id; };
 // method: object-literal method shorthand; the object cursor already printed
 // any async/generator prefix and the key in the creating function's context.
-enum class ObjectMethodForm : std::uint8_t { kNone, kShorthand, kNamedValue };
+enum class ObjectMethodForm : std::uint8_t { kNone, kShorthand, kNamedValue, kInstalledValue };
 struct BeginFunction {
   bool grouped = true;
   std::optional<std::u16string_view> declaration;
@@ -328,6 +329,8 @@ struct PrintMember {
   const SourceVariables* borrowed = nullptr;
   FunctionNameForm name = FunctionNameForm::kWrapped;
   bool printed = false;
+  bool detached_home = false;
+  bool installation_warning = false;
 };
 
 class TreePrinter {
@@ -2221,6 +2224,60 @@ class TreePrinter {
       Append("["); Quoted(name); Append("]");
     }
   }
+  void InstallMember(const AssignmentExpr& node, ExpressionObservation observation) {
+    const auto* target = std::get_if<MemberTarget>(&node.target);
+    if (!family_ || Tree().identity.contract != SourceContract::kLanguageSourceV10 ||
+        !target || node.lookup != analysis::PropertyLookup::kObject ||
+        observation != ExpressionObservation::kDiscarded)
+      throw Error::kUnsupportedContext;
+    // Keep all original operands in the caller's lexical scope. The call
+    // evaluates the destination, key and method once, in that order. Omit
+    // the opposite accessor entirely so a preceding component survives.
+    Result().approximate = true;
+    if (!members_[current_].installation_warning) {
+      members_[current_].installation_warning = true;
+      Append("/* APPROXIMATE: method installations assume standard Object intrinsics and enumerable, "
+             "configurable properties. Prototype members may be non-enumerable. "
+             "Method names and home objects may differ. */ ");
+    }
+    Append("((o, k, f) => ({}).constructor.defineProperty(o, k, { __proto__: null, ");
+    switch (node.installation) {
+      case MemberInstallation::kMethod: Append("value: f, writable: true"); break;
+      case MemberInstallation::kGetter: Append("get: f"); break;
+      case MemberInstallation::kSetter: Append("set: f"); break;
+      default: throw Error::kUnsupportedContext;
+    }
+    Append(", enumerable: true, configurable: true }))(");
+    Push(std::string_view(")"));
+    ExpressionOperand method{node.value, {ExpressionGrammar::kAssignmentValue}};
+    method.installation = node.installation;
+    Push(method);
+    Push(std::string_view(", "));
+    if (const auto* name = std::get_if<NameId>(&target->key)) Push(QuotedKey{*name});
+    else Push(ExpressionOperand{std::get<ComputedKey>(target->key).expression, {ExpressionGrammar::kAssignmentValue}});
+    Push(std::string_view(", "));
+    Push(ExpressionOperand{target->base, {ExpressionGrammar::kAssignmentValue}});
+  }
+  void InstalledValue(ExprId id, MemberInstallation installation) {
+    const auto* function = std::get_if<FunctionExpr>(&Tree().expressions[id.value].expression);
+    if (!family_ || !function) throw Error::kUnsupportedContext;
+    const auto child = std::lower_bound(owners_.begin(), owners_.end(), function->child,
+        [](const auto& item, FunctionOwnerId owner) { return item.owner < owner; });
+    if (child == owners_.end() || child->owner != function->child) throw Error::kUnsupportedContext;
+    const auto& method = family_->members[child->member].tree;
+    if (method.home_object != HomeObjectBinding::kNone && method.home_object != HomeObjectBinding::kObject)
+      throw Error::kUnsupportedContext;
+    if (installation != MemberInstallation::kMethod) {
+      const auto count = installation == MemberInstallation::kGetter ? 0U : 1U;
+      if (method.callable != CallableKind::kMethod || method.parameters.size() != count ||
+          (count && method.parameters.front().rest)) throw Error::kUnsupportedContext;
+    }
+    const auto parent = current_;
+    current_ = child->member;
+    members_[current_].detached_home = true;
+    Push(BeginFunction{false, {}, ObjectMethodForm::kInstalledValue});
+    current_ = parent;
+  }
   void Expression(const AssignmentExpr& node, bool statement_start = false, InOperatorGrammar in = InOperatorGrammar::kAllowed) {
     const auto* symbol = std::get_if<SymbolTarget>(&node.target);
     Push(ExpressionOperand{node.value, {ExpressionGrammar::kAssignmentValue, OperandSide::kLeft, in},
@@ -2554,6 +2611,7 @@ class TreePrinter {
         [&](const auto& item, FunctionOwnerId owner) { return item.owner < owner; });
     if (child == owners_.end() || child->owner != node.child) throw Error::kUnsupportedContext;
     const auto parent = current_; current_ = child->member;
+    if (members_[parent].detached_home && IsArrowCallable(Tree().callable)) members_[current_].detached_home = true;
     if (native_sendable && !SendableFunction()) throw Error::kUnsupportedContext;
     Push(BeginFunction{grouped,declaration}); current_ = parent;
   }
@@ -2566,6 +2624,12 @@ class TreePrinter {
     }
   }
   void Run(BeginFunction start) {
+    // Extracting a concise method changes its home. Reject super in that
+    // method and every arrow inheriting it, including nested arrows.
+    if (family_ && members_[current_].detached_home &&
+        std::ranges::any_of(Tree().expressions, [](const auto& node) {
+          return SuperPropertyBase(node.expression) || std::holds_alternative<SuperCallExpr>(node.expression);
+        })) throw Error::kUnsupportedContext;
     // A qualified cleanup is emitted with Ark's inline iterator-close and
     // finally semantics. ECMAScript may route a cleanup failure differently.
     if (const auto* original = Original(); original && original->iterations &&
@@ -2822,22 +2886,23 @@ class TreePrinter {
       if (Tree().self || Tree().invocation != InvocationForm::kDeclared ||
           (Tree().callable != CallableKind::kMethod && Tree().callable != CallableKind::kAsyncMethod &&
            Tree().callable != CallableKind::kGeneratorMethod)) throw Error::kUnsupportedContext;
-      if (start.method == ObjectMethodForm::kNamedValue) {
+      if (start.method == ObjectMethodForm::kNamedValue || start.method == ObjectMethodForm::kInstalledValue) {
         // Keep a native callable of the original kind. Extracting the fresh
         // own data property preserves the method name without an ambient call.
         // Extraction would replace the literal home used by super. Arrows
         // inheriting an object home are not admitted by family preparation.
-        if (!Tree().inferred_name || Tree().home_object != HomeObjectBinding::kObject ||
+        if (start.method == ObjectMethodForm::kNamedValue &&
+            (!Tree().inferred_name || Tree().home_object != HomeObjectBinding::kObject ||
             std::ranges::any_of(Tree().expressions, [](const auto& node) {
               return SuperPropertyBase(node.expression).has_value();
-            }))
+            })))
           throw Error::kUnsupportedContext;
         Append("({");
         if (Tree().callable == CallableKind::kAsyncMethod) Append("async ");
         if (Tree().callable == CallableKind::kGeneratorMethod) Append("*");
         // The effect-free sequence requests runtime name setting even on
         // frontends that buffer a constant method key and erase its spelling.
-        Append("[(0, "); Quoted(Tree().names[Tree().inferred_name->value]); Append(")]");
+        Append("[(0, "); Quoted(Tree().inferred_name ? std::u16string_view(Tree().names[Tree().inferred_name->value]) : u""); Append(")]");
       } else if (!NativeName()) throw Error::kUnsupportedContext;
       Append("(");
     } else if (start.declaration || (Tree().self && Tree().self_form == SelfForm::kNamedFunction) ||
@@ -2984,8 +3049,8 @@ class TreePrinter {
             ? generator_method_exit_ : written_;
     }
     // Class-body syntax closes with the block itself, not an expression wrap.
-    if (end.method == ObjectMethodForm::kNamedValue) {
-      Append("})["); Quoted(Tree().names[Tree().inferred_name->value]); Append("]");
+    if (end.method == ObjectMethodForm::kNamedValue || end.method == ObjectMethodForm::kInstalledValue) {
+      Append("})["); Quoted(Tree().inferred_name ? std::u16string_view(Tree().names[Tree().inferred_name->value]) : u""); Append("]");
     } else if (!ClassRoot() && !ProgramBody() && end.method == ObjectMethodForm::kNone) {
       if (SendableFunction()) {
         if (end.grouped || (!Tree().self && Tree().names[Tree().inferred_name->value].empty())) Append(")");
@@ -3526,6 +3591,10 @@ class TreePrinter {
       return;
     }
     BeginExpression(id);
+    if (operand.installation != MemberInstallation::kNone) {
+      InstalledValue(id, operand.installation);
+      return;
+    }
     if (const auto* selection = CloseSelection()) {
       if (const auto& live = selection->live) {
         const auto it=std::ranges::lower_bound(live->reads,id,{},&LiveFrameRead::expression);
@@ -3776,8 +3845,11 @@ class TreePrinter {
         Expression(node, context && *context == PostfixContext::kConstructor ?
             PostfixContext::kConstructor : PostfixContext::kMemberBase, operand.statement_start, operand.context.in);
       }
+      else if constexpr (std::is_same_v<std::decay_t<decltype(node)>, AssignmentExpr>) {
+        if (node.installation != MemberInstallation::kNone) InstallMember(node, operand.observation);
+        else Expression(node, operand.statement_start, operand.context.in);
+      }
       else if constexpr (std::is_same_v<std::decay_t<decltype(node)>, BinaryExpr> ||
-          std::is_same_v<std::decay_t<decltype(node)>, AssignmentExpr> ||
           std::is_same_v<std::decay_t<decltype(node)>, MemberMutationExpr>)
         Expression(node, operand.statement_start, operand.context.in);
       else if constexpr (std::is_same_v<std::decay_t<decltype(node)>, CallExpr>) Expression(node, operand.statement_start);
