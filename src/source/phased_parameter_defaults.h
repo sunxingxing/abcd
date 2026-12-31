@@ -35,10 +35,16 @@ struct PhasedMemberRead {
   std::optional<std::uint32_t> parameter;
   bool operator==(const PhasedMemberRead&) const = default;
 };
+struct PhasedModuleRead {
+  analysis::OpId read;
+  std::optional<analysis::OpId> guard;
+  ModuleSymbol target;
+  bool operator==(const PhasedModuleRead&) const = default;
+};
 using PhasedDefaultValue =
     std::variant<analysis::SpecialValue, analysis::IntegerLiteral,
                  analysis::Float64Bits, abc::PoolIndex, PhasedEmptyObject,
-                 PhasedEmptyArray, SignatureCapture, PhasedMemberRead>;
+                 PhasedEmptyArray, SignatureCapture, PhasedMemberRead, PhasedModuleRead>;
 struct PhasedParameterCommit {
   analysis::OpId store;
   analysis::OpId initial_store;
@@ -82,6 +88,7 @@ struct PhasedParameterSource {
   const ExceptionControl* control = nullptr;
   const VerifiedProtocolRegionOwnership* protocols = nullptr;
   std::optional<abc::CodeOffset> invocation_end;
+  const ModuleAliases* modules = nullptr;
 };
 
 class PhasedParameterPrelude {

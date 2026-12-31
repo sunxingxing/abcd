@@ -13,6 +13,7 @@
 #include "../analysis/value_phi.h"
 #include "abcd/analysis/dominators.h"
 #include "parameter_plan.h"
+#include "module_aliases.h"
 #include "recovery_scratch.h"
 
 namespace abcd::source {
@@ -35,7 +36,7 @@ bool SameDefault(const PhasedDefaultValue& a, const PhasedDefaultValue& b) {
               x.address.slot.value == y.address.slot.value &&
               x.storage.depth == y.storage.depth &&
               x.storage.slot.value == y.storage.slot.value;
-        else if constexpr (std::is_same_v<T, PhasedMemberRead> ||
+        else if constexpr (std::is_same_v<T, PhasedModuleRead> || std::is_same_v<T, PhasedMemberRead> ||
                       std::is_same_v<T, SpecialValue> ||
                       std::is_same_v<T, PhasedEmptyObject> ||
                       std::is_same_v<T, PhasedEmptyArray>)
@@ -92,6 +93,9 @@ bool SamePreludeOperation(const SemanticOperation& a,
           return SameScalar(x.destination, y.destination) &&
                  SameExpression(x.expression, y.expression) &&
                  x.completion == y.completion;
+        else if constexpr (std::is_same_v<T, ModuleLoad>)
+          return x.space == y.space && x.slot == y.slot && x.loading == y.loading &&
+              x.domain == y.domain && x.request_namespace == y.request_namespace;
         else if constexpr (std::is_same_v<T, NamedRead>)
           return x.lookup == y.lookup && x.receiver == y.receiver && x.name == y.name;
         else if constexpr (std::is_same_v<T, ThisProperty>)
@@ -337,6 +341,7 @@ class Proof {
         }
         capture_.reset();
         member_.reset();
+        module_.reset();
         excluded_exit_.reset();
         Arm(missing, join, true, d, saved);
         Need(!d.initializer_ops.empty(), Error::kInitializer);
@@ -423,6 +428,8 @@ class Proof {
               prefix_[capture_->guard->value], Error::kInitializer);
           Need(!Generator() || phases_.invocation_end.has_value(), Error::kInitializer);
         }
+        if (module_) Need(SameDefault(*fallback, *module_) &&
+            (!module_->guard || prefix_[module_->guard->value]), Error::kInitializer);
         if (member_) Need(SameDefault(*fallback, *member_), Error::kInitializer);
         d.fallback = *fallback;
         if (const auto* number = std::get_if<Float64Bits>(&d.fallback))
@@ -457,6 +464,7 @@ class Proof {
           }
           Need(found, Error::kInitializer);
         }
+        if (module_) d.initializer = module_->read;
         if (member_) d.initializer = member_->read;
         if (capture_) d.initializer = capture_->read;
         Need(g_.ops[d.initializer.value].result.has_value(),
@@ -662,7 +670,8 @@ class Proof {
     const bool push = std::holds_alternative<ValueEnvironmentPush>(o.operation);
     const bool load = std::holds_alternative<ValueLexicalLoad>(o.operation),
                store = std::holds_alternative<ValueLexicalStore>(o.operation);
-    const bool paired_guard = initializer && capture_ && capture_->guard == op;
+    const bool paired_guard = initializer &&
+        ((capture_ && capture_->guard == op) || (module_ && module_->guard == op));
     const bool pure = o.normal == LanguageEffect::kNone &&
                       o.before_throw == LanguageEffect::kNone &&
                       o.exceptional == ExceptionalCompletion::kImpossible;
@@ -688,7 +697,22 @@ class Proof {
         member_ = PhasedMemberRead{op, *self->name, std::nullopt};
       }
     }
-    if (member_ && member_->read == op) {
+    if (const auto* read = std::get_if<ValueModuleRead>(&o.operation); initializer && read) {
+      // A guarded local binding is evaluated only on the missing arm.
+      // Keep its resolved symbol and guard together across the body rewrite.
+      if (!phases_.modules || used_module_ || phases_.modules->identity != phases_.identity ||
+          phases_.modules->method != phases_.method || !IsAsyncCallable(phases_.callable) || module_ || !d || !o.result ||
+          read->space != ModuleSpace::kLocal || read->loading != ModuleLoading::kOrdinary ||
+          read->domain != ModuleDomain::kOrdinary || read->request_namespace) return false;
+      const auto& reads = phases_.modules->evaluations;
+      const auto found = std::lower_bound(reads.begin(), reads.end(), op,
+          [](const ModuleEvaluation& e, OpId id) { return e.pair.read < id; });
+      if (found == reads.end() || found->pair.read != op || found->pair.approximate || !found->pair.guard ||
+          found->read != *read || found->target.owner != phases_.modules->owner) return false;
+      used_module_ = true;  // Only one module alias lookup per signature.
+      module_ = PhasedModuleRead{op, found->pair.guard, found->target};
+      Set(op, {AtomKind::kInitializer, op.value, *module_});
+    } else if (member_ && member_->read == op) {
       Set(op, {AtomKind::kInitializer, op.value, *member_});
     } else if (const auto* predicate = std::get_if<ValueUnary>(&o.operation);
                initializer && predicate && predicate->op == UnaryOperator::kToBoolean &&
@@ -887,6 +911,8 @@ class Proof {
   std::optional<GuardedReads> guarded_;
   std::optional<SignatureCapture> capture_;
   std::optional<PhasedMemberRead> member_;
+  std::optional<PhasedModuleRead> module_;
+  bool used_module_ = false;
   std::vector<Atom> atoms_, cells_;
   std::vector<std::optional<OpId>> cell_stores_;
   std::vector<std::uint8_t> known_, visited_, prefix_, defaulted_;

@@ -7,6 +7,7 @@
 #include "../../../src/source/runtime_name.h"
 #include "analysis/ssa_fixture.h"
 
+#include "abcd/analysis/exception_modules.h"
 #include <algorithm>
 
 using namespace abcd;
@@ -17,6 +18,65 @@ template <class T, class... E>
 T Take(std::variant<T, E...> v) {
   Check(std::holds_alternative<T>(v));
   return std::get<T>(std::move(v));
+}
+void LocalModuleDefault() {
+  using namespace analysis;
+  using abc::Opcode;
+  const auto op = [](Opcode code) { return static_cast<std::uint8_t>(code); };
+  constexpr auto guard = Opcode::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16;
+  // async function read(x = limit) { return x; }
+  auto body = test::Body({op(Opcode::kLDUNDEFINED), op(Opcode::kSTRICTEQ_IMM8_V8), 0, 0,
+      op(Opcode::kJEQZ_IMM8), 10, op(Opcode::kLDLOCALMODULEVAR_IMM8), 2,
+      op(guard), static_cast<std::uint8_t>(static_cast<std::uint16_t>(guard) >> 8), 3, 0,
+      op(Opcode::kSTA_V8), 0, op(Opcode::kLDA_V8), 0, op(Opcode::kRETURN)});
+  const auto frame = Take<abc::FrameLayout>(abc::BuildFrameLayout(0, 1, {}));
+  RouteInputIdentity identity{};
+  identity.profile = abc::ProfileId::kDynamic1206;
+  const auto flow = Take<ExceptionFlow>(BuildExceptionFlow(body, identity.profile, frame.registers));
+  const auto ssa = Take<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
+  std::vector<EntryValueFact> entries;
+  for (std::uint32_t i = 0; i < ssa.Values().size(); ++i) {
+    const auto& v = ssa.Values()[i];
+    if (std::holds_alternative<abc::RegisterId>(v.slot) && std::holds_alternative<MethodEntry>(v.origin))
+      entries.push_back({{i}, ValueKinds::Language()});
+  }
+  const auto modules = Take<ExceptionModules>(ProveExceptionModules(flow, ssa));
+  const auto env = Take<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+  const auto values = Take<ExceptionValueFlow>(ExceptionValueFlow::Build(
+      flow, ssa, entries, PendingExceptionValues::kLanguage, modules.loads));
+  const auto proof = Take<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
+  const PhasedValueInput input{flow, ssa, env, values, proof, frame};
+  const auto graph = Take<ValueProgram>(ImportPhasedValues(input));
+  const auto regions = Take<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
+  const auto guards = Take<ModuleGuards>(BuildPhasedModuleGuards(input, graph));
+  Check(guards.pairs.size() == 1 && guards.pairs.front().guard);
+  const auto& pair = guards.pairs.front();
+  const auto read = std::get<ValueModuleRead>(graph.ops[pair.read.value].operation);
+  ModuleAliases aliases{};
+  aliases.identity = identity;
+  aliases.owner = {3};
+  const ModuleSymbol target{aliases.owner, {6}};
+  aliases.evaluations.push_back({pair, read, target});
+  PhasedParameterSource source{identity, {}, CallableKind::kAsyncFunction, graph, input, regions, nullptr};
+  const auto prove = [&] { return Take<PhasedParameterCertificate>(ProvePhasedParameterDefaults(source, body, frame, 0)); };
+  Check(prove().defaults.empty());
+  source.modules = &aliases;
+  const auto good = prove();
+  Check(good.defaults.size() == 1);
+  const auto& fallback = std::get<PhasedModuleRead>(good.defaults.front().fallback);
+  Check(fallback.read == pair.read && fallback.guard == pair.guard && fallback.target == target);
+  Take<std::uint64_t>(VerifyPhasedParameterDefaults(source, body, frame, good));
+  auto changed = good;
+  std::get<PhasedModuleRead>(changed.defaults.front().fallback).target.symbol = {7};
+  Check(std::holds_alternative<PhasedParameterError>(VerifyPhasedParameterDefaults(source, body, frame, changed)));
+  aliases.evaluations[0].pair.approximate = true;
+  Check(prove().defaults.empty());
+  aliases.evaluations[0].pair = pair;
+  aliases.evaluations[0].pair.guard.reset();
+  Check(prove().defaults.empty());
+  aliases.evaluations[0].pair = pair;
+  aliases.evaluations[0].target.owner = {4};
+  Check(prove().defaults.empty());
 }
 void BooleanDefault(std::uint8_t value, bool invert, bool barrier = false) {
   using namespace analysis;
@@ -67,6 +127,7 @@ void BooleanDefault(std::uint8_t value, bool invert, bool barrier = false) {
 }  // namespace
 int main(int argc, char** argv) {
   Check(argc == 2);
+  LocalModuleDefault();
   for (bool invert : {false, true}) {
     BooleanDefault(0, invert);
     BooleanDefault(1, invert);

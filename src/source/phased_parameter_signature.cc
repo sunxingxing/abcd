@@ -28,7 +28,7 @@ TreeLiteral Literal(const PhasedDefaultValue& v,
         } else {
           if constexpr (std::is_same_v<T, PhasedEmptyObject> ||
                         std::is_same_v<T, PhasedEmptyArray> ||
-                        std::is_same_v<T, SignatureCapture> || std::is_same_v<T, PhasedMemberRead>) {
+                        std::is_same_v<T, SignatureCapture> || std::is_same_v<T, PhasedModuleRead> || std::is_same_v<T, PhasedMemberRead>) {
             Need(false);  // not a TreeLiteral; see Initializer()
             return UndefinedLiteral{};
           } else
@@ -66,6 +66,11 @@ void CheckOwner(const FunctionTree& tree) {
   const auto& owner = *tree.phased_defaults;
   Need(tree.identity == owner.Original().Identity() &&
        tree.method == owner.Original().Target());
+}
+SymbolId ModuleDefaultSymbol(const FunctionTree& tree, ModuleSymbol target) {
+  const auto it = std::ranges::find(tree.modules, target, &TreeModuleAlias::target);
+  Need(it != tree.modules.end() && !it->local && it->access == ModuleAccess::kReadOnly);
+  return it->symbol;
 }
 SymbolId CaptureSymbol(const SignatureCapture& capture, const CellPlan* cells,
                        std::span<const std::optional<SymbolId>> bindings) {
@@ -105,6 +110,13 @@ void BuildPhasedDefaultSignature(
       tree.expressions.push_back({base, {origin.value}});
       tree.parameters[d.ordinal].initializer = ExprId{static_cast<std::uint32_t>(tree.expressions.size())};
       tree.expressions.push_back({MemberExpr{expression, *name}, {origin.value}});
+      continue;
+    }
+    if (const auto* module = std::get_if<PhasedModuleRead>(&d.fallback)) {
+      Need(module->read == d.initializer);
+      tree.expressions.push_back({SymbolExpr{ModuleDefaultSymbol(tree, module->target)},
+                                  {graph.ops[d.initializer.value].origin.value}});
+      tree.parameters[d.ordinal].initializer = expression;
       continue;
     }
     const auto* capture = std::get_if<SignatureCapture>(&d.fallback);
@@ -173,6 +185,14 @@ void VerifyPhasedDefaultSignature(const FunctionTree& tree) {
       }
       continue;
     }
+    if (const auto* module = std::get_if<PhasedModuleRead>(&d.fallback)) {
+      const auto* read = std::get_if<SymbolExpr>(&expression.expression);
+      Need(read && read->symbol == ModuleDefaultSymbol(tree, module->target) &&
+           read->symbol.value < tree.symbols.size() && tree.symbols[read->symbol.value].kind == BindingKind::kModule &&
+           read->loading == analysis::ModuleLoading::kOrdinary &&
+           read->domain == analysis::ModuleDomain::kOrdinary && !read->approximate_import);
+      continue;
+    }
     if (std::holds_alternative<SignatureCapture>(d.fallback)) {
       const auto* read = std::get_if<SymbolExpr>(&expression.expression);
       Need(read && read->symbol.value < tree.symbols.size() &&
@@ -205,7 +225,7 @@ void VerifyPhasedDefaultSignature(const FunctionTree& tree) {
             Need(x && x->value < tree.texts.size());
           } else if constexpr (std::is_same_v<T, PhasedEmptyObject> ||
                                std::is_same_v<T, PhasedEmptyArray> ||
-                               std::is_same_v<T, SignatureCapture> || std::is_same_v<T, PhasedMemberRead>) {
+                               std::is_same_v<T, SignatureCapture> || std::is_same_v<T, PhasedModuleRead> || std::is_same_v<T, PhasedMemberRead>) {
             Need(false);
           } else
             switch (v) {
@@ -453,7 +473,7 @@ void VerifyPhasedDefaultRecovery(const FunctionTree& tree,
     check(c.defaults[i].ordinal,
           std::holds_alternative<PhasedEmptyObject>(literal) ||
               std::holds_alternative<PhasedEmptyArray>(literal),
-          std::holds_alternative<SignatureCapture>(literal),
+          std::holds_alternative<SignatureCapture>(literal) || std::holds_alternative<PhasedModuleRead>(literal),
           std::holds_alternative<PhasedMemberRead>(literal), flow.parameter_defaults[i]);
   }
   if (c.length_marker)

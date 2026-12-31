@@ -346,6 +346,26 @@ class FamilyTrees {
           syntax.syntax.modules.push_back(alias);
         }
       }
+      if (phase && phase->ParameterDefaults()) {
+        const auto& defaults = *phase->ParameterDefaults();
+        for (const auto& d : defaults.Evidence().defaults) {
+          const auto* read = std::get_if<PhasedModuleRead>(&d.fallback);
+          if (!read) continue;
+          const auto* original = defaults.Original().modules;
+          Require(original && original->owner == module_owner_ && original->record == record,
+                  FamilyTreeError::kModules);
+          auto& target = syntax.syntax;
+          if (std::ranges::find(target.modules, read->target, &ModuleSyntax::target) != target.modules.end()) continue;
+          const auto it = std::ranges::find(original->aliases, read->target, &ModuleSyntax::target);
+          Require(it != original->aliases.end() && it->name.value >= original->first_name.value &&
+              it->name.value - original->first_name.value < original->names.size(), FamilyTreeError::kModules);
+          Require(target.names.size() < std::numeric_limits<std::uint32_t>::max(), FamilyTreeError::kResourceLimit);
+          auto alias = *it;
+          alias.name = NameId{static_cast<std::uint32_t>(target.names.size())};
+          target.names.push_back(original->names[it->name.value - original->first_name.value]);
+          target.modules.push_back(alias);
+        }
+      }
       // A phased module entry initializes its own record bindings. Mirror the
       // record first-store adapter: the first store of each slot in the root
       // statement sequence declares it; every other store must be dominated by

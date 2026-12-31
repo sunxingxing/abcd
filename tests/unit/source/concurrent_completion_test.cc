@@ -21,6 +21,8 @@ int main(){
  Check(std::holds_alternative<std::monostate>(VerifyConcurrentCompletion(graph,proof)));
  CellPlan cells;cells.cells.push_back({AllocatedCell{{0},{0}},0,0});
  Check(!std::get<std::optional<ConcurrentParameterCapture>>(VerifyConcurrentBoundary(graph,&cells)));
+ auto local=graph;local.ops[0].operation=ValueModuleRead{ModuleSpace::kLocal,{2}};
+ Check(std::get<ConcurrentFailure>(VerifyConcurrentBoundary(local,&cells)).kind==ConcurrentError::kCaptures);
  cells.cells.push_back({IncomingCell{{0},{1}},0,0}); // Pure forwarding has no accesses, but crosses the boundary.
  Check(std::get<ConcurrentFailure>(VerifyConcurrentBoundary(graph,&cells)).kind==ConcurrentError::kCaptures);
  cells.entry_demands.push_back({{0},{1}});
