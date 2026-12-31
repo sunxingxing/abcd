@@ -1710,6 +1710,7 @@ class TreeBuilder {
       // An initialized guard owns only its original boundary. The checked,
       // possibly-throwing read disposition deliberately cannot enter this path.
       if (placement.kind == EvaluationKind::kMemberProjection ||
+          IsAbsentHeritageTransport(graph_, evaluation_, op) ||
           placement.kind == EvaluationKind::kConcurrentNotification || Disposition(placement.kind) == EvaluationDisposition::kAnchor ||
           analysis::IsValueOperation<analysis::ValueJump>(op.operation)) {
         const AnchorId anchor{static_cast<std::uint32_t>(anchors_.size())};
