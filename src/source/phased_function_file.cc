@@ -7,6 +7,11 @@
 #include "private_method_load.h"
 #include "function_file.h"
 #include "frame_entry.h"
+#include "derived_frame.h"
+#include "../analysis/semantic_operation.h"
+#include "abcd/abc/method_target.h"
+#include "abcd/abc/string_entity.h"
+#include <set>
 #include "stable_frame_children.h"
 #include "shared_catch_entry.h"
 #include "abcd/source/method_context.h"
@@ -65,6 +70,7 @@ struct FilePhasedFunction::Storage {
   };
   std::unique_ptr<const CaptureGap> capture_gap;
   std::vector<CaptureUse> retained_captures{};
+  std::unique_ptr<const DerivedFramePlan> derived_frame{};
 };
 FilePhasedFunction::FilePhasedFunction(std::unique_ptr<Storage> storage) : storage_(std::move(storage)) {}
 FilePhasedFunction::FilePhasedFunction(FilePhasedFunction&&) noexcept = default;
@@ -84,6 +90,7 @@ const abc::MethodBody& FilePhasedFunction::Body() const {
   if (const auto source = storage_->phases.ForOfInput()) return source->body;
   return storage_->body;
 }
+const DerivedFramePlan* FilePhasedFunction::DerivedFrame() const { return storage_->derived_frame.get(); }
 const abc::MethodBody& FilePhasedFunction::OriginalBody() const {
   return storage_->original ? *storage_->original : Body();
 }
@@ -245,6 +252,46 @@ template<class T, class... E> T Take(std::variant<T, E...> result) {
       throw PhasedFileFailure{error};
   }, result);
   throw PhasedFileFailure{Error::kIdentity};
+}
+
+std::unique_ptr<DerivedFramePlan> PrepareDerivedFrame(
+    const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
+    const abc::MethodLookup& lookup, const abc::MethodInfo& method, const abc::MethodBody& raw,
+    const abc::FrameLayout& frame) {
+  auto proof = analysis::AnalyzeActivations(raw, frame, header.profile);
+  if (!proof || !proof->may_repeat || proof->first_only.empty()) return {};
+  auto plan = std::make_unique<DerivedFramePlan>();
+  std::set<abc::MethodPosition> seen;
+  for (const auto pc : proof->requires_read_only_child) {
+    const auto site = std::ranges::lower_bound(raw.instructions, pc, {}, &abc::BodyInstruction::offset);
+    if (site == raw.instructions.end() || site->offset != pc) return {};
+    const auto lifted = analysis::LiftSemanticInstruction(*site, header.profile, frame.registers);
+    const auto* op = std::get_if<analysis::SemanticInstruction>(&lifted);
+    if (!op) return {};
+    const auto* create = std::get_if<analysis::FunctionCreation>(&op->operation);
+    if (!create || create->kind != analysis::CreationKind::kFunction) return {};
+    const auto result = abc::ResolveMethodTarget(file, header, index, lookup, method.offset, create->method);
+    const auto* target = std::get_if<abc::MethodTarget>(&result);
+    if (!target || target->attributes.sendable || target->attributes.kind != abc::FunctionKind::kArrow ||
+        !seen.insert(target->position).second) return {};
+    const auto& child = index.methods[target->position.value];
+    if (child.owner_offset != method.owner_offset || child.offset == method.offset || !child.code) return {};
+    const auto call = Take<abc::CallType>(abc::ReadCallType(file, header, index, child.annotations));
+    const auto layout = Take<abc::FrameLayout>(abc::BuildFrameLayout(child.code->registers,
+        child.code->arguments, abc::DecodeCallFlags(call.value)));
+    const auto body = Take<abc::MethodBody>(abc::DecodeMethodBody(file, header.profile, *child.code));
+    auto reads = analysis::ReadOnlyActivationLeaf(body, layout, header.profile);
+    if (!reads) return {};
+    for (const auto slot : reads->global_names) {
+      const auto ref = Take<abc::PoolReference>(abc::ResolvePoolReference(
+          file, header, index, child.offset, slot, abc::PoolEntityKind::kString));
+      const auto name = Take<abc::EncodedStringView>(abc::ReadEncodedStringEntity(file, header, ref.offset));
+      if (name.text == "eval") return {};
+    }
+    plan->children.push_back({pc, child.offset, std::move(*reads)});
+  }
+  plan->proof = std::move(*proof);
+  return plan;
 }
 }  // namespace
 std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
@@ -539,6 +586,37 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       return analyzed;
     };
     auto analyzed = build_phases(true, true);
+    std::unique_ptr<DerivedFramePlan> derived_frame;
+    if (const auto* failed = std::get_if<PhasedFlowFailure>(&analyzed);
+        failed && failed->kind == PhasedMethodError::kEnvironment && failed->renewal &&
+        failed->renewal->frame_join && failed->working_pc == failed->renewal->pc &&
+        context.Callable() == CallableKind::kDerivedConstructor && context.ConstructorSite() &&
+        class_method && !class_method->InstanceInitializer() && !context.Concurrent() &&
+        mode == InputCaptureMode::kConditional && context.ModuleDomain() == analysis::ModuleDomain::kOrdinary &&
+        identity.contract == SourceContract::kLanguageSourceV10 &&
+        kSourceResourceFailures == ResourceFailureScope::kExcluded && lookup &&
+        !original && !private_class && !private_creator && private_fields.empty() &&
+        !sendable_slots && !concurrent_projection && source_pcs.empty() && patterns.empty() && initialized.empty()) {
+      // Restart from the original instructions, before skipped-branch normalization.
+      auto raw = Take<abc::MethodBody>(abc::DecodeMethodBody(file, header.profile, *method.code));
+      auto plan = PrepareDerivedFrame(file, header, index, *lookup, method, raw, frame);
+      if (plan) {
+        auto trial = raw;
+        if (ProjectDerivedFrame(trial, frame, plan->proof)) {
+          const auto previous = lexical_allocations;
+          std::swap(body, trial);
+          auto retry = build_phases(true, true);
+          if (std::holds_alternative<PhasedBody>(retry)) {
+            original.emplace(std::move(raw));
+            derived_frame = std::move(plan);
+            analyzed = std::move(retry);
+          } else {
+            std::swap(body, trial);
+            lexical_allocations = previous;
+          }
+        }
+      }
+    }
     if (const auto* failed = std::get_if<PhasedInputFailure>(&analyzed);
         failed && failed->cause.kind == analysis::ExceptionInputError::kInternalValue &&
         context.Callable() == CallableKind::kMethod && !context.Concurrent() &&
@@ -927,6 +1005,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     storage->approximate_resume = approximate_resume;
     storage->assumed_parent_reads = std::move(assumed_parent_reads);
     storage->repeated_receiver_frame = repeated_receiver_frame;
+    storage->derived_frame = std::move(derived_frame);
     storage->approximate_rest_close = approximate_rest_close;
     if (storage->parameter_defaults) {
       const auto& original = storage->parameter_defaults->Original().Graph();

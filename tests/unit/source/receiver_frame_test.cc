@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/frame_entry.h"
+#include "../../../src/analysis/derived_activation.h"
 #include "analysis/ssa_fixture.h"
 
 namespace {
@@ -119,6 +120,99 @@ void Snapshot(std::uint8_t scratch, std::uint8_t key) {
   Check(!apply(7));
 }
 
+void DerivedFrame(std::uint8_t key) {
+  constexpr auto profile = abc::ProfileId::kDynamic1206;
+  constexpr auto guard = O::kTHROW_IFSUPERNOTCORRECTCALL_PREF_IMM8;
+  constexpr auto high = static_cast<std::uint8_t>(static_cast<unsigned>(guard) >> 8);
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(4, 3, {true, true, false, true}));
+  const auto example = [&](std::uint8_t back) {
+    // The first jump bypasses the opaque dispatcher. Only a normal loop
+    // iteration may call it. Its result selects a new binding or return.
+    auto body = test::Body({
+        B(O::kSTA_V8), 2, B(O::kLDA_V8), 2,
+        B(O::kLDAI_IMM32), key, 0, 0, 0, B(O::kSTA_V8), 1, B(O::kJMP_IMM8), 11,
+        B(O::kLDA_V8), 0, B(O::kCALLTHIS2_IMM8_V8_V8_V8), 0, 0, 1, 0, B(O::kSTA_V8), 1,
+        B(O::kLDAI_IMM32), key, 0, 0, 0, B(O::kSTRICTNOTEQ_IMM8_V8), 0, 1,
+        B(O::kJEQZ_IMM8), 5, B(O::kLDA_V8), 0, B(O::kRETURN),
+        B(O::kLDA_V8), 2, B(O::kNEWLEXENV_IMM8), 1, B(O::kLDA_V8), 6, B(O::kSTLEXVAR_IMM4_IMM4), 0,
+        B(O::kCOPYRESTARGS_IMM8), 0, B(O::kSTA_V8), 0,
+        B(O::kLDA_V8), 4, B(O::kSUPERCALLSPREAD_IMM8_V8), 0, 0, B(O::kSTA_V8), 0,
+        B(O::kLDLEXVAR_IMM4_IMM4), 0, B(guard), high, 1, B(O::kLDA_V8), 0, B(O::kSTLEXVAR_IMM4_IMM4), 0,
+        B(O::kLDA_V8), 0, B(guard), high, 0, B(O::kSTOBJBYNAME_IMM8_ID16_V8), 0, 0, 0, 0,
+        B(O::kJMP_IMM8), back, B(O::kTHROW_PREF_NONE), 0});
+    body.tries.push_back({body.instructions[26].offset, 5, 0, 1});
+    body.handlers.push_back({{}, body.instructions[30].offset, 0});
+    return body;
+  };
+  const auto original = example(196);
+  const auto proof = analysis::AnalyzeActivations(original, frame, profile);
+  Check(proof && proof->may_repeat && proof->first_only.size() == 1 && proof->first_only.front().taken);
+  Check(proof->commit == original.instructions[25].offset && proof->initialized_checks.size() == 1 &&
+        proof->initialized_checks.front() == original.instructions[27].offset);
+  auto body = original;
+  Check(!source::ProjectReceiverFrame(body, frame));
+  Check(source::ProjectDerivedFrame(body, frame, *proof));
+  const auto& code = body.instructions;
+  Check(body.tries.empty() && body.handlers.empty() && code.size() == original.instructions.size());
+  Check(code[1].decoded.opcode == O::kNEWLEXENV_IMM8 && code[1].decoded.operands[0].raw_bits == 1);
+  Check(code[13].decoded.opcode == O::kNOP && code[14].decoded.opcode == O::kNOP);
+  Check(code[4].branch_target == code[13].offset && code[4].decoded.branch_delta == 24 &&
+        code[4].decoded.operands[0].raw_bits == 24);
+  Check(code[29].branch_target == code[5].offset && code[25].decoded.opcode == O::kSTLEXVAR_IMM4_IMM4);
+  const auto unchanged = [](const abc::BodyInstruction& a, const abc::BodyInstruction& b) {
+    Check(a.offset == b.offset && a.branch_target == b.branch_target);
+    const auto& x = a.decoded;
+    const auto& y = b.decoded;
+    Check(x.size == y.size && x.opcode == y.opcode && x.branch_delta == y.branch_delta &&
+          x.operand_count == y.operand_count && x.jump == y.jump && x.conditional == y.conditional &&
+          x.accumulator_read == y.accumulator_read && x.accumulator_write == y.accumulator_write);
+    for (unsigned i = 0; i < x.operand_count; ++i) {
+      const auto& u = x.operands[i];
+      const auto& v = y.operands[i];
+      Check(u.raw_bits == v.raw_bits && u.kind == v.kind && u.access == v.access &&
+            u.width_bits == v.width_bits && u.is_signed == v.is_signed && u.is_float == v.is_float);
+    }
+  };
+  for (std::size_t i = 0; i < code.size(); ++i) {
+    Check(code[i].offset == original.instructions[i].offset && code[i].decoded.size == original.instructions[i].decoded.size);
+    if (i != 1 && i != 4 && i != 13 && i != 14) unchanged(code[i], original.instructions[i]);
+  }
+  const auto refuse = [&](abc::MethodBody trial, const analysis::ActivationProof& evidence) {
+    const auto before = trial;
+    Check(!source::ProjectDerivedFrame(trial, frame, evidence));
+    Check(trial.instructions.size() == before.instructions.size() && trial.tries.size() == 1 && trial.handlers.size() == 1);
+    for (std::size_t i = 0; i < trial.instructions.size(); ++i) unchanged(trial.instructions[i], before.instructions[i]);
+    const auto& t = trial.tries.front();
+    const auto& h = trial.handlers.front();
+    Check(t.offset == before.tries.front().offset && t.length == before.tries.front().length &&
+          t.first_handler == 0 && t.handler_count == 1);
+    Check(!h.type && h.offset == before.handlers.front().offset && h.length == before.handlers.front().length);
+  };
+  // New try coverage invalidates the evidence. Reusing old offsets cannot
+  // erase the exceptional edge of the property write or the base call.
+  for (auto start : {20, 26}) {
+    auto trial = original;
+    auto& region = trial.tries.front();
+    region.offset = trial.instructions[start].offset;
+    region.length = trial.instructions[start == 20 ? 28 : 29].offset.value - region.offset.value;
+    Check(!analysis::AnalyzeActivations(trial, frame, profile));
+    refuse(trial, *proof);
+  }
+  // An otherwise valid activation proof does not make a re-entered jump
+  // exclusive to the initial dispatch.
+  const auto reentered = example(194);
+  const auto again = analysis::AnalyzeActivations(reentered, frame, profile);
+  Check(again && again->may_repeat);
+  refuse(reentered, *again);
+  // An old guard address must not authorize a same-width replacement call.
+  auto changed = original;
+  auto& old = changed.instructions[27].decoded;
+  const auto call = test::Body({B(O::kCALLARG1_IMM8_V8), 0, 0, B(O::kRETURN)});
+  Check(old.size == call.instructions.front().decoded.size);
+  old = call.instructions.front().decoded;
+  Check(!analysis::AnalyzeActivations(changed, frame, profile));
+  refuse(changed, *proof);
+}
 void BranchingSnapshot() {
   // The first arm tests a dynamic value. Both paths define the scratch
   // local before any read, including the loop's live return path.
@@ -159,6 +253,7 @@ void BranchingSnapshot() {
 }  // namespace
 
 int main() {
+  for (auto key : {0, 11, 255}) DerivedFrame(key);
   BranchingSnapshot();
   for (auto scratch : {0, 2, 3})
     for (auto key : {0, 9, 255}) Snapshot(scratch, key);
