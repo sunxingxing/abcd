@@ -38,6 +38,16 @@ bool PredicateInput(const ValueProgram& graph,const EvaluationPlan& plan,const O
   if(!Pure(op)) return false;
   const auto placement=BeforeLogicalFusion(graph,plan,owner->value);
   if(placement.kind!=EvaluationKind::kInline || !placement.consumer) return false;
+  // A pure comparison stored in a field contributes an ordinary read.
+  // Keep that classification when the field becomes a native initializer
+  // and its RHS replays as a snapshot.
+  if (placement.consumer->value >= graph.uses.size()) return false;
+  const auto& result = graph.uses[placement.consumer->value];
+  if (result.role == OperandRole::kStoredValue || result.role == OperandRole::kKey) {
+    const auto* field = std::get_if<OpId>(&result.owner);
+    if (field && field->value < graph.ops.size() && graph.ops[field->value].block == op.block &&
+        IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, *field)) return false;
+  }
   if(const auto* unary=std::get_if<ValueUnary>(&op.operation))
     return unary->op==UnaryOperator::kToBoolean || unary->op==UnaryOperator::kLogicalNot;
   return InspectNullishTest(graph, plan, op, ConstantEvidence::kResolvedOperand, &use).has_value();
