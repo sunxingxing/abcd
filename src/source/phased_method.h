@@ -8,6 +8,23 @@
 
 namespace abcd::source {
 struct PrefixCaptureBinding;
+// The caller has replayed both paths to the first differing read. Ask the
+// same creator family that bound the closure about this one shifted slot.
+// No creator walk is needed for a store or an unresolved loader boundary.
+inline std::optional<PhasedCaptureGap> ShiftedCaptureGap(
+    const analysis::SemanticInstruction& instruction, analysis::LexicalAddress address,
+    analysis::CapturedDepth ordinary, std::uint64_t shifted, analysis::EntryFrameCount entry,
+    const CapturedRangeLookup& lookup) {
+  if (!lookup || entry.coverage != analysis::EntryFrameCoverage::kModuleChain ||
+      shifted <= ordinary.value || shifted >= entry.value) return {};
+  const auto* load = std::get_if<analysis::LexicalLoad>(&instruction.operation);
+  if (!load || load->address.depth != address.depth || load->address.slot != address.slot) return {};
+  const auto pc = instruction.origin.value_or(instruction.pc);
+  const auto range = lookup(pc, {{static_cast<std::uint32_t>(shifted)}, address.slot});
+  if (!range || range->pc != pc || range->slot != address.slot || range->slot.value < range->slots)
+    return {};
+  return PhasedCaptureGap{pc, instruction.pc, address, PhasedCaptureGapKind::kFrameSelection, range, true};
+}
 [[nodiscard]] bool ReadOnlyCloseContinuation(const analysis::ExceptionFlow&,
     std::span<const FrameCloseArrival>, std::span<const analysis::EnvironmentFrameObservation>);
 // A failed close-only projection can admit the ordinary frame for a

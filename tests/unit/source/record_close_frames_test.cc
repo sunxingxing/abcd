@@ -19,6 +19,43 @@ using namespace abcd::source;
 using test::Check;
 
 namespace {
+void ShiftedClosureRead() {
+  using namespace analysis;
+  const LexicalAddress address{{2}, {7}};
+  SemanticInstruction insn{{10}, LexicalLoad{address}, {}, abc::CodeOffset{14}};
+  EntryFrameCount entry{3, EntryFrameCoverage::kModuleChain};
+  FrameSlotRangeEvidence evidence{{14}, {27}, {8}, {7}, 7};
+  unsigned calls = 0;
+  CapturedRangeLookup lookup = [&](abc::CodeOffset pc, CapturedSlot selected) {
+    ++calls;
+    Check(pc.value == 14 && selected.depth.value == 2 && selected.slot == address.slot);
+    return evidence;
+  };
+  const auto probe = [&] { return ShiftedCaptureGap(insn, address, {0}, 2, entry, lookup); };
+  const auto gap = probe();
+  Check(gap && gap->approximate_from_join && gap->kind == PhasedCaptureGapKind::kFrameSelection);
+  Check(gap->pc.value == 14 && gap->working_pc.value == 10 && gap->slot_range &&
+      gap->slot_range->creator == evidence.creator);
+  evidence.slots = 8;
+  Check(!probe());
+  evidence.slots = 7;
+  evidence.slot = {9};
+  Check(!probe());
+  evidence.slot = {7};
+  evidence.pc = {10};
+  Check(!probe());
+  evidence.pc = {14};
+  Check(!ShiftedCaptureGap(insn, address, {2}, 2, entry, lookup));
+  Check(!ShiftedCaptureGap(insn, address, {0}, 3, entry, lookup));
+  Check(!ShiftedCaptureGap(insn, {{3}, {7}}, {0}, 2, entry, lookup));
+  Check(!ShiftedCaptureGap(insn, address, {0}, 2, entry, {}));
+  entry.coverage = EntryFrameCoverage::kKnownPrefix;
+  Check(!probe());
+  entry.coverage = EntryFrameCoverage::kModuleChain;
+  insn.operation = LexicalStore{address, Accumulator{}};
+  Check(!probe());
+  Check(calls == 4);
+}
 void CloseContinuation() {
   using namespace analysis;
   ExceptionFlow flow;
@@ -696,6 +733,7 @@ void RetainFailedFrameRefinement() {
 
 int main() {
   MeasuredClosureGap();
+  ShiftedClosureRead();
   CloseContinuation();
   RetainFailedFrameRefinement();
   {
