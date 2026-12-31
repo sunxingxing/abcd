@@ -125,8 +125,10 @@ class Composition {
     if (t_.mapping.continuations) t_.loop_exit_constraints = IteratorContinuationConstraints(
         graph_, t_.mapping, *t_.mapping.continuations);
     const auto& scope = t_.mapping.loop_scope;
+    if (scope && scope->outside)
+      t_.loops.boundary = LoopExitBoundary{scope->header, ProjectedPhaseUnit(t_.mapping, scope->access)};
     ExtendLoopExitCorridors(ControlGraphView{ControlProjection{
-        graph_.revision, graph_.cfg_revision, nodes, arcs}}, roots, t_.loops, t_.loop_exit_constraints, {}, nullptr, scope ? std::optional{scope->header} : std::nullopt);
+        graph_.revision, graph_.cfg_revision, nodes, arcs}}, roots, t_.loops, t_.loop_exit_constraints, {}, nullptr, scope && !scope->outside ? std::optional{scope->header} : std::nullopt);
     t_.loops.owners.resize(t_.blocks.size());
   }
   void Inherit() {
@@ -652,9 +654,13 @@ void VerifyLoopScopeDemand(const ExceptionTopology& topology) {
   const auto& layout = topology.loops;
   Require(index < layout.owners.size());
   for (auto loop = layout.owners[index]; loop; loop = layout.loops[loop->value].parent) {
-    if (layout.loops[loop->value].header == demand.header) return;
+    if (layout.loops[loop->value].header == demand.header) {
+      Require(!demand.outside);
+      return;
+    }
   }
-  throw Error::kStructure;
+  Require(demand.outside && std::ranges::any_of(layout.loops,
+      [&](const auto& loop) { return loop.header == demand.header; }));
 }
 void ComposeExceptionLoops(ExceptionTopology& topology, TryLoopLayout regions,
     const ValueProgram& graph, TryExitMode mode) {

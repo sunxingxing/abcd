@@ -107,6 +107,7 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
                              std::vector<std::optional<LoopId>>* narrower_owners,
                              std::optional<ControlNodeId> required_loop,
                              std::span<const ControlScopeDemand> scopes) {
+  const auto& boundary = loops.boundary;
   if (!enclosing_exits.empty() && enclosing_exits.size() != graph.ArcCount())
     throw ControlError::kInvalidGraph;
   const auto refined = enclosing_exits.empty() ? RefineIteratorLoopParents(loops, graph.NodeCount(), constraints)
@@ -563,6 +564,9 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
         const auto narrower = exit_entries[target.value].source;
         has_narrower_owner |= narrower.has_value() && narrower != owner;
       }
+      // End the elective exit prefix before the allocation. Leave natural
+      // loop members and the other loop headers unchanged.
+      if (boundary && loops.loops[l].header == boundary->header && target == boundary->allocation) continue;
       loops.owners[target.value] = owner;
       if (derive_follow) --destinations;
       for (std::uint8_t e = 0; e < node.arc_count; ++e)
@@ -601,9 +605,11 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     // prefix, and its original scope is an ancestor of this loop. An ownership
     // boundary that blocked this claim blocks that ancestor too. Owners only
     // move deeper, so consume each inspected prefix once even on failed claims.
+    bool claim = stop == *other;
     for (auto block = retained; block != stop; block = advance(block)) {
+      if (boundary && loops.loops[l].header == boundary->header && block == boundary->allocation) claim = false;
       corridor_joins[block.value].reset();
-      if (stop == *other) loops.owners[block.value] = loop;
+      if (claim) loops.owners[block.value] = loop;
     }
   }
   if (has_narrower_owner) {

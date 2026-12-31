@@ -55,6 +55,7 @@ struct DeferredCaptureScopeEscape {
 struct LoopCellScopeEscape {
   analysis::OpId allocation, access;
   ControlNodeId loop_header;
+  bool exclude_allocation = false;
 };
 struct ForwardAccessScopeEscape {
   analysis::OpId declaration, access;

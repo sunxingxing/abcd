@@ -153,6 +153,8 @@ struct ForwardCaptureScopeDemand {
 struct ControlLoopScopeDemand {
   ControlNodeId header;
   analysis::WorkBlockId access;
+  // An allocation on an elective exit prefix must stay outside this loop.
+  bool outside = false;
 };
 using LexicalScopeDemand = std::variant<ForwardCaptureScopeDemand, ControlLoopScopeDemand>;
 inline ControlError ControlResultError(const ControlResult& result) {

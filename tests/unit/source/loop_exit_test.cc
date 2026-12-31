@@ -648,8 +648,19 @@ void SiblingLoopContinuation() {
         const std::array roots{head, bypass};
         std::vector<std::optional<EnclosingLoopExit>> crossings(derive_follow ? arcs.size() : 0);
 
-        ExtendLoopExitCorridors(ControlGraphView{ControlProjection{{}, {}, nodes, arcs}},
-            roots, loops, {}, crossings);
+        const ControlGraphView graph{ControlProjection{{}, {}, nodes, arcs}};
+        if (entry == Entry::kForeignHeader) {
+          const ControlNodeId allocation{prefix.value + length / 2};
+          for (const auto header : {head, following}) {
+            auto candidate = loops;
+            candidate.boundary = LoopExitBoundary{header, allocation};
+            ExtendLoopExitCorridors(graph, roots, candidate, {}, crossings);
+            for (std::size_t i = prefix.value; i < nodes.size(); ++i)
+              test::Check((candidate.owners[i] == current) == (header != head || i < allocation.value));
+            test::Check(candidate.owners[body.value] == current && candidate.owners[latch.value] == sibling);
+          }
+        }
+        ExtendLoopExitCorridors(graph, roots, loops, {}, crossings);
         test::Check(loops.owners[following.value] == sibling && loops.owners[latch.value] == sibling);
         test::Check(!loops.owners[bypass.value] && !loops.owners[done.value]);
         // A separate entry to the sibling's header is legal. One entering the

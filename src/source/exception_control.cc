@@ -254,8 +254,10 @@ void ProtocolLoopLayout(const ValueProgram& graph, ControlGraphView view,
   if (continuations) topology.loop_exit_constraints = IteratorContinuationConstraints(
       graph, topology.mapping, *continuations);
   const auto& scope = topology.mapping.loop_scope;
+  if (scope && scope->outside)
+    topology.loops.boundary = LoopExitBoundary{scope->header, ProjectedPhaseUnit(topology.mapping, scope->access)};
   ExtendLoopExitCorridors(view, roots, topology.loops, topology.loop_exit_constraints,
-      {}, nullptr, scope ? std::optional{scope->header} : std::nullopt);
+      {}, nullptr, scope && !scope->outside ? std::optional{scope->header} : std::nullopt);
   if (scope) VerifyLoopScopeDemand(topology);
   topology.scoped_entries.resize(roots.size());
   for (std::size_t i = 0; i < roots.size(); ++i) {
