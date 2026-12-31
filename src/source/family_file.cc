@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "family_file.h"
+#include "commonjs_carry.h"
 #include "module_head.h"
 #include "abcd/source/module_enclosure.h"
 
@@ -88,6 +89,9 @@ class FamilyReader {
     result_.class_roles=&roles_; result_.class_functions=&sites_; result_.class_sites=class_sites;
     Require(root.value < index_.methods.size(), Error::kMethod);
     const auto& entry = index_.methods[root.value];
+    common_js_carry_ = classes == FamilyClassMode::kRetainDescendants &&
+        lexical_bindings == LexicalBindingMode::kStrict &&
+        CommonJsCarryRoot(owner, modules_, file_, entry.owner_offset);
     if (IsModuleFamilyDestination(destination) &&
         identity_.contract == SourceContract::kLanguageSourceV10 && modules_ &&
         modules_->ForOwner(file_, entry.owner_offset))
@@ -1020,7 +1024,8 @@ class FamilyReader {
           owner->Identity() == identity_, Error::kOccurrence);
       std::optional<PhasedModuleBinding> modules;
       if (modules_) modules.emplace(PhasedModuleBinding{file_, header_, index_, *modules_, module_owner_});
-      const auto carry = IsModuleFamilyDestination(result_.destination)
+      const auto carry = IsModuleFamilyDestination(result_.destination) ||
+          (common_js_carry_ && occurrence && modules_->CommonJsOwner(file_, index_.methods[position.value].owner_offset))
           ? analysis::EnvironmentCarryMode::kTopologyOnly : analysis::EnvironmentCarryMode::kReject;
       const auto callable = owner->Callable();
       const bool module_partial = class_mode_ == FamilyClassMode::kRetainRoot &&
@@ -1278,6 +1283,7 @@ class FamilyReader {
   const analysis::ClassMethodSites* class_sites_ = nullptr;
   std::optional<FrameCreator> class_frame_creator_;
   FileFamily result_;
+  bool common_js_carry_ = false;
   bool sendable_slots_checked_ = false;
   bool inherited_sendable_head_ = false;
   FamilyClassMode class_mode_ = FamilyClassMode::kReject;

@@ -13,6 +13,7 @@
 #include "abcd/source/record_module_context.h"
 #include "abcd/source/record_source.h"
 #include "abcd/analysis/method_roles.h"
+#include "../../../src/source/commonjs_carry.h"
 
 namespace {
 void Check(bool condition) {
@@ -132,6 +133,22 @@ int main() {
   Check(!common_js_context.ForOwner(file, record.offset));
   Check(!common_js_context.OrdinarySynchronous(file, record.offset));
   Check(common_js_context.Attributes(file, record.offset)->common_js == true);
+  const source::FunctionContext loader(source::EntryTreeContext{
+      identity, {0}, {320}, {}, source::RecordEntryKind::kCommonJs});
+  const source::FunctionContext module(source::EntryTreeContext{
+      identity, {0}, {320}, {}, source::RecordEntryKind::kModule});
+  auto legacy = identity;
+  legacy.contract = source::SourceContract::kLanguageSourceV7;
+  const source::FunctionContext old_loader(source::EntryTreeContext{
+      legacy, {0}, {320}, {}, source::RecordEntryKind::kCommonJs});
+  Check(source::CommonJsCarryRoot(&loader, &common_js_context, file, record.offset));
+  Check(!source::CommonJsCarryRoot(&loader, &common_js_context, second, record.offset));
+  Check(!source::CommonJsCarryRoot(&loader, &common_js_context, file, {kRecord + 1}));
+  Check(!source::CommonJsCarryRoot(&loader, &context, file, record.offset));
+  Check(!source::CommonJsCarryRoot(&module, &common_js_context, file, record.offset));
+  Check(!source::CommonJsCarryRoot(&old_loader, &common_js_context, file, record.offset));
+  Check(!source::CommonJsCarryRoot(nullptr, &common_js_context, file, record.offset));
+  Check(!source::CommonJsCarryRoot(&loader, nullptr, file, record.offset));
   index.fields[0].value->bits = kModule;
   record.field_count = 1;
   index.fields.pop_back();
