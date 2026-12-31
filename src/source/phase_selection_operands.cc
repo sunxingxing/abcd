@@ -2349,12 +2349,19 @@ class OperandSelections {
         count = 0;
         continue;
       }
+      // A selected array operand can stage its checked read with the
+      // allocation. Require the same catch snapshot at the predicate's
+      // dispatch. LiteralSpan independently checks the entire interval
+      // and requires the shared save to belong to this allocation.
+      if ((placement == Placement::kOriginal || GuardedInput(plan_, id)) &&
+          corridors_.NeedsLocalStage(id) &&
+          (placement != Placement::kConsumer || !enclosing_lookup ||
+           !std::holds_alternative<ValueArrayAllocation>(graph_.ops[enclosing_lookup->value].operation) ||
+           !corridors_.SameCatch(id, predicate_execution))) return {};
       if (!adjacent ||
           !predicates_.order.Before(graph_, id,
                                     graph_.ops[region.branch.value].block,
                                     graph_.ops[region.branch.value].order) ||
-          ((placement == Placement::kOriginal || GuardedInput(plan_, id)) &&
-           corridors_.NeedsLocalStage(id)) ||
           !same_catch)
         return {};
       if (!OwnsGuardedPredicate(region.branch, id)) {
