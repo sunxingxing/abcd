@@ -832,9 +832,102 @@ outputs: mov w8,#7
   }
 }
 
+// The two landings disagree on w1. A common writer can still survive a
+// diamond or a loop, but a later clobber must withdraw the earlier proof.
+void JumpInputs(const string& cli, const string& clang, const string& linker, bool big) {
+  cli_fixture::Workspace workspace;
+  std::ofstream("inputs.s") << R"(
+.section .rodata
+offsets: .byte 0,1
+.text
+.global dispatch
+.type dispatch,%function
+dispatch:
+  cmp w1,#1
+  b.hi done
+  adr x4,offsets
+  ldrb w5,[x4,w1,uxtw]
+  adr x7,first
+  add x7,x7,w5,uxtw #2
+  br x7
+done: ret
+first:
+  mov w1,#3
+  mov x4,x6
+  cbz w9,join
+  mov w6,#1
+join:
+  bl reader
+  bl reader
+  mov w0,#7
+loop:
+  cbz w7,exit_loop
+  mov w0,#9
+  b loop
+exit_loop:
+  bl scalar
+  mov w0,#8
+spin:
+  cbnz w6,spin
+  bl scalar
+  mov w3,#12
+  bl imported
+  mov w2,#17
+  mov x6,x9
+  blr x5
+  mov x0,x2
+  str x8,[x0],#8
+  bl scalar
+  ldr x0,[x2,#8]
+  str x0,[x2,#8]
+  b scalar
+.size dispatch,.-dispatch
+.type reader,%function
+reader: ldr w0,[x4,w1,sxtw #2]
+  ret
+.size reader,.-reader
+.type scalar,%function
+scalar: add x0,x0,#1
+  ret
+.size scalar,.-scalar
+)";
+  RunChecked({"ccache", clang, big ? "--target=aarch64_be-linux-gnu" : "--target=aarch64-linux-gnu",
+              "-c", "inputs.s"});
+  RunChecked({linker, "-shared", "inputs.o", "-o", "inputs.so"});
+  RunChecked({cli, "d", "inputs.so", "-o", "out", "--json"});
+  const auto rows = Json::parse(Read("out/manifest.json")).at("entries");
+  const auto& region = rows.at(0).at("relative_continuation");
+  const auto& calls = region.at("calls");
+  const auto& first = calls.at(0).at("projection").at("input_origins");
+  const auto& wide = calls.at(3).at("projection").at("input_origins");
+  const auto& loaded = region.at("jumps").at(0).at("projection").at("input_origins");
+  Require(region.at("offsets") == Json::array({32, 36}) && calls.size() == 7 &&
+          first.size() == 1 && first[0].at("register") == 4 && first[0].at("definition_offset") == 36 &&
+          !calls[1].at("projection").contains("input_origins") &&
+          !calls[2].at("projection").contains("input_origins") &&
+          wide.size() == 1 && wide[0].at("definition_offset") == 76 &&
+          wide[0].at("conversion") == "zero_extend64" && wide[0].at("evaluation") == "immutable" &&
+          loaded.size() == 1 && loaded[0].at("definition_offset") == 120 &&
+          loaded[0].at("evaluation") == "definition", region.dump());
+  const auto& declared = calls[4].at("pre_transfer_values");
+  const auto& indirect = calls[5].at("pre_transfer_values");
+  Require(!calls[4].contains("projection") && !calls[5].contains("projection") &&
+          declared.size() == 1 && declared[0].at("register") == 3 &&
+          declared[0].at("expression") == "12u" && calls[5].at("target_register") == 5 &&
+          indirect.size() == 2 && indirect[0].at("register") == 2 && indirect[1].at("register") == 6 &&
+          !calls[6].at("projection").contains("input_origins"), region.dump());
+  const auto text = Read("out/" + region.at("path").get<string>());
+  Require(text.find("\"reader\"(reg[1]:32, /* guest address */ at(+36, s.x6))") != string::npos &&
+          text.find("\"scalar\"(zero_extend64(8u))") != string::npos &&
+          text.find("+92 pre-transfer state only: reg[3]:32=12u") != string::npos &&
+          text.find("+104 pre-transfer state only: reg[2]:32=17u, reg[6]:64=at(+100, s.x9)") != string::npos &&
+          text.find("\"scalar\"(at(+120, read_u64(s.x2 + 8ull)))") != string::npos, text);
+}
+
 // Every landing shares the remaining suffix. Replaying discovery per slot
 // would expand this linear function into a quadratic number of statements.
-void SharedSuffix(const string& cli, const string& clang, const string& linker, unsigned count) {
+void SharedSuffix(const string& cli, const string& clang, const string& linker, unsigned count,
+                  bool transfer) {
   cli_fixture::Workspace workspace;
   std::ofstream assembly("suffix.s");
   assembly << ".section .rodata\n.balign 2\noffsets:\n";
@@ -851,13 +944,15 @@ first:
   .rept )" << count << R"(
   add x2,x2,#1
   .endr
+)" << (transfer ? "  b consume\n" : "") << R"(
 end: ret
 .size dispatch,.-dispatch
 )";
+  if (transfer) assembly << ".type consume,%function\nconsume: add x0,x2,#1\nret\n.size consume,.-consume\n";
   assembly.close();
   RunChecked({"ccache", clang, "--target=aarch64-linux-gnu", "-c", "suffix.s"});
   RunChecked({linker, "-shared", "suffix.o", "-o", "suffix.so"});
-  RunChecked({cli, "d", "suffix.so", "-o", "out", "--json"}, 3);
+  RunChecked({cli, "d", "suffix.so", "-o", "out", "--json"}, transfer ? 0 : 3);
   const auto manifest = Json::parse(Read("out/manifest.json"));
   const auto& region = manifest.at("entries").at(0).at("relative_continuation");
   Require(region.at("instructions") == count + 1 && region.at("stops").empty() &&
@@ -867,6 +962,12 @@ end: ret
   for (auto pos = body.find("s.x2 ="); pos != string::npos; pos = body.find("s.x2 =", pos + 1))
     ++assignments;
   Require(assignments == count, "shared suffix was omitted or duplicated");
+  if (transfer) {
+    const auto& jumps = region.at("jumps");
+    const auto& inputs = jumps.at(0).at("projection").at("input_origins");
+    Require(jumps.size() == 1 && inputs.size() == 1 && inputs[0].at("register") == 2 &&
+            inputs[0].at("definition_offset") == 28 + 4 * (count - 1), jumps.dump());
+  }
 }
 
 void RelativeCoordinates(const string& cli, const string& clang, const string& linker) {
@@ -885,11 +986,13 @@ void RelativeCoordinates(const string& cli, const string& clang, const string& l
 
 int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
-  for (unsigned count : {200, 201, 400, 800}) SharedSuffix(argv[1], argv[2], argv[3], count);
+  for (unsigned count : {200, 201, 400, 800})
+    for (bool transfer : {false, true}) SharedSuffix(argv[1], argv[2], argv[3], count, transfer);
   for (bool big : {false, true}) {
     RepeatedSite(argv[1], argv[2], argv[3], big);
     JumpCalls(argv[1], argv[2], argv[3], big);
     JumpBindings(argv[1], argv[2], argv[3], big);
+    JumpInputs(argv[1], argv[2], argv[3], big);
     RelativeTable(argv[1], argv[2], argv[3], big, ".rodata", true);
     RelativeTable(argv[1], argv[2], argv[3], big, ".data", false);
   }

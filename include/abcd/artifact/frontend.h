@@ -1333,6 +1333,9 @@ struct JumpRegion {
   // Guarded jumps remain stops when the actual target cannot be entered.
   std::vector<RecoveryEvidence::JumpBoundary> register_jumps{};
   std::vector<RecoveryEvidence::InstructionBoundary> decode_stops{};
+  // Unique physical writers across all guarded landings, ordered by
+  // transfer offset and register. No ordinary-entry values are imported.
+  std::vector<ReadingInput> inputs{};
 };
 
 struct OpenTailLeaf {

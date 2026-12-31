@@ -3218,7 +3218,7 @@ string ReadingLoad(const native::StructuredFunction& function, std::size_t index
 // Describe the producer at its own evaluation point. Never emit another
 // load, read a register after the call, or guess which slots are arguments.
 void DescribeReadingInputs(const native::StructuredFunction& function, std::size_t site,
-                           const artifact::ReadingCall& call, native::ReadingOrigins& origins) {
+                           const artifact::ReadingCall& call, native::ReadingOperands origins) {
   const auto offset = call.offset;
   const bool state_only = !call.function;
   const auto& bindings = function.layout.scalars.bindings;
@@ -3816,7 +3816,7 @@ native::Result Render(const native::StructuredFunction& function) {
   using native::Transfer;
   native::PredicateCursor predicate_cursor(function, kRegisters);
   const auto& [graph, plan, count, order, cleanups, cleanup_body, open, stop_statement,
-               dispatch_stops, stop_point] = function;
+               dispatch_stops, stop_point, jump_operands] = function;
   // Consume the requested protocol before resetting per-emission proofs.
   const bool supervisor_events = open && open->supervisor_events;
   const bool range_exit = open && open->range_exit;
@@ -4785,6 +4785,8 @@ native::Result Render(const native::StructuredFunction& function) {
                                                        kRegisters, rebased);
           if (!event)
             return Failure{offset, "inconsistent_jump_call", artifact::Stage::kRender};
+          if (jump_operands)
+            DescribeReadingInputs(function, i, *call, *jump_operands);
           const auto* reg = std::get_if<unsigned>(&event->target);
           const auto target = reg ? Reg(*reg, 64)
               : OpenAddress(std::get<artifact::VirtualAddress>(event->target).value, rebased);
@@ -4878,7 +4880,7 @@ native::Result Render(const native::StructuredFunction& function) {
         auto& origins = *plan.reading_origins;
         const auto first_input = origins.output.size();
         if (!origins.producers.empty())
-          DescribeReadingInputs(function, i, *call, origins);
+          DescribeReadingInputs(function, i, *call, {origins.producers, origins.output});
         // Only a local entry can supply a verified stack record layout.
         if (!call->function) stack_candidates.clear();
         if (!stack_candidates.empty()) {

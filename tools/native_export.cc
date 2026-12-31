@@ -3516,29 +3516,34 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           }
           if (!region->requests.empty()) {
             auto& continuation = entries.at(function)["relative_continuation"];
+            auto remaining = std::span<const artifact::ReadingInput>(region->inputs);
             for (const auto& call : region->requests) {
+              std::size_t count = 0;
+              while (count < remaining.size() && remaining[count].call_offset == call.offset) ++count;
+              const auto inputs = remaining.first(count);
+              remaining = remaining.subspan(count);
               auto request = describe_call(functions[function], call);
               request["image_relative"] = call.image_relative;
               if (call.address) DescribeLanding(request, "target_location", backend, *call.address);
               // Preserve the actual call operand in the body. Even an exact
               // address can be a veneer with an unknown runtime provider.
               const auto declaration = DeclarationOf(request);
+              const auto* target = call.function ? &entries.at(*call.function) : nullptr;
+              const EntryAddressUses uses(target);
               if (call.function || declaration != DeclarationKind::kNone) {
                 notes << "// +" << call.offset << (call.tail ? " jump " : " call ");
                 if (call.function) {
                   notes << "function_" << *call.function;
                   if (const auto name = request.find("entry_symbol"); name != request.end())
                     notes << ' ' << name->dump(-1, ' ', true, Json::error_handler_t::replace);
-                  // Only the destination owns this interface. Multiple
-                  // landings share the site, so read live slots without
-                  // substituting definitions from the ordinary entry.
-                  const auto& target = entries.at(*call.function);
+                  // Only the destination owns this interface. The region
+                  // proves its own writers independently of the ordinary entry.
                   Json projection;
-                  const auto arguments = ReadingArguments(request, projection, target,
-                                                          EntryAddressUses(&target), {});
+                  const auto arguments = ReadingArguments(request, projection, *target, uses, inputs);
                   if (!arguments.empty()) {
                     notes << arguments << " on normal return -> ";
-                    WriteRegisterResult(notes, target.at(projection.at("entry_interface").get_ref<const std::string&>()));
+                    const auto& key = projection.at("entry_interface").get_ref<const std::string&>();
+                    WriteRegisterResult(notes, target->at(key));
                     request["projection"] = std::move(projection);
                   }
                 } else if (declaration == DeclarationKind::kUnnamedImport) {
@@ -3547,6 +3552,19 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   WriteDeclaration(notes, request, declaration);
                 }
                 notes << '\n';
+              }
+              if (!inputs.empty() && !request.contains("projection")) {
+                // No shared stack snapshot is established across landings.
+                StackViews views;
+                std::string declarations;
+                Json observation;
+                const auto state = ReadingState(request, observation, inputs, uses.Registers(),
+                                                declaration != DeclarationKind::kNone,
+                                                views, 0, declarations);
+                if (!state.empty()) {
+                  notes << "// +" << call.offset << " pre-transfer state only: " << state << '\n';
+                  request["pre_transfer_values"] = std::move(observation.at("pre_transfer_values"));
+                }
               }
               if (call.tail) {
                 continuation["jumps"].push_back(std::move(request));
@@ -3557,6 +3575,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 continuation["calls"].push_back(std::move(request));
               }
             }
+            if (!remaining.empty()) return fail("inconsistent_jump_inputs");
           }
           if (!Write(*output / path, std::move(notes).str() + jumps.Guard(function) + region->text))
             return fail("write_relative_continuation");

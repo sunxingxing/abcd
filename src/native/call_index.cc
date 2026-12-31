@@ -9,6 +9,7 @@
 
 #include "abcd/artifact/call_binding.h"
 #include "abcd/graph/strong_components.h"
+#include "abcd/graph/value_flow.h"
 #include "abcd/ir/call_contract.h"
 #include "abcd/ir/exception_routes.h"
 #include "abcd/native/call_view.h"
@@ -1353,6 +1354,77 @@ void CallIndex::ReadWindow(std::size_t index, artifact::RecoveryEvidence& eviden
   if (evidence.reading.empty()) evidence.reading_window.reset();
 }
 
+// A landing can receive arbitrary live state, including from a redispatch.
+// Track the last physical writer, not its value. The same load in a loop
+// still denotes the last execution of that load, never an immutable read.
+static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
+                                               const ControlLayout& layout,
+                                               const RegisterRoles& roles) {
+  using Writers = std::array<std::uint32_t, 32>;
+  if (layout.reading_calls.empty() || points.size() > UINT32_MAX || roles.size > Writers{}.size())
+    return {};
+  struct State {
+    Writers before{};
+    bool reached = false, queued = false;
+  };
+  PhaseArena scratch;
+  std::pmr::vector<State> states(points.size(), &scratch);
+  std::pmr::vector<std::size_t> pending(&scratch);
+  // First contribution initializes the row. A conflicting edge can only
+  // withdraw a writer (zero), so cyclic paths converge without retries
+  // for identical contributions. Publish only after the queue drains.
+  const auto merge = [&](std::size_t site, const Writers& incoming) {
+    auto& state = states[site];
+    if (!state.reached) {
+      state.reached = true;
+      state.before = incoming;
+      return true;
+    }
+    bool changed = false;
+    for (unsigned reg = 0; reg < roles.size; ++reg) {
+      auto& prior = state.before[reg];
+      if (prior && prior != incoming[reg]) {
+        prior = 0;
+        changed = true;
+      }
+    }
+    return changed;
+  };
+  graph::PropagateValues(pending, merge, [&](auto, const auto& offer) {
+    for (auto offset : layout.jump_entries) offer(offset / 4, Writers{});
+  }, [&](std::size_t site, const auto& offer) {
+    const auto& point = points[site];
+    const auto& op = *point.operation;
+    // BR has no static successor. Its allowed destinations are roots.
+    if (op.op == Op::kBranch && op.register_target) return;
+    auto after = states[site].before;
+    // A store reads the slot encoded in dst. Writeback can also change its base.
+    const bool store = op.op == Op::kStore && op.PlainScalarTransfer() && !op.memory.Writeback();
+    if (!store && !Branch(op.op) && !op.PreservesRegisterFile() && !op.AdjustsStack()) {
+      if (op.ScalarOffsetRead() || op.DerivesFrameAddress() ||
+          op.op == Op::kRelativeAddress || detail::ScalarTransfer::Describe(op, roles)) {
+        if (op.dst < roles.size && op.dst != roles.zero && !op.NoDataResult())
+          after[op.dst] = static_cast<std::uint32_t>(site + 1);
+      } else {
+        // Includes resumed calls: no ABI preservation in a jump fragment.
+        after = {};
+      }
+    }
+    point.VisitNormalSuccessors(site, [&](unsigned, ir::FlowEdgeKind, std::size_t next) {
+      offer(next, after);
+    });
+  }, [&](std::size_t site) -> bool& { return states[site].queued; });
+  std::vector<LocalArgument> result;
+  for (const auto& call : layout.reading_calls) {
+    const auto site = static_cast<std::uint32_t>(call.offset / 4);
+    for (unsigned reg = 0; reg < roles.size; ++reg) {
+      const auto writer = states[site].before[reg];
+      if (writer && (call.tail || reg != roles.link)) result.emplace_back(site, reg, writer);
+    }
+  }
+  return result;
+}
+
 std::optional<artifact::JumpRegion> CallIndex::RecoverJumpRegion(
     std::size_t index, std::span<const std::size_t> offsets) const {
   const auto code = EntryBytes(index);
@@ -1461,13 +1533,18 @@ std::optional<artifact::JumpRegion> CallIndex::RecoverJumpRegion(
     layout.open_call_base = start.value;
     if (rebased) layout.open_image_function = index;
   }
-  auto result = target_.render({flow.graph, layout, flow.instructions, target_.data_order});
+  const auto producers = JumpProducers(flow.graph, layout, target_.roles);
+  std::vector<artifact::ReadingInput> inputs;
+  const ReadingOperands operands{producers, inputs};
+  StructuredFunction projection{flow.graph, layout, flow.instructions, target_.data_order};
+  projection.jump_operands = &operands;
+  auto result = target_.render(projection);
   auto* source = std::get_if<Source>(&result);
   if (!source) return {};
   std::ranges::sort(decode_stops, {}, &artifact::RecoveryEvidence::InstructionBoundary::offset);
   return artifact::JumpRegion{std::move(source->text), flow.instructions - stops.size(),
                               std::move(stops), std::move(requests), limits.resume_outside,
-                              std::move(jumps), std::move(decode_stops)};
+                              std::move(jumps), std::move(decode_stops), std::move(inputs)};
 }
 
 std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) const {

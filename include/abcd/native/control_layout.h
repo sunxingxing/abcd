@@ -898,6 +898,13 @@ struct OpenLowering {
   bool range_exit = false;
   std::optional<artifact::OpenImageBinding> binding{};
 };
+// Borrowed for one render. Describing physical writers does not enable
+// ordinary-entry substitutions or change executable state operations.
+struct ReadingOperands {
+  std::span<const LocalArgument> producers;
+  std::vector<artifact::ReadingInput>& output;
+};
+
 struct StructuredFunction {
   std::span<const Point> graph;
   const ControlLayout& layout;
@@ -911,6 +918,7 @@ struct StructuredFunction {
   // Select one synthetic exit by graph identity. Without a selector,
   // the caller requires a single stop across the entire emission.
   std::optional<std::size_t> stop_point{};
+  const ReadingOperands* jump_operands = nullptr;
   // Exclusive end of a contiguous store run in one reading block.
   std::size_t RepeatedStoreEnd(std::size_t first, std::size_t end) const;
 };
