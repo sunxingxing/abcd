@@ -19,7 +19,7 @@ namespace {
 using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
-enum class Condition { kParameter, kOptionalRead, kRetainedField };
+enum class Condition { kParameter, kOptionalRead, kRetainedField, kStoredComparison };
 enum class Barrier { kNone, kLoopBeforeAllocation, kBeforeAllocation, kBeforeField, kBeforeExit, kObserveAfterField };
 ValueProgram Graph(unsigned count=1,bool copies=false,bool split=false,unsigned shift=0,
     Barrier barrier=Barrier::kNone,bool retained=false,bool optional_field=false,Condition condition=Condition::kParameter) {
@@ -44,7 +44,7 @@ ValueProgram Graph(unsigned count=1,bool copies=false,bool split=false,unsigned 
   for(unsigned i=0;i<count;++i) {
     load(4);emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);bytes.insert(bytes.end(),{0,0,0});save(0);
     if(retained){load(5);emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);bytes.insert(bytes.end(),{0,1,0});save(2);}
-    if (condition == Condition::kOptionalRead) optional_read(6,3);
+    if (condition == Condition::kOptionalRead || condition == Condition::kStoredComparison) optional_read(6,3);
     else load(condition == Condition::kRetainedField ? 2 : 6);
     emit(abc::Opcode::kISTRUE);
     if(barrier==Barrier::kLoopBeforeAllocation)save(3);
@@ -57,6 +57,14 @@ ValueProgram Graph(unsigned count=1,bool copies=false,bool split=false,unsigned 
     }
     corridor();if(barrier==Barrier::kBeforeAllocation)emit(abc::Opcode::kDEBUGGER);
     emit(abc::Opcode::kCREATEOBJECTWITHBUFFER_IMM8_ID16);bytes.insert(bytes.end(),{0,0,0});save(1);
+    if (condition == Condition::kStoredComparison) {
+      // Retain both the tested value and its strict null comparison.
+      load(3);
+      emit(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8); bytes.insert(bytes.end(), {0, 2, 0, reg(1)});
+      emit(abc::Opcode::kLDNULL);
+      emit(abc::Opcode::kSTRICTEQ_IMM8_V8); bytes.insert(bytes.end(), {0, reg(3)});
+      emit(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8); bytes.insert(bytes.end(), {0, 3, 0, reg(1)});
+    }
     if(!retained){if(optional_field)optional_read(5,2);else{load(5);emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);bytes.insert(bytes.end(),{0,1,0});save(2);}}
     if(copies){emit(abc::Opcode::kMOV_V8_V8);bytes.insert(bytes.end(),{reg(3),reg(2)});load(3);}
     emit(abc::Opcode::kLDNULL);emit(abc::Opcode::kSTRICTEQ_IMM8_V8);bytes.insert(bytes.end(),{0,reg(2)});
@@ -257,6 +265,32 @@ void PredicateFieldRead() {
     }
   }
   test::Check(false);
+}
+void StoredComparison() {
+  for (bool split : {false, true}) {
+    const auto graph = Graph(1, false, split, 0, Barrier::kNone, false, false, Condition::kStoredComparison);
+    const auto plan = Plan(graph, 1);
+    test::Check(plan.joint_selection_uses.size() == 1);
+    const auto& proof = plan.joint_selection_uses.front();
+    test::Check(proof.snapshot && proof.predicates == std::vector<UseId>{proof.keep});
+    test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph, plan)));
+    bool found = false;
+    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      const auto& op = graph.ops[i];
+      const auto use = plan.operations[i].consumer;
+      if (!use || !std::holds_alternative<ValueBinary>(op.operation) ||
+          graph.uses[use->value].role != OperandRole::kStoredValue) continue;
+      const auto field = std::get<OpId>(graph.uses[use->value].owner);
+      test::Check(plan.operations[field.value].kind == EvaluationKind::kInitializer);
+      test::Check(ResolveEvaluationOperand(plan, graph.uses[op.first_use.value].operand) == ValueOperand{proof.value});
+      // Adding the ordinary field read as an extra branch test must fail.
+      auto stale = plan;
+      stale.joint_selection_uses.front().predicates.push_back(op.first_use);
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, stale)));
+      found = true;
+    }
+    test::Check(found);
+  }
 }
 void JointConstructions() {
   for(auto condition:{Condition::kParameter,Condition::kOptionalRead})for(bool copies:{false,true})for(bool split:{false,true})for(unsigned shift:{0,7}) {
@@ -643,4 +677,4 @@ void Scale() {
   }
 }
 }
-int main(){PredicateFieldRead();OrdinarySequences();CallLiteralArms();ConstructionForests();ExpressionArms();SelectionTraversalAndRollback();PrefixDependencies();JointConstructions();Variations();PureControlBarrier();CheckCoverageIndexes();Scale();}
+int main(){StoredComparison();PredicateFieldRead();OrdinarySequences();CallLiteralArms();ConstructionForests();ExpressionArms();SelectionTraversalAndRollback();PrefixDependencies();JointConstructions();Variations();PureControlBarrier();CheckCoverageIndexes();Scale();}
