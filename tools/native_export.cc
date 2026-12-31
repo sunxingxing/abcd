@@ -2441,6 +2441,9 @@ class ProcedurePrefixes {
     module = {{"path", file}, {"global_dispatch", false}, {"binding_verified", false},
               {"scope", "until_first_fault_or_register_jump"}};
     module["dispatch"] = "try_procedure_prefix";
+    module["relay"] = {{"type", "ProcedureRelay"}, {"scope", "one_loaded_image"},
+                       {"ordinary", "procedure_call_with_resume"}, {"tail", "procedure_tail"},
+                       {"miss", "original_host_request"}, {"jump", "before_register_branch"}};
     module["entries"] = std::move(records_);
     return true;
   }
@@ -2510,6 +2513,49 @@ template<class Environment>
   }
   return false;
 }
+)cpp";
+    // Keep all unrelated host hooks (including optional observers) visible
+    // to the caller. A handoff belongs to one request, even on reentry.
+    source_ << R"cpp(
+template<class Host>
+struct ProcedureRelay : Host {
+  using Host::Host;
+)cpp";
+    if (rebased) {
+      source_ << R"cpp(  const u64 load_bias = Host::image_load_bias();
+  u64 image_load_bias() const { return load_bias; }
+)cpp";
+    }
+    source_ << R"cpp(  struct Handoff {
+    ProcedureRelay& owner;
+    u64 branch = 0, destination = 0;
+    u64 image_load_bias() const { return owner.image_load_bias(); }
+    void observe_memory_site(u64 pc, unsigned count) {
+      if constexpr (requires { owner.observe_memory_site(pc, count); })
+        owner.observe_memory_site(pc, count);
+    }
+    void before_jump(RegisterState&, u64 pc, u64 target) {
+      branch = pc;
+      destination = target;
+    }
+  };
+  bool enter(RegisterState& s, u64 pc, u64 target, bool tail, Handoff& jump) {
+    const RegisterState& state = s;
+    if constexpr (requires { this->observe_procedure_request(state, pc, target, tail); })
+      this->observe_procedure_request(state, pc, target, tail);
+    return try_procedure_prefix(s, jump, target);
+  }
+  decltype(auto) call_with_resume(RegisterState& s, u64 pc, u64 target) {
+    Handoff jump{*this};
+    if (!enter(s, pc, target, false, jump)) return Host::call_with_resume(s, pc, target);
+    return Host::procedure_call_with_resume(s, pc, target, jump.branch, jump.destination);
+  }
+  void tail(RegisterState& s, u64 pc, u64 target) {
+    Handoff jump{*this};
+    if (!enter(s, pc, target, true, jump)) return Host::tail(s, pc, target);
+    return Host::procedure_tail(s, pc, target, jump.branch, jump.destination);
+  }
+};
 )cpp";
   }
   Json records_ = Json::object();

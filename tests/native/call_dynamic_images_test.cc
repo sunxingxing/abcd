@@ -1250,6 +1250,92 @@ void DeclaredRequestValues(const Tools& tools, bool big) {
   }
 }
 
+void ProcedureCaller(const Tools& tools, bool big) {
+  const string name = big ? "relay-be" : "relay-le";
+  floating_guest::Assemble(name, floating_guest::Function("caller", "bl service\nbl service\nb service"), big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name});
+  const auto directory = name + "-out";
+  const auto rows = Export(tools, name, directory, 3);
+  const auto& caller = rows.at(0);
+  const auto& calls = caller.at("call_summary").at("calls");
+  const auto& edge = calls.front();
+  const auto manifest = Json::parse(Read(directory + "/manifest.json"));
+  const auto& module = manifest.at("procedure_prefixes");
+  Require(module.at("relay").at("type") == "ProcedureRelay" && calls.size() == 3 &&
+          calls.back().at("tail") && module.at("entries").size() == 1, caller.dump());
+  const auto include = [&](const Json& part) {
+    return "#include \"" + directory + "/" + part.at("path").get<string>() + "\"\n";
+  };
+  Write("relay.cc", "using u64=unsigned long long;\nconstexpr u64 base=0x100000000ull, start=base+" +
+      caller.at("va").dump() + "ull, stub=base+" + edge.at("target_va").dump() + "ull, slot=base+" +
+      edge.at("link_symbol").at("slot_va").dump() + "ull;\n" + R"cpp(
+struct RegisterState {
+  u64 x16=0,x17=0,x30=0;
+  unsigned reads=0,mode=0;
+  template<unsigned Bits> u64 load_)cpp" + (big ? "be" : "le") + R"cpp((u64 address,bool,bool) {
+    static_assert(Bits==64);
+    if(address!=slot || x16!=(slot&~4095ull))throw 1;
+    if(++reads==2 && mode==3)throw 7;
+    return 0x8000+reads*4;
+  }
+};
+struct Reply {bool resumed; u64 destination;};
+struct Host {
+  unsigned queries=0,requests=0,sites=0,calls=0,tails=0,redirects=0,misses=0;
+  u64 image_load_bias(){if(++queries!=1)throw 1;return base;}
+  void observe_procedure_request(const RegisterState& s,u64 pc,u64 target,bool tail){
+    if(target!=stub)return;
+    if(pc!=start+requests*4 || tail!=(requests==2) || s.reads!=requests ||
+       s.x30!=(tail?99:pc+4))throw 2;
+    ++requests;
+  }
+  void observe_memory_site(u64 pc,unsigned count){
+    if(pc!=stub+4 || count!=1 || ++sites!=requests)throw 3;
+  }
+  void verify(RegisterState& s,u64 pc,u64 entry,u64 branch,u64 dest){
+    if(pc!=start+calls*4 || entry!=stub || branch!=stub+12 || dest!=0x8000+requests*4 ||
+       s.x16!=slot || s.x17!=dest || s.reads!=requests || sites!=requests)throw 4;
+  }
+  Reply procedure_call_with_resume(RegisterState& s,u64 pc,u64 entry,u64 branch,u64 dest){
+    verify(s,pc,entry,branch,dest);
+    ++calls;s.x30=99;
+    return {s.mode!=1,s.mode==2?dest:pc+4};
+  }
+  void procedure_tail(RegisterState& s,u64 pc,u64 entry,u64 branch,u64 dest){
+    verify(s,pc,entry,branch,dest);
+    if(s.x30!=99 || ++tails!=1)throw 5;
+  }
+  Reply call_with_resume(RegisterState&,u64,u64){++misses;return {false,0};}
+  void tail(RegisterState&,u64,u64){++misses;}
+  void redirect(RegisterState&,u64 pc,u64 dest){
+    if(pc!=start || dest!=0x8004 || ++redirects!=1)throw 6;
+  }
+};
+)cpp" + include(module) + "void run(RegisterState& s, ProcedureRelay<Host>& env){\n" +
+      include(caller.at("open_adapter")) + R"cpp(}
+int main(){
+  for(unsigned mode=0;mode<4;++mode){
+    RegisterState s;
+    ProcedureRelay<Host> env;
+    s.mode=mode;
+    try{run(s,env);if(mode==3)return 1;}
+    catch(int reason){
+      if(mode!=3 || reason!=7 || s.x16!=(slot&~4095ull) || s.x17!=0x8004 || s.x30!=start+8)return 2;
+    }
+    if(env.queries!=1 || env.misses || env.calls!=(mode==0?2:1) || env.tails!=(mode==0) ||
+       env.redirects!=(mode==2) || env.requests!=(mode==0?3:mode==3?2:1) ||
+       s.reads!=env.requests || env.sites!=env.requests)return 3;
+    if(env.call_with_resume(s,start,stub+4).resumed)return 4;
+    env.tail(s,start,stub+4);
+    if(env.misses!=2 || env.queries!=1 || s.reads!=env.requests)return 5;
+  }
+}
+)cpp");
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", "relay.cc", "-o", "relay.o"});
+  RunChecked({tools.compiler, "relay.o", "-o", "relay"});
+  RunChecked({"./relay"});
+}
+
 void FixedProcedureLookup(const Tools& tools) {
   using floating_guest::Function;
   for (unsigned count : {200, 201, 400, 800}) {
@@ -1286,6 +1372,11 @@ struct RegisterState {
 struct Env {
   u64 pc=0;
   void before_jump(RegisterState&,u64 site,u64 target) {if(target!=73)throw 1;pc=site;}
+  void tail(RegisterState&,u64,u64) {throw 2;}
+  void procedure_tail(RegisterState& s,u64 caller,u64 entry,u64 site,u64 target) {
+    if(caller!=42 || site!=entry+12)throw 3;
+    before_jump(s,site,target);
+  }
 };
 )cpp"} + "#include \"" + directory + "/" + module.at("path").get<string>() + "\"\n" +
       "struct Case {u64 start,slot;}; constexpr Case cases[]={\n" + cases + R"cpp(};
@@ -1295,6 +1386,10 @@ int main(){
     Env env;
     if(try_procedure_prefix(s,env,start+4) || env.pc || s.addr)return 1;
     if(!try_procedure_prefix(s,env,start) || env.pc!=start+12 || s.addr!=slot || s.x16!=slot)return 2;
+    ProcedureRelay<Env> relay;
+    s.addr=0;
+    relay.tail(s,42,start);
+    if(relay.pc!=start+12 || s.addr!=slot)return 3;
   }
 }
 )cpp");
@@ -2304,6 +2399,7 @@ int main(int argc, char** argv) try {
     SectionlessImports(tools, big);
     DefinedProcedures(tools, big);
     DeclaredRequestValues(tools, big);
+    ProcedureCaller(tools, big);
     if (!big) FixedProcedureLookup(tools);
     CalledRanges(tools, big);
     UnsizedProcedures(tools, big);
