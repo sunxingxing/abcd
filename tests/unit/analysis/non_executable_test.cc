@@ -18,6 +18,89 @@ using Op = abc::Opcode;
 using test::Check;
 constexpr auto Byte(Op opcode) { return static_cast<std::uint8_t>(opcode); }
 constexpr auto kUnsupported = Byte(Op::kJSTRICTEQNULL_IMM8);
+void CheckClosureLoopEntry() {
+  // The first branch may enter the suffix before the first header visit.
+  // Both arms create closures. One form also writes a local on each edge.
+  for (const bool stored : {false, true}) {
+    std::vector<std::uint8_t> bytes{Byte(Op::kLDA_V8), 0, Byte(Op::kJEQZ_IMM16),
+        static_cast<std::uint8_t>(stored ? 26 : 19), 0, Byte(Op::kLDA_V8), 2};
+    if (stored) bytes.insert(bytes.end(), {Byte(Op::kSTA_V8), 3, Byte(Op::kJMP_IMM32), 33, 0, 0, 0,
+        Byte(Op::kNOP), Byte(Op::kNOP)});
+    else bytes.insert(bytes.end(), {Byte(Op::kJMP_IMM8), 2});
+    const auto header = bytes.size();
+    bytes.insert(bytes.end(), {Byte(Op::kLDA_V8), 2, Byte(Op::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 1, 0, 0,
+        Byte(Op::kLDA_V8), 1, Byte(Op::kJEQZ_IMM8), 3, Byte(Op::kRETURN),
+        Byte(Op::kLDA_V8), 2, Byte(Op::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 2, 0, 0});
+    if (stored) bytes.insert(bytes.end(), {Byte(Op::kSTA_V8), 3, Byte(Op::kJMP_IMM32), 10, 0, 0, 0,
+        Byte(Op::kLDA_V8), 3, Byte(Op::kJMP_IMM16), 228, 255,
+        Byte(Op::kLDA_V8), 3, Byte(Op::kJMP_IMM16), 223, 255});
+    else bytes.insert(bytes.end(), {Byte(Op::kJMP_IMM16), 237, 255});
+    const auto original = test::Body(bytes);
+    const auto run = [](const abc::MethodBody& body, bool initial, unsigned loops) {
+      std::array<unsigned, 4> reg{initial, 0, 7, 0};
+      std::vector<std::pair<unsigned, unsigned>> events;
+      unsigned acc = 0;
+      auto pc = body.instructions.begin();
+      for (unsigned steps = 0; steps < 150; ++steps) {
+        Check(pc != body.instructions.end());
+        const auto& op = pc->decoded;
+        const auto arg = op.operands[0].raw_bits;
+        switch (op.opcode) {
+          case Op::kLDA_V8:
+            if (arg == 1) { acc = loops == 0; if (loops) --loops; }
+            else acc = reg.at(arg);
+            break;
+          case Op::kSTA_V8:
+            reg.at(arg) = acc;
+            events.emplace_back(pc->offset.value, acc);
+            break;
+          case Op::kLDTRUE: acc = 1; break;
+          case Op::kDEFINEFUNC_IMM8_ID16_IMM8:
+            acc = 10 + op.operands[1].raw_bits;
+            events.emplace_back(pc->offset.value, acc);
+            break;
+          case Op::kRETURN: return events;
+          case Op::kJEQZ_IMM16: case Op::kJEQZ_IMM8:
+            if (acc) break;
+            [[fallthrough]];
+          case Op::kJMP_IMM8: case Op::kJMP_IMM16: case Op::kJMP_IMM32:
+            pc = std::ranges::lower_bound(body.instructions, *pc->branch_target, {}, &abc::BodyInstruction::offset);
+            continue;
+          default: Check(false);
+        }
+        ++pc;
+      }
+      Check(false);
+      return events;
+    };
+    const auto copy = analysis::CopyWithSkippedBranches(original);
+    Check(copy.has_value());
+    auto in_place = original;
+    analysis::ProjectSkippedBranches(in_place);
+    for (const auto* result : std::array<const abc::MethodBody*, 2>{&*copy, &in_place}) {
+      Check(std::ranges::count_if(result->instructions, [](const auto& op) {
+        return op.decoded.opcode == Op::kDEFINEFUNC_IMM8_ID16_IMM8;
+      }) == 2);
+      Check(!analysis::CopyWithSkippedBranches(*result));
+      Check(std::holds_alternative<analysis::SemanticMethod>(
+          analysis::BuildSemanticMethod(*result, abc::ProfileId::kDynamic1206, 4)));
+      for (bool initial : {false, true}) for (unsigned loops : {0U, 1U, 3U})
+        Check(run(*result, initial, loops) == run(original, initial, loops));
+    }
+    for (auto index : {header, header + 12}) {
+      auto reads = bytes;
+      reads[index] = Byte(Op::kSTA_V8);
+      Check(!analysis::CopyWithSkippedBranches(test::Body(reads)));
+    }
+    auto caught = original;
+    caught.handlers.emplace_back();
+    Check(!analysis::CopyWithSkippedBranches(caught));
+    if (stored) {
+      bytes[50] = 235;  // Backedge reload now reaches the other arm.
+      Check(!analysis::CopyWithSkippedBranches(test::Body(bytes)));
+    }
+  }
+}
 void CheckShortLoopEntry() {
   // The first branch cannot reach the end with a signed eight-bit offset.
   // A copy for the later edge must include the accumulator reload.
@@ -283,6 +366,7 @@ int main() {
   CheckSkippedLoop();
   CheckSplitLoopEntry();
   CheckShortLoopEntry();
+  CheckClosureLoopEntry();
   CheckIntegerDispatch();
   using namespace abcd;
   static_assert(static_cast<unsigned>(analysis::SemanticError::kResourceLimit) == 6);
