@@ -23,7 +23,8 @@ struct ExitEntries {
 // A natural loop on an exit-only arm need not share the enclosing backedge.
 // Record newly established enclosing headers so the first corridor pass can
 // also place the child's normal continuation within its proved activation.
-std::vector<bool> RefineIteratorLoopParents(ControlLoopLayout& layout, std::size_t node_count) {
+std::vector<bool> RefineIteratorLoopParents(ControlLoopLayout& layout,
+    std::size_t node_count, std::span<const LoopExitConstraint> constraints) {
   if (layout.iterator_entries.empty() || layout.iterator_body_scopes.empty()) return {};
   const auto dominates = [&](LoopId outer, LoopId inner) {
     const auto& a = layout.loops[outer.value];
@@ -60,6 +61,33 @@ std::vector<bool> RefineIteratorLoopParents(ControlLoopLayout& layout, std::size
         parent = outer;
     }
   }
+  // An ordinary loop on an exit-only arm can finish before the iterator
+  // closes without ever reaching its backedge. Require a certified body
+  // header and strict dominance. Only complete exhaustion evidence lets
+  // us distinguish an ordinary loop from another native iterator here.
+  if (layout.complete_iterator_exhaustions && !constraints.empty() &&
+      layout.loops.size() > constraints.size()) {
+    std::vector<bool> native(layout.loops.size());
+    for (const auto& cut : constraints) {
+      if (cut.header.value >= layout.owners.size()) throw ControlError::kInvalidGraph;
+      const auto id = layout.owners[cut.header.value];
+      if (!id || layout.loops[id->value].header != cut.header) throw ControlError::kInvalidGraph;
+      native[id->value] = true;
+    }
+    for (std::uint32_t i = 0; i < layout.loops.size(); ++i) {
+      const auto& loop = layout.loops[i];
+      if (native[i] || loop.parent || parents[i]) continue;
+      const auto first = std::ranges::lower_bound(layout.iterator_body_scopes, loop.header,
+          {}, &IteratorBodyScope::node);
+      for (auto row = first; row != layout.iterator_body_scopes.end() && row->node == loop.header; ++row) {
+        if (row->header.value >= layout.owners.size()) throw ControlError::kInvalidGraph;
+        const auto outer = layout.owners[row->header.value];
+        if (!outer || !native[outer->value] || layout.loops[outer->value].header != row->header ||
+            !dominates(*outer, LoopId{i})) continue;
+        if (!parents[i] || dominates(*parents[i], *outer)) parents[i] = outer;
+      }
+    }
+  }
   std::vector<bool> refined;
   for (std::size_t i = 0; i < parents.size(); ++i) {
     if (!parents[i]) continue;
@@ -81,7 +109,7 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
                              std::span<const ControlScopeDemand> scopes) {
   if (!enclosing_exits.empty() && enclosing_exits.size() != graph.ArcCount())
     throw ControlError::kInvalidGraph;
-  const auto refined = enclosing_exits.empty() ? RefineIteratorLoopParents(loops, graph.NodeCount())
+  const auto refined = enclosing_exits.empty() ? RefineIteratorLoopParents(loops, graph.NodeCount(), constraints)
                                                 : std::vector<bool>{};
   // A natural loop contains nodes on backedge paths, not necessarily the
   // code between a side exit and its shared destination. Absorb
