@@ -214,6 +214,9 @@ class NativeBackend final : public Backend {
   std::optional<CodeLocation> LocateCode(VirtualAddress address) const override {
     return Calls().LocateCode(address);
   }
+  Bytes ReadOnlyData(VirtualAddress address) const override {
+    return linkage_.object.ReadOnlyData(address);
+  }
   std::vector<RelativeCodeSlot> InitialCodeSlots(
       VirtualAddress base, unsigned stride, std::uint64_t upper) const override {
     return linkage_.InitialCodeSlots(base, stride, upper);

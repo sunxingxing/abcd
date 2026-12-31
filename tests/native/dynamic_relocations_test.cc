@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <iostream>
 
+#include "abcd/artifact/dispatch_table.h"
 #include "abcd/artifact/frontend.h"
 #include "abcd/elf/image.h"
 
@@ -134,6 +135,61 @@ struct SharedObject {
       std::exit(1);                                  \
     }                                                \
   } while (false)
+void CheckOffsetTable(SharedObject image) {
+  image.Initialize();
+  const auto at = SharedObject::dynamic - 8;
+  image.Put(at, 4, 0xfffffffe);
+  image.Put(at + 4, 4, 1);
+  const auto result = SelectFrontend(image.bytes)->Visit(image.bytes, [&](const Backend& backend) {
+    CHECK(backend.ReadOnlyData({at}).size() == 8);
+    CHECK(backend.ReadOnlyData({SharedObject::dynamic}).empty());
+    CHECK(backend.ReadOnlyData({UINT64_MAX}).empty());
+    RelativeTableTarget t{};
+    t.bits = 32;
+    t.shift = 2;
+    t.sign = true;
+    t.load.index_width = 32;
+    t.load.scale = 4;
+    t.load.index_upper = 1;
+    t.load.table_base = TargetLoad::TableBase{at, 0, 12};
+    t.base = {0, 0, 0};
+    const Address start = VirtualAddress{SharedObject::code};
+    const auto view = RelativeTableView::From(backend, start, t);
+    CHECK(view && view->key.bias_alignment == 4096 && view->Element(0) == 0xfffffffe &&
+          view->Element(1) == 1 && !view->Element(2) && !view->Element(UINT64_MAX));
+    auto key = view->key;
+    CHECK(key.Destination(0xfffffffe)->value == SharedObject::code - 8);
+    CHECK(key.Destination(1)->value == SharedObject::code + 4);
+    CHECK(!key.Destination(0x80000000) && !key.Destination(1ull << 32));
+    key.sign = false;
+    CHECK(key.Destination(0xfffffffe)->value == SharedObject::code + (0xfffffffeull << 2));
+    key.destination_base = UINT64_MAX - 3;
+    CHECK(!key.Destination(1));
+    t.load.index_upper = 2;
+    CHECK(!RelativeTableView::From(backend, start, t));
+    t.load.index_upper = UINT64_MAX;
+    CHECK(!RelativeTableView::From(backend, start, t));
+    t.load.index_upper = 0;
+    CHECK(RelativeTableView::From(backend, start, t));
+    t.base.pc_offset.reset();
+    CHECK(!RelativeTableView::From(backend, start, t));
+    return 0;
+  });
+  CHECK(result.index() == 0 && !std::get<int>(result));
+  if (!image.sections) return;
+  // A section-only two-byte fixup cuts across the two table elements.
+  // Neither partial element can supply the complete observed value.
+  constexpr unsigned fix = 416;
+  image.Put(60, 2, 8);
+  image.Section(7, 4, 0, fix, 24, 24, 3);
+  image.Put(fix, 8, at + 3);
+  image.Put(fix + 8, 8, 259);  // R_AARCH64_ABS16
+  const auto parsed = abcd::elf::Parse(image.bytes);
+  const auto* object = std::get_if<abcd::elf::Object>(&parsed);
+  CHECK(object && object->ReadOnlyData({at}).size() == 3);
+  CHECK(object->ReadOnlyData({at + 3}).empty() && object->ReadOnlyData({at + 4}).empty());
+  CHECK(object->ReadOnlyData({at + 5}).size() == 3);
+}
 void CheckProperties(SharedObject image) {
   image.Initialize();
   constexpr unsigned table = 1536, header = table + 3 * 56, note = 400;
@@ -832,6 +888,7 @@ int main() {
   for (bool big : {false, true})
     for (bool sections : {false, true})
       for (bool jump : {false, true}) {
+        if (!jump) CheckOffsetTable({big, sections, false});
         if (!jump) CheckProperties({big, sections, false});
         if (!jump) CheckPacked({big, sections, false});
         CheckRelativeStreams({big, sections, jump});

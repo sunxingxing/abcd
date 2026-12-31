@@ -1434,6 +1434,7 @@ class CallIndex {
     Location location;
     std::size_t index;
     bool ambiguous = false;
+    bool valid_data_ranges = true;
   };
   enum class Summary : unsigned char {
     kUnknown,

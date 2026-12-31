@@ -329,6 +329,24 @@ void PhysicalLocations() {
   for (const auto address : {0u, 0x1000u, 0x1008u, 0x2002u, 0x200cu, 0x2014u,
                              0x3004u, 0x4000u, 0x5004u, 0x6000u, 0x7000u})
     CHECK(!index.LocateCode({address}));
+  for (unsigned count : {200u, 201u, 400u, 800u}) {
+    std::vector<std::uint8_t> bytes(count * 8);
+    auto mixed = fn(0x8000);
+    mixed.code = bytes;
+    for (unsigned i = 0; i < count; ++i)
+      mixed.embedded_data.push_back({8 * i + 4, 8 * i + 8});
+    const auto verify = [&](bool valid) {
+      const native::CallIndex ranges(std::span(&mixed, 1), native::AddressModel::kRebased, target,
+                                     native::detail::Solve<abi::Aapcs64>);
+      for (unsigned i = 0; i < count; ++i) {
+        CHECK(ranges.LocateCode({0x8000 + 8 * i}).has_value() == valid);
+        CHECK(!ranges.LocateCode({0x8004 + 8 * i}));
+      }
+    };
+    verify(true);
+    std::swap(mixed.embedded_data.front(), mixed.embedded_data.back());
+    verify(false);
+  }
 }
 
 void LoadAcrossResponses() {

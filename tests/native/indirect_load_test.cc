@@ -385,6 +385,78 @@ void GuardedIndex(const string& cli, const string& clang, const string& linker,
           (!expected || index.at("upper_inclusive") == *expected), row.dump());
 }
 
+void RelativeTable(const string& cli, const string& clang, const string& linker, bool big,
+                   const string& section, bool available) {
+  cli_fixture::Workspace workspace;
+  std::ofstream("table.s") << ".section " << section << R"(
+.balign 2
+offsets: .hword -1, 1, -1, 2
+.text
+.global dispatch
+.type dispatch,%function
+dispatch:
+  cmp w3,#1
+  b.hi second
+  adr x5,offsets
+  ldrh w4,[x5,w3,uxtw #1]
+  adr x7,anchor
+  add x7,x7,w4,sxth #2
+  br x7
+done: ret
+anchor: nop
+  ret
+  ret
+second:
+  cmp w3,#3
+  b.hi done
+  adr x5,offsets
+  ldrh w4,[x5,w3,uxtw #1]
+  adr x9,anchor
+  add x9,x9,w4,sxth #2
+  br x9
+.size dispatch,.-dispatch
+)";
+  RunChecked({"ccache", clang, big ? "--target=aarch64_be-linux-gnu" : "--target=aarch64-linux-gnu",
+              "-c", "table.s"});
+  RunChecked({linker, "-shared", "table.o", "-o", "table.so"});
+  RunChecked({cli, "d", "table.so", "-o", "out", "--json"}, 3);
+  const auto manifest = Json::parse(Read("out/manifest.json"));
+  const auto& row = manifest.at("entries").at(0);
+  const auto& stop = row.at("entry_region").at("transfers").at(0);
+  const auto& target = stop.at("relative_target");
+  Require(!row.contains("source") && !stop.contains("target_va") &&
+          target.contains("table") == available && manifest.contains("relative_jump_tables") == available,
+          target.dump());
+  if (!available) return;
+  const auto& table = manifest.at("relative_jump_tables").at(target.at("table").get<unsigned>());
+  const auto start = row.at("va").get<std::uint64_t>();
+  const auto& slots = table.at("initial_code_slots");
+  Require(!table.at("exhaustive") && table.at("index_upper_examined") == 3 &&
+          slots.size() == 4 && slots[0].at("linked_target_va") == start + 28 &&
+          slots[1].at("linked_target_va") == start + 36 && slots[2].at("linked_target_va") == start + 28 &&
+          slots[3].at("linked_target_va") == start + 40 && table.at("jump_landings").size() == 3,
+          table.dump());
+  const auto& lookup = table.at("jump_lookup");
+  Require(!lookup.at("executes_transfer") && lookup.at("miss") == "unknown" &&
+          lookup.at("sources") == 2 && lookup.at("site_entry") == "relative_jump_table_0_at", lookup.dump());
+  std::ofstream("lookup.cc") << Read("out/" + lookup.at("path").get<string>())
+      << "\nint main(){ constexpr auto pc=" << start << R"(ull, bias=0x410000ull;
+  const auto lookup = [](auto value, auto upper) { return relative_jump_table_0(value,bias,upper); };
+  const auto hit = lookup(pc+bias+28,0);
+  unsigned reads=0;
+  auto read=[&](unsigned reg){++reads; return reg==7||reg==9 ? pc+bias+40 : 0ull;};
+  if(relative_jump_table_0_at(0,24,bias,read).known ||
+     relative_jump_table_0_at(0,68,bias,read).byte_offset!=40 ||
+     relative_jump_table_0_at(1,68,bias,read).known ||
+     relative_jump_table_0_at(0,64,bias,read).known || reads!=2)return 1;
+  return !hit.known || hit.function || hit.byte_offset!=28 || lookup(pc+bias+36,0).known ||
+         !lookup(pc+bias+36,1).known || lookup(pc+bias+32,3).known || lookup(0,3).known;
+})";
+  RunChecked({"ccache", clang, "-std=c++20", "-c", "lookup.cc"});
+  RunChecked({clang, "lookup.o", "-o", "lookup"});
+  RunChecked({"./lookup"});
+}
+
 void RelativeCoordinates(const string& cli, const string& clang, const string& linker) {
   cli_fixture::Workspace workspace;
   const auto row = Export(cli, clang, linker,
@@ -401,6 +473,10 @@ void RelativeCoordinates(const string& cli, const string& clang, const string& l
 
 int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
+  for (bool big : {false, true}) {
+    RelativeTable(argv[1], argv[2], argv[3], big, ".rodata", true);
+    RelativeTable(argv[1], argv[2], argv[3], big, ".data", false);
+  }
   RelativeCoordinates(argv[1], argv[2], argv[3]);
   GuardedIndex(argv[1], argv[2], argv[3], "cmp w3,#86; b.hi 3f", 86);
   GuardedIndex(argv[1], argv[2], argv[3], "cmp x3,#27; b.lo 2f; ret", 26);

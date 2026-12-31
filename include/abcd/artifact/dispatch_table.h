@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <compare>
 #include <cstdint>
 #include <optional>
@@ -52,6 +53,75 @@ struct DispatchTableKey {
     const auto base = LoadCoordinate::From(start, load);
     if (!base) return {};
     return DispatchTableKey{base->address, base->bias_alignment, load.scale};
+  }
+};
+
+// A relative table has two independent coordinates. A common image bias
+// cancels in the offsets only if it preserves both PC alignments.
+struct RelativeTableKey {
+  std::uint64_t address, destination_base, bias_alignment;
+  unsigned stride, bits, shift;
+  bool sign;
+  auto operator<=>(const RelativeTableKey&) const = default;
+
+  static std::optional<RelativeTableKey> From(const Address& start, const RelativeTableTarget& target) {
+    const auto data = DispatchTableKey::From(start, target.load);
+    const auto base = LoadCoordinate::From(start, TargetLoadOperand{}, target.base);
+    if (!data || !data->bias_alignment || !base || !base->bias_alignment ||
+        (target.bits != 8 && target.bits != 16 && target.bits != 32) || target.shift >= 64)
+      return {};
+    return RelativeTableKey{data->address, base->address,
+                            std::max(data->bias_alignment, base->bias_alignment),
+                            data->stride, target.bits, target.shift, target.sign};
+  }
+
+  // Reject a truncated extent before walking even the first element.
+  bool Covers(Bytes bytes, std::uint64_t upper) const {
+    const auto width = bits / 8;
+    return stride && width && width <= bytes.size() && upper <= (bytes.size() - width) / stride &&
+           width - 1 <= UINT64_MAX - address && upper <= (UINT64_MAX - address - (width - 1)) / stride;
+  }
+
+  // A file observation is useful only when the linked address is
+  // representable without wrapping. Guest execution remains modular.
+  std::optional<VirtualAddress> Destination(std::uint64_t element) const {
+    if ((bits != 8 && bits != 16 && bits != 32) || shift >= 64) return {};
+    const auto modulus = std::uint64_t{1} << bits;
+    if (element >= modulus) return {};
+    const bool negative = sign && element >= modulus / 2;
+    const auto magnitude = negative ? modulus - element : element;
+    const auto room = negative ? destination_base : UINT64_MAX - destination_base;
+    if (magnitude > (room >> shift)) return {};
+    const auto delta = magnitude << shift;
+    return VirtualAddress{negative ? destination_base - delta : destination_base + delta};
+  }
+};
+
+// Borrowed from one Backend visit. Separate the observed load from any
+// later interpretation as an instruction or a function entry.
+struct RelativeTableView {
+  RelativeTableKey key;
+  Bytes bytes;
+  ByteOrder order;
+  std::uint64_t upper;
+
+  static std::optional<RelativeTableView> From(const Backend& backend, const Address& start,
+                                               const RelativeTableTarget& target) {
+    const auto key = RelativeTableKey::From(start, target);
+    if (!key || !target.load.index_upper) return {};
+    const auto data = backend.ReadOnlyData({key->address});
+    if (!key->Covers(data, *target.load.index_upper)) return {};
+    return RelativeTableView{*key, data, backend.Describe().order, *target.load.index_upper};
+  }
+
+  std::optional<std::uint64_t> Element(std::uint64_t index) const {
+    if (index > upper || !key.Covers(bytes, index)) return {};
+    const unsigned width = key.bits / 8;
+    const auto element = bytes.subspan(index * key.stride, width);
+    std::uint64_t value = 0;
+    for (unsigned i = 0; i < width; ++i)
+      value = (value << 8) | element[order == ByteOrder::kBig ? i : width - i - 1];
+    return value;
   }
 };
 }  // namespace abcd::artifact

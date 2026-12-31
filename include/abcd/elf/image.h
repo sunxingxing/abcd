@@ -33,6 +33,8 @@ struct Object {
     procedure_definitions.clear();
   }
   std::vector<artifact::CodeWindow> linkage_code{};
+  std::vector<artifact::DataWindow> read_only_data{};
+  artifact::Bytes ReadOnlyData(artifact::VirtualAddress address) const;
   // Borrow the validated ordinary RELR stream. Checkpoints point to
   // encoded words, not to individual expanded writes.
   struct Checkpoint {

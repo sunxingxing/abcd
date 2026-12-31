@@ -616,6 +616,16 @@ CallIndex::CallIndex(std::span<const artifact::Function> functions,
   for (std::size_t i = 0; i < addresses_.size(); ++i) {
     auto& entry = addresses_[i];
     const auto size = functions[entry.index].code.size();
+    // One validation per immutable range, including synthetic inputs
+    // that have not passed through a format parser or the flow decoder.
+    std::uint64_t prior_end = 0;
+    for (const auto& data : functions[entry.index].embedded_data) {
+      if (data.begin < prior_end || data.begin >= data.end || data.end > size) {
+        entry.valid_data_ranges = false;
+        break;
+      }
+      prior_end = data.end;
+    }
     const auto [domain, start] = entry.location;
     if (i && addresses_[i - 1].location.first != domain) end = 0;
     if (start < end || (i && addresses_[i - 1].location == entry.location)) {
@@ -1109,7 +1119,7 @@ std::optional<artifact::CodeLocation> CallIndex::LocateCode(artifact::VirtualAdd
                                              {}, &AddressEntry::location);
   if (next == addresses_.begin()) return {};
   const auto& entry = *std::prev(next);
-  if (entry.ambiguous || entry.location.first) return {};
+  if (entry.ambiguous || entry.location.first || !entry.valid_data_ranges) return {};
   const auto& fn = functions_[entry.index];
   const auto offset = address.value - entry.location.second;
   // A symbol root was decoded even when the range spans unvisited gaps.
@@ -1118,8 +1128,8 @@ std::optional<artifact::CodeLocation> CallIndex::LocateCode(artifact::VirtualAdd
       (fn.fragmented_instructions && (offset || !artifact::IsDeclaredRange(fn.evidence))) ||
       offset % 4 ||
       offset >= fn.code.size() || fn.code.size() - offset < 4) return {};
-  for (const auto& range : fn.embedded_data)
-    if (offset < range.end && range.begin < offset + 4) return {};
+  const auto next_data = std::ranges::upper_bound(fn.embedded_data, offset, {}, &artifact::DataRange::end);
+  if (next_data != fn.embedded_data.end() && next_data->begin < offset + 4) return {};
   return artifact::CodeLocation{entry.index, offset};
 }
 

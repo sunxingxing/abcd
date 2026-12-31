@@ -1191,10 +1191,27 @@ struct Parser {
     std::ranges::sort(others, {}, slot);
   }
   void IndexPointerWindows() {
-    if (!out.HasProcedureSlots() && out.relative_words.empty()) return;
+    const bool linkage = out.HasProcedureSlots() || !out.relative_words.empty();
     for (const auto& [address, segment] : loads) {
       if (!segment.filesz) continue;
-      if ((segment.flags & 3) == 1)
+      // Packed loader writes have already been confined to writable
+      // segments. Exclude section fixups too, including partial overlaps.
+      if ((segment.flags & 6) == 4) {
+        U64 cursor = address;
+        const auto end = address + segment.filesz;
+        const auto publish = [&](U64 limit) {
+          if (cursor < limit)
+            out.read_only_data.push_back({cursor, r.Range(segment.file + (cursor - address), limit - cursor)});
+        };
+        auto it = relocations.lower_bound({0, FirstPossibleFixup(address)});
+        for (; it != relocations.end() && !it->first.first && it->first.second < end; ++it) {
+          const auto at = it->first.second;
+          publish(at);
+          cursor = std::max(cursor, at + std::min<U64>(it->second.span, end - at));
+        }
+        publish(end);
+      }
+      if (linkage && (segment.flags & 3) == 1)
         out.linkage_code.push_back({address, r.Range(segment.file, segment.filesz)});
       else if (!out.relative_words.empty() && (segment.flags & 7) == 6)
         out.relative_data.push_back({address, r.Range(segment.file, segment.filesz)});
@@ -2282,12 +2299,21 @@ std::vector<artifact::RelativeCodeSlot> Object::InitialCodeSlots(
   return slots;
 }
 
-artifact::Bytes Object::CodeAt(std::uint64_t address) const {
-  const auto next = std::ranges::upper_bound(linkage_code, address, {}, &artifact::CodeWindow::address);
-  if (next == linkage_code.begin()) return {};
+template<class Window>
+static artifact::Bytes WindowSuffix(const std::vector<Window>& windows, U64 address) {
+  const auto next = std::ranges::upper_bound(windows, address, {}, &Window::address);
+  if (next == windows.begin()) return {};
   const auto& window = *std::prev(next);
   const auto offset = address - window.address;
   return offset < window.bytes.size() ? window.bytes.subspan(offset) : artifact::Bytes{};
+}
+
+artifact::Bytes Object::ReadOnlyData(artifact::VirtualAddress address) const {
+  return WindowSuffix(read_only_data, address.value);
+}
+
+artifact::Bytes Object::CodeAt(std::uint64_t address) const {
+  return WindowSuffix(linkage_code, address);
 }
 
 const artifact::ImportWrite* Object::ProcedureSlot(std::uint64_t address) const {

@@ -211,21 +211,22 @@ struct JumpSource {
 // time or infer a tail call from an exact physical entry.
 class JumpLandings {
  public:
-  void Include(const artifact::RelativeCodeSlot& slot) {
-    auto [it, fresh] = first_.try_emplace(slot.target.value, slot.index);
-    if (!fresh) it->second = std::min(it->second, slot.index);
+  bool Include(const artifact::Backend& backend, const artifact::RelativeCodeSlot& slot) {
+    auto [it, fresh] = first_.try_emplace(slot.target.value, Landing{slot.index, {}});
+    auto& [first, location] = it->second;
+    if (fresh) location = backend.LocateCode(slot.target);
+    else first = std::min(first, slot.index);
+    return location.has_value();
   }
   bool Empty() const { return first_.empty(); }
 
   // Source sites are in function and byte-offset order. Share one target
   // lookup across all sites, with no edge expansion and no guest calls.
-  static std::string Handoff(std::size_t group, std::span<const JumpSource> sites) {
-    const auto name = "jump_table_" + std::to_string(group);
+  static std::string SiteLookup(const std::string& name, std::span<const JumpSource> sites) {
     std::string text =
-        "\n// Observe the actual stopped state. The frame is restored on the entry prefix.\n"
-        "// No link write, callee invocation, or assumption of a normal return.\n"
+        "\n// Observe the target register at the verified stop. No guest transfer.\n"
         "template<class ReadRegister>\ninline " + name + "_location " + name +
-        "_handoff(unsigned long long source, unsigned long long at,\n"
+        "_at(unsigned long long source, unsigned long long at,\n"
         "    unsigned long long bias, ReadRegister&& read_register) {\n"
         "  struct Site { unsigned long long function, offset, reg, upper; };\n"
         "  static constexpr Site sites[] = {\n";
@@ -239,13 +240,24 @@ class JumpLandings {
         "    auto mid = lo + (hi - lo) / 2;\n"
         "    const auto& site = sites[mid];\n"
         "    if (source == site.function && at == site.offset) {\n"
-        "      const auto target = " + name + "(read_register(site.reg), bias, site.upper);\n"
-        "      if (target.known && target.function != source && !target.byte_offset) return target;\n"
-        "      return {};\n"
+        "      return " + name + "(read_register(site.reg), bias, site.upper);\n"
         "    }\n"
         "    if (source < site.function || (source == site.function && at < site.offset)) hi = mid;\n"
         "    else lo = mid + 1;\n"
         "  }\n"
+        "  return {};\n"
+        "}\n";
+  }
+
+  static std::string Handoff(std::size_t group, std::span<const JumpSource> sites) {
+    const auto name = "jump_table_" + std::to_string(group);
+    return SiteLookup(name, sites) +
+        "\n// Only a restored frame and another physical entry qualify for handoff.\n"
+        "template<class ReadRegister>\ninline " + name + "_location " + name +
+        "_handoff(unsigned long long source, unsigned long long at,\n"
+        "    unsigned long long bias, ReadRegister&& read_register) {\n"
+        "  const auto target = " + name + "_at(source, at, bias, read_register);\n"
+        "  if (target.known && target.function != source && !target.byte_offset) return target;\n"
         "  return {};\n"
         "}\n" + Follow(name);
   }
@@ -295,13 +307,12 @@ class JumpLandings {
         "}\n";
   }
 
-  std::string Render(const artifact::Backend& backend, std::size_t group,
+  std::string Render(const std::string& name,
                      std::uint64_t alignment, Json& table) const {
-    const auto name = "jump_table_" + std::to_string(group);
     std::string cases;
     auto owners = Json::array();
-    for (const auto& [address, first] : first_) {
-      const auto location = backend.LocateCode({address});
+    for (const auto& [address, landing] : first_) {
+      const auto& [first, location] = landing;
       if (!location) continue;
       const auto function = std::to_string(location->function);
       const auto offset = std::to_string(location->offset);
@@ -325,7 +336,11 @@ class JumpLandings {
   }
 
  private:
-  std::map<std::uint64_t, std::uint64_t> first_;
+  struct Landing {
+    std::uint64_t first;
+    std::optional<artifact::CodeLocation> location;
+  };
+  std::map<std::uint64_t, Landing> first_;
 };
 
 void DescribeIndex(Json& item, const artifact::AddressIndex& index) {
@@ -2309,6 +2324,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         };
         std::map<artifact::DispatchTableKey, TableGroup> dispatch_ids;
         auto dispatch_tables = Json::array();
+        std::map<artifact::RelativeTableKey, std::size_t> relative_ids;
+        struct RelativeGroup {
+          artifact::RelativeTableView view;
+          std::vector<JumpSource> sites;
+        };
+        std::vector<RelativeGroup> relative_tables;
         struct TableCall {
           std::size_t receiver, group;
           artifact::DispatchSite request;
@@ -3189,8 +3210,20 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                 LoadAddressText(load) + " << " + std::to_string(target.shift) + ")";
                       DescribeLoad(load, header, target.load);
                       if (!window) header += "\n";
-                      item["relative_target"] = {{"load", std::move(load)}, {"base", destination},
+                      auto& relative = item["relative_target"];
+                      relative = {{"load", std::move(load)}, {"base", destination},
                           {"add_offset", target.add_offset}, {"signed", target.sign}, {"shift", target.shift}};
+                      if (!window) {
+                        if (auto view = artifact::RelativeTableView::From(backend, f.start, target)) {
+                          const auto [it, fresh] = relative_ids.try_emplace(view->key, relative_tables.size());
+                          if (fresh) relative_tables.push_back({*view, {}});
+                          auto& group = relative_tables[it->second];
+                          if (view->upper > group.view.upper) group.view = *view;
+                          group.sites.push_back({entries.size(), stop.offset, reg.number, view->upper,
+                                                 region->stops_or_faults_only});
+                          relative["table"] = it->second;
+                        }
+                      }
                     } else if (reg.load) {
                       const auto& load = *reg.load;
                       auto origin = DescribeTargetLoad(load);
@@ -3372,6 +3405,37 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           }
           return true;
         };
+        // A file offset table never supplies a callable pointer. Resolve
+        // physical locations with the same guarded lookup as pointer tables.
+        auto relative_groups = Json::array();
+        for (std::size_t id = 0; id < relative_tables.size(); ++id) {
+          const auto& [view, sites] = relative_tables[id];
+          const auto& key = view.key;
+          Json table{{"linked_base_va", key.address}, {"destination_base_va", key.destination_base},
+                     {"requires_bias_multiple_of", key.bias_alignment}, {"stride", key.stride},
+                     {"bits", key.bits}, {"signed", key.sign}, {"shift", key.shift},
+                     {"index_upper_examined", view.upper}, {"exhaustive", false}};
+          auto& slots = table["initial_code_slots"] = Json::array();
+          JumpLandings landings;
+          for (std::uint64_t i = 0; i <= view.upper; ++i) {
+            const auto element = view.Element(i);
+            if (!element) return fail("relative_table_extent");
+            const auto destination = key.Destination(*element);
+            if (!destination || !landings.Include(backend, {i, *destination})) continue;
+            slots.push_back({{"index", i}, {"element", *element}, {"linked_target_va", destination->value}});
+          }
+          const auto name = "relative_jump_table_" + std::to_string(id);
+          auto source = landings.Render(name, key.bias_alignment, table);
+          if (!source.empty()) {
+            const auto path = name + ".inc";
+            source += JumpLandings::SiteLookup(name, sites);
+            if (!Write(*output / path, source)) return fail("write_relative_jump_table");
+            table["jump_lookup"] = {{"path", path}, {"miss", "unknown"},
+                                    {"site_entry", name + "_at"}, {"sources", sites.size()},
+                                    {"input", "loaded_target"}, {"executes_transfer", false}};
+          }
+          relative_groups.push_back(std::move(table));
+        }
         // Function IDs are now available. Reuse callback observations,
         // including negative lookups. Never publish them as proven calls.
         for (const auto& [key, demand] : dispatch_ids) {
@@ -3387,11 +3451,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             for (const auto& slot : slots) {
               observations.push_back({{"index", slot.index}, {"linked_target_va", slot.target.value}});
               if (demand.jump_upper && slot.index <= *demand.jump_upper)
-                landings.Include(slot);
+                landings.Include(backend, slot);
             }
             if (!landings.Empty()) {
               const auto path = "jump_table_" + std::to_string(group) + ".inc";
-              auto source = landings.Render(backend, group, key.bias_alignment, table);
+              auto source = landings.Render("jump_table_" + std::to_string(group),
+                                            key.bias_alignment, table);
               if (!source.empty()) {
                 if (!demand.restored.empty()) {
                   source += JumpLandings::Handoff(group, demand.restored);
@@ -3765,6 +3830,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           }
         }
         if (!dispatch_tables.empty()) manifest["dispatch_tables"] = std::move(dispatch_tables);
+        if (!relative_groups.empty()) manifest["relative_jump_tables"] = std::move(relative_groups);
         if (!callback_tables.empty()) manifest["callback_tables"] = std::move(callback_tables);
         manifest["entries"] = std::move(entries);
         ResolveBlockers(blockers);

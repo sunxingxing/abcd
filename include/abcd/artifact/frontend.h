@@ -1340,6 +1340,9 @@ class Backend {
                          RecoveryEvidence* evidence = nullptr) const = 0;
   virtual std::vector<std::size_t> InitialFunctionTable(VirtualAddress) const { return {}; }
   virtual std::optional<CodeLocation> LocateCode(VirtualAddress) const { return {}; }
+  // Borrowed until Visit returns. Initial bytes in one readable, non-writable
+  // mapping, ending before any fixup or unbacked byte. Never a live read.
+  virtual Bytes ReadOnlyData(VirtualAddress) const { return {}; }
   // Sparse, non-exhaustive file observations up to an inclusive index.
   virtual std::vector<RelativeCodeSlot> InitialCodeSlots(
       VirtualAddress, unsigned /*stride*/, std::uint64_t /*upper*/) const { return {}; }
