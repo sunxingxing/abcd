@@ -15,8 +15,8 @@ struct FrameCloseArrival {
   analysis::ExceptionNodeId source;
   std::uint8_t successor;
 };
-// A close path selects a known creator allocation whose slot capacity is
-// smaller than the operand. Unknown ancestor capacity does not form evidence.
+// Measured capacity of the selected creator allocation. Callers check the
+// operand against this bound. Unknown ancestor capacity supplies no evidence.
 struct FrameSlotRangeEvidence {
   abc::CodeOffset pc;
   abc::EntityOffset creator;
@@ -42,6 +42,11 @@ struct FrameReadArrivals {
   std::vector<analysis::EnvironmentFrameEdge> alternatives;
   std::vector<FrameReadChoice> reads;
 };
+struct FrameWriteAssumption {
+  abc::CodeOffset pc;
+  analysis::LexicalSlot slot;
+  analysis::CapturedDepth ordinary, alternate;
+};
 struct ConditionalFrameBinding {
   abc::EntityOffset method;
   abc::CodeOffset join;
@@ -55,6 +60,7 @@ struct ConditionalFrameBinding {
   std::optional<abc::CodeOffset> ordinary_frame_approximation;
   bool approximation_at_join = false;
   std::optional<FrameSlotRangeEvidence> frame_slot_range;
+  std::vector<FrameWriteAssumption> assumed_writes{};
 };
 // A normal exit is either a real original edge or a nested region summary.
 // Continuation is the proven corridor endpoint; target is the raw edge target.
