@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/class_tree.h"
+#include "../../../src/source/family_file.h"
 #include "../../../src/source/phased_function_file.h"
 #include "../../../src/analysis/phased_value_import.h"
 #include "analysis/ssa_fixture.h"
@@ -30,6 +31,84 @@ abc::CodeInfo Append(std::vector<std::uint8_t>& bytes, std::span<const std::uint
   if (caught) {Uleb(bytes, 0); Uleb(bytes, code.size() - 1); Uleb(bytes, 1);
     Uleb(bytes, 0); Uleb(bytes, code.size() - 1); Uleb(bytes, 1);}
   return {{offset}, {start}, locals, args, static_cast<std::uint32_t>(code.size()), caught ? 1U : 0U};
+}
+// try { if (p && p(class {})) return true; return false; } catch { return; }
+void LazyBaseClass() {
+  using O = abc::Opcode;
+  std::vector<std::uint8_t> bytes(kCode);
+  const auto word = [&](std::size_t at, std::uint32_t value) {
+    for (unsigned i = 0; i < sizeof(value); ++i) bytes[at + i] = static_cast<std::uint8_t>(value >> (kByteBits * i));
+  };
+  word(kPool, kCtor); word(kPool + 4, kLiteral); word(kPool + 8, kCaller);
+  word(kLiteral, 2);
+  bytes[kLiteral + 4] = static_cast<std::uint8_t>(abc::LiteralTag::kInteger);
+  const std::uint8_t outer[]{Op(O::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 2, 0, 1, Op(O::kRETURN)};
+  const std::uint8_t ctor[]{Op(O::kRETURNUNDEFINED)};
+  const std::uint8_t caller[]{
+      Op(O::kLDA_V8), 4, Op(O::kISTRUE), Op(O::kJEQZ_IMM8), 26,
+      Op(O::kLDHOLE), Op(O::kSTA_V8), 0,
+      Op(O::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8), 0, 0, 0, 1, 0, 0, 0, 0,
+      Op(O::kSTA_V8), 0, Op(O::kLDA_V8), 4, Op(O::kCALLARG1_IMM8_V8), 0, 0,
+      Op(O::kISTRUE), Op(O::kJEQZ_IMM8), 4, Op(O::kLDTRUE), Op(O::kRETURN),
+      Op(O::kLDFALSE), Op(O::kRETURN), Op(O::kRETURNUNDEFINED)};
+  const abc::CodeInfo code[]{Append(bytes, caller, 1, 4, true), Append(bytes, ctor, 0, 3),
+      Append(bytes, outer, 0, 3)};
+  char path[] = "/tmp/abcd-lazy-class-XXXXXX";
+  auto fd = mkstemp(path); test::Check(fd >= 0);
+  test::Check(write(fd, bytes.data(), bytes.size()) == static_cast<ssize_t>(bytes.size()) && close(fd) == 0);
+  auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
+  abc::Header header; header.kind = abc::AbcKind::kDynamic; header.layout = abc::DynamicLayout{};
+  header.profile = abc::ProfileId::kDynamic1206; header.version = {12,0,6,0}; header.file_size = bytes.size();
+  abc::MetadataIndex index; index.regions.push_back({kCaller, static_cast<std::uint32_t>(bytes.size()), {}, {3, kPool}, {}, {}});
+  index.methods.resize(3); const std::uint32_t offsets[]{kCaller, kCtor, kReader};
+  for (std::size_t i = 0; i < 3; ++i) {
+    auto& method = index.methods[i]; method.offset = {offsets[i]}; method.owner_offset = {128}; method.code = code[i];
+    method.name = i == 1 ? "Base" : "create"; method.name_utf16_length = method.name.size();
+    method.access_flags = static_cast<std::uint32_t>(i < 2 ? abc::FunctionKind::kBaseConstructor : abc::FunctionKind::kNone) << kKindShift;
+  }
+  const auto lookup = std::get<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
+  const auto roles = std::get<MethodRoleIndex>(MethodRoleIndex::Build(*file, header, index, lookup));
+  const auto functions = std::get<FunctionCreationSites>(FunctionCreationSites::Build(*file, header, index, lookup));
+  const auto classes = std::get<ClassMethodSites>(ClassMethodSites::Build(*file, header, index, lookup));
+  auto identity = MakeRouteInputIdentity(std::get<corpus::FileFingerprint>(file->Fingerprint()), header);
+  identity.contract = SourceContract::kLanguageSourceV2;
+  const auto sites = functions.Find({kCaller}); test::Check(sites.count == 1);
+  FunctionContext context{std::get<CreationTreeContext>(CreationTreeContext::Resolve(
+      *file, header, index, lookup, roles, functions, sites.first, identity))};
+  const auto read = [&] {
+    return std::get<FileFamily>(ReadFunctionFamily(*file, header, index, lookup, roles, functions,
+        context.Position(), identity, nullptr, &context, {}, FamilyClassMode::kReject, nullptr, {}, nullptr, &classes));
+  };
+  const auto family = read();
+  const GlobalScope globals{};
+  auto prepared = std::get<FamilyTreeInput>(FamilyTreeInput::Prepare(
+      *file, header, index, read(), context, nullptr, {}, &lookup, RecoveryMode::kCompleteOnly, nullptr, nullptr, &globals));
+  auto trees = std::get<ConstructedFamily>(std::move(prepared).Build(
+      *file, header, index, context, nullptr, {}, &lookup, RecoveryMode::kCompleteOnly, nullptr, &globals));
+  test::Check(std::holds_alternative<FamilyWrites>(VerifyFamilyWrites(index, family, trees, &lookup)));
+  auto& tree = trees.members.front().tree;
+  test::Check(!tree.hole);
+  const auto& graph = family.members.front().function.Graph();
+  unsigned holes = 0;
+  for (const auto& placement : tree.operations) {
+    if (std::holds_alternative<ValueHole>(graph.ops[placement.operation.value].operation)) {
+      test::Check(std::holds_alternative<AnchorId>(placement.node));
+      ++holes;
+    }
+  }
+  test::Check(holes == 1);
+  unsigned created = 0;
+  for (auto& node : tree.expressions) {
+    auto* cls = std::get_if<ClassExpr>(&node.expression);
+    if (!cls) continue;
+    test::Check(!cls->heritage);
+    auto definition = std::const_pointer_cast<ClassTree>(cls->definition);
+    definition->phase_binding.reset();
+    test::Check(std::holds_alternative<FamilyWriteFailure>(VerifyFamilyWrites(index, family, trees, &lookup)));
+    ++created;
+  }
+  test::Check(created == 1);
+  test::Check(unlink(path) == 0);
 }
 void Run(bool initialized, bool late = false, std::uint32_t count = 1) {
   std::vector<std::uint8_t> bytes(kCode);
@@ -166,4 +245,4 @@ void Run(bool initialized, bool late = false, std::uint32_t count = 1) {
   test::Check(unlink(path) == 0);
 }
 }
-int main() {Run(true); Run(false); Run(true, true); Run(true, false, 200); Run(true, false, 201);}
+int main() {LazyBaseClass(); Run(true); Run(false); Run(true, true); Run(true, false, 200); Run(true, false, 201);}
