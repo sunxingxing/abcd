@@ -632,12 +632,17 @@ struct RelativeDestination {
 };
 // A reaching definition at a particular guest read. These are physical
 // registers before the load, not function arguments or current values.
-struct TargetLoad {
+struct TargetLoadOperand {
   std::size_t offset;
   std::int64_t displacement;
   std::uint8_t base;
   std::uint8_t index = 0, index_width = 0, scale = 0;
   bool index_signed = false;
+  bool operator==(const TargetLoadOperand&) const = default;
+};
+// Entry-only facts extend the physical operand. They cannot be reused
+// after a response, even at the same instruction address.
+struct TargetLoad : TargetLoadOperand {
   // The base register before indexing. An anchored value is relative to
   // the aligned runtime PC at a particular word, never a fixed address.
   struct TableBase {
@@ -734,7 +739,17 @@ struct ReadingCall {
   std::optional<std::uint8_t> target_input{};
   bool input_requires_preservation = false;
   // Physical definition only. Neither an immutable value nor a bound address.
-  std::optional<std::size_t> target_load_offset{};
+  std::optional<TargetLoadOperand> target_load{};
+
+  // Compare independent projections of the same function in this visit.
+  // Matching the memory event does not bind its contents.
+  bool MatchesEntryLoad(const EntryStop& stop) const {
+    if (!target_load || !target_register || tail || offset != stop.offset ||
+        stop.kind != EntryStop::Kind::kCall) return false;
+    const auto* reg = std::get_if<RegisterDestination>(&stop.destination);
+    return reg && !reg->authenticated && reg->number == *target_register &&
+           reg->load && *target_load == *reg->load;
+  }
 };
 // Positive guarantees for the specified implementation on entry. Missing
 // bits mean unknown. This projection never resolves a call to that entry.

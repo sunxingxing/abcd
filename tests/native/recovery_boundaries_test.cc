@@ -329,6 +329,42 @@ void PhysicalLocations() {
     CHECK(!index.LocateCode({address}));
 }
 
+void EntryLoadIdentity() {
+  using namespace artifact;
+  const unsigned word = 0xd63f0120;  // BLR X9
+  ReadingCall call{24, false};
+  call.target_register = 9;
+  call.target_load = TargetLoadOperand{8, 0, 7, 3, 32, 8, true};
+  RegisterDestination target{9, false};
+  target.load = TargetLoad{*call.target_load};
+  target.load->index_upper = 15;  // Entry-only evidence.
+  EntryStop stop{24, EntryStop::Kind::kCall, target};
+  CHECK(call.MatchesEntryLoad(stop));
+  auto differs = [&](auto alter) {
+    auto other = stop;
+    alter(std::get<RegisterDestination>(other.destination));
+    CHECK(!call.MatchesEntryLoad(other));
+  };
+  differs([](auto& reg) { reg.authenticated = true; });
+  differs([](auto& reg) { ++reg.number; });
+  differs([](auto& reg) { reg.load.reset(); });
+  differs([](auto& reg) { reg.load->offset += 4; });
+  differs([](auto& reg) { ++reg.load->base; });
+  differs([](auto& reg) { reg.load->displacement = 8; });
+  differs([](auto& reg) { ++reg.load->index; });
+  differs([](auto& reg) { reg.load->index_width = 64; });
+  differs([](auto& reg) { reg.load->index_signed = false; });
+  differs([](auto& reg) { reg.load->scale = 4; });
+  call.tail = true;
+  CHECK(!call.MatchesEntryLoad(stop));
+  call.tail = false;
+  stop.offset += 4;
+  CHECK(!call.MatchesEntryLoad(stop));
+  stop.offset -= 4;
+  stop.kind = EntryStop::Kind::kJump;
+  CHECK(!call.MatchesEntryLoad(stop));
+}
+
 void DirectCalls() {
   using namespace artifact;
   const unsigned word = 0x94000003;
@@ -773,5 +809,6 @@ int main() {
   LocalBranches();
   MaskedCallTargets();
   PhysicalLocations();
+  EntryLoadIdentity();
   DirectCalls();
 }

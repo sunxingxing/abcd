@@ -47,6 +47,26 @@ std::string Dump(const Json& value) {
   return value.dump(-1, ' ', false, Json::error_handler_t::replace);
 }
 
+Json DescribeTargetLoad(const artifact::TargetLoadOperand& load) {
+  Json origin{{"byte_offset", load.offset}, {"base_register", load.base},
+              {"displacement", load.displacement}, {"bits", 64}};
+  if (load.index_width)
+    origin["index"] = {{"register", load.index}, {"width", load.index_width},
+                       {"signed", load.index_signed}, {"scale", load.scale}};
+  return origin;
+}
+
+std::string LoadAddressText(const Json& load) {
+  auto text = "[reg" + load.at("base_register").dump();
+  const auto displacement = load.at("displacement").get<std::int64_t>();
+  if (displacement) text += (displacement > 0 ? " + " : " ") + std::to_string(displacement);
+  if (const auto index = load.find("index"); index != load.end())
+    text += std::string(index->at("signed").get<bool>() ? " + i" : " + u") +
+            index->at("width").dump() + "(reg" + index->at("register").dump() +
+            ") * " + index->at("scale").dump();
+  return text + "]";
+}
+
 // Describe the operands at the original load, without rereading memory
 // or implying the observed index domain covers an array of that length.
 void DescribeLoad(Json& origin, std::string& header, const artifact::TargetLoad& load) {
@@ -1260,7 +1280,9 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
       // implementation. Keep the transfer and all of its operands opaque.
       const bool named_entry = !local && !external && edge.contains("entry_symbol") &&
                                edge.at("implementation") == "preemptible";
-      if (state.empty() && !uses.Registers() && !observed && !named_import && !named_entry) continue;
+      const auto load = edge.find("target_load");
+      if (state.empty() && !uses.Registers() && !observed && !named_import && !named_entry &&
+          load == edge.end()) continue;
       if (!cursor && !bind) header(true);
       if (observed || !declarations.empty()) {
         if (site.statement < cursor || site.statement > site.position ||
@@ -1296,7 +1318,11 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
       }
       const bool named = named_import || named_entry;
       if (named) out << " (runtime implementation unknown)";
-      if (!state.empty()) out << (named ? "; " : " // ") << "pre-transfer state only: " << state;
+      if (load != edge.end())
+        out << (named ? "; " : " // ") << "target loaded at +" << load->at("byte_offset")
+            << " from " << LoadAddressText(*load) << " (registers at load)";
+      if (!state.empty()) out << (named || load != edge.end() ? "; " : " // ")
+                              << "pre-transfer state only: " << state;
       bool first = true;
       for (const auto* group : {&uses.local, &uses.forwarded, &uses.derived}) {
         if (!group->mask) continue;
@@ -2154,9 +2180,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               edge["link_symbol"] = {{"table", call.relocation->symbol_table},
                                      {"index", call.relocation->symbol_index}};
             if (call.target_register) edge["target_register"] = *call.target_register;
-            if (call.target_load_offset)
-              edge["target_load"] = {{"byte_offset", *call.target_load_offset},
-                                     {"value_known", false}};
+            if (call.target_load) {
+              auto& load = edge["target_load"] = DescribeTargetLoad(*call.target_load);
+              load["value_known"] = false;
+            }
             if (call.target_input) {
               auto& origin = edge["target_input"];
               origin["entry_register"] = *call.target_input;
@@ -2804,6 +2831,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 if (window) header += "// Overlapping extents. Transfers below are not executed.\n";
                 auto offsets = Json::array();
                 auto transfers = Json::array();
+                // Both collections are in physical order. The reference
+                // stays local to this entry and never enters call binding.
+                std::size_t call_index = 0;
                 for (const auto& stop : region->stops) {
                   offsets.push_back(stop.offset);
                   if (const auto* supervisor = std::get_if<artifact::SupervisorDestination>(&stop.destination)) {
@@ -2836,23 +2866,18 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     if (window) header += " via register " + std::to_string(reg.number);
                     if (reg.load) {
                       const auto& load = *reg.load;
-                      Json origin{{"byte_offset", load.offset}, {"base_register", load.base},
-                                  {"displacement", load.displacement}, {"bits", 64}};
+                      auto origin = DescribeTargetLoad(load);
+                      if (call && !window && summary.decoded) {
+                        while (call_index < summary.calls.size() && summary.calls[call_index].offset < stop.offset)
+                          ++call_index;
+                        if (call_index < summary.calls.size() && summary.calls[call_index].MatchesEntryLoad(stop))
+                          row.at("call_summary").at("calls").at(call_index)["entry_transfer"] = transfers.size();
+                      }
                       if (!window)
                         header += "// +" + std::to_string(stop.offset) + (call ? " call" : " jump") +
                                   " via register " + std::to_string(reg.number);
                       header += " uses the value loaded at +" + std::to_string(load.offset) +
-                                " from [reg" + std::to_string(load.base);
-                      if (load.displacement)
-                        header += (load.displacement > 0 ? " + " : " ") + std::to_string(load.displacement);
-                      if (load.index_width) {
-                        origin["index"] = {{"register", load.index}, {"width", load.index_width},
-                                           {"signed", load.index_signed}, {"scale", load.scale}};
-                        header += " + " + std::string(load.index_signed ? "i" : "u") +
-                                  std::to_string(load.index_width) + "(reg" + std::to_string(load.index) +
-                                  ") * " + std::to_string(load.scale);
-                      }
-                      header += "]";
+                                " from " + LoadAddressText(origin);
                       DescribeLoad(origin, header, load);
                       if (description.module)
                         DescribeSlotImport(origin, header, *description.module, f.start, load);

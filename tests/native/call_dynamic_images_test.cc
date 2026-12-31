@@ -321,6 +321,17 @@ void ImportedPointerLoads(const Tools& tools, bool big) {
       const auto& stop = region.at("transfers").at(0);
       const auto& origin = stop.at("target_load");
       const bool linked = row.at("symbol") == "jump" || row.at("symbol") == "invoke";
+      if (row.at("symbol") == "invoke") {
+        const auto& edge = row.at("call_summary").at("calls").at(0);
+        const auto& operand = edge.at("target_load");
+        Require(edge.at("entry_transfer") == 0 && edge.at("target_register") == 12 &&
+                edge.at("implementation") == "unknown" && !edge.contains("link_symbol") &&
+                !edge.contains("target_va") && !edge.contains("function") &&
+                operand.at("value_known") == false && !operand.contains("slot_import") &&
+                !operand.contains("address_base") && operand.at("byte_offset") == origin.at("byte_offset") &&
+                operand.at("base_register") == 12 && operand.at("displacement") == origin.at("displacement"),
+                row.dump());
+      }
       Require(!origin.contains("dispatch_table") && !stop.contains("target_va") &&
               origin.contains("slot_import") == (linked && valid), row.dump());
       Require(origin.contains("address_base") == (linked || row.at("symbol") == "data"), row.dump());

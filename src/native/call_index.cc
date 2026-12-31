@@ -1356,6 +1356,22 @@ std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) 
   return SolveEntry(flow, std::move(stops), target_registers);
 }
 
+// Both projections receive a unique plain pointer read from register SSA.
+// Read operands from the defining site, never from the later transfer.
+static artifact::TargetLoadOperand TargetOperand(const Point& point, std::size_t site,
+                                                const RegisterRoles& roles) {
+  const auto& op = *point.operation;
+  artifact::TargetLoadOperand load{
+      point.Word(site) * 4, op.AccessDisplacement(), static_cast<std::uint8_t>(op.left)};
+  if (op.memory.Indexed() && op.right != roles.zero) {
+    load.index = static_cast<std::uint8_t>(op.right);
+    load.index_width = op.right_extension.width;
+    load.index_signed = op.right_extension.sign;
+    load.scale = static_cast<std::uint8_t>(1u << op.distance);
+  }
+  return load;
+}
+
 std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
     Flow& flow, std::vector<artifact::EntryStop> stops, std::uint32_t target_registers) const {
   detail::CallEffects effects;
@@ -1390,18 +1406,10 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
       if (const auto origin = facts.At(stop.offset / 4, RegisterFacts::Purpose::kEntryTarget)) {
         reg->entry_register = static_cast<unsigned>(*origin);
       } else if (const auto site = facts.At(stop.offset / 4, RegisterFacts::Purpose::kTargetLoad)) {
-        const auto& point = flow.graph[*site];
-        const auto& op = *point.operation;
         auto& load = reg->load.emplace(artifact::TargetLoad{
-            point.Word(*site) * 4, op.AccessDisplacement(), static_cast<std::uint8_t>(op.left)});
+            TargetOperand(flow.graph[*site], *site, target_.roles)});
         using Purpose = RegisterFacts::Purpose;
-        if (op.memory.Indexed() && op.right != target_.roles.zero) {
-          load.index = static_cast<std::uint8_t>(op.right);
-          load.index_width = op.right_extension.width;
-          load.index_signed = op.right_extension.sign;
-          load.scale = static_cast<std::uint8_t>(1u << op.distance);
-          load.index_upper = facts.At(*site, Purpose::kTableIndexUpper);
-        }
+        if (load.index_width) load.index_upper = facts.At(*site, Purpose::kTableIndexUpper);
         if (const auto base = facts.At(*site, Purpose::kTableBase)) {
           auto& table = load.table_base.emplace(artifact::TargetLoad::TableBase{*base});
           if (const auto pc = facts.At(*site, Purpose::kTableAnchor)) {
@@ -1847,8 +1855,8 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
         // value stored there. An opaque reply can overwrite even saved
         // registers, so never carry this witness across a resumption.
         if (read.instruction == i && read.purpose == RegisterFacts::Purpose::kTargetLoad &&
-            read.value < flow.graph.size() && !after_resumption(i))
-          call.target_load_offset = flow.graph[read.value].Word(read.value) * 4;
+            read.value < flow.graph.size() && flow.graph[read.value].operation && !after_resumption(i))
+          call.target_load = TargetOperand(flow.graph[read.value], read.value, target_.roles);
         if (read.instruction == i && read.purpose == RegisterFacts::Purpose::kEntryTarget &&
             read.value < 32 && *call.target_register < 32 &&
             CanForwardTarget(target_.roles, *call.target_register, read.value)) {

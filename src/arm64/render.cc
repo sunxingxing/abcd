@@ -4825,8 +4825,8 @@ native::Result Render(const native::StructuredFunction& function) {
           indirect = target ? LocalRead(function, target, 64) : Reg(*call->target_register, 64);
           // Capture at the physical request, never at entry. A conditional
           // identity cannot name the dynamic operand after a prior return.
-          if (call->target_load_offset) {
-            const auto name = "target_from_load_" + to_string(*call->target_load_offset) +
+          if (call->target_load) {
+            const auto name = "target_from_load_" + to_string(call->target_load->offset) +
                               "_at_" + to_string(offset);
             emit_copy(name, indirect, 64);
             indirect = name;

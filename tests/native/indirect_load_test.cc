@@ -17,28 +17,48 @@ using cli_fixture::RunChecked;
 using Json = nlohmann::json;
 using std::string;
 
-void Verify(const string& cli, const string& clang, const string& linker,
-            const string& setup, std::optional<unsigned> expected) {
-  cli_fixture::Workspace workspace;
+Json Export(const string& cli, const string& clang, const string& linker, const string& body) {
   std::ofstream("action.s") << ".text\n.global action\n.type action,%function\naction:\n"
-      << "stp x29,x30,[sp,#-16]!\n" << setup << "\nblr x9\nldp x29,x30,[sp],#16\nret\n.size action,.-action\n";
+      << body << "\n.size action,.-action\n";
   RunChecked({"ccache", clang, "--target=aarch64-linux-gnu", "-c", "action.s"});
   RunChecked({linker, "-shared", "action.o", "-o", "action.so"});
   const auto result = cli_fixture::RunSeparate({cli, "d", "action.so", "-o", "out", "--json"});
   Require(result.status == 0 || result.status == 3, result.output + result.error);
   const auto rows = Json::parse(Read("out/manifest.json")).at("entries");
   Require(rows.size() == 1, rows.dump());
-  const auto& row = rows.at(0);
+  return rows.at(0);
+}
+
+void Verify(const string& cli, const string& clang, const string& linker,
+            const string& setup, std::optional<unsigned> expected,
+            unsigned base = 0, int displacement = 0, Json index = nullptr) {
+  cli_fixture::Workspace workspace;
+  const auto row = Export(cli, clang, linker,
+      "stp x29,x30,[sp,#-16]!\n" + setup + "\nblr x9\nldp x29,x30,[sp],#16\nret");
   const auto& calls = row.at("call_summary").at("calls");
   Require(!row.contains("source") && !calls.empty(), row.dump());
   const auto& call = calls.back();
   Require(call.at("target_register") == 9 && call.at("implementation") == "unknown", call.dump());
   const auto text = Read("out/" + row.at("reading").at("path").get<string>());
   if (!expected) {
-    Require(!call.contains("target_load") && text.find("target_from_load_") == string::npos, call.dump() + text);
+    Require(!call.contains("target_load") && !call.contains("entry_transfer") &&
+            text.find("target_from_load_") == string::npos, call.dump() + text);
     return;
   }
-  Require(call.at("target_load") == Json{{"byte_offset", *expected}, {"value_known", false}}, call.dump());
+  Json operand{{"byte_offset", *expected}, {"value_known", false}, {"bits", 64},
+               {"base_register", base}, {"displacement", displacement}};
+  if (!index.is_null()) operand["index"] = index;
+  Require(call.at("target_load") == operand, call.dump());
+  Require(!call.contains("function") && !call.contains("link_symbol") && !call.contains("target_va"),
+          call.dump());
+  const auto& prefix = row.at("entry_region").at("transfers").at(call.at("entry_transfer").get<unsigned>());
+  Require(prefix.at("kind") == "call" && prefix.at("byte_offset") == call.at("byte_offset") &&
+          prefix.at("target_register") == call.at("target_register"), row.dump());
+  const auto& prior = prefix.at("target_load");
+  for (const auto* key : {"byte_offset", "bits", "base_register", "displacement"})
+    Require(prior.at(key) == operand.at(key), row.dump());
+  Require(text.find("target loaded at +" + std::to_string(*expected) + " from [reg" +
+                    std::to_string(base)) != string::npos, text);
   const auto alias = "target_from_load_" + std::to_string(*expected) + "_at_" + call.at("byte_offset").dump();
   const auto first = text.find(alias);
   Require(first != string::npos && text.find("normal_return_of(" + alias + ",") != string::npos, text);
@@ -47,13 +67,41 @@ void Verify(const string& cli, const string& clang, const string& linker,
   const auto load = text.find(".load_le");
   Require(load != string::npos && text.find(".load_le", load + 1) == string::npos, text);
 }
+
+void ManyPaths(const string& cli, const string& clang, const string& linker, unsigned count) {
+  cli_fixture::Workspace workspace;
+  // The second request can only occur after resumption. It belongs to
+  // the call list but has no counterpart in the entry transfer list.
+  string body = "cbnz x1,1f\nblr x2\nblr x3\nret\n1:\n";
+  for (unsigned i = 0; i < count; ++i)
+    body += "cmp x1,#" + std::to_string(i + 1) + "\nb.ne 1f\nldr x9,[x0,#" +
+            std::to_string(i * 8) + "]\nblr x9\nret\n1:\n";
+  const auto row = Export(cli, clang, linker, body + "ret");
+  const auto& calls = row.at("call_summary").at("calls");
+  const auto& transfers = row.at("entry_region").at("transfers");
+  Require(calls.size() == count + 2 && transfers.size() == count + 1 &&
+          !calls.at(0).contains("entry_transfer") && !calls.at(1).contains("entry_transfer"), "call counts");
+  for (unsigned i = 0; i < count; ++i) {
+    const auto& call = calls.at(i + 2);
+    const auto& stop = transfers.at(i + 1);
+    Require(call.at("entry_transfer") == i + 1 && call.at("byte_offset") == stop.at("byte_offset") &&
+            call.at("target_load").at("byte_offset") == 24 + 20 * i &&
+            call.at("target_load").at("displacement") == 8 * i, call.dump());
+  }
+}
 }  // namespace
 
 int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
-  for (auto setup : {"ldr x9,[x0,#16]", "ldr x8,[x0,#16]; mov x9,x8",
-                     "ldr x9,[x0,x1,lsl #3]; str x2,[x0]", "ldr x9,[x9]; mov x0,x1"})
-    Verify(argv[1], argv[2], argv[3], setup, 4);
+  for (unsigned count : {2u, 200u, 201u, 400u, 800u}) ManyPaths(argv[1], argv[2], argv[3], count);
+  for (auto setup : {"ldr x9,[x0,#16]", "ldr x8,[x0,#16]; mov x9,x8"})
+    Verify(argv[1], argv[2], argv[3], setup, 4, 0, 16);
+  Verify(argv[1], argv[2], argv[3], "ldr x9,[x9]; mov x0,x1", 4, 9);
+  Verify(argv[1], argv[2], argv[3], "ldur x9,[x3,#-8]; mov x3,x0", 4, 3, -8);
+  Verify(argv[1], argv[2], argv[3], "ldr x9,[x0,x1,lsl #3]; str x2,[x0]", 4, 0, 0,
+         {{"register", 1}, {"width", 64}, {"signed", false}, {"scale", 8}});
+  Verify(argv[1], argv[2], argv[3], "ldr x9,[x4,w2,sxtw #3]; mov w2,w0", 4, 4, 0,
+         {{"register", 2}, {"width", 32}, {"signed", true}, {"scale", 8}});
   for (auto setup : {"ldr x8,[x0]; mov w9,w8", "cbz x1,1f; ldr x9,[x0]; b 2f; 1: ldr x9,[x0]; 2: nop",
                      "ldr x9,[x0]; mov x9,x1", "ldr x19,[x0]; blr x1; mov x9,x19"})
     Verify(argv[1], argv[2], argv[3], setup, std::nullopt);
