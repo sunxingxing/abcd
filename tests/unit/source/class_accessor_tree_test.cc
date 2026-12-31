@@ -55,7 +55,7 @@ void ClassCaptureLifetime() {
           flow.value_revision.value == 7 && flow.cfg_revision.value == 9);
   }
 }
-enum class ObserverFlow { kSameBlock, kSplit, kSelection, kInstallSplit, kInstallDiamond, kReverseInstall, kInitializerSplit, kInitializerDiamond, kInitializerReverse };
+enum class ObserverFlow { kSameBlock, kSplit, kSelection, kInstallSplit, kInstallDiamond, kReverseInstall, kInitializerSplit, kInitializerDiamond, kInitializerReverse, kComputedHeritage };
 enum class FieldBody { kOuterCapture, kSameBlock, kSplit, kReverse, kReverseString, kCompoundSplit, kCompoundReverse, kCellSplit, kCellReverse };
 enum class PrototypeRead { kNone, kNamed, kComputed };
 std::string Recover(bool is_static, bool return_prototype = false, int ordinary_parity = -1,
@@ -73,7 +73,7 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
   const auto word = [&](std::size_t at, std::uint32_t n) {
     for (unsigned i = 0; i < sizeof(n); ++i) bytes[at + i] = static_cast<std::uint8_t>(n >> (8 * i));
   };
-  const std::uint32_t pool[] = {kConstructor, kLiteral, kGetter, kSetter, kKey, kPrototype, kField, kBufferMethod, kNestedMethod, kOtherField};
+  const std::uint32_t pool[] = {kConstructor, kLiteral, kGetter, kSetter, kKey, kPrototype, kField, kBufferMethod, kNestedMethod, kOtherField, kCaptureKey};
   for (std::size_t i = 0; i < std::size(pool); ++i) word(kPool + i * sizeof(std::uint32_t), pool[i]);
   const auto text = [&](std::size_t at, std::string_view value) {
     bytes[at++] = static_cast<std::uint8_t>(value.size() * 2 + 1);
@@ -81,7 +81,8 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
   };
   text(kKey, member_name); text(kPrototype, "prototype"); text(kField, "_value");
   text(kCaptureKey, "shared");
-  text(kOtherField, "_other");
+  const bool computed = observers == ObserverFlow::kComputedHeritage;
+  text(kOtherField, computed ? "generator0_classKeys" : "_other");
   word(kLiteral, 2); bytes[kLiteral + 4] = static_cast<std::uint8_t>(abc::LiteralTag::kInteger);
   word(kLiteral + 5, 0); // Empty class buffer, prototype split zero.
   if (capture_cells) {
@@ -112,7 +113,19 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
     }
   }
   if (self_initializer) { op(abc::Opcode::kNEWLEXENV_IMM8); code.push_back(1); corridor(); }
-  op(abc::Opcode::kLDHOLE); save(0);
+  if (computed) {
+    const auto global = [&](std::uint8_t id) {
+      op(abc::Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16); code.insert(code.end(), {0, id, 0});
+    };
+    global(10); save(0);
+    constexpr auto convert = static_cast<std::uint16_t>(abc::Opcode::kCALLRUNTIME_TOPROPERTYKEY_PREF_NONE);
+    unsigned reg = 6;
+    for (const auto id : {9, 6, 4, 5}) {
+      global(id);
+      code.insert(code.end(), {static_cast<std::uint8_t>(convert), static_cast<std::uint8_t>(convert >> 8)});
+      save(reg++);
+    }
+  } else { op(abc::Opcode::kLDHOLE); save(0); }
   op(abc::Opcode::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8);
   code.insert(code.end(), {0, 0, 0, 1, 0, 0, 0, 0}); save(1);
   if (self_initializer) { corridor(); load(1); op(abc::Opcode::kSTLEXVAR_IMM4_IMM4); code.push_back(0); }
@@ -139,7 +152,9 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
   for (unsigned i = 0; i < (initializer ? 0U : 4U); ++i) {
     const auto packet_start = code.size();
     const bool setter = i % 2;
-    op(abc::Opcode::kLDA_STR_ID16); code.insert(code.end(), {4, 0}); save(3);
+    if (computed) load(6 + i);
+    else { op(abc::Opcode::kLDA_STR_ID16); code.insert(code.end(), {4, 0}); }
+    save(3);
     if (observers == ObserverFlow::kInstallDiamond) {
       load(9); op(abc::Opcode::kJEQZ_IMM8); code.push_back(5);
       op(abc::Opcode::kNOP); op(abc::Opcode::kJMP_IMM8); code.push_back(3); op(abc::Opcode::kNOP);
@@ -152,7 +167,7 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
       op(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8); code.insert(code.end(), {0, 4, 0, 2});
     } else {
       op(abc::Opcode::kLDUNDEFINED); save(setter ? 4 : 5);
-      op(abc::Opcode::kLDFALSE); op(abc::Opcode::kDEFINEGETTERSETTERBYVALUE_V8_V8_V8_V8);
+      op(computed ? abc::Opcode::kLDTRUE : abc::Opcode::kLDFALSE); op(abc::Opcode::kDEFINEGETTERSETTERBYVALUE_V8_V8_V8_V8);
       code.insert(code.end(), {2, 3, 4, 5});
     }
     packets[i].assign(code.begin() + packet_start, code.end());
@@ -184,7 +199,7 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
   }
   // A distinct ordinary object literal in the same graph must still be
   // planned; class method installations must not be claimed as its fields.
-  if (!initializer) {
+  if (!initializer && !computed) {
     op(abc::Opcode::kCREATEEMPTYOBJECT); save(0); load(3);
     op(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8); code.insert(code.end(), {0, 6, 0, 0});
   }
@@ -225,8 +240,10 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
     index.methods[i].name = names[i]; index.methods[i].name_utf16_length = names[i].size();
   }
   const bool parameter = observers == ObserverFlow::kSelection || observers == ObserverFlow::kInstallDiamond || observers == ObserverFlow::kInitializerDiamond;
-  index.methods[0].code = body(kCreatorCode, 6, parameter ? 4 : 3, code);
+  index.methods[0].code = body(kCreatorCode, computed ? 10 : 6, parameter ? 4 : 3, code);
   index.methods[1].code = body(kConstructorCode, 0, 3, {opcode(abc::Opcode::kRETURNUNDEFINED)});
+  if (computed) index.methods[1].code = body(kConstructorCode, 1, 3,
+      {opcode(abc::Opcode::kSUPERCALLTHISRANGE_IMM8_IMM8_V8), 0, 0, 0, opcode(abc::Opcode::kRETURN)});
   if (self_initializer) index.methods[1].code = body(kConstructorCode, 0, 3,
       {opcode(abc::Opcode::kLDLEXVAR_IMM4_IMM4), 0, opcode(abc::Opcode::kRETURN)});
   index.methods[2].code = body(kGetterCode, 0, 3, {opcode(abc::Opcode::kLDTHIS),
@@ -370,6 +387,7 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
       profile == abc::ProfileId::kDynamic1301 ? abc::AbcVersion{13, 0, 1, 0} : abc::AbcVersion{12, 0, 6, 0}; header.layout = abc::DynamicLayout{}; header.file_size = bytes.size();
   const auto fingerprint = std::get<corpus::FileFingerprint>(file.Fingerprint());
   auto identity = MakeRouteInputIdentity(fingerprint, header);
+  if (computed) identity.contract = SourceContract::kLanguageSourceV10;
   if (input_gap) identity.contract = kSourceContract;  // A genuine private-value input gap.
   const auto lookup = std::get<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
   const auto roles = std::get<analysis::MethodRoleIndex>(analysis::MethodRoleIndex::Build(file, header, index, lookup));
@@ -840,12 +858,14 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
   Check(pending.str().empty());
   auto definition = std::make_shared<ClassTree>(std::get<ClassTree>(std::move(layout)));
   constants.operations[definitions.front().creation.value] = definition;
+  auto view = constants.View();
+  if (computed) globals.family_destination = view.destination = FamilySourceDestination::kCommonJs;
   FunctionSyntax syntax{}; syntax.identity = identity; syntax.method = {kCreator}; syntax.owner = {0};
   syntax.callable = CallableKind::kFunction; syntax.strictness = Strictness::kStrict;
   syntax.parameters.resize(creator.frame.parameters);
   syntax.names = constants.names; syntax.texts = constants.texts;
   const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
-  auto tree = BuildFunctionTree(graph, control, evaluation, syntax, constants.View());
+  auto tree = BuildFunctionTree(graph, control, evaluation, syntax, view);
   if (const auto* error = std::get_if<FunctionTreeFailure>(&tree)) std::cerr << "tree failure " << static_cast<unsigned>(error->kind) << '\n';
   Check(std::holds_alternative<ConstructedFunction>(tree));
   if (!prototype_reads.empty()) {
@@ -856,9 +876,9 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
     } else {
       const auto name = std::get<NameId>(constants.operations[site.read.value]); wrong.names[name.value] = u"getter";
     }
-    Check(std::holds_alternative<FunctionTreeFailure>(BuildFunctionTree(graph, control, evaluation, wrong, constants.View())));
+    Check(std::holds_alternative<FunctionTreeFailure>(BuildFunctionTree(graph, control, evaluation, wrong, view)));
     const auto original = definition->operation; definition->operation = site.read;
-    Check(std::holds_alternative<FunctionTreeFailure>(BuildFunctionTree(graph, control, evaluation, syntax, constants.View())));
+    Check(std::holds_alternative<FunctionTreeFailure>(BuildFunctionTree(graph, control, evaluation, syntax, view)));
     definition->operation = original;
   }
   auto built = BuildClassTree(file, header, index, lookup, roles, functions, classes, creator,
@@ -905,22 +925,22 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
     auto gap = std::move(definition->definitions[0].omissions[0]);
     definition->definitions[0].omissions[0].reset();
     Check(!definition->DraftPrepared());
-    Check(std::holds_alternative<FunctionTreeFailure>(BuildFunctionTree(graph, control, evaluation, syntax, constants.View())));
+    Check(std::holds_alternative<FunctionTreeFailure>(BuildFunctionTree(graph, control, evaluation, syntax, view)));
     definition->definitions[0].omissions[0] = std::move(gap);
     auto& omission = *definition->definitions[0].omissions[0];
     ++omission.root.value;
     Check(!definition->DraftPrepared());
-    Check(std::holds_alternative<FunctionTreeFailure>(BuildFunctionTree(graph, control, evaluation, syntax, constants.View())));
+    Check(std::holds_alternative<FunctionTreeFailure>(BuildFunctionTree(graph, control, evaluation, syntax, view)));
     --omission.root.value;
     auto conflict = std::move(definition->definitions[1].bodies[1]);
     definition->definitions[1].bodies[1].reset();
     definition->definitions[0].bodies[0] = std::move(conflict);
     Check(!definition->DraftPrepared());
-    Check(std::holds_alternative<FunctionTreeFailure>(BuildFunctionTree(graph, control, evaluation, syntax, constants.View())));
+    Check(std::holds_alternative<FunctionTreeFailure>(BuildFunctionTree(graph, control, evaluation, syntax, view)));
     definition->definitions[1].bodies[1] = std::move(definition->definitions[0].bodies[0]);
     definition->definitions[0].bodies[0].reset();
     Check(definition->DraftPrepared());
-    Check(std::holds_alternative<ConstructedFunction>(BuildFunctionTree(graph, control, evaluation, syntax, constants.View())));
+    Check(std::holds_alternative<ConstructedFunction>(BuildFunctionTree(graph, control, evaluation, syntax, view)));
   }
   // All source occurrences reserve disjoint owners, including phase members.
   // Parent owner zero is never reused for a class root or its descendants.
@@ -943,20 +963,20 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
       Check(std::get<TreePrintFailure>(PrintClassTree(*definition, rejected, &globals)) ==
           TreePrintError::kUnsupportedContext);
       Check(rejected.str().empty());
-      Check(std::holds_alternative<FunctionTreeFailure>(BuildFunctionTree(graph, control, evaluation, syntax, constants.View())));
+      Check(std::holds_alternative<FunctionTreeFailure>(BuildFunctionTree(graph, control, evaluation, syntax, view)));
       body = std::move(missing_body);
     }
   }
   // Independent operand checking must reject removal or substitution of the
   // prepared body behind an otherwise well-formed projection certificate.
   auto missing = std::move(definition->definitions.back()); definition->definitions.pop_back();
-  Check(std::holds_alternative<FunctionTreeFailure>(BuildFunctionTree(graph, control, evaluation, syntax, constants.View())));
+  Check(std::holds_alternative<FunctionTreeFailure>(BuildFunctionTree(graph, control, evaluation, syntax, view)));
   definition->definitions.push_back(std::move(missing));
   if (!self_initializer) {
     // The original creation PC must identify the file member even when
     // the working PC still matches. Reject a stale file occurrence.
     auto& origins = std::get<FileFunction>(loaded).values.graph.origins;
-    const auto rebuild = [&] { return BuildFunctionTree(graph, control, evaluation, syntax, constants.View()); };
+    const auto rebuild = [&] { return BuildFunctionTree(graph, control, evaluation, syntax, view); };
     const auto methods = definitions.front().Methods();
     const auto method = std::ranges::find_if(methods, [](const auto& m) { return m.operation.has_value(); });
     Check(method != methods.end());
@@ -969,7 +989,7 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
     origin = saved;
   }
   const auto final_semantics = std::get<TreeSemantics>(VerifyTreeSemantics(
-      graph, control, evaluation, std::get<ConstructedFunction>(tree).tree, constants.View()));
+      graph, control, evaluation, std::get<ConstructedFunction>(tree).tree, view));
   Check(final_semantics.flow.original != nullptr);
   std::ostringstream output;
   auto printed = PrintFunctionTree(std::get<ConstructedFunction>(tree).tree, output, &globals,
@@ -977,6 +997,14 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
   Check(std::holds_alternative<PrintedFunction>(printed));
   Check(std::get<PrintedFunction>(printed).class_members.size() == (input_gap ? 3 : 5));
   Check(std::get<PrintedFunction>(printed).incomplete == input_gap);
+  if (computed) {
+    Check(std::get<PrintedFunction>(printed).approximate);
+    std::ostringstream rejected;
+    const GlobalScope unsupported{};
+    Check(std::holds_alternative<TreePrintFailure>(PrintFunctionTree(
+        std::get<ConstructedFunction>(tree).tree, rejected, &unsupported, final_semantics.flow.original.get())));
+    Check(unlink(path) == 0); return output.str();
+  }
   const auto read_family = [&] {
     return std::get<FileFamily>(ReadFunctionFamily(file, header, index, lookup, roles, functions, {0}, identity,
         nullptr, nullptr, {}, FamilyClassMode::kRetainRoot));
@@ -1012,6 +1040,31 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
 }
 }
 int main(int argc, char** argv) {
+  if (argc == 1) {
+    const auto source = Recover(false, false, -1, false, abc::ProfileId::kDynamic1206, false, true, false,
+        ObserverFlow::kComputedHeritage);
+    // The first key is an existing global whose name would otherwise be
+    // reserved for the cache. The base and all keys must be evaluated once,
+    // in order, before validation of a potentially proxied superclass.
+    const auto begin = source.find("let ");
+    Check(begin != std::string::npos);
+    const auto end = source.find(';', begin);
+    Check(end != std::string::npos);
+    const auto cache = source.substr(begin + 4, end - begin - 4);
+    Check(!cache.empty() && cache != "generator0_classKeys");
+    auto position = end;
+    const auto once = [&](const std::string& part) {
+      const auto next = source.find(part);
+      Check(next != std::string::npos && next > position && source.rfind(part) == next);
+      position = next;
+    };
+    once("extends (" + cache + " = [shared, ");
+    for (const auto key : {"generator0_classKeys", "_value", "value", "prototype"})
+      once(std::string("{[") + key + "]: 0}");
+    once("], " + cache + "[0]) {");
+    for (unsigned index = 1; index <= 4; ++index)
+      once("[" + cache + "[" + std::to_string(index) + "]]");
+  }
   ClassCaptureLifetime();
   if (argc == 1) for (const auto flow : {ObserverFlow::kInitializerSplit, ObserverFlow::kInitializerReverse})
     Recover(true, false, -1, false, abc::ProfileId::kDynamic1206, false, true, false,

@@ -501,7 +501,9 @@ class StructureCheck {
         RequireTree(expression.keys.first <= tree_.arguments.size() &&
             expression.keys.count <= tree_.arguments.size() - expression.keys.first, Error::kRange);
         RequireTree(expression.key_timing == ClassKeyTiming::kPortable ||
-            (expression.key_timing == ClassKeyTiming::kArk && expression.keys.count != 0), Error::kUnsupportedSyntax);
+            (expression.key_timing == ClassKeyTiming::kArk && expression.keys.count != 0) ||
+            (expression.key_timing == ClassKeyTiming::kSaved && expression.heritage && expression.keys.count &&
+             tree_.identity.contract == SourceContract::kLanguageSourceV10), Error::kUnsupportedSyntax);
         ClassCaptures(*expression.definition);
       } else if constexpr (std::is_same_v<T, FunctionExpr>) {
         RequireTree(expression.child != tree_.owner && next_function_ < functions_.size(), Error::kOwnership);
@@ -1016,7 +1018,9 @@ class StructureCheck {
         const auto id = tree_.arguments[slot];
         RequireTree(id.value < tree_.expressions.size(), Error::kRange);
         const auto* key = std::get_if<UnaryExpr>(&tree_.expressions[id.value].expression);
-        RequireTree((key && key->operation == TreeUnary::kClassKey) ||
+        if (creation->key_timing == ClassKeyTiming::kSaved)
+          RequireTree(key && key->operation == TreeUnary::kSavedPropertyKey, Error::kUnsupportedSyntax);
+        else RequireTree((key && key->operation == TreeUnary::kClassKey) ||
             std::holds_alternative<SymbolExpr>(tree_.expressions[id.value].expression), Error::kUnsupportedSyntax);
         return id;
       }

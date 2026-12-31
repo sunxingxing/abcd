@@ -80,6 +80,7 @@ class NamePlan {
         if (const auto* created = std::get_if<ClassExpr>(&node.expression)) {
           RequireTree(created->definition != nullptr, Error::kBinding);
           trees_[i].creates_class = true;
+          needs_private_generator_ |= created->key_timing == ClassKeyTiming::kSaved;
           AddClass(*created->definition);
         }
         if (ownership_ == Ownership::kPrinted && !result.ark_construct_spread) {

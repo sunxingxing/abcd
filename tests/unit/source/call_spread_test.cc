@@ -206,6 +206,22 @@ void CommonJsConstructSpread() {
   syntax.identity.contract = contract;
   syntax.names = sample.names;
   syntax.parameters = {{NameId{1}, NameEvidence::kDebugRange}};
+  HostOperationSet receiver;
+  receiver.Add(HostOperation::kCallReceiver);
+  const auto retry = std::get<CallPlan>(BuildCallPlan(sample.graph, evaluation, nullptr, receiver, destination));
+  Check(form(retry) == ArrayArgumentForm::kCommonJsConstructSpread);
+  Check(std::get<CallPlanFailure>(BuildCallPlan(sample.graph, earlier, nullptr, receiver, destination)) ==
+        CallPlanError::kConstructorIdentity);
+  auto other = receiver;
+  other.Add(HostOperation::kAcquireIterator);
+  Check(std::get<CallPlanFailure>(BuildCallPlan(sample.graph, evaluation, nullptr, other, destination)) ==
+        CallPlanError::kConstructorIdentity);
+  auto explicit_constants = constants;
+  explicit_constants.host_operations = receiver;
+  const auto explicit_tree = BuildFunctionTree(sample.graph, control, evaluation, syntax, explicit_constants);
+  Check(std::holds_alternative<ConstructedFunction>(explicit_tree));
+  Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(
+      sample.graph, control, evaluation, std::get<ConstructedFunction>(explicit_tree).tree, explicit_constants)));
   const auto built = BuildFunctionTree(sample.graph, control, evaluation, syntax, constants);
   Check(std::holds_alternative<ConstructedFunction>(built));
   const auto& tree = std::get<ConstructedFunction>(built).tree;

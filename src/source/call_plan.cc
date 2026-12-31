@@ -541,7 +541,7 @@ ConstructCall ApplyConstructor(const ValueProgram& graph, const EvaluationPlan& 
   if (host.Contains(HostOperation::kConstructApply)) return {array, {}, ArrayArgumentForm::kHostConstructApply};
   if (CanRecompileArkConstructSpread(destination) && CanRecompileConstructSpread(evaluation, call, array))
     return {array, {}, ArrayArgumentForm::kArkConstructSpread};
-  if (destination == FamilySourceDestination::kCommonJs && host.Empty() &&
+  if (destination == FamilySourceDestination::kCommonJs && CommonJsConstructHosts(host) &&
       evaluation.call_spread_contract == SourceContract::kLanguageSourceV10 &&
       CanRecompileConstructSpread(evaluation, call, array))
     return {array, {}, ArrayArgumentForm::kCommonJsConstructSpread};
