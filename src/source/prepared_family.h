@@ -12,6 +12,17 @@
 #include "family_tree.h"
 
 namespace abcd::source {
+// Deferred class members were read with complete coverage for the class
+// write proof. Only their enclosing record can publish an already-marked
+// frame approximation. This never upgrades the physical frame proof.
+inline bool PublishDeferredClassFrame(const FunctionTree& tree, RecoveryMode enclosing) {
+  const auto& frame = tree.conditional_binding_join;
+  return enclosing == RecoveryMode::kAllowPartial && tree.home_object == HomeObjectBinding::kClass &&
+      IsMethodCallable(tree.callable) && tree.recovery_issues.empty() && !tree.close_frame_selection &&
+      frame && frame->method == tree.method && frame->approximation_at_join &&
+      frame->ordinary_frame_approximation == frame->join && !frame->frame_reads &&
+      frame->arrivals.empty() && !frame->terminal_scope_exit && !frame->preserve_ancestry;
+}
 // Caller-proven destination, not facts inferred from ABC or free-name spelling.
 // The enclosing generated code must already be strict. Non-simple signatures
 // cannot be made strict by inserting a directive into their function body.
@@ -141,7 +152,8 @@ class PreparedFamily {
   static std::variant<PreparedFamily, FamilyPrepareFailure> Finish(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const abc::MethodLookup&, FamilyPreparation, FamilyDestination, ClassCreator,
-      const CaptureStorage* creator_storage = nullptr, bool retire_inputs = false);
+      const CaptureStorage* creator_storage = nullptr, bool retire_inputs = false,
+      RecoveryMode enclosing = RecoveryMode::kCompleteOnly);
   [[nodiscard]] const ConstructedFamily& Family() const;
   [[nodiscard]] const RouteInputIdentity& Identity() const;
   [[nodiscard]] const ClassTreeContext* ClassContext() const;

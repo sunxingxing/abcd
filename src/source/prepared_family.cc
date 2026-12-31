@@ -253,7 +253,7 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     FamilyPreparation preparation, FamilyDestination destination, ClassCreator creator,
-    const CaptureStorage* creator_storage, bool retire_inputs) {
+    const CaptureStorage* creator_storage, bool retire_inputs, RecoveryMode enclosing) {
   try {
     Require(!preparation.requirements_only_, Error::kClassRequirements);
     auto& root = preparation.root_;
@@ -334,6 +334,8 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
         // A proved frame selection can survive family preparation. Record
         // publication still checks the original throw ports and marker placement.
         Require(recovery == RecoveryMode::kAllowPartial ||
+                    (member_index == family.root.value && destination.class_inner && external && family.writes &&
+                     PublishDeferredClassFrame(member.tree, enclosing)) ||
                     (member.tree.close_frame_selection && !frame->ordinary_frame_approximation),
                 Error::kSources);
       }
