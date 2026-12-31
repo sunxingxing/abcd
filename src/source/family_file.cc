@@ -434,6 +434,27 @@ class FamilyReader {
             BindCaptureCells(index_, parent.NormalCapture(), child_work, site, *binding);
       };
       auto captured = bind_captures();
+      // The child may precede a buffered literal in the current DFS. Resolve
+      // only the failed cell here. Discovery and later rebinding still check
+      // all object occurrences, including any methods and descriptors.
+      while (!parent.Phase() && !prepared_record_root && !parent.Normal().self_order) {
+        const auto* failure = std::get_if<CaptureCellFailure>(&captured);
+        const auto* rejected = failure ? std::get_if<CaptureFailure>(&failure->cause) : nullptr;
+        const auto* scope = rejected ? std::get_if<ScopeError>(&rejected->cause) : nullptr;
+        if (!scope || *scope != ScopeError::kInitialization || !rejected->occurrence ||
+            rejected->occurrence->requested == analysis::CaptureDomain::kDefined) break;
+        auto& normal = member.function.Normal();
+        const MethodConstants constants(file_, header_, index_, parent.Method());
+        const auto proof = ModuleCapturePrefix::ExtendData(normal.input, constants, site,
+            rejected->occurrence->cell, normal.module_capture_prefix, data_file_);
+        if (const auto* error = std::get_if<ModulePrefixError>(&proof)) {
+          if (*error == ModulePrefixError::kResourceLimit) Fail(Error::kResourceLimit);
+          if (*error == ModulePrefixError::kWorkLimit) Fail(Error::kWorkLimit);
+          Fail(*error == ModulePrefixError::kChanged ? abc::MetadataError::kFileChanged : abc::MetadataError::kRead);
+        }
+        if (!std::get<bool>(proof)) break;
+        captured = bind_captures();
+      }
       if (const auto* failure = std::get_if<CaptureCellFailure>(&captured);
           failure && class_mode_ == FamilyClassMode::kRetainRoot && IsModuleFamilyDestination(result_.destination) &&
           modules_ && !child.Phase() &&
@@ -1302,6 +1323,7 @@ class FamilyReader {
     stack_.push_back({id, method});active_.insert(method);
   }
   const corpus::AbcFile& file_;
+  ModuleCapturePrefix::DataFile data_file_{file_};
   const abc::Header& header_;
   const abc::MetadataIndex& index_;
   const abc::MethodLookup& lookup_;

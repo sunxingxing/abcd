@@ -10,6 +10,8 @@
 
 #include "abcd/abc/literal_array.h"
 #include "object_buffer.h"
+#include "module_capture_prefix.h"
+#include "scope_facts.h"
 #include "object_descriptor_file.h"
 #include "staged_literal_names.h"
 #include "abcd/analysis/value_simplify.h"
@@ -159,6 +161,85 @@ int main() {
   abc::MetadataIndex index;
   index.regions.push_back({200, 300, {}, {17, kPool}, {}, {}});
   const source::MethodConstants constants{file, header, index, {kMethod}};
+  source::ModuleCapturePrefix::DataFile source_file(file);
+  const auto input_identity = source::MakeRouteInputIdentity(
+      std::get<corpus::FileFingerprint>(file.Fingerprint()), header);
+  // Same method, file size and valid data literal at the same offset.
+  auto other_bytes = bytes;
+  other_bytes[kKey + 1] = 'n';
+  char other_path[] = "/tmp/abcd-object-other-XXXXXX";
+  const int other_fd = mkstemp(other_path);
+  test::Check(other_fd >= 0 && write(other_fd, other_bytes.data(), other_bytes.size()) ==
+      static_cast<ssize_t>(other_bytes.size()) && close(other_fd) == 0);
+  auto other_open = corpus::AbcFile::Open(other_path);
+  auto& other_file = *std::get<std::unique_ptr<corpus::AbcFile>>(other_open);
+  source::ModuleCapturePrefix::DataFile other_source(other_file);
+  const source::MethodConstants other_constants{other_file, header, index, {kMethod}};
+  // A fresh closure is captured before a data object is passed to an
+  // external function. Any closure-bearing payload invalidates the proof.
+  enum class Case { kData, kMethod, kAccessor, kClosure, kDuplicate, kForeign, kWrongMethod };
+  for (const auto kind : {Case::kData, Case::kMethod, Case::kAccessor, Case::kClosure,
+                          Case::kDuplicate, Case::kForeign, Case::kWrongMethod}) {
+    using O = abc::Opcode;
+    const auto op = [](O code) { return static_cast<std::uint8_t>(code); };
+    const auto slot = static_cast<std::uint8_t>(kind == Case::kMethod ? 2 :
+        kind == Case::kAccessor ? kAccessorSlot : 0);
+    std::vector<std::uint8_t> code{op(O::kNEWLEXENV_IMM8), 2,
+        op(O::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 0, 0, 0, op(O::kSTA_V8), 0,
+        op(O::kLDA_V8), std::uint8_t(kind == Case::kClosure ? 0 : 2), op(O::kSTA_V8), 4,
+        op(O::kJEQZ_IMM8), 7, op(O::kLDA_STR_ID16), 8, 0, op(O::kSTA_V8), 4, op(O::kLDA_V8), 4,
+        op(O::kSTLEXVAR_IMM4_IMM4), 16};
+    if (kind == Case::kDuplicate)
+      code.insert(code.end(), {op(O::kLDUNDEFINED), op(O::kSTLEXVAR_IMM4_IMM4), 16});
+    code.insert(code.end(), {op(O::kCREATEOBJECTWITHBUFFER_IMM8_ID16), 0, slot, 0, op(O::kSTA_V8), 1,
+        op(O::kLDA_V8), 2, op(O::kDEFINEPROPERTYBYNAME_IMM8_ID16_V8), 1, 10, 0, 1,
+        op(O::kLDLEXVAR_IMM4_IMM4), 16, op(O::kDEFINEPROPERTYBYNAME_IMM8_ID16_V8), 1, 8, 0,
+        std::uint8_t(kind == Case::kForeign ? 2 : 1),
+        op(O::kLDA_V8), 3, op(O::kCALLARG1_IMM8_V8), 2, 1,
+        op(O::kLDUNDEFINED), op(O::kSTLEXVAR_IMM4_IMM4), 0});
+    // Call the inner closure before initializing a slot of the same
+    // number. An outer prefix must never discharge this second environment.
+    code.insert(code.end(), {op(O::kNEWLEXENV_IMM8), 1, op(O::kDEFINEFUNC_IMM8_ID16_IMM8), 3, 0, 0, 0,
+        op(O::kCALLARG0_IMM8), 4, op(O::kLDUNDEFINED), op(O::kSTLEXVAR_IMM4_IMM4), 0,
+        op(O::kPOPLEXENV), op(O::kRETURNUNDEFINED)});
+    const auto body = test::Body(code);
+    const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2, 3, {}));
+    const auto input = std::get<source::FunctionInput>(source::FunctionInput::Build(input_identity,
+        {kMethod}, {100}, body, frame, source::InputCaptureMode::kConditional));
+    const analysis::CapturedSlot captured{{0}, {0}};
+    const auto check = [&](const source::ScopeFacts& scope) {
+      return std::holds_alternative<source::CaptureCell>(scope.Rebase({1}, captured, analysis::CaptureDomain::kLanguage));
+    };
+    test::Check(!check(source::ScopeFacts(input.Input(), input.Proof())));
+    auto target = constants;
+    if (kind == Case::kWrongMethod) ++target.method.value;
+    std::optional<source::ModuleCapturePrefix> prefix;
+    if (kind == Case::kData) {
+      test::Check(!std::get<bool>(source::ModuleCapturePrefix::ExtendData(
+          input, other_constants, {1}, captured, prefix, other_source)));
+      test::Check(!std::get<bool>(source::ModuleCapturePrefix::ExtendData(
+          input, other_constants, {1}, captured, prefix, source_file)));
+      test::Check(!prefix);
+    }
+    const auto proven = source::ModuleCapturePrefix::ExtendData(input, target, {1}, captured, prefix, source_file);
+    test::Check(std::get<bool>(proven) == (kind == Case::kData));
+    test::Check(prefix.has_value() == (kind == Case::kData));
+    if (prefix) {
+      const source::ScopeFacts scope(input.Input(), input.Proof(), prefix->For(input));
+      test::Check(check(scope));
+      const analysis::InstructionId nested{static_cast<std::uint32_t>(input.Input().instructions.size() - 6)};
+      test::Check(std::holds_alternative<analysis::FunctionCreation>(input.Input().instructions[nested.value].operation));
+      test::Check(std::holds_alternative<source::ScopeError>(scope.Rebase(nested, captured, analysis::CaptureDomain::kLanguage)));
+      std::optional<source::ModuleCapturePrefix> inner;
+      test::Check(!std::get<bool>(source::ModuleCapturePrefix::ExtendData(
+          input, target, nested, captured, inner, source_file)));
+      test::Check(!inner);
+      test::Check(std::holds_alternative<source::ScopeError>(
+          scope.Rebase({1}, captured, analysis::CaptureDomain::kDefined)));
+      test::Check(!std::get<bool>(source::ModuleCapturePrefix::ExtendData(input, target, {1}, captured, prefix, source_file)));
+    }
+  }
+  test::Check(unlink(other_path) == 0);
   const auto member_graph = [&](std::uint32_t slot, unsigned installations,
                                 bool wrong_key, bool escape,
                                 bool aliases = false) {
