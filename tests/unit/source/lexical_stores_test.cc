@@ -9,7 +9,7 @@
 namespace {
 using namespace abcd;
 using namespace abcd::source;
-void Run(abc::ProfileId profile, bool captured, std::size_t count) {
+void Run(abc::ProfileId profile, bool captured, std::size_t count, bool dead = false) {
   const auto op = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
   constexpr std::uint8_t kFirstCell = 0, kCellCount = 1, kParameter = 0;
   std::vector<std::uint8_t> bytes;
@@ -17,6 +17,10 @@ void Run(abc::ProfileId profile, bool captured, std::size_t count) {
   bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kParameter});
   for (std::size_t i = 0; i < count; ++i)
     bytes.insert(bytes.end(), {op(abc::Opcode::kSTLEXVAR_IMM4_IMM4), kFirstCell});
+  if (dead) {
+    bytes.insert(bytes.end(), {op(abc::Opcode::kJMP_IMM8), 4,
+                               op(abc::Opcode::kSTLEXVAR_IMM4_IMM4), kFirstCell});
+  }
   bytes.push_back(op(abc::Opcode::kRETURNUNDEFINED));
   const auto body = test::Body(bytes);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 2, {false, false, false, false}));
@@ -47,9 +51,24 @@ void Run(abc::ProfileId profile, bool captured, std::size_t count) {
   const auto checked = std::get<LexicalStores>(verify());
   test::Check(checked.stores == count && checked.captured == (captured ? count : 0) && !checked.signature);
 
-  test::Check(std::holds_alternative<LexicalStores>(verify()));
-
-
+  if (dead) {
+    const auto site = values.graph.input.sites.size() - 2;
+    const auto id = *values.graph.input.sites[site];
+    auto& operation = values.graph.ops[id.value];
+    auto& origin = values.graph.origins[operation.origin.value];
+    const auto reject = [&] {
+      test::Check(std::get<LexicalStoreFailure>(verify()).kind == LexicalStoreError::kStore);
+    };
+    ++origin.pc.value;
+    reject();
+    --origin.pc.value;
+    operation.life = analysis::ValueLife::kLive;
+    reject();
+    operation.life = analysis::ValueLife::kRemoved;
+    flow.expressions[id.value] = ExprId{0};
+    reject();
+    flow.expressions[id.value].reset();
+  }
   test::Check(std::holds_alternative<LexicalStores>(verify()));
 
   ++tree.value_revision.value;
@@ -213,7 +232,10 @@ int main() {
   using namespace abcd;
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
                             abc::ProfileId::kDynamic1301})
-    for (const bool captured : {false, true}) Run(profile, captured, 1);
+    for (const bool captured : {false, true}) {
+      Run(profile, captured, 1);
+      Run(profile, captured, 1, true);
+    }
   for (const std::size_t count : {200, 201, 400, 800})
     for (const bool captured : {false, true}) Run(abc::ProfileId::kDynamic1301, captured, count);
   for (const std::size_t count : {1, 200, 201, 400, 800})
