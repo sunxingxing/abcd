@@ -635,6 +635,19 @@ if(ABCD_BUILD_TOOLS)
   if(TARGET wsl_es2abc)
     add_dependencies(abc_structure wsl_es2abc)
   endif()
+  if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+    find_program(ABCD_NATIVE_CLANG NAMES clang)
+    find_program(ABCD_NATIVE_LLD NAMES ld.lld)
+    if(ABCD_NATIVE_CLANG AND ABCD_NATIVE_LLD)
+      foreach(suite terminal_import indirect_load)
+        add_executable(native_${suite}_test tests/native/${suite}_test.cc)
+        target_link_libraries(native_${suite}_test PRIVATE cli_test_fixture abcd_json)
+        add_dependencies(native_${suite}_test abc_structure)
+        add_test(NAME native_${suite}_test COMMAND native_${suite}_test
+          $<TARGET_FILE:abc_structure> ${ABCD_NATIVE_CLANG} ${ABCD_NATIVE_LLD})
+      endforeach()
+    endif()
+  endif()
   if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
     foreach(suite tail_arguments call_transfer call_frame call_targets call_traps call_relocations
                   call_entries call_windows call_dynamic_entries call_dynamic_images call_relocatable_execution
@@ -5891,16 +5904,6 @@ if(BUILD_TESTING)
     target_link_libraries(record_pipeline_test PRIVATE Threads::Threads)
     add_test(NAME record_pipeline_test COMMAND record_pipeline_test)
     set_tests_properties(record_pipeline_test PROPERTIES TIMEOUT 20)
-    find_program(ABCD_NATIVE_CLANG NAMES clang)
-    find_program(ABCD_NATIVE_LLD NAMES ld.lld)
-    if(ABCD_NATIVE_CLANG AND ABCD_NATIVE_LLD AND NOT CMAKE_CROSSCOMPILING)
-      add_test(NAME native_indirect_load_test COMMAND ${Python3_EXECUTABLE}
-        -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/indirect_load.py
-        $<TARGET_FILE:abc_structure> ${ABCD_NATIVE_CLANG} ${ABCD_NATIVE_LLD})
-      add_test(NAME native_terminal_import_test COMMAND ${Python3_EXECUTABLE}
-        -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/terminal_import.py
-        $<TARGET_FILE:abc_structure> ${ABCD_NATIVE_CLANG} ${ABCD_NATIVE_LLD})
-    endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
       add_test(NAME native_arm64_coverage_test COMMAND ${Python3_EXECUTABLE}
         -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/arm64_coverage_test.py)
