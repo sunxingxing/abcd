@@ -92,6 +92,7 @@ class FamilyReader {
     common_js_carry_ = classes == FamilyClassMode::kRetainDescendants &&
         lexical_bindings == LexicalBindingMode::kStrict &&
         CommonJsCarryRoot(owner, modules_, file_, entry.owner_offset);
+    if (destination == FamilySourceDestination::kCommonJs && common_js_carry_) result_.destination = destination;
     if (IsModuleFamilyDestination(destination) &&
         identity_.contract == SourceContract::kLanguageSourceV10 && modules_ &&
         modules_->ForOwner(file_, entry.owner_offset))

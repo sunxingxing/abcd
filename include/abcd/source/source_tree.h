@@ -244,7 +244,7 @@ struct CallExpr {
 };
 // A private complete array can supply native arguments without invoking its
 // iterator. Keep its original creation/initializer origins as one owned child.
-enum class ArrayArgumentForm : std::uint8_t { kExpand, kHostConstructApply, kArkConstructSpread };
+enum class ArrayArgumentForm : std::uint8_t { kExpand, kHostConstructApply, kArkConstructSpread, kCommonJsConstructSpread };
 struct ArrayArguments {
   ExprId array;
   ArrayArgumentForm form = ArrayArgumentForm::kExpand;

@@ -53,11 +53,11 @@ struct Sample {
   std::vector<std::u16string> names{u"length"};
   ExpressionConstants Constants() const { return {constants, names.size()}; }
 };
-Sample Make(unsigned count, bool copies=false, bool split=false, bool expose=false, bool late=false, bool construct=false) {
+Sample Make(unsigned count, bool copies=false, bool split=false, bool expose=false, bool late=false, bool construct=false, bool unknown=false) {
   Fixture f;
   f.graph.values.push_back({EntryDefinition{ParameterEntry{0}},ValueKinds::Language(),{}});
   ValueId callee{0};
-  if (construct) {
+  if (construct && !unknown) {
     f.Add(ValueFunctionCreation{CreationKind::kFunction,{0},0,HomeObjectInput::kCurrentFunction,0},true,{});
     callee=*f.graph.ops.back().result;f.graph.ops.back().normal=LanguageEffect::kAllocation;
   }
@@ -170,7 +170,58 @@ void ReceiverConstants() {
   plan.operations[0] = {EvaluationKind::kInline, UseId{2}, {}};
   Check(!classify());
 }
+void CommonJsConstructSpread() {
+  constexpr auto destination = FamilySourceDestination::kCommonJs;
+  constexpr auto contract = SourceContract::kLanguageSourceV10;
+  static_assert(!CanRecompileArkConstructSpread(destination));
+  auto sample = Make(1, false, false, false, false, true, true);
+  sample.names.push_back(u"input");
+  const auto build = [&](SourceContract version) {
+    return std::get<EvaluationPlan>(BuildEvaluationPlan(sample.graph, IncomingCells::kReject, {}, {}, {}, {},
+        ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {version, sample.Constants(), sample.names}));
+  };
+  const auto earlier = build(SourceContract::kLanguageSourceV9);
+  Check(std::get<CallPlanFailure>(BuildCallPlan(sample.graph, earlier, nullptr, {}, destination)) ==
+        CallPlanError::kConstructorIdentity);
+  const auto evaluation = build(contract);
+  Check(std::get<CallPlanFailure>(BuildCallPlan(sample.graph, evaluation)) == CallPlanError::kConstructorIdentity);
+  const auto form = [&](const CallPlan& plan) {
+    return std::get<ConstructCall>(plan.operations[sample.graph.ops.size() - 2]).form;
+  };
+  HostOperationSet host;
+  host.Add(HostOperation::kConstructApply);
+  Check(form(std::get<CallPlan>(BuildCallPlan(sample.graph, evaluation, nullptr, host, destination))) ==
+        ArrayArgumentForm::kHostConstructApply);
+  const auto plan = std::get<CallPlan>(BuildCallPlan(sample.graph, evaluation, nullptr, {}, destination));
+  Check(form(plan) == ArrayArgumentForm::kCommonJsConstructSpread);
+  Check(std::holds_alternative<CallPlanFailure>(VerifyCallPlan(sample.graph, evaluation, plan)));
+  Check(std::holds_alternative<CallPlanFailure>(VerifyCallPlan(sample.graph, evaluation, plan, nullptr, {},
+      FamilySourceDestination::kArkTsScript)));
+  auto constants = sample.Constants();
+  constants.destination = destination;
+  const auto control = std::get<ControlPlan>(BuildControlPlan(sample.graph));
+  FunctionSyntax syntax{};
+  syntax.callable = CallableKind::kFunction;
+  syntax.strictness = Strictness::kStrict;
+  syntax.identity.contract = contract;
+  syntax.names = sample.names;
+  syntax.parameters = {{NameId{1}, NameEvidence::kDebugRange}};
+  const auto built = BuildFunctionTree(sample.graph, control, evaluation, syntax, constants);
+  Check(std::holds_alternative<ConstructedFunction>(built));
+  const auto& tree = std::get<ConstructedFunction>(built).tree;
+  Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(
+      sample.graph, control, evaluation, tree, sample.Constants())));
+  std::ostringstream rejected, output;
+  Check(std::holds_alternative<TreePrintFailure>(PrintFunctionTree(tree, rejected)));
+  GlobalScope scope{};
+  scope.family_destination = destination;
+  const auto printed = std::get<PrintedFunction>(PrintFunctionTree(tree, output, &scope));
+  Check(printed.approximate && !printed.arkts && printed.host_operations.Empty());
+  Check(output.str().find("Proxy") != std::string::npos);
+  Check(output.str().find("new input(...input, 7)") != std::string::npos);
+}
 int main() {
+  CommonJsConstructSpread();
   ReceiverConstants();
   Constructors();
   for (const auto& entry : kSourceContracts) {

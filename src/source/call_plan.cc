@@ -528,7 +528,7 @@ std::optional<OpId> SpreadArray(const ValueProgram& graph, const EvaluationPlan&
   return result->op;
 }
 ConstructCall ApplyConstructor(const ValueProgram& graph, const EvaluationPlan& evaluation,
-    const ValueOp& call, OpId array, HostOperationSet host, bool ark_spread) {
+    const ValueOp& call, OpId array, HostOperationSet host, FamilySourceDestination destination) {
   const auto input = ResolveEvaluationOperand(evaluation, graph.uses[call.first_use.value].operand);
   const auto* value = std::get_if<ValueId>(&input);
   const auto* result = value && value->value < graph.values.size() ?
@@ -539,8 +539,12 @@ ConstructCall ApplyConstructor(const ValueProgram& graph, const EvaluationPlan& 
   if (result && result->op.value < graph.ops.size() &&
       DirectFunctionObject(graph.ops[result->op.value].operation).has_value()) return {array, result->op};
   if (host.Contains(HostOperation::kConstructApply)) return {array, {}, ArrayArgumentForm::kHostConstructApply};
-  if (ark_spread && CanRecompileConstructSpread(evaluation, call, array))
+  if (CanRecompileArkConstructSpread(destination) && CanRecompileConstructSpread(evaluation, call, array))
     return {array, {}, ArrayArgumentForm::kArkConstructSpread};
+  if (destination == FamilySourceDestination::kCommonJs && host.Empty() &&
+      evaluation.call_spread_contract == SourceContract::kLanguageSourceV10 &&
+      CanRecompileConstructSpread(evaluation, call, array))
+    return {array, {}, ArrayArgumentForm::kCommonJsConstructSpread};
   CallPlanFailure failure{Error::kConstructorIdentity};
   if (call.origin.value < graph.origins.size()) {
     const auto& site = graph.origins[call.origin.value];
@@ -575,11 +579,11 @@ void CheckExplicitReceiverOperands(const ValueProgram& graph, const ValueOp& op,
 }
 std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const ValueProgram& graph,
     const EvaluationPlan& evaluation, const CallPlan& plan, EvaluationFlow flow,
-    const ForOfEvaluationInput* iteration, HostOperationSet host, bool ark_spread,
+    const ForOfEvaluationInput* iteration, HostOperationSet host, FamilySourceDestination destination,
     std::span<CallBinding> alternatives = {});
 std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram& graph,
     const EvaluationPlan& evaluation, EvaluationFlow flow,
-    const ForOfEvaluationInput* iteration, HostOperationSet host, bool ark_spread) {
+    const ForOfEvaluationInput* iteration, HostOperationSet host, FamilySourceDestination destination) {
   try {
     CheckEvaluation(graph, evaluation, flow, iteration);
     CallPlan plan{graph.revision, graph.cfg_revision, {}};
@@ -595,7 +599,7 @@ std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram&
       }
       if (analysis::IsValueOperation<ValueConstructApply>(op.operation)) {
         const auto array = ApplyArray(graph, evaluation, op, array_uses);
-        plan.operations[i] = ApplyConstructor(graph, evaluation, op, array, host, ark_spread);
+        plan.operations[i] = ApplyConstructor(graph, evaluation, op, array, host, destination);
         continue;
       }
       const auto* invoke = std::get_if<ValueInvoke>(&op.operation);
@@ -631,7 +635,7 @@ std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram&
     }
     // Independent checking below validates the proposed property/receiver
     // association, including the suppressed raw receiver occurrence.
-    const auto verified = VerifyCalls(graph, evaluation, plan, flow, iteration, host, ark_spread, plan.operations);
+    const auto verified = VerifyCalls(graph, evaluation, plan, flow, iteration, host, destination, plan.operations);
     if (const auto* error = std::get_if<CallPlanFailure>(&verified)) return *error;
     return plan;
   } catch (const CallPlanFailure& failure) { return failure;
@@ -642,7 +646,7 @@ std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram&
 
 std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValueProgram& graph,
     const EvaluationPlan& evaluation, const CallPlan& plan, EvaluationFlow flow,
-    const ForOfEvaluationInput* iteration, HostOperationSet host, bool ark_spread, std::span<CallBinding> alternatives) {
+    const ForOfEvaluationInput* iteration, HostOperationSet host, FamilySourceDestination destination, std::span<CallBinding> alternatives) {
   try {
     Require(plan.revision == graph.revision && plan.cfg_revision == graph.cfg_revision, Error::kRevision);
     Require(plan.operations.size() == graph.ops.size(), Error::kBinding);
@@ -681,7 +685,7 @@ std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValuePr
         if (analysis::IsValueOperation<ValueConstructApply>(op.operation)) {
           const auto array = ApplyArray(graph, evaluation, op, array_uses);
           Require(construct->array == array, Error::kArrayArguments);
-          Require(*construct == ApplyConstructor(graph, evaluation, op, array, host, ark_spread), Error::kConstructorIdentity);
+          Require(*construct == ApplyConstructor(graph, evaluation, op, array, host, destination), Error::kConstructorIdentity);
         } else Require(*construct == ConstructCall{}, Error::kBinding);
         continue;
       }
@@ -788,19 +792,19 @@ std::variant<CallArgumentUses, CallPlanError> IndexCallArgumentUses(
   } catch (const std::length_error&) { return CallPlanError::kResourceLimit; }
 }
 std::variant<CallPlan, CallPlanFailure> BuildCallPlan(const analysis::ValueProgram& graph,
-    const EvaluationPlan& evaluation, const ForOfEvaluationInput* iteration, HostOperationSet host, bool ark_spread) {
-  return BuildCalls(graph, evaluation, EvaluationFlow::kNormal, iteration, host, ark_spread);
+    const EvaluationPlan& evaluation, const ForOfEvaluationInput* iteration, HostOperationSet host, FamilySourceDestination destination) {
+  return BuildCalls(graph, evaluation, EvaluationFlow::kNormal, iteration, host, destination);
 }
 std::variant<std::uint64_t, CallPlanFailure> VerifyCallPlan(const analysis::ValueProgram& graph,
-    const EvaluationPlan& evaluation, const CallPlan& plan, const ForOfEvaluationInput* iteration, HostOperationSet host, bool ark_spread) {
-  return VerifyCalls(graph, evaluation, plan, EvaluationFlow::kNormal, iteration, host, ark_spread);
+    const EvaluationPlan& evaluation, const CallPlan& plan, const ForOfEvaluationInput* iteration, HostOperationSet host, FamilySourceDestination destination) {
+  return VerifyCalls(graph, evaluation, plan, EvaluationFlow::kNormal, iteration, host, destination);
 }
 std::variant<CallPlan, CallPlanFailure> BuildPhasedCallPlan(const analysis::ValueProgram& graph,
-    const EvaluationPlan& evaluation, const ForOfEvaluationInput* iteration, HostOperationSet host, bool ark_spread) {
-  return BuildCalls(graph, evaluation, EvaluationFlow::kPhased, iteration, host, ark_spread);
+    const EvaluationPlan& evaluation, const ForOfEvaluationInput* iteration, HostOperationSet host, FamilySourceDestination destination) {
+  return BuildCalls(graph, evaluation, EvaluationFlow::kPhased, iteration, host, destination);
 }
 std::variant<std::uint64_t, CallPlanFailure> VerifyPhasedCallPlan(const analysis::ValueProgram& graph,
-    const EvaluationPlan& evaluation, const CallPlan& plan, const ForOfEvaluationInput* iteration, HostOperationSet host, bool ark_spread) {
-  return VerifyCalls(graph, evaluation, plan, EvaluationFlow::kPhased, iteration, host, ark_spread);
+    const EvaluationPlan& evaluation, const CallPlan& plan, const ForOfEvaluationInput* iteration, HostOperationSet host, FamilySourceDestination destination) {
+  return VerifyCalls(graph, evaluation, plan, EvaluationFlow::kPhased, iteration, host, destination);
 }
 }  // namespace abcd::source

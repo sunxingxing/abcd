@@ -92,13 +92,15 @@ RecordSourceResult BuildCommonJsTree(
         identity, entry, method.offset, *frame, RecordEntryKind::kCommonJs});
     const ModuleOwnerId owner{record.offset.value};
     auto globals = RecordHostScope(host);
+    if (!host && mode == RecordSourceMode::kVerified && identity.contract == SourceContract::kLanguageSourceV10)
+      globals.family_destination = FamilySourceDestination::kCommonJs;
     globals.enclosing_bindings = kHostBindings;
     globals.record_context = &context;
     const auto build = [&] {
       auto read = ReadFunctionFamily(file, header, index, lookup, roles, *functions,
           entry, identity, &context, &root, owner,
           FamilyClassMode::kRetainDescendants, nullptr, {}, nullptr, classes, nullptr,
-          ClassRootBinding::kBind, FamilySourceDestination::kUnspecified, SelectIteratorSurface(&globals));
+          ClassRootBinding::kBind, globals.family_destination, SelectIteratorSurface(&globals));
       if (const auto* error = std::get_if<FamilyFileFailure>(&read))
         throw RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
       auto family = std::get<FileFamily>(std::move(read));
@@ -138,8 +140,6 @@ RecordSourceResult BuildCommonJsTree(
     for (auto& member : tree.members) member.sources.reset();
     std::ostringstream output;
     output << kPrefix;
-    if (!host && mode == RecordSourceMode::kVerified && identity.contract == SourceContract::kLanguageSourceV10)
-      globals.family_destination = FamilySourceDestination::kCommonJs;
     auto result = PrintFamilyDraft(tree, output, &globals, FamilyPositionRetention::kWhilePrinting);
     if (const auto* error = std::get_if<TreePrintFailure>(&result)) throw *error;
     const auto& printed = std::get<PrintedFamilyDraft>(result);
