@@ -171,8 +171,38 @@ void EntryOperands() {
       SymbolExpr{*tree.self}) == TreeSemanticError::kOperand);
 }
 
+void CommonJsGenerator() {
+  auto tree = Tree();
+  tree.identity.contract = SourceContract::kLanguageSourceV10;
+  tree.callable = CallableKind::kGenerator;
+  const auto& root = std::get<BlockStmt>(tree.statements[tree.body.value].statement);
+  const auto id = tree.children[root.first_child + 1];
+  auto& loop = std::get<ForOfStmt>(tree.statements[id.value].statement);
+  loop.lowering = ForOfLowering::kArkInlineClose;
+  const auto& body = std::get<BlockStmt>(tree.statements[loop.body.value].statement);
+  auto& action = std::get<ExpressionStmt>(tree.statements[tree.children[body.first_child].value].statement);
+  const ExprId yielded{static_cast<std::uint32_t>(tree.expressions.size())};
+  tree.expressions.push_back({YieldExpr{action.expression}, {0}});
+  action.expression = yielded;
+  const auto print = [&](FamilySourceDestination destination, bool approximate) {
+    GlobalScope scope{};
+    scope.family_destination = destination;
+    std::ostringstream output;
+    const auto result = PrintFunctionTree(tree, output, &scope);
+    const auto* member = std::get_if<PrintedFunction>(&result);
+    Check(member && member->approximate == approximate && member->arkts != approximate);
+    Check((output.str().find("APPROXIMATE") != std::string::npos) == approximate);
+    Check(output.str().find("yield ") != std::string::npos);
+    Check(output.str().find(" of ") != std::string::npos);
+  };
+  print(FamilySourceDestination::kCommonJs, true);
+  print(FamilySourceDestination::kUnspecified, false);
+  tree.identity.contract = SourceContract::kLanguageSourceV9;
+  print(FamilySourceDestination::kCommonJs, false);
+}
 }
 int main(int argc,char** argv) {
+  CommonJsGenerator();
   EntryOperands();
   const auto tree=Tree(); Labelled(); Labelled(true);
   auto missing=tree;

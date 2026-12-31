@@ -24,7 +24,7 @@ enum class SourceContract : std::uint8_t {
 // A checked script owner may use the pinned compiler for native constructs.
 // Module-family proofs and native module syntax still require a module owner.
 enum class FamilySourceDestination : std::uint8_t {
-  kUnspecified, kJavaScriptModule, kArkTsModule, kArkTsScript
+  kUnspecified, kJavaScriptModule, kArkTsModule, kArkTsScript, kCommonJs
 };
 constexpr bool IsModuleFamilyDestination(FamilySourceDestination destination) {
   return destination == FamilySourceDestination::kJavaScriptModule ||

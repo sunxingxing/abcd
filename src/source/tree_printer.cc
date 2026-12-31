@@ -5069,7 +5069,17 @@ class TreePrinter {
   }
   void StatementNode(ForOfStmt node, Statement at) {
     if (node.binding != ForOfBinding::kAssignment) throw Error::kUnsupportedContext;
-    if (node.lowering == ForOfLowering::kArkInlineClose) Result().arkts = true;
+    if (node.lowering == ForOfLowering::kArkInlineClose) {
+      // Synchronous for-of is valid JavaScript. A generator resumed with
+      // return can observe different close timing from the inline guard.
+      // Record that approximation without clearing any other ArkTS needs.
+      if (scope_ && scope_->family_destination == FamilySourceDestination::kCommonJs &&
+          Tree().identity.contract == SourceContract::kLanguageSourceV10 &&
+          Tree().callable == CallableKind::kGenerator && node.mode == analysis::IteratorMode::kSync) {
+        Append("/* APPROXIMATE: generator return may close the iterator at a different time. */ ");
+        Result().approximate = true;
+      } else Result().arkts = true;
+    }
     if (node.label && !Variables().readable.statements[at.id.value].omit_label) { Label(*node.label); Append(": "); }
     Append(node.mode == analysis::IteratorMode::kAsync ? "for await (" : "for (");
     // ECMA-262 ForInOfStatement forbids the unparenthesized identifier async
