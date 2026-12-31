@@ -33,6 +33,13 @@ struct LanePermutation {
   }
 };
 
+// Both the effect projection and the executable backend use the memory
+// element size, even when register lanes are wider.
+constexpr ir::MemorySequence PredicatedVectorSequence(unsigned memory_bits) {
+  if (!memory_bits || memory_bits % 8) return {};
+  return ir::MemorySequence::Predicated(memory_bits / 8);
+}
+
 enum class StructureLayout : std::uint8_t {
   kNone,
   kContiguous,

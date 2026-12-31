@@ -519,6 +519,12 @@ bool CheckNative() {
   return !native::ProjectEffects(op).Observable() && ir::Effects{}.Observable();
 }
 constexpr bool CheckRuntimeMemorySequence() {
+  const auto masked = ir::MemorySequence::Predicated(2);
+  const auto last = masked.ActiveLane(7, 8, true);
+  if (!last || last->offset != 14 || last->bytes != 2 || masked.ActiveLane(0, 8, false) ||
+      masked.ActiveLane(8, 8, true) || masked.ActiveLane(1, UINT32_MAX, true) ||
+      masked.BindCount(8) || masked.At(0) || masked.Bytes() ||
+      ir::MemorySequence::Runtime(2).ActiveLane(0, 8, true)) return false;
   // A step width alone is not a byte extent or a valid fault ordinal.
   const auto variable = ir::MemorySequence::Runtime(4);
   if (variable.Bytes() || variable.At(0) || variable.BindCount(0) ||

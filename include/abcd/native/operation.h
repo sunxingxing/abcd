@@ -89,6 +89,9 @@ enum class Op {
   kScalablePredicateUnpack,
   kLoadScalablePredicate,
   kStoreScalablePredicate,
+  kScalableBroadcast,
+  kLoadScalableVector,
+  kStoreScalableVector,
   kSetPointerModifierMode,
   kSystemRead,
   kSystemWrite,
@@ -335,7 +338,8 @@ enum class RegisterView : std::uint8_t {
   kVectorLow,
   kVectorHigh,
   kVectorFull,
-  kScalablePredicate
+  kScalablePredicate,
+  kScalableVector
 };
 using ir::IntegerRelation;
 enum class Shift { kLeft, kRight, kArithmetic, kRotate };
@@ -441,13 +445,16 @@ struct Operation {
   constexpr bool ScalablePredicateMemory() const {
     return op == Op::kLoadScalablePredicate || op == Op::kStoreScalablePredicate;
   }
+  constexpr bool ScalableVectorMemory() const {
+    return op == Op::kLoadScalableVector || op == Op::kStoreScalableVector;
+  }
   constexpr bool ScalableWhile() const {
     return op == Op::kScalableWhileLess || op == Op::kScalableWhileLessEqual;
   }
   constexpr bool ReadsScalableLength() const {
     return op == Op::kScalableElementCount || op == Op::kScalableLengthAdd ||
            op == Op::kScalablePredicateInit || ScalableWhile() || ReadsScalablePredicates() ||
-           ScalablePredicateMemory();
+           ScalablePredicateMemory() || ScalableVectorMemory() || op == Op::kScalableBroadcast;
   }
   constexpr bool Prefetch() const {
     return op == Op::kPrefetch || op == Op::kRangePrefetch;
@@ -546,7 +553,7 @@ struct Operation {
     effect.atomic_transfer = AtomicBlock();
     effect.atomic_update = op == Op::kAtomic;
     effect.conditional =
-        ConditionalStore() || effect.write_check != ir::WriteCheck::kNone ||
+        ConditionalStore() || ScalableVectorMemory() || effect.write_check != ir::WriteCheck::kNone ||
         (effect.atomic_update && memory.action == AtomicAction::kCompareExchange);
     return effect;
   }
@@ -577,7 +584,8 @@ struct Operation {
   constexpr bool ReadsMemory() const {
     if (Bulk()) return bulk.Copies();
     return op == Op::kLoad || op == Op::kAtomic || op == Op::kRelativeLoad ||
-           TagLoad() || op == Op::kAtomicBlockLoad || op == Op::kLoadScalablePredicate;
+           TagLoad() || op == Op::kAtomicBlockLoad || op == Op::kLoadScalablePredicate ||
+           op == Op::kLoadScalableVector;
   }
   // Consecutive system-register pairs and encoded memory pairs share
   // destination invalidation, but only the latter have memory footprints.
@@ -587,12 +595,13 @@ struct Operation {
   unsigned SecondResult() const {
     return op == Op::kSystemReadPair ? dst + 1 : memory.second;
   }
-  // The fixed-width GPR and V projections do not own scalable predicates.
+  // Z writes include the fixed V alias. Predicate writes have no such alias.
   bool HasFixedDataResult() const {
     return data_view != RegisterView::kScalablePredicate && !NoDataResult();
   }
   bool NoDataResult() const {
     return op == Op::kScalablePredicateTest || op == Op::kStoreScalablePredicate ||
+           op == Op::kStoreScalableVector ||
            op == Op::kSystemWrite || op == Op::kSystemWritePair || op == Op::kSystemInstruction ||
            op == Op::kSystemInstructionPair || op == Op::kWriteProcessorState ||
            op == Op::kStore || op == Op::kGuardedStore || TagStore() || BlockStore() ||
@@ -603,7 +612,8 @@ struct Operation {
   }
   constexpr bool WritesMemory() const {
     return op == Op::kStore || op == Op::kGuardedStore || op == Op::kAtomic ||
-           Bulk() || TagStore() || BlockStore() || op == Op::kStoreScalablePredicate;
+           Bulk() || TagStore() || BlockStore() || op == Op::kStoreScalablePredicate ||
+           op == Op::kStoreScalableVector;
   }
   constexpr bool AccessesMemory() const { return ReadsMemory() || WritesMemory(); }
   bool OrdinaryAccessAttributes() const {
@@ -852,11 +862,12 @@ struct Operation {
   }
   // A possible access is usable for exclusion only, never initialization.
   std::optional<ir::MemoryRange> RuntimeAccessEnvelope() const {
-    if (!ScalablePredicateMemory() || memory.stack ||
+    if ((!ScalablePredicateMemory() && !ScalableVectorMemory()) || memory.stack ||
         memory.mode != AddressMode::kRuntimeScaled || !PlainTransferAttributes()) return {};
     return std::bit_cast<ScaledByteLimits>(value).Envelope(displacement);
   }
   ir::MemorySequence TransferSequence() const {
+    if (ScalableVectorMemory()) return PredicatedVectorSequence(memory.bits);
     if (ScalablePredicateMemory()) return kScalablePredicateMemorySequence;
     if (!AccessesMemory() || Bulk() || DynamicTagBlock()) return {};
     if (AtomicBlock()) return {1, register_count * (memory.bits / 8u)};

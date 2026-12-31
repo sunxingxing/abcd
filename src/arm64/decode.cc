@@ -1226,6 +1226,37 @@ native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
     op.upper_half = (w & (1u << 10)) != 0;
     return op;
   }
+  // DUP (scalar). Register 31 denotes SP, including the WSP view.
+  if ((w & 0xff3ffc00) == 0x05203800) {
+    if (!features.scalable_vectors) return native::Failure::Disabled(pc, "requires_sve");
+    Operation op{Op::kScalableBroadcast, 0, w & 31, (w >> 5) & 31};
+    op.data_view = native::RegisterView::kScalableVector;
+    op.element_bits = 8u << ((w >> 22) & 3);
+    op.left_stack = op.left == kRegisters.zero;
+    return op;
+  }
+  // SVE LD1/ST1 (scalar plus immediate, one Z register). For zero
+  // extension and truncation the memory width never exceeds the lane.
+  // The other dtype values include signed loads and different operations.
+  constexpr unsigned contiguous_mask = 0xfe10e000;
+  constexpr unsigned load_vector = 0xa400a000, store_vector = 0xe400e000;
+  if (const auto form = w & contiguous_mask; form == load_vector || form == store_vector) {
+    const unsigned memory = (w >> 23) & 3, lane = (w >> 21) & 3;
+    if (memory > lane) return fail("unknown_encoding");
+    if (!features.scalable_vectors) return native::Failure::Disabled(pc, "requires_sve");
+    Operation op{form == load_vector ? Op::kLoadScalableVector : Op::kStoreScalableVector,
+                 0, w & 31, (w >> 5) & 31, (w >> 10) & 7};
+    op.data_view = native::RegisterView::kScalableVector;
+    op.element_bits = 8u << lane;
+    op.memory.bits = 8u << memory;
+    op.memory.stack = op.left == kRegisters.zero;
+    op.memory.mode = native::AddressMode::kRuntimeScaled;
+    op.displacement = SignedField((w >> 16) & 15, 4);
+    const auto divisor = 8u << (lane - memory);
+    op.value = std::bit_cast<std::uint64_t>(native::ScaledByteLimits{
+        kMinScalableVectorBits / divisor, kMaxScalableVectorBits / divisor});
+    return op;
+  }
   // Non-streaming SVE predicate memory: signed imm9 is in predicate bytes.
   constexpr unsigned predicate_memory_mask = 0xffc0e010;
   constexpr unsigned load_predicate = 0x85800000, store_predicate = 0xe5800000;

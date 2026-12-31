@@ -5217,6 +5217,26 @@ native::Result Render(const native::StructuredFunction& function) {
       emit("  }\n");
       continue;
     }
+    if (o.op == Op::kScalableBroadcast) {
+      const auto input = o.left_stack ? string("s.sp") :
+          plan.stateful.Reads(i, o.left) ? EntryValue(plan, o.left, o.element_bits == 64 ? 64 : 32)
+                                        : Reg(o.left, 64);
+      emit("  {\n    const auto vector_bits = s.sve_vector_bits();\n"
+           "    abcd::arm64::BroadcastScalable(s, vector_bits, " + to_string(o.dst) + ", " +
+           to_string(o.element_bits) + ", " + input + ");\n  }\n");
+      continue;
+    }
+    if (o.ScalableVectorMemory()) {
+      const string action = o.ReadsMemory() ? "LoadScalableVector" : "StoreScalableVector";
+      const auto base = o.memory.stack ? string("s.sp")
+                       : plan.stateful.Reads(i, o.left) ? EntryValue(plan, o.left, 64) : Reg(o.left, 64);
+      emit("  {\n    const auto vector_bits = s.sve_vector_bits();\n"
+           "    abcd::arm64::" + action + "(s, vector_bits, " + to_string(o.dst) + ", " +
+           to_string(o.right) + ", " + to_string(o.element_bits) + ", " + to_string(o.memory.bits) +
+           ", " + base + ", " + to_string(o.displacement) + (o.memory.stack ? ", true" : ", false") +
+           (order == artifact::ByteOrder::kBig ? ", true" : ", false") + ");\n  }\n");
+      continue;
+    }
     if (o.ScalablePredicateMemory()) {
       const string action = o.ReadsMemory() ? "LoadScalablePredicate" : "StoreScalablePredicate";
       const auto base = o.memory.stack ? string("s.sp")

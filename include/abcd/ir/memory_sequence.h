@@ -16,6 +16,17 @@ struct MemorySequence {
   unsigned count = 0;
   unsigned step_bytes = 0;
   bool count_is_runtime = false;
+  // Each lane keeps its own address even when earlier lanes are inactive.
+  bool predicated = false;
+
+  static constexpr MemorySequence Predicated(unsigned step_bytes) {
+    return {0, step_bytes, true, true};
+  }
+  constexpr std::optional<MemoryStep> ActiveLane(unsigned lane, unsigned lanes, bool active) const {
+    if (!predicated || !active || lane >= lanes || !step_bytes ||
+        lanes > std::numeric_limits<unsigned>::max() / step_bytes) return {};
+    return MemoryStep{lane * step_bytes, step_bytes};
+  }
 
   static constexpr MemorySequence Runtime(unsigned step_bytes) {
     return {0, step_bytes, true};
@@ -24,7 +35,7 @@ struct MemorySequence {
   // Bind only to a count observed for this execution, not an estimated
   // extent from another site. The static descriptor remains unchanged.
   constexpr std::optional<MemorySequence> BindCount(unsigned observed) const {
-    if (!count_is_runtime) return {};
+    if (!count_is_runtime || predicated) return {};
     const MemorySequence bound{observed, step_bytes};
     if (!bound.Bytes()) return {};
     return bound;

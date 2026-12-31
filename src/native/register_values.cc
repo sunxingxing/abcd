@@ -6567,6 +6567,11 @@ std::optional<ScalarReads> DescribeScalarReads(const Operation& op,
   if (op.op == Op::kScalableElementCount || op.op == Op::kScalablePredicateInit ||
       op.ReadsScalablePredicates())
     return ScalarReads{};
+  if (op.op == Op::kScalableBroadcast && !op.left_stack) {
+    if (op.left >= roles.size || op.left >= 32 || op.left == roles.zero) return {};
+    const auto input = std::uint32_t{1} << op.left;
+    return ScalarReads{input, false, op.element_bits == 64 ? input : 0u};
+  }
   if (op.op == Op::kScalableLengthAdd && !op.left_stack && !op.destination_stack) {
     if (op.left == roles.zero) return ScalarReads{};
     if (op.left >= roles.size || op.left >= 32) return {};

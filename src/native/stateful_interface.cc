@@ -472,8 +472,8 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, ControlLayout& layout,
       }
       state.local_flags = false;
       effect = true;
-    } else if (op.ScalablePredicateMemory()) {
-      // Predicate bytes are transferred through the state adapter. Only
+    } else if (op.ScalablePredicateMemory() || op.ScalableVectorMemory()) {
+      // Scalable registers are transferred through the state adapter. Only
       // the base is a scalar input. Do not project a fixed-width field.
       if (op.memory.stack || op.left >= roles.size || op.left == roles.zero ||
           op.memory.mode != AddressMode::kRuntimeScaled) return "opaque_memory";
