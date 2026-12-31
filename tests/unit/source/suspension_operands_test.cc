@@ -1,7 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
-#include "../../../src/source/class_key_operands.h"
+#include "../../../src/source/phase_corridor.h"
 #include "../../../src/source/phase_evaluation.h"
 #include "../../../src/source/class_key_operands.h"
 #include "analysis/ssa_fixture.h"
@@ -13,7 +13,9 @@ using namespace abcd::analysis;
 using namespace abcd::source;
 enum class Boundary { kShared, kEffect, kHandler, kMultiple, kAfterEffect, kAwaitMultiple,
                       kPhiInput, kPhiEffect, kPhiHandler, kPhiMultiple, kCatchCopies, kUniformCopies };
-std::uint64_t Run(unsigned splits, bool yield, Boundary boundary, bool consumer_event) {
+enum class Lookup { kRead, kCall, kChangedSnapshot };
+std::uint64_t Run(unsigned splits, bool yield, Boundary boundary, bool consumer_event,
+                  Lookup lookup = Lookup::kRead) {
   ValueProgram graph; EvaluationPlan plan; plan.flow = EvaluationFlow::kPhased;
   graph.values.push_back({EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}});
   const auto block = [&](std::optional<OpId> operation) {
@@ -43,11 +45,24 @@ std::uint64_t Run(unsigned splits, bool yield, Boundary boundary, bool consumer_
     plan.operations.push_back({EvaluationKind::kRoot,{},{}});block(id);return id;
   };
   const auto read = add(ValueNamedRead{{0}},OperandRole::kBase,ValueId{0},true);
+  auto operand = read;
+  if (lookup != Lookup::kRead) {
+    operand = add(ValueInvoke{InvokeReceiver::kExplicit, 0}, OperandRole::kCallee,
+        *graph.ops[read.value].result, true);
+    const UseId receiver{static_cast<std::uint32_t>(graph.uses.size())};
+    auto& base = graph.values[0];
+    graph.uses.push_back({operand, OperandRole::kReceiver, ReadPurpose::kOperand,
+        ValueId{0}, {}, {}, {}, {}});
+    graph.uses.back().next = base.first_use;
+    graph.uses[base.first_use->value].previous = receiver;
+    base.first_use = receiver;
+    ++graph.ops[operand.value].use_count;
+  }
   for(unsigned i=0;i<splits;++i)block({});
   if(boundary==Boundary::kEffect || boundary==Boundary::kPhiEffect)
     add(ValueNamedRead{{1}},OperandRole::kBase,ValueId{0},true);
   const auto suspension=add(yield ? ValueOperation{ValueYield{}} : ValueOperation{ValueAwait{}},
-      OperandRole::kInput,*graph.ops[read.value].result,true);
+      OperandRole::kInput,*graph.ops[operand.value].result,true);
   if(boundary==Boundary::kHandler || boundary==Boundary::kPhiHandler)
     graph.exceptional_exits.back().handler=ValueHandler{{},{1}};
   for(unsigned i=0;i<splits;++i)block({});
@@ -81,12 +96,16 @@ std::uint64_t Run(unsigned splits, bool yield, Boundary boundary, bool consumer_
     if (boundary == Boundary::kUniformCopies) plan.exception_stage_domain = ExceptionStageDomain::kUniform;
     for (const auto& exit : graph.exceptional_exits) {
       const auto copy = static_cast<std::uint32_t>(plan.phis->copies.size());
-      plan.phis->copies.push_back({{0}, SpecialValue::kFalse});
+      plan.phis->copies.push_back({{0}, lookup == Lookup::kChangedSnapshot && exit.op == read ? SpecialValue::kTrue : SpecialValue::kFalse});
       plan.phis->projection.push_back(PhiCopyUse::kRetained);
       plan.phis->bundles.push_back({IncomingKey{MethodEntryKey{}}, copy, 1, {}, {}});
       plan.exceptions->placements.push_back(ThrowCopies{{}, exit.op, {}});
       plan.exceptions->staging.push_back(CatchSlotId{0});
     }
+  }
+  if (lookup != Lookup::kRead) {
+    PhaseCorridors corridors(graph, plan);
+    return corridors.FuseSemantics(operand, suspension, graph.ops[suspension.value].first_use).has_value();
   }
   const auto built=BuildPhaseExpressions(graph, plan, ClassKeyOperands(graph, plan));
   test::Check(std::holds_alternative<PhaseEvaluationCost>(built));
@@ -137,6 +156,9 @@ std::uint64_t Run(unsigned splits, bool yield, Boundary boundary, bool consumer_
 }
 }
 int main() {
+  test::Check(Run(0, false, Boundary::kShared, true, Lookup::kCall));
+  test::Check(Run(0, false, Boundary::kUniformCopies, true, Lookup::kCall));
+  test::Check(!Run(0, false, Boundary::kUniformCopies, true, Lookup::kChangedSnapshot));
   AwaitRegion region{};
   region.continuation = {23};
   const auto copied = [&] {
