@@ -577,16 +577,8 @@ class TreeBuilder {
     if(iteration_) {
       CompactTreeStorage();
       auto assembly = AssemblyFacts(true);
-      TreeLocation location;
-      auto checked = VerifyExceptionTreeFlow(graph_, *exceptions_, evaluation_, tree_, TreeControlCheck::kReuseInBuild, &location, nullptr, nullptr, &assembly);
-      iteration_.reset();
+      flow_ = CheckDraftFlow(assembly);
       enumeration_.reset();
-      if(const auto* e=std::get_if<TreeFlowError>(&checked)) {
-        if(*e==TreeFlowError::kResourceLimit)throw Error::kResourceLimit;
-        if(*e==TreeFlowError::kWorkLimit)throw Error::kWorkLimit;
-        WitnessScope witness(*this,TreeObligation::kFlow,location);Fail(Error::kSemantics,*e,TreeObligation::kFlow);
-      }
-      flow_=std::get<TreeFlow>(std::move(checked));
 
       return FinishFunction();
     }
@@ -705,6 +697,23 @@ class TreeBuilder {
     }
     return false;
   }
+  // Preserve the same orphan evidence as the final semantic check. The caller
+  // can then request an independently verified iterator layout.
+  TreeFlow CheckDraftFlow(TreeAssemblyFacts& assembly) {
+    TreeLocation location;
+    TreeCensusFailure census;
+    auto checked = VerifyExceptionTreeFlow(graph_, *exceptions_, evaluation_, tree_,
+        TreeControlCheck::kReuseInBuild, &location, &census, nullptr, &assembly);
+    iteration_.reset();
+    if (const auto* error = std::get_if<TreeFlowError>(&checked)) {
+      if (*error == TreeFlowError::kWorkLimit) throw Error::kWorkLimit;
+      if (*error == TreeFlowError::kResourceLimit) throw Error::kResourceLimit;
+      WitnessScope witness(*this, TreeObligation::kFlow, location);
+      if (census.kind != TreeCensusError::kNone) witness_.census = census;
+      Fail(Error::kSemantics, *error, TreeObligation::kFlow);
+    }
+    return std::get<TreeFlow>(std::move(checked));
+  }
   bool RecoverCompletions() {
     WitnessScope witness(*this, TreeObligation::kCompletion, {});
     if (!exceptions_) return false;
@@ -722,15 +731,7 @@ class TreeBuilder {
     // does not return that view.
     auto assembly = TreeAssemblyFacts{graph_, control_, evaluation_, exceptions_, logicals_,
         iteration_ ? &*iteration_ : nullptr, nullptr, &plan};
-    auto checked = VerifyExceptionTreeFlow(graph_, *exceptions_, evaluation_, tree_, TreeControlCheck::kReuseInBuild, nullptr, nullptr, nullptr, &assembly);
-    iteration_.reset();
-    auto* flow = std::get_if<TreeFlow>(&checked);
-    if (!flow) {
-      const auto error = std::get<TreeFlowError>(checked);
-      if (error == TreeFlowError::kWorkLimit) throw Error::kWorkLimit;
-      if (error == TreeFlowError::kResourceLimit) throw Error::kResourceLimit;
-      Fail(Error::kSemantics, error, TreeObligation::kFlow);
-    }
+    std::optional<TreeFlow> flow{CheckDraftFlow(assembly)};
 
     const bool notified = flow->for_of && !plan.retained_returns.empty() &&
         std::ranges::all_of(plan.retained_returns, [&](const auto& route) {
@@ -746,7 +747,7 @@ class TreeBuilder {
       // The AST edit leaves the graph, protocol plan and original edges in
       // place. Lend the same checked iterator view to inverse verification.
       iteration_.emplace(std::move(flow->for_of->view));
-      checked = TreeFlowError::kControl;
+      flow.reset();
     }
     // Completion projection introduces block exits and can move existing loop
     // transfers. Reassign labels from actual syntax ancestry before verification.
