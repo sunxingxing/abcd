@@ -1017,7 +1017,8 @@ std::optional<ForOfEvaluationInput> PhasedBody::ForOfInput() const {
 PhasedParameterSource PhasedBody::ParameterSource() const {
   return {storage_->identity, storage_->target, storage_->callable, storage_->graph, storage_->Input(),
       storage_->regions, Cells(), &ExceptionControlPlan(),
-      storage_->protocols ? &*storage_->protocols : nullptr, storage_->signature_invocation_end};
+      storage_->protocols ? &*storage_->protocols : nullptr, storage_->signature_invocation_end,
+      storage_->aliases ? &*storage_->aliases : nullptr};
 }
 PhasedParameterPrelude::PhasedParameterPrelude(std::unique_ptr<const PhasedBody::Storage> storage,
     const abc::MethodBody& body, PhasedParameterCertificate certificate)
@@ -1027,7 +1028,8 @@ PhasedParameterPrelude::~PhasedParameterPrelude() = default;
 PhasedParameterSource PhasedParameterPrelude::Source() const {
   return {storage_->identity, storage_->target, storage_->callable, storage_->graph, storage_->Input(),
       storage_->regions, storage_->cells ? &*storage_->cells : nullptr,
-      nullptr, nullptr, storage_->signature_invocation_end};
+      nullptr, nullptr, storage_->signature_invocation_end,
+      storage_->aliases ? &*storage_->aliases : nullptr};
 }
 bool PhasedParameterPrelude::Matches(const abc::MethodBody& body, const abc::FrameLayout& frame) const {
   const auto same = [](auto input, const auto& owned) {
@@ -2052,7 +2054,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         if (std::ranges::none_of(imported.graph.ops, frame_syntax)) {
           const auto source = PhasedParameterSource{context.Identity(), context.Target(),
               context.Callable(), imported.graph, input, regions, cells ? &*cells : nullptr,
-              nullptr, nullptr, signature.generator_creation};
+              nullptr, nullptr, signature.generator_creation, aliases ? &*aliases : nullptr};
           auto proposed = ProvePhasedParameterDefaults(source, body, frame, context.Length());
           if (auto* proof = std::get_if<PhasedParameterCertificate>(&proposed); proof && !proof->defaults.empty()) {
             // This is a parameter input only. The residual must build and

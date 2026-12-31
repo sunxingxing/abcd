@@ -19,7 +19,8 @@ inline bool SupportedParameterInitializer(const FunctionTree& tree,
        std::holds_alternative<EmptyArrayExpr>(expression))) return true;
   const auto* captured = std::get_if<SymbolExpr>(&expression);
   return captured && captured->symbol.value < tree.symbols.size() &&
-      tree.symbols[captured->symbol.value].kind == BindingKind::kCapture;
+      (tree.symbols[captured->symbol.value].kind == BindingKind::kCapture ||
+       (tree.phased_defaults && tree.symbols[captured->symbol.value].kind == BindingKind::kModule));
 }
 }  // namespace abcd::source
 #endif
