@@ -3660,7 +3660,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     const RegisterProjection& flow;
     std::span<const ScalarBinding> bindings;
     unsigned zero_register;
-    const RegisterValues* pointer_reads = nullptr;
+    const RegisterValues* base_query = nullptr;
     auto size() const { return info.size(); }
     ir::PhiRow Row(Id id) const {
       const auto site = info[id].first;
@@ -3677,9 +3677,16 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const auto& value = info[source];
       if (!value.count && value.first < bindings.size()) {
         const auto& binding = bindings[value.first];
-        if (pointer_reads && (value.auxiliary_response ||
-            (binding.destination == source &&
-             pointer_reads->PlainPointerRead(*flow.graph[value.first].operation)))) return {source};
+        if (base_query) {
+          if (value.auxiliary_response) return {source};
+          if (binding.destination == source) {
+            const auto& op = *flow.graph[value.first].operation;
+            if (base_query->PlainPointerRead(op) ||
+                (op.op == Op::kRelativeAddress && op.symbolic_pc && op.bits == 64 && op.distance < 64) ||
+                (op.op == Op::kConstant && !op.symbolic_pc && op.GeneralData() && op.bits == 64))
+              return {source};
+          }
+        }
         if (binding.call_result_bits == 64 && binding.destination == source &&
             flow.graph[value.first].operation->op == Op::kCall) return {source};
       }
@@ -3704,10 +3711,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (id) info[id].entry_phi = true;
     }
     if (origins && layout && !layout->reading_calls.empty()) {
-      // Loads and auxiliary observations are terminals only for this
-      // query. Keep their SCC results separate from call snapshots.
+      // Address producers and auxiliary observations are terminals only
+      // for this query. Keep their SCC results separate from call snapshots.
       auto bases = sealed;
-      bases.pointer_reads = this;
+      bases.base_query = this;
       std::optional<graph::PhiOriginSearch<EntryOrigins>> search;
       using Source = artifact::ReadingCall::BaseSource;
       for (std::size_t i = 0; i < layout->reading_calls.size(); ++i) {
@@ -3732,10 +3739,16 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         } else if (value.first < plan.size() && value.first != site) {
           const auto& producer = flow_.graph[value.first];
           const auto offset = producer.Word(value.first) * 4;
-          if (producer.operation->op == Op::kCall)
+          const auto& op = *producer.operation;
+          if (op.op == Op::kCall)
             origins->target_bases.emplace_back(i, Source{offset, Source::Kind::kNormalResponse,
                 value.auxiliary_response.value_or(layout->reading_register)});
-          else
+          else if (op.op == Op::kRelativeAddress)
+            origins->target_bases.emplace_back(i, Source{offset, Source::Kind::kPcRelative, 0,
+                static_cast<std::uint8_t>(op.distance), static_cast<std::uint64_t>(op.displacement)});
+          else if (op.op == Op::kConstant)
+            origins->target_bases.emplace_back(i, Source{offset, Source::Kind::kConstant, 0, 0, op.value});
+          else if (op.op == Op::kLoad)
             origins->target_bases.emplace_back(i, Source{offset, Source::Kind::kLoad});
         }
       }

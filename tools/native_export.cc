@@ -67,6 +67,20 @@ std::string LoadAddressText(const Json& load) {
   return text + "]";
 }
 
+Json DescribePcBase(std::size_t offset, unsigned shift, std::uint64_t value) {
+  return {{"pc_offset", offset}, {"alignment", std::uint64_t{1} << shift},
+          {"addend", std::bit_cast<std::int64_t>(value)}};
+}
+
+std::string PcBaseText(const Json& base) {
+  const auto pc = "pc(+" + base.at("pc_offset").dump() + ")";
+  const auto& alignment = base.at("alignment");
+  auto text = alignment == 1 ? pc : "align_down(" + pc + ", " + alignment.dump() + ")";
+  const auto delta = base.at("addend").get<std::int64_t>();
+  if (delta) text += (delta > 0 ? " + " : " ") + std::to_string(delta);
+  return text;
+}
+
 // Describe the operands at the original load, without rereading memory
 // or implying the observed index domain covers an array of that length.
 void DescribeLoad(Json& origin, std::string& header, const artifact::TargetLoad& load) {
@@ -75,12 +89,8 @@ void DescribeLoad(Json& origin, std::string& header, const artifact::TargetLoad&
     auto& operand = origin[load.index_width ? "table_base" : "address_base"];
     header += ", reg" + std::to_string(load.base) + " = ";
     if (base.pc_offset) {
-      const auto alignment = std::uint64_t{1} << base.alignment_shift;
-      const auto delta = std::bit_cast<std::int64_t>(base.value);
-      operand = {{"pc_offset", *base.pc_offset}, {"alignment", alignment}, {"addend", delta}};
-      const auto pc = "pc(+" + std::to_string(*base.pc_offset) + ")";
-      header += alignment == 1 ? pc : "align_down(" + pc + ", " + std::to_string(alignment) + ")";
-      if (delta) header += (delta > 0 ? " + " : " ") + std::to_string(delta);
+      operand = DescribePcBase(*base.pc_offset, base.alignment_shift, base.value);
+      header += PcBaseText(operand);
     } else {
       operand = {{"absolute", base.value}};
       header += std::to_string(base.value);
@@ -1325,6 +1335,9 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
         out << ", base from ";
         if (base->at("kind") == "entry") out << "entry reg" << base->at("register");
         else if (base->at("kind") == "load") out << "load at +" << base->at("byte_offset");
+        else if (base->at("kind") == "pc_relative") out << PcBaseText(*base);
+        else if (base->at("kind") == "constant")
+          out << "constant " << base->at("absolute") << " at +" << base->at("byte_offset");
         else out << "reg" << base->at("register") << " after normal response at +" << base->at("byte_offset");
       }
       if (!state.empty()) out << (named || load != edge.end() ? "; " : " // ")
@@ -2193,6 +2206,13 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 using Kind = artifact::ReadingCall::BaseSource::Kind;
                 auto& source = edge["target_base_source"];
                 switch (base->kind) {
+                  case Kind::kPcRelative:
+                    source = DescribePcBase(base->offset, base->alignment_shift, base->value);
+                    source["kind"] = "pc_relative";
+                    break;
+                  case Kind::kConstant:
+                    source = {{"kind", "constant"}, {"byte_offset", base->offset}, {"absolute", base->value}};
+                    break;
                   case Kind::kEntry:
                     source = {{"kind", "entry"}, {"register", base->reg}};
                     break;

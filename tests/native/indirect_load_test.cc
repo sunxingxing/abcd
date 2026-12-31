@@ -167,6 +167,20 @@ void BaseSource(const string& cli, const string& clang, const string& linker,
 
 int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
+  for (auto setup : {"adr x8, .+32; ", "adr x3, .+32; mov x8,x3; mov x3,x1; ",
+                     "adr x3, .+32; mov x8,x3; cbz x2,1f; mov x8,x3; 1: "})
+    BaseSource(argv[1], argv[2], argv[3], setup,
+               {{"kind", "pc_relative"}, {"pc_offset", 0}, {"alignment", 1}, {"addend", 32}},
+               "pc(+0) + 32");
+  BaseSource(argv[1], argv[2], argv[3], "blr x1; adrp x8, -4096; ",
+             {{"kind", "pc_relative"}, {"pc_offset", 4}, {"alignment", 4096}, {"addend", -4096}},
+             "align_down(pc(+4), 4096) -4096");
+  BaseSource(argv[1], argv[2], argv[3], "mov x8,#0x4000; ",
+             {{"kind", "constant"}, {"byte_offset", 0}, {"absolute", 16384}}, "constant 16384 at +0");
+  for (auto setup : {"adr x8, .+32; cbz x2,1f; adr x8, .+32; 1: ",
+                     "adr x8, .+32; blr x1; ", "adr x3, .+32; mov w8,w3; ",
+                     "mov x8,#0x4000; cbz x2,1f; mov x8,#0x4000; 1: "})
+    BaseSource(argv[1], argv[2], argv[3], setup, nullptr);
   for (auto setup : {"ldr x8,[x0]; ", "ldr x4,[x0]; mov x8,x4; mov x4,x1; ",
                      "ldr x4,[x0]; mov x8,x4; cbz x2,1f; mov x8,x4; 1: ",
                      "ldr x8,[x0]; 1: subs x2,x2,#1; b.ne 1b; "})
