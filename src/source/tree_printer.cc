@@ -2196,7 +2196,8 @@ class TreePrinter {
       Push(ExpressionOperand{node.constructor, {ExpressionGrammar::kAssignmentValue}});
       return;
     }
-    if (array && array->form == ArrayArgumentForm::kArkConstructSpread) {
+    const bool projected = array && array->form == ArrayArgumentForm::kCommonJsConstructSpread;
+    if (projected || (array && array->form == ArrayArgumentForm::kArkConstructSpread)) {
       const auto& elements = std::get<ArrayExpr>(Tree().expressions[array->array.value].expression).elements;
       const auto slots = std::span(Tree().arguments).subspan(elements.first, elements.count);
       const bool spread = std::ranges::any_of(slots, [&](ExprId id) {
@@ -2204,7 +2205,13 @@ class TreePrinter {
             std::get<ArrayElement>(Tree().expressions[id.value].expression).element);
       });
       if (!spread) throw Error::kUnsupportedContext;
-      Result().arkts = true;
+      if (projected) {
+        if (!scope_ || scope_->family_destination != FamilySourceDestination::kCommonJs ||
+            Tree().identity.contract != SourceContract::kLanguageSourceV10 || scope_->construct_apply_binding)
+          throw Error::kUnsupportedContext;
+        Append("/* APPROXIMATE: JavaScript new may skip the construct trap of a Proxy with a non-constructible target. */ ");
+        Result().approximate = true;
+      } else Result().arkts = true;
     }
     Append("new ");
     Push(std::string_view(")"));

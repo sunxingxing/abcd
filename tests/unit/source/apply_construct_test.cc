@@ -273,8 +273,8 @@ void Run(abc::ProfileId profile, bool wide, bool phased, std::uint32_t count,
   const auto planned = phased ? BuildPhasedCallPlan(graph, evaluation, nullptr, host)
                               : BuildCallPlan(graph, evaluation, nullptr, host);
   const auto ark = [&] {
-    return phased ? BuildPhasedCallPlan(graph, evaluation, nullptr, {}, true) :
-        BuildCallPlan(graph, evaluation, nullptr, {}, true);
+    return phased ? BuildPhasedCallPlan(graph, evaluation, nullptr, {}, FamilySourceDestination::kArkTsScript) :
+        BuildCallPlan(graph, evaluation, nullptr, {}, FamilySourceDestination::kArkTsScript);
   };
   if (form == Form::kShared || form == Form::kParameter || form == Form::kObject) {
     test::Check(std::get<CallPlanFailure>(planned) == CallPlanError::kArrayArguments);

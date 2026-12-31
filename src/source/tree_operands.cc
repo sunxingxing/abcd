@@ -1382,9 +1382,10 @@ class OperandCheck {
           const auto* array_arguments = std::get_if<ArrayArguments>(&construct.arguments);
           const bool hosted = array_arguments && array_arguments->form == ArrayArgumentForm::kHostConstructApply;
           const bool ark_spread = array_arguments && array_arguments->form == ArrayArgumentForm::kArkConstructSpread;
+          const bool projected = array_arguments && array_arguments->form == ArrayArgumentForm::kCommonJsConstructSpread;
           if (hosted) {
             RequireMeaning(constants_.host_operations.Contains(HostOperation::kConstructApply), Error::kOperand);
-          } else if (!ark_spread) {
+          } else if (!ark_spread && !projected) {
             const auto callee = ResolveEvaluationOperand(evaluation_, input(0));
             const auto* callee_value = std::get_if<analysis::ValueId>(&callee);
             RequireMeaning(callee_value && callee_value->value < graph_.values.size(), Error::kOperand);
@@ -1405,6 +1406,13 @@ class OperandCheck {
               placement.consumer == analysis::UseId{op.first_use.value + 1};
           if (hosted) {
             RequireMeaning(inline_array || (placement.kind == EvaluationKind::kRoot && placement.temporary), Error::kOperand);
+            InputAt(1, array_arguments->array);
+            return;
+          }
+          if (projected) {
+            RequireMeaning(constants_.destination == FamilySourceDestination::kCommonJs &&
+                tree_.identity.contract == SourceContract::kLanguageSourceV10 && constants_.host_operations.Empty() &&
+                CanRecompileConstructSpread(evaluation_, op, result->op), Error::kOperand);
             InputAt(1, array_arguments->array);
             return;
           }

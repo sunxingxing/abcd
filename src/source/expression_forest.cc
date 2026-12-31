@@ -133,10 +133,9 @@ class ForestBuilder {
     const auto carried_properties = CarriedStoreCount();
     Require(evaluation_.receiver_guards.size() == constants_.receiver_guards.size() &&
         std::equal(evaluation_.receiver_guards.begin(), evaluation_.receiver_guards.end(), constants_.receiver_guards.begin()), Error::kOwnership);
-    const auto ark_spread = CanRecompileArkConstructSpread(constants_.destination);
     auto calls = forest_.bindings.flow == EvaluationFlow::kNormal
-        ? BuildCallPlan(graph_, evaluation_, iteration_input_, constants_.host_operations, ark_spread)
-        : BuildPhasedCallPlan(graph_, evaluation_, iteration_input_, constants_.host_operations, ark_spread);
+        ? BuildCallPlan(graph_, evaluation_, iteration_input_, constants_.host_operations, constants_.destination)
+        : BuildPhasedCallPlan(graph_, evaluation_, iteration_input_, constants_.host_operations, constants_.destination);
     auto* call_plan = std::get_if<CallPlan>(&calls);
     if (!call_plan) {
       const auto error = std::get<CallPlanFailure>(calls);
