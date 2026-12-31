@@ -2959,7 +2959,7 @@ class OperandSelections {
   struct CompletedCall { OpId call; WorkBlockId commit; EvaluationKind placement; };
   struct EagerSuffix {
     OpId producer;
-    UseId input;
+    UseId input, ordered;
     OpId consumer;
     bool reference_argument;
     std::size_t events = 0;
@@ -3001,22 +3001,39 @@ class OperandSelections {
       first = end;
     }
     if (boundaries.empty()) return;
+    const auto boundary_for = [&](OpId consumer, UseId input) -> const Boundary* {
+      const auto at = std::lower_bound(boundaries.begin(), boundaries.end(), consumer,
+          [&](const Boundary& item, OpId wanted) { return item.consumer < wanted; });
+      return at != boundaries.end() && at->consumer == consumer && input > at->input ? &*at : nullptr;
+    };
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
       const OpId id{static_cast<std::uint32_t>(i)};
-      const auto observed = SavedUse(id, false);
+      const bool guarded = GuardedInput(plan_, id) && plan_.exception_stage_domain == ExceptionStageDomain::kUniform;
+      const auto observed = SavedUse(id, guarded);
       if (!observed) continue;
       const auto input = *observed;
       const auto& occurrence = graph_.uses[input.value];
       const auto* consumer = std::get_if<OpId>(&occurrence.owner);
       if (!consumer) continue;
-      const auto boundary = std::lower_bound(boundaries.begin(), boundaries.end(), *consumer,
-          [&](const Boundary& item, OpId wanted) { return item.consumer < wanted; });
-      if (boundary == boundaries.end() || boundary->consumer != *consumer || input <= boundary->input) continue;
       const auto& owner = graph_.ops[consumer->value];
+      const auto* boundary = boundary_for(*consumer, input);
+      auto ordered = input;
+      if (!boundary && guarded && std::holds_alternative<ValueNamedRead>(owner.operation)) {
+        // In (test ? a : b) == capture.key the getter already occupies
+        // the later operand. Keep the checked capture at its sole use in
+        // the getter, while ordering both original sites at that operand.
+        const auto place = BeforeLogicalFusion(graph_, plan_, consumer->value);
+        if (place.kind != EvaluationKind::kInline || !place.consumer) continue;
+        const auto* outer = std::get_if<OpId>(&graph_.uses[place.consumer->value].owner);
+        if (!outer) continue;
+        ordered = *place.consumer;
+        boundary = boundary_for(*outer, ordered);
+        if (!boundary || boundary->reference_argument) continue;
+      } else if (!boundary || (guarded && !SavedUse(id, false))) continue;
       const auto shape = DescribeEvaluation(owner.operation);
       if (!shape || shape->inputs != InputEvaluation::kEager || shape->NeedsSnapshot(plan_, *consumer, occurrence.role) ||
           PredicateSnapshot(graph_, owner, occurrence.operand) || !corridors_.FuseSemantics(id, *consumer, input)) continue;
-      eager_suffixes_.push_back({id, input, *consumer, boundary->reference_argument});
+      eager_suffixes_.push_back({id, input, ordered, boundary->consumer, boundary->reference_argument});
     }
     if (eager_suffixes_.empty()) return;
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
@@ -4069,8 +4086,8 @@ class OperandSelections {
         const auto root = roots_[site.value];
         if (!eager_suffixes_.empty()) {
           const auto* suffix = Suffix(root);
-          if (suffix && suffix->consumer == consumer && suffix->input > last) {
-            if ((pending_argument && pending_argument != root) || !follows(suffix->input))
+          if (suffix && suffix->consumer == consumer && suffix->ordered > last) {
+            if ((pending_argument && pending_argument != root) || !follows(suffix->ordered))
               return Refuse(consumer, CallRouteGate::kLaterEvent, id);
             if (EvaluationMayThrow(graph_, plan_, id) && !(suffix->reference_argument
                 ? corridors_.PreservesCatchAt(id, dispatch) : corridors_.SameCatch(id, dispatch)))

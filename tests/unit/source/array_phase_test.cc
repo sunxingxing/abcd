@@ -23,7 +23,11 @@ template<class T, class... V> T Take(std::variant<V...> result, const char* stag
 enum class CatchSelection { kNone, kUniform, kChanged, kBeforeSpread, kAfterSpread,
                             kSavedPredicate, kSavedPredicateChanged, kPattern,
                             kModuleCall, kModuleChanged, kFallback, kFallbackChanged,
-                            kGuard, kGuardChanged, kNested, kNestedPublished, kReceiver, kOtherReceiver };
+                            kGuard, kGuardChanged, kGuardCompare, kGuardCompareChanged,
+                            kNested, kNestedPublished, kReceiver, kOtherReceiver };
+bool GuardCompare(CatchSelection mode) {
+  return mode == CatchSelection::kGuardCompare || mode == CatchSelection::kGuardCompareChanged;
+}
 bool ModuleCall(CatchSelection mode) {
   return mode == CatchSelection::kModuleCall || mode == CatchSelection::kModuleChanged;
 }
@@ -34,7 +38,7 @@ bool Nested(CatchSelection mode) {
   return mode == CatchSelection::kNested || mode == CatchSelection::kNestedPublished;
 }
 bool Guarded(CatchSelection mode) {
-  return mode == CatchSelection::kGuard || mode == CatchSelection::kGuardChanged;
+  return GuardCompare(mode) || mode == CatchSelection::kGuard || mode == CatchSelection::kGuardChanged;
 }
 std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
   // The first call changes the value returned by the handler. All throws
@@ -48,7 +52,7 @@ std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
     bytes.insert(bytes.end(), args);
   };
   constexpr std::uint8_t array = 0, cursor = 1, saved = 2, predicate = 3;
-  const std::uint8_t source = Nested(mode) || ModuleCall(mode) ? 5 : 4;
+  const std::uint8_t source = Nested(mode) || ModuleCall(mode) || GuardCompare(mode) ? 5 : 4;
   const auto choose = [&](std::uint8_t test, std::uint8_t slot) {
     if (ModuleCall(mode)) {
       // [module(source(source ? source.read : undefined)).read || [], ...source]
@@ -97,6 +101,30 @@ std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
       return;
     }
 
+    if (GuardCompare(mode)) {
+      // The left operand chooses a getter before the right reads a guarded
+      // lexical. Both complete before the selected array value can run.
+      emit(Opcode::kLDA_V8, {source});
+      emit(Opcode::kISTRUE);
+      emit(Opcode::kJEQZ_IMM8, {10});
+      emit(Opcode::kLDA_V8, {source});
+      emit(Opcode::kLDOBJBYNAME_IMM8_ID16, {3, 0, 0});
+      emit(Opcode::kJMP_IMM8, {3});
+      emit(Opcode::kLDUNDEFINED);
+      emit(Opcode::kSTA_V8, {cursor});
+      emit(Opcode::kLDLEXVAR_IMM4_IMM4, {0});
+      emit(Opcode::kSTA_V8, {predicate});
+      emit(Opcode::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16, {0, 0});
+      emit(Opcode::kLDA_V8, {predicate});
+      emit(Opcode::kLDOBJBYNAME_IMM8_ID16, {4, 0, 0});
+      emit(Opcode::kEQ_IMM8_V8, {5, cursor});
+      emit(Opcode::kJEQZ_IMM8, {8});
+      emit(Opcode::kLDA_V8, {source});
+      emit(Opcode::kCALLARG0_IMM8, {6});
+      emit(Opcode::kJMP_IMM8, {3});
+      emit(Opcode::kLDUNDEFINED);
+      return;
+    }
     if (Guarded(mode)) {
       // Preserve both the guarded receiver and the result of capture.read()
       // in [capture.read() || [], ...source]. Changing the handler's saved
@@ -136,8 +164,29 @@ std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
     choose(source, 3);
     emit(Opcode::kSTA_V8, {predicate});
   }
+  if (GuardCompare(mode)) {
+    emit(Opcode::kLDA_V8, {source});
+    emit(Opcode::kLDOBJBYNAME_IMM8_ID16, {7, 0, 0});
+    emit(Opcode::kSTA_V8, {4});
+  }
   emit(Opcode::kCREATEEMPTYARRAY_IMM8, {0});
   emit(Opcode::kSTA_V8, {array});
+  if (GuardCompare(mode)) {
+    choose(source, 1);
+    emit(Opcode::kSTA_V8, {predicate});
+    if (mode == CatchSelection::kGuardCompareChanged) {
+      emit(Opcode::kLDAI_IMM32, {2, 0, 0, 0});
+      emit(Opcode::kSTA_V8, {saved});
+    }
+    emit(Opcode::kLDAI_IMM32, {0, 0, 0, 0});
+    emit(Opcode::kSTA_V8, {cursor});
+    emit(Opcode::kLDA_V8, {predicate});
+    emit(Opcode::kSTARRAYSPREAD_V8_V8, {array, cursor});
+    emit(Opcode::kLDA_V8, {4});
+    emit(Opcode::kAPPLY_IMM8_V8_V8, {8, source, array});
+    emit(Opcode::kRETURN);
+    return bytes;
+  }
   choose(retained ? predicate : source, 1);
   emit(Opcode::kSTOWNBYINDEX_IMM8_V8_IMM16, {2, array, 0, 0});
   if (mode == CatchSelection::kModuleChanged || mode == CatchSelection::kFallbackChanged || mode == CatchSelection::kChanged ||
@@ -260,7 +309,7 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   const bool selected = selection != CatchSelection::kNone;
   std::vector<PatternSite> sites;
   const bool pattern = selection == CatchSelection::kPattern;
-  const auto contract = pattern ? SourceContract::kLanguageSourceV10 : SourceContract::kLanguageSourceV1;
+  const auto contract = (pattern || GuardCompare(selection)) ? SourceContract::kLanguageSourceV10 : SourceContract::kLanguageSourceV1;
   auto bytes = pattern ? ProtectedPattern(sites) :
       selected ? SelectedArray(selection) : SpreadArray(rhs, staging, begin);
   const auto handler=static_cast<std::uint32_t>(bytes.size());
@@ -272,7 +321,7 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   abc::CatchHandler caught;caught.offset={handler};caught.length=bytes.size()-handler;
   body.tries.push_back(region);body.handlers.push_back(caught);
   const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(
-      (Nested(selection) || ModuleCall(selection)) ? 5 : staging || selected ? 4 : 2,1,{}));
+      (Nested(selection) || ModuleCall(selection) || GuardCompare(selection)) ? 5 : staging || selected ? 4 : 2,1,{}));
   const auto flow=Take<ExceptionFlow>(BuildExceptionFlow(body,abc::ProfileId::kDynamic1206,
       frame.registers, {}, nullptr, {}, sites), "flow");
 
@@ -326,6 +375,11 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
     test::Check(cause == ArrayInitializationError::kCatch || cause == ArrayInitializationError::kCatchStaging);
     return;
   }
+  if (selection == CatchSelection::kGuardCompareChanged) {
+    // The catch reads a different register value if spread throws.
+    test::Check(std::get<EvaluationFailure>(result).kind == EvaluationError::kCatchState);
+    return;
+  }
   if (selection == CatchSelection::kModuleChanged ||
       selection == CatchSelection::kFallbackChanged || selection == CatchSelection::kChanged ||
       selection == CatchSelection::kSavedPredicateChanged ||
@@ -355,7 +409,11 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
     test::Check(members == (selection == CatchSelection::kReceiver ? 2U : 1U));
     if (selection == CatchSelection::kOtherReceiver) return;
   }
-  if (Guarded(selection)) {
+  if (GuardCompare(selection)) {
+    test::Check(guards.reads.size() == 1 && evaluation.phase_selections.size() == 2);
+    const auto use = evaluation.phase_references.at(guards.reads.front().read.value);
+    test::Check(use && graph.uses[use->value].role == OperandRole::kBase);
+  } else if (Guarded(selection)) {
     test::Check(guards.reads.size() == 1 && evaluation.phase_selections.size() == 1);
     const auto& choice = evaluation.phase_selections.front();
     test::Check(choice.input && SelectedArrayInput(evaluation, *choice.input) == choice.value);
@@ -416,6 +474,8 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   test::Check(std::holds_alternative<TreeSemanticError>(VerifyExceptionTreeSemantics(graph,context,evaluation,changed,resolved)));
 }
 int main() {
+  Run(false, false, false, false, CatchSelection::kGuardCompare);
+  Run(false, false, false, false, CatchSelection::kGuardCompareChanged);
   Run(false, false, false, false, CatchSelection::kReceiver);
   Run(false, false, false, false, CatchSelection::kOtherReceiver);
   Run(false, false, false, false, CatchSelection::kModuleCall);
