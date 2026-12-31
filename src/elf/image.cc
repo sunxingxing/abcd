@@ -211,6 +211,9 @@ struct Parser {
   };
   std::vector<LifecycleArray> lifecycle_arrays{};
   std::vector<Slot> lifecycle_slots{};
+  using Resolver = artifact::ResolverReference;
+  std::vector<Resolver> resolvers{};
+  std::map<U64, U64> resolver_limits{};
 
   void RecordSlot(U64 at, Slot::Encoding encoding, U64 addend = 0) {
     if (at % 8) return;
@@ -688,24 +691,29 @@ struct Parser {
       const auto id = version(symbol) & mask;
       if (id > 1 && !exports.contains(id)) return false;
     }
+    // Relocation references are collected only after reading versions.
+    for (const auto& ref : resolvers) {
+      const auto id = version(std::get<artifact::VersionedSymbol>(ref.origin)) & mask;
+      if (id > 1 && !exports.contains(id)) return false;
+    }
     for (auto& symbol : module.undefined_symbols) {
       const auto id = version(symbol) & mask;
       if (id < 2) continue;
       const auto& item = imports.at(id);
       symbol.version = artifact::RequiredVersion{names + item.name, names + item.file, item.weak};
     }
-    for (const auto& symbol : dynamic_functions) {
+    auto describe = [&](artifact::VersionedSymbol& symbol) {
       const auto raw = version(symbol), id = raw & mask;
-      if (id > 1) {
-        symbol.owner->versions.push_back({symbol.index, symbol.name, exports.at(id),
-                                          bool(raw & 0x8000), symbol.weak});
-      } else if (raw == 0x8001) {
-        // The hidden bit also applies to VER_NDX_GLOBAL. The base
-        // definition at index one describes the file, never this name.
-        symbol.owner->versions.push_back({symbol.index, symbol.name, std::nullopt,
-                                          true, symbol.weak});
-      }
+      // The base definition at index one names the file, never this symbol.
+      if (id > 1) symbol.version = exports.at(id);
+      symbol.non_default = id && (raw & 0x8000);
+    };
+    for (const auto& symbol : dynamic_functions) {
+      artifact::VersionedSymbol item{symbol.index, symbol.name, {}, false, symbol.weak};
+      describe(item);
+      if (item.version || item.non_default) symbol.owner->versions.push_back(item);
     }
+    for (auto& ref : resolvers) describe(std::get<artifact::VersionedSymbol>(ref.origin));
     return true;
   }
 
@@ -970,6 +978,11 @@ struct Parser {
       const auto fixup = static_cast<DynamicFixup>(type);
       const auto index = info >> 32;
       if (!SupportedFixup(fixup, index) || !writable(at, FixupBytes(type))) return false;
+      if (fixup == DynamicFixup::kIndirectRelative && !sections.empty() && !(at % 8)) {
+        const auto entry = std::bit_cast<U64>(addend);
+        if (entry && !(entry % 4) && !Code(entry, 4).empty())
+          resolvers.push_back({{entry}, artifact::VirtualAddress{at}});
+      }
       if (!procedure && !lifecycle_arrays.empty() && fixup == DynamicFixup::kRelative)
         RecordSlot(at, Slot::Encoding::kRela, std::bit_cast<U64>(addend));
       if (detached_symbols.contains(index))
@@ -1127,6 +1140,10 @@ struct Parser {
           }
       std::erase_if(lifecycle_slots, [&](const Slot& slot) {
         return slot.encoding == Slot::Encoding::kRela && SlotCoverage(slot.location.value) != Coverage::kFull;
+      });
+      std::erase_if(resolvers, [&](const Resolver& ref) {
+        const auto* slot = std::get_if<artifact::VirtualAddress>(&ref.origin);
+        return slot ? SlotCoverage(slot->value) != Coverage::kFull : out.module->incomplete_versions;
       });
     }
     return true;
@@ -1439,6 +1456,21 @@ struct Parser {
       constexpr unsigned kVariantPcs = 0x80;  // AAELF64 STO_AARCH64_VARIANT_PCS
       if ((r.Get(p + 5, 1) & kVariantPcs) && value >= base)
         variant_pcs.insert(PcsKey(index, value));
+      // STT_GNU_IFUNC identifies a resolver, not an ordinary exported
+      // body. Never enter it into dynamic_functions or bind a PLT to it.
+      constexpr unsigned gnu_ifunc = 10;
+      const auto binding = info >> 4;
+      if (type == gnu_ifunc && dynamic && dynamic_header && !sections.empty() &&
+          (binding == 1 || binding == 2) && !name.empty() &&
+          value && !(value % 4) && value >= base &&
+          Contains(sections[index].size, value - base, std::max<U64>(length, 4)) &&
+          !Code(value, 4).empty()) {
+        resolvers.push_back({{value}, artifact::VersionedSymbol{off / 24, name, {}, false, binding == 2}});
+        if (length) {
+          auto [it, added] = resolver_limits.emplace(value, length);
+          if (!added) it->second = std::min(it->second, length);
+        }
+      }
       if (!marker && type != 2) continue;
       Require(value >= base &&
                   (sections.empty() || value - base <= sections[index].size),
@@ -1454,7 +1486,6 @@ struct Parser {
                                (r.Get(p + 5, 1) & 3) == 0;
       auto [it, inserted] = definitions.emplace(
           key, Symbol{index, value - base, length, name, preemptible});
-      const auto binding = info >> 4;
       if (dynamic && dynamic_header && (binding == 1 || binding == 2) && !name.empty()) {
         it->second.named_dynamic = true;
         dynamic_functions.push_back({&it->second, off / 24, name, binding == 2, value});
@@ -1994,14 +2025,26 @@ struct Parser {
 
   void SymbolWindows() {
     if (Relative() || sections.empty() || !out.module || !out.module->import_writes ||
-        (HasFrameMetadata() && !complete_frame_ranges) ||
-        (!initializer && !finalizer && lifecycle_slots.empty() && std::ranges::none_of(definitions, [](const auto& item) {
+        (!initializer && !finalizer && lifecycle_slots.empty() && resolvers.empty() &&
+         std::ranges::none_of(definitions, [](const auto& item) {
           return !item.second.size && item.second.named_dynamic;
         }))) return;
     std::ranges::sort(lifecycle_slots, {}, [](const Slot& slot) {
       return std::tuple{slot.target.value, slot.array, slot.index};
     });
-    auto slot = lifecycle_slots.begin();
+    std::ranges::sort(resolvers, {}, [](const Resolver& ref) {
+      const auto* symbol = std::get_if<artifact::VersionedSymbol>(&ref.origin);
+      return std::tuple{ref.entry.value, ref.origin.index(),
+                        symbol ? symbol->index : std::get<artifact::VirtualAddress>(ref.origin).value};
+    });
+    // Incomplete frame coverage bars new range discovery. Independent
+    // loader facts can still describe an exact, already verified entry.
+    auto& module = *out.module;
+    module.lifecycle_slots = std::move(lifecycle_slots);
+    module.resolvers = std::move(resolvers);
+    if (HasFrameMetadata() && !complete_frame_ranges) return;
+    auto slot = module.lifecycle_slots.begin();
+    auto resolver = module.resolvers.begin();
     // Bound disjoint decoder inputs before removing size-less aliases.
     // No boundary below is itself evidence for a function end.
     VisitCodeSections([&](const Section& section) {
@@ -2009,27 +2052,26 @@ struct Parser {
       const auto code = Code(section.addr, section.size);
       if (!code.empty()) out.executable_sections.push_back({section.addr, code});
       using artifact::DynamicEntry;
-      auto declare = [&](std::optional<U64> target, DynamicEntry role) {
+      using artifact::Evidence;
+      auto declare = [&](std::optional<U64> target, DynamicEntry role, Evidence evidence) {
         if (!target || !*target || *target % 4 || *target < section.addr ||
             *target - section.addr >= section.size || UsesVariantPcs(id, *target)) return;
         const auto offset = *target - section.addr;
         auto& sym = definitions[{id, offset}];
         sym.section = id;
         sym.offset = offset;
-        sym.dynamic_entry = sym.dynamic_entry == DynamicEntry::kNone ? role : DynamicEntry::kInitFini;
+        if (role != DynamicEntry::kNone)
+          sym.dynamic_entry = sym.dynamic_entry == DynamicEntry::kNone ? role : DynamicEntry::kInitFini;
+        if (!sym.size && !sym.named_dynamic && !artifact::IsDeclaredRange(sym.evidence))
+          sym.evidence = evidence;
       };
-      declare(initializer, DynamicEntry::kInit);
-      declare(finalizer, DynamicEntry::kFini);
-      for (; slot != lifecycle_slots.end() && slot->target.value < section.addr + section.size; ++slot) {
-        const auto target = slot->target.value;
-        if (target < section.addr || UsesVariantPcs(id, target)) continue;
-        const auto offset = target - section.addr;
-        auto& sym = definitions[{id, offset}];
-        sym.section = id;
-        sym.offset = offset;
-        if (!sym.size && !sym.named_dynamic && sym.dynamic_entry == DynamicEntry::kNone)
-          sym.evidence = artifact::Evidence::kArrayControlFlow;
-      }
+      declare(initializer, DynamicEntry::kInit, Evidence::kDynamicControlFlow);
+      declare(finalizer, DynamicEntry::kFini, Evidence::kDynamicControlFlow);
+      const auto end = section.addr + section.size;
+      for (; slot != module.lifecycle_slots.end() && slot->target.value < end; ++slot)
+        declare(slot->target.value, DynamicEntry::kNone, Evidence::kArrayControlFlow);
+      for (; resolver != module.resolvers.end() && resolver->entry.value < end; ++resolver)
+        declare(resolver->entry.value, DynamicEntry::kNone, Evidence::kResolverControlFlow);
       U64 occupied = 0;
       for (auto it = definitions.lower_bound({id, 0});
            it != definitions.end() && it->first.first == id; ++it) {
@@ -2038,8 +2080,7 @@ struct Parser {
           occupied = std::max(occupied, sym.offset + std::min(sym.size, section.size - sym.offset));
           continue;
         }
-        if ((!sym.named_dynamic && sym.dynamic_entry == DynamicEntry::kNone &&
-             sym.evidence != artifact::Evidence::kArrayControlFlow) ||
+        if ((!sym.named_dynamic && !artifact::IsDeclaredRange(sym.evidence)) ||
             sym.conflict || sym.offset < occupied || sym.offset >= section.size)
           continue;
         const auto address = section.addr + sym.offset;
@@ -2055,6 +2096,10 @@ struct Parser {
                marker->first.second < limit; ++marker)
           if (!marker->second) limit = marker->first.second;
         auto length = limit - sym.offset;
+        if (sym.evidence == Evidence::kResolverControlFlow) {
+          if (auto bound = resolver_limits.find(address); bound != resolver_limits.end())
+            length = std::min(length, bound->second);
+        }
         for (auto fix = relocations.lower_bound({0, FirstPossibleFixup(address)});
              fix != relocations.end() && !fix->first.first; ++fix) {
           const auto at = fix->first.second;
@@ -2072,7 +2117,6 @@ struct Parser {
                                       {address, bytes}});
       }
     });
-    out.module->lifecycle_slots = std::move(lifecycle_slots);
   }
 
   void Functions(bool stable, bool require_frame) {

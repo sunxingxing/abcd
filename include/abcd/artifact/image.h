@@ -53,8 +53,13 @@ enum class Evidence {
   kFrameRange,
   kSymbolControlFlow,
   kDynamicControlFlow,
-  kArrayControlFlow
+  kArrayControlFlow,
+  kResolverControlFlow
 };
+constexpr bool IsDeclaredRange(Evidence evidence) {
+  return evidence == Evidence::kSymbolControlFlow || evidence == Evidence::kDynamicControlFlow ||
+         evidence == Evidence::kArrayControlFlow || evidence == Evidence::kResolverControlFlow;
+}
 enum class DynamicEntry { kNone, kInit, kFini, kInitFini };
 struct DirectCallFixup {
   std::uint64_t offset;  // Bytes from this function's entry.
@@ -252,6 +257,12 @@ struct LifecycleSlot {
   std::uint64_t index;
   VirtualAddress location, target;
 };
+// The symbol or result slot denotes the selected implementation. Only
+// the resolver itself is located at entry.
+struct ResolverReference {
+  VirtualAddress entry;
+  std::variant<VersionedSymbol, VirtualAddress> origin;
+};
 // Declarations from the image, never proof of the selected runtime provider.
 struct ModuleInfo {
   std::string_view name;
@@ -273,6 +284,8 @@ struct ModuleInfo {
   std::vector<std::size_t> function_slots{};
   // Ordered by target, array and physical index. Repeated slots are significant.
   std::vector<LifecycleSlot> lifecycle_slots{};
+  // Sorted by resolver address, then symbol index or result slot.
+  std::vector<ResolverReference> resolvers{};
 
   const ImportWrite* FindFunctionSlot(VirtualAddress address) const {
     if (!import_writes || incomplete || function_slots.empty()) return nullptr;

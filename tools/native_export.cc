@@ -1550,7 +1550,22 @@ std::optional<Json> DescribeSlotImport(const artifact::ModuleInfo& module, const
   return slot;
 }
 
-void DescribeLifecycleSlots(Json& row, const artifact::ModuleInfo& module, artifact::VirtualAddress entry) {
+Json DescribeSymbol(const artifact::VersionedSymbol& symbol) {
+  Json entry = {{"index", symbol.index}, {"name", symbol.name},
+                {"non_default", symbol.non_default}, {"weak", symbol.weak}};
+  if (symbol.version) entry["version"] = *symbol.version;
+  return entry;
+}
+
+void DescribeLoaderReferences(Json& row, const artifact::ModuleInfo& module, artifact::VirtualAddress entry) {
+  const auto refs = std::ranges::equal_range(module.resolvers, entry.value, {},
+      [](const artifact::ResolverReference& ref) { return ref.entry.value; });
+  for (const auto& ref : refs) {
+    if (const auto* symbol = std::get_if<artifact::VersionedSymbol>(&ref.origin))
+      row["resolver_symbols"].push_back(DescribeSymbol(*symbol));
+    else
+      row["resolver_slots"].push_back(std::get<artifact::VirtualAddress>(ref.origin).value);
+  }
   using Slot = artifact::LifecycleSlot;
   const auto slots = std::ranges::equal_range(module.lifecycle_slots, entry.value, {},
                                                [](const Slot& slot) { return slot.target.value; });
@@ -2199,15 +2214,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           const auto id = "function_" + std::to_string(entries.size());
           Json row = {{"id", id}, {"symbol", f.name}, {"size", f.code.size()}};
           if (!f.aliases.empty()) row["aliases"] = f.aliases;
-          for (const auto& symbol : f.versioned_symbols) {
-            Json entry = {{"index", symbol.index}, {"name", symbol.name},
-                          {"non_default", symbol.non_default}, {"weak", symbol.weak}};
-            if (symbol.version) entry["version"] = *symbol.version;
-            row["versioned_symbols"].push_back(std::move(entry));
-          }
-          if (description.module && !description.module->lifecycle_slots.empty() && f.refusal.empty())
+          for (const auto& symbol : f.versioned_symbols)
+            row["versioned_symbols"].push_back(DescribeSymbol(symbol));
+          if (description.module && f.refusal.empty())
             if (const auto* start = std::get_if<artifact::VirtualAddress>(&f.start))
-              DescribeLifecycleSlots(row, *description.module, *start);
+              DescribeLoaderReferences(row, *description.module, *start);
           switch (f.dynamic_entry) {
             case artifact::DynamicEntry::kNone: break;
             case artifact::DynamicEntry::kInit: row["dynamic_entry"] = "init"; break;
@@ -2216,12 +2227,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           }
           if (f.evidence == artifact::Evidence::kFrameRange)
             row["evidence"] = "frame_range";
-          else if (f.evidence == artifact::Evidence::kSymbolControlFlow ||
-                   f.evidence == artifact::Evidence::kDynamicControlFlow ||
-                   f.evidence == artifact::Evidence::kArrayControlFlow) {
-            row["evidence"] = f.evidence == artifact::Evidence::kSymbolControlFlow
-                ? "symbol_control_flow" : f.evidence == artifact::Evidence::kDynamicControlFlow
-                ? "dynamic_control_flow" : "array_control_flow";
+          else if (artifact::IsDeclaredRange(f.evidence)) {
+            using enum artifact::Evidence;
+            if (f.evidence == kSymbolControlFlow) row["evidence"] = "symbol_control_flow";
+            if (f.evidence == kDynamicControlFlow) row["evidence"] = "dynamic_control_flow";
+            if (f.evidence == kArrayControlFlow) row["evidence"] = "array_control_flow";
+            if (f.evidence == kResolverControlFlow) row["evidence"] = "resolver_control_flow";
             if (f.fragmented_instructions) row["reachable_instructions"] = f.fragmented_instructions;
           } else if (f.evidence == artifact::Evidence::kEntry)
             row["evidence"] = "entry";

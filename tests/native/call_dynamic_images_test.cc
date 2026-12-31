@@ -432,6 +432,102 @@ void EntryMemoryJumps(const Tools& tools, bool big) {
   }
 }
 
+void IndirectResolvers(const Tools& tools, bool big) {
+  const string name = big ? "resolver-be" : "resolver-le";
+  floating_guest::Assemble(name, floating_guest::Function("known", ".cfi_startproc\nret\n.cfi_endproc") + R"(
+.text
+.global select_impl
+.type select_impl,%gnu_indirect_function
+select_impl:
+adr x0, .Lbody
+ret
+.size select_impl, .-select_impl
+.Lchoose:
+adr x0, .Lother
+ret
+.Lbody:
+add x0,x0,#1
+ret
+.Lother:
+sub x0,x0,#2
+ret
+.data
+.balign 8
+.quad .Lchoose, .Lchoose
+)", big);
+  Write(name + ".map", "ABI_1 { global: select_impl; };\n");
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-s",
+              "--eh-frame-hdr", "--version-script=" + name + ".map", name + ".o", "-o", name});
+  Image image{Read(name), big};
+  const auto tags = image.TagValues(true);
+  const auto table = image.Offset(image.Get(tags.at(DT_RELA)));
+  const auto symbols = image.Offset(image.Get(tags.at(DT_SYMTAB)));
+  const auto versions = image.Offset(image.Get(tags.at(DT_VERSYM)));
+  auto symbol = symbols;
+  while (symbol < image.Offset(image.Get(tags.at(DT_STRTAB))) &&
+         (image.Get(symbol + 4, 1) & 15) != STT_GNU_IFUNC) symbol += 24;
+  Require(symbol < image.Offset(image.Get(tags.at(DT_STRTAB))) && image.Get(symbol + 16) == 8, name);
+  const auto index = (symbol - symbols) / 24;
+  image.Set(EI_OSABI, ELFOSABI_SYSV, 1);
+  if (tags.contains(DT_RELACOUNT)) image.Set(tags.at(DT_RELACOUNT), 0);
+  for (unsigned offset : {0, 24}) {
+    Require(image.Get(table + offset + 8) == R_AARCH64_RELATIVE, name);
+    image.Set(table + offset + 8, R_AARCH64_IRELATIVE);
+  }
+  auto run = [&](const Image& input, const string& suffix) {
+    Write(name + suffix, input.bytes);
+    return Export(tools, name + suffix, name + suffix + "-out", 0);
+  };
+  const auto rows = run(image, "-valid");
+  Require(rows.size() == 3 && rows[0].at("symbol") == "known", rows.dump());
+  for (unsigned id : {1u, 2u})
+    Require(rows[id].at("symbol") == "" && rows[id].at("size") == 8 &&
+            rows[id].at("evidence") == "resolver_control_flow" &&
+            !rows[id].contains("versioned_symbols") && !rows[id].contains("lifecycle_slots"), rows.dump());
+  const auto& declaration = rows[1].at("resolver_symbols").at(0);
+  Require(declaration.at("index") == index && declaration.at("name") == "select_impl" &&
+          declaration.at("version") == "ABI_1" &&
+          !declaration.at("weak").get<bool>() && !declaration.at("non_default").get<bool>() &&
+          !rows[1].contains("resolver_slots") && !rows[2].contains("resolver_symbols") &&
+          rows[2].at("va") == image.Get(table + 16) &&
+          rows[2].at("resolver_slots") == Json::array({image.Get(table), image.Get(table + 24)}), rows.dump());
+  for (unsigned overlap : {0, 4}) {
+    auto bad = image;
+    bad.Set(table + 24, image.Get(table) + overlap);
+    Require(run(bad, "-overlap-" + std::to_string(overlap)).size() == 2, name);
+  }
+  auto bad = image;
+  bad.Set(table + 16, image.Get(table + 16) + 1);
+  bad.Set(table + 40, image.Get(table));
+  Require(run(bad, "-invalid").size() == 2, name);
+  auto short_symbol = image;
+  short_symbol.Set(symbol + 16, 4);
+  const auto bounded = run(short_symbol, "-bounded");
+  Require(bounded.size() == 2 && bounded.back().contains("resolver_slots"), bounded.dump());
+  auto other = image;
+  other.Set(EI_OSABI, ELFOSABI_SOLARIS, 1);
+  Write(name + "-os", other.bytes);
+  const auto error = Json::parse(RunChecked({tools.engine, "i", "--json", name + "-os"}, 1));
+  Require(error.at("error") == "unsupported_abi", error.dump());
+  auto invalid_version = image;
+  invalid_version.Set(versions + index * 2, 0x7fff, 2);
+  const auto remaining = run(invalid_version, "-version");
+  Require(remaining.size() == 2 && remaining.back().contains("resolver_slots"), remaining.dump());
+  auto shared = image;
+  shared.Set(EI_OSABI, ELFOSABI_GNU, 1);
+  shared.Set(table + 16, image.Get(symbol + 8));
+  shared.Set(table + 40, image.Get(symbol + 8));
+  const auto same = run(shared, "-shared");
+  Require(same.size() == 2 && same.back().at("resolver_symbols") == rows[1].at("resolver_symbols") &&
+          same.back().at("resolver_slots") == rows[2].at("resolver_slots"), same.dump());
+  auto partial = image;
+  partial.Set(partial.Get(partial.Segment(PT_GNU_EH_FRAME) + 8), 0, 1);
+  partial.Set(table + 16, rows[0].at("va").get<uint64_t>());
+  const auto existing = run(partial, "-partial");
+  Require(existing.size() == 1 && existing[0].at("symbol") == "known" &&
+          existing[0].at("resolver_slots") == Json::array({image.Get(table)}), existing.dump());
+}
+
 void LifecycleArrays(const Tools& tools, bool big) {
   const string name = big ? "arrays-be" : "arrays-le";
   floating_guest::Assemble(name, floating_guest::Function("known", "add x0,x0,#2\nret") + R"(
@@ -497,6 +593,14 @@ ret
       Require(ambiguous.size() == 1 && !ambiguous[0].contains("lifecycle_slots"), ambiguous.dump());
       const auto table = original.Offset(original.Get(tags.at(DT_RELA)));
       Require(original.Get(table) == init && original.Get(table + 24) == init + 8, path);
+      auto resolved = original;
+      if (tags.contains(DT_RELACOUNT)) resolved.Set(tags.at(DT_RELACOUNT), 0);
+      resolved.Set(table + 8, R_AARCH64_IRELATIVE);
+      Write(path + "-resolver", resolved.bytes);
+      const auto indirect = Export(tools, path + "-resolver", path + "-resolver-out", 0);
+      Require(indirect.size() == 3 && indirect[1].at("resolver_slots") == Json::array({init}) &&
+              indirect[1].at("lifecycle_slots") == Json::array({slot(true, 1), slot(false, 1)}),
+              indirect.dump());
       for (unsigned overlap : {0, 4}) {
         auto conflict = original;
         conflict.Set(table + 24, init + overlap);
@@ -529,6 +633,7 @@ ret
 
 void DynamicHooks(const Tools& tools, bool big) {
   LifecycleArrays(tools, big);
+  IndirectResolvers(tools, big);
   const string name = big ? "hooks-be" : "hooks-le";
   floating_guest::Assemble(name,
       ".text\n.global setup,finish\n.hidden setup,finish\n"
