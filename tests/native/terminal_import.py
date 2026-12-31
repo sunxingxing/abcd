@@ -53,6 +53,10 @@ def check(cli, clang, linker, root, symbol, *, provider="libc.so", version="LIBC
     if bti:
         assert conditional.get("observed_extensions"), row
         assert row["refused"] == "requires_bti", row
+        verification = row["semantic_verification"]
+        assert verification["feature_disabled"]
+        retry = verification["extension_retry"]
+        assert not retry["feature_disabled"] and retry["refused"] == "fallthrough_outside"
         assert conditional["fragment"] != expect, row
     if not expect:
         return

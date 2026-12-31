@@ -949,6 +949,9 @@ struct RecoveryEvidence {
     std::vector<ReadingCallPosition> positions{};
   };
   std::optional<ConditionalBody> conditional_body;
+  // Independent outcome of the reading decoder, even when no displayable
+  // body survived. Never replaces the selected profile's refusal.
+  std::optional<Failure> extension_refusal{};
   // A separate, hypothetical projection. Neither a proven call origin
   // nor an address. Valid only for the refused transfer in this recovery.
   std::optional<FrameCallbackCandidate> frame_callback_candidate;

@@ -30,7 +30,7 @@ def check(*tools):
         "b f1", "b f2", "bl missing; ret", "b f2", "b f5", "b f4",
         "b f7", "str x1,[x0]; str x2,[x0,#8]; ret",
         "b f9", "add x0,x0,#1; ret", "b f11", "blr x9; ret", "b f13", ".inst 0xd503245f; ret",
-        "b f5",
+        "b f5", ".inst 0xd503233f; blr x9; ret",
     ])
     for entry in rows:
         assert ("callee_dependency" in entry) == (entry.get("refused") == "unproven_callee")
@@ -44,6 +44,10 @@ def check(*tools):
     assert all("source" in rows[i] for i in (8, 9))
     assert rows[10]["callee_dependency"]["reason"] == "unproven_register_target"
     assert rows[12]["callee_dependency"]["reason"] == "requires_bti"
+    assert "extension_retry" not in rows[13]["semantic_verification"]
+    assert rows[15]["refused"] == "requires_pauth", rows[15]
+    retry = rows[15]["semantic_verification"]["extension_retry"]
+    assert retry["refused"] == "unproven_register_target" and retry["byte_offset"] == 4, retry
     for size in (200, 201, 402, 804):
         for reverse in (True, False):
             calls = [f"b f{i if reverse else i+1}" for i in range(size)]
