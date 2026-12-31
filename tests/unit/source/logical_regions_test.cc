@@ -322,6 +322,55 @@ struct DecisionBytes {
   }
   std::vector<std::uint8_t> bytes;
 };
+void NestedSpreadSelection(bool barrier) {
+  using namespace analysis;
+  using abc::Opcode;
+  DecisionBytes code;
+  constexpr std::uint8_t outer = 0, child = 1, index = 2, choice = 3, argument = 4;
+  const auto condition = [&] {
+    code.Emit(Opcode::kLDA_V8, {argument});
+    return code.Test();
+  };
+  code.Emit(Opcode::kLDAI_IMM32, {0, 0, 0, 0});
+  code.Emit(Opcode::kSTA_V8, {index});
+  code.Emit(Opcode::kCREATEEMPTYARRAY_IMM8, {0});
+  code.Emit(Opcode::kSTA_V8, {outer});
+  const auto nested = condition();
+  code.Emit(Opcode::kCREATEEMPTYARRAY_IMM8, {0});
+  const auto done = code.Jump();
+  code.Bind(nested);
+  const auto other = condition();
+  code.Emit(Opcode::kCREATEEMPTYARRAY_IMM8, {0});
+  const auto join = code.Jump();
+  code.Bind(other);
+  code.Emit(Opcode::kCREATEEMPTYARRAY_IMM8, {0});
+  code.Bind(join);
+  code.Emit(Opcode::kSTA_V8, {choice});
+  if (barrier) code.Emit(Opcode::kDEBUGGER);
+  code.Emit(Opcode::kCREATEEMPTYARRAY_IMM8, {0});
+  code.Emit(Opcode::kSTA_V8, {child});
+  code.Emit(Opcode::kLDA_V8, {choice});
+  code.Emit(Opcode::kSTARRAYSPREAD_V8_V8, {child, index});
+  code.Emit(Opcode::kLDA_V8, {child});
+  code.Bind(done);
+  code.Emit(Opcode::kSTARRAYSPREAD_V8_V8, {outer, index});
+  code.Emit(Opcode::kLDA_V8, {outer});
+  code.Emit(Opcode::kRETURN);
+  const auto graph = Import(code.bytes, argument);
+  const std::vector<std::u16string> names{u"condition"};
+  std::vector<ExpressionConstant> constants(graph.ops.size());
+  const ExpressionConstants view{constants, names.size()};
+  auto built = BuildEvaluationPlan(graph, IncomingCells::kReject, {}, {}, {}, {},
+      ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {FunctionSyntax{}.identity.contract, view, names});
+  if (barrier) {
+    Check(std::holds_alternative<EvaluationFailure>(built));
+    return;
+  }
+  Check(std::holds_alternative<EvaluationPlan>(built));
+  const auto& plan = std::get<EvaluationPlan>(built);
+  Check(HasArraySelections(plan));
+  Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, plan)));
+}
 void ArraySelectionPrefix() {
   using namespace analysis;
   using abc::Opcode;
@@ -1260,6 +1309,8 @@ std::string BooleanDecision(unsigned count, abc::ProfileId profile) {
 int main(int argc, char** argv) {
   if (argc == 1) {
     ArraySelectionPrefix();
+    NestedSpreadSelection(false);
+    NestedSpreadSelection(true);
     for (const bool split : {false, true}) for (const bool renamed : {false, true})
       ArrayDecision(split, renamed, false);
     ArrayDecision(false, false, true);

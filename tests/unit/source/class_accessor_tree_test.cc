@@ -56,7 +56,7 @@ void ClassCaptureLifetime() {
   }
 }
 enum class ObserverFlow { kSameBlock, kSplit, kSelection, kInstallSplit, kInstallDiamond, kReverseInstall, kInitializerSplit, kInitializerDiamond, kInitializerReverse };
-enum class FieldBody { kSameBlock, kSplit, kReverse, kReverseString, kCompoundSplit, kCompoundReverse, kCellSplit, kCellReverse };
+enum class FieldBody { kOuterCapture, kSameBlock, kSplit, kReverse, kReverseString, kCompoundSplit, kCompoundReverse, kCellSplit, kCellReverse };
 enum class PrototypeRead { kNone, kNamed, kComputed };
 std::string Recover(bool is_static, bool return_prototype = false, int ordinary_parity = -1,
     bool async_method = false, abc::ProfileId profile = abc::ProfileId::kDynamic1206,
@@ -242,7 +242,13 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
       opcode(abc::Opcode::kDEFINEFIELDBYNAME_IMM8_ID16_V8), 0, 6, 0, 0,
       opcode(abc::Opcode::kRETURNUNDEFINED)});
     index.methods[2].code = body(kGetterCode, 1, 3, std::move(fields));
-    if (field_body != FieldBody::kSameBlock) {
+    if (field_body == FieldBody::kOuterCapture) {
+      index.methods[2].code = body(kGetterCode, 1, 3, {
+          opcode(abc::Opcode::kLDA_V8), 3, opcode(abc::Opcode::kSTA_V8), 0,
+          opcode(abc::Opcode::kLDLEXVAR_IMM4_IMM4), 0x10,
+          opcode(abc::Opcode::kDEFINEFIELDBYNAME_IMM8_ID16_V8), 0, 6, 0, 0,
+          opcode(abc::Opcode::kRETURNUNDEFINED)});
+    } else if (field_body != FieldBody::kSameBlock) {
       const bool string_value = field_body == FieldBody::kReverseString;
       const bool compound = field_body == FieldBody::kCompoundSplit || field_body == FieldBody::kCompoundReverse;
       const bool receiver_cell = field_body == FieldBody::kCellSplit || field_body == FieldBody::kCellReverse;
@@ -403,6 +409,25 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
   if (initializer) {
     Check(definitions.empty() && creator.values.initializers.calls.size() == 1);
     const auto& call = creator.values.initializers.calls.front();
+    if (field_body == FieldBody::kOuterCapture) {
+      // Only the leaf field reads slot 1. The creator has no local reference
+      // to it, so direct binding without planning that demand must fail.
+      GlobalScope globals{};
+      auto result = PrepareClassTree(file, header, index, lookup, roles, functions, classes,
+          creator, call.creation, identity, &globals, &call, {}, {37}, RecoveryMode::kCompleteOnly,
+          nullptr, ClassRootBinding::kRequirements);
+      Check(std::holds_alternative<ClassPreparation>(result));
+      auto& plan = std::get<ClassPreparation>(result);
+      Check(plan.static_field_family && !plan.MemberBodies().empty());
+      auto& leaf = std::get<FamilyPreparation>(plan.MemberBodies().back());
+      const auto demands = leaf.RootUses();
+      Check(!leaf.RootCapture() && demands.size() == 1 &&
+            demands.front().cell.depth.value == 0 && demands.front().cell.slot.value == 1);
+      const auto missing = leaf.BindCreator(file, header, index, lookup, creator, nullptr);
+      Check(std::holds_alternative<FamilyPrepareFailure>(missing) && !leaf.RootCapture());
+      Check(unlink(path) == 0);
+      return {};
+    }
     std::optional<ClassSelfOrder> self_order;
     if (self_initializer) {
       auto child = std::get<ClassInitializerFunction>(ReadClassInitializerFunction(file, header, index, lookup,
@@ -974,6 +999,9 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
 }
 int main(int argc, char** argv) {
   ClassCaptureLifetime();
+  if (argc == 1) for (const auto flow : {ObserverFlow::kInitializerSplit, ObserverFlow::kInitializerReverse})
+    Recover(true, false, -1, false, abc::ProfileId::kDynamic1206, false, true, false,
+            flow, false, false, FieldBody::kOuterCapture);
   for (const auto key : {"prototype", "name", "length", "constructor", "safe"})
     Recover(true, false, -1, false, abc::ProfileId::kDynamic1206, false, true, false,
         ObserverFlow::kSameBlock, false, false, FieldBody::kSameBlock, PrototypeRead::kNone, false, key);

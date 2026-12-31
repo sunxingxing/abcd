@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../analysis/skipped_branches.h"
 #include "function_file.h"
 #include "private_method_load.h"
 #include "record_module_reads.h"
@@ -541,6 +542,7 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
       auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code, instruction_count_hint);
       if (const auto* error = std::get_if<abc::BodyFailure>(&decoded)) return FunctionFileFailure{*error};
       body = std::get<abc::MethodBody>(std::move(decoded));
+      analysis::ProjectSkippedBranches(body);
     }
     if (private_class && owner) {
       if (auto error = ProjectInstanceBrand(body, header.profile, frame, *owner, *private_class)) {

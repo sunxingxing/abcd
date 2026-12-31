@@ -1015,6 +1015,33 @@ void IndexSelections(SelectionIndex& index, const ValueProgram& graph, const Eva
   }
   if (!index.array_regions.empty()) {
     const auto& arrays = *ArrayInitializations(plan);
+    // Sinking a private allocation to the join makes its first spread
+    // source available early. Inside an enclosing array arm the choice
+    // still needs a native expression. Propose the complete child array
+    // for interval replay, including any effects after that choice.
+    for (const auto& region : regions) {
+      if (!region.prefix_parent || !region.complete_phi || region.parent) continue;
+      auto& consumer = index.consumers[region.branch.value];
+      const auto input = consumer.witness;
+      if (!input || consumer.reason != SelectionExitReason::kProtocolRole) continue;
+      const auto& use = graph.uses[input->value];
+      const auto* owner = std::get_if<OpId>(&use.owner);
+      if (!owner || !index.ArrayInput(*owner, *input) ||
+          !std::holds_alternative<ValueArraySpread>(graph.ops[owner->value].operation) ||
+          ReferenceArguments::SoleUse(graph, region.merged) != &use) continue;
+      const auto allocation = arrays.owners[owner->value];
+      if (!allocation || graph.ops[allocation->value].block != region.join || arrays.nested[allocation->value]) continue;
+      const auto& placement = plan.operations[allocation->value];
+      if (placement.kind != EvaluationKind::kPhiInput || !placement.consumer ||
+          placement.consumer->value >= graph.uses.size()) continue;
+      const auto outer = index.consumers[region.prefix_parent->value].InlineUse();
+      const auto* merged = std::get_if<ValueId>(&graph.uses[placement.consumer->value].owner);
+      if (!outer || !merged || SelectedArrayInput(plan, *outer) != *merged) continue;
+      const auto* array = ArrayLiteralFor(plan, *allocation);
+      if (!array || array->selected_inputs || !array->count || arrays.steps[array->first].operation != *owner) continue;
+      consumer = {SelectionExitKind::kUnique, SelectionExitReason::kNone, input, {}, {}, {}};
+      index.array_regions[region.branch.value].starts = array;
+    }
     for (const auto& array : arrays.arrays) {
       if (!array.selected_inputs) continue;
       const auto* first = index.array_selections[arrays.Selections(array).front().value];
@@ -1725,6 +1752,7 @@ const ArrayInitialization* SelectedArrayRoute(const ValueProgram& graph, const E
   const auto& last = graph.ops[ArrayTail(plan, *array).value];
   const auto allocation = graph.ops[array->allocation.value].block;
   const SelectionRegion* previous = nullptr;
+  if (!array->selected_inputs) route.push_back(&first);
   for (const auto input : arrays->Selections(*array)) {
     const auto* region = index.array_selections[input.value];
     if (!region) return nullptr;
