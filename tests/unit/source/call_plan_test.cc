@@ -295,6 +295,28 @@ void NonProperty() {
       failure.reference->kind == CallReferenceError::kNotPropertyResult &&
       failure.reference->call == call && !failure.reference->property && !failure.reference->placement);
 }
+void ScopedReceiverReplay() {
+  Fixture fixture;
+  fixture.Add(ValueInvoke{InvokeReceiver::kExplicit, 0}, true,
+      {{OperandRole::kCallee, ValueId{0}}, {OperandRole::kReceiver, ValueId{1}}});
+  const auto evaluation = fixture.Evaluation();
+  GlobalScope scope{};
+  scope.receiver_call_binding = &kProjectedReceiver;
+  scope.iterator_bindings = &kProjectedIterator;
+  const std::uint32_t selected[] = {11, 19};
+  scope.saved_receiver_methods = selected;
+  const auto entry = MethodHostOperations(&scope, {13});
+  const auto member = MethodHostOperations(&scope, {19});
+  Check(entry.Contains(HostOperation::kAcquireIterator) && !entry.Contains(HostOperation::kCallReceiver));
+  Check(std::holds_alternative<CallPlanFailure>(BuildCallPlan(fixture.graph, evaluation, nullptr, entry)));
+  const auto plan = std::get<CallPlan>(BuildCallPlan(fixture.graph, evaluation, nullptr, member));
+  Check(std::holds_alternative<HostedReceiverCall>(plan.operations.front()));
+  Check(std::holds_alternative<std::uint64_t>(VerifyCallPlan(fixture.graph, evaluation, plan, nullptr, member)));
+  scope.saved_receiver_methods = {};
+  Check(MethodHostOperations(&scope, {13}).Contains(HostOperation::kCallReceiver));
+  Check(MethodHostOperations(nullptr, {19}).Empty());
+}
+
 void RejectReplayedReceiver() {
   Fixture fixture;
   const auto factory = fixture.Add(ValueInvoke{InvokeReceiver::kUndefined, 0}, true,
@@ -558,6 +580,7 @@ void JoinedReference(bool wrong_receiver, unsigned copies) {
 }  // namespace
 
 int main() {
+  ScopedReceiverReplay();
   ValueCallProjection();
   Member(false, false);
   Member(true, false);

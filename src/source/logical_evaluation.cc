@@ -1495,7 +1495,7 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
         plan.literals->objects[*index.objects[owner->value]].indexed_first &&
         analysis::IsValueOperation<ValueIndexedWrite>(field.operation);
     const bool spread = analysis::IsValueOperation<ValueCopyProperties>(field.operation);
-    const bool computed = IsComputedDataDefinition(field.operation);
+    const bool computed = IsComputedLiteralDefinition(field.operation);
     if (field.use_count != (computed ? 3U : 2U) ||
         (!analysis::IsValueOperation<ValueOwnWrite>(field.operation) && !indexed && !spread && !computed)) return {};
     native_only |= spread;

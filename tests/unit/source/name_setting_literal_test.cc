@@ -1,6 +1,8 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../../../src/source/function_values.h"
+#include "../../support/analysis/ssa_fixture.h"
 #include "../../../src/source/literal_plan.h"
 #include "../../../src/source/function_tree.h"
 #include "../../../src/source/tree_semantics.h"
@@ -12,6 +14,84 @@ using namespace abcd::analysis;
 using namespace abcd::source;
 void Check(bool ok, std::source_location at = std::source_location::current()) {
   if (!ok) { std::cerr << "name-setting literal check at " << at.line() << '\n'; std::abort(); }
+}
+void StagedComputedProof(bool escape) {
+  // The last selected field forces a native reconstruction of the whole
+  // object, including the anonymous function stored under the dynamic key.
+  using abcd::abc::Opcode;
+  std::vector<std::uint8_t> bytes;
+  const auto emit = [&](Opcode code, std::initializer_list<std::uint8_t> args = {}) {
+    bytes.push_back(static_cast<std::uint8_t>(code));
+    bytes.insert(bytes.end(), args);
+  };
+  constexpr std::uint8_t object = 0, key = 1, copy = 2, input = 3;
+  emit(Opcode::kCREATEEMPTYOBJECT);
+  emit(Opcode::kSTA_V8, {object});
+  emit(Opcode::kLDA_V8, {input});
+  emit(Opcode::kLDOBJBYNAME_IMM8_ID16, {0, 0, 0});
+  emit(Opcode::kSTA_V8, {key});
+  emit(Opcode::kDEFINEFUNC_IMM8_ID16_IMM8, {1, 1, 0, 0});
+  if (escape) emit(Opcode::kSTA_V8, {copy});
+  emit(Opcode::kSTOWNBYVALUEWITHNAMESET_IMM8_V8_V8, {2, object, key});
+  emit(Opcode::kLDA_V8, {input});
+  emit(Opcode::kISTRUE);
+  emit(Opcode::kJEQZ_IMM8, {5});
+  emit(Opcode::kLDTRUE);
+  emit(Opcode::kJMP_IMM8, {3});
+  emit(Opcode::kLDFALSE);
+  emit(Opcode::kSTOWNBYNAME_IMM8_ID16_V8, {3, 1, 0, object});
+  emit(Opcode::kLDA_V8, {escape ? copy : object});
+  emit(Opcode::kRETURN);
+  const auto body = abcd::test::Body(bytes);
+  const auto frame = std::get<abcd::abc::FrameLayout>(abcd::abc::BuildFrameLayout(3, 1, {}));
+  RouteInputIdentity identity;
+  identity.profile = abcd::abc::ProfileId::kDynamic1206;
+  identity.contract = SourceContract::kLanguageSourceV10;
+  const auto signature = std::get<FunctionInput>(FunctionInput::Build(
+      identity, {200}, {100}, body, frame, InputCaptureMode::kClosed));
+  const auto values = std::get<FunctionValues>(BuildFunctionValues(signature, body, frame));
+  const auto& graph = values.graph;
+  const std::vector<FunctionBinding> functions{{OpId{5}, {1}}};
+  ArraySourceInput source;
+  source.contract = identity.contract;
+  const auto built = BuildEvaluationPlan(graph, IncomingCells::kReject, functions,
+      {}, {}, {}, ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, source);
+  if (escape) {
+    Check(std::holds_alternative<EvaluationFailure>(built));
+    return;
+  }
+  Check(std::holds_alternative<EvaluationPlan>(built));
+  const auto& plan = std::get<EvaluationPlan>(built);
+  Check(plan.literals && IsStagedLiteral(&*plan.literals, {6}) &&
+      plan.operations[6].kind == EvaluationKind::kInitializer);
+  const auto reject = [&](const ValueProgram& changed) {
+    Check(std::holds_alternative<LiteralError>(VerifyLiteralPlan(
+        changed, *plan.literals, {}, {}, {}, nullptr, nullptr, source.contract)));
+  };
+  auto wrong = graph;
+  wrong.values[wrong.ops[5].result->value].first_use.reset();
+  reject(wrong);
+  wrong = graph;
+  std::get<ValueFunctionCreation>(wrong.ops[5].operation).home_object = HomeObjectInput::kAccumulator;
+  reject(wrong);
+  const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
+  FunctionSyntax syntax{};
+  syntax.identity = identity;
+  syntax.callable = CallableKind::kFunction;
+  syntax.strictness = Strictness::kStrict;
+  syntax.names = {u"input", u"key", u"enabled"};
+  syntax.parameters = {{NameId{0}, NameEvidence::kDebugRange}};
+  std::vector<ExpressionConstant> constants(graph.ops.size());
+  constants[3] = NameId{1};
+  constants[13] = NameId{2};
+  const ExpressionConstants resolved{constants, syntax.names.size()};
+  auto constructed = BuildFunctionTree(graph, control, plan, syntax, resolved);
+  Check(std::holds_alternative<ConstructedFunction>(constructed));
+  auto& tree = std::get<ConstructedFunction>(constructed).tree;
+  Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph, control, plan, tree, resolved)));
+  Check(tree.properties.size() == 2 && tree.properties[0].name_setting == PropertyNameSetting::kPropertyKey);
+  tree.properties[0].name_setting = PropertyNameSetting::kNone;
+  Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(graph, control, plan, tree, resolved)));
 }
 class Fixture {
  public:
@@ -177,4 +257,4 @@ void TreeProof() {
 }
 
 }
-int main() { Proof(); ComputedProof(); TreeProof(); }
+int main() { StagedComputedProof(false); StagedComputedProof(true); Proof(); ComputedProof(); TreeProof(); }

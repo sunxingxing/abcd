@@ -1149,7 +1149,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
       return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{FamilyTreeFailure{FileFamily::kRoot, *error}})};
     }
     auto deferred = std::get<std::vector<DeferredCellInitialization>>(std::move(requests));
-    const auto host_operations = AvailableHostOperations(&class_scope);
+    const auto host_operations = MethodHostOperations(&class_scope, function->input.Method());
     auto evaluated = BuildEvaluationPlan(graph, IncomingCells::kReject, children, bindings->evaluations, demands,
         function->values.initializers.calls, closure_writes, function->values.definitions.sites, {}, {}, function->self_order ? &*function->self_order : nullptr, prototype_reads->reads,
         {identity.contract, constants->View(), constants->names}, nullptr, deferred, object_definitions,
