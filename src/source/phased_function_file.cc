@@ -51,6 +51,7 @@ struct FilePhasedFunction::Storage {
   bool concurrent_projection = false;
   bool ark_async_generator_return = false;
   bool approximate_async_prelude = false;
+  bool approximate_resume = false;
   bool approximate_rest_close = false;
   struct CaptureGap {
     PhasedCaptureGap site;
@@ -99,6 +100,7 @@ ExceptionTreeInput FilePhasedFunction::TreeInput() const {
   auto input = Phases().TreeInput(Body());
   input.ark_async_generator_return = storage_->ark_async_generator_return;
   input.approximate_async_prelude = storage_->approximate_async_prelude;
+  input.approximate_resume = storage_->approximate_resume;
   input.approximate_rest_close = storage_->approximate_rest_close;
   return input;
 }
@@ -298,6 +300,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     bool generator_parameter_writes = false;
     bool ark_async_generator_return = false;
     bool approximate_async_prelude = false;
+    bool approximate_resume = false;
     const auto* class_method = context.ClassContext();
     if (private_class && class_method && class_method->Constructor()) {
       const auto* initializer = private_class->ConstructorInitializer(method.offset);
@@ -366,7 +369,8 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       } else completion = ProveAsyncCompletion(body, frame, &source_pcs, &awaits,
           header.profile, ResourceFailureScope::kExcluded,
           context.IsModuleEntry() ? AsyncEntry::kModule : AsyncEntry::kFunction,
-          identity.contract == SourceContract::kLanguageSourceV10 ? &approximate_async_prelude : nullptr);
+          identity.contract == SourceContract::kLanguageSourceV10 ? &approximate_async_prelude : nullptr,
+          identity.contract == SourceContract::kLanguageSourceV10 ? &approximate_resume : nullptr);
       if (auto* failure = std::get_if<AsyncCompletionFailure>(&completion)) {
         failure->async.location.method = method.offset;
         throw PhasedFileFailure{*failure};
@@ -821,6 +825,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     storage->concurrent_projection = concurrent_projection;
     storage->ark_async_generator_return = ark_async_generator_return;
     storage->approximate_async_prelude = approximate_async_prelude;
+    storage->approximate_resume = approximate_resume;
     storage->approximate_rest_close = approximate_rest_close;
     if (storage->parameter_defaults) {
       const auto& original = storage->parameter_defaults->Original().Graph();

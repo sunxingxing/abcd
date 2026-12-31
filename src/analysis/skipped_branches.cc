@@ -8,6 +8,7 @@
 #include <map>
 #include <optional>
 #include <span>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -126,15 +127,135 @@ std::vector<DirectEdge> DirectEdges(Sites code, std::uint32_t locals, std::uint6
   }
   return edges;
 }
+void SetJump(abc::BodyInstruction& site, abc::CodeOffset target) {
+  const auto delta = std::int64_t(target.value) - site.offset.value;
+  site.decoded = {.opcode = Op::kJMP_IMM32, .size = 5, .operand_count = 1,
+                  .branch_delta = delta, .jump = true};
+  site.decoded.operands[0] = {static_cast<std::uint32_t>(delta), abc::OperandKind::kImmediate,
+                              abc::OperandAccess::kRead, 32, true, false};
+  site.branch_target = target;
+}
+// A conditional can enter a loop at its latch, bypassing the header on
+// the first iteration. Split the entry edge, never the loop edge. Both
+// copies execute the same straight-line effects and jump to the same PC.
+// No register, accumulator or heap value is assumed equal on the two paths.
+bool SplittableEffect(Op op) {
+  // Only operations with no site-owned closure, class, environment change,
+  // suspend point or inline protocol. Calls and writes remain in order.
+  switch (op) {
+    case Op::kLDA_V8:
+    case Op::kSTA_V8:
+    case Op::kLDTRUE:
+    case Op::kLDFALSE:
+    case Op::kLDAI_IMM32:
+    case Op::kLDA_STR_ID16:
+    case Op::kLDLEXVAR_IMM4_IMM4:
+    case Op::kTRYLDGLOBALBYNAME_IMM8_ID16:
+    case Op::kTRYLDGLOBALBYNAME_IMM16_ID16:
+    case Op::kLDEXTERNALMODULEVAR_IMM8:
+    case Op::kWIDE_LDEXTERNALMODULEVAR_PREF_IMM16:
+    case Op::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16:
+    case Op::kTHROW_IFSUPERNOTCORRECTCALL_PREF_IMM8:
+    case Op::kADD2_IMM8_V8:
+    case Op::kMUL2_IMM8_V8:
+    case Op::kDIV2_IMM8_V8:
+    case Op::kSTRICTNOTEQ_IMM8_V8:
+    case Op::kCREATEEMPTYARRAY_IMM8:
+    case Op::kCREATEARRAYWITHBUFFER_IMM8_ID16:
+    case Op::kCREATEOBJECTWITHBUFFER_IMM8_ID16:
+    case Op::kLDOBJBYNAME_IMM8_ID16:
+    case Op::kLDOBJBYNAME_IMM16_ID16:
+    case Op::kSTOBJBYNAME_IMM8_ID16_V8:
+    case Op::kSTOBJBYNAME_IMM16_ID16_V8:
+    case Op::kDEFINEPROPERTYBYNAME_IMM8_ID16_V8:
+    case Op::kCALLRANGE_IMM8_IMM8_V8:
+    case Op::kCALLARGS2_IMM8_V8_V8:
+    case Op::kCALLTHIS0_IMM8_V8:
+    case Op::kCALLTHIS1_IMM8_V8_V8:
+      return true;
+    default:
+      return false;
+  }
+}
+
+struct EntrySplit {
+  std::size_t entry, first, jump;
+  abc::CodeOffset start;
+};
+
+std::vector<EntrySplit> FindEntrySplits(const abc::MethodBody& body) {
+  const auto& code = body.instructions;
+  if (!body.tries.empty() || !body.handlers.empty() || code.empty()) return {};
+  const auto terminal = abc::GetControlTransfer(code.back().decoded.opcode);
+  if (terminal != abc::ControlTransfer::kJump && terminal != abc::ControlTransfer::kReturn &&
+      terminal != abc::ControlTransfer::kThrow) return {};
+  std::uint64_t end = std::uint64_t(code.back().offset.value) + code.back().decoded.size;
+  std::map<abc::CodeOffset, std::size_t> entries;
+  std::vector<EntrySplit> splits;
+  const auto lookup = [&](abc::CodeOffset pc) {
+    const auto it = std::ranges::lower_bound(code, pc, {}, &abc::BodyInstruction::offset);
+    return it == code.end() || it->offset != pc ? code.size() : std::size_t(it - code.begin());
+  };
+  const auto jump = [&](std::size_t i) {
+    return i < code.size() && code[i].branch_target &&
+           abc::GetControlTransfer(code[i].decoded.opcode) == abc::ControlTransfer::kJump;
+  };
+  // Use one shared scan budget for overlapping
+  // candidate suffixes. The copied effects and distinct jumps are bounded.
+  std::size_t budget = code.size();
+  for (std::size_t i = 0; i < code.size(); ++i) {
+    const auto& site = code[i];
+    if (HasCoroutine(site) || site.decoded.opcode == Op::kDEBUGGER) return {};
+    if (!site.decoded.conditional || !site.branch_target || *site.branch_target <= site.offset) continue;
+    const auto [it, fresh] = entries.emplace(*site.branch_target, i);
+    if (fresh || it->second == code.size()) continue;
+    const auto entry = std::exchange(it->second, code.size());
+    const auto& branch = code[entry];
+    const auto delta = end - branch.offset.value;
+    if ((branch.decoded.opcode != Op::kJEQZ_IMM16 && branch.decoded.opcode != Op::kJNEZ_IMM16) ||
+        delta > INT16_MAX) continue;
+    const auto first = lookup(*site.branch_target);
+    auto last = first;
+    while (last < code.size() && SplittableEffect(code[last].decoded.opcode)) {
+      if (!budget) return {};
+      --budget;
+      ++last;
+    }
+    if (first == last || !jump(last)) continue;
+    auto header = lookup(*code[last].branch_target);
+    if (header < code.size() && code[header].decoded.opcode == Op::kLDA_V8 && jump(header + 1))
+      header = lookup(*code[header + 1].branch_target);
+    if (header <= entry || header >= i) continue;
+    const auto tail = end + (code[last].offset.value - code[first].offset.value);
+    if (tail + 5 > UINT32_MAX || tail - code[last].branch_target->value > std::uint64_t(INT32_MAX) + 1)
+      return {};
+    splits.push_back({entry, first, last, {static_cast<std::uint32_t>(end)}});
+    end = tail + 5;
+  }
+  return splits;
+}
+
+void ApplyEntrySplits(abc::MethodBody& body, std::span<const EntrySplit> splits) {
+  auto& code = body.instructions;
+  for (const auto& [entry, first, last, start] : splits) {
+    auto& branch = code[entry];
+    const auto delta = start.value - branch.offset.value;
+    branch.branch_target = start;
+    branch.decoded.branch_delta = delta;
+    branch.decoded.operands[0].raw_bits = delta;
+    for (auto i = first; i <= last; ++i) {
+      auto site = code[i];
+      site.offset.value = start.value + (site.offset.value - code[first].offset.value);
+      if (i == last) SetJump(site, *site.branch_target);
+      code.push_back(site);
+    }
+  }
+}
+
 void ApplyDirectEdges(abc::MethodBody& body, std::span<const DirectEdge> edges) {
   for (const auto& [load, target] : edges) {
     auto& site = body.instructions[load];
-    const auto delta = std::int64_t(target.value) - site.offset.value;
-    site.decoded = {.opcode = Op::kJMP_IMM32, .size = 5, .operand_count = 1,
-                    .branch_delta = delta, .jump = true};
-    site.decoded.operands[0] = {static_cast<std::uint32_t>(delta), abc::OperandKind::kImmediate,
-                                abc::OperandAccess::kRead, 32, true, false};
-    site.branch_target = target;
+    SetJump(site, target);
   }
 }
 bool AlwaysTaken(std::span<const abc::BodyInstruction> code, std::size_t at) {
@@ -240,6 +361,7 @@ void ProjectSkippedBranches(abc::MethodBody& body, std::uint32_t locals, std::ui
   if (body.tries.empty() && body.handlers.empty())
     ApplyDirectEdges(body, DirectEdges(body.instructions, locals, frame));
   ApplySkippedRanges(body, FindSkippedRanges(body));
+  ApplyEntrySplits(body, FindEntrySplits(body));
 }
 
 std::optional<abc::MethodBody> CopyWithSkippedBranches(
@@ -250,13 +372,17 @@ std::optional<abc::MethodBody> CopyWithSkippedBranches(
       auto copy = body;
       ApplyDirectEdges(copy, edges);
       ApplySkippedRanges(copy, FindSkippedRanges(copy));
+      ApplyEntrySplits(copy, FindEntrySplits(copy));
       return copy;
     }
   }
   const auto ranges = FindSkippedRanges(body);
-  if (ranges.empty()) return std::nullopt;
+  const auto splits = FindEntrySplits(body);
+  if (ranges.empty() && splits.empty()) return std::nullopt;
   auto copy = body;
   ApplySkippedRanges(copy, ranges);
+  if (ranges.empty()) ApplyEntrySplits(copy, splits);
+  else ApplyEntrySplits(copy, FindEntrySplits(copy));
   return copy;
 }
 }  // namespace abcd::analysis

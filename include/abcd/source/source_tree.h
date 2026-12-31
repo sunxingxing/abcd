@@ -636,6 +636,7 @@ struct FunctionTree {
   analysis::CfgRevision cfg_revision;
   FunctionOwnerId owner;
   CallableKind callable;
+  bool approximate_resume = false;
   // The proved allocation separates invocation-time source events from the
   // generator body. An ordinary class method keeps a private native generator.
   std::optional<abc::CodeOffset> generator_invocation_end;

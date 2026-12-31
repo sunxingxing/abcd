@@ -93,5 +93,10 @@ struct AwaitBranchLayout {
                                             std::uint64_t frame_size,
                                             std::optional<abc::CodeOffset> terminal_settlement,
                                             std::span<const std::uint8_t> delegated = {});
+// Validates a single-entry resume prefix followed by a retained dynamic
+// equality test and rethrow. This does not prove that the comparator is
+// THROW. The caller must retain the entire dispatch after mode_store and
+// explicitly route both outcomes to it. Never use for native await folding.
+[[nodiscard]] AwaitRegions FindExplicitResumes(const abc::MethodBody&, abc::ProfileId, std::uint64_t frame_size);
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_AWAIT_REGION_H_

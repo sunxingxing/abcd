@@ -31,7 +31,9 @@ using AsyncCompletion = std::variant<abc::MethodBody, AsyncCompletionFailure>;
     AsyncEntry entry = AsyncEntry::kFunction,
     // Only a caller preserving this receipt may represent a synchronous
     // pre-entry throw as a rejection in language-source output.
-    bool* approximate_prelude = nullptr);
+    bool* approximate_prelude = nullptr,
+    // Opt in only if explicit resume projection is reported as approximate.
+    bool* approximate_resume = nullptr);
 }  // namespace abcd::source
 
 #endif  // ABCD_SOURCE_ASYNC_COMPLETION_H_
