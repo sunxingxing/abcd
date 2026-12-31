@@ -77,6 +77,7 @@ class FunctionInput {
   abc::EntityOffset Method() const { return method_; }
   abc::EntityOffset Record() const { return record_; }
   InputCaptureMode Mode() const { return mode_; }
+  bool AssumesLocalImport() const { return assumes_local_import_; }
   const analysis::SemanticMethod& Input() const { return input_; }
   const analysis::SemanticProof& Proof() const { return proof_; }
   std::span<const CaptureUse> Captures() const { return captures_; }
@@ -121,6 +122,7 @@ class FunctionInput {
   abc::EntityOffset method_;
   abc::EntityOffset record_;
   InputCaptureMode mode_ = InputCaptureMode::kClosed;
+  bool assumes_local_import_ = false;
   analysis::SemanticMethod input_;
   analysis::SemanticProof proof_;
   std::vector<CaptureUse> captures_;

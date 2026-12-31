@@ -3,6 +3,8 @@
 
 #include "../analysis/skipped_branches.h"
 #include "function_file.h"
+#include "local_import_branch.h"
+#include "loop_forest.h"
 #include "private_method_load.h"
 #include "record_module_reads.h"
 #include "abcd/analysis/transparent_rethrow.h"
@@ -25,6 +27,7 @@
 
 namespace abcd::source {
 struct FunctionInputAccess {
+  static void AssumeLocalImport(FunctionInput& input) { input.assumes_local_import_ = true; }
   static std::variant<FunctionInput, FunctionInputFailure> BuildEntry(
       RouteInputIdentity identity, const abc::MethodInfo& method,
       const abc::MethodBody& body, const abc::FrameLayout& frame, InputCaptureMode mode, std::span<const analysis::PrivateInstallationSite> installations,
@@ -685,6 +688,36 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
       if (auto candidate = try_private_entry()) return std::move(*candidate);
       return verify_input();
     }();
+    // Verify the untouched input first. Only retry a failed environment
+    // join, or an irreducible control graph with an import predicate.
+    std::optional<std::variant<FunctionValues, FunctionValueFailure>> original;
+    if (modules && owner && !owner->IsModuleEntry() && !owner->Concurrent() &&
+        identity.contract == SourceContract::kLanguageSourceV10 && !cleanup && !prefix &&
+        owner->ModuleDomain() == analysis::ModuleDomain::kOrdinary &&
+        method.owner_offset == modules->record() && body.tries.empty() && body.handlers.empty() &&
+        std::ranges::any_of(body.instructions, [](const auto& site) {
+          const auto load = analysis::LiftModuleLoad(site.decoded);
+          const auto* read = std::get_if<analysis::ModuleLoad>(&load);
+          return read && analysis::IsEagerExternalValue(*read);
+        })) {
+      bool retry = false;
+      if (const auto* failure = std::get_if<FunctionInputFailure>(&proven)) {
+        const auto* proof = std::get_if<analysis::SemanticProofFailure>(&failure->cause);
+        retry = proof && proof->kind == analysis::SemanticProofError::kEnvironment;
+      } else {
+        original = BuildFunctionValues(std::get<FunctionInput>(proven), body, frame);
+        if (const auto* values = std::get_if<FunctionValues>(&*original)) {
+          const auto loops = BuildLoopForest(values->graph);
+          const auto* error = std::get_if<LoopError>(&loops);
+          retry = error && *error == LoopError::kIrreducible;
+        }
+      }
+      if (retry && ProjectLocalImportBranch(body, MethodConstants(file, header, index, method.offset), *modules, frame)) {
+        original.reset();
+        proven = verify_input();
+        if (auto* input = std::get_if<FunctionInput>(&proven)) FunctionInputAccess::AssumeLocalImport(*input);
+      }
+    }
     if (auto* error = std::get_if<FunctionInputFailure>(&proven)) {
       if (auto* failure = std::get_if<analysis::SemanticFailure>(&error->cause);
           module_cleanup && !private_class_entry && (!private_entry || !private_entry->selected) &&
@@ -776,7 +809,7 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
     if (check_receiver &&
         NeedsReceiverPhase(input))
       return FunctionFileFailure{Error::kPhasedReceiver};
-    auto prepared = BuildFunctionValues(input, body, frame);
+    auto prepared = original ? std::move(*original) : BuildFunctionValues(input, body, frame);
     if (const auto* error = std::get_if<FunctionValueFailure>(&prepared)) return FunctionFileFailure{*error};
     auto values = std::get<FunctionValues>(std::move(prepared));
     const auto& graph = values.graph;
