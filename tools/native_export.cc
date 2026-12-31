@@ -218,17 +218,19 @@ struct LocalJumps {
     const auto id = std::to_string(function) + "ull";
     std::string text =
         "// Continue from an actual entry stop with the same physical state.\n"
-        "  const auto landing_offset = [&]() -> unsigned long long {\n"
-        "    switch (jump_offset) {\n";
+        "  const auto lookup_landing = [&](unsigned long long at, auto&& read,\n"
+        "                                  unsigned long long fallback) -> unsigned long long {\n"
+        "    switch (at) {\n";
     for (const auto& [site, table] : site_tables) {
       text += "      case " + std::to_string(site) + "ull: {\n"
               "        const auto target = relative_jump_table_" + std::to_string(table) +
-              "_at(" + id + ", jump_offset, bias, read_register);\n"
+              "_at(" + id + ", at, bias, read);\n"
               "        if (target.known && target.function == " + id + ") return target.byte_offset;\n"
-              "        break;\n"
+              "        return ~0ull;\n"
               "      }\n";
     }
-    return text + "    }\n    return ~0ull;\n  }();\n";
+    return text + "    }\n    return fallback;\n  };\n"
+                  "  const auto landing_offset = lookup_landing(jump_offset, read_register, ~0ull);\n";
   }
 };
 
@@ -3491,6 +3493,14 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           entries.at(function)["relative_continuation"] = {
               {"path", path}, {"offsets", offsets}, {"instructions", region->instructions},
               {"stops", region->stops}, {"exhaustive", false}};
+          DescribeBoundaries(entries.at(function)["relative_continuation"], backend,
+                             functions[function].start, region->decode_stops, {});
+          for (const auto& jump : region->register_jumps) {
+            Json site{{"byte_offset", jump.offset}, {"target_register", jump.target_register}};
+            if (auto it = jumps.site_tables.find(jump.offset); it != jumps.site_tables.end())
+              site["table"] = it->second;
+            entries.at(function)["relative_continuation"]["register_jumps"].push_back(std::move(site));
+          }
           if (!region->requests.empty()) {
             auto& continuation = entries.at(function)["relative_continuation"];
             for (const auto& call : region->requests) {

@@ -706,6 +706,7 @@ std::vector<PackedWord> PlanPackedWords(std::span<const Point> graph);
 struct ControlLayout {
   std::span<const std::size_t> jump_entries{};
   bool jump_range_exit = false;
+  bool jump_registers = false;
   std::vector<PackedWord> packed_words;
   std::span<const artifact::ReadingCall> reading_calls{};
   ReadingOrigins* reading_origins = nullptr;

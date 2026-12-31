@@ -796,16 +796,6 @@ struct ReadingCall {
            reg->load && *target_load == *reg->load;
   }
 };
-// Physical state at a local jump destination, without callable-entry facts.
-// Requests retain only physical operands, with no borrowed binding evidence.
-struct JumpRegion {
-  std::string text;
-  std::size_t instructions;
-  std::vector<std::size_t> stops;
-  std::vector<ReadingCall> requests;
-  // The last ordinary request writes a link just outside the decoded range.
-  bool resume_outside = false;
-};
 // Positive guarantees for the specified implementation on entry. Missing
 // bits mean unknown. This projection never resolves a call to that entry.
 struct EntryGuarantees {
@@ -1328,6 +1318,20 @@ struct GuardedDispatch {
     return prior ? std::span<const DispatchTarget>(*prior) : std::span<const DispatchTarget>{};
   }
   std::span<const DispatchTarget> AdditionalTargets(std::size_t) const && = delete;
+};
+
+// Physical state at a local jump destination, without callable-entry facts.
+// Requests retain only physical operands, with no borrowed binding evidence.
+struct JumpRegion {
+  std::string text;
+  std::size_t instructions;
+  std::vector<std::size_t> stops;
+  std::vector<ReadingCall> requests;
+  // The last ordinary request writes a link just outside the decoded range.
+  bool resume_outside = false;
+  // Guarded jumps remain stops when the actual target cannot be entered.
+  std::vector<RecoveryEvidence::JumpBoundary> register_jumps{};
+  std::vector<RecoveryEvidence::InstructionBoundary> decode_stops{};
 };
 
 struct OpenTailLeaf {

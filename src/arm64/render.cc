@@ -4381,7 +4381,32 @@ native::Result Render(const native::StructuredFunction& function) {
   auto uses = plan.address_uses;
   std::size_t range = 0, end = plan.ranges.empty() ? graph.size() : 0;
   if (!plan.jump_entries.empty()) {
-    emit("  switch (landing_offset) {\n");
+    if (plan.jump_registers) {
+      if (!plan.open_call_base) return Failure{0, "missing_jump_base", artifact::Stage::kRender};
+      emit("  u64 next_landing = landing_offset;\n"
+           "  const auto try_jump = [&](u64 at, unsigned reg, u64 target) -> bool {\n"
+           "    const u64 base = " + OpenAddress(*plan.open_call_base, rebased) + ";\n"
+           "    if (target < base) return false;\n"
+           "    bool matches = true;\n"
+           "    const u64 offset = lookup_landing(at, [&](unsigned expected) {\n"
+           "      matches = expected == reg;\n"
+           "      return target;\n"
+           "    }, target - base);\n"
+           "    if (!matches || offset != target - base) return false;\n"
+           "    switch (offset) {\n");
+      for (auto at : plan.jump_entries) emit("      case " + to_string(at) + "ull:\n");
+      emit("        break;\n"
+           "      default: return false;\n"
+           "    }\n"
+           "    if (!s.accept_jump(base + at, reg, target)) return false;\n"
+           "    next_landing = offset;\n"
+           "    return true;\n"
+           "  };\n"
+           "dispatch_landing:\n"
+           "  switch (next_landing) {\n");
+    } else {
+      emit("  switch (landing_offset) {\n");
+    }
     for (auto at : plan.jump_entries)
       emit("    case " + to_string(at) + "ull: goto block_" + to_string(at / 4) + ";\n");
     emit("    default: return s.incomplete_before(jump_offset);\n  }\n");
@@ -4631,6 +4656,12 @@ native::Result Render(const native::StructuredFunction& function) {
       }
       emit("  if (!resume_service(env, s, " + OpenAddress(event->pc, rebased) + ", " +
            Constant(event->immediate, 32) + (event->local_successor ? ", true)) return;\n" : ", false)) return;\n"));
+      continue;
+    }
+    if (plan.jump_registers && o.PlainJump() && o.register_target) {
+      const auto at = to_string(point.Word(i) * 4);
+      emit("  if (!try_jump(" + at + "ull, " + to_string(o.left) + ", " + Reg(o.left, 64) +
+           ")) return s.incomplete_before(" + at + ");\n  goto dispatch_landing;\n");
       continue;
     }
     if (o.op == Op::kRegionExit) {

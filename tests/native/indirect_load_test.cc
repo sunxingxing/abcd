@@ -444,6 +444,9 @@ tail:
   Require(!lookup.at("executes_transfer") && lookup.at("miss") == "unknown" &&
           lookup.at("sources") == 2 && lookup.at("site_entry") == "relative_jump_table_0_at", lookup.dump());
   const auto& region = row.at("relative_continuation");
+  const auto& jumps = region.at("register_jumps");
+  Require(jumps.size() == 1 && jumps[0].at("target_register") == 11 &&
+          jumps[0].at("byte_offset") == 76 && !jumps[0].contains("table"), region.dump());
   Require(!region.at("exhaustive") && region.at("offsets") == Json::array({28,36,40}) &&
           region.at("instructions") == 4 && region.at("stops") == Json::array({76}), region.dump());
   std::ofstream("lookup.cc") << Read("out/" + lookup.at("path").get<string>())
@@ -451,6 +454,12 @@ tail:
 using u64 = unsigned long long;
 struct State {
   u64 x0, x30;
+  u64 x11 = 0, site = 0, attempts = 0;
+  bool allow = false;
+  bool accept_jump(u64 pc, unsigned reg, u64 target) {
+    ++attempts;
+    return allow && pc == site && reg == 11 && target == x11;
+  }
   u64 jump_return(u64 target) { return target; }
   u64 incomplete_before(u64 offset) { return offset; }
 };
@@ -477,12 +486,120 @@ u64 resume(State& s, u64 jump_offset, u64 bias, u64 address, unsigned& reads) {
      resume(s,24,bias,pc+bias+36,reads)!=76 || s.x0!=1 ||
      resume(s,68,bias,pc+bias+40,reads)!=76 || s.x0!=1 ||
      resume(s,24,bias,pc+bias+28,reads)!=1234 || reads!=8)return 3;
+  s.site = pc + bias + 76;
+  s.x11 = pc + bias + 32;
+  if(resume(s,68,bias,pc+bias+40,reads)!=76 || s.attempts)return 4;
+  s.x11 = pc + bias + 28;
+  if(resume(s,68,bias,pc+bias+40,reads)!=76 || s.attempts!=1)return 5;
+  s.allow = true;
+  if(resume(s,68,bias,pc+bias+40,reads)!=1234 || s.attempts!=2)return 6;
+  s.x11 = pc + bias + 36;
+  s.x0 = 0ull - 200000;
+  if(resume(s,68,bias,pc+bias+40,reads)!=1234 || s.x0 ||
+     s.attempts!=200002 || reads!=12 || s.x30!=1234)return 7;
   return !hit.known || hit.function || hit.byte_offset!=28 || lookup(pc+bias+36,0).known ||
          !lookup(pc+bias+36,1).known || lookup(pc+bias+32,3).known || lookup(0,3).known;
 })";
   RunChecked({"ccache", clang, "-std=c++20", "-c", "lookup.cc"});
   RunChecked({clang, "lookup.o", "-o", "lookup"});
   RunChecked({"./lookup"});
+}
+
+void RepeatedSite(const string& cli, const string& clang, const string& linker, bool big) {
+  cli_fixture::Workspace workspace;
+  std::ofstream("repeat.s") << R"(
+.section .rodata
+offsets: .byte 0,2,10,12,13,14,15
+.text
+.global dispatch
+.type dispatch,%function
+dispatch:
+  cmp w1,#1
+  b.hi second
+  adr x4,offsets
+  ldrb w5,[x4,w1,uxtw]
+  adr x7,first
+  add x7,x7,w5,uxtw #2
+again:
+  br x7
+first:
+  adr x7,done
+  b again
+done: ret
+second:
+  cmp w1,#6
+  b.hi done
+  adr x4,offsets
+  ldrb w5,[x4,w1,uxtw]
+  adr x8,first
+  add x8,x8,w5,uxtw #2
+  br x8
+  adr x7,trap
+  b again
+trap:
+  brk #123
+  braa x7,x6
+  udf #23
+  cntd x0
+  ret
+.size dispatch,.-dispatch
+)";
+  RunChecked({"ccache", clang, big ? "--target=aarch64_be-linux-gnu" : "--target=aarch64-linux-gnu",
+              "-march=armv8.3-a+sve", "-c", "repeat.s"});
+  RunChecked({linker, "-shared", "repeat.o", "-o", "repeat.so"});
+  RunChecked({cli, "d", "repeat.so", "-o", "out", "--json"}, 3);
+  const auto manifest = Json::parse(Read("out/manifest.json"));
+  const auto& row = manifest.at("entries").at(0);
+  const auto& region = row.at("relative_continuation");
+  const auto& jumps = region.at("register_jumps");
+  Require(!row.contains("source") && !region.contains("calls") &&
+          jumps.size() == 1 && jumps[0].at("table") == 0 && jumps[0].at("target_register") == 7 &&
+          jumps[0].at("byte_offset") == 24 && region.at("stops") == Json::array({24,80,88}), region.dump());
+  const auto& boundaries = region.at("instruction_boundaries");
+  Require(boundaries.back().at("byte_offset") == 88 && boundaries.back().at("reason") == "requires_sve",
+          boundaries.dump());
+  RunChecked({cli, "d", "repeat.so", "-o", "enabled", "--json", "--target-profile", "arm64+sve"}, 3);
+  const auto enabled = Json::parse(Read("enabled/manifest.json")).at("entries").at(0).at("relative_continuation");
+  Require(enabled.at("stops") == Json::array({24,80}) &&
+          enabled.at("instructions") == region.at("instructions").get<unsigned>() + 2 &&
+          Read("enabled/" + enabled.at("path").get<string>()).find("CountScalableElements") != string::npos,
+          enabled.dump());
+  const auto& lookup = manifest.at("relative_jump_tables").at(0).at("jump_lookup");
+  std::ofstream("resume.cc") << Read("out/" + lookup.at("path").get<string>())
+      << "\nusing u64 = unsigned long long;\nusing u32 = unsigned;\nconstexpr u64 base = "
+      << row.at("va").get<std::uint64_t>() << R"(ull + 0x810000ull;
+struct State {
+  u64 x7 = 0, x30 = 1234;
+  unsigned attempts = 0;
+  bool accept_jump(u64 pc, unsigned reg, u64 target) {
+    ++attempts;
+    return pc == base + 24 && reg == 7 && target == base + 36;
+  }
+  u64 jump_return(u64 target) { return target; }
+  u64 incomplete_before(u64 offset) { return offset; }
+  u64 software_breakpoint(u32 immediate) { return 1000 + immediate; }
+  u64 undefined_instruction(u32 immediate) { return 2000 + immediate; }
+};
+u64 resume(State& s, u64 jump_offset, u64 offset, unsigned& reads) {
+  const u64 bias = 0x810000ull;
+  auto read_register = [&](unsigned reg) {
+    ++reads;
+    return reg == (jump_offset == 24 ? 7 : 8) ? base + offset : 0ull;
+  };
+)" << Read("out/" + region.at("path").get<string>()) << R"(
+}
+int main() {
+  State s;
+  unsigned reads = 0;
+  if (resume(s,24,28,reads) != 1234 || reads != 1 || s.attempts != 1 || s.x7 != base+36) return 1;
+  if (resume(s,64,68,reads) != 24 || reads != 2 || s.attempts != 1 || s.x7 != base+76) return 2;
+  if (resume(s,64,76,reads) != 1123 || resume(s,64,84,reads) != 2023 ||
+      resume(s,64,80,reads) != 80 || reads != 5 || s.attempts != 1) return 3;
+  if (resume(s,64,88,reads) != 88 || reads != 6) return 4;
+})";
+  RunChecked({"ccache", clang, "-std=c++20", "-c", "resume.cc"});
+  RunChecked({clang, "resume.o", "-o", "resume"});
+  RunChecked({"./resume"});
 }
 
 void JumpCalls(const string& cli, const string& clang, const string& linker, bool big) {
@@ -660,6 +777,7 @@ int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
   for (unsigned count : {200, 201, 400, 800}) SharedSuffix(argv[1], argv[2], argv[3], count);
   for (bool big : {false, true}) {
+    RepeatedSite(argv[1], argv[2], argv[3], big);
     JumpCalls(argv[1], argv[2], argv[3], big);
     RelativeTable(argv[1], argv[2], argv[3], big, ".rodata", true);
     RelativeTable(argv[1], argv[2], argv[3], big, ".data", false);
