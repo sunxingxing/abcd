@@ -2747,6 +2747,12 @@ class TreePrinter {
       Append("/* 近似恢复 (APPROXIMATE): if return-path cleanup throws, Ark may resume "
              "the loop through its inner catch. JavaScript exits through finally. */ ");
     }
+    if (Tree().repeated_receiver_frame) {
+      Result().approximate = true;
+      Append("/* APPROXIMATE: repeated receiver frames at PC ");
+      Append(std::to_string(Tree().repeated_receiver_frame->value));
+      Append(" share a read-only this binding. Assumes successful allocations and no dynamic scope inspection. */ ");
+    }
     if (Tree().approximate_rest_close) {
       Result().approximate = true;
       Append("/* 近似恢复 (APPROXIMATE): a failed array rest write may close the iterator "

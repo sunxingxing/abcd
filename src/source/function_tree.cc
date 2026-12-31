@@ -311,6 +311,7 @@ class TreeBuilder {
       tree_.generator_invocation_end = exceptions_->generator_invocation_end;
       tree_.ark_async_generator_return = exceptions_->ark_async_generator_return;
       tree_.approximate_async_prelude = exceptions_->approximate_async_prelude;
+      tree_.repeated_receiver_frame = exceptions_->repeated_receiver_frame;
       tree_.approximate_rest_close = exceptions_->approximate_rest_close;
       tree_.approximate_resume = exceptions_->approximate_resume;
       tree_.assumed_parent_reads.assign(exceptions_->assumed_parent_reads.begin(), exceptions_->assumed_parent_reads.end());

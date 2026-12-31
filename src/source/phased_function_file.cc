@@ -6,6 +6,10 @@
 #include "phased_function_file.h"
 #include "private_method_load.h"
 #include "function_file.h"
+#include "frame_entry.h"
+#include "stable_frame_children.h"
+#include "shared_catch_entry.h"
+#include "abcd/source/method_context.h"
 #include "phased_creations.h"
 #include "class_self_order.h"
 #include "class_creator.h"
@@ -53,6 +57,7 @@ struct FilePhasedFunction::Storage {
   bool approximate_async_prelude = false;
   bool approximate_resume = false;
   std::vector<abc::CodeOffset> assumed_parent_reads;
+  std::optional<abc::CodeOffset> repeated_receiver_frame;
   bool approximate_rest_close = false;
   struct CaptureGap {
     PhasedCaptureGap site;
@@ -103,6 +108,7 @@ ExceptionTreeInput FilePhasedFunction::TreeInput() const {
   input.approximate_async_prelude = storage_->approximate_async_prelude;
   input.approximate_resume = storage_->approximate_resume;
   input.assumed_parent_reads = storage_->assumed_parent_reads;
+  input.repeated_receiver_frame = storage_->repeated_receiver_frame;
   input.approximate_rest_close = storage_->approximate_rest_close;
   return input;
 }
@@ -533,6 +539,37 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       return analyzed;
     };
     auto analyzed = build_phases(true, true);
+    // Retain the original graph refusal unless an ordinary method can be
+    // completely rebuilt. A frame-local proof alone cannot discharge reads
+    // and writes through closures created in previous iterations.
+    std::optional<abc::CodeOffset> repeated_receiver_frame;
+    if (const auto* failed = std::get_if<PhasedFlowFailure>(&analyzed);
+        failed && failed->kind == PhasedMethodError::kEnvironment && failed->renewal &&
+        failed->renewal->frame_join && failed->working_pc == failed->renewal->pc &&
+        context.Callable() == CallableKind::kMethod && !context.Concurrent() &&
+        context.ModuleDomain() == analysis::ModuleDomain::kOrdinary &&
+        identity.contract == SourceContract::kLanguageSourceV10 &&
+        kSourceResourceFailures == ResourceFailureScope::kExcluded && lookup &&
+        !original && !private_class && !private_creator && private_fields.empty() &&
+        !sendable_slots && !concurrent_projection && source_pcs.empty() && patterns.empty()) {
+      auto trial = body;
+      const auto allocation = ProjectReceiverFrame(trial, frame);
+      if (allocation && Take<bool>(VerifyStableFrameChildren(
+              MethodConstants(file, header, index, method.offset), *lookup, body))) {
+        (void)SplitSharedCatchEntries(trial);
+        const auto previous = lexical_allocations;
+        std::swap(body, trial);
+        auto retry = build_phases(true, true);
+        if (std::holds_alternative<PhasedBody>(retry)) {
+          repeated_receiver_frame = allocation;
+          original.emplace(std::move(trial));
+          analyzed = std::move(retry);
+        } else {
+          std::swap(body, trial);
+          lexical_allocations = previous;
+        }
+      }
+    }
     // A malformed receiver is not evidence that any other operand changed
     // scope. Retry only those reads witnessed in the same environment family.
     // The original failure and working body survive every unsuccessful retry.
@@ -866,6 +903,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     storage->approximate_async_prelude = approximate_async_prelude;
     storage->approximate_resume = approximate_resume;
     storage->assumed_parent_reads = std::move(assumed_parent_reads);
+    storage->repeated_receiver_frame = repeated_receiver_frame;
     storage->approximate_rest_close = approximate_rest_close;
     if (storage->parameter_defaults) {
       const auto& original = storage->parameter_defaults->Original().Graph();
