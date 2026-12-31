@@ -7,6 +7,7 @@
 #include "../../../src/source/tree_semantics.h"
 #include "../../../src/source/recovery_flow.h"
 #include "analysis/ssa_fixture.h"
+#include "analysis/guarded_fixture.h"
 #include "abcd/source/tree_printer.h"
 #include <sstream>
 using namespace abcd;
@@ -17,7 +18,11 @@ template<class T, class... V> T Take(std::variant<V...> result, const char* stag
   return std::get<T>(std::move(result));
 }
 enum class CatchSelection { kNone, kUniform, kChanged, kBeforeSpread, kAfterSpread,
-                            kSavedPredicate, kSavedPredicateChanged, kPattern };
+                            kSavedPredicate, kSavedPredicateChanged, kPattern,
+                            kGuard, kGuardChanged };
+bool Guarded(CatchSelection mode) {
+  return mode == CatchSelection::kGuard || mode == CatchSelection::kGuardChanged;
+}
 std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
   // The first call changes the value returned by the handler. All throws
   // during [source ? source() : undefined, ...source] must see that result.
@@ -31,7 +36,24 @@ std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
   };
   constexpr std::uint8_t array = 0, cursor = 1, saved = 2, predicate = 3, source = 4;
   const auto choose = [&](std::uint8_t test, std::uint8_t slot) {
-    emit(Opcode::kLDA_V8, {test});
+    if (Guarded(mode)) {
+      // Preserve both the guarded receiver and the result of capture.read()
+      // in [capture.read() || [], ...source]. Changing the handler's saved
+      // input between the elements must prevent a shared snapshot.
+      emit(Opcode::kLDLEXVAR_IMM4_IMM4, {0});
+      emit(Opcode::kSTA_V8, {predicate});
+      emit(Opcode::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16, {0, 0});
+      emit(Opcode::kLDA_V8, {predicate});
+      emit(Opcode::kLDOBJBYNAME_IMM8_ID16, {3, 0, 0});
+      emit(Opcode::kCALLTHIS0_IMM8_V8, {4, predicate});
+      emit(Opcode::kSTA_V8, {predicate});
+      emit(Opcode::kISTRUE);
+      emit(Opcode::kJEQZ_IMM8, {6});
+      emit(Opcode::kLDA_V8, {predicate});
+      emit(Opcode::kJMP_IMM8, {4});
+      emit(Opcode::kCREATEEMPTYARRAY_IMM8, {5});
+      return;
+    } else emit(Opcode::kLDA_V8, {test});
     emit(Opcode::kISTRUE);
     emit(Opcode::kJEQZ_IMM8, {8});
     emit(Opcode::kLDA_V8, {source});
@@ -55,7 +77,8 @@ std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
   emit(Opcode::kSTA_V8, {array});
   choose(retained ? predicate : source, 1);
   emit(Opcode::kSTOWNBYINDEX_IMM8_V8_IMM16, {2, array, 0, 0});
-  if (mode == CatchSelection::kChanged || mode == CatchSelection::kSavedPredicateChanged) {
+  if (mode == CatchSelection::kChanged || mode == CatchSelection::kSavedPredicateChanged ||
+      mode == CatchSelection::kGuardChanged) {
     emit(Opcode::kLDAI_IMM32, {2, 0, 0, 0});
     emit(Opcode::kSTA_V8, {saved});
   }
@@ -149,22 +172,34 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   }
   const auto env=std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
 
-  const auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage), "values");
+  const auto captures = Take<ExceptionCaptures>(PlanExceptionCaptures(flow, env), "captures");
+  const auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,PendingExceptionValues::kLanguage, captures.loads, {}, CallResultValues::kLanguage), "values");
   const auto proof=Take<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,env,values), "proof");
   const PhasedValueInput input{flow,ssa,env,values,proof,frame};
   const auto graph=Take<ValueProgram>(ImportPhasedValues(input), "import");
   std::vector<ExpressionConstant> constants(graph.ops.size());
   std::vector<std::u16string> names{u"source"};
+  if (Guarded(selection)) {
+    names.push_back(u"capture");
+    names.push_back(u"read");
+    for (std::size_t i = 0; i < graph.ops.size(); ++i)
+      if (std::holds_alternative<ValueNamedRead>(graph.ops[i].operation)) constants[i] = NameId{2};
+  }
   const ExpressionConstants resolved{constants,names.size()};
-  const auto result=BuildPhasedEvaluationPlan(graph,IncomingCells::kReject,{},{},{},{},ClosureWrites::kUnknown,
-      {contract,resolved,names});
+  const auto guards = Take<GuardedReads>(ProveGuardedReads(graph), "guards");
+  const auto result = Guarded(selection) ?
+      BuildPhasedEvaluationPlan(graph, IncomingCells::kConditional, {}, {}, {}, {}, ClosureWrites::kLanguage,
+          {contract, resolved, names}, guards.reads) :
+      BuildPhasedEvaluationPlan(graph,IncomingCells::kReject,{},{},{},{},ClosureWrites::kUnknown,
+          {contract,resolved,names});
   if (selection == CatchSelection::kBeforeSpread) {
     const auto& failure = std::get<EvaluationFailure>(result);
     const auto cause = std::get<ArrayInitializationError>(failure.evaluation.plan_cause);
     test::Check(cause == ArrayInitializationError::kCatch || cause == ArrayInitializationError::kCatchStaging);
     return;
   }
-  if (selection == CatchSelection::kChanged || selection == CatchSelection::kSavedPredicateChanged) {
+  if (selection == CatchSelection::kChanged || selection == CatchSelection::kSavedPredicateChanged ||
+      selection == CatchSelection::kGuardChanged) {
     const auto& failure = std::get<EvaluationFailure>(result);
     const auto* cause = std::get_if<ArrayInitializationError>(&failure.evaluation.plan_cause);
     test::Check((cause && *cause == ArrayInitializationError::kCatchStaging) ||
@@ -181,7 +216,12 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   if(const auto* error=std::get_if<EvaluationFailure>(&result))std::cerr<<"eval "<<unsigned(error->kind)<<'\n';
   test::Check(std::holds_alternative<EvaluationPlan>(result));
   const auto& evaluation=std::get<EvaluationPlan>(result);
-  if (selected && !pattern) test::Check(evaluation.exception_stage_domain == ExceptionStageDomain::kUniform);
+  if (Guarded(selection)) {
+    test::Check(guards.reads.size() == 1 && evaluation.phase_selections.size() == 1);
+    const auto& choice = evaluation.phase_selections.front();
+    test::Check(choice.input && SelectedArrayInput(evaluation, *choice.input) == choice.value);
+    test::Check(evaluation.phase_prefixes.at(guards.reads.front().read.value) == choice.branch);
+  } else if (selected && !pattern) test::Check(evaluation.exception_stage_domain == ExceptionStageDomain::kUniform);
   if (selection == CatchSelection::kSavedPredicate) {
     test::Check(evaluation.phase_selections.size() == 1 && HasArraySelections(evaluation));
     const auto& choice = evaluation.phase_selections.front();
@@ -193,6 +233,10 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   FunctionSyntax syntax{};syntax.callable=CallableKind::kFunction;syntax.strictness=Strictness::kStrict;
   syntax.identity.contract=contract;syntax.names=names;
   syntax.parameters={{NameId{0},NameEvidence::kDebugRange}};
+  if (Guarded(selection)) {
+    syntax.owner = {2};
+    syntax.captures.push_back({CellId{0}, {{1}, {0}}, {1}});
+  }
   auto built=BuildExceptionFunctionDraft(graph,context,evaluation,syntax,resolved);
   if(outside) { test::Check(std::holds_alternative<FunctionTreeFailure>(built)); return; }
   if(const auto* error=std::get_if<FunctionTreeFailure>(&built))std::cerr<<"tree "<<unsigned(error->kind)<<"\n";
@@ -229,6 +273,8 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   test::Check(std::holds_alternative<TreeSemanticError>(VerifyExceptionTreeSemantics(graph,context,evaluation,changed,resolved)));
 }
 int main() {
+  Run(false, false, false, false, CatchSelection::kGuard);
+  Run(false, false, false, false, CatchSelection::kGuardChanged);
   Run(false, false, false, false, CatchSelection::kPattern);
   Run(false, false, false, false, CatchSelection::kSavedPredicate);
   Run(false, false, false, false, CatchSelection::kSavedPredicateChanged);
