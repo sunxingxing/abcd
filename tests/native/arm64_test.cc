@@ -2540,6 +2540,41 @@ void TestOpenOperandEvidence() {
       }
     }
   }
+  const auto verify_product = [&](unsigned word) {
+    auto op = decode(word);
+    CHECK(MatchesStateStep(word, op));
+    for (unsigned bit = 0; bit < 32; ++bit)
+      CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+    if (op.op == Op::kMultiplyAdd || op.op == Op::kMultiplySub) {
+      op.extra ^= 1;
+      CHECK(!MatchesStateStep(word, op));
+      op.extra ^= 1;
+    }
+    if (op.indexed_right) {
+      op.source_lane ^= 1;
+      CHECK(!MatchesStateStep(word, op));
+      op.source_lane ^= 1;
+    }
+    op.input_element_bits = op.element_bits;
+    CHECK(!MatchesStateStep(word, op));
+  };
+  for (unsigned q : {0u, 1u}) for (unsigned size : {0u, 1u, 2u}) {
+    const auto shape = (q << 30) | (size << 22);
+    for (unsigned base : {0x0e229c20u, 0x0e229420u, 0x2e229420u})
+      verify_product(base | shape);
+    for (unsigned u : {0u, 1u}) {
+      for (unsigned code : {0u, 1u, 2u, 3u, 8u, 10u, 12u})
+        verify_product(0x0e220020u | shape | (u << 29) | (code << 12));
+    }
+    if (!size) continue;
+    for (unsigned index = 0; index < 8; ++index) {
+      const auto operands = shape | ((index & 4) << 9) | ((index & 2) << 20) |
+                            ((index & 1) << 20) | 0x20020u;
+      for (unsigned base : {0x0f008000u, 0x2f000000u, 0x2f004000u, 0x0f002000u,
+                            0x0f006000u, 0x0f00a000u, 0x2f002000u, 0x2f006000u, 0x2f00a000u})
+        verify_product(base | operands);
+    }
+  }
   for (auto word : {0x5ee28420u, 0x7ee28420u, 0x5ee24420u, 0x7ee25420u,
                     0x5ee23420u, 0x7ee23c20u, 0x5ee28c20u, 0x7ee28c20u,
                     0x5ee0b820u, 0x7ee0b820u, 0x5ee09820u, 0x5ee0a820u,

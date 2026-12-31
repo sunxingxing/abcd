@@ -64,20 +64,36 @@ inline bool MatchesStructure(std::uint32_t word, const native::Operation& op) {
   return word == code;
 }
 
+// H:L:M select a halfword. For wider factors M extends the register
+// number instead. The caller checks the encoding-specific size field.
+inline bool MatchesIndexedFactor(std::uint32_t word, const native::Operation& op, unsigned bits) {
+  const unsigned h = (word >> 11) & 1, l = (word >> 21) & 1, right = (word >> 16) & 31;
+  if (bits == 16)
+    return op.right == (right & 15) && op.source_lane == 4 * h + 2 * l + (right >> 4);
+  if (op.right != right) return false;
+  if (bits == 64) return !l && op.source_lane == h;
+  return bits == 32 && op.source_lane == 2 * h + l;
+}
+
 inline bool PackedIntegerStep(const native::Operation& op) {
-  if (!op.element_bits || op.indexed_right) return false;
+  if (!op.element_bits) return false;
   using enum native::Op;
   using native::LanePattern;
+  const bool product = op.op == kMultiply || op.op == kMultiplyAdd || op.op == kMultiplySub;
+  if (op.indexed_right && !product) return false;
+  if (op.lane_pattern == LanePattern::kWidenRight)
+    return !op.immediate && (op.op == kAdd || op.op == kSub);
   if (op.lane_pattern == LanePattern::kReduction || op.lane_pattern == LanePattern::kPairs)
     return !op.immediate && (op.op == kAdd || op.op == kMaxSigned || op.op == kMaxUnsigned ||
                              op.op == kMinSigned || op.op == kMinUnsigned);
   if (op.lane_pattern == LanePattern::kWiden)
-    return !op.immediate && (op.op == kMultiply || op.op == kLsl);
+    return !op.immediate && (product || op.op == kLsl || op.op == kAdd || op.op == kSub);
   if (op.lane_pattern == LanePattern::kNarrowHigh)
     return !op.immediate && (op.op == kAdd || op.op == kSub);
   if (op.lane_pattern != LanePattern::kIndependent) return false;
   if (op.input_element_bits) return !op.immediate && op.op == kNarrow;
   if (op.immediate) return op.op == kLessSignedMask || op.op == kEqualMask || op.op == kShiftLanes;
+  if (product) return true;
   switch (op.op) {
     case kFloatNegate: case kFloatAbs:  // Only the sign bit changes.
     case kMaxSigned: case kMaxUnsigned: case kMinSigned: case kMinUnsigned:
@@ -153,11 +169,39 @@ inline bool MatchesPackedInteger(std::uint32_t word, const native::Operation& op
            op.upper_half == wide && op.unsigned_integer == bool(word & (1u << 29)) &&
            op.distance < input && ((word >> 16) & 127) == input + op.distance;
   }
-  if (op.lane_pattern == native::LanePattern::kWiden)
-    return (word & 0x9f20fc00u) == 0x0e20c000u && element < 64 && op.bits == 128 &&
-           op.upper_half == wide && op.unsigned_integer == bool(word & (1u << 29)) &&
-           op.input_element_bits == element && op.element_bits == 2 * element &&
-           op.right == ((word >> 16) & 31);
+  const bool widening = op.lane_pattern == native::LanePattern::kWiden;
+  const bool wide_left = op.lane_pattern == native::LanePattern::kWidenRight;
+  if ((op.op == kMultiplyAdd || op.op == kMultiplySub) && op.extra != op.dst) return false;
+  if (widening || wide_left) {
+    if (element == 64 || op.bits != 128 || op.upper_half != wide ||
+        op.unsigned_integer != bool(word & (1u << 29)) ||
+        op.input_element_bits != element || op.element_bits != 2 * element) return false;
+    if (!op.indexed_right) {
+      if (op.right != second) return false;
+      switch (word & 0x9f20fc00u) {
+        case 0x0e200000u: return widening && op.op == kAdd;
+        case 0x0e201000u: return wide_left && op.op == kAdd;
+        case 0x0e202000u: return widening && op.op == kSub;
+        case 0x0e203000u: return wide_left && op.op == kSub;
+        case 0x0e208000u: return op.op == kMultiplyAdd;
+        case 0x0e20a000u: return op.op == kMultiplySub;
+        case 0x0e20c000u: return op.op == kMultiply;
+        default: return false;
+      }
+    }
+  }
+  if (op.indexed_right) {
+    if ((element != 16 && element != 32) || !MatchesIndexedFactor(word, op, element)) return false;
+    if (widening) {
+      const auto form = word & 0x9f00f400u;
+      return form == (op.op == kMultiply ? 0x0f00a000u :
+                      op.op == kMultiplyAdd ? 0x0f002000u : 0x0f006000u);
+    }
+    const auto form = word & 0xbf00f400u;
+    return op.bits == width && op.element_bits == element &&
+           form == (op.op == kMultiply ? 0x0f008000u :
+                    op.op == kMultiplyAdd ? 0x2f000000u : 0x2f004000u);
+  }
   // In the scalar SIMD space Q is fixed, not a request for two D lanes.
   // Only these independent forms share all remaining fields with the
   // vector encoding. Keep the original width for validating encoded sizes.
@@ -269,6 +313,8 @@ inline bool MatchesPackedInteger(std::uint32_t word, const native::Operation& op
     case 0x0e206c00u: return element < 64 && op.op == (alternate ? kMinUnsigned : kMinSigned);
     case 0x0e208400u: return op.op == (alternate ? kSub : kAdd);
     case 0x0e208c00u: return op.op == (alternate ? kEqualMask : kTestMask);
+    case 0x0e209400u: return element < 64 && op.op == (alternate ? kMultiplySub : kMultiplyAdd);
+    case 0x0e209c00u: return element < 64 && !alternate && op.op == kMultiply;
     case 0x0e200c00u: return op.op == kSaturatingAdd && op.unsigned_integer == alternate;
     case 0x0e202c00u: return op.op == kSaturatingSubtract && op.unsigned_integer == alternate;
     default: return false;

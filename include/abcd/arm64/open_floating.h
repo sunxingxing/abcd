@@ -5,6 +5,7 @@
 
 #include <optional>
 
+#include "abcd/arm64/open_vector.h"
 #include "abcd/native/operation.h"
 
 namespace abcd::arm64 {
@@ -192,14 +193,8 @@ inline bool MatchesFusedFloating(std::uint32_t word, const native::Operation& op
   if ((word & 0xaf00b400u) != 0x0f001000u || subtract != bool(word & (1u << 14)) ||
       size == 1 || (scalar && !wide) || op.bits != (scalar ? op.element_bits : wide ? 128u : 64u))
     return false;
-  // H:L:M select a halfword. For S and D, M extends the register instead.
-  const auto h = (word >> 11) & 1, l = (word >> 21) & 1;
-  if (!size)
-    return op.element_bits == 16 && op.right == (right & 15) &&
-           op.source_lane == 4 * h + 2 * l + (right >> 4);
-  if (op.right != right) return false;
-  if (size == 3) return wide && !l && op.element_bits == 64 && op.source_lane == h;
-  return op.element_bits == 32 && op.source_lane == 2 * h + l;
+  const unsigned bits = !size ? 16 : size == 3 ? 64 : 32;
+  return (bits != 64 || wide) && op.element_bits == bits && MatchesIndexedFactor(word, op, bits);
 }
 
 // SelectedLane snapshots the multiplier before MapLanes visits low to high.
@@ -212,7 +207,6 @@ inline bool MatchesPackedFloatingBinary(std::uint32_t word, const native::Operat
       op.dst != (word & 31) || op.left != ((word >> 5) & 31) ||
       op.right != ((word >> 16) & 31)) return false;
   const unsigned width = (word & (1u << 30)) ? 128 : 64;
-  const unsigned high = (word >> 11) & 1, low = (word >> 21) & 1;
   if (!op.indexed_right) {
     const bool scalar = op.bits == op.element_bits;
     if (!scalar && op.bits != width) return false;
@@ -224,9 +218,8 @@ inline bool MatchesPackedFloatingBinary(std::uint32_t word, const native::Operat
   }
   if (op.bits != width) return false;
   if ((word & 0xbf80f400u) != 0x0f809000u) return false;
-  if (word & (1u << 22))
-    return width == 128 && !low && op.element_bits == 64 && op.source_lane == high;
-  return op.element_bits == 32 && op.source_lane == 2 * high + low;
+  const unsigned bits = (word & (1u << 22)) ? 64 : 32;
+  return width > bits && op.element_bits == bits && MatchesIndexedFactor(word, op, bits);
 }
 
 inline bool MatchesConversionLanes(std::uint32_t word, const native::Operation& op) {

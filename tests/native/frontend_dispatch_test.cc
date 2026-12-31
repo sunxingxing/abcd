@@ -3114,7 +3114,10 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
                "fcsel d6,d1,d2,al\nfcsel s7,s1,s1,ne\n"
                "add d8,d8,d3\nsub d9,d3,d7\nsshr d10,d9,#64\n"
                "urshl d11,d7,d12\nsli d13,d7,#8\nusra d14,d7,#1\n"
-               "cmlt d15,d9,#0\nabs d16,d9\ncbnz w0,1b\nret") +
+               "cmlt d15,d9,#0\nabs d16,d9\nmul v17.8b,v21.8b,v22.8b\n"
+               "mla v18.8h,v18.8h,v12.h[4]\nmls v19.2s,v24.2s,v24.s[3]\n"
+               "smlal2 v20.2d,v24.4s,v24.s[1]\nuaddw2 v25.2d,v20.2d,v24.4s\n"
+               "umull v26.2d,v24.2s,v24.2s\ncbnz w0,1b\nret") +
       Function("compare_after", "blr x3\ncmp w1,w2\ncsel w0,w4,w5,lo\nret") +
       Function("compare_memory", "blr x3\ncmp x1,x2\nstp w1,w2,[x6]\nldp w7,w8,[x6]\ncsel x0,x4,x5,lo\nret") +
       Function("compare_vector", "blr x3\ncmp x1,x2\nldp q1,q2,[x6]\nstr q1,[x6],#16\ncsel x0,x4,x5,lo\nret") +
@@ -3159,13 +3162,13 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
           std::ranges::count(rows.at("observer").at("semantic_verification").at("call_boundary")
                                  .at("adapter_relation").at("requires"), vector_premise) == 0, proof.dump());
   Require(proof.contains("terminal_fault_relation") &&
-          proof.at("local_exits").at("vector_access_sites") == 17, loop.dump());
+          proof.at("local_exits").at("vector_access_sites") == 23, loop.dump());
   const auto adapter = Read(fs::path("locals-out") / loop.at("open_adapter").at("path").get<string>());
   Write("permission.cc", "#include \"abcd/native/vector.h\"\n#include <array>\nusing u64 = unsigned long long;\nusing u32 = unsigned;\n"
         "constexpr u64 base = " + loop.at("va").dump() + "ull;\n" + R"(
 struct State {
   u64 x0=0, x3=17, x6=0, x30=0;
-  std::array<u64,2> vectors[17]{};
+  std::array<u64,2> vectors[27]{};
 };
 struct Env {
   unsigned calls=0, checks=0;
@@ -3183,7 +3186,18 @@ struct Env {
       constexpr u64 expected[]{16, 0ull-25, ~0ull, 11, 0x1fe, 0x2aab, 192, ~0ull, 25};
       for (unsigned i=0; i<9; ++i)
         if (s.vectors[8+i][0]!=expected[i] || s.vectors[8+i][1]!=(i==4 ? 7u : 0u)) throw 6;
+      if (s.vectors[17][0]!=0xfdfdfdfdfdfdfdfdull || s.vectors[17][1] ||
+          s.vectors[18][0]!=0xfff8fff8fff8fff8ull || s.vectors[18][1]!=s.vectors[18][0] ||
+          s.vectors[19][0]!=0x0000000fffffffdeull || s.vectors[19][1] ||
+          s.vectors[20][0]!=0ull-5 || s.vectors[20][1]!=0ull-13 ||
+          s.vectors[25][0]!=0ull-2 || s.vectors[25][1]!=0ull-6 ||
+          s.vectors[26][0]!=25 || s.vectors[26][1]!=0xfffffffc00000004ull) throw 7;
     }
+    s.vectors[17]=s.vectors[18]=s.vectors[21]={~0ull,~0ull};
+    s.vectors[19]={0x100000001ull,7};
+    s.vectors[20]={1,1};
+    s.vectors[22]={0x0303030303030303ull,0};
+    s.vectors[24]={0xfffffffe00000005ull,0x700000003ull};
     for (unsigned i=8; i<17; ++i) s.vectors[i]={0xab,7};
     s.vectors[8][0]=~0ull;
     s.vectors[12][0]=0x1fe;
@@ -3195,7 +3209,7 @@ struct Env {
     return true;
   }
   void check_vector_access(const State& s, u64 pc) {
-    if (pc != base+4+4*(checks++%17) || (pc == base+4 && s.vectors[0][1] != 11)) throw 3;
+    if (pc != base+4+4*(checks++%23) || (pc == base+4 && s.vectors[0][1] != 11)) throw 3;
     if (calls == 2) throw 4;
   }
   void return_to(State&, u64) { throw 5; }
@@ -3208,7 +3222,7 @@ int main() {
   Env env;
   try { run(s, env); }
   catch (int code) {
-    if (code == 4 && env.checks == 18 && s.vectors[0][0] == 7 && s.vectors[0][1] == 11) return 0;
+    if (code == 4 && env.checks == 24 && s.vectors[0][0] == 7 && s.vectors[0][1] == 11) return 0;
   }
   return 1;
 }
