@@ -16,18 +16,7 @@
 
 namespace abcd::artifact {
 namespace {
-// A version request identifies the assumed ABI, never the actual provider.
-// LSB __stack_chk_fail and the C termination routines have no normal return.
-// Keep this assumption out of the solver, including its transitive contracts.
-bool DeclaresTermination(const UndefinedSymbol& symbol) {
-  if (symbol.weak || symbol.kind != SymbolKind::kFunction || !symbol.version ||
-      symbol.version->weak || symbol.version->dependency != "libc.so" ||
-      symbol.version->name != "LIBC")
-    return false;
-  return symbol.name == "__stack_chk_fail" || symbol.name == "abort" ||
-         symbol.name == "exit" || symbol.name == "_exit" || symbol.name == "_Exit";
-}
-
+// Keep the ABI assumption out of the solver and its transitive contracts.
 void ProjectTerminalImport(const ModuleInfo& module, std::size_t bytes, RecoveryEvidence& evidence) {
   const auto& summary = evidence.summary;
   const auto stop = evidence.resume_stop;
@@ -40,7 +29,7 @@ void ProjectTerminalImport(const ModuleInfo& module, std::size_t bytes, Recovery
       call.offset != bytes - 4 || call.preemptible || call.function)
     return;
   const auto* symbol = module.FindUndefined(call.imported->symbol_index);
-  if (!symbol || !DeclaresTermination(*symbol)) return;
+  if (!symbol || !abi::DeclaresNoNormalReturn(*symbol)) return;
   // Position records describe the original text. Only an edit beyond every
   // recorded call can preserve those offsets without remapping them.
   bool witnessed = false;

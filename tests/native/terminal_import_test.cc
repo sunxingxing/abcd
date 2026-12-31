@@ -94,6 +94,26 @@ int main(int argc, char** argv) try {
       {.symbol = "other", .branch = true},
   };
   for (const auto& test : cases) Check(test, argv[1], argv[2], argv[3]);
+  for (const auto* name : {"abort", "exit", "_Exit", "_exit", "quick_exit", "__stack_chk_fail",
+                           "__assert_fail", "__assert_perror_fail", "err", "errx", "verr", "verrx",
+                           "pthread_exit", "longjmp", "_longjmp", "siglongjmp", "__longjmp_chk"})
+    Check({.symbol = name, .provider = "libc.so.6", .version = "GLIBC_2.17", .branch = true, .expected = true},
+          argv[1], argv[2], argv[3]);
+  const Case versions[]{
+      {.symbol = "quick_exit", .provider = "libc.so.6", .version = "GLIBC_2.24", .expected = true},
+      {.symbol = "abort", .provider = "libc.so.6", .version = "GLIBC_2.17", .bti = true, .expected = true},
+      {.symbol = "abort", .provider = "libc.so.6", .version = "GLIBC_2.24"},
+      {.symbol = "abort", .provider = "libc.so.6"},
+      {.symbol = "exit", .version = "GLIBC_2.17"},
+      {.symbol = "exit", .provider = "other.so", .version = "GLIBC_2.17"},
+      {.symbol = "__stack_chk_fail", .provider = "libc.so.6", .version = "GLIBC_2.17", .weak = true},
+      {.symbol = "__assert_fail", .provider = "libc.so.6", .version = "GLIBC_2.17", .resume = true},
+      {.symbol = "__assert_fail", .provider = "libc.so.6", .version = "GLIBC_PRIVATE"},
+      {.symbol = "error", .provider = "libc.so.6", .version = "GLIBC_2.17"},
+      {.symbol = "warn", .provider = "libc.so.6", .version = "GLIBC_2.17"},
+      {.symbol = "setjmp", .provider = "libc.so.6", .version = "GLIBC_2.17"},
+  };
+  for (const auto& test : versions) Check(test, argv[1], argv[2], argv[3]);
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

@@ -6,6 +6,29 @@
 #include "abcd/native/operation.h"
 
 namespace abcd::abi {
+// A declaration permits a conditional reading only. In particular, a
+// nonlocal transfer (longjmp) does not imply process termination, and
+// a symbol version does not identify the runtime provider.
+inline constexpr bool DeclaresNoNormalReturn(const artifact::UndefinedSymbol& symbol) {
+  if (symbol.weak || symbol.kind != artifact::SymbolKind::kFunction ||
+      !symbol.version || symbol.version->weak) return false;
+  const auto& version = *symbol.version;
+  const auto name = symbol.name;
+  const bool common = name == "__stack_chk_fail" || name == "abort" ||
+                      name == "exit" || name == "_exit" || name == "_Exit";
+  if (version.dependency == "libc.so" && version.name == "LIBC") return common;
+  // AArch64 LP64 glibc exports. Do not infer compatibility from a version
+  // number comparison. quick_exit has two distinct exported versions.
+  if (version.dependency != "libc.so.6") return false;
+  if (version.name == "GLIBC_2.24") return name == "quick_exit";
+  if (version.name != "GLIBC_2.17") return false;
+  return common || name == "quick_exit" || name == "pthread_exit" ||
+         name == "__assert_fail" || name == "__assert_perror_fail" ||
+         name == "err" || name == "errx" || name == "verr" || name == "verrx" ||
+         name == "longjmp" || name == "_longjmp" || name == "siglongjmp" ||
+         name == "__longjmp_chk";
+}
+
 // SysV ARM64 procedure linkage table. Decode through the selected ISA
 // profile and prove that the branch consumes the slot loaded via IP0.
 // This identifies a storage location, not a value or callable contract.
