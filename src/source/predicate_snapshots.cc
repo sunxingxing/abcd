@@ -654,7 +654,7 @@ void RestoreSnapshotEvaluations(const analysis::ValueProgram& graph, EvaluationP
   // Restoring a definition can execute its inputs earlier. Retain every
   // affected assignment dependency at its original point as well, using one
   // bounded reverse ownership walk rather than repeated whole-forest retries.
-  enum class RestoreVisit : std::uint8_t { kNone, kAffectedBlock, kQueued };
+  enum class RestoreVisit : std::uint8_t { kNone, kQueued };
   std::vector<OpId> queue;
   std::vector<RestoreVisit> visits;
   queue.resize(graph.ops.size()); visits.resize(graph.ops.size()); std::size_t size = 0;
@@ -682,46 +682,38 @@ void RestoreSnapshotEvaluations(const analysis::ValueProgram& graph, EvaluationP
       child = *owner;
     }
   };
-  const auto restore = [&](OpId id) {
-    mark_lost(id);
-    plan.operations[id.value] = {EvaluationKind::kRoot, {}, TemporaryReason::kMultipleUses};
-    enqueue(id);
-  };
-  // Restoring a later operand creates a standalone root at its original
-  // position. An earlier snapshot under the same eager expression must run
-  // before that root. Raise the last restored position to each original
-  // owner, then apply that cutoff down its exact input ownership edges. The
-  // block's definition order is already topological for these local edges.
-  // Later siblings whose original definition follows the cutoff can stay.
+  // A restored definition becomes a standalone root. Keep earlier snapshots
+  // of that same eager expression before it, including dependencies first
+  // discovered while draining the queue. Index original local owners before
+  // editing placements. A block's definition order is topological.
+  std::vector<std::optional<OpId>> previous(graph.ops.size());
   {
-    std::vector<std::optional<OpId>> prefixes;
-    for (const auto id : rejected) {
-      if (!eager_owner(id)) continue;
-      if (prefixes.empty()) prefixes.resize(graph.ops.size());
-      prefixes[id.value] = id;
-      const auto first = graph.blocks[graph.ops[id.value].block.value].first_op;
-      visits[first.value] = RestoreVisit::kAffectedBlock;
-    }
-    const auto extend = [](std::optional<OpId>& to, OpId cutoff) {
-      if (!to || *to < cutoff) to = cutoff;
-    };
-    if (!prefixes.empty()) for (const auto& block : graph.blocks) {
-      if (!block.op_count || visits[block.first_op.value] != RestoreVisit::kAffectedBlock) continue;
-      visits[block.first_op.value] = RestoreVisit::kNone;
+    std::vector<OpId> roots(graph.ops.size());
+    for (const auto& block : graph.blocks) {
       const auto end = block.first_op.value + block.op_count;
-      for (auto i = block.first_op.value; i < end; ++i) {
-        if (!prefixes[i]) continue;
-        if (const auto owner = eager_owner({i})) extend(prefixes[owner->value], *prefixes[i]);
-      }
       for (auto i = end; i-- > block.first_op.value;) {
-        const OpId id{i};
-        if (const auto owner = eager_owner(id); owner && prefixes[owner->value])
-          extend(prefixes[i], *prefixes[owner->value]);
-        if (prefixes[i] && id <= *prefixes[i] && plan.operations[i].kind == EvaluationKind::kPredicateSnapshot)
-          restore(id);
+        const auto owner = eager_owner({i});
+        roots[i] = owner && i < owner->value ? roots[owner->value] : OpId{i};
+      }
+      for (auto i = block.first_op.value; i < end; ++i) {
+        if (plan.operations[i].kind != EvaluationKind::kPredicateSnapshot || roots[i].value == i) continue;
+        // The final root's slot holds its latest snapshot. Each earlier
+        // snapshot links only to the preceding one, leaving suffixes intact.
+        previous[i] = previous[roots[i].value];
+        previous[roots[i].value] = OpId{i};
       }
     }
   }
+  const auto restore = [&](OpId id) {
+    for (;;) {
+      mark_lost(id);
+      plan.operations[id.value] = {EvaluationKind::kRoot, {}, TemporaryReason::kMultipleUses};
+      enqueue(id);
+      const auto earlier = previous[id.value];
+      if (!earlier || plan.operations[earlier->value].kind != EvaluationKind::kPredicateSnapshot) return;
+      id = *earlier;
+    }
+  };
   for (const auto id : rejected) {
     if (visits[id.value] != RestoreVisit::kQueued) restore(id);
   }
@@ -740,8 +732,7 @@ void RestoreSnapshotEvaluations(const analysis::ValueProgram& graph, EvaluationP
       if (!source) continue;
       auto& placement = plan.operations[source->value];
       if (placement.kind == EvaluationKind::kPredicateSnapshot) {
-        mark_lost(*source);
-        placement = {EvaluationKind::kRoot, {}, TemporaryReason::kMultipleUses}; enqueue(*source);
+        restore(*source);
       } else if (placement.kind == EvaluationKind::kInline && placement.consumer == use) enqueue(*source);
     }
   }
