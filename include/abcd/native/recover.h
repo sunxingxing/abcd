@@ -1396,6 +1396,12 @@ std::vector<DeclaredRange> DiscoverDeclaredRanges(
     std::span<const artifact::CodeWindow> windows, std::span<const artifact::Function> established,
     std::span<const artifact::CodeWindow> executable, const Target& target, AddressModel model);
 
+// Only independent, sized callers can witness new entries in unclaimed
+// linked code. Returned code spans borrow the same file as the windows.
+std::vector<artifact::Function> DiscoverDirectCallees(
+    std::span<const artifact::CodeWindow> windows, std::span<const artifact::Function> established,
+    const Target& target, AddressModel model);
+
 class CallIndex {
  public:
   class LocalDefinitionReading;

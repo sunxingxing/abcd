@@ -20,6 +20,9 @@ struct Object {
   std::vector<SymbolWindow> symbol_windows{};
   // Physical destinations of direct calls, without entry or ABI evidence.
   std::vector<artifact::CodeWindow> executable_sections{};
+  // Unclaimed instruction windows in the linked image. These carry no
+  // entry evidence and exclude all symbol, mapping and fixup conflicts.
+  std::vector<artifact::CodeWindow> call_windows{};
   std::optional<artifact::ModuleInfo> module{};
   // Indices into module.import_writes for unique loader jump slots.
   // Keep entry discovery windows separate from linkage inspection.

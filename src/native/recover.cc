@@ -448,6 +448,62 @@ std::vector<DeclaredRange> DiscoverDeclaredRanges(
   return accepted;
 }
 
+std::vector<artifact::Function> DiscoverDirectCallees(
+    std::span<const artifact::CodeWindow> windows, std::span<const artifact::Function> established,
+    const Target& machine, AddressModel model) {
+  using artifact::Evidence;
+  if (windows.empty() || model == AddressModel::kSections || !DisjointWindows(windows)) return {};
+  std::map<std::uint64_t, artifact::Bytes> targets;
+  for (const auto& fn : established) {
+    const auto* start = std::get_if<artifact::VirtualAddress>(&fn.start);
+    if (!start || (fn.evidence != Evidence::kDefinedFunction && fn.evidence != Evidence::kFrameRange) ||
+        !fn.refusal.empty() || fn.code.empty() || start->value % 4 || fn.code.size() % 4 ||
+        fn.code.size() > UINT64_MAX - start->value || !fn.calls.empty() ||
+        !fn.embedded_data.empty() || fn.fragmented_instructions) continue;
+    // Only follow physical local successors. A final BL still has a
+    // target even if its continuation is outside this caller's extent.
+    const CodeBase base = model == AddressModel::kFixed ? CodeBase{*start} : CodeBase{FunctionBase{0}};
+    detail::SparseFlow flow;
+    flow.graph.SetLimit(fn.code.size() / 4);
+    ReadingLimits limits;
+    if (detail::ExtendFlow(fn.code, machine.decode, flow, base, 0, nullptr, &limits)) continue;
+    for (auto site : flow.calls) {
+      const auto& point = flow.graph[site];
+      if (point.operation->op != Op::kCall || !point.operation->PlainDirectCall()) continue;
+      const auto address = DiscoveryTarget(point, start->value + site * 4);
+      if (!address || *address % 4) continue;
+      const auto after = std::ranges::upper_bound(windows, *address, {}, &artifact::CodeWindow::address);
+      if (after == windows.begin()) continue;
+      const auto& window = *std::prev(after);
+      const auto offset = *address - window.address;
+      if (offset < window.bytes.size()) targets.try_emplace(*address, window.bytes.subspan(offset));
+    }
+  }
+  // All observed entries are boundaries, even if a later proof fails.
+  // Pass no external windows: every outgoing transfer must close over a
+  // verified declaration or another independently witnessed candidate.
+  std::vector<artifact::CodeWindow> candidates;
+  candidates.reserve(targets.size());
+  for (const auto& [address, bytes] : targets) {
+    if (!candidates.empty()) {
+      auto& previous = candidates.back();
+      if (previous.bytes.size() > address - previous.address)
+        previous.bytes = previous.bytes.first(address - previous.address);
+    }
+    candidates.push_back({address, bytes});
+  }
+  const auto ranges = DiscoverDeclaredRanges(candidates, established, {}, machine, model);
+  std::vector<artifact::Function> result;
+  result.reserve(ranges.size());
+  for (const auto& range : ranges) {
+    const auto& window = candidates[range.window];
+    result.push_back({artifact::VirtualAddress{window.address}, Evidence::kDirectCall, {},
+                      window.bytes.first(range.bytes), {}});
+    result.back().fragmented_instructions = range.fragmented_instructions;
+  }
+  return result;
+}
+
 std::vector<artifact::Function> DiscoverFunctions(
     std::span<const artifact::CodeWindow> windows, std::uint64_t entry,
     const Target& machine, AddressModel model) {

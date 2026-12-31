@@ -668,6 +668,90 @@ ret
               {"slot_va", address}, {"encoding", "fixed"}}}), rows.dump());
 }
 
+void DirectCallRanges(const Tools& tools, bool big) {
+  using floating_guest::Function;
+  const string name = big ? "direct-ranges-be" : "direct-ranges-le";
+  const auto invoke = [](const string& target) {
+    return "str x30,[sp,#-16]!\nbl " + target + "\nldr x30,[sp],#16\nret";
+  };
+  auto link = [&](const string& suffix, const string& program, int status, bool strip = true) {
+    const auto path = name + suffix;
+    floating_guest::Assemble(path, program, big);
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", strip ? "-s" : "-Bsymbolic",
+                path + ".o", "-o", path});
+    return Export(tools, path, path + "-out", status);
+  };
+  // One backward and two forward calls. Neither padding nor any bytes
+  // after a return contribute to the inferred extent.
+  const auto rows = link("", ".text\n.Lbefore:\nadd x0,x0,#7\nret\nnop\n" +
+      Function("forward", invoke(".Lafter")) + Function("again", invoke(".Lafter")) +
+      Function("backward", invoke(".Lbefore")) +
+      ".Lafter:\ncbz x0,1f\nsub x0,x0,#2\n1: ret\n.inst 0xffffffff\n", 0);
+  Require(rows.size() == 5 && rows[3].at("size") == 8 && rows[4].at("size") == 12, rows.dump());
+  for (unsigned i = 0; i < 5; ++i) {
+    Require(rows[i].contains("source"), rows[i].dump());
+    if (i < 3)
+      Require(rows[i].at("call_summary").at("calls").at(0).at("function") == (i == 2 ? 3 : 4),
+              rows[i].dump());
+    else
+      Require(rows[i].at("evidence") == "direct_call" && rows[i].at("symbol") == "", rows[i].dump());
+  }
+  const auto host = name + "-host";
+  Write(host + ".cc", "using u64=unsigned long long;\nstruct RegisterState { u64 x0; };\n" +
+      Source(name + "-out", rows[3]) + "\n" + Source(name + "-out", rows[4]) + R"(
+int main() {
+  const u64 values[]{0,1,2,3,~0ull};
+  for (auto input : values) {
+    RegisterState a{input}, b{input};
+    function_3(a);
+    function_4(b);
+    if (a.x0 != input + 7 || b.x0 != (input ? input - 2 : 0)) return 1;
+  }
+}
+)");
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", host + ".cc", "-o", host + ".o"});
+  RunChecked({tools.compiler, host + ".o", "-o", host});
+  RunChecked({"./" + host});
+  const auto rejected = link("-rejected",
+      Function("dead", "ret\nbl .Lunused") + Function("jump", "b .Lunused") +
+      Function("indirect", invoke(".Lunknown")) + Function("lost", invoke(".Lmissing")) +
+      Function("bad", invoke(".Lbad")) + Function("interior", invoke("dead+4")) +
+      ".Lunused:\nret\n.Lmissing:\nb .Lbad\n.Lbad:\n.inst 0xffffffff\n.Lunknown:\nbr x9\n", 3);
+  Require(rejected.size() == 6 && rejected[0].contains("source"), rejected.dump());
+  for (unsigned i = 1; i < rejected.size(); ++i)
+    Require(!rejected[i].contains("source"), rejected[i].dump());
+  const auto data = link("-data", Function("request", invoke(".Ldata")) +
+      ".Ldata:\n.word 0xd65f03c0\n", 3, false);
+  Require(data.size() == 1 && !data[0].contains("source"), data.dump());
+  const auto split = link("-split", Function("invoke", invoke(".Lsplit")) +
+      ".Lsplit:\nb 1f\n.inst 0xffffffff\n1: add x0,x0,#3\nret\n", 0);
+  Require(split.size() == 2 && split[1].at("size") == 16 &&
+          split[1].at("reachable_instructions") == 3 && split[1].contains("source"), split.dump());
+  const auto boundary = link("-boundary", Function("final_call", "bl .Lend") +
+      ".Lend:\nmov x0,#42\nret\n", 3);
+  Require(boundary.size() == 2 && boundary[0].at("refused") == "fallthrough_outside" &&
+          boundary[1].at("evidence") == "direct_call" && boundary[1].contains("source"), boundary.dump());
+  const auto variant = link("-variant", Function("caller", invoke("special")) +
+      ".hidden special\n.variant_pcs special\nspecial:\nret\n", 3, false);
+  Require(variant.size() == 1 && !variant[0].contains("source"), variant.dump());
+  if (big) return;
+  for (unsigned count : {200u, 201u, 402u, 804u}) {
+    string calls, bodies;
+    for (unsigned i = 0; i < count; ++i) {
+      const auto id = std::to_string(i);
+      calls += "bl .Lok" + id + "\nbl .Lbad" + id + "\n";
+      bodies += ".Lok" + id + ":\nret\n.Lbad" + id + ":\n";
+      bodies += i + 1 == count ? ".inst 0xffffffff\n" : "b .Lbad" + std::to_string(i + 1) + "\n";
+    }
+    const auto group = link("-batch-" + std::to_string(count), Function("root", calls + "ret") + bodies, 3);
+    Require(group.size() == count + 1 && !group[0].contains("source"), "wrong candidate count");
+    for (unsigned i = 1; i <= count; ++i)
+      Require(group[i].at("size") == 4 && group[i].at("evidence") == "direct_call" &&
+              group[i].contains("source") && group[i].at("va") ==
+                  group[1].at("va").get<uint64_t>() + (i - 1) * 8, group[i].dump());
+  }
+}
+
 void DynamicHooks(const Tools& tools, bool big) {
   LifecycleArrays(tools, big);
   IndirectResolvers(tools, big);
@@ -1956,6 +2040,7 @@ int main(int argc, char** argv) try {
     SectionlessImports(tools, big);
     DefinedProcedures(tools, big);
     DeclaredRequestValues(tools, big);
+    DirectCallRanges(tools, big);
     UnsizedProcedures(tools, big);
     EntryMemoryJumps(tools, big);
     ImportedPointerLoads(tools, big);

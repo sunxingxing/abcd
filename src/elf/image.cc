@@ -229,6 +229,7 @@ struct Parser {
   // ET_REL offsets belong to a section. Linked aliases share a VA, even
   // across symbol tables. A size-less alias carries PCS evidence too.
   std::set<Key> variant_pcs{};
+  std::set<U32> ambiguous_code_sections{};
   Key PcsKey(U32 section, U64 address) const {
     return {Relative() ? section : 0, address};
   }
@@ -1467,6 +1468,11 @@ struct Parser {
       const bool marker =
           type == 0 && (name == "$d" || name == "$x" ||
                         name.starts_with("$x.") || name.starts_with("$d."));
+      // Function definitions and mapping symbols have explicit ranges
+      // below. An object, resolver or other unclassified symbol in code
+      // can own bytes even when it supplies no callable declaration.
+      if (!marker && type != 2 && type != 3 && (type || !local || length))
+        ambiguous_code_sections.insert(index);
       // Even a zero-sized definition (or an indirect resolver) prevents
       // entry discovery from assuming local, unambiguous code ownership.
       if (!has_code_symbol && type != 3 &&
@@ -2004,6 +2010,22 @@ struct Parser {
     if (!has_entry) out.code_windows.clear();
   }
 
+  // The section and file mapping are validated by the caller. No part
+  // of an instruction window may have a data marker or an unresolved write.
+  bool InstructionWindow(U32 id, U64 offset, U64 size) const {
+    const auto start = sections[id].addr + offset;
+    const auto map = mappings.upper_bound({id, offset});
+    if (map != mappings.begin() && std::prev(map)->first.first == id &&
+        !std::prev(map)->second) return false;
+    for (auto it = map; it != mappings.end() && it->first.first == id &&
+         it->first.second < offset + size; ++it)
+      if (!it->second) return false;
+    for (auto it = relocations.lower_bound({0, FirstPossibleFixup(start)});
+         it != relocations.end() && !it->first.first && it->first.second < start + size; ++it)
+      if (it->first.second >= start || start - it->first.second < it->second.span) return false;
+    return true;
+  }
+
   // Keep the claimed range rejected. Only its independent entry has
   // evidence, and only up to the next definition in this section.
   void ObserveEntry(const Symbol& sym, const Section& sec, U64 start, U64 size) {
@@ -2012,16 +2034,7 @@ struct Parser {
          sym.evidence != artifact::Evidence::kFrameRange) ||
         !OrdinaryCode(sec) || UsesVariantPcs(sym.section, start))
       return;
-    const auto map = mappings.upper_bound({sym.section, sym.offset});
-    if (map != mappings.begin() && std::prev(map)->first.first == sym.section &&
-        !std::prev(map)->second)
-      return;
-    for (auto it = map; it != mappings.end() && it->first.first == sym.section &&
-         it->first.second < sym.offset + size; ++it)
-      if (!it->second) return;
-    for (auto it = relocations.lower_bound({0, FirstPossibleFixup(start)});
-         it != relocations.end() && !it->first.first && it->first.second < start + size; ++it)
-      if (it->first.second >= start || start - it->first.second < it->second.span) return;
+    if (!InstructionWindow(sym.section, sym.offset, size)) return;
     const auto bytes = Code(start, size);
     if (!bytes.empty() && r.Range(sec.file + sym.offset, size).data() == bytes.data())
       out.image.entry_windows.push_back({out.image.functions.size(), bytes});
@@ -2042,12 +2055,44 @@ struct Parser {
     return f;
   }
 
+  // Reserve the full extent of every declaration, including rejected
+  // ones. An unsized declaration owns up to the next independent bound.
+  void CallWindows(U32 id, const Section& section, Bytes code) {
+    if (code.empty() || ambiguous_code_sections.contains(id)) return;
+    const auto first = definitions.lower_bound({id, 0});
+    const auto last = definitions.upper_bound({id, UINT64_MAX});
+    auto append = [&](U64 begin, U64 end) {
+      if (begin >= end) return;
+      const auto start = section.addr + begin;
+      const auto prefix = (0 - start) & 3;
+      if (prefix >= end - begin) return;
+      begin += prefix;
+      const auto size = (end - begin) & ~U64{3};
+      if (!size) return;
+      const auto address = section.addr + begin;
+      auto pc = variant_pcs.lower_bound({0, address});
+      if (pc != variant_pcs.end() && pc->first == 0 && pc->second < address + size) return;
+      if (!InstructionWindow(id, begin, size)) return;
+      out.call_windows.push_back({address, code.subspan(begin, size)});
+    };
+    const auto checkpoint = out.call_windows.size();
+    U64 occupied = 0;
+    for (auto it = first; it != last; ++it) {
+      const auto& sym = it->second;
+      if (sym.conflict || !Contains(section.size, sym.offset, sym.size)) {
+        out.call_windows.resize(checkpoint);
+        return;
+      }
+      append(occupied, sym.offset);
+      const auto next = std::next(it);
+      const auto limit = next == last ? section.size : next->second.offset;
+      occupied = std::max(occupied, sym.size ? sym.offset + sym.size : limit);
+    }
+    append(occupied, section.size);
+  }
+
   void SymbolWindows() {
-    if (Relative() || sections.empty() || !out.module || !out.module->import_writes ||
-        (!initializer && !finalizer && lifecycle_slots.empty() && resolvers.empty() &&
-         std::ranges::none_of(definitions, [](const auto& item) {
-          return !item.second.size && item.second.named_dynamic;
-        }))) return;
+    if (Relative() || sections.empty() || !out.module || !out.module->import_writes) return;
     std::ranges::sort(lifecycle_slots, {}, [](const Slot& slot) {
       return std::tuple{slot.target.value, slot.array, slot.index};
     });
@@ -2091,6 +2136,7 @@ struct Parser {
         declare(slot->target.value, DynamicEntry::kNone, Evidence::kArrayControlFlow);
       for (; resolver != module.resolvers.end() && resolver->entry.value < end; ++resolver)
         declare(resolver->entry.value, DynamicEntry::kNone, Evidence::kResolverControlFlow);
+      CallWindows(id, section, code);
       U64 occupied = 0;
       for (auto it = definitions.lower_bound({id, 0});
            it != definitions.end() && it->first.first == id; ++it) {

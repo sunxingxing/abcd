@@ -2557,13 +2557,13 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             if (f.evidence == kDynamicControlFlow) row["evidence"] = "dynamic_control_flow";
             if (f.evidence == kArrayControlFlow) row["evidence"] = "array_control_flow";
             if (f.evidence == kResolverControlFlow) row["evidence"] = "resolver_control_flow";
-            if (f.fragmented_instructions) row["reachable_instructions"] = f.fragmented_instructions;
           } else if (f.evidence == artifact::Evidence::kEntry)
             row["evidence"] = "entry";
           else if (f.evidence == artifact::Evidence::kDirectCall)
             row["evidence"] = "direct_call";
           else if (f.evidence == artifact::Evidence::kRegisterCall)
             row["evidence"] = "register_call";
+          if (f.fragmented_instructions) row["reachable_instructions"] = f.fragmented_instructions;
           if (const auto* rel =
                   std::get_if<artifact::SectionOffset>(&f.start)) {
             row["section"] = rel->section;
