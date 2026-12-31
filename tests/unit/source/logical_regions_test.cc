@@ -322,6 +322,74 @@ struct DecisionBytes {
   }
   std::vector<std::uint8_t> bytes;
 };
+void SavedSpreadPredicate(bool copy) {
+  // The member lookup precedes the selection in its argument. The same
+  // call supplies the saved value tested by the final logical expression.
+  using namespace analysis;
+  using abc::Opcode;
+  DecisionBytes code;
+  constexpr std::uint8_t method = 0, items = 1, array = 2, cursor = 3, saved = 4, source = 5;
+  code.Emit(Opcode::kLDAI_IMM32, {0, 0, 0, 0});
+  code.Emit(Opcode::kSTA_V8, {cursor});
+  code.Read(source, 0);
+  code.Emit(Opcode::kSTA_V8, {method});
+  code.Read(source, 1);
+  const auto fallback = code.Test();
+  code.Read(source, 2);
+  const auto selected = code.Jump();
+  code.Bind(fallback);
+  code.Emit(Opcode::kCREATEEMPTYARRAY_IMM8, {0});
+  code.Bind(selected);
+  code.Emit(Opcode::kSTA_V8, {items});
+  code.Read(items, 3);
+  code.Emit(Opcode::kCALLTHIS0_IMM8_V8, {0, items});
+  code.Emit(Opcode::kSTA_V8, {items});
+  code.Emit(Opcode::kCREATEEMPTYARRAY_IMM8, {1});
+  code.Emit(Opcode::kSTA_V8, {array});
+  code.Emit(Opcode::kLDA_V8, {items});
+  code.Emit(Opcode::kSTARRAYSPREAD_V8_V8, {array, cursor});
+  code.Emit(Opcode::kLDA_V8, {method});
+  code.Emit(Opcode::kCALLTHIS1_IMM8_V8_V8, {0, source, array});
+  code.Emit(Opcode::kSTA_V8, {saved});
+  if (copy) code.Emit(Opcode::kLDA_V8, {saved});
+  const auto missing = code.Test();
+  code.Emit(Opcode::kLDA_V8, {saved});
+  const auto end = code.Jump();
+  code.Bind(missing);
+  code.Read(source, 4);
+  code.Bind(end);
+  code.Emit(Opcode::kRETURN);
+  const auto graph = Import(code.bytes, source, nullptr, abc::ProfileId::kDynamic1206, CallResultValues::kLanguage);
+  std::vector<ExpressionConstant> constants(graph.ops.size());
+  FunctionSyntax syntax{};
+  syntax.callable = CallableKind::kFunction;
+  syntax.strictness = Strictness::kStrict;
+  syntax.names = {u"source", u"pick", u"ready", u"items", u"values", u"other"};
+  syntax.parameters = {{NameId{0}, NameEvidence::kDebugRange}};
+  for (std::size_t i = 0; i < graph.ops.size(); ++i)
+    if (const auto* field = std::get_if<ValueNamedRead>(&graph.ops[i].operation))
+      constants[i] = NameId{field->name.value + 1};
+  const ExpressionConstants view{constants, syntax.names.size()};
+  const auto result = BuildEvaluationPlan(graph, IncomingCells::kReject, {}, {}, {}, {},
+      ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {syntax.identity.contract, view, syntax.names});
+  Check(std::holds_alternative<EvaluationPlan>(result));
+  const auto& plan = std::get<EvaluationPlan>(result);
+  Check(plan.logical_reference_routes.size() == 1);
+  Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, plan)));
+  const auto call = plan.logical_reference_routes.front().call;
+  Check(plan.operations[call.value].kind == EvaluationKind::kPredicateSnapshot);
+  auto stale = plan;
+  for (std::size_t i = 0; i < graph.ops.size(); ++i)
+    if (std::holds_alternative<ValueArrayAllocation>(graph.ops[i].operation) &&
+        plan.operations[i].kind == EvaluationKind::kInline)
+      stale.operations[i].consumer = graph.ops[call.value].first_use;
+  Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, stale)));
+  const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
+  const auto built = BuildFunctionTree(graph, control, plan, syntax, view);
+  Check(std::holds_alternative<ConstructedFunction>(built));
+  const auto& tree = std::get<ConstructedFunction>(built).tree;
+  Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph, control, plan, tree, view)));
+}
 void NestedSpreadSelection(bool barrier, unsigned spread_depth) {
   using namespace analysis;
   using abc::Opcode;
@@ -1324,6 +1392,8 @@ std::string BooleanDecision(unsigned count, abc::ProfileId profile) {
 }
 int main(int argc, char** argv) {
   if (argc == 1) {
+    SavedSpreadPredicate(false);
+    SavedSpreadPredicate(true);
     ArraySelectionPrefix();
     for (const auto spread_depth : {0U, 1U, 2U}) {
       NestedSpreadSelection(false, spread_depth);

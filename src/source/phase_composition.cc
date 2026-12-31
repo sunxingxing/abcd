@@ -912,11 +912,15 @@ class Composition {
     }
     // An earlier argument can contain complete member calls with inputs
     // sealed by a selection. Replay the same exact-use proof as for a root.
-    const bool replay_local_references =
-        (reference == ReferenceProof::kComplete || reference == ReferenceProof::kEarlierOperand) &&
-        transitive_ && (!checked_mode_ || snapshot_reads_) && !prefix_end;
+    const bool replay_local_references = transitive_ &&
+        (reference == ReferenceProof::kComplete || reference == ReferenceProof::kEarlierOperand);
     for (const auto node : nodes_) {
-      Compose(node, Mode::kVerify, argument_joins, replay_local_references);
+      // An argument cut limits only its root call. Nested calls still
+      // evaluate all inputs. A checked call on a phi edge also evaluates
+      // the full expression at the verified incoming occurrence.
+      const bool checked_arm = node == root && Placement(root).kind == EvaluationKind::kPhiInput;
+      const bool complete = (!prefix_end || node != root) && (!checked_mode_ || snapshot_reads_ || checked_arm);
+      Compose(node, Mode::kVerify, argument_joins, replay_local_references && complete);
     }
     prefix_root_.reset();
     if (reference == ReferenceProof::kArgumentSuffix) {

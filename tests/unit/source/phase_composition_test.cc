@@ -1432,6 +1432,89 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
   }
   return graph.ops.size() + graph.edges.size();
 }
+void NestedCut(bool copy) {
+  // obj.outer(flag ? x : y, obj.inner(flag ? x : y, x + (flag ? x : y)))
+  using abc::Opcode;
+  constexpr std::uint8_t outer = 0, left = 1, inner = 2, first = 3, second = 4,
+      obj = 5, flag = 6, x = 7, y = 8;
+  std::vector<std::uint8_t> bytes;
+  const auto emit = [&](Opcode code, std::initializer_list<std::uint8_t> args) {
+    const auto word = static_cast<std::uint16_t>(code);
+    bytes.push_back(static_cast<std::uint8_t>(word));
+    if (word > UINT8_MAX) bytes.push_back(static_cast<std::uint8_t>(word >> 8));
+    bytes.insert(bytes.end(), args);
+  };
+  const auto select = [&] {
+    emit(Opcode::kLDA_V8, {flag});
+    emit(Opcode::kCALLRUNTIME_ISFALSE_PREF_IMM8, {0});
+    emit(Opcode::kJNEZ_IMM8, {6});
+    emit(Opcode::kLDA_V8, {x});
+    emit(Opcode::kJMP_IMM8, {4});
+    emit(Opcode::kLDA_V8, {y});
+  };
+  const auto method = [&](std::uint8_t slot) {
+    emit(Opcode::kLDA_V8, {obj});
+    emit(Opcode::kLDOBJBYNAME_IMM8_ID16, {0, slot, 0});
+    emit(Opcode::kSTA_V8, {slot});
+  };
+  method(outer);
+  select();
+  emit(Opcode::kSTA_V8, {left});
+  method(inner);
+  select();
+  emit(Opcode::kSTA_V8, {first});
+  select();
+  emit(Opcode::kADD2_IMM8_V8, {0, x});
+  emit(Opcode::kSTA_V8, {second});
+  emit(Opcode::kLDA_V8, {inner});
+  emit(Opcode::kCALLTHIS2_IMM8_V8_V8_V8, {0, obj, first, second});
+  emit(Opcode::kSTA_V8, {second});
+  if (copy) {
+    emit(Opcode::kLDA_V8, {second});
+    emit(Opcode::kSTA_V8, {second});
+  }
+  emit(Opcode::kLDA_V8, {outer});
+  emit(Opcode::kCALLTHIS2_IMM8_V8_V8_V8, {0, obj, left, second});
+  emit(Opcode::kRETURN, {});
+  const auto handler_pc = static_cast<std::uint32_t>(bytes.size());
+  emit(Opcode::kRETURN, {});
+  auto body = test::Body(bytes);
+  abc::TryRegion region; region.offset = {0}; region.length = handler_pc; region.handler_count = 1;
+  abc::CatchHandler handler; handler.offset = {handler_pc}; handler.length = 1;
+  body.tries.push_back(region); body.handlers.push_back(handler);
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(5, 4, {}));
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1206, frame.registers));
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
+  std::vector<EntryValueFact> entries;
+  for (std::size_t i = 0; i < ssa.Values().size(); ++i) {
+    const auto& value = ssa.Values()[i];
+    const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
+    if (reg && reg->value >= frame.locals && std::holds_alternative<MethodEntry>(value.origin))
+      entries.push_back({{static_cast<std::uint32_t>(i)}, ValueKinds::Language()});
+  }
+  const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage,
+      FrameReceiver::kUnknown, ArithmeticSemantics::kSourceNumeric));
+  const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
+  const PhasedValueInput input{flow, ssa, env, values, proof, frame};
+  const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
+  auto plan = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, IncomingCells::kReject));
+  test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, plan)));
+  std::vector<OpId> calls;
+  for (std::uint32_t i = 0; i < graph.ops.size(); ++i)
+    if (std::holds_alternative<ValueInvoke>(graph.ops[i].operation)) calls.push_back({i});
+  test::Check(calls.size() == 2 && plan.phase_selections.size() == 3);
+  // Replay the argument cut of an independently proposed outer composition.
+  // The nested call has its own complete reference and argument sequence.
+  if (plan.phase_compositions.empty()) plan.phase_compositions.push_back(calls.back());
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, plan)));
+  const auto inner_use = graph.ops[calls.front().value].first_use;
+  const auto owner = std::ranges::find(plan.phase_references, std::optional{inner_use});
+  test::Check(owner != plan.phase_references.end());
+  *owner = graph.ops[calls.back().value].first_use;
+  test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, plan)));
+}
 }  // namespace
 int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--catch-anchor") {
@@ -1452,6 +1535,8 @@ int main(int argc, char** argv) {
     return 0;
   }
   test::Check(argc == 1);
+  NestedCut(false);
+  NestedCut(true);
   CatchAtNonthrowingAnchor();
   for (const auto variant : {Variant::kDirectEager, Variant::kDirectEagerCopy, Variant::kDirectEagerSplit,
                              Variant::kDirectEagerForeign, Variant::kDirectEagerOutsideTry})

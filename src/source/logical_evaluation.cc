@@ -2170,7 +2170,19 @@ class Domain {
           Require(step.fits);
           for (const auto producer : {step.selection, step.owned}) {
             if (!producer) continue;
-            Require(!consumed[producer->value]);
+            if (consumed[producer->value]) {
+              // A member call may first own this spread, then supply a
+              // saved predicate of a later selection. Require that exact
+              // argument and call inside the new interval. ArrayEvent
+              // rechecks the original occurrence and its event order.
+              Require(step.owned == producer && !references.verified.empty());
+              const auto call = references.verified[producer->value];
+              const auto& placement = plan_.operations[array->value];
+              Require(call && Inside(*call) && index_.needed[call->value] &&
+                  plan_.operations[call->value].kind == EvaluationKind::kPredicateSnapshot &&
+                  placement.kind == EvaluationKind::kInline && placement.consumer &&
+                  graph_.uses[placement.consumer->value].owner == decltype(OperandUse::owner){*call});
+            } else if (step.owned == producer) references.Record(*producer);
             consumed[producer->value] = 1;
           }
           continue;
@@ -5100,7 +5112,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
       eager_arms += std::holds_alternative<ConstructionArmInterval>(arm);
   }
   std::vector<std::optional<OpId>> reference_operands;
-  if (eager_arms && !plan.logical_reference_routes.empty())
+  if ((eager_arms || !index.array_inputs.empty()) && !plan.logical_reference_routes.empty())
     reference_operands.resize(graph.ops.size());
   std::vector<const LogicalReferenceRoute*> reference_branches; reference_branches.resize(graph.ops.size());
   std::vector<std::uint8_t> field_effects;
@@ -5426,7 +5438,8 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     }
     Require(prefix_domains.Ready(route));
     if (array) Domain(graph, plan, index, route, intervals, domain_index, used, *array, array_consumer).Verify(consumed);
-    else Domain(graph, plan, index, route, intervals, domain_index, used, object).Verify(consumed);
+    else Domain(graph, plan, index, route, intervals, domain_index, used, object).Verify(
+        consumed, {}, {reference_operands, {}, {}});
     for (const auto* member : route) { prefix_domains.Publish(*member); }
     for (const auto* selected_region : route) {
       used[selected_region->header.value].header = true;
