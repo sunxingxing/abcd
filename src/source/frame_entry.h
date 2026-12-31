@@ -24,5 +24,6 @@ struct InitialFrameEntry {
 // observations of parent frames, and non-ordinary receiver bindings.
 [[nodiscard]] std::optional<abc::CodeOffset> ProjectReceiverFrame(
     abc::MethodBody&, const abc::FrameLayout&);
+[[nodiscard]] bool ProjectInitialSnapshot(abc::MethodBody&, const abc::FrameLayout&, abc::CodeOffset);
 }  // namespace abcd::source
 #endif

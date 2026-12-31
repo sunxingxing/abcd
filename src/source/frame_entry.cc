@@ -69,13 +69,14 @@ class EntryValues {
 struct FirstDispatch {
   std::optional<std::size_t> jump, arm;
 };
-std::optional<InitialFrameEntry> FirstAllocation(
-    const abc::MethodBody& body, std::uint32_t locals, std::uint64_t frame, FirstDispatch* dispatch) {
+std::optional<InitialFrameEntry> TraceEntry(
+    const abc::MethodBody& body, std::uint32_t locals, std::uint64_t frame, FirstDispatch* dispatch,
+    bool snapshot = false) {
   using namespace analysis;
   using Transfer = abc::ControlTransfer;
   const auto& code = body.instructions;
-  const bool receiver = dispatch != nullptr;
-  if (locals > frame || (!receiver && (!body.tries.empty() || !body.handlers.empty()))) return {};
+  const bool trace_dispatch = dispatch != nullptr;
+  if (locals > frame || (!trace_dispatch && (!body.tries.empty() || !body.handlers.empty()))) return {};
   std::optional<std::size_t> allocation, preheader;
   std::optional<abc::CodeOffset> earliest_target;
   bool prefix = true;
@@ -86,22 +87,22 @@ std::optional<InitialFrameEntry> FirstAllocation(
     if (site.branch_target && (!earliest_target || *site.branch_target < *earliest_target))
       earliest_target = site.branch_target;
     if (prefix && (site.decoded.opcode == abc::Opcode::kNOP ||
-        (receiver && site.decoded.opcode == abc::Opcode::kLDA_V8))) preheader = i;
+        (trace_dispatch && site.decoded.opcode == abc::Opcode::kLDA_V8))) preheader = i;
     if (prefix && *transfer != Transfer::kFallthrough) {
       if (dispatch && *transfer == Transfer::kJump) dispatch->jump = i;
       prefix = false;
     }
     auto lexical = LiftLexicalInstruction(site.decoded, frame);
     if (const auto* push = std::get_if<PushEnvironment>(&lexical)) {
-      if (allocation || !push->slots || push->scope) return {};
+      if (snapshot || allocation || !push->slots || push->scope) return {};
       allocation = i;
     } else if (std::holds_alternative<PopEnvironment>(lexical) ||
                std::holds_alternative<CurrentEnvironment>(lexical) ||
                std::holds_alternative<PushSendableEnvironment>(lexical)) return {};
   }
-  if (!allocation || !preheader || *preheader >= *allocation || !earliest_target ||
-      code[*preheader].offset >= *earliest_target ||
-      code[*preheader].decoded.size != code[*allocation].decoded.size) return {};
+  if (!preheader || !earliest_target || (!snapshot && (!allocation || *preheader >= *allocation ||
+            code[*preheader].decoded.size != code[*allocation].decoded.size)) ||
+      code[*preheader].offset >= *earliest_target) return {};
   if (dispatch && (!dispatch->jump || code[*dispatch->jump].offset >= *earliest_target)) return {};
   // No abrupt edge may bypass the first allocation or re-enter its
   // preheader. Test covered instructions with prefix counts after tracing.
@@ -116,7 +117,8 @@ std::optional<InitialFrameEntry> FirstAllocation(
   bool after_jump = false, local_write = false;
   for (auto i = *preheader + 1; i < code.size();) {
     if (seen[i] || i <= *preheader) return {};
-    if (i == *allocation) {
+    if (snapshot && dispatch && dispatch->arm == i && code[i].decoded.opcode == abc::Opcode::kLDA_V8) allocation = i;
+    if (i == allocation) {
       if (!branched) return {};
       if (!body.tries.empty()) {
         std::vector<std::size_t> visits(code.size() + 1);
@@ -142,7 +144,7 @@ std::optional<InitialFrameEntry> FirstAllocation(
       if (after_jump && assign && std::holds_alternative<abc::RegisterId>(assign->destination))
         local_write = true;
       if (!assign || !values.Copy(*assign, locals)) {
-        if (!receiver || insn.opcode != abc::Opcode::kLDA_V8) return {};
+        if (!trace_dispatch || insn.opcode != abc::Opcode::kLDA_V8) return {};
         values.ForgetAccumulator();
       }
       ++i;
@@ -174,11 +176,72 @@ std::optional<InitialFrameEntry> FirstAllocation(
   return {};
 }
 
+
+bool SelectFirstArm(abc::MethodBody& body, const abc::FrameLayout& frame,
+                    const FirstDispatch& dispatch, std::optional<std::size_t> reload = {}) {
+  auto& code = body.instructions;
+  // The accumulator at the initial jump differs from the comparison
+  // result. The selected arm must overwrite it without reading either.
+  const auto target = code[*dispatch.arm].offset;
+  const auto next_effect = [&](std::size_t at) {
+    while (at < code.size() && code[at].decoded.opcode == abc::Opcode::kNOP) ++at;
+    return at;
+  };
+  const auto replaces_accumulator = [&](std::size_t at) {
+    if (at >= code.size()) return false;
+    const auto effect = LiftRegisterEffect(code[at].decoded, frame.registers);
+    const auto* use = std::get_if<RegisterEffect>(&effect);
+    if (!use || !use->write || !std::holds_alternative<Accumulator>(*use->write)) return false;
+    for (unsigned i = 0; i < use->read_count; ++i)
+      if (std::holds_alternative<Accumulator>(use->reads[i])) return false;
+    return true;
+  };
+  const auto kill = next_effect(*dispatch.arm);
+  if (!replaces_accumulator(kill)) return false;
+  // Only discard an arm-local reload with a definite overwrite. A later
+  // dispatch may still use the same register as a live result or argument.
+  const bool discard = code[kill].decoded.opcode == abc::Opcode::kLDA_V8 &&
+      replaces_accumulator(next_effect(kill + 1));
+  if (reload && (!discard || kill != *reload)) return false;
+  auto& jump = code[*dispatch.jump];
+  const auto width = jump.decoded.operands[0].width_bits;
+  if (width != 8 && width != 16 && width != 32) return false;
+  const auto delta = std::int64_t{target.value} - jump.offset.value;
+  const auto bound = std::int64_t{1} << (width - 1);
+  if (delta < -bound || delta >= bound) return false;
+  jump.branch_target = target;
+  jump.decoded.branch_delta = delta;
+  jump.decoded.operands[0].raw_bits = static_cast<std::uint64_t>(delta) & ((std::uint64_t{1} << width) - 1);
+  if (discard) {
+    auto& dead = code[kill].decoded;
+    dead = {.opcode = abc::Opcode::kNOP, .size = dead.size};
+  }
+  return true;
+}
+
 }  // namespace
+
+// The reported reload may belong to a later arm. Only bypass the proved
+// first comparisons and discard two overwritten reads of the same local.
+bool ProjectInitialSnapshot(abc::MethodBody& body, const abc::FrameLayout& frame, abc::CodeOffset pc) {
+  FirstDispatch dispatch;
+  const auto path = TraceEntry(body, frame.locals, frame.registers, &dispatch, true);
+  if (!path || !dispatch.jump || !dispatch.arm) return false;
+  auto& prefix = body.instructions[path->preheader].decoded;
+  const auto& load = body.instructions[path->allocation].decoded;
+  const auto failed = std::ranges::lower_bound(body.instructions, pc, {}, &abc::BodyInstruction::offset);
+  if (failed == body.instructions.end() || failed->offset != pc || failed->decoded.opcode != abc::Opcode::kLDA_V8 ||
+      failed->decoded.operands[0].raw_bits != load.operands[0].raw_bits) return false;
+  if (prefix.opcode != abc::Opcode::kLDA_V8 || prefix.operands[0].raw_bits >= frame.locals ||
+      prefix.operands[0].raw_bits != load.operands[0].raw_bits) return false;
+  if (!SelectFirstArm(body, frame, dispatch, path->allocation)) return false;
+  prefix = {.opcode = abc::Opcode::kNOP, .size = prefix.size};
+  return true;
+}
 
 std::optional<InitialFrameEntry> FindInitialFrameEntry(
     const abc::MethodBody& body, std::uint32_t locals, std::uint64_t frame) {
-  return FirstAllocation(body, locals, frame, nullptr);
+  return TraceEntry(body, locals, frame, nullptr);
 }
 
 std::optional<abc::CodeOffset> ProjectInvariantFrame(abc::MethodBody& body, std::uint32_t locals, std::uint64_t frame) {
@@ -231,7 +294,7 @@ std::optional<abc::CodeOffset> ProjectReceiverFrame(abc::MethodBody& body, const
   if (!frame.this_value || frame.this_value->value < frame.locals || frame.this_value->value >= frame.registers)
     return {};
   FirstDispatch dispatch;
-  const auto path = FirstAllocation(body, frame.locals, frame.registers, &dispatch);
+  const auto path = TraceEntry(body, frame.locals, frame.registers, &dispatch);
   if (!path || !dispatch.jump || !dispatch.arm) return {};
   auto& code = body.instructions;
   const auto allocation = path->allocation;
@@ -276,41 +339,7 @@ std::optional<abc::CodeOffset> ProjectReceiverFrame(abc::MethodBody& body, const
     if (inside(handler.offset)) return {};
   for (const auto& region : body.tries)
     if (region.offset <= last && std::uint64_t{region.offset.value} + region.length > first.value) return {};
-  // The accumulator at the initial jump differs from the comparison
-  // result. The selected arm must overwrite it without reading either.
-  const auto target = code[*dispatch.arm].offset;
-  const auto next_effect = [&](std::size_t at) {
-    while (at < code.size() && code[at].decoded.opcode == abc::Opcode::kNOP) ++at;
-    return at;
-  };
-  const auto replaces_accumulator = [&](std::size_t at) {
-    if (at >= code.size()) return false;
-    const auto effect = LiftRegisterEffect(code[at].decoded, frame.registers);
-    const auto* use = std::get_if<RegisterEffect>(&effect);
-    if (!use || !use->write || !std::holds_alternative<Accumulator>(*use->write)) return false;
-    for (unsigned i = 0; i < use->read_count; ++i)
-      if (std::holds_alternative<Accumulator>(use->reads[i])) return false;
-    return true;
-  };
-  const auto kill = next_effect(*dispatch.arm);
-  if (!replaces_accumulator(kill)) return {};
-  // Only discard an arm-local reload with a definite overwrite. A later
-  // dispatch may still use the same register as a live result or argument.
-  const bool discard = code[kill].decoded.opcode == abc::Opcode::kLDA_V8 &&
-      replaces_accumulator(next_effect(kill + 1));
-  auto& jump = code[*dispatch.jump];
-  const auto width = jump.decoded.operands[0].width_bits;
-  if (width != 8 && width != 16 && width != 32) return {};
-  const auto delta = std::int64_t{target.value} - jump.offset.value;
-  const auto bound = std::int64_t{1} << (width - 1);
-  if (delta < -bound || delta >= bound) return {};
-  jump.branch_target = target;
-  jump.decoded.branch_delta = delta;
-  jump.decoded.operands[0].raw_bits = static_cast<std::uint64_t>(delta) & ((std::uint64_t{1} << width) - 1);
-  if (discard) {
-    auto& dead = code[kill].decoded;
-    dead = {.opcode = abc::Opcode::kNOP, .size = dead.size};
-  }
+  if (!SelectFirstArm(body, frame, dispatch)) return {};
   auto& push = code[allocation].decoded;
   code[path->preheader].decoded = push;
   push = {.opcode = abc::Opcode::kNOP, .size = push.size};
