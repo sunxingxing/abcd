@@ -33,6 +33,21 @@ namespace abcd::tools {
 namespace {
 using Json = nlohmann::json;
 
+void DescribeEventSites(Json& record, const artifact::OpenPathEvidence& paths) {
+  if (paths.data_barriers) record["data_barriers"] = paths.data_barriers;
+  if (paths.other_barriers) record["other_barriers"] = paths.other_barriers;
+  if (paths.execution_hints) record["execution_hints"] = paths.execution_hints;
+}
+
+void DescribeEventRequirements(Json& relation, const artifact::OpenPathEvidence& paths) {
+  if (paths.data_barriers)
+    relation["requires"].push_back("same_data_barrier_domain_access_and_interleaving");
+  if (paths.other_barriers)
+    relation["requires"].push_back("same_barrier_effects_completion_and_interleaving");
+  if (paths.execution_hints)
+    relation["requires"].push_back("same_scheduling_and_event_delivery_each_visit");
+}
+
 void DescribeSystemRequirements(Json& relation, const artifact::OpenPathEvidence& paths) {
   if (paths.system_register_sites)
     relation["requires"].push_back("same_system_register_access_at_pc_including_permissions_and_faults");
@@ -2645,6 +2660,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                       {"address_model", open.maximum_bias ? "rebased" : "fixed"}};
             if (paths.vector_access_sites) prefix["vector_access_sites"] = paths.vector_access_sites;
             DescribeFloatingSites(prefix, paths);
+            DescribeEventSites(prefix, paths);
+            DescribeEventRequirements(prefix, paths);
             DescribeVectorRequirements(prefix, paths);
             if (paths.system_register_sites) prefix["system_register_sites"] = paths.system_register_sites;
             DescribeSystemRequirements(prefix, paths);
@@ -2735,8 +2752,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               // Match the event environment per occurrence, including
               // monitor interference across a call or loop backedge.
               const auto memory_preconditions = [&](Json& relation) {
-                if (paths.data_barriers)
-                  relation["requires"].push_back("same_data_barrier_domain_access_and_interleaving");
+                DescribeEventRequirements(relation, paths);
                 if (paths.ordered_accesses)
                   relation["requires"].push_back("same_memory_order_and_external_interleaving");
                 if (paths.atomic_updates)
@@ -2766,8 +2782,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               DescribeFloatingSites(boundary["local_exits"], paths);
               if (paths.system_register_sites)
                 boundary["local_exits"]["system_register_sites"] = paths.system_register_sites;
-              if (paths.data_barriers)
-                boundary["local_exits"]["data_barriers"] = paths.data_barriers;
+              DescribeEventSites(boundary["local_exits"], paths);
               if (paths.ordered_accesses)
                 boundary["local_exits"]["ordered_accesses"] = paths.ordered_accesses;
               if (paths.atomic_updates)
@@ -3990,7 +4005,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 leaf_proofs.back()["system_register_sites"] = paths.system_register_sites;
                 DescribeSystemRequirements(leaf_proofs.back(), paths);
               }
-              if (paths.data_barriers) leaf_proofs.back()["data_barriers"] = paths.data_barriers;
+              DescribeEventSites(leaf_proofs.back(), paths);
+              DescribeEventRequirements(leaf_proofs.back(), paths);
               if (paths.ordered_accesses) leaf_proofs.back()["ordered_accesses"] = paths.ordered_accesses;
               if (paths.atomic_updates) leaf_proofs.back()["atomic_updates"] = paths.atomic_updates;
               if (paths.monitor_steps) leaf_proofs.back()["monitor_steps"] = paths.monitor_steps;

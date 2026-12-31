@@ -893,6 +893,8 @@ struct OpenPathEvidence {
   std::size_t terminal_traps = 0;
   std::size_t ordered_accesses = 0;
   std::size_t data_barriers = 0;
+  std::size_t execution_hints = 0;
+  std::size_t other_barriers = 0;
   std::size_t monitor_steps = 0;
   std::size_t atomic_updates = 0;
   // Every reachable boundary was paired with an emitted primitive.

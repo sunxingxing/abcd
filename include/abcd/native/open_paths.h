@@ -176,6 +176,10 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
         }
       } else if (op.op == Op::kDataMemoryBarrier) {
         update(result.data_barriers);
+      } else if (op.ExecutionHint()) {
+        update(result.execution_hints);
+      } else if (op.Barrier()) {
+        update(result.other_barriers);
       } else if (op.op == Op::kClearExclusive) {
         update(result.monitor_steps);
       } else if (step.boundary == kTrap) {

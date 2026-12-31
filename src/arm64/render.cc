@@ -5464,13 +5464,14 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.ExecutionHint()) {
+      if (open) state_checks.Record(i);
       emit(o.op == Op::kYieldHint   ? "  s.yield_hint();\n"
            : o.op == Op::kSendEvent ? "  s.send_event();\n"
                                     : "  s.send_local_event();\n");
       continue;
     }
     if (o.Barrier() || o.SystemHint() || o.Waits()) {
-      if (open && o.op == Op::kDataMemoryBarrier) state_checks.Record(i);
+      if (open && o.Barrier()) state_checks.Record(i);
       emit("  " + SystemStatement(o) + "\n");
       continue;
     }

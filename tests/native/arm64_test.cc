@@ -3168,6 +3168,13 @@ void TestOpenControlReplay() {
                                0xb5ffffa2u, 0xd65f03c0u};
     CHECK(solve(barrier_loop, SIZE_MAX).data_barriers == 1);
     CHECK(!solve(barrier_loop, 3).data_barriers);
+    const auto event_loop = {0xd2800021u, 0xd63f0060u, 0xd50320bfu, 0xd5033fdfu,
+                             0x8b0000c6u, 0xb5ffff82u, 0xd65f03c0u};
+    const auto events = solve(event_loop, SIZE_MAX);
+    CHECK(events.Covers(1) && events.execution_hints == 1 && events.other_barriers == 1 &&
+          !events.data_barriers && !events.memory_steps);
+    const auto lost_events = solve(event_loop, 4);
+    CHECK(!lost_events.execution_hints && !lost_events.other_barriers && !lost_events.requests);
     const auto float_loop = {0xd2800021u, 0xd63f0060u, 0x1e211802u, 0x8b0000c6u,
                              0xb5ffffa2u, 0xd65f03c0u};
     CHECK(!solve(float_loop, SIZE_MAX).Covers(1));
@@ -10235,6 +10242,7 @@ void TestDecoder() {
       CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason == "requires_wfxt");
       const auto wait = std::get<native::Operation>(system(word, 0));
       CHECK(wait.Waits() && wait.left == rt && wait.dst == 31 && !wait.left_stack);
+      CHECK(!arm64::MatchesStateStep(word, wait));
     }
   }
   for (auto word : {0xd69f03e0u, 0xd6bf03e0u}) {
@@ -10247,10 +10255,16 @@ void TestDecoder() {
   for (unsigned option = 0; option < 4; ++option) {
     const auto barrier = std::get<native::Operation>(system(0xd503323fu | option << 10, 0));
     CHECK(barrier.op == Op::kDataSyncBarrierNonXS && barrier.value == option);
+    CHECK(arm64::MatchesStateStep(0xd503323fu | option << 10, barrier));
+    CHECK(!arm64::MatchesStateStep(0xd503323fu | (option ^ 1) << 10, barrier));
     const auto landing = std::get<native::Operation>(system(0xd503241fu | option << 6, 0));
     CHECK(landing.op == Op::kBranchTargetIdentification && landing.value == option);
   }
   const auto barriers = *arm64::SelectDecoder("arm64+sb");
+  for (auto word : {0xd503221fu, 0xd503223fu, 0xd503225fu, 0xd503227fu}) {
+    const auto op = std::get<native::Operation>(system(word, 0));
+    CHECK(op.Barrier() && !arm64::MatchesStateStep(word, op));
+  }
   for (const auto decode : {*arm64::SelectDecoder("arm64"), barriers}) {
     for (auto [hint, expected] : {std::pair{0u, Op::kNop},
                                   std::pair{1u, Op::kYieldHint},
@@ -10259,6 +10273,13 @@ void TestDecoder() {
       const auto word = 0xd503201fu | (hint << 5);
       const auto op = std::get<native::Operation>(decode(word, 0));
       CHECK(op.op == expected && op.ExecutionHint() == (hint != 0));
+      if (hint) {
+        CHECK(arm64::MatchesStateStep(word, op));
+        CHECK(!arm64::MatchesStateStep(word ^ 32, op));
+        auto changed = op;
+        changed.flags = true;
+        CHECK(!arm64::MatchesStateStep(word, changed));
+      }
       CHECK(op.PreservesRegisterFile() && !op.Barrier() && !op.AccessesMemory());
       CHECK(std::holds_alternative<native::Failure>(decode(word ^ 1, 0)));
     }
@@ -10266,6 +10287,7 @@ void TestDecoder() {
     for (auto word : {0xd503205fu, 0xd503207fu}) {
       const auto wait = std::get<native::Operation>(decode(word, 0));
       CHECK(wait.Waits() && !wait.ExecutionHint() && wait.PreservesRegisterFile());
+      CHECK(!arm64::MatchesStateStep(word, wait));
       CHECK(std::holds_alternative<native::Failure>(decode(word ^ 1, 0)));
     }
     for (unsigned hint : {6u, 20u}) {
@@ -10274,6 +10296,7 @@ void TestDecoder() {
       CHECK(op.op == (hint == 6 ? Op::kDataGatheringHint
                                 : Op::kConsumptionOfSpeculativeDataBarrier));
       CHECK(op.Barrier() && !op.AccessesMemory());
+      CHECK(arm64::MatchesStateStep(word, op) && !arm64::MatchesStateStep(word ^ 32, op));
       // The predecessor of DGH is SEVL, checked above.
       if (hint == 20)
         CHECK(std::holds_alternative<native::Failure>(decode(word - 32, 0)));
@@ -10292,9 +10315,21 @@ void TestDecoder() {
           : kind == 2 ? option == 15
                       : (option % 4 != 0 || (kind == 0 && option <= 4));
       CHECK(std::holds_alternative<native::Operation>(decoded) == supported);
-      if (!supported) continue;
+      if (!supported) {
+        // Even agreeing fields cannot authorize a reserved option.
+        constexpr Op kinds[]{Op::kDataSyncBarrier, Op::kDataMemoryBarrier,
+                             Op::kInstructionSyncBarrier, Op::kSpeculationBarrier};
+        native::Operation invalid{kinds[kind], 0};
+        invalid.value = option;
+        CHECK(!arm64::MatchesStateStep(word, invalid));
+        continue;
+      }
       const auto op = std::get<native::Operation>(decoded);
       CHECK(op.Barrier() && op.value == option && !op.AccessesMemory());
+      CHECK(arm64::MatchesStateStep(word, op) && !arm64::MatchesStateStep(word ^ 32, op));
+      auto changed = op;
+      changed.value ^= 1;
+      CHECK(!arm64::MatchesStateStep(word, changed));
       CHECK(std::holds_alternative<native::Operation>(
                 arm64::Baseline(word, 0)) == (kind != 3));
     }

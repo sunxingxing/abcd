@@ -302,6 +302,37 @@ inline bool MatchesLiteralLoad(std::uint32_t word, const native::Operation& op, 
          op.memory.bits == (kind == 1 ? 64u : 32u) && op.memory.sign == (kind == 2);
 }
 
+inline bool MatchesHintOrBarrier(std::uint32_t word, const native::Operation& op) {
+  using native::Op;
+  if (op.flags || op.register_target || !op.GeneralData() || op.element_bits) return false;
+  if (op.ExecutionHint() || op.OrderedHint()) {
+    if (op.bits != 64 || op.dst != kRegisters.zero || op.value) return false;
+    switch (op.op) {
+      case Op::kYieldHint: return word == 0xd503203fu;
+      case Op::kSendEvent: return word == 0xd503209fu;
+      case Op::kSendLocalEvent: return word == 0xd50320bfu;
+      case Op::kDataGatheringHint: return word == 0xd50320dfu;
+      case Op::kConsumptionOfSpeculativeDataBarrier: return word == 0xd503229fu;
+      default: return false;
+    }
+  }
+  if (op.op == Op::kDataSyncBarrierNonXS)
+    return op.bits == 64 && op.dst == kRegisters.zero && op.value < 4 &&
+           word == (0xd503323fu | (op.value << 10));
+  if (op.bits || op.value > 15) return false;
+  switch (op.op) {
+    case Op::kDataMemoryBarrier:
+      return (op.value & 3) && word == (0xd50330bfu | (op.value << 8));
+    case Op::kDataSyncBarrier:
+      // Options 0 and 4 denote the two speculative store bypass barriers.
+      return ((op.value & 3) || op.value == 0 || op.value == 4) &&
+             word == (0xd503309fu | (op.value << 8));
+    case Op::kInstructionSyncBarrier: return op.value == 15 && word == 0xd5033fdfu;
+    case Op::kSpeculationBarrier: return !op.value && word == 0xd50330ffu;
+    default: return false;
+  }
+}
+
 inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
                              std::optional<std::uint64_t> pc = {},
                              std::optional<std::size_t> image_function = {}) {
@@ -314,8 +345,7 @@ inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
   if (op.TransformsLink() || op.left_stack || op.right_stack || op.destination_stack)
     return false;
   if (op.Prefetch()) return MatchesPrefetch(word, op, pc);
-  if (op.op == Op::kDataMemoryBarrier)
-    return !op.flags && op.value <= 15 && (op.value & 3) && word == (0xd50330bfu | (op.value << 8));
+  if (op.ExecutionHint() || op.Barrier()) return MatchesHintOrBarrier(word, op);
   if (op.op == Op::kClearExclusive)
     return !op.flags && op.value <= 15 && word == (0xd503305fu | (op.value << 8));
   if (op.PlainReturn()) return !op.flags && word == 0xd65f03c0u && op.left == kRegisters.link;

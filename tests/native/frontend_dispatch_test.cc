@@ -325,6 +325,7 @@ int main() {
 
 void StructureEvents(const string& cli, const string& compiler, const string& include) {
   Assemble("groups", Function("probe", "blr x3\nld2 {v31.2s,v0.2s},[x1],#16\ndmb ishld\n"
+                                      "yield\nsev\nsevl\nhint #6\nhint #20\ndsb ishld\nisb\n"
                                       "st2 {v31.2s,v0.2s},[x2],#16\nins v0.s[1],v31.s[0]\n"
                                       "umov w0,v0.s[1]\ncnt v2.8b,v31.8b\n"
                                       "prfm pldl1keep,[x2,#24]\nprfum pstl1keep,[x1,#-1]\n"
@@ -336,8 +337,15 @@ void StructureEvents(const string& cli, const string& compiler, const string& in
   const auto& boundary = row.at("semantic_verification").at("call_boundary");
   const auto& exits = boundary.at("local_exits");
   Require(boundary.contains("terminal_fault_relation") && exits.at("data_barriers") == 1 &&
+          exits.at("execution_hints") == 3 && exits.at("other_barriers") == 4 &&
           exits.at("ordered_fault_steps") == 8 && exits.at("nonempty_store_prefixes") == 3 &&
           exits.at("vector_access_sites") == 9 && exits.at("prefetch_sites") == 2, boundary.dump());
+  for (auto key : {"adapter_relation", "terminal_fault_relation"}) {
+    const auto& required = boundary.at(key).at("requires");
+    Require(std::ranges::count(required, "same_scheduling_and_event_delivery_each_visit") == 1 &&
+            std::ranges::count(required, "same_barrier_effects_completion_and_interleaving") == 1,
+            boundary.dump());
+  }
   const auto body = Read(fs::path("groups-out") / row.at("open_adapter").at("path").get<string>());
   Write("groups.cc", "#include \"abcd/native/vector.h\"\nusing u64=unsigned long long; using u32=unsigned;\n"
         "constexpr u64 base = 0x300000000ull + " + row.at("va").dump() + "ull;\n" + R"(
@@ -354,6 +362,16 @@ struct State {
   void data_memory_barrier(BarrierDomain, BarrierAccess) {
     if (done!=4 || x1!=48 || barriers++) throw 1;
   }
+  void event(unsigned ordinal) {
+    if (done!=4 || x1!=48 || barriers++!=ordinal) throw 11;
+  }
+  void yield_hint() { event(1); }
+  void send_event() { event(2); }
+  void send_local_event() { event(3); }
+  void data_gathering_hint() { event(4); }
+  void consumption_of_speculative_data_barrier() { event(5); }
+  void data_sync_barrier(BarrierDomain, BarrierAccess) { event(6); }
+  void instruction_sync_barrier() { event(7); }
   template<unsigned bits> u64 load_le(u64 address,bool stack,bool tagged) {
     static_assert(bits==32);
     if (address!=32+4*done || done>=4 || stack || !tagged || barriers) throw 2;
@@ -362,7 +380,7 @@ struct State {
   }
   template<unsigned bits> void store_le(u64 address,u64 value,bool stack,bool tagged) {
     static_assert(bits==32);
-    if (address!=64+4*(done-4) || done<4 || stack || !tagged || barriers!=1 ||
+    if (address!=64+4*(done-4) || done<4 || stack || !tagged || barriers!=8 ||
         value!=done-3 || x2!=64) throw 3;
     if (done==stop) throw stop;
     ++done;
@@ -378,11 +396,11 @@ struct Env {
     return true;
   }
   void check_vector_access(const State&,u64 pc) {
-    constexpr unsigned offsets[]{4,12,16,20,24,36,40,44,48};
+    constexpr unsigned offsets[]{4,40,44,48,52,64,68,72,76};
     if (visits>=9 || pc!=base+offsets[visits++]) throw 5;
   }
   void observe_memory_site(u64 pc,unsigned count) {
-    if (sites>=2 || pc!=base+4+8*sites++ || count!=4 || visits!=sites) throw 6;
+    if (sites>=2 || pc!=base+4+36*sites++ || count!=4 || visits!=sites) throw 6;
   }
   void return_to(State&,u64 pc) { if (pc!=base+4) throw 7; returned=true; }
 };
