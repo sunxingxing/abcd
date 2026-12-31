@@ -356,6 +356,10 @@ inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
   if ((word & 0x1fe00000u) == 0x0b200000u || (word & 0x1f800000u) == 0x11000000u)
     return MatchesStackArithmetic(word, op);
   if (op.right_extension.width) return false;
+  if (op.op == Op::kOr && op.left == kRegisters.zero &&
+      MatchesFoldedCopy(word, op.bits, op.dst, op.right))
+    return !op.flags && !op.immediate && !op.distance && op.shift == native::Shift::kLeft &&
+           op.left_view == native::RegisterView::kGeneral;
   if ((word & 0x7fa00000u) == 0x13800000u) return MatchesExtract(word, op);
   if ((word & 0x7fff0000u) == 0x5ac00000u) return MatchesUnaryStep(word, op);
   if ((word & 0x1f800000u) == 0x12000000u) return MatchesLogicalMask(word, op);
@@ -414,7 +418,8 @@ inline bool MatchesControlStep(std::uint32_t word, std::size_t site, const nativ
         op.symbolic_pc || op.relocated_call || op.destination_stack) return false;
     const auto reg = op.dst;
     // MOV Xd, Xd or ADD/SUB Xd, Xd, #0 with either immediate shift.
-    return word == (0xaa0003e0u | (reg << 16) | reg) ||
+    return MatchesFoldedCopy(word, op.bits, reg, reg) ||
+           word == (0xaa0003e0u | (reg << 16) | reg) ||
            (word & ~0x40400000u) == (0x91000000u | (reg << 5) | reg);
   }
   if (op.PlainReturn()) return MatchesStateStep(word, op);

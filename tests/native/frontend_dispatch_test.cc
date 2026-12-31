@@ -474,8 +474,11 @@ void StackArithmeticEvents(const string& cli, const string& compiler) {
   Assemble("stack_events", Function("probe",
       "sub sp,sp,w1,uxtw #4\nadd x2,sp,w4,sxtw #2\nblr x3\n"
       "add w5,wsp,w1,uxtb #1\nsub wsp,wsp,#32\nmov x7,sp\nadd sp,x6,xzr\n"
-      "cmp sp,w4,sxtw #2\nadd sp,sp,x1,lsl #4\nblr x3\nret") +
-      Function("handoff", "sub sp,sp,x2,lsl #4\nadd x0,sp,x2,lsl #3\nblr x3"));
+      "cmp sp,w4,sxtw #2\nadd sp,sp,x1,lsl #4\nblr x3\n"
+      "ubfm w1,w6,#0,#31\nbfm w2,w2,#0,#9\nbfm x6,x6,#0,#11\n"
+      "sbfm x4,x6,#0,#63\ncsinv x5,x4,x1,al\ncsel w7,w2,w2,ne\nret") +
+      Function("handoff", "sub sp,sp,x2,lsl #4\nadd x0,sp,x2,lsl #3\nbfm x0,x0,#0,#9\n"
+                          "ubfm w2,w0,#0,#31\nblr x3"));
   RunChecked({"aarch64-linux-gnu-ld", "-shared", "stack_events.o", "-o", "stack_events.so"});
   const auto entries = Export(cli, "stack_events.so", "stack-out", 3);
   const auto& probe = entries.at(0);
@@ -485,7 +488,7 @@ void StackArithmeticEvents(const string& cli, const string& compiler) {
   const auto& partial = entries.at(1);
   const auto& prefix = partial.at("semantic_verification").at("range_prefix");
   Require(partial.at("refused") == "fallthrough_outside" && !partial.contains("source") &&
-          prefix.at("resume_offset") == 12 && prefix.at("steps") == 3, partial.dump());
+          prefix.at("resume_offset") == 20 && prefix.at("steps") == 5, partial.dump());
   const auto body = Read(fs::path("stack-out") / probe.at("open_adapter").at("path").get<string>());
   Write("stack_events.cc", "using u64=unsigned long long; using u32=unsigned;\n"
         "constexpr u64 base=0x100000000ull+" + probe.at("va").dump() + R"(ull;
@@ -508,6 +511,7 @@ struct Env {
       s.sp=0x1fffffff0ull; s.x1=0x109; s.x4=0xfffffffdu; s.x6=0x200000080ull;
     } else if(calls!=2 || pc!=base+36 || s.sp!=0x200001110ull || s.x5!=2 ||
               s.x7!=0xffffffd0ull || !s.compared) throw 4;
+    if(calls==2) { s.x2=0xfeedface76543210ull; s.x6=0x80000000abcdef01ull; }
     return true;
   }
   void return_to(State&,u64 pc) {
@@ -522,7 +526,8 @@ int main() {
   State s;
   Env env;
   run(s,env);
-  return !env.returned || env.calls!=2;
+  return !env.returned || env.calls!=2 || s.x1!=0xabcdef01 || s.x2!=0x76543210 ||
+         s.x6!=0x80000000abcdef01ull || s.x4!=s.x6 || s.x5!=s.x6 || s.x7!=s.x2;
 }
 )");
   RunChecked({"ccache", compiler, "-std=c++20", "-c", "stack_events.cc", "-o", "stack-host.o"});

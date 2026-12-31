@@ -133,6 +133,24 @@ inline bool MatchesConditionalCompare(std::uint32_t word, const native::Operatio
          op.condition == condition && op.fallback_flags == (word & 15);
 }
 
+// A folded copy can still be a W write. Only an X self-copy may disappear
+// from the emitted body. Check the encoded input even for that identity.
+inline bool MatchesFoldedCopy(std::uint32_t word, unsigned bits, unsigned dst, unsigned source) {
+  if (bits != ((word >> 31) ? 64u : 32u) || dst != (word & 31) ||
+      source != ((word >> 5) & 31)) return false;
+  if ((word & 0x3fe00800u) == 0x1a800000u) {
+    // AL/NV always choose Rn. Only plain CSEL leaves Rm unchanged.
+    const bool plain = !(word & ((1u << 30) | (1u << 10)));
+    return ((word >> 12) & 15) >= 14 || (plain && source == ((word >> 16) & 31));
+  }
+  if ((word & 0x1f800000u) != 0x13000000u || ((word >> 22) & 1) != (word >> 31) ||
+      ((word >> 16) & 63) != 0) return false;
+  const auto kind = (word >> 29) & 3;
+  const auto last = (word >> 10) & 63;
+  // With zero rotation, BFM preserves all bits outside the low field.
+  return kind != 3 && last < bits && (last + 1 == bits || (kind == 1 && source == dst));
+}
+
 inline bool MatchesRegisterStep(std::uint32_t word, const native::Operation& op) {
   using native::Op;
   if (op.immediate || op.distance || op.left != ((word >> 5) & 31) ||
@@ -182,9 +200,11 @@ inline bool MatchesExtract(std::uint32_t word, const native::Operation& op) {
 // determines sign fill, preservation of the old destination, or zero fill.
 inline bool MatchesFieldTransfer(std::uint32_t word, const native::Operation& op) {
   if (op.op == native::Op::kConstant) {
-    // SBFM and UBFM from ZR are zero for every legal rotation. BFM
-    // also reads the old destination and cannot use this identity.
+    // BFM from ZR also gives zero when it overwrites the entire register.
     const auto kind = (word >> 29) & 3;
+    if (kind == 1)
+      return !op.flags && !op.value && !op.immediate &&
+             MatchesFoldedCopy(word, op.bits, op.dst, kRegisters.zero);
     return (kind == 0 || kind == 2) && ((word >> 5) & 31) == kRegisters.zero &&
            ((word >> 22) & 1) == (word >> 31) && ((word >> 16) & 63) < op.bits &&
            ((word >> 10) & 63) < op.bits && !op.flags && !op.value && !op.immediate;

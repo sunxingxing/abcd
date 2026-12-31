@@ -2367,6 +2367,26 @@ void TestOpenOperandEvidence() {
           for (unsigned bit : {0u, 5u, 10u, 16u, 22u, 29u, 30u, 31u})
             CHECK(!MatchesStateStep(word ^ (1u << bit), op));
           CHECK(!MatchesStateStep(word | (3u << 29), op));
+          for (unsigned dst : {0u, 1u}) {
+            const auto encoding = word | dst;
+            native::Operation copy{Op::kOr, bits, dst, 31, 1};
+            const bool whole = !rotate && last + 1 == bits;
+            const bool unchanged = kind == 1 && dst == 1 && !rotate;
+            CHECK(MatchesStateStep(encoding, copy) == (whole || unchanged));
+            copy.right = 2;
+            CHECK(!MatchesStateStep(encoding, copy));
+            native::Point point{};
+            point.operation = std::get<native::Operation>(lift_extract(encoding, 0));
+            if (bits == 64 && dst && (whole || unchanged)) {
+              CHECK(point.operation->identity_write && arm64::MatchesControlStep(encoding, 0, point));
+              CHECK(!arm64::MatchesControlStep(encoding ^ (1u << 31), 0, point));
+              CHECK(!arm64::MatchesControlStep(encoding ^ (1u << 16), 0, point));
+            } else {
+              CHECK(MatchesStateStep(encoding, *point.operation));
+            }
+          }
+          const auto zero = word | (31u << 5);
+          CHECK(MatchesStateStep(zero, std::get<native::Operation>(lift_extract(zero, 0))));
           op.field.width = 0;
           CHECK(!MatchesStateStep(word, op));
         }
@@ -4029,6 +4049,15 @@ void TestSelectInputs() {
                             (right << 16) | (cond << 12) | ((kind & 1) << 10);
           auto op = std::get<native::Operation>(arm64::Baseline(word, 0));
           CHECK(op.bits == (width ? 64u : 32u) && !op.flags && op.dst == 0);
+          CHECK(arm64::MatchesStateStep(word, op));
+          const bool copies = cond >= 14 || (!kind && right == 1);
+          native::Operation copy{Op::kOr, op.bits, 0, 31, 1};
+          CHECK(arm64::MatchesStateStep(word, copy) == copies);
+          CHECK(!arm64::MatchesStateStep(word | (1u << 11), copy));
+          native::Point identity{};
+          identity.operation.emplace(Op::kNop, 64, 1);
+          identity.operation->identity_write = true;
+          CHECK(arm64::MatchesControlStep(word | 1, 0, identity) == (width && copies));
           if (cond >= 14 || (!kind && right == 1)) {
             CHECK(op.op == Op::kOr && op.left == 31 && op.right == 1);
           } else {
