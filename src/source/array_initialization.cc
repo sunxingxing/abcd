@@ -422,12 +422,42 @@ class Construction {
         if (arms.empty()) arms.resize(g_.ops.size());
         arms[inner->value] = 1;
       }
-      if (!arms.empty()) for (std::uint32_t i = 0; i < g_.ops.size(); ++i) {
-        const auto inner = result.owners[i];
-        if (!inner || !arms[inner->value] || arrays_[inner->value] ||
-            !std::holds_alternative<ValueIndexedWrite>(g_.ops[i].operation)) continue;
-        const auto operand = ArrayInitializationOperand(g_, OpId{i});
-        if (operand && SelectedInput(*operand, *inner)) arrays_[inner->value] = 1;
+      if (!arms.empty()) {
+        // A selected element may sit below one or more indexed children.
+        // Propagate only discovery back to arm roots, leaving child adoption
+        // and the checks on every use to Operands.
+        std::vector<std::optional<OpId>> parents(g_.ops.size()), next(g_.ops.size());
+        std::vector<std::uint8_t> marked(g_.ops.size());
+        std::vector<OpId> work;
+        const auto mark = [&](OpId id) {
+          if (marked[id.value]) return;
+          marked[id.value] = 1;
+          work.push_back(id);
+        };
+        for (std::uint32_t i = 0; i < g_.ops.size(); ++i) {
+          const auto owner = result.owners[i];
+          if (!owner || arrays_[owner->value] ||
+              !std::holds_alternative<ValueIndexedWrite>(g_.ops[i].operation)) continue;
+          const auto operand = ArrayInitializationOperand(g_, OpId{i});
+          if (!operand) continue;
+          if (SelectedInput(*operand, *owner)) {
+            mark(*owner);
+            continue;
+          }
+          const auto child = Allocation(g_.uses[operand->value].operand);
+          if (!child || *child == *owner || arrays_[child->value]) continue;
+          const auto& at = g_.ops[child->value];
+          if (!ValueAvailableAt(g_, effects_->Dominators(), *g_.ops[owner->value].result,
+                                at.block, at.order)) continue;
+          next[i] = parents[child->value];
+          parents[child->value] = OpId{i};
+        }
+        for (std::size_t i = 0; i < work.size(); ++i) {
+          const auto id = work[i];
+          if (arms[id.value]) arrays_[id.value] = 1;
+          for (auto edge = parents[id.value]; edge; edge = next[edge->value])
+            mark(*result.owners[edge->value]);
+        }
       }
     }
     // Index unary cursor dependencies once. Multiple advances are retained in
