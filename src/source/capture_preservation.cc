@@ -526,6 +526,19 @@ class CaptureProof {
     if (!body->tries.empty()) return InspectException(target, *body, frame);
     bool candidate = false;
     for (const auto& site : body->instructions) {
+      if (!site.decoded.conditional || !site.branch_target) continue;
+      if (*site.branch_target < site.offset || analysis::NonExecutable(site.decoded.opcode)) {
+        candidate = true;
+        break;
+      }
+    }
+    // Use the same dead-region proof as the source route. The shared decoded
+    // body must remain available to consumers that require the raw bytecode.
+    const auto projected = candidate ? analysis::CopyWithSkippedBranches(*body) : std::nullopt;
+    if (projected) body = &*projected;
+    // Select the ABI/exception route only from the projected body.
+    // Unreachable arguments snapshots do not observe this activation.
+    for (const auto& site : body->instructions) {
       if (site.decoded.opcode == abc::Opcode::kGETUNMAPPEDARGS) {
         // An arguments snapshot reads the declared parameter window. Use
         // the exact ABI frame in the observation graph so a captured write
@@ -540,15 +553,9 @@ class CaptureProof {
         const auto* layout = std::get_if<abc::FrameLayout>(&framed);
         return layout && InspectException(target, *body, frame, layout);
       }
-      if (!candidate && site.decoded.conditional && site.branch_target)
-        candidate = *site.branch_target < site.offset || analysis::NonExecutable(site.decoded.opcode).has_value();
       if (abc::GetControlTransfer(site.decoded.opcode) == abc::ControlTransfer::kSuspend)
         return InspectException(target, *body, frame);
     }
-    // Use the same dead-region proof as the source route. The shared decoded
-    // body must remain available to consumers that require the raw bytecode.
-    const auto projected = candidate ? analysis::CopyWithSkippedBranches(*body) : std::nullopt;
-    if (projected) body = &*projected;
     const auto lifted = analysis::BuildCaptureSemanticMethod(*body, constants_.header.profile,
                                                              frame);
     const auto* method = std::get_if<analysis::SemanticMethod>(&lifted);
