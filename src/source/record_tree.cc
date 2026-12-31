@@ -517,6 +517,14 @@ bool RetryReceiverFlow(const FailureCauseChain& causes, std::optional<abc::Entit
       is(2, TreeObligation::kFlow);
 }
 
+// The normal plan found an exact array input, but no matching logical
+// consumer. A physical replay can place that selection at its use site.
+bool RetryArraySelection(const EvaluationEvidence& evidence) {
+  const auto* array = std::get_if<ArrayInitializationError>(&evidence.plan_cause);
+  return array && *array == ArrayInitializationError::kOperand &&
+      evidence.obligation == EvaluationObligation::kLogicalInput &&
+      evidence.value && evidence.use && evidence.use == evidence.expected_consumer;
+}
 struct ReceiverProjection {
   bool eligible = false;
   bool approximate_import = false;
@@ -2054,6 +2062,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     if (failure.method && failure.evaluation) {
       const auto* array = std::get_if<ArrayInitializationError>(&failure.evaluation->plan_cause);
       if ((array && *array == ArrayInitializationError::kOrder) ||
+          RetryArraySelection(*failure.evaluation) ||
           (failure.evaluation->obligation == EvaluationObligation::kProjection &&
            failure.evaluation->input_check != EvaluationInputCheck::kLiteralStagedStorage))
         candidate.iterator_methods.push_back(failure.method->value);

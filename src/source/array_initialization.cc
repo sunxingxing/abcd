@@ -434,6 +434,24 @@ class Construction {
           marked[id.value] = 1;
           work.push_back(id);
         };
+        // A private indexed element may be an object with a selected
+        // property or spread. Discover that demand before the array forest
+        // exists. Operands still needs the independently owned object fields,
+        // and the array must replay every event and original occurrence.
+        std::vector<std::uint8_t> selected_objects;
+        for (const auto& field : g_.ops) {
+          if (field.life != ValueLife::kLive || !IsLiteralDefinition(field.operation) ||
+              field.use_count < 2 || g_.uses[field.first_use.value].role != OperandRole::kBase) continue;
+          const auto* value = std::get_if<ValueId>(&g_.uses[field.first_use.value].operand);
+          if (!value) continue;
+          const auto* base = std::get_if<OpResult>(&g_.values[Canonical(*value).value].origin);
+          if (!base || !std::holds_alternative<ValueObjectAllocation>(g_.ops[base->op.value].operation)) continue;
+          for (std::uint32_t n = 1; n < field.use_count; ++n) {
+            if (!SelectedInput(UseId{field.first_use.value + n}, base->op)) continue;
+            if (selected_objects.empty()) selected_objects.resize(g_.ops.size());
+            selected_objects[base->op.value] = 1;
+          }
+        }
         for (std::uint32_t i = 0; i < g_.ops.size(); ++i) {
           const auto owner = result.owners[i];
           if (!owner || arrays_[owner->value] ||
@@ -443,6 +461,16 @@ class Construction {
           if (SelectedInput(*operand, *owner)) {
             mark(*owner);
             continue;
+          }
+          if (!selected_objects.empty()) {
+            const auto* value = std::get_if<ValueId>(&g_.uses[operand->value].operand);
+            const auto* object = value ? std::get_if<OpResult>(&g_.values[Canonical(*value).value].origin) : nullptr;
+            if (object && selected_objects[object->op.value]) {
+              const auto& at = g_.ops[object->op.value];
+              if (ValueAvailableAt(g_, effects_->Dominators(), *g_.ops[owner->value].result,
+                                   at.block, at.order)) mark(*owner);
+              continue;
+            }
           }
           const auto child = Allocation(g_.uses[operand->value].operand);
           if (!child || *child == *owner || arrays_[child->value]) continue;
