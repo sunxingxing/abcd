@@ -1263,6 +1263,7 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
         Check(begin != source.npos && end != source.npos && source.find("APPROXIMATE", begin) < end &&
             source.find(".name", begin) < end);
         Check(source.erase(begin, end + 3 - begin) == output.str());
+        Check((source.find("static run(") != source.npos) == static_member);
       }
       renamed.methods[2].name = "a-b";
       refused_name(identity, FamilySourceDestination::kJavaScriptModule);
@@ -1873,6 +1874,8 @@ int main(int argc, char** argv) {
   Run(DefaultEncoding::kNone, false, false, false, nullptr, ExceptionShape::kLiveCopies);
   Run(DefaultEncoding::kNone, false, false, false, nullptr, ExceptionShape::kDeadCopies);
   Run(DefaultEncoding::kNone, false, false, false, nullptr, ExceptionShape::kModule);
+  Run(DefaultEncoding::kNone, false, false, false, nullptr, ExceptionShape::kModule,
+      abc::ProfileId::kDynamic1206, true);
   Run(DefaultEncoding::kNone, false, false, false, nullptr, ExceptionShape::kModule,
       abc::ProfileId::kDynamic1206, false, GeneratorEncoding::kTagged, RestEncoding::kNone,
       YieldValuePlacement::kAdjacentStore, true);

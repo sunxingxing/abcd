@@ -177,7 +177,9 @@ std::variant<ClassTreeContext, ClassContextFailure> ClassTreeContext::Resolve(
 // it also derives .name from the key, which must be reported at emission.
 bool ClassTreeContext::CanApproximateMethodName(std::u16string_view key, std::u16string_view runtime,
     abc::ClassPlacement placement, SourceContract contract, FamilySourceDestination destination) {
-  return placement == abc::ClassPlacement::kPrototype && contract == SourceContract::kLanguageSourceV10 &&
+  const bool ordinary = placement == abc::ClassPlacement::kPrototype ||
+      (placement == abc::ClassPlacement::kStatic && key != u"name" && key != u"length" && key != u"prototype");
+  return ordinary && contract == SourceContract::kLanguageSourceV10 &&
       IsModuleFamilyDestination(destination) && key != u"constructor" &&
       IsSourceIdentifier(key) && IsSourceIdentifier(runtime);
 }

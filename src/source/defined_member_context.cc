@@ -168,6 +168,7 @@ ClassTreeContext::ResolveDefinedMember(
         const auto* owner = std::get_if<analysis::ValueClassCreation>(
             &graph.ops[found->creation.value].operation);
         if (!owner || owner->kind != abc::ClassKind::kOrdinary ||
+            placement != abc::ClassPlacement::kPrototype ||
             !CanApproximateMethodName(name, context.Name(), placement, identity.contract, destination))
           return fail(Error::kName);
       }
