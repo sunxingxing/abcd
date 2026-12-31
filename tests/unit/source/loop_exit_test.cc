@@ -1160,6 +1160,73 @@ void ProjectedExitLoopNesting() {
   test::Check(rejected);
 }
 
+void OptionalContinuationLoop() {
+  // The break arm runs the inner loop. After the shared exit a conditional
+  // loop may be skipped, then both paths enter the final iterator.
+  using Kind = analysis::FlowEdgeKind;
+  constexpr ControlNodeId outer{0}, decision{1}, choose{2}, latch{3}, inner{4}, inner_latch{5},
+      shared{6}, bypass{7}, left{8}, right{9}, join{10}, ready{11}, optional{12},
+      optional_latch{13}, next{14}, acquire{15}, last{16}, last_latch{17}, finish{18};
+  std::vector<ControlVertex> nodes(finish.value + 1);
+  std::vector<ControlLink> arcs;
+  const auto link = [&](ControlNodeId from, ControlNodeId to) {
+    auto& node = nodes[from.value];
+    if (!node.arc_count) node.first_arc = {static_cast<std::uint32_t>(arcs.size())};
+    const auto slot = node.arc_count++;
+    arcs.push_back({from, to, slot ? Kind::kFallthrough : Kind::kTaken, slot});
+  };
+  link(outer, decision); link(outer, shared);
+  link(decision, choose); link(decision, shared);
+  link(choose, latch); link(choose, inner);
+  link(latch, outer);
+  link(inner, inner_latch); link(inner, shared);
+  link(inner_latch, inner);
+  link(shared, bypass);
+  link(bypass, next); link(bypass, left);
+  link(left, join); link(left, right);
+  link(right, join); link(right, ready);
+  link(join, ready);
+  link(ready, optional);
+  link(optional, optional_latch); link(optional, next);
+  link(optional_latch, optional);
+  link(next, acquire);
+  link(acquire, last);
+  link(last, last_latch); link(last, finish);
+  link(last_latch, last);
+  nodes[finish.value].first_arc = {static_cast<std::uint32_t>(arcs.size())};
+  nodes[finish.value].termination = ControlTermination::kAbrupt;
+  nodes[acquire.value].acquires_iterator = true;
+  const ControlGraphView graph{ControlProjection{{}, {}, nodes, arcs}};
+  analysis::DominatorTree dominance;
+  auto forest = std::get<LoopForest>(BuildLoopForest(graph, {&outer, 1}, &dominance));
+  ControlLoopLayout input{std::move(forest.loops), std::move(forest.owners), {{acquire, last}}, {}, std::move(dominance)};
+  input.complete_iterator_exhaustions = true;
+  const LoopExitConstraint cut{last, last, Kind::kFallthrough};
+  const ScopedControlEntry root{outer, {}};
+  const auto plan = BuildLoopControl(graph, {&root, 1}, input, ControlFallback::kForward, {}, {&cut, 1});
+  VerifyScopedLoopControl(graph, {&root, 1}, input, plan, {&cut, 1});
+  test::Check(plan.loops.size() == 4);
+  for (const auto& loop : plan.loops) {
+    if (loop.header.value == inner.value)
+      test::Check(loop.parent && plan.loops[loop.parent->value].header.value == outer.value);
+    else
+      test::Check(!loop.parent);
+    if (loop.header.value == outer.value) test::Check(loop.exit == analysis::WorkBlockId{shared.value});
+  }
+  // The final loop has an entry bypassing the optional loop. Restoring
+  // its provisional outer owner would cross the verified shared exit.
+  auto changed = plan;
+  const auto parent = std::ranges::find_if(plan.loops, [&](const auto& loop) {
+    return loop.header.value == outer.value;
+  });
+  test::Check(parent != plan.loops.end());
+  for (auto& loop : changed.loops) if (loop.header.value == last.value)
+    loop.parent = LoopId{static_cast<std::uint32_t>(parent - plan.loops.begin())};
+  bool rejected = false;
+  try { VerifyScopedLoopControl(graph, {&root, 1}, input, changed, {&cut, 1}); }
+  catch (ControlError error) { rejected = error == ControlError::kInvalidGraph; }
+  test::Check(rejected);
+}
 void LoopsAfterSharedContinuation() {
   using Kind = analysis::FlowEdgeKind;
   constexpr ControlNodeId outer{0}, choose{1}, outer_latch{2}, inner{3}, inner_latch{4}, continuation{5};
@@ -1440,6 +1507,7 @@ int main(int argc, char** argv) {
   PinnedExhaustionCrossingTwoLoops();
   DominatedExitLoopChain();
   ProjectedExitLoopNesting();
+  OptionalContinuationLoop();
   LoopsAfterSharedContinuation();
   NestedIteratorExhaustion();
   const bool emit = argc == 2 && std::string_view(argv[1]) == "--emit";

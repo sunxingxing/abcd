@@ -24,11 +24,11 @@ struct Input {
   ExceptionNodeId before;
 };
 Input Make(unsigned width, bool copies, bool reset = false, bool extra = false,
-           bool repeat = false, bool handler_store = false) {
+           bool repeat = false, bool handler_store = false, bool siblings = false) {
   std::vector<std::uint8_t> code;
   const auto op = [&](abc::Opcode x) { const auto n = static_cast<unsigned>(x);
     code.push_back(n & 255); if (n > 255) code.push_back(n >> 8); };
-  op(abc::Opcode::kNEWLEXENV_IMM8); code.push_back(1);
+  op(abc::Opcode::kNEWLEXENV_IMM8); code.push_back(siblings ? 2 : 1);
   // Split normal paths before the capture without relying on physical layout.
   for (unsigned i = 0; i < width; ++i) {
     op(abc::Opcode::kJMP_IMM8); code.push_back(2);
@@ -42,6 +42,7 @@ Input Make(unsigned width, bool copies, bool reset = false, bool extra = false,
   if (reset) { op(abc::Opcode::kLDUNDEFINED); op(abc::Opcode::kSTLEXVAR_IMM4_IMM4); code.push_back(0); }
   op(abc::Opcode::kCALLARG0_IMM8); code.push_back(0);
   op(abc::Opcode::kLDUNDEFINED); op(abc::Opcode::kSTLEXVAR_IMM4_IMM4); code.push_back(0);
+  if (siblings) { op(abc::Opcode::kLDTRUE); op(abc::Opcode::kSTLEXVAR_IMM4_IMM4); code.push_back(0x10); }
   const auto end = static_cast<std::uint32_t>(code.size());
   if (repeat) {
     const auto back = code.size(); op(abc::Opcode::kJMP_IMM8);
@@ -147,8 +148,8 @@ void Run(unsigned width, bool copies) {
   test::Check(unknown.deferred_initializations.empty());
   test::Check(std::holds_alternative<std::uint64_t>(VerifyExceptionDeferredInitializations(flow, env, locals, {}, ClosureWrites::kLanguage)));
 }
-void Native(unsigned width, bool copies, bool repeat = false) {
-  auto raw = Make(width, copies, false, true, repeat);
+void Native(unsigned width, bool copies, bool repeat = false, bool siblings = false) {
+  auto raw = Make(width, copies, false, true, repeat, false, siblings);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(3, 0, {}));
 
   const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(raw.flow, frame.registers));
@@ -172,6 +173,33 @@ void Native(unsigned width, bool copies, bool repeat = false) {
     else outside = {i};
   }
   const CellDemand demand{creation, {{0}, {0}}, CaptureDomain::kSourceAccess};
+  if (siblings) {
+    // Both stores are private to the protected arm. Whichever binding the
+    // closure enumerates first, retry at the earliest escaping declaration.
+    // With the first store captured inside its own arm, only the second
+    // store can be nominated. No ordering can move the outer creation in.
+    std::vector<DeferredCellInitialization> stores;
+    for (std::uint32_t i = 0; i < graph.ops.size(); ++i)
+      if (std::holds_alternative<ValueLexicalStore>(graph.ops[i].operation))
+        stores.push_back({{static_cast<std::uint32_t>(stores.size())}, {i}});
+    test::Check(stores.size() == 2);
+    for (const bool reverse : {false, true}) for (const bool local : {false, true}) {
+      CellDemand demands[]{{local ? creation : outside, {{0}, {0}}, CaptureDomain::kSourceAccess},
+                           {outside, {{0}, {1}}, CaptureDomain::kSourceAccess}};
+      if (reverse) std::swap(demands[0], demands[1]);
+      auto paired = std::get<CellEvaluation>(BuildPhasedCellEvaluation(
+          graph, IncomingCells::kReject, ClosureWrites::kLanguage, demands));
+      test::Check(MarkDeferredCells(graph, paired, stores));
+      std::optional<CellScopeEscape> escape;
+      auto built = BuildPhasedCellLifetimes(graph, *paired.environments, paired.cells, exceptions,
+          nullptr, nullptr, paired.deferred, &escape);
+      test::Check(std::get<CellLifetimeError>(built) == CellLifetimeError::kScopeEscape);
+      const auto* selected = escape ? std::get_if<DeferredCaptureScopeEscape>(&*escape) : nullptr;
+      test::Check(selected && selected->declaration == stores[local ? 1 : 0].store &&
+                  selected->creation == outside);
+    }
+    return;
+  }
   auto evaluation = std::get<CellEvaluation>(BuildPhasedCellEvaluation(graph, IncomingCells::kReject,
       ClosureWrites::kLanguage, {&demand, 1}));
   OpId store{};
@@ -293,6 +321,7 @@ int main() {
   for (auto n : {1U, 200U, 201U, 400U, 800U}) { Run(n, false); Run(n, true); Native(n, false); Native(n, true); }
   GuardedSlots(1, false); GuardedSlots(201, true);
   Native(1, false, true); Native(1, true, true);
+  Native(1, false, false, true); Native(201, true, false, true);
   auto reset = Make(1, false, true);
   const auto locals = std::get<ExceptionLocals>(ProveExceptionLocals(reset.flow, reset.environments, {}, ClosureWrites::kLanguage));
   // Two direct stores: the first dominates the second, so it is the

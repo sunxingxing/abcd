@@ -92,6 +92,35 @@ void Run(bool initialized, bool late = false, std::uint32_t count = 1) {
       test::Body(std::span(reader).first(reader.size() - 1)), context.Frame(),
       InputCaptureMode::kConditional, &context, &parent);
   if (initialized && !late) {
+    // Model a phased creator whose cleanup shortened the code preceding
+    // the class. The ordinary constructor still inherits the original PC.
+    auto resolved = ClassTreeContext::ResolveConstructor(*file, header, index, lookup, roles,
+                                                         creator, creation, identity);
+    auto& constructor = std::get<ClassTreeContext>(resolved);
+    auto& site = *const_cast<ClassConstructorSite*>(constructor.Constructor());
+    const auto working = site.pc;
+    const abc::CodeOffset original{working.value + 5};
+    site.original_pc = original;
+    const FunctionContext owner{std::move(constructor)};
+    const auto& slots = creator.input.InitializedModulesBefore(parent.creation);
+    const auto build = [&](abc::CodeOffset pc) {
+      const InheritedModuleInput inherited{slots, identity, creator.input.Record(), creator.input.Method(), pc};
+      return FunctionInput::Build(identity, {kCtor}, creator.input.Record(),
+          test::Body(std::span(reader).first(reader.size() - 1)), owner.Frame(),
+          InputCaptureMode::kConditional, &owner, nullptr, GlobalReadValues::kUnknown, &inherited);
+    };
+    const auto inherited = build(original);
+    const auto& input = std::get<FunctionInput>(inherited);
+    const auto premises = input.InitializedModuleReads();
+    test::Check(premises.size() == count);
+    for (const auto& read : premises)
+      test::Check(read.creation_pc == original && !read.store);
+    const auto verify = [&](abc::CodeOffset pc) {
+      return VerifyInheritedModuleReads(slots, creator.input.Method(), pc, input.EntryModules(), premises);
+    };
+    test::Check(std::holds_alternative<std::uint64_t>(verify(original)));
+    test::Check(std::get<FunctionInputError>(verify(working)) == FunctionInputError::kModuleOwner);
+    test::Check(std::holds_alternative<FunctionInputFailure>(build(working)));
     const auto& child = std::get<FunctionInput>(ordinary);
     const auto reads = child.InitializedModuleReads();
     test::Check(reads.size() == count);

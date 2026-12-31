@@ -16,7 +16,7 @@ template<class T, class... V> T Take(std::variant<V...> result, const char* stag
   if (!std::holds_alternative<T>(result)) { std::cerr << stage << " variant " << result.index() << "\n"; std::abort(); }
   return std::get<T>(std::move(result));
 }
-enum class CatchSelection { kNone, kUniform, kChanged };
+enum class CatchSelection { kNone, kUniform, kChanged, kBeforeSpread, kAfterSpread };
 std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
   // The first call changes the value returned by the handler. All throws
   // during [source ? source() : undefined, ...source] must see that result.
@@ -50,8 +50,20 @@ std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
   }
   emit(Opcode::kLDAI_IMM32, {1, 0, 0, 0});
   emit(Opcode::kSTA_V8, {cursor});
+  // Publishing before the spread exposes a partial array if iteration
+  // throws. Publishing after it lets only the later call expose the array.
+  const auto publish = [&] {
+    emit(Opcode::kLDA_V8, {array});
+    emit(Opcode::kSTA_V8, {saved});
+  };
+  if (mode == CatchSelection::kBeforeSpread) publish();
   emit(Opcode::kLDA_V8, {source});
   emit(Opcode::kSTARRAYSPREAD_V8_V8, {array, cursor});
+  if (mode == CatchSelection::kAfterSpread) publish();
+  if (mode == CatchSelection::kBeforeSpread || mode == CatchSelection::kAfterSpread) {
+    emit(Opcode::kLDA_V8, {source});
+    emit(Opcode::kCALLARG0_IMM8, {3});
+  }
   emit(Opcode::kLDA_V8, {array});
   emit(Opcode::kRETURN);
   return bytes;
@@ -110,6 +122,12 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   const ExpressionConstants resolved{constants,names.size()};
   const auto result=BuildPhasedEvaluationPlan(graph,IncomingCells::kReject,{},{},{},{},ClosureWrites::kUnknown,
       {SourceContract::kLanguageSourceV1,resolved,names});
+  if (selection == CatchSelection::kBeforeSpread) {
+    const auto& failure = std::get<EvaluationFailure>(result);
+    const auto cause = std::get<ArrayInitializationError>(failure.evaluation.plan_cause);
+    test::Check(cause == ArrayInitializationError::kCatch || cause == ArrayInitializationError::kCatchStaging);
+    return;
+  }
   if (selection == CatchSelection::kChanged) {
     const auto& failure = std::get<EvaluationFailure>(result);
     const auto* cause = std::get_if<ArrayInitializationError>(&failure.evaluation.plan_cause);
@@ -146,6 +164,8 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   test::Check(std::holds_alternative<TreeSemanticError>(VerifyExceptionTreeSemantics(graph,context,evaluation,changed,resolved)));
 }
 int main() {
+  Run(false, false, false, false, CatchSelection::kBeforeSpread);
+  Run(false, false, false, false, CatchSelection::kAfterSpread);
   Run(false, false, false, false, CatchSelection::kUniform);
   Run(false, false, false, false, CatchSelection::kChanged);
   Run(false); Run(true); Run(false,true); Run(false,false,true); Run(false,true,true); Run(false,false,true,true);

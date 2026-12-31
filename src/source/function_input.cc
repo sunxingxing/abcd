@@ -263,7 +263,10 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
                                         : std::optional<analysis::InstructionId>{};
         const analysis::InstructionId site{static_cast<std::uint32_t>(i)};
         loads.push_back({site});
-        module_reads.push_back({site, load->slot, context->creator, context->pc, store});
+        // A phased creator may have rewritten the constructor site. Its
+        // inherited proof names the original bytecode occurrence.
+        module_reads.push_back({site, load->slot, context->creator,
+                                inherited ? inherited->pc : context->pc, store});
       }
     }
     const auto frame_locals = analysis::FreshFrameLocals(identity.profile);

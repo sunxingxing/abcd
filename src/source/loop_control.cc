@@ -262,11 +262,15 @@ class LoopControlBuilder {
         ReindexLoops();
         (void)ConvergeExits(false);
         Exits();
-        if (KeepContinuationLoopsOutside(original_parents)) {
+        // Removing an optional loop can move the exit before its bypass.
+        // Recheck the shared continuation once against that earlier exit.
+        // Bound the number of full graph passes independently of loop count.
+        for (unsigned round = 0; round < 2 && KeepContinuationLoopsOutside(original_parents); ++round) {
           // The census may have absorbed prefixes under a speculative
           // parent. Reapply it to the original owners with the proved cut.
           forest_.owners = std::move(original_owners);
           RemapLoopRoots();
+          if (round == 0) original_owners = forest_.owners;
           ReindexLoops();
           (void)ConvergeExits(false);
           Exits();
