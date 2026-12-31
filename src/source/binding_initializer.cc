@@ -1269,7 +1269,9 @@ class Initializers {
     std::size_t forwards = 0;
     {
       auto delta = prepare();
-      auto trial = BuildProjectedFlow(delta.View(plan_), declaration_sites_, delta.transported_reads);
+      auto prepared = TryBuildProjectedFlow(delta.View(plan_), declaration_sites_, delta.transported_reads);
+      if (!prepared) return;
+      auto& trial = *prepared;
       select(trial);
       forwards = std::count(selections.begin(), selections.end(), SnapshotSelection::kForward);
       if (forwards == selections.size())
@@ -1280,7 +1282,9 @@ class Initializers {
     if (forwards == 0) return;
     if (!accepted) {
       auto delta = prepare();
-      auto trial = BuildProjectedFlow(delta.View(plan_), declaration_sites_, delta.transported_reads);
+      auto prepared = TryBuildProjectedFlow(delta.View(plan_), declaration_sites_, delta.transported_reads);
+      if (!prepared) return;
+      auto& trial = *prepared;
       accepted.emplace(check(std::move(delta), std::move(trial)));
     }
     accepted->delta.Publish(plan_, changes_, [&]{BeginCommit();});

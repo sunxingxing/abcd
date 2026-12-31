@@ -3,6 +3,7 @@
 
 #include "../../../src/source/exception_stage_recovery.h"
 #include "../../../src/source/tree_checks.h"
+#include "../../../src/source/recovery_projection.h"
 #include "../../../src/source/definition_elision.h"
 #include "analysis/ssa_fixture.h"
 
@@ -235,6 +236,25 @@ void EquivalentResultLiterals() {
       accepted = ExceptionStageCountsMatch(fixture.flow);
     } catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
     test::Check(accepted == (change == Change::kNone));
+    // Only an unpublished transport trial may decline the move. Rechecking
+    // the same inputs without the trial must still report the original error.
+    const std::array<std::optional<SymbolId>, 2> moves{input, std::nullopt};
+    fixture.flow.original_actions[1]->before = FlowPoint{10};
+    fixture.Link(10, fixture.flow.terminal.value, FlowCompletion::kThrow);
+    auto trial = projection;
+    trial.transported_reads = moves;
+    bool rejected = false;
+    try {
+      (void)VerifyExceptionStageRecovery(fixture.flow, &tree, &trial);
+    } catch (TreeStructureError error) {
+      test::Check(change == Change::kOtherValue && error == TreeStructureError::kOwnership);
+      continue;
+    } catch (const UnpairedExceptionStages& conflict) {
+      test::Check(conflict.nodes == fixture.flow.events.size() &&
+                  conflict.edges == fixture.flow.ActiveEdgeCount());
+      rejected = true;
+    }
+    test::Check(rejected == (change != Change::kNone));
   }
 }
 void ProjectedSavedReads() {
