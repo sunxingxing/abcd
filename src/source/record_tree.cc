@@ -567,6 +567,7 @@ struct ReceiverProjection {
   bool eligible = false;
   bool approximate_import = false;
   bool omitted_reference = false;
+  bool blocked_conditional_export = false;
   std::vector<std::uint32_t> iterator_methods, receiver_methods;
   std::vector<std::pair<std::uint32_t, std::uint32_t>> guarded_stores;
 
@@ -1867,7 +1868,12 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
         !RecordStoreProjection::Publish(*enclosure, slots->slot_count(), print_owners, names))
       return fail(Error::kInitializer);
     const auto original_destination = class_scope.family_destination;
-    if (conditional_export && (projected_stores || !omitted_members.empty())) return fail(Error::kInitializer);
+    if (conditional_export && (projected_stores || !omitted_members.empty())) {
+      // A conditional export requires every member body. Keep this refusal
+      // until the recorded receiver sites have passed a complete replay.
+      receiver.blocked_conditional_export = !projected_stores && receiver.omitted_reference;
+      return fail(Error::kInitializer);
+    }
     std::optional<RecordCloseFrames> close_frames;
     if (!source.conditional_bindings.empty() && omitted_members.empty() && mode == RecordSourceMode::kVerified &&
         IsModuleFamilyDestination(class_scope.family_destination)) {
@@ -2188,6 +2194,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       return true;
     }
     if (!candidate.iterator_methods.empty()) return true;
+    if (candidate.blocked_conditional_export) return true;
     const auto& print = failure.printing;
     if (candidate.omitted_reference && print && print->obligation == TreeObligation::kBindings)
       return true;
