@@ -22,7 +22,7 @@ class DynamicAsync {
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const FunctionContext&, const RecordModuleContext&, ModuleOwnerId,
       const abc::MethodLookup&, const analysis::MethodRoleIndex&,
-      const analysis::FunctionCreationSites&);
+      const analysis::FunctionCreationSites&, ClassCreator = {});
   std::optional<FamilyMember> BuildRoot(
       const FunctionContext&, FunctionOwnerId,
       std::shared_ptr<const DynamicAsync>) const;

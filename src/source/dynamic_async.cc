@@ -14,6 +14,7 @@
 #include "abcd/abc/string_entity.h"
 #include "abcd/analysis/exception_dispatch.h"
 #include "abcd/analysis/semantic_ir.h"
+#include "entry_literal.h"
 #include "frame_entry.h"
 #include "module_binding_name.h"
 #include "object_buffer.h"
@@ -66,6 +67,7 @@ struct Lower {
   const std::map<abc::PoolIndex, string>& keys;
   std::map<Id, string> extra;
   bool root = false, sync = false;
+  std::optional<string> initial;
   std::map<Slot, string> imports;
   std::vector<string> parameters;
   std::set<string> reserved;
@@ -517,15 +519,22 @@ struct Lower {
           string init;
           for (unsigned k = 0; k < push->slots; ++k)
             init += (k ? ", hole" : "hole");
-          line("cells = {slots: [" + init + "]};");
+          // A depth-one observer needs the preceding array, never a copy
+          // of its contents or the entire history of predecessor frames.
+          line(string(initial ? "cells = {previous: cells.slots, slots: ["
+                              : "cells = {slots: [") +
+               init + "]};");
           require(!graph.at(s.next.front()).live.contains(acc));
           a.clear();
         } else if (auto* readLex = std::get_if<LexicalLoad>(&op)) {
           require(sync);
           auto addr = readLex->address;
-          require(!addr.depth.value);
+          require(!addr.depth.value ||
+                  (addr.depth.value == 1 && !addr.slot.value));
           emit("captured",
-               string("cells") + ".slots[" + to_string(addr.slot.value) + "]");
+               addr.depth.value
+                   ? "cells.previous[0]"
+                   : "cells.slots[" + to_string(addr.slot.value) + "]");
         } else if (auto* writeLex = std::get_if<LexicalStore>(&op)) {
           require(sync);
           auto addr = writeLex->address;
@@ -600,7 +609,8 @@ struct Lower {
             return item.second.op && std::holds_alternative<PushEnvironment>(
                                          item.second.op->operation);
           }))
-        result << "  let cells;\n";
+        result << (initial ? "  let cells = {slots: [" + *initial + "]};\n"
+                           : "  let cells;\n");
       for (auto r : used)
         if (r == acc || r < frame.locals) result << "  let " << var(r) << ";\n";
       result << "  let stage = 'start';\n  while (true) switch(stage) {\n"
@@ -675,6 +685,7 @@ struct DynamicAsync::Data {
   std::set<Id> reachable;
   std::vector<std::u16string> free_names{u"globalThis"};
   std::map<Id, string> expressions;
+  std::optional<string> entry_literal;
   std::map<Id, std::shared_ptr<const Data>> children;
   string RenderMethod(abc::ProfileId, const std::map<Slot, string>&,
                       const std::vector<string>&, bool) const;
@@ -687,6 +698,7 @@ string DynamicAsync::Data::RenderMethod(abc::ProfileId profile,
                                         bool root) const {
   Lower plan{body, occurrence.frame, keys};
   plan.root = root;
+  plan.initial = entry_literal;
   plan.sync = true;
   plan.reserved = {"globalThis", "stage", "pendingValue",
                    "reason",     "cells", "hole"};
@@ -721,7 +733,7 @@ std::shared_ptr<const DynamicAsync> DynamicAsync::ReadMethod(
     const abc::MetadataIndex& index, const FunctionContext& owner,
     const RecordModuleContext& context, ModuleOwnerId module,
     const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
-    const analysis::FunctionCreationSites& sites) {
+    const analysis::FunctionCreationSites& sites, ClassCreator creator) {
   try {
     const auto& identity = owner.Identity();
     require(identity.contract == SourceContract::kLanguageSourceV10 &&
@@ -736,6 +748,7 @@ std::shared_ptr<const DynamicAsync> DynamicAsync::ReadMethod(
     const auto inventory =
         take<SharedBindingNames>(RecordModuleNames::Get(context, file, header));
     std::optional<RepeatedFrameEntry> entry;
+    bool previous = false;
     auto bind = [&](auto&& recurse, const FunctionContext& fn,
                     bool root) -> std::shared_ptr<Data> {
       const auto& method = index.methods.at(fn.Position().value);
@@ -828,11 +841,15 @@ std::shared_ptr<const DynamicAsync> DynamicAsync::ReadMethod(
                                           inventory->import_evidence.at(slot)});
         }
         // Never merge previous activations or invent a captured parent.
-        auto address = [&](LexicalAddress addr) {
-          require(entry && !addr.depth.value && addr.slot.value < entry->slots);
+        auto address = [&](LexicalAddress addr, bool load) {
+          require(entry && addr.slot.value < entry->slots);
+          if (!addr.depth.value) return;
+          require(load && addr.depth.value == 1 && !addr.slot.value);
+          previous = true;
         };
-        if (auto* n = std::get_if<LexicalLoad>(&op)) address(n->address);
-        if (auto* n = std::get_if<LexicalStore>(&op)) address(n->address);
+        if (auto* n = std::get_if<LexicalLoad>(&op)) address(n->address, true);
+        if (auto* n = std::get_if<LexicalStore>(&op))
+          address(n->address, false);
         if (std::holds_alternative<PushEnvironment>(op))
           require(root && entry && i == entry->allocation);
         require(!std::holds_alternative<AsyncEnter>(op) &&
@@ -867,6 +884,12 @@ std::shared_ptr<const DynamicAsync> DynamicAsync::ReadMethod(
       return data;
     };
     auto data = bind(bind, owner, true);
+    if (previous) {
+      const auto seed =
+          ReadEntryLiteral(file, header, index, lookup, creator, owner);
+      require(seed.has_value());
+      data->entry_literal = Key(*seed);
+    }
     require((!entry || !data->children.empty()) && !data->imports.empty() &&
             !file.CheckReadConsistency());
     std::map<Slot, string> bindings;
