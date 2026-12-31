@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <nlohmann/json.hpp>
@@ -71,6 +72,93 @@ int main() {
   RunTo({"./pairs_host"});
 }
 
+static void CheckOpenSystemAccess(const string& cli, const string& compiler, bool big) {
+  const string name = big ? "system_be" : "system_le";
+  std::ofstream(name + ".S") << R"(
+.text
+.global probe
+.type probe,%function
+probe:
+  mrs x0,tpidr_el0
+  blr x3
+  mrs x1,tpidr_el0
+  msr tpidr_el0,x0
+  mrs xzr,cntvct_el0
+  msr tpidr_el0,xzr
+  ret
+.size probe,.-probe
+.global partial
+.type partial,%function
+partial:
+  mrs x0,fpcr
+  msr fpsr,x0
+  blr x3
+.size partial,.-partial
+)";
+  RunTo({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
+         "-c", name + ".S", "-o", name + ".o"});
+  RunTo({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name + ".so"});
+  RunTo({cli, "d", name + ".so", "-o", name, "--require-complete", "--json"}, (name + ".json").c_str(), 3);
+  const auto rows = Json::parse(Read(name + "/manifest.json")).at("entries");
+  const auto& proof = rows.at(0).at("semantic_verification").at("call_boundary");
+  const auto& prefix = rows.at(1).at("semantic_verification").at("range_prefix");
+  Require(proof.at("local_exits").at("system_register_sites") == 5 &&
+          proof.at("normal_paths").at("requests") == 1 && proof.contains("modular_relation") &&
+          !rows.at(0).contains("source") && !rows.at(1).contains("source") &&
+          prefix.at("system_register_sites") == 2 && prefix.at("resume_offset") == 12, rows.dump());
+  for (const auto* relation : {&proof.at("terminal_fault_relation"), &prefix})
+    Require(std::ranges::count(relation->at("requires"),
+            "same_system_register_access_at_pc_including_permissions_and_faults") == 1, relation->dump());
+  const auto body = Read(fs::path(name) / rows.at(0).at("open_adapter").at("path").get<string>());
+  std::ofstream(name + ".cc") << R"cpp(
+using u64=unsigned long long;
+constexpr u64 bias=0x300000000ull;
+constexpr u64 base=bias+)cpp" << rows.at(0).at("va") << R"cpp(ull;
+struct State {
+  u64 x0=10,x1=11,x3=77,x30=0,tp=12;
+  unsigned stop,attempts=0,observed=0;
+  void access(unsigned rt) {
+    constexpr unsigned registers[]{0,1,0,31,31};
+    if(attempts>=5 || registers[attempts]!=rt || observed!=attempts+1) throw 1;
+    if(attempts++==stop) throw 2;
+  }
+  u64 read_tpidr_el0(unsigned rt){access(rt);return tp;}
+  u64 read_cntvct_el0(unsigned rt){access(rt);return 41;}
+  void write_tpidr_el0(unsigned rt,u64 value){access(rt);tp=value;}
+};
+struct Env {
+  State& s;
+  bool returned=false;
+  u64 image_load_bias() const {return bias;}
+  void observe_system_site(u64 pc,unsigned word) {
+    constexpr unsigned words[]{0xd53bd040,0xd53bd041,0xd51bd040,0xd53be05f,0xd51bd05f};
+    const auto i=s.observed++;
+    if(i>=5 || word!=words[i] || pc!=base+(i?4*(i+1):0))throw 3;
+  }
+  bool call(State&,u64 pc,u64 target){
+    if(pc!=base+4 || target!=77 || s.x0!=12 || s.x30!=base+8)throw 4;
+    s.tp=33;return true;
+  }
+  void return_to(State&,u64 address){if(address!=base+8)throw 5;returned=true;}
+};
+void run(State& s,Env& env){
+)cpp" << body << R"cpp(
+}
+int main(){
+  for(unsigned stop=0;stop<=5;++stop){
+    State s; s.stop=stop; Env env{s};
+    try{run(s,env);}catch(int e){if(e!=2 || stop==5)return 1;}
+    constexpr u64 expected_tp[]{12,33,33,12,12,0};
+    if(s.attempts!=(stop==5?5:stop+1) || env.returned!=(stop==5) ||
+       s.x0!=(stop?12:10) || s.x1!=(stop>1?33:11) || s.tp!=expected_tp[stop])return 2;
+  }
+}
+)cpp";
+  RunTo({"ccache", compiler, "-std=c++20", "-c", name + ".cc", "-o", name + "-host.o"});
+  RunTo({compiler, name + "-host.o", "-o", name + "-host"});
+  RunTo({"./" + name + "-host"});
+}
+
 int main(int argc, char** argv) try {
   Require(argc == 4, "expected CLI, C++ compiler and include directory");
   for (auto tool : {"ccache", "aarch64-linux-gnu-gcc", "aarch64-linux-gnu-ld",
@@ -83,6 +171,7 @@ int main(int argc, char** argv) try {
   const auto cli = fs::canonical(argv[1]).string();
   Workspace workspace;
   CheckPairSnapshots(cli, argv[2], argv[3]);
+  for (bool big : {false, true}) CheckOpenSystemAccess(cli, argv[2], big);
   // The guest has no runtime using its thread pointer. Capture all three
   // live general registers after the write, read and reset sequence.
   std::ofstream("guest.S") << R"(

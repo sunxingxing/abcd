@@ -24,6 +24,28 @@ using native::Op;
 using native::Operation;
 using native::Point;
 using native::Source;
+
+std::optional<OpenStateChecks::SystemRegisterEvent>
+OpenStateChecks::SystemRegisterAccess(std::size_t site) {
+  if (!UnseenInstruction(site)) return {};
+  const auto& op = *graph_[site].operation;
+  const bool read = op.op == Op::kSystemRead;
+  if ((!read && op.op != Op::kSystemWrite) || op.bits != 64 || op.flags || op.immediate ||
+      op.symbolic_pc || !op.GeneralData() || op.left_view != native::RegisterView::kGeneral ||
+      op.destination_stack || op.left_stack || (!read && op.dst != kRegisters.zero)) return {};
+  // Check direction, selector and Rt independently of the decoded operation.
+  // Rt=31 still performs the access and can trap.
+  const auto word = Word(site);
+  const auto selector = (word >> 5) & 0xffff;
+  const auto* reg = DataRegister(selector);
+  if (!reg || (!read && !reg->writable) || selector != op.value ||
+      (word >> 20) != (read ? 0xd53u : 0xd51u) || (word & 31) != (read ? op.dst : op.left) ||
+      !order_.Consume(site)) return {};
+  MarkLocal(site, false);
+  steps_[site].boundary = native::OpenStep::Boundary::kEnvironment;
+  return SystemRegisterEvent{*base_ + site * 4, word};
+}
+
 namespace {
 using std::string;
 using std::to_string;
@@ -4182,6 +4204,7 @@ native::Result Render(const native::StructuredFunction& function) {
   }
   bool service_declared = false;
   bool memory_observer = false;
+  bool system_observer = false;
   std::size_t guarded_resumes = 0, forwarded_tails = 0;
   bool local_reply_declared = false;
   bool vector_guard = false;
@@ -5204,6 +5227,20 @@ native::Result Render(const native::StructuredFunction& function) {
       const auto statement = SystemAccessStatement(o, i, pairs);
       if (statement.empty())
         return Failure{point.Word(i) * 4, "unsupported_system_register", artifact::Stage::kRender};
+      if (open && plan.open_call_base && (o.op == Op::kSystemRead || o.op == Op::kSystemWrite)) {
+        const auto event = state_checks.SystemRegisterAccess(i);
+        if (!event) return Failure{point.Word(i) * 4, "unverified_system_register", artifact::Stage::kRender};
+        if (!system_observer) {
+          declarations +=
+              "  const auto system_site = [](auto& context, u64 pc, unsigned word) {\n"
+              "    if constexpr (requires { context.observe_system_site(pc, word); })\n"
+              "      context.observe_system_site(pc, word);\n"
+              "  };\n";
+          system_observer = true;
+        }
+        begin_address_line("  system_site(env, ", event->pc);
+        body += ", " + Constant(event->word, 32) + ");\n";
+      }
       emit("  " + statement + "\n");
       continue;
     }

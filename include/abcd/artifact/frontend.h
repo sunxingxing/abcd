@@ -886,6 +886,7 @@ struct OpenPathEvidence {
   std::size_t floating_sites = 0;
   std::size_t packed_floating_sites = 0;
   std::size_t landing_checks = 0;
+  std::size_t system_register_sites = 0;
   std::size_t link_operations = 0;
   std::size_t pointer_operations = 0;
   std::size_t prefetch_sites = 0;

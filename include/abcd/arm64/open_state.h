@@ -694,6 +694,9 @@ class OpenStateChecks {
     steps_[site].boundary = native::OpenStep::Boundary::kLink;
     return LinkEvent{*base_ + site * 4, expected, returns};
   }
+  struct SystemRegisterEvent { std::uint64_t pc; std::uint32_t word; };
+  std::optional<SystemRegisterEvent> SystemRegisterAccess(std::size_t site);
+
   // Bind the landing policy to the physical PC. Its outcome depends on
   // the incoming branch state and the mapping on this particular visit.
   std::optional<std::uint64_t> Landing(std::size_t site) {

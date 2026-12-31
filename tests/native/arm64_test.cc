@@ -2152,6 +2152,30 @@ void TestSharedReturnPath() {
 
 void TestOpenOperandEvidence() {
   using arm64::MatchesStateStep;
+  for (unsigned word : {0xd53bd041u, 0xd51bd05fu, 0xd53be05fu, 0xd51b4423u}) {
+    std::array<native::Point, 1> point{};
+    point[0].operation = std::get<native::Operation>(arm64::Baseline(word, 0));
+    auto match = [&](unsigned encoding) {
+      std::array<std::uint8_t, 4> bytes{};
+      for (unsigned j = 0; j < 4; ++j) bytes[j] = encoding >> (8 * j);
+      arm64::OpenStateChecks checks(bytes, point, 256);
+      const auto event = checks.SystemRegisterAccess(0);
+      if (!event) return false;
+      CHECK(event->pc == 256 && event->word == word && !checks.SystemRegisterAccess(0));
+      return true;
+    };
+    CHECK(match(word));
+    for (unsigned bit = 0; bit < 32; ++bit) CHECK(!match(word ^ (1u << bit)));
+    point[0].operation->bits = 32;
+    CHECK(!match(word));
+    // Even a consistent word and operation cannot authorize a write
+    // to a read-only counter, a flags transfer, or an unknown selector.
+    point[0].operation.emplace(Op::kSystemWrite, 64, 31, 3);
+    for (unsigned invalid : {0xd51be043u, 0xd51b4203u, 0xd51fffe3u}) {
+      point[0].operation->value = (invalid >> 5) & 0xffff;
+      CHECK(!match(invalid));
+    }
+  }
   const auto half_compare = *arm64::SelectDecoder("arm64+fp16");
   // Scalar addend, implicit destination accumulator, and indexed factors
   // have different encoded operand roles. Mutating any bit must lose proof.
@@ -2875,6 +2899,9 @@ void TestOpenControlReplay() {
           checks.Record(i, &memory);
         } else if (op.op == Op::kBranchTargetIdentification) {
           CHECK(checks.Landing(i) == 4 * i);
+        } else if (op.op == Op::kSystemRead || op.op == Op::kSystemWrite) {
+          const auto event = checks.SystemRegisterAccess(i);
+          CHECK(event && event->pc == 4 * i);
         } else if (op.op == Op::kPointerTransform) {
           auto event = checks.Pointer(i);
           CHECK(event && event->pc == 4 * i && !checks.Pointer(i));
@@ -2937,13 +2964,22 @@ void TestOpenControlReplay() {
       const auto paired = native::VerifyOpenPaths(edges, marks, [](auto, const auto&) { return true; });
       CHECK(paired.interaction_closed == (event == Step::Boundary::kInvoke));
     }
-    for (auto op : {Op::kSupervisorCall, Op::kHypervisorCall, Op::kMonitorCall, Op::kDebugHalt}) {
+    for (auto op : {Op::kSupervisorCall, Op::kHypervisorCall, Op::kMonitorCall, Op::kDebugHalt,
+                    Op::kSystemRead, Op::kSystemWrite, Op::kSystemReadPair, Op::kSystemInstruction}) {
       const native::Operation request{op, 32};
       Step witness{};
       CHECK(!witness.MatchesBoundary(request));
       witness.boundary = Step::Boundary::kEnvironment;
-      CHECK(witness.MatchesBoundary(request) == (op == Op::kSupervisorCall));
+      CHECK(witness.MatchesBoundary(request) ==
+            (op == Op::kSupervisorCall || op == Op::kSystemRead || op == Op::kSystemWrite));
     }
+    const auto system_loop = {0xd2800021u, 0xd63f0060u, 0xd53bd041u, 0xd51bd05fu,
+                              0x8b0000c6u, 0xb5ffff82u, 0xd65f03c0u};
+    const auto system = solve(system_loop, SIZE_MAX);
+    CHECK(system.Covers(1) && system.system_register_sites == 2 &&
+          !system.unresolved_local_exits && !system.supervisor_sites && system.interaction_closed);
+    const auto lost_system = solve(system_loop, 4);
+    CHECK(!lost_system.system_register_sites && !lost_system.requests && !lost_system.interaction_closed);
     CHECK(!revoked.ordered_fault_steps && !revoked.store_prefixes);
     const auto save_loop = {0xd2800021u, 0xd63f0060u, 0xa9bf7bfdu, 0x8b0000c6u,
                             0xb5ffffa2u, 0xd65f03c0u};

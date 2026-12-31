@@ -33,6 +33,11 @@ namespace abcd::tools {
 namespace {
 using Json = nlohmann::json;
 
+void DescribeSystemRequirements(Json& relation, const artifact::OpenPathEvidence& paths) {
+  if (paths.system_register_sites)
+    relation["requires"].push_back("same_system_register_access_at_pc_including_permissions_and_faults");
+}
+
 void DescribeVectorRequirements(Json& relation, const artifact::OpenPathEvidence& paths) {
   if (paths.vector_access_sites)
     relation["requires"].push_back("same_vector_access_check_each_visit_or_always_enabled");
@@ -2641,6 +2646,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             if (paths.vector_access_sites) prefix["vector_access_sites"] = paths.vector_access_sites;
             DescribeFloatingSites(prefix, paths);
             DescribeVectorRequirements(prefix, paths);
+            if (paths.system_register_sites) prefix["system_register_sites"] = paths.system_register_sites;
+            DescribeSystemRequirements(prefix, paths);
             if (open.jump_prefix) {
               prefix["requires"].push_back("stop_before_register_jump");
               prefix["register_exits"] = paths.register_exits;
@@ -2750,12 +2757,15 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 if (paths.landing_checks)
                   relation["requires"].push_back("same_landing_policy_and_branch_state_each_visit");
                 DescribeVectorRequirements(relation, paths);
+                DescribeSystemRequirements(relation, paths);
               };
               boundary["local_exits"] = {{"ordered_fault_steps", paths.ordered_fault_steps},
                                          {"vector_access_sites", paths.vector_access_sites},
                                          {"nonempty_store_prefixes", paths.store_prefixes},
                                          {"unresolved_instructions", paths.unresolved_local_exits}};
               DescribeFloatingSites(boundary["local_exits"], paths);
+              if (paths.system_register_sites)
+                boundary["local_exits"]["system_register_sites"] = paths.system_register_sites;
               if (paths.data_barriers)
                 boundary["local_exits"]["data_barriers"] = paths.data_barriers;
               if (paths.ordered_accesses)
@@ -2799,6 +2809,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     relation["observes"].push_back("fpsr_and_fp_trap_before_destination_or_flags");
                   if (paths.landing_checks)
                     relation["observes"].push_back("landing_pc_option_and_denial_before_successor");
+                  if (paths.system_register_sites)
+                    relation["observes"].push_back("system_register_pc_selector_rt_and_fault_before_commit");
                   if (paths.atomic_updates)
                     relation["observes"].push_back("atomic_address_action_input_and_old_value_before_register_commit");
                   if (paths.monitor_steps)
@@ -3974,6 +3986,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 leaf_proofs.back()["terminal_supervisor"] = paths.terminal_supervisor;
               }
               DescribeFloatingSites(leaf_proofs.back(), paths);
+              if (paths.system_register_sites) {
+                leaf_proofs.back()["system_register_sites"] = paths.system_register_sites;
+                DescribeSystemRequirements(leaf_proofs.back(), paths);
+              }
               if (paths.data_barriers) leaf_proofs.back()["data_barriers"] = paths.data_barriers;
               if (paths.ordered_accesses) leaf_proofs.back()["ordered_accesses"] = paths.ordered_accesses;
               if (paths.atomic_updates) leaf_proofs.back()["atomic_updates"] = paths.atomic_updates;
