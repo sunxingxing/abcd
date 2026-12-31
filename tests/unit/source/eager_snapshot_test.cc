@@ -199,7 +199,7 @@ std::string Source(const Fixture& fixture, const EvaluationPlan& evaluation) {
   return output.str();
 }
 
-std::uint64_t RestoreEagerPrefix(std::uint32_t width) {
+std::uint64_t RestoreEagerPrefix(std::uint32_t width, bool indirect = false) {
   ValueProgram graph;
   EvaluationPlan plan{};
   graph.values.push_back({EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}});
@@ -244,8 +244,18 @@ std::uint64_t RestoreEagerPrefix(std::uint32_t width) {
   const auto rejected = snapshot();
   const auto suffix = snapshot();
   add(ValueInvoke{InvokeReceiver::kUndefined, 2}, {nested, rejected, suffix});
+  OpId trigger = rejected;
+  if (indirect) {
+    // Reject a different save whose input reads the same value again.
+    // Only the queue traversal discovers the first save in the call.
+    const auto original = plan.operations[rejected.value].consumer;
+    trigger = add(ValueCopy{}, {rejected});
+    plan.operations[rejected.value].consumer = original;
+    plan.operations[trigger.value] = {EvaluationKind::kPredicateSnapshot, {}, TemporaryReason::kMultipleUses};
+    add(ValueCopy{}, {trigger});
+  }
   graph.blocks.push_back({{0}, static_cast<std::uint32_t>(graph.ops.size()), {0}, 0});
-  RestoreSnapshotEvaluations(graph, plan, std::span(&rejected, 1), nullptr);
+  RestoreSnapshotEvaluations(graph, plan, std::span(&trigger, 1), nullptr);
   for (const auto id : earlier) Check(plan.operations[id.value].kind == EvaluationKind::kRoot);
   Check(plan.operations[rejected.value].kind == EvaluationKind::kRoot);
   Check(plan.operations[suffix.value].kind == EvaluationKind::kPredicateSnapshot);
@@ -255,6 +265,8 @@ std::uint64_t RestoreEagerPrefix(std::uint32_t width) {
 }  // namespace
 int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--restore-prefix") {
+    RestoreEagerPrefix(1, true);
+    RestoreEagerPrefix(200, true);
     const auto restoring = RestoreEagerPrefix(200);
     Check(RestoreEagerPrefix(201) <= restoring + restoring / 10);
     Check(RestoreEagerPrefix(800) <= restoring * 5);
