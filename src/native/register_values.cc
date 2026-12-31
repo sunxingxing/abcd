@@ -283,6 +283,9 @@ struct Definition {
   bool needs_preservation_check : 1 = false;
   bool inherited_after_resume : 1 = false;
   bool scalar_expression : 1 = false;
+  // Only loaded data carries an element identity. The address update at
+  // the same instruction is a different definition.
+  std::optional<artifact::LoadPart> pointer_result;
   bool CarriesTargetProof() const {
     // A full direct-SP reload has exactly the stored value and SP as
     // inputs. Indirect bases need a separate address identity proof.
@@ -1186,8 +1189,8 @@ class RegisterValues {
             : read.inherited_after_resume ? absent : fresh_origin(fresh.Origin(read.value));
         if (definition != absent) {
           const auto site = values_[definition].site;
-          if (PlainPointerRead(*flow_.graph[site].operation))
-            result.reads.push_back({read.instruction, site, Purpose::kTargetLoad});
+          if (auto part = values_[definition].pointer_result)
+            result.reads.push_back({read.instruction, site, Purpose::kTargetLoad, 0, false, *part});
           else if (read.purpose == Purpose::kEntryTarget)
             ProjectRelativeTarget(read.instruction, definition, origins, unique, result);
         }
@@ -1845,6 +1848,7 @@ class RegisterValues {
     const auto base = extra == 2 ? ReadValue(block, op.left) : stack;
     const auto value = Define({}, site);
     values_[value].reload = true;
+    values_[value].pointer_result = detail::PointerResult(op, op.dst, roles_);
     values_[value].input_count = static_cast<std::uint8_t>(1 + extra);
     uses_.push_back({source, value});
     if (full) uses_.push_back({stack, value});
@@ -2283,17 +2287,27 @@ class RegisterValues {
         }
         if ((flow_.TrackExpressions() || target_spills_) &&
             LiftSpill(block, i, op, resumed, pending)) return;
-        if (pointer) {
-          Slot(block, op.dst) = Define({0, Kind::kUnknown}, i);
-          return;
-        }
-        // Retain definition identity without asserting a memory value or
-        // adding the base and index to the register demand closure.
-        if ((calls_ || flow_.entry_targets) && PlainPointerRead(op) && tracked_.Has(op.dst)) {
+        // Narrow relative-table elements have their own projection and
+        // still need an identity even though they are not pointer results.
+        if (pointer && op.memory.bits < 64) {
           Slot(block, op.dst) = Define({0, Kind::kUnknown}, i);
           return;
         }
         Write(block, i, resumed, pending);
+        // Write has applied the normal-edge base update and invalidated
+        // the old data slots. Keep distinct identities even for two
+        // destinations at one site, without claiming a memory value.
+        if ((calls_ || flow_.entry_targets) && op.op == Op::kLoad) {
+          const auto loaded = [&](unsigned reg) {
+            const auto part = detail::PointerResult(op, reg, roles_);
+            if (!part || !tracked_.Has(reg)) return;
+            const auto value = Define({0, Kind::kUnknown}, i);
+            values_[value].pointer_result = part;
+            Slot(block, reg) = value;
+          };
+          loaded(op.dst);
+          if (op.HasPairedResult()) loaded(op.SecondResult());
+        }
         if (flow_.address_arguments && op.memory.mode == AddressMode::kPostIndex &&
             !op.memory.stack && op.left < updates_.size() &&
             (flow_.address_arguments & (1u << op.left)) && i < absent) {
@@ -3837,7 +3851,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       std::pmr::vector<Id> load_index(&memory_);
       auto& loads = origins->base_load_sites;
       const auto base_source = [&](std::size_t site) -> std::optional<Source> {
-        if (!flow_.graph[site].operation || !PlainPointerRead(*flow_.graph[site].operation) ||
+        if (!flow_.graph[site].operation || flow_.graph[site].operation->memory.stack ||
             plan[site].right <= zero) return {};
         if (!search) search.emplace(bases, &memory_);
         const auto origin = (*search)(bases.Origin(plan[site].right));
@@ -6014,7 +6028,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       // or its full-width copy. The index is not the address base.
       std::uint32_t target_bases = 0;
       for (const auto& call : layout->reading_calls)
-        if (call.target_load && call.target_load->base < 32)
+        if (call.target_load && !call.target_load->stack && call.target_load->base < 32)
           target_bases |= std::uint32_t{1} << call.target_load->base;
       const auto address_bases = observed_bases | fixed_bases | indexed_bases | target_bases;
       written |= address_bases & convention.inputs;

@@ -5793,10 +5793,13 @@ int main() {
   RunChecked({compiler, "slot_reply.o", "-o", "slot_reply"});
   RunChecked({"./slot_reply"});
   const auto targets = read_view("reload_target");
-  Require(targets.find("normal_return_of(sp_plus_16_read1,") != string::npos &&
-          targets.find("normal_return_of(sp_plus_16_read3,") != string::npos, targets);
+  Require(targets.find("const u64 target_from_load_0_at_4 = sp_plus_16_read1;") != string::npos &&
+          targets.find("normal_return_of(target_from_load_0_at_4,") != string::npos &&
+          targets.find("const u64 target_from_load_8_at_12 = sp_plus_16_read3;") != string::npos &&
+          targets.find("normal_return_of(target_from_load_8_at_12,") != string::npos, targets);
   const auto link_target = read_view("link_target"), reply_target = read_view("reply_target");
-  Require(link_target.find("normal_return_of(sp_plus_8_read1,") != string::npos, link_target);
+  Require(link_target.find("const u64 target_from_load_0_at_4 = sp_plus_8_read1;") != string::npos &&
+          link_target.find("normal_return_of(target_from_load_0_at_4,") != string::npos, link_target);
   Require(reply_target.find("normal_return_of(x0_after_call") != string::npos, reply_target);
   for (auto name : {"lost_target", "narrow_target"}) {
     const auto view = read_view(name);
@@ -6647,7 +6650,13 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
                 signed_index.at("register") == 1, signed_index.dump());
     Require(transfers("joined")[0].at("target_load").at("displacement") == 16,
             "lost field displacement");
-    for (const auto* name : {"distinct", "truncated", "overwritten", "narrow", "lost"})
+    // The overlapping byte store destroys x2 identity, but the later
+    // stack read is still the unique physical source of the jump.
+    const auto& damaged = transfers("lost")[0];
+    Require(!damaged.contains("target_entry_register") &&
+            damaged.at("target_load") == Json{{"byte_offset", 12}, {"bits", 64},
+                                              {"stack_base", true}, {"displacement", 8}}, damaged.dump());
+    for (const auto* name : {"distinct", "truncated", "overwritten", "narrow"})
       Require(!transfers(name)[0].contains("target_load"), string(name) + " false load identity");
     const auto loaded = region("table", {12}, 3);
     Require(loaded.find("loaded at +0 from [reg3 + u64(reg2) * 8]") != string::npos, loaded);

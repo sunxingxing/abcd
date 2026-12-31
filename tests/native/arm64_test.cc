@@ -9583,11 +9583,16 @@ void TestConditionalFrameReplay() {
     native::CallDomain domain{0, true};
     domain.project_frame_candidate = true;
     const auto batch = native::ProveRegisterReads(flow, arm64::kRegisters, domain);
-    CHECK(batch.reads.size() == count * 2);
+    // The physical stack read and the conditional callback candidate
+    // coexist at the same request. Only the former is unconditional.
+    CHECK(batch.reads.size() == count * 3);
     for (unsigned i = 0; i < count; ++i) {
-      const auto& strict = batch.reads[2 * i];
-      const auto& candidate = batch.reads[2 * i + 1];
+      const auto& strict = batch.reads[3 * i];
+      const auto& loaded = batch.reads[3 * i + 1];
+      const auto& candidate = batch.reads[3 * i + 2];
       CHECK(strict.instruction == 3 + i * 3 && strict.purpose == Purpose::kEntryTarget && strict.value == 2);
+      CHECK(loaded.instruction == strict.instruction + 2 && loaded.purpose == Purpose::kTargetLoad &&
+            loaded.value == strict.instruction + 1 && loaded.part == abcd::artifact::LoadPart::kSingle);
       CHECK(candidate.instruction == strict.instruction + 2 && candidate.purpose == Purpose::kFrameCallbackInput &&
             candidate.value == 3 + i % 2);
     }

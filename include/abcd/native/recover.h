@@ -114,6 +114,7 @@ struct RegisterFacts {
     // Direct constants and sealed joins of fresh definitions, independent
     // of normal-return register preservation on every incoming path.
     bool independent_target = false;
+    artifact::LoadPart part = artifact::LoadPart::kSingle;  // kTargetLoad only
   };
   std::vector<Read> reads;
   std::vector<AddressUse> address_uses;

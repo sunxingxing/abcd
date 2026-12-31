@@ -1774,8 +1774,8 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
       }
       return base;
     };
-    const auto operand = [&](std::size_t site) {
-      artifact::TargetLoad load{TargetOperand(flow.graph[site], site, target_.roles)};
+    const auto operand = [&](std::size_t site, artifact::LoadPart part = artifact::LoadPart::kSingle) {
+      artifact::TargetLoad load{TargetOperand(flow.graph[site], site, target_.roles, part)};
       if (load.index_width) load.index_upper = facts.At(site, Purpose::kTableIndexUpper);
       if (const auto base = facts.At(site, Purpose::kTableBase))
         load.table_base = address(*base, facts.At(site, Purpose::kTableAnchor));
@@ -1792,8 +1792,8 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
       if (!reg || reg->authenticated) continue;
       if (const auto origin = facts.At(stop.offset / 4, RegisterFacts::Purpose::kEntryTarget)) {
         reg->entry_register = static_cast<unsigned>(*origin);
-      } else if (const auto site = facts.At(stop.offset / 4, RegisterFacts::Purpose::kTargetLoad)) {
-        reg->load = operand(*site);
+      } else if (const auto* read = facts.Find(stop.offset / 4, RegisterFacts::Purpose::kTargetLoad)) {
+        reg->load = operand(read->value, read->part);
       } else if (stop.kind == artifact::EntryStop::Kind::kJump) {
         const auto exit = stop.offset / 4;
         const auto site = facts.At(exit, Purpose::kRelativeLoad);
@@ -2250,7 +2250,7 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
         // any reply between the load and this request on every path.
         if (read.instruction == i && read.purpose == RegisterFacts::Purpose::kTargetLoad &&
             read.value < flow.graph.size() && flow.graph[read.value].operation)
-          call.target_load = TargetOperand(flow.graph[read.value], read.value, target_.roles);
+          call.target_load = TargetOperand(flow.graph[read.value], read.value, target_.roles, read.part);
         if (read.instruction == i && read.purpose == RegisterFacts::Purpose::kEntryTarget &&
             read.value < 32 && *call.target_register < 32 &&
             CanForwardTarget(target_.roles, *call.target_register, read.value)) {

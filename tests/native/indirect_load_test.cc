@@ -17,10 +17,12 @@ using cli_fixture::RunChecked;
 using Json = nlohmann::json;
 using std::string;
 
-Json Export(const string& cli, const string& clang, const string& linker, const string& body) {
+Json Export(const string& cli, const string& clang, const string& linker, const string& body,
+            bool big = false) {
   std::ofstream("action.s") << ".text\n.global action\n.type action,%function\naction:\n"
       << body << "\n.size action,.-action\n";
-  RunChecked({"ccache", clang, "--target=aarch64-linux-gnu", "-c", "action.s"});
+  RunChecked({"ccache", clang, big ? "--target=aarch64_be-linux-gnu" : "--target=aarch64-linux-gnu",
+              "-c", "action.s"});
   RunChecked({linker, "-shared", "action.o", "-o", "action.so"});
   const auto result = cli_fixture::RunSeparate({cli, "d", "action.so", "-o", "out", "--json"});
   Require(result.status == 0 || result.status == 3, result.output + result.error);
@@ -75,6 +77,43 @@ void Verify(const string& cli, const string& clang, const string& linker,
   Require(second != string::npos && text.find(alias, second + alias.size()) == string::npos, text);
   const auto load = text.find(".load_le");
   Require(load != string::npos && text.find(".load_le", load + 1) == string::npos, text);
+}
+
+void PhysicalTargets(const string& cli, const string& clang, const string& linker, bool big) {
+  const auto verify = [&](const string& setup, int displacement, int element, bool stack = false) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker, setup + "; blr x9; ret", big);
+    const auto& call = row.at("call_summary").at("calls").back();
+    Json operand{{"byte_offset", 0}, {"bits", 64}, {"displacement", displacement}};
+    if (stack) operand["stack_base"] = true;
+    else operand["base_register"] = 3;
+    if (element >= 0) operand["pair_element"] = element;
+    const auto& stop = row.at("entry_region").at("transfers").at(call.at("entry_transfer").get<unsigned>());
+    Require(stop.at("target_load") == operand && !call.contains("target_input") &&
+            call.at("implementation") == "unknown" && !call.contains("target_va"), row.dump());
+    operand["value_known"] = false;
+    Require(call.at("target_load") == operand, call.dump());
+    if (stack) Require(!call.contains("target_base_source"), call.dump());
+    else Require(call.at("target_base_source") == Json{{"kind", "entry"}, {"register", 3}}, call.dump());
+    const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+    Require(text.find(stack ? "target loaded at +0 from [sp" : "target loaded at +0 from [reg3") != string::npos &&
+            (element < 0 || text.find("element " + std::to_string(element)) != string::npos), text);
+  };
+  verify("ldp x9,x8,[x3,#-16]", -16, 0);
+  verify("ldp x8,x10,[x3,#16]!; mov x9,x10", 24, 1);
+  verify("ldp x8,x10,[x3],#16; cbz w1,1f; mov x9,x10; b 2f; 1: mov x9,x10; 2: nop", 8, 1);
+  verify("ldr x9,[x3],#8", 0, -1);
+  verify("ldr x9,[x3,#-8]!", -8, -1);
+  verify("ldp x8,x9,[sp,#16]", 24, 1, true);
+  verify("ldr x9,[sp,#24]", 24, -1, true);
+  for (auto setup : {"ldp x8,x10,[x3]; cbz w1,1f; mov x9,x8; b 2f; 1: mov x9,x10; 2: nop",
+                     "ldp x8,x10,[x3],#16; mov x9,x3", "ldr x8,[x3,#8]!; mov x9,x3",
+                     "ldp w8,w9,[x3]", "ldp x8,x10,[x3]; mov w9,w10"}) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker, string(setup) + "; blr x9; ret", big);
+    Require(!row.at("call_summary").at("calls").back().contains("target_load") &&
+            !row.at("entry_region").at("transfers").back().contains("target_load"), row.dump());
+  }
 }
 
 void Resumption(const string& cli, const string& clang, const string& linker,
@@ -1341,6 +1380,7 @@ int main(int argc, char** argv) try {
     Pointee(argv[1], argv[2], argv[3], overlap, nullptr, 2);
   Pointee(argv[1], argv[2], argv[3], "ldp x4,x5,[x8,#8]; strh w3,[x8,#10]", nullptr, 4);
   for (bool scaled : {false, true}) IndexedBase(argv[1], argv[2], argv[3], scaled);
+  for (bool big : {false, true}) PhysicalTargets(argv[1], argv[2], argv[3], big);
   LoadBoundary(argv[1], argv[2], argv[3], "mov x4,#4096; ",
                {{"kind", "constant"}, {"byte_offset", 0}, {"absolute", 4096}});
   LoadBoundary(argv[1], argv[2], argv[3], "ldr x4,[x0]; cbz x3,1f; ldr x4,[x0]; 1: ", nullptr);
