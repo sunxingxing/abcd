@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/source/family_file.h"
 #include "../../../src/source/module_aliases.h"
 #include "../../../src/source/runtime_name.h"
@@ -17,9 +18,61 @@ T Take(std::variant<T, E...> v) {
   Check(std::holds_alternative<T>(v));
   return std::get<T>(std::move(v));
 }
+void BooleanDefault(std::uint8_t value, bool invert, bool barrier = false) {
+  using namespace analysis;
+  using abc::Opcode;
+  const auto op = [](Opcode code) { return static_cast<std::uint8_t>(code); };
+  // The missing arm materializes its predicate in two separate stores.
+  auto body = test::Body({op(Opcode::kLDUNDEFINED), op(Opcode::kSTRICTEQ_IMM8_V8), 0, 0,
+      op(Opcode::kJEQZ_IMM8), 18, op(Opcode::kLDAI_IMM32), value, 0, 0, 0,
+      op(Opcode::kISTRUE), op(invert ? Opcode::kJNEZ_IMM8 : Opcode::kJEQZ_IMM8), 7,
+      op(barrier ? Opcode::kDEBUGGER : Opcode::kLDTRUE), op(Opcode::kSTA_V8), 0, op(Opcode::kJMP_IMM8), 5,
+      op(Opcode::kLDFALSE), op(Opcode::kSTA_V8), 0, op(Opcode::kLDA_V8), 0, op(Opcode::kRETURN)});
+  const auto frame = Take<abc::FrameLayout>(abc::BuildFrameLayout(0, 1, {}));
+  RouteInputIdentity identity{};
+  identity.profile = abc::ProfileId::kDynamic1206;
+  const auto flow = Take<ExceptionFlow>(BuildExceptionFlow(body, identity.profile, frame.registers));
+  const auto ssa = Take<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
+  std::vector<EntryValueFact> entries;
+  for (std::uint32_t i = 0; i < ssa.Values().size(); ++i) {
+    const auto& v = ssa.Values()[i];
+    if (std::holds_alternative<abc::RegisterId>(v.slot) && std::holds_alternative<MethodEntry>(v.origin))
+      entries.push_back({{i}, ValueKinds::Language()});
+  }
+  const auto env = Take<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+  const auto values = Take<ExceptionValueFlow>(ExceptionValueFlow::Build(
+      flow, ssa, entries, PendingExceptionValues::kLanguage));
+  const auto proof = Take<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
+  const PhasedValueInput input{flow, ssa, env, values, proof, frame};
+  const auto graph = Take<ValueProgram>(ImportPhasedValues(input));
+  const auto regions = Take<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
+  const PhasedParameterSource source{identity, {}, CallableKind::kFunction, graph, input, regions, nullptr};
+  const auto result = ProvePhasedParameterDefaults(source, body, frame, 0);
+  if (barrier) {
+    const auto* reduced = std::get_if<PhasedParameterCertificate>(&result);
+    Check(!reduced || reduced->defaults.empty());
+    return;
+  }
+  auto good = Take<PhasedParameterCertificate>(result);
+  Check(good.defaults.size() == 1);
+  const bool expected = (value != 0) != invert;
+  Check(std::get<SpecialValue>(good.defaults[0].fallback) == (expected ? SpecialValue::kTrue : SpecialValue::kFalse));
+  Take<std::uint64_t>(VerifyPhasedParameterDefaults(source, body, frame, good));
+  auto altered = body;
+  altered.instructions[5].decoded.opcode = invert ? Opcode::kJEQZ_IMM8 : Opcode::kJNEZ_IMM8;
+  Check(std::holds_alternative<PhasedParameterError>(VerifyPhasedParameterDefaults(source, altered, frame, good)));
+  good.defaults[0].fallback = expected ? SpecialValue::kFalse : SpecialValue::kTrue;
+  Check(std::holds_alternative<PhasedParameterError>(VerifyPhasedParameterDefaults(source, body, frame, good)));
+}
 }  // namespace
 int main(int argc, char** argv) {
   Check(argc == 2);
+  for (bool invert : {false, true}) {
+    BooleanDefault(0, invert);
+    BooleanDefault(1, invert);
+    BooleanDefault(17, invert);
+    BooleanDefault(0, invert, true);
+  }
   auto file =
       Take<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(argv[1]));
   auto hash = Take<corpus::FileFingerprint>(file->Fingerprint());
