@@ -5,6 +5,8 @@
 #include "../../../src/analysis/value_call.h"
 #include <limits>
 #include "../../../src/source/record_host.h"
+#include "../../../src/source/record_tree.h"
+#include "../../../src/source/function_tree.h"
 #include "analysis/guarded_fixture.h"
 
 #include <cstdlib>
@@ -57,6 +59,25 @@ class Fixture {
   }
   ValueProgram graph;
 };
+void ReceiverFlow() {
+  const std::uint32_t scheduled[]{2, 5};
+  const auto path = [](TreeFlowError error, TreeObligation obligation) {
+    FailureCauseChain causes;
+    AppendFailureCause(causes, FunctionTreeError::kSemantics);
+    AppendFailureCause(causes, error);
+    AppendFailureCause(causes, obligation);
+    return causes;
+  };
+  const auto flow = path(TreeFlowError::kStructure, TreeObligation::kFlow);
+  const abc::EntityOffset method{5};
+  Check(RetryReceiverFlow(flow, method, scheduled));
+  Check(!RetryReceiverFlow(flow, abc::EntityOffset{3}, scheduled));
+  Check(!RetryReceiverFlow(flow, {}, scheduled));
+  Check(!RetryReceiverFlow(flow, method, {}));
+  Check(!RetryReceiverFlow(path(TreeFlowError::kWorkLimit, TreeObligation::kFlow), method, scheduled));
+  Check(!RetryReceiverFlow(path(TreeFlowError::kStructure, TreeObligation::kBindings), method, scheduled));
+}
+
 
 void ValueCallProjection() {
   Fixture f;
@@ -580,6 +601,7 @@ void JoinedReference(bool wrong_receiver, unsigned copies) {
 }  // namespace
 
 int main() {
+  ReceiverFlow();
   ScopedReceiverReplay();
   ValueCallProjection();
   Member(false, false);

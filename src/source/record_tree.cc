@@ -504,6 +504,19 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
 }
 }  // namespace
 
+bool RetryReceiverFlow(const FailureCauseChain& causes, std::optional<abc::EntityOffset> method,
+                       std::span<const std::uint32_t> scheduled) {
+  if (!method || !std::ranges::binary_search(scheduled, method->value)) return false;
+  const auto path = causes.View();
+  if (causes.truncated || path.size() != 3) return false;
+  const auto is = [&](std::size_t index, auto error) {
+    return path[index].domain == FailureDomain<decltype(error)>() &&
+        path[index].value == static_cast<std::uint32_t>(error);
+  };
+  return is(0, FunctionTreeError::kSemantics) && is(1, TreeFlowError::kStructure) &&
+      is(2, TreeObligation::kFlow);
+}
+
 struct ReceiverProjection {
   bool eligible = false;
   bool approximate_import = false;
@@ -2019,6 +2032,11 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
   // same immutable record inputs only if native publication lacked that proof.
   ReceiverProjection schedule;
   const auto needs_receiver = [&](const auto& failure) {
+    // Rebuild only the member whose saved receiver layout failed flow
+    // verification. The physical replay also retains statement destinations
+    // for its selections. All original tree and flow checks still apply.
+    if (RetryReceiverFlow(failure.causes, failure.method, schedule.receiver_methods))
+      candidate.iterator_methods.push_back(failure.method->value);
     // A static initializer can fail in a nested family. Its physical
     // protocol belongs to the failing child, not the enclosing class.
     const auto& self = failure.class_self_initialization;
