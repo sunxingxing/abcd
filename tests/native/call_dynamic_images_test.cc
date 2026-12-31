@@ -431,6 +431,111 @@ void EntryMemoryJumps(const Tools& tools, bool big) {
   }
 }
 
+void UnsizedProcedures(const Tools& tools, bool big) {
+  const string name = big ? "unsized-be" : "unsized-le";
+  const auto entry = [](const string& symbol, const string& body) {
+    return ".text\n.global " + symbol + "\n.type " + symbol + ",%function\n" + symbol + ":\n" + body + "\n";
+  };
+  const auto caller = floating_guest::Function("caller", "bl leaf\nb scattered");
+  const auto leaf = entry("leaf", "add x0,x0,#7\nret\n.inst 0") +
+                    ".weak synonym\n.set synonym,leaf\n";
+  const auto scattered = entry("scattered", "b 1f\n.inst 0\n1: sub x0,x0,#5\nret");
+  const auto rejected = entry("no_exit", "nop") + entry("bad_encoding", ".inst 0xffffffff") +
+                        entry("variant", ".variant_pcs variant\nret") +
+                        entry("data_word", ".word 0xd65f03c0") +
+                        entry("fallthrough", "add x0,x0,#1");
+  const auto sized = floating_guest::Function("sized", "nop\n" + entry("inside", "ret"));
+  const auto clobber = entry("clobber", "b 1f\n.inst 0xffffffff\n.inst 0xffffffff\n1: mov x19,x0\nret");
+  floating_guest::Assemble(name, caller + leaf + scattered + rejected + sized + clobber, big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "--hash-style=both", "-shared",
+              name + ".o", "-o", name});
+  auto check = [&](const string& path) {
+    const auto rows = Export(tools, path, path + "-out", 3);
+    Require(rows.size() == 5 && rows[0].at("symbol") == "caller" &&
+            rows[1].at("symbol") == "sized" && rows[1].contains("source") &&
+            rows[0].at("refused") == "unresolved_call_target", rows.dump());
+    const auto& calls = rows[0].at("call_summary").at("calls");
+    const auto& refused = rows[4];
+    Require(refused.at("symbol") == "clobber" && refused.at("size") == 20 &&
+            refused.at("refused") == "preserved_register_modified" && !refused.contains("source") &&
+            refused.at("reachable_instructions") == 3 && refused.contains("reading"), refused.dump());
+    const auto text = Read(std::filesystem::path(path + "-out") / refused.at("reading").at("path").get<string>());
+    Require(text.find("s.x19") != string::npos && text.find("return_to(") != string::npos, text);
+    Require(calls.size() == 2 && rows[2].at("size") == 8 && rows[3].at("size") == 16 &&
+            rows[2].at("aliases").size() == 1, rows.dump());
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& row = rows[i + 2];
+      Require(row.at("evidence") == "symbol_control_flow" && row.contains("source") &&
+              row.at("instructions") == (i ? 3 : 2), row.dump());
+      const auto& edge = calls[i];
+      const auto& definition = edge.at("procedure_definition");
+      Require(!edge.contains("function") && edge.at("implementation") == "unknown" &&
+              definition.at("name") == (i ? "scattered" : "leaf") &&
+              definition.at("image_entry") == row.at("id") && definition.at("definition_va") == row.at("va"),
+              edge.dump());
+    }
+    const auto host = path + "-host";
+    Write(host + ".cc", "using u64=unsigned long long;\nstruct RegisterState { u64 x0; };\n" +
+        Source(path + "-out", rows[2]) + "\n" + Source(path + "-out", rows[3]) + R"(
+int main() {
+  const u64 inputs[] = {0, 4, 5, 123, 1ull << 63, ~0ull};
+  for (const auto input : inputs) {
+    RegisterState a{input}, b{input};
+    function_2(a);
+    function_3(b);
+    if (a.x0 != input + 7 || b.x0 != input - 5) return 1;
+  }
+}
+)");
+    RunChecked({"ccache", tools.compiler, "-std=c++20", "-O2", "-c", host + ".cc", "-o", host + ".o"});
+    RunChecked({tools.compiler, host + ".o", "-o", host});
+    RunChecked({"./" + host});
+  };
+  check(name);
+  // Independently described unwind ranges still own their original slots.
+  const auto framed = floating_guest::Function("frame_owner", ".cfi_startproc\nret\n.cfi_endproc");
+  floating_guest::Assemble(name + "-frames", framed + leaf, big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "--hash-style=both", "-shared",
+              "--eh-frame-hdr", name + "-frames.o", "-o", name + "-frames"});
+  const auto valid = Export(tools, name + "-frames", name + "-frames-out", 0);
+  Require(valid.size() == 2 && valid[0].at("symbol") == "frame_owner" &&
+          valid[1].at("evidence") == "symbol_control_flow", valid.dump());
+  Image broken{Read(name + "-frames"), big};
+  broken.Set(broken.Get(broken.Segment(PT_GNU_EH_FRAME) + 8), 0, 1);
+  Write(name + "-broken", broken.bytes);
+  const auto partial = Export(tools, name + "-broken", name + "-broken-out", 0);
+  Require(partial.size() == 1 && partial[0].at("symbol") == "frame_owner", partial.dump());
+
+  // The same linked instruction can retain an explicit fixup. Its bytes
+  // cannot prove a range until that write is independently discharged.
+  floating_guest::Assemble(name + "-fix", floating_guest::Function("fixed", "ret") +
+      entry("adjust", "add x0,x0,:lo12:.Lanchor\nret\n.Lanchor:"), big);
+  for (bool retain : {false, true}) {
+    const auto path = name + (retain ? "-relocs" : "-linked");
+    std::vector<string> link{"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared",
+                             name + "-fix.o", "-o", path};
+    if (retain) link.push_back("--emit-relocs");
+    RunChecked(link);
+    const auto rows = Export(tools, path, path + "-out", 0);
+    Require(rows.size() == (retain ? 1 : 2) && rows[0].at("symbol") == "fixed" &&
+            (retain || rows[1].at("symbol") == "adjust"), rows.dump());
+  }
+  if (big) return;
+  for (unsigned count : {200u, 201u, 402u, 804u}) {
+    const auto path = name + "-group-" + std::to_string(count);
+    string code;
+    for (unsigned i = 0; i < count; ++i)
+      code += entry("leaf_" + std::to_string(i), "ret\n.inst 0xffffffff");
+    floating_guest::Assemble(path, code);
+    RunChecked({"aarch64-linux-gnu-ld", "-shared", path + ".o", "-o", path});
+    const auto rows = Export(tools, path, path + "-out", 0);
+    Require(rows.size() == count, path);
+    for (unsigned i = 0; i < count; ++i)
+      Require(rows[i].at("symbol") == "leaf_" + std::to_string(i) && rows[i].at("size") == 4 &&
+              rows[i].at("evidence") == "symbol_control_flow" && rows[i].contains("source"), rows[i].dump());
+  }
+}
+
 void DefinedProcedures(const Tools& tools, bool big) {
   const string name = big ? "defined-be" : "defined-le";
   Write(name + ".S", floating_guest::Function("caller", "bl service\nb service") +
@@ -1446,6 +1551,7 @@ int main(int argc, char** argv) try {
   for (bool big : {false, true}) {
     SectionlessImports(tools, big);
     DefinedProcedures(tools, big);
+    UnsizedProcedures(tools, big);
     EntryMemoryJumps(tools, big);
     ImportedPointerLoads(tools, big);
     VersionedSymbols(tools, big);

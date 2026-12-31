@@ -1112,7 +1112,11 @@ std::optional<artifact::CodeLocation> CallIndex::LocateCode(artifact::VirtualAdd
   if (entry.ambiguous || entry.location.first) return {};
   const auto& fn = functions_[entry.index];
   const auto offset = address.value - entry.location.second;
-  if (!fn.refusal.empty() || fn.fragmented_instructions || offset % 4 ||
+  // A symbol root was decoded even when the range spans unvisited gaps.
+  // Do not infer any interior location from the enclosing byte span.
+  if (!fn.refusal.empty() ||
+      (fn.fragmented_instructions && (offset || fn.evidence != artifact::Evidence::kSymbolControlFlow)) ||
+      offset % 4 ||
       offset >= fn.code.size() || fn.code.size() - offset < 4) return {};
   for (const auto& range : fn.embedded_data)
     if (offset < range.end && range.begin < offset + 4) return {};
@@ -1802,10 +1806,13 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
   bool has_body = false;
   // First check the entry-reachable normal projection. Exception routes
   // belong to the full contract, even when no landing pad is decoded.
-  result.open_control = !located || fn.fragmented_instructions ||
+  // Compaction keeps branch edges and original word indices. A leaf can
+  // expose its register effects without projecting a call across a gap.
+  const bool environment_transfer = flow.boundaries.environment_transfer;
+  result.open_control = !located ||
+      (fn.fragmented_instructions && (!flow.calls.empty() || environment_transfer)) ||
       (flow.has_register_jumps && resolution == CallResolution::kProvisional && !bounded) ||
       flow.has_authenticated_calls;
-  const bool environment_transfer = flow.boundaries.environment_transfer;
   result.has_return_site = flow.boundaries.return_site;
   result.calls.reserve(flow.calls.size());
   ir::EffectFootprint footprint;
@@ -1965,7 +1972,7 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
   }
   result.reading_omits_handlers = fn.exceptions && result.reading_control_available;
   result.reading_environment_boundary = environment_transfer && result.reading_control_available;
-  result.open_control |= bool(fn.exceptions) || environment_transfer;
+  result.open_control |= bool(fn.exceptions) || environment_transfer || fn.fragmented_instructions;
   result.reads_memory = footprint.reads;
   result.writes_memory = footprint.writes;
   result.language_throw_possible = footprint.language_throw;
@@ -3008,7 +3015,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
                    (LocalPath(op.op) != ir::NormalPath::kTerminal || op.PlainReturn());
           });
     }
-    if (!functions_[index].fragmented_instructions) {
+    if (!fn.fragmented_instructions || (refused && root.flow.calls.empty())) {
       const auto* failure = std::get_if<Failure>(&*output);
       if (failure && failure->reason == "unproven_register_target" &&
           root.first_unbound != SIZE_MAX && root.flow.sealed_reads)

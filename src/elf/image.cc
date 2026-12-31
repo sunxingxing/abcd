@@ -131,6 +131,7 @@ struct Symbol {
   std::vector<std::string_view> aliases{};
   std::vector<artifact::VersionedSymbol> versions{};
   bool framed = false;
+  bool named_dynamic = false;
 };
 struct Parser {
   Reader r;
@@ -200,6 +201,7 @@ struct Parser {
   std::map<Key, artifact::ExceptionTable> exception_tables{};
   bool position_independent_executable = false;
   bool has_code_symbol = false;
+  bool complete_frame_ranges = false;
   // ET_REL offsets belong to a section. Linked aliases share a VA, even
   // across symbol tables. A size-less alias carries PCS evidence too.
   std::set<Key> variant_pcs{};
@@ -1374,8 +1376,10 @@ struct Parser {
       auto [it, inserted] = definitions.emplace(
           key, Symbol{index, value - base, length, name, preemptible});
       const auto binding = info >> 4;
-      if (dynamic && dynamic_header && (binding == 1 || binding == 2) && !name.empty())
+      if (dynamic && dynamic_header && (binding == 1 || binding == 2) && !name.empty()) {
+        it->second.named_dynamic = true;
         dynamic_functions.push_back({&it->second, off / 24, name, binding == 2, value});
+      }
       if (inserted) continue;
       auto& symbol = it->second;
       // A size-less alias supplies binding evidence, never a range. Keep
@@ -1597,6 +1601,7 @@ struct Parser {
     };
     std::map<U64, FrameFormat> common;
     std::vector<FrameRange> ranges;
+    std::size_t frame_records = 0;
     std::map<U64, unsigned> boundaries;
     auto entry = entries.begin();
     U64 va = start;
@@ -1631,6 +1636,7 @@ struct Parser {
           return;
         auto cie = common.find(va + 4 - id);
         if (cie == common.end()) return;
+        ++frame_records;
         if (cie->second.supported) {
           const auto augmentation = cie->second.table_width;
           if (length < 13 + augmentation || r.Get(p + 16, 1) != augmentation)
@@ -1790,6 +1796,7 @@ struct Parser {
       }
       auto& symbol = definitions[key];
       symbol.framed = true;
+      --frame_records;
       if (symbol.size) {
         if (symbol.size != span) symbol.conflict = true;
       } else {
@@ -1798,6 +1805,26 @@ struct Parser {
         symbol.size = span;
         symbol.evidence = artifact::Evidence::kFrameRange;
       }
+    }
+    complete_frame_ranges = frame_records == 0;
+  }
+
+  void VisitCodeSections(auto visit) const {
+    std::vector<const Section*> allocated;
+    for (const auto& s : sections)
+      if ((s.flags & 2) && s.size) allocated.push_back(&s);
+    std::sort(allocated.begin(), allocated.end(),
+              [](auto a, auto b) { return a->addr < b->addr; });
+    U64 previous_end = 0;
+    for (auto it = allocated.begin(); it != allocated.end(); ++it) {
+      const auto& s = **it;
+      const auto next = std::next(it);
+      const auto end = s.addr + s.size;
+      if (previous_end <= s.addr &&
+          (next == allocated.end() || end <= (*next)->addr) &&
+          OrdinaryCode(s) && FileOffset(s.addr, s.size) == s.file)
+        visit(s);
+      previous_end = std::max(previous_end, end);
     }
   }
 
@@ -1843,22 +1870,7 @@ struct Parser {
         if ((segment.flags & 3) == 1)
           append(address, segment.file, segment.filesz);
     } else {
-      std::vector<const Section*> allocated;
-      for (const auto& s : sections)
-        if ((s.flags & 2) && s.size) allocated.push_back(&s);
-      std::sort(allocated.begin(), allocated.end(),
-                [](auto a, auto b) { return a->addr < b->addr; });
-      U64 previous_end = 0;
-      for (auto it = allocated.begin(); it != allocated.end(); ++it) {
-        const auto& s = **it;
-        const auto next = std::next(it);
-        const auto end = s.addr + s.size;
-        if (previous_end <= s.addr &&
-            (next == allocated.end() || end <= (*next)->addr) &&
-            OrdinaryCode(s) && FileOffset(s.addr, s.size) == s.file)
-          append(s.addr, s.file, s.size);
-        previous_end = std::max(previous_end, end);
-      }
+      VisitCodeSections([&](const Section& s) { append(s.addr, s.file, s.size); });
     }
     if (!has_entry) out.code_windows.clear();
   }
@@ -1886,6 +1898,70 @@ struct Parser {
       out.image.entry_windows.push_back({out.image.functions.size(), bytes});
   }
 
+  static artifact::Function Declaration(Symbol& sym, artifact::Address address) {
+    artifact::Function f{address, sym.evidence, sym.name, {}, {}};
+    f.preemptible = sym.preemptible;
+    f.versioned_symbols = std::move(sym.versions);
+    if (!sym.aliases.empty()) {
+      f.aliases = std::move(sym.aliases);
+      std::erase(f.aliases, f.name);
+      std::ranges::sort(f.aliases);
+      const auto duplicates = std::ranges::unique(f.aliases);
+      f.aliases.erase(duplicates.begin(), duplicates.end());
+    }
+    return f;
+  }
+
+  void SymbolWindows() {
+    if (Relative() || sections.empty() || !out.module || !out.module->import_writes ||
+        (HasFrameMetadata() && !complete_frame_ranges) ||
+        std::ranges::none_of(definitions, [](const auto& item) {
+          return !item.second.size && item.second.named_dynamic;
+        })) return;
+    // Bound disjoint decoder inputs before removing size-less aliases.
+    // No boundary below is itself evidence for a function end.
+    VisitCodeSections([&](const Section& section) {
+      const auto id = static_cast<U32>(&section - sections.data());
+      U64 occupied = 0;
+      for (auto it = definitions.lower_bound({id, 0});
+           it != definitions.end() && it->first.first == id; ++it) {
+        auto& [key, sym] = *it;
+        if (sym.size) {
+          occupied = std::max(occupied, sym.offset + std::min(sym.size, section.size - sym.offset));
+          continue;
+        }
+        if (!sym.named_dynamic || sym.conflict || sym.offset < occupied || sym.offset >= section.size)
+          continue;
+        const auto address = section.addr + sym.offset;
+        if (address % 4 || UsesVariantPcs(id, address)) continue;
+        auto limit = section.size;
+        const auto next = std::next(it);
+        if (next != definitions.end() && next->first.first == id)
+          limit = std::min(limit, next->first.second);
+        auto marker = mappings.upper_bound(key);
+        if (marker != mappings.begin() && std::prev(marker)->first.first == id &&
+            !std::prev(marker)->second) continue;
+        for (; marker != mappings.end() && marker->first.first == id &&
+               marker->first.second < limit; ++marker)
+          if (!marker->second) limit = marker->first.second;
+        auto length = limit - sym.offset;
+        for (auto fix = relocations.lower_bound({0, FirstPossibleFixup(address)});
+             fix != relocations.end() && !fix->first.first; ++fix) {
+          const auto at = fix->first.second;
+          if (at < address && address - at >= fix->second.span) continue;
+          length = at <= address ? 0 : std::min(length, at - address);
+          break;
+        }
+        length -= length % 4;
+        if (!length) continue;
+        const auto bytes = Code(address, length);
+        if (bytes.empty()) continue;
+        out.symbol_windows.push_back({Declaration(sym, artifact::VirtualAddress{address}),
+                                      {address, bytes}});
+      }
+    });
+  }
+
   void Functions(bool stable, bool require_frame) {
     U32 previous_section = 0;
     U64 previous_end = 0, exception_end = 0;
@@ -1896,16 +1972,7 @@ struct Parser {
           Relative() || !sec ? sym.offset : sec->addr + sym.offset;
       artifact::Address address = artifact::VirtualAddress{start};
       if (Relative()) address = artifact::SectionOffset{sym.section, start};
-      artifact::Function f{address, sym.evidence, sym.name, {}, {}};
-      f.preemptible = sym.preemptible;
-      f.versioned_symbols = std::move(sym.versions);
-      if (!sym.aliases.empty()) {
-        f.aliases = std::move(sym.aliases);
-        std::erase(f.aliases, f.name);
-        std::ranges::sort(f.aliases);
-        const auto duplicates = std::ranges::unique(f.aliases);
-        f.aliases.erase(duplicates.begin(), duplicates.end());
-      }
+      auto f = Declaration(sym, address);
       auto refuse = [&](std::string_view why) {
         f.refusal = why;
         out.image.functions.push_back(std::move(f));
@@ -2126,6 +2193,7 @@ static std::variant<Object, Error> ParseImage(artifact::Bytes bytes, const Direc
     if (directory) parser.out.module->incomplete = true;
     const bool stable = code_stable && !parser.linkage_conflict && !directory;
     if (code_stable) parser.FrameRanges();
+    if (stable) parser.SymbolWindows();
     std::erase_if(parser.definitions,
                   [](const auto& item) { return !item.second.size; });
     Require(stable || !parser.sections.empty() || !parser.definitions.empty(),

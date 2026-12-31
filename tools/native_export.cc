@@ -2186,7 +2186,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           }
           if (f.evidence == artifact::Evidence::kFrameRange)
             row["evidence"] = "frame_range";
-          else if (f.evidence == artifact::Evidence::kEntry)
+          else if (f.evidence == artifact::Evidence::kSymbolControlFlow) {
+            row["evidence"] = "symbol_control_flow";
+            if (f.fragmented_instructions) row["reachable_instructions"] = f.fragmented_instructions;
+          } else if (f.evidence == artifact::Evidence::kEntry)
             row["evidence"] = "entry";
           else if (f.evidence == artifact::Evidence::kDirectCall)
             row["evidence"] = "direct_call";

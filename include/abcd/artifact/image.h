@@ -50,7 +50,8 @@ enum class Evidence {
   kEntry,
   kDirectCall,
   kRegisterCall,
-  kFrameRange
+  kFrameRange,
+  kSymbolControlFlow
 };
 struct DirectCallFixup {
   std::uint64_t offset;  // Bytes from this function's entry.

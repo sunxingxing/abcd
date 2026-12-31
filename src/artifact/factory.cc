@@ -444,6 +444,20 @@ class ElfFactory final : public FrontendFactory {
         }
       }
     }
+    // Keep existing function indices stable. Only accept one closed root
+    // per symbol window; a discovered neighbour needs its own evidence.
+    const auto prior_count = object.image.functions.size();
+    for (auto& candidate : object.symbol_windows) {
+      const auto& window = candidate.window;
+      const auto discovered = native::DiscoverFunctions({&window, 1}, window.address, target, model);
+      if (discovered.size() != 1) continue;
+      auto& entry = candidate.declaration;
+      entry.evidence = Evidence::kSymbolControlFlow;
+      entry.code = discovered.front().code;
+      entry.fragmented_instructions = discovered.front().fragmented_instructions;
+      object.image.functions.push_back(std::move(entry));
+    }
+    object.symbol_windows.clear();
     // PLT declarations describe linker code only. An explicit profile
     // remains authoritative for both the body and the stub.
     const bool signed_slots = object.module && object.module->signed_procedure_slots;
@@ -479,8 +493,8 @@ class ElfFactory final : public FrontendFactory {
                         arm64::DefineReturnView, arm64::DefineOpenReturnObserver, Linkage> backend(
         object.image,
         {Format(), "arm64",
-         object.code_windows.empty() ? "sized_function_symbols"
-                                     : "entry_control_flow",
+         !object.code_windows.empty() ? "entry_control_flow" :
+         object.image.functions.size() != prior_count ? "symbols_and_control_flow" : "sized_function_symbols",
          profile, 64, static_cast<unsigned>(object.kind),
          object.image.data_order, object.entry, object.module ? &*object.module : nullptr, origin},
         target, model, linkage, std::move(reading), observed, object.unbound_functions, inferred_ranges);
