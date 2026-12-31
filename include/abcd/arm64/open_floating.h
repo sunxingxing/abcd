@@ -11,7 +11,17 @@ inline bool ConversionLanes(const native::Operation& op) {
          (op.op == native::Op::kIntegerToFloat || op.op == native::Op::kFloatToInteger);
 }
 
+inline bool FusedFloatingStep(const native::Operation& op) {
+  using enum native::Op;
+  if (op.lane_pattern != native::LanePattern::kIndependent || op.input_element_bits) return false;
+  const auto precision = op.element_bits ? op.element_bits : op.bits;
+  return (precision == 16 || precision == 32 || precision == 64) &&
+         (op.op == kFloatMultiplyAdd || op.op == kFloatMultiplySubtract ||
+          (!op.element_bits && (op.op == kFloatNegatedMultiplyAdd || op.op == kFloatNegatedMultiplySubtract)));
+}
+
 inline bool ScalarFloatingStep(const native::Operation& op) {
+  if (!op.element_bits && FusedFloatingStep(op)) return true;
   if (op.element_bits || (op.bits != 32 && op.bits != 64)) return false;
   using enum native::Op;
   switch (op.op) {
@@ -118,8 +128,51 @@ inline bool MatchesFloatingMask(std::uint32_t word, const native::Operation& op)
 }
 
 inline bool FloatingStep(const native::Operation& op) {
-  return ScalarFloatingStep(op) || PackedFloatingBinary(op) ||
+  return (op.element_bits ? FusedFloatingStep(op) : ScalarFloatingStep(op)) || PackedFloatingBinary(op) ||
          ConversionLanes(op) || PackedPrecisionChange(op) || FloatingMaskStep(op);
+}
+
+// Scalar FMADD names a separate addend. FMLA reads the old destination
+// and may select a factor from any lane of the full source register.
+inline bool MatchesFusedFloating(std::uint32_t word, const native::Operation& op) {
+  using enum native::Op;
+  using enum native::RegisterView;
+  if (!FusedFloatingStep(op) || op.flags || op.immediate || op.left_extension.width ||
+      op.right_extension.width || op.dst != (word & 31) || op.left != ((word >> 5) & 31))
+    return false;
+  const auto right = (word >> 16) & 31;
+  const auto size = (word >> 22) & 3;
+  if (!op.element_bits) {
+    const bool negate_sum = word & (1u << 21);
+    const bool subtract = word & (1u << 15);
+    const auto kind = negate_sum ? (subtract ? kFloatNegatedMultiplySubtract : kFloatNegatedMultiplyAdd)
+                                 : (subtract ? kFloatMultiplySubtract : kFloatMultiplyAdd);
+    return (word >> 24) == 0x1f && size != 2 && op.bits == (size == 3 ? 16u : size ? 64u : 32u) &&
+           op.op == kind && op.left_view == kVectorLow && op.data_view == kVectorLow &&
+           !op.indexed_right && op.right == right && op.extra == ((word >> 10) & 31);
+  }
+  if (op.left_view != kVectorFull || op.data_view != kVectorFull || op.extra != op.dst) return false;
+  const bool wide = word & (1u << 30);
+  const bool subtract = op.op == kFloatMultiplySubtract;
+  if (!op.indexed_right) {
+    if (op.bits != (wide ? 128u : 64u) || op.bits <= op.element_bits ||
+        op.right != right || subtract != bool(word & (1u << 23))) return false;
+    const auto form = word & 0xbf60fc00u;
+    return form == (op.element_bits == 16 ? 0x0e400c00u :
+                    op.element_bits == 32 ? 0x0e20cc00u : 0x0e60cc00u);
+  }
+  const bool scalar = word & (1u << 28);
+  if ((word & 0xaf00b400u) != 0x0f001000u || subtract != bool(word & (1u << 14)) ||
+      size == 1 || (scalar && !wide) || op.bits != (scalar ? op.element_bits : wide ? 128u : 64u))
+    return false;
+  // H:L:M select a halfword. For S and D, M extends the register instead.
+  const auto h = (word >> 11) & 1, l = (word >> 21) & 1;
+  if (!size)
+    return op.element_bits == 16 && op.right == (right & 15) &&
+           op.source_lane == 4 * h + 2 * l + (right >> 4);
+  if (op.right != right) return false;
+  if (size == 3) return wide && !l && op.element_bits == 64 && op.source_lane == h;
+  return op.element_bits == 32 && op.source_lane == 2 * h + l;
 }
 
 // SelectedLane snapshots the multiplier before MapLanes visits low to high.

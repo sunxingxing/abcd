@@ -476,14 +476,27 @@ void FloatingEvents(const string& cli, const string& compiler, const string& inc
                                             "fcvtn v8.2s,v8.2d\nfcvtl v8.2d,v8.2s\nscvtf s1,w0\nfcvt d2,s1\n"
                                             "fdiv d4,d2,d5\nfcmpe d4,d6\nfcsel d3,d4,d5,eq\n"
                                             "fccmpe d4,d7,#4,ne\nfcvtzs x0,d4\n"
-                                            "fcmgt v9.4s,v0.4s,#0.0\nfcmeq v10.4s,v0.4s,v0.4s\nret"));
+                                            "fcmgt v9.4s,v0.4s,#0.0\nfcmeq v10.4s,v0.4s,v0.4s\n"
+                                            "fmadd s11,s11,s12,s13\nfmsub d14,d5,d5,d5\n"
+                                            "fnmadd d15,d5,d5,d5\nfnmsub d16,d5,d5,d5\n"
+                                            "fmla v17.4s,v17.4s,v17.s[1]\nfmls v18.2d,v5.2d,v5.2d\nret") +
+                              Function("partial", "fmadd d5,d2,d7,d3\nfmls v0.4s,v1.4s,v2.s[3]\nblr x4"));
   RunChecked({"aarch64-linux-gnu-ld", "-shared", "float_events.o", "-o", "float_events.so"});
   const auto entries = Export(cli, "float_events.so", "float-out", 3);
+  const auto& partial = entries.at(1);
+  const auto& prefix = partial.at("semantic_verification").at("range_prefix");
+  Require(partial.at("refused") == "fallthrough_outside" && !partial.contains("source") &&
+          !partial.contains("open_adapter") && prefix.at("resume_offset") == 12 &&
+          !prefix.at("global_dispatch").get<bool>() && prefix.at("vector_access_sites") == 2 &&
+          prefix.at("floating_sites") == 2 && prefix.at("packed_floating_sites") == 1 &&
+          std::ranges::count(prefix.at("requires"), "same_terminal_fp_trap_at_vector_access_pc") == 1 &&
+          std::ranges::count(prefix.at("requires"), "same_low_to_high_fp_lane_traps_before_vector_commit") == 1,
+          partial.dump());
   const auto& row = entries.at(0);
   const auto& boundary = row.at("semantic_verification").at("call_boundary");
-  Require(boundary.at("local_exits").at("floating_sites") == 14 &&
-          boundary.at("local_exits").at("packed_floating_sites") == 7 &&
-          boundary.at("local_exits").at("vector_access_sites") == 14 &&
+  Require(boundary.at("local_exits").at("floating_sites") == 20 &&
+          boundary.at("local_exits").at("packed_floating_sites") == 9 &&
+          boundary.at("local_exits").at("vector_access_sites") == 20 &&
           std::ranges::count(boundary.at("terminal_fault_relation").at("requires"),
                              "same_low_to_high_fp_lane_traps_before_vector_commit") == 1 &&
           std::ranges::count(boundary.at("terminal_fault_relation").at("requires"),
@@ -493,7 +506,7 @@ void FloatingEvents(const string& cli, const string& compiler, const string& inc
         "constexpr u64 base = 0x200000000ull + " + row.at("va").dump() + "ull;\n" + R"(
 struct State {
   u64 x0=0, x3=77, x30=0;
-  std::array<u64,2> vectors[11]{};
+  std::array<u64,2> vectors[19]{};
   unsigned fpcr=0, fpsr=0;
   bool n=true, z=false, c=false, v=true;
   void fp_trap(unsigned bit) { throw bit; }
@@ -507,6 +520,12 @@ struct Env {
     if (pc!=base || target!=77) throw 1;
     s.x0=mode==4 ? 16777217 : 5;
     s.vectors[8]={3,5};
+    // Exact product minus one is -2^-46. Rounding the product first loses it.
+    s.vectors[11]={0x3f800001,17};
+    s.vectors[12][0]=0x3f7ffffe;
+    s.vectors[13][0]=0xbf800000;
+    s.vectors[17]={0x400000003f800000ull,mode==7 ? 0x7f80000140400000ull : 0x4080000040400000ull};
+    s.vectors[18]={0x3ff0000000000000ull,0x4000000000000000ull};
     s.vectors[0]={0x400000003f800000ull,mode==6 ? 0x7f80000140400000ull : 0x4080000040400000ull};
     s.vectors[4]={11,12};
     s.vectors[5][0]=mode==1 ? 0 : 0x4000000000000000ull;
@@ -531,7 +550,7 @@ void run(State& s, Env& env) {
 )" + body + R"(
 }
 int main() {
-  for (unsigned mode=0; mode<7; ++mode) {
+  for (unsigned mode=0; mode<8; ++mode) {
     State s;
     Env env{mode};
     try {
@@ -540,13 +559,23 @@ int main() {
       if (s.vectors[8][0]!=0x4022000000000000ull || s.vectors[8][1]!=0x4039000000000000ull) return 11;
       for (unsigned v : {9u,10u})
         if (s.vectors[v][0]!=~0ull || s.vectors[v][1]!=~0ull) return 12;
-      if (!env.returned || env.sites!=14 || s.fpsr!=0x8000010 || s.vectors[4][1]) return 1;
+      if (!env.returned || env.sites!=20 || s.fpsr!=0x8000010 || s.vectors[4][1]) return 1;
+      if (s.vectors[11][0]!=0xa8800000 || s.vectors[11][1] ||
+          s.vectors[14][0]!=0xc000000000000000ull || s.vectors[15][0]!=0xc018000000000000ull ||
+          s.vectors[16][0]!=0x4000000000000000ull) return 13;
+      if (s.vectors[17][0]!=0x40c0000040400000ull || s.vectors[17][1]!=0x4140000041100000ull ||
+          s.vectors[18][0]!=0xc008000000000000ull || s.vectors[18][1]!=0x4000000000000000ull) return 14;
       if (!mode && (s.x0!=2 || !s.z || s.c || s.n || s.v)) return 2;
       if (mode==4 && (s.vectors[1][0]!=0x4b800001 || s.x0!=8388609 || s.z || !s.c || s.n || s.v)) return 3;
       if (mode!=0 && mode!=4) return 4;
       if (s.vectors[3][0]!=s.vectors[mode ? 5 : 4][0] || s.vectors[3][1]) return 8;
     } catch (unsigned bit) {
       constexpr unsigned expected[]{0,2,1,16,0,64,1}, sites[]{0,8,9,12,0,8,1};
+      if (mode==7) {
+        if (bit!=1 || env.returned || env.sites!=19 || s.vectors[17][0]!=0x400000003f800000ull ||
+            s.vectors[17][1]!=0x7f80000140400000ull || s.vectors[18][0]!=0x3ff0000000000000ull) return 15;
+        continue;
+      }
       if (mode==6 && (s.vectors[0][0]!=0x400000003f800000ull ||
                       s.vectors[0][1]!=0x7f80000140400000ull)) return 10;
       if (!bit || bit!=expected[mode] || env.sites!=sites[mode] || env.returned ||

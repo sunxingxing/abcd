@@ -325,6 +325,7 @@ inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
   }
   if (op.op == Op::kBitMove) return MatchesBitMove(word, op);
   if (op.op == Op::kBroadcast) return MatchesBroadcast(word, op);
+  if (FusedFloatingStep(op)) return MatchesFusedFloating(word, op);
   if (PackedFloatingBinary(op)) return MatchesPackedFloatingBinary(word, op);
   if (FloatingMaskStep(op)) return MatchesFloatingMask(word, op);
   if (PackedPrecisionChange(op)) return MatchesPrecisionChange(word, op);

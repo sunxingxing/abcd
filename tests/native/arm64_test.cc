@@ -2153,6 +2153,21 @@ void TestSharedReturnPath() {
 void TestOpenOperandEvidence() {
   using arm64::MatchesStateStep;
   const auto half_compare = *arm64::SelectDecoder("arm64+fp16");
+  // Scalar addend, implicit destination accumulator, and indexed factors
+  // have different encoded operand roles. Mutating any bit must lose proof.
+  for (unsigned word : {0x1f020c20u, 0x1f428c20u, 0x1f220c20u, 0x1f628c20u, 0x1fc20c20u,
+                        0x0e22cc20u, 0x4ee2cc20u, 0x4e420c20u, 0x4fa21820u, 0x4fc25820u,
+                        0x5fa21820u, 0x5fc25820u, 0x4f321820u}) {
+    auto op = std::get<native::Operation>(half_compare(word, 0));
+    CHECK(arm64::FloatingStep(op) && MatchesStateStep(word, op));
+    for (unsigned bit = 0; bit < 32; ++bit)
+      CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+    op.extra ^= 1;
+    CHECK(!MatchesStateStep(word, op));
+    op.extra ^= 1;
+    op.input_element_bits = 16;
+    CHECK(!MatchesStateStep(word, op));
+  }
   for (unsigned word : {0x0e422420u, 0x7ec22420u, 0x6ef8c820u, 0x5ef8e820u}) {
     CHECK(std::holds_alternative<native::Failure>(arm64::Baseline(word, 0)));
     auto op = std::get<native::Operation>(half_compare(word, 0));
@@ -2936,6 +2951,14 @@ void TestOpenControlReplay() {
           float_path.vector_access_sites == 1);
     const auto float_lost = solve(float_loop, 3, false, true);
     CHECK(!float_lost.floating_sites && !float_lost.vector_access_sites && !float_lost.requests);
+    const auto fused_loop = {0xd2800021u, 0xd63f0060u, 0x1f020c20u, 0x4fa21820u,
+                             0x8b0000c6u, 0xb5ffff82u, 0xd65f03c0u};
+    CHECK(!solve(fused_loop, SIZE_MAX).Covers(1));
+    const auto fused_path = solve(fused_loop, SIZE_MAX, false, true);
+    CHECK(fused_path.Covers(1) && fused_path.floating_sites == 2 &&
+          fused_path.packed_floating_sites == 1 && fused_path.vector_access_sites == 2);
+    const auto fused_lost = solve(fused_loop, 4, false, true);
+    CHECK(!fused_lost.floating_sites && !fused_lost.vector_access_sites && !fused_lost.requests);
     const auto packed_loop = {0xd2800021u, 0xd63f0060u, 0x4f819000u, 0x8b0000c6u,
                               0xb5ffffa2u, 0xd65f03c0u};
     CHECK(!solve(packed_loop, SIZE_MAX).Covers(1));

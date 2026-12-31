@@ -32,6 +32,23 @@
 namespace abcd::tools {
 namespace {
 using Json = nlohmann::json;
+
+void DescribeVectorRequirements(Json& relation, const artifact::OpenPathEvidence& paths) {
+  if (paths.vector_access_sites)
+    relation["requires"].push_back("same_vector_access_check_each_visit_or_always_enabled");
+  if (paths.floating_sites) {
+    relation["requires"].push_back("same_effective_fpcr_fpsr_standard_scalar_mode_each_visit");
+    relation["requires"].push_back("same_terminal_fp_trap_at_vector_access_pc");
+    if (paths.packed_floating_sites)
+      relation["requires"].push_back("same_low_to_high_fp_lane_traps_before_vector_commit");
+  }
+}
+
+void DescribeFloatingSites(Json& record, const artifact::OpenPathEvidence& paths) {
+  if (paths.floating_sites) record["floating_sites"] = paths.floating_sites;
+  if (paths.packed_floating_sites) record["packed_floating_sites"] = paths.packed_floating_sites;
+}
+
 // Physical containment supplies no callable binding.
 void DescribeLanding(Json& view, const char* field, const artifact::Backend& backend,
                      artifact::VirtualAddress target) {
@@ -2621,6 +2638,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                       {"ordered_memory_steps", paths.ordered_fault_steps},
                       {"handlers_verified", false}, {"global_dispatch", false},
                       {"address_model", open.maximum_bias ? "rebased" : "fixed"}};
+            if (paths.vector_access_sites) prefix["vector_access_sites"] = paths.vector_access_sites;
+            DescribeFloatingSites(prefix, paths);
+            DescribeVectorRequirements(prefix, paths);
             if (open.jump_prefix) {
               prefix["requires"].push_back("stop_before_register_jump");
               prefix["register_exits"] = paths.register_exits;
@@ -2729,23 +2749,13 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   relation["requires"].push_back("same_terminal_trap_at_runtime_pc");
                 if (paths.landing_checks)
                   relation["requires"].push_back("same_landing_policy_and_branch_state_each_visit");
-                if (paths.vector_access_sites)
-                  relation["requires"].push_back("same_vector_access_check_each_visit_or_always_enabled");
-                if (paths.floating_sites) {
-                  relation["requires"].push_back("same_effective_fpcr_fpsr_standard_scalar_mode_each_visit");
-                  relation["requires"].push_back("same_terminal_fp_trap_at_vector_access_pc");
-                  if (paths.packed_floating_sites)
-                    relation["requires"].push_back("same_low_to_high_fp_lane_traps_before_vector_commit");
-                }
+                DescribeVectorRequirements(relation, paths);
               };
               boundary["local_exits"] = {{"ordered_fault_steps", paths.ordered_fault_steps},
                                          {"vector_access_sites", paths.vector_access_sites},
                                          {"nonempty_store_prefixes", paths.store_prefixes},
                                          {"unresolved_instructions", paths.unresolved_local_exits}};
-              if (paths.floating_sites)
-                boundary["local_exits"]["floating_sites"] = paths.floating_sites;
-              if (paths.packed_floating_sites)
-                boundary["local_exits"]["packed_floating_sites"] = paths.packed_floating_sites;
+              DescribeFloatingSites(boundary["local_exits"], paths);
               if (paths.data_barriers)
                 boundary["local_exits"]["data_barriers"] = paths.data_barriers;
               if (paths.ordered_accesses)
@@ -3963,9 +3973,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 leaf_proofs.back()["supervisor_sites"] = paths.supervisor_sites;
                 leaf_proofs.back()["terminal_supervisor"] = paths.terminal_supervisor;
               }
-              if (paths.floating_sites) leaf_proofs.back()["floating_sites"] = paths.floating_sites;
-              if (paths.packed_floating_sites)
-                leaf_proofs.back()["packed_floating_sites"] = paths.packed_floating_sites;
+              DescribeFloatingSites(leaf_proofs.back(), paths);
               if (paths.data_barriers) leaf_proofs.back()["data_barriers"] = paths.data_barriers;
               if (paths.ordered_accesses) leaf_proofs.back()["ordered_accesses"] = paths.ordered_accesses;
               if (paths.atomic_updates) leaf_proofs.back()["atomic_updates"] = paths.atomic_updates;
