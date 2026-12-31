@@ -47,6 +47,19 @@ static_assert(!CanProjectModuleRead(kModernProfile, ModuleDomain::kSendable,
 static_assert(!CanProjectModuleRead(kModernProfile, ModuleDomain::kOrdinary,
     ModuleSpace::kLocal, ModuleDomain::kSendable, ModuleStorage::kIsolated));
 
+constexpr bool ConditionalImport(ModuleStorage storage, SourceContract contract = SourceContract::kLanguageSourceV10,
+    ModuleLoading loading = ModuleLoading::kOrdinary) {
+  return AssumesStableImport(kLegacyProfile, contract, ModuleDomain::kOrdinary,
+      ModuleSpace::kExternal, ModuleDomain::kSendable, loading, storage);
+}
+static_assert(ConditionalImport(ModuleStorage::kIsolated));
+static_assert(!ConditionalImport(ModuleStorage::kUnproved));
+static_assert(!ConditionalImport(ModuleStorage::kShared));
+static_assert(!ConditionalImport(ModuleStorage::kIsolated, SourceContract::kLanguageSourceV3));
+static_assert(!ConditionalImport(ModuleStorage::kIsolated, SourceContract::kLanguageSourceV10, ModuleLoading::kLazy));
+static_assert(!MatchesModuleReadOwner(kLegacyProfile, ModuleDomain::kOrdinary,
+    ModuleSpace::kExternal, ModuleDomain::kSendable, ModuleStorage::kIsolated));
+
 abc::MethodBody Body(std::uint32_t count, bool wide, bool caught) {
   std::vector<std::uint8_t> bytes;
   const auto emit = [&](abc::Opcode opcode) {

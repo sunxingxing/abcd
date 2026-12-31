@@ -37,6 +37,23 @@ constexpr bool CanProjectModuleRead(abc::ProfileId profile, analysis::ModuleDoma
   return MatchesModuleReadOwner(profile, owner, space, read, storage) ||
       AssumesInitializedModule(profile, owner, space, read, storage);
 }
+// A legacy ordinary function can encode an eager Sendable import. Both
+// runtime accessors consult the function's module environment. For an
+// indexed binding, only the ordinary accessor checks for hot replacement.
+// This is never an exact owner match. Publication must recheck a regular
+// import, its guard and the record's isolated storage and report the premise.
+constexpr bool StableImportCandidate(abc::ProfileId profile, SourceContract contract,
+    analysis::ModuleDomain owner, analysis::ModuleDomain read, analysis::ModuleLoading loading) {
+  return contract == SourceContract::kLanguageSourceV10 && profile == abc::ProfileId::kDynamic1206 &&
+      owner == analysis::ModuleDomain::kOrdinary && read == analysis::ModuleDomain::kSendable &&
+      loading == analysis::ModuleLoading::kOrdinary;
+}
+constexpr bool AssumesStableImport(abc::ProfileId profile, SourceContract contract,
+    analysis::ModuleDomain owner, analysis::ModuleSpace space, analysis::ModuleDomain read,
+    analysis::ModuleLoading loading, ModuleStorage storage) {
+  return space == analysis::ModuleSpace::kExternal && storage == ModuleStorage::kIsolated &&
+      StableImportCandidate(profile, contract, owner, read, loading);
+}
 struct ImportedModuleBinding {
   abc::ModuleRequestId request;
   abc::EntityOffset specifier;

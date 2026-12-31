@@ -144,6 +144,10 @@ std::variant<ModuleDestination, ModuleEnclosureError> VerifyModuleDestination(
     std::vector<analysis::ModuleLoading> loadings;
     std::vector<std::uint8_t> compatible_locals;
     const auto module_storage = enclosure.Storage();
+    std::vector<bool> regular_imports;
+    const bool stable_import = AssumesStableImport(tree.identity.profile, tree.identity.contract,
+        tree.module_domain, analysis::ModuleSpace::kExternal, analysis::ModuleDomain::kSendable,
+        analysis::ModuleLoading::kOrdinary, module_storage);
     const bool accepts_ordinary_local = tree.module_domain == analysis::ModuleDomain::kSendable &&
         CanProjectModuleRead(tree.identity.profile, tree.module_domain, analysis::ModuleSpace::kLocal,
             analysis::ModuleDomain::kOrdinary, module_storage);
@@ -162,6 +166,11 @@ std::variant<ModuleDestination, ModuleEnclosureError> VerifyModuleDestination(
           compatible_locals.resize(tree.symbols.size());
         }
         compatible_locals[alias.symbol.value] = 1;
+      }
+      if (stable_import && slot < enclosure.RegularImports().size() && !alias.local &&
+          alias.access == ModuleAccess::kReadOnly) {
+        if (regular_imports.empty()) regular_imports.resize(tree.symbols.size());
+        regular_imports[alias.symbol.value] = true;
       }
       if(!local && enclosure.HasLazy()) {Require(slot<enclosure.Loadings().size(),Error::kBinding);loadings[alias.symbol.value]=enclosure.Loadings()[slot];}
       const auto evidence = local && !scope->module_local_evidence.empty()
@@ -198,7 +207,10 @@ std::variant<ModuleDestination, ModuleEnclosureError> VerifyModuleDestination(
         if (read->domain != owner) {
           const auto space = module && !compatible_locals.empty() && compatible_locals[read->symbol.value] ?
               analysis::ModuleSpace::kLocal : analysis::ModuleSpace::kExternal;
-          Require(CanProjectModuleRead(tree.identity.profile, owner, space, read->domain, module_storage),
+          const bool regular = module && !regular_imports.empty() && regular_imports[read->symbol.value];
+          Require(CanProjectModuleRead(tree.identity.profile, owner, space, read->domain, module_storage) ||
+              (regular && !read->approximate_import && AssumesStableImport(tree.identity.profile,
+                  tree.identity.contract, owner, space, read->domain, read->loading, module_storage)),
               Error::kBinding);
         }
         Require(enclosure.HasLazy() ? read->symbol.value<loadings.size()&&read->loading==loadings[read->symbol.value] : read->loading==analysis::ModuleLoading::kOrdinary,Error::kBinding);

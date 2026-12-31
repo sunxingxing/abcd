@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "module_reads.h"
 #include "lexical_super.h"
 #include "member_update.h"
 #include "tree_scope_rows.h"
@@ -458,7 +459,9 @@ class StructureCheck {
               expression.loading == analysis::ModuleLoading::kOrdinary &&
               tree_.symbols[expression.symbol.value].kind == BindingKind::kModule, Error::kBinding);
         if (expression.domain == analysis::ModuleDomain::kSendable)
-          RequireTree(tree_.module_domain == expression.domain &&
+          RequireTree((tree_.module_domain == expression.domain ||
+                  StableImportCandidate(tree_.identity.profile, tree_.identity.contract,
+                      tree_.module_domain, expression.domain, expression.loading)) &&
               SendableOutput(tree_.identity.contract) == SendableOutputPolicy::kArkDirectiveV1 &&
               tree_.symbols[expression.symbol.value].kind == BindingKind::kModule, Error::kBinding);
         switch (expression.loading) {

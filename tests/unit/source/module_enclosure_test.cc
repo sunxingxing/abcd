@@ -22,7 +22,7 @@ void Check(bool condition) { if (!condition) std::abort(); }
 static_assert(!std::is_copy_constructible_v<ModuleEnclosure>);
 // Encoded regular + namespace import order is independent of source order.
 // The fixture uses a real file/module reader, never a forged ModuleInfo owner.
-std::uint64_t Run(std::size_t count, abc::ProfileId profile, bool duplicate = false, bool invalid = false) {
+std::uint64_t Run(std::size_t count, abc::ProfileId profile, bool duplicate = false, bool invalid = false, bool isolated = false) {
   constexpr std::uint32_t kType = 128, kFieldName = 160, kRecord = 240, kModule = 256;
   constexpr std::uint8_t kI32 = 5, kAscii = 1;
   constexpr unsigned kByteBits = 8;
@@ -61,6 +61,7 @@ std::uint64_t Run(std::size_t count, abc::ProfileId profile, bool duplicate = fa
     patch(entries[i] + sizeof(std::uint32_t), duplicate ? string("imported" + std::to_string(i)) : name);
   }
   patch(namespace_entry, string("namespaceBinding"));
+  const auto shared_name = string("isSharedModule");
   char path[] = "/tmp/abcd-module-enclosure-XXXXXX";
   const auto fd = mkstemp(path); Check(fd >= 0);
   Check(write(fd, bytes.data(), bytes.size()) == static_cast<ssize_t>(bytes.size())); Check(close(fd) == 0);
@@ -73,6 +74,11 @@ std::uint64_t Run(std::size_t count, abc::ProfileId profile, bool duplicate = fa
   abc::RecordInfo record; record.offset = {kRecord}; record.field_count = 1;
   index.fields.push_back({{kRecord}, record.offset, {kFieldName}, {}, 0,
       abc::FieldValue{abc::FieldValueEncoding::kSignedLeb, kModule}});
+  if (isolated) {
+    ++record.field_count;
+    index.fields.push_back({{kRecord + 1}, record.offset, {shared_name}, {}, 0,
+        abc::FieldValue{abc::FieldValueEncoding::kSignedLeb, 0}});
+  }
   const auto context = std::get<RecordModuleContext>(ReadRecordModuleContext(
       file, header, index, record, abc::FilePackaging::kMerged));
   const auto identity = MakeRouteInputIdentity(std::get<corpus::FileFingerprint>(file.Fingerprint()), header);
@@ -166,6 +172,36 @@ std::uint64_t Run(std::size_t count, abc::ProfileId profile, bool duplicate = fa
   auto declared = scope; declared.module_local_names = local_names;
   declared.record_bindings = record_names;
   Check(std::holds_alternative<ModuleDestination>(verify(local, &declared)));
+  if (!invalid && !duplicate && count > 1) {
+    using analysis::ModuleDomain;
+    using analysis::ModuleLoading;
+    auto imported = tree;
+    imported.modules[0].target.symbol = {0};
+    imported.names[0] = u"binding0";
+    const SymbolExpr read{{0}, ModuleLoading::kOrdinary, ModuleDomain::kSendable};
+    imported.expressions.push_back({read, {}});
+    const auto accepts = [&](const FunctionTree& candidate) {
+      return std::holds_alternative<ModuleDestination>(verify(candidate, &scope));
+    };
+    Check((enclosure.Storage() == ModuleStorage::kIsolated) == isolated);
+    Check(accepts(imported) == (isolated && profile == abc::ProfileId::kDynamic1206));
+    auto edited = imported;
+    std::get<SymbolExpr>(edited.expressions.back().expression).approximate_import = true;
+    Check(!accepts(edited));
+    edited = imported;
+    std::get<SymbolExpr>(edited.expressions.back().expression).loading = ModuleLoading::kLazy;
+    Check(!accepts(edited));
+    auto ns = tree;
+    ns.expressions.push_back({read, {}});
+    Check(!accepts(ns));
+    auto wrong_space = local;
+    wrong_space.expressions.push_back({read, {}});
+    Check(std::get<Error>(verify(wrong_space, &declared)) == Error::kBinding);
+    auto nonmodule = imported;
+    nonmodule.symbols.push_back(nonmodule.symbols[0]);
+    std::get<SymbolExpr>(nonmodule.expressions.back().expression).symbol = {1};
+    Check(!accepts(nonmodule));
+  }
   auto initializer = local;
   initializer.modules[0].local = true; initializer.modules[0].access = ModuleAccess::kMutable;
   initializer.symbols[0].scope = initializer.body_scope;
@@ -218,6 +254,7 @@ std::uint64_t Run(std::size_t count, abc::ProfileId profile, bool duplicate = fa
 int main() {
   for (const auto profile : {abcd::abc::ProfileId::kDynamic1202, abcd::abc::ProfileId::kDynamic1206,
                             abcd::abc::ProfileId::kDynamic1301}) {
+    Run(3, profile, false, false, true);
     Run(3, profile, true); Run(3, profile, false, true);
     std::uint64_t previous = 0;
     for (const auto count : {1, 200, 201, 402, 804, 1608}) {
