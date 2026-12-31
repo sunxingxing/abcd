@@ -3058,6 +3058,9 @@ void TestOpenControlReplay() {
           checks.Record(i, &memory);
         } else if (op.op == Op::kBranchTargetIdentification) {
           CHECK(checks.Landing(i) == 4 * i);
+        } else if (op.Waits()) {
+          const auto wait = checks.Wait(i);
+          CHECK(wait && wait->pc == 4 * i && !checks.Wait(i));
         } else if (op.op == Op::kSystemRead || op.op == Op::kSystemWrite) {
           const auto event = checks.SystemRegisterAccess(i);
           CHECK(event && event->pc == 4 * i);
@@ -3175,6 +3178,13 @@ void TestOpenControlReplay() {
           !events.data_barriers && !events.memory_steps);
     const auto lost_events = solve(event_loop, 4);
     CHECK(!lost_events.execution_hints && !lost_events.other_barriers && !lost_events.requests);
+    const auto wait_loop = {0xd2800021u, 0xd63f0060u, 0xd50320bfu, 0xd503205fu,
+                            0x8b0000c6u, 0xb5ffff82u, 0xd65f03c0u};
+    const auto waiting = solve(wait_loop, SIZE_MAX);
+    CHECK(waiting.Covers(1) && waiting.execution_hints == 1 && waiting.wait_sites == 1 &&
+          waiting.interaction_closed && !waiting.supervisor_sites && !waiting.unresolved_local_exits);
+    const auto lost_wait = solve(wait_loop, 4);
+    CHECK(!lost_wait.wait_sites && !lost_wait.execution_hints && !lost_wait.interaction_closed);
     const auto float_loop = {0xd2800021u, 0xd63f0060u, 0x1e211802u, 0x8b0000c6u,
                              0xb5ffffa2u, 0xd65f03c0u};
     CHECK(!solve(float_loop, SIZE_MAX).Covers(1));
@@ -10237,12 +10247,26 @@ void TestDecoder() {
       "arm64+wfxt+xs+bti+clrbhb+ras+spe+trf+cmh+pcdphint+gcs");
   CHECK(!arm64::SelectDecoder("arm64+cmh+wfxt+cmh"));
   CHECK(!arm64::SelectDecoder("arm64+ls64-accdata+ls64"));
+  const auto matches_wait = [](std::uint32_t word, native::Operation op) {
+    std::array<std::uint8_t, 4> code{};
+    for (unsigned i = 0; i < 4; ++i) code[i] = word >> (8 * i);
+    std::array<native::Point, 1> graph{};
+    graph[0].operation = op;
+    arm64::OpenStateChecks checks(code, graph, 64);
+    const auto event = checks.Wait(0);
+    return event && event->word == word && event->pc == 64 && !checks.Wait(0);
+  };
   for (unsigned rt = 0; rt < 32; ++rt) {
     for (auto word : {0xd5031000u | rt, 0xd5031020u | rt}) {
       CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason == "requires_wfxt");
       const auto wait = std::get<native::Operation>(system(word, 0));
       CHECK(wait.Waits() && wait.left == rt && wait.dst == 31 && !wait.left_stack);
       CHECK(!arm64::MatchesStateStep(word, wait));
+      CHECK(matches_wait(word, wait) && !matches_wait(word ^ 32, wait));
+      CHECK(!matches_wait(word ^ 1, wait) && !native::OpenStep{}.MatchesBoundary(wait));
+      auto changed = wait;
+      changed.left_stack = true;
+      CHECK(!matches_wait(word, changed));
     }
   }
   for (auto word : {0xd69f03e0u, 0xd6bf03e0u}) {
@@ -10288,6 +10312,8 @@ void TestDecoder() {
       const auto wait = std::get<native::Operation>(decode(word, 0));
       CHECK(wait.Waits() && !wait.ExecutionHint() && wait.PreservesRegisterFile());
       CHECK(!arm64::MatchesStateStep(word, wait));
+      CHECK(matches_wait(word, wait) && !matches_wait(word ^ 32, wait));
+      CHECK(!matches_wait(0xd50320bfu, wait));
       CHECK(std::holds_alternative<native::Failure>(decode(word ^ 1, 0)));
     }
     for (unsigned hint : {6u, 20u}) {

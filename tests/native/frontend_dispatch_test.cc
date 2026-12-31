@@ -1235,6 +1235,90 @@ int main() {
   RunChecked({"./slide-host"});
 }
 
+void WaitEvents(const string& cli, const string& compiler) {
+  Assemble("waits", Function("probe", "1: blr x3\nsevl\nwfe\nwfi\n.inst 0xd5031007\n"
+                                     ".inst 0xd503103f\ncbnz x0,1b\nret"));
+  RunChecked({"aarch64-linux-gnu-ld", "-shared", "waits.o", "-o", "waits.so"});
+  const auto entries = Export(cli, "waits.so", "waits-out", 3, "arm64+wfxt");
+  const auto& row = entries.at(0);
+  const auto& proof = row.at("semantic_verification").at("call_boundary");
+  const auto& exits = proof.at("local_exits");
+  Require(exits.at("wait_sites") == 4 && exits.at("execution_hints") == 1 &&
+          exits.at("unresolved_instructions") == 0 && !exits.contains("supervisor_sites"),
+          proof.dump());
+  for (auto key : {"adapter_relation", "terminal_fault_relation", "redirect_prefix_relation"})
+    Require(std::ranges::count(proof.at(key).at("requires"),
+              "same_wait_state_deadline_block_wakeup_or_trap_each_visit") == 1, proof.dump());
+  Require(std::ranges::count(proof.at("terminal_fault_relation").at("observes"),
+              "wait_pc_word_and_completion_before_successor") == 1, proof.dump());
+  const auto body = Read(fs::path("waits-out") / row.at("open_adapter").at("path").get<string>());
+  Write("waits.cc", "using u64 = unsigned long long; using u32 = unsigned;\n"
+        "constexpr u64 base = 0x200000000ull + " + row.at("va").dump() + "ull;\n" + R"(
+struct State {
+  u64 x0=0, x3=77, x7=0, x30=0;
+  unsigned calls=0, completed=0, events=0, stop=0, observed=0;
+  void send_local_event() {
+    if (completed!=4*events || ++events!=calls) throw 1;
+  }
+  void wait(unsigned kind) {
+    if (completed%4!=kind || observed!=completed+1 || events!=calls) throw 2;
+    if (completed==stop) throw stop;
+    ++completed;
+  }
+  void wait_for_event() { wait(0); }
+  void wait_for_interrupt() { wait(1); }
+  void wait_for_event_until(u64 time) {
+    if (time!=0xa000000000000000ull+calls) throw 3;
+    wait(2);
+  }
+  void wait_for_interrupt_until(u64 time) {
+    if (time) throw 4;
+    wait(3);
+  }
+};
+struct Env {
+  State& state;
+  bool returned=false;
+  u64 image_load_bias() { return 0x200000000ull; }
+  bool call(State& s,u64 pc,u64 target) {
+    if (pc!=base || target!=77 || s.completed!=4*s.calls || ++s.calls>2) throw 5;
+    s.x0=s.calls==1;
+    s.x7=0xa000000000000000ull+s.calls;
+    return true;
+  }
+  void observe_wait_site(u64 pc,unsigned word) {
+    constexpr unsigned words[]{0xd503205f,0xd503207f,0xd5031007,0xd503103f};
+    unsigned kind=state.completed%4;
+    if (state.observed++!=state.completed || pc!=base+8+4*kind || word!=words[kind]) throw 6;
+  }
+  void return_to(State&,u64 target) {
+    if (target!=base+4) throw 7;
+    returned=true;
+  }
+};
+void run(State& s,Env& env) {
+)" + body + R"(
+}
+int main() {
+  for (unsigned stop=0;stop<=8;++stop) {
+    State s;
+    s.stop=stop;
+    Env env{s};
+    try {
+      run(s,env);
+      if (stop!=8 || !env.returned || s.completed!=8 || s.observed!=8) return 1;
+    } catch (unsigned trap) {
+      if (trap!=stop || stop==8 || env.returned || s.completed!=stop || s.observed!=stop+1 ||
+          s.calls!=stop/4+1 || s.events!=s.calls || s.x30!=base+4) return 2;
+    }
+  }
+}
+)");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "waits.cc", "-o", "waits-host.o"});
+  RunChecked({compiler, "waits-host.o", "-o", "waits-host"});
+  RunChecked({"./waits-host"});
+}
+
 void LandingPolicy(const string& cli, const string& compiler) {
   Assemble("landing", Function("probe", "1: .inst 0xd503245f\nblr x3\ncbnz x0,1b\nret"));
   RunChecked({"aarch64-linux-gnu-ld", "-e", "probe", "landing.o", "-o", "landing"});
@@ -7180,6 +7264,7 @@ int main(int argc, char** argv) try {
   cli_fixture::Workspace workspace;
   Profile(cli);
   LandingPolicy(cli, argv[2]);
+  WaitEvents(cli, argv[2]);
   RebasedEvents(cli, argv[2]);
   ExceptionSelection(cli, argv[2], argv[3]);
   UnwindPrefixes(cli, argv[2]);

@@ -25,7 +25,7 @@ using native::Operation;
 using native::Point;
 using native::Source;
 
-std::optional<OpenStateChecks::SystemRegisterEvent>
+std::optional<OpenStateChecks::SystemEvent>
 OpenStateChecks::SystemRegisterAccess(std::size_t site) {
   if (!UnseenInstruction(site)) return {};
   const auto& op = *graph_[site].operation;
@@ -43,7 +43,7 @@ OpenStateChecks::SystemRegisterAccess(std::size_t site) {
       !order_.Consume(site)) return {};
   MarkLocal(site, false);
   steps_[site].boundary = native::OpenStep::Boundary::kEnvironment;
-  return SystemRegisterEvent{*base_ + site * 4, word};
+  return SystemEvent{*base_ + site * 4, word};
 }
 
 namespace {
@@ -4205,6 +4205,21 @@ native::Result Render(const native::StructuredFunction& function) {
   bool service_declared = false;
   bool memory_observer = false;
   bool system_observer = false;
+  bool wait_observer = false;
+  const auto observe_site = [&](const OpenStateChecks::SystemEvent& event, bool wait) {
+    auto& declared = wait ? wait_observer : system_observer;
+    if (!declared) {
+      const string name = wait ? "wait_site" : "system_site";
+      declarations +=
+          "  const auto " + name + " = [](auto& context, u64 pc, unsigned word) {\n"
+          "    if constexpr (requires { context.observe_" + name + "(pc, word); })\n"
+          "      context.observe_" + name + "(pc, word);\n"
+          "  };\n";
+      declared = true;
+    }
+    begin_address_line(wait ? "  wait_site(env, " : "  system_site(env, ", event.pc);
+    body += ", " + Constant(event.word, 32) + ");\n";
+  };
   std::size_t guarded_resumes = 0, forwarded_tails = 0;
   bool local_reply_declared = false;
   bool vector_guard = false;
@@ -5230,16 +5245,7 @@ native::Result Render(const native::StructuredFunction& function) {
       if (open && plan.open_call_base && (o.op == Op::kSystemRead || o.op == Op::kSystemWrite)) {
         const auto event = state_checks.SystemRegisterAccess(i);
         if (!event) return Failure{point.Word(i) * 4, "unverified_system_register", artifact::Stage::kRender};
-        if (!system_observer) {
-          declarations +=
-              "  const auto system_site = [](auto& context, u64 pc, unsigned word) {\n"
-              "    if constexpr (requires { context.observe_system_site(pc, word); })\n"
-              "      context.observe_system_site(pc, word);\n"
-              "  };\n";
-          system_observer = true;
-        }
-        begin_address_line("  system_site(env, ", event->pc);
-        body += ", " + Constant(event->word, 32) + ");\n";
+        observe_site(*event, false);
       }
       emit("  " + statement + "\n");
       continue;
@@ -5471,6 +5477,11 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.Barrier() || o.SystemHint() || o.Waits()) {
+      if (open && plan.open_call_base && o.Waits()) {
+        const auto event = state_checks.Wait(i);
+        if (!event) return Failure{point.Word(i) * 4, "unverified_wait", artifact::Stage::kRender};
+        observe_site(*event, true);
+      }
       if (open && o.Barrier()) state_checks.Record(i);
       emit("  " + SystemStatement(o) + "\n");
       continue;

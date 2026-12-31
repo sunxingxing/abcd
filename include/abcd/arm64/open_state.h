@@ -733,8 +733,30 @@ class OpenStateChecks {
     steps_[site].boundary = native::OpenStep::Boundary::kLink;
     return LinkEvent{*base_ + site * 4, expected, returns};
   }
-  struct SystemRegisterEvent { std::uint64_t pc; std::uint32_t word; };
-  std::optional<SystemRegisterEvent> SystemRegisterAccess(std::size_t site);
+  struct SystemEvent { std::uint64_t pc; std::uint32_t word; };
+  std::optional<SystemEvent> SystemRegisterAccess(std::size_t site);
+
+  // The host may block or trap. Only a normal wakeup reaches the successor.
+  std::optional<SystemEvent> Wait(std::size_t site) {
+    if (!UnseenInstruction(site)) return {};
+    const auto& op = *graph_[site].operation;
+    if (op.bits != 64 || op.flags || op.immediate || op.value || op.symbolic_pc ||
+        op.left_stack || op.right_stack || op.destination_stack || op.register_target ||
+        !op.GeneralData() || op.left_view != native::RegisterView::kGeneral ||
+        op.dst != kRegisters.zero || op.left > kRegisters.zero) return {};
+    std::uint32_t expected;
+    switch (op.op) {
+      case native::Op::kWaitEvent: expected = 0xd503205fu; break;
+      case native::Op::kWaitInterrupt: expected = 0xd503207fu; break;
+      case native::Op::kWaitEventTimed: expected = 0xd5031000u | op.left; break;
+      case native::Op::kWaitInterruptTimed: expected = 0xd5031020u | op.left; break;
+      default: return {};
+    }
+    if (Word(site) != expected || !order_.Consume(site)) return {};
+    MarkLocal(site, false);
+    steps_[site].boundary = native::OpenStep::Boundary::kEnvironment;
+    return SystemEvent{*base_ + site * 4, expected};
+  }
 
   // Bind the landing policy to the physical PC. Its outcome depends on
   // the incoming branch state and the mapping on this particular visit.
