@@ -301,6 +301,38 @@ void RetainIteratorAcquisitionWithItsWrapper() {
   }
 }
 
+void OrdinaryLoopBeforeClose() {
+  using Kind = analysis::FlowEdgeKind;
+  constexpr ControlNodeId acquisition{0}, iterator{1}, branch{2}, child{3}, close{4}, finish{5};
+  constexpr LoopId ordinary{0}, native{1};
+  std::vector<ControlVertex> nodes{{{0}, 1}, {{1}, 2}, {{3}, 2}, {{5}, 2}, {{7}, 1},
+      {{8}, 0, ControlTermination::kAbrupt}};
+  nodes[acquisition.value].acquires_iterator = true;
+  nodes[close.value].completion = ControlCompletion::kAfterClose;
+  const std::vector<ControlLink> arcs{
+      {acquisition, iterator, Kind::kTaken, 0},
+      {iterator, branch, Kind::kTaken, 0}, {iterator, finish, Kind::kFallthrough, 1},
+      {branch, iterator, Kind::kTaken, 0}, {branch, child, Kind::kFallthrough, 1},
+      {child, child, Kind::kTaken, 0}, {child, close, Kind::kFallthrough, 1},
+      {close, finish, Kind::kTaken, 0}};
+  const ControlGraphView graph{ControlProjection{{}, {}, nodes, arcs}};
+  const LoopExitConstraint exhausted{iterator, iterator, Kind::kFallthrough};
+  for (bool covered : {false, true}) for (bool dominates : {false, true}) for (bool complete : {false, true}) {
+    ControlLoopLayout layout;
+    layout.loops = {{child, {}, 4, 5}, {iterator, {}, 1, dominates ? 6u : 3u}};
+    layout.owners = {{}, native, native, ordinary, {}, {}};
+    layout.iterator_entries = {{acquisition, iterator}};
+    layout.complete_iterator_exhaustions = complete;
+    if (covered) layout.iterator_body_scopes.push_back({child, iterator});
+    layout.iterator_body_scopes.push_back({close, iterator});
+    ExtendLoopExitCorridors(graph, {&acquisition, 1}, layout, {&exhausted, 1});
+    const bool nested = covered && dominates && complete;
+    test::Check((layout.loops[ordinary.value].parent == native) == nested);
+    test::Check((layout.owners[close.value] == native) == nested);
+    test::Check(!layout.owners[finish.value]);
+  }
+}
+
 void NestedIteratorExitOwnership(bool local_break) {
   using Kind = analysis::FlowEdgeKind;
   constexpr ControlNodeId outer{0}, parent{1}, select{2}, inner{3}, item{4},
@@ -1528,6 +1560,7 @@ int main(int argc, char** argv) {
   ForwardNestedIteratorExhaustion();
   ExhaustionContinuesEnclosingLoop();
   RetainIteratorAcquisitionWithItsWrapper();
+  OrdinaryLoopBeforeClose();
   NestedIteratorExitOwnership(false);
   NestedIteratorExitOwnership(true);
   TerminalBoundaries();
