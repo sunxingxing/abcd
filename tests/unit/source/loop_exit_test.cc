@@ -86,6 +86,42 @@ void ForwardProjectedIteratorExit() {
   }
 }
 
+void ProjectedIteratorAfterOrdinaryLoop() {
+  using Kind = analysis::FlowEdgeKind;
+  constexpr ControlNodeId head{0}, body{1}, left{2}, right{3}, next{4}, latch{5}, done{6};
+  const ScopedControlEntry root{head, {}};
+  std::vector<ControlVertex> nodes{
+      {{0}, 2}, {{2}, 2}, {{4}, 1}, {{5}, 1}, {{6}, 2}, {{8}, 1},
+      {{9}, 0, ControlTermination::kAbrupt}};
+  nodes[left.value].acquires_iterator = nodes[right.value].acquires_iterator = true;
+  const std::vector<ControlLink> arcs{
+      {head, body, Kind::kTaken, 0}, {head, left, Kind::kFallthrough, 1},
+      {body, head, Kind::kTaken, 0}, {body, right, Kind::kFallthrough, 1},
+      {left, next, Kind::kTaken, 0}, {right, next, Kind::kTaken, 0},
+      {next, latch, Kind::kTaken, 0}, {next, done, Kind::kFallthrough, 1},
+      {latch, next, Kind::kTaken, 0}};
+  ControlLoopLayout loops;
+  loops.loops = {{next, {}, 2, 4}, {head, {}, 0, 7}};
+  loops.owners = {LoopId{1}, LoopId{1}, {}, {}, LoopId{0}, LoopId{0}, {}};
+  loops.complete_iterator_exhaustions = true;
+  const ControlGraphView graph{ControlProjection{{}, {}, nodes, arcs}};
+  const LoopExitConstraint constraint{next, next, Kind::kFallthrough};
+  auto plan = BuildLoopControl(graph, {&root, 1}, loops, ControlFallback::kForward, {}, {&constraint, 1});
+  VerifyLoopForwardControl(graph, {&root, 1}, loops, plan, {}, {&constraint, 1});
+  test::Check(plan.forward_regions && plan.loops[0].exit == analysis::WorkBlockId{done.value} &&
+              !plan.loops[1].exit);
+  // An unproved iterator census must not authorize ordinary forwarding.
+  loops.complete_iterator_exhaustions = false;
+  bool refused = false;
+  try {
+    VerifyLoopForwardControl(graph, {&root, 1}, loops, plan, {}, {&constraint, 1});
+  } catch (ControlError error) {
+    refused = error == ControlError::kCrossEntry || error == ControlError::kLoopExits ||
+              error == ControlError::kInvalidGraph;
+  }
+  test::Check(refused);
+}
+
 void ForwardNestedIteratorExhaustion() {
   using Kind = analysis::FlowEdgeKind;
   constexpr ControlNodeId outer{2}, inner{4}, outer_exit{6}, inner_exit{7};
@@ -1488,6 +1524,7 @@ int main(int argc, char** argv) {
   PreservingContinuation();
   YieldExitOwnership();
   ForwardProjectedIteratorExit();
+  ProjectedIteratorAfterOrdinaryLoop();
   ForwardNestedIteratorExhaustion();
   ExhaustionContinuesEnclosingLoop();
   RetainIteratorAcquisitionWithItsWrapper();

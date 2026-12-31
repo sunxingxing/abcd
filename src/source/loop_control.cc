@@ -523,6 +523,18 @@ class LoopControlBuilder {
     return changed;
   }
   bool NestDominatedExitLoops(std::span<const std::uint8_t> conflicts) {
+    // In a protocol projection the original header intervals may survive
+    // after the node dominance proof was invalidated. A header still entered
+    // from outside every loop must remain accessible at its original level.
+    std::vector<bool> external;
+    if (forest_.complete_iterator_exhaustions && !constraints_.empty() && forest_.Dominance().nodes.empty()) {
+      external.resize(forest_.loops.size());
+      for (std::uint32_t e = 0; e < graph_.ArcCount(); ++e) {
+        const auto arc = graph_.Arc({e});
+        const auto header = headers_[arc.target.value];
+        if (header && !forest_.owners[arc.source.value]) external[header->value] = true;
+      }
+    }
     // An exit-only sequence may contain several natural loops separated by
     // corridors. Original dominance excludes independent entries across the
     // whole sequence before the corridor census assigns individual blocks.
@@ -545,7 +557,8 @@ class LoopControlBuilder {
       }
       if (depth) {
         const auto enclosing = scopes[depth - 1];
-        if (!Encloses(enclosing, loop) && !Encloses(loop, enclosing) &&
+        if ((external.empty() || !external[loop.value]) &&
+            !Encloses(enclosing, loop) && !Encloses(loop, enclosing) &&
             (!layout.parent || Encloses(*layout.parent, enclosing))) {
           layout.parent = enclosing;
           changed = true;
