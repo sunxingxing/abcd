@@ -7,11 +7,13 @@
 #include "abcd/analysis/semantic_validation.h"
 #include "abcd/analysis/exception_locals.h"
 
-namespace abcd::analysis { struct ValueProgram; }
+namespace abcd::analysis { struct ValueProgram; struct ValueId; }
 namespace abcd::source {
 struct MemberDefinitionSite;
 class ClosurePublication {
  public:
+  [[nodiscard]] static std::optional<analysis::InstructionId> UniqueStore(
+      const analysis::ValueProgram&, analysis::ValueId);
   [[nodiscard]] bool Initializes(const analysis::LocalAccessPlan&, analysis::InstructionId,
                                  analysis::LocalCellId) const;
  private:

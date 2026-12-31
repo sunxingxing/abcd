@@ -34,6 +34,59 @@ void SnapshotDuringConstruction() {
           ScopeError::kInitialization);
   }
 }
+void LocalArgumentBeforeInitialization() {
+  using O = abc::Opcode;
+  const auto op = [](O code) { return static_cast<std::uint8_t>(code); };
+  enum class Argument { kExternal, kClosure, kOverwritten };
+  for (auto value : {Argument::kExternal, Argument::kClosure, Argument::kOverwritten}) {
+    std::vector<std::uint8_t> bytes{op(O::kNEWLEXENV_IMM8), 2,
+        op(O::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 0, 0, 0};
+    if (value != Argument::kClosure)
+      bytes.insert(bytes.end(), {op(O::kLDA_V8), 1, op(O::kLDOBJBYNAME_IMM8_ID16), 1, 0, 0});
+    bytes.insert(bytes.end(), {op(O::kSTLEXVAR_IMM4_IMM4), 16});
+    if (value == Argument::kOverwritten)
+      bytes.insert(bytes.end(), {op(O::kLDUNDEFINED), op(O::kSTLEXVAR_IMM4_IMM4), 16});
+    bytes.insert(bytes.end(), {op(O::kLDLEXVAR_IMM4_IMM4), 16, op(O::kSTA_V8), 0,
+        op(O::kLDA_V8), 2, op(O::kCALLARG1_IMM8_V8), 3, 0,
+        op(O::kSTLEXVAR_IMM4_IMM4), 0, op(O::kRETURNUNDEFINED)});
+    const auto body = test::Body(bytes);
+    const auto method = std::get<SemanticMethod>(BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, 3));
+    const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, method, 3, 0, {}, {},
+        ClosureWrites::kLanguage, {}, CallResultValues::kLanguage));
+    const ScopeFacts scopes(method, proof);
+    const auto result = scopes.Rebase({1}, {{0}, {0}}, CaptureDomain::kLanguage);
+    if (value == Argument::kExternal) Check(std::holds_alternative<CaptureCell>(result));
+    else Check(std::get<ScopeError>(result) == ScopeError::kInitialization);
+  }
+}
+
+void CachedDefaultBeforeAllocation() {
+  using O = abc::Opcode;
+  const auto op = [](O code) { return static_cast<std::uint8_t>(code); };
+  enum class Prefix { kLiteral, kCall, kBranch, kOuterFrame };
+  for (auto prefix : {Prefix::kLiteral, Prefix::kCall, Prefix::kBranch, Prefix::kOuterFrame}) {
+    std::vector<std::uint8_t> bytes{op(O::kLDAI_IMM32), 7, 0, 0, 0, op(O::kSTA_V8), 0};
+    if (prefix == Prefix::kCall) bytes.insert(bytes.end(), {op(O::kLDA_V8), 1, op(O::kCALLARG0_IMM8), 1});
+    if (prefix == Prefix::kBranch) bytes.insert(bytes.end(), {op(O::kJMP_IMM8), 2});
+    if (prefix == Prefix::kOuterFrame) bytes.insert(bytes.end(), {op(O::kNEWLEXENV_IMM8), 1});
+    bytes.insert(bytes.end(), {op(O::kNEWLEXENV_IMM8), 1,
+        op(O::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 0, 0, 0,
+        op(O::kLDA_V8), 1, op(O::kLDOBJBYNAME_IMM8_ID16), 2, 1, 0,
+        op(O::kJEQZ_IMM8), 4, op(O::kLDA_V8), 0,
+        op(O::kSTLEXVAR_IMM4_IMM4), 0, op(O::kRETURNUNDEFINED)});
+    const auto body = test::Body(bytes);
+    const auto method = std::get<SemanticMethod>(BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, 2));
+    const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, method, 2, 0, {}, {},
+        ClosureWrites::kLanguage, {}, CallResultValues::kLanguage));
+    const ScopeFacts scopes(method, proof);
+    Check(proof.locals.capture_barriers.size() == 1);
+    const auto site = proof.locals.capture_barriers.front();
+    const auto result = scopes.Rebase(site, {{0}, {0}}, CaptureDomain::kLanguage);
+    if (prefix == Prefix::kLiteral) Check(std::holds_alternative<CaptureCell>(result));
+    else Check(std::get<ScopeError>(result) == ScopeError::kInitialization);
+  }
+}
+
 void PrivateReceiverCall() {
   using O = abc::Opcode;
   const auto op = [](O code) { return static_cast<std::uint8_t>(code); };
@@ -280,4 +333,4 @@ void Run() {
   Check(std::holds_alternative<CapturePlan>(BuildCapturePlan(scopes, {2}, creation, {&use, 1})));
 }
 }  // namespace
-int main() { Run(); PrivateReceiverCall(); PrivatePrefixCalls(); Deferred(); SnapshotDuringConstruction(); }
+int main() { Run(); LocalArgumentBeforeInitialization(); CachedDefaultBeforeAllocation(); PrivateReceiverCall(); PrivatePrefixCalls(); Deferred(); SnapshotDuringConstruction(); }
