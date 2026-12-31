@@ -7,6 +7,7 @@
 #include "default_functions.h"
 #include "cell_parameter_default.h"
 #include "family_tree.h"
+#include "commonjs_carry.h"
 #include "evaluation_aliases.h"
 #include "module_head.h"
 #include "renewed_class_depth.h"
@@ -492,6 +493,9 @@ class FamilyTrees {
     std::vector<CaptureGap> capture_gaps;
     bool incomplete = false;
     bool carrying = false;
+    const bool common_js_root = recovery_ == RecoveryMode::kCompleteOnly &&
+        family.lexical_bindings == LexicalBindingMode::kStrict &&
+        CommonJsCarryRoot(root, modules_, file_, family.members.front().function.Record());
     Reserve(trees, family.members.size());
     std::optional<ClassRootWriteInput> root_writes;
     if (external && (family.root_capture || (root && root->InitializerSite())))
@@ -595,7 +599,9 @@ class FamilyTrees {
       const auto& graph = function.Graph();
       analysis::MethodAnalysisContext method_analysis(graph);
       const bool has_carried_topology = graph.environment_renewal && graph.environment_renewal->CarriedTopology();
-      Require(!has_carried_topology || IsModuleFamilyDestination(family.destination),
+      const bool common_js_carry = i != 0 && common_js_root &&
+          function.Record() == family.members.front().function.Record();
+      Require(!has_carried_topology || IsModuleFamilyDestination(family.destination) || common_js_carry,
           FamilyTreeError::kContext);
       carrying |= has_carried_topology;
       Require(context.Identity() == function.Identity() && context.Target() == function.Method(), FamilyTreeError::kContext);
@@ -760,7 +766,7 @@ class FamilyTrees {
       if (incoming && !incoming->carried.empty()) {
         for (const auto& capture : incoming->carried) {
           if (!PhysicalCarrier(*incoming, capture)) continue;
-          Require(IsModuleFamilyDestination(family.destination), FamilyTreeError::kContext);
+          Require(IsModuleFamilyDestination(family.destination) || common_js_carry, FamilyTreeError::kContext);
           carrying = true;
           if (source_carried.empty()) {
             Reserve(source_carried, incoming->carried.size());
