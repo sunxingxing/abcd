@@ -118,9 +118,48 @@ void Snapshot(std::uint8_t scratch, std::uint8_t key) {
   reject();
   Check(!apply(7));
 }
+
+void BranchingSnapshot() {
+  // The first arm tests a dynamic value. Both paths define the scratch
+  // local before any read, including the loop's live return path.
+  const auto original = test::Body({
+      B(O::kSTA_V8), 2, B(O::kLDA_V8), 2,
+      B(O::kLDAI_IMM32), 4, 0, 0, 0, B(O::kSTA_V8), 1,
+      B(O::kJMP_IMM8), 6, B(O::kCALLARG0_IMM8), 0, B(O::kSTA_V8), 1,
+      B(O::kLDAI_IMM32), 4, 0, 0, 0, B(O::kSTRICTNOTEQ_IMM8_V8), 0, 1,
+      B(O::kJEQZ_IMM8), 5, B(O::kLDA_V8), 2, B(O::kRETURN),
+      B(O::kLDA_V8), 2, B(O::kLDA_V8), 3, B(O::kJEQZ_IMM8), 6,
+      B(O::kSTA_V8), 2, B(O::kJMP_IMM8), 231,
+      B(O::kSTA_V8), 2, B(O::kJMP_IMM8), 227});
+  auto body = original;
+  auto& code = body.instructions;
+  const abc::FrameLayout frame{.locals = 3, .registers = 6};
+  const auto apply = [&] { return source::ProjectInitialSnapshot(body, frame, code[10].offset); };
+  Check(apply());
+  for (unsigned i = 0; i < code.size(); ++i) {
+    Check(code[i].branch_target == original.instructions[i].branch_target);
+    Check(code[i].decoded.opcode == ((i == 0 || i == 1 || i == 12) ? O::kNOP : original.instructions[i].decoded.opcode));
+  }
+  const auto retain = [&] {
+    Check(apply());
+    Check(code[0].decoded.opcode == O::kSTA_V8 && code[4].branch_target == code[12].offset);
+    body = original;
+  };
+  body = original;
+  code[14].branch_target = code[10].offset;
+  retain();
+  code[15].decoded = code[10].decoded;
+  retain();
+  code[17].decoded = test::Body({B(O::kCALLRANGE_IMM8_IMM8_V8), 0, 3, 0, B(O::kRETURN)}).instructions[0].decoded;
+  retain();
+  body.tries.push_back({code[13].offset, 2, 0, 1});
+  body.handlers.push_back({{}, code[10].offset, 0});
+  retain();
+}
 }  // namespace
 
 int main() {
+  BranchingSnapshot();
   for (auto scratch : {0, 2, 3})
     for (auto key : {0, 9, 255}) Snapshot(scratch, key);
   for (auto receiver : {2, 4, 5})

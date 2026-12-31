@@ -3,6 +3,7 @@
 
 #include "frame_entry.h"
 #include "abcd/abc/control_transfer.h"
+#include "abcd/abc/register_access.h"
 #include "abcd/analysis/branch_condition.h"
 #include "abcd/analysis/lexical.h"
 #include <algorithm>
@@ -66,7 +67,75 @@ class EntryValues {
   std::optional<Constant> accumulator_;
 };
 
+bool OutsideTry(const abc::MethodBody& body, auto visited) {
+  if (body.tries.empty()) return true;
+  const auto& code = body.instructions;
+  std::vector<std::size_t> visits(code.size() + 1);
+  for (std::size_t j = 0; j < code.size(); ++j) visits[j + 1] = visits[j] + visited(j);
+  const auto before = [&](std::uint64_t pc) {
+    const auto at = std::ranges::lower_bound(code, pc, {}, [](const auto& item) { return item.offset.value; });
+    return visits[at - code.begin()];
+  };
+  for (const auto& region : body.tries)
+    if (before(region.offset.value) != before(std::uint64_t{region.offset.value} + region.length)) return false;
+  return true;
+}
+
+// Before the first proved arm we follow only the evaluated path. From
+// there on, consider every successor up to the next definite store. This
+// permits retaining the original loop header even when the first arm
+// branches back into the middle of another arm.
+bool DeadBranchingSnapshot(const abc::MethodBody& body, std::uint64_t frame,
+                           const std::vector<bool>& seen, std::size_t prefix, std::size_t arm) {
+  using Op = abc::Opcode;
+  using Transfer = abc::ControlTransfer;
+  const auto& code = body.instructions;
+  const auto slot = code[arm].decoded.operands[0].raw_bits;
+  if (code.front().decoded.opcode != Op::kSTA_V8 || code.front().decoded.operands[0].raw_bits != slot)
+    return false;
+  const auto touches = [&](const abc::DecodedInstruction& op) {
+    auto access = abc::GetRegisterAccesses(op, frame);
+    const auto* regs = std::get_if<abc::RegisterAccesses>(&access);
+    if (!regs) return true;
+    for (unsigned j = 0; j < regs->count; ++j) {
+      const auto& window = regs->windows[j];
+      if (slot >= window.first.value && slot - window.first.value < window.count) return true;
+    }
+    return false;
+  };
+  for (std::size_t i = 1; i < code.size(); ++i)
+    if ((i < prefix || seen[i]) && touches(code[i].decoded)) return false;
+
+  std::vector<bool> visited(code.size());
+  std::vector<std::size_t> pending{arm + 1};
+  bool branched = false;
+  while (!pending.empty()) {
+    const auto i = pending.back();
+    pending.pop_back();
+    if (i >= code.size()) return false;
+    if (visited[i]) continue;
+    visited[i] = true;
+    const auto& site = code[i];
+    const auto& op = site.decoded;
+    if (op.opcode == Op::kSTA_V8 && op.operands[0].raw_bits == slot) continue;
+    if (touches(op)) return false;
+    const auto transfer = abc::GetControlTransfer(op.opcode);
+    if (!transfer || *transfer == Transfer::kSuspend) return false;
+    if (*transfer == Transfer::kBranch || *transfer == Transfer::kJump) {
+      if (!site.branch_target) return false;
+      const auto target = std::ranges::lower_bound(code, *site.branch_target, {}, &abc::BodyInstruction::offset);
+      if (target == code.end() || target->offset != *site.branch_target) return false;
+      pending.push_back(target - code.begin());
+      branched |= *transfer == Transfer::kBranch;
+    }
+    if (*transfer == Transfer::kBranch || *transfer == Transfer::kFallthrough) pending.push_back(i + 1);
+  }
+  // No exception edge may observe the discarded entry value.
+  return branched && OutsideTry(body, [&](std::size_t i) { return visited[i]; });
+}
+
 struct FirstDispatch {
+  bool discard_entry = false;
   std::optional<std::size_t> jump, arm;
 };
 std::optional<InitialFrameEntry> TraceEntry(
@@ -120,17 +189,9 @@ std::optional<InitialFrameEntry> TraceEntry(
     if (snapshot && dispatch && dispatch->arm == i && code[i].decoded.opcode == abc::Opcode::kLDA_V8) allocation = i;
     if (i == allocation) {
       if (!branched) return {};
-      if (!body.tries.empty()) {
-        std::vector<std::size_t> visits(code.size() + 1);
-        for (std::size_t j = 0; j < code.size(); ++j)
-          visits[j + 1] = visits[j] + (j <= *preheader || seen[j] || j == i);
-        const auto before = [&](std::uint64_t pc) {
-          const auto at = std::ranges::lower_bound(code, pc, {}, [](const auto& item) { return item.offset.value; });
-          return visits[at - code.begin()];
-        };
-        for (const auto& region : body.tries)
-          if (before(region.offset.value) != before(std::uint64_t{region.offset.value} + region.length)) return {};
-      }
+      if (!OutsideTry(body, [&](std::size_t j) { return j <= *preheader || seen[j] || j == i; })) return {};
+      if (snapshot && dispatch)
+        dispatch->discard_entry = DeadBranchingSnapshot(body, frame, seen, *preheader, i);
       return InitialFrameEntry{*preheader, i};
     }
     seen[i] = true;
@@ -203,15 +264,20 @@ bool SelectFirstArm(abc::MethodBody& body, const abc::FrameLayout& frame,
   const bool discard = code[kill].decoded.opcode == abc::Opcode::kLDA_V8 &&
       replaces_accumulator(next_effect(kill + 1));
   if (reload && (!discard || kill != *reload)) return false;
-  auto& jump = code[*dispatch.jump];
-  const auto width = jump.decoded.operands[0].width_bits;
-  if (width != 8 && width != 16 && width != 32) return false;
-  const auto delta = std::int64_t{target.value} - jump.offset.value;
-  const auto bound = std::int64_t{1} << (width - 1);
-  if (delta < -bound || delta >= bound) return false;
-  jump.branch_target = target;
-  jump.decoded.branch_delta = delta;
-  jump.decoded.operands[0].raw_bits = static_cast<std::uint64_t>(delta) & ((std::uint64_t{1} << width) - 1);
+  if (dispatch.discard_entry) {
+    auto& entry = code.front().decoded;
+    entry = {.opcode = abc::Opcode::kNOP, .size = entry.size};
+  } else {
+    auto& jump = code[*dispatch.jump];
+    const auto width = jump.decoded.operands[0].width_bits;
+    if (width != 8 && width != 16 && width != 32) return false;
+    const auto delta = std::int64_t{target.value} - jump.offset.value;
+    const auto bound = std::int64_t{1} << (width - 1);
+    if (delta < -bound || delta >= bound) return false;
+    jump.branch_target = target;
+    jump.decoded.branch_delta = delta;
+    jump.decoded.operands[0].raw_bits = static_cast<std::uint64_t>(delta) & ((std::uint64_t{1} << width) - 1);
+  }
   if (discard) {
     auto& dead = code[kill].decoded;
     dead = {.opcode = abc::Opcode::kNOP, .size = dead.size};
@@ -221,8 +287,8 @@ bool SelectFirstArm(abc::MethodBody& body, const abc::FrameLayout& frame,
 
 }  // namespace
 
-// The reported reload may belong to a later arm. Only bypass the proved
-// first comparisons and discard two overwritten reads of the same local.
+// The reported reload may belong to a later arm. Discard two overwritten
+// reads and either discard the dead entry store or bypass pure comparisons.
 bool ProjectInitialSnapshot(abc::MethodBody& body, const abc::FrameLayout& frame, abc::CodeOffset pc) {
   FirstDispatch dispatch;
   const auto path = TraceEntry(body, frame.locals, frame.registers, &dispatch, true);

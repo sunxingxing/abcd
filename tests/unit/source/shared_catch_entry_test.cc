@@ -48,6 +48,22 @@ void CheckSplit() {
   Check(!source::SplitSharedCatchEntries(body));
 }
 
+void CheckIgnoredException() {
+  using O = abc::Opcode;
+  constexpr auto op = [](O value) { return static_cast<std::uint8_t>(value); };
+  for (auto overwrite : {O::kLDTRUE, O::kLDUNDEFINED, O::kLDFALSE}) {
+    auto body = test::Body({
+        op(O::kLDTRUE), op(O::kSTA_V8), 0, op(O::kJMP_IMM8), 6,
+        op(O::kLDA_V8), 0, op(overwrite), op(O::kRETURN),
+        op(O::kTRYLDGLOBALBYNAME_IMM8_ID16), 0, 0, 0, op(O::kJNEZ_IMM8), 248, op(O::kRETURN)});
+    body.tries.push_back({{9}, 4, 0, 1});
+    body.handlers.push_back({{}, {7}, 0});
+    Check(source::SplitSharedCatchEntries(body));
+    Check(body.instructions[4].decoded.opcode == overwrite &&
+          body.instructions.back().branch_target == abc::CodeOffset{7});
+    Check(std::holds_alternative<ExceptionRegions>(Layout(body)));
+  }
+}
 void Reject(auto change) {
   auto body = Shared();
   change(body);
@@ -62,6 +78,8 @@ void Reject(auto change) {
 
 int main() {
   CheckSplit();
+  CheckIgnoredException();
+  Reject([](auto& b) { b.instructions[4].decoded = b.instructions[5].decoded; });
   Reject([](auto& b) { b.handlers[0].type = abcd::abc::CatchTypeIndex{0}; });
   Reject([](auto& b) { b.handlers[0].length = 2; });
   Reject([](auto& b) { b.handlers[0].offset = {16}; });
