@@ -1244,7 +1244,11 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
       const bool observed = caller && !local &&
           (edge.contains("candidate_group") || edge.contains("forwarded_group"));
       const bool named_import = external && link_symbol->contains("name");
-      if (state.empty() && !uses.Registers() && !observed && !named_import) continue;
+      // The image entry can have a name without supplying a callable
+      // implementation. Keep the transfer and all of its operands opaque.
+      const bool named_entry = !local && !external && edge.contains("entry_symbol") &&
+                               edge.at("implementation") == "preemptible";
+      if (state.empty() && !uses.Registers() && !observed && !named_import && !named_entry) continue;
       if (!cursor && !bind) header(true);
       if (observed || !declarations.empty()) {
         if (site.statement < cursor || site.statement > site.position ||
@@ -1274,9 +1278,13 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
               << " requested from "
               << version->at("dependency").dump(-1, ' ', true, Json::error_handler_t::replace);
         }
-        out << " (runtime implementation unknown)";
+      } else if (named_entry) {
+        out << " // preemptible entry "
+            << edge.at("entry_symbol").dump(-1, ' ', true, Json::error_handler_t::replace);
       }
-      if (!state.empty()) out << (named_import ? "; " : " // ") << "pre-transfer state only: " << state;
+      const bool named = named_import || named_entry;
+      if (named) out << " (runtime implementation unknown)";
+      if (!state.empty()) out << (named ? "; " : " // ") << "pre-transfer state only: " << state;
       bool first = true;
       for (const auto* group : {&uses.local, &uses.forwarded, &uses.derived}) {
         if (!group->mask) continue;

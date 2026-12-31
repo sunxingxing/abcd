@@ -4858,9 +4858,10 @@ native::Result Render(const native::StructuredFunction& function) {
         body += ", s, site=+";
         append_number(offset);
         body += ");";
-        // Imports need an annotation even without visible definitions.
+        // A named first hop can be annotated even without visible inputs.
         // Later callers can still supply callback evidence for a register.
-        if (call->imported || call->function || call->target_register || origins.output.size() != first_input)
+        if (call->imported || (call->preemptible && !call->symbol.empty()) ||
+            call->function || call->target_register || origins.output.size() != first_input)
           origins.positions.push_back({
               offset, position, body.size(),
               static_cast<std::size_t>(call - plan.reading_calls.data()),

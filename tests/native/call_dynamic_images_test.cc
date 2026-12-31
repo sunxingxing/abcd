@@ -869,10 +869,52 @@ void DynamicImages(const Tools& tools, bool register_call) {
   const auto reading = [](const string& out, const Json& row) {
     return Read(std::filesystem::path(out) / row.at("reading").at("path").get<string>());
   };
+  // Isolate the register call from the separate register jump and data
+  // island in the discovery fixture above.
+  string public_body;
+  if (register_call) {
+    floating_guest::Assemble("via", floating_guest::Function("route",
+        "str x30,[sp,#-16]!\nadr x9,inner\nblr x9\nldr x30,[sp],#16\nret") +
+        floating_guest::Function("inner", "ret"));
+    RunChecked({"aarch64-linux-gnu-ld", "-shared", "-Bsymbolic", "via.o", "-o", "via"});
+    const auto via = Export(tools, "via", "via-out", 3);
+    const auto& edge = via.at(0).at("call_summary").at("calls").at(0);
+    Require(edge.at("target_register") == 9 && !edge.contains("function") &&
+            edge.at("implementation") == "preemptible", edge.dump());
+    public_body = reading("via-out", via.at(0));
+    Require(public_body.find("normal_return_of(s.x9,") != string::npos, public_body);
+  } else {
+    public_body = reading("public-out", results.at(0));
+    Require(public_body.find("normal_return_of(image_address(") != string::npos, public_body);
+  }
+  Require(public_body.find("preemptible entry \"inner\" (runtime implementation unknown)") !=
+              string::npos && public_body.find("declared import") == string::npos &&
+              public_body.find("normal_return_of(") != string::npos, public_body);
+  if (!register_call) {
+    floating_guest::Assemble("handoff", floating_guest::Function("start", "b destination") +
+                                        floating_guest::Function("destination", "ret"));
+    RunChecked({"aarch64-linux-gnu-ld", "-shared", "-Bsymbolic", "handoff.o", "-o", "handoff"});
+    Image linked{Read("handoff"), false};
+    linked.RemoveSections();
+    const auto strings = linked.Offset(linked.Get(linked.TagValues(true).at(DT_STRTAB)));
+    const auto pos = linked.bytes.find("destination", strings);
+    Require(pos != string::npos, "missing dynamic name");
+    linked.bytes.replace(pos, 11, "ab\"cd\nefghi");
+    Write("escaped", linked.bytes);
+    const auto rows = Export(tools, "escaped", "escaped-out", 3);
+    const auto& jump = rows.at(0).at("call_summary").at("calls").at(0);
+    const auto tail = reading("escaped-out", rows.at(0));
+    Require(jump.at("tail") == true && !jump.contains("function") &&
+            jump.at("implementation") == "preemptible" &&
+            tail.find("tail_transfer(") != string::npos &&
+            tail.find(R"(preemptible entry "ab\"cd\nefghi")") != string::npos &&
+            tail.find("cd\nefghi") == string::npos, tail);
+  }
   const string declaration = "declared import \"imported\" (runtime implementation unknown)";
   const auto body = reading("mixed-out", entries.at("importer"));
   Require(imported.at("link_symbol").at("name") == "imported" &&
           !imported.contains("entry_symbol") && body.find(declaration) != string::npos &&
+          body.find("preemptible entry") == string::npos &&
           body.find("normal_return_of(image_address(") != string::npos, body);
   Image damaged{Read("mixed"), false};
   const auto entry_offset = damaged.Offset(imported.at("target_va").get<uint64_t>());
