@@ -17,6 +17,7 @@
 #include "abcd/analysis/environment_frames.h"
 #include "abcd/analysis/exception_captures.h"
 #include "object_buffer.h"
+#include "record_array.h"
 #include "abcd/analysis/exception_locals.h"
 #include "abcd/analysis/exception_modules.h"
 #include "caller_exit.h"
@@ -476,7 +477,7 @@ std::optional<PhasedCaptureGap> FindModuleFrameReadGap(const analysis::FramedVal
   return ModuleFrameReadGap(framed, *paths, entry_frames);
 }
 
-// CloneObjectLiteral binds an environment to buffered methods. Only the
+// Buffered methods capture an environment. Only the
 // checked data-only format excludes captures. Keep allocation effects and
 // exception edges intact in both physical and projected frame replay.
 bool PreservesFrameSelection(const analysis::FramedValueInput& framed,
@@ -487,6 +488,19 @@ bool PreservesFrameSelection(const analysis::FramedValueInput& framed,
   // Both replays still check all subsequent reads, writes and captures.
   if (*observer == analysis::EnvironmentFrameObserver::kAwait ||
       *observer == analysis::EnvironmentFrameObserver::kYield) return true;
+  if (*observer == analysis::EnvironmentFrameObserver::kCreateArray) {
+    const auto& instruction = framed.flow.instructions[framed.flow.nodes[site.phase.value].instruction.value];
+    const auto* array = std::get_if<analysis::BufferedArrayCreation>(&instruction.operation);
+    if (!array) return false;
+    const auto decoded = ReadBufferedArray(constants.file, constants.header, constants.index, constants.method, *array);
+    if (const auto* error = std::get_if<BufferedArrayError>(&decoded); error && *error == BufferedArrayError::kResourceLimit)
+      throw Error::kResourceLimit;
+    if (const auto* error = std::get_if<abc::MetadataError>(&decoded); error && *error == abc::MetadataError::kResourceLimit)
+      throw Error::kResourceLimit;
+    if (const auto* error = std::get_if<abc::LiteralFailure>(&decoded); error && error->kind == abc::LiteralError::kResourceLimit)
+      throw Error::kResourceLimit;
+    return std::holds_alternative<BufferedArray>(decoded);
+  }
   if (*observer != analysis::EnvironmentFrameObserver::kCreateObject) return false;
   const auto& instruction = framed.flow.instructions[framed.flow.nodes[site.phase.value].instruction.value];
   const auto* object = std::get_if<analysis::BufferedObjectCreation>(&instruction.operation);
