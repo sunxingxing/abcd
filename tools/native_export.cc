@@ -1974,6 +1974,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           const auto id = "function_" + std::to_string(entries.size());
           Json row = {{"id", id}, {"symbol", f.name}, {"size", f.code.size()}};
           if (!f.aliases.empty()) row["aliases"] = f.aliases;
+          for (const auto& symbol : f.versioned_symbols) {
+            Json entry = {{"index", symbol.index}, {"name", symbol.name},
+                          {"non_default", symbol.non_default}, {"weak", symbol.weak}};
+            if (symbol.version) entry["version"] = *symbol.version;
+            row["versioned_symbols"].push_back(std::move(entry));
+          }
           if (f.evidence == artifact::Evidence::kFrameRange)
             row["evidence"] = "frame_range";
           else if (f.evidence == artifact::Evidence::kEntry)

@@ -178,6 +178,15 @@ struct ExceptionTable {
     return {cleanup ? kCleanup : kPropagate, 0, cleanup ? landing : 0};
   }
 };
+// Keep the exact dynamic name even when several aliases share one body.
+struct VersionedSymbol {
+  std::uint64_t index;
+  std::string_view name;
+  // A non-default symbol can have no named version.
+  std::optional<std::string_view> version;
+  bool non_default;
+  bool weak;
+};
 struct Function {
   Address start;
   Evidence evidence;
@@ -195,6 +204,7 @@ struct Function {
   bool resume_candidate = false;
   // Other function symbols at this exact location, excluding the primary name.
   std::vector<std::string_view> aliases{};
+  std::vector<VersionedSymbol> versioned_symbols{};
 };
 enum class SymbolKind { kUnknown, kFunction, kData, kThreadLocal };
 struct RequiredVersion {

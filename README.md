@@ -44,6 +44,8 @@
 
 默认保护平台寄存器 X18。若已确认目标程序及其调用边界允许把 X18 用作易失临时寄存器，可指定 `--target-profile arm64+x18-scratch`。该后缀放在指令扩展之后，例如 `linux-arm64+cssc+x18-scratch`。显式配置需列出所需的指令扩展。单凭 Linux 或 ELF 标记无法确定 X18 的用途。
 
+反编译清单中的 `entries[].versioned_symbols` 列出函数关联的动态符号序号、名称、版本、非默认标志和弱绑定。同址别名共享正文，版本仍逐一记录。非默认符号也可能没有版本名。版本表核对失败时，清单通过 `module.diagnostics.incomplete_versions` 标记缺口。
+
 `arm64+sve` 可恢复 `CNTB/CNTH/CNTW/CNTD` 与 `RDVL` 标量查询、以通用寄存器为目的的 `ADDVL/ADDPL`、标量 `INCB/H/W/D` 和 `DECB/H/W/D`。非流式谓词操作包括初始化、`PTEST`、基础 `CNTP`、布尔逻辑和 `ZIP/UZP/TRN` 排列。生成代码依赖目标执行上下文提供经检查的 SVE 向量长度；谓词使用独立的 P 寄存器。动态写 SP、未列出的 SVE 指令和 SME 流式模式不在上述范围内。
 
 ELF 导出要求新目录。`manifest.json` 区分已恢复和拒绝的函数；不保证还原原始类型和源码。未支持的变体调用约定不按普通 AAPCS64 恢复。ABC 专用的 `--shard`、`--entities`、`--workers`、`--performance-summary` 等选项不能用于 ELF。覆盖边界和测试要求见[多制品规格](docs/design/native-artifacts.md)与[统一入口和版本验证](docs/design/unified-frontend-phi.md)。

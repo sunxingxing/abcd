@@ -124,6 +124,7 @@ struct Symbol {
   artifact::Evidence evidence = artifact::Evidence::kDefinedFunction;
   bool conflict = false;
   std::vector<std::string_view> aliases{};
+  std::vector<artifact::VersionedSymbol> versions{};
 };
 struct Parser {
   Reader r;
@@ -320,6 +321,8 @@ struct Parser {
     kTlsDescriptorGot = 0x6ffffef7,
     kRelativeCount = 0x6ffffff9,
     kVersionSymbols = 0x6ffffff0,
+    kVersionDefinitions = 0x6ffffffc,
+    kVersionDefinitionCount = 0x6ffffffd,
     kVersionNeeds = 0x6ffffffe,
     kVersionNeedCount = 0x6fffffff,
     kFlags1 = 0x6ffffffb
@@ -432,6 +435,14 @@ struct Parser {
   // Only publish names after checking that the loader selected these bytes.
   // The symbol records are collected during the existing symbol walk.
   artifact::ModuleInfo module{};
+  // Map nodes remain stable through version validation, before range pruning.
+  struct DynamicFunction {
+    Symbol* owner;
+    U64 index;
+    std::string_view name;
+    bool weak;
+  };
+  std::vector<DynamicFunction> dynamic_functions{};
   std::set<U64> detached_symbols;
   // A linked relocation section may describe several data regions. Only
   // the exact loader table can discharge an out-of-section target.
@@ -500,19 +511,18 @@ struct Parser {
            FileOffset(strings.addr, strings.size) == strings.file;
   }
 
-  // Optional GNU version declarations. A malformed list must not leave
-  // earlier imports annotated or change the loader's write proof.
-  bool ImportVersions(const std::map<U64, U64>& tags, U64 symbol_count) {
-    if (!tags.contains(kVersionNeeds) && !tags.contains(kVersionNeedCount)) return true;
+  // Validate both directions of the shared GNU version index before
+  // publishing any names. This has no bearing on relocation or binding.
+  bool SymbolVersions(const std::map<U64, U64>& tags, U64 symbol_count) {
+    if (!tags.contains(kVersionNeeds) && !tags.contains(kVersionNeedCount) &&
+        !tags.contains(kVersionDefinitions) && !tags.contains(kVersionDefinitionCount) &&
+        !tags.contains(kVersionSymbols)) return true;
     if (module.incomplete || !tags.contains(kVersionSymbols) ||
-        !tags.contains(kVersionNeeds) || !tags.contains(kVersionNeedCount) ||
         !tags.contains(kStrings) || !tags.contains(kStringSize)) return false;
-    const auto versym = tags.at(kVersionSymbols), needs = tags.at(kVersionNeeds);
-    const auto count = tags.at(kVersionNeedCount), length = tags.at(kStringSize);
+    const auto versym = tags.at(kVersionSymbols), length = tags.at(kStringSize);
     const auto strings = FileOffset(tags.at(kStrings), length);
-    if (!strings || !count || !length || r.Get(*strings + length - 1, 1) ||
-        versym % 2 || needs % 4) return false;
-    const Section *indices = nullptr, *requirements = nullptr;
+    if (!strings || !length || r.Get(*strings + length - 1, 1) || versym % 2) return false;
+    const Section *indices = nullptr, *requirements = nullptr, *provided = nullptr;
     for (const auto& section : sections) {
       if (section.type == 0x6fffffff) {  // SHT_GNU_versym
         if (indices) return false;
@@ -520,75 +530,139 @@ struct Parser {
       } else if (section.type == 0x6ffffffe) {  // SHT_GNU_verneed
         if (requirements) return false;
         requirements = &section;
+      } else if (section.type == 0x6ffffffd) {  // SHT_GNU_verdef
+        if (provided) return false;
+        provided = &section;
       }
     }
     if (!sections.empty()) {
-      if (!indices || !requirements || indices->link >= sections.size() ||
-          indices->addr != versym || indices->stride != 2 ||
-          requirements->addr != needs || requirements->info != count ||
-          FileOffset(needs, requirements->size) != requirements->file) return false;
+      if (!indices || indices->link >= sections.size() ||
+          indices->addr != versym || indices->stride != 2) return false;
       const auto& symbols = sections[indices->link];
-      if (symbols.type != 11 || requirements->link != symbols.link) return false;
+      if (symbols.type != 11) return false;
       symbol_count = symbols.size / 24;
     }
     if (!symbol_count) return false;
     const auto table = FileOffset(versym, symbol_count * 2);
     if (!table || (indices && (indices->size != symbol_count * 2 ||
                               indices->file != *table))) return false;
-    const auto start = FileOffset(needs, 16);
-    if (!start) return false;
-    const auto& [base, segment] = *std::prev(loads.upper_bound(needs));
-    U64 available = requirements ? requirements->size : segment.filesz - (needs - base);
-    for (auto tag : {kVersionSymbols, kSymbols, kStrings, kHash, kGnuHash,
-                     kRela, kJumpRel, kAndroidRela, kRelr, kAuthRelr}) {
-      if (tags.contains(tag) && tags.at(tag) >= needs)
-        available = std::min(available, tags.at(tag) - needs);
-    }
-    if (versym < needs && needs - versym < symbol_count * 2) return false;
     auto valid_name = [&](U32 offset) {
       return offset && offset < length && r.Get(*strings + offset, 1);
     };
     struct Requirement { U32 name, file; bool weak; };
-    std::map<U32, Requirement> by_index;
-    constexpr U32 mask = 0x7fff;  // The high bit is not part of the version index.
-    U64 cursor = 0;
-    for (U64 i = 0; i < count; ++i) {
-      if (!Contains(available, cursor, 16)) return false;
-      const auto p = *start + cursor;
-      const auto entries = r.Get(p + 2, 2);
-      const auto file = r.Word(p + 4), first = r.Word(p + 8), next = r.Word(p + 12);
-      if (r.Get(p, 2) != 1 || !entries || !valid_name(file) ||
-          first < 16 || first % 4 || next % 4 || (next == 0) != (i + 1 == count) ||
-          next > available - cursor) return false;
-      const U64 limit = next ? next : available - cursor;
-      U64 aux = first;
-      for (U64 j = 0; j < entries; ++j) {
-        if (!Contains(limit, aux, 16)) return false;
-        const auto a = p + aux;
-        const auto flags = r.Get(a + 4, 2);
-        const auto index = static_cast<U32>(r.Get(a + 6, 2)) & mask;
-        const auto name = r.Word(a + 8), step = r.Word(a + 12);
-        if (index < 2 || !valid_name(name) || (flags & ~U64{2}) ||
-            (step == 0) != (j + 1 == entries) || (step && (step < 16 || step % 4)) ||
-            !by_index.emplace(index, Requirement{name, file, bool(flags & 2)}).second)
-          return false;
-        aux += step;
+    std::map<U32, Requirement> imports;
+    std::map<U32, std::string_view> exports;
+    const auto* names = reinterpret_cast<const char*>(r.bytes.data() + *strings);
+    constexpr U32 mask = 0x7fff;
+    // Verdef and Verneed both use forward relative links. The first
+    // Verdaux names its definition, later entries name parent versions.
+    auto read_list = [&](Tag address, Tag count_tag, const Section* section) {
+      if (!tags.contains(address)) return !section && !tags.contains(count_tag);
+      if (!tags.contains(count_tag)) return false;
+      const bool defining = address == kVersionDefinitions;
+      const U64 header = defining ? 20 : 16;
+      const U64 member = defining ? 8 : 16;
+      const auto at = tags.at(address), count = tags.at(count_tag);
+      const auto start = FileOffset(at, header);
+      if (!start || !count || at % 4 || (versym < at && at - versym < symbol_count * 2))
+        return false;
+      if (indices && (!section || section->addr != at || section->info != count ||
+                      section->link != sections[indices->link].link ||
+                      FileOffset(at, section->size) != section->file)) return false;
+      const auto& [base, segment] = *std::prev(loads.upper_bound(at));
+      U64 available = section ? section->size : segment.filesz - (at - base);
+      for (auto tag : {kVersionSymbols, kVersionDefinitions, kVersionNeeds, kSymbols,
+                       kStrings, kHash, kGnuHash, kRela, kJumpRel, kAndroidRela, kRelr, kAuthRelr}) {
+        if (tag != address && tags.contains(tag) && tags.at(tag) >= at)
+          available = std::min(available, tags.at(tag) - at);
       }
-      cursor += next;
-    }
-    auto index_of = [&](const auto& symbol) {
-      return static_cast<U32>(r.Get(*table + 2 * symbol.index, 2)) & mask;
+      // Definition headers and their name chains need not be interleaved.
+      // A repeated auxiliary start may reuse a previously validated suffix
+      // only with the same remaining count. Headers never share storage.
+      struct Occupant { U64 end, remaining; };
+      std::map<U64, Occupant> occupied;
+      auto claim = [&](U64 offset, U64 size, U64 remaining, bool& reused) {
+        const auto next = occupied.lower_bound(offset);
+        if (next != occupied.end() && next->first == offset) {
+          reused = remaining && remaining == next->second.remaining;
+          return reused;
+        }
+        if ((next != occupied.end() && offset + size > next->first) ||
+            (next != occupied.begin() && std::prev(next)->second.end > offset)) return false;
+        occupied.emplace_hint(next, offset, Occupant{offset + size, remaining});
+        return true;
+      };
+      U64 cursor = 0;
+      for (U64 i = 0; i < count; ++i) {
+        if (!Contains(available, cursor, header)) return false;
+        bool reused = false;
+        if (defining && !claim(cursor, header, 0, reused)) return false;
+        const auto p = *start + cursor;
+        const auto entries = r.Get(p + (defining ? 6 : 2), 2);
+        const auto first = r.Word(p + header - 8), next = r.Word(p + header - 4);
+        if (r.Get(p, 2) != 1 || !entries || first < header || first % 4 || next % 4 ||
+            (next == 0) != (i + 1 == count) || next > available - cursor) return false;
+        const U64 limit = !defining && next ? next : available - cursor;
+        const auto file = defining ? 0 : r.Word(p + 4);
+        if (!defining && !valid_name(file)) return false;
+        U64 aux = first;
+        for (U64 j = 0; j < entries; ++j) {
+          if (!Contains(limit, aux, member) ||
+              (defining && !claim(cursor + aux, member, entries - j, reused))) return false;
+          const auto a = p + aux;
+          const auto name = r.Word(a + member - 8), step = r.Word(a + member - 4);
+          if (!valid_name(name) || (step == 0) != (j + 1 == entries) ||
+              (step && (step < member || step % 4))) return false;
+          if (!defining) {
+            const auto flags = r.Get(a + 4, 2);
+            const auto index = static_cast<U32>(r.Get(a + 6, 2)) & mask;
+            if (index < 2 || (flags & ~U64{2}) || exports.contains(index) ||
+                !imports.emplace(index, Requirement{name, file, bool(flags & 2)}).second)
+              return false;
+          } else if (!j) {
+            const auto flags = r.Get(p + 2, 2);
+            const auto index = static_cast<U32>(r.Get(p + 4, 2));
+            if (!index || index > mask || (flags & ~U64{3}) ||
+                (index == 1) != bool(flags & 1) || !exports.emplace(index, names + name).second)
+              return false;
+          }
+          if (reused) break;
+          aux += step;
+        }
+        cursor += next;
+      }
+      return true;
+    };
+    if (!read_list(kVersionDefinitions, kVersionDefinitionCount, provided) ||
+        !read_list(kVersionNeeds, kVersionNeedCount, requirements)) return false;
+    auto version = [&](const auto& symbol) {
+      return static_cast<U32>(r.Get(*table + 2 * symbol.index, 2));
     };
     for (const auto& symbol : module.undefined_symbols) {
-      const auto id = index_of(symbol);
-      if (id > 1 && !by_index.contains(id)) return false;
+      const auto id = version(symbol) & mask;
+      if (id > 1 && !imports.contains(id)) return false;
     }
-    const auto* names = reinterpret_cast<const char*>(r.bytes.data() + *strings);
+    for (const auto& symbol : dynamic_functions) {
+      const auto id = version(symbol) & mask;
+      if (id > 1 && !exports.contains(id)) return false;
+    }
     for (auto& symbol : module.undefined_symbols) {
-      const auto id = index_of(symbol);
+      const auto id = version(symbol) & mask;
       if (id < 2) continue;
-      const auto& item = by_index.at(id);
+      const auto& item = imports.at(id);
       symbol.version = artifact::RequiredVersion{names + item.name, names + item.file, item.weak};
+    }
+    for (const auto& symbol : dynamic_functions) {
+      const auto raw = version(symbol), id = raw & mask;
+      if (id > 1) {
+        symbol.owner->versions.push_back({symbol.index, symbol.name, exports.at(id),
+                                          bool(raw & 0x8000), symbol.weak});
+      } else if (raw == 0x8001) {
+        // The hidden bit also applies to VER_NDX_GLOBAL. The base
+        // definition at index one describes the file, never this name.
+        symbol.owner->versions.push_back({symbol.index, symbol.name, std::nullopt,
+                                          true, symbol.weak});
+      }
     }
     return true;
   }
@@ -710,10 +784,10 @@ struct Parser {
         case 29:
         case 32:
         case 33:
-        case 0x6ffffffc:
-        case 0x6ffffffd:
           break;
         case kVersionSymbols:
+        case kVersionDefinitions:
+        case kVersionDefinitionCount:
         case kVersionNeeds:
         case kVersionNeedCount:
           if (!tags.emplace(tag, value).second) module.incomplete_versions = true;
@@ -748,7 +822,8 @@ struct Parser {
     module.incomplete |= duplicate_name;
     ModuleNames(tags, needed, duplicate_name ? std::nullopt : soname);
     if (!module.incomplete_versions)
-      module.incomplete_versions = !ImportVersions(tags, symbol_count);
+      module.incomplete_versions = !SymbolVersions(tags, symbol_count);
+    dynamic_functions.clear();
     out.module.emplace(std::move(module));
     if (!supported) return false;
     if (android_tags && standard_tags) return false;
@@ -1216,6 +1291,9 @@ struct Parser {
                                (r.Get(p + 5, 1) & 3) == 0;
       auto [it, inserted] = definitions.emplace(
           key, Symbol{index, value - base, length, name, preemptible});
+      const auto binding = info >> 4;
+      if (dynamic && dynamic_header && (binding == 1 || binding == 2) && !name.empty())
+        dynamic_functions.push_back({&it->second, off / 24, name, binding == 2});
       if (inserted) continue;
       auto& symbol = it->second;
       // A size-less alias supplies binding evidence, never a range. Keep
@@ -1727,6 +1805,7 @@ struct Parser {
       if (Relative()) address = artifact::SectionOffset{sym.section, start};
       artifact::Function f{address, sym.evidence, sym.name, {}, {}};
       f.preemptible = sym.preemptible;
+      f.versioned_symbols = std::move(sym.versions);
       if (!sym.aliases.empty()) {
         f.aliases = std::move(sym.aliases);
         std::erase(f.aliases, f.name);
@@ -1953,6 +2032,7 @@ std::variant<Object, Error> Parse(artifact::Bytes bytes) {
         rejected.name = body.name;
         rejected.evidence = body.evidence;
         rejected.aliases = std::move(body.aliases);
+        rejected.versioned_symbols = std::move(body.versioned_symbols);
         rejected.preemptible = body.preemptible;
         rejected.refusal = body.refusal.empty() ? "dynamic_binding_unverified" : body.refusal;
       }

@@ -12,6 +12,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -371,7 +372,7 @@ void SectionlessImports(const Tools& tools, bool big) {
   check("-restored", false);
 }
 
-void VersionedImports(const Tools& tools, bool big) {
+void VersionedSymbols(const Tools& tools, bool big) {
   const string stem = big ? "versions-be" : "versions-le";
   const string dependency = "example.abi";
   auto assemble = [&](const string& name, const string& body) {
@@ -385,8 +386,145 @@ void VersionedImports(const Tools& tools, bool big) {
   Write(stem + ".map", "FIRST {}; SECOND {} FIRST;\n");
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-soname", dependency,
               "--version-script", stem + ".map", stem + "-provider.o", "-o", stem + ".so"});
+  Image provider{Read(stem + ".so"), big};
+  const auto declarations = provider.TagValues(true);
+  const auto base_def = provider.Offset(provider.Get(declarations.at(DT_VERDEF)));
+  const auto first_def = base_def + provider.Get(base_def + 16, 4);
+  const auto last_def = first_def + provider.Get(first_def + 16, 4);
+  const auto last_aux = last_def + provider.Get(last_def + 12, 4);
+  Require(provider.Get(last_def + 6, 2) == 2, "missing parent version");
+  for (bool bare : {false, true}) {
+    auto base = provider;
+    if (bare) base.RemoveSections();
+    auto check = [&](const string& label, const Image& input, bool valid) {
+      const auto path = stem + (bare ? "-defs-bare-" : "-defs-") + label;
+      Write(path, input.bytes);
+      const auto rows = Export(tools, path, path + "-out", 0);
+      const auto manifest = Json::parse(Read(path + "-out/manifest.json"));
+      const auto& module = manifest.at("module");
+      Require(rows.size() == 2 && module.value("diagnostics", Json::object())
+                  .value("incomplete_versions", false) == !valid, manifest.dump());
+      for (const auto& row : rows) {
+        Require(row.contains("source") && row.contains("versioned_symbols") == valid, row.dump());
+        if (!valid) continue;
+        const auto& names = row.at("versioned_symbols");
+        Require(names.size() == 1, row.dump());
+        const auto& symbol = names.at(0);
+        const bool earlier = row.at("va") == rows.at(0).at("va");
+        Require(symbol.at("name") == "shared_value" && symbol.at("index") > 0 &&
+                symbol.at("version") == (earlier ? "FIRST" : "SECOND") &&
+                symbol.at("non_default") == earlier && !symbol.at("weak").get<bool>(), row.dump());
+      }
+    };
+    check("original", base, true);
+    // A hidden global version index denotes a non-default name with
+    // no named version. It must never inherit the file's base name.
+    const auto indices = base.Offset(base.Get(declarations.at(DT_VERSYM)));
+    const auto symbols = base.Offset(base.Get(declarations.at(DT_SYMTAB)));
+    const auto original_rows = Json::parse(Read(stem + (bare ? "-defs-bare-" : "-defs-") +
+                                                "original-out/manifest.json"));
+    const auto ordinal = original_rows.at("entries").at(0).at("versioned_symbols").at(0)
+                             .at("index").get<uint64_t>();
+    Require((base.Get(symbols + 24 * ordinal + 4, 1) & 15) == STT_FUNC, "function symbol");
+    auto unnamed = base;
+    unnamed.Set(indices + ordinal * 2, 0x8001, 2);
+    const auto unnamed_path = stem + (bare ? "-bare-unnamed" : "-unnamed");
+    Write(unnamed_path, unnamed.bytes);
+    const auto unnamed_rows = Export(tools, unnamed_path, unnamed_path + "-out", 0);
+    const auto& special = unnamed_rows.at(0).at("versioned_symbols").at(0);
+    Require(special.at("non_default") == true && special.at("name") == "shared_value" &&
+            !special.contains("version") && special.at("index") == ordinal, special.dump());
+    unnamed.Set(indices + ordinal * 2, 0x7fff, 2);
+    check("unknown-index", unnamed, false);
+    // Two definition headers may point at the same complete name chain.
+    // Reuse the first public version's name for the base declaration.
+    auto shared = base;
+    const auto shared_aux = first_def + base.Get(first_def + 12, 4);
+    shared.Set(base_def + 12, shared_aux - base_def, 4);
+    shared.Set(base_def + 8, base.Get(first_def + 8, 4), 4);
+    check("shared", shared, true);
+    shared.Set(base_def + 6, 2, 2);
+    check("inconsistent", shared, false);
+    shared = base;
+    shared.Set(base_def + 12, first_def - base_def, 4);
+    check("header-alias", shared, false);
+    shared.Set(base_def + 12, shared_aux - base_def - 4, 4);
+    check("partial-alias", shared, false);
+    auto broken = base;
+    broken.Set(last_def + 4, base.Get(first_def + 4, 2), 2);
+    check("duplicate", broken, false);
+    broken = base;
+    broken.Set(last_aux + 4, 0, 4);
+    check("parent", broken, false);
+    broken = base;
+    broken.Set(last_aux, base.Get(declarations.at(DT_STRSZ)), 4);
+    check("name", broken, false);
+    broken = base;
+    broken.Set(first_def + 16, 20, 4);
+    check("cross", broken, false);
+    broken = base;
+    broken.Set(declarations.at(DT_VERDEFNUM), UINT64_MAX);
+    check("count", broken, false);
+    check("again", base, true);
+  }
+  if (!big) {
+    for (unsigned count : {200u, 201u, 400u, 800u}) {
+      const auto path = stem + "-group-" + std::to_string(count);
+      string code = floating_guest::Function("original", "ret");
+      for (unsigned i = 0; i < count; ++i) {
+        const auto id = std::to_string(i);
+        code += ".weak alias" + id + "\n.set alias" + id + ",original\n.symver alias" +
+                id + ",export" + id + (i % 2 ? "@FIRST\n" : "@@SECOND\n");
+      }
+      assemble(path, code);
+      RunChecked({"aarch64-linux-gnu-ld", "-shared", "--version-script", stem + ".map",
+                  path + ".o", "-o", path});
+      const auto rows = Export(tools, path, path + "-out", 0);
+      Require(rows.size() == 1, "aliases split a body");
+      const auto& group = rows.at(0).at("versioned_symbols");
+      Require(group.size() == count, "lost versioned aliases");
+      std::vector<bool> seen(count);
+      uint64_t previous = 0;
+      for (const auto& symbol : group) {
+        const auto name = symbol.at("name").get<string>();
+        const auto ordinal = std::stoul(name.substr(6));
+        Require(ordinal < count && !seen[ordinal] && name.starts_with("export") &&
+                symbol.at("weak") == true && symbol.at("index") > previous &&
+                symbol.at("version") == (ordinal % 2 ? "FIRST" : "SECOND") &&
+                symbol.at("non_default") == bool(ordinal % 2), symbol.dump());
+        seen[ordinal] = true;
+        previous = symbol.at("index").get<uint64_t>();
+      }
+    }
+  }
   assemble(stem, ".symver previous,shared_value@FIRST\n" +
                  floating_guest::Function("entry", "bl previous\nb shared_value"));
+  Write(stem + "-client.map", "PUBLIC { global: entry; };\n");
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "--hash-style=both",
+              "--version-script", stem + "-client.map", stem + ".o", stem + ".so", "-o", stem + "-both"});
+  Image mixed{Read(stem + "-both"), big};
+  const auto mixed_tags = mixed.TagValues(true);
+  const auto definitions = mixed.Offset(mixed.Get(mixed_tags.at(DT_VERDEF)));
+  const auto definition = definitions + mixed.Get(definitions + 16, 4);
+  const auto requirements = mixed.Offset(mixed.Get(mixed_tags.at(DT_VERNEED)));
+  const auto requirement = requirements + mixed.Get(requirements + 8, 4);
+  for (bool bare : {false, true}) {
+    for (bool collision : {false, true}) {
+      auto image = mixed;
+      if (bare) image.RemoveSections();
+      if (collision) image.Set(requirement + 6, image.Get(definition + 4, 2), 2);
+      const auto path = stem + (bare ? "-mixed-bare" : "-mixed") + (collision ? "-collision" : "-ok");
+      Write(path, image.bytes);
+      const auto rows = Export(tools, path, path + "-out", 3);
+      const auto& entry = rows.at(0);
+      Require(entry.at("refused") == "unresolved_call_target" &&
+              entry.contains("versioned_symbols") == !collision, entry.dump());
+      if (!collision)
+        Require(entry.at("versioned_symbols").at(0).at("version") == "PUBLIC", entry.dump());
+      for (const auto& call : entry.at("call_summary").at("calls"))
+        Require(call.at("link_symbol").contains("required_version") == !collision, call.dump());
+    }
+  }
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "--hash-style=both",
               stem + ".o", stem + ".so", "-o", stem});
   Image original{Read(stem), big};
@@ -975,7 +1113,7 @@ int main(int argc, char** argv) try {
   for (bool big : {false, true}) {
     SectionlessImports(tools, big);
     EntryMemoryJumps(tools, big);
-    VersionedImports(tools, big);
+    VersionedSymbols(tools, big);
     PackedImages(tools, big);
     IndexedJumps(tools, big);
   }
