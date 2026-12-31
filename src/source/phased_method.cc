@@ -1340,6 +1340,23 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                           terminal_scope_exit = false;
                         } else reads.reset();
                       }
+                      if (!candidate && !reads && failure.frame_binding_refusal && partial_closure && module_scope) {
+                        // A close-only view may miss an ordinary throw to the
+                        // same handler. Do not redirect any read or store when
+                        // the alternate physical cell has no slot.
+                        std::optional<FrameBindingRefusal> refusal;
+                        std::optional<PhasedCaptureGap> gap;
+                        FrameReadArrivals alternative;
+                        auto ordinary = SelectFrameReads(framed, constants, join->phase, alternative,
+                            refusal, &gap, entry_frames, nullptr);
+                        if (ordinary && gap && MeasuredClosureSlotGap(*gap, context.Target(), entry_frames.coverage)) {
+                          candidate = std::move(ordinary);
+                          reads.emplace(std::move(alternative));
+                          failure.capture_gap = std::move(gap);
+                          failure.frame_binding_refusal.reset();
+                          terminal_scope_exit = false;
+                        }
+                      }
                       // A closure may retain the same verified ordinary
                       // binding view as a class member when the physical
                       // alternatives are traced to iterator close or a

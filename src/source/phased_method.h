@@ -8,6 +8,17 @@
 
 namespace abcd::source {
 struct PrefixCaptureBinding;
+// A failed close-only projection can admit the ordinary frame for a
+// closure only as a measured slot-range approximation. A depth conflict
+// alone is insufficient, as is capacity evidence for another invocation.
+inline bool MeasuredClosureSlotGap(const PhasedCaptureGap& gap, abc::EntityOffset method,
+                                   analysis::EntryFrameCoverage coverage) {
+  const auto& evidence = gap.slot_range;
+  return coverage == analysis::EntryFrameCoverage::kModuleChain &&
+      gap.kind == PhasedCaptureGapKind::kSlotRange && evidence &&
+      evidence->creator == method && evidence->pc == gap.pc &&
+      evidence->slot.value == gap.address.slot.value && evidence->slot.value >= evidence->slots;
+}
 // Immutable owner for original phase analyses and their working control/value
 // products. Views are assembled on demand: moving this owner never leaves
 // references into moved stack objects. Same-file selection/body is a caller

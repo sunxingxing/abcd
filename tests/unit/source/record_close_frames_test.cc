@@ -8,6 +8,7 @@
 #include "../../../src/source/recovery_flow.h"
 #include "../../../src/source/original_flow.h"
 #include "../../../src/source/phased_body.h"
+#include "../../../src/source/phased_method.h"
 #include "../../../src/source/tree_flow.h"
 #include "abcd/source/exception_region_failure.h"
 #include "analysis/ssa_fixture.h"
@@ -18,6 +19,27 @@ using namespace abcd::source;
 using test::Check;
 
 namespace {
+void MeasuredClosureGap() {
+  constexpr auto module = analysis::EntryFrameCoverage::kModuleChain;
+  constexpr abc::EntityOffset method{31};
+  PhasedCaptureGap gap{{12}, {9}, {{0}, {3}}};
+  Check(!MeasuredClosureSlotGap(gap, method, module));
+  gap.slot_range = FrameSlotRangeEvidence{gap.pc, method, {4}, {3}, 3};
+  Check(MeasuredClosureSlotGap(gap, method, module));
+  Check(!MeasuredClosureSlotGap(gap, {32}, module));
+  Check(!MeasuredClosureSlotGap(gap, method, analysis::EntryFrameCoverage::kKnownPrefix));
+  gap.slot_range->slots = 4;
+  Check(!MeasuredClosureSlotGap(gap, method, module));
+  gap.slot_range->slots = 3;
+  gap.slot_range->slot = {4};
+  Check(!MeasuredClosureSlotGap(gap, method, module));
+  gap.slot_range->slot = {3};
+  gap.slot_range->pc = {15};
+  Check(!MeasuredClosureSlotGap(gap, method, module));
+  gap.slot_range->pc = gap.pc;
+  gap.kind = PhasedCaptureGapKind::kFrameSelection;
+  Check(!MeasuredClosureSlotGap(gap, method, module));
+}
 void TerminalEntryFrames() {
   using analysis::EntryFrameCoverage;
   ConditionalFrameBinding binding{};
@@ -639,6 +661,7 @@ void RetainFailedFrameRefinement() {
 }  // namespace
 
 int main() {
+  MeasuredClosureGap();
   RetainFailedFrameRefinement();
   {
     FunctionTree tree{};
