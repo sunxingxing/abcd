@@ -313,6 +313,7 @@ class TreeBuilder {
       tree_.approximate_async_prelude = exceptions_->approximate_async_prelude;
       tree_.approximate_rest_close = exceptions_->approximate_rest_close;
       tree_.approximate_resume = exceptions_->approximate_resume;
+      tree_.assumed_parent_reads.assign(exceptions_->assumed_parent_reads.begin(), exceptions_->assumed_parent_reads.end());
     }
     Require(evaluation_.derived_protocol.has_value() ==
                 (constants_.derived_protocol != nullptr),

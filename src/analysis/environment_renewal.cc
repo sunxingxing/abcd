@@ -12,6 +12,7 @@
 #include <bit>
 #include <limits>
 #include <numeric>
+#include <set>
 #include <stdexcept>
 #include <tuple>
 
@@ -461,6 +462,44 @@ struct Builder {
     if (*depth[n] == 0) return CapturedDepth{0};
     return *token_family[out.current[n]->value];
   }
+  // Keep the original slot failure. A same-family read of the identical
+  // property on a known parent slot is evidence for a conditional source
+  // interpretation only. Never expose it as a lexical binding.
+  std::vector<abc::CodeOffset> ParentReceiverCandidates(const EnvironmentIndex& env) const {
+    using Index = std::tuple<EnvironmentId, std::uint16_t, abc::PoolIndex>;
+    std::set<Index> witnessed;
+    std::vector<std::pair<Index, abc::CodeOffset>> gaps;
+    for (std::uint32_t n = 0; n < f.nodes.size(); ++n) {
+      if (!depth[n] || *depth[n] < 2 || f.nodes[n].phase != ExceptionPhase::kBefore) continue;
+      const auto* load = std::get_if<LexicalLoad>(&Op(n));
+      if (!load || load->address.depth.value > 1) continue;
+      const auto index = f.nodes[n].instruction.value;
+      if (index + 1 >= f.instructions.size()) continue;
+      const auto* read = std::get_if<NamedRead>(&f.instructions[index + 1].operation);
+      if (!read || read->lookup != PropertyLookup::kObject || read->receiver) continue;
+      const auto next = befores[index + 1];
+      if (next.value >= f.nodes.size() || !depth[next.value]) continue;
+      const auto value = values.Write(commits[index]);
+      const auto inputs = values.Reads(next);
+      if (!value || inputs.size() != 1 || inputs.front().value != *value) continue;
+      const auto family = Ref(n);
+      const auto* child = std::get_if<EnvironmentId>(&family);
+      if (!child || load->address.slot.value < out.definitions[child->value].allocation.slots) continue;
+      const auto parent = env.Resolve(family, {{1}, load->address.slot});
+      const auto* slot = std::get_if<LexicalBinding>(&parent);
+      if (!slot || !std::holds_alternative<EnvironmentId>(slot->environment)) continue;
+      const Index key{*child, load->address.slot.value, read->name};
+      if (load->address.depth.value == 1) witnessed.insert(key);
+      else gaps.emplace_back(key, Pc(n));
+    }
+    std::vector<abc::CodeOffset> sites;
+    for (const auto& [key, pc] : gaps) {
+      if (!witnessed.contains(key)) return {};
+      sites.push_back(pc);
+    }
+    std::ranges::sort(sites);
+    return sites;
+  }
   void Bindings() {
     bindings.resize(f.nodes.size());
     auto index = EnvironmentIndex::Build(out.definitions);
@@ -476,7 +515,15 @@ struct Builder {
         if (!address) continue;
         const auto result = env->Resolve(Ref(n), *address);
         const auto* b = std::get_if<LexicalBinding>(&result);
-        Need(b != nullptr, Error::kSlotMap, Pc(n));
+        if (!b) {
+          EnvironmentRenewalFailure failure{Error::kSlotMap, Pc(n)};
+          if (std::get<EnvironmentError>(result) == EnvironmentError::kSlotRange &&
+              address->depth.value == 0 && std::holds_alternative<LexicalLoad>(Op(n))) {
+            auto sites = ParentReceiverCandidates(*env);
+            if (std::ranges::binary_search(sites, failure.pc)) failure.parent_receivers = std::move(sites);
+          }
+          throw failure;
+        }
         bindings[n] = *b;
       }
   }

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "abcd/analysis/environment_renewal.h"
+#include "../../support/analysis/ssa_fixture.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -1003,8 +1004,34 @@ void CheckObservableCarry(const std::filesystem::path& path,
   }
   Check(matches == 1);
 }
+void CheckParentReceiverEvidence() {
+  using Op = abc::Opcode;
+  const auto b = [](Op op) { return static_cast<std::uint8_t>(op); };
+  for (const auto key : {3u, 7u}) {
+    for (const auto access : {Op::kLDLEXVAR_IMM4_IMM4, Op::kSTLEXVAR_IMM4_IMM4}) {
+      const auto body = test::Body({
+          b(Op::kNEWLEXENV_IMM8), 2, b(Op::kLDA_V8), 1, b(Op::kSTLEXVAR_IMM4_IMM4), 0x10,
+          b(Op::kNEWLEXENV_IMM8), 1, b(Op::kLDUNDEFINED), b(Op::kSTLEXVAR_IMM4_IMM4), 0,
+          b(Op::kLDA_V8), 0, b(Op::kJEQZ_IMM8), 27,
+          b(Op::kLDLEXVAR_IMM4_IMM4), 0x11, b(Op::kLDOBJBYNAME_IMM8_ID16), 1, 3, 0,
+          b(access), 0x10, b(Op::kLDOBJBYNAME_IMM8_ID16), 2, static_cast<std::uint8_t>(key), 0,
+          b(Op::kLDLEXVAR_IMM4_IMM4), 0, b(Op::kSTA_V8), 2, b(Op::kPOPLEXENV),
+          b(Op::kNEWLEXENV_IMM8), 1, b(Op::kLDA_V8), 2, b(Op::kSTLEXVAR_IMM4_IMM4), 0,
+          b(Op::kJMP_IMM8), 229, b(Op::kPOPLEXENV), b(Op::kPOPLEXENV), b(Op::kRETURNUNDEFINED)});
+      const auto flow = Take<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1206, 3));
+      const auto ssa = Take<ExceptionSsa>(ExceptionSsa::Build(flow, 3));
+      const auto failure = Take<EnvironmentRenewalFailure>(
+          ProveEnvironmentRenewal(flow, ssa, EnvironmentRenewalResources::kExcluded));
+      Check(failure.kind == EnvironmentRenewalError::kSlotMap && failure.pc.value == 21);
+      if (access == Op::kLDLEXVAR_IMM4_IMM4 && key == 3)
+        Check(failure.parent_receivers == std::vector<abc::CodeOffset>{{21}});
+      else Check(failure.parent_receivers.empty());
+    }
+  }
+}
 }  // namespace
 int main(int argc, char** argv) {
+  CheckParentReceiverEvidence();
   const auto path = argc > 1 ? argv[1] : ABCD_ENVIRONMENT_RENEWAL_FIXTURE;
   auto file =
       Take<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));

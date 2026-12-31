@@ -52,6 +52,7 @@ struct FilePhasedFunction::Storage {
   bool ark_async_generator_return = false;
   bool approximate_async_prelude = false;
   bool approximate_resume = false;
+  std::vector<abc::CodeOffset> assumed_parent_reads;
   bool approximate_rest_close = false;
   struct CaptureGap {
     PhasedCaptureGap site;
@@ -101,6 +102,7 @@ ExceptionTreeInput FilePhasedFunction::TreeInput() const {
   input.ark_async_generator_return = storage_->ark_async_generator_return;
   input.approximate_async_prelude = storage_->approximate_async_prelude;
   input.approximate_resume = storage_->approximate_resume;
+  input.assumed_parent_reads = storage_->assumed_parent_reads;
   input.approximate_rest_close = storage_->approximate_rest_close;
   return input;
 }
@@ -301,6 +303,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     bool ark_async_generator_return = false;
     bool approximate_async_prelude = false;
     bool approximate_resume = false;
+    std::vector<abc::CodeOffset> assumed_parent_reads;
     const auto* class_method = context.ClassContext();
     if (private_class && class_method && class_method->Constructor()) {
       const auto* initializer = private_class->ConstructorInitializer(method.offset);
@@ -530,6 +533,42 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       return analyzed;
     };
     auto analyzed = build_phases(true, true);
+    // A malformed receiver is not evidence that any other operand changed
+    // scope. Retry only those reads witnessed in the same environment family.
+    // The original failure and working body survive every unsuccessful retry.
+    if (const auto* failed = std::get_if<PhasedFlowFailure>(&analyzed);
+        failed && failed->renewal && !failed->renewal->parent_receivers.empty() &&
+        failed->renewal->kind == analysis::EnvironmentRenewalError::kSlotMap &&
+        failed->working_pc == failed->renewal->pc && !concurrent_projection &&
+        !context.IsModuleEntry() && identity.contract == SourceContract::kLanguageSourceV10) {
+      auto trial = body;
+      std::vector<abc::CodeOffset> origins;
+      const auto& sites = failed->renewal->parent_receivers;
+      for (const auto pc : sites) {
+        auto it = std::ranges::lower_bound(trial.instructions, pc, {}, &abc::BodyInstruction::offset);
+        if (it == trial.instructions.end() || it->offset != pc) break;
+        using Op = abc::Opcode;
+        auto& instruction = it->decoded;
+        if ((instruction.opcode != Op::kLDLEXVAR_IMM4_IMM4 && instruction.opcode != Op::kLDLEXVAR_IMM8_IMM8 &&
+             instruction.opcode != Op::kWIDE_LDLEXVAR_PREF_IMM16_IMM16) || instruction.operands[0].raw_bits) break;
+        const auto index = static_cast<std::size_t>(it - trial.instructions.begin());
+        if (!source_pcs.empty() && index >= source_pcs.size()) break;
+        origins.push_back(source_pcs.empty() ? pc : source_pcs[index]);
+        instruction.operands[0].raw_bits = 1;
+      }
+      if (origins.size() == sites.size()) {
+        const auto allocations = lexical_allocations;
+        std::swap(body, trial);
+        auto retry = build_phases(true, true);
+        if (std::holds_alternative<PhasedBody>(retry)) {
+          assumed_parent_reads = std::move(origins);
+          analyzed = std::move(retry);
+        } else {
+          std::swap(body, trial);
+          lexical_allocations = allocations;
+        }
+      }
+    }
     std::optional<Storage::CaptureGap> capture_gap;
     if (auto* failure = std::get_if<PhasedFlowFailure>(&analyzed); failure && failure->capture_gap) {
       const auto cut = *failure->capture_gap;
@@ -826,6 +865,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     storage->ark_async_generator_return = ark_async_generator_return;
     storage->approximate_async_prelude = approximate_async_prelude;
     storage->approximate_resume = approximate_resume;
+    storage->assumed_parent_reads = std::move(assumed_parent_reads);
     storage->approximate_rest_close = approximate_rest_close;
     if (storage->parameter_defaults) {
       const auto& original = storage->parameter_defaults->Original().Graph();
