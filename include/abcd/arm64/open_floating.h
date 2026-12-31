@@ -53,6 +53,20 @@ inline bool ScalarFloatingStep(const native::Operation& op) {
   }
 }
 
+// The pair and reduction encodings share the operation selector, but
+// only a two-element reduction supports addition.
+inline constexpr std::optional<unsigned> FloatingGroupSelector(native::Op operation) {
+  using enum native::Op;
+  switch (operation) {
+    case kFloatMaxNumber: return 0u;
+    case kFloatMinNumber: return 0x800000u;
+    case kFloatMax: return 0x3000u;
+    case kFloatMin: return 0x803000u;
+    case kFloatAdd: return 0x1000u;
+    default: return {};
+  }
+}
+
 // U, size[1] and the low three opcode bits select the same operation
 // across the FP16 and FP32/64 three-same encoding spaces.
 inline constexpr std::optional<unsigned> FloatingBinarySelector(native::Op operation, bool scalar) {
@@ -66,24 +80,23 @@ inline constexpr std::optional<unsigned> FloatingBinarySelector(native::Op opera
   }
   if (scalar) return {};
   switch (operation) {
-    case kFloatMaxNumber: return 0u;
-    case kFloatMinNumber: return 0x800000u;
-    case kFloatMax: return 0x3000u;
-    case kFloatMin: return 0x803000u;
     case kFloatMultiply: return 0x20001800u;
     case kFloatDivide: return 0x20003800u;
-    case kFloatAdd: return 0x1000u;
     case kFloatSubtract: return 0x801000u;
-    default: return {};
+    default: return FloatingGroupSelector(operation);
   }
 }
 
 inline bool PackedFloatingBinary(const native::Operation& op) {
+  const auto bits = op.element_bits;
+  if (bits != 16 && bits != 32 && bits != 64) return false;
+  if (op.lane_pattern == native::LanePattern::kPairs ||
+      op.lane_pattern == native::LanePattern::kTreeReduction)
+    return !op.indexed_right && op.bits > bits && FloatingGroupSelector(op.op).has_value();
   if (op.lane_pattern != native::LanePattern::kIndependent) return false;
   if (op.indexed_right)
     return op.op == native::Op::kFloatMultiply && (op.element_bits == 32 || op.element_bits == 64);
-  return (op.element_bits == 16 || op.element_bits == 32 || op.element_bits == 64) &&
-         FloatingBinarySelector(op.op, op.bits == op.element_bits).has_value();
+  return FloatingBinarySelector(op.op, op.bits == bits).has_value();
 }
 
 inline bool PackedPrecisionChange(const native::Operation& op) {
@@ -204,8 +217,19 @@ inline bool MatchesPackedFloatingBinary(std::uint32_t word, const native::Operat
   if (!PackedFloatingBinary(op) ||
       op.immediate || op.flags || op.input_element_bits || op.left_extension.width ||
       op.right_extension.width || op.data_view != kVectorFull || op.left_view != kVectorFull ||
-      op.dst != (word & 31) || op.left != ((word >> 5) & 31) ||
-      op.right != ((word >> 16) & 31)) return false;
+      op.dst != (word & 31) || op.left != ((word >> 5) & 31)) return false;
+  if (op.lane_pattern == native::LanePattern::kTreeReduction) {
+    // Bits describes the source, not the scalar write. Bits 20:16
+    // belong to the opcode and cannot name another input.
+    const bool pair = op.bits == 2u * op.element_bits;
+    const bool across = (op.bits == 64 || op.bits == 128) && op.bits >= 4u * op.element_bits;
+    if (op.right || (!pair && (!across || op.op == native::Op::kFloatAdd))) return false;
+    const unsigned form = pair ? 0x5e30c800u : op.bits == 128 ? 0x4e30c800u : 0x0e30c800u;
+    const unsigned precision = op.element_bits == 16 ? 0u :
+                               op.element_bits == 32 ? 0x20000000u : 0x20400000u;
+    return word == (form | precision | *FloatingGroupSelector(op.op) | (op.left << 5) | op.dst);
+  }
+  if (op.right != ((word >> 16) & 31)) return false;
   const unsigned width = (word & (1u << 30)) ? 128 : 64;
   if (!op.indexed_right) {
     const bool scalar = op.bits == op.element_bits;
@@ -213,7 +237,10 @@ inline bool MatchesPackedFloatingBinary(std::uint32_t word, const native::Operat
     const unsigned form = scalar ? 0x5e000000u : width == 128 ? 0x4e000000u : 0x0e000000u;
     const unsigned precision = op.element_bits == 16 ? 0x400400u :
                                op.element_bits == 64 ? 0x60c400u : 0x20c400u;
-    return word == (form | precision | *FloatingBinarySelector(op.op, scalar) |
+    const unsigned selector = op.lane_pattern == native::LanePattern::kPairs
+                                  ? 0x20000000u | *FloatingGroupSelector(op.op)
+                                  : *FloatingBinarySelector(op.op, scalar);
+    return word == (form | precision | selector |
                     (op.right << 16) | (op.left << 5) | op.dst);
   }
   if (op.bits != width) return false;

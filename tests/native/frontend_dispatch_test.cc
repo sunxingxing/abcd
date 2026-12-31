@@ -547,24 +547,27 @@ void FloatingEvents(const string& cli, const string& compiler, const string& inc
                                             "fmla v17.4s,v17.4s,v17.s[1]\nfmls v18.2d,v5.2d,v5.2d\n"
                                             "fabd v19.4s,v19.4s,v0.4s\nfmulx d20,d5,d5\n"
                                             "frecps s21,s0,s0\nfrsqrts v22.2d,v5.2d,v5.2d\n"
-                                            "fminnm v23.2s,v0.2s,v17.2s\nret") +
-                              Function("partial", "fmadd d5,d2,d7,d3\nfmls v0.4s,v1.4s,v2.s[3]\nblr x4"));
+                                            "fminnm v23.2s,v0.2s,v17.2s\nfaddp v24.4s,v0.4s,v24.4s\n"
+                                            "faddp d25,v8.2d\nfmaxv s26,v26.4s\n"
+                                            "fminnmp v27.2s,v24.2s,v0.2s\nret") +
+                              Function("partial", "fmadd d5,d2,d7,d3\nfmls v0.4s,v1.4s,v2.s[3]\n"
+                                                  "faddp s3,v0.2s\nblr x4"));
   RunChecked({"aarch64-linux-gnu-ld", "-shared", "float_events.o", "-o", "float_events.so"});
   const auto entries = Export(cli, "float_events.so", "float-out", 3);
   const auto& partial = entries.at(1);
   const auto& prefix = partial.at("semantic_verification").at("range_prefix");
   Require(partial.at("refused") == "fallthrough_outside" && !partial.contains("source") &&
-          !partial.contains("open_adapter") && prefix.at("resume_offset") == 12 &&
-          !prefix.at("global_dispatch").get<bool>() && prefix.at("vector_access_sites") == 2 &&
-          prefix.at("floating_sites") == 2 && prefix.at("packed_floating_sites") == 1 &&
+          !partial.contains("open_adapter") && prefix.at("resume_offset") == 16 &&
+          !prefix.at("global_dispatch").get<bool>() && prefix.at("vector_access_sites") == 3 &&
+          prefix.at("floating_sites") == 3 && prefix.at("packed_floating_sites") == 2 &&
           std::ranges::count(prefix.at("requires"), "same_terminal_fp_trap_at_vector_access_pc") == 1 &&
           std::ranges::count(prefix.at("requires"), "same_low_to_high_fp_lane_traps_before_vector_commit") == 1,
           partial.dump());
   const auto& row = entries.at(0);
   const auto& boundary = row.at("semantic_verification").at("call_boundary");
-  Require(boundary.at("local_exits").at("floating_sites") == 25 &&
-          boundary.at("local_exits").at("packed_floating_sites") == 12 &&
-          boundary.at("local_exits").at("vector_access_sites") == 25 &&
+  Require(boundary.at("local_exits").at("floating_sites") == 29 &&
+          boundary.at("local_exits").at("packed_floating_sites") == 16 &&
+          boundary.at("local_exits").at("vector_access_sites") == 29 &&
           std::ranges::count(boundary.at("terminal_fault_relation").at("requires"),
                              "same_low_to_high_fp_lane_traps_before_vector_commit") == 1 &&
           std::ranges::count(boundary.at("terminal_fault_relation").at("requires"),
@@ -574,7 +577,7 @@ void FloatingEvents(const string& cli, const string& compiler, const string& inc
         "constexpr u64 base = 0x200000000ull + " + row.at("va").dump() + "ull;\n" + R"(
 struct State {
   u64 x0=0, x3=77, x30=0;
-  std::array<u64,2> vectors[24]{};
+  std::array<u64,2> vectors[28]{};
   unsigned fpcr=0, fpsr=0;
   bool n=true, z=false, c=false, v=true;
   void fp_trap(unsigned bit) { throw bit; }
@@ -596,6 +599,9 @@ struct Env {
     s.vectors[18]={0x3ff0000000000000ull,0x4000000000000000ull};
     s.vectors[19]={0x3f80000040400000ull,mode==8 ? 0x7f80000100000000ull : 0};
     s.vectors[20][1]=s.vectors[21][1]=s.vectors[23][1]=17;
+    s.vectors[24]={0x400000003f800000ull,mode==9 ? 0x7f80000140400000ull : 0x4080000040400000ull};
+    s.vectors[26]={0x400000003f800000ull,mode==10 ? 0x7f80000140a00000ull : 0x4080000040a00000ull};
+    s.vectors[25][1]=s.vectors[27][1]=19;
     s.vectors[0]={0x400000003f800000ull,mode==6 ? 0x7f80000140400000ull : 0x4080000040400000ull};
     s.vectors[4]={11,12};
     s.vectors[5][0]=mode==1 ? 0 : 0x4000000000000000ull;
@@ -620,7 +626,7 @@ void run(State& s, Env& env) {
 )" + body + R"(
 }
 int main() {
-  for (unsigned mode=0; mode<9; ++mode) {
+  for (unsigned mode=0; mode<11; ++mode) {
     State s;
     Env env{mode};
     try {
@@ -629,7 +635,11 @@ int main() {
       if (s.vectors[8][0]!=0x4022000000000000ull || s.vectors[8][1]!=0x4039000000000000ull) return 11;
       for (unsigned v : {9u,10u})
         if (s.vectors[v][0]!=~0ull || s.vectors[v][1]!=~0ull) return 12;
-      if (!env.returned || env.sites!=25 || s.fpsr!=0x8000010 || s.vectors[4][1]) return 1;
+      if (!env.returned || env.sites!=29 || s.fpsr!=0x8000010 || s.vectors[4][1]) return 1;
+      if (s.vectors[24][0]!=0x4160000040c00000ull || s.vectors[24][1]!=0x40e0000040400000ull ||
+          s.vectors[25][0]!=0x4041000000000000ull || s.vectors[25][1] ||
+          s.vectors[26][0]!=0x40a00000 || s.vectors[26][1] ||
+          s.vectors[27][0]!=0x4000000040c00000ull || s.vectors[27][1]) return 18;
       if (s.vectors[19][0]!=0x404000003f800000ull || s.vectors[19][1]!=s.vectors[0][1] ||
           s.vectors[20][0]!=0x4010000000000000ull || s.vectors[20][1] ||
           s.vectors[21][0]!=0xc0000000 || s.vectors[21][1] ||
@@ -646,6 +656,13 @@ int main() {
       if (s.vectors[3][0]!=s.vectors[mode ? 5 : 4][0] || s.vectors[3][1]) return 8;
     } catch (unsigned bit) {
       constexpr unsigned expected[]{0,2,1,16,0,64,1}, sites[]{0,8,9,12,0,8,1};
+      if (mode==9 || mode==10) {
+        const unsigned dst=mode==9 ? 24 : 26;
+        if (bit!=1 || env.returned || env.sites!=dst+2 || s.vectors[dst][0]!=0x400000003f800000ull ||
+            s.vectors[dst][1]!=(mode==9 ? 0x7f80000140400000ull : 0x7f80000140a00000ull) ||
+            s.vectors[dst+1][1]!=19) return 19;
+        continue;
+      }
       if (mode==8) {
         if (bit!=1 || env.returned || env.sites!=21 || s.vectors[19][0]!=0x3f80000040400000ull ||
             s.vectors[19][1]!=0x7f80000100000000ull || s.vectors[20][1]!=17) return 17;

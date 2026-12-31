@@ -2177,6 +2177,29 @@ void TestOpenOperandEvidence() {
     }
   }
   const auto half_compare = *arm64::SelectDecoder("arm64+fp16");
+  // Pairwise outputs concatenate two inputs. Reductions have just one
+  // source and a scalar result, even for a full 128-bit input.
+  for (unsigned selector : {0u, 0x800000u, 0x3000u, 0x803000u, 0x1000u}) {
+    const auto check_group = [&](unsigned base, native::LanePattern pattern) {
+      const auto word = base | selector;
+      auto op = std::get<native::Operation>(half_compare(word, 0));
+      CHECK(op.lane_pattern == pattern && arm64::FloatingStep(op) && MatchesStateStep(word, op));
+      for (unsigned bit = 0; bit < 32; ++bit)
+        CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+      op.indexed_right = true;
+      CHECK(!MatchesStateStep(word, op));
+      op.indexed_right = false;
+      op.lane_pattern = native::LanePattern::kIndependent;
+      CHECK(!MatchesStateStep(word, op));
+    };
+    for (unsigned base : {0x2e420420u, 0x6e420420u, 0x2e22c420u, 0x6e22c420u, 0x6e62c420u})
+      check_group(base, native::LanePattern::kPairs);
+    for (unsigned base : {0x5e30c820u, 0x7e30c820u, 0x7e70c820u})
+      check_group(base, native::LanePattern::kTreeReduction);
+    if (selector != 0x1000u)
+      for (unsigned base : {0x0e30c820u, 0x4e30c820u, 0x6e30c820u})
+        check_group(base, native::LanePattern::kTreeReduction);
+  }
   for (unsigned word : {0x9eae0020u, 0x9eaf0020u, 0x1ee60020u, 0x1ee70020u,
                         0x9ee60020u, 0x9ee70020u, 0x1ee04020u}) {
     auto op = std::get<native::Operation>(half_compare(word, 0));
