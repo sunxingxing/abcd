@@ -1087,7 +1087,7 @@ void JumpState(const string& cli, const string& clang, const string& linker, boo
   cli_fixture::Workspace workspace;
   std::ofstream("state.s") << R"(
 .section .rodata
-offsets: .byte 0,1
+offsets: .byte 0,(cycle-first)/4
 .text
 .global dispatch
 .type dispatch,%function
@@ -1127,7 +1127,20 @@ first:
   ret
 4: ldr x11,[x9,#8]
   blr x11
-5: blr x22
+5: ldr x12,[x23]
+  cbz w1,6f
+  blr x22
+  b 7f
+6: blr x12
+7: cbz w3,8f
+  mov x14,x20
+  b 9f
+8: mov x14,x21
+9: blr x14
+cycle:
+  mov x15,x24
+  blr x15
+  cbnz w1,cycle
   ret
 .size dispatch,.-dispatch
 )";
@@ -1138,13 +1151,21 @@ first:
   const auto rows = Json::parse(Read("out/manifest.json")).at("entries");
   const auto& region = rows.at(0).at("relative_continuation");
   const auto& calls = region.at("calls");
-  Require(calls.size() == 9 && calls[0].at("target_observation") ==
+  Require(calls.size() == 12 && calls[0].at("target_observation") ==
               Json{{"evaluation", "landing"}, {"register", 9}, {"source_register", 20}} &&
           calls[1].at("target_observation") == Json{{"evaluation", "normal_return"}, {"register", 10},
               {"source_register", 21}, {"definition_offset", 40}} &&
           !calls[2].contains("target_load") && !calls[2].contains("target_observation"), calls.dump());
-  // Two distinct replies can supply x22. Neither is the common source.
-  Require(!calls[8].contains("target_observation") && !calls[8].contains("target_load"), calls[8].dump());
+  // Two replies agree on the slot but not on the definition offset.
+  Require(calls[8].at("target_observation") ==
+              Json{{"evaluation", "latest_normal_return"}, {"register", 22}} &&
+          !calls[8].contains("target_load") &&
+          calls[9].at("target_base_source") ==
+              Json{{"kind", "latest_normal_return"}, {"register", 23}} &&
+          !calls[10].contains("target_observation") && !calls[10].contains("target_load"), calls.dump());
+  Require(calls[11].at("target_observation") ==
+              Json{{"evaluation", "landing_or_normal_return"}, {"register", 15}, {"source_register", 24}},
+          calls[11].dump());
   for (const auto& call : calls)
     Require(call.at("implementation") == "unknown" && !call.contains("target_input") &&
             !call.contains("function") && !call.contains("target_va"), call.dump());
@@ -1168,7 +1189,10 @@ first:
   Require(text.find("target from reg20 at latest landing") != string::npos &&
           text.find("target from reg21 after normal response at +40") != string::npos &&
           text.find("target loaded at +76 from [sp + 40]") != string::npos &&
-          text.find("base from load at +92 element 1") != string::npos, text);
+          text.find("base from load at +92 element 1") != string::npos &&
+          text.find("target from reg22 after latest normal response") != string::npos &&
+          text.find("base from reg23 after latest normal response") != string::npos &&
+          text.find("target from reg24 at latest landing or normal response") != string::npos, text);
 }
 
 // Every landing shares the remaining suffix. Replaying discovery per slot

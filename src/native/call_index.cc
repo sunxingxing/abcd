@@ -1377,11 +1377,13 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
   std::pmr::vector<State> states(points.size(), &scratch);
   // Two paths can copy one pointer at different sites. Keep their common
   // source independently of the last physical writer, only for indirect calls.
-  // No writer denotes the current landing, not the ordinary entry.
-  // A call writer denotes the host-supplied register on normal resumption.
+  // A response without a unique writer still identifies the latest
+  // host-supplied state. A landing also starts a fresh state.
+  enum class Sample : std::uint8_t { kLocal, kLanding, kResponse, kEither };
   struct Origin {
     std::uint32_t writer;
     std::uint8_t reg;
+    Sample sample = Sample::kLocal;
     bool operator==(const Origin&) const = default;
   };
   using Origins = std::array<std::optional<Origin>, 32>;
@@ -1396,19 +1398,28 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
     Contribution state;
     if (!sources.empty())
       for (unsigned reg = 0; reg < roles.size; ++reg)
-        if (reg != roles.zero) state.sources[reg] = Origin{writer, static_cast<std::uint8_t>(reg)};
+        if (reg != roles.zero)
+          state.sources[reg] = Origin{writer, static_cast<std::uint8_t>(reg),
+                                      writer ? Sample::kResponse : Sample::kLanding};
     return state;
   };
   std::pmr::vector<std::size_t> pending(&scratch);
   // First contribution initializes the row. A conflicting edge can only
   // withdraw a writer (zero), so cyclic paths converge without retries
   // for identical contributions. Publish only after the queue drains.
-  const auto intersect = [&](auto& row, const auto& incoming) {
+  const auto common_sample = [](Origin a, const std::optional<Origin>& b) -> std::optional<Origin> {
+    if (!b || a.reg != b->reg || a.sample == Sample::kLocal || b->sample == Sample::kLocal)
+      return {};
+    return Origin{0, a.reg, a.sample == b->sample ? a.sample : Sample::kEither};
+  };
+  const auto intersect = [&](auto& row, const auto& incoming, auto weaken) {
     bool changed = false;
     for (unsigned reg = 0; reg < roles.size; ++reg) {
       auto& prior = row[reg];
       if (prior && prior != incoming[reg]) {
-        prior = {};
+        const auto next = weaken(prior, incoming[reg]);
+        if (prior == next) continue;
+        prior = next;
         changed = true;
       }
     }
@@ -1422,8 +1433,10 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
       if (!sources.empty()) sources[site] = incoming.sources;
       return true;
     }
-    bool changed = intersect(state.before, incoming.writes);
-    if (!sources.empty()) changed |= intersect(sources[site], incoming.sources);
+    bool changed = intersect(state.before, incoming.writes, [](auto, auto) { return 0u; });
+    if (!sources.empty())
+      changed |= intersect(sources[site], incoming.sources,
+                           [&](const auto& a, const auto& b) { return common_sample(*a, b); });
     return changed;
   };
   graph::PropagateValues(pending, merge, [&](auto, const auto& offer) {
@@ -1466,9 +1479,11 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
   }, [&](std::size_t site) -> bool& { return states[site].queued; });
   using Source = artifact::ReadingCall::BaseSource;
   const auto state_source = [&](Origin origin) -> std::optional<Source> {
-    if (!origin.writer) return Source{0, Source::Kind::kLanding, origin.reg};
+    if (origin.sample == Sample::kLocal) return {};
+    if (origin.sample == Sample::kLanding) return Source{0, Source::Kind::kLanding, origin.reg};
+    if (origin.sample == Sample::kEither) return Source{0, Source::Kind::kLandingOrResponse, origin.reg};
+    if (!origin.writer) return Source{0, Source::Kind::kLatestResponse, origin.reg};
     const auto site = origin.writer - 1;
-    if (points[site].operation->op != Op::kCall) return {};
     return Source{points[site].Word(site) * 4, Source::Kind::kNormalResponse, origin.reg};
   };
   struct Demand { std::size_t site; artifact::LoadPart part; };
@@ -1502,9 +1517,7 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
     if (call.target_register && *call.target_register < roles.size) {
       if (const auto origin = sources[site][*call.target_register]) {
         if (auto state = state_source(*origin)) {
-          std::optional<std::size_t> response;
-          if (state->kind == Source::Kind::kNormalResponse) response = state->offset;
-          region.target_states.push_back({call.offset, state->reg, response});
+          region.target_states.push_back({call.offset, *state});
         } else {
           const auto prior = origin->writer - 1;
           if (auto part = detail::PointerResult(*points[prior].operation, origin->reg, roles)) {

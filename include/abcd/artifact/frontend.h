@@ -766,8 +766,10 @@ struct ReadingCall {
   std::optional<TargetLoadOperand> target_load{};
   // Historical value used as the base at target_load, before indexing.
   struct BaseSource {
-    enum class Kind : std::uint8_t { kEntry, kLoad, kNormalResponse, kPcRelative, kConstant, kLanding };
-    std::size_t offset;  // producer byte offset, unused for entry or landing
+    enum class Kind : std::uint8_t {
+      kEntry, kLoad, kNormalResponse, kPcRelative, kConstant, kLanding, kLatestResponse, kLandingOrResponse
+    };
+    std::size_t offset;  // producer byte offset only for a specific instruction
     Kind kind;
     std::uint8_t reg = 0;  // observed register for entry or response
     std::uint8_t alignment_shift = 0;  // align the producer PC before adding value
@@ -1343,12 +1345,11 @@ struct JumpRegion {
   std::vector<ReadingInput> inputs{};
   // Historical pointer reads supplying indirect call bases in this region.
   std::vector<TargetBaseLoad> target_base_loads{};
-  // A physical register sampled at the most recent landing, or on normal
-  // resumption of one particular call. Neither identifies an ABI argument.
+  // The most recent landing or normal resumption supplies a register.
+  // Paths may agree on its slot without identifying a particular call.
   struct TargetState {
     std::size_t call_offset;
-    unsigned reg;
-    std::optional<std::size_t> response;
+    ReadingCall::BaseSource source;
   };
   std::vector<TargetState> target_states{};
 };

@@ -120,6 +120,8 @@ Json DescribeBaseSource(const artifact::ReadingCall::BaseSource& base) {
     case kConstant: return {{"kind", "constant"}, {"byte_offset", base.offset}, {"absolute", base.value}};
     case kEntry: return {{"kind", "entry"}, {"register", base.reg}};
     case kLanding: return {{"kind", "landing"}, {"register", base.reg}};
+    case kLatestResponse: return {{"kind", "latest_normal_return"}, {"register", base.reg}};
+    case kLandingOrResponse: return {{"kind", "landing_or_normal_return"}, {"register", base.reg}};
     case kLoad: {
       Json node{{"kind", "load"}, {"byte_offset", base.offset}};
       DescribeLoadPart(node, base.part);
@@ -134,6 +136,10 @@ void WriteBaseSource(std::ostream& out, const Json& base) {
   out << ", base from ";
   if (base.at("kind") == "entry") out << "entry reg" << base.at("register");
   else if (base.at("kind") == "landing") out << "landing reg" << base.at("register");
+  else if (base.at("kind") == "latest_normal_return")
+    out << "reg" << base.at("register") << " after latest normal response";
+  else if (base.at("kind") == "landing_or_normal_return")
+    out << "reg" << base.at("register") << " at latest landing or normal response";
   else if (base.at("kind") == "load") {
     out << "load at +" << base.at("byte_offset");
     if (base.contains("pair_element")) out << " element " << base.at("pair_element");
@@ -3586,20 +3592,29 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 WriteTargetLoad(notes, request, *load);
                 notes << '\n';
               } else if (!states.empty() && states.front().call_offset == call.offset) {
-                const auto& state = states.front();
+                const auto& state = states.front().source;
+                using Kind = artifact::ReadingCall::BaseSource::Kind;
                 if (!call.target_register) return fail("inconsistent_jump_target_state");
                 auto& observation = request["target_observation"];
                 observation["register"] = *call.target_register;
                 if (state.reg != *call.target_register) observation["source_register"] = state.reg;
                 notes << "// +" << call.offset << " call via reg" << *call.target_register
-                      << ", target from reg" << state.reg;
-                if (state.response) {
+                      << ", target from reg" << static_cast<unsigned>(state.reg);
+                if (state.kind == Kind::kNormalResponse) {
                   observation["evaluation"] = "normal_return";
-                  observation["definition_offset"] = *state.response;
-                  notes << " after normal response at +" << *state.response;
-                } else {
+                  observation["definition_offset"] = state.offset;
+                  notes << " after normal response at +" << state.offset;
+                } else if (state.kind == Kind::kLanding) {
                   observation["evaluation"] = "landing";
                   notes << " at latest landing";
+                } else if (state.kind == Kind::kLatestResponse) {
+                  observation["evaluation"] = "latest_normal_return";
+                  notes << " after latest normal response";
+                } else if (state.kind == Kind::kLandingOrResponse) {
+                  observation["evaluation"] = "landing_or_normal_return";
+                  notes << " at latest landing or normal response";
+                } else {
+                  return fail("inconsistent_jump_target_state");
                 }
                 notes << " (runtime value unknown)\n";
                 states = states.subspan(1);
