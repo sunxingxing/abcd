@@ -1633,7 +1633,22 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     }
     const auto checked = VerifyEvaluationForFlow(
         graph, plan, flow, for_of, exception_regions);
-    if (const auto* error = std::get_if<EvaluationFailure>(&checked)) return *error;
+    if (const auto* error = std::get_if<EvaluationFailure>(&checked)) {
+      // A selected array input can depend on an earlier conditional whose
+      // throwing arm still requires a local save. Direct inputs were sealed,
+      // so only the full span replay exposes the missing prefix. Rebuild
+      // only for a save at that allocation. The new plan must independently
+      // prove the same catch state and replay the complete ordered span.
+      if (literal_retry && flow == EvaluationFlow::kPhased &&
+          error->evaluation.input_check == EvaluationInputCheck::kArrayOperandUse) {
+        for (const auto& group : plan.exception_emission.groups) {
+          if (group.root != error->evaluation.location.operation) continue;
+          literal_retry->uniform_catch = true;
+          break;
+        }
+      }
+      return *error;
+    }
     if (retryable) *retryable = true;
     return plan;
   } catch (TreeStructureError error) {

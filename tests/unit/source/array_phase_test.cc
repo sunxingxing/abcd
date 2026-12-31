@@ -19,7 +19,7 @@ template<class T, class... V> T Take(std::variant<V...> result, const char* stag
 }
 enum class CatchSelection { kNone, kUniform, kChanged, kBeforeSpread, kAfterSpread,
                             kSavedPredicate, kSavedPredicateChanged, kPattern,
-                            kGuard, kGuardChanged, kNested, kNestedPublished };
+                            kFallback, kFallbackChanged, kGuard, kGuardChanged, kNested, kNestedPublished };
 bool Nested(CatchSelection mode) {
   return mode == CatchSelection::kNested || mode == CatchSelection::kNestedPublished;
 }
@@ -40,6 +40,25 @@ std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
   constexpr std::uint8_t array = 0, cursor = 1, saved = 2, predicate = 3;
   const std::uint8_t source = Nested(mode) ? 5 : 4;
   const auto choose = [&](std::uint8_t test, std::uint8_t slot) {
+    if (mode == CatchSelection::kFallback || mode == CatchSelection::kFallbackChanged) {
+      // [(source ? source.read : undefined) || [], ...source]. The getter
+      // and the spread must both see the original value of saved on throw.
+      emit(Opcode::kLDA_V8, {source});
+      emit(Opcode::kISTRUE);
+      emit(Opcode::kJEQZ_IMM8, {10});
+      emit(Opcode::kLDA_V8, {source});
+      emit(Opcode::kLDOBJBYNAME_IMM8_ID16, {3, 0, 0});
+      emit(Opcode::kJMP_IMM8, {3});
+      emit(Opcode::kLDUNDEFINED);
+      emit(Opcode::kSTA_V8, {predicate});
+      emit(Opcode::kISTRUE);
+      emit(Opcode::kJEQZ_IMM8, {6});
+      emit(Opcode::kLDA_V8, {predicate});
+      emit(Opcode::kJMP_IMM8, {4});
+      emit(Opcode::kCREATEEMPTYARRAY_IMM8, {5});
+      return;
+    }
+
     if (Guarded(mode)) {
       // Preserve both the guarded receiver and the result of capture.read()
       // in [capture.read() || [], ...source]. Changing the handler's saved
@@ -81,7 +100,8 @@ std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
   emit(Opcode::kSTA_V8, {array});
   choose(retained ? predicate : source, 1);
   emit(Opcode::kSTOWNBYINDEX_IMM8_V8_IMM16, {2, array, 0, 0});
-  if (mode == CatchSelection::kChanged || mode == CatchSelection::kSavedPredicateChanged ||
+  if (mode == CatchSelection::kFallbackChanged || mode == CatchSelection::kChanged ||
+      mode == CatchSelection::kSavedPredicateChanged ||
       mode == CatchSelection::kGuardChanged) {
     emit(Opcode::kLDAI_IMM32, {2, 0, 0, 0});
     emit(Opcode::kSTA_V8, {saved});
@@ -206,7 +226,7 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   const auto graph=Take<ValueProgram>(ImportPhasedValues(input), "import");
   std::vector<ExpressionConstant> constants(graph.ops.size());
   std::vector<std::u16string> names{u"source"};
-  if (Guarded(selection)) {
+  if (Guarded(selection) || selection == CatchSelection::kFallback || selection == CatchSelection::kFallbackChanged) {
     names.push_back(u"capture");
     names.push_back(u"read");
     for (std::size_t i = 0; i < graph.ops.size(); ++i)
@@ -229,7 +249,8 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
     test::Check(cause == ArrayInitializationError::kCatch || cause == ArrayInitializationError::kCatchStaging);
     return;
   }
-  if (selection == CatchSelection::kChanged || selection == CatchSelection::kSavedPredicateChanged ||
+  if (selection == CatchSelection::kFallbackChanged || selection == CatchSelection::kChanged ||
+      selection == CatchSelection::kSavedPredicateChanged ||
       selection == CatchSelection::kGuardChanged) {
     const auto& failure = std::get<EvaluationFailure>(result);
     const auto* cause = std::get_if<ArrayInitializationError>(&failure.evaluation.plan_cause);
@@ -253,6 +274,7 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
     test::Check(choice.input && SelectedArrayInput(evaluation, *choice.input) == choice.value);
     test::Check(evaluation.phase_prefixes.at(guards.reads.front().read.value) == choice.branch);
   } else if (selected && !pattern) test::Check(evaluation.exception_stage_domain == ExceptionStageDomain::kUniform);
+  if (selection == CatchSelection::kFallback) test::Check(evaluation.phase_selections.size() == 2);
   if (selection == CatchSelection::kNested) test::Check(evaluation.phase_selections.size() == 3);
   if (selection == CatchSelection::kSavedPredicate) {
     test::Check(evaluation.phase_selections.size() == 1 && HasArraySelections(evaluation));
@@ -305,6 +327,8 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   test::Check(std::holds_alternative<TreeSemanticError>(VerifyExceptionTreeSemantics(graph,context,evaluation,changed,resolved)));
 }
 int main() {
+  Run(false, false, false, false, CatchSelection::kFallback);
+  Run(false, false, false, false, CatchSelection::kFallbackChanged);
   Run(false, false, false, false, CatchSelection::kNested);
   Run(false, false, false, false, CatchSelection::kNestedPublished);
   Run(false, false, false, false, CatchSelection::kGuard);
