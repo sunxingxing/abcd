@@ -57,6 +57,58 @@ class Fixture {
   }
   ValueProgram graph;
 };
+void IndependentReceiverReplay() {
+  const abc::EntityOffset loop{7}, call{12};
+  const std::uint32_t iterators[]{7};
+  const std::uint32_t both[]{7, 12};
+  const OmittedClassMember control{.constructor = {2}, .member = loop, .method = loop,
+      .cause = CompletionError::kRetainedContinuation, .pc = abc::CodeOffset{11}};
+  const auto native = [&] {
+    PrintedSource source;
+    source.incomplete = true;
+    source.omitted_members.push_back(control);
+    source.omitted_members.push_back({.constructor = {2}, .member = call, .method = call,
+        .cause = CallReferenceError::kSavedAcrossEffect,
+        .call_reference = CallReferenceEvidence{CallReferenceError::kSavedAcrossEffect, OpId{6}}});
+    return source;
+  };
+  unsigned attempts = 0;
+  const auto replay = [&](const auto& methods) {
+    ++attempts;
+    Check(methods.size() == 1 && methods.front() == call.value);
+    PrintedSource output;
+    output.incomplete = output.approximate = true;
+    output.omitted_members.push_back(control);
+    return output;
+  };
+  // A failed combined trial used to return both gaps without retrying.
+  const auto recovered = RetryIndependentReceivers(native(), loop, iterators, replay);
+  const auto& printed = std::get<PrintedSource>(recovered);
+  Check(attempts == 1 && printed.incomplete && printed.approximate);
+  Check(printed.omitted_members.size() == 1 && printed.omitted_members.front().method == loop);
+  const auto unchanged = [](RecordSourceResult result) {
+    const auto& source = std::get<PrintedSource>(result);
+    Check(source.incomplete && !source.approximate && source.omitted_members.size() == 2);
+  };
+  unchanged(RetryIndependentReceivers(native(), call, iterators, replay));
+  unchanged(RetryIndependentReceivers(native(), loop, both, replay));
+  unchanged(RetryIndependentReceivers(native(), loop, {}, replay));
+  auto older = native();
+  older.contract = SourceContract::kLanguageSourceV9;
+  unchanged(RetryIndependentReceivers(std::move(older), loop, iterators, replay));
+  Check(attempts == 1);
+  unchanged(RetryIndependentReceivers(native(), loop, iterators, [&](const auto& methods) {
+    auto source = replay(methods);
+    source.omitted_members.front().pc = abc::CodeOffset{13};
+    return source;
+  }));
+  unchanged(RetryIndependentReceivers(native(), loop, iterators, [&](const auto&) { return native(); }));
+  const auto changed = RetryIndependentReceivers(native(), loop, iterators, [](const auto&) {
+    return RecordProgramFailure{RecordProgramError::kFileChanged};
+  });
+  Check(std::get<RecordProgramFailure>(changed).kind == RecordProgramError::kFileChanged);
+}
+
 void ArraySelectionRetry() {
   EvaluationEvidence evidence;
   evidence.obligation = EvaluationObligation::kLogicalInput;
@@ -328,6 +380,7 @@ void JoinedReference(bool wrong_receiver, unsigned copies) {
 
 int main() {
   ReceiverFlow();
+  IndependentReceiverReplay();
   ArraySelectionRetry();
   ScopedReceiverReplay();
   Member(false, false);

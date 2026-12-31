@@ -525,6 +525,29 @@ bool RetryArraySelection(const EvaluationEvidence& evidence) {
       evidence.obligation == EvaluationObligation::kLogicalInput &&
       evidence.value && evidence.use && evidence.use == evidence.expected_consumer;
 }
+// A receiver-only trial can replace a partial record only when every
+// unrelated gap survives in publication order and every requested gap
+// disappears. Keep the whole verified print, including its own diagnostics.
+static bool RecoveredReceiverMembers(const PrintedSource& original, const PrintedSource& trial,
+                              std::span<const std::uint32_t> receivers) {
+  if (!original.incomplete || !trial.incomplete || trial.omitted_members.empty() ||
+      trial.omitted_members.size() >= original.omitted_members.size() ||
+      trial.module_entry_binding != original.module_entry_binding) return false;
+  auto next = trial.omitted_members.begin();
+  for (const auto& gap : original.omitted_members) {
+    if (std::ranges::binary_search(receivers, gap.method.value)) {
+      if (!gap.call_reference || !NeedsSavedReceiver(*gap.call_reference)) return false;
+      continue;
+    }
+    if (next == trial.omitted_members.end() || next->constructor != gap.constructor ||
+        next->member != gap.member || next->method != gap.method || next->cause != gap.cause ||
+        next->pc != gap.pc || next->working_pc != gap.working_pc ||
+        next->creation_method != gap.creation_method || next->creation_pc != gap.creation_pc)
+      return false;
+    ++next;
+  }
+  return next == trial.omitted_members.end();
+}
 struct ReceiverProjection {
   bool eligible = false;
   bool approximate_import = false;
@@ -2110,6 +2133,22 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     methods.erase(std::unique(methods.begin(), methods.end()), methods.end());
     return size != methods.size();
   };
+  const auto replay = [&](const ReceiverProjection& request) {
+    candidate = {};
+    bool unused = false;
+    PrivateEntryAttempt retry;
+    return BuildRecordTreePlan(file, header, index, record, context, entry, identity, lookup,
+        roles, functions, classes, metadata_names, unused, host, mode, position_output,
+        private_entry && private_entry->selected ? &retry : nullptr, &request, candidate, route);
+  };
+  const auto retry_independent = [&](std::optional<abc::EntityOffset> refused) {
+    return RetryIndependentReceivers(std::move(native), refused, schedule.iterator_methods,
+        [&](const auto& methods) {
+          ReceiverProjection isolated;
+          isolated.receiver_methods = methods;
+          return replay(isolated);
+        });
+  };
   bool initial = true;
   for (;;) {
     const bool iterators = merge(schedule.iterator_methods, candidate.iterator_methods);
@@ -2118,22 +2157,45 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     const bool slots = merge(schedule.guarded_stores, candidate.guarded_stores);
     if (!initial && !iterators && !receivers && !explicit_calls && !slots) return native;
     initial = false;
-    candidate = {};
-    bool unused = false;
-    PrivateEntryAttempt retry;
-    auto projected = BuildRecordTreePlan(file, header, index, record, context, entry, identity, lookup,
-        roles, functions, classes, metadata_names, unused, host, mode, position_output,
-        private_entry && private_entry->selected ? &retry : nullptr, &schedule, candidate, route);
+    auto projected = replay(schedule);
     if (const auto* source = std::get_if<PrintedSource>(&projected)) {
       if (!source->incomplete && source->omitted_members.empty()) return projected;
     } else if (const auto* failure = std::get_if<RecordProgramFailure>(&projected)) {
       if (failure->kind == RecordProgramError::kFileChanged ||
           failure->kind == RecordProgramError::kRead) return projected;
-      if (!needs_receiver(*failure)) return native;
+      if (!needs_receiver(*failure)) return retry_independent(failure->method);
     } else if (const auto* refusal = std::get_if<RouteRefusal>(&projected)) {
-      if (!needs_receiver(refusal->failure)) return native;
+      if (!needs_receiver(refusal->failure)) return retry_independent(refusal->failure.method);
     } else return native;
   }
+}
+
+RecordSourceResult RetryIndependentReceivers(RecordSourceResult native,
+    std::optional<abc::EntityOffset> refused, std::span<const std::uint32_t> iterators,
+    const ReceiverReplay& replay) {
+  if (!refused || !std::ranges::binary_search(iterators, refused->value)) return native;
+  // An unrelated physical iterator replay can reject the entire family.
+  // Try direct saved references once without changing any iterator layout.
+  const auto* original = std::get_if<PrintedSource>(&native);
+  if (!original || !original->incomplete || original->contract != SourceContract::kLanguageSourceV10 ||
+      original->omitted_members.size() < 2) return native;
+  std::vector<std::uint32_t> receivers;
+  for (const auto& gap : original->omitted_members) {
+    if (gap.call_reference && NeedsSavedReceiver(*gap.call_reference) &&
+        !std::ranges::binary_search(iterators, gap.method.value))
+      receivers.push_back(gap.method.value);
+  }
+  if (receivers.empty()) return native;
+  std::ranges::sort(receivers);
+  receivers.erase(std::unique(receivers.begin(), receivers.end()), receivers.end());
+  auto projected = replay(receivers);
+  if (const auto* source = std::get_if<PrintedSource>(&projected)) {
+    if (RecoveredReceiverMembers(*original, *source, receivers)) return projected;
+  } else if (const auto* failure = std::get_if<RecordProgramFailure>(&projected)) {
+    if (failure->kind == RecordProgramError::kFileChanged ||
+        failure->kind == RecordProgramError::kRead) return projected;
+  }
+  return native;
 }
 
 RecordSourceResult BuildRecordTree(const RecordContext& bound, abc::MethodPosition entry,
