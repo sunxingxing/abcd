@@ -41,6 +41,10 @@ void CheckedModuleAssignment(bool copies) {
   }
   Check(paths.sites.size() == 2);
   EntryFrameCount entry{1, EntryFrameCoverage::kModuleChain};
+  const auto checked = [&] {
+    std::vector<unsigned char> incoming;
+    return CheckGuardedFrameStore(flow, paths, 1, entry, paths.sites[0].phase, incoming);
+  };
   const auto probe = [&] { return GuardedModuleStoreGap(flow, paths, 1, entry, paths.sites[0].phase); };
   const auto gap = probe();
   Check(gap && gap->approximate_from_join && gap->kind == PhasedCaptureGapKind::kFrameSelection &&
@@ -50,6 +54,36 @@ void CheckedModuleAssignment(bool copies) {
   entry.coverage = EntryFrameCoverage::kModuleChain;
   entry.value = 2;
   Check(!probe()); // Two distinct real destinations.
+  auto pair = checked();
+  Check(pair && pair->write.ordinary.value == 0 && pair->write.alternate.value == 1 &&
+      pair->write.slot.value == 2 && pair->write.pc.value == (copies ? 10 : 8));
+  bool unknown = false;
+  std::uint16_t slots = 3;
+  CapturedRangeLookup lookup = [&](abc::CodeOffset pc, CapturedSlot selection)
+      -> std::optional<FrameSlotRangeEvidence> {
+    if (unknown && selection.depth.value) return {};
+    return FrameSlotRangeEvidence{pc, {27}, {8}, selection.slot, slots};
+  };
+  Check(MeasuredFrameWrite(pair->write, entry, lookup));
+  Check(!MeasuredFrameWrite(pair->write, entry, {}));
+  slots = 2;
+  Check(!MeasuredFrameWrite(pair->write, entry, lookup));
+  slots = 3;
+  unknown = true;
+  Check(!MeasuredFrameWrite(pair->write, entry, lookup));
+  unknown = false;
+  entry.value = 6;
+  for (auto& site : paths.sites) {
+    site.before_transition.chain.outer = {1};
+    site.after_transition.chain.outer = {3};
+  }
+  pair = checked();
+  Check(pair && pair->write.ordinary.value == 1 && pair->write.alternate.value == 4 &&
+      MeasuredFrameWrite(pair->write, entry, lookup));
+  for (auto& site : paths.sites) {
+    site.before_transition.chain.outer = {};
+    site.after_transition.chain.outer = {};
+  }
   entry.value = 1;
   paths.exact = false;
   Check(!probe());
@@ -77,6 +111,60 @@ void CheckedModuleAssignment(bool copies) {
   bypass.successors[0] = {write.phase, ExceptionArcKind::kNormal};
   bypass.successor_count = 1;
   Check(!probe());
+}
+
+void CheckedStoreSequence() {
+  using namespace analysis;
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr auto guard = static_cast<std::uint16_t>(Op::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16);
+  std::vector<std::uint8_t> code;
+  for (std::uint8_t slot : {2, 3}) {
+    const auto address = static_cast<std::uint8_t>(slot << 4);
+    code.insert(code.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), address, static_cast<std::uint8_t>(guard),
+        static_cast<std::uint8_t>(guard >> 8), 0, 0, byte(Op::kLDA_V8), 3,
+        byte(Op::kSTLEXVAR_IMM4_IMM4), address});
+  }
+  code.push_back(byte(Op::kRETURNUNDEFINED));
+  auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(test::Body(code), abc::ProfileId::kDynamic1301, 5));
+  EnvironmentCaptureTransitions paths;
+  std::vector<EnvironmentFrameObservation> observations;
+  using State = EnvironmentCaptureObservation::State;
+  for (std::uint32_t i = 0; i < flow.nodes.size(); ++i) {
+    const auto& node = flow.nodes[i];
+    if (node.phase != ExceptionPhase::kBefore) continue;
+    const auto& op = flow.instructions[node.instruction.value].operation;
+    const auto* load = std::get_if<LexicalLoad>(&op);
+    const auto* store = std::get_if<LexicalStore>(&op);
+    if (!load && !store) continue;
+    const auto kind = load ? EnvironmentFrameAccessKind::kRead : EnvironmentFrameAccessKind::kWrite;
+    observations.push_back({{i}, EnvironmentFrameCellAccess{kind, load ? load->address : store->address}, {}});
+    paths.sites.push_back({{i}, {{0, {0}}, 0, State::kFixed}, {{0, {1}}, 0, State::kFixed}});
+  }
+  Check(observations.size() == 4);
+  EnvironmentFlow bindings{std::get<EnvironmentIndex>(EnvironmentIndex::Build({}))};
+  bindings.before.resize(flow.nodes.size(), CapturedDepth{0});
+  const EnvironmentTopologyView topology{bindings};
+  std::uint16_t capacity = 4;
+  CapturedRangeLookup lookup = [&](abc::CodeOffset pc, CapturedSlot selection) {
+    return FrameSlotRangeEvidence{pc, {27}, {8}, selection.slot, capacity};
+  };
+  std::vector<FrameWriteAssumption> writes;
+  const auto probe = [&] {
+    return GuardedModuleStoreGap(flow, paths, 1, {2, EntryFrameCoverage::kModuleChain},
+        paths.sites.front().phase, observations, &topology, lookup, &writes);
+  };
+  Check(probe() && writes.size() == 2 && writes[0].pc.value == 8 && writes[0].slot.value == 2 &&
+      writes[1].pc.value == 18 && writes[1].slot.value == 3);
+  writes.clear();
+  capacity = 3;
+  Check(!probe() && writes.empty());  // The second assignment has no alternate slot.
+  capacity = 4;
+  paths.sites.back().after_transition.state = State::kVarying;
+  Check(!probe() && writes.empty());
+  paths.sites.back().after_transition.state = State::kFixed;
+  observations[2].operation = EnvironmentFrameObserver::kCreateFunction;
+  Check(!probe() && writes.empty());
 }
 
 void ShiftedClassClosure() {
@@ -838,6 +926,7 @@ void RetainFailedFrameRefinement() {
 
 int main() {
   CheckedModuleAssignment(false);
+  CheckedStoreSequence();
   CheckedModuleAssignment(true);
   ShiftedClassClosure();
   MeasuredClosureGap();

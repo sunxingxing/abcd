@@ -772,7 +772,8 @@ std::optional<FrameReadArrivals> ProjectFrameReads(const analysis::FramedValueIn
     const MethodConstants& constants,
     const analysis::EnvironmentTopologyView& topology, std::span<const analysis::EnvironmentFrameEdge> alternatives,
     std::span<const analysis::EnvironmentFrameEdge> inactive, analysis::EntryFrameCount entry_frames,
-    std::optional<PhasedCaptureGap>& gap, const CapturedRangeLookup& lookup_range) {
+    std::optional<PhasedCaptureGap>& gap, const CapturedRangeLookup& lookup_range,
+    std::vector<FrameWriteAssumption>* assumed_writes) {
   using namespace analysis;
   if (alternatives.empty()) return {};
   const auto observations = framed.frames->Observations();
@@ -830,7 +831,8 @@ std::optional<FrameReadArrivals> ProjectFrameReads(const analysis::FramedValueIn
     if (!binding) return {};
     if (cell->kind != EnvironmentFrameAccessKind::kRead) {
       if (cell->kind == EnvironmentFrameAccessKind::kWrite && !closure.captured && !result.reads.empty()) {
-        gap = GuardedModuleStoreGap(framed.flow, *paths, i, entry_frames, result.reads.back().observation);
+        gap = GuardedModuleStoreGap(framed.flow, *paths, i, entry_frames, result.reads.back().observation,
+            observations, &topology, lookup_range, assumed_writes);
         if (gap) return {};
       }
       // Re-entering a loop can reach a fresh local write with a varying
@@ -912,7 +914,8 @@ std::optional<FrameReadArrivals> ProjectFrameReads(const analysis::FramedValueIn
 std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::FramedValueInput& framed,
     const MethodConstants& constants,
     const analysis::EnvironmentRenewalEvidence& owner, analysis::EntryFrameCount entry_frames,
-    std::optional<PhasedCaptureGap>& gap, const CapturedRangeLookup& lookup_range) {
+    std::optional<PhasedCaptureGap>& gap, const CapturedRangeLookup& lookup_range,
+    std::vector<FrameWriteAssumption>* assumed_writes) {
   using namespace analysis;
   const auto topology = owner.VerifiedTopology();
   if (!topology || owner.flow.get() != &framed.flow || owner.ssa.get() != &framed.ssa) return {};
@@ -928,7 +931,8 @@ std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::Framed
   }
   alternatives.reserve(owner.proof.alternative_arrivals.size());
   std::ranges::set_difference(owner.proof.alternative_arrivals, inactive, std::back_inserter(alternatives));
-  return ProjectFrameReads(framed, constants, *topology, alternatives, inactive, entry_frames, gap, lookup_range);
+  return ProjectFrameReads(framed, constants, *topology, alternatives, inactive, entry_frames, gap, lookup_range,
+      assumed_writes);
 }
 
 std::vector<CloseCaptureDemand> CloseCaptureDemands(const analysis::ExceptionFlow& flow,
@@ -1521,6 +1525,9 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                         }
                       }
                       if (!candidate && !renewal_arrivals.empty()) {
+                        std::vector<FrameWriteAssumption> writes;
+                        auto* assumed = partial_closure && context.Identity().contract == SourceContract::kLanguageSourceV10
+                            ? &writes : nullptr;
                         const auto publish_projection = [&](EnvironmentFlow&& value,
                             std::optional<FrameReadArrivals> choices, std::optional<PhasedCaptureGap> gap) {
                           auto condition = std::make_shared<ConditionalFrameBinding>(ConditionalFrameBinding{
@@ -1528,6 +1535,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                           if (gap) {
                             condition->approximation_at_join = gap->approximate_from_join;
                             condition->frame_slot_range = gap->slot_range;
+                            condition->assumed_writes = std::move(writes);
                             condition->ordinary_frame_approximation = gap->approximate_from_join ? condition->join : gap->pc;
                             condition->frame_reads.reset();
                             failure.capture_gap = std::move(gap);
@@ -1580,7 +1588,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                               }
                               std::optional<PhasedCaptureGap> gap;
                               auto choices = ProjectFrameReads(framed, constants, EnvironmentTopologyView{ordinary->bindings_},
-                                  renewal_arrivals, {}, entry_frames, gap, binding->lookup_range);
+                                  renewal_arrivals, {}, entry_frames, gap, binding->lookup_range, assumed);
                               if (!choices && !gap) {
                                 FrameReadArrivals reads;
                                 if (ReplayFrameReads(framed, constants, *ordinary, renewal_arrivals, reads, &gap,
@@ -1604,7 +1612,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                           auto* checked = std::get_if<EnvironmentRenewalEvidence>(&prepared);
                           if (!checked) return;
                           std::optional<PhasedCaptureGap> gap;
-                          auto choices = ProjectRenewedFrameReads(framed, constants, *checked, entry_frames, gap, binding->lookup_range);
+                          auto choices = ProjectRenewedFrameReads(framed, constants, *checked, entry_frames,
+                              gap, binding->lookup_range, assumed);
                           if (!admissible(choices, gap)) return;
                           auto projected = checked->CopyTopology();
                           auto* value = std::get_if<EnvironmentFlow>(&projected);

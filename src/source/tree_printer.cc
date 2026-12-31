@@ -2732,7 +2732,19 @@ class TreePrinter {
         Append(std::to_string(binding.frame_slot_range->pc.value));
         Append(" exceeds an alternate frame's slot capacity. Reads, writes and closures use the ordinary frame. */ ");
       } else {
-        if (binding.approximation_at_join) Append(". Alternate lexical write destinations are not reproduced");
+        if (!binding.assumed_writes.empty()) {
+          Append(". These writes use the ordinary capture depth. An exceptional path may update a different variable");
+          for (const auto& write : binding.assumed_writes) {
+            Append(". Input PC ");
+            Append(std::to_string(write.pc.value));
+            Append(", slot ");
+            Append(std::to_string(write.slot.value));
+            Append(", ordinary depth ");
+            Append(std::to_string(write.ordinary.value));
+            Append(", alternate depth ");
+            Append(std::to_string(write.alternate.value));
+          }
+        } else if (binding.approximation_at_join) Append(". Alternate lexical write destinations are not reproduced");
         Append(". Alternate physical-frame reads, including native out-of-range/internal-frame "
                "behavior, are not reproduced. */ ");
       }

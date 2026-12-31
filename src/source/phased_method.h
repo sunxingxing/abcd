@@ -6,15 +6,20 @@
 
 #include "phased_body.h"
 #include "abcd/analysis/exception_binding_view.h"
+#include "abcd/analysis/environment_renewal.h"
 
 namespace abcd::source {
 struct PrefixCaptureBinding;
-// A checked assignment can cross the end of the known module chain on
-// exceptional arrivals only. Preserve the guard and the assignment on the
-// ordinary path. This supplies no evidence for an alternate store target.
-inline std::optional<PhasedCaptureGap> GuardedModuleStoreGap(const analysis::ExceptionFlow& flow,
+struct GuardedFrameStore {
+  PhasedCaptureGap gap;
+  FrameWriteAssumption write;
+};
+// Check the same guarded path for both an access beyond the module
+// chain and a choice between two real captured cells. A guard proves
+// neither the alternate cell's capacity nor its initialized state.
+inline std::optional<GuardedFrameStore> CheckGuardedFrameStore(const analysis::ExceptionFlow& flow,
     const analysis::EnvironmentCaptureTransitions& paths, std::size_t index,
-    analysis::EntryFrameCount entry, analysis::ExceptionNodeId observed) {
+    analysis::EntryFrameCount entry, analysis::ExceptionNodeId observed, std::vector<unsigned char>& incoming) {
   using namespace analysis;
   if (!paths.exact || entry.coverage != EntryFrameCoverage::kModuleChain || !index ||
       index >= paths.sites.size()) return {};
@@ -37,18 +42,20 @@ inline std::optional<PhasedCaptureGap> GuardedModuleStoreGap(const analysis::Exc
   const auto depth = load->address.depth.value;
   const auto ordinary = read.before_transition.chain;
   const auto alternate = read.after_transition.chain;
-  if (depth < ordinary.locals || depth < alternate.locals ||
-      std::uint64_t{ordinary.outer.value} + depth - ordinary.locals >= entry.value ||
-      std::uint64_t{alternate.outer.value} + depth - alternate.locals != entry.value) return {};
+  if (depth < ordinary.locals || depth < alternate.locals) return {};
+  const auto from = std::uint64_t{ordinary.outer.value} + depth - ordinary.locals;
+  const auto to = std::uint64_t{alternate.outer.value} + depth - alternate.locals;
+  if (from >= to || to > entry.value) return {};
 
-  // Only the first differing store is considered. Count all incoming arcs
-  // once, so no branch or catch can bypass the guard. Pure copies may
-  // transport values but cannot change the checked accumulator before it.
-  std::vector<unsigned char> incoming(flow.nodes.size());
-  for (const auto& node : flow.nodes) {
-    for (unsigned i = 0; i < node.successor_count; ++i) {
-      auto& count = incoming[node.successors[i].target.value];
-      if (count < 2) ++count;
+  // Count incoming arcs once per immutable replay. No branch or catch
+  // may bypass the guard, even if several assignments need checking.
+  if (incoming.empty()) {
+    incoming.resize(flow.nodes.size());
+    for (const auto& node : flow.nodes) {
+      for (unsigned i = 0; i < node.successor_count; ++i) {
+        auto& count = incoming[node.successors[i].target.value];
+        if (count < 2) ++count;
+      }
     }
   }
   bool guarded = false, reloaded = false;
@@ -66,8 +73,11 @@ inline std::optional<PhasedCaptureGap> GuardedModuleStoreGap(const analysis::Exc
     cursor = *next;
     if (cursor == write.phase) {
       if (!reloaded) return {};
-      return PhasedCaptureGap{input.origin.value_or(input.pc), input.pc, load->address,
-          PhasedCaptureGapKind::kFrameSelection, {}, true};
+      const auto& output = flow.instructions[flow.nodes[write.phase.value].instruction.value];
+      return GuardedFrameStore{{input.origin.value_or(input.pc), input.pc, load->address,
+          PhasedCaptureGapKind::kFrameSelection, {}, true},
+          {output.origin.value_or(output.pc), load->address.slot,
+           {static_cast<std::uint32_t>(from)}, {static_cast<std::uint32_t>(to)}}};
     }
     const auto& target = flow.nodes[cursor.value];
     if (target.phase == ExceptionPhase::kCommit) continue;
@@ -86,6 +96,57 @@ inline std::optional<PhasedCaptureGap> GuardedModuleStoreGap(const analysis::Exc
     reloaded = true;
   }
   return {};
+}
+
+inline bool MeasuredFrameWrite(const FrameWriteAssumption& write, analysis::EntryFrameCount entry,
+    const CapturedRangeLookup& lookup) {
+  if (!lookup || entry.coverage != analysis::EntryFrameCoverage::kModuleChain ||
+      write.ordinary >= write.alternate || write.alternate.value >= entry.value) return false;
+  for (const auto depth : {write.ordinary, write.alternate}) {
+    const auto range = lookup(write.pc, {depth, write.slot});
+    if (!range || range->pc != write.pc || range->slot != write.slot || write.slot.value >= range->slots)
+      return false;
+  }
+  return true;
+}
+
+// A selector for reads cannot redirect a write. For the ordinary-frame
+// approximation, publish the entire set only after all affected guarded
+// stores are bound to their ordinary cells and both capacities are known.
+inline std::optional<PhasedCaptureGap> GuardedModuleStoreGap(const analysis::ExceptionFlow& flow,
+    const analysis::EnvironmentCaptureTransitions& paths, std::size_t index,
+    analysis::EntryFrameCount entry, analysis::ExceptionNodeId observed,
+    std::span<const analysis::EnvironmentFrameObservation> observations = {},
+    const analysis::EnvironmentTopologyView* topology = nullptr, const CapturedRangeLookup& lookup = {},
+    std::vector<FrameWriteAssumption>* assumed = nullptr) {
+  using namespace analysis;
+  std::vector<unsigned char> incoming;
+  auto checked = CheckGuardedFrameStore(flow, paths, index, entry, observed, incoming);
+  if (!checked) return {};
+  if (checked->write.alternate.value == entry.value) return checked->gap;
+  if (!assumed || !topology || observations.size() != paths.sites.size()) return {};
+  const auto first = checked->gap;
+  std::vector<FrameWriteAssumption> writes;
+  for (auto i = index; i < paths.sites.size(); ++i) {
+    const auto& path = paths.sites[i];
+    if (!path.after_transition.Witness()) continue;
+    const auto* access = std::get_if<EnvironmentFrameCellAccess>(&observations[i].operation);
+    if (!access || observations[i].phase != path.phase) return {};  // Includes new closures.
+    if (access->kind == EnvironmentFrameAccessKind::kRead) continue;
+    if (access->kind != EnvironmentFrameAccessKind::kWrite) return {};
+    if (i != index) checked = CheckGuardedFrameStore(flow, paths, i, entry, paths.sites[i - 1].phase, incoming);
+    if (!checked || !MeasuredFrameWrite(checked->write, entry, lookup)) return {};
+    const auto parent = topology->before[path.phase.value];
+    if (!parent) return {};
+    const auto resolution = topology->environments->Resolve(*parent, access->address);
+    const auto* target = std::get_if<LexicalBinding>(&resolution);
+    if (!target || target->environment != EnvironmentRef{checked->write.ordinary} ||
+        target->slot != checked->write.slot) return {};
+    writes.push_back(checked->write);
+  }
+  if (writes.empty()) return {};
+  *assumed = std::move(writes);
+  return first;
 }
 
 // The caller has replayed both paths to the first differing read. Ask the

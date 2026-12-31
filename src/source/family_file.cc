@@ -889,7 +889,8 @@ class FamilyReader {
                                                      std::move(shared)});
   }
   std::optional<FrameSlotRangeEvidence> FindCloseSlotRange(
-      std::span<const CloseCaptureDemand> demands, std::optional<CaptureCreation> occurrence) {
+      std::span<const CloseCaptureDemand> demands, std::optional<CaptureCreation> occurrence,
+      bool measure_slot = false) {
     using namespace analysis;
     std::uint64_t consumed = 0, skipped = 0;
     // Demands are ordered by captured depth. Walk each actual creator once,
@@ -934,7 +935,7 @@ class FamilyReader {
         const auto* local = ref ? std::get_if<EnvironmentId>(ref) : nullptr;
         const auto* frame = local ? index.Find(*local) : nullptr;
         if (!frame) return {};
-        if (demand.selection.slot.value >= frame->allocation.slots) {
+        if (measure_slot || demand.selection.slot.value >= frame->allocation.slots) {
           const auto& instruction = creator.Instructions()[at.site.value];
           return FrameSlotRangeEvidence{demand.pc, creator.Method(), instruction.origin.value_or(instruction.pc),
               demand.selection.slot, frame->allocation.slots};
@@ -1082,7 +1083,7 @@ class FamilyReader {
       if (partial_closure) {
         modules->lookup_range = [&](abc::CodeOffset pc, analysis::CapturedSlot selection) {
           const CloseCaptureDemand demand{pc, selection};
-          return FindCloseSlotRange({&demand, 1}, *occurrence);
+          return FindCloseSlotRange({&demand, 1}, *occurrence, true);
         };
       }
       if (modules && class_site && !occurrence && owner->ClassContext() &&
