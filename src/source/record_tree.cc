@@ -517,6 +517,20 @@ bool RetryReceiverFlow(const FailureCauseChain& causes, std::optional<abc::Entit
       is(2, TreeObligation::kFlow);
 }
 
+std::optional<std::pair<std::uint32_t, std::uint32_t>> GuardedStoreRetry(
+    std::optional<abc::EntityOffset> method, const std::optional<TreeFailureEvidence>& tree) {
+  if (!method || !tree || !tree->expected_owner || !tree->expected_owner->working_pc) return {};
+  const auto& owner = *tree->expected_owner;
+  // A declaration covering the direct reads can still exclude a closure
+  // creation. Request only that method's exact store. Replay must prove
+  // activation, TDZ checks and lexical placement again.
+  if (tree->obligation == TreeObligation::kDeferredDeclaration) {
+    if (tree->location.method != method || owner.method != method ||
+        !tree->location.operation || !owner.operation) return {};
+  } else if (tree->obligation != TreeObligation::kBindings) return {};
+  return std::pair{method->value, owner.working_pc->value};
+}
+
 // The normal plan found an exact array input, but no matching logical
 // consumer. A physical replay can place that selection at its use site.
 bool RetryArraySelection(const EvaluationEvidence& evidence) {
@@ -1720,10 +1734,8 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
             receiver.ObserveIterator(later.causes, later.method);
             // A partially recovered member can expose the same lexical
             // placement refusal as a top-level family. Keep its own PC.
-            if (later.method && later.tree && later.tree->obligation == TreeObligation::kBindings &&
-                later.tree->expected_owner && later.tree->expected_owner->working_pc)
-              receiver.guarded_stores.emplace_back(later.method->value,
-                  later.tree->expected_owner->working_pc->value);
+            if (const auto store = GuardedStoreRetry(later.method, later.tree))
+              receiver.guarded_stores.push_back(*store);
             append_later([&](auto& causes) { causes.Extend(later.causes); });
             item.later_location=TreeLocation{.method=later.method,.pc=later.pc,.working_pc=later.working_pc};
             item.later_reference=later.call_reference;
@@ -2077,9 +2089,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     } else {
       candidate.ObserveIterator(failure.causes, failure.method);
     }
-    if (failure.tree && failure.tree->obligation == TreeObligation::kBindings &&
-        failure.tree->expected_owner && failure.method && failure.tree->expected_owner->working_pc) {
-      candidate.guarded_stores.emplace_back(failure.method->value, failure.tree->expected_owner->working_pc->value);
+    if (const auto store = GuardedStoreRetry(failure.method, failure.tree)) {
+      candidate.guarded_stores.push_back(*store);
       return true;
     }
     if (failure.method && failure.evaluation) {

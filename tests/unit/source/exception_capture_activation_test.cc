@@ -156,6 +156,22 @@ void Run(unsigned width, bool copies) {
   const ScopeFacts scope(ExceptionScopeFacts{flow, env, locals, input.before, true});
   auto plan = std::get<CapturePlan>(BuildCapturePlan(scope, input.creation, creation, uses));
   test::Check(plan.bindings.front().deferred == locals.deferred_initializations.front().store);
+  // A retry must re-derive the guarded activation from its working store.
+  const auto store = locals.deferred_initializations.front().store;
+  const std::uint32_t retry[]{flow.instructions[store.value].pc.value};
+  const auto guarded = std::get<ExceptionLocals>(ProveExceptionLocals(flow, env, {},
+      ClosureWrites::kLanguage, SendableStoreScopes::kOmit, retry));
+  test::Check(guarded.guarded_activations.size() == 1 && guarded.deferred_initializations.empty());
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyExceptionDeferredInitializations(
+      flow, env, guarded, {}, ClosureWrites::kLanguage, SendableStoreScopes::kOmit, retry)));
+  test::Check(std::holds_alternative<ExceptionLocalFailure>(VerifyExceptionDeferredInitializations(
+      flow, env, guarded, {}, ClosureWrites::kLanguage)));
+  const ScopeFacts replay(ExceptionScopeFacts{flow, env, guarded, input.before, true});
+  test::Check(std::get<CaptureFailure>(BuildCapturePlan(replay, input.creation, creation, uses)) == CaptureError::kScope);
+  auto checked_uses = uses;
+  for (auto& use : checked_uses) use.read_guard = CaptureReadGuard::kNamedTdz;
+  const auto placed = std::get<CapturePlan>(BuildCapturePlan(replay, input.creation, creation, checked_uses));
+  test::Check(placed.bindings.front().storage == CaptureStorageForm::kGuardedSlot);
   test::Check(std::holds_alternative<std::uint64_t>(VerifyCapturePlan(scope, input.creation, creation, uses, plan)));
   test::Check(std::holds_alternative<CapturePlan>(BuildCapturePlan(scope, input.creation, creation, uses)));
   const ScopeFacts previous(ExceptionScopeFacts{flow, env, locals, input.before, false});
