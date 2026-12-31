@@ -27,6 +27,7 @@
 #include "frame_origins.h"
 #include "frame_sources.h"
 #include "integer_call.h"
+#include "member_composition.h"
 #include "product_origin.h"
 #include "register_locations.h"
 #include "scalar_transfer.h"
@@ -3723,7 +3724,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       bases.base_query = this;
       std::optional<graph::PhiOriginSearch<EntryOrigins>> search;
       using Source = artifact::ReadingCall::BaseSource;
-      std::pmr::vector<bool> scheduled(&memory_);
+      std::pmr::vector<Id> load_index(&memory_);
       auto& loads = origins->base_load_sites;
       const auto base_source = [&](std::size_t site) -> std::optional<Source> {
         if (!flow_.graph[site].operation || !PlainPointerRead(*flow_.graph[site].operation) ||
@@ -3751,10 +3752,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           else if (op.op == Op::kConstant)
             return Source{offset, Source::Kind::kConstant, 0, 0, op.value};
           else if (op.op == Op::kLoad) {
-            if (scheduled.empty()) scheduled.resize(plan.size());
-            if (!scheduled[value.first]) {
-              scheduled[value.first] = true;
-              loads.emplace_back(value.first, std::nullopt);
+            if (load_index.empty()) load_index.resize(plan.size(), absent);
+            if (load_index[value.first] == absent) {
+              load_index[value.first] = static_cast<Id>(loads.size());
+              loads.push_back({value.first});
             }
             return Source{offset, Source::Kind::kLoad};
           }
@@ -3771,8 +3772,26 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // Each historical load is queried once, independently of the number
       // of consumers. The query can extend and reallocate the work list.
       for (std::size_t i = 0; i < loads.size(); ++i) {
-        const auto source = base_source(loads[i].first);
-        loads[i].second = source;
+        const auto source = base_source(loads[i].site);
+        loads[i].source = source;
+      }
+      // Resolve uses while the sealed SSA names still distinguish loads
+      // from copies, merged storage and post-call register observations.
+      if (!loads.empty()) {
+        for (const auto site : projection.local_base_sites) {
+          const auto& op = *flow_.graph[site].operation;
+          if (op.memory.mode != AddressMode::kOffset || !op.ReadingFieldAccess()) continue;
+          const auto origin = (*search)(bases.Origin(plan[site].right));
+          if (origin == absent || info[origin].count) continue;
+          const auto producer = info[origin].first;
+          if (producer >= load_index.size() || load_index[producer] == absent) continue;
+          auto& load = loads[load_index[producer]];
+          if (load.valid)
+            load.valid = detail::AppendReadingMembers(load.pointee, op, load_index[site] != absent);
+        }
+        for (auto& load : loads)
+          if (!load.valid || !detail::CoalesceDirect(load.pointee, detail::MemberAnchor::kInterior))
+            load.pointee.clear();
       }
     }
     auto from_entry = [&](Id id, unsigned reg) {

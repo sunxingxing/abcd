@@ -1387,19 +1387,6 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
   };
   // A record here is a set of observations relative to a specific
   // address, not a claim that the address starts an allocation.
-  const auto append_members = [](AddressMembers& members, const Operation& op, bool address) {
-    const bool read = op.op == Op::kLoad;
-    artifact::AddressMember field{op.AccessDisplacement(), op.memory.bits, read, !read};
-    field.uses.address = address && !op.memory.pair;
-    if (!ValidUses(field) || !MemoryRange::Project(field.displacement, op.TransferSequence()))
-      return false;
-    members.push_back(field);
-    if (op.memory.pair) {
-      field.displacement += op.memory.bits / 8;
-      members.push_back(field);
-    }
-    return true;
-  };
   auto element_bytes = [&](const Operation& op) { return ReadingElementBytes(op, roles); };
   auto subscript = [&](ScalarBinding& access, const Operation& op) {
     access.reading_subscript = true;
@@ -1423,7 +1410,7 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
       }
       if (!(bases & bit)) continue;
       auto& members = reading.records[std::popcount(bases & (bit - 1))].members;
-      if (!append_members(members, op, access.loaded_address)) access.entry_object = 0;
+      if (!AppendReadingMembers(members, op, access.loaded_address)) access.entry_object = 0;
       continue;
     }
     if (access.right > bindings.size()) {
@@ -1439,7 +1426,7 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
       if (reading.response_fields.empty()) reading.response_fields.resize(layout.scalars.call_outputs.size());
       auto& members = reading.response_fields[output];
       if (members.empty()) members.reserve(2);
-      access.response_field = append_members(members, op, access.loaded_address);
+      access.response_field = AppendReadingMembers(members, op, access.loaded_address);
       continue;
     }
     if (!access.right) continue;
@@ -1524,7 +1511,7 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     bool valid = true;
     for (auto j = first; j < i; ++j) {
       const auto site = reloads[j];
-      if (!append_members(members, *flow.graph[site].operation, bindings[site].loaded_address)) {
+      if (!AppendReadingMembers(members, *flow.graph[site].operation, bindings[site].loaded_address)) {
         valid = false;
         break;
       }

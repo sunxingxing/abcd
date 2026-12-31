@@ -798,6 +798,9 @@ struct EntryGuarantees {
 struct TargetBaseLoad {
   TargetLoadOperand operand;
   std::optional<ReadingCall::BaseSource> base_source;
+  // Observed fixed accesses through this definition, relative to its value.
+  // A repeated instruction need not produce the same address on each visit.
+  AddressMembers pointee{};
 };
 
 // Local observations of decoded normal control, independent of a callee

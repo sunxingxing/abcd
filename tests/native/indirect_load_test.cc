@@ -148,6 +148,36 @@ void RepeatedBases(const string& cli, const string& clang, const string& linker,
   }
 }
 
+Json Field(int offset, unsigned bits, bool read = true, bool write = false) {
+  return {{"displacement", offset}, {"bits", bits}, {"read", read}, {"write", write}};
+}
+
+void Pointee(const string& cli, const string& clang, const string& linker,
+             const string& accesses, const Json& expected) {
+  cli_fixture::Workspace workspace;
+  const auto row = Export(cli, clang, linker, "ldr x8,[x0]\n" + accesses +
+                          "\nldr x9,[x8,#16]\nblr x9\nret");
+  const auto& summary = row.at("call_summary");
+  const auto& loads = summary.at("target_base_loads");
+  Require(loads.size() == 1 && !row.contains("source") &&
+          summary.at("calls").at(0).at("implementation") == "unknown", row.dump());
+  const auto& node = loads.at(0);
+  Require(node.value("pointee_accesses", Json(nullptr)) == expected, node.dump());
+  const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+  Require((text.find("observed accesses through loaded pointer") != string::npos) == !expected.is_null(), text);
+}
+
+void PointeeAfterCall(const string& cli, const string& clang, const string& linker) {
+  cli_fixture::Workspace workspace;
+  const auto row = Export(cli, clang, linker,
+      "ldr x19,[x0]; ldr w5,[x19]; ldr x9,[x19,#16]; blr x9; ldr w6,[x19,#4]; "
+      "ldr x19,[x0]; ldr x10,[x19,#24]; blr x10; ret");
+  const auto& nodes = row.at("call_summary").at("target_base_loads");
+  Require(nodes.size() == 2 && nodes[0].at("byte_offset") == 0 && nodes[1].at("byte_offset") == 20 &&
+          nodes[0].at("pointee_accesses") == Json::array({Field(0, 32), Field(16, 64)}) &&
+          nodes[1].at("pointee_accesses") == Json::array({Field(24, 64)}), nodes.dump());
+}
+
 void LoadChain(const string& cli, const string& clang, const string& linker, unsigned depth) {
   cli_fixture::Workspace workspace;
   string body = "ldr x8,[x0,w1,sxtw #3]\n";
@@ -167,6 +197,10 @@ void LoadChain(const string& cli, const string& clang, const string& linker, uns
     const auto& node = loads.at(depth - 1 - i);
     Require(node.at("byte_offset") == 4 * i && node.at("value_known") == false &&
             node.at("base_register") == (i ? 8 : 0) && node.at("displacement") == (i ? -8 : 0), node.dump());
+    auto next = Field(-8, 64);
+    next["uses"]["address"] = true;
+    Require(node.at("pointee_accesses") == (i + 1 == depth
+                ? Json::array({Field(16, 64), Field(32, 64)}) : Json::array({next})), node.dump());
     if (i)
       Require(node.at("base_source") == Json{{"kind", "load"}, {"byte_offset", 4 * (i - 1)}}, node.dump());
     else
@@ -187,6 +221,7 @@ void RetryLoads(const string& cli, const string& clang, const string& linker) {
   Require(row.at("refused") == "requires_bti" && !view.at("observed_extensions").empty() &&
           !row.value("call_summary", Json::object()).contains("target_base_loads") &&
           nodes.size() == 1 && nodes.at(0).at("byte_offset") == 4 &&
+          nodes.at(0).at("pointee_accesses") == Json::array({Field(8, 64)}) &&
           view.at("calls").at(0).at("target_base_source").at("byte_offset") == 4, row.dump());
   const auto text = Read("out/" + view.at("path").get<string>());
   Require(text.find("Pointer load at +4 from [reg0 + 24]") != string::npos, text);
@@ -238,6 +273,21 @@ void BaseSource(const string& cli, const string& clang, const string& linker,
 int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
   RetryLoads(argv[1], argv[2], argv[3]);
+  PointeeAfterCall(argv[1], argv[2], argv[3]);
+  const auto target = Field(16, 64);
+  for (auto setup : {"mov x5,x8", "mov x5,x8; cbz x3,1f; mov x5,x8; 1: nop"})
+    Pointee(argv[1], argv[2], argv[3], string(setup) + "\nldur w4,[x5,#-4]\nstur w6,[x8,#-4]",
+            Json::array({Field(-4, 32, true, true), target}));
+  Pointee(argv[1], argv[2], argv[3], "ldp w4,w5,[x8,#4]; strh w6,[x8,#12]",
+          Json::array({Field(4, 32), Field(8, 32), Field(12, 16, false, true), target}));
+  // Only the call's actual reaching load owns the field. Same register,
+  // same source address and a conflicting merge cannot establish identity.
+  for (auto setup : {"ldr w4,[x8]; ldr x8,[x0]", "mov w4,w8; ldr w5,[x4]",
+                     "mov x5,x8; cbz x1,1f; ldr x5,[x0]; 1: ldr w4,[x5]",
+                     "ldr x4,[x8,x1,lsl #3]", "ldr w4,[x8,#4] ; ldr x8,[x1]"})
+    Pointee(argv[1], argv[2], argv[3], setup, Json::array({target}));
+  for (auto overlap : {"ldr w4,[x8,#16]", "ldr w4,[x8,#20]", "ldp x4,x5,[x8,#8]; strh w3,[x8,#10]"})
+    Pointee(argv[1], argv[2], argv[3], overlap, nullptr);
   IndexedBase(argv[1], argv[2], argv[3]);
   LoadBoundary(argv[1], argv[2], argv[3], "mov x4,#4096; ",
                {{"kind", "constant"}, {"byte_offset", 0}, {"absolute", 4096}});

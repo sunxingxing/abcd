@@ -123,6 +123,9 @@ void WriteBaseSource(std::ostream& out, const Json& base) {
   else out << "reg" << base.at("register") << " after normal response at +" << base.at("byte_offset");
 }
 
+void WriteObservedFields(std::ostream& out, const Json& members, const artifact::ReadingInput* stack,
+                         bool single = false);
+
 void WriteBaseLoads(std::ostream& out, const Json& view) {
   if (const auto loads = view.find("target_base_loads"); loads != view.end()) {
     for (const auto& load : *loads) {
@@ -137,6 +140,10 @@ void WriteBaseLoads(std::ostream& out, const Json& view) {
               << slot->at("kind").get_ref<const std::string&>() << " import "
               << slot->at("name").dump(-1, ' ', true, Json::error_handler_t::replace);
         }
+      }
+      if (const auto fields = load.find("pointee_accesses"); fields != load.end()) {
+        out << ", observed accesses through loaded pointer";
+        WriteObservedFields(out, *fields, nullptr);
       }
       out << ". Loaded value unknown.\n";
     }
@@ -790,7 +797,7 @@ struct TransferOrigins {
 };
 
 void WriteObservedFields(std::ostream& out, const Json& members, const artifact::ReadingInput* stack,
-                         bool single = false) {
+                         bool single) {
   if (stack) out << " at SP(+" << stack->definition_offset << ')';
   out << " {";
   auto write = [&](const Json& member) {
@@ -1616,6 +1623,7 @@ void DescribeBaseLoads(Json& view, std::span<const artifact::TargetBaseLoad> loa
   for (const auto& load : loads) {
     auto node = DescribeTargetLoad(load.operand);
     node["value_known"] = false;
+    if (!load.pointee.empty()) node["pointee_accesses"] = DescribeMembers(load.pointee);
     if (const auto& source = load.base_source) {
       node["base_source"] = DescribeBaseSource(*source);
       if (source->kind == artifact::ReadingCall::BaseSource::Kind::kPcRelative) {

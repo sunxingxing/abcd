@@ -626,7 +626,13 @@ struct ReadingOrigins {
                    const artifact::ReadingCall& call, const RegisterRoles& roles) const;
   std::vector<LocalArgument> producers{};
   std::vector<std::pair<std::size_t, artifact::ReadingCall::BaseSource>> target_bases{};
-  std::vector<std::pair<std::size_t, std::optional<artifact::ReadingCall::BaseSource>>> base_load_sites{};
+  struct BaseLoad {
+    std::size_t site;
+    std::optional<artifact::ReadingCall::BaseSource> source{};
+    artifact::AddressMembers pointee{};
+    bool valid = true;
+  };
+  std::vector<BaseLoad> base_load_sites{};
   std::vector<artifact::ReadingStackWrite> stack_writes{};
   // Physical instruction order, valid only for the current lexical layout.
   std::vector<LocalArgument> join_reads{};
