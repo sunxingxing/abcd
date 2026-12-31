@@ -260,9 +260,12 @@ class LifetimeBuilder {
         result_.operations[op.value] = CarriedAccess{id, kind, {}, {}};
       }
     }
+    if (!cells_.demands.empty()) captures_.resize(graph_.ops.size());
     for (const auto& demand : cells_.demands) {
       const auto cell = FindDemandCell(graph_, environments_, cells_, demand);
       Need(cell && cell->value < result_.cells.size(), Error::kInput);
+      Need(demand.creation.value < captures_.size(), Error::kInput);
+      captures_[demand.creation.value].Include(result_.cells[cell->value].has_value());
       if (const auto& binding = result_.cells[cell->value])
         ObserveActivation(binding->family, demand.creation, index);
     }
@@ -321,7 +324,8 @@ class LifetimeBuilder {
     const auto& header = raw.flow->nodes[phase.input.value];
     Need(phase.phase == header.phase && phase.instruction.value == header.instruction.value,
          Error::kOwner, phase.input);
-    auto verified = ProveCarryLoopPlacement(raw, input.family, phase.input);
+    const CarryCreationInput creations{graph_, captures_};
+    auto verified = ProveCarryLoopPlacement(raw, input.family, phase.input, &creations);
     if (const auto* failure = std::get_if<CarryPlacementFailure>(&verified)) throw *failure;
     auto placement = std::get<CarryLoopPlacement>(std::move(verified));
     auto& out = result_.families[i];
@@ -439,6 +443,7 @@ class LifetimeBuilder {
   CarriedLifetimes result_;
   std::vector<Slot> slots_;
   std::vector<FamilyInput> families_;
+  std::vector<CarryCaptureUse> captures_;
   std::vector<std::optional<std::uint32_t>> raw_families_;
 };
 

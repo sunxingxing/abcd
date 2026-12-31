@@ -76,12 +76,29 @@ struct CarryWorkingTransport {
   std::vector<CarryWorkingTransfer> transfers;  // Same order as raw placement.
 };
 
+// A single carried capture rules out a creation even if its other captures
+// are independent. Unknown and empty demand sets remain conservative.
+struct CarryCaptureUse {
+  bool resolved = false;
+  bool carried = false;
+  void Include(bool uses_carried_slot) {
+    resolved = true;
+    carried |= uses_carried_slot;
+  }
+};
+// Borrowed for one placement query. Only the checked cell plan can supply
+// this operation-indexed projection. An absent demand is not proof of safety.
+struct CarryCreationInput {
+  const analysis::ValueProgram& graph;
+  std::span<const CarryCaptureUse> captures;
+};
 // A candidate original header is supplied by a verified control owner. This
 // phase only checks its raw binding paths and does not authorize emission.
 [[nodiscard]] std::variant<CarryLoopPlacement, CarryPlacementFailure>
 ProveCarryLoopPlacement(const analysis::EnvironmentRenewalEvidence& renewal,
                         analysis::EnvironmentId family,
-                        analysis::ExceptionNodeId header);
+                        analysis::ExceptionNodeId header,
+                        const CarryCreationInput* creations = nullptr);
 
 // Bind a freshly verified placement to unchanged phased input. This
 // construction-time query retains the exact original SSA/store use. The

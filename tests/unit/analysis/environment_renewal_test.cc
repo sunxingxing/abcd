@@ -815,6 +815,61 @@ void CheckCarryPlacement(const ExceptionFlow& flow,
       flow.nodes[proof.carries.front().reset_witness.value].instruction.value];
   expect_observer(flow, restore.source, *restore.successor,
                   witness.operation, witness.effects);
+  // A closure before installation may reference an outer binding, never
+  // the pending slot. Test both orders of collecting its capture demands.
+  {
+    auto changed = flow;
+    const auto at = append(changed, restore.source, *restore.successor,
+                           witness.operation, witness.effects);
+    const auto owner = evidence(changed);
+    auto graph = WorkingTransportInput(TransportInput(owner));
+    const auto site = changed.nodes[at.value].instruction.value;
+    const auto& fn = std::get<FunctionCreation>(witness.operation);
+    graph.ops[site].operation = ValueFunctionCreation{
+        fn.kind, fn.method, fn.length.value, fn.home_object, fn.cache_slot};
+    std::vector<CarryCaptureUse> uses(graph.ops.size());
+    const CarryCreationInput input{graph, uses};
+    const auto place = [&] { return ProveCarryLoopPlacement(*owner, family, header, &input); };
+    const auto reject = [&] {
+      const auto failure = std::get<CarryPlacementFailure>(place());
+      Check(failure.kind == CarryPlacementError::kObservation && failure.phase == at);
+    };
+    reject();
+    uses[site].Include(false);
+    Check(std::holds_alternative<CarryLoopPlacement>(place()));
+    uses[site].Include(true);
+    reject();
+    uses[site] = {};
+    uses[site].Include(true);
+    uses[site].Include(false);
+    reject();
+    uses[site] = {};
+    uses[site].Include(false);
+    graph.phases[at.value].operation.reset();
+    reject();
+    graph.phases[at.value].operation = OpId{site};
+    ++std::get<ValueFunctionCreation>(graph.ops[site].operation).method.value;
+    reject();
+    Check(std::get<CarryPlacementFailure>(ProveCarryLoopPlacement(
+        *original, family, header, &input)).kind == CarryPlacementError::kInput);
+  }
+  {
+    auto changed = flow;
+    const BufferedArrayCreation array{{9}, 2};
+    const auto at = append(changed, first, 0, array, {});
+    const auto owner = evidence(changed);
+    auto graph = WorkingTransportInput(TransportInput(owner));
+    const auto site = changed.nodes[at.value].instruction.value;
+    graph.ops[site].operation = ValueArrayAllocation{array.literal};
+    const CarryCreationInput input{graph, {}};
+    Check(std::get<CarryPlacementFailure>(
+        ProveCarryLoopPlacement(*owner, family, header)).kind == CarryPlacementError::kObservation);
+    Check(std::holds_alternative<CarryLoopPlacement>(
+        ProveCarryLoopPlacement(*owner, family, header, &input)));
+    ++std::get<ValueArrayAllocation>(graph.ops[site].operation).literal->value;
+    Check(std::get<CarryPlacementFailure>(
+        ProveCarryLoopPlacement(*owner, family, header, &input)).kind == CarryPlacementError::kObservation);
+  }
 
   auto split = flow;
   append(split, restore.source, *restore.successor, NoOperation{}, {});

@@ -36,9 +36,9 @@ constexpr EntryMask kEither = static_cast<EntryMask>(CarryEntryKind::kEither);
 class PlacementBuilder {
  public:
   PlacementBuilder(const EnvironmentRenewalEvidence& renewal,
-                   EnvironmentId family, ExceptionNodeId header)
+                   EnvironmentId family, ExceptionNodeId header, const CarryCreationInput* creations)
       : flow_(*renewal.flow), ssa_(*renewal.ssa), proof_(renewal.proof),
-        result_{family, header} {}
+        result_{family, header}, creations_(creations) {}
 
   CarryLoopPlacement Run() {
     const auto family = result_.family;
@@ -189,6 +189,34 @@ class PlacementBuilder {
     return {};
   }
 
+  bool IndependentCreation(ExceptionNodeId node) const {
+    if (!creations_) return false;
+    const auto& graph = creations_->graph;
+    const auto site = flow_.nodes[node.value].instruction;
+    if (site.value >= graph.input.sites.size()) return false;
+    const auto id = graph.input.sites[site.value];
+    if (!id || id->value >= graph.ops.size()) return false;
+    const auto& working = graph.ops[id->value];
+    if (working.life != ValueLife::kLive || working.block.value >= graph.phases.size()) return false;
+    const auto& phase = graph.phases[working.block.value];
+    if (phase.input != node || phase.operation != id || phase.phase != ExceptionPhase::kBefore ||
+        phase.instruction.value != site.value || phase.reachability != PhaseReachability::kReachable)
+      return false;
+    // Buffered arrays admitted by the family reader contain only static
+    // atoms. Final operand checking still binds the actual pool contents.
+    if (const auto* array = std::get_if<BufferedArrayCreation>(&Op(node))) {
+      const auto* value = std::get_if<ValueArrayAllocation>(&working.operation);
+      return value && value->literal == array->literal;
+    }
+    const auto* function = std::get_if<FunctionCreation>(&Op(node));
+    if (!function || id->value >= creations_->captures.size()) return false;
+    const auto& uses = creations_->captures[id->value];
+    const auto* value = std::get_if<ValueFunctionCreation>(&working.operation);
+    return uses.resolved && !uses.carried && value &&
+        *value == ValueFunctionCreation{function->kind, function->method, function->length.value,
+                                        function->home_object, function->cache_slot};
+  }
+
   bool Observes(ExceptionNodeId node) const {
     const auto& op = Op(node);
     // Direct environment values and closures can make the current generation
@@ -230,7 +258,7 @@ class PlacementBuilder {
       Need(!allocations_[node.value], Error::kActivation, node);
       const auto& phase = flow_.nodes[node.value];
       if (phase.phase == ExceptionPhase::kBefore) {
-        Need(!Observes(node), Error::kObservation, node);
+        Need(!Observes(node) || IndependentCreation(node), Error::kObservation, node);
         if (CarriedSlot(node)) {
           const auto& instruction = flow_.instructions[phase.instruction.value];
           Need(proof_.coverage[phase.instruction.value] == EnvironmentRenewalRole::kOrdinary &&
@@ -363,6 +391,7 @@ class PlacementBuilder {
   const ExceptionSsa& ssa_;
   const EnvironmentRenewal& proof_;
   CarryLoopPlacement result_;
+  const CarryCreationInput* creations_;
   std::span<const EnvironmentCarry> carries_;
   std::uint32_t depth_ = 0;
   std::vector<Edges> edges_;
@@ -526,14 +555,15 @@ class WorkingTransport {
 
 std::variant<CarryLoopPlacement, CarryPlacementFailure> ProveCarryLoopPlacement(
     const EnvironmentRenewalEvidence& renewal, EnvironmentId family,
-    ExceptionNodeId header) {
+    ExceptionNodeId header, const CarryCreationInput* creations) {
   try {
     Need(renewal.flow && renewal.ssa, Error::kInput);
+    Need(!creations || creations->graph.environment_renewal.get() == &renewal, Error::kInput);
     const auto verified = VerifyEnvironmentRenewal(
         *renewal.flow, *renewal.ssa, renewal.proof);
     if (const auto* failed = std::get_if<EnvironmentRenewalFailure>(&verified))
       return CarryPlacementFailure{Limit(failed->kind), {}};
-    return PlacementBuilder(renewal, family, header).Run();
+    return PlacementBuilder(renewal, family, header, creations).Run();
   } catch (const CarryPlacementFailure& failure) {
     return failure;
   } catch (TreeStructureError error) {
