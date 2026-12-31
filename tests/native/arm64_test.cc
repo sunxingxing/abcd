@@ -2152,6 +2152,36 @@ void TestSharedReturnPath() {
 
 void TestFoldedRegisterCopies() {
   const auto lift = *arm64::SelectDecoder("arm64");
+  {
+    std::array<native::Point, 4> graph{};
+    std::array<std::uint8_t, 24> bytes{};
+    const auto put = [&](unsigned site, unsigned offset, unsigned word) {
+      graph[site].original_word = offset;
+      graph[site].operation = std::get<native::Operation>(lift(word, offset * 4));
+      for (unsigned j = 0; j < 4; ++j) bytes[offset * 4 + j] = word >> (8 * j);
+    };
+    put(0, 0, 0x14000004);
+    put(2, 4, 0xca010023);
+    put(3, 5, 0xd65f03c0);
+    graph[0].target = 2;
+    const auto valid = [&] {
+      arm64::OpenStateChecks checks(bytes, graph, 256, {}, {}, false, 3);
+      for (auto site : {0u, 2u, 3u}) checks.Record(site);
+      return std::move(checks).Finish().CoversReturningLeaf();
+    };
+    CHECK(valid());
+    graph[0].target = 1;
+    CHECK(!valid());
+    graph[0].target = 2;
+    put(0, 0, 0x14000002);  // The dense target is not the physical displacement.
+    CHECK(!valid());
+    put(0, 0, 0x14000004);
+    bytes[16] ^= 1;
+    CHECK(!valid());
+    bytes[16] ^= 1;
+    graph[2].original_word = 6;
+    CHECK(!valid());
+  }
   for (unsigned bits : {32u, 64u}) for (unsigned src = 0; src < 31; ++src) {
     const auto width = bits == 64 ? 1u << 31 : 0u;
     const auto left = src << 5, right = src << 16;
@@ -2180,6 +2210,16 @@ void TestFoldedRegisterCopies() {
       };
       for (unsigned shift = 0; shift < 4; ++shift) {
         const auto mode = shift << 22;
+        for (auto base : {0x0a200000u, 0x4a000000u, 0x4a200000u}) {
+          const auto word = width | base | mode | left | right | dst;
+          auto op = std::get<native::Operation>(lift(word, 0));
+          CHECK(op.op == Op::kConstant && arm64::MatchesStateStep(word, op));
+          CHECK(!arm64::MatchesStateStep(word | (1u << 10), op));
+          CHECK(!arm64::MatchesStateStep(word ^ (1u << 16), op));
+          CHECK(!arm64::MatchesStateStep(word | (3u << 29), op));
+          op.value ^= 1;
+          CHECK(!arm64::MatchesStateStep(word, op));
+        }
         const auto shifted_zero = mode | ((bits - 1) << 10) | (31u << 16) | left;
         for (auto base : {0x0a000000u, 0x2a000000u}) check(base | mode | left | right);
         for (auto base : {0x0a200000u, 0x2a000000u, 0x4a000000u}) check(base | shifted_zero);

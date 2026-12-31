@@ -870,6 +870,7 @@ struct OpenEntryEvidence {
 };
 // Counts of distinct physical steps, after all normal predecessors settle.
 struct OpenPathEvidence {
+  std::size_t fragmented_instructions = 0;
   std::size_t reachable = 0;
   std::size_t matched = 0;
   std::size_t requests = 0;
@@ -936,7 +937,8 @@ struct OpenPathEvidence {
            !unresolved_local_exits && ordered_fault_steps == memory_steps;
   }
   bool CoversReturningLeaf() const {
-    return !range_bytes && !terminal_supervisor && returns && CoversLeaf();
+    return (!fragmented_instructions || fragmented_instructions == reachable) &&
+           !range_bytes && !terminal_supervisor && returns && CoversLeaf();
   }
 };
 // One emission's verified continuation protocol. Missing evidence cannot
@@ -1235,6 +1237,7 @@ struct RecoveryEvidence {
     const bool range = paths.range_bytes != 0;
     const bool jumps = paths.register_exits != 0;
     const bool restricted = services || prefix || range || jumps;
+    if (paths.fragmented_instructions && (restricted || !summary.calls.empty())) return result;
     if (paths.register_exits != reading_jumps.size()) return result;
     const JumpBoundary* prior_jump = nullptr;
     auto call = summary.calls.begin();
@@ -1258,7 +1261,7 @@ struct RecoveryEvidence {
           summary.reading_explicit_return || summary.reading_no_local_exit ||
           !summary.reading_control_available || reading_window || !reading_stops.empty() ||
           prefix != summary.reading_omits_handlers || services != summary.reading_environment_boundary ||
-          (services || prefix) != summary.open_control || open_body.empty() ||
+          (services || prefix || paths.fragmented_instructions) != summary.open_control || open_body.empty() ||
           verification.closed || !verification.unique_open_entry || !verification.open_control_verified ||
           !verification.open_requests_verified || prefix == verification.open_completions_verified ||
           verification.open_resume != OpenResumeProof::kNoCalls) return result;

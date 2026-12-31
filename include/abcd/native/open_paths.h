@@ -115,10 +115,38 @@ struct OpenStep {
 };
 static_assert(sizeof(OpenStep) == 1);
 
+// Discovery retains one empty point per gap. Check the physical projection
+// without walking the skipped bytes. Successor propagation rejects entry
+// into a gap, including implicit fallthrough.
+inline bool CompactLeafLayout(std::span<const Point> graph, std::size_t words, std::size_t count) {
+  if (graph.empty() || !words || !graph.front().operation || !graph.back().operation) return false;
+  std::size_t next = 0;
+  bool gap = false;
+  for (const auto& point : graph) {
+    if (!point.operation) {
+      if (gap) return false;
+      gap = true;
+      continue;
+    }
+    const auto word = point.original_word;
+    if (!count || word >= words || (gap ? word <= next : word != next) || point.overlaps_data)
+      return false;
+    const auto op = point.operation->op;
+    if (op == Op::kCall || op == Op::kTailCall || op == Op::kSupervisorCall || op == Op::kRegionExit)
+      return false;
+    --count;
+    next = word + 1;
+    gap = false;
+  }
+  return !count && next == words;
+}
+
 template<class CheckControl>
 artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::span<OpenStep> steps,
-                                          CheckControl check_control, bool emitted_handoff = false) {
+                                          CheckControl check_control, bool emitted_handoff = false,
+                                          std::size_t fragmented = 0, std::size_t words = 0) {
   if (graph.empty() || graph.size() != steps.size()) return {};
+  if (fragmented && (emitted_handoff || !CompactLeafLayout(graph, words, fragmented))) return {};
   artifact::OpenPathEvidence result;
   bool valid = true;
   using enum OpenStep::State;
@@ -126,7 +154,7 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
   bool interaction_closed = true;
   auto merge = [&](std::size_t id, bool lost) {
     if (!valid) return false;
-    if (id >= graph.size() || !graph[id].operation || graph[id].Word(id) != id) {
+    if (id >= graph.size() || !graph[id].operation || (!fragmented && graph[id].Word(id) != id)) {
       valid = false;
       return false;
     }
@@ -249,6 +277,8 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
   // Publish only after all local successors have settled.
   const bool complete = interaction_closed && result.matched == result.reachable &&
                         !result.unresolved_local_exits && result.ordered_fault_steps == result.memory_steps;
+  if (fragmented && result.reachable != fragmented) return {};
+  result.fragmented_instructions = fragmented;
   result.leaf_interactions_closed = complete && !result.requests && !result.register_exits;
   result.interaction_closed = complete && (!result.supervisor_sites || result.requests || result.register_exits);
   return valid && (!emitted_handoff || result.range_bytes) ? result : artifact::OpenPathEvidence{};

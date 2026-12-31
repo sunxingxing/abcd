@@ -494,6 +494,33 @@ void DirectCalls() {
   boundary({kNop, kNop}, 0);
   boundary({0xb4000040, word}, 1, "external_target");  // separate taken and resume exits
   boundary({0xb4000040, 0x14000002, 0xffffffff, word}, 0);  // invalid sibling
+  for (unsigned gap : {1u, 200u, 201u, 400u, 800u}) {
+    auto bytes = Code({0x14000000u | (gap + 1)});
+    bytes.resize((gap + 1) * 4, 0xff);
+    const auto tail = Code({0xf9400013, kRet});  // LDR X19, [X0] clobbers a preserved register.
+    bytes.insert(bytes.end(), tail.begin(), tail.end());
+    Function fn{VirtualAddress{0x1000}, Evidence::kDefinedFunction, {}, bytes, {}};
+    const auto recover = [&](unsigned count) {
+      fn.fragmented_instructions = count;
+      native::CallIndex index(std::span(&fn, 1), native::AddressModel::kRebased, target,
+                              native::detail::Solve<abi::Aapcs64>);
+      RecoveryEvidence facts;
+      CHECK(std::holds_alternative<Failure>(index.Recover(0, nullptr, 0, {}, &facts)));
+      return facts;
+    };
+    auto facts = recover(3);
+    const auto proof = facts.VisitCalls([](const auto&) {});
+    CHECK(proof.state_leaf && !proof.dispatch && !proof.CanChain());
+    CHECK(facts.verification.open_paths.fragmented_instructions == 3);
+    CHECK(facts.verification.open_paths.memory_steps == 1);
+    CHECK(facts.open_body.find("memory_site(env, image_bias + " +
+          std::to_string(0x1000 + (gap + 1) * 4) + "ull, 1)") != std::string::npos);
+    bytes[4] = 0;
+    CHECK(recover(3).open_body == facts.open_body);
+    CHECK(recover(4).open_body.empty());
+    --facts.verification.open_paths.fragmented_instructions;
+    CHECK(!facts.VisitCalls([](const auto&) {}).state_leaf);
+  }
   enum class Scope { kNone, kUnwindPrefix, kServiceAdapter, kJumpPrefix, kRangePrefix, kStateLeaf };
   auto prefix = [&](std::initializer_list<unsigned> words, bool handlers = false,
                     Scope expected = Scope::kNone, native::ScalarConvention reading = {0, 32}) {

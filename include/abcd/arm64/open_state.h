@@ -427,9 +427,21 @@ inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
     const auto expected = kind == 1 ? (invert ? Op::kOrNot : Op::kOr)
                         : kind == 2 ? (invert ? Op::kXorNot : Op::kXor)
                                     : (invert ? Op::kAndNot : Op::kAnd);
-    // ORR of two zero registers is normalized to a literal before lifting.
-    if (op.op == Op::kConstant)
-      return !op.flags && !op.value && (word & 0x7fffffe0u) == 0x2a1f03e0u;
+    if (op.op == Op::kConstant) {
+      const auto left = (word >> 5) & 31, right = (word >> 16) & 31;
+      const auto distance = (word >> 10) & 63;
+      if (op.flags || kind == 3 || distance >= op.bits) return false;
+      // A shift preserves zero, but only a zero distance proves equality
+      // for arbitrary initial register values.
+      const bool same = left == right && (!distance || left == kRegisters.zero);
+      const bool zero = right == kRegisters.zero;
+      if (!kind)
+        return !op.value && (left == kRegisters.zero || (invert ? same : zero));
+      if (invert)
+        return op.value == (op.bits == 32 ? UINT32_MAX : UINT64_MAX) &&
+               (kind == 1 ? zero : same);
+      return !op.value && same && (kind == 2 || zero);
+    }
     return op.flags == (kind == 3) && op.op == expected && op.left == ((word >> 5) & 31) &&
            op.right == ((word >> 16) & 31) && op.distance == ((word >> 10) & 63) &&
            op.distance < op.bits && unsigned(op.shift) == ((word >> 22) & 3);
@@ -460,7 +472,8 @@ inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
 
 // Validate the original predicate and its physical edge, independently of
 // structured polarity, lexical order and short-circuit grouping.
-inline bool MatchesControlStep(std::uint32_t word, std::size_t site, const native::Point& point) {
+inline bool MatchesControlStep(std::uint32_t word, std::size_t site, const native::Point& point,
+                               std::span<const native::Point> graph = {}) {
   using native::Op;
   if (!point.operation) return false;
   const auto& op = *point.operation;
@@ -482,8 +495,10 @@ inline bool MatchesControlStep(std::uint32_t word, std::size_t site, const nativ
     const auto encoded = (word >> shift) & (2 * sign - 1);
     const auto delta = (encoded ^ sign) - sign;
     if (op.displacement != 4 * delta) return false;
-    return delta < 0 ? point.target <= site && site - point.target == std::size_t(-delta)
-                     : point.target >= site && point.target - site == std::size_t(delta);
+    if (!graph.empty() && (point.target >= graph.size() || !graph[point.target].operation)) return false;
+    const auto target = graph.empty() ? point.target : graph[point.target].Word(point.target);
+    return delta < 0 ? target <= site && site - target == std::size_t(-delta)
+                     : target >= site && target - site == std::size_t(delta);
   };
   if (op.op == Op::kBranch)
     return (word & 0xfc000000u) == 0x14000000u && edge(26, 0);
@@ -621,11 +636,14 @@ class OpenStateChecks {
   OpenStateChecks(artifact::Bytes bytes, std::span<const native::Point> graph,
                   std::optional<std::uint64_t> base = {},
                   std::span<const native::LayoutRange> ranges = {},
-                  std::optional<std::size_t> image_function = {}, bool range_exit = false)
+                  std::optional<std::size_t> image_function = {}, bool range_exit = false,
+                  std::size_t fragmented = 0)
       : bytes_(bytes), graph_(graph), base_(base), image_function_(image_function), order_(graph, ranges),
         steps_(range_exit ? (bytes.size() % 4 == 0 && bytes.size() / 4 + 1 == graph.size()
                                  ? graph.size() - 1 : 0)
-                          : (bytes.size() / 4 >= graph.size() ? graph.size() : 0)) {}
+                          : (bytes.size() / 4 >= graph.size() ? graph.size() : 0)), fragmented_(fragmented) {
+    if (fragmented && (range_exit || bytes.size() % 4)) steps_.clear();
+  }
   bool ConsumeRangeExit(std::size_t site) {
     if (!base_ || !site || site != steps_.size() || site + 1 != graph_.size() ||
         !graph_[site].operation || graph_[site].operation->op != native::Op::kRegionExit ||
@@ -670,12 +688,12 @@ class OpenStateChecks {
     if (steps_.empty()) return;
     if (!order_.Consume(site)) return;
     const auto& point = graph_[site];
-    if (point.Word(site) != site || !point.operation) return;
+    if (!ValidWord(site) || !point.operation) return;
     const auto& op = *point.operation;
     if (memory ? !memory->Complete(op) : op.AccessesMemory()) return;
     if (native::Branch(op.op) || op.op == native::Op::kCall || op.op == native::Op::kTailCall) return;
-    const auto pc = base_ && 4 * site <= UINT64_MAX - *base_
-                        ? std::optional{*base_ + 4 * site} : std::nullopt;
+    const auto pc = base_ && point.Word(site) <= (UINT64_MAX - *base_) / 4
+                        ? std::optional{Pc(site)} : std::nullopt;
     if (memory && (!pc || !memory->At(*pc))) return;
     if (vector_check && (vector_check != pc || !NeedsVectorAccess(op))) return;
     if (!vector_check && ((memory && NeedsVectorAccess(op)) || PackedIntegerStep(op) ||
@@ -738,7 +756,7 @@ class OpenStateChecks {
     if (!MatchesPointer(word, *graph_[site].operation) || !order_.Consume(site)) return {};
     MarkLocal(site, false);
     steps_[site].boundary = native::OpenStep::Boundary::kPointer;
-    return PointerEvent{*base_ + site * 4, word};
+    return PointerEvent{Pc(site), word};
   }
   // Stack link operations are opaque machine primitives. Match their
   // original encoding before exposing a request. A combined return never
@@ -763,7 +781,7 @@ class OpenStateChecks {
     if (Word(site) != expected || !order_.Consume(site)) return {};
     MarkLocal(site, false);
     steps_[site].boundary = native::OpenStep::Boundary::kLink;
-    return LinkEvent{*base_ + site * 4, expected, returns};
+    return LinkEvent{Pc(site), expected, returns};
   }
   struct SystemEvent { std::uint64_t pc; std::uint32_t word; };
   std::optional<SystemEvent> SystemRegisterAccess(std::size_t site);
@@ -774,7 +792,7 @@ class OpenStateChecks {
     if (!MatchesScalableCount(word, *graph_[site].operation) || !order_.Consume(site)) return {};
     MarkLocal(site, false);
     steps_[site].boundary = native::OpenStep::Boundary::kEnvironment;
-    return SystemEvent{*base_ + site * 4, word};
+    return SystemEvent{Pc(site), word};
   }
 
   // The host may block or trap. Only a normal wakeup reaches the successor.
@@ -796,7 +814,7 @@ class OpenStateChecks {
     if (Word(site) != expected || !order_.Consume(site)) return {};
     MarkLocal(site, false);
     steps_[site].boundary = native::OpenStep::Boundary::kEnvironment;
-    return SystemEvent{*base_ + site * 4, expected};
+    return SystemEvent{Pc(site), expected};
   }
 
   // Bind the landing policy to the physical PC. Its outcome depends on
@@ -809,7 +827,7 @@ class OpenStateChecks {
       return {};
     MarkLocal(site, false);
     steps_[site].boundary = native::OpenStep::Boundary::kLanding;
-    return *base_ + site * 4;
+    return Pc(site);
   }
   // A fetched instruction, never a debugger-injected operation. The
   // host receives the exact word, including architecturally ignored bits.
@@ -838,7 +856,7 @@ class OpenStateChecks {
     if (!order_.Consume(site)) return {};
     MarkLocal(site, false);
     steps_[site].boundary = native::OpenStep::Boundary::kTrap;
-    return TrapEvent{*base_ + site * 4, word};
+    return TrapEvent{Pc(site), word};
   }
   // Stop before transferring control. A BR has no link write or ABI
   // contract. No alignment or destination check is moved before the cut.
@@ -851,7 +869,7 @@ class OpenStateChecks {
     MarkLocal(site, false);
     steps_[site].boundary = native::OpenStep::Boundary::kEnvironment;
     evidence_.terminal |= evidence_.words == site + 1;
-    return *base_ + site * 4;
+    return Pc(site);
   }
   struct SupervisorEvent { std::uint64_t pc; unsigned immediate; bool local_successor; };
   std::optional<SupervisorEvent> Supervisor(std::size_t site) {
@@ -865,7 +883,7 @@ class OpenStateChecks {
     MarkLocal(site, false);
     steps_[site].boundary = native::OpenStep::Boundary::kEnvironment;
     // The synthetic range marker is never a local resume destination.
-    return SupervisorEvent{*base_ + site * 4, static_cast<unsigned>(op.value), site + 1 < steps_.size()};
+    return SupervisorEvent{Pc(site), static_cast<unsigned>(op.value), site + 1 < steps_.size()};
   }
   artifact::OpenEntryEvidence Evidence() const {
     return order_.Valid() ? evidence_ : artifact::OpenEntryEvidence{};
@@ -874,15 +892,20 @@ class OpenStateChecks {
     if (steps_.empty() || !order_.Finish()) return {};
     if (steps_.size() != graph_.size() && !handoff_) return {};
     return native::VerifyOpenPaths(graph_.first(steps_.size()), steps_, [&](std::size_t site, const native::Point& point) {
-      return MatchesControlStep(Word(site), site, point);
-    }, handoff_);
+      return MatchesControlStep(Word(site), point.Word(site), point, graph_);
+    }, handoff_, fragmented_, bytes_.size() / 4);
   }
 
  private:
+  bool ValidWord(std::size_t site) const {
+    const auto word = graph_[site].Word(site);
+    return fragmented_ ? word < bytes_.size() / 4 : word == site;
+  }
+  std::uint64_t Pc(std::size_t site) const { return *base_ + graph_[site].Word(site) * 4; }
   bool UnseenInstruction(std::size_t site) const {
     return base_ && !(*base_ & 3) && site < steps_.size() &&
-           site <= (UINT64_MAX - *base_) / 4 && graph_[site].operation &&
-           graph_[site].Word(site) == site && steps_[site].state == native::OpenStep::kMissing;
+           graph_[site].Word(site) <= (UINT64_MAX - *base_) / 4 && graph_[site].operation &&
+           ValidWord(site) && steps_[site].state == native::OpenStep::kMissing;
   }
   void MarkLocal(std::size_t site, bool call, bool checked = false, bool ordered = false) {
     steps_[site] = {native::OpenStep::kMatched, checked, ordered};
@@ -895,7 +918,7 @@ class OpenStateChecks {
   }
   std::uint32_t Word(std::size_t site) const {
     std::uint32_t word = 0;
-    for (unsigned i = 0; i != 4; ++i) word |= std::uint32_t{bytes_[4 * site + i]} << (8 * i);
+    for (unsigned i = 0; i != 4; ++i) word |= std::uint32_t{bytes_[4 * graph_[site].Word(site) + i]} << (8 * i);
     return word;
   }
   artifact::Bytes bytes_;
@@ -904,6 +927,7 @@ class OpenStateChecks {
   std::optional<std::size_t> image_function_;
   native::OpenEmissionOrder order_;
   std::vector<native::OpenStep> steps_;
+  std::size_t fragmented_;
   artifact::OpenEntryEvidence evidence_;
   bool handoff_ = false;
 };

@@ -43,7 +43,7 @@ OpenStateChecks::SystemRegisterAccess(std::size_t site) {
       !order_.Consume(site)) return {};
   MarkLocal(site, false);
   steps_[site].boundary = native::OpenStep::Boundary::kEnvironment;
-  return SystemEvent{*base_ + site * 4, word};
+  return SystemEvent{Pc(site), word};
 }
 
 namespace {
@@ -3846,6 +3846,7 @@ native::Result Render(const native::StructuredFunction& function) {
   // Consume the requested protocol before resetting per-emission proofs.
   const bool supervisor_events = open && open->supervisor_events;
   const bool range_exit = open && open->range_exit;
+  const auto fragmented = open ? open->fragmented_instructions : 0;
   // The input bytes are borrowed. Every proof belongs to this emission,
   // including when an early return rejects the new layout.
   if (open) *open = native::OpenLowering{open->code};
@@ -4074,7 +4075,7 @@ native::Result Render(const native::StructuredFunction& function) {
                          !plan.load_result && !plan.store_operand && plan.state_calls.empty() &&
                          plan.scalar_calls.empty() && plan.loop_publications.empty()
                              ? open->code : artifact::Bytes{}, graph, plan.open_call_base, plan.ranges,
-                             plan.open_image_function, range_exit);
+                             plan.open_image_function, range_exit, fragmented);
   // Record failure expressions as they are emitted. The checked projection
   // changes only their completion protocol, never the target or the guard.
   const auto emit_failure = [&](const string& prefix, std::string_view failure) {

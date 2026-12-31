@@ -899,6 +899,7 @@ struct OpenLowering {
   artifact::OpenPathEvidence paths{};
   bool supervisor_events = false;  // One-shot input, never evidence.
   bool range_exit = false;
+  std::size_t fragmented_instructions = 0;
   std::optional<artifact::OpenImageBinding> binding{};
 };
 // Borrowed for one render. Describing physical writers does not enable

@@ -2453,24 +2453,27 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   const bool restricted = (range ? ends_call || ends_service : services || prefix || jumps) &&
       !evidence.reading_window && evidence.reading_stops.empty() &&
       !flow.has_register_jumps;
+  const auto fragmented = functions_[index].fragmented_instructions;
   const bool leaf = summary.calls.empty() && !jumps && !range && summary.has_return_site &&
       !summary.reading_no_local_exit && !evidence.reading_window && evidence.reading_stops.empty() &&
-      !functions_[index].fragmented_instructions;
+      (!fragmented || (!services && !prefix));
   if ((!summary.calls.empty() || (jumps && !range) || leaf) && !summary.reading_explicit_return &&
-      (!summary.open_control || (restricted && !summary.reading_no_local_exit)) &&
-      (model_ == AddressModel::kFixed || (rebased && !functions_[index].fragmented_instructions))) {
+      (!summary.open_control || (leaf && fragmented) || (restricted && !summary.reading_no_local_exit)) &&
+      (model_ == AddressModel::kFixed || rebased) && (!fragmented || leaf)) {
     if (rebased) layout.open_image_function = index;
     layout.open_call_base = std::get<artifact::VirtualAddress>(functions_[index].start).value;
     PlanOpenProgress(flow.graph, layout);
     OpenLowering open{functions_[index].code};
     open.supervisor_events = services;
     open.range_exit = range;
+    open.fragmented_instructions = fragmented;
     auto adapter = target_.render({flow.graph, layout, flow.instructions, target_.data_order,
                                    nullptr, nullptr, &open});
     const bool control_verified = std::holds_alternative<Source>(adapter) && VerifyOpenControl(flow.graph, layout);
     if (auto* source = std::get_if<Source>(&adapter);
         source && ((!restricted && !leaf) || (control_verified && services == (open.paths.supervisor_sites != 0) &&
             range == (open.paths.range_bytes != 0) &&
+            open.paths.fragmented_instructions == fragmented &&
             open.paths.register_exits == evidence.reading_jumps.size() &&
             ends_service == open.paths.terminal_supervisor &&
             (leaf ? open.paths.CoversReturningLeaf() : open.paths.interaction_closed) &&
