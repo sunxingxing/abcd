@@ -2590,7 +2590,18 @@ class TreePrinter {
         if (!class_root_->Constructor() && !member && !name.empty() && !IsSourceIdentifier(name)) {
           // This buffered template already carries the key as its runtime
           // name. Ark would erase it when recompiling the quoted spelling.
-          Result().javascript_only = true;
+          if (scope_ && scope_->module_enclosure &&
+              Tree().identity.contract == SourceContract::kLanguageSourceV10 &&
+              scope_->module_enclosure->Identity() == Tree().identity &&
+              scope_->family_destination == FamilySourceDestination::kArkTsModule &&
+              class_root_->MemberKind() == abc::ClassMethodKind::kOrdinary &&
+              ClassifyMethodKey(name) == MemberKeySyntax::kQuoted) {
+            Result().approximate = true;
+            Append("/* 近似恢复 (APPROXIMATE): Ark may erase the function .name of this "
+                   "quoted method on recompilation. The property key is unchanged. */ ");
+          } else {
+            Result().javascript_only = true;
+          }
         }
         Key(name);
       }

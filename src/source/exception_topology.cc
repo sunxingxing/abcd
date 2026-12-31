@@ -540,6 +540,7 @@ void ProjectPhasePrefix(const ValueProgram& graph, WorkBlockId block, ControlVer
   if (!phase.operation) return;
   const auto& operation = graph.ops[phase.operation->value];
   if (operation.block != block || operation.life != ValueLife::kLive) return;
+  vertex.module_store = std::holds_alternative<ValueModuleWrite>(operation.operation);
   if (const auto* yield = std::get_if<ValueYield>(&operation.operation);
       yield && yield->origin.Get().return_route) {
     // Completion recovery needs a statement at the suspension site so a
