@@ -175,6 +175,36 @@ void DeferredStoreJoin() {
     }
   }
 }
+void CheckCaptureCoverage(const ForwardLayout& layout, unsigned declaration, unsigned capture) {
+  std::vector<std::size_t> position(layout.order.size());
+  for (std::size_t i = 0; i < layout.order.size(); ++i) position[layout.order[i].value] = i;
+  Check(position[capture] < position[declaration]);
+  for (const auto& region : layout.scopes)
+    if (region.first <= position[declaration] && position[declaration] < position[region.target.value])
+      Check(region.first <= position[capture]);
+}
+void UnlabelledDeclaration() {
+  // In a straight sequence the intermediate binding at 1 must remain
+  // visible at 3, even when the closure at 0 needs the declaration at 2.
+  const std::array roots{ControlNodeId{0}};
+  const analysis::WorkBlockId sites[]{{0}};
+  const ForwardCaptureScopeDemand demand{{2}, sites};
+  for (const bool skip : {false, true}) {
+    const auto graph = skip ? Graph({{1,{}},{2,3},{3,{}},{}}) : Graph({{1,{}},{2,{}},{3,{}},{}});
+    const ControlGraphView view(graph);
+    const auto plan = BuildForwardControlView(view, roots, {}, demand);
+    VerifyForwardControlView(view, roots, plan);
+    ExecutePlan(graph, plan);
+    const auto& layout = plan.forward_regions->layout;
+    Check(!layout.targets[2]);
+    if (skip) {
+      // A real transfer can skip the declaration. Its block still has to
+      // enclose the closure, even without a separate declaration label.
+      const auto landing = layout.targets[3];
+      Check(landing && layout.scopes[landing->value].first == 0);
+    } else Check(layout.scopes.empty());
+  }
+}
 void CaptureScopeOrdering() {
   const auto graph = Graph({{1, 2}, {4, {}}, {3, {}}, {4, {}}, {}});
   const ControlGraphView view(graph);
@@ -1126,7 +1156,8 @@ void ScopedSplitRegions() {
     const auto& layout = plan.forward_regions->layout;
     const auto label = layout.targets[declaration];
     const auto site = std::ranges::find(layout.order,ControlNodeId{capture});
-    Check(label && layout.scopes[label->value].first <= site - layout.order.begin());
+    Check(!label || layout.scopes[label->value].first <= site - layout.order.begin());
+    CheckCaptureCoverage(layout, declaration, capture);
     if (isolated) {
       Check(layout.guards == std::vector<ForwardGuard>{{2,8}} && !layout.targets[4]);
     } else Check(layout.guards.empty());
@@ -1975,7 +2006,8 @@ void CaptureEndpointCuts() {
       ExecutePlan(graph,plan);
       const auto& layout = plan.forward_regions->layout;
       const auto label = layout.targets[declaration];
-      Check(label && layout.scopes[label->value].first <= 3);
+      Check(!label || layout.scopes[label->value].first <= 3);
+      for (const auto endpoint : sites) CheckCaptureCoverage(layout, declaration, endpoint.value);
       Check(layout.order[3] == ControlNodeId{3} && !layout.targets[3]);
       const bool middle = declaration == 8 && site == 3;
       Check(layout.decisions.size() == (middle ? 3U : 2U));
@@ -3020,6 +3052,7 @@ int main() {
   for (const auto count : {200U, 201U, 400U, 800U})
     NestedValueRegions(count, false, NestedBranch::kCrossing);
   DeferredStoreOrdering();
+  UnlabelledDeclaration();
   CaptureScopeOrdering();
   PrivateCompletionPlacement();
   PrivateCompletionCorridors();

@@ -371,15 +371,16 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
     }
   } catch (const std::bad_alloc&) { return FunctionEmitError::kResourceLimit;
   } catch (const std::length_error&) { return FunctionEmitError::kResourceLimit; }
-  // Completion catch: `sta caught; [lda caught;] asyncfunctionreject p;
-  // return`. The optimizer's optional reload of the same register leaves acc
-  // unchanged (still the caught value), so the rejection reason is the same.
+  // Catch entry defines the accumulator as the rejection reason. A direct
+  // reject consumes that value without a spill. Only the actual outer catch
+  // target can select this form, never a suffix following a user operation.
   abc::RegisterId caught, resolved, rejected, reloaded, saved;
-  const bool reload = sites.size() >= 4 &&
+  const auto reject_at = sites.size() - 2;
+  const bool direct = body.handlers.back().offset == sites[reject_at].offset;
+  const bool reload = !direct && sites.size() >= 4 &&
       IsRegister(sites[sites.size() - 3], Opcode::kLDA_V8, &reloaded) &&
       IsRegister(sites[sites.size() - 4], Opcode::kSTA_V8, &saved) && reloaded == saved;
-  const auto handler = sites.size() - (reload ? 4 : 3);
-  const auto reject_at = handler + (reload ? 2 : 1);
+  const auto handler = direct ? reject_at : reject_at - (reload ? 2 : 1);
   // A normal fallthrough into the completion handler is never a source exit.
   // The body can finish with settlement or close its last block with a throw
   // or an unconditional transfer. Keep that block and let the existing body
@@ -388,8 +389,10 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
   const bool settled_tail = tail != abc::ControlTransfer::kThrow && tail != abc::ControlTransfer::kJump;
   const std::size_t body_end = settled_tail ? handler - 2 : handler;
   if (body_end <= enter + 2) return fail(Check::kInput, handler);
-  if (!IsRegister(sites[handler], Opcode::kSTA_V8, &caught)) return fail(Check::kCatchStore, handler);
-  if (caught == promise || caught.value >= frame.locals) return fail(Check::kCatchRegister, handler);
+  if (!direct) {
+    if (!IsRegister(sites[handler], Opcode::kSTA_V8, &caught)) return fail(Check::kCatchStore, handler);
+    if (caught == promise || caught.value >= frame.locals) return fail(Check::kCatchRegister, handler);
+  }
   if (!IsRegister(sites[reject_at], Opcode::kASYNCFUNCTIONREJECT_V8, &rejected)) return fail(Check::kReject, reject_at);
   if (!IsReturn(sites[reject_at + 1])) return fail(Check::kRejectReturn, reject_at + 1);
   if (settled_tail) {

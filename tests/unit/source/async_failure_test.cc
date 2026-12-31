@@ -39,6 +39,38 @@ AsyncCompletion Run(const abc::MethodBody& body) {
   return ProveAsyncCompletion(body,frame,nullptr,nullptr,abc::ProfileId::kDynamic1206,ResourceFailureScope::kExcluded);
 }
 
+void DirectRejection() {
+  using Op = abc::Opcode;
+  const auto op = [](Op value) { return static_cast<std::uint8_t>(value); };
+  const auto build = [&](std::uint8_t promise, bool replace, bool wrong_return) {
+    std::vector<std::uint8_t> bytes{op(Op::kASYNCFUNCTIONENTER), op(Op::kSTA_V8), 0,
+        op(Op::kLDUNDEFINED), op(Op::kASYNCFUNCTIONRESOLVE_V8), 0, op(Op::kRETURN)};
+    if (replace) bytes.push_back(op(Op::kLDTRUE));
+    bytes.insert(bytes.end(), {op(Op::kASYNCFUNCTIONREJECT_V8), promise,
+        op(wrong_return ? Op::kRETURNUNDEFINED : Op::kRETURN)});
+    auto body = test::Body(bytes);
+    body.tries = Body().tries;
+    body.handlers = Body().handlers;
+    body.handlers.back().length = replace ? 4 : 3;
+    return body;
+  };
+  auto direct = build(0, false, false);
+  for (unsigned length : {3U, 0U}) {
+    direct.handlers.back().length = length;
+    const auto result = std::get<abc::MethodBody>(Run(direct));
+    test::Check(result.instructions.size() == 2 && result.tries.empty() && result.handlers.empty());
+    test::Check(result.instructions[0].decoded.opcode == Op::kLDUNDEFINED &&
+                result.instructions[1].decoded.opcode == Op::kRETURN);
+  }
+  using Check = AsyncCompletionCheck;
+  const auto refused = [](const auto& body) { return std::get<AsyncCompletionFailure>(Run(body)).async.check; };
+  test::Check(refused(build(1, false, false)) == Check::kPromiseIdentity);
+  test::Check(refused(build(0, true, false)) == Check::kCatchStore);
+  test::Check(refused(build(0, false, true)) == Check::kRejectReturn);
+  direct.handlers.back().offset = {6};
+  test::Check(refused(direct) == Check::kInput);
+}
+
 void DelegateCoverage() {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -1246,6 +1278,7 @@ void RoundTrip(AsyncCompletionFailure error) {
 }
 }
 int main() {
+  DirectRejection();
   DelegateCoverage();
   YieldCatchAwaitCommits();
   ShortThrowCompletions();

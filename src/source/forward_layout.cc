@@ -1045,8 +1045,10 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   std::reverse(result.guards.begin(),result.guards.end());
   if (scope) {
     const auto target = position[scope->declaration.value];
-    // This lexical opening is independent of physical jump retirement.
-    if (!first[target] || first_capture < *first[target]) first[target] = first_capture;
+    // Keep a real landing at the declaration wide enough for its captures.
+    // A synthetic label would strand earlier bindings inside a block that
+    // ends here, even when the declaration has no incoming transfer.
+    if (first[target] && first_capture < *first[target]) first[target] = first_capture;
   }
   std::uint32_t tree_end = 0;
   std::size_t depth=0,count=0;
@@ -1111,10 +1113,19 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     }
     if(!first[stop])continue;
     auto begin=*first[stop];
+    // Every physical label enclosing the declaration must also enclose
+    // its earliest capture. Closing a crossing interval can bring the
+    // declaration into the label, so apply the same rule after each pop.
+    const auto include_capture = [&](std::uint32_t start) {
+      if (!scope) return start;
+      const auto declaration = position[scope->declaration.value];
+      return start <= declaration && declaration < stop ? std::min(start, first_capture) : start;
+    };
+    begin = include_capture(begin);
     while(depth) {
       const auto& previous=result.scopes[pending[depth-1].value];
       if(position[previous.target.value]<=begin)break;
-      begin=std::min(begin,previous.first);--depth;
+      begin=include_capture(std::min(begin,previous.first));--depth;
     }
     const ForwardScopeId id{static_cast<std::uint32_t>(count++)};
     result.scopes[id.value]={begin,result.order[stop]};
@@ -1124,7 +1135,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   }
   if (scope) {
     const auto label = result.targets[scope->declaration.value];
-    Require(label && result.scopes[label->value].first <= first_capture);
+    Require(!label || result.scopes[label->value].first <= first_capture);
   }
   result.scopes.resize(count);result.next_opening.resize(count);
   return forest;
