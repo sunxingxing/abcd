@@ -30,9 +30,25 @@ bool PrivatePrefixAccess(const analysis::ValueProgram& graph, const CellPlan* ce
       allocation.block.value < visited.size() && visited[allocation.block.value] &&
       (allocation.block != op.block || allocation.order < op.order);
 }
+// Strict arguments are unmapped. These reads stay at their original
+// positions, including getters and throws. No closure or explicit call
+// in this prefix can expose this invocation's implicit arguments object.
+// The slot proof below still requires the original incoming parameters.
+bool IndependentRead(const analysis::ValueOp& op) {
+  using namespace analysis;
+  if (op.exceptional != ExceptionalCompletion::kMayThrow || op.before_throw != op.normal) return false;
+  if (const auto* load = std::get_if<ValueModuleRead>(&op.operation))
+    return load->domain == ModuleDomain::kOrdinary && load->loading == ModuleLoading::kOrdinary &&
+        !op.use_count && op.normal == LanguageEffect::kModuleRead;
+  if (op.use_count != 1) return false;
+  if (std::holds_alternative<ValueGuard>(op.operation)) return op.normal == LanguageEffect::kGuard;
+  const auto* read = std::get_if<ValueNamedRead>(&op.operation);
+  return read && read->lookup == PropertyLookup::kObject &&
+      op.normal == (LanguageEffect::kHeapRead | LanguageEffect::kUserCode);
+}
 }  // namespace
 std::variant<NativeArgumentsProof,NativeArgumentsError> ProveNativeArguments(
-    const analysis::ValueProgram& graph,CallableKind callable,const CellPlan* cells) {
+    const analysis::ValueProgram& graph,CallableKind callable,const CellPlan* cells, SourceContract contract) {
   using namespace analysis;
   using Error=NativeArgumentsError;
   if(IsArrowCallable(callable)||!graph.arguments) return Error::kOwner;
@@ -65,6 +81,7 @@ std::variant<NativeArgumentsProof,NativeArgumentsError> ProveNativeArguments(
       const bool environment=std::holds_alternative<ValueEnvironmentPush>(op.operation)||
           std::holds_alternative<ValueCurrentEnvironment>(op.operation);
       if(environment || PrivatePrefixAccess(graph, cells, seen, at))continue;
+      if (contract == SourceContract::kLanguageSourceV10 && IndependentRead(op)) continue;
       if(op.normal!=LanguageEffect::kNone||op.before_throw!=LanguageEffect::kNone||
           op.exceptional!=ExceptionalCompletion::kImpossible||
           std::holds_alternative<ValueBranch>(op.operation)||
