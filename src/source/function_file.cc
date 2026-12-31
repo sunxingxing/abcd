@@ -689,7 +689,14 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
       if (auto candidate = try_private_entry()) return std::move(*candidate);
       return verify_input();
     }();
-    if (owner && owner->ClassContext() && !owner->ClassContext()->Constructor() && !owner->Concurrent() &&
+    // A closure can have the same non-reentrant dispatch as a class
+    // member. Keep lexical loads and stores in the projected body and
+    // reprove the complete capture input at the original creation site.
+    const bool created_function = owner && owner->CreationSite() && !owner->IsSendableFunction() &&
+        owner->ModuleDomain() == analysis::ModuleDomain::kOrdinary &&
+        (owner->Callable() == CallableKind::kFunction || owner->Callable() == CallableKind::kArrow);
+    if (owner && !owner->Concurrent() &&
+        (created_function || (owner->ClassContext() && !owner->ClassContext()->Constructor())) &&
         body_mode == FunctionBodyMode::kOriginal && !cleanup && !prefix && !private_class &&
         private_fields.empty() && identity.contract == SourceContract::kLanguageSourceV10) {
       if (const auto* failure = std::get_if<FunctionInputFailure>(&proven)) {
