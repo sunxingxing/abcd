@@ -918,6 +918,9 @@ struct SemanticVerification {
   std::optional<OpenImageBinding> open_binding{};
   OpenEntryEvidence open_entry{};
   OpenPathEvidence open_paths{};
+  // A dependency failed before any calling convention could affect it.
+  // This rules out a platform register retry, never establishes a call contract.
+  bool dependency_blocked_before_abi = false;
 };
 // A pre-transfer value observed at its producer, not a signature fact.
 // A joined local is read at call_offset and has no single writer.

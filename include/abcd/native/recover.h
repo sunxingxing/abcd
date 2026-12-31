@@ -1483,6 +1483,18 @@ class CallIndex {
     // No signature is encoded for this tag. Keep the caller frame
     // proof separate from both memory purity and normal return.
     static constexpr std::uint16_t abrupt_private_frame = 1;
+    // A plain rejection has no signature. Keep its cause in the same
+    // atomic publication without using the component identity payload.
+    static constexpr std::uint16_t blocked_before_abi = 2;
+    static_assert(!(blocked_before_abi & abrupt_private_frame));
+    static Published Rejected(bool before_abi) {
+      Published result{Summary::kUnproven};
+      if (before_abi) result.inputs = blocked_before_abi;
+      return result;
+    }
+    bool BlockedBeforeAbi() const {
+      return state == static_cast<std::uint8_t>(Summary::kUnproven) && inputs == blocked_before_abi;
+    }
     static Published AbruptOnly(bool private_writes) {
       Published result{Summary::kUnproven};
       result.state |= abrupt_only;

@@ -2477,14 +2477,20 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     return UnboundTransfer(point, site, AddressCoordinates(functions_[index].start).second);
   };
   std::optional<Failure> route_failure;
+  bool blocked_before_abi = false;
   auto reject = [&]() -> Result {
+    // Only propagate through first dependencies. A preceding call could
+    // change the continuation or leave a recursive component unresolved.
+    blocked_before_abi = blocked_before_abi && !return_checks && root.Visited().size() == 1 &&
+        std::ranges::all_of(frames, [](const CallFrame& frame) { return frame.Visited().size() <= 1; });
+    const auto rejected = Published::Rejected(blocked_before_abi);
     const bool projected = root.terminal_calls;
     root.RestoreContinuations();
     // Every frame depends on this failed proof. Report at the root call site
     // regardless of whether the callee was solved here or by another reader.
     if (!return_checks)
-      for (auto& frame : frames) publish(frame.id, {Summary::kUnproven});
-    publish(root.id, {Summary::kUnproven});
+      for (auto& frame : frames) publish(frame.id, rejected);
+    publish(root.id, rejected);
     if (root.pending_resume) return root.MissingResume();
     if (route_failure) return *route_failure;
     // With no closed projection the original binding failure still
@@ -2544,11 +2550,12 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         break;
       }
     }
+    if (evidence) evidence->verification.dependency_blocked_before_abi = blocked_before_abi;
     return Failure{root.flow.graph[site].Word(site) * 4, "unproven_callee",
                    Stage::kControl};
   };
   if (auto failure = enter(root)) {
-    publish(index, {Summary::kUnproven});
+    publish(index, Published::Rejected(true));
     if (evidence && root.pending_resume) expose_prefix(true);
     if (evidence && (!evidence->summary.calls.empty() || !evidence->reading_jumps.empty() ||
                      !evidence->reading_stops.empty() || evidence->summary.incomplete_continuation))
@@ -2646,6 +2653,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       const auto& point = frame.flow.graph[site];
       const auto id = point.target;
       if (frame.first_unbound != SIZE_MAX && (id == SIZE_MAX || functions_[id].preemptible)) {
+        blocked_before_abi = true;
         if (!current) route_failure = unbound_root(site);
         return {Step::kReject};
       }
@@ -2688,7 +2696,10 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         continue;
       }
       if (status == Summary::kUnproven) {
-        if (!attach_abrupt(frame, site, contract)) return {Step::kReject};
+        if (!attach_abrupt(frame, site, contract)) {
+          blocked_before_abi = summary.abi.BlockedBeforeAbi();
+          return {Step::kReject};
+        }
         continue;
       }
       if (const auto it = active.find(id); it != active.end()) {
@@ -2697,7 +2708,10 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       }
       frames.push_back(CallFrame{id});
       frames.back().parent = current;
-      if (enter(frames.back())) return {Step::kReject};
+      if (enter(frames.back())) {
+        blocked_before_abi = true;
+        return {Step::kReject};
+      }
       return {Step::kChild, frames.size()};
     }
     return {Step::kEnd};

@@ -91,7 +91,9 @@ class NativeBackend final : public Backend {
     if (evidence && !evidence->conditional_body && target_.roles.ReservesPlatform() &&
         description_.profile_origin != "explicit" && !inferred_ranges_) {
       if (const auto* failure = std::get_if<Failure>(&result);
-          failure && (failure->reason == "platform_register_modified" || failure->reason == "unproven_callee"))
+          failure && (failure->reason == "platform_register_modified" ||
+                      (failure->reason == "unproven_callee" &&
+                       !evidence->verification.dependency_blocked_before_abi)))
         ReadPlatformAlternative(index, *evidence);
     }
     return result;

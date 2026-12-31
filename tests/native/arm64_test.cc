@@ -13856,6 +13856,60 @@ void TestCallIndex() {
                               arm64::Render};
   constexpr auto solve = native::detail::Solve<abi::Aapcs64>;
   {
+    constexpr std::uint8_t gated[] = {0x5f, 0x24, 3, 0xd5, 0xc0, 3, 0x5f, 0xd6}; // bti c; ret
+    constexpr std::uint8_t platform[] = {0xf2, 3, 0, 0xaa, 0xc0, 3, 0x5f, 0xd6}; // mov x18,x0; ret
+    // Only a failure at the first dependency can veto the retry.
+    constexpr std::uint8_t both[] = {4, 0, 0, 0x94, 7, 0, 0, 0x94, 0xc0, 3, 0x5f, 0xd6};
+    for (bool first : {false, true}) {
+      Function entries[] = {
+          {VirtualAddress{0}, Evidence::kDefinedFunction, {}, both, {}},
+          {VirtualAddress{16}, Evidence::kDefinedFunction, {}, first ? Bytes(gated) : Bytes(ret), {}},
+          {VirtualAddress{32}, Evidence::kDefinedFunction, {}, first ? Bytes(ret) : Bytes(gated), {}}};
+      const native::CallIndex index(entries, native::AddressModel::kFixed, target, solve);
+      const auto observe = [&] {
+        RecoveryEvidence evidence;
+        const auto result = index.Recover(0, nullptr, 0, {}, &evidence);
+        CHECK(std::get<Failure>(result).reason == "unproven_callee");
+        CHECK(std::get<Failure>(result).offset == (first ? 0u : 4u));
+        CHECK(evidence.verification.dependency_blocked_before_abi == first);
+      };
+      auto reader = std::async(std::launch::async, observe);
+      observe();
+      reader.get();
+    }
+    for (std::size_t count : {2, 200, 201, 400, 800}) {
+      std::vector<Function> entries;
+      for (std::size_t i = 0; i < count; ++i)
+        entries.push_back({VirtualAddress{16 * i}, Evidence::kDefinedFunction, {}, call, {}});
+      RecoveryEvidence evidence;
+      for (Bytes leaf : {Bytes(call), Bytes(gated), Bytes(platform), Bytes(ret)}) {
+        entries.back().code = leaf;
+        for (bool warm : {false, true}) {
+          const native::CallIndex index(entries, native::AddressModel::kFixed, target, solve);
+          if (warm) (void)index.Recover(count - 1, nullptr, 0, {}, &evidence);
+          for (int pass = 0; pass < 2; ++pass) {
+            const auto result = index.Recover(0, nullptr, 0, {}, &evidence);
+            CHECK(evidence.verification.dependency_blocked_before_abi ==
+                  (leaf.data() == call || leaf.data() == gated));
+            if (leaf.data() == ret) {
+              CHECK(std::holds_alternative<Source>(result));
+            } else {
+              CHECK(std::get<Failure>(result).reason == "unproven_callee");
+              CHECK(std::get<Failure>(result).offset == 4);
+              CHECK(!evidence.verification.closed);
+            }
+          }
+        }
+        if (leaf.data() == platform) {
+          auto alternate = target;
+          alternate.roles.platform_use = native::PlatformRegisterUse::kCallerSaved;
+          const native::CallIndex index(entries, native::AddressModel::kFixed, alternate, solve);
+          CHECK(std::holds_alternative<Source>(index.Recover(0, nullptr, 0, {}, &evidence)));
+        }
+      }
+    }
+  }
+  {
     // Both immediates point to 16. Only the second site has an unpatched
     // relocation. A virtual image cannot interpret its section domain.
     constexpr std::uint8_t two_calls[] = {
