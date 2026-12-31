@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "class_key_operands.h"
+#include "../analysis/value_edits.h"
 #include "../analysis/copy_observations.h"
 #include "../analysis/value_operation.h"
 
@@ -31,6 +32,17 @@ ClassKeyOperands::ClassKeyOperands(const analysis::ValueProgram& graph, const Ev
   ranges_.resize(graph.ops.size());
   conversions_.resize(graph.ops.size());
   placements_.resize(graph.ops.size());
+  // A literal string already is its property key. Neither loading the
+  // constant nor converting it can invoke user code or throw, even if
+  // validating the superclass would itself call a proxy or throw.
+  const auto literal_key = [&](const ClassKeyEvaluation& key) {
+    const auto* value = std::get_if<ValueId>(&graph.uses[key.input.value].operand);
+    const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
+    if (!result) return false;
+    const auto& op = graph.ops[result->op.value];
+    const auto* text = std::get_if<ValueString>(&op.operation);
+    return text && text->kind == PoolTextKind::kString && CanErasePureOp(op);
+  };
   const auto check_install = [&](const ClassKeyEvaluation& key, ClassKeyPlacement& placement) {
     const auto& sites = plan.class_definitions;
     const auto site = std::lower_bound(sites.begin(), sites.end(), key.definition,
@@ -62,9 +74,10 @@ ClassKeyOperands::ClassKeyOperands(const analysis::ValueProgram& graph, const Ev
     // unobservable. Unknown superclass validation and proxy reads can throw.
     const bool safe_heritage = base ? graph.values[base->value].domain == ValueKinds::Hole() :
         (std::get_if<SpecialValue>(&heritage) && std::get<SpecialValue>(heritage) == SpecialValue::kNull);
-    ClassKeyPlacement placement{.heritage_order = !safe_heritage};
+    ClassKeyPlacement placement{};
     auto end = begin;
     do {
+      if (!safe_heritage && !placement.heritage_order) placement.heritage_order = !literal_key(keys_[end]);
       check_install(keys_[end++], placement);
     } while (end < keys_.size() && keys_[end].creation == creation);
     // The pinned ordinary class compiler evaluates the extends operand, then

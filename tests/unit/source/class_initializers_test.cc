@@ -619,6 +619,55 @@ void PhasedStoredInitializer(abc::ProfileId profile, unsigned copies, bool escap
   test::Check(owners[field.store.value] == field.creation);
   test::Check(owners[field.prototype->value] == field.creation);
 }
+void DerivedClassKeys(bool dynamic, bool prototype) {
+  using O = abc::Opcode;
+  std::vector<std::uint8_t> bytes;
+  const auto emit = [&](O op, std::initializer_list<std::uint8_t> operands) {
+    const auto code = static_cast<std::uint16_t>(op);
+    bytes.push_back(static_cast<std::uint8_t>(code));
+    if (code >> 8) bytes.push_back(static_cast<std::uint8_t>(code >> 8));
+    bytes.insert(bytes.end(), operands);
+  };
+  // The superclass is unknown. One dynamic key among literals is enough
+  // to make its validation order observable.
+  for (std::uint8_t i : {0, 1}) {
+    if (dynamic && i == 1) emit(O::kLDA_V8, {5});
+    else emit(O::kLDA_STR_ID16, {i, 0});
+    emit(O::kCALLRUNTIME_TOPROPERTYKEY_PREF_NONE, {});
+    emit(O::kSTA_V8, {i});
+  }
+  emit(O::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8, {0, 7, 0, 9, 0, 0, 0, 4});
+  emit(O::kSTA_V8, {2});
+  if (prototype) emit(O::kLDOBJBYNAME_IMM8_ID16, {0, 13, 0});
+  emit(O::kSTA_V8, {3});
+  for (std::uint8_t i : {0, 1}) {
+    emit(O::kLDA_V8, {3});
+    emit(O::kDEFINEMETHOD_IMM8_ID16_IMM8, {0, 11, 0, 0});
+    emit(O::kSTOWNBYVALUEWITHNAMESET_IMM8_V8_V8, {0, 3, i});
+  }
+  emit(O::kLDA_V8, {2});
+  emit(O::kRETURN, {});
+  const auto body = test::Body(bytes);
+  const auto method = std::get<SemanticMethod>(BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, 6));
+  const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, method, 4, 2));
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(4, 2, {}));
+  auto graph = std::get<ValueProgram>(ImportNormalValues(body, method, proof, frame));
+  test::Check(!std::holds_alternative<ValueSimplifyError>(SimplifyValues(graph, graph.revision)));
+  EvaluationPlan plan;
+  plan.class_definitions = std::get<ClassDefinitionSites>(FindClassDefinitions(graph)).sites;
+  plan.class_projection = std::get<ClassProjection>(ProjectClassMembers(graph, {}, plan.class_definitions));
+  const ClassKeyOperands keys(graph, plan, ClassKeyDiagnostics::kRetain);
+  test::Check(plan.class_projection.key_evaluations.size() == 2);
+  for (const auto& key : plan.class_projection.key_evaluations) {
+    const auto* refusal = keys.Refusal(key.conversion, FamilySourceDestination::kCommonJs);
+    if (dynamic || !prototype) {
+      test::Check(refusal && refusal->heritage_order == dynamic &&
+          refusal->static_installation_order == !prototype);
+    } else {
+      test::Check(!refusal && keys.Timing(key.creation) == ClassKeyTiming::kPortable);
+    }
+  }
+}
 std::uint64_t ComputedKeys(KeyCase change, unsigned classes = 1) {
   std::vector<std::uint8_t> bytes;
   const auto op = [&](abc::Opcode code, bool prefixed = false) {
@@ -1532,6 +1581,9 @@ int main(int argc, char** argv) {
     SendableReadSchedule();
     PhasedPrototype(false);
     PhasedPrototype(true);
+    DerivedClassKeys(false, true);
+    DerivedClassKeys(true, true);
+    DerivedClassKeys(false, false);
     PhasedPrototypeObservations();
     for (const auto profile : {abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {
       for (const auto copies : {0U, 1U, 200U, 201U})
