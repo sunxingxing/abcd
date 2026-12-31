@@ -177,6 +177,7 @@ void CheckProperties(SharedObject image) {
           CHECK(std::ranges::find(evidence.conditional_body->extensions, "bti") !=
                 evidence.conditional_body->extensions.end());
           CHECK(!evidence.conditional_body->fragment);
+          CHECK(!evidence.conditional_body->nonreturning_import_offset);
           CHECK(evidence.conditional_body->text.find("branch_target_identification") != expected.npos);
         }
         CHECK(std::holds_alternative<Failure>(backend.Recover(0, nullptr, &evidence)));
@@ -767,6 +768,15 @@ void Check(SharedObject image) {
 }
 }  // namespace
 int main() {
+  // Aggregate construction must also work with Clang and libstdc++ when
+  // the nested type cannot be default-emplaced by std::optional.
+  RecoveryEvidence evidence{};
+  auto& first = evidence.conditional_body.emplace(RecoveryEvidence::ConditionalBody{});
+  CHECK(!first.fragment && !first.nonreturning_import_offset && first.calls.empty());
+  first.nonreturning_import_offset = 0;
+  first.text = "previous";
+  const auto& fresh = evidence.conditional_body.emplace(RecoveryEvidence::ConditionalBody{});
+  CHECK(!fresh.nonreturning_import_offset && fresh.text.empty() && fresh.positions.empty());
   for (bool big : {false, true})
     for (bool sections : {false, true})
       for (bool jump : {false, true}) {
