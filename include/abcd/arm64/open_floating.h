@@ -95,7 +95,7 @@ inline bool PackedFloatingBinary(const native::Operation& op) {
     return !op.indexed_right && op.bits > bits && FloatingGroupSelector(op.op).has_value();
   if (op.lane_pattern != native::LanePattern::kIndependent) return false;
   if (op.indexed_right)
-    return op.op == native::Op::kFloatMultiply && (op.element_bits == 32 || op.element_bits == 64);
+    return op.op == native::Op::kFloatMultiply || op.op == native::Op::kFloatMultiplyExtended;
   return FloatingBinarySelector(op.op, op.bits == bits).has_value();
 }
 
@@ -193,6 +193,28 @@ inline bool FloatingStep(const native::Operation& op) {
          PackedSquareRoot(op) || ConversionLanes(op) || PackedPrecisionChange(op) || FloatingMaskStep(op);
 }
 
+// Indexed FMUL, FMULX, FMLA and FMLS share the shape and lane fields.
+// Scalar writes also set Q. A 64-bit vector cannot hold two doubles.
+inline bool MatchesIndexedFloatingProduct(std::uint32_t word, const native::Operation& op) {
+  using enum native::Op;
+  unsigned form;
+  switch (op.op) {
+    case kFloatMultiply: form = 0x0f009000u; break;
+    case kFloatMultiplyExtended: form = 0x2f009000u; break;
+    case kFloatMultiplyAdd: form = 0x0f001000u; break;
+    case kFloatMultiplySubtract: form = 0x0f005000u; break;
+    default: return false;
+  }
+  if (op.bits == op.element_bits) form |= 0x50000000u;
+  else if (op.bits == 128) form |= 0x40000000u;
+  else if (op.bits != 64 || op.element_bits >= 64) return false;
+  if (op.element_bits == 64) form |= 0x00c00000u;
+  else if (op.element_bits == 32) form |= 0x00800000u;
+  else if (op.element_bits != 16) return false;
+  return op.indexed_right && (word & 0xffc0f400u) == form &&
+         MatchesIndexedFactor(word, op, op.element_bits);
+}
+
 // Scalar FMADD names a separate addend. FMLA reads the old destination
 // and may select a factor from any lane of the full source register.
 inline bool MatchesFusedFloating(std::uint32_t word, const native::Operation& op) {
@@ -222,12 +244,7 @@ inline bool MatchesFusedFloating(std::uint32_t word, const native::Operation& op
     return form == (op.element_bits == 16 ? 0x0e400c00u :
                     op.element_bits == 32 ? 0x0e20cc00u : 0x0e60cc00u);
   }
-  const bool scalar = word & (1u << 28);
-  if ((word & 0xaf00b400u) != 0x0f001000u || subtract != bool(word & (1u << 14)) ||
-      size == 1 || (scalar && !wide) || op.bits != (scalar ? op.element_bits : wide ? 128u : 64u))
-    return false;
-  const unsigned bits = !size ? 16 : size == 3 ? 64 : 32;
-  return (bits != 64 || wide) && op.element_bits == bits && MatchesIndexedFactor(word, op, bits);
+  return MatchesIndexedFloatingProduct(word, op);
 }
 
 // SelectedLane snapshots the multiplier before MapLanes visits low to high.
@@ -249,24 +266,19 @@ inline bool MatchesPackedFloatingBinary(std::uint32_t word, const native::Operat
                                op.element_bits == 32 ? 0x20000000u : 0x20400000u;
     return word == (form | precision | *FloatingGroupSelector(op.op) | (op.left << 5) | op.dst);
   }
+  if (op.indexed_right) return MatchesIndexedFloatingProduct(word, op);
   if (op.right != ((word >> 16) & 31)) return false;
   const unsigned width = (word & (1u << 30)) ? 128 : 64;
-  if (!op.indexed_right) {
-    const bool scalar = op.bits == op.element_bits;
-    if (!scalar && op.bits != width) return false;
-    const unsigned form = scalar ? 0x5e000000u : width == 128 ? 0x4e000000u : 0x0e000000u;
-    const unsigned precision = op.element_bits == 16 ? 0x400400u :
-                               op.element_bits == 64 ? 0x60c400u : 0x20c400u;
-    const unsigned selector = op.lane_pattern == native::LanePattern::kPairs
-                                  ? 0x20000000u | *FloatingGroupSelector(op.op)
-                                  : *FloatingBinarySelector(op.op, scalar);
-    return word == (form | precision | selector |
-                    (op.right << 16) | (op.left << 5) | op.dst);
-  }
-  if (op.bits != width) return false;
-  if ((word & 0xbf80f400u) != 0x0f809000u) return false;
-  const unsigned bits = (word & (1u << 22)) ? 64 : 32;
-  return width > bits && op.element_bits == bits && MatchesIndexedFactor(word, op, bits);
+  const bool scalar = op.bits == op.element_bits;
+  if (!scalar && op.bits != width) return false;
+  const unsigned form = scalar ? 0x5e000000u : width == 128 ? 0x4e000000u : 0x0e000000u;
+  const unsigned precision = op.element_bits == 16 ? 0x400400u :
+                             op.element_bits == 64 ? 0x60c400u : 0x20c400u;
+  const unsigned selector = op.lane_pattern == native::LanePattern::kPairs
+                                ? 0x20000000u | *FloatingGroupSelector(op.op)
+                                : *FloatingBinarySelector(op.op, scalar);
+  return word == (form | precision | selector |
+                  (op.right << 16) | (op.left << 5) | op.dst);
 }
 
 inline bool MatchesConversionLanes(std::uint32_t word, const native::Operation& op) {

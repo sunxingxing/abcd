@@ -853,7 +853,9 @@ void FloatingEvents(const string& cli, const string& compiler, const string& inc
                                             "fminnmp v27.2s,v24.2s,v0.2s\n"
                                             "bic v28.8h,#0xf0,lsl #8\norr v28.2s,#0x81,lsl #16\n"
                                             "scvtf v29.4s,v29.4s,#2\nfcvtzs v30.4s,v30.4s,#1\n"
-                                            "ucvtf d31,d31,#64\nret") +
+                                            "ucvtf d31,d31,#64\n"
+                                            "fmul s12,s0,v12.s[3]\nfmulx d13,d5,v8.d[1]\n"
+                                            "fmulx v7.2d,v6.2d,v12.d[1]\nret") +
                               Function("partial", "fmadd d5,d2,d7,d3\nfmls v0.4s,v1.4s,v2.s[3]\n"
                                                   "faddp s3,v0.2s\nblr x4"));
   RunChecked({"aarch64-linux-gnu-ld", "-shared", "float_events.o", "-o", "float_events.so"});
@@ -869,9 +871,9 @@ void FloatingEvents(const string& cli, const string& compiler, const string& inc
           partial.dump());
   const auto& row = entries.at(0);
   const auto& boundary = row.at("semantic_verification").at("call_boundary");
-  Require(boundary.at("local_exits").at("floating_sites") == 32 &&
-          boundary.at("local_exits").at("packed_floating_sites") == 18 &&
-          boundary.at("local_exits").at("vector_access_sites") == 34 &&
+  Require(boundary.at("local_exits").at("floating_sites") == 35 &&
+          boundary.at("local_exits").at("packed_floating_sites") == 19 &&
+          boundary.at("local_exits").at("vector_access_sites") == 37 &&
           std::ranges::count(boundary.at("terminal_fault_relation").at("requires"),
                              "same_low_to_high_fp_lane_traps_before_vector_commit") == 1 &&
           std::ranges::count(boundary.at("terminal_fault_relation").at("requires"),
@@ -898,6 +900,7 @@ struct Env {
     // Exact product minus one is -2^-46. Rounding the product first loses it.
     s.vectors[11]={0x3f800001,17};
     s.vectors[12][0]=0x3f7ffffe;
+    s.vectors[12][1]=mode==12 ? 0x7f80000100000000ull : 0x4040000000000000ull;
     s.vectors[13][0]=0xbf800000;
     s.vectors[17]={0x400000003f800000ull,mode==7 ? 0x7f80000140400000ull : 0x4080000040400000ull};
     s.vectors[18]={0x3ff0000000000000ull,0x4000000000000000ull};
@@ -914,6 +917,7 @@ struct Env {
     s.vectors[4]={11,12};
     s.vectors[5][0]=mode==1 ? 0 : 0x4000000000000000ull;
     s.vectors[6][0]=mode==2 ? 0x7ff8000000000001ull : 0x4004000000000000ull;
+    s.vectors[6][1]=0xfff0000000000000ull; // FMULX of negative infinity and zero gives -2.
     // With EQ, the skipped signaling comparison must neither trap nor
     // publish flags from the NaN. NE compares against zero instead.
     s.vectors[7][0]=mode==4 ? 0 : 0x7ff8000000000001ull;
@@ -934,7 +938,7 @@ void run(State& s, Env& env) {
 )" + body + R"(
 }
 int main() {
-  for (unsigned mode=0; mode<12; ++mode) {
+  for (unsigned mode=0; mode<13; ++mode) {
     State s;
     Env env{mode};
     try {
@@ -943,7 +947,10 @@ int main() {
       if (s.vectors[8][0]!=0x4022000000000000ull || s.vectors[8][1]!=0x4039000000000000ull) return 11;
       for (unsigned v : {9u,10u})
         if (s.vectors[v][0]!=~0ull || s.vectors[v][1]!=~0ull) return 12;
-      if (!env.returned || env.sites!=34 || s.fpsr!=0x8000010 || s.vectors[4][1]) return 1;
+      if (!env.returned || env.sites!=37 || s.fpsr!=0x8000010 || s.vectors[4][1]) return 1;
+      if (s.vectors[12][0]!=0x40c00000 || s.vectors[12][1] ||
+          s.vectors[13][0]!=0x4049000000000000ull || s.vectors[13][1] ||
+          s.vectors[7][0] || s.vectors[7][1]!=0xc000000000000000ull) return 22;
       if (s.vectors[28][0]!=0x0ff10ff00ff10ff0ull || s.vectors[28][1] ||
           s.vectors[29][0]!=0x3fa00000bfc00000ull || s.vectors[29][1]!=0x4010000040000000ull ||
           s.vectors[30][0]!=0xfffffffd00000002ull || s.vectors[30][1]!=0xfffffffb00000004ull ||
@@ -968,6 +975,11 @@ int main() {
       if (s.vectors[3][0]!=s.vectors[mode ? 5 : 4][0] || s.vectors[3][1]) return 8;
     } catch (unsigned bit) {
       constexpr unsigned expected[]{0,2,1,16,0,64,1}, sites[]{0,8,9,12,0,8,1};
+      if (mode==12) {
+        if (bit!=1 || env.returned || env.sites!=35 || s.vectors[12][0]!=0x3f7ffffe ||
+            s.vectors[12][1]!=0x7f80000100000000ull || s.vectors[13][0]!=0xbf800000) return 23;
+        continue;
+      }
       if (mode==11) {
         if (bit!=1 || env.returned || env.sites!=33 || s.vectors[30][0]!=0xbfe000003fa00000ull ||
             s.vectors[30][1]!=0x7f80000140000000ull || s.vectors[31][1]!=17) return 21;

@@ -2320,6 +2320,32 @@ void TestOpenOperandEvidence() {
     }
   }
   const auto half_compare = *arm64::SelectDecoder("arm64+fp16");
+  // Exercise every index, including M as a lane bit for half precision
+  // and as the high register bit for single and double precision.
+  for (unsigned element : {16u, 32u, 64u}) {
+    for (unsigned form : {0x0f009000u, 0x2f009000u}) {
+      for (unsigned shape : {0u, 0x40000000u, 0x50000000u}) {
+        if (!shape && element == 64) continue;
+        for (unsigned lane = 0; lane < 128 / element; ++lane) {
+          const unsigned factor = element == 16 ? 13 : 29;
+          const unsigned size = element == 16 ? 0 : element == 32 ? 2 : 3;
+          const unsigned index = lane * (element / 16);
+          const auto word = form | shape | (size << 22) | (factor << 16) | (index & 3) << 20 |
+                            (index >> 2) << 11 | (7u << 5) | factor;
+          auto op = std::get<native::Operation>(half_compare(word, 0));
+          CHECK(op.right == factor && op.source_lane == lane && op.element_bits == element);
+          CHECK(arm64::FloatingStep(op) && MatchesStateStep(word, op));
+          for (unsigned bit = 0; bit < 32; ++bit)
+            CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+          op.source_lane ^= 1;
+          CHECK(!MatchesStateStep(word, op));
+          op.source_lane ^= 1;
+          op.indexed_right = false;
+          CHECK(!MatchesStateStep(word, op));
+        }
+      }
+    }
+  }
   // Pairwise outputs concatenate two inputs. Reductions have just one
   // source and a scalar result, even for a full 128-bit input.
   for (unsigned selector : {0u, 0x800000u, 0x3000u, 0x803000u, 0x1000u}) {
