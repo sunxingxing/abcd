@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../../../src/source/closure_frame.h"
 #include "../../../src/source/record_close_frames.h"
 #include "../../../src/source/close_frame_receivers.h"
 #include "../../../src/source/record_positions.h"
@@ -19,6 +20,51 @@ using namespace abcd::source;
 using test::Check;
 
 namespace {
+void ShiftedClassClosure() {
+  using namespace analysis;
+  using State = EnvironmentCaptureObservation::State;
+  std::array<EnvironmentFrameObservation, 2> observers{{
+      {{1}, EnvironmentFrameObserver::kAwait, {}},
+      {{2}, EnvironmentFrameObserver::kCreateFunction, {}}}};
+  EnvironmentCaptureTransitions paths;
+  paths.sites.push_back({{1}, {}, {}});
+  paths.sites.push_back({{2}, {{1, {0}}, 0, State::kFixed}, {{0, {0}}, 0, State::kFixed}});
+  const auto probe = [&] { return ShiftedClosureSite(observers, paths); };
+  Check(probe() == ExceptionNodeId{2});
+  paths.sites[0].after_transition.state = State::kFixed;
+  Check(!probe()); // Another observer sees the changed chain.
+  paths.sites[0].after_transition.state = State::kUnreached;
+  paths.sites[1].after_transition.state = State::kVarying;
+  Check(!probe());
+  paths.sites[1].after_transition.state = State::kFixed;
+  paths.sites[1].after_transition.chain.outer = {1};
+  Check(!probe());
+  paths.sites[1].after_transition.chain.outer = {0};
+  observers[1].operation = EnvironmentFrameObserver::kCreateClass;
+  Check(!probe());
+  observers[1].operation = EnvironmentFrameObserver::kCreateFunction;
+  paths.exact = false;
+  Check(!probe());
+  CapturePreservations facts;
+  const auto slot = [&] { return HighestReadOnlySlot(facts, {8}); };
+  facts.sites.push_back({{8}, {}});
+  Check(!slot());
+  facts.lexical_reads.push_back({{8}, {{0}, {4}}});
+  facts.lexical_reads.push_back({{8}, {{0}, {1}}});
+  Check(slot() && slot()->slot.value == 4);
+  facts.lexical_reads.back().creation = {9};
+  Check(!slot());
+  facts.lexical_reads.back().creation = {8};
+  facts.lexical_reads.back().cell.depth = {1};
+  Check(!slot());
+  facts.lexical_reads.back().cell.depth = {0};
+  facts.lexical_reads.back().private_key = 0;
+  Check(!slot());
+  facts.lexical_reads.back().private_key.reset();
+  facts.sites[0].writes.push_back({{0}, {1}});
+  Check(!slot());
+}
+
 void ShiftedClosureRead() {
   using namespace analysis;
   const LexicalAddress address{{2}, {7}};
@@ -732,6 +778,7 @@ void RetainFailedFrameRefinement() {
 }  // namespace
 
 int main() {
+  ShiftedClassClosure();
   MeasuredClosureGap();
   ShiftedClosureRead();
   CloseContinuation();

@@ -3,6 +3,7 @@
 
 #include "abcd/analysis/module_initialization.h"
 #include "phased_method.h"
+#include "closure_frame.h"
 #include "../analysis/phased_method_import.h"
 #include "prefix_capture.h"
 #include "../analysis/guarded_reads.h"
@@ -736,6 +737,31 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
   if (!capture_gap || !*capture_gap || !(*capture_gap)->slot_range)
     selection.alternatives = std::move(alternatives);
   return view;
+}
+
+bool ShiftedClosureOutOfRange(const analysis::FramedValueInput& framed,
+    std::span<const analysis::EnvironmentFrameEdge> alternatives, const abc::MethodBody& body,
+    const PhasedModuleBinding& binding) {
+  using namespace analysis;
+  const auto observations = framed.frames->Observations();
+  std::vector<ExceptionNodeId> phases;
+  phases.reserve(observations.size());
+  for (const auto& observation : observations) phases.push_back(observation.phase);
+  auto traced = AnalyzeEnvironmentCaptureTransitions(framed.flow, alternatives, {}, phases, {}, &framed.ssa);
+  const auto* paths = std::get_if<EnvironmentCaptureTransitions>(&traced);
+  if (!paths) return false;
+  const auto phase = ShiftedClosureSite(observations, *paths);
+  if (!phase || phase->value >= framed.flow.nodes.size()) return false;
+  const auto index = framed.flow.nodes[phase->value].instruction.value;
+  if (index >= framed.flow.instructions.size()) return false;
+  const auto& instruction = framed.flow.instructions[index];
+  const auto* creation = std::get_if<FunctionCreation>(&instruction.operation);
+  if (!creation || creation->kind != CreationKind::kFunction) return false;
+  const auto at = std::ranges::lower_bound(body.instructions, instruction.pc, {}, &abc::BodyInstruction::offset);
+  if (at == body.instructions.end() || at->offset != instruction.pc) return false;
+  const auto decoded = LiftFunctionCreation(at->decoded);
+  const auto* original = std::get_if<FunctionCreation>(&decoded);
+  return original && *creation == *original && binding.shifted_closure_out_of_range(*at);
 }
 
 // A declaration view can span concrete generations and alternate throws.
@@ -1475,7 +1501,10 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                         }
                       }
                       const bool local_partition = !renewal_arrivals.empty();
-                      if (!candidate && (partial || partial_closure) && !local_partition) {
+                      const bool check_closure = check_exact_reads && !local_partition && failure.frame_close_arrivals.empty() &&
+                          entry_frames.coverage == EntryFrameCoverage::kKnownPrefix && entry_frames.value == 1 &&
+                          binding->shifted_closure_out_of_range;
+                      if (!candidate && (partial || partial_closure || check_closure) && !local_partition) {
                         // A rethrow can join handlers whose inputs have
                         // different physical frame tails. Members and
                         // closures both need a checked declaration view;
@@ -1527,9 +1556,22 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                             // A partition with no renewal events can still
                             // give a stable declaration view. Check it on the
                             // same arcs before replaying physical selections.
-                            if (module_scope && refused->kind == EnvironmentRenewalError::kSourceScope) {
+                            if ((module_scope || check_closure) && refused->kind == EnvironmentRenewalError::kSourceScope) {
                               auto ordinary = RepresentativeBindings(framed, renewal_arrivals, failure.frame_binding_refusal);
                               if (!ordinary) return;
+                              if (check_closure) {
+                                // The changed path would read past the class creator's frame.
+                                // Preserve the ordinary declaration view as an explicit
+                                // approximation at the join, never a proved read or write.
+                                if (!ShiftedClosureOutOfRange(framed, renewal_arrivals, body, *binding)) return;
+                                auto condition = std::make_shared<ConditionalFrameBinding>(ConditionalFrameBinding{
+                                    context.Target(), *failure.pc, ordinary->bindings_.bindings.size(), false, {}, {}});
+                                condition->approximation_at_join = true;
+                                condition->ordinary_frame_approximation = condition->join;
+                                conditional_binding_join = std::move(condition);
+                                environment_result = std::move(ordinary->bindings_);
+                                return;
+                              }
                               std::optional<PhasedCaptureGap> gap;
                               auto choices = ProjectFrameReads(framed, constants, EnvironmentTopologyView{ordinary->bindings_},
                                   renewal_arrivals, {}, entry_frames, gap, binding->lookup_range);
@@ -1546,6 +1588,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                             }
                             return;
                           }
+                          if (check_closure) return;
                           auto& proof = std::get<EnvironmentRenewal>(retried);
                           auto prepared = carry == EnvironmentCarryMode::kTopologyOnly && !proof.carries.empty()
                               ? EnvironmentRenewalEvidence::PrepareCarry(
