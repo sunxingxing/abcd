@@ -713,12 +713,19 @@ int Export(const std::filesystem::path& input,
           !tools::AllocationFailureObserved() && !file.ReadFailed() && !file.CheckReadConsistency())
         source_cache->Store(i, record.offset, language, prefix, printed->text.View());
       if (!debug_artifacts) {
-        // The production writer owns only the payload and its completion status.
-        // Position maps and recovery evidence have no consumer in this mode.
+        // Keep only evidence consumed by the JSON diagnostic. Position
+        // maps are still released before queueing the source.
         source::PrintedSource output_only;
         output_only.text = std::move(printed->text);
         output_only.incomplete = printed->incomplete;
         output_only.approximate = printed->approximate;
+        if (format == ResultFormat::kJson && printed->incomplete) {
+          output_only.arkts = printed->arkts;
+          output_only.omitted_members = std::move(printed->omitted_members);
+          output_only.omission_causes = std::move(printed->omission_causes);
+          output_only.conditional_bindings = std::move(printed->conditional_bindings);
+          output_only.capture_slot_gaps = std::move(printed->capture_slot_gaps);
+        }
         *printed = std::move(output_only);
       }
     }
@@ -739,7 +746,8 @@ int Export(const std::filesystem::path& input,
 #endif
     // Diagnostic maps, refusal evidence and traces transfer directly at their
     // turn. Their nested allocations never enter speculative read-ahead.
-    if (debug_artifacts || !printed || !program->performance.samples.empty())
+    if (debug_artifacts || !printed || (format == ResultFormat::kJson && printed->incomplete) ||
+        !program->performance.samples.empty())
       return {tools::kQueuedSourceBytes + 1, capacity};
     return {capacity, capacity};
   };
@@ -761,8 +769,12 @@ int Export(const std::filesystem::path& input,
     const auto& record = index->records[record_index];
     if (const auto code = process_failed(record.offset.value)) return *code;
     auto* program = std::get_if<RecoveredProgram>(&prepared);
-    const bool describe = debug_artifacts || !program ||
-        !std::holds_alternative<source::PrintedSource>(program->result);
+    const auto* printed = program ? std::get_if<source::PrintedSource>(&program->result) : nullptr;
+    // Ordinary JSON exports need the record identity and member evidence
+    // even when a partial file was written. Leave complete and approximate
+    // records on the summary-only path outside debug mode.
+    const bool report_incomplete = format == ResultFormat::kJson && printed && printed->incomplete;
+    const bool describe = debug_artifacts || !printed || report_incomplete;
     nlohmann::json record_manifest;
     if (describe) record_manifest["entity"] = record.offset.value;
     structure::SourceDetails details{annotations, {}, {}, {}};
@@ -962,7 +974,6 @@ int Export(const std::filesystem::path& input,
           return Fail(ExportError::kRecord, record.offset.value);
         }
         if (auto* artifact = std::get_if<source::PrintedSource>(&built)) {
-          if (debug_artifacts) tools::DescribeRecordFailure(built, record_manifest);
           const auto suffix = conditional_module ? kBundleModuleNote : std::string_view{};
           source_bytes += program->prefix.size() + artifact->text.size() + suffix.size();
           if (debug_artifacts && conditional_module) record_manifest["bundle_descriptor_required"] = true;
@@ -975,13 +986,16 @@ int Export(const std::filesystem::path& input,
             ++written;
             if (program->from_cache) ++record_cache_hits;
           }
-          if (debug_artifacts) {
+          if (describe) {
+            tools::DescribeRecordFailure(built, record_manifest);
             record_manifest["source_status"] = static_cast<unsigned>(status);
             record_manifest["source_complete"] = status == SourceStatus::kWritten;
             if (artifact->approximate) record_manifest["source_approximate"] = true;
             const auto* key = status == SourceStatus::kWritten ? "source" :
                 status == SourceStatus::kApproximate ? "approximate_source" : "incomplete_source";
             record_manifest[key] = source_path.string();
+          }
+          if (debug_artifacts) {
             const auto map_stem = std::filesystem::path("positions") / source_record_path->stem;
             if (!WritePositionMaps(output, map_stem, record.offset, *artifact, record_manifest, details))
               return Fail(ExportError::kOutput, record.offset.value);
@@ -1017,7 +1031,7 @@ int Export(const std::filesystem::path& input,
     if (const auto code = process_failed(record.offset.value)) return *code;
     if (debug_artifacts) {
       if (!rows.Append(ordinal, record_manifest)) return Fail(ExportError::kOutput, record.offset.value);
-    } else if (!wrote_source && format != ResultFormat::kText && record.method_count) {
+    } else if (report_incomplete || (!wrote_source && format != ResultFormat::kText && record.method_count)) {
       tools::WriteExportDiagnostic(record_manifest);
     }
     return EXIT_SUCCESS;

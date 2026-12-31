@@ -5496,6 +5496,12 @@ if(BUILD_TESTING)
     add_library(cli_test_fixture STATIC tests/support/cli_fixture.cc)
     target_compile_features(cli_test_fixture PUBLIC cxx_std_20)
     target_include_directories(cli_test_fixture PUBLIC tests/support)
+    add_executable(incomplete_json_test tests/integration/incomplete_json_test.cc)
+    target_link_libraries(incomplete_json_test PRIVATE cli_test_fixture abcd_json ZLIB::ZLIB)
+    add_dependencies(incomplete_json_test abc_structure)
+    add_test(NAME incomplete_json_test COMMAND ${CMAKE_COMMAND} -E env ABCD_DEBUG_ARTIFACTS=0
+      $<TARGET_FILE:incomplete_json_test> $<TARGET_FILE:abc_structure>
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/super_stores/key-default.abc)
     add_executable(sendable_union_test tests/integration/sendable_union_test.cc)
     target_link_libraries(sendable_union_test PRIVATE cli_test_fixture abcd_json ZLIB::ZLIB)
     add_dependencies(sendable_union_test abc_structure sendable_roundtrip_probe)
