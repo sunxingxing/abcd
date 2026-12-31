@@ -2177,6 +2177,20 @@ void TestOpenOperandEvidence() {
     }
   }
   const auto half_compare = *arm64::SelectDecoder("arm64+fp16");
+  for (unsigned word : {0x7ea2d420u, 0x7ee2d420u, 0x2ec21420u, 0x6ee2d420u,
+                        0x5e22dc20u, 0x4e421c20u, 0x0e22fc20u, 0x5ee2fc20u,
+                        0x4e22f420u, 0x4ee2f420u, 0x0e420420u, 0x4ea2c420u,
+                        0x6e421c20u, 0x6e423c20u, 0x0e421420u, 0x4ec21420u}) {
+    auto op = std::get<native::Operation>(half_compare(word, 0));
+    CHECK(arm64::FloatingStep(op) && MatchesStateStep(word, op));
+    for (unsigned bit = 0; bit < 32; ++bit)
+      CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+    op.lane_pattern = native::LanePattern::kPairs;
+    CHECK(!MatchesStateStep(word, op));
+    op.lane_pattern = native::LanePattern::kIndependent;
+    op.bits = op.bits == 128 ? 64 : 128;
+    CHECK(!MatchesStateStep(word, op));
+  }
   // Scalar addend, implicit destination accumulator, and indexed factors
   // have different encoded operand roles. Mutating any bit must lose proof.
   for (unsigned word : {0x1f020c20u, 0x1f428c20u, 0x1f220c20u, 0x1f628c20u, 0x1fc20c20u,

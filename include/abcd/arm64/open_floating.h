@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <optional>
+
 #include "abcd/native/operation.h"
 
 namespace abcd::arm64 {
@@ -50,12 +52,37 @@ inline bool ScalarFloatingStep(const native::Operation& op) {
   }
 }
 
-inline bool PackedFloatingBinary(const native::Operation& op) {
+// U, size[1] and the low three opcode bits select the same operation
+// across the FP16 and FP32/64 three-same encoding spaces.
+inline constexpr std::optional<unsigned> FloatingBinarySelector(native::Op operation, bool scalar) {
   using enum native::Op;
-  return (op.op == kFloatMultiply || (!op.indexed_right &&
-          (op.op == kFloatDivide || op.op == kFloatAdd || op.op == kFloatSubtract))) &&
-         (op.element_bits == 32 || op.element_bits == 64) &&
-         op.lane_pattern == native::LanePattern::kIndependent;
+  switch (operation) {
+    case kFloatAbsoluteDifference: return 0x20801000u;
+    case kFloatMultiplyExtended: return 0x1800u;
+    case kFloatReciprocalStep: return 0x3800u;
+    case kFloatReciprocalSquareRootStep: return 0x803800u;
+    default: break;
+  }
+  if (scalar) return {};
+  switch (operation) {
+    case kFloatMaxNumber: return 0u;
+    case kFloatMinNumber: return 0x800000u;
+    case kFloatMax: return 0x3000u;
+    case kFloatMin: return 0x803000u;
+    case kFloatMultiply: return 0x20001800u;
+    case kFloatDivide: return 0x20003800u;
+    case kFloatAdd: return 0x1000u;
+    case kFloatSubtract: return 0x801000u;
+    default: return {};
+  }
+}
+
+inline bool PackedFloatingBinary(const native::Operation& op) {
+  if (op.lane_pattern != native::LanePattern::kIndependent) return false;
+  if (op.indexed_right)
+    return op.op == native::Op::kFloatMultiply && (op.element_bits == 32 || op.element_bits == 64);
+  return (op.element_bits == 16 || op.element_bits == 32 || op.element_bits == 64) &&
+         FloatingBinarySelector(op.op, op.bits == op.element_bits).has_value();
 }
 
 inline bool PackedPrecisionChange(const native::Operation& op) {
@@ -186,18 +213,16 @@ inline bool MatchesPackedFloatingBinary(std::uint32_t word, const native::Operat
       op.right != ((word >> 16) & 31)) return false;
   const unsigned width = (word & (1u << 30)) ? 128 : 64;
   const unsigned high = (word >> 11) & 1, low = (word >> 21) & 1;
-  if (op.bits != width) return false;
   if (!op.indexed_right) {
-    if (op.element_bits != ((word & (1u << 22)) ? 64 : 32) || width <= op.element_bits)
-      return false;
-    switch (word & 0xbfa0fc00u) {
-      case 0x2e20dc00u: return op.op == native::Op::kFloatMultiply;
-      case 0x2e20fc00u: return op.op == native::Op::kFloatDivide;
-      case 0x0e20d400u: return op.op == native::Op::kFloatAdd;
-      case 0x0ea0d400u: return op.op == native::Op::kFloatSubtract;
-      default: return false;
-    }
+    const bool scalar = op.bits == op.element_bits;
+    if (!scalar && op.bits != width) return false;
+    const unsigned form = scalar ? 0x5e000000u : width == 128 ? 0x4e000000u : 0x0e000000u;
+    const unsigned precision = op.element_bits == 16 ? 0x400400u :
+                               op.element_bits == 64 ? 0x60c400u : 0x20c400u;
+    return word == (form | precision | *FloatingBinarySelector(op.op, scalar) |
+                    (op.right << 16) | (op.left << 5) | op.dst);
   }
+  if (op.bits != width) return false;
   if ((word & 0xbf80f400u) != 0x0f809000u) return false;
   if (word & (1u << 22))
     return width == 128 && !low && op.element_bits == 64 && op.source_lane == high;
