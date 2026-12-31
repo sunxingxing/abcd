@@ -1113,6 +1113,28 @@ const CallIndex::AddressEntry* CallIndex::FindAddress(Location key) const {
     return nullptr;
   return &*pos;
 }
+
+// Only a known unconditional address may identify an entry or linker stub.
+// Keep declaration evidence separate from the physical transfer operand.
+void CallIndex::DescribeFirstHop(artifact::ReadingCall& call) const {
+  if (call.requires_preservation || (!call.section_target && !call.address)) return;
+  const auto key = call.section_target
+      ? Location{call.section_target->section, call.section_target->offset}
+      : Location{0, call.address->value};
+  if (const auto* entry = FindAddress(key)) {
+    const auto& target = functions_[entry->index];
+    call.preemptible = target.preemptible;
+    call.symbol = target.name;
+    if (!target.preemptible) call.function = entry->index;
+  } else if (call.address && procedures_) {
+    const auto procedure = procedures_(*call.address);
+    if (const auto* imported = std::get_if<const artifact::ImportWrite*>(&procedure))
+      call.imported = *imported;
+    else
+      call.procedure_definition = std::get<const artifact::ProcedureDefinition*>(procedure);
+  }
+}
+
 std::optional<artifact::CodeLocation> CallIndex::LocateCode(artifact::VirtualAddress address) const {
   if (model_ == AddressModel::kSections || address.value % 4) return {};
   const auto next = std::ranges::upper_bound(addresses_, Location{0, address.value},
@@ -1409,8 +1431,14 @@ std::optional<artifact::JumpRegion> CallIndex::RecoverJumpRegion(
       const auto& op = *point.operation;
       artifact::ReadingCall call{i * 4, op.op == Op::kTailCall};
       call.image_relative = rebased;
-      if (op.register_target) call.target_register = op.left;
-      else call.address = artifact::VirtualAddress{*detail::RelativeTarget(start.value + call.offset, op.displacement)};
+      if (op.register_target) {
+        call.target_register = op.left;
+      } else {
+        const auto address = detail::RelativeTarget(start.value + call.offset, op.displacement);
+        if (!address) return {};
+        call.address = artifact::VirtualAddress{*address};
+        DescribeFirstHop(call);
+      }
       requests.push_back(call);
     }
     if (ir::HasTaken(LocalPath(point.operation->op)) && point.target != i + 1)
@@ -2083,23 +2111,7 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
         // Keep the value for inspection only, never as a resolved entry.
         call.requires_preservation = true;
       } else {
-        const auto key = call.section_target
-            ? Location{call.section_target->section, call.section_target->offset}
-            : Location{0, call.address->value};
-        if (const auto* entry = FindAddress(key)) {
-          const auto& target = functions_[entry->index];
-          call.preemptible = target.preemptible;
-          call.symbol = target.name;
-          if (!target.preemptible) call.function = entry->index;
-        } else if (call.address && procedures_) {
-          // Only after excluding local entries and conditional SSA facts.
-          // Both normal and landing views borrow the same linkage evidence.
-          const auto procedure = procedures_(*call.address);
-          if (const auto* imported = std::get_if<const artifact::ImportWrite*>(&procedure))
-            call.imported = *imported;
-          else
-            call.procedure_definition = std::get<const artifact::ProcedureDefinition*>(procedure);
-        }
+        DescribeFirstHop(call);
       }
     }
     result.calls.push_back(call);

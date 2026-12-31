@@ -1929,6 +1929,7 @@ class CallIndex {
   std::unique_ptr<ProofDirectory> proofs_;
   std::unique_ptr<std::atomic<Published>[]> summaries_;
   const AddressEntry* FindAddress(Location key) const;
+  void DescribeFirstHop(artifact::ReadingCall& call) const;
   bool OwnsEntry(std::size_t index, Location key) const;
   const artifact::VirtualAddress* DispatchEntry(std::size_t id) const;
   Result RecoverRoot(std::size_t index, detail::CheckedReturns* checked,

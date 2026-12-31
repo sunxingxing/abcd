@@ -15,6 +15,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <system_error>
 #include <variant>
@@ -1349,6 +1350,51 @@ std::string SlotNote(const Json& slot) {
          " (runtime value unknown)";
 }
 
+enum class DeclarationKind { kNone, kUnnamedImport, kImport, kDefinition, kPreemptible };
+
+DeclarationKind DeclarationOf(const Json& edge) {
+  if (edge.contains("function")) return DeclarationKind::kNone;
+  if (const auto link = edge.find("link_symbol"); link != edge.end() &&
+      link->contains("linkage") && link->at("linkage") == "external")
+    return link->contains("name") ? DeclarationKind::kImport : DeclarationKind::kUnnamedImport;
+  if (edge.contains("procedure_definition")) return DeclarationKind::kDefinition;
+  if (edge.contains("entry_symbol") && edge.at("implementation") == "preemptible")
+    return DeclarationKind::kPreemptible;
+  return DeclarationKind::kNone;
+}
+
+void WriteDeclaration(std::ostream& out, const Json& edge, DeclarationKind kind) {
+  // Quote untrusted symbol bytes, including line separators. Keep the
+  // actual transfer operand and never infer a signature from a name.
+  if (kind == DeclarationKind::kImport) {
+    const auto link_symbol = edge.find("link_symbol");
+    out << "declared import "
+        << link_symbol->at("name").dump(-1, ' ', true, Json::error_handler_t::replace);
+    if (auto version = link_symbol->find("required_version"); version != link_symbol->end()) {
+      out << (version->at("weak").get<bool>() ? " weak version " : " version ")
+          << version->at("name").dump(-1, ' ', true, Json::error_handler_t::replace)
+          << " requested from "
+          << version->at("dependency").dump(-1, ' ', true, Json::error_handler_t::replace);
+    }
+  } else if (kind == DeclarationKind::kDefinition) {
+    out << "PLT definition "
+        << edge.at("procedure_definition").at("name").dump(-1, ' ', true, Json::error_handler_t::replace);
+  } else if (kind == DeclarationKind::kPreemptible) {
+    out << "preemptible entry "
+        << edge.at("entry_symbol").dump(-1, ' ', true, Json::error_handler_t::replace);
+  }
+  out << " (runtime implementation unknown)";
+  if (kind == DeclarationKind::kDefinition) {
+    const auto& definition = edge.at("procedure_definition");
+    if (definition.at("weak").get<bool>()) out << ", weak definition";
+    if (definition.value("non_default", false)) out << ", non-default";
+    if (const auto version = definition.find("version"); version != definition.end())
+      out << " version " << version->dump(-1, ' ', true, Json::error_handler_t::replace);
+    if (const auto entry = definition.find("image_entry"); entry != definition.end())
+      out << ", image entry " << entry->get_ref<const std::string&>();
+  }
+}
+
 // A normal reading borrows transfer facts from its summary. The nested
 // exception projection has a distinct incoming state and owns its own facts.
 bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
@@ -1432,22 +1478,15 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
         if (!views.WriteDefinitions(out, text, cursor, site, origins, definitions)) return false;
       }
       std::string declarations;
-      const auto link_symbol = edge.find("link_symbol");
-      const bool external = !local && link_symbol != edge.end() &&
-          link_symbol->contains("linkage") && link_symbol->at("linkage") == "external";
+      const auto declaration = DeclarationOf(edge);
+      const bool named = declaration != DeclarationKind::kNone && declaration != DeclarationKind::kUnnamedImport;
       const bool observed = caller && !local &&
           (edge.contains("candidate_group") || edge.contains("forwarded_group"));
-      const bool named_import = external && link_symbol->contains("name");
-      const bool named_definition = edge.contains("procedure_definition");
-      // The image entry can have a name without supplying a callable
-      // implementation. Keep the transfer and all of its operands opaque.
-      const bool named_entry = !local && !external && edge.contains("entry_symbol") &&
-                               edge.at("implementation") == "preemptible";
       const auto state = ReadingState(edge, notes, inputs, uses.Registers(),
-                                      external || named_definition || named_entry,
+                                      declaration != DeclarationKind::kNone,
                                       views, site.indentation, declarations);
       const auto load = edge.find("target_load");
-      if (state.empty() && !uses.Registers() && !observed && !named_import && !named_entry && !named_definition &&
+      if (state.empty() && !uses.Registers() && !observed && !named &&
           load == edge.end()) continue;
       if (!cursor && !bind) header(true);
       if (observed || !declarations.empty()) {
@@ -1467,34 +1506,9 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
         cursor = site.statement;
       }
       out << text.substr(cursor, site.end - cursor);
-      // Quote untrusted symbol bytes, including line separators. Keep the
-      // actual transfer operand and never infer a signature from a name.
-      if (named_import) {
-        out << " // declared import "
-            << link_symbol->at("name").dump(-1, ' ', true, Json::error_handler_t::replace);
-        if (auto version = link_symbol->find("required_version"); version != link_symbol->end()) {
-          out << (version->at("weak").get<bool>() ? " weak version " : " version ")
-              << version->at("name").dump(-1, ' ', true, Json::error_handler_t::replace)
-              << " requested from "
-              << version->at("dependency").dump(-1, ' ', true, Json::error_handler_t::replace);
-        }
-      } else if (named_definition) {
-        out << " // PLT definition "
-            << edge.at("procedure_definition").at("name").dump(-1, ' ', true, Json::error_handler_t::replace);
-      } else if (named_entry) {
-        out << " // preemptible entry "
-            << edge.at("entry_symbol").dump(-1, ' ', true, Json::error_handler_t::replace);
-      }
-      const bool named = named_import || named_entry || named_definition;
-      if (named) out << " (runtime implementation unknown)";
-      if (named_definition) {
-        const auto& definition = edge.at("procedure_definition");
-        if (definition.at("weak").get<bool>()) out << ", weak definition";
-        if (definition.value("non_default", false)) out << ", non-default";
-        if (const auto version = definition.find("version"); version != definition.end())
-          out << " version " << version->dump(-1, ' ', true, Json::error_handler_t::replace);
-        if (const auto entry = definition.find("image_entry"); entry != definition.end())
-          out << ", image entry " << entry->get_ref<const std::string&>();
+      if (named) {
+        out << " // ";
+        WriteDeclaration(out, edge, declaration);
       }
       if (load != edge.end())
         out << (named ? "; " : " // ") << "target loaded at +" << load->at("byte_offset")
@@ -2400,6 +2414,80 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           }
           return declaration;
         };
+        const auto describe_call = [&](const artifact::Function& f, const artifact::ReadingCall& call) {
+          Json edge{{"byte_offset", call.offset}, {"tail", call.tail}};
+          // Only describe the first transfer here. A local veneer
+          // does not establish the identity of its final implementation.
+          const auto binding = artifact::DescribeBinding(call);
+          edge["target_source"] = binding.source;
+          edge["transfer_owner"] = binding.owner;
+          edge["transfer_resolution"] = binding.resolution;
+          edge["target_evidence"] = binding.evidence;
+          edge["implementation"] = binding.implementation;
+          if (binding.conflicting) {
+            return edge;
+          }
+          if (!call.symbol.empty()) edge["entry_symbol"] = call.symbol;
+          if (call.procedure_definition)
+            edge["procedure_definition"] = describe_definition(*call.procedure_definition);
+          if (call.imported) {
+            edge["link_symbol"] = {{"table", "dynamic"}, {"index", call.imported->symbol_index},
+                                   {"slot_va", call.imported->destination.value},
+                                   {"linkage", binding.linkage}, {"evidence", "procedure_linkage_table"}};
+            if (description.module) {
+              const auto* declaration = description.module->FindUndefined(call.imported->symbol_index);
+              if (declaration && !declaration->name.empty()) {
+                edge["link_symbol"]["name"] = declaration->name;
+                DescribeVersion(edge["link_symbol"], *declaration);
+              }
+              if (description.module->signed_procedure_slots)
+                edge["link_symbol"]["signed_slot"] = true;
+            }
+          }
+          if (call.relocation && call.relocation->symbol_table)
+            edge["link_symbol"] = {{"table", call.relocation->symbol_table},
+                                   {"index", call.relocation->symbol_index}};
+          if (call.target_register) edge["target_register"] = *call.target_register;
+          if (call.target_load) {
+            auto& load = edge["target_load"] = DescribeTargetLoad(*call.target_load);
+            load["value_known"] = false;
+            if (const auto& base = call.target_base_source) {
+              using Kind = artifact::ReadingCall::BaseSource::Kind;
+              edge["target_base_source"] = DescribeBaseSource(*base);
+              if (const auto& root = call.target_root) {
+                auto& record = edge["target_root"];
+                record["entry_register"] = root->entry;
+                for (auto mask = root->slots; mask; mask &= mask - 1)
+                  record["pre_transfer_registers"].push_back(std::countr_zero(mask));
+              }
+              // Keep loader metadata separate from transfer binding.
+              if (base->kind == Kind::kPcRelative && description.module) {
+                const artifact::TargetLoad::TableBase address{base->value, base->offset, base->alignment_shift};
+                if (auto slot = DescribeSlotImport(*description.module, f.start, *call.target_load, address))
+                  edge["target_slot_import"] = std::move(*slot);
+              }
+            }
+          }
+          if (call.target_input) {
+            auto& origin = edge["target_input"];
+            origin["entry_register"] = *call.target_input;
+            if (call.input_requires_preservation)
+              origin["requires"] = "preceding_normal_returns_preserve_abi_state";
+          }
+          auto& transfer = call.requires_preservation ? edge["conditional_transfer"] : edge;
+          if (call.requires_preservation)
+            transfer["requires"] = "preceding_normal_returns_preserve_abi_state";
+          if (call.address) {
+            transfer["target_va"] = call.address->value;
+            transfer["address_domain"] = call.image_relative ? "image" : "fixed";
+          } else if (call.section_target) {
+            transfer["address_domain"] = "section";
+            transfer["target_section"] = call.section_target->section;
+            transfer["target_offset"] = call.section_target->offset;
+          }
+          if (call.function) edge["function"] = *call.function;
+          return edge;
+        };
         for (const auto& f : functions) {
           const auto id = "function_" + std::to_string(entries.size());
           Json row = {{"id", id}, {"symbol", f.name}, {"size", f.code.size()}};
@@ -2440,84 +2528,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           const auto recovered = backend.Recover(entries.size(), &function_arguments, &facts);
           const auto& summary = facts.summary;
           artifact::RecoveryEvidence::OpenRelation open;
-          const auto describe_call = [&](const artifact::ReadingCall& call) {
-            Json edge{{"byte_offset", call.offset}, {"tail", call.tail}};
-            // Only describe the first transfer here. A local veneer
-            // does not establish the identity of its final implementation.
-            const auto binding = artifact::DescribeBinding(call);
-            edge["target_source"] = binding.source;
-            edge["transfer_owner"] = binding.owner;
-            edge["transfer_resolution"] = binding.resolution;
-            edge["target_evidence"] = binding.evidence;
-            edge["implementation"] = binding.implementation;
-            if (binding.conflicting) {
-              return edge;
-            }
-            if (!call.symbol.empty()) edge["entry_symbol"] = call.symbol;
-            if (call.procedure_definition)
-              edge["procedure_definition"] = describe_definition(*call.procedure_definition);
-            if (call.imported) {
-              edge["link_symbol"] = {{"table", "dynamic"}, {"index", call.imported->symbol_index},
-                                     {"slot_va", call.imported->destination.value},
-                                     {"linkage", binding.linkage}, {"evidence", "procedure_linkage_table"}};
-              if (description.module) {
-                const auto* declaration = description.module->FindUndefined(call.imported->symbol_index);
-                if (declaration && !declaration->name.empty()) {
-                  edge["link_symbol"]["name"] = declaration->name;
-                  DescribeVersion(edge["link_symbol"], *declaration);
-                }
-                if (description.module->signed_procedure_slots)
-                  edge["link_symbol"]["signed_slot"] = true;
-              }
-            }
-            if (call.relocation && call.relocation->symbol_table)
-              edge["link_symbol"] = {{"table", call.relocation->symbol_table},
-                                     {"index", call.relocation->symbol_index}};
-            if (call.target_register) edge["target_register"] = *call.target_register;
-            if (call.target_load) {
-              auto& load = edge["target_load"] = DescribeTargetLoad(*call.target_load);
-              load["value_known"] = false;
-              if (const auto& base = call.target_base_source) {
-                using Kind = artifact::ReadingCall::BaseSource::Kind;
-                edge["target_base_source"] = DescribeBaseSource(*base);
-                if (const auto& root = call.target_root) {
-                  auto& record = edge["target_root"];
-                  record["entry_register"] = root->entry;
-                  for (auto mask = root->slots; mask; mask &= mask - 1)
-                    record["pre_transfer_registers"].push_back(std::countr_zero(mask));
-                }
-                // Keep loader metadata separate from transfer binding.
-                if (base->kind == Kind::kPcRelative && description.module) {
-                  const artifact::TargetLoad::TableBase address{base->value, base->offset, base->alignment_shift};
-                  if (auto slot = DescribeSlotImport(*description.module, f.start, *call.target_load, address))
-                    edge["target_slot_import"] = std::move(*slot);
-                }
-              }
-            }
-            if (call.target_input) {
-              auto& origin = edge["target_input"];
-              origin["entry_register"] = *call.target_input;
-              if (call.input_requires_preservation)
-                origin["requires"] = "preceding_normal_returns_preserve_abi_state";
-            }
-            auto& transfer = call.requires_preservation ? edge["conditional_transfer"] : edge;
-            if (call.requires_preservation)
-              transfer["requires"] = "preceding_normal_returns_preserve_abi_state";
-            if (call.address) {
-              transfer["target_va"] = call.address->value;
-              transfer["address_domain"] = call.image_relative ? "image" : "fixed";
-            } else if (call.section_target) {
-              transfer["address_domain"] = "section";
-              transfer["target_section"] = call.section_target->section;
-              transfer["target_offset"] = call.section_target->offset;
-            }
-            if (call.function) edge["function"] = *call.function;
-            return edge;
-          };
           if (summary.decoded) {
             Json calls = Json::array();
             open = facts.VisitCalls([&](const artifact::ReadingCall& call) {
-              calls.push_back(describe_call(call));
+              calls.push_back(describe_call(f, call));
             });
             row["call_summary"] = {{"entry_guarantees", DescribeGuarantees(summary.entry_guarantees)},
                                    {"local_read", summary.reads_memory},
@@ -3026,7 +3040,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 if (!Write(*output / path, header + body->text)) return fail("write_conditional_body");
               } else {
                 auto& calls = view["calls"] = Json::array();
-                for (const auto& call : body->calls) calls.push_back(describe_call(call));
+                for (const auto& call : body->calls) calls.push_back(describe_call(f, call));
                 std::ofstream out(*output / path, std::ios::binary);
                 out << header;
                 DescribeBaseLoads(view, body->target_base_loads, f.start,
@@ -3128,7 +3142,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                       region["stops"].push_back(std::move(item));
                     }
                     auto& nested = region.at("calls");
-                    for (const auto& call : handlers->calls) nested.push_back(describe_call(call));
+                    for (const auto& call : handlers->calls) nested.push_back(describe_call(f, call));
                     layout->Visit(handlers->calls, [&](auto index, const auto* route) {
                       if (!layout->candidate) selection.Include(handlers->calls[index], route, true);
                       describe(nested.at(index), route);
@@ -3488,8 +3502,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           auto region = backend.RecoverJumpRegion(function, offsets);
           if (!region) continue;
           const auto path = "function_" + std::to_string(function) + ".jump.inc";
-          if (!Write(*output / path, jumps.Guard(function) + region->text))
-            return fail("write_relative_continuation");
+          std::ostringstream notes;
           entries.at(function)["relative_continuation"] = {
               {"path", path}, {"offsets", offsets}, {"instructions", region->instructions},
               {"stops", region->stops}, {"exhaustive", false}};
@@ -3504,11 +3517,26 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           if (!region->requests.empty()) {
             auto& continuation = entries.at(function)["relative_continuation"];
             for (const auto& call : region->requests) {
-              Json request{{"byte_offset", call.offset}, {"image_relative", call.image_relative}};
-              if (call.target_register) request["target_register"] = *call.target_register;
-              else request["target_va"] = call.address->value;
+              auto request = describe_call(functions[function], call);
+              request["image_relative"] = call.image_relative;
+              if (call.address) DescribeLanding(request, "target_location", backend, *call.address);
+              // Preserve the actual call operand in the body. Even an exact
+              // address can be a veneer with an unknown runtime provider.
+              const auto declaration = DeclarationOf(request);
+              if (call.function || declaration != DeclarationKind::kNone) {
+                notes << "// +" << call.offset << (call.tail ? " jump " : " call ");
+                if (call.function) {
+                  notes << "function_" << *call.function;
+                  if (const auto name = request.find("entry_symbol"); name != request.end())
+                    notes << ' ' << name->dump(-1, ' ', true, Json::error_handler_t::replace);
+                } else if (declaration == DeclarationKind::kUnnamedImport) {
+                  notes << "unnamed import (runtime implementation unknown)";
+                } else {
+                  WriteDeclaration(notes, request, declaration);
+                }
+                notes << '\n';
+              }
               if (call.tail) {
-                if (call.address) DescribeLanding(request, "target_location", backend, *call.address);
                 continuation["jumps"].push_back(std::move(request));
               } else {
                 request["resume_offset"] = call.offset + 4;
@@ -3518,6 +3546,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               }
             }
           }
+          if (!Write(*output / path, std::move(notes).str() + jumps.Guard(function) + region->text))
+            return fail("write_relative_continuation");
         }
         // Function IDs are now available. Reuse callback observations,
         // including negative lookups. Never publish them as proven calls.

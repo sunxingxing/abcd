@@ -1321,7 +1321,8 @@ struct GuardedDispatch {
 };
 
 // Physical state at a local jump destination, without callable-entry facts.
-// Requests retain only physical operands, with no borrowed binding evidence.
+// Like ordinary readings, requests borrow names and linkage evidence from
+// this image visit. They confer no callable contract on a destination.
 struct JumpRegion {
   std::string text;
   std::size_t instructions;

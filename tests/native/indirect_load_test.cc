@@ -646,6 +646,11 @@ helper: ret
   const auto& region = row.at("relative_continuation");
   const auto& calls = region.at("calls");
   const auto& jumps = region.at("jumps");
+  Require(calls[0].at("target_source") == "indirect" && calls[0].at("transfer_resolution") == "unknown" &&
+          !calls[0].contains("function") && !calls[0].contains("target_location") &&
+          calls[1].at("implementation") == "local_entry" && calls[1].at("function") == 1 &&
+          calls[1].at("entry_symbol") == "helper" && !calls[1].at("tail") &&
+          jumps[0].at("tail") && jumps[0].at("function") == 1, region.dump());
   Require(!row.contains("source") && region.at("instructions") == 7 &&
           region.at("stops") == Json::array({48,52}) && calls.size() == 3 &&
           calls[0].at("byte_offset") == 28 && calls[0].at("resume_offset") == 32 &&
@@ -722,6 +727,87 @@ int main() {
   RunChecked({"./resume"});
 }
 
+// Identical physical transfers under ordinary and multi-entry discovery.
+// The linker can select a PLT stub or resolve a public symbol directly.
+void JumpBindings(const string& cli, const string& clang, const string& linker, bool big) {
+  cli_fixture::Workspace workspace;
+  const string transfers = R"(
+  bl imported
+  bl exported
+  bl interior
+  b local
+)";
+  std::ofstream("binding.s") << R"(
+.section .rodata
+offsets: .byte 0,1
+.text
+.global dispatch
+.type dispatch,%function
+dispatch:
+  cmp w1,#1
+  b.hi done
+  adr x4,offsets
+  ldrb w5,[x4,w1,uxtw]
+  adr x7,first
+  add x7,x7,w5,uxtw #2
+  br x7
+done: ret
+first:
+)" << transfers << R"(
+.size dispatch,.-dispatch
+.type normal,%function
+normal:
+)" << transfers << R"(
+.size normal,.-normal
+.global exported
+.type exported,%function
+exported: ret
+.size exported,.-exported
+.type local,%function
+local: add x0,x0,#2
+interior: ret
+.size local,.-local
+)";
+  RunChecked({"ccache", clang, big ? "--target=aarch64_be-linux-gnu" : "--target=aarch64-linux-gnu",
+              "-c", "binding.s"});
+  for (bool direct : {false, true}) {
+    const string out = direct ? "direct" : "plt";
+    std::vector<string> link{linker, "-shared", "binding.o", "-o", out + ".so"};
+    if (direct) link.push_back("-Bsymbolic");
+    RunChecked(link);
+    RunChecked({cli, "d", out + ".so", "-o", out, "--json"});
+    const auto rows = Json::parse(Read(out + "/manifest.json")).at("entries");
+    const auto& region = rows.at(0).at("relative_continuation");
+    const auto& calls = region.at("calls");
+    const auto& jumps = region.at("jumps");
+    const auto& reference = rows.at(1).at("call_summary").at("calls");
+    Require(!rows[0].contains("source") && calls.size() == 3 && jumps.size() == 1 &&
+            reference.size() == 4, rows.dump());
+    for (unsigned i = 0; i < reference.size(); ++i) {
+      auto edge = i < 3 ? calls.at(i) : jumps.at(0);
+      Require(edge.at("byte_offset") == 32 + 4 * i && edge.at("image_relative"), edge.dump());
+      edge["byte_offset"] = 4 * i;
+      for (auto field : {"image_relative", "resume_offset", "target_location"}) edge.erase(field);
+      Require(edge == reference[i], edge.dump() + reference[i].dump());
+    }
+    Require(calls[0].at("link_symbol").at("name") == "imported" &&
+            calls[0].at("link_symbol").at("linkage") == "external" &&
+            calls[0].at("implementation") == "unknown" && !calls[0].contains("function") &&
+            !calls[1].contains("function") && !calls[1].contains("link_symbol") &&
+            (direct ? calls[1].at("implementation") == "preemptible" &&
+                      calls[1].at("entry_symbol") == "exported"
+                    : calls[1].at("implementation") == "unknown" &&
+                      calls[1].at("procedure_definition").at("name") == "exported") &&
+            calls[2].at("target_location").at("byte_offset") == 4 &&
+            calls[2].at("implementation") == "unknown" && !calls[2].contains("function") &&
+            jumps[0].at("function") == 3 && jumps[0].at("implementation") == "local_entry", region.dump());
+    const auto text = Read(out + "/" + region.at("path").get<string>());
+    Require(text.find("+32 call declared import \"imported\" (runtime implementation unknown)") != string::npos &&
+            text.find(direct ? "+36 call preemptible entry \"exported\"" : "+36 call PLT definition \"exported\"") != string::npos &&
+            text.find("+44 jump function_3 \"local\"") != string::npos, text);
+  }
+}
+
 // Every landing shares the remaining suffix. Replaying discovery per slot
 // would expand this linear function into a quadratic number of statements.
 void SharedSuffix(const string& cli, const string& clang, const string& linker, unsigned count) {
@@ -779,6 +865,7 @@ int main(int argc, char** argv) try {
   for (bool big : {false, true}) {
     RepeatedSite(argv[1], argv[2], argv[3], big);
     JumpCalls(argv[1], argv[2], argv[3], big);
+    JumpBindings(argv[1], argv[2], argv[3], big);
     RelativeTable(argv[1], argv[2], argv[3], big, ".rodata", true);
     RelativeTable(argv[1], argv[2], argv[3], big, ".data", false);
   }
