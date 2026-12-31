@@ -3,6 +3,7 @@
 
 #include "../../../src/source/control_plan.h"
 #include "../../../src/source/control_skeleton.h"
+#include "../../../src/source/exception_topology.h"
 #include "../../../src/source/normal_plan_checks.h"
 #include "abcd/source/source_tree.h"
 
@@ -73,10 +74,39 @@ void GuardedModuleStore() {
     Check(plan.nodes[0].next == ControlId{2});
     Check(plan.nodes[0].arms.has_value());
     Check((taken ? plan.nodes[0].arms->taken : plan.nodes[0].arms->fallthrough) == ControlId{1});
+    // A phase projection has no borrowed operations. Its store hint is
+    // valid only at the live execution site, never the corresponding peer.
+    graph.phases.resize(graph.blocks.size());
+    graph.phases[2].operation = analysis::OpId{1};
+    const auto project = [&](bool expect_follow) {
+      const ControlGraphView normal(graph);
+      std::vector<ControlVertex> nodes;
+      std::vector<ControlLink> arcs;
+      for (unsigned i = 0; i < normal.NodeCount(); ++i) nodes.push_back(normal.Node({i}));
+      for (unsigned i = 0; i < normal.ArcCount(); ++i) arcs.push_back(normal.Arc({i}));
+      ProjectPhasePrefix(graph, {2}, nodes[2]);
+      const ControlGraphView view(ControlProjection{graph.revision, graph.cfg_revision, nodes, arcs});
+      const std::array entries{ControlId{0}};
+      const auto projected = BuildControlSkeleton(view, entries);
+      VerifyControlSkeleton(view, entries, projected);
+      Check(projected.nodes[0].next == (expect_follow ? std::optional{ControlId{2}} : std::nullopt));
+    };
+    project(true);
+    graph.ops[1].life = analysis::ValueLife::kRemoved;
+    project(false);
+    graph.ops[1].life = analysis::ValueLife::kLive;
+    graph.phases[3].operation = analysis::OpId{1};
+    ControlVertex peer{};
+    ProjectPhasePrefix(graph, {3}, peer);
+    Check(!peer.module_store);
+    graph.phases.clear();
     // A second successful return cannot be treated as a guard failure.
     graph.ops[0].operation = analysis::ValueReturn{};
     const auto alternative = std::get<ControlPlan>(BuildControlPlan(graph));
     Check(!alternative.nodes[0].next);
+    graph.phases.resize(graph.blocks.size());
+    graph.phases[2].operation = analysis::OpId{1};
+    project(false);
   }
 }
 void Diamond() {

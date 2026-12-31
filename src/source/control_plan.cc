@@ -801,10 +801,11 @@ class MethodAnalysisContext::StructuralRecovery final {
   // Straight, single-entry arms of different guards are disjoint. This is
   // only a layout choice: record lowering still checks every first store.
   bool GuardedModuleTail(std::uint32_t tail, std::uint32_t guard) const {
-    if (!graph_.NormalSource() || !suffix_[guard].straight_terminal ||
+    if (!suffix_[guard].straight_terminal ||
         !suffix_[tail].straight_terminal || !exits_[guard].Contains(AbruptKind::kThrow) ||
         !exits_[tail].Contains(AbruptKind::kReturn)) return false;
     for (;;) {
+      if (!graph_.NormalSource() && graph_.Node({tail}).module_store) return true;
       for (const auto& op : graph_.Operations({tail}))
         if (op.life == analysis::ValueLife::kLive &&
             std::holds_alternative<analysis::ValueModuleWrite>(op.operation)) return true;

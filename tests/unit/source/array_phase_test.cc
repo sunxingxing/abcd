@@ -17,7 +17,7 @@ template<class T, class... V> T Take(std::variant<V...> result, const char* stag
   return std::get<T>(std::move(result));
 }
 enum class CatchSelection { kNone, kUniform, kChanged, kBeforeSpread, kAfterSpread,
-                            kSavedPredicate, kSavedPredicateChanged };
+                            kSavedPredicate, kSavedPredicateChanged, kPattern };
 std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
   // The first call changes the value returned by the handler. All throws
   // during [source ? source() : undefined, ...source] must see that result.
@@ -98,12 +98,36 @@ std::vector<std::uint8_t> SpreadArray(bool rhs, bool staging, std::uint32_t& beg
       op(abc::Opcode::kLDA_V8),0,op(abc::Opcode::kRETURN)});
   return bytes;
 }
+std::vector<std::uint8_t> ProtectedPattern(std::vector<PatternSite>& sites) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op code) { return static_cast<std::uint8_t>(code); };
+  constexpr std::uint8_t record = 0, item = 1;
+  // Destructure the array under the same catch as its throwing initializer.
+  // No surrounding iterator supplies an exception port for these actions.
+  auto bytes = SelectedArray(CatchSelection::kUniform);
+  bytes.pop_back();  // Keep the array value instead of returning it.
+  const auto action = [&](PatternAction kind, Op opcode) {
+    sites.push_back({{static_cast<std::uint32_t>(bytes.size())}, kind, {record}, opcode});
+    bytes.insert(bytes.end(), {byte(opcode), record});
+  };
+  action(PatternAction::kAcquire, Op::kGETITERATOR_IMM8);
+  bytes.insert(bytes.end(), {byte(Op::kSTA_V8), record});
+  action(PatternAction::kStep, Op::kLDA_V8);
+  bytes.insert(bytes.end(), {byte(Op::kSTA_V8), item});
+  action(PatternAction::kClose, Op::kLDA_V8);
+  bytes.insert(bytes.end(), {byte(Op::kLDA_V8), item, byte(Op::kRETURN)});
+  return bytes;
+}
 void Run(bool observe, bool outside = false, bool rhs = false, bool staging = false,
          CatchSelection selection = CatchSelection::kNone) {
   const auto op=[](abc::Opcode opcode){return static_cast<std::uint8_t>(opcode);};
   std::uint32_t begin = 0;
   const bool selected = selection != CatchSelection::kNone;
-  auto bytes = selected ? SelectedArray(selection) : SpreadArray(rhs, staging, begin);
+  std::vector<PatternSite> sites;
+  const bool pattern = selection == CatchSelection::kPattern;
+  const auto contract = pattern ? SourceContract::kLanguageSourceV10 : SourceContract::kLanguageSourceV1;
+  auto bytes = pattern ? ProtectedPattern(sites) :
+      selected ? SelectedArray(selection) : SpreadArray(rhs, staging, begin);
   const auto handler=static_cast<std::uint32_t>(bytes.size());
   if(staging || selected)bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),2});
   if(observe)bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),0});
@@ -113,7 +137,8 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   abc::CatchHandler caught;caught.offset={handler};caught.length=bytes.size()-handler;
   body.tries.push_back(region);body.handlers.push_back(caught);
   const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(staging || selected ? 4 : 2,1,{}));
-  const auto flow=Take<ExceptionFlow>(BuildExceptionFlow(body,abc::ProfileId::kDynamic1206,frame.registers), "flow");
+  const auto flow=Take<ExceptionFlow>(BuildExceptionFlow(body,abc::ProfileId::kDynamic1206,
+      frame.registers, {}, nullptr, {}, sites), "flow");
 
   const auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers), "ssa");
   std::vector<EntryValueFact> entries;
@@ -132,7 +157,7 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   std::vector<std::u16string> names{u"source"};
   const ExpressionConstants resolved{constants,names.size()};
   const auto result=BuildPhasedEvaluationPlan(graph,IncomingCells::kReject,{},{},{},{},ClosureWrites::kUnknown,
-      {SourceContract::kLanguageSourceV1,resolved,names});
+      {contract,resolved,names});
   if (selection == CatchSelection::kBeforeSpread) {
     const auto& failure = std::get<EvaluationFailure>(result);
     const auto cause = std::get<ArrayInitializationError>(failure.evaluation.plan_cause);
@@ -156,7 +181,7 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   if(const auto* error=std::get_if<EvaluationFailure>(&result))std::cerr<<"eval "<<unsigned(error->kind)<<'\n';
   test::Check(std::holds_alternative<EvaluationPlan>(result));
   const auto& evaluation=std::get<EvaluationPlan>(result);
-  if (selected) test::Check(evaluation.exception_stage_domain == ExceptionStageDomain::kUniform);
+  if (selected && !pattern) test::Check(evaluation.exception_stage_domain == ExceptionStageDomain::kUniform);
   if (selection == CatchSelection::kSavedPredicate) {
     test::Check(evaluation.phase_selections.size() == 1 && HasArraySelections(evaluation));
     const auto& choice = evaluation.phase_selections.front();
@@ -166,20 +191,45 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   const auto control=std::get<ExceptionControl>(BuildExceptionControl(body,graph,input,regions));
   const ExceptionTreeInput context{body,input,regions,control};
   FunctionSyntax syntax{};syntax.callable=CallableKind::kFunction;syntax.strictness=Strictness::kStrict;
-  syntax.identity.contract=SourceContract::kLanguageSourceV1;syntax.names=names;
+  syntax.identity.contract=contract;syntax.names=names;
   syntax.parameters={{NameId{0},NameEvidence::kDebugRange}};
   auto built=BuildExceptionFunctionDraft(graph,context,evaluation,syntax,resolved);
   if(outside) { test::Check(std::holds_alternative<FunctionTreeFailure>(built)); return; }
   if(const auto* error=std::get_if<FunctionTreeFailure>(&built))std::cerr<<"tree "<<unsigned(error->kind)<<"\n";
   test::Check(std::holds_alternative<ExceptionFunctionDraft>(built));
   const auto& tree=std::get<ExceptionFunctionDraft>(built).tree;
-  test::Check(std::holds_alternative<TreeSemantics>(VerifyExceptionTreeSemantics(graph,context,evaluation,tree,resolved)));
+  const auto verified = Take<TreeSemantics>(VerifyExceptionTreeSemantics(
+      graph, context, evaluation, tree, resolved), "tree semantics");
   auto changed=tree;
+  if (pattern) {
+    const auto& original = verified.flow.original;
+    test::Check(original && !original->iterations && original->has_array_patterns);
+    std::size_t staged = 0;
+    for (const auto& stage : original->exception_stages) {
+      if (std::holds_alternative<ValueArrayPattern>(graph.ops[stage.operation.value].operation)) ++staged;
+    }
+    test::Check(staged != 0);
+    std::size_t count = 0;
+    for (const auto& op : original->operations) {
+      if (!op.expression) continue;
+      auto* node = std::get_if<ArrayPatternExpr>(&changed.expressions[op.expression->value].expression);
+      if (!node) continue;
+      test::Check(op.intrinsic_expression == op.expression &&
+                  op.completion == OriginalCompletionBoundary::kIntrinsicAction);
+      if (node->action == PatternAction::kStep) node->action = PatternAction::kClose;
+      ++count;
+    }
+    test::Check(count == sites.size());
+    test::Check(std::holds_alternative<TreeSemanticError>(
+        VerifyExceptionTreeSemantics(graph, context, evaluation, changed, resolved)));
+    return;
+  }
   for(auto& node:changed.expressions)if(auto* element=std::get_if<ArrayElement>(&node.expression))
     if(auto* spread=std::get_if<ArraySpreadElement>(&element->element)) {element->element=ArrayValueElement{spread->iterable};break;}
   test::Check(std::holds_alternative<TreeSemanticError>(VerifyExceptionTreeSemantics(graph,context,evaluation,changed,resolved)));
 }
 int main() {
+  Run(false, false, false, false, CatchSelection::kPattern);
   Run(false, false, false, false, CatchSelection::kSavedPredicate);
   Run(false, false, false, false, CatchSelection::kSavedPredicateChanged);
   Run(false, false, false, false, CatchSelection::kBeforeSpread);
