@@ -1169,6 +1169,68 @@ void Profile(const string& cli) {
   RunChecked({cli, "i", "--target-profile=arm64", "--target-profile", profile, "probe.abc"}, 2);
 }
 
+void PlatformRegister(const string& cli, const string& compiler) {
+  for (bool big : {false, true}) {
+    const string stem = big ? "scratch-big" : "scratch-little";
+    Assemble(stem, Function("wide", ".Lwide:\nadd x18,x0,x1\nmov x0,x18\nret") +
+                   Function("narrow", "mov w18,w0\nmov x0,x18\nret") +
+                   Function("preserved", "mov x19,x0\nret") +
+                   Function("caller", "str x30,[sp,#-16]!\nmov x18,x0\nbl .Lwide\n"
+                                      "mov x0,x18\nldr x30,[sp],#16\nret") + ".hidden wide\n", big);
+    for (const string profile : {"", "linux-arm64", "arm64+x18-scratch", "linux-arm64+cssc+x18-scratch"}) {
+      const bool scratch = profile.ends_with("+x18-scratch");
+      const auto dir = stem + "-" + profile;
+      const auto rows = Export(cli, stem + ".o", dir, 3, profile);
+      const auto manifest = Json::parse(Read(fs::path(dir) / "manifest.json"));
+      Require(manifest.at("profile") == (profile.empty() ? "arm64" : profile), dir);
+      Require(rows.size() == 4, dir);
+      std::map<string, string> ids;
+      string bodies;
+      for (const auto& row : rows) {
+        if (row.at("symbol") == "preserved") {
+          Require(row.at("refused") == "preserved_register_modified", row.dump());
+        } else if (scratch) {
+          Require(row.contains("source"), row.dump());
+          ids.emplace(row.at("symbol").get<string>(), row.at("id").get<string>());
+          bodies += Read(fs::path(dir) / row.at("source").get<string>()) + "\n";
+        } else if (row.at("symbol") != "caller") {
+          Require(row.at("refused") == "platform_register_modified", row.dump());
+        } else {
+          Require(!row.contains("source"), row.dump());
+        }
+      }
+      if (!scratch || profile.starts_with("linux-")) continue;
+      string host = R"cpp(
+using u64 = unsigned long long;
+using u32 = unsigned;
+struct RegisterState {
+  u64 x0=9, x1=7, x18=99, x30=100, sp=32, slot=0;
+  u64 function_address(unsigned) { return 200; }
+  template<unsigned Bits> void store_ORDER(u64 addr,u64 v,bool,bool) {
+    static_assert(Bits == 64);
+    if (addr != 16) throw 1;
+    slot=v;
+  }
+  template<unsigned Bits> u64 load_ORDER(u64 addr,bool,bool) {
+    static_assert(Bits == 64);
+    if (addr != 16) throw 2;
+    return slot;
+  }
+};
+)cpp";
+      while (host.find("_ORDER") != string::npos) host.replace(host.find("_ORDER"), 6, big ? "_be" : "_le");
+      host += bodies + "int main(){ RegisterState s; " + ids.at("caller") + "(s);\n"
+              "if (s.x0!=16 || s.x18!=16 || s.x30!=100 || s.sp!=32) return 1;\n"
+              "s.x0=0x100000003ull; " + ids.at("narrow") + "(s);\n"
+              "return s.x18!=3 || s.x0!=3; }\n";
+      Write(stem + ".cc", host);
+      RunChecked({"ccache", compiler, "-std=c++20", "-c", stem + ".cc", "-o", stem + "-host.o"});
+      RunChecked({compiler, stem + "-host.o", "-o", stem + "-host"});
+      RunChecked({"./" + stem + "-host"});
+    }
+  }
+}
+
 void MappingRequests(const string& cli) {
   Assemble("mapping",
       Function("reserve", "mov x1,x0\nmov x0,#0\nmov x2,#3\nmov x3,#34\nmov x4,#-1\n"
@@ -6847,6 +6909,7 @@ int main(int argc, char** argv) try {
   FloatingEvents(cli, argv[2], argv[3]);
   PairMonitorEvents(cli, argv[2]);
   MonitorEvents(cli, argv[2], argv[3]);
+  PlatformRegister(cli, argv[2]);
   MappingRequests(cli);
   ForwardedMappings(cli, argv[2]);
   TruncatedFormat(cli);

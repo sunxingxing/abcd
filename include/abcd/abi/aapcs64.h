@@ -14,10 +14,10 @@ namespace abcd::abi {
 // Arm 64-bit Procedure Call Standard. Normal returns and proven callees.
 struct Aapcs64 {
   static constexpr unsigned entry_stack_alignment = 16;
-  // The environment may replace all state. Compare platform state too,
-  // even when the wrapper itself never uses it as an operand.
+  // A reserved platform register is protected even if the wrapper never reads it.
   static constexpr native::ReturnChecks EnvironmentReturn(const native::RegisterRoles& roles) {
-    return {roles.PreservedMask() | (1u << roles.platform) | (1u << roles.link),
+    const auto platform = roles.ReservesPlatform() ? (1u << roles.platform) : 0u;
+    return {roles.PreservedMask() | platform | (1u << roles.link),
             0xffu << 8};  // D8..D15, not the volatile upper halves.
   }
   // Integer arguments occupy X0-X7. Only a single X0 result is projected.

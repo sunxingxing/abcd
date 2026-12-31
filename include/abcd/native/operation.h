@@ -1116,9 +1116,14 @@ struct ScalarConvention {
   std::uint32_t inputs;
   unsigned result;
 };
+enum class PlatformRegisterUse : unsigned char { kReserved, kCallerSaved };
 struct RegisterRoles {
   unsigned link, platform, first_preserved, last_preserved, zero, size, frame;
   unsigned entry_stack_alignment = 1;  // No alignment assumed without an ABI.
+  PlatformRegisterUse platform_use = PlatformRegisterUse::kReserved;
+  constexpr bool ReservesPlatform() const {
+    return platform_use != PlatformRegisterUse::kCallerSaved;
+  }
   constexpr std::uint32_t PreservedMask() const {
     return first_preserved <= last_preserved && last_preserved < 32
                ? (UINT32_MAX >> (31 - last_preserved)) & (UINT32_MAX << first_preserved)

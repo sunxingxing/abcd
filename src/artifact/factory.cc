@@ -231,9 +231,14 @@ class ElfFactory final : public FrontendFactory {
     auto isa = profile;
     const bool linux_profile = isa.starts_with("linux-arm64");
     if (linux_profile) isa.remove_prefix(6);
+    // This is a caller-supplied ABI contract, independent of ISA extensions.
+    constexpr std::string_view scratch = "+x18-scratch";
+    const bool caller_saved_platform = isa.ends_with(scratch);
+    if (caller_saved_platform) isa.remove_suffix(scratch.size());
     const auto decode = arm64::SelectDecoder(isa);
     if (!decode) return Failure{0, "unsupported_profile", Stage::kFormat};
     auto roles = arm64::kRegisters;
+    if (caller_saved_platform) roles.platform_use = native::PlatformRegisterUse::kCallerSaved;
     roles.entry_stack_alignment = abi::Aapcs64::entry_stack_alignment;
     const native::Target target{*decode, roles, arm64::Render,
                                 object.image.data_order,

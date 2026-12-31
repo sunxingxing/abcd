@@ -15749,6 +15749,13 @@ int main(int argc, char** argv) {
   TestCleanupOwnership();
   constexpr native::RegisterRoles roles{4, 5, 6, 8, 9, 10, 8};
   static_assert(roles.Valid());
+  auto scratch = roles;
+  scratch.platform_use = native::PlatformRegisterUse::kCallerSaved;
+  const auto reserved_checks = abi::Aapcs64::EnvironmentReturn(roles);
+  const auto scratch_checks = abi::Aapcs64::EnvironmentReturn(scratch);
+  CHECK((reserved_checks.general ^ scratch_checks.general) == (1u << roles.platform));
+  CHECK(scratch_checks.general == (roles.PreservedMask() | (1u << roles.link)));
+  CHECK(reserved_checks.vector_low64 == scratch_checks.vector_low64);
   auto stack = abi::Aapcs64::Entry();
   native::Operation ret{Op::kReturn, 64, 0, roles.link};
   CHECK(abi::Aapcs64::Transfer(ret, roles, stack).empty());

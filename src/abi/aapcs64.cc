@@ -527,7 +527,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   const unsigned count = structure || op.AtomicBlock() ? op.register_count : 1;
   auto write = [&](unsigned id, Offset from, bool reload) -> std::string_view {
     if (id < 32) state.entry_inputs &= ~(std::uint32_t{1} << id);
-    if (id == roles.platform) return "platform_register_modified";
+    if (id == roles.platform && roles.ReservesPlatform()) return "platform_register_modified";
     if (!protected_id(id)) return {};
     const auto bit = std::uint64_t{1} << id;
     // A successful restore proves the ABI invariant, not that the caller
