@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/completion_ports.h"
+#include "../../../src/source/close_stage_routes.h"
 #include "../../../src/source/completion_plan.h"
 #include "../../../src/source/for_of_evaluation.h"
 #include "../../../src/source/phased_body.h"
@@ -35,6 +36,51 @@ template<class T, class... U> T Take(std::variant<U...> result, std::source_loca
     if constexpr (requires { f.kind; }) std::cerr << " kind=" << unsigned(f.kind);
   }, result);
   std::cerr << '\n'; std::abort();
+}
+
+// A retained catch rethrows through nested closes. The VM remembers a
+// different set of already closed iterators on each arrival at that catch.
+void CheckRetainedCloseStages(std::uint32_t count) {
+  CompletionPorts ports{};
+  ports.roots.resize(count);
+  ports.roots.front() = 0;
+  const auto width = count + 1;
+  std::vector<std::uint8_t> placed;
+  for (const auto base : {0U, width}) {
+    for (std::uint32_t i = 0; i < count; ++i) {
+      const auto first = static_cast<std::uint32_t>(ports.transitions.size());
+      ports.qualified.push_back({CompletionEntryIndex{i}, base + i, true, first, 1});
+      ports.transitions.push_back({CompletionExitIndex{i}, base + i + 1});
+      ports.order.push_back(base + i);
+      placed.push_back(base == 0);
+    }
+    ports.qualified.push_back({WorkBlockId{0}, base + count, false, 0, 0});
+    ports.order.push_back(base + count);
+    placed.push_back(0);
+  }
+  ports.ordinary_qualified_count = ports.order.size();
+  ProtocolForwarding forwarding;
+  const auto matches = [&] {
+    return MatchCloseStageRoutes(ports, forwarding, placed, *std::pmr::new_delete_resource());
+  };
+  const auto pairs = matches();
+  Check(pairs.size() == ports.qualified.size() && !pairs.back());
+  for (std::uint32_t i = 0; i < count; ++i) Check(pairs[width + i] == i);
+  auto& tail = ports.qualified[width + count - 1];
+  tail.executes = false;
+  Check(matches().empty());
+  tail.executes = true;
+  ports.transitions.back().origin = CompletionExitIndex{count};
+  Check(matches().empty());
+  ports.transitions.back().origin = CompletionExitIndex{count - 1};
+  ports.qualified.back().position = WorkBlockId{1};
+  Check(matches().empty());
+  ports.qualified.back().position = WorkBlockId{0};
+  forwarding.blocks.push_back(TryId{0});
+  Check(matches().empty());
+  forwarding.blocks.clear();
+  placed.front() = 0;
+  Check(matches().empty());
 }
 
 // Compose the close-outcome and forwarding results at the recovery boundary.
@@ -150,6 +196,7 @@ void CheckExcludedForwardedClose(std::uint32_t relay_length) {
 }  // namespace
 int main(int argc, char** argv) {
   if (argc == 1) {
+    for (const auto depth : {1U, 2U, 200U, 201U, 400U, 800U}) CheckRetainedCloseStages(depth);
     for (const auto length : {1U, 200U, 201U}) CheckExcludedForwardedClose(length);
   }
   auto file = Take<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(

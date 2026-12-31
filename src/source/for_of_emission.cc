@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "close_stage_routes.h"
 #include <memory_resource>
 #include "for_of_emission.h"
 #include "for_of_evaluation.h"
@@ -259,6 +260,7 @@ std::size_t IndexQualifiedCloseStages(const ValueProgram& graph,
       if (const auto next = child(ports.transitions[i])) placed[*next] = 1;
     }
   }
+  const auto equivalent = MatchCloseStageRoutes(ports, view.forwarding, placed, quota.memory);
   std::pmr::vector<ForOfCloseStageRange> ranges(ports.qualified.size(), {}, &quota.memory);
   coverage.exits.resize(graph.edges.size());
   coverage.relays.resize(graph.edges.size());
@@ -279,6 +281,7 @@ std::size_t IndexQualifiedCloseStages(const ValueProgram& graph,
   for (auto at = ports.order.rbegin(); at != ports.order.rend(); ++at) {
     const auto id = *at;
     if (id >= ports.ordinary_qualified_count) continue;
+    if (!equivalent.empty() && equivalent[id]) continue;
     const auto& state = ports.qualified[id];
     if (!hidden(state.position)) continue;
     // A retained handler ends the preceding source route. Its rethrow
