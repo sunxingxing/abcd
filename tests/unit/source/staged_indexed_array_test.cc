@@ -20,7 +20,7 @@ using namespace abcd::source;
 using test::Check;
 // A descriptor owns a conditional array field. The next outer element
 // starts another selection at that same join and includes an effect.
-void DescriptorArray() {
+void DescriptorArray(bool computed = false) {
   constexpr std::uint8_t outer = 0, home = 1, nested = 2, key = 3, getter = 4, setter = 5, condition = 6;
   std::vector<std::uint8_t> bytes;
   const auto op = [&](abc::Opcode code) { bytes.push_back(static_cast<std::uint8_t>(code)); };
@@ -37,9 +37,18 @@ void DescriptorArray() {
     op(abc::Opcode::kJMP_IMM8); bytes.push_back(5);
     op(abc::Opcode::kLDA_STR_ID16); bytes.insert(bytes.end(), {2, 0});
   };
+  if (computed) {
+    op(abc::Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16); bytes.insert(bytes.end(), {0, 3, 0}); save(getter);
+    op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16); bytes.insert(bytes.end(), {0, 4, 0}); save(setter);
+  }
   op(abc::Opcode::kCREATEEMPTYARRAY_IMM8); bytes.push_back(0); save(outer);
-  op(abc::Opcode::kCREATEEMPTYOBJECT); save(home);
-  op(abc::Opcode::kLDA_STR_ID16); bytes.insert(bytes.end(), {3, 0}); save(key);
+  if (computed) {
+    op(abc::Opcode::kCREATEOBJECTWITHBUFFER_IMM8_ID16); bytes.insert(bytes.end(), {0, 6, 0}); save(home);
+    load(setter); op(abc::Opcode::kCALLTHIS0_IMM8_V8); bytes.insert(bytes.end(), {0, getter}); save(key);
+  } else {
+    op(abc::Opcode::kCREATEEMPTYOBJECT); save(home);
+    op(abc::Opcode::kLDA_STR_ID16); bytes.insert(bytes.end(), {3, 0}); save(key);
+  }
   load(home); op(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8);
   bytes.insert(bytes.end(), {0, 4, 0, 0}); save(getter);
   op(abc::Opcode::kLDUNDEFINED); save(setter);
@@ -76,6 +85,15 @@ void DescriptorArray() {
   Check(evaluation.operations[site.creation.value].kind == EvaluationKind::kRoot);
   Check(evaluation.logical_objects.at(site.creation.value).has_value());
   Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, evaluation)));
+  if (computed) {
+    const auto key_use = std::get<ComputedMemberKey>(site.key).use;
+    const auto value = std::get<ValueId>(graph.uses[key_use.value].operand);
+    const auto call = std::get<OpResult>(graph.values[value.value].origin).op;
+    Check(evaluation.operations[call.value].consumer == key_use);
+    auto detached = evaluation;
+    detached.operations[call.value] = {EvaluationKind::kRoot};
+    Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, detached)));
+  }
   auto wrong_home = evaluation;
   wrong_home.object_definitions.front().creation = OpId{0};
   Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, wrong_home)));
@@ -276,6 +294,7 @@ void CheckGraph(unsigned count, bool split, bool renamed) {
 }  // namespace
 int main() {
   DescriptorArray();
+  DescriptorArray(true);
   for (const auto wrong :
        {Graph(1, false, false, true), Graph(1, false, false, false, true)}) {
     Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(wrong)));
