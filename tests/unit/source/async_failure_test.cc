@@ -832,7 +832,7 @@ void PendingValueAfterRepeatedEntry() {
       index(entry), body.instructions.size(), std::span{&read, 1});
   test::Check(!result.front());
 }
-void UnreachableAsyncCopies(std::size_t count, bool throwing) {
+void UnreachableAsyncCopies(std::size_t count, bool throwing, bool settlement = false) {
   using Op = abc::Opcode;
   const auto byte = [](Op code) { return static_cast<std::uint8_t>(code); };
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(8, 1, {}));
@@ -850,7 +850,9 @@ void UnreachableAsyncCopies(std::size_t count, bool throwing) {
     code.insert(code.end(), {byte(Op::kMOV_V8_V8), 4, 0});
   const auto observe = pc();
   constexpr auto kThrow = static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE);
-  code.insert(code.end(), {byte(Op::kLDA_V8), 4,
+  if (settlement)
+    code.insert(code.end(), {byte(Op::kLDUNDEFINED), byte(Op::kASYNCFUNCTIONRESOLVE_V8), 3, byte(Op::kRETURN)});
+  else code.insert(code.end(), {byte(Op::kLDA_V8), 4,
       static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> 8)});
   const auto exit = pc();
   code[leave + 1] = static_cast<std::uint8_t>(exit - leave);
@@ -865,6 +867,17 @@ void UnreachableAsyncCopies(std::size_t count, bool throwing) {
   std::vector<abc::CodeOffset> origins;
   const auto result = ProveAsyncCompletion(body, frame,
       &origins, nullptr, profile, ResourceFailureScope::kExcluded);
+  if (settlement) {
+    if (throwing) {
+      test::Check(std::holds_alternative<AsyncCompletionFailure>(result));
+    } else {
+      const auto& projected = std::get<abc::MethodBody>(result);
+      test::Check(projected.handlers.empty() && projected.tries.empty());
+      test::Check(!std::ranges::binary_search(origins, abc::CodeOffset{observe}));
+      test::Check(std::ranges::binary_search(origins, abc::CodeOffset{exit}));
+    }
+    return;
+  }
   if (throwing) {
     // The catch would throw the VM's promise as a user value. Its reachable
     // observation stays rejected even when the register copy can be rebased.
@@ -1316,6 +1329,8 @@ int main() {
   BackwardAwaitContinuation();
   for (const auto count : {1U, 200U, 201U, 400U, 800U}) UnreachableAsyncCopies(count, false);
   UnreachableAsyncCopies(1, true);
+  UnreachableAsyncCopies(1, false, true);
+  UnreachableAsyncCopies(1, true, true);
   AwaitInDormantCatch(false, false, true);
   AwaitInDormantCatch(true, false, true);
   AwaitInDormantCatch(true, false, false);

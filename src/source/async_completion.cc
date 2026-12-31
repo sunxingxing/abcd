@@ -979,7 +979,7 @@ std::optional<CoroutineLayout> ApplyStateCopies(const abc::MethodBody& body,
 // metadata alone does not establish entry to its handler. Use the complete
 // original reachability proof, including selected throws and resumes, to
 // remove dormant source instructions before requiring await certificates.
-std::optional<HandlerLayout> OmitUnreachableAwaits(const abc::MethodBody& body,
+std::optional<HandlerLayout> OmitUnreachableProtocol(const abc::MethodBody& body,
     std::size_t first, AsyncStateCopies& proof, abc::ProfileId profile, const abc::FrameLayout& frame) {
   const auto& sites = body.instructions;
   if (proof.unreachable.size() != sites.size() || body.handlers.empty() || first >= sites.size()) return {};
@@ -1001,11 +1001,17 @@ std::optional<HandlerLayout> OmitUnreachableAwaits(const abc::MethodBody& body,
     if (!IsReturn(sites[end - 1]) || sites[end - 2].decoded.opcode != abc::Opcode::kASYNCFUNCTIONRESOLVE_V8) return {};
     end -= 2;
   }
-  bool dead_await = false;
+  bool dead_protocol = false;
   for (auto i = first; i < end; ++i) {
-    dead_await |= proof.unreachable[i] && sites[i].decoded.opcode == abc::Opcode::kASYNCFUNCTIONAWAITUNCAUGHT_V8;
+    dead_protocol |= proof.unreachable[i] && sites[i].decoded.opcode == abc::Opcode::kASYNCFUNCTIONAWAITUNCAUGHT_V8;
+    // No register identity can be recovered for a dead settlement. Prune
+    // it only when the original proof excludes both it and its return.
+    abc::RegisterId destination;
+    dead_protocol |= proof.unreachable[i] && i + 1 < end && proof.unreachable[i + 1] &&
+        IsRegister(sites[i], abc::Opcode::kASYNCFUNCTIONRESOLVE_V8, &destination) &&
+        destination != proof.state && destination.value < frame.locals && IsReturn(sites[i + 1]);
   }
-  if (!dead_await) return {};
+  if (!dead_protocol) return {};
   HandlerLayout layout;
   layout.tries.reserve(body.tries.size());
   layout.handlers.reserve(body.handlers.size());
@@ -1043,7 +1049,7 @@ std::optional<CoroutineLayout> NormalizePromiseRegisters(
   const auto entry = static_cast<std::size_t>(enter - sites.begin());
   auto proof = ProveAsyncStateCopies(body, profile, frame, entry, promise);
   if (!proof) return {};
-  auto handlers = OmitUnreachableAwaits(body, entry + 2, *proof, profile, frame);
+  auto handlers = OmitUnreachableProtocol(body, entry + 2, *proof, profile, frame);
   if (require_pruning && !handlers) return {};
   std::vector<std::uint8_t>().swap(proof->unreachable);
   return ApplyStateCopies(body, profile, *proof, handlers ? &*handlers : nullptr);
