@@ -15,6 +15,7 @@
 #include <type_traits>
 
 #include "abcd/source/capture_preservation.h"
+#include "abcd/analysis/exception_value_flow.h"
 #include "abcd/analysis/detail/register_identities.h"
 #include "abcd/analysis/detail/register_transport.h"
 #include "flow_cycles.h"
@@ -47,6 +48,9 @@ bool UsesPrivateWindow(std::span<const PrivateSlotUse> accesses, std::optional<a
 }
 
 struct PrivateClassUses {
+  struct KeyStore { ExceptionNodeId store; EnvironmentSlotCheck load; };
+  std::vector<KeyStore> keys;
+  std::vector<ExceptionNodeId> language_stores;
   std::vector<PrivateNameClassObservation> observations;
   std::vector<ExceptionNodeId> class_module_stores;
   std::vector<ExceptionNodeId> base_constructors;
@@ -72,7 +76,7 @@ struct PrivateClassUses {
 };
 PrivateClassUses FindClassUses(
     const ExceptionFlow& flow, const EnvironmentFrames& frames,
-    std::span<const std::optional<ExceptionNodeId>> before) {
+    std::span<const std::optional<ExceptionNodeId>> before, bool stable_captures) {
   Require(flow.frame.has_value(),Error::kOwnership);
   auto built = ExceptionSsa::Build(flow,flow.frame->registers);
   auto* ssa = std::get_if<ExceptionSsa>(&built);
@@ -164,10 +168,27 @@ PrivateClassUses FindClassUses(
     marked[value.value] = 1;
     mixed.push_back(value);
   };
+  const auto producer_before = [&](SsaValueId value) -> std::optional<ExceptionNodeId> {
+    const auto root = roots.roots[value.value];
+    const auto producer = root ? defining_commit(*root) : std::nullopt;
+    return producer ? before[flow.nodes[producer->value].instruction.value] : std::nullopt;
+  };
   for (const auto& read : reads) {
     const ExceptionNodeId observer{read.instruction.value};
     const auto& op = instruction(observer).operation;
     if (analysis::detail::RegisterTransport(op)) continue;
+    if (stable_captures && !read.ordinal && std::holds_alternative<LexicalStore>(op)) {
+      const auto conversion = producer_before(read.value);
+      const auto* scalar = conversion ? std::get_if<ScalarAssignment>(&instruction(*conversion).operation) : nullptr;
+      const auto* unary = scalar ? std::get_if<UnaryExpression>(&scalar->expression) : nullptr;
+      if (unary && unary->op == UnaryOperator::kToPropertyKey && ssa->Reads(*conversion).size() == 1) {
+        const auto input = producer_before(ssa->Reads(*conversion).front().value);
+        const auto* load = input ? std::get_if<LexicalLoad>(&instruction(*input).operation) : nullptr;
+        const auto store = commit_of(observer);
+        if (store && load)
+          result.keys.push_back({*store, {*input, {load->address.depth.value}, load->address.slot}});
+      }
+    }
     const auto root = roots.roots[read.value.value];
     if (const auto* klass = std::get_if<ClassCreation>(&op);
         klass && klass->kind == abc::ClassKind::kOrdinary && !read.ordinal && root) {
@@ -212,6 +233,26 @@ PrivateClassUses FindClassUses(
       const auto write = write_of(observer);
       Require(write.has_value(),Error::kOwnership);
       receivers[write->value] = ClassHome{*commit,receivers[root->value]->allocation,PrototypeRead{observer,*key}};
+    }
+  }
+  // A property-key conversion requires a language input. Reuse the original
+  // exception SSA to identify eligible stores without assuming that a lexical
+  // read, a guard, or the conversion itself excludes private VM markers.
+  if (!result.keys.empty()) {
+    const auto domains = ExceptionValueFlow::Build(flow,*ssa,{});
+    if (const auto* failure = std::get_if<ValueFlowFailure>(&domains)) {
+      if (failure->kind == ValueFlowError::kResourceLimit) throw Error::kResourceLimit;
+      if (failure->kind == ValueFlowError::kWorkLimit) throw Error::kWorkLimit;
+      result.keys.clear();
+    } else {
+      const auto facts = std::get<ExceptionValueFlow>(domains).Facts();
+      for (const auto& read : reads) {
+        const ExceptionNodeId phase{read.instruction.value};
+        if (!read.ordinal && std::holds_alternative<LexicalStore>(instruction(phase).operation) &&
+            facts[read.value.value].IsLanguage()) {
+          if (const auto commit = commit_of(phase)) result.language_stores.push_back(*commit);
+        }
+      }
     }
   }
   const auto add_home_use = [&](const ClassHome& receiver, std::optional<ExceptionNodeId> observer,
@@ -485,7 +526,7 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     std::size_t creation_count,
     std::vector<PrivateClassDirectUse>& direct_uses, PrivateNameDirectEffects& direct_effects,
     std::vector<PrivateMemberCreation>& members, std::span<const ResolvedCaptureRead> captures,
-    std::vector<CaptureInitialization>& capture_initializations) {
+    std::vector<CaptureInitialization>& capture_initializations, bool stable_captures) {
   struct Site { ExceptionNodeId before; abc::CodeOffset allocation; const PushEnvironment* frame; };
   std::vector<Site> sites;
   std::vector<EnvironmentFrameId> tracked_frames;
@@ -546,7 +587,8 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     if (!capture.storage.first) continue;
     checks.push_back(EnvironmentSlotCheck{capture.before,capture.depth,{capture.storage.second}});
   }
-  auto class_uses = has_class ? FindClassUses(flow,frames,before) : PrivateClassUses{};
+  auto class_uses = has_class ? FindClassUses(flow,frames,before,stable_captures) : PrivateClassUses{};
+  for (const auto& key : class_uses.keys) checks.push_back(key.load);
   using MemberStore = PrivateClassUses::MemberStore;
   auto& stored_members = class_uses.stored_members;
   std::sort(class_uses.base_constructors.begin(),class_uses.base_constructors.end(),ordered);
@@ -603,6 +645,22 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     const auto duplicates = std::ranges::unique(facts,[&](const auto& a,const auto& b) { return a == b; });
     facts.erase(duplicates.begin(),duplicates.end());
   };
+  // Never reuse a stored value across a closure write or an unresolved
+  // selector. Both the input read and the key store must be fresh and unique.
+  std::vector<ExceptionNodeId> key_stores;
+  if (direct_effects.accesses.empty() && !class_uses.keys.empty()) {
+    std::ranges::sort(class_uses.language_stores,ordered);
+    std::vector<ExceptionNodeId> language_loads;
+    for (const auto& use : writes.uses) {
+      if (use.use == EnvironmentSlotUse::kCheck && use.fresh_private_state && use.unique_write &&
+          std::holds_alternative<LexicalLoad>(flow.instructions[flow.nodes[use.phase.value].instruction.value].operation) &&
+          std::ranges::binary_search(class_uses.language_stores,*use.unique_write,ordered))
+        language_loads.push_back(use.phase);
+    }
+    for (const auto& key : class_uses.keys)
+      if (std::ranges::binary_search(language_loads,key.load.before,ordered)) key_stores.push_back(key.store);
+    std::ranges::sort(key_stores,ordered);
+  }
   order_unique(direct_effects.accesses);
   order_unique(direct_effects.reinstalled_frames);
   const auto capture_key = [](const CaptureInitialization& capture) {
@@ -696,6 +754,9 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
           use->use == EnvironmentSlotUse::kCheck) {
         if (use->writer == EnvironmentSlotWriter::kAllocation)
           prepared.direct_domains[use->slot.value] = ValueKinds::Hole();
+        else if (use->fresh_private_state && use->unique_write &&
+                 std::ranges::binary_search(key_stores,*use->unique_write,ordered))
+          prepared.direct_domains[use->slot.value] = ValueKinds::Language();
         if (!stored_members.empty() && use->unique_write) {
           const MemberStore::Identity key{candidate.class_commit,use->slot.value,*use->unique_write};
           const auto stored = std::ranges::lower_bound(stored_members,key,ordered,&MemberStore::Key);
@@ -821,7 +882,7 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
       }
       result.private_names_ = PreparePrivateNames(flow,*frames,before,private_creations,
           result.direct_class_uses_,result.direct_effects_,result.private_members_,result.captured_reads_,
-          result.capture_initializations_);
+          result.capture_initializations_, !captures || (result.captured_writes_ && result.captured_writes_->empty()));
     };
     // Phased callers keep the complete handler graph, including user catch bodies.
     if (handlers == HandlerUse::kRetain) {
