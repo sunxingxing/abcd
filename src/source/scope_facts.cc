@@ -118,6 +118,37 @@ std::optional<analysis::InstructionId> ClassMethodPublication(
   }
   return {};
 }
+// A fresh closure and a sibling initializer can be constructed together.
+// Until the first lexical Commit only register copies may separate the
+// creations. A handler edge could expose the saved closure before that
+// Commit, so follow only uninterrupted normal execution.
+std::optional<analysis::InstructionId> PrivateSiblingStore(const ExceptionScopeFacts& facts,
+    analysis::InstructionId site) {
+  using namespace analysis;
+  const auto& flow = facts.flow;
+  auto node = facts.before;
+  bool sibling = false;
+  while (node.value < flow.nodes.size()) {
+    const auto& step = flow.nodes[node.value];
+    if (step.phase == ExceptionPhase::kCatch || step.instruction.value >= flow.instructions.size()) return {};
+    if (step.phase == ExceptionPhase::kBefore && step.instruction != site) {
+      const auto& operation = flow.instructions[step.instruction.value].operation;
+      if (const auto* copy = std::get_if<ScalarAssignment>(&operation)) {
+        if (!std::holds_alternative<ScalarValue>(copy->expression)) return {};
+      } else if (const auto* other = std::get_if<FunctionCreation>(&operation)) {
+        if (sibling || other->kind != CreationKind::kFunction) return {};
+        sibling = true;
+      } else if (!sibling || !std::holds_alternative<LexicalStore>(operation)) return {};
+    }
+    if (step.phase == ExceptionPhase::kCommit &&
+        std::holds_alternative<LexicalStore>(flow.instructions[step.instruction.value].operation))
+      return step.instruction;
+    if (step.successor_count != 1 || step.successors[0].kind == ExceptionArcKind::kException ||
+        step.successors[0].target <= node) return {};
+    node = step.successors[0].target;
+  }
+  return {};
+}
 }  // namespace
 
 bool ClosurePublication::Initializes(const analysis::LocalAccessPlan& locals,
@@ -177,6 +208,9 @@ ScopeFacts ScopeFacts::ForCreation(const analysis::ValueProgram& graph, analysis
   if (private_value && store) {
     result.publication_.creation_ = site;
     result.publication_.store_ = store;
+  } else if (const auto* phases = std::get_if<ExceptionScopeFacts>(&input_)) {
+    result.publication_.creation_ = site;
+    result.publication_.store_ = PrivateSiblingStore(*phases, site);
   }
   return result;
 }
