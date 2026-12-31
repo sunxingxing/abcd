@@ -37,6 +37,7 @@ struct Test {
   // its immediate miss successor. At a dispatch root narrow that mask
   // to operands shared by the entire selected run.
   std::uint8_t shared_operands = 0;
+  bool separate_prelude = false;
 };
 enum class JoinUse : std::uint8_t { kNone, kValue, kPredicate };
 struct DispatchCorridor {
@@ -222,12 +223,30 @@ DispatchPredicates FindDispatchPredicates(const ValueProgram& g, std::uint32_t n
     const auto polarity = TruthOnEquality(cmp);
     if (!polarity) continue;
     const bool match_taken = *polarity == (br->predicate == UnaryOperator::kTrueOrNonzeroNumber);
+    // Only the first test can own statements before its comparison.
+    // When neither comparison input originates here, an earlier live
+    // binary operation cannot be part of the case key. Keep its effects
+    // on the original miss path, even if its result is discarded.
+    bool separate = false;
+    if (cmp.block.value == b) {
+      const auto local = [&](ValueOperand operand) {
+        const auto value = canonical(operand);
+        const auto* id = std::get_if<ValueId>(&value);
+        const auto* source = id ? std::get_if<OpResult>(&g.values[id->value].origin) : nullptr;
+        return source && g.ops[source->op.value].block.value == b;
+      };
+      if (!local(g.uses[cmp.first_use.value].operand) && !local(g.uses[cmp.first_use.value + 1].operand)) {
+        for (auto i = block.first_op.value; i < def->op.value; ++i)
+          if (g.ops[i].life == ValueLife::kLive && std::holds_alternative<ValueBinary>(g.ops[i].operation))
+            separate = true;
+      }
+    }
     tests.Add(b, Test{branch,
                     def->op,
                     {canonical(g.uses[cmp.first_use.value].operand),
                      canonical(g.uses[cmp.first_use.value + 1].operand)},
                     {block.first_edge.value + (match_taken ? 0U : 1U)},
-                    {block.first_edge.value + (match_taken ? 1U : 0U)}});
+                    {block.first_edge.value + (match_taken ? 1U : 0U)}, {}, 0, separate});
   }
   tests.Index(n);
   return tests;
@@ -887,6 +906,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     const auto next = corridors[g.edges[test.miss.value].target.value].endpoint;
     if (!next || !edge_dominates(test.miss, {*next})) continue;
     const auto& successor = *tests[*next];
+    if (successor.separate_prelude) continue;
     for (unsigned i = 0; i < test.operands.size(); ++i)
       if (const auto* v = std::get_if<ValueId>(&test.operands[i]); v && successor.Observes(*v))
         test.shared_operands |= 1U << i;
