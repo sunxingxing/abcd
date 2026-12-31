@@ -30,7 +30,7 @@ namespace {
 using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
-enum class ChildBody { kEmpty, kReceiver, kCapture, kCell, kRecursive, kNestedWriter, kSnapshot, kDeferredCapture };
+enum class ChildBody { kEmpty, kReceiver, kCapture, kCell, kRecursive, kNestedWriter, kSnapshot, kDeferredCapture, kDispatch, kLiveReload };
 enum class CellNames { kAbsent, kSource, kCollision, kReserved };
 enum class CallerObject { kAbsent, kPrimitive, kMethod };
 enum class SnapshotCase { kRead, kWrite, kPair, kBranch, kLoop, kSelf, kReceiver };
@@ -52,13 +52,14 @@ void Uleb(std::vector<std::uint8_t>& out, std::uint32_t value) {
   } while (value);
 }
 abc::CodeInfo AppendCode(std::vector<std::uint8_t>& file,
-    const std::vector<std::uint8_t>& instructions, std::uint32_t arguments) {
+    const std::vector<std::uint8_t>& instructions, std::uint32_t arguments,
+    std::uint32_t locals = 0) {
   const auto offset = static_cast<std::uint32_t>(file.size());
-  Uleb(file, 0); Uleb(file, arguments);
+  Uleb(file, locals); Uleb(file, arguments);
   Uleb(file, static_cast<std::uint32_t>(instructions.size())); Uleb(file, 0);
   const auto start = static_cast<std::uint32_t>(file.size());
   file.insert(file.end(), instructions.begin(), instructions.end());
-  return {{offset}, {start}, 0, arguments, static_cast<std::uint32_t>(instructions.size()), 0};
+  return {{offset}, {start}, locals, arguments, static_cast<std::uint32_t>(instructions.size()), 0};
 }
 
 void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
@@ -116,7 +117,23 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
   constexpr std::uint8_t kLoad = 0x60, kReturn = 0x64, kReceiver = 2,
       kReadCell = 0x3c, kStoreCell = 0x3d, kPush = 0x09, kUndefined = 0x00, kPop = 0x69;
   std::vector<std::uint8_t> target;
+  const bool dispatch = child == ChildBody::kDispatch || child == ChildBody::kLiveReload;
+  constexpr std::uint8_t kLocals = 3;
   switch (child) {
+    case ChildBody::kDispatch:
+    case ChildBody::kLiveReload: {
+      using O = abc::Opcode;
+      const auto op = [](O value) { return static_cast<std::uint8_t>(value); };
+      // The initial key selects the capture arm. Later selections use
+      // the parameter and may return the saved capture through the join.
+      target = {op(O::kSTA_V8), 2, kLoad, 2, op(O::kLDAI_IMM32), 7, 0, 0, 0, op(O::kSTA_V8), 1,
+          op(O::kJMP_IMM8), 6, kLoad, kLocals + kImplicitArguments, op(O::kSTA_V8), 1,
+          op(O::kLDAI_IMM32), 7, 0, 0, 0, op(O::kSTRICTNOTEQ_IMM8_V8), 0, 1,
+          op(O::kJEQZ_IMM8), 5, kLoad, 2, kReturn, kLoad, 2,
+          child == ChildBody::kDispatch ? kReadCell : op(O::kSTA_V8), 0,
+          op(O::kSTA_V8), 2, op(O::kJMP_IMM8), static_cast<std::uint8_t>(-23)};
+      break;
+    }
     case ChildBody::kSnapshot:
       if (snapshot_case == SnapshotCase::kLoop) {
         test::Check(parameters >= 2);
@@ -200,7 +217,7 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
     target.insert(target.begin(), {static_cast<std::uint8_t>(
         abc::Opcode::kNEWLEXENVWITHNAME_IMM8_ID16), 1, pool_slot, 0});
   }
-  const auto target_code = AppendCode(bytes, target, kImplicitArguments + parameters);
+  const auto target_code = AppendCode(bytes, target, kImplicitArguments + parameters, dispatch ? kLocals : 0);
   std::optional<abc::CodeInfo> writer_code;
   const auto anonymous_name = static_cast<std::uint32_t>(bytes.size());
   bytes.insert(bytes.end(), {1, 0, 3, 0x61, 0});
@@ -252,6 +269,29 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
   {
     const auto roles = std::get<MethodRoleIndex>(MethodRoleIndex::Build(file, header, index, lookup));
     auto identity = MakeRouteInputIdentity(std::get<corpus::FileFingerprint>(file.Fingerprint()), header);
+    if (dispatch) {
+      for (auto contract : {SourceContract::kLanguageSourceV9, SourceContract::kLanguageSourceV10}) {
+        identity.contract = contract;
+        const FunctionContext context{std::get<CreationTreeContext>(CreationTreeContext::Resolve(
+            file, header, index, lookup, roles, sites, range.first, identity))};
+        auto values = ReadFunctionValues(file, header, index, {1}, identity,
+            InputCaptureMode::kConditional, nullptr, &context);
+        if (contract == SourceContract::kLanguageSourceV9 || child == ChildBody::kLiveReload) {
+          const auto& failure = std::get<FunctionInputFailure>(std::get<FunctionFileFailure>(values));
+          test::Check(std::get<SemanticProofFailure>(failure.cause).kind == SemanticProofError::kInternalValue);
+          continue;
+        }
+        const auto& input = std::get<FileFunction>(values).input;
+        test::Check(input.MatchesOwner(context) && input.Captures().size() == 1);
+        test::Check(input.Captures().front().cell.depth.value == 0 &&
+                    input.Captures().front().cell.slot.value == 0);
+        const auto accesses = input.CaptureAccesses();
+        test::Check(accesses.size() == 1 && accesses.front().kind == LocalAccessKind::kLoad &&
+                    input.Input().instructions[accesses.front().instruction.value].pc.value == 32);
+      }
+      test::Check(unlink(path) == 0);
+      return;
+    }
     if (child == ChildBody::kSnapshot) identity.contract = SourceContract::kLanguageSourceV5;  // Pinned ABI oracle.
     if (child == ChildBody::kSnapshot) {
       const auto decoded = std::get<abc::MethodBody>(
@@ -865,6 +905,10 @@ int main(int argc, char** argv) {
     return 0;
   }
   test::Check(argc == 1);
+  for (auto kind : {abc::FunctionKind::kBaseConstructor, abc::FunctionKind::kArrow}) {
+    Run(1, kind, ChildBody::kDispatch, false, 1);
+    Run(1, kind, ChildBody::kLiveReload, false, 1);
+  }
   Run(2, abc::FunctionKind::kArrow, ChildBody::kSnapshot, false, 1,
       CallerObject::kAbsent, SnapshotCase::kReceiver);
   for (const auto kind : {abc::FunctionKind::kBaseConstructor, abc::FunctionKind::kArrow})
