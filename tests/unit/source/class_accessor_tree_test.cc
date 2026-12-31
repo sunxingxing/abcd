@@ -404,6 +404,20 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
         roles, functions, creator, definitions.front().definition, abc::ClassMethodKind::kGetter, identity);
     if (member_name == "safe") Check(std::holds_alternative<ClassTreeContext>(context));
     else Check(std::get<ClassContextError>(std::get<ClassContextFailure>(context).error) == ClassContextError::kName);
+    auto renamed = index;
+    renamed.methods[2].name = "alt";
+    renamed.methods[2].name_utf16_length = 3;
+    for (const auto target : {FamilySourceDestination::kUnspecified, FamilySourceDestination::kJavaScriptModule}) {
+      auto changed = ClassTreeContext::ResolveDefinedMember(file, header, renamed, lookup, roles, functions,
+          creator, definitions.front().definition, abc::ClassMethodKind::kGetter, identity, target);
+      if (!is_static && member_name == "safe" && IsModuleFamilyDestination(target)) {
+        const auto& getter = std::get<ClassTreeContext>(changed);
+        Check(getter.ApproximateMethodName() && getter.Name() == u"safe" &&
+            getter.MemberKind() == abc::ClassMethodKind::kGetter);
+      } else {
+        Check(std::get<ClassContextError>(std::get<ClassContextFailure>(changed).error) == ClassContextError::kName);
+      }
+    }
     return {};
   }
   if (initializer) {
@@ -1004,6 +1018,9 @@ int main(int argc, char** argv) {
             flow, false, false, FieldBody::kOuterCapture);
   for (const auto key : {"prototype", "name", "length", "constructor", "safe"})
     Recover(true, false, -1, false, abc::ProfileId::kDynamic1206, false, true, false,
+        ObserverFlow::kSameBlock, false, false, FieldBody::kSameBlock, PrototypeRead::kNone, false, key);
+  for (const auto key : {"constructor", "safe", "123"})
+    Recover(false, false, -1, false, abc::ProfileId::kDynamic1206, false, true, false,
         ObserverFlow::kSameBlock, false, false, FieldBody::kSameBlock, PrototypeRead::kNone, false, key);
   if (argc == 2 && std::string_view(argv[1]) == "--class-names") {
     Recover(false, false, -1, false, abc::ProfileId::kDynamic1206, false, true, false,

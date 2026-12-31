@@ -2562,6 +2562,13 @@ class TreePrinter {
       if (key != (class_key_ ? std::optional{class_key_->use} : std::nullopt)) throw Error::kUnsupportedContext;
       Run(Indent{depth_});
       const auto buffered_name = class_root_->Name();
+      if (class_root_->ApproximateMethodName()) {
+        if (!scope_ || !scope_->module_enclosure || scope_->module_enclosure->Identity() != Tree().identity ||
+            !IsModuleFamilyDestination(scope_->family_destination)) throw Error::kUnsupportedContext;
+        Result().approximate = true;
+        Append("/* 近似恢复 (APPROXIMATE): Native syntax changes the function .name. "
+               "The property key is unchanged. */ ");
+      }
       const bool keyword_key = !class_root_->Constructor() && !member && !class_root_->ArkLiteralName() &&
           !IsSourceIdentifier(buffered_name) && ClassifyMethodKey(buffered_name) == MemberKeySyntax::kIdentifier;
       // Buffered members follow the constructor or another method. Consume a

@@ -465,7 +465,7 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
     for (const auto& definition : result.layout.definitions)
       for (const auto& method : definition.site.Methods()) if (method.operation) {
         read(Take<ClassTreeContext>(ClassTreeContext::ResolveDefinedMember(file, header, index, lookup,
-            roles, functions, creator, definition.site.definition, method.kind, identity)));
+            roles, functions, creator, definition.site.definition, method.kind, identity, read_input.destination)));
       }
     const auto read_fields = [&](FunctionContext context,
                                  const ClassPrivateInstallation* private_fields = nullptr) {
@@ -745,7 +745,8 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
             private_class);
         if (auto gap = omission(prepared, [&] {
               return Take<ClassTreeContext>(ClassTreeContext::ResolveDefinedMember(file, header, index, lookup,
-                  roles, functions, creator, definition.site.definition, methods[i].kind, identity));
+                  roles, functions, creator, definition.site.definition, methods[i].kind, identity,
+                  FamilyReadInput(globals).destination));
             })) {
           definition.omissions[i].emplace(std::move(*gap));
           continue;

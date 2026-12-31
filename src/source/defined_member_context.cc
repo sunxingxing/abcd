@@ -73,7 +73,7 @@ ClassTreeContext::ResolveDefinedMember(
     const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites& functions, ClassCreator creator,
     analysis::OpId definition, abc::ClassMethodKind kind,
-    RouteInputIdentity identity) {
+    RouteInputIdentity identity, FamilySourceDestination destination) {
   using Error = ClassContextError;
   const auto fail = [](Error error) { return ClassContextFailure{error}; };
   try {
@@ -164,11 +164,18 @@ ClassTreeContext::ResolveDefinedMember(
     std::u16string name;
     if (named_key) {
       name = read(*named_key);
-      if (!IsDefinedClassMemberName(name,context,placement)) return fail(Error::kName);
+      if (!IsDefinedClassMemberName(name, context, placement)) {
+        const auto* owner = std::get_if<analysis::ValueClassCreation>(
+            &graph.ops[found->creation.value].operation);
+        if (!owner || owner->kind != abc::ClassKind::kOrdinary ||
+            !CanApproximateMethodName(name, context.Name(), placement, identity.contract, destination))
+          return fail(Error::kName);
+      }
     }
     if (file.CheckReadConsistency()) return ClassContextFailure{abc::MetadataError::kFileChanged};
     ClassTreeContext result;
     result.identity_ = identity; result.position_ = context.Position(); result.frame_ = context.Frame();
+    if (named_key && name != context.Name()) result.spelling_ = Spelling::kApproximate;
     result.name_ = std::move(name); result.callable_ = context.Callable();
     result.site_ = ClassDefinedMember{context.Site(), live, placement, kind,
         computed_key ? std::optional{computed_key->use} : std::nullopt};

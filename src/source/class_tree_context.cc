@@ -13,6 +13,7 @@
 #include "abcd/abc/method_body.h"
 #include "element_name.h"
 #include "runtime_name.h"
+#include "abcd/source/scalar_expression.h"
 
 namespace abcd::source {
 namespace {
@@ -124,8 +125,12 @@ std::variant<ClassTreeContext, ClassContextFailure> ClassTreeContext::Resolve(
     const bool ark_literal = occurrence->creation.kind == abc::ClassKind::kOrdinary &&
         !name.empty() && runtime_name->empty() &&
         identity.contract == SourceContract::kLanguageSourceV10 && IsModuleFamilyDestination(destination);
-    Require(ark_literal || (name.size() == runtime_name->size() &&
-        std::equal(name.begin(), name.end(), runtime_name->begin())), Error::kName);
+    const bool approximate = !ark_literal && name != *runtime_name;
+    if (approximate) {
+      Require(occurrence->creation.kind == abc::ClassKind::kOrdinary &&
+              CanApproximateMethodName(name, *runtime_name, occurrence->placement,
+                  identity.contract, destination), Error::kName);
+    }
     // Pinned class-layout special properties are not ordinary member syntax.
     Require(occurrence->placement == abc::ClassPlacement::kPrototype
         ? name != u"constructor" : name != u"name" && name != u"length" && name != u"prototype", Error::kName);
@@ -146,10 +151,20 @@ std::variant<ClassTreeContext, ClassContextFailure> ClassTreeContext::Resolve(
     result.callable_ = callable;
     result.concurrent_ = std::move(concurrent);
     result.name_ = std::move(name);
-    result.ark_literal_name_ = ark_literal;
+    if (ark_literal) result.spelling_ = Spelling::kQuoted;
+    if (approximate) result.spelling_ = Spelling::kApproximate;
     return result;
   } catch (const ClassContextFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return ClassContextFailure{Error::kResourceLimit};
   } catch (const std::length_error&) { return ClassContextFailure{Error::kResourceLimit}; }
+}
+// The buffer or named own store proves the property key independently of
+// the callable name. Native syntax keeps the original home and installation;
+// it also derives .name from the key, which must be reported at emission.
+bool ClassTreeContext::CanApproximateMethodName(std::u16string_view key, std::u16string_view runtime,
+    abc::ClassPlacement placement, SourceContract contract, FamilySourceDestination destination) {
+  return placement == abc::ClassPlacement::kPrototype && contract == SourceContract::kLanguageSourceV10 &&
+      IsModuleFamilyDestination(destination) && key != u"constructor" &&
+      IsSourceIdentifier(key) && IsSourceIdentifier(runtime);
 }
 }  // namespace abcd::source
