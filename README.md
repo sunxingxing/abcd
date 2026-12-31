@@ -159,6 +159,8 @@ Select-String -Path diagnostics.log -Pattern '"source_failure_domain"|"source_st
 
 默认文本中的 `without source` 和 JSON 的 `recovery.without_source` 表示未生成源码的记录数。`counts.skipped` 还包含只提供结构的 `structural_only` 记录。`incomplete` 和 `approximate` 均已有源码。
 
+普通 `d --json` 导出会在标准错误中逐行报告不完整记录。查找 `"source_status":4`，用 `entity` 和 `incomplete_source` 定位记录和文件。若存在遗漏成员，`source_omitted_members` 列出相关方法、可用的字节码位置及原因。仅标记为近似的记录不会单独输出此诊断。
+
 在普通 `--json` 导出的诊断中，按 `entity` 和 `planned_source` 定位记录。`source_failure_domain` 为 `route_refusal` 时查看 `source_failure.class` 和 `reason`，为 `record_program` 时查看 `source_error` 和 `source_causes`。日志也可能包含进度或警告。启用 `--debug-artifacts` 后在输出目录的 `manifest.json` 查看逐条结果。
 
 ## 从源码构建
