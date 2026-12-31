@@ -1116,7 +1116,8 @@ std::optional<artifact::CodeLocation> CallIndex::LocateCode(artifact::VirtualAdd
   // Do not infer any interior location from the enclosing byte span.
   if (!fn.refusal.empty() ||
       (fn.fragmented_instructions && (offset || (fn.evidence != artifact::Evidence::kSymbolControlFlow &&
-                                                fn.evidence != artifact::Evidence::kDynamicControlFlow))) ||
+                                                fn.evidence != artifact::Evidence::kDynamicControlFlow &&
+                                                fn.evidence != artifact::Evidence::kArrayControlFlow))) ||
       offset % 4 ||
       offset >= fn.code.size() || fn.code.size() - offset < 4) return {};
   for (const auto& range : fn.embedded_data)

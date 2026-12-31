@@ -52,7 +52,8 @@ enum class Evidence {
   kRegisterCall,
   kFrameRange,
   kSymbolControlFlow,
-  kDynamicControlFlow
+  kDynamicControlFlow,
+  kArrayControlFlow
 };
 enum class DynamicEntry { kNone, kInit, kFini, kInitFini };
 struct DirectCallFixup {
@@ -242,6 +243,15 @@ struct ProcedureDefinition {
   std::string_view name;
   bool weak = false;
 };
+// Initial image coordinates only. An earlier callback may rewrite a slot.
+struct LifecycleSlot {
+  enum class Array { kPreinit, kInit, kFini };
+  enum class Encoding { kFixed, kRela, kRelr };
+  Array array;
+  Encoding encoding;
+  std::uint64_t index;
+  VirtualAddress location, target;
+};
 // Declarations from the image, never proof of the selected runtime provider.
 struct ModuleInfo {
   std::string_view name;
@@ -261,6 +271,8 @@ struct ModuleInfo {
   // Indices of unambiguous full function pointer writes, ordered by slot.
   // An address match identifies a declaration, never the loaded value.
   std::vector<std::size_t> function_slots{};
+  // Ordered by target, array and physical index. Repeated slots are significant.
+  std::vector<LifecycleSlot> lifecycle_slots{};
 
   const ImportWrite* FindFunctionSlot(VirtualAddress address) const {
     if (!import_writes || incomplete || function_slots.empty()) return nullptr;

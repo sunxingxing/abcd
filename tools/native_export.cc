@@ -1550,6 +1550,26 @@ std::optional<Json> DescribeSlotImport(const artifact::ModuleInfo& module, const
   return slot;
 }
 
+void DescribeLifecycleSlots(Json& row, const artifact::ModuleInfo& module, artifact::VirtualAddress entry) {
+  using Slot = artifact::LifecycleSlot;
+  const auto slots = std::ranges::equal_range(module.lifecycle_slots, entry.value, {},
+                                               [](const Slot& slot) { return slot.target.value; });
+  for (const auto& slot : slots) {
+    Json item{{"index", slot.index}, {"slot_va", slot.location.value}};
+    switch (slot.array) {
+      case Slot::Array::kPreinit: item["array"] = "preinit"; break;
+      case Slot::Array::kInit: item["array"] = "init"; break;
+      case Slot::Array::kFini: item["array"] = "fini"; break;
+    }
+    switch (slot.encoding) {
+      case Slot::Encoding::kFixed: item["encoding"] = "fixed"; break;
+      case Slot::Encoding::kRela: item["encoding"] = "rela"; break;
+      case Slot::Encoding::kRelr: item["encoding"] = "relr"; break;
+    }
+    row["lifecycle_slots"].push_back(std::move(item));
+  }
+}
+
 Json DescribeModule(const artifact::ModuleInfo& module) {
   Json symbols = Json::array();
   for (const auto& symbol : module.undefined_symbols) {
@@ -2185,6 +2205,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             if (symbol.version) entry["version"] = *symbol.version;
             row["versioned_symbols"].push_back(std::move(entry));
           }
+          if (description.module && !description.module->lifecycle_slots.empty() && f.refusal.empty())
+            if (const auto* start = std::get_if<artifact::VirtualAddress>(&f.start))
+              DescribeLifecycleSlots(row, *description.module, *start);
           switch (f.dynamic_entry) {
             case artifact::DynamicEntry::kNone: break;
             case artifact::DynamicEntry::kInit: row["dynamic_entry"] = "init"; break;
@@ -2194,9 +2217,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           if (f.evidence == artifact::Evidence::kFrameRange)
             row["evidence"] = "frame_range";
           else if (f.evidence == artifact::Evidence::kSymbolControlFlow ||
-                   f.evidence == artifact::Evidence::kDynamicControlFlow) {
+                   f.evidence == artifact::Evidence::kDynamicControlFlow ||
+                   f.evidence == artifact::Evidence::kArrayControlFlow) {
             row["evidence"] = f.evidence == artifact::Evidence::kSymbolControlFlow
-                ? "symbol_control_flow" : "dynamic_control_flow";
+                ? "symbol_control_flow" : f.evidence == artifact::Evidence::kDynamicControlFlow
+                ? "dynamic_control_flow" : "array_control_flow";
             if (f.fragmented_instructions) row["reachable_instructions"] = f.fragmented_instructions;
           } else if (f.evidence == artifact::Evidence::kEntry)
             row["evidence"] = "entry";

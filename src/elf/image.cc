@@ -204,6 +204,25 @@ struct Parser {
   bool has_code_symbol = false;
   bool complete_frame_ranges = false;
   std::optional<U64> initializer{}, finalizer{};
+  using Slot = artifact::LifecycleSlot;
+  struct LifecycleArray {
+    Slot::Array kind;
+    const Section* section;
+  };
+  std::vector<LifecycleArray> lifecycle_arrays{};
+  std::vector<Slot> lifecycle_slots{};
+
+  void RecordSlot(U64 at, Slot::Encoding encoding, U64 addend = 0) {
+    if (at % 8) return;
+    for (const auto& [kind, section] : lifecycle_arrays) {
+      if (at < section->addr || at - section->addr >= section->size) continue;
+      const auto offset = at - section->addr;
+      const auto target = encoding == Slot::Encoding::kRela ? addend : r.Get(section->file + offset, 8);
+      if (target && !(target % 4) && !Code(target, 4).empty())
+        lifecycle_slots.push_back({kind, encoding, offset / 8, {at}, {target}});
+      return;
+    }
+  }
   // ET_REL offsets belong to a section. Linked aliases share a VA, even
   // across symbol tables. A size-less alias carries PCS evidence too.
   std::set<Key> variant_pcs{};
@@ -293,6 +312,7 @@ struct Parser {
         ++other;
       }
       if (other != relocations.end() && other->first.second < end) return false;
+      if (&cursor == &plain && !lifecycle_arrays.empty()) RecordSlot(at, Slot::Encoding::kRelr);
       if (!cursor.Next(r)) return false;
     }
     if (!checkpoints.empty()) {
@@ -312,6 +332,12 @@ struct Parser {
     kSymbolEntry = 11,
     kInit = 12,
     kFini = 13,
+    kInitArray = 25,
+    kFiniArray = 26,
+    kInitArraySize = 27,
+    kFiniArraySize = 28,
+    kPreinitArray = 32,
+    kPreinitArraySize = 33,
     kSoname = 14,
     kGnuHash = 0x6ffffef5,
     kRela = 7,
@@ -796,17 +822,19 @@ struct Parser {
           entry = entry ? 0 : value;
           break;
         }
+        case kInitArray:
+        case kFiniArray:
+        case kInitArraySize:
+        case kFiniArraySize:
+        case kPreinitArray:
+        case kPreinitArraySize:
+          if (!tags.emplace(tag, value).second) tags.at(tag) = 0;
+          break;
         // Metadata without additional relocation streams.
         case 15:
         case 16:
         case 21:
-        case 25:
-        case 26:
-        case 27:
-        case 28:
         case 29:
-        case 32:
-        case 33:
           break;
         case kVersionSymbols:
         case kVersionDefinitions:
@@ -897,6 +925,30 @@ struct Parser {
       }
       return DataTarget(at, width);
     };
+    auto bind_array = [&](Slot::Array kind, Tag address, Tag bytes, U32 type) {
+      const auto [start, length] = range(address, bytes);
+      if (!start || !length || start % 8 || length % 8 || !writable(start, length)) return;
+      const auto file = FileOffset(start, length, 4);
+      if (!file) return;
+      const Section* owner = nullptr;
+      for (const auto& s : sections) {
+        if (!(s.flags & 2) || !s.size || s.addr >= start + length || start >= s.addr + s.size) continue;
+        // TLS zero fill lives in each thread's allocation. Its template
+        // address can coincide with the next file-backed process data.
+        constexpr U32 no_bits = 8;
+        constexpr U64 tls = 0x400;
+        if (s.type == no_bits && (s.flags & tls)) continue;
+        if (owner || s.type != type || s.addr != start || s.size != length ||
+            s.file != *file || s.stride != 8 || s.flags != 3) return;
+        owner = &s;
+      }
+      if (owner) lifecycle_arrays.push_back({kind, owner});
+    };
+    constexpr U32 init_array = 14, fini_array = 15, preinit_array = 16;
+    if (out.kind == Kind::kExecutable || (tags.contains(kFlags1) && (tags.at(kFlags1) & pie)))
+      bind_array(Slot::Array::kPreinit, kPreinitArray, kPreinitArraySize, preinit_array);
+    bind_array(Slot::Array::kInit, kInitArray, kInitArraySize, init_array);
+    bind_array(Slot::Array::kFini, kFiniArray, kFiniArraySize, fini_array);
     if (tags.contains(kPltGot) && !writable(tags.at(kPltGot), 24)) return false;
     if (tags.contains(kTlsDescriptorPlt) || tags.contains(kTlsDescriptorGot)) {
       // Only eager resolution makes the lazy TLS trampoline unnecessary.
@@ -918,6 +970,8 @@ struct Parser {
       const auto fixup = static_cast<DynamicFixup>(type);
       const auto index = info >> 32;
       if (!SupportedFixup(fixup, index) || !writable(at, FixupBytes(type))) return false;
+      if (!procedure && !lifecycle_arrays.empty() && fixup == DynamicFixup::kRelative)
+        RecordSlot(at, Slot::Encoding::kRela, std::bit_cast<U64>(addend));
       if (detached_symbols.contains(index))
         return checked_data_table && verified_symbols && fixup == DynamicFixup::kGlobalData;
       if (!index || !verified_symbols) return true;
@@ -1061,11 +1115,37 @@ struct Parser {
     }
     out.bti_plt = tags.contains(kBtiPlt);
     out.module->signed_procedure_slots = tags.contains(kPacPlt);
-    if (verified_symbols) out.module->import_writes.emplace(std::move(writes));
+    if (verified_symbols) {
+      out.module->import_writes.emplace(std::move(writes));
+      // A fixed executable can contain absolute, unrelocated pointers.
+      // Never reinterpret an unindexed packed write as a file literal.
+      if (out.kind == Kind::kExecutable && !relr && !auth_relr)
+        for (const auto& array : lifecycle_arrays)
+          for (U64 i = 0; i < array.section->size; i += 8) {
+            const auto at = array.section->addr + i;
+            if (SlotCoverage(at) == Coverage::kNone) RecordSlot(at, Slot::Encoding::kFixed);
+          }
+      std::erase_if(lifecycle_slots, [&](const Slot& slot) {
+        return slot.encoding == Slot::Encoding::kRela && SlotCoverage(slot.location.value) != Coverage::kFull;
+      });
+    }
     return true;
   }
 
   bool Relative() const { return out.kind == Kind::kObject; }
+  enum class Coverage { kNone, kFull, kAmbiguous };
+  Coverage SlotCoverage(U64 address) const {
+    auto it = relocations.lower_bound({0, FirstPossibleFixup(address)});
+    bool found = false;
+    for (; it != relocations.end() && !it->first.first; ++it) {
+      const auto at = it->first.second;
+      if (at < address && address - at >= it->second.span) continue;
+      if (at > address && at - address >= 8) break;
+      if (at != address || it->second.duplicate || it->second.span != 8) return Coverage::kAmbiguous;
+      found = true;
+    }
+    return found ? Coverage::kFull : Coverage::kNone;
+  }
   void IndexImportSlots() {
     if (!out.module || !out.module->import_writes) {
       out.ClearProcedureSlots();
@@ -1075,18 +1155,7 @@ struct Parser {
     const auto slot = [&](std::size_t id) { return writes[id].destination.value; };
     // Section fixups or the loader tables supplied every ordinary write.
     // Reject partial overlaps and duplicates even for symbol-free writes.
-    const auto ambiguous = [&](U64 address) {
-      auto it = relocations.lower_bound({0, FirstPossibleFixup(address)});
-      bool found = false;
-      for (; it != relocations.end() && !it->first.first; ++it) {
-        const auto at = it->first.second;
-        if (at < address && address - at >= it->second.span) continue;
-        if (at > address && at - address >= 8) break;
-        if (at != address || it->second.duplicate || it->second.span != 8) return true;
-        found = true;
-      }
-      return !found;
-    };
+    const auto ambiguous = [&](U64 address) { return SlotCoverage(address) != Coverage::kFull; };
     std::erase_if(out.procedure_slots, [&](auto id) { return ambiguous(slot(id)); });
     std::ranges::sort(out.procedure_slots, {}, slot);
     std::erase_if(out.procedure_definitions, [&](const auto& d) { return ambiguous(d.destination.value); });
@@ -1926,9 +1995,13 @@ struct Parser {
   void SymbolWindows() {
     if (Relative() || sections.empty() || !out.module || !out.module->import_writes ||
         (HasFrameMetadata() && !complete_frame_ranges) ||
-        (!initializer && !finalizer && std::ranges::none_of(definitions, [](const auto& item) {
+        (!initializer && !finalizer && lifecycle_slots.empty() && std::ranges::none_of(definitions, [](const auto& item) {
           return !item.second.size && item.second.named_dynamic;
         }))) return;
+    std::ranges::sort(lifecycle_slots, {}, [](const Slot& slot) {
+      return std::tuple{slot.target.value, slot.array, slot.index};
+    });
+    auto slot = lifecycle_slots.begin();
     // Bound disjoint decoder inputs before removing size-less aliases.
     // No boundary below is itself evidence for a function end.
     VisitCodeSections([&](const Section& section) {
@@ -1947,6 +2020,16 @@ struct Parser {
       };
       declare(initializer, DynamicEntry::kInit);
       declare(finalizer, DynamicEntry::kFini);
+      for (; slot != lifecycle_slots.end() && slot->target.value < section.addr + section.size; ++slot) {
+        const auto target = slot->target.value;
+        if (target < section.addr || UsesVariantPcs(id, target)) continue;
+        const auto offset = target - section.addr;
+        auto& sym = definitions[{id, offset}];
+        sym.section = id;
+        sym.offset = offset;
+        if (!sym.size && !sym.named_dynamic && sym.dynamic_entry == DynamicEntry::kNone)
+          sym.evidence = artifact::Evidence::kArrayControlFlow;
+      }
       U64 occupied = 0;
       for (auto it = definitions.lower_bound({id, 0});
            it != definitions.end() && it->first.first == id; ++it) {
@@ -1955,7 +2038,8 @@ struct Parser {
           occupied = std::max(occupied, sym.offset + std::min(sym.size, section.size - sym.offset));
           continue;
         }
-        if ((!sym.named_dynamic && sym.dynamic_entry == DynamicEntry::kNone) ||
+        if ((!sym.named_dynamic && sym.dynamic_entry == DynamicEntry::kNone &&
+             sym.evidence != artifact::Evidence::kArrayControlFlow) ||
             sym.conflict || sym.offset < occupied || sym.offset >= section.size)
           continue;
         const auto address = section.addr + sym.offset;
@@ -1982,12 +2066,13 @@ struct Parser {
         if (!length) continue;
         const auto bytes = Code(address, length);
         if (bytes.empty()) continue;
-        sym.evidence = sym.named_dynamic ? artifact::Evidence::kSymbolControlFlow
-                                         : artifact::Evidence::kDynamicControlFlow;
+        if (sym.named_dynamic) sym.evidence = artifact::Evidence::kSymbolControlFlow;
+        else if (sym.dynamic_entry != DynamicEntry::kNone) sym.evidence = artifact::Evidence::kDynamicControlFlow;
         out.symbol_windows.push_back({Declaration(sym, artifact::VirtualAddress{address}),
                                       {address, bytes}});
       }
     });
+    out.module->lifecycle_slots = std::move(lifecycle_slots);
   }
 
   void Functions(bool stable, bool require_frame) {

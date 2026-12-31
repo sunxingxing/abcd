@@ -432,7 +432,103 @@ void EntryMemoryJumps(const Tools& tools, bool big) {
   }
 }
 
+void LifecycleArrays(const Tools& tools, bool big) {
+  const string name = big ? "arrays-be" : "arrays-le";
+  floating_guest::Assemble(name, floating_guest::Function("known", "add x0,x0,#2\nret") + R"(
+.text
+.Lbegin:
+add x0,x0,#5
+ret
+.Lend:
+sub x0,x0,#3
+ret
+.section .tbss,"awT",%nobits
+.balign 8
+.skip 128
+.section .init_array,"aw",%init_array
+.balign 8
+.quad .Lbegin, .Lbegin, .Lend, .Lbegin+1, 0
+.section .fini_array,"aw",%fini_array
+.balign 8
+.quad .Lend, .Lbegin, .text
+)", big);
+  for (bool packed : {false, true}) {
+    const auto path = name + (packed ? "-relr" : "-rela");
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-s", "-z",
+                packed ? "pack-relative-relocs" : "nopack-relative-relocs", name + ".o", "-o", path});
+    const Image original{Read(path), big};
+    const auto tags = original.TagValues(true);
+    const auto init = original.Get(tags.at(DT_INIT_ARRAY)), fini = original.Get(tags.at(DT_FINI_ARRAY));
+    auto slot = [&](bool opening, unsigned index) {
+      return Json{{"array", opening ? "init" : "fini"}, {"index", index},
+                  {"slot_va", (opening ? init : fini) + 8 * index},
+                  {"encoding", packed ? "relr" : "rela"}};
+    };
+    auto image = original;
+    // Explicit addends own the target even when file bytes disagree.
+    if (!packed) image.Set(image.Offset(init), 0);
+    Write(path + "-image", image.bytes);
+    const auto rows = Export(tools, path + "-image", path + "-out", 0);
+    Require(rows.size() == 3 && rows[0].at("symbol") == "known", rows.dump());
+    Require(rows[0].at("lifecycle_slots") == Json::array({slot(false, 2)}) &&
+            rows[1].at("lifecycle_slots") == Json::array({slot(true, 0), slot(true, 1), slot(false, 1)}) &&
+            rows[2].at("lifecycle_slots") == Json::array({slot(true, 2), slot(false, 0)}), rows.dump());
+    for (unsigned id : {1u, 2u})
+      Require(rows[id].at("evidence") == "array_control_flow" && rows[id].at("size") == 8 &&
+              rows[id].contains("source") && !rows[id].contains("dynamic_entry"), rows[id].dump());
+    auto bad = original;
+    bad.Set(tags.at(DT_INIT_ARRAYSZ), 7);
+    Write(path + "-bad", bad.bytes);
+    const auto remaining = Export(tools, path + "-bad", path + "-bad-out", 0);
+    Require(remaining.size() == 3 && remaining[1].at("lifecycle_slots") == Json::array({slot(false, 1)}) &&
+            remaining[2].at("lifecycle_slots") == Json::array({slot(false, 0)}), remaining.dump());
+    if (!packed) {
+      // A zero-filled TLS template can share the virtual address but
+      // has no storage in the load image. Ordinary BSS cannot.
+      auto shadow = original;
+      auto header = original.Get(40);
+      const auto end = header + original.Get(60, 2) * 64;
+      for (; header < end; header += 64)
+        if (original.Get(header + 4, 4) == SHT_NOBITS && (original.Get(header + 8) & SHF_TLS)) break;
+      Require(header < end && original.Get(header + 16) == init, path);
+      shadow.Set(header + 8, SHF_WRITE | SHF_ALLOC);
+      Write(path + "-shadow", shadow.bytes);
+      const auto ambiguous = Export(tools, path + "-shadow", path + "-shadow-out", 0);
+      Require(ambiguous.size() == 1 && !ambiguous[0].contains("lifecycle_slots"), ambiguous.dump());
+      const auto table = original.Offset(original.Get(tags.at(DT_RELA)));
+      Require(original.Get(table) == init && original.Get(table + 24) == init + 8, path);
+      for (unsigned overlap : {0, 4}) {
+        auto conflict = original;
+        conflict.Set(table + 24, init + overlap);
+        const auto changed = path + "-overlap-" + std::to_string(overlap);
+        Write(changed, conflict.bytes);
+        const auto result = Export(tools, changed, changed + "-out", 0);
+        Require(result.size() == 3 && result[1].at("lifecycle_slots") == Json::array({slot(false, 1)}) &&
+                result[2].at("lifecycle_slots") == rows[2].at("lifecycle_slots"), result.dump());
+      }
+    }
+  }
+  const auto fixed = name + "-fixed";
+  floating_guest::Assemble(fixed, floating_guest::Function("start", "ret") + R"(
+.Lprepare:
+add x0,x0,#9
+ret
+.section .preinit_array,"aw",%preinit_array
+.balign 8
+.quad .Lprepare
+)", big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-E", "-e", "start", "-s",
+              fixed + ".o", name + "-rela", "-o", fixed});
+  const Image executable{Read(fixed), big};
+  const auto address = executable.Get(executable.TagValues(true).at(DT_PREINIT_ARRAY));
+  const auto rows = Export(tools, fixed, fixed + "-out", 0);
+  Require(rows.size() == 2 && rows[1].at("va") == executable.Get(executable.Offset(address)) &&
+          rows[1].at("lifecycle_slots") == Json::array({{{"array", "preinit"}, {"index", 0},
+              {"slot_va", address}, {"encoding", "fixed"}}}), rows.dump());
+}
+
 void DynamicHooks(const Tools& tools, bool big) {
+  LifecycleArrays(tools, big);
   const string name = big ? "hooks-be" : "hooks-le";
   floating_guest::Assemble(name,
       ".text\n.global setup,finish\n.hidden setup,finish\n"

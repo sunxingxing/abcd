@@ -453,7 +453,8 @@ class ElfFactory final : public FrontendFactory {
     for (const auto& candidate : object.symbol_windows) windows.push_back(candidate.window);
     const auto ranges = native::DiscoverDeclaredRanges(windows, object.image.functions,
                                                         object.executable_sections, target, model);
-    for (auto kind : {Evidence::kSymbolControlFlow, Evidence::kDynamicControlFlow})
+    for (auto kind : {Evidence::kSymbolControlFlow, Evidence::kDynamicControlFlow,
+                      Evidence::kArrayControlFlow})
       for (const auto& range : ranges) {
         auto& candidate = object.symbol_windows[range.window];
         auto& entry = candidate.declaration;
