@@ -906,7 +906,7 @@ struct OpenPathEvidence {
   // outside this leaf. Its proof never closes an ordinary call module.
   bool leaf_interactions_closed = false;
   bool terminal_supervisor = false;
-  // Physical extent ending at a verified ordinary call. The synthetic
+  // Physical extent ending at a verified call or supervisor request. The synthetic
   // handoff has no instruction slot and contributes no matched step.
   std::size_t range_bytes = 0;
   std::size_t register_exits = 0;
@@ -1181,12 +1181,13 @@ struct RecoveryEvidence {
     if (!summary.decoded) return result;
     std::size_t tails = 0;
     const auto& binding = verification.open_binding;
+    const auto& paths = verification.open_paths;
     // Every reachable physical point needs a distinct instruction slot.
     // This also bounds service PCs, which aren't stored in the call list.
     const bool relative = verification.open_image_relative;
     bool located = binding && binding->Valid() &&
                    (binding->model == OpenImageBinding::Model::kRebased) == relative &&
-                   verification.open_paths.reachable <= binding->bytes / binding->stride;
+                   paths.reachable <= binding->bytes / binding->stride;
     auto limit = located && relative ? UINT64_MAX - binding->entry - binding->bytes : std::uint64_t{};
     const ReadingCall* previous = nullptr;
     bool ordered = true;
@@ -1194,16 +1195,18 @@ struct RecoveryEvidence {
       if ((previous && call.offset <= previous->offset) ||
           call.image_relative != verification.open_image_relative) ordered = false;
       if (located) {
-        const auto scope = verification.open_paths.range_bytes && &call == &summary.calls.back()
+        // A final supervisor request owns the last slot. Earlier calls
+        // still need a local successor, including the last listed call.
+        const auto scope = paths.range_bytes && !paths.terminal_supervisor && &call == &summary.calls.back()
                                ? ResumeScope::kRangeEnd : ResumeScope::kLocal;
-        located = binding->Include(call, limit, scope);
+        located = binding->Include(call, limit, scope) &&
+                  (!paths.terminal_supervisor || call.offset != binding->bytes - binding->stride);
       }
       previous = &call;
       tails += call.tail;
       visit(call);
     }
     result.ordinary = tails < summary.calls.size();
-    const auto& paths = verification.open_paths;
     // A supervisor request has its own reply protocol. It cannot close
     // the physical summary or participate in ordinary call dispatch.
     const bool services = paths.supervisor_sites != 0;
@@ -1216,7 +1219,7 @@ struct RecoveryEvidence {
     const bool range = paths.range_bytes != 0;
     const bool jumps = paths.register_exits != 0;
     const bool restricted = services || prefix || range || jumps;
-    if (paths.register_exits != reading_jumps.size() || (jumps && services)) return result;
+    if (paths.register_exits != reading_jumps.size()) return result;
     const JumpBoundary* prior_jump = nullptr;
     auto call = summary.calls.begin();
     for (const auto& jump : reading_jumps) {
@@ -1226,12 +1229,14 @@ struct RecoveryEvidence {
       if ((call != summary.calls.end() && call->offset == jump.offset) ||
           (prior_jump && prior_jump->offset >= jump.offset) ||
           !located || !binding->Contains(jump.offset) ||
+          (paths.terminal_supervisor && jump.offset == binding->bytes - binding->stride) ||
           jump.offset != jump.witnessed_offset || jump.target_register != jump.witnessed_register)
         return result;
       prior_jump = &jump;
     }
     if (range != summary.incomplete_continuation) return result;
-    if (range && (services || summary.calls.empty() || !located ||
+    if (paths.terminal_supervisor && (!range || !services)) return result;
+    if (range && (summary.calls.empty() || !located ||
                   binding->bytes != paths.range_bytes)) return result;
     // Exactly one scope must be witnessed by the lowering.
     if ((prefix || range || jumps) == verification.open_completions_verified) return result;
@@ -1240,7 +1245,7 @@ struct RecoveryEvidence {
         (restricted && (!summary.reading_control_available ||
                       reading_window || !reading_stops.empty() ||
                       (!fixed && !bound) ||
-                      paths.terminal_supervisor || !paths.interaction_closed))) return result;
+                      !paths.interaction_closed))) return result;
     if (!ordered || tails != paths.tails || open_body.empty() ||
         !verification.open_control_verified || !verification.open_requests_verified ||
         !paths.Covers(summary.calls.size())) return result;

@@ -494,7 +494,7 @@ void DirectCalls() {
   boundary({kNop, kNop}, 0);
   boundary({0xb4000040, word}, 1, "external_target");  // separate taken and resume exits
   boundary({0xb4000040, 0x14000002, 0xffffffff, word}, 0);  // invalid sibling
-  enum class Scope { kNone, kUnwindPrefix, kServiceAdapter, kJumpPrefix };
+  enum class Scope { kNone, kUnwindPrefix, kServiceAdapter, kJumpPrefix, kRangePrefix };
   auto prefix = [&](std::initializer_list<unsigned> words, bool handlers = false,
                     Scope expected = Scope::kNone, native::ScalarConvention reading = {0, 32}) {
     const auto bytes = Code(words);
@@ -513,6 +513,8 @@ void DirectCalls() {
     CHECK(!relation.dispatch && !relation.CanChain());
     CHECK(relation.unwind_prefix == (expected == Scope::kUnwindPrefix));
     CHECK(relation.jump_prefix == (expected == Scope::kJumpPrefix));
+    CHECK(relation.range_prefix == (expected == Scope::kRangePrefix ||
+                                    (relation.jump_prefix && facts.summary.incomplete_continuation)));
     if (relation.jump_prefix) {
       CHECK(facts.open_body.find("env.before_jump(s, ") != std::string::npos);
       CHECK(relation.range_prefix == facts.summary.incomplete_continuation);
@@ -643,6 +645,37 @@ void DirectCalls() {
   CHECK(!zero.summary.calls[0].address && !zero.summary.calls[0].function);
   CHECK(zero.reading.find("normal_return_of(0ull, s, site=+0)") != std::string::npos);
   CHECK(prefix({service, word, 0xffffffff}).reading.empty());
+  for (bool handlers : {false, true}) {
+    for (bool last_service : {false, true}) {
+      constexpr unsigned invoke = 0xd63f0060;
+      auto facts = prefix({last_service ? invoke : service, last_service ? service : invoke},
+                          handlers, Scope::kRangePrefix);
+      const auto& paths = facts.verification.open_paths;
+      CHECK(paths.supervisor_sites == 1 && paths.requests == 1 && paths.range_bytes == 8 &&
+            paths.terminal_supervisor == last_service && paths.reachable == 2 && paths.matched == 2);
+      CHECK(facts.summary.reading_omits_handlers == handlers && facts.summary.reading_environment_boundary);
+      CHECK(facts.resume_stop.begin == facts.resume_stop.end);
+      const auto reject = [](const RecoveryEvidence& changed) {
+        const auto proof = changed.VisitCalls([](const auto&) {});
+        CHECK(!proof.range_prefix && !proof.modular && !proof.dispatch && !proof.normal);
+      };
+      auto changed = facts;
+      changed.verification.open_paths.terminal_supervisor = !last_service;
+      reject(changed);
+      changed = facts;
+      changed.verification.open_paths.supervisor_sites = 0;
+      reject(changed);
+      changed = facts;
+      changed.verification.open_paths.range_bytes = 4;
+      reject(changed);
+      changed = facts;
+      changed.verification.open_paths.interaction_closed = false;
+      reject(changed);
+    }
+  }
+  CHECK(prefix({service, word, kNop}).open_body.empty());
+  CHECK(prefix({0xd4000022, word}).open_body.empty());
+  CHECK(prefix({word, 0xd4000043}).open_body.empty());
   const auto outside = prefix({0xb4000040, word});
   CHECK(outside.reading_stops.size() == 1 && outside.reading_stops[0].taken_displacement == 8);
   CHECK(outside.reading.find("s.incomplete_taken_edge(0, 8)") != std::string::npos);
@@ -702,6 +735,10 @@ void DirectCalls() {
   const auto invalid = prefix({0xb4000040, count, 0xffffffff});
   CHECK(invalid.reading.empty() && invalid.reading_stops.empty());
   constexpr unsigned jump7 = 0xd61f00e0, jump8 = 0xd61f0100;
+  const auto service_jump = prefix({service, 0xd63f0060, jump7}, false, Scope::kJumpPrefix);
+  CHECK(service_jump.verification.open_paths.supervisor_sites == 1);
+  const auto combined = prefix({service, 0xb4000040, jump7, word}, false, Scope::kJumpPrefix);
+  CHECK(combined.verification.open_paths.range_bytes == 16);
   const auto straight = prefix({0x91000400, 0x91000821});
   CHECK(straight.summary.incomplete_continuation && straight.summary.calls.empty());
   CHECK(straight.reading.find("s.incomplete_before(8)") != std::string::npos);

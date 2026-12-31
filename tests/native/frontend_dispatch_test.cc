@@ -323,6 +323,107 @@ int main() {
   }
 }
 
+void ServiceHandoffs(const string& cli, const string& compiler) {
+  Assemble("service_cuts", Function("call_end", "svc #17\nblr x30") +
+                           Function("service_end", "blr x30\nsvc #17") +
+                           Function("jump_end", "svc #17\nblr x30\nbr x7") +
+                           Function("other_service", "hvc #17\nblr x30"));
+  RunChecked({"aarch64-linux-gnu-ld","-e","call_end","service_cuts.o","-o","service_cuts"});
+  RunChecked({"aarch64-linux-gnu-ld","-shared","service_cuts.o","-o","service_cuts.so"});
+  for (bool loaded : {false, true}) {
+    const string output = loaded ? "service-cuts-loaded" : "service-cuts-fixed";
+    const auto rows = PartialExport(cli, loaded ? "service_cuts.so" : "service_cuts", output);
+    Require(!rows.at("other_service").at("semantic_verification").contains("range_prefix"),
+            rows.at("other_service").dump());
+    string code = "using u64=unsigned long long; using u32=unsigned;\n";
+    code += string("constexpr bool loaded=") + (loaded ? "true" : "false") + ";\n";
+    code += R"(
+struct State { u64 x7=0,x30=43; };
+struct Env {
+  unsigned kind,mode;
+  u64 base,bias;
+  unsigned visits=0,reads=0,redirects=0,jumps=0,queries=0;
+  struct Destination {
+    Env& env;
+    u64 target;
+    operator u64() const { ++env.reads; return target; }
+  };
+  struct Reply { bool resumed; Destination destination; };
+  u64 image_load_bias() { ++queries; return bias; }
+  Reply reply(u64 pc) {
+    if (visits>=2 || pc!=base+4*visits) throw 1;
+    ++visits;
+    if (mode==visits+4) throw 9;
+    return {mode!=visits,{*this,mode==visits+2 ? 59 : pc+4}};
+  }
+  Reply supervisor_with_resume(State& s,u64 pc,unsigned immediate) {
+    if (visits!=(kind==1) || immediate!=17 || s.x30!=(kind==1 ? 71 : 43)) throw 2;
+    s.x30=89;
+    return reply(pc);
+  }
+  Reply call_with_resume(State& s,u64 pc,u64 target) {
+    if (visits!=(kind!=1) || target!=(kind==1 ? 43 : 89) || s.x30!=pc+4) throw 3;
+    s.x7=77;
+    s.x30=71;
+    return reply(pc);
+  }
+  void redirect(State& s,u64 pc,u64 target) {
+    if (++redirects!=1 || pc!=base+4*(visits-1) || target!=(mode ? 59 : base+8) ||
+        s.x30!=((kind==1)==(visits==2) ? 89 : 71)) throw 4;
+  }
+  void before_jump(State& s,u64 pc,u64 target) {
+    if (kind!=2 || mode || ++jumps!=1 || pc!=base+8 || target!=77 || s.x30!=71) throw 5;
+  }
+};
+)";
+    for (const string name : {"call_end","service_end","jump_end"}) {
+      const auto& row = rows.at(name);
+      const bool jump = name == "jump_end";
+      const auto& proof = row.at("semantic_verification").at(jump ? "jump_prefix" : "range_prefix");
+      const auto& requires_list = proof.at("requires");
+      const unsigned bytes = jump ? 12 : 8;
+      Require(!row.contains("open_adapter") && !row.contains("source") &&
+              proof.at("requests")==1 && proof.at("supervisor_sites")==1 &&
+              proof.at("steps")==bytes/4 && proof.at("global_dispatch")==false &&
+              proof.value("terminal_supervisor",false)==(name=="service_end") &&
+              std::ranges::count(requires_list,"supervisor_with_resume")==1 &&
+              std::ranges::count(requires_list,"call_with_resume")==1 &&
+              (jump ? proof.at("register_exits")==1 : proof.at("resume_offset")==bytes),row.dump());
+      Require(proof.contains("binding")==loaded,row.dump());
+      if (loaded) Require(proof.at("binding").at("maximum_bias")==
+                          UINT64_MAX-row.at("va").get<std::uint64_t>()-bytes,row.dump());
+      code += "constexpr u64 " + name + "_va=" + row.at("va").dump() + "ull;\n";
+      code += "void " + name + "(State& s,Env& env){\n" +
+              Read(fs::path(output)/proof.at("path").get<string>()) + "}\n";
+    }
+    Write("service-cuts.cc", code + R"(
+int main() {
+  constexpr u64 linked[]{call_end_va,service_end_va,jump_end_va};
+  void (*run[])(State&,Env&)={call_end,service_end,jump_end};
+  for (unsigned kind=0;kind<3;++kind) {
+    const u64 biases[]{0,0x300000000ull,(~0ull-linked[kind]-(kind==2?12:8))&~3ull};
+    for (u64 bias : biases) {
+      if (!loaded && bias) continue;
+      for (unsigned mode=0;mode<7;++mode) {
+        State s;
+        Env env{kind,mode,linked[kind]+bias,bias};
+        try { run[kind](s,env); if (mode>=5) return 1; }
+        catch (int error) { if (error!=9 || mode<5) return 2; }
+        const unsigned visits=mode%2 ? 1 : 2;
+        if (env.visits!=visits || env.reads!=visits-(mode==1 || mode==2 || mode>=5) ||
+            env.queries!=unsigned(loaded) || env.jumps!=(kind==2 && !mode) ||
+            env.redirects!=(mode==3 || mode==4 || (!mode && kind!=2))) return 3;
+      }
+    }
+  }
+}
+)");
+    RunChecked({"ccache",compiler,"-std=c++20","-c","service-cuts.cc","-o","service-cuts.o"});
+    RunChecked({compiler,"service-cuts.o","-o","service-cuts"});
+    RunChecked({"./service-cuts"});
+  }
+}
+
 void StructureEvents(const string& cli, const string& compiler, const string& include) {
   Assemble("groups", Function("probe", "blr x3\nld2 {v31.2s,v0.2s},[x1],#16\ndmb ishld\n"
                                       "yield\nsev\nsevl\nhint #6\nhint #20\ndsb ishld\nisb\n"
@@ -7436,6 +7537,7 @@ int main(int argc, char** argv) try {
   ExceptionSelection(cli, argv[2], argv[3]);
   UnwindPrefixes(cli, argv[2]);
   MixedServiceEvents(cli, argv[2]);
+  ServiceHandoffs(cli, argv[2]);
   StructureEvents(cli, argv[2], argv[3]);
   AtomicEvents(cli, argv[2]);
   PackedWordEvents(cli, argv[2]);

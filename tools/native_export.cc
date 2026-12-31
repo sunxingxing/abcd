@@ -2683,6 +2683,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             if (paths.supervisor_sites) {
               prefix["requires"].push_back("supervisor_with_resume");
               prefix["supervisor_sites"] = paths.supervisor_sites;
+              if (paths.terminal_supervisor) prefix["terminal_supervisor"] = true;
             }
             if (open.maximum_bias) {
               const auto& binding = *facts.verification.open_binding;

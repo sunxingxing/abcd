@@ -2445,10 +2445,13 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   const bool prefix = summary.reading_omits_handlers;
   const bool range = summary.incomplete_continuation;
   const bool jumps = !evidence.reading_jumps.empty();
-  const bool eligible = range && !services && !summary.calls.empty() && !summary.calls.back().tail &&
+  const bool ends_call = range && !summary.calls.empty() && !summary.calls.back().tail &&
       functions_[index].code.size() >= 4 && summary.calls.back().offset == functions_[index].code.size() - 4;
-  const bool restricted = (range ? eligible : services || prefix || jumps) &&
-      !(jumps && services) && !evidence.reading_window && evidence.reading_stops.empty() &&
+  const bool ends_service = range && services && resume_point && *resume_point &&
+      *resume_point + 1 == flow.graph.size() && flow.graph[*resume_point - 1].operation &&
+      flow.graph[*resume_point - 1].operation->op == Op::kSupervisorCall;
+  const bool restricted = (range ? ends_call || ends_service : services || prefix || jumps) &&
+      !evidence.reading_window && evidence.reading_stops.empty() &&
       !flow.has_register_jumps;
   if (!summary.calls.empty() && !summary.reading_explicit_return &&
       (!summary.open_control || (restricted && !summary.reading_no_local_exit)) &&
@@ -2465,7 +2468,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
         source && (!restricted || (control_verified && services == (open.paths.supervisor_sites != 0) &&
             range == (open.paths.range_bytes != 0) &&
             open.paths.register_exits == evidence.reading_jumps.size() &&
-            !open.paths.terminal_supervisor && open.paths.interaction_closed &&
+            ends_service == open.paths.terminal_supervisor && open.paths.interaction_closed &&
             open.requests_verified && open.completions_verified &&
             open.resume != artifact::OpenResumeProof::kUnverified))) {
       // An unresolved register target can stop recovery before Resolve
@@ -2529,7 +2532,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   }
   // A taken edge may target the same PC without being a call response.
   artifact::EntryRegion::StopStatement resume_stop;
-  if (!eligible || evidence.reading_window) resume_point.reset();
+  if (!ends_call || services || evidence.reading_window) resume_point.reset();
   auto rendered = target_.render({flow.graph, layout, flow.instructions, target_.data_order,
                                   nullptr, nullptr, nullptr, resume_point ? &resume_stop : nullptr,
                                   nullptr, resume_point});

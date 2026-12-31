@@ -631,7 +631,7 @@ class OpenStateChecks {
     if (!base_ || !site || site != steps_.size() || site + 1 != graph_.size() ||
         !graph_[site].operation || graph_[site].operation->op != native::Op::kRegionExit ||
         graph_[site].Word(site) != site || handoff_ ||
-        steps_[site - 1].boundary != native::OpenStep::Boundary::kInvoke ||
+        !graph_[site - 1].operation || !steps_[site - 1].CanHandOff(graph_[site - 1].operation->op) ||
         !order_.Consume(site)) return false;
     handoff_ = true;
     return true;
@@ -865,7 +865,8 @@ class OpenStateChecks {
         !order_.Consume(site)) return {};
     MarkLocal(site, false);
     steps_[site].boundary = native::OpenStep::Boundary::kEnvironment;
-    return SupervisorEvent{*base_ + site * 4, static_cast<unsigned>(op.value), !last};
+    // The synthetic range marker is never a local resume destination.
+    return SupervisorEvent{*base_ + site * 4, static_cast<unsigned>(op.value), site + 1 < steps_.size()};
   }
   artifact::OpenEntryEvidence Evidence() const {
     return order_.Valid() ? evidence_ : artifact::OpenEntryEvidence{};

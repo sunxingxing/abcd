@@ -91,6 +91,11 @@ struct OpenStep {
   Boundary boundary : 3 = Boundary::kLocal;
   std::uint8_t floating_checked : 1 = 0;
 
+  bool CanHandOff(Op op) const {
+    return (op == Op::kCall && boundary == Boundary::kInvoke) ||
+           (op == Op::kSupervisorCall && boundary == Boundary::kEnvironment);
+  }
+
   bool MatchesBoundary(const Operation& op) const {
     if (op.TransformsLink())
       return boundary == Boundary::kLink && op.link_modifier == LinkModifier::kStack &&
@@ -156,7 +161,8 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
         update(result.register_exits);
       } else if (step.boundary == kEnvironment) {
         update(result.supervisor_sites);
-        if (op.op == Op::kRegionExit) result.terminal_supervisor = add;
+        if (op.op == Op::kRegionExit || (emitted_handoff && id + 1 == graph.size()))
+          result.terminal_supervisor = add;
       } else if (op.Prefetch()) {
         update(result.prefetch_sites);
       } else if (step.boundary == kPointer) {
@@ -229,10 +235,10 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
       [&](std::size_t id, auto offer) {
         const auto& point = graph[id];
         point.VisitNormalSuccessors(id, [&](unsigned, ir::FlowEdgeKind, std::size_t next) {
-          // Only the final ordinary request can resume at the synthetic
+          // Only a verified final request can resume at the synthetic
           // boundary. Any other incoming edge still fails the bounds check.
           if (emitted_handoff && id + 1 == graph.size() && next == graph.size() &&
-              point.operation->op == Op::kCall && steps[id].boundary == OpenStep::Boundary::kInvoke) {
+              steps[id].CanHandOff(point.operation->op)) {
             result.range_bytes = steps[id].state == OpenStep::kReached ? graph.size() * 4 : 0;
             return;
           }
