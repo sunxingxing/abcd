@@ -5,6 +5,7 @@
 #define ABCD_SOURCE_MODULE_ALIASES_H_
 
 #include <functional>
+#include "abcd/abc/method_body.h"
 #include "abcd/source/exception_region_failure.h"
 #include "evaluation_plan.h"
 #include "function_syntax.h"
@@ -107,6 +108,8 @@ struct PhasedModuleBinding {
   const RecordModuleContext& record;
   ModuleOwnerId owner;
   CapturedRangeLookup lookup_range{};
+  // Synchronous proof over the current class creator and one closure.
+  std::function<bool(const abc::BodyInstruction&)> shifted_closure_out_of_range{};
 };
 // Same metadata binder, but original pair correspondence is phase-aware.
 // Input identity/body/callable ownership and record publication remain owner

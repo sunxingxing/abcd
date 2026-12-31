@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "family_file.h"
+#include "closure_frame.h"
 #include "commonjs_carry.h"
 #include "module_head.h"
 #include "abcd/source/module_enclosure.h"
@@ -859,12 +860,12 @@ class FamilyReader {
                                                      std::move(shared)});
   }
   std::optional<FrameSlotRangeEvidence> FindCloseSlotRange(
-      std::span<const CloseCaptureDemand> demands, CaptureCreation occurrence) {
+      std::span<const CloseCaptureDemand> demands, std::optional<CaptureCreation> occurrence) {
     using namespace analysis;
     std::uint64_t consumed = 0, skipped = 0;
     // Demands are ordered by captured depth. Walk each actual creator once,
     // serving every request in its local prefix before moving to its parent.
-    auto next = std::optional{occurrence};
+    auto next = occurrence;
     while (!demands.empty()) {
       const bool last_creator = !next;
       FrameCreator at;
@@ -1053,6 +1054,21 @@ class FamilyReader {
         modules->lookup_range = [&](abc::CodeOffset pc, analysis::CapturedSlot selection) {
           const CloseCaptureDemand demand{pc, selection};
           return FindCloseSlotRange({&demand, 1}, *occurrence);
+        };
+      }
+      if (modules && class_site && !occurrence && owner->ClassContext() &&
+          !owner->ClassContext()->Constructor() && result_.lexical_bindings == LexicalBindingMode::kStrict) {
+        modules->shifted_closure_out_of_range = [&](const abc::BodyInstruction& creation) {
+          abc::MethodBody single;
+          single.instructions.push_back(creation);
+          const MethodConstants constants(file_, header_, index_, owner->Target());
+          auto census = ProveCapturePreservation(single, constants, &lookup_, CaptureDetail::kPrivateAccesses);
+          const auto* facts = std::get_if<CapturePreservations>(&census);
+          if (!facts) return false;
+          const auto highest = HighestReadOnlySlot(*facts, creation.offset);
+          if (!highest) return false;
+          const CloseCaptureDemand demand{creation.offset, *highest};
+          return FindCloseSlotRange({&demand, 1}, std::nullopt).has_value();
         };
       }
       const auto read_body = [&](const SendableModuleSlots* slots) {
