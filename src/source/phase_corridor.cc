@@ -600,6 +600,18 @@ std::optional<bool> PhaseCorridors::FusionSemantics(OpId producer, OpId consumer
   }
   const auto& child = graph_.ops[producer.value];
   const auto& parent = graph_.ops[consumer.value];
+  // A member lookup and its invocation can require different catch
+  // snapshots. If the await owns the later save it would run before the
+  // lookup. Keep the invocation at its own commit so its operand can
+  // install the later snapshot after the lookup.
+  if (analysis::IsValueOperation<ValueAwait>(parent.operation) &&
+      analysis::IsValueOperation<ValueInvoke>(child.operation) &&
+      HasCatchCopies(producer) && HasCatchCopies(consumer)) {
+    const auto member = MemberProperty(graph_, plan_, producer);
+    if (member && !snapshots_.empty() &&
+        snapshots_[EvaluationThrowSite(plan_, *member).value] !=
+            snapshots_[EvaluationThrowSite(plan_, producer).value]) return {};
+  }
   // A language expression is pure here when its shared evaluation shape is
   // eager and it has no effect or abrupt completion. With no input at all it
   // is a closed value (e.g. the realm's global object): admit it by these
