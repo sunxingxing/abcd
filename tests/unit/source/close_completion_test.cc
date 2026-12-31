@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/close_completion.h"
+#include "../../../src/source/close_flow_index.h"
 #include "../../../src/source/close_frame_routes.h"
 #include "../../../src/analysis/value_edits.h"
 #include "../../../src/analysis/value_operand_correspondence.h"
@@ -24,6 +25,29 @@ ExceptionNodeId Node(const ExceptionFlow& flow, unsigned pc, ExceptionPhase phas
 }
 enum class Mutation { kNone,kInitiallyClosed,kReset,kReceiver,kInvertedDone,kRegisters,kSplitDone,kCycleExit,
   kFrameCarry,kChangingCarry };
+void CheckCloseReturnRoots() {
+  // The merge at 3 feeds a second merge at 4. The handler returns to 4
+  // and can select a different value there, but cannot re-enter 3.
+  ExceptionFlow flow;
+  flow.nodes.resize(6);
+  const auto edge = [&](unsigned source, unsigned target, ExceptionArcKind kind) {
+    auto& node = flow.nodes[source];
+    node.successors[node.successor_count++] = {{target}, kind};
+  };
+  edge(0, 1, ExceptionArcKind::kTaken);
+  edge(0, 2, ExceptionArcKind::kFallthrough);
+  edge(1, 3, ExceptionArcKind::kNormal);
+  edge(2, 3, ExceptionArcKind::kNormal);
+  edge(3, 4, ExceptionArcKind::kNormal);
+  edge(4, 5, ExceptionArcKind::kException);
+  edge(5, 4, ExceptionArcKind::kNormal);
+  CloseReturnRoots roots(flow);
+  Check(roots.Stable({{}, MethodEntry{}}));
+  Check(roots.Stable({{}, PhiValue{{3}}}));
+  Check(!roots.Stable({{}, PhiValue{{4}}}));
+  Check(!roots.Stable({{}, InstructionValue{{1}}}));
+  Check(!roots.Stable({{}, PhiValue{{6}}}));
+}
 void CheckCloseFailureDispatch(bool split) {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -487,6 +511,7 @@ void Method(bool optimized,const IteratorKeyInput& file,const abc::MethodInfo& m
 }
 }
 int main(int argc,char** argv) {
+  CheckCloseReturnRoots();
   for (const bool split : {false, true}) CheckCloseFailureDispatch(split);
   for (const auto padding : {0U, 200U, 201U, 402U}) CheckCloseFrameIngress(padding);
   const bool optimized=argc==3 && std::string_view(argv[2])=="--o1";

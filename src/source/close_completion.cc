@@ -4,6 +4,7 @@
 #include <memory_resource>
 #include "close_completion.h"
 #include "close_flow_index.h"
+#include "flow_cycles.h"
 #include "protocol_performance.h"
 #include "close_boundary.h"
 #include "close_loop_body.h"
@@ -18,6 +19,22 @@
 
 namespace abcd::source {
 using namespace analysis;
+bool CloseReturnRoots::Stable(const RegisterValue& root) {
+  const auto& origin = root.origin;
+  if (std::holds_alternative<MethodEntry>(origin)) return true;
+  const auto* phi = std::get_if<PhiValue>(&origin);
+  if (!phi) return false;
+  // Use every edge of the original exceptional SSA flow. A loop elsewhere
+  // can carry copies of this phi without ever selecting a new input.
+  if (!cyclic_) {
+    auto cycles = AnalyzeFlowCycles(flow_);
+    if (const auto* error = std::get_if<TreeStructureError>(&cycles))
+      throw CloseCompletionFailure{*error == TreeStructureError::kResourceLimit ?
+          CloseCompletionError::kResourceLimit : CloseCompletionError::kInput};
+    cyclic_ = std::move(std::get<FlowCycles>(cycles).cyclic);
+  }
+  return phi->block.value < cyclic_->size() && !(*cyclic_)[phi->block.value];
+}
 namespace {
 struct Checks {
   std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
@@ -643,11 +660,9 @@ class Proof {
       const auto* returned=std::get_if<SsaValueId>(&exit.pending.payload);
       if(!earlier || !returned)continue;
       const auto root=Identity(ValueId{earlier->value});
-      // A frame entry is one value for this activation even when its SSA
-      // copies cross a backedge. Equal instruction roots can be reexecuted.
       if(Identity(ValueId{returned->value})!=root ||
-          !std::holds_alternative<MethodEntry>(in_.ssa.Values()[root.value].origin) ||
-          !g_.values[root.value].domain.IsLanguage())continue;
+          !g_.values[root.value].domain.IsLanguage() ||
+          !return_roots_.Stable(in_.ssa.Values()[root.value]))continue;
       exit.pending.payload=incoming.payload;
       changed=true;
     }
@@ -774,6 +789,7 @@ class Proof {
   std::pmr::vector<Calls> calls_;
   std::pmr::vector<std::uint32_t> pred_offsets_;
   std::pmr::vector<CompletionEdge> preds_;
+  CloseReturnRoots return_roots_{in_.flow};
   std::pmr::vector<std::uint32_t> marks_;
   std::pmr::vector<CloseBodyPort> body_ports_;
   std::pmr::vector<CloseCatchExit> catch_exits_{&q_.memory};
