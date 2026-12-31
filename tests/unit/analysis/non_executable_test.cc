@@ -17,6 +17,61 @@ using Op = abc::Opcode;
 using test::Check;
 constexpr auto Byte(Op opcode) { return static_cast<std::uint8_t>(opcode); }
 constexpr auto kUnsupported = Byte(Op::kJSTRICTEQNULL_IMM8);
+void CheckIntegerDispatch() {
+  // Two arms share a private local store. Each destination restores a
+  // different value. A preceding range read ends just before the state.
+  const std::vector<std::uint8_t> bytes{
+      Byte(Op::kCALLRANGE_IMM8_IMM8_V8), 0, 1, 0,
+      Byte(Op::kLDTRUE), Byte(Op::kJNEZ_IMM8), 9,
+      Byte(Op::kLDAI_IMM32), 11, 0, 0, 0, Byte(Op::kJMP_IMM8), 7,
+      Byte(Op::kLDAI_IMM32), 22, 0, 0, 0, Byte(Op::kSTA_V8), 1,
+      Byte(Op::kJMP_IMM8), 10,
+      Byte(Op::kLDA_V8), 0, Byte(Op::kRETURN),
+      Byte(Op::kLDA_V8), 2, Byte(Op::kRETURN), Byte(Op::kJMP_IMM8), 250,
+      Byte(Op::kLDAI_IMM32), 11, 0, 0, 0, Byte(Op::kSTRICTNOTEQ_IMM8_V8), 0, 1,
+      Byte(Op::kJEQZ_IMM8), 240,
+      Byte(Op::kLDAI_IMM32), 22, 0, 0, 0, Byte(Op::kSTRICTNOTEQ_IMM8_V8), 0, 1,
+      Byte(Op::kJEQZ_IMM8), 233, Byte(Op::kJMP_IMM8), 2, Byte(Op::kJMP_IMM8), 226};
+  auto body = test::Body(bytes);
+  Check(!analysis::CopyWithSkippedBranches(body, 1, 3));
+  const auto copy = analysis::CopyWithSkippedBranches(body, 3, 3);
+  Check(copy && body.instructions[3].decoded.opcode == Op::kLDAI_IMM32);
+  analysis::ProjectSkippedBranches(body, 3, 3);
+  for (const auto* projected : std::array<const abc::MethodBody*, 2>{&*copy, &body}) {
+    const auto& code = projected->instructions;
+    Check(code[3].decoded.opcode == Op::kJMP_IMM32 && code[3].branch_target == abc::CodeOffset{23});
+    Check(code[3].decoded.branch_delta == 16 && code[3].decoded.operands[0].raw_bits == 16);
+    Check(code[5].decoded.opcode == Op::kJMP_IMM32 && code[5].branch_target == abc::CodeOffset{26});
+    Check(code[5].decoded.branch_delta == 12 && code[5].decoded.size == 5);
+    Check(code[2].branch_target == code[5].offset && code[8].decoded.opcode == Op::kLDA_V8);
+    Check(!analysis::CopyWithSkippedBranches(*projected, 3, 3));
+    Check(std::holds_alternative<analysis::SemanticMethod>(
+        analysis::BuildSemanticMethod(*projected, abc::ProfileId::kDynamic1206, 3)));
+  }
+  const auto reject = [&](unsigned index, std::uint8_t replacement) {
+    auto changed = bytes;
+    changed[index] = replacement;
+    auto input = test::Body(changed);
+    Check(!analysis::CopyWithSkippedBranches(input, 3, 3));
+    analysis::ProjectSkippedBranches(input, 3, 3);
+    Check(input.instructions[3].decoded.opcode == Op::kLDAI_IMM32);
+    Check(input.instructions[5].decoded.opcode == Op::kLDAI_IMM32);
+  };
+  reject(2, 2);   // Range includes the state.
+  reject(4, Byte(Op::kDEBUGGER));
+  reject(6, 7);   // Independent entry at the jump to the store.
+  reject(6, 14);  // Another entry at the shared store.
+  reject(6, 16);  // Bypass the store.
+  reject(6, 36);  // Enter the second comparison.
+  reject(8, 33);  // Unknown state.
+  reject(24, 1);  // Destination reads the state.
+  reject(40, 242);  // Destination skips the accumulator restore.
+  reject(42, 11);  // Duplicate case.
+  reject(49, Byte(Op::kJNEZ_IMM8));
+  auto caught = test::Body(bytes);
+  caught.tries.emplace_back();
+  Check(!analysis::CopyWithSkippedBranches(caught, 3, 3));
+}
 void CheckSkippedLoop() {
   const auto environment = [](const abc::MethodBody& body) {
     const auto result = analysis::BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, 4);
@@ -120,6 +175,7 @@ void CheckSkippedBranches() {
 int main() {
   CheckSkippedBranches();
   CheckSkippedLoop();
+  CheckIntegerDispatch();
   using namespace abcd;
   static_assert(static_cast<unsigned>(analysis::SemanticError::kResourceLimit) == 6);
   static_assert(static_cast<unsigned>(analysis::SemanticError::kNonExecutableInstruction) == 7);

@@ -9,11 +9,13 @@
 #include "abcd/abc/method_body.h"
 
 namespace abcd::analysis {
-// Requires a freshly decoded method. Retain PCs, site indices, register state
+// Requires a freshly decoded method. Retain PCs, site indices, live state
 // and all live operations when normalizing jumps over unsupported branches
-// or isolated unreachable loops.
-void ProjectSkippedBranches(abc::MethodBody& body);
+// or isolated unreachable loops. With a checked local and frame size, also
+// bypass constant dispatch through an otherwise unread private local.
+void ProjectSkippedBranches(abc::MethodBody& body, std::uint32_t locals = 0, std::uint64_t frame = 0);
 // Borrowed bodies stay immutable. No copy is made unless a projection is proved.
-[[nodiscard]] std::optional<abc::MethodBody> CopyWithSkippedBranches(const abc::MethodBody& body);
+[[nodiscard]] std::optional<abc::MethodBody> CopyWithSkippedBranches(
+    const abc::MethodBody& body, std::uint32_t locals = 0, std::uint64_t frame = 0);
 }  // namespace abcd::analysis
 #endif

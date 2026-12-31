@@ -534,7 +534,7 @@ class CaptureProof {
     }
     // Use the same dead-region proof as the source route. The shared decoded
     // body must remain available to consumers that require the raw bytecode.
-    const auto projected = candidate ? analysis::CopyWithSkippedBranches(*body) : std::nullopt;
+    const auto projected = candidate ? analysis::CopyWithSkippedBranches(*body, info.code->registers, frame) : std::nullopt;
     if (projected) body = &*projected;
     // Select the ABI/exception route only from the projected body.
     // Unreachable arguments snapshots do not observe this activation.
