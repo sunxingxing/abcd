@@ -606,11 +606,14 @@ struct Operation {
            Bulk() || TagStore() || BlockStore() || op == Op::kStoreScalablePredicate;
   }
   constexpr bool AccessesMemory() const { return ReadsMemory() || WritesMemory(); }
-  bool PlainTransferAttributes() const {
-    return memory.layout == StructureLayout::kNone && memory.order == MemoryOrder::kPlain &&
+  bool OrdinaryAccessAttributes() const {
+    return memory.order == MemoryOrder::kPlain &&
            memory.write_check == ir::WriteCheck::kNone &&
            !memory.combined_pair && !memory.exclusive && !memory.Authenticated() &&
            !memory.non_temporal && !memory.unprivileged_request;
+  }
+  bool PlainTransferAttributes() const {
+    return memory.layout == StructureLayout::kNone && OrdinaryAccessAttributes();
   }
   bool PlainDataTransfer() const {
     return (op == Op::kLoad || op == Op::kStore) &&
@@ -660,6 +663,15 @@ struct Operation {
            (PlainFieldTransfer() || PlainFieldPair() || (!memory.stack && PlainVectorTransfer()));
   }
   bool CheckableFieldStore() const {
+    // The structure renderer commits elements in transfer order and only
+    // then updates the base. A return guard needs the actual reloads, not
+    // a scalar field projection or a constant post-index increment.
+    if (memory.layout != StructureLayout::kNone)
+      return op == Op::kStore && !memory.stack && !memory.pair && OrdinaryAccessAttributes() &&
+             (memory.layout == StructureLayout::kContiguous ||
+              memory.layout == StructureLayout::kInterleaved || memory.layout == StructureLayout::kLane) &&
+             (memory.mode == AddressMode::kPostIndex ||
+              (memory.mode == AddressMode::kOffset && !memory.register_post_index));
     // A checked exit compares actual reloads, even for a dynamic vector
     // address. Keep that address out of fixed field and footprint proofs.
     if (op == Op::kStore && !memory.stack && !memory.pair &&

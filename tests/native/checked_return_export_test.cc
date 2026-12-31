@@ -206,6 +206,10 @@ Examples Mixed() {
       {"vector_index", save_link + "str d0,[x3,x2,lsl #3]\n" + restore_link, link_modified, {30}},
       {"vector_signed", save_link + "str s0,[x3,w2,sxtw #2]\n" + restore_link, link_modified, {30}},
       {"vector_full", save_link + "str q0,[x3,x2]\n" + restore_link, link_modified, {30}},
+      {"structure_list", save_link + "st1 {v0.2s},[x3]\n" + restore_link, link_modified, {30}},
+      {"structure_interleave", save_link + "st2 {v0.2s,v1.2s},[x3],#16\n" + restore_link, link_modified, {30}},
+      {"structure_lane", save_link + "st2 {v0.s,v1.s}[3],[x3],x2\n" + restore_link, link_modified, {30}},
+      {"known_structure", save_link + "mov x3,sp\nst1 {v0.2s},[x3]\n" + restore_link, link_modified},
       {"vector_known_alias", save_link + "mov x9,sp\nmov x10,#0\nstr d0,[x9,x10]\n" + restore_link,
        link_modified},
       {"vector_partial", "str d8,[sp,#-16]!\nstr w1,[x3]\nldr s8,[sp],#16\nret", saved_modified},
@@ -344,7 +348,7 @@ void CheckBody(const Example& test, const Json& row, const Rows& rows, const fs:
   const auto instructions = 1 + std::ranges::count(test.body, '\n');
   CheckObservations(test, row);
   auto checked = row.at("checked_return");
-  if (test.name == "pair_update" || test.name == "vector_index" ||
+  if (test.name.starts_with("structure_") || test.name == "pair_update" || test.name == "vector_index" ||
       test.name == "vector_signed" || test.name == "vector_full") {
     const auto& alias = checked.at("observations").at("stack_aliases").at(0);
     Require(!alias.at("known_footprint").get<bool>() && !alias.contains("writes") &&
@@ -431,6 +435,7 @@ void ExecutePairStores(const fs::path& directory, const Rows& rows) {
   source << R"cpp(
 #include <array>
 #include <cstdint>
+#include "abcd/native/vector.h"
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
 struct Fault {};
@@ -459,13 +464,35 @@ struct RegisterState {
 };
 )cpp";
   for (const auto* name : {"pair_store", "wide_pair", "pair_guard", "vector_save", "vector_writer",
-                           "vector_index", "vector_signed"}) {
+                           "vector_index", "vector_signed", "structure_list", "structure_interleave",
+                           "structure_lane"}) {
     const auto& checked = rows.at(name).at("checked_return");
     source << Read(directory / checked.at("path").get<string>()) << '\n'
            << "constexpr auto " << name << " = &" << checked.at("entry").get<string>() << ";\n";
   }
   source << R"cpp(
 int main() {
+  for (auto run : {structure_list, structure_interleave, structure_lane}) {
+    RegisterState s;
+    s.vectors[0] = {0x2200000011ull, 0x3300000000ull};
+    s.vectors[1] = {0x4400000055ull, 0x6600000000ull};
+    const u64 delta = run == structure_list ? 0 : run == structure_lane ? s.x2 : 16;
+    const u64 words = run == structure_list ? 0x2200000011ull :
+                      run == structure_lane ? 0x6600000033ull : 0x5500000011ull;
+    s.x3 = 36;
+    s.fault = true;
+    try { (void)run(s); return 13; }
+    catch (const Fault&) {
+      if (s.sp != 80 || s.x3 != 36 || s.loads || s.bytes[36] != (words & 255) || s.bytes[40]) return 14;
+    }
+    s.sp = 96;
+    s.fault = false;
+    if (!run(s) || s.sp != 96 || s.x3 != 36 + delta || s.x30 != s.link || s.loads != 1 ||
+        s.bytes[40] != (words >> 32)) return 15;
+    if (run == structure_interleave && (s.bytes[44] != 0x22 || s.bytes[48] != 0x44)) return 16;
+    s.x3 = 80;
+    if (run(s) || s.x30 != words || s.x3 != 80 + delta || s.sp != 96 || s.loads != 2) return 17;
+  }
   for (auto run : {vector_index, vector_signed}) {
     RegisterState s;
     s.vectors[0][0] = 55;
