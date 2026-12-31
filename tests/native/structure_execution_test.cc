@@ -396,7 +396,40 @@ void CompareHost(const Matrix& matrix, const Json& rows, const string& compiler,
             << std::flush;
 }
 
-std::size_t CheckBounds(const string& engine, bool big) {
+void ExecuteSaves(const Json& rows, const string& compiler, const string& include,
+                  const fs::path& state, bool big) {
+  string code = Read(state) + "\n#include \"abcd/native/vector.h\"\n";
+  string entries;
+  for (const auto& row : rows) {
+    const auto name = row.at("symbol").get<string>();
+    if (!name.starts_with("round_trip_")) continue;
+    code += Read(fs::path("proof") / row.at("source").get<string>()) + "\n";
+    const unsigned bytes = name.back() == 'b' ? 1 : name.back() == 'h' ? 2 : 4;
+    entries += "{" + row.at("id").get<string>() + "," + to_string(bytes) + "},";
+  }
+  code += "constexpr bool big = " + to_string(big) + ";\n"
+          "struct Save {void (*run)(RegisterState&); unsigned bytes;}; Save saves[] = {" + entries + "};\n";
+  Write("saves.cc", code + R"cpp(
+int main() {
+  static_assert(std::size(saves) == 6);
+  for (auto [run, bytes] : saves) {
+    RegisterState s;
+    constexpr u64 low = 0x0706050403020100ull;
+    s.vectors[8] = {low, ~low};
+    run(s);
+    if (s.sp != 128 || s.vectors[8][0] != low) return 1;
+    for (unsigned i = 0; i < 8; ++i)
+      if (s.memory[112 + i] != (big ? (i ^ (bytes - 1)) : i)) return 2;
+  }
+}
+)cpp");
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "saves.cc", "-o", "saves.o"});
+  RunChecked({compiler, "saves.o", "-o", "saves"});
+  RunChecked({"./saves"});
+}
+
+std::size_t CheckBounds(const string& engine, bool big, const string& compiler,
+                        const string& include, const fs::path& state) {
   const unsigned low = big ? 8 : 0;
   auto restore = [](unsigned offset) {
     return "str q8,[sp,#-16]!\nfmov d8,x0\nldr d8,[sp,#" + to_string(offset) + "]\nadd sp,sp,#16";
@@ -438,11 +471,31 @@ std::size_t CheckBounds(const string& engine, bool big) {
       {"unknown_index", "ld1 {v0.16b},[sp],x4", "unproven_stack_index"},
       {"reserved", ".inst 0x0c408c60", "unknown_encoding"}};
   for (const string shape : {"8b", "4h", "2s", "16b", "8h", "4s"}) {
+    cases.push_back({"round_trip_" + shape, "sub sp,sp,#16\nst1 {v8." + shape +
+                     "},[sp]\nfmov d8,x0\nld1 {v8." + shape + "},[sp]\nadd sp,sp,#16"});
     cases.push_back({"save_" + shape, "sub sp,sp,#16\nst1 {v8." + shape +
-                     "},[sp]\nfmov d8,x0\nldr d8,[sp]\nadd sp,sp,#16", big ? modified : nullptr});
+                     "},[sp]\nfmov d8,x0\nldr d8,[sp]\nadd sp,sp,#16", big ? "unrestored_register" : nullptr});
     cases.push_back({"restore_" + shape, "stp d8,d9,[sp,#-16]!\nfmov d8,x0\nld1 {v8." + shape +
                      "},[sp]\nadd sp,sp,#16", big ? "unrestored_register" : nullptr});
   }
+  cases.push_back({"same_elements", "sub sp,sp,#16\nst1 {v8.8h},[sp]\nfmov d8,x0\n"
+                                    "ld1 {v8.4h},[sp]\nadd sp,sp,#16"});
+  cases.push_back({"multi_save", "sub sp,sp,#32\nst1 {v8.4s,v9.4s},[sp]\nfmov d8,x0\nfmov d9,x1\n"
+                                "ld1 {v8.4s,v9.4s},[sp],#32"});
+  cases.push_back({"diff_elements", "sub sp,sp,#16\nst1 {v8.8h},[sp]\nfmov d8,x0\n"
+                                    "ld1 {v8.4s},[sp],#16", big ? "unrestored_register" : nullptr});
+  cases.push_back({"low_clobber", "sub sp,sp,#16\nst1 {v8.16b},[sp]\nstrb w2,[sp,#7]\n"
+                                 "fmov d8,x0\nld1 {v8.16b},[sp],#16", modified});
+  cases.push_back({"high_clobber", "sub sp,sp,#16\nst1 {v8.16b},[sp]\nstrb w2,[sp,#8]\n"
+                                  "fmov d8,x0\nld1 {v8.16b},[sp],#16"});
+  cases.push_back({"scalar_overlap", "sub sp,sp,#16\nfmov x3,d8\nst1 {v8.16b},[sp]\nstrb w3,[sp,#" +
+                   to_string(big ? 7 : 0) + "]\nmov x3,xzr\nfmov d8,x0\nld1 {v8.16b},[sp],#16",
+                   big ? modified : nullptr});
+  cases.push_back({"layout_join", "sub sp,sp,#16\ncbz x1,1f\nst1 {v8.8h},[sp]\nb 2f\n"
+                                "1: st1 {v8.4h},[sp]\n2: fmov d8,x0\nld1 {v8.4h},[sp]\nadd sp,sp,#16"});
+  cases.push_back({"layout_conflict", "sub sp,sp,#16\ncbz x1,1f\nst1 {v8.8h},[sp]\nb 2f\n"
+                                    "1: st1 {v8.4s},[sp]\n2: fmov d8,x0\nld1 {v8.4h},[sp]\nadd sp,sp,#16",
+                   big ? modified : nullptr});
   string source;
   for (const auto& item : cases) source += Function(item.name, item.body + "\nret");
   // The final data run extends beyond the symbol without another code marker.
@@ -454,7 +507,7 @@ std::size_t CheckBounds(const string& engine, bool big) {
     const auto rows = Export(engine, linked ? "linked" : "bounds.o", linked ? "proof-linked" : "proof");
     std::map<string, const Case*> pending;
     for (const auto& item : cases) pending.emplace(item.name, &item);
-    Require(rows.size() == cases.size() && cases.size() == 36, "ABI and encoding case count");
+    Require(rows.size() == cases.size() && cases.size() == 50, "ABI and encoding case count");
     for (const auto& row : rows) {
       const auto name = row.at("symbol").get<string>();
       Require(pending.contains(name), "unexpected or duplicate symbol " + name);
@@ -464,6 +517,7 @@ std::size_t CheckBounds(const string& engine, bool big) {
       if (item.bad_offset) Require(row.at("byte_offset") == item.bad_offset, row.dump());
     }
     Require(pending.empty(), "missing ABI cases");
+    if (!linked) ExecuteSaves(rows, compiler, include, state, big);
   }
   return cases.size();
 }
@@ -553,7 +607,7 @@ int main(int argc, char** argv) try {
     Require(rows.at(i).at("symbol") == "transfer" + to_string(i), rows.at(i).dump());
   const auto expected = Guest(matrix, emulator, big);
   CompareHost(matrix, rows, compiler, include, state, order, expected);
-  const auto bounds = CheckBounds(engine, big);
+  const auto bounds = CheckBounds(engine, big, compiler, include, state);
   const auto version = RunChecked({emulator, "--version"});
   Require(!version.empty(), emulator + ": missing version");
   if (!evidence.empty()) Evidence(evidence, order, version, matrix, rows, baseline);

@@ -26,13 +26,20 @@ struct Aapcs64::State::Saves {
   // Distinct entry values cannot both occupy the same aligned doubleword.
   struct Origin {
     unsigned id;
-    std::uint64_t link;
+    // Canonical scalar layout unless a big-endian structure reverses
+    // bytes within each smaller element of the saved low doubleword.
+    unsigned element_bits = 64;
+    std::uint64_t link = 0;
     bool operator==(const Origin&) const = default;
     bool VectorLow() const { return id >= 32; }
     unsigned Register() const { return VectorLow() ? 8 + (id - 32) : id; }
   };
   std::map<Offset, Origin> origins;
   std::array<std::size_t, 40> counts{};
+  bool Matches(Offset start, const Origin& expected) const {
+    const auto it = origins.find(start);
+    return it != origins.end() && it->second == expected;
+  }
 };
 
 void Aapcs64::DescribeSaves(const State& state, artifact::CheckedWrite& write) {
@@ -51,9 +58,7 @@ Aapcs64::State::Saves& Aapcs64::State::Edit() {
 }
 
 bool Aapcs64::State::Matches(Offset start, unsigned id, std::uint64_t link) const {
-  if (!slots) return false;
-  auto it = slots->origins.find(start);
-  return it != slots->origins.end() && it->second.id == id && it->second.link == link;
+  return slots && slots->Matches(start, {.id = id, .link = link});
 }
 
 std::optional<Offset> Aapcs64::State::FirstOverlappingSave(ir::MemoryRange range) const {
@@ -303,7 +308,7 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
             current.objects |= std::uint32_t{1} << id;
         } else if (carries_object(id)) {
           auto& saves = current.frame.Edit();
-          if (saves.origins.emplace(at, State::Saves::Origin{0, 0}).second)
+          if (saves.origins.emplace(at, State::Saves::Origin{0}).second)
             ++saves.counts[0];
         }
       };
@@ -347,7 +352,7 @@ native::JoinResult Aapcs64::Join(State& previous, const State& incoming) {
     return {true};
   }
   const auto missing = [&](const auto& item) {
-    return !incoming.Matches(item.first, item.second.id, item.second.link);
+    return !incoming.slots->Matches(item.first, item.second);
   };
   const auto& before = previous.slots->origins;
   if (std::none_of(before.begin(), before.end(), missing)) return {changed};
@@ -549,16 +554,17 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   // targets the first eight bytes match a scalar D slot even for narrow
   // elements. Big-endian reverses bytes within each element separately.
   const bool contiguous = access.layout == native::StructureLayout::kContiguous;
-  const bool scalar_layout =
-      contiguous && data_order == artifact::ByteOrder::kLittle &&
-      op.data_view == native::RegisterView::kVectorFull &&
+  const bool narrow_elements =
+      contiguous && op.data_view == native::RegisterView::kVectorFull &&
       (op.bits == 64 || op.bits == 128) &&
       (access.bits == 8 || access.bits == 16 || access.bits == 32);
+  const unsigned element_bits =
+      narrow_elements && data_order == artifact::ByteOrder::kBig ? access.bits : 64;
   const bool doubleword =
       access.bits == 64 && (structure ? (op.GeneralData() || vector_access.Touches(0))
                                       : op.bits == 64);
   const bool full = stack_access && location.start % 8 == 0 &&
-                    (quad || scalar_layout || doubleword);
+                    (quad || narrow_elements || doubleword);
   const unsigned stride = contiguous ? op.bits / 8 : access.bits / 8;
   const auto data_register = [&](unsigned i) {
     return data_id(i ? (op.dst + i) % 32 : op.dst);
@@ -569,9 +575,9 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   using Origin = State::Saves::Origin;
   const auto entry_origin = [&](unsigned id) -> std::optional<Origin> {
     if (protected_id(id) && !(state.dirty & (std::uint64_t{1} << id)))
-      return Origin{id, id == roles.link ? state.link_origin : 0};
+      return Origin{.id = id, .link = id == roles.link ? state.link_origin : 0};
     if (id < untracked && state.register_saves[id])
-      return Origin{state.register_saves[id] - 1u, 0};
+      return Origin{state.register_saves[id] - 1u};
     return {};
   };
   // Capture the source before killing the destination. Signed links require
@@ -588,7 +594,8 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     const Origin* saved = nullptr;
     if (reload && full && state.slots) {
       const auto it = state.slots->origins.find(from);
-      if (it != state.slots->origins.end()) saved = &it->second;
+      if (it != state.slots->origins.end() && it->second.element_bits == element_bits)
+        saved = &it->second;
     }
     // Keep the original bank and register even across bitwise transfers.
     // Signed links and cleanup objects cannot establish carrier identities.
@@ -682,8 +689,9 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
       state.Invalidate(location.start, location.end);
       const auto save = [&](unsigned id, Offset at) {
         if (!full || at >= 0) return;
-        const auto source = entry_origin(id);
+        auto source = entry_origin(id);
         if (!source) return;
+        source->element_bits = element_bits;
         auto& slots = state.Edit();
         slots.origins.emplace(at, *source);
         ++slots.counts[source->id];
