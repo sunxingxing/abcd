@@ -12,6 +12,30 @@ using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
 void Check(bool value) { if (!value) std::abort(); }
+void PrivateReceiverCall() {
+  using O = abc::Opcode;
+  const auto op = [](O code) { return static_cast<std::uint8_t>(code); };
+  // The returned object's method may re-enter the language runtime. The
+  // callee, explicit receiver and argument must all exclude local closures.
+  for (unsigned closure : {0u, 1u, 2u, 3u}) {
+    std::vector<std::uint8_t> bytes{op(O::kNEWLEXENV_IMM8), 1,
+        op(O::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 0, 0, 0, op(O::kSTA_V8), 0,
+        op(O::kLDLEXVAR_IMM4_IMM4), 1, op(O::kCALLARG0_IMM8), 0, op(O::kSTA_V8), 1,
+        op(O::kLDOBJBYNAME_IMM8_ID16), 1, 0, 0};
+    if (closure == 1) bytes.insert(bytes.end(), {op(O::kLDA_V8), 0});
+    bytes.insert(bytes.end(), {op(O::kCALLTHIS1_IMM8_V8_V8), 3, std::uint8_t(closure == 2 ? 0 : 1),
+        std::uint8_t(closure == 3 ? 0 : 2), op(O::kSTLEXVAR_IMM4_IMM4), 0, op(O::kRETURNUNDEFINED)});
+    const auto body = test::Body(bytes);
+    const auto method = std::get<SemanticMethod>(BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, 3));
+    const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, method, 3, 0,
+        CapturedValues::kLanguage, {}, ClosureWrites::kLanguage, {}, CallResultValues::kLanguage));
+    const ScopeFacts scope(method, proof);
+    const auto result = scope.Rebase({1}, {{0}, {0}}, CaptureDomain::kLanguage);
+    if (!closure) Check(std::holds_alternative<CaptureCell>(result));
+    else Check(std::get<ScopeError>(result) == ScopeError::kInitialization);
+  }
+}
+
 void PrivatePrefixCalls() {
   using O = abc::Opcode;
   const auto op = [](O code) { return static_cast<std::uint8_t>(code); };
@@ -234,4 +258,4 @@ void Run() {
   Check(std::holds_alternative<CapturePlan>(BuildCapturePlan(scopes, {2}, creation, {&use, 1})));
 }
 }  // namespace
-int main() { Run(); PrivatePrefixCalls(); Deferred(); }
+int main() { Run(); PrivateReceiverCall(); PrivatePrefixCalls(); Deferred(); }

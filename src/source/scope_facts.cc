@@ -1,6 +1,9 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "module_capture_prefix.h"
+#include "object_buffer.h"
+#include "abcd/corpus/abc_file.h"
 #include "scope_facts.h"
 #include "../analysis/copy_observations.h"
 #include "function_context.h"
@@ -14,35 +17,57 @@
 
 namespace abcd::source {
 namespace {
+// Follow only a sole, dominating local definition. The surrounding prefix
+// proof excludes any publication of closures that could write the cell.
+std::optional<analysis::InstructionId> SingleLocalStore(const analysis::SemanticMethod& method,
+    const analysis::LocalAccessPlan& locals, analysis::InstructionId load) {
+  using namespace analysis;
+  const auto access = std::lower_bound(locals.accesses.begin(), locals.accesses.end(), load,
+      [](const auto& a, auto id) { return a.instruction < id; });
+  if (access == locals.accesses.end() || access->instruction != load || access->kind != LocalAccessKind::kLoad)
+    return {};
+  const auto store = std::lower_bound(locals.stores.begin(), locals.stores.end(), access->cell.value,
+      [](const auto& s, auto cell) { return s.cell.value < cell; });
+  if (store == locals.stores.end() || store->cell.value != access->cell.value || store->instruction >= load ||
+      (std::next(store) != locals.stores.end() && std::next(store)->cell.value == access->cell.value)) return {};
+  const auto& blocks = method.flow.blocks;
+  const auto end = std::upper_bound(blocks.begin(), blocks.end(), load.value,
+      [](auto id, const auto& block) { return id < block.first_instruction; });
+  if (end == blocks.begin()) return {};
+  const BlockId block{static_cast<std::uint32_t>(end - blocks.begin() - 1)};
+  if (locals.InitializationBefore(access->cell, block, load) != store->instruction) return {};
+  return store->instruction;
+}
 // A parameter default can branch and invoke getters before the first
 // initializing store. A getter may re-enter user code, but cannot observe
 // this activation if its receiver is external and every closure is still
 // confined to registers or fresh local cells.
-bool PrivateInitializationPrefix(const analysis::SemanticMethod& method,
+std::optional<analysis::InstructionId> PrivateInitializationPrefix(const analysis::SemanticMethod& method,
     const analysis::LocalAccessPlan& locals, analysis::LocalCellId cell,
-    analysis::InstructionId creation, analysis::InstructionId allocation) {
+    analysis::InstructionId creation, analysis::InstructionId allocation,
+    const MethodConstants* constants = nullptr) {
   using namespace analysis;
   if (allocation.value != 0 || locals.block_entries.empty() || method.instructions.empty() ||
-      !std::holds_alternative<PushEnvironment>(method.instructions.front().operation)) return false;
+      !std::holds_alternative<PushEnvironment>(method.instructions.front().operation)) return {};
   const auto init = std::lower_bound(locals.initializations.begin(), locals.initializations.end(), cell.value,
       [](const auto& row, auto id) { return row.cell.value < id; });
   if (init == locals.initializations.end() || init->cell.value != cell.value || init->store <= creation ||
-      init->block.value >= method.flow.blocks.size() || init->store.value >= method.instructions.size()) return false;
+      init->block.value >= method.flow.blocks.size() || init->store.value >= method.instructions.size()) return {};
   // Every normal path must enter the store block. Reject backward edges,
   // bypasses and early exits. A throwing getter unwinds this private frame.
   for (std::uint32_t b = 0; b < init->block.value; ++b) {
     const auto& block = method.flow.blocks[b];
-    if (!block.successor_count) return false;
+    if (!block.successor_count) return {};
     for (unsigned i = 0; i < block.successor_count; ++i) {
       const auto target = block.successors[i].target.value;
-      if (target <= b || target > init->block.value) return false;
+      if (target <= b || target > init->block.value) return {};
     }
   }
   // On the forward-only prefix, a getter or call cannot receive an object
   // created with this lexical environment. Follow all copies and phi arms
-  // once, including callee and arguments. A previously checked getter
+  // once, including callee and arguments. A previously checked getter or call
   // can only return an external value: no earlier operation published a
-  // closure or wrote to foreign storage. Local cell loads remain unknown.
+  // closure or wrote to foreign storage. Local loads need a unique definition.
   std::vector<bool> checked;
   std::vector<SsaValueId> pending;
   const auto external_inputs = [&](InstructionId site) {
@@ -68,9 +93,20 @@ bool PrivateInitializationPrefix(const analysis::SemanticMethod& method,
       const auto from = definition->instruction;
       const auto& producer = method.instructions[from.value].operation;
       if (const auto* load = std::get_if<LexicalLoad>(&producer); load && load->address.depth.value) continue;
+      if (constants && std::holds_alternative<LexicalLoad>(producer)) {
+        const auto store = SingleLocalStore(method, locals, from);
+        if (!store) return false;
+        const auto reads = method.ssa.Reads(*store);
+        if (reads.size() != 1) return false;
+        pending.push_back(reads.front().value);
+        continue;
+      }
+      if (constants && (std::holds_alternative<BufferedObjectCreation>(producer) ||
+                        std::holds_alternative<StringLoad>(producer))) continue;
       if (std::holds_alternative<GlobalObjectLoad>(producer) ||
           std::holds_alternative<GlobalAccess>(producer) ||
           std::holds_alternative<EmptyObjectCreation>(producer) ||
+          std::holds_alternative<OrdinaryCall>(producer) ||
           std::holds_alternative<NamedRead>(producer)) continue;
       const auto* move = std::get_if<ScalarAssignment>(&producer);
       if (!move || !std::holds_alternative<ScalarValue>(move->expression)) return false;
@@ -78,18 +114,45 @@ bool PrivateInitializationPrefix(const analysis::SemanticMethod& method,
     }
     return true;
   };
+  std::optional<InstructionId> data;
   for (std::uint32_t i = 1; i < init->store.value; ++i) {
     const auto& instruction = method.instructions[i];
     const auto& op = instruction.operation;
     if (const auto* write = std::get_if<LexicalStore>(&op)) {
-      if (write->address.depth.value != 0) return false;
+      if (write->address.depth.value != 0) return {};
     } else if (const auto* function = std::get_if<FunctionCreation>(&op)) {
-      if (function->kind != CreationKind::kFunction) return false;
+      if (function->kind != CreationKind::kFunction) return {};
+    } else if (const auto* buffer = std::get_if<BufferedObjectCreation>(&op)) {
+      if (!constants) return {};
+      const auto read = ReadObjectBuffer(*buffer, instruction.origin.value_or(instruction.pc),
+          *constants, ObjectBufferMode::kData);
+      if (const auto* error = std::get_if<BodyEmitFailure>(&read)) {
+        if (error->kind == BodyEmitError::kResourceLimit) throw ModulePrefixError::kResourceLimit;
+        if (error->kind == BodyEmitError::kWorkLimit) throw ModulePrefixError::kWorkLimit;
+        return {};
+      }
+      data = InstructionId{i};
+    } else if (const auto* own = std::get_if<OwnWrite>(&op)) {
+      // DEFINEPROPERTYBYNAME reads object then accumulator. Accept only
+      // a direct save of the proven literal, never a setter or a computed key.
+      const auto reads = method.ssa.Reads({i});
+      if (!data || own->kind != OwnWriteKind::kDefineField ||
+          own->name_setting != PropertyNameSetting::kNone || reads.size() != 2) return {};
+      const auto value = method.ssa.ValueAt(reads.front().value.value);
+      const auto* save = std::get_if<InstructionValue>(&value.origin);
+      if (!save || save->instruction.value != data->value + 1 ||
+          save->instruction.value >= i)
+        return {};
+      const auto* move = std::get_if<ScalarAssignment>(&method.instructions[save->instruction.value].operation);
+      if (!move || !std::holds_alternative<ScalarValue>(move->expression)) return {};
+      const auto source = method.ssa.Reads(save->instruction);
+      if (source.size() != 1 || method.ssa.Write(*data) != source.front().value || !external_inputs({i}))
+        return {};
     } else if (std::holds_alternative<NamedRead>(op) || std::holds_alternative<ConstructorCall>(op) ||
-               std::holds_alternative<OrdinaryCall>(op)) {
-      if (!external_inputs({i})) return false;
+               std::holds_alternative<OrdinaryCall>(op) || std::holds_alternative<ReceiverCall>(op)) {
+      if (!external_inputs({i})) return {};
     } else if (const auto* global = std::get_if<GlobalAccess>(&op)) {
-      if (global->operation != GlobalOp::kReadName && global->operation != GlobalOp::kReadVar) return false;
+      if (global->operation != GlobalOp::kReadName && global->operation != GlobalOp::kReadVar) return {};
     } else if (!std::holds_alternative<EmptyObjectCreation>(op) &&
                !std::holds_alternative<StringLoad>(op) &&
                !std::holds_alternative<LexicalLoad>(op) &&
@@ -98,9 +161,10 @@ bool PrivateInitializationPrefix(const analysis::SemanticMethod& method,
                !(std::holds_alternative<ScalarAssignment>(op) &&
                  instruction.effects.normal == LanguageEffect::kNone &&
                  instruction.effects.before_throw == LanguageEffect::kNone))
-      return false;
+      return {};
   }
-  return true;
+  if (constants && !data) return {};
+  return init->store;
 }
 // The class projection independently validates the prototype spelling,
 // installation descriptors and the method's unique consumer. Require one
@@ -181,6 +245,60 @@ std::optional<analysis::InstructionId> PrivateSiblingStore(const ExceptionScopeF
   return {};
 }
 }  // namespace
+std::variant<bool, ModulePrefixError> ModuleCapturePrefix::ExtendData(
+    const FunctionInput& input, const MethodConstants& constants, analysis::InstructionId site,
+    analysis::CapturedSlot capture, std::optional<ModuleCapturePrefix>& prefix, DataFile& source) {
+  using namespace analysis;
+  const auto& method = input.Input();
+  const auto& locals = input.Proof().locals;
+  if (capture.depth.value || constants.method != input.Method() ||
+      &source.file_ != &constants.file || source.file_.Size() != input.Identity().file_size ||
+      constants.header.file_size != input.Identity().file_size ||
+      constants.header.profile != input.Identity().profile || constants.header.version != input.Identity().abc_version ||
+      input.Proof().closure_writes != ClosureWrites::kLanguage ||
+      site.value >= method.instructions.size() ||
+      !std::holds_alternative<FunctionCreation>(method.instructions[site.value].operation)) return false;
+  const auto& environments = input.Proof().environments;
+  if (site.value >= environments.before.size() || !environments.before[site.value]) return false;
+  const auto resolved = environments.environments.ResolveCapture(
+      *environments.before[site.value], capture.depth, capture.slot);
+  const auto* binding = std::get_if<LexicalBinding>(&resolved);
+  const auto* owner = binding ? std::get_if<EnvironmentId>(&binding->environment) : nullptr;
+  if (!owner || owner->value >= locals.allocations.size() ||
+      locals.allocations[owner->value] != InstructionId{0}) return false;
+  const auto found = std::find_if(locals.cells.begin(), locals.cells.end(), [&](const LocalCell& cell) {
+    return cell.slot == binding->slot && cell.environment == *owner;
+  });
+  if (found == locals.cells.end()) return false;
+  const LocalCellId id{static_cast<std::uint32_t>(found - locals.cells.begin())};
+  if (prefix && (prefix->For(input).size() != locals.cells.size() || prefix->prefixes_[id.value])) return false;
+  try {
+    if (constants.file.CheckReadConsistency()) return ModulePrefixError::kChanged;
+    const auto store = PrivateInitializationPrefix(method, locals, id, site, {0}, &constants);
+    if (constants.file.CheckReadConsistency()) return ModulePrefixError::kChanged;
+    if (!store) return false;
+    // Only hash after the candidate has proved all local obligations. A
+    // same-sized unrelated file can have an identical method offset.
+    if (!source.hash_) {
+      const auto fingerprint = source.file_.Fingerprint();
+      if (const auto* error = std::get_if<corpus::FileError>(&fingerprint))
+        return *error == corpus::FileError::kChanged ? ModulePrefixError::kChanged : ModulePrefixError::kRead;
+      source.hash_ = std::get<corpus::FileFingerprint>(fingerprint).sha256;
+    }
+    if (*source.hash_ != input.Identity().file_hash) return false;
+    if (!prefix) {
+      ModuleCapturePrefix result;
+      result.identity_ = input.Identity();
+      result.method_ = input.Method();
+      result.instructions_ = method.instructions.data();
+      result.cells_ = locals.cells.data();
+      result.prefixes_.resize(locals.cells.size());
+      prefix = std::move(result);
+    }
+    prefix->prefixes_[id.value] = LocalAccessPlan::UnexposedInitialization{{0}, *store};
+    return true;
+  } catch (ModulePrefixError error) { return error; }
+}
 
 bool ClosurePublication::Initializes(const analysis::LocalAccessPlan& locals,
     analysis::InstructionId site, analysis::LocalCellId cell) const {
@@ -397,7 +515,7 @@ std::variant<CaptureCell, ScopeError> NormalScopeFacts::Rebase(
     }
   }
   if (!initialized && language && allocation && writes_ == analysis::ClosureWrites::kLanguage)
-    initialized = PrivateInitializationPrefix(method_, locals_, {id}, creation, *allocation);
+    initialized = PrivateInitializationPrefix(method_, locals_, {id}, creation, *allocation).has_value();
   if (!allocation || !initialized) return Error::kInitialization;
   if (writes_ == analysis::ClosureWrites::kUnknown) {
     if (!locals_.PreservesSince(*allocation, creation)) return Error::kWrites;

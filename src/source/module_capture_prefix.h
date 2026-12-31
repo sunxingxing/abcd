@@ -9,6 +9,7 @@
 namespace abcd::analysis { struct ExceptionFlow; class ExceptionSsa; }
 namespace abcd::source {
 class FilePhasedFunction;
+struct MethodConstants;
 // Borrow the original flow and its SSA. Indexed by instruction, for local
 // observations only, never module publication.
 [[nodiscard]] std::vector<bool> PrivatePhaseReads(
@@ -31,6 +32,20 @@ inline bool WritesLocalSendableSlot(const analysis::EnvironmentFlow& flow,
 }
 class ModuleCapturePrefix {
  public:
+  // One family reader owns this cache for the lifetime of its open file.
+  class DataFile {
+   public:
+    explicit DataFile(const corpus::AbcFile& file) : file_(file) {}
+   private:
+    friend class ModuleCapturePrefix;
+    const corpus::AbcFile& file_;
+    std::optional<corpus::Sha256> hash_;
+  };
+  // Failure-only retry for a normal creator. Retain the original literal
+  // barrier and require the independent family object verification as usual.
+  static std::variant<bool, ModulePrefixError> ExtendData(
+      const FunctionInput&, const MethodConstants&, analysis::InstructionId,
+      analysis::CapturedSlot, std::optional<ModuleCapturePrefix>&, DataFile&);
   static std::variant<std::optional<ModuleCapturePrefix>, ModulePrefixError> Build(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const abc::MethodLookup&, const abc::MethodInfo&, const RecordModuleContext&,
