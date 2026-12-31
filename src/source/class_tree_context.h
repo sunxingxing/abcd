@@ -117,7 +117,8 @@ class ClassTreeContext {
                        const analysis::MethodRoleIndex&,
                        const analysis::FunctionCreationSites&,
                        ClassCreator creator, analysis::OpId definition,
-                       abc::ClassMethodKind kind, RouteInputIdentity);
+                       abc::ClassMethodKind kind, RouteInputIdentity,
+                       FamilySourceDestination destination = FamilySourceDestination::kUnspecified);
   // The record has checked the installation's actual prototype key. Join
   // the cleanup proof with the resolved file occurrence, without a new CFG.
   [[nodiscard]] static std::optional<ClassTreeContext> ResolvePrivateMember(
@@ -171,7 +172,8 @@ class ClassTreeContext {
   [[nodiscard]] std::optional<analysis::ClassSiteId> Occurrence() const { return occurrence_; }
   [[nodiscard]] const abc::FrameLayout& Frame() const { return frame_; }
   [[nodiscard]] std::u16string_view Name() const { return name_; }
-  [[nodiscard]] bool ArkLiteralName() const { return ark_literal_name_; }
+  [[nodiscard]] bool ArkLiteralName() const { return spelling_ == Spelling::kQuoted; }
+  [[nodiscard]] bool ApproximateMethodName() const { return spelling_ == Spelling::kApproximate; }
   [[nodiscard]] CallableKind Callable() const { return callable_; }
   [[nodiscard]] const ConcurrentMetadata* Concurrent() const { return concurrent_.get(); }
   [[nodiscard]] bool MayHavePrivateGeneratorBody() const {
@@ -200,7 +202,10 @@ class ClassTreeContext {
   std::optional<analysis::ClassSiteId> occurrence_;
   abc::FrameLayout frame_;
   CallableKind callable_ = CallableKind::kMethod;
-  bool ark_literal_name_ = false;
+  enum class Spelling : std::uint8_t { kExact, kQuoted, kApproximate };
+  Spelling spelling_ = Spelling::kExact;
+  static bool CanApproximateMethodName(std::u16string_view key, std::u16string_view runtime,
+      abc::ClassPlacement, SourceContract, FamilySourceDestination);
   std::unique_ptr<ConcurrentMetadata> concurrent_;
   std::u16string name_;
 };

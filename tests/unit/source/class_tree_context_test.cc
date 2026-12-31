@@ -1210,6 +1210,36 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
       const auto& emission = std::get<FunctionEmission>(emitted);
       test::CheckPhasedFamilyEmission(file, header, module_index, lookup, roles, functions,
           sites, range.first, identity, output.str(), &module_scope);
+      // The property key is supplied by the class buffer independently of
+      // the runtime name. Keep both the key and the complete method body.
+      auto renamed = module_index;
+      renamed.methods[2].name = "alt";
+      const auto refused_name = [&](RouteInputIdentity route, FamilySourceDestination target) {
+        auto rejected = ClassTreeContext::Resolve(file, header, renamed, lookup, roles,
+            sites, range.first, route, target);
+        Check(std::get<ClassContextError>(std::get<ClassContextFailure>(rejected).error) ==
+            ClassContextError::kName);
+      };
+      refused_name(identity, FamilySourceDestination::kArkTsScript);
+      refused_name(other_identity, FamilySourceDestination::kJavaScriptModule);
+      for (const auto target : {FamilySourceDestination::kJavaScriptModule, FamilySourceDestination::kArkTsModule}) {
+        auto scope = module_scope;
+        scope.family_destination = target;
+        const FamilyDestination placement{Strictness::kStrict, &scope, FunctionFragment::kClassMember};
+        auto family = std::get<PreparedFamily>(PreparedFamily::PrepareClass(file, header, renamed,
+            lookup, roles, functions, sites, range.first, identity, placement));
+        std::ostringstream text;
+        const auto draft = std::get<PrintedFamilyDraft>(family.PrintDraft(placement, text));
+        Check(draft.members.size() == 1 && draft.members.front().approximate && !draft.members.front().incomplete);
+        auto source = text.str();
+        const auto begin = source.find("/* ");
+        const auto end = source.find("*/ ", begin);
+        Check(begin != source.npos && end != source.npos && source.find("APPROXIMATE", begin) < end &&
+            source.find(".name", begin) < end);
+        Check(source.erase(begin, end + 3 - begin) == output.str());
+      }
+      renamed.methods[2].name = "a-b";
+      refused_name(identity, FamilySourceDestination::kJavaScriptModule);
       Check(emission.Positions().module_binding && emission.Positions().module_binding->owner == enclosure.Owner());
       Check(emission.Receipt().coverage == Coverage::kComplete && !ValidateRouteReceipt(emission.Receipt()));
       if (evidence) {

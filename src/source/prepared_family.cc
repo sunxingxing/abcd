@@ -115,7 +115,8 @@ PreparedFamily::PrepareDefinedMember(
   try {
 
     auto context = Take<ClassTreeContext, ClassContextFailure>(ClassTreeContext::ResolveDefinedMember(
-        file, header, index, lookup, roles, functions, creator, definition, kind, identity));
+        file, header, index, lookup, roles, functions, creator, definition, kind, identity,
+        FamilyReadInput(destination.globals).destination));
     FunctionContext owner{std::move(context), creator.ModuleDomain()};
     const auto modules = ModuleInputAt(creator, owner);
     return Prepare(file, header, index, lookup, roles, functions,
