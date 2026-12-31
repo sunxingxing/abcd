@@ -1246,6 +1246,8 @@ class PatternParser {
     std::map<abc::RegisterId, Value> slots;
     auto accumulator = Value::kElement;
     std::optional<analysis::LexicalAddress> address;
+    std::optional<analysis::ModuleSlot> module;
+    bool checked = false;
     const auto read = [&](analysis::ScalarSlot slot) {
       const auto* reg = std::get_if<abc::RegisterId>(&slot);
       if (!reg) return accumulator;
@@ -1274,18 +1276,33 @@ class PatternParser {
       }
       sites.push_back(i);
       if (const auto* load = std::get_if<analysis::LexicalLoad>(&operation)) {
-        if (address || instruction->effects.exceptional != analysis::ExceptionalCompletion::kImpossible) return {};
+        if (address || module || instruction->effects.exceptional != analysis::ExceptionalCompletion::kImpossible) return {};
         address = load->address;
         accumulator = Value::kBinding;
+      } else if (const auto* load = std::get_if<analysis::ModuleLoad>(&operation)) {
+        if (address || module || load->space != analysis::ModuleSpace::kLocal ||
+            load->domain != analysis::ModuleDomain::kOrdinary ||
+            load->loading != analysis::ModuleLoading::kOrdinary || load->request_namespace ||
+            Dispatch().Find(site.offset) != Target(outer_)) return {};
+        module = load->slot;
+        accumulator = Value::kBinding;
+        binding.throwing_sites.push_back(i);
       } else if (const auto* guard = std::get_if<analysis::HoleGuard>(&operation)) {
-        if (!address || !binding.throwing_sites.empty() ||
+        if ((!address && !module) || checked ||
             !std::holds_alternative<analysis::HoleNameSlot>(guard->name) ||
             read(guard->value) != Value::kBinding || Dispatch().Find(site.offset) != Target(outer_)) return {};
         binding.throwing_sites.push_back(i);
+        checked = true;
       } else if (const auto* store = std::get_if<analysis::LexicalStore>(&operation)) {
-        if (!address || binding.throwing_sites.empty() || address->depth != store->address.depth ||
+        if (!address || !checked || address->depth != store->address.depth ||
             address->slot != store->address.slot || read(store->value) != Value::kElement ||
             instruction->effects.exceptional != analysis::ExceptionalCompletion::kImpossible) return {};
+        binding.end = next;
+        return binding;
+      } else if (const auto* store = std::get_if<analysis::ModuleStore>(&operation)) {
+        if (!module || *module != store->slot || !checked || accumulator != Value::kElement ||
+            Dispatch().Find(site.offset) != Target(outer_)) return {};
+        binding.throwing_sites.push_back(i);
         binding.end = next;
         return binding;
       } else if (const auto* copy = std::get_if<analysis::ScalarAssignment>(&operation)) {
@@ -1370,7 +1387,8 @@ class PatternParser {
       if (const auto* read = std::get_if<analysis::NamedRead>(&instruction->operation);
           read && read->lookup == analysis::PropertyLookup::kObject)
         return StepContinuation{i, false, true, {}};
-      if (std::holds_alternative<analysis::LexicalLoad>(instruction->operation)) {
+      if (std::holds_alternative<analysis::LexicalLoad>(instruction->operation) ||
+          std::holds_alternative<analysis::ModuleLoad>(instruction->operation)) {
         if (auto binding = CheckedElementStoreAt(i, limit))
           return StepContinuation{i, false, true, {}, std::move(binding)};
       }
@@ -1656,7 +1674,8 @@ class PatternParser {
         const auto* operation = std::get_if<analysis::SemanticInstruction>(&lifted);
         if (operation && std::holds_alternative<analysis::NamedRead>(operation->operation))
           element_binding = PropertyBindingAt(boundary, context_end);
-        else if (operation && std::holds_alternative<analysis::LexicalLoad>(operation->operation))
+        else if (operation && (std::holds_alternative<analysis::LexicalLoad>(operation->operation) ||
+                               std::holds_alternative<analysis::ModuleLoad>(operation->operation)))
           element_binding = CheckedElementStoreAt(boundary, context_end);
       }
       auto resume = boundary;

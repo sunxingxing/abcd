@@ -431,6 +431,29 @@ void Acquisition(const char* path, AcquisitionLayout layout) {
       original.sites.back().pc, &abc::BodyInstruction::offset);
   Check(anchor != original.body.instructions.end() && original.sites.back().action == analysis::PatternAction::kClose);
   const auto close = original.source_pcs.at(anchor - original.body.instructions.begin());
+  // The guard and store must address the same local export. Both paths
+  // through Step must publish the yielded value, never an earlier element.
+  constexpr auto guard = static_cast<std::uint16_t>(abc::Opcode::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16);
+  for (const std::uint8_t slot : {0, 1}) for (const auto value : {kFirst, kSecond}) {
+    const auto setup = test::Body({static_cast<std::uint8_t>(abc::Opcode::kLDLOCALMODULEVAR_IMM8), 0,
+        static_cast<std::uint8_t>(guard), static_cast<std::uint8_t>(guard >> 8), 0, 0,
+        static_cast<std::uint8_t>(abc::Opcode::kLDA_V8), value,
+        static_cast<std::uint8_t>(abc::Opcode::kSTMODULEVAR_IMM8), slot});
+    InsertStepJoin(body, close, setup, false);
+    const auto normalized = fold();
+    if (!slot && value == kSecond) {
+      const auto* result = std::get_if<source::ArrayPatternBody>(&normalized);
+      Check(result && result->sites.size() == original.sites.size());
+      for (const auto& site : setup.instructions) {
+        const abc::CodeOffset pc{close.value + site.offset.value};
+        const auto pos = std::ranges::find(result->source_pcs, pc);
+        Check(pos != result->source_pcs.end());
+        const auto& kept = result->body.instructions.at(pos - result->source_pcs.begin());
+        Check(kept.decoded.opcode == site.decoded.opcode && kept.offset < result->sites.back().pc);
+      }
+    } else Check(std::holds_alternative<source::NoArrayPatternFold>(normalized));
+    body = unmodified;
+  }
   // One normal route copies the numeric setup inside Close. The other
   // consumes it in the retained continuation. Both must see the same value.
   const auto number = static_cast<std::uint8_t>(abc::Opcode::kLDAI_IMM32);
@@ -1019,6 +1042,30 @@ void CopiedStepBindingSurface() {
   tree.expressions[carrier.value].expression = SymbolExpr{temporary};
   tree.children.insert(tree.children.begin() + 3, debug);
   ++std::get<BlockStmt>(tree.statements[tree.body.value].statement).child_count;
+  Check(project().patterns.empty());
+
+  // The binding plan transferred the original Step to a local module
+  // assignment across its omitted, same-cell check.
+  tree.symbols[captured.value].kind = BindingKind::kModule;
+  tree.modules.push_back({captured, {}, ModuleAccess::kMutable, true});
+  const auto guard = read(captured);
+  tree.statements[debug.value].statement = ExpressionStmt{guard};
+  bindings.evaluations.resize(tree.expressions.size(), ExpressionEvaluation::kRequired);
+  bindings.omitted.resize(tree.statements.size());
+  bindings.omitted[advance.value] = bindings.omitted[debug.value] = 1;
+  bindings.replacements.resize(tree.expressions.size());
+  bindings.replacements[carrier.value] =
+      std::get<AssignmentExpr>(tree.expressions[stepped.value].expression).value;
+  const auto transferred = project();
+  Check(transferred.patterns.size() == 1 && transferred.targets.size() == 2 &&
+        transferred.targets[1].symbol == captured && transferred.targets[1].statement == publish);
+  tree.symbols[input.value].kind = BindingKind::kModule;
+  tree.expressions[guard.value].expression = SymbolExpr{input};
+  Check(project().patterns.empty());
+  tree.expressions[guard.value].expression = SymbolExpr{captured, analysis::ModuleLoading::kLazy};
+  Check(project().patterns.empty());
+  tree.expressions[guard.value].expression = SymbolExpr{captured};
+  bindings.omitted[debug.value] = 0;
   Check(project().patterns.empty());
 }
 
