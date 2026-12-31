@@ -197,7 +197,8 @@ struct ConditionalExpr { ExprId condition; ExprId consequent; ExprId alternate; 
 struct SymbolTarget { SymbolId symbol; };
 struct MemberTarget { ExprId base; MemberKey key; bool operator==(const MemberTarget&) const = default; };
 using AssignmentTarget = std::variant<SymbolTarget, MemberTarget>;
-struct AssignmentExpr { AssignmentTarget target; ExprId value; analysis::PropertyLookup lookup = analysis::PropertyLookup::kObject; };
+enum class MemberInstallation : std::uint8_t { kNone, kMethod, kGetter, kSetter };
+struct AssignmentExpr { AssignmentTarget target; ExprId value; analysis::PropertyLookup lookup = analysis::PropertyLookup::kObject; MemberInstallation installation = MemberInstallation::kNone; };
 // Native syntax. Value-IR updates compute a new value without overwriting the
 // input SSA binding; their builder uses a separately owned private symbol.
 enum class UpdateDirection : std::uint8_t { kIncrement, kDecrement };

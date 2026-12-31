@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "evaluation_plan.h"
+#include "member_installation.h"
 #include "../analysis/value_call.h"
 
 #include <array>
@@ -11,6 +12,8 @@ namespace abcd::source {
 namespace {
 using Role = analysis::OperandRole;
 constexpr std::array<Role, 0> kNoOperands{};
+constexpr std::array kHome{Role::kHomeObject};
+constexpr std::array kDescriptor{Role::kBase, Role::kKey, Role::kGetter, Role::kSetter, Role::kNameFlag};
 constexpr std::array kInput{Role::kInput};
 constexpr std::array kBinary{Role::kLeft, Role::kRight};
 constexpr std::array kNamedRead{Role::kBase};
@@ -27,6 +30,17 @@ constexpr std::array kHeritage{Role::kHeritage};
 constexpr std::array kReceiverGuard{Role::kGuardValue};
 constexpr std::array kIterResult{Role::kInput, Role::kCondition};
 }  // namespace
+
+std::optional<EvaluationShape> DescribeMemberEvaluation(const analysis::ValueProgram& graph,
+    const analysis::ValueOp& op, SourceContract contract) {
+  if (contract == SourceContract::kLanguageSourceV10) {
+    if (std::holds_alternative<analysis::ValueDefineAccessor>(op.operation) &&
+        DynamicInstallation(graph, op) != MemberInstallation::kNone)
+      return EvaluationShape{kDescriptor, true};
+    if (IsInstalledMethod(graph, op)) return EvaluationShape{kHome, true};
+  }
+  return DescribeEvaluation(op.operation);
+}
 
 std::optional<EvaluationShape> DescribeEvaluation(const analysis::ValueOperation& operation) {
   return std::visit([](const auto& op) -> std::optional<EvaluationShape> {
@@ -277,7 +291,7 @@ std::optional<EvaluationFailure> CheckEvaluationUse(
   const bool heritage = shape.inputs == InputEvaluation::kClassHeritage;
   const bool receiver_guard = shape.inputs == InputEvaluation::kReceiverGuard;
   const bool record = shape.inputs == InputEvaluation::kPatternRecord;
-  const auto purpose = conditional || heritage || receiver_guard || record || shape.inputs == InputEvaluation::kInvocationConstructor ? analysis::ReadPurpose::kProtocol : analysis::ReadPurpose::kOperand;
+  const auto purpose = use.role == Role::kHomeObject || use.role == Role::kNameFlag || conditional || heritage || receiver_guard || record || shape.inputs == InputEvaluation::kInvocationConstructor ? analysis::ReadPurpose::kProtocol : analysis::ReadPurpose::kOperand;
   if (use.purpose != purpose) return EvaluationError::kProtocolOperand;
   if (use.role != shape.Role(ordinal)) return EvaluationError::kInvalidGraph;
   if (shape.ordered_call_reads && !analysis::MatchesCallOccurrence(graph, use, ordinal))

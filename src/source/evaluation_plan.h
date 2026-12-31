@@ -702,6 +702,8 @@ EvaluationMemberOwners(const EvaluationPlan& plan) {
 // Scalar JS order or staged invocation inputs (callee, raw receiver, args).
 // Call syntax must separately prove reference binding and avoid direct eval;
 // this forest alone does not authorize a member call or extra receiver read.
+[[nodiscard]] std::optional<EvaluationShape> DescribeMemberEvaluation(const analysis::ValueProgram& graph,
+    const analysis::ValueOp& op, SourceContract contract);
 [[nodiscard]] std::optional<EvaluationShape> DescribeEvaluation(
     const analysis::ValueOperation& operation);
 [[nodiscard]] bool OrderedEvaluation(const analysis::ValueOp& operation);

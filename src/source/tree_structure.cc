@@ -706,6 +706,14 @@ class StructureCheck {
         // execution order are proved separately against its Value IR operation.
       } else {
         static_assert(std::is_same_v<T, AssignmentExpr>);
+        if (expression.installation != MemberInstallation::kNone) {
+          RequireTree(tree_.identity.contract == SourceContract::kLanguageSourceV10 &&
+              std::holds_alternative<MemberTarget>(expression.target) &&
+              expression.lookup == analysis::PropertyLookup::kObject &&
+              expression.value.value < tree_.expressions.size() &&
+              std::holds_alternative<FunctionExpr>(tree_.expressions[expression.value.value].expression),
+              Error::kUnsupportedSyntax);
+        }
         if (const auto* symbol = std::get_if<SymbolTarget>(&expression.target)) {
           RequireTree(expression.lookup==analysis::PropertyLookup::kObject,Error::kUnsupportedSyntax);
           scopes_.Reference(symbol->symbol, true);

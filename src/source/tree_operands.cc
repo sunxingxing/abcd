@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "member_installation.h"
 #include "../phase_arena.h"
 #include "../analysis/value_operation.h"
 #include "../analysis/value_call.h"
@@ -401,6 +402,7 @@ class OperandCheck {
     original_.member_updates.reserve(MemberUpdates(evaluation_).updates.size());
     std::size_t numeric_count = 0;
     std::size_t unobserved_stores = 0;
+    std::size_t installations = 0;
     for (std::size_t i = 0; i < evaluation_.operations.size(); ++i) {
       const auto kind = evaluation_.operations[i].kind;
       numeric_count += kind == EvaluationKind::kPostfixUpdate;
@@ -667,6 +669,28 @@ class OperandCheck {
       const auto input = [&](std::uint32_t ordinal) -> const analysis::ValueOperand& {
         return graph_.uses[op.first_use.value + ordinal].operand;
       };
+      if (const auto kind = DynamicInstallation(graph_, op); kind != MemberInstallation::kNone) {
+        ++installations;
+        const auto& assignment = Node<AssignmentExpr>(expression);
+        const auto* target = std::get_if<MemberTarget>(&assignment.target);
+        RequireMeaning(tree_.identity.contract == SourceContract::kLanguageSourceV10 &&
+            assignment.installation == kind && target && assignment.lookup == analysis::PropertyLookup::kObject,
+            Error::kOperator);
+        original_.operations[i].intrinsic_expression = expression;
+        InputAt(0, target->base);
+        if (kind == MemberInstallation::kMethod) {
+          const auto* name = std::get_if<NameId>(&constants_.operations[i]);
+          const auto* key = std::get_if<NameId>(&target->key);
+          RequireMeaning(name && key && *name == *key, Error::kConstant);
+          InputAt(1, assignment.value);
+        } else {
+          const auto* key = std::get_if<ComputedKey>(&target->key);
+          RequireMeaning(key != nullptr, Error::kOperator);
+          InputAt(1, key->expression);
+          InputAt(kind == MemberInstallation::kSetter ? 3 : 2, assignment.value);
+        }
+        continue;
+      }
       std::visit([&](const auto& operation) {
         using T = std::decay_t<decltype(operation)>;
         // Verified input reads own native evaluation boundaries. The common
@@ -1664,6 +1688,14 @@ class OperandCheck {
           (original_.action_region_members.empty()||!original_.action_region_members[i]))
         original_.operations[i].result_expression=expression;
     }
+    // A plain assignment cannot be relabeled as a descriptor installation.
+    for (const auto& item : tree_.expressions) {
+      const auto* assignment = std::get_if<AssignmentExpr>(&item.expression);
+      if (!assignment || assignment->installation == MemberInstallation::kNone) continue;
+      RequireMeaning(installations != 0, Error::kOperator);
+      --installations;
+    }
+    RequireMeaning(installations == 0, Error::kOperator);
     for (const auto seen : functions_seen_) { RequireMeaning(seen, Error::kOperand); }
     RequireMeaning(next_module == evaluation_.modules.size(), Error::kOperand);
     RequireMeaning(next_capture == original_.action_regions.size(), Error::kOperand);
