@@ -23,10 +23,13 @@ template<class T, class... V> T Take(std::variant<V...> result, const char* stag
 enum class CatchSelection { kNone, kUniform, kChanged, kBeforeSpread, kAfterSpread,
                             kSavedPredicate, kSavedPredicateChanged, kPattern,
                             kModuleCall, kModuleChanged, kFallback, kFallbackChanged,
-                            kGuard, kGuardChanged, kGuardCompare, kGuardCompareChanged,
+                            kSpreadPredicate, kSpreadPredicateChanged, kGuard, kGuardChanged, kGuardCompare, kGuardCompareChanged,
                             kNested, kNestedPublished, kReceiver, kOtherReceiver, kField, kFieldPublished };
+bool SpreadPredicate(CatchSelection mode) {
+  return mode == CatchSelection::kSpreadPredicate || mode == CatchSelection::kSpreadPredicateChanged;
+}
 bool GuardCompare(CatchSelection mode) {
-  return mode == CatchSelection::kGuardCompare || mode == CatchSelection::kGuardCompareChanged;
+  return SpreadPredicate(mode) || mode == CatchSelection::kGuardCompare || mode == CatchSelection::kGuardCompareChanged;
 }
 bool ModuleCall(CatchSelection mode) {
   return mode == CatchSelection::kModuleCall || mode == CatchSelection::kModuleChanged;
@@ -104,6 +107,24 @@ std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
       return;
     }
 
+    if (SpreadPredicate(mode)) {
+      // source.read(1, ...(source(1, 1) === 1 ? [] : capture.read()))
+      emit(Opcode::kLDA_V8, {source});
+      emit(Opcode::kCALLARGS2_IMM8_V8_V8, {3, cursor, cursor});
+      emit(Opcode::kSTA_V8, {predicate});
+      emit(Opcode::kLDA_V8, {cursor});
+      emit(Opcode::kSTRICTEQ_IMM8_V8, {4, predicate});
+      emit(Opcode::kJEQZ_IMM8, {6});
+      emit(Opcode::kCREATEEMPTYARRAY_IMM8, {5});
+      emit(Opcode::kJMP_IMM8, {19});
+      emit(Opcode::kLDLEXVAR_IMM4_IMM4, {0});
+      emit(Opcode::kSTA_V8, {predicate});
+      emit(Opcode::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16, {0, 0});
+      emit(Opcode::kLDA_V8, {predicate});
+      emit(Opcode::kLDOBJBYNAME_IMM8_ID16, {6, 0, 0});
+      emit(Opcode::kCALLTHIS0_IMM8_V8, {7, predicate});
+      return;
+    }
     if (GuardCompare(mode)) {
       // The left operand chooses a getter before the right reads a guarded
       // lexical. Both complete before the selected array value can run.
@@ -161,6 +182,43 @@ std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
     emit(Opcode::kSTA_V8, {saved});
   }
   const bool retained = mode == CatchSelection::kSavedPredicate || mode == CatchSelection::kSavedPredicateChanged;
+  if (SpreadPredicate(mode)) {
+    // Two guarded calls supply the subtraction. The comparison retains the
+    // second result on its false edge. Rediscovering those calls must keep
+    // the comparison's existing selection when the later spread needs one.
+    const auto conditional_call = [&](std::uint8_t destination, std::uint8_t skip) {
+      emit(Opcode::kLDA_V8, {source});
+      emit(Opcode::kISTRUE);
+      const auto branch = bytes.size();
+      emit(Opcode::kJEQZ_IMM8, {0});
+      emit(Opcode::kLDLEXVAR_IMM4_IMM4, {0});
+      emit(Opcode::kSTA_V8, {predicate});
+      emit(Opcode::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16, {0, 0});
+      emit(Opcode::kLDA_V8, {predicate});
+      emit(Opcode::kLDOBJBYNAME_IMM8_ID16, {1, 0, 0});
+      emit(Opcode::kCALLTHIS0_IMM8_V8, {3, predicate});
+      emit(Opcode::kSTA_V8, {destination});
+      emit(Opcode::kJMP_IMM8, {skip});
+      bytes[branch + 1] = static_cast<std::uint8_t>(bytes.size() - branch);
+    };
+    conditional_call(array, 5);
+    emit(Opcode::kMOV_V8_V8, {array, source});
+    conditional_call(cursor, 8);
+    emit(Opcode::kLDA_V8, {source});
+    emit(Opcode::kNEG_IMM8, {4});
+    emit(Opcode::kSTA_V8, {cursor});
+    emit(Opcode::kLDA_V8, {source});
+    emit(Opcode::kLESS_IMM8_V8, {5, cursor});
+    emit(Opcode::kJEQZ_IMM8, {10});
+    emit(Opcode::kLDA_V8, {source});
+    emit(Opcode::kLDOBJBYNAME_IMM8_ID16, {6, 0, 0});
+    emit(Opcode::kSTA_V8, {cursor});
+    emit(Opcode::kLDA_V8, {array});
+    emit(Opcode::kSUB2_IMM8_V8, {7, cursor});
+    emit(Opcode::kSTA_V8, {cursor});
+    emit(Opcode::kLDA_V8, {source});
+    emit(Opcode::kCALLARG1_IMM8_V8, {8, cursor});
+  }
   if (retained) {
     // The first decision can call user code. It completes before allocation
     // and its saved result alone is tested inside the array expression.
@@ -175,15 +233,26 @@ std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
   emit(Opcode::kCREATEEMPTYARRAY_IMM8, {0});
   emit(Opcode::kSTA_V8, {array});
   if (GuardCompare(mode)) {
-    choose(source, 1);
-    emit(Opcode::kSTA_V8, {predicate});
-    if (mode == CatchSelection::kGuardCompareChanged) {
-      emit(Opcode::kLDAI_IMM32, {2, 0, 0, 0});
-      emit(Opcode::kSTA_V8, {saved});
+    if (SpreadPredicate(mode)) {
+      emit(Opcode::kLDAI_IMM32, {1, 0, 0, 0});
+      emit(Opcode::kSTA_V8, {cursor});
+      emit(Opcode::kSTOWNBYINDEX_IMM8_V8_IMM16, {2, array, 0, 0});
+      if (mode == CatchSelection::kSpreadPredicateChanged) {
+        emit(Opcode::kLDAI_IMM32, {2, 0, 0, 0});
+        emit(Opcode::kSTA_V8, {saved});
+      }
+      choose(source, 1);
+    } else {
+      choose(source, 1);
+      emit(Opcode::kSTA_V8, {predicate});
+      if (mode == CatchSelection::kGuardCompareChanged) {
+        emit(Opcode::kLDAI_IMM32, {2, 0, 0, 0});
+        emit(Opcode::kSTA_V8, {saved});
+      }
+      emit(Opcode::kLDAI_IMM32, {0, 0, 0, 0});
+      emit(Opcode::kSTA_V8, {cursor});
+      emit(Opcode::kLDA_V8, {predicate});
     }
-    emit(Opcode::kLDAI_IMM32, {0, 0, 0, 0});
-    emit(Opcode::kSTA_V8, {cursor});
-    emit(Opcode::kLDA_V8, {predicate});
     emit(Opcode::kSTARRAYSPREAD_V8_V8, {array, cursor});
     emit(Opcode::kLDA_V8, {4});
     emit(Opcode::kAPPLY_IMM8_V8_V8, {8, source, array});
@@ -341,8 +410,9 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
 
   const auto captures = Take<ExceptionCaptures>(PlanExceptionCaptures(flow, env), "captures");
   const auto modules = Take<ExceptionModules>(ProveExceptionModules(flow, ssa), "modules");
+  const auto arithmetic = SpreadPredicate(selection) ? ArithmeticSemantics::kSourceNumeric : ArithmeticSemantics::kPinnedRuntime;
   const auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,PendingExceptionValues::kLanguage,
-      ModuleCall(selection) ? modules.loads : captures.loads, {}, CallResultValues::kLanguage), "values");
+      ModuleCall(selection) ? modules.loads : captures.loads, {}, CallResultValues::kLanguage, FrameReceiver::kUnknown, arithmetic), "values");
   const auto proof=Take<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,env,values), "proof");
   const PhasedValueInput input{flow,ssa,env,values,proof,frame};
   const auto graph=Take<ValueProgram>(ImportPhasedValues(input), "import");
@@ -385,6 +455,10 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
     test::Check(cause == ArrayInitializationError::kCatch || cause == ArrayInitializationError::kCatchStaging);
     return;
   }
+  if (selection == CatchSelection::kSpreadPredicateChanged) {
+    test::Check(std::get<ArrayInitializationError>(std::get<EvaluationFailure>(result).evaluation.plan_cause) == ArrayInitializationError::kCatchStaging);
+    return;
+  }
   if (selection == CatchSelection::kGuardCompareChanged) {
     // The catch reads a different register value if spread throws.
     test::Check(std::get<EvaluationFailure>(result).kind == EvaluationError::kCatchState);
@@ -419,7 +493,9 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
     test::Check(members == (selection == CatchSelection::kReceiver ? 2U : 1U));
     if (selection == CatchSelection::kOtherReceiver) return;
   }
-  if (GuardCompare(selection)) {
+  if (SpreadPredicate(selection)) {
+    test::Check(evaluation.phase_selections.size() == 2 && HasArraySelections(evaluation));
+  } else if (GuardCompare(selection)) {
     test::Check(guards.reads.size() == 1 && evaluation.phase_selections.size() == 2);
     const auto use = evaluation.phase_references.at(guards.reads.front().read.value);
     test::Check(use && graph.uses[use->value].role == OperandRole::kBase);
@@ -484,6 +560,8 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   test::Check(std::holds_alternative<TreeSemanticError>(VerifyExceptionTreeSemantics(graph,context,evaluation,changed,resolved)));
 }
 int main() {
+  Run(false, false, false, false, CatchSelection::kSpreadPredicate);
+  Run(false, false, false, false, CatchSelection::kSpreadPredicateChanged);
   Run(false, false, false, false, CatchSelection::kGuardCompare);
   Run(false, false, false, false, CatchSelection::kGuardCompareChanged);
   Run(false, false, false, false, CatchSelection::kReceiver);

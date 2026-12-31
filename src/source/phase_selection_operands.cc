@@ -59,7 +59,7 @@ bool Pure(const ValueOp& op) {
 }
 class OperandSelections {
  public:
-  enum class Mode { kDiscover, kReplay };
+  enum class Mode { kDiscover, kArrayInputs, kReplay };
   OperandSelections(const ValueProgram& graph, const EvaluationPlan& plan, std::span<const SelectionRegion> regions, std::span<const OpId> literal_roots,
       const ReferenceArguments* arguments = nullptr,
       std::span<const PhaseArgumentOperand> earlier_arguments = {})
@@ -695,15 +695,19 @@ class OperandSelections {
     std::vector<OperandSelection> operands;
     operands.reserve(regions.size());
     std::vector<std::uint8_t> committed;
-    if (mode == Mode::kReplay) committed = IndexCommittedBranches();
+    if (mode != Mode::kDiscover) committed = IndexCommittedBranches();
     for (std::size_t i = 0; i < regions.size(); ++i) {
       // Replay the published placement before grouping dependencies. An
       // uncommitted operand can change another group's execution owner.
       // All regions still participate in proving arms, scope and order.
       if (mode == Mode::kReplay && !committed[regions[i].branch.value]) continue;
+      if (mode == Mode::kArrayInputs && !committed[regions[i].branch.value]) {
+        const auto input = UniqueUse(regions[i].merged);
+        if (!input || SelectedArrayInput(plan_, *input) != regions[i].merged) continue;
+      }
       // Retain the original branch and phi edge copies when a composition
       // invalidated its selection. Keep it in the scope and effect indexes.
-      if (mode == Mode::kDiscover && plan_.retain_branch == regions[i].branch) continue;
+      if (mode != Mode::kReplay && plan_.retain_branch == regions[i].branch) continue;
       if (auto input = Operand(regions[i], i, arguments)) operands.push_back(*input);
     }
     if (reference_arguments) PropagateReferencePrefixes(operands, region_index);
@@ -1302,7 +1306,7 @@ class OperandSelections {
         }
       }
     }
-    if (mode == Mode::kDiscover) CloseIndexedFields(regions, operands, groups, closed, add);
+    if (mode != Mode::kReplay) CloseIndexedFields(regions, operands, groups, closed, add);
     // A predicate may need an inline Reference before the enclosing selection
     // has established that Reference's execution root. Check both plans as
     // one dependency family, using the original inline occurrence.
@@ -4944,7 +4948,21 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
   if (discover) {
     {
       auto operands = replay(OperandSelections::Mode::kDiscover);
-      if (keeps_sealed(operands) && covers_arms(operands) && covers_references(operands) &&
+      // Repairing a checked call can expose both a private array input and
+      // an unrelated selection that displaces an already sealed branch.
+      // Rediscover just the required array inputs with the original branches.
+      // The same scope, occurrence, dependency and replay checks still apply.
+      bool compatible = keeps_sealed(operands);
+      if (!compatible && !requires_discovery && HasArraySelections(plan) &&
+          std::ranges::any_of(operands, [&](const PhaseSelectionOperand& row) {
+            return row.input && SelectedArrayInput(plan, *row.input) == row.value &&
+                (plan.logical_values.empty() || !plan.logical_values[row.value.value]);
+          })) {
+        std::vector<PhaseSelectionOperand>{}.swap(operands);
+        operands = replay(OperandSelections::Mode::kArrayInputs);
+        compatible = keeps_sealed(operands);
+      }
+      if (compatible && covers_arms(operands) && covers_references(operands) &&
           covers_arguments(operands) && AdoptLiteralFieldSelections(graph, plan.literal_fields, operands)) {
         // Publish the newly complete phi arms together with the refreshed
         // sealed executions from the same replay.
