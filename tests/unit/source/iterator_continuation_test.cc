@@ -232,10 +232,12 @@ ContinuationCounters Measure(const char* path, const std::string& selector,
     syntax.names = constants.names;
     syntax.texts = constants.texts;
     const ExceptionTreeInput before{body, input, plan, legacy, old_input};
+    auto initial_flow = BuildForOfTreeDraft(graph, before, old_evaluation, syntax, constants.View());
     auto failed = BuildExceptionFunctionDraft(graph, before, old_evaluation,
                                               syntax, constants.View());
     counters = ContinuationCounters{method.offset.value, graph.blocks.size(), padding};
     if (const auto* ordinary = std::get_if<ExceptionFunctionDraft>(&failed)) {
+      Check(std::holds_alternative<ForOfTreeDraft>(initial_flow));
       Check(!legacy.continuations);
       Take<TreeSemantics>(VerifyExceptionTreeSemantics(
           graph, before, old_evaluation, ordinary->tree, constants.View()));
@@ -264,6 +266,25 @@ ContinuationCounters Measure(const char* path, const std::string& selector,
       const auto refused = Take<ForOfPlacementFailure>(
           ProveIteratorContinuations(body, graph, input, plan, owner, legacy, *negative.census));
       Check(refused.kind == ForOfPlacementError::kActivation);
+
+      // A discarded catch-edge copy identifies its source phase for diagnostics.
+      // It cannot stand in for an original operation in a continuation proof.
+      const auto edge = std::ranges::find_if(graph.edges, [&](const auto& e) {
+        return e.kind == decltype(e.kind)::kException && graph.phases[e.source.value].operation;
+      });
+      Check(edge != graph.edges.end());
+      const EdgeId id{static_cast<std::uint32_t>(edge - graph.edges.begin())};
+      orphan.origins[anchor.value] = EdgeOrigin{id};
+      TreeLocation location;
+      TreeCensusFailure census;
+      Check(Take<TreeFlowError>(VerifyExceptionTreeFlow(graph, before, old_evaluation,
+                orphan, TreeControlCheck::kFresh, &location, &census)) == TreeFlowError::kStructure);
+      Check(location.edge == id && location.expression == extra && location.block == edge->source);
+      Check(location.operation == graph.phases[edge->source.value].operation);
+      Check(census.kind == TreeCensusError::kOrphanExpression && !census.operation);
+      Check(Take<ForOfPlacementFailure>(
+          ProveIteratorContinuations(body, graph, input, plan, owner, legacy, census)).kind ==
+          ForOfPlacementError::kActivation);
       if (details) counters->Print(*details);
       continue;
     }
@@ -285,6 +306,10 @@ ContinuationCounters Measure(const char* path, const std::string& selector,
           failure.tree->census->operation);
     Check(failure.tree->census->kind == TreeCensusError::kOrphanExpression);
     const auto census = *failure.tree->census;
+    const auto rejected = Take<FunctionTreeFailure>(std::move(initial_flow));
+    Check(rejected.tree && rejected.tree->obligation == TreeObligation::kFlow);
+    Check(rejected.tree->census == census);
+    Check(rejected.tree->location.expression == census.expression);
     auto json = TreeFailureJson(*failure.tree);
     Check(ParseTreeFailure(json) == failure.tree);
     json["census"]["kind"] = 999;
