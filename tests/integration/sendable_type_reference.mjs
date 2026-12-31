@@ -256,23 +256,7 @@ export class Slots {
       }
       assert.deepEqual(outcomes[1], outcomes[0], label);
     }
-    const mixed = join(dir, `mixed-static-O${opt}.ts`);
-    const mixedAbc = join(dir, `mixed-static-O${opt}.abc`);
-    const rejected = join(dir, `mixed-static-O${opt}`);
-    writeFileSync(mixed, `declare namespace Model { type Stored = unknown; }
-export class Slots {
-  static value: Model.Stored | Slots;
-  constructor() { "use sendable"; }
-}
-`);
-    run(compiler, ['--module', '--merge-abc', '--extension=ts', `--opt-level=${opt}`,
-      '--record-name=mixed-static', `--output=${mixedAbc}`, mixed]);
-    run(structure, [mixedAbc, rejected, '--debug-artifacts', '--workers', '1']);
-    const mixedRecord = JSON.parse(readFileSync(join(rejected, 'manifest.json'), 'utf8')).records
-      .find(item => item.source_status !== 2);
-    // A combined GENERIC and TYPE_REF still requires its own spelling.
-    assert.equal(mixedRecord.source_status, 3, JSON.stringify(mixedRecord));
-    assert.equal(mixedRecord.source_sendable?.mask, 40, JSON.stringify(mixedRecord));
+    // The mixed static case is compiled and round-tripped by sendable_union_test.
   }
   const accessors = `
 "use shared";

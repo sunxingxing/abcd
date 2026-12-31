@@ -5738,6 +5738,17 @@ if(BUILD_TESTING)
     endif()
     add_executable(sendable_roundtrip_probe tests/unit/source/sendable_roundtrip_probe.cc)
     target_link_libraries(sendable_roundtrip_probe PRIVATE abcd_source abcd_json)
+    add_executable(sendable_union_test tests/integration/sendable_union_test.cc)
+    target_link_libraries(sendable_union_test PRIVATE cli_test_fixture abcd_json ZLIB::ZLIB)
+    add_dependencies(sendable_union_test abc_structure sendable_roundtrip_probe)
+    set(sendable_union_compiler)
+    if(EXISTS "${ABCD_SDK_COMPILER}")
+      set(sendable_union_compiler "${ABCD_SDK_COMPILER}")
+    endif()
+    add_abc_profiles(sendable_union sendable_union_test
+      $<TARGET_FILE:abc_structure> $<TARGET_FILE:sendable_roundtrip_probe>
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_type_reference/@ABC_PROFILE@chain.abc
+      ${sendable_union_compiler})
     add_executable(sendable_metadata_probe tests/unit/source/sendable_metadata_probe.cc)
     target_link_libraries(sendable_metadata_probe PRIVATE abcd_source abcd_json)
     add_executable(sendable_metadata_test tests/unit/source/sendable_metadata_test.cc tools/record_failure_json.cc)

@@ -12,13 +12,13 @@ bool PrimitiveSendableType(abc::SendableTypeMask type) {
       static_cast<unsigned>(abc::SendableFieldType::kGeneric);
   return type.bits && !(type.bits & unsupported);
 }
+// A qualified and an unqualified type can occur in the same union.
+// Each contributes its own storage bit, just like the primitive members.
 bool GenericSendableType(abc::SendableTypeMask type) {
-  return (type.bits & static_cast<unsigned>(abc::SendableFieldType::kGeneric)) &&
-      !(type.bits & static_cast<unsigned>(abc::SendableFieldType::kTypeReference));
+  return (type.bits & static_cast<unsigned>(abc::SendableFieldType::kGeneric)) != 0;
 }
 bool ReferenceSendableType(abc::SendableTypeMask type) {
-  return (type.bits & static_cast<unsigned>(abc::SendableFieldType::kTypeReference)) &&
-      !(type.bits & static_cast<unsigned>(abc::SendableFieldType::kGeneric));
+  return (type.bits & static_cast<unsigned>(abc::SendableFieldType::kTypeReference)) != 0;
 }
 std::optional<SendableFailure> VerifySendableClass(const ClassTree& tree,bool finished) {
   const auto kind=tree.creation.creation.kind;

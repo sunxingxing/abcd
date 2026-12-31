@@ -28,7 +28,12 @@ template<class T,class... V>T Take(std::variant<V...> v,std::source_location at=
 int main(int argc,char** argv) {
   const bool print_named_class = argc == 3 && std::string_view(argv[2]) == "--print-named-class";
   Check(argc == 2 || print_named_class);
-  for(unsigned mask=0;mask<256;++mask)Check(PrimitiveSendableType({static_cast<std::uint8_t>(mask)})==(mask && !(mask&40)));
+  for (unsigned mask = 0; mask < 256; ++mask) {
+    const abc::SendableTypeMask type{static_cast<std::uint8_t>(mask)};
+    Check(PrimitiveSendableType(type) == (mask != 0 && !(mask & 40)));
+    Check(GenericSendableType(type) == bool(mask & 32));
+    Check(ReferenceSendableType(type) == bool(mask & 8));
+  }
   auto file=Take<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(argv[1]));
   const auto hash=Take<corpus::FileFingerprint>(file->Fingerprint());
   const auto header=Take<abc::Header>(abc::ParseHeader(std::span(hash.prefix).first(hash.prefix_size),hash.size));
@@ -75,14 +80,15 @@ int main(int argc,char** argv) {
   Check(!VerifySendableClass(tree,false));
   const auto original=tree.sendable;
   auto forged=std::make_shared<analysis::IndexedSendableLiteral>(*original);
-  // A class type reference is spelled ESObject; GENERIC combined with one has
-  // no spelling.
+  // A valid union spelling cannot authenticate forged field metadata.
   forged->fields.fields.front().type.bits=8;tree.sendable=forged;
   Check(!VerifySendableClass(tree,false));
   tree.sendable=original;forged=std::make_shared<analysis::IndexedSendableLiteral>(*original);
   forged->fields.fields.front().type.bits=40;tree.sendable=forged;
-  Check(VerifySendableClass(tree,false)->kind==SendableError::kTypeSpelling);
+  Check(!VerifySendableClass(tree,false));
   Check(std::holds_alternative<CreatorClassFailure>(VerifyCreatorClasses(input,plan)));
+  forged->fields.fields.front().type.bits=0;
+  Check(VerifySendableClass(tree,false)->kind==SendableError::kTypeSpelling);
   tree.sendable=original;
   forged=std::make_shared<analysis::IndexedSendableLiteral>(*original);
   forged->field_names.front().text=u"constructor";tree.sendable=forged;
