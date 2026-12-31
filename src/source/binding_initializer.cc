@@ -15,6 +15,7 @@
 #include "declaration_retirement.h"
 #include "snapshot_projection.h"
 #include "original_flow.h"
+#include "super_store.h"
 #include "lexical_super.h"
 #include "expression_observation.h"
 #include "recovery_schedule.h"
@@ -2406,11 +2407,19 @@ class Initializers {
     // Scope and TDZ facts belong to the committed projection. Speculative
     // snapshot moves can cross a reference during analysis; output can only
     // use a super RHS whose effective evaluation is inert at that occurrence.
-    if (tree_.home_object != HomeObjectBinding::kNone) for (const auto& node : tree_.expressions) {
-      if (const auto* assignment = std::get_if<AssignmentExpr>(&node.expression);
-          assignment && assignment->lookup == analysis::PropertyLookup::kSuper)
-        RequireTree(plan_.evaluations[assignment->value.value] == ExpressionEvaluation::kInert,
-            TreeStructureError::kOwnership);
+    if (tree_.home_object != HomeObjectBinding::kNone) {
+      for (std::uint32_t i = 0; i < tree_.expressions.size(); ++i) {
+        const auto* store = std::get_if<AssignmentExpr>(&tree_.expressions[i].expression);
+        if (!store || store->lookup != analysis::PropertyLookup::kSuper) continue;
+        const auto rhs = store->value.value;
+        if (tree_.callable == CallableKind::kDerivedConstructor &&
+            std::holds_alternative<ThisExpr>(tree_.expressions[rhs].expression)) {
+          RequireTree(original_ && ProjectedSuperThisStore(tree_, ExprId{i}, *original_, plan_),
+              TreeStructureError::kOwnership);
+        } else {
+          RequireTree(plan_.evaluations[rhs] == ExpressionEvaluation::kInert, TreeStructureError::kOwnership);
+        }
+      }
     }
     for (std::size_t i = 0; i < tree_.children.size(); ++i) {
       plan_.child_counts[i + 1] = plan_.child_counts[i] + !plan_.omitted[tree_.children[i].value];

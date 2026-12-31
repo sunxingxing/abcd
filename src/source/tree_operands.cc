@@ -1096,9 +1096,10 @@ class OperandCheck {
           RequireMeaning(member != nullptr, Error::kOperator);
           Named(member->key, constants_.operations[i]);
           RequireMeaning(assigned.lookup == operation.lookup, Error::kOperator);
-          if (operation.lookup == analysis::PropertyLookup::kSuper)
-            CheckSuperStore(assigned.value, super_rhs);
           PropertyReceiver(operation.lookup, expression, member->base); InputAt(1, assigned.value);
+          if (operation.lookup == analysis::PropertyLookup::kSuper &&
+              !InitializedSuperThisStore(tree_, expression, original_))
+            CheckSuperStore(assigned.value, super_rhs);
         } else if constexpr (std::is_same_v<T, analysis::ValuePropertyRead>) {
           original_.operations[i].intrinsic_expression=expression;
           const auto& member = Node<MemberExpr>(expression);
