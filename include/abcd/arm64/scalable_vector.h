@@ -34,13 +34,14 @@ namespace detail {
 // The context checks SP (including the implementation choice for an
 // empty mask), forms the address and converts each memory element to or
 // from a scalar using target byte order. No inactive lane requests data.
-template <bool Store, class State>
+template <bool Store, bool SignExtend, class State>
 void TransferScalableVector(State& state, unsigned vector_bits, unsigned zt, unsigned pg,
                             unsigned element_bits, unsigned memory_bits, std::uint64_t base,
                             int multiplier, bool stack, bool big_endian) {
   const auto width = PredicateElementBits(element_bits);
   const auto bytes = PredicateElementBits(memory_bits);
-  if (width < bytes || multiplier < -8 || multiplier > 7)
+  static_assert(!Store || !SignExtend);
+  if (width < bytes || (SignExtend && width == bytes) || multiplier < -8 || multiplier > 7)
     throw std::invalid_argument("invalid SVE contiguous transfer");
   ScalablePredicateBytes(vector_bits);
   const auto mask = ScalablePredicate::FromBytes(vector_bits, state.read_sve_predicate(pg, vector_bits));
@@ -72,27 +73,31 @@ void TransferScalableVector(State& state, unsigned vector_bits, unsigned zt, uns
       const std::uint64_t value = state.load_sve_element(access, step->offset);
       for (unsigned j = 0; j < bytes; ++j)
         data[i * width + j] = static_cast<std::uint8_t>(value >> (8 * j));
+      if constexpr (SignExtend) {
+        if (data[i * width + bytes - 1] & 0x80)
+          std::fill_n(data.begin() + i * width + bytes, width - bytes, std::uint8_t{0xff});
+      }
     }
   }
-  // Inactive lanes and the high bytes of widening loads remain zero.
+  // Inactive lanes remain zero even for signed loads.
   if constexpr (!Store)
     state.write_sve_vector(zt, std::span<const std::uint8_t>(data.data(), vector_bits / 8));
 }
 }  // namespace detail
 
-template <class State>
+template <bool SignExtend = false, class State>
 void LoadScalableVector(State& state, unsigned vector_bits, unsigned zt, unsigned pg,
                         unsigned element_bits, unsigned memory_bits, std::uint64_t base,
                         int multiplier, bool stack, bool big_endian) {
-  detail::TransferScalableVector<false>(state, vector_bits, zt, pg, element_bits, memory_bits,
-                                        base, multiplier, stack, big_endian);
+  detail::TransferScalableVector<false, SignExtend>(state, vector_bits, zt, pg, element_bits,
+                                                  memory_bits, base, multiplier, stack, big_endian);
 }
 
 template <class State>
 void StoreScalableVector(State& state, unsigned vector_bits, unsigned zt, unsigned pg,
                          unsigned element_bits, unsigned memory_bits, std::uint64_t base,
                          int multiplier, bool stack, bool big_endian) {
-  detail::TransferScalableVector<true>(state, vector_bits, zt, pg, element_bits, memory_bits,
-                                       base, multiplier, stack, big_endian);
+  detail::TransferScalableVector<true, false>(state, vector_bits, zt, pg, element_bits,
+                                             memory_bits, base, multiplier, stack, big_endian);
 }
 }  // namespace abcd::arm64

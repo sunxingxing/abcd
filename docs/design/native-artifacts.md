@@ -4,7 +4,9 @@
 
 ### 可伸缩向量扩展（SVE）的单寄存器传送
 
-以 Arm 指令定义 [LD1B](https://www.scs.stanford.edu/~zyedidia/arm64/ld1b_z_p_bi.html)、[ST1B](https://www.scs.stanford.edu/~zyedidia/arm64/st1b_z_p_bi.html) 和 [DUP](https://www.scs.stanford.edu/~zyedidia/arm64/dup_z_r.html) 为依据。仅在目标启用 SVE 时解码标量寄存器广播和标量基址加立即数的 LD1、ST1。内存元素与向量元素均支持 8、16、32、64 位，内存宽度不能超过向量元素宽度。加载零扩展，存储取低位。有符号扩展、首故障和多寄存器形式不套用该规则。
+有符号扩宽加载 [LD1SB](https://www.scs.stanford.edu/~zyedidia/arm64/ld1sb_z_p_bi.html)、[LD1SH](https://www.scs.stanford.edu/~zyedidia/arm64/ld1sh_z_p_bi.html)、[LD1SW](https://www.scs.stanford.edu/~zyedidia/arm64/ld1sw_z_p_bi.html) 复用下述单寄存器传送契约。加载编码中，dtype 高两位大于低两位时，两组位各自取反给出内存与目标元素的宽度编码。前端在原生访存操作保留 `memory.sign`。后端只对激活元素按内存宽度执行符号扩展，位移、步长与潜在访问范围继续取内存宽度。存储不接受该解释。
+
+以 Arm 指令定义 [LD1B](https://www.scs.stanford.edu/~zyedidia/arm64/ld1b_z_p_bi.html)、[ST1B](https://www.scs.stanford.edu/~zyedidia/arm64/st1b_z_p_bi.html) 和 [DUP](https://www.scs.stanford.edu/~zyedidia/arm64/dup_z_r.html) 为依据。仅在目标启用 SVE 时解码标量寄存器广播和标量基址加立即数的 LD1、ST1。内存元素与向量元素均支持 8、16、32、64 位，内存宽度不能超过向量元素宽度。普通加载零扩展，存储取低位。首故障、无故障和多寄存器形式不套用该规则。
 
 每条指令先通过 `sve_vector_bits()` 获取当次向量长度。立即数为有符号四位数，以元素数乘内存元素字节数为单位。每个元素取对应首字节的谓词位。未激活元素不访问内存，加载结果对应位置清零。静态地址包络仅用于排除重叠，栈基址仍需独立证明。运行时按元素线性处理，额外暂存最多一个架构上限长度的数据向量和谓词。
 

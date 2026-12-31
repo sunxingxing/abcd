@@ -5227,7 +5227,8 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.ScalableVectorMemory()) {
-      const string action = o.ReadsMemory() ? "LoadScalableVector" : "StoreScalableVector";
+      const string action = o.WritesMemory() ? "StoreScalableVector"
+                          : o.memory.sign ? "LoadScalableVector<true>" : "LoadScalableVector";
       const auto base = o.memory.stack ? string("s.sp")
                        : plan.stateful.Reads(i, o.left) ? EntryValue(plan, o.left, 64) : Reg(o.left, 64);
       emit("  {\n    const auto vector_bits = s.sve_vector_bits();\n"

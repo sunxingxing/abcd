@@ -15,6 +15,7 @@ struct Probe {
   Kind kind;
   int scale;
   unsigned shift;
+  bool sign = false;
 };
 
 std::vector<Probe> Probes() {
@@ -33,6 +34,12 @@ std::vector<Probe> Probes() {
           probes.push_back({"transfer" + to_string(probes.size()),
                             op + " {z6" + suffix + "},p3" + (store ? "," : "/z,") + address,
                             word, store ? Kind::Store : Kind::Load, scale, lane - memory});
+          if (!store && memory < lane) {
+            const auto signed_op = string("ld1s") + "bhw"[memory];
+            probes.push_back({"transfer" + to_string(probes.size()),
+                              signed_op + " {z6" + suffix + "},p3/z," + address,
+                              word ^ 0x01e00000u, Kind::Load, scale, lane - memory, true});
+          }
         }
       }
     }
@@ -148,6 +155,9 @@ struct RegisterState {
   try {LoadScalableVector(s,vl,6,3,32,16,0,0,false,false);std::abort();}
   catch(unsigned at){if(at!=2||s.writes||s.z!=old)std::abort();}
   s.accesses=0;
+  try {LoadScalableVector<true>(s,vl,6,3,32,16,0,0,false,false);std::abort();}
+  catch(unsigned at){if(at!=2||s.writes||s.z!=old)std::abort();}
+  s.accesses=0;
   s.mask[0]=0x05;
   s.data.fill(0);
   try {StoreScalableVector(s,vl,6,3,8,8,0,0,false,false);std::abort();}
@@ -168,11 +178,18 @@ void CheckEffects() {
   Require(decoder.has_value(), "missing SVE decoder");
   for (const auto& p : Probes()) {
     const auto decoded = (*decoder)(p.word, 0);
+    Require(std::holds_alternative<native::Operation>(decoded), p.instruction);
+    if (p.sign) {
+      // The same dtype in the store space cannot be a signed ST1.
+      const auto adjacent = (*decoder)(p.word | 0x40004000u, 0);
+      const auto* other = std::get_if<native::Operation>(&adjacent);
+      Require(!other || !other->ScalableVectorMemory(), p.instruction);
+    }
     const auto& op = std::get<native::Operation>(decoded);
     const auto effect = native::ProjectEffects(op);
     const bool load = p.kind == Kind::Load, store = p.kind == Kind::Store;
     Require(op.HasFixedDataResult() == !store && !op.GeneralData() &&
-            op.ReadsMemory() == load && op.WritesMemory() == store &&
+            op.ReadsMemory() == load && op.WritesMemory() == store && op.memory.sign == p.sign &&
             effect.Normal().reads_execution_state, p.instruction);
     if (!load && !store) continue;
     for (const auto& phase : {effect.Normal(), effect.BeforeAbrupt()}) {
@@ -196,15 +213,16 @@ void CheckBoundaries(const Target& target) {
                      Function("stack_load", "ld1h {z4.s},p1/z,[sp]\nret") +
                      Function("stack_dup", "dup z5.s,wsp\nret") +
                      Function("reload", "str d8,[sp,#-16]!\ndup z8.b,w3\nldr d8,[sp],#16\nret") +
-                     Function("signed_load", "ld1sb {z0.s},p1/z,[x1]\nret") +
+                     Function("nonfaulting", "ldnf1sb {z0.s},p1/z,[x1]\nret") +
                      Function("first_fault", "ldff1b {z0.b},p0/z,[x1]\nret") +
-                     Function("distinct_banks", "dup z0.h,w0\nadd x0,x0,#1\nret"), target.big);
+                     Function("distinct_banks", "dup z0.h,w0\nadd x0,x0,#1\nret") +
+                     Function("signed_load", "ld1sb {z0.s},p1/z,[x1]\nret"), target.big);
   const auto directory = "bounds-" + target.order;
   const auto rows = Export(target.tools, "bounds.o", directory, 3, true);
-  Require(rows.size() == 9, rows.dump());
+  Require(rows.size() == 10, rows.dump());
   for (unsigned i : {0, 1})
     Require(rows[i].value("refused", "") == "preserved_register_modified", rows[i].dump());
-  for (unsigned i : {2, 4, 5, 8}) Require(rows[i].contains("source"), rows[i].dump());
+  for (unsigned i : {2, 4, 5, 8, 9}) Require(rows[i].contains("source"), rows[i].dump());
   Require(rows[3].value("refused", "") == "unproven_dynamic_stack_access", rows[3].dump());
   for (unsigned i : {6, 7})
     Require(rows[i].value("refused", "") == "unknown_encoding", rows[i].dump());

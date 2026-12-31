@@ -1237,18 +1237,23 @@ native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
   }
   // SVE LD1/ST1 (scalar plus immediate, one Z register). For zero
   // extension and truncation the memory width never exceeds the lane.
-  // The other dtype values include signed loads and different operations.
+  // Signed widening loads complement both width fields. Store encodings
+  // in that part of dtype space are not truncating ST1 operations.
   constexpr unsigned contiguous_mask = 0xfe10e000;
   constexpr unsigned load_vector = 0xa400a000, store_vector = 0xe400e000;
   if (const auto form = w & contiguous_mask; form == load_vector || form == store_vector) {
-    const unsigned memory = (w >> 23) & 3, lane = (w >> 21) & 3;
-    if (memory > lane) return fail("unknown_encoding");
+    const unsigned msize = (w >> 23) & 3, esize = (w >> 21) & 3;
+    const bool sign = msize > esize;
+    if (sign && form == store_vector) return fail("unknown_encoding");
+    const unsigned memory = sign ? 3 - msize : msize;
+    const unsigned lane = sign ? 3 - esize : esize;
     if (!features.scalable_vectors) return native::Failure::Disabled(pc, "requires_sve");
     Operation op{form == load_vector ? Op::kLoadScalableVector : Op::kStoreScalableVector,
                  0, w & 31, (w >> 5) & 31, (w >> 10) & 7};
     op.data_view = native::RegisterView::kScalableVector;
     op.element_bits = 8u << lane;
     op.memory.bits = 8u << memory;
+    op.memory.sign = sign;
     op.memory.stack = op.left == kRegisters.zero;
     op.memory.mode = native::AddressMode::kRuntimeScaled;
     op.displacement = SignedField((w >> 16) & 15, 4);
