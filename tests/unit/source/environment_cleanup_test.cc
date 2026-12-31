@@ -517,6 +517,40 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
   auto body = test::Body(bytes); body.tries = std::move(tries); body.handlers = std::move(handlers); return body;
 }
 
+void CheckComputedPrivateWindow() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr auto convert = static_cast<std::uint16_t>(Op::kCALLRUNTIME_TOPROPERTYKEY_PREF_NONE);
+  constexpr auto install = static_cast<std::uint16_t>(Op::kCALLRUNTIME_CREATEPRIVATEPROPERTY_PREF_IMM16_ID16);
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1,0,{}));
+  enum class Change { kNone, kMarker, kOverwrite, kSkipStore };
+  for (const auto change : {Change::kNone, Change::kMarker, Change::kOverwrite, Change::kSkipStore}) {
+    std::vector<std::uint8_t> bytes{
+        byte(Op::kNEWLEXENV_IMM8), 1, byte(change == Change::kMarker ? Op::kLDHOLE : Op::kLDTRUE),
+        byte(Op::kSTLEXVAR_IMM4_IMM4), 0, byte(Op::kNEWLEXENV_IMM8), 2,
+        byte(Op::kLDLEXVAR_IMM4_IMM4), 1, static_cast<std::uint8_t>(convert),
+        static_cast<std::uint8_t>(convert >> 8)};
+    if (change == Change::kSkipStore) bytes.insert(bytes.end(), {byte(Op::kJEQZ_IMM8), 4});
+    bytes.insert(bytes.end(), {byte(Op::kSTLEXVAR_IMM4_IMM4), 0});
+    if (change == Change::kOverwrite)
+      bytes.insert(bytes.end(), {byte(Op::kLDHOLE), byte(Op::kSTLEXVAR_IMM4_IMM4), 0});
+    bytes.insert(bytes.end(), {byte(Op::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8), 0, 1, 0, 2, 0, 0, 0, 0});
+    const abc::CodeOffset pc{static_cast<std::uint32_t>(bytes.size())};
+    bytes.insert(bytes.end(), {static_cast<std::uint8_t>(install), static_cast<std::uint8_t>(install >> 8),
+        1, 0, 0, 0, byte(Op::kPOPLEXENV), byte(Op::kPOPLEXENV), byte(Op::kRETURNUNDEFINED)});
+    const auto proof = std::get<EnvironmentCleanup>(
+        EnvironmentCleanup::Build(test::Body(bytes), abc::ProfileId::kDynamic1206, frame));
+    const auto* site = proof.PrivateNamesAt(pc);
+    test::Check(site != nullptr);
+    const auto window = analysis::ProvePrivateNameWindow(site->creation, {}, site->allocation, site->direct_domains);
+    if (change == Change::kNone)
+      test::Check(std::get<analysis::PrivateNameWindow>(window).first.value == 1);
+    else
+      test::Check(std::get<analysis::PrivateNameWindowError>(window) ==
+          analysis::PrivateNameWindowError::kUnprovedFirstHole);
+  }
+}
+
 void CheckPrivateEntryLifetime() {
   using Op = abc::Opcode;
   using analysis::PrivateNameWindow;
@@ -592,6 +626,7 @@ int main(int argc, char** argv) {
   if (argc == 1) {
     CheckPrivateInitializerTargets();
     CheckPrivateEntryLifetime();
+    CheckComputedPrivateWindow();
   }
   if (argc == 3 || argc == 4) {
     auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(argv[1]));
