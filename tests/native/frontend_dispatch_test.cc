@@ -5913,10 +5913,10 @@ int main() {
   Require(field.find("s.load_le<32>(x6_minus_8_read1 + 4ull") != string::npos &&
           field.find("s.store_le<32>(x6_minus_8_read4 + 4ull") != string::npos, field);
   const auto field_target = read_view("field_target");
-  const auto field_capture = field_target.find("target_from_load_0_at_4 = x8_plus_16_read1;");
+  const auto field_target_capture = field_target.find("target_from_load_0_at_4 = x8_plus_16_read1;");
   const auto field_invoke = field_target.find("normal_return_of(target_from_load_0_at_4,");
   const auto read_target = field_target.find("s.load_le<64>(");
-  Require(read_target < field_capture && field_capture < field_invoke && field_invoke != string::npos &&
+  Require(read_target < field_target_capture && field_target_capture < field_invoke && field_invoke != string::npos &&
           field_target.find("s.load_le<64>(", read_target + 1) == string::npos, field_target);
   for (auto name : {"field_kill", "field_join"}) {
     const auto view = read_view(name);

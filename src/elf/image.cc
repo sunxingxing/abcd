@@ -116,6 +116,7 @@ struct Segment {
   U64 file, filesz, memsz;
   U32 flags;
 };
+struct DirectoryError { Error original; };
 struct Symbol {
   U32 section;
   U64 offset, size;
@@ -125,6 +126,7 @@ struct Symbol {
   bool conflict = false;
   std::vector<std::string_view> aliases{};
   std::vector<artifact::VersionedSymbol> versions{};
+  bool framed = false;
 };
 struct Parser {
   Reader r;
@@ -1093,7 +1095,7 @@ struct Parser {
     return features;
   }
 
-  void Headers() {
+  void Headers(bool loader_only) {
     Require(r.Get(20, 4) == 1 && r.Get(52, 2) == 64, "header_version_or_size");
     Require(r.Get(18, 2) == 183, "unsupported_machine");
     Require(Relative() || out.kind == Kind::kExecutable ||
@@ -1101,7 +1103,10 @@ struct Parser {
             "unsupported_type");
     const auto ph = r.Get(32, 8), sh = r.Get(40, 8);
     auto np = r.Get(56, 2), ns = r.Get(60, 2), names = r.Get(62, 2);
-    if (sh) {
+    if (loader_only) {
+      Require(out.kind == Kind::kShared && np && np != 0xffff, "program_table");
+      ns = names = 0;
+    } else if (sh) {
       Require(sh >= 64 && sh % 8 == 0 && r.Get(58, 2) == 64, "section_table");
       r.Range(sh, 64);
       // A read-only loader index can occupy the reserved slot only if
@@ -1178,12 +1183,13 @@ struct Parser {
       if (s.type != 8 && s.type != 0) r.Range(s.file, s.size);
       if (s.type == 2 || s.type == 11) {
         // sh_info ends the local symbol prefix, which may span the whole table.
-        Require(s.stride == 24 && s.size % 24 == 0 &&
-                    s.info <= s.size / 24 && s.link < ns,
-                "symbol_table");
+        const bool valid = s.stride == 24 && s.size % 24 == 0 &&
+                           s.info <= s.size / 24 && s.link < ns;
+        if (!valid && s.type == 2) throw DirectoryError{{"symbol_table"}};
+        Require(valid, "symbol_table");
       }
     }
-    Require(!names || sections[names].type == 3, "section_name_table");
+    if (names && sections[names].type != 3) throw DirectoryError{{"section_name_table"}};
     if (!names || Relative()) return;
     const auto& strings = sections[names];
     constexpr char name[] = ".eh_frame";
@@ -1268,6 +1274,9 @@ struct Parser {
           ++module.detached_objects;
           continue;
         }
+        if (index >= sections.size() && dynamic && !(info & 15) &&
+            !r.Get(p + 8, 8) && !r.Get(p + 16, 8))
+          throw DirectoryError{{"symbol_section"}};
         Require(index < sections.size(), "symbol_section");
         if (!(sections[index].flags & 4)) {
           const auto& section = sections[index];
@@ -1356,8 +1365,8 @@ struct Parser {
         Require((info >> 32) < symbols.size / 24, "relocation_symbol");
         const auto type = static_cast<U32>(info);
         if (type == 0 || type == 256) continue;
-        if (symbols.type == 11)
-          Require(!detached_symbols.contains(info >> 32), "symbol_section");
+        if (symbols.type == 11 && detached_symbols.contains(info >> 32))
+          throw DirectoryError{{"symbol_section"}};
         const auto at = r.Get(s.file + off, 8);
         if (Relative()) {
           Require(s.info && at < sections[s.info].size, "relocation_target");
@@ -1728,6 +1737,7 @@ struct Parser {
         position->second = added ? cleanup(range) : artifact::ExceptionTable{};
       }
       auto& symbol = definitions[key];
+      symbol.framed = true;
       if (symbol.size) {
         if (symbol.size != span) symbol.conflict = true;
       } else {
@@ -1824,7 +1834,7 @@ struct Parser {
       out.image.entry_windows.push_back({out.image.functions.size(), bytes});
   }
 
-  void Functions(bool stable) {
+  void Functions(bool stable, bool require_frame) {
     U32 previous_section = 0;
     U64 previous_end = 0, exception_end = 0;
     for (auto it = definitions.begin(); it != definitions.end(); ++it) {
@@ -1870,6 +1880,10 @@ struct Parser {
         if (stable && !Relative() && sec && exception_end <= sym.offset)
           ObserveEntry(sym, *sec, start, crosses_next ? next->second.offset - sym.offset : sym.size);
         refuse("overlapping_functions");
+        continue;
+      }
+      if (require_frame && !sym.framed) {
+        refuse("unverified_function_range");
         continue;
       }
       if (UsesVariantPcs(sym.section, start)) {
@@ -2013,7 +2027,7 @@ bool Matches(artifact::Bytes bytes) {
                     bytes.begin() + std::min<std::size_t>(4, bytes.size()),
                     magic);
 }
-std::variant<Object, Error> Parse(artifact::Bytes bytes) {
+static std::variant<Object, Error> ParseImage(artifact::Bytes bytes, const Error* directory) {
   if (!Matches(bytes) || bytes.size() < 64) return Error{"truncated_elf"};
   if (bytes[4] != 2 || bytes[6] != 1 || (bytes[5] != 1 && bytes[5] != 2))
     return Error{"unsupported_ident"};
@@ -2034,7 +2048,8 @@ std::variant<Object, Error> Parse(artifact::Bytes bytes) {
       {},
       false};
   try {
-    parser.Headers();
+    parser.Headers(directory != nullptr);
+    if (directory && (!parser.dynamic_header || !parser.frame_header)) return *directory;
     parser.Symbols();
     parser.Relocations();
     const bool require_loader_tables = parser.procedure_relocations || parser.data_relocations;
@@ -2045,13 +2060,18 @@ std::variant<Object, Error> Parse(artifact::Bytes bytes) {
     if (require_loader_tables)
       Require(code_stable && !parser.procedure_relocations && !parser.data_relocations,
               "relocation_target");
-    const bool stable = code_stable && !parser.linkage_conflict;
+    if (directory && (!code_stable || !parser.out.module || parser.linkage_conflict))
+      return *directory;
+    const bool stable = code_stable && !parser.linkage_conflict && !directory;
     if (code_stable) parser.FrameRanges();
     std::erase_if(parser.definitions,
                   [](const auto& item) { return !item.second.size; });
     Require(stable || !parser.sections.empty() || !parser.definitions.empty(),
             "dynamic_binding_unverified");
-    parser.Functions(code_stable);
+    parser.Functions(code_stable, directory != nullptr);
+    if (directory && std::ranges::none_of(parser.out.image.functions,
+          [](const auto& fn) { return !fn.code.empty() && fn.refusal.empty(); }))
+      return *directory;
     if (code_stable && !stable) {
       auto& image = parser.out.image;
       image.entry_windows.clear();
@@ -2066,7 +2086,8 @@ std::variant<Object, Error> Parse(artifact::Bytes bytes) {
         rejected.aliases = std::move(body.aliases);
         rejected.versioned_symbols = std::move(body.versioned_symbols);
         rejected.preemptible = body.preemptible;
-        rejected.refusal = body.refusal.empty() ? "dynamic_binding_unverified" : body.refusal;
+        rejected.refusal = body.refusal.empty()
+            ? (directory ? directory->reason : "dynamic_binding_unverified") : body.refusal;
       }
     }
     // Equal aliases share one extent. Any other overlap invalidates all
@@ -2100,6 +2121,17 @@ std::variant<Object, Error> Parse(artifact::Bytes bytes) {
     return std::move(parser.out);
   } catch (const Error& error) {
     return error;
+  }
+}
+std::variant<Object, Error> Parse(artifact::Bytes bytes) {
+  try {
+    return ParseImage(bytes, nullptr);
+  } catch (const DirectoryError& failure) {
+    // Discard every section-derived fact before consulting the loader.
+    // This pass has no section directory, so it cannot request another retry.
+    auto reading = ParseImage(bytes, &failure.original);
+    if (std::holds_alternative<Error>(reading)) return failure.original;
+    return reading;
   }
 }
 }  // namespace abcd::elf
