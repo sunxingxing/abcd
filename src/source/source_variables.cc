@@ -58,7 +58,7 @@ bool PrivateGeneratorSetup(const FunctionTree& tree, const OriginalFlow& origina
     if (op.life != analysis::ValueLife::kLive) continue;
     const auto& origin = original.origins[op.origin.value];
     if (origin.original.value_or(origin.pc) >= *tree.generator_invocation_end) continue;
-    if (local[i] || GeneratorFormalBinding(op)) continue;
+    if (local[i] || GeneratorEntryBinding(tree, op)) continue;
     if (op.normal == analysis::LanguageEffect::kNone && op.before_throw == analysis::LanguageEffect::kNone &&
         op.exceptional == analysis::ExceptionalCompletion::kImpossible) continue;
     const auto& ref = original.cells->references[i];

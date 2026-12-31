@@ -161,8 +161,10 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
         if (!method_id) { valid = false; break; }
         const auto& method = graph.ops[method_id->value];
         const auto* creation = std::get_if<ValueFunctionCreation>(&method.operation);
+        // A setter with a default still takes one formal but has length zero.
+        // The creation context checks the frame and the ABI proves the default.
         if (!creation || creation->kind != CreationKind::kMethod || creation->home_object != HomeObjectInput::kAccumulator ||
-            (accessor && creation->length != n) || method.use_count != 1 ||
+            (accessor && creation->length > n) || method.use_count != 1 ||
             producer(input(*method_id, 0, OperandRole::kHomeObject, ReadPurpose::kProtocol)) != producer(base)) { valid = false; break; }
         require(method.result.has_value());
         // The function object must be consumed exactly once by this definition,

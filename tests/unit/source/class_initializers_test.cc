@@ -697,7 +697,7 @@ std::uint64_t ComputedKeys(KeyCase change, unsigned classes = 1) {
   }
   return projection.owners.size();
 }
-void MixedMembers() {
+void MixedMembers(std::optional<std::uint8_t> setter_length = {}) {
   std::vector<std::uint8_t> bytes;
   const auto op = [&](abc::Opcode code) { bytes.push_back(static_cast<std::uint8_t>(code)); };
   const auto word = [&](std::uint16_t n) { bytes.push_back(n); bytes.push_back(n >> 8); };
@@ -713,8 +713,9 @@ void MixedMembers() {
     save(1);
     op(abc::Opcode::kLDA_STR_ID16); word(15); save(2);
     load(1); op(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8);
-    bytes.push_back(0); word(11); bytes.push_back(0); save(3);
-    op(abc::Opcode::kLDUNDEFINED); save(4);
+    bytes.push_back(0); word(11); bytes.push_back(setter_length.value_or(0));
+    save(setter_length ? 4 : 3);
+    op(abc::Opcode::kLDUNDEFINED); save(setter_length ? 3 : 4);
     op(abc::Opcode::kLDFALSE); op(abc::Opcode::kDEFINEGETTERSETTERBYVALUE_V8_V8_V8_V8);
     bytes.insert(bytes.end(), {1, 2, 3, 4});
   }
@@ -727,8 +728,15 @@ void MixedMembers() {
   test::Check(!std::holds_alternative<ValueSimplifyError>(SimplifyValues(graph, graph.revision)));
   const auto classes = std::get<MemberDefinitionSites>(FindMemberDefinitions(graph, DefinitionReceiver::kClass));
   const auto objects = std::get<MemberDefinitionSites>(FindMemberDefinitions(graph, DefinitionReceiver::kObject));
+  if (setter_length && *setter_length > 1) {
+    test::Check(classes.sites.empty() && objects.sites.empty());
+    return;
+  }
+  const auto member_kind = setter_length ? abc::ClassMethodKind::kSetter : abc::ClassMethodKind::kGetter;
   test::Check(classes.sites.size() == 1 && objects.sites.size() == 1);
-  const std::array functions{FunctionBinding{*objects.sites.front().Method(abc::ClassMethodKind::kGetter), {1}}};
+  test::Check(classes.sites.front().Method(member_kind).has_value());
+  test::Check(objects.sites.front().Method(member_kind).has_value());
+  const std::array functions{FunctionBinding{*objects.sites.front().Method(member_kind), {1}}};
   const auto evaluated = BuildEvaluationPlan(graph, IncomingCells::kReject, functions, {}, {}, {},
       ClosureWrites::kUnknown, classes.sites, {}, {}, nullptr, {}, {}, nullptr, {}, objects.sites);
   test::Check(std::holds_alternative<EvaluationPlan>(evaluated));
@@ -1490,6 +1498,10 @@ int main(int argc, char** argv) {
   }
   if (argc == 2 && std::string_view(argv[1]) == "--object-definitions") {
     MixedMembers();
+    // Setters may have one defaulted parameter, but never two formals.
+    MixedMembers(0);
+    MixedMembers(1);
+    MixedMembers(2);
     ObjectFieldSelections(1, ObjectFieldFlow::kDirect);
     ObjectFieldSelections(1, ObjectFieldFlow::kExtraEffect);
     ObjectFieldSelections(1, ObjectFieldFlow::kEarlyEscape);

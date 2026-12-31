@@ -2389,7 +2389,8 @@ class TreePrinter {
   }
   void AccessorPrefix(abc::ClassMethodKind kind) {
     if (const auto arity = ClassAccessorArity(kind)) {
-      if (Tree().callable != CallableKind::kMethod || Tree().parameters.size() != *arity)
+      if (Tree().callable != CallableKind::kMethod || Tree().parameters.size() != *arity ||
+          (*arity && Tree().parameters.front().rest))
         throw Error::kUnsupportedContext;
       Append(kind == abc::ClassMethodKind::kGetter ? "get " : "set ");
     }

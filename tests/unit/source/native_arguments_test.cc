@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/native_arguments.h"
+#include "../../../src/source/generator_invocation_syntax.h"
 #include "../../../src/source/cell_plan.h"
 #include <cstdlib>
 #include <iostream>
@@ -18,6 +19,54 @@ ValueProgram Make(std::uint32_t count) {
  return g;
 }
 bool Proves(const ValueProgram& g){return std::holds_alternative<NativeArgumentsProof>(ProveNativeArguments(g,CallableKind::kFunction));}
+void CheckGeneratorEntry(FunctionTree tree) {
+  tree.callable = CallableKind::kGenerator;
+  tree.generator_invocation_end = abc::CodeOffset{1};
+  OriginalFlow flow{};
+  flow.origins.push_back({});
+  auto& op = flow.operations.emplace_back();
+  op.life = ValueLife::kLive;
+  op.intrinsic_expression = ExprId{0};
+  op.normal = op.before_throw = LanguageEffect::kArgumentsRead | LanguageEffect::kAllocation;
+  op.exceptional = ExceptionalCompletion::kMayThrow;
+  const auto events = [&] {
+    unsigned count = 0;
+    VisitGeneratorEvents(tree, flow, [&](bool, bool effect, const auto&) {
+      Check(effect);
+      ++count;
+    });
+    return count;
+  };
+  Check(events() == 0);
+  flow.origins[0].pc = abc::CodeOffset{1};
+  Check(events() == 1);
+  flow.origins[0].pc = abc::CodeOffset{0};
+  auto& snapshot = std::get<ArgumentSnapshotExpr>(tree.expressions[0].expression);
+  snapshot.form = ArgumentSnapshotForm::kExactFactory;
+  Check(events() == 1);
+  snapshot.form = ArgumentSnapshotForm::kNativeEntry;
+  snapshot.owner.value = tree.owner.value + 1;
+  Check(events() == 1);
+  snapshot.owner = tree.owner;
+  tree.strictness = Strictness::kSloppy;
+  Check(events() == 1);
+  tree.strictness = Strictness::kStrict;
+  op.control.emplace();
+  Check(events() == 1);
+  op.control.reset();
+  op.statement_kind = OriginalStatementKind::kReturn;
+  Check(events() == 1);
+  op.statement_kind.reset();
+  op.exceptional = ExceptionalCompletion::kAlwaysThrow;
+  Check(events() == 1);
+  op.exceptional = ExceptionalCompletion::kMayThrow;
+  op.normal = op.normal | LanguageEffect::kUserCode;
+  Check(events() == 1);
+  op.normal = op.before_throw;
+  Check(events() == 0);
+  op.intrinsic_expression = ExprId{1};
+  Check(events() == 1);
+}
 void CheckPrivatePrefix() {
  const auto environment=LanguageEffect::kEnvironmentRead;
  const auto store=environment|LanguageEffect::kLexicalWrite;
@@ -74,6 +123,7 @@ int main(){
   tree.expressions={{{ArgumentSnapshotExpr{tree.owner,{0,0},ArgumentSnapshotForm::kNativeEntry}},{0}}};
   tree.statements={{{BlockStmt{{1},0,1}},{0}},{{ReturnStmt{ExprId{0}}},{0}}};tree.children={{1}};
   Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
+  CheckGeneratorEntry(tree);
   auto wrong=tree;wrong.strictness=Strictness::kSloppy;Check(std::holds_alternative<TreeStructureError>(VerifyTreeStructure(wrong)));
   wrong=tree;wrong.callable=CallableKind::kArrow;Check(std::holds_alternative<TreeStructureError>(VerifyTreeStructure(wrong)));
   wrong=tree;wrong.identity.contract=SourceContract::kLanguageSourceV5;Check(std::holds_alternative<TreeStructureError>(VerifyTreeStructure(wrong)));

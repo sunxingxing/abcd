@@ -10,11 +10,23 @@ namespace abcd::source {
 
 using GeneratorSyntaxOwner = std::variant<ExprId, StmtId, PropertyId>;
 
-// Operand verification assigned this operation to a native formal. Its
-// expression may be a later use in the body, never an eager statement.
-inline bool GeneratorFormalBinding(const OriginalOperation& op) {
-  return op.completion == OriginalCompletionBoundary::kInvocationBinding &&
-      op.evidence.Read().invocation_parameter.has_value();
+// Operand verification has matched these operations to native entry bindings.
+// A strict generator creates its unmapped arguments object at invocation,
+// even when the first source reference is in the resumed body. An exact
+// factory call still needs an explicit invocation site.
+inline bool GeneratorEntryBinding(const FunctionTree& tree, const OriginalOperation& op) {
+  if (op.completion == OriginalCompletionBoundary::kInvocationBinding &&
+      op.evidence.Read().invocation_parameter) return true;
+  if (!op.intrinsic_expression || op.intrinsic_expression->value >= tree.expressions.size() ||
+      op.control || op.statement_kind || op.evidence.Read().intrinsic_property || !IsGeneratorCallable(tree.callable) ||
+      tree.strictness != Strictness::kStrict || !NativeArguments(tree.identity.contract)) return false;
+  const auto* snapshot = std::get_if<ArgumentSnapshotExpr>(
+      &tree.expressions[op.intrinsic_expression->value].expression);
+  if (!snapshot || snapshot->form != ArgumentSnapshotForm::kNativeEntry || snapshot->owner != tree.owner)
+    return false;
+  constexpr auto effects = analysis::LanguageEffect::kAllocation | analysis::LanguageEffect::kArgumentsRead;
+  return op.normal == effects && op.before_throw == effects &&
+      op.exceptional == analysis::ExceptionalCompletion::kMayThrow;
 }
 
 // Use the checked source owner of each original effect or control event.
@@ -30,7 +42,7 @@ void VisitGeneratorEvents(const FunctionTree& tree, const OriginalFlow& original
     if (!effect && !op.control && !op.statement_kind) continue;
     const auto& origin = original.origins[op.origin.value];
     const bool invocation = origin.original.value_or(origin.pc) < *tree.generator_invocation_end;
-    if (invocation && GeneratorFormalBinding(op)) continue;
+    if (invocation && GeneratorEntryBinding(tree, op)) continue;
     std::optional<GeneratorSyntaxOwner> node;
     if (op.evidence.Read().intrinsic_property) node = *op.evidence.Read().intrinsic_property;
     else if (op.intrinsic_expression) node = *op.intrinsic_expression;
