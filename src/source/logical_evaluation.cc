@@ -295,6 +295,7 @@ struct SelectionIndex {
   std::pmr::vector<std::uint8_t> scoped_continuations{&arena}, construction_consumers{&arena};
   std::pmr::vector<std::optional<UseId>> object_consumers{&arena};
   std::pmr::vector<std::optional<OpId>> object_roots{&arena}, logical_object_consumers{&arena};
+  std::pmr::vector<std::uint8_t> descriptor_roots{&arena};
   std::pmr::vector<ObjectRange> groups{&arena};
   std::pmr::vector<OpId> group_objects{&arena}, group_fields{&arena};
   std::pmr::vector<std::uint8_t> array_allocations{&arena};
@@ -587,6 +588,12 @@ void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
   }
   index.object_consumers.resize(graph.ops.size()); index.object_roots.resize(graph.ops.size());
   index.groups.resize(graph.ops.size());
+  // Before the group cursors are needed, mark objects with descriptor sites.
+  std::vector<std::size_t> next(graph.ops.size());
+  if (!plan.object_definitions.empty()) {
+    index.descriptor_roots.resize(graph.ops.size());
+    for (const auto& site : plan.object_definitions) next[site.creation.value] = 1;
+  }
   index.group_objects.resize(plan.literals->objects.size());
   index.group_fields.resize(plan.literals->definitions.size());
   // Parent allocations precede child allocations. Resolve each ownership edge
@@ -615,7 +622,14 @@ void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
       // Keep arguments separate for member-reference discovery. If the
       // parent requires native construction, the enclosing object domain
       // must also prove the entire interval, including lookup and arguments.
+      // A descriptor stored before the final array commit must retain its
+      // own creation site. Group its selected children with that site.
+      if (!index.descriptor_roots.empty())
+        index.descriptor_roots[i] = next[i] && StagedNativeObject(graph, object) &&
+            owner && field == *owner && occurrence.role == OperandRole::kStoredValue &&
+            BeforeIndexedCommit(*plan.literals, index, *field);
       if (parent && parent->value < i &&
+          (index.descriptor_roots.empty() || !index.descriptor_roots[i]) &&
           (!SavedMemberLookup(graph, plan, *owner) ||
            (constructions != ConstructionArmDiscovery::kPendingReferences &&
             plan.literals->objects[*index.objects[parent->value]].requires_native)) &&
@@ -635,7 +649,6 @@ void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
     ++group.object_count; group.field_count += object.count;
   }
   std::size_t objects = 0, fields = 0;
-  std::vector<std::size_t> next; next.resize(graph.ops.size());
   for (std::size_t i = 0; i < index.groups.size(); ++i) {
     auto& group = index.groups[i];
     group.first_object = objects; group.first_field = fields;
@@ -1298,16 +1311,23 @@ std::vector<std::size_t> EvaluationOrder(SelectionForest::View forest, const Eva
       const auto allocation = field ? index.fields[field->value] : std::nullopt;
       return allocation ? index.object_roots[allocation->value] : std::nullopt;
     };
+    // Independent descriptor routes must claim their join prefix before
+    // another selection takes the same block as its header.
+    const auto descriptor = [&](std::size_t i) {
+      const auto root = literal_root(i);
+      return root && !index.descriptor_roots.empty() && index.descriptor_roots[root->value];
+    };
     const auto edges = [&](const auto& add) {
       for (std::size_t i = 0; i < count; ++i) {
         const auto& region = regions[i];
         // The earlier interval claims the join prefix before the later one
         // claims its header. Once a literal field stays in statement form,
         // its unpublished selections may disappear from the field order.
-        if (!published.empty() && !region.parent && published[region.merged.value] == region.branch) {
+        if (!region.parent && (published.empty() || published[region.merged.value] == region.branch)) {
           if (const auto next = index.headers[region.join.value]; next && groups[i] != groups[*next]) {
             const auto& following = regions[*next];
-            if (following.header == region.join && published[following.merged.value] == following.branch)
+            if (following.header == region.join && (published.empty() ? descriptor(i) || descriptor(*next)
+                : published[following.merged.value] == following.branch))
               add(groups[i], groups[*next]);
           }
         }

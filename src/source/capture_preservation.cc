@@ -21,8 +21,10 @@
 #include "abcd/analysis/detail/register_transport.h"
 #include "abcd/analysis/environment_frames.h"
 #include "abcd/analysis/exception_ssa.h"
+#include "abcd/analysis/non_executable.h"
 #include "abcd/source/source_contract.h"
 #include "../analysis/capture_flow.h"
+#include "../analysis/skipped_branches.h"
 #include "object_buffer.h"
 #include "instance_initialization.h"
 #include "tree_checks.h"
@@ -522,10 +524,17 @@ class CaptureProof {
       return false;
     }
     if (!body->tries.empty()) return InspectException(target, *body, frame);
+    bool candidate = false;
     for (const auto& site : body->instructions) {
+      if (!candidate && site.decoded.conditional && site.branch_target)
+        candidate = *site.branch_target < site.offset || analysis::NonExecutable(site.decoded.opcode).has_value();
       if (abc::GetControlTransfer(site.decoded.opcode) == abc::ControlTransfer::kSuspend)
         return InspectException(target, *body, frame);
     }
+    // Use the same dead-region proof as the source route. The shared decoded
+    // body must remain available to consumers that require the raw bytecode.
+    const auto projected = candidate ? analysis::CopyWithSkippedBranches(*body) : std::nullopt;
+    if (projected) body = &*projected;
     const auto lifted = analysis::BuildCaptureSemanticMethod(*body, constants_.header.profile,
                                                              frame);
     const auto* method = std::get_if<analysis::SemanticMethod>(&lifted);

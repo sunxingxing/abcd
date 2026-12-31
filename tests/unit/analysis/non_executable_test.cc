@@ -30,6 +30,11 @@ void CheckSkippedLoop() {
                        Byte(entry), 1, Byte(Op::kJNEZ_IMM8), 0xfe, Byte(Op::kRETURN)});
   };
   auto body = loop(0);
+  const auto borrowed = analysis::CopyWithSkippedBranches(body);
+  Check(borrowed && borrowed->instructions[2].decoded.opcode == Op::kNOP);
+  Check(body.instructions[2].decoded.opcode == Op::kNEWLEXENV_IMM8);
+  Check(body.instructions[3].branch_target == abc::CodeOffset{7});
+  Check(!analysis::CopyWithSkippedBranches(*borrowed));
   Check(std::holds_alternative<analysis::EnvironmentFlowFailure>(environment(body)));
   analysis::ProjectSkippedBranches(body);
   const auto& code = body.instructions;
@@ -40,6 +45,7 @@ void CheckSkippedLoop() {
   Check(std::holds_alternative<analysis::EnvironmentFlow>(environment(body)));
 
   const auto unchanged = [](abc::MethodBody input) {
+    Check(!analysis::CopyWithSkippedBranches(input));
     analysis::ProjectSkippedBranches(input);
     Check(input.instructions[3].decoded.opcode == Op::kJNEZ_IMM8);
     Check(input.instructions[3].branch_target == abc::CodeOffset{7});
