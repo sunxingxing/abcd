@@ -4,11 +4,13 @@
 #ifndef ABCD_SOURCE_FUNCTION_FAMILY_H_
 #define ABCD_SOURCE_FUNCTION_FAMILY_H_
 
+#include <memory>
 #include "capture_tree.h"
 #include "abcd/source/function_abi.h"
 #include "instruction_sources.h"
 
 namespace abcd::source {
+class DynamicAsync;
 struct FamilyId { std::uint32_t value; auto operator<=>(const FamilyId&) const = default; };
 struct FamilyMember {
   FunctionTree tree;
@@ -27,6 +29,8 @@ struct FamilyMember {
   std::vector<CarriedCapture> carried;
   // Verified incoming source carriers for forwarding to a descendant.
   std::vector<CarriedCapture> source_carried;
+  // A checked leaf owns its original instruction plan through draft printing.
+  std::shared_ptr<const DynamicAsync> dynamic{};
 };
 struct FamilyParent { FamilyId function; ExprId expression; };
 // Construction diagnostics only, not transferable publication evidence.

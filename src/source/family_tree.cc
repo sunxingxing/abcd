@@ -8,6 +8,7 @@
 #include "default_functions.h"
 #include "cell_parameter_default.h"
 #include "family_tree.h"
+#include "dynamic_async.h"
 #include "commonjs_carry.h"
 #include "evaluation_aliases.h"
 #include "module_head.h"
@@ -218,6 +219,9 @@ class FamilyTrees {
       }
     }
     std::optional<std::pair<FamilyId, abc::CodeOffset>> ambient_write;
+    // Resolve the leaf once before ancestor name reservation, then transfer
+    // that same occurrence to the regular parent-first tree layout.
+    std::vector<std::unique_ptr<FamilyMember>> leaves;
     Reserve(syntaxes_, family.members.size()); syntaxes_.resize(family.members.size());
     for (std::size_t i = entry ? 1 : 0; i < family.members.size(); ++i) {
       member_ = FamilyId{static_cast<std::uint32_t>(i)};
@@ -227,6 +231,14 @@ class FamilyTrees {
           root && !member.incoming && !member.context, FamilyTreeError::kContext);
       const auto& context = i ? *member.context : *root;
       const auto& function = member.function;
+      if (function.Dynamic()) {
+        Require(i && member.incoming && member.incoming->parent.value < i &&
+            (class_plans.creators.empty() || !class_plans.creators[i]), FamilyTreeError::kContext);
+        if (leaves.empty()) leaves.resize(family.members.size());
+        leaves[i] = MakeDynamicLeaf(member, context, family.Owner(member_), class_plans.references);
+        timing.Finish();
+        continue;
+      }
       const auto* phase = function.Phase();
       const auto& graph = function.Graph();
       const auto* environments = phase ? phase->Phases().CellEnvironments() :
@@ -611,6 +623,16 @@ class FamilyTrees {
       const auto& context = i ? *member.context : *root;
       auto& function = member.function;
       MethodTiming timing(function.Method(), function.Elapsed());
+      if (function.Dynamic()) {
+        Require(!leaves.empty() && leaves[i] && member.incoming, FamilyTreeError::kContext);
+        auto& leaf = *leaves[i];
+        BindArrowHome(member, context, trees, leaf.tree.home_object);
+        CheckInferredName(context, leaf.tree);
+        trees.push_back(std::move(leaf));
+        leaves[i].reset();
+        timing.Finish();
+        continue;
+      }
       auto* phase = function.Phase();
       if (!phase) {
         const auto& input = function.Normal().input;
@@ -648,18 +670,8 @@ class FamilyTrees {
       }
       // Pinned DEFINEFUNC copies the current function's home. Only an actual
       // arrow inherits it in source; the family checker proves receiver identity.
-      if (member.incoming && IsArrowCallable(context.Callable())) {
-        const auto parent = member.incoming->parent.value;
-        Require(parent < trees.size(), FamilyTreeError::kParent);
-        const auto* creation = context.CreationSite();
-        Require(creation && creation->creator == trees[parent].tree.method &&
-            creation->target == function.Method() &&
-            creation->creation.home_object == analysis::HomeObjectInput::kCurrentFunction,
-            FamilyTreeError::kContext);
-        if (trees[parent].tree.home_object == HomeObjectBinding::kClass ||
-            trees[parent].tree.home_object == HomeObjectBinding::kLexicalClass)
-          syntax.syntax.home_object = HomeObjectBinding::kLexicalClass;
-      }
+      if (member.incoming && IsArrowCallable(context.Callable()))
+        BindArrowHome(member, context, trees, syntax.syntax.home_object);
       const ModuleAliases* aliases = phase ? phase->Phases().Modules() :
           (local_aliases ? &*local_aliases : nullptr);
       std::vector<ModuleSyntax> additional_aliases;
@@ -1376,13 +1388,7 @@ class FamilyTrees {
       // Naming evidence is creation-specific and must survive arena growth and
       // capture/module alias insertion. The runtime name stays creation-proven
       // even when a private self binding has a distinct synthetic spelling.
-      if (context.CreationSite() && (context.ObjectDefinition() || !IsMethodCallable(context.Callable()) ||
-          context.CreationSite()->property != analysis::kNoLiteralProperty)) {
-        const auto name = constructed.tree.inferred_name;
-        Require(name && name->value < constructed.tree.names.size(), FamilyTreeError::kContext);
-        Require(constructed.tree.names[name->value] == context.Name(),
-            FamilyTreeError::kContext);
-      } else Require(!constructed.tree.inferred_name, FamilyTreeError::kContext);
+      CheckInferredName(context, constructed.tree);
       if (!phase) constructed.tree.approximate_import_branch = function.Normal().input.AssumesLocalImport();
       if (!phase && function.Normal().delayed_instance_call) {
         Require(i == 0 && constructed.flow && constructed.tree.recovery_issues.empty() &&
@@ -2129,6 +2135,81 @@ class FamilyTrees {
         FamilyTreeError::kContext);
     return true;
   }
+  void BindArrowHome(const FileFamilyMember& member, const FunctionContext& context,
+                     std::span<const FamilyMember> trees, HomeObjectBinding& home) const {
+    const auto parent = member.incoming->parent.value;
+    Require(parent < trees.size(), FamilyTreeError::kParent);
+    const auto* creation = context.CreationSite();
+    Require(creation && creation->creator == trees[parent].tree.method &&
+        creation->target == member.function.Method() &&
+        creation->creation.home_object == analysis::HomeObjectInput::kCurrentFunction,
+        FamilyTreeError::kContext);
+    if (trees[parent].tree.home_object == HomeObjectBinding::kClass ||
+        trees[parent].tree.home_object == HomeObjectBinding::kLexicalClass)
+      home = HomeObjectBinding::kLexicalClass;
+  }
+  void CheckInferredName(const FunctionContext& context, const FunctionTree& tree) const {
+    if (context.CreationSite() && (context.ObjectDefinition() || !IsMethodCallable(context.Callable()) ||
+        context.CreationSite()->property != analysis::kNoLiteralProperty)) {
+      const auto name = tree.inferred_name;
+      Require(name && name->value < tree.names.size() && tree.names[name->value] == context.Name(),
+          FamilyTreeError::kContext);
+    } else Require(!tree.inferred_name, FamilyTreeError::kContext);
+  }
+  void CheckDynamicInput(const FileFamilyMember& member, const FunctionContext& context) const {
+    const auto& function = member.function;
+    const auto* leaf = function.Dynamic();
+    Require(leaf && leaf->MatchesOwner(context) && member.incoming && context.CreationSite() &&
+        context.Callable() == CallableKind::kAsyncArrow && context.Length() == context.Frame().parameters &&
+        !context.Concurrent() && !context.IsSendableFunction() && !function.Defaults() &&
+        !function.Storage() && member.children.empty() && member.classes.empty() &&
+        member.objects.empty() && member.arrays.empty() && !member.object_descriptors &&
+        !member.object_contexts && !member.phase_creations && !member.class_projection,
+        FamilyTreeError::kContext);
+  }
+  std::unique_ptr<FamilyMember> MakeDynamicLeaf(const FileFamilyMember& member, const FunctionContext& context,
+      FunctionOwnerId owner, std::vector<NameReference>& references) const {
+    CheckDynamicInput(member, context);
+    const auto& function = member.function;
+    const auto* leaf = function.Dynamic();
+    const auto& cells = member.incoming->cells;
+    Require(cells.child == leaf->Method() && cells.identity == leaf->Identity() &&
+        cells.child_revision == leaf->Revision() && cells.child_cfg == leaf->Cfg() &&
+        cells.targets.empty() && cells.guarded_slots.empty() && cells.deferred.empty() &&
+        cells.input.bindings.empty(), FamilyTreeError::kContext);
+    auto result = leaf->BuildMember(context, owner, cells, function.DynamicOwner());
+    Require(result && result->dynamic.get() == leaf && result->incoming && result->abi &&
+        result->sources && result->record == leaf->Record() && result->carried.empty() &&
+        result->source_carried.empty(), FamilyTreeError::kContext);
+    const auto& tree = result->tree;
+    Require(tree.owner == owner && tree.method == context.Target() && tree.identity == context.Identity() &&
+        tree.callable == context.Callable() && tree.strictness == Strictness::kStrict &&
+        tree.home_object == HomeObjectBinding::kNone && tree.value_revision == leaf->Revision() &&
+        tree.cfg_revision == leaf->Cfg() && result->flow.value_revision == tree.value_revision &&
+        result->flow.cfg_revision == tree.cfg_revision && tree.captures.empty() &&
+        tree.closure_captures.empty() && tree.capture_requirements.empty() && tree.recovery_issues.empty() &&
+        tree.parameters.size() == context.Length() && result->abi->length == context.Length() &&
+        result->abi->parameters.size() == tree.parameters.size(), FamilyTreeError::kContext);
+    // Module reads and globalThis are real references in the emitted child.
+    // Reserve them before naming any enclosing function or binding.
+    references.push_back({u"globalThis", owner});
+    const auto append = [&](NameId id) {
+      Require(id.value < tree.names.size(), FamilyTreeError::kContext);
+      references.push_back({tree.names[id.value], owner});
+    };
+    for (const auto& alias : tree.modules) {
+      Require(modules_ && modules_->record() == leaf->Record() && alias.target.owner == module_owner_ &&
+          !alias.local && alias.access == ModuleAccess::kReadOnly && alias.symbol.value < tree.symbols.size(),
+          FamilyTreeError::kModules);
+      append(tree.symbols[alias.symbol.value].name);
+    }
+    for (const auto& node : tree.expressions) {
+      Require(!std::holds_alternative<FunctionExpr>(node.expression) &&
+          !std::holds_alternative<ClassExpr>(node.expression), FamilyTreeError::kContext);
+      if (const auto* global = std::get_if<GlobalNameExpr>(&node.expression)) append(global->name);
+    }
+    return std::make_unique<FamilyMember>(std::move(*result));
+  }
   void ReferenceNames(const FileFamily& family, bool entry, std::vector<NameReference>&& classes) {
     Reserve(subtree_end_, family.members.size()); subtree_end_.resize(family.members.size());
     for (std::size_t i = 0; i < family.members.size(); ++i) { subtree_end_[i] = i + 1; }
@@ -2142,6 +2223,7 @@ class FamilyTrees {
     }
     std::size_t count = 0;
     for (std::size_t i = entry ? 1 : 0; i < family.members.size(); ++i) {
+      if (family.members[i].function.Dynamic()) continue;
       for (const auto& op : family.members[i].function.Graph().ops) {
         if (op.life == analysis::ValueLife::kLive &&
             analysis::IsValueOperation<analysis::ValueGlobalRead>(op.operation)) ++count;
@@ -2155,6 +2237,7 @@ class FamilyTrees {
     references_ = std::move(classes);
     Reserve(references_, count + references_.size());
     for (std::size_t i = entry ? 1 : 0; count != 0 && i < family.members.size(); ++i) {
+      if (family.members[i].function.Dynamic()) continue;
       member_ = FamilyId{static_cast<std::uint32_t>(i)};
       const auto& syntax = syntaxes_[i];
       const auto& graph = family.members[i].function.Graph();
@@ -2604,6 +2687,12 @@ class FamilyTrees {
       const auto length = i == 0 ? root->Length() : member.context->Length();
       const auto& frame = i == 0 ? root->Frame() : member.context->Frame();
       const auto callable = i == 0 ? root->Callable() : member.context->Callable();
+      if (member.function.Dynamic()) {
+        Require(i && member.context, FamilyTreeError::kContext);
+        CheckDynamicInput(member, *member.context);
+        timing.Finish();
+        continue;
+      }
       if (const auto* phase = member.function.Phase()) {
         if (const auto& defaults = phase->ParameterDefaults()) {
           Require(defaults->Frame() == frame && defaults->Evidence().length == length,
@@ -2804,6 +2893,11 @@ class FamilyTrees {
       Require(child.incoming.has_value() && child.incoming->parent.value < i, FamilyTreeError::kParent);
       auto& edge = *child.incoming;
       auto& parent = family.members[edge.parent.value];
+      Require(!parent.function.Dynamic(), FamilyTreeError::kParent);
+      if (child.function.Dynamic()) {
+        Require(child.context.has_value(), FamilyTreeError::kContext);
+        CheckDynamicInput(child, *child.context);
+      }
       const auto child_work = child.function.Capture();
       const auto* phase = parent.function.Phase();
       Require((phase != nullptr) == edge.phase_operation.has_value(), FamilyTreeError::kParent);
@@ -2821,6 +2915,9 @@ class FamilyTrees {
               child_work, *child.context, cells, family.Owner(edge.parent), family.Owner(member_), parent.function.Cells()) :
           BindCaptureEvaluation(index_, parent.function.NormalCapture(),
               child_work, edge.site, edge.creation, cells, family.Owner(edge.parent), family.Owner(member_)));
+      if (child.function.Dynamic())
+        Require(cells.targets.empty() && cells.deferred.empty() && cells.guarded_slots.empty() &&
+            cells.input.bindings.empty() && evaluation.binding.captures.empty(), FamilyTreeError::kContext);
       Require(parent.children.size() < parent.children.capacity(), FamilyTreeError::kParent);
       evaluation.binding.property = edge.creation.property;
       Require(parent.children.empty() || parent.children.back().Key() < evaluation.binding.Key(), FamilyTreeError::kParent);
