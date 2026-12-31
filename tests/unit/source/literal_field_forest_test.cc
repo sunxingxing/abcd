@@ -232,6 +232,30 @@ void SeparateFieldPredicateSnapshot() {
   test::Check(corridor.SameDispatch(eager, field) && !corridor.SameCatch(eager, field));
   test::Check(std::ranges::none_of(plan.phase_selections, &PhaseSelectionOperand::stages_literal_operand));
 }
+void StatementBranchesStayOutOfFieldPrefixes() {
+  // Both constructor arguments select a value inside one object field.
+  // Statement placement already emits each branch as an if. The getter
+  // still needs its field prefix, but neither branch may run there again.
+  const auto graph = Graph(1);
+  const auto plan = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(
+      graph, IncomingCells::kReject, {}, {}, {}, {}, ClosureWrites::kUnknown,
+      {}, {}, nullptr, nullptr, {}, {}, {}, {}, PhaseSelectionPlacement::kStatements));
+  test::Check(plan.phase_selections.empty());
+  const auto& fields = plan.literal_fields;
+  test::Check(fields.objects.size() == 1 && !fields.prefixes.empty());
+  test::Check(fields.prefix_fields.size() == graph.ops.size());
+  unsigned branches = 0;
+  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+    if (!std::holds_alternative<ValueBranch>(graph.ops[i].operation)) continue;
+    ++branches;
+    test::Check(!fields.prefix_fields[i]);
+  }
+  test::Check(branches == 2);
+  for (const auto id : fields.prefixes)
+    test::Check(!std::holds_alternative<ValueBranch>(graph.ops[id.value].operation));
+  VerifyLiteralFieldForests(graph, plan);
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, plan)));
+}
 auto Run(unsigned count, bool copies = false, bool split = false,
          bool rename = false, bool chained = false, bool prefixed = false) {
   const auto graph = Graph(count, copies, split, false, rename, chained, prefixed);
@@ -339,6 +363,7 @@ auto Run(unsigned count, bool copies = false, bool split = false,
 }
 }  // namespace
 int main() {
+  StatementBranchesStayOutOfFieldPrefixes();
   SeparateFieldPredicateSnapshot();
   Run(1);
   Run(1, true);

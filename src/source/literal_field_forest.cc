@@ -253,7 +253,10 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
   std::vector<std::uint8_t> native_selections;
   native_selections.resize(graph.ops.size());
   for (const auto& binding : bindings) {
-    if (std::holds_alternative<PhaseSelectionBinding>(binding.owner))
+    // A statement branch already owns its predicate. It cannot also
+    // execute as a comma prefix of an object or array element.
+    if (plan.phase_selection_placement != PhaseSelectionPlacement::kStatements &&
+        std::holds_alternative<PhaseSelectionBinding>(binding.owner))
       native_selections[binding.branch.value] = 1;
   }
   std::vector<ExecutionAnchor> anchors;
