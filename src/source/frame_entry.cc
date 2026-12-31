@@ -240,7 +240,7 @@ std::optional<InitialFrameEntry> TraceEntry(
 }
 
 
-bool SelectFirstArm(abc::MethodBody& body, const abc::FrameLayout& frame,
+bool SelectFirstArm(abc::MethodBody& body, std::uint64_t registers,
                     const FirstDispatch& dispatch, std::optional<std::size_t> reload = {}) {
   auto& code = body.instructions;
   // The accumulator at the initial jump differs from the comparison
@@ -252,7 +252,7 @@ bool SelectFirstArm(abc::MethodBody& body, const abc::FrameLayout& frame,
   };
   const auto replaces_accumulator = [&](std::size_t at) {
     if (at >= code.size()) return false;
-    const auto effect = LiftRegisterEffect(code[at].decoded, frame.registers);
+    const auto effect = LiftRegisterEffect(code[at].decoded, registers);
     const auto* use = std::get_if<RegisterEffect>(&effect);
     if (!use || !use->write || !std::holds_alternative<Accumulator>(*use->write)) return false;
     for (unsigned i = 0; i < use->read_count; ++i)
@@ -318,7 +318,7 @@ bool ProjectInitialSnapshot(abc::MethodBody& body, const abc::FrameLayout& frame
       failed->decoded.operands[0].raw_bits != load.operands[0].raw_bits) return false;
   if (prefix.opcode != abc::Opcode::kLDA_V8 || prefix.operands[0].raw_bits >= frame.locals ||
       prefix.operands[0].raw_bits != load.operands[0].raw_bits) return false;
-  if (!SelectFirstArm(body, frame, dispatch, path->allocation)) return false;
+  if (!SelectFirstArm(body, frame.registers, dispatch, path->allocation)) return false;
   prefix = {.opcode = abc::Opcode::kNOP, .size = prefix.size};
   return true;
 }
@@ -364,9 +364,19 @@ std::optional<abc::CodeOffset> ProjectInvariantFrame(abc::MethodBody& body, std:
     if (site.branch_target && *site.branch_target > code[index].offset &&
         *site.branch_target <= code[*initialized].offset) return {};
   }
+  // A first jump through a shared dispatcher can hide the dominance of
+  // this initializer over later captures. Keep the original proof above:
+  // the dispatch trace alone also admits register reloads in the prefix.
+  FirstDispatch dispatch;
+  const auto first = TraceEntry(body, locals, frame, &dispatch);
   auto& allocation = code[index].decoded;
   code[path->preheader].decoded = allocation;
   allocation = {.opcode = abc::Opcode::kNOP, .size = allocation.size};
+  // After moving the allocation, check the actual accumulator overwrite
+  // at the selected arm. Failure leaves the original dispatch intact.
+  if (first && first->preheader == path->preheader && first->allocation == index &&
+      dispatch.jump && dispatch.arm)
+    SelectFirstArm(body, frame, dispatch);
   return code[index].offset;
 }
 
@@ -430,7 +440,7 @@ std::optional<abc::CodeOffset> MoveInitialFrame(abc::MethodBody& body, const abc
     if (inside(handler.offset)) return {};
   for (const auto& region : body.tries)
     if (region.offset <= last && std::uint64_t{region.offset.value} + region.length > first.value) return {};
-  if (!SelectFirstArm(body, frame, dispatch)) return {};
+  if (!SelectFirstArm(body, frame.registers, dispatch)) return {};
   auto& push = code[allocation].decoded;
   code[path->preheader].decoded = push;
   push = {.opcode = abc::Opcode::kNOP, .size = push.size};
