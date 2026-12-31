@@ -29,7 +29,7 @@ enum class Child { kReadOnly, kWrite, kWriteOtherCell, kArgumentsSnapshot, kEsca
   kPrivateReadOnly, kPrivateReadThroughLocal, kPrivateReadOwnLocal,
   kPrivateStoreAndLexicalWrite, kPrivateInstallLocal, kPrivateInstallCaptured };
 enum class CellBranch { kNone, kReceiver, kMixed };
-enum class CaptureScenario { kSkippedLoop, kJoinedResult, kStaleResult, kBase, kReceiver, kUndefined, kForwarded, kUninitializedGuard,
+enum class CaptureScenario { kSkippedLoop, kSkippedArguments, kJoinedResult, kStaleResult, kBase, kReceiver, kUndefined, kForwarded, kUninitializedGuard,
   kInitialUndefined, kEarlyCreation, kBranchInitialization, kBufferedMethod,
   kBufferedDescendant, kSelfGuard, kCopiedSelfGuard, kCopiedBaseGuard, kCopiedArgumentGuard, kParameterGuard };
 enum class PropertyReceiver { kNone, kCaptured, kOverwritten };
@@ -233,6 +233,13 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
     // child write following it still disqualifies a captured receiver.
     descendant.insert(descendant.begin(), {byte(Op::kLDAI_IMM32), 0, 0, 0, 0,
         byte(Op::kJEQZ_IMM8), 6, byte(Op::kNEWLEXENV_IMM8), 1, byte(Op::kJNEZ_IMM8), 0xfe});
+  }
+  if (scenario == CaptureScenario::kSkippedArguments) {
+    // The constant jump skips the entire loop. Its arguments snapshot
+    // cannot expose the receiver, but a store after the join still can.
+    descendant.insert(descendant.begin(), {byte(Op::kLDAI_IMM32), 1, 0, 0, 0,
+        byte(Op::kJNEZ_IMM16), 8, 0, byte(Op::kLDTRUE), byte(Op::kGETUNMAPPEDARGS),
+        byte(Op::kJNSTRICTEQUNDEFINED_IMM16), 0xfe, 0xff});
   }
   const bool local_private_read = child == Child::kPrivateReadThroughLocal || child == Child::kPrivateReadOwnLocal;
   if (child == Child::kPrivateReadOnly || local_private_read) {
@@ -778,7 +785,8 @@ int main(int argc, char** argv) {
     for (const auto branch : {CellBranch::kNone, CellBranch::kReceiver, CellBranch::kMixed})
       Run(profile, 1, Child::kReadOnly, false, branch, false, false, CaptureScenario::kBase);
     for (auto child : {Child::kReadOnly, Child::kWrite})
-      Run(profile, 1, child, false, CellBranch::kNone, false, false, CaptureScenario::kSkippedLoop);
+      for (auto skipped : {CaptureScenario::kSkippedLoop, CaptureScenario::kSkippedArguments})
+        Run(profile, 1, child, false, CellBranch::kNone, false, false, skipped);
     // The child checks its captured receiver independently of the parent's
     // guard. Mutating another slot preserves the proof, aliasing it does not.
     for (auto child : {Child::kReadOnly, Child::kWriteOtherCell, Child::kWrite})
