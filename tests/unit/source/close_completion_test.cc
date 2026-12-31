@@ -48,6 +48,32 @@ void CheckCloseReturnRoots() {
   Check(!roots.Stable({{}, InstructionValue{{1}}}));
   Check(!roots.Stable({{}, PhiValue{{6}}}));
 }
+void CheckReturnAfterLoop() {
+  // Node 1 writes the result in each iteration. Node 3 closes on the
+  // terminal path. Node 4 represents an unrelated later merge.
+  ExceptionFlow flow;
+  flow.nodes.resize(5);
+  auto edge = [&](unsigned source, unsigned target, ExceptionArcKind kind) {
+    auto& node = flow.nodes[source];
+    node.successors[node.successor_count++] = {{target}, kind};
+  };
+  edge(0, 1, ExceptionArcKind::kNormal);
+  edge(1, 2, ExceptionArcKind::kNormal);
+  edge(2, 1, ExceptionArcKind::kTaken);
+  edge(2, 3, ExceptionArcKind::kFallthrough);
+  edge(3, 4, ExceptionArcKind::kNormal);
+  flow.nodes[1].phase = ExceptionPhase::kCommit;
+  const auto dom = std::get<DominatorTree>(BuildExceptionDominators(flow));
+  const RegisterValue values[]{{{}, InstructionValue{{1}}}, {{}, PhiValue{{4}}}, {{}, PhiValue{{1}}}};
+  const ValueIdentities distinct{{{0}, {0}, {2}}};
+  CloseReturnRoots roots(flow, values, distinct);
+  Check(roots.StableAt({0}, {3}, dom));
+  Check(!roots.StableAt({0}, {2}, dom)); // Can execute the write again.
+  Check(!roots.StableAt({0}, {0}, dom)); // Not yet available.
+  // The same static producer can now be carried across the backedge.
+  const ValueIdentities carried{{{0}, {0}, {0}}};
+  Check(!CloseReturnRoots(flow, values, carried).StableAt({0}, {3}, dom));
+}
 void CheckCloseFailureDispatch(bool split) {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -512,6 +538,7 @@ void Method(bool optimized,const IteratorKeyInput& file,const abc::MethodInfo& m
 }
 int main(int argc,char** argv) {
   CheckCloseReturnRoots();
+  CheckReturnAfterLoop();
   for (const bool split : {false, true}) CheckCloseFailureDispatch(split);
   for (const auto padding : {0U, 200U, 201U, 402U}) CheckCloseFrameIngress(padding);
   const bool optimized=argc==3 && std::string_view(argv[2])=="--o1";
