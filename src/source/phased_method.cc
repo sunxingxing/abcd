@@ -1971,11 +1971,21 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
             if (error.kind == ForInError::kResourceLimit) return Error::kResourceLimit;
           }
         }
-        if (!binding || !crossing || !failure->cause.conflicting_scope ||
+        if (!binding || (!crossing && !normal_entry) || !failure->cause.conflicting_scope ||
             failure->cause.conflicting_scope->part != CatchPart::kProtected ||
             !stopped.caller_cleanup_regions.empty()) return stopped;
+        if (normal_entry) {
+          // Only a latch immediately preceding the failed handler can
+          // justify an additional forwarding layout attempt.
+          if (!failure->exception_region) return stopped;
+          const auto at = std::ranges::lower_bound(flow.instructions, failure->cause.pc, {}, &SemanticInstruction::pc);
+          if (at == flow.instructions.end() || at->pc != failure->cause.pc ||
+              !std::holds_alternative<JumpOperation>(at->operation) ||
+              at + 1 == flow.instructions.end() ||
+              (at + 1)->pc != failure->exception_region->working_handler_pc) return stopped;
+        }
         // The ordinary layout or caller-cleanup route takes precedence.
-        // On a protected-range crossing, retry layout on the same phases.
+        // Retry the proposed layout on the same phases.
         // The original CFG, dispatch and lexical binding analysis stay live.
         auto proposed = BuildExceptionPlan(body, imported.graph, input,
             CatchRegionLayout::kProposeForwarding);
