@@ -3487,6 +3487,16 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           entries.at(function)["relative_continuation"] = {
               {"path", path}, {"offsets", offsets}, {"instructions", region->instructions},
               {"stops", region->stops}, {"exhaustive", false}};
+          if (!region->requests.empty()) {
+            auto& calls = entries.at(function)["relative_continuation"]["calls"] = Json::array();
+            for (const auto& call : region->requests) {
+              Json request{{"byte_offset", call.offset}, {"resume_offset", call.offset + 4},
+                           {"image_relative", call.image_relative}};
+              if (call.target_register) request["target_register"] = *call.target_register;
+              else request["target_va"] = call.address->value;
+              calls.push_back(std::move(request));
+            }
+          }
         }
         // Function IDs are now available. Reuse callback observations,
         // including negative lookups. Never publish them as proven calls.

@@ -485,6 +485,105 @@ u64 resume(State& s, u64 jump_offset, u64 bias, u64 address, unsigned& reads) {
   RunChecked({"./lookup"});
 }
 
+void JumpCalls(const string& cli, const string& clang, const string& linker, bool big) {
+  cli_fixture::Workspace workspace;
+  std::ofstream("calls.s") << R"(
+.section .rodata
+offsets: .byte 0,2,5,6
+.text
+.global dispatch
+.type dispatch,%function
+dispatch:
+  cmp w2,#3
+  b.hi done
+  adr x4,offsets
+  ldrb w5,[x4,w2,uxtw]
+  adr x7,first
+  add x7,x7,w5,uxtw #2
+  br x7
+first:
+  blr x30
+  add x0,x0,#1
+  bl helper
+  add x0,x0,#2
+done:
+  ret
+  blraa x8,x9
+  blr x4
+.size dispatch,.-dispatch
+.type helper,%function
+helper: ret
+.size helper,.-helper
+)";
+  RunChecked({"ccache", clang, big ? "--target=aarch64_be-linux-gnu" : "--target=aarch64-linux-gnu",
+              "-march=armv8.3-a", "-c", "calls.s"});
+  RunChecked({linker, "-shared", "calls.o", "-o", "calls.so"});
+  RunChecked({cli, "d", "calls.so", "-o", "out", "--json"});
+  const auto manifest = Json::parse(Read("out/manifest.json"));
+  Require(manifest.at("entries").at(1).contains("source"), manifest.dump());
+  const auto& row = manifest.at("entries").at(0);
+  const auto start = row.at("va").get<std::uint64_t>();
+  const auto& region = row.at("relative_continuation");
+  const auto& calls = region.at("calls");
+  Require(!row.contains("source") && region.at("instructions") == 5 &&
+          region.at("stops") == Json::array({48,52}) && calls.size() == 2 &&
+          calls[0].at("byte_offset") == 28 && calls[0].at("resume_offset") == 32 &&
+          calls[0].at("target_register") == 30 && !calls[0].contains("target_va") &&
+          calls[1].at("byte_offset") == 36 && calls[1].at("resume_offset") == 40 &&
+          calls[1].at("target_va") == start + 56 && calls[1].at("image_relative"), region.dump());
+  const auto& lookup = manifest.at("relative_jump_tables").at(0).at("jump_lookup");
+  std::ofstream("resume.cc") << Read("out/" + lookup.at("path").get<string>())
+      << "\nusing u64 = unsigned long long;\nconstexpr u64 linked = " << start << R"(ull;
+struct State {
+  u64 x0 = 0, x30 = 123;
+  u64 jump_return(u64 target) { return target; }
+  u64 incomplete_before(u64 offset) { return offset; }
+  u64 jump_departed() { return 999; }
+};
+struct Environment {
+  u64 base;
+  unsigned mode, calls = 0, redirects = 0;
+  bool bad = false;
+  struct Reply { bool resumed; u64 destination; };
+  Reply call_with_resume(State& s, u64 pc, u64 target) {
+    ++calls;
+    bad |= s.x30 != pc + 4;
+    if (pc == base + 28) bad |= target != 123 || s.x0 != 0;
+    else bad |= pc != base + 36 || target != base + 56 || s.x0 != (calls == 1 ? 0 : 11);
+    s.x0 += 10;
+    s.x30 = 321;
+    return {mode != 1, mode == 2 ? pc + 8 : pc + 4};
+  }
+  void redirect(State& s, u64 pc, u64 destination) {
+    ++redirects;
+    bad |= pc != base + 28 || destination != pc + 8 || s.x0 != 10;
+  }
+};
+u64 resume(State& s, Environment& env, u64 bias, u64 offset) {
+  const u64 jump_offset = 24;
+  auto read_register = [&](unsigned reg) { return reg == 7 ? linked + bias + offset : 0ull; };
+)" << Read("out/" + region.at("path").get<string>()) << R"(
+}
+int main() {
+  for (u64 bias : {0ull, 0x430000ull}) {
+    for (unsigned mode = 0; mode < 3; ++mode) {
+      State s;
+      Environment env{linked + bias, mode};
+      auto result = resume(s,env,bias,28);
+      if (env.bad || result != (mode ? 999 : 321) || s.x0 != (mode ? 10 : 23) ||
+          env.calls != (mode ? 1 : 2) || env.redirects != (mode == 2)) return 1;
+    }
+    State s;
+    Environment env{linked + bias, 0};
+    if (resume(s,env,bias,48) != 48 || resume(s,env,bias,52) != 52 || env.calls || s.x30 != 123) return 2;
+    if (resume(s,env,bias,36) != 321 || env.calls != 1 || env.bad || s.x0 != 12) return 3;
+  }
+})";
+  RunChecked({"ccache", clang, "-std=c++20", "-include", "initializer_list", "-c", "resume.cc"});
+  RunChecked({clang, "resume.o", "-o", "resume"});
+  RunChecked({"./resume"});
+}
+
 // Every landing shares the remaining suffix. Replaying discovery per slot
 // would expand this linear function into a quadratic number of statements.
 void SharedSuffix(const string& cli, const string& clang, const string& linker, unsigned count) {
@@ -540,6 +639,7 @@ int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
   for (unsigned count : {200, 201, 400, 800}) SharedSuffix(argv[1], argv[2], argv[3], count);
   for (bool big : {false, true}) {
+    JumpCalls(argv[1], argv[2], argv[3], big);
     RelativeTable(argv[1], argv[2], argv[3], big, ".rodata", true);
     RelativeTable(argv[1], argv[2], argv[3], big, ".data", false);
   }

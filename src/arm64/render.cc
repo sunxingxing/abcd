@@ -4169,7 +4169,8 @@ native::Result Render(const native::StructuredFunction& function) {
   // needs a declaration in the prologue for sibling branches. Remember
   // the first signature without allocating a hash table for one callee.
   string declarations;
-  if (rebased) declarations = "  const u64 image_bias = env.image_load_bias();\n";
+  if (rebased) declarations = plan.jump_entries.empty()
+      ? "  const u64 image_bias = env.image_load_bias();\n" : "  const u64 image_bias = bias;\n";
   if (open && plan.open_call_base) {
     using Binding = artifact::OpenImageBinding;
     open->binding = Binding{*plan.open_call_base, open->code.size(), 4,
@@ -4745,6 +4746,31 @@ native::Result Render(const native::StructuredFunction& function) {
         const auto* call = call_sites.Consume(offset);
         if (!call)
           return Failure{offset, "missing_reading_call", artifact::Stage::kRender};
+        if (!plan.jump_entries.empty()) {
+          if (!plan.open_call_base || open)
+            return Failure{offset, "missing_jump_call_base", artifact::Stage::kRender};
+          const auto event = native::BindOpenTransfer(graph, i, *call, *plan.open_call_base,
+                                                       kRegisters, rebased);
+          if (!event || !event->resume)
+            return Failure{offset, "inconsistent_jump_call", artifact::Stage::kRender};
+          if (!local_reply_declared) {
+            local_reply_declared = true;
+            declarations +=
+                "  const auto resume_call = [](auto& context, auto& state, const u64 pc, const u64 target) -> bool {\n";
+            AppendReply(declarations, ReplyProtocol::kCall);
+            declarations += "  };\n";
+          }
+          const auto* reg = std::get_if<unsigned>(&event->target);
+          const auto target = reg ? Reg(*reg, 64)
+              : OpenAddress(std::get<artifact::VirtualAddress>(event->target).value, rebased);
+          // BLR may consume the incoming link. A nonlocal completion has
+          // already left this state and cannot be retried as a stop.
+          emit("  {\n    const u64 target = " + target + ";\n"
+               "    s.x30 = " + OpenAddress(*event->resume, rebased) + ";\n"
+               "    if (!resume_call(env, s, " + OpenAddress(event->pc, rebased) +
+               ", target)) return s.jump_departed();\n  }\n");
+          continue;
+        }
         if (plan.open_call_base) {
           const bool matched = state_checks.Request(i, *call, [&](const native::OpenTransfer& event,
                                                                  OpenRequestEmission& witness) {

@@ -716,12 +716,6 @@ struct EntryRegion {
   };
   StopStatement stop_statement{};
 };
-// Physical state at a local jump destination, without callable-entry facts.
-struct JumpRegion {
-  std::string text;
-  std::size_t instructions;
-  std::vector<std::size_t> stops;
-};
 struct Description {
   std::string_view format, machine, coverage, profile;
   unsigned bits, type;
@@ -801,6 +795,14 @@ struct ReadingCall {
     return reg && !reg->authenticated && reg->number == *target_register &&
            reg->load && *target_load == *reg->load;
   }
+};
+// Physical state at a local jump destination, without callable-entry facts.
+// Requests retain only physical operands, with no borrowed binding evidence.
+struct JumpRegion {
+  std::string text;
+  std::size_t instructions;
+  std::vector<std::size_t> stops;
+  std::vector<ReadingCall> requests;
 };
 // Positive guarantees for the specified implementation on entry. Missing
 // bits mean unknown. This projection never resolves a call to that entry.

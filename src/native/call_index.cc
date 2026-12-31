@@ -1337,6 +1337,7 @@ std::optional<artifact::JumpRegion> CallIndex::RecoverJumpRegion(
   if (code.empty() || offsets.empty() || !functions_[index].refusal.empty()) return {};
   Flow flow;
   if (detail::PrepareFlow(code, flow, {}, functions_[index].embedded_data)) return {};
+  const auto start = std::get<artifact::VirtualAddress>(functions_[index].start);
   const auto valid = [&](std::size_t at) {
     return at < code.size() && !(at % 4) && !flow.graph[at / 4].overlaps_data;
   };
@@ -1345,8 +1346,12 @@ std::optional<artifact::JumpRegion> CallIndex::RecoverJumpRegion(
   const Decoder bounded = [&](std::uint32_t word, std::size_t at) -> Decoded {
     auto decoded = target_.decode(word, at);
     const auto* op = std::get_if<Operation>(&decoded);
-    if (!op || op->op == Op::kCall || op->op == Op::kSupervisorCall ||
-        op->register_target || op->TransformsLink() || op->UnknownStorageEffect())
+    if (!op || op->TransformsLink() || op->UnknownStorageEffect() ||
+        (op->register_target && op->op != Op::kCall))
+      return Operation{Op::kRegionExit};
+    if (op->op == Op::kCall &&
+        (op->AuthenticatesTarget() || op->relocated_call ||
+         (!op->register_target && !detail::RelativeTarget(start.value + at, op->displacement))))
       return Operation{Op::kRegionExit};
     const auto path = LocalPath(op->op);
     if ((path == ir::NormalPath::kTerminal && !op->PlainReturn()) ||
@@ -1357,9 +1362,8 @@ std::optional<artifact::JumpRegion> CallIndex::RecoverJumpRegion(
     }
     return decoded;
   };
-  const CodeBase base = model_ == AddressModel::kFixed
-      ? CodeBase{std::get<artifact::VirtualAddress>(functions_[index].start)}
-      : CodeBase{FunctionBase{index}};
+  const bool rebased = model_ == AddressModel::kRebased;
+  const CodeBase base = rebased ? CodeBase{FunctionBase{index}} : CodeBase{start};
   ControlLayout layout;
   layout.points.resize(flow.graph.size());
   layout.jump_entries = offsets;
@@ -1371,20 +1375,35 @@ std::optional<artifact::JumpRegion> CallIndex::RecoverJumpRegion(
     if (!flow.graph[at / 4].operation &&
         detail::ExtendFlow(code, bounded, flow, base, at / 4, nullptr)) return {};
   }
-  if (!flow.calls.empty() || flow.has_register_jumps) return {};
+  if (flow.has_register_jumps) return {};
+  std::vector<artifact::ReadingCall> requests;
   std::vector<std::size_t> stops;
   for (std::size_t i = 0; i < flow.graph.size(); ++i) {
     const auto& point = flow.graph[i];
     if (!point.operation) continue;
     if (point.operation->op == Op::kRegionExit) stops.push_back(i * 4);
+    if (point.operation->op == Op::kCall) {
+      const auto& op = *point.operation;
+      artifact::ReadingCall call{i * 4, false};
+      call.image_relative = rebased;
+      if (op.register_target) call.target_register = op.left;
+      else call.address = artifact::VirtualAddress{*detail::RelativeTarget(start.value + call.offset, op.displacement)};
+      requests.push_back(call);
+    }
     if (ir::HasTaken(LocalPath(point.operation->op)) && point.target != i + 1)
       layout.points[point.target].label = true;
   }
-  if (stops.size() == flow.instructions) return {};
+  if (stops.size() == flow.instructions || requests.size() != flow.calls.size()) return {};
+  if (!requests.empty()) {
+    layout.reading_calls = requests;
+    layout.open_call_base = start.value;
+    if (rebased) layout.open_image_function = index;
+  }
   auto result = target_.render({flow.graph, layout, flow.instructions, target_.data_order});
   auto* source = std::get_if<Source>(&result);
   if (!source) return {};
-  return artifact::JumpRegion{std::move(source->text), flow.instructions - stops.size(), std::move(stops)};
+  return artifact::JumpRegion{std::move(source->text), flow.instructions - stops.size(),
+                              std::move(stops), std::move(requests)};
 }
 
 std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) const {
