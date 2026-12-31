@@ -1504,9 +1504,20 @@ class ForestBuilder {
       const auto& step = proof->steps[array.first + i];
       if (!step.value) continue;
       const TreeOriginId site{graph_.ops[step.operation.value].origin.value};
+      std::optional<ExprId> offset;
+      if (step.kind == ArrayStepKind::kOffsetSpread) {
+        // The invocation belongs before allocation. Never replay it in the spread.
+        const analysis::UseId use{graph_.ops[step.operation.value].first_use.value + 1};
+        const auto start = ResolveEvaluationOperand(evaluation_, graph_.uses[use.value].operand);
+        const auto* saved = std::get_if<analysis::ValueId>(&start);
+        Require(saved && HasRetainedEvaluationValue(graph_, evaluation_, *saved), Error::kUnavailableValue);
+        offset = Use(use, site);
+        Require(std::holds_alternative<SymbolExpr>(forest_.expressions[offset->value].expression),
+            Error::kUnavailableValue);
+      }
       const auto value = Use(*step.value, site);
-      const auto element = step.kind == ArrayStepKind::kSpread
-          ? Add(ArrayElement{ArraySpreadElement{value}, step.elisions_before}, site)
+      const auto element = step.kind == ArrayStepKind::kSpread || offset
+          ? Add(ArrayElement{ArraySpreadElement{value}, step.elisions_before, offset}, site)
           : Add(ArrayElement{ArrayValueElement{value}, step.elisions_before}, site);
       forest_.operations[step.operation.value] = element; elements.push_back(element);
     }

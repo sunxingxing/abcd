@@ -23,7 +23,7 @@ struct ArrayCursor {
   std::uint64_t offset = 0;
   bool operator==(const ArrayCursor&) const = default;
 };
-enum class ArrayStepKind : std::uint8_t { kElement, kSpread, kLength, kAdvance, kExtend };
+enum class ArrayStepKind : std::uint8_t { kElement, kSpread, kLength, kAdvance, kExtend, kOffsetSpread };
 struct ArrayInitializationStep {
   analysis::OpId operation;
   ArrayStepKind kind;

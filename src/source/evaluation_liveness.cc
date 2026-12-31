@@ -94,8 +94,14 @@ bool IsArrayCursorInput(const analysis::ValueProgram& graph,
   // The independently verified construction uses these indices to prove
   // native element placement. They are absent from the source operands.
   const auto& operation = graph.ops[owner->value].operation;
-  return (use.role == OperandRole::kIndex && std::holds_alternative<ValueArraySpread>(operation)) ||
-         (use.role == OperandRole::kKey && std::holds_alternative<ValueComputedOwnWrite>(operation)) ||
+  if (use.role == OperandRole::kIndex && std::holds_alternative<ValueArraySpread>(operation)) {
+    const auto* value = std::get_if<ValueId>(&use.operand);
+    if (!value) return true;
+    const auto id = ResolveEvaluationValue(plan, *value);
+    const auto* result = std::get_if<OpResult>(&graph.values[id.value].origin);
+    return !result || !std::holds_alternative<ValueInvoke>(graph.ops[result->op.value].operation);
+  }
+  return (use.role == OperandRole::kKey && std::holds_alternative<ValueComputedOwnWrite>(operation)) ||
          (use.role == OperandRole::kStoredValue && std::holds_alternative<ValueOwnWrite>(operation)) ||
          (use.role == OperandRole::kInput && std::holds_alternative<ValueUnary>(operation));
 }

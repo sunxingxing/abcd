@@ -590,6 +590,11 @@ class OperandCheck {
       if (IsArrayInitialization(evaluation_, current_)) {
         const auto& element = Node<ArrayElement>(expression);
         const bool spread = analysis::IsValueOperation<analysis::ValueArraySpread>(op.operation);
+        if (element.spread_start) {
+          const analysis::UseId index{op.first_use.value + 1};
+          RequireMeaning(spread && op.use_count == 3 && graph_.uses[index.value].role == analysis::OperandRole::kIndex, Error::kOperand);
+          Input(graph_.uses[index.value].operand, *element.spread_start, index);
+        }
         const auto value = spread ? std::get<ArraySpreadElement>(element.element).iterable :
             std::get<ArrayValueElement>(element.element).value;
         const auto role = spread ? analysis::OperandRole::kSource : analysis::OperandRole::kStoredValue;

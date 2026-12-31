@@ -171,13 +171,28 @@ class Construction {
         Require(effects_.Before(g_, previous, op.block, op.order), Error::kOrder);
         ArrayInitializationStep item{next, ArrayStepKind::kElement, current, current, {}};
         if (std::holds_alternative<ValueArraySpread>(op.operation)) {
-          const auto index = Cursor(Input(op, 1));
-          // RuntimeStArraySpread keeps the starting index as length even
-          // when it consumes no values. Both paths retain this vacant range.
-          (void)Elisions(current, index);
-          item.elisions_before = Elisions(represented, index);
+          const auto* input = std::get_if<ValueId>(&Input(op, 1));
+          const auto canonical = input ? Canonical(*input) : ValueId{};
+          const auto* producer = input ? std::get_if<OpResult>(&g_.values[canonical.value].origin) : nullptr;
+          const bool dynamic = producer && std::holds_alternative<ValueInvoke>(g_.ops[producer->op.value].operation);
+          if (dynamic) {
+            const auto& start = g_.ops[allocation.value];
+            Require(contract_ == SourceContract::kLanguageSourceV10 && !prefix && !array.count &&
+                !std::get<ValueArrayAllocation>(start.operation).literal &&
+                (step + 1 == steps || result.owners[storage_order[step + 1].value] != allocation ||
+                 (LengthRead(storage_order[step + 1]) &&
+                  (step + 2 == steps || result.owners[storage_order[step + 2].value] != allocation))) &&
+                g_.values[canonical.value].domain.IsLanguage() &&
+                ValueAvailableAt(g_, effects_->Dominators(), canonical, start.block, start.order), Error::kCursor);
+            item.kind = ArrayStepKind::kOffsetSpread;
+          } else {
+            const auto index = Cursor(Input(op, 1));
+            (void)Elisions(current, index);
+            item.elisions_before = Elisions(represented, index);
+            item.kind = ArrayStepKind::kSpread;
+          }
           array.has_spread = true;
-          item.kind = ArrayStepKind::kSpread; item.value = UseId{op.first_use.value + 2};
+          item.value = UseId{op.first_use.value + 2};
           current = {next, 0}; cursors_[Canonical(*op.result).value] = current;
         } else if (LengthRead(next)) {
           Require(op.use_count == 1 && op.result, Error::kDefinition);

@@ -314,6 +314,7 @@ struct ArrayElision {};
 struct ArrayElement {
   std::variant<ArrayValueElement, ArraySpreadElement, ArrayElision> element;
   std::uint32_t elisions_before = 0;
+  std::optional<ExprId> spread_start{};
 };
 struct ArrayExpr {
   ArgumentRange elements;

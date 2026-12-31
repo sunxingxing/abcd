@@ -867,6 +867,11 @@ class StructureCheck {
         RequireTree(array_elements_[child.value] == ArrayRole::kUnowned, Error::kOwnership);
         array_elements_[child.value] = ArrayRole::kElement;
         const auto& element = std::get<ArrayElement>(tree_.expressions[child.value].expression);
+        if (element.spread_start)
+          RequireTree(!carrier && tree_.identity.contract == SourceContract::kLanguageSourceV10 &&
+              std::holds_alternative<ArraySpreadElement>(element.element) && !array->buffered &&
+              array->elements.count == 1 && !array->trailing_elisions && !element.elisions_before,
+              Error::kUnsupportedSyntax);
         RequireTree(element.elisions_before <= UINT32_MAX - array->elements.count -
             array->trailing_elisions - frame.elisions &&
             (frame.next_child > array->buffered || !element.elisions_before), Error::kRange);
@@ -880,7 +885,8 @@ class StructureCheck {
         return child;
       }
       if (const auto* element = std::get_if<ArrayElement>(&syntax)) {
-        if (frame.next_child++) return {};
+        if (element->spread_start && !frame.next_child) { ++frame.next_child; return element->spread_start; }
+        if (frame.next_child++ != element->spread_start.has_value()) return {};
         if (const auto* value = std::get_if<ArrayValueElement>(&element->element)) return value->value;
         if (const auto* spread = std::get_if<ArraySpreadElement>(&element->element)) return spread->iterable;
         return {};

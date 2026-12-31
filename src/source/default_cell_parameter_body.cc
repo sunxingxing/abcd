@@ -89,7 +89,9 @@ ValueProgram Residual(const ValueProgram& g,const CellParameterDefaultProof& pro
   for(std::uint32_t i=0;i<g.ops.size();++i){auto& op=body.ops[i];const bool dead=!reachable[op.block.value];
     op.block=blocks[op.block.value];op.order=i-body.blocks[op.block.value].first_op.value;
     if(dead&&!moved[i]){Require(op.normal==LanguageEffect::kNone&&op.before_throw==LanguageEffect::kNone&&op.exceptional==ExceptionalCompletion::kImpossible,Error::kFlow);
-      body.origins[op.origin.value].disposition=OriginDisposition::kElidedPure;}
+      // A site removed before projection already carries its own reason.
+      // In particular unreachable input must retain its original source PC.
+      if (op.life == ValueLife::kLive) body.origins[op.origin.value].disposition=OriginDisposition::kElidedPure;}
     if(moved[i])placements.push_back({{i},*moved[i]});
     if(dead||moved[i]){op.life=ValueLife::kRemoved;if(op.result)body.values[op.result->value].life=ValueLife::kRemoved;
       op.operation=ValueNop{};op.normal=LanguageEffect::kNone;op.before_throw=LanguageEffect::kNone;op.exceptional=ExceptionalCompletion::kImpossible;op.exception_cause=ExceptionCause::kUnclassified;}

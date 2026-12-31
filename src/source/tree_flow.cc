@@ -2302,7 +2302,7 @@ class FlowCheck {
       check(array.allocation, *flow_.expressions[array.allocation.value]);
       for (std::uint32_t i = 0; i < array.count; ++i) {
         const auto& step = arrays->steps[array.first + i];
-        if (step.kind == ArrayStepKind::kSpread) check(step.operation, *flow_.expressions[step.operation.value]);
+        if (step.kind == ArrayStepKind::kSpread || step.kind == ArrayStepKind::kOffsetSpread) check(step.operation, *flow_.expressions[step.operation.value]);
       }
     }
     for (const auto& object : evaluation_.literals->objects) {
@@ -2378,7 +2378,8 @@ class FlowCheck {
         const auto* element = std::get_if<ArrayElement>(&node.expression);
         Require(element && element->elisions_before == step.elisions_before &&
             node.origin.value == graph_.ops[step.operation.value].origin.value &&
-            (step.kind == ArrayStepKind::kSpread ? std::holds_alternative<ArraySpreadElement>(element->element) :
+            element->spread_start.has_value() == (step.kind == ArrayStepKind::kOffsetSpread) &&
+            (step.kind == ArrayStepKind::kSpread || step.kind == ArrayStepKind::kOffsetSpread ? std::holds_alternative<ArraySpreadElement>(element->element) :
                 std::holds_alternative<ArrayValueElement>(element->element)), Error::kPlacement);
       }
       Require(next == syntax->elements.count, Error::kPlacement); elements_seen += next;
