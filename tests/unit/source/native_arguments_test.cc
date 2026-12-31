@@ -67,6 +67,37 @@ void CheckGeneratorEntry(FunctionTree tree) {
   op.intrinsic_expression = ExprId{1};
   Check(events() == 1);
 }
+void CheckReadPrefix() {
+  auto g = Make(1);
+  const auto read = LanguageEffect::kHeapRead | LanguageEffect::kUserCode;
+  g.ops.insert(g.ops.begin(), {
+      {ValueModuleRead{}, {0}, 0, {}, 0, ValueId{1}, LanguageEffect::kModuleRead,
+       LanguageEffect::kModuleRead, ExceptionalCompletion::kMayThrow, {}},
+      {ValueGuard{}, {0}, 1, {1}, 1, {}, LanguageEffect::kGuard, LanguageEffect::kGuard,
+       ExceptionalCompletion::kMayThrow, {}},
+      {ValueNamedRead{}, {0}, 2, {2}, 1, ValueId{2}, read, read, ExceptionalCompletion::kMayThrow, {}}});
+  g.blocks[0].op_count = 4;
+  g.ops.back().order = 3;
+  g.uses[0].owner = OpId{3};
+  g.uses.push_back({OpId{1}, OperandRole::kArgument, ReadPurpose::kOperand, ValueId{1}});
+  g.uses.push_back({OpId{2}, OperandRole::kBase, ReadPurpose::kOperand, ValueId{1}});
+  g.values.push_back({OpResult{OpId{0}, {}}, ValueKinds::Language(), {}});
+  g.values.push_back({OpResult{OpId{2}, {}}, ValueKinds::Language(), {}});
+  const auto prove = [&](const ValueProgram& graph) {
+    return ProveNativeArguments(graph, CallableKind::kFunction, nullptr, SourceContract::kLanguageSourceV10);
+  };
+  Check(!Proves(g));
+  Check(std::get<NativeArgumentsProof>(prove(g)).snapshot == OpId{3});
+  auto wrong = g;
+  wrong.ops[2].normal = read | LanguageEffect::kHeapWrite;
+  wrong.ops[2].before_throw = wrong.ops[2].normal;
+  Check(std::get<NativeArgumentsError>(prove(wrong)) == NativeArgumentsError::kEntry);
+  wrong = g;
+  std::get<ValueNamedRead>(wrong.ops[2].operation).lookup = PropertyLookup::kSuper;
+  Check(std::get<NativeArgumentsError>(prove(wrong)) == NativeArgumentsError::kEntry);
+  g.uses[0].operand = ValueId{2};
+  Check(std::get<NativeArgumentsError>(prove(g)) == NativeArgumentsError::kParameter);
+}
 void CheckPrivatePrefix() {
  const auto environment=LanguageEffect::kEnvironmentRead;
  const auto store=environment|LanguageEffect::kLexicalWrite;
@@ -113,6 +144,7 @@ void CheckPrivatePrefix() {
 }
 }
 int main(){
+ CheckReadPrefix();
  CheckPrivatePrefix();
  {
   FunctionTree tree{};tree.identity.contract=SourceContract::kLanguageSourceV6;

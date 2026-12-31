@@ -290,7 +290,8 @@ class TreeBuilder {
     forest_ = std::get<ExpressionForest>(std::move(expressions));
     ReleaseStorage(modules);
     if (graph_.arguments && NativeArguments(syntax_.identity.contract) && syntax_.strictness == Strictness::kStrict) {
-      const auto result = ProveNativeArguments(graph_, syntax_.callable, evaluation_.cells ? &evaluation_.cells->cells : nullptr);
+      const auto result = ProveNativeArguments(graph_, syntax_.callable, evaluation_.cells ? &evaluation_.cells->cells : nullptr,
+          syntax_.identity.contract);
       if (const auto* proof = std::get_if<NativeArgumentsProof>(&result)) {
         if (const auto expression = forest_.operations[proof->snapshot.value]) {
           auto* snapshot = std::get_if<ArgumentSnapshotExpr>(&forest_.expressions[expression->value].expression);

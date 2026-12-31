@@ -704,7 +704,8 @@ class OperandCheck {
           if (snapshot.form == ArgumentSnapshotForm::kNativeEntry) {
             RequireMeaning(NativeArguments(tree_.identity.contract) && tree_.strictness == Strictness::kStrict,
                 Error::kOperand);
-            const auto result = ProveNativeArguments(graph_, tree_.callable, evaluation_.cells ? &evaluation_.cells->cells : nullptr);
+            const auto result = ProveNativeArguments(graph_, tree_.callable, evaluation_.cells ? &evaluation_.cells->cells : nullptr,
+                tree_.identity.contract);
             const auto* proof = std::get_if<NativeArgumentsProof>(&result);
             RequireMeaning(proof && proof->snapshot == current_, Error::kOperand);
             VerifyNativeArgumentsNames(tree_);
