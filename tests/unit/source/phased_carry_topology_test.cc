@@ -1,6 +1,8 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../../../src/source/carried_lifetimes.h"
+#include "../../../src/source/exception_tree.h"
 #include "../../../src/source/capture_tree.h"
 #include "../../../src/source/environment_renewal_binding.h"
 #include "../../../src/source/original_flow.h"
@@ -95,6 +97,54 @@ void CheckDeferredCarrier(const PhasedBody& phase) {
   test::Check(std::get<CaptureTreeError>(VerifyDeferredCaptureTree(request, {tree, flow})) == CaptureTreeError::kTarget);
 }
 
+void CheckCarriedScope(const PhasedBody& phase, const abc::MethodBody& body) {
+  const auto& graph = phase.Graph();
+  const auto& environments = *phase.CellEnvironments();
+  auto plan = *phase.Cells();
+  const auto input = phase.TreeInput(body);
+  const auto carry = std::find_if(plan.renewals.begin(), plan.renewals.end(),
+      [](const auto& row) { return std::holds_alternative<CarriedCellBinding>(row.binding); });
+  test::Check(carry != plan.renewals.end());
+  std::optional<OpId> creation;
+  for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+    if (!std::holds_alternative<ValueFunctionCreation>(graph.ops[i].operation)) continue;
+    const CellDemand demand{{i}, {{0}, carry->slot}, CaptureDomain::kSourceAccess};
+    if (FindDemandCell(graph, environments, plan, demand) != carry->cell) continue;
+    creation = OpId{i};
+    plan.demands.push_back(demand);
+    break;
+  }
+  test::Check(creation.has_value());
+  auto scopes = std::get<CellLifetimes>(BuildPhasedCellLifetimes(graph, environments, plan, input));
+  std::optional<CellScopeEscape> escape;
+  const auto build = [&] {
+    return BuildCarriedLifetimes(graph, environments, plan, scopes, input, {}, &escape);
+  };
+  const auto valid = std::get<CarriedLifetimes>(build());
+  const auto loop = valid.cells[carry->cell.value]->loop;
+  test::Check(!escape);
+
+  // Model the same closure on a side exit outside the loop. The invalid
+  // placement is still refused, but now carries the exact retry demand.
+  const auto block = graph.ops[creation->value].block;
+  const auto original = scopes.blocks[block.value];
+  scopes.blocks[block.value] = CellScopeId{0};
+  test::Check(std::get<CarryPlacementFailure>(build()).kind == CarryPlacementError::kOwner);
+  test::Check(escape && std::holds_alternative<LoopCellScopeEscape>(*escape));
+  const auto retry = std::get<LoopCellScopeEscape>(*escape);
+  test::Check(retry.access == *creation &&
+      retry.loop_header.value == input.control.skeleton.loops[loop.value].header.value);
+  test::Check(std::holds_alternative<ValueEnvironmentPush>(graph.ops[retry.allocation.value].operation));
+  // Without an enclosing loop for the replacement, no retry can be proposed.
+  const auto allocation = graph.ops[retry.allocation.value].block;
+  const auto owner = scopes.blocks[allocation.value];
+  scopes.blocks[allocation.value] = CellScopeId{0};
+  test::Check(std::get<CarryPlacementFailure>(build()).kind == CarryPlacementError::kOwner && !escape);
+  scopes.blocks[allocation.value] = owner;
+  scopes.blocks[block.value] = original;
+  test::Check(std::holds_alternative<CarriedLifetimes>(build()) && !escape);
+}
+
 void Run(const std::filesystem::path& path, std::optional<abc::EntityOffset> selected) {
   const auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
   const auto hash = std::get<corpus::FileFingerprint>(file->Fingerprint());
@@ -129,6 +179,7 @@ void Run(const std::filesystem::path& path, std::optional<abc::EntityOffset> sel
       std::cerr << path << " method " << method.offset.value << " phase preparation alternative " << prepared.index() << '\n';
     auto phases = std::get<PhasedBody>(std::move(prepared));
     CheckDeferredCarrier(phases);
+    if (!selected) CheckCarriedScope(phases, body);
     const auto& graph = phases.Graph();
     const auto input = phases.TreeInput(body).input;
     const auto& owner = graph.environment_renewal;

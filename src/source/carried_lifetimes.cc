@@ -135,7 +135,8 @@ struct Slot {
 struct FamilyInput {
   EnvironmentId family;
   std::span<const Slot> slots;
-  Bounds activations;
+  Bounds activations, replacements;
+  std::optional<OpId> allocation, outside_capture;
 };
 
 class LifetimeBuilder {
@@ -146,7 +147,7 @@ class LifetimeBuilder {
       : graph_(graph), environments_(environments), cells_(cells), scopes_(scopes),
         exceptions_(exceptions), control_(exceptions.control.skeleton) {}
 
-  CarriedLifetimes Run(std::span<const ValueId> canonical) {
+  CarriedLifetimes Run(std::span<const ValueId> canonical, std::optional<CellScopeEscape>* escape) {
     result_.revision = graph_.revision;
     result_.cfg_revision = graph_.cfg_revision;
     if (!graph_.environment_renewal || graph_.environment_renewal->proof.carries.empty()) {
@@ -173,7 +174,7 @@ class LifetimeBuilder {
       Observations(raw.proof, index, canonical);
       result_.families.resize(families_.size());
       for (std::size_t i = 0; i < families_.size(); ++i)
-        Family(i, raw, index);
+        Family(i, raw, index, escape);
     }
     Ranges();
     return std::move(result_);
@@ -240,8 +241,16 @@ class LifetimeBuilder {
     }
   }
 
-  void ObserveActivation(std::uint32_t family, OpId op, const ScopeIndex& index) {
-    families_[family].activations.Include(index.Order(OperationScope(op)));
+  void ObserveActivation(std::uint32_t family, OpId op, const ScopeIndex& index, bool replacement) {
+    auto& input = families_[family];
+    const auto point = index.Order(OperationScope(op));
+    input.activations.Include(point);
+    if (replacement) {
+      input.replacements.Include(point);
+      input.allocation = op;
+    } else if (!index.EnclosingLoop({point, point})) {
+      input.outside_capture = op;
+    }
   }
 
   void Observations(const EnvironmentRenewal& proof, const ScopeIndex& index,
@@ -267,7 +276,7 @@ class LifetimeBuilder {
       Need(demand.creation.value < captures_.size(), Error::kInput);
       captures_[demand.creation.value].Include(result_.cells[cell->value].has_value());
       if (const auto& binding = result_.cells[cell->value])
-        ObserveActivation(binding->family, demand.creation, index);
+        ObserveActivation(binding->family, demand.creation, index, false);
     }
     for (const auto& event : proof.events) {
       Need(event.old_environment.value < proof.families.size(), Error::kInput, event.allocation);
@@ -278,7 +287,7 @@ class LifetimeBuilder {
       const auto replaced = CarriedWorkingOperation(graph_, event.allocation);
       Need(replaced && std::holds_alternative<ValueEnvironmentPush>(graph_.ops[replaced->first.value].operation),
            Error::kTransport, event.allocation);
-      ObserveActivation(*f, replaced->first, index);
+      ObserveActivation(*f, replaced->first, index, true);
     }
     if (canonical.empty()) return;
     for (std::uint32_t i = 0; i < graph_.ops.size(); ++i) {
@@ -303,11 +312,22 @@ class LifetimeBuilder {
     }
   }
 
-  void Family(std::size_t i, const EnvironmentRenewalEvidence& raw, const ScopeIndex& index) {
+  void Family(std::size_t i, const EnvironmentRenewalEvidence& raw, const ScopeIndex& index,
+              std::optional<CellScopeEscape>* escape) {
     const auto& input = families_[i];
     // Captures and replacement allocations fix the lexical owner. Ordinary
     // accesses restrict it only after the raw paths establish their generation.
     const auto loop = index.EnclosingLoop(input.activations);
+    // A closure on a private side exit may sit just outside the loop.
+    // Only nominate a layout retry when all replacements already have a
+    // common loop. The original placement still fails and the rebuilt
+    // layout must prove every activation, transfer and access again.
+    if (!loop && escape && input.outside_capture && input.allocation) {
+      if (const auto owner = index.EnclosingLoop(input.replacements)) {
+        const auto header = control_.loops[owner->value].header;
+        *escape = LoopCellScopeEscape{*input.allocation, *input.outside_capture, {header.value}};
+      }
+    }
     Need(loop.has_value(), Error::kOwner);
     const auto& control = control_.loops[loop->value];
     Need(control.wrapper.value < control_.nodes.size() && control.body.value < control_.nodes.size(),
@@ -464,9 +484,11 @@ std::span<const CellId> CarriedLifetimes::LoopCells(LoopId loop) const {
 
 std::variant<CarriedLifetimes, CarryPlacementFailure> BuildCarriedLifetimes(
     const ValueProgram& graph, const ValueEnvironments& environments,
-    const CellPlan& cells, const CellLifetimes& scopes, const ExceptionTreeInput& exceptions, std::span<const ValueId> canonical_values) {
+    const CellPlan& cells, const CellLifetimes& scopes, const ExceptionTreeInput& exceptions, std::span<const ValueId> canonical_values,
+    std::optional<CellScopeEscape>* escape) {
+  if (escape) escape->reset();
   try {
-    return LifetimeBuilder(graph, environments, cells, scopes, exceptions).Run(canonical_values);
+    return LifetimeBuilder(graph, environments, cells, scopes, exceptions).Run(canonical_values, escape);
   } catch (const CarryPlacementFailure& failure) {
     return failure;
   } catch (TreeStructureError error) {

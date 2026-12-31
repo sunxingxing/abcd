@@ -771,6 +771,26 @@ class TreeBuilder {
     // The label pass already admitted its traversal. Only growth of the
     // syntax-owned label column outlives it.
   }
+  [[noreturn]] void FailCellScope(std::optional<CellScopeEscape> escape) {
+    if (escape) {
+      FunctionTreeFailure failure{Error::kBinding};
+      failure.method = syntax_.method;
+      if (const auto* capture = std::get_if<DeferredCaptureScopeEscape>(&*escape)) {
+        failure.tree = TreeFailureEvidence{TreeObligation::kDeferredDeclaration,
+            At(capture->creation), At(capture->declaration)};
+      } else if (const auto* forward = std::get_if<ForwardAccessScopeEscape>(&*escape)) {
+        failure.tree = TreeFailureEvidence{TreeObligation::kBindings,
+            At(forward->access), At(forward->declaration)};
+      } else {
+        const auto& loop = std::get<LoopCellScopeEscape>(*escape);
+        failure.tree = TreeFailureEvidence{TreeObligation::kBindings,
+            At(loop.access), At(loop.allocation)};
+      }
+      failure.cell_scope_escape = std::move(escape);
+      throw failure;
+    }
+    Fail(Error::kBinding, std::monostate{}, TreeObligation::kBindings);
+  }
   void CheckCellLifetimes() {
     WitnessScope witness(*this, TreeObligation::kBindings, {});
     Require(evaluation_.cells && evaluation_.cells->environments, Error::kBinding);
@@ -782,24 +802,7 @@ class TreeBuilder {
     if (const auto* error = std::get_if<CellLifetimeError>(&lifetimes)) {
       if (*error == CellLifetimeError::kResourceLimit) throw Error::kResourceLimit;
       if (*error == CellLifetimeError::kWorkLimit) throw Error::kWorkLimit;
-      if (escape) {
-        FunctionTreeFailure failure{Error::kBinding};
-        failure.method = syntax_.method;
-        if (const auto* capture = std::get_if<DeferredCaptureScopeEscape>(&*escape)) {
-          failure.tree = TreeFailureEvidence{TreeObligation::kDeferredDeclaration,
-              At(capture->creation), At(capture->declaration)};
-        } else if (const auto* forward = std::get_if<ForwardAccessScopeEscape>(&*escape)) {
-          failure.tree = TreeFailureEvidence{TreeObligation::kBindings,
-              At(forward->access), At(forward->declaration)};
-        } else {
-          const auto& loop = std::get<LoopCellScopeEscape>(*escape);
-          failure.tree = TreeFailureEvidence{TreeObligation::kBindings,
-              At(loop.access), At(loop.allocation)};
-        }
-        failure.cell_scope_escape = std::move(escape);
-        throw failure;
-      }
-      Fail(Error::kBinding, std::monostate{}, TreeObligation::kBindings);
+      FailCellScope(std::move(escape));
     }
     auto& scopes = std::get<CellLifetimes>(lifetimes);
 
@@ -808,11 +811,11 @@ class TreeBuilder {
           return std::holds_alternative<CarriedCellBinding>(row.binding);
         })) {
       auto scheduled = BuildCarriedLifetimes(graph_, states, plan.cells, scopes,
-          *exceptions_, plan.identities.canonical);
+          *exceptions_, plan.identities.canonical, &escape);
       if (const auto* error = std::get_if<CarryPlacementFailure>(&scheduled)) {
         if (error->kind == CarryPlacementError::kResourceLimit) throw Error::kResourceLimit;
         if (error->kind == CarryPlacementError::kWorkLimit) throw Error::kWorkLimit;
-        Fail(Error::kBinding, std::monostate{}, TreeObligation::kBindings);
+        FailCellScope(std::move(escape));
       }
       carried_.emplace(std::get<CarriedLifetimes>(std::move(scheduled)));
 
