@@ -150,7 +150,8 @@ void Complement(std::span<LayoutPoint> terms) {
 }
 
 ControlLayout BuildLayout(std::span<const Point> graph,
-                          detail::NormalControl& control) {
+                          detail::NormalControl& control,
+                          std::optional<unsigned> implicit_return = {}) {
   std::vector<Boundary> edges;
   for (std::size_t i = 0; i < graph.size(); ++i) {
     const auto& p = graph[i];
@@ -323,8 +324,8 @@ ControlLayout BuildLayout(std::span<const Point> graph,
       auto& path = edges[cursor].path;
       const auto& op = graph[cursor].operation;
       if (!op || (op->op != Op::kNop && !op->PlainJump())) {
-        path = op && op->PlainReturn() ? ReturnPath::kReturns
-                                           : ReturnPath::kOther;
+        path = op && op->PlainReturn() && (!implicit_return || op->left == *implicit_return)
+                   ? ReturnPath::kReturns : ReturnPath::kOther;
         break;
       }
       path = ReturnPath::kVisiting;
@@ -1876,9 +1877,9 @@ std::vector<PackedWord> PlanPackedWords(std::span<const Point> graph) {
   return rows;
 }
 
-ControlLayout PlanControl(std::span<const Point> graph) {
+ControlLayout PlanControl(std::span<const Point> graph, std::optional<unsigned> implicit_return) {
   detail::NormalControl control(graph);
-  return BuildLayout(graph, control);
+  return BuildLayout(graph, control, implicit_return);
 }
 
 bool PlanCleanupControl(CleanupPath& path) {

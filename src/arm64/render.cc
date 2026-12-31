@@ -5307,6 +5307,10 @@ native::Result Render(const native::StructuredFunction& function) {
     }
     if (o.op == Op::kReturn) {
       if (open) state_checks.Record(i);
+      if (state_view && !open && o.left != kRegisters.link) {
+        emit("  return_to(" + Reg(o.left, 64) + ", s);\n");
+        continue;
+      }
       if (publications.empty())
         publish(0);
       else

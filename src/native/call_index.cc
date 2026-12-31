@@ -1850,7 +1850,10 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
       result.open_control |= op.link_modifier != LinkModifier::kStack ||
           (op.op != Op::kPointerTransform && op.op != Op::kReturn);
     }
-    result.open_control |= op.op == Op::kReturn && op.left != target_.roles.link;
+    if (op.op == Op::kReturn && op.left != target_.roles.link) {
+      result.open_control |= !op.PlainReturn() || op.left >= target_.roles.size;
+      result.reading_explicit_return = true;
+    }
     if (!view) continue;
     artifact::ReadingCall call{view->site.origin, view->transfer == ir::CallTransfer::kTail};
     if (const auto reg = view->inputs.TargetRegister()) {
@@ -1972,7 +1975,8 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
   }
   result.reading_omits_handlers = fn.exceptions && result.reading_control_available;
   result.reading_environment_boundary = environment_transfer && result.reading_control_available;
-  result.open_control |= bool(fn.exceptions) || environment_transfer || fn.fragmented_instructions;
+  result.open_control |= bool(fn.exceptions) || environment_transfer || fn.fragmented_instructions ||
+                         result.reading_explicit_return;
   result.reads_memory = footprint.reads;
   result.writes_memory = footprint.writes;
   result.language_throw_possible = footprint.language_throw;
@@ -2051,6 +2055,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   // A leaf can still describe the return transfer even when its caller
   // cannot assume register preservation. Never manufacture a call event.
   if (!evidence.reading_window && summary.calls.empty() && !summary.has_return_site &&
+      !summary.reading_no_local_exit &&
       evidence.reading_jumps.empty() &&
       evidence.reading_stops.empty() && !summary.incomplete_continuation) return;
   // The strict failure and physical summary have been finalized. Consume
@@ -2083,7 +2088,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
     flow.has_register_targets = false;
     evidence.prepared_entry = SolveEntry(flow, std::move(stops), targets);
   }
-  auto layout = PlanControl(flow.graph);
+  auto layout = PlanControl(flow.graph, target_.roles.link);
   layout.reading_calls = summary.calls;
   // Share the structural plan, but expose all machine writes to the
   // environment before introducing reading-only local substitutions.
@@ -2099,7 +2104,8 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   const bool restricted = (range ? eligible : services || prefix || jumps) &&
       !(jumps && services) && !evidence.reading_window && evidence.reading_stops.empty() &&
       !flow.has_register_jumps;
-  if (!summary.calls.empty() && (!summary.open_control || restricted) &&
+  if (!summary.calls.empty() && !summary.reading_explicit_return &&
+      (!summary.open_control || (restricted && !summary.reading_no_local_exit)) &&
       (model_ == AddressModel::kFixed || (rebased && !functions_[index].fragmented_instructions))) {
     if (rebased) layout.open_image_function = index;
     layout.open_call_base = std::get<artifact::VirtualAddress>(functions_[index].start).value;
@@ -2158,7 +2164,8 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   // The ABI solve may preserve stack and nonvolatile register names across
   // environment transfers. This projection has no such contract. Keep the
   // physical reads and writes, including flags and frame accesses, in order.
-  if (!summary.reading_environment_boundary &&
+  if (!summary.reading_environment_boundary && !summary.reading_explicit_return &&
+      !(summary.reading_no_local_exit && summary.open_control) &&
       !(evidence.reading_window && evidence.reading_window->environment_boundary))
     detail::PlanReadingValues(flow, target_.roles, reading_, layout);
   // Keep the executable stop projection separate. A computed prefix can
@@ -2290,7 +2297,12 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   const auto rejected_summary = [&] {
     const auto scope = root.flow.sealed_reads || !report_only.empty()
         ? CallResolution::kPartial : CallResolution::kAddresses;
-    return DescribeCalls(index, root.flow, scope, nullptr, SIZE_MAX, 0, report_only);
+    auto summary = DescribeCalls(index, root.flow, scope, nullptr, SIZE_MAX, 0, report_only);
+    // ExitProof::kAfterCallBinding can defer the exit check. An ordinary
+    // call still has a local normal successor even if its binding failed.
+    summary.reading_no_local_exit = summary.reading_control_available && !root.pending_resume &&
+        !root.terminal_calls && !root.flow.has_exit && !root.flow.has_register_jumps;
+    return summary;
   };
   auto* return_checks = checked ? &checked->registers : nullptr;
   root.effects.checked = checked;
@@ -2386,6 +2398,15 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
                                     !fn.exceptions && !frame.effects.return_checks
                                         ? ExitProof::kAfterCallBinding : ExitProof::kLocal)) {
         if (!limits || !limits->verified) return failure;
+        if (!limits->first) {
+          // A complete physical graph with no exit and no cut. Keep its
+          // normal edges separate from any ABI or termination proof.
+          if (observing) {
+            expose_prefix(false);
+            evidence->summary.reading_no_local_exit = evidence->summary.reading_control_available;
+          }
+          return failure;
+        }
         // Direct calls can be bound without traversing the missing edge.
         // Register propagation still requires a closed physical domain.
         if (!limits->resume_outside || (limits->stops && !limits->stops->empty()) ||
@@ -2626,7 +2647,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   if (auto failure = enter(root)) {
     publish(index, Published::Rejected(true, failure->reason == "preemptible_call_target"));
     if (evidence && root.pending_resume) expose_prefix(true);
-    if (evidence && (!evidence->summary.calls.empty() || !evidence->reading_jumps.empty() ||
+    if (evidence && (evidence->summary.reading_no_local_exit ||
+                     !evidence->summary.calls.empty() || !evidence->reading_jumps.empty() ||
                      !evidence->reading_stops.empty() || evidence->summary.incomplete_continuation))
       ReadControl(index, root.flow, *evidence, resume_point);
     return *failure;

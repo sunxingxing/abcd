@@ -829,6 +829,9 @@ struct CallSummary {
   bool reading_environment_boundary : 1 = false;
   // The sequential successor lies beyond the known function range.
   bool incomplete_continuation : 1 = false;
+  // Physical normal edges only. These facts never close a call contract.
+  bool reading_no_local_exit : 1 = false;
+  bool reading_explicit_return : 1 = false;
   // May facts for decoded sites, including opaque invocations. Neither
   // an escaping exception nor a successful memory transfer is implied.
   bool language_throw_possible : 1 = false;
@@ -1038,6 +1041,9 @@ struct RecoveryEvidence {
     bool requires_local_definitions = false;
     // Belongs to this decode, even when the primary decode failed earlier.
     bool omits_handlers = false;
+    bool environment_boundary = false;
+    bool incomplete_continuation = false;
+    bool no_local_exit = false;
     // A normal reply at this site violates the reading assumption.
     // A definition borrows the image's version record. For imports
     // the exact declaration is already carried by the last call.

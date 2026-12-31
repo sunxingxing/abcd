@@ -439,6 +439,9 @@ class NativeBackend final : public Backend {
       auto& view = evidence.conditional_body.emplace(observed_, std::move(local.reading), fragment,
                                                      unverified, inferred_ranges_);
       PreserveReadingBoundaries(view, local);
+      view.environment_boundary = summary.reading_environment_boundary;
+      view.incomplete_continuation = summary.incomplete_continuation;
+      view.no_local_exit = summary.reading_no_local_exit;
       view.addresses = std::move(local.reading_addresses);
       view.calls = std::move(local.summary.calls);
       view.target_base_loads = std::move(local.summary.target_base_loads);

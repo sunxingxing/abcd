@@ -230,6 +230,8 @@ struct ReadingLimits {
   explicit ReadingLimits(Stops& sink) : stops(&sink) {}
   Stops* stops = nullptr;
   bool resume_outside = false;
+  // With a stop sink, a fully traversed graph without a local exit
+  // also permits a reading. In that case no cut was observed (no first).
   bool verified = false;
   std::optional<Failure> first{};
   void Observe(Failure refusal) {

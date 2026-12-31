@@ -602,8 +602,12 @@ std::optional<Failure> DecodeFlow(
   if (failure) return failure;
   const bool deferred = exit_proof == ExitProof::kAfterCallBinding &&
                         !flow.has_register_jumps && !flow.has_authenticated_calls && !flow.calls.empty();
-  if (!flow.has_exit && !flow.has_register_jumps && !deferred)
+  if (!flow.has_exit && !flow.has_register_jumps && !deferred) {
+    // All normal successors are in the decoded domain. A reading may
+    // show cycles without making a claim about termination or unwinding.
+    if (limits && limits->stops) limits->verified = true;
     return Failure{0, "no_proven_return", artifact::Stage::kControl};
+  }
   return {};
 }
 
@@ -772,7 +776,7 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& d
       // Only the implicit edge reaches the end marker. A conditional's
       // taken edge was already queued or recorded as a separate boundary,
       // even when both outcomes have the same physical destination.
-      if (limits && (limits->stops || o.op == Op::kCall) && !o.EnvironmentTransfer()) {
+      if (limits && (limits->stops || o.op == Op::kCall)) {
         limits->resume_outside = true;
         limits->Observe({at, "fallthrough_outside", artifact::Stage::kControl});
         continue;

@@ -1560,6 +1560,8 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
   if (reading.contains("environment_boundary"))
     out << "// Partial paths only. After an environment request, continue only on resumption\n"
            "// at the next instruction. Registers, flags and memory come from the new state.\n";
+  if (reading.at("continuation") == "no_local_exit")
+    out << "// Normal edges stay inside this range. Faults and abnormal transfers remain possible.\n";
   if (reading.contains("exception_boundary"))
     out << "// Partial normal paths only. Stop on a throw or fault.\n"
            "// Handler selection, cleanup and resumption are not shown.\n";
@@ -2854,6 +2856,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               return Json{{"scope", "normal_paths_only"}, {"on_throw_or_fault", "stop"},
                           {"handlers", "not_projected"}};
             };
+            const auto environment_boundary = [] {
+              return Json{{"resume", "next_instruction_only"}, {"state", "unconstrained"},
+                          {"on_other_completion", "stop"}};
+            };
             // The independent checked walk can expose a second refusal
             // that was hidden by the first failed register restoration.
             if (failure.reason == "preserved_register_modified" ||
@@ -2896,6 +2902,18 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 header += "// Continue only if the return check succeeds. Do not resume on false.\n";
               }
               DescribeBoundaries(view, backend, f.start, body->stops, body->jumps);
+              if (body->environment_boundary) {
+                view["environment_boundary"] = environment_boundary();
+                header += "// Only sequential environment resumption continues, with unconstrained state.\n";
+              }
+              if (body->incomplete_continuation) {
+                view["continuation"] = "bounded_paths";
+                header += "// Sequential execution stops at the end of the decoded range.\n";
+              }
+              if (body->no_local_exit) {
+                view["continuation"] = "no_local_exit";
+                header += "// Normal edges stay inside this range. Faults and abnormal transfers remain possible.\n";
+              }
               if (body->omits_handlers) {
                 view["exception_boundary"] = exception_boundary();
                 header += "// Stop on throw or fault. Exception handlers are not projected.\n";
@@ -2980,9 +2998,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               }
               if (summary.reading_environment_boundary ||
                   (facts.reading_window && facts.reading_window->environment_boundary))
-                row["reading"]["environment_boundary"] = {
-                    {"resume", "next_instruction_only"}, {"state", "unconstrained"},
-                    {"on_other_completion", "stop"}};
+                row["reading"]["environment_boundary"] = environment_boundary();
+              if (summary.reading_no_local_exit)
+                row["reading"]["continuation"] = "no_local_exit";
+              else if (summary.reading_environment_boundary && summary.incomplete_continuation)
+                row["reading"]["continuation"] = "bounded_paths";
               if (summary.reading_omits_handlers) {
                 auto& view = row["reading"];
                 auto& boundary = view["exception_boundary"];

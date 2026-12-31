@@ -938,7 +938,10 @@ class PredicateCursor {
 };
 // Empty for straight-line functions. Input has passed DecodeFlow and ABI
 // checks.
-ControlLayout PlanControl(std::span<const Point> graph);
+// Folding a branch into a return loses the physical return operand.
+// A machine-state reading may fold only the convention's link register.
+ControlLayout PlanControl(std::span<const Point> graph,
+                          std::optional<unsigned> implicit_return = {});
 // Check the raw control projection before any signature or local-value rewrites.
 bool VerifyOpenControl(std::span<const Point> graph, const ControlLayout& layout);
 // Every reachable block must have a route to a verified resume terminal.
