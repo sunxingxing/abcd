@@ -3,6 +3,7 @@
 
 #include "../../../src/source/function_values.h"
 #include "../../../src/source/evaluation_plan.h"
+#include "../../../src/source/evaluation_liveness.h"
 #include "../../../src/source/module_evaluation.h"
 #include "../../../src/source/function_tree.h"
 #include "../../../src/source/tree_semantics.h"
@@ -16,17 +17,22 @@ namespace {
 using namespace abcd;
 using namespace abcd::source;
 using namespace abcd::analysis;
-void JoinedGuard() {
+void JoinedGuard(bool cells) {
   // A call result and an approximate external read meet at a named
   // Hole check. Both producing events must remain on their original arms.
   using Op = abc::Opcode;
   const auto b = [](Op op) { return static_cast<std::uint8_t>(op); };
   constexpr auto guard = Op::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16;
-  const auto body = test::Body({b(Op::kLDA_V8), 1, b(Op::kJEQZ_IMM8), 8,
+  std::vector<std::uint8_t> code{b(Op::kLDA_V8), 1, b(Op::kJEQZ_IMM8), 8,
       b(Op::kLDA_V8), 2, b(Op::kCALLARG0_IMM8), 0, b(Op::kJMP_IMM8), 4,
       b(Op::kLDEXTERNALMODULEVAR_IMM8), 0, b(Op::kSTA_V8), 0,
       b(guard), static_cast<std::uint8_t>(static_cast<unsigned>(guard) >> 8), 0, 0,
-      b(Op::kLDA_V8), 0, b(Op::kRETURN)});
+      b(Op::kLDA_V8), 0, b(Op::kRETURN)};
+  if (cells) {
+    code.insert(code.begin(), {b(Op::kNEWLEXENV_IMM8), 1, b(Op::kLDTRUE),
+                                b(Op::kSTLEXVAR_IMM4_IMM4), 0});
+  }
+  const auto body = test::Body(code);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1, 2, {}));
   RouteInputIdentity identity;
   identity.profile = abc::ProfileId::kDynamic1206;
@@ -43,6 +49,7 @@ void JoinedGuard() {
   const std::vector<ModuleEvaluation> modules{
       {pair, std::get<ValueModuleRead>(graph.ops[pair.read.value].operation), {{7}, {0}}}};
   const auto plan = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, IncomingCells::kReject, {}, modules));
+  test::Check(bool(plan.cells) == cells);
   const auto verified = [&] { return std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, plan)); };
   test::Check(verified());
   const auto find = [&]<typename T>() {
@@ -72,6 +79,19 @@ void JoinedGuard() {
   auto& use = graph.uses[op.first_use.value];
   auto& value = graph.values[std::get<ValueId>(use.operand).value];
   test::Check(std::holds_alternative<PhiDefinition>(value.origin));
+  if (cells) {
+    const auto input = std::get<ValueId>(use.operand);
+    const OpId guard_id{static_cast<std::uint32_t>(check)};
+    auto changed = plan;
+    auto storage = std::make_shared<CellEvaluation>(*plan.cells);
+    changed.cells = storage;
+    test::Check(CanElideEvaluation(graph, changed, guard_id));
+    auto& ids = storage->identities.canonical;
+    ids.at(input.value) = ValueId{input.value ? 0U : 1U};
+    test::Check(!CanElideEvaluation(graph, changed, guard_id));
+    ids.clear();
+    test::Check(!CanElideEvaluation(graph, changed, guard_id));
+  }
   const auto domain = value.domain;
   for (const auto bad : {ValueKinds{}, ValueKinds::Hole(), domain.Join(ValueKinds::Hole())}) {
     value.domain = bad;
@@ -231,7 +251,8 @@ void Initialized() {
 }
 }  // namespace
 int main() {
-  JoinedGuard();
+  JoinedGuard(false);
+  JoinedGuard(true);
   Initialized();
   for (auto count : {0U, 1U, 2U, 4096U})
     for (bool external : {false, true}) { Run(count, external); Run(count, external, false); }

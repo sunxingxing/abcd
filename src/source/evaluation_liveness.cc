@@ -240,8 +240,11 @@ bool CanElideEvaluation(const analysis::ValueProgram& graph,
   // cannot throw in the source domain. No defining operation is discharged:
   // the incoming copies still demand their values. In particular, an eager
   // approximate import keeps its original GetValue event and TDZ warning.
+  // With lexical cells, the ordinary liveness pass applies the same test.
+  // Guarded read pairs are already excluded above; a separate cell does
+  // not affect this phi input or its language domain.
   if (const auto* guard = std::get_if<ValueGuard>(&op.operation)) {
-    if (!guard->name || !plan.phis || plan.cells || !graph.phases.empty() ||
+    if (!guard->name || !plan.phis || !graph.phases.empty() ||
         op.life != ValueLife::kLive || op.result || op.use_count != 1 ||
         op.first_use.value >= graph.uses.size() || op.normal != LanguageEffect::kGuard ||
         op.before_throw != LanguageEffect::kGuard || op.exceptional != ExceptionalCompletion::kMayThrow)
@@ -252,6 +255,8 @@ bool CanElideEvaluation(const analysis::ValueProgram& graph,
     if (!owner || *owner != id || use.life != ValueLife::kLive || use.incoming ||
         use.role != OperandRole::kGuardValue || use.purpose != ReadPurpose::kOperand ||
         !input || input->value >= graph.values.size()) return false;
+    if (plan.cells && (input->value >= plan.cells->identities.canonical.size() ||
+                       plan.cells->identities.canonical[input->value] != *input)) return false;
     const auto& value = graph.values[input->value];
     return value.life == ValueLife::kLive && value.domain.IsLanguage() &&
         std::holds_alternative<PhiDefinition>(value.origin);
