@@ -18,6 +18,7 @@
 #include "sendable_module_binding.h"
 
 namespace abcd::source {
+struct DerivedFramePlan;
 class ClassSelfOrder;
 class ClassPrivateInstallation;
 struct ClassPrivateInstallations;
@@ -90,6 +91,7 @@ class FilePhasedFunction {
       LexicalScopeDemand);
   const abc::MethodBody& Body() const;
   const abc::MethodBody& OriginalBody() const;
+  const DerivedFramePlan* DerivedFrame() const;
   const PhasedCaptureGap* CaptureGap() const;
   std::shared_ptr<const PhasedOmissionRefusal> OmissionRefusal() const;
   void RecordCloseSlotRange(FrameSlotRangeEvidence);

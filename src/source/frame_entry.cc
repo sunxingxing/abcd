@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "frame_entry.h"
+#include "../analysis/derived_activation.h"
+#include "abcd/analysis/derived_constructor.h"
 #include "abcd/abc/control_transfer.h"
 #include "abcd/abc/register_access.h"
 #include "abcd/analysis/branch_condition.h"
@@ -352,10 +354,11 @@ std::optional<abc::CodeOffset> ProjectInvariantFrame(abc::MethodBody& body, std:
   return code[index].offset;
 }
 
-// The exact receiver is stored on every activation. No surviving read may
-// distinguish a fresh slot from the preceding activation's immutable value.
-// The first allocation must still be followed by the original initializer.
-std::optional<abc::CodeOffset> ProjectReceiverFrame(abc::MethodBody& body, const abc::FrameLayout& frame) {
+namespace {
+// Both forms seed the slot from the invocation frame. Only a proved
+// derived binding may subsequently replace the seed with a fresh object.
+std::optional<abc::CodeOffset> MoveInitialFrame(abc::MethodBody& body, const abc::FrameLayout& frame,
+                                               const analysis::ActivationProof* derived) {
   using namespace analysis;
   if (!frame.this_value || frame.this_value->value < frame.locals || frame.this_value->value >= frame.registers)
     return {};
@@ -365,7 +368,8 @@ std::optional<abc::CodeOffset> ProjectReceiverFrame(abc::MethodBody& body, const
   auto& code = body.instructions;
   const auto allocation = path->allocation;
   std::optional<std::size_t> initialized;
-  bool receiver = false;
+  if (derived && code[allocation].offset != derived->allocation) return {};
+  bool receiver = false, committed = false;
   for (std::size_t i = 0; i < code.size(); ++i) {
     const auto& op = code[i].decoded;
     const auto effect = LiftRegisterEffect(op, frame.registers);
@@ -388,6 +392,11 @@ std::optional<abc::CodeOffset> ProjectReceiverFrame(abc::MethodBody& body, const
       if (!receiver || !store || store->address.depth.value || store->address.slot.value ||
           !std::holds_alternative<Accumulator>(store->value)) return {};
       initialized = i;
+    } else if (derived && code[i].offset == derived->commit) {
+      const auto* store = std::get_if<LexicalStore>(&lexical);
+      if (!store || store->address.depth.value || store->address.slot.value ||
+          !std::holds_alternative<Accumulator>(store->value)) return {};
+      committed = true;
     } else if (const auto* read = std::get_if<LexicalLoad>(&lexical)) {
       if (i <= path->preheader || read->address.depth.value || read->address.slot.value) return {};
     } else {
@@ -395,7 +404,7 @@ std::optional<abc::CodeOffset> ProjectReceiverFrame(abc::MethodBody& body, const
       if (!error || *error != LexicalError::kUnsupportedOpcode) return {};
     }
   }
-  if (!initialized) return {};
+  if (!initialized || (derived && !committed)) return {};
   const auto first = code[allocation].offset;
   const auto last = code[*initialized].offset;
   const auto inside = [&](abc::CodeOffset target) { return target > first && target <= last; };
@@ -410,5 +419,34 @@ std::optional<abc::CodeOffset> ProjectReceiverFrame(abc::MethodBody& body, const
   code[path->preheader].decoded = push;
   push = {.opcode = abc::Opcode::kNOP, .size = push.size};
   return first;
+}
+}  // namespace
+
+std::optional<abc::CodeOffset> ProjectReceiverFrame(abc::MethodBody& body, const abc::FrameLayout& frame) {
+  return MoveInitialFrame(body, frame, nullptr);
+}
+
+bool ProjectDerivedFrame(abc::MethodBody& body, const abc::FrameLayout& frame,
+                         const analysis::ActivationProof& proof) {
+  if (!proof.may_repeat || proof.first_only.empty()) return false;
+  // Only an initialized receiver guard or a nonthrowing local load may
+  // lose its exceptional edge. Keep every instruction and normal edge
+  // into the old handler. Never discard an enclosing catch around a call.
+  if (!body.tries.empty()) {
+    auto guards = proof.initialized_checks;
+    std::ranges::sort(guards);
+    if (!OutsideTry(body, [&](std::size_t i) {
+          const auto& site = body.instructions[i];
+          if (site.decoded.opcode == abc::Opcode::kLDA_V8) return false;
+          if (!std::ranges::binary_search(guards, site.offset)) return true;
+          const auto decoded = analysis::LiftSuperInstruction(site.decoded, frame.registers);
+          const auto* check = std::get_if<analysis::SuperCheck>(&decoded);
+          return !check || check->kind != analysis::SuperCheckKind::kRequireInitialized;
+        })) return false;
+  }
+  if (!MoveInitialFrame(body, frame, &proof)) return false;
+  body.tries.clear();
+  body.handlers.clear();
+  return true;
 }
 }  // namespace abcd::source

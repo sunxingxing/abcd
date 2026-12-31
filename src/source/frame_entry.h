@@ -8,6 +8,7 @@
 #include "abcd/abc/frame_layout.h"
 #include <optional>
 
+namespace abcd::analysis { struct ActivationProof; }
 namespace abcd::source {
 // V10 record draft only. Keeps the literal store at its original site.
 // The caller must disclose the assumption that captured frames are interchangeable.
@@ -25,5 +26,9 @@ struct InitialFrameEntry {
 [[nodiscard]] std::optional<abc::CodeOffset> ProjectReceiverFrame(
     abc::MethodBody&, const abc::FrameLayout&);
 [[nodiscard]] bool ProjectInitialSnapshot(abc::MethodBody&, const abc::FrameLayout&, abc::CodeOffset);
+// Conditional working body for the original, matching activation proof.
+// The family must still bind each child to its own generation.
+[[nodiscard]] bool ProjectDerivedFrame(
+    abc::MethodBody&, const abc::FrameLayout&, const analysis::ActivationProof&);
 }  // namespace abcd::source
 #endif

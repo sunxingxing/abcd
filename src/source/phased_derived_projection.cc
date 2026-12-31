@@ -1086,6 +1086,8 @@ std::variant<PhasedDerivedProjection, DerivedProjectionError> PhasedDerivedProje
   try {
     Require(owner.Callable() == CallableKind::kDerivedConstructor && owner.ConstructorSite() &&
         function.MatchesOwner(owner), Error::kOwner);
+    // Native super cannot bind a fresh receiver on each loop iteration.
+    Require(!function.DerivedFrame(), Error::kForwardingRepeated);
     const auto& graph = function.Phases().Graph();
     const auto input = function.Phases().TreeInput(function.Body()).input;
     Require(!input.flow.nodes.empty() && input.flow.nodes.size() <= UINT32_MAX &&
