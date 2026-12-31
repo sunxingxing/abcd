@@ -158,7 +158,24 @@ inline bool MatchesPackedInteger(std::uint32_t word, const native::Operation& op
            op.upper_half == wide && op.unsigned_integer == bool(word & (1u << 29)) &&
            op.input_element_bits == element && op.element_bits == 2 * element &&
            op.right == ((word >> 16) & 31);
-  if (op.bits != width) return false;
+  // In the scalar SIMD space Q is fixed, not a request for two D lanes.
+  // Only these independent forms share all remaining fields with the
+  // vector encoding. Keep the original width for validating encoded sizes.
+  constexpr unsigned scalar_bit = 1u << 28;
+  if ((word & scalar_bit) && op.lane_pattern == native::LanePattern::kIndependent) {
+    if (!wide || op.bits != 64 || op.element_bits != 64 || op.input_element_bits) return false;
+    switch (op.op) {
+      case kShiftLanes: case kAdd: case kSub: case kNegate: case kAbs:
+      case kEqualMask: case kTestMask: case kLessSignedMask:
+      case kGreaterSignedMask: case kGreaterUnsignedMask:
+      case kGreaterEqualSignedMask: case kGreaterEqualUnsignedMask:
+        word &= ~scalar_bit;
+        break;
+      default: return false;
+    }
+  } else if (op.bits != width) {
+    return false;
+  }
   if (op.lane_pattern == native::LanePattern::kPairs) {
     if (op.right != second || op.input_element_bits || element != op.element_bits ||
         element >= width) return false;

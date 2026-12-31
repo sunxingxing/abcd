@@ -2506,7 +2506,24 @@ void TestOpenOperandEvidence() {
     op.extra ^= 1;
     CHECK(!MatchesStateStep(word, op));
   }
-  for (auto word : {0x2eb71f10u, 0x6ee21c20u, 0x2e621c20u, 0x2e254202u, 0x4ea26020u,
+  for (unsigned mode = 0; mode <= 5; ++mode) for (unsigned u : {0u, 1u}) {
+    if (!u && mode == 4) continue;
+    for (unsigned amount = 0; amount < 64; ++amount) {
+      const auto word = 0x5f400445u | (u << 29) | (amount << 16) | (mode << 12);
+      auto op = decode(word);
+      CHECK(MatchesStateStep(word, op));
+      for (unsigned bit = 0; bit < 32; ++bit)
+        CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+      if (op.accumulate_shift || op.insert_shift) {
+        op.right ^= 1;
+        CHECK(!MatchesStateStep(word, op));
+      }
+    }
+  }
+  for (auto word : {0x5ee28420u, 0x7ee28420u, 0x5ee24420u, 0x7ee25420u,
+                    0x5ee23420u, 0x7ee23c20u, 0x5ee28c20u, 0x7ee28c20u,
+                    0x5ee0b820u, 0x7ee0b820u, 0x5ee09820u, 0x5ee0a820u,
+                    0x2eb71f10u, 0x6ee21c20u, 0x2e621c20u, 0x2e254202u, 0x4ea26020u,
                     0x2f20a421u, 0x0f10a462u, 0x4f0fa420u, 0x4f819000u, 0x4fd99842u,
                     0x0e616800u, 0x4e616820u, 0x0e617820u, 0x4e617820u,
                     0x6e62dc21u, 0x2e22fc20u, 0x4ee2d420u, 0x0e22d420u,
